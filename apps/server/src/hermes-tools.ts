@@ -152,7 +152,7 @@ export const HERMES_TOOLS: CoordinatorTool[] = [
   {
     name: "schedule_task",
     description:
-      "Programme une tâche : à l'heure dite, un nouveau fil du projet démarre avec ce message, une fois ou de façon répétée.",
+      "Programme une tâche : à l'heure dite, un nouveau fil du projet démarre avec ce message, une fois ou de façon répétée. Avec repeat « release », il démarre à chaque nouvelle release publiée sur le dépôt GitHub du projet (par exemple pour lancer les tests après une release), sans heure.",
     inputSchema: {
       type: "object",
       properties: {
@@ -161,15 +161,16 @@ export const HERMES_TOOLS: CoordinatorTool[] = [
         title: { type: "string", description: "Titre court, facultatif." },
         when: {
           type: "string",
-          description: "Première fois, heure de l'utilisateur : AAAA-MM-JJTHH:MM.",
+          description:
+            "Première fois, heure de l'utilisateur : AAAA-MM-JJTHH:MM. Requis, sauf avec repeat « release ».",
         },
         repeat: {
           type: "string",
-          description: "Répétition.",
-          enum: ["once", "hourly", "daily", "weekdays", "weekly"],
+          description: "Répétition. release : à chaque nouvelle release du dépôt GitHub du projet.",
+          enum: ["once", "hourly", "daily", "weekdays", "weekly", "release"],
         },
       },
-      required: ["project", "message", "when", "repeat"],
+      required: ["project", "message", "repeat"],
     },
   },
   {

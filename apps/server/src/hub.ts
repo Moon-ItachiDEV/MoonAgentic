@@ -88,7 +88,15 @@ import type {
 } from "@moonagentic/protocol";
 import type { Agents } from "./agents.ts";
 import { cloneGithubRepo, githubRepos, githubStatus, parseGithubRepo } from "./github.ts";
-import { githubAccount, type LoginResult } from "./github-account.ts";
+import { type GithubAccount, githubAccount, type LoginResult } from "./github-account.ts";
+import {
+  latestReleaseWith,
+  listOpenIssues,
+  MAX_ISSUES,
+  openIssueWith,
+  type ReleaseInfo,
+  releaseNote,
+} from "./issues.ts";
 import { goalContext, goalMessage, goalVerdict } from "./goal.ts";
 import { nextFix, remarksMessage } from "./pr-watch.ts";
 import { mergePlan, noteTool } from "./plan-steps.ts";
@@ -934,7 +942,7 @@ export class Hub {
     });
     this.quotas.start(options.quotaEveryMs);
     this.scheduler = new Scheduler(store, (m) => this.broadcast(m), {
-      start: (s) => {
+      start: (s, release) => {
         const id = this.createThread({
           projectId: s.projectId,
           agentId: s.agentId,
@@ -942,8 +950,8 @@ export class Hub {
           // Hermes's schedules, some saved before this rule: never on an orchestrator.
           model: s.by === "hermes" ? this.coordinators.workerModel(s.agentId, s.model) : s.model,
           isolated: s.isolated,
-          title: s.title,
-          text: s.text,
+          title: release ? `${s.title} · ${release.tag}` : s.title,
+          text: release ? `${s.text}\n\n${releaseNote(release)}` : s.text,
           auto: true,
         });
         // Only the latest run stays in sight: each one would otherwise leave its thread and
@@ -952,6 +960,7 @@ export class Hub {
         return id;
       },
       running: (id) => this.turns.has(id),
+      latestRelease: (projectId) => this.latestReleaseOf(projectId),
     });
     this.teams = new Teams({
       thread: (id) => this.store.getThread(id),
@@ -1029,6 +1038,8 @@ export class Hub {
       publishArtifact: (threadId, input) => this.publishArtifact(threadId, input),
       openPullRequest: (threadId, input, signal) =>
         this.openPullRequestForAgent(threadId, input, signal),
+      listIssues: (threadId, query) => this.listIssuesForAgent(threadId, query),
+      openIssue: (threadId, input, signal) => this.openIssueForAgent(threadId, input, signal),
     });
     store.recoverAfterRestart();
     // Messages the index does not have yet: all of them, the first time after an update.
@@ -7526,6 +7537,109 @@ export class Hub {
       next: result.prError
         ? `La branche est poussée, mais GitHub a refusé d'ouvrir la pull request : ${result.prError} Donne open_here à l'utilisateur pour qu'il l'ouvre lui-même.`
         : "La branche est poussée, mais MoonAgentic n'est pas connecté à GitHub : la pull request n'est pas ouverte. Dis à l'utilisateur de se connecter dans Connexions › GitHub puis de te le redemander, ou donne-lui open_here pour qu'il l'ouvre lui-même.",
+    };
+  }
+
+  /**
+   * The GitHub repository of a thread's project and the sign-in that reaches it, for its
+   * agent's `list_issues` and `open_issue`; what to tell the user when there is none.
+   */
+  private async issuesRepoOf(
+    threadId: string,
+  ): Promise<{ account: GithubAccount; repo: string; thread: Thread }> {
+    const thread = this.requireLiveThread(threadId);
+    if (this.isDiscussions(thread.projectId))
+      throw new Error("Une discussion hors projet n'a pas de dépôt GitHub.");
+    const project = this.store.getProject(thread.projectId);
+    if (!project) throw new Error("Projet introuvable.");
+    const repo = await this.githubRemoteFor(
+      project.id,
+      thread.workspace && existsSync(thread.workspace.path) ? thread.workspace.path : project.path,
+    );
+    if (!repo) {
+      throw new Error(
+        "Ce projet n'est pas relié à un dépôt GitHub : il n'y a pas d'issues. Dis-le à l'utilisateur.",
+      );
+    }
+    const account = githubAccount();
+    if (!account || !(await account.currentToken())) {
+      throw new Error(
+        "MoonAgentic n'est pas connecté à GitHub. Dis à l'utilisateur de se connecter dans Connexions › GitHub puis de te le redemander.",
+      );
+    }
+    return { account, repo, thread };
+  }
+
+  /**
+   * The latest release of a project's GitHub repository, for the tasks started on each new
+   * one; throws, in words for the user, when it cannot be known.
+   */
+  private async latestReleaseOf(projectId: string): Promise<ReleaseInfo | null> {
+    const project = this.store.getProject(projectId);
+    if (!project) throw new Error("Projet introuvable.");
+    const repo = await this.githubRemoteFor(project.id, project.path);
+    if (!repo)
+      throw new Error("Ce projet n'est pas relié à un dépôt GitHub : il n'a pas de release.");
+    const account = githubAccount();
+    if (!account || !(await account.currentToken())) {
+      throw new Error(
+        "MoonAgentic n'est pas connecté à GitHub : connecte-le dans Connexions › GitHub.",
+      );
+    }
+    return latestReleaseWith(account, repo);
+  }
+
+  /** `list_issues`: the open issues of the thread's project, read with the app's sign-in. */
+  private async listIssuesForAgent(threadId: string, query?: string): Promise<unknown> {
+    const { account, repo } = await this.issuesRepoOf(threadId);
+    const issues = await listOpenIssues(account, repo, query);
+    return {
+      repo,
+      ...(query ? { query } : {}),
+      open_issues: issues.map((i) => ({
+        number: i.number,
+        title: i.title,
+        ...(i.labels.length ? { labels: i.labels } : {}),
+        url: i.url,
+      })),
+      ...(issues.length === MAX_ISSUES ? { more: "Seules les 100 dernières sont lues." } : {}),
+    };
+  }
+
+  /**
+   * `open_issue`: an issue on the project's GitHub repository, opened with the app's own
+   * sign-in. Outside full access the user agrees first: the issue is public on a public
+   * repository, and a task that runs alone could otherwise fill the tracker.
+   */
+  private async openIssueForAgent(
+    threadId: string,
+    input: { title: string; body?: string; labels?: string[] },
+    signal?: AbortSignal,
+  ): Promise<unknown> {
+    const { account, repo, thread } = await this.issuesRepoOf(threadId);
+    const title = plainLabel(input.title);
+    if (!title) throw new Error("« title » est requis.");
+    if (thread.permissionMode !== "full") {
+      const agreed = await this.confirmWithUser(
+        threadId,
+        `Ouvrir l'issue « ${prTitle(title, 80)} » sur ${repo}`,
+        signal,
+      );
+      if (!agreed) throw new Error("L'utilisateur a refusé d'ouvrir cette issue.");
+    }
+    const from = `_Ouverte par MoonAgentic depuis le fil « ${prTitle(plainLabel(thread.title) || "sans titre", 80)} »._`;
+    const { issue, opened } = await openIssueWith(account, repo, {
+      title,
+      body: input.body?.trim() ? `${input.body.trim()}\n\n---\n${from}` : from,
+      ...(input.labels?.length ? { labels: input.labels } : {}),
+    });
+    return {
+      number: issue.number,
+      issue: issue.url,
+      opened,
+      next: opened
+        ? "L'issue est ouverte. Écris son adresse complète dans ta réponse."
+        : `Une issue ouverte a déjà ce titre (#${issue.number}) : aucune autre n'est ouverte. Écris son adresse dans ta réponse, et ajoute-y ce qui est nouveau seulement si l'utilisateur le demande.`,
     };
   }
 

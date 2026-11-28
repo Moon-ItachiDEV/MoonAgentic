@@ -7,6 +7,7 @@ export const REPEATS: { repeat: ScheduleRepeat; label: string }[] = [
   { repeat: "daily", label: "Tous les jours" },
   { repeat: "weekdays", label: "Du lundi au vendredi" },
   { repeat: "weekly", label: "Toutes les semaines" },
+  { repeat: "release", label: "À chaque release" },
 ];
 
 const pad = (n: number) => String(n).padStart(2, "0");
@@ -42,7 +43,9 @@ export function titleFromText(text: string): string {
  * task that is over; a task that repeats keeps its own time, paused or not.
  */
 export function firstMoment(schedule: Schedule | undefined, now: number): number {
-  return !schedule || (!schedule.enabled && schedule.repeat === "once")
+  return !schedule ||
+    (!schedule.enabled && schedule.repeat === "once") ||
+    schedule.repeat === "release"
     ? nextHour(now)
     : schedule.nextAt;
 }
@@ -56,7 +59,12 @@ export function timeChange(
   schedule: Pick<Schedule, "repeat" | "enabled">,
   edit: { timeChanged: boolean; repeat: Schedule["repeat"]; at: number },
 ): { at?: number; repeat?: Schedule["repeat"] } {
-  if (edit.timeChanged || (!schedule.enabled && schedule.repeat === "once"))
+  // A task started on each release has no time of its own: one leaving that gets the one shown.
+  if (
+    edit.timeChanged ||
+    (!schedule.enabled && schedule.repeat === "once") ||
+    (schedule.repeat === "release" && edit.repeat !== "release")
+  )
     return { at: edit.at, repeat: edit.repeat };
   return edit.repeat !== schedule.repeat ? { repeat: edit.repeat } : {};
 }
@@ -110,6 +118,8 @@ export function repeatLabel(schedule: Pick<Schedule, "repeat" | "nextAt" | "at">
       return `Du lundi au vendredi à ${hourOf(at)}`;
     case "weekly":
       return `Tous les ${new Date(at).toLocaleDateString("fr-FR", { weekday: "long" })}s à ${hourOf(at)}`;
+    case "release":
+      return "À chaque nouvelle release";
   }
 }
 
@@ -119,6 +129,8 @@ export function scheduleState(
   now: number,
 ): { tone: "on" | "off" | "done"; label: string } {
   if (schedule.enabled) {
+    // Its next time is only its next look at GitHub.
+    if (schedule.repeat === "release") return { tone: "on", label: "Attend la prochaine release" };
     return { tone: "on", label: `Prochain lancement ${momentLabel(schedule.nextAt, now)}` };
   }
   if (schedule.repeat === "once" && schedule.lastAt) {

@@ -52,6 +52,7 @@ import { mergePlan } from "./plan-steps.ts";
 import { coordinatorSettingsOf, isTeamPreset } from "./saved-shapes.ts";
 import { fold, isRecord, type Store } from "./store.ts";
 import { plainLabel } from "./labels.ts";
+import { MAX_ISSUE_LABELS } from "./issues.ts";
 import { workerModel } from "./worker-model.ts";
 import { LAST_WAKE, ThreadNews, WAKE_GUIDE } from "./thread-news.ts";
 
@@ -116,6 +117,7 @@ const WRITES = new Set([
   "save_memory",
   "publish_artifact",
   "open_pull_request",
+  "open_issue",
   "update_plan",
 ]);
 
@@ -256,6 +258,17 @@ export interface CoordinatorHost extends Pick<
   openPullRequest(
     threadId: string,
     input: { title: string; body?: string; message?: string },
+    signal?: AbortSignal,
+  ): Promise<unknown>;
+  /** The open issues of the GitHub repository of the thread's project; see `list_issues`. */
+  listIssues(threadId: string, query?: string): Promise<unknown>;
+  /**
+   * Opens an issue on the GitHub repository of the thread's project; see `open_issue`.
+   * Outside full access the user agrees first.
+   */
+  openIssue(
+    threadId: string,
+    input: { title: string; body?: string; labels?: string[] },
     signal?: AbortSignal,
   ): Promise<unknown>;
 }
@@ -808,6 +821,34 @@ export class Coordinators {
             title: need("title", 300),
             ...(body ? { body } : {}),
             ...(message ? { message } : {}),
+          },
+          signal,
+        );
+      }
+      case "list_issues":
+        return this.host.listIssues(caller.id, str("query", 200));
+      case "open_issue": {
+        const body = str("body", 60_000);
+        const raw = input.labels;
+        if (raw !== undefined && raw !== null && !Array.isArray(raw))
+          throw new Error("« labels » doit être une liste de textes.");
+        const labels = [
+          ...new Set(
+            (raw ?? []).map((label) => {
+              if (typeof label !== "string" || !label.trim() || label.length > 50)
+                throw new Error("Chaque étiquette est un texte d'au plus 50 caractères.");
+              return label.trim();
+            }),
+          ),
+        ];
+        if (labels.length > MAX_ISSUE_LABELS)
+          throw new Error(`« labels » a au plus ${MAX_ISSUE_LABELS} étiquettes.`);
+        return this.host.openIssue(
+          caller.id,
+          {
+            title: need("title", 256),
+            ...(body ? { body } : {}),
+            ...(labels.length ? { labels } : {}),
           },
           signal,
         );

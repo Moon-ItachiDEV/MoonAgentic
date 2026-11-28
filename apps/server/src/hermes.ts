@@ -978,7 +978,8 @@ export class Hermes {
         if (!(SCHEDULE_REPEATS as readonly string[]).includes(repeat)) {
           throw new Error(`« repeat » doit être l'un de : ${SCHEDULE_REPEATS.join(", ")}.`);
         }
-        const at = timeOf(need("when", 30), "when");
+        // A task started on each release has no time: its first look at GitHub comes at once.
+        const at = repeat === "release" ? Date.now() : timeOf(need("when", 30), "when");
         const schedule = this.host.addSchedule({
           projectId: project.id,
           ...(title ? { title } : {}),
@@ -990,7 +991,10 @@ export class Hermes {
         return {
           planned: schedule.title,
           project: project.name,
-          next: new Date(schedule.nextAt).toISOString(),
+          next:
+            repeat === "release"
+              ? "à chaque nouvelle release du dépôt GitHub du projet"
+              : new Date(schedule.nextAt).toISOString(),
           repeat,
         };
       }
