@@ -121,26 +121,13 @@ html[data-dev="desk"] .scr.wide .drawer .dtop {
   padding-top: 10px;
 }
 
-/* Large : ce que les onglets du bas offraient (sessions de code, nouveau projet) passe dans la barre latérale */
+/* Large : ce que les onglets du bas offraient (nouveau projet) passe dans la barre latérale */
 .scr:not(.wide) .wo {
   display: none !important;
 }
 .pj.add {
   color: var(--muted);
   font-weight: 400;
-}
-.rc .wi2 {
-  width: 22px;
-  margin-right: 12px;
-  display: grid;
-  place-items: center;
-  flex: none;
-}
-.rc .wi2 .ud {
-  width: 8px;
-  height: 8px;
-  border-radius: 4px;
-  background: var(--warn-dot);
 }
 .rc .nm {
   min-width: 0;

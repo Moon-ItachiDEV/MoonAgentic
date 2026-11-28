@@ -1,7 +1,12 @@
 import type { AgentSetting, ModelChoice } from "@moonagentic/protocol";
 
 /** The same level in the other language: the agent's French name for an English one, or back. */
-const SAME_LEVEL: RegExp[] = [/^(low|bas|faible)$/, /^(medium|moyen)$/, /^(high|haut|eleve)$/];
+const SAME_LEVEL: RegExp[] = [
+  /^(low|bas|faible)$/,
+  /^(medium|moyen)$/,
+  /^(high|haut|eleve)$/,
+  /^(xhigh|extrahigh)$/,
+];
 
 /** A level's name as compared: lower case, no accents, spaces, dashes or dots. */
 const plain = (text: string) =>
@@ -33,9 +38,10 @@ export function pickEffort(
   settings: AgentSetting[],
   asked: string,
   who: string,
+  known = settings.length > 0,
 ): { setting: AgentSetting; choice: ModelChoice } {
   const setting = settings.find((s) => s.kind === "effort");
-  if (!settings.length) {
+  if (!known) {
     throw new Error(
       `Les niveaux d'effort de ${who} ne sont pas encore connus : il doit avoir démarré une fois dans MoonAgentic. Dis-le à l'utilisateur sans ouvrir le fil.`,
     );

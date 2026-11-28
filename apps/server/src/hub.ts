@@ -221,6 +221,8 @@ const RESULT_FILES = 6;
 const WIDGET_QUOTA_WAIT_MS = 2500;
 /** How much of a thread's last answer its result carries. */
 const RESULT_LIMIT = 400;
+/** How much of a thread's last answer its result keeps whole, to read without leaving. */
+const REPORT_LIMIT = 30_000;
 
 const watch = (client: Client, threadId: string): void => {
   (client.openThreadIds ??= new Set()).add(threadId);
@@ -462,12 +464,57 @@ export function summaryOf(reply: string, limit = SUMMARY_LIMIT): string {
   return flat.length > limit ? `${flat.slice(0, limit - 1).trimEnd()}…` : flat;
 }
 
+/**
+ * What a reply says in plain sentences, before its first table, list or block of code: the
+ * rest is the report, which reads well only drawn as it was written. Titles and labels alone
+ * on their line (« **Fait** ») say what a part is about, not the result, and are left out.
+ * A reply that is only a list gives its first item.
+ */
+function proseOf(reply: string): string {
+  const blocks = reply
+    .replace(/```[\s\S]*?(```|$)/g, "\n\n")
+    .split(/\n\s*\n/)
+    .map((block) =>
+      block
+        .split("\n")
+        .filter(
+          (line) =>
+            !/^\s{0,3}#{1,6}\s/.test(line) &&
+            !/^\s*\|/.test(line) &&
+            !/^\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$/.test(line) &&
+            !/^\s*(\*\*|__)[^*_]+(\*\*|__)\s*:?\s*$/.test(line),
+        )
+        .join("\n")
+        .trim(),
+    )
+    .filter(Boolean);
+  const item = /^\s*(?:[-*+]|\d+[.)])\s+/;
+  const prose: string[] = [];
+  for (const block of blocks) {
+    if (item.test(block)) {
+      if (!prose.length) prose.push(block.split("\n")[0]!.replace(item, ""));
+      break;
+    }
+    prose.push(block);
+  }
+  return prose.join("\n\n");
+}
+
 /** A reply's first sentences, as one short line: a thread's result read at a glance. */
 export function leadOf(reply: string, sentences = 2, limit = SUMMARY_LIMIT): string {
-  // Titles say what a part is about, not the result.
-  const flat = summaryOf(reply.replace(/^\s{0,3}#{1,6}\s.*$/gm, ""), Number.MAX_SAFE_INTEGER);
+  const flat = summaryOf(proseOf(reply), Number.MAX_SAFE_INTEGER);
   const parts = flat.split(/(?<=[.!?…])\s+(?=[A-ZÀ-ÖØ-Þ«"(0-9])/);
   return summaryOf(parts.slice(0, sentences).join(" "), limit);
+}
+
+/**
+ * What a finished thread's result says first: its first sentences, or, when its answer is
+ * only a table, code or titles, that the report holds it all, so the result is still told.
+ */
+export function resultLead(reply: string): string {
+  return (
+    leadOf(reply, 2, RESULT_LIMIT) || (reply.trim() ? "Terminé : tout est dans le rapport." : "")
+  );
 }
 
 const settingValues = (settings: AgentSetting[]) =>
@@ -603,6 +650,8 @@ export class Hub {
   private readonly prFixing = new Set<string>();
   /** Expected head SHA reported by GitHub when a thread takes over an existing pull request. */
   private readonly takenPrHeads = new Map<string, string>();
+  /** Archived threads currently restoring their workspace to come back out of the archive. */
+  private readonly unarchiving = new Set<string>();
   private readonly pendingForms = new Map<
     string,
     { form: FormQuestions; answer: (r: acp.CreateElicitationResponse) => void }
@@ -2416,7 +2465,7 @@ export class Hub {
         return;
       }
       case "skills.runInput":
-        this.skillRuns.input(message.runId, message.text);
+        this.skillRuns.input(message.runId, message.text, message.end);
         return;
       case "skills.runStop":
         this.skillRuns.stop(message.runId);
@@ -2780,7 +2829,7 @@ export class Hub {
       status: "idle",
       permissionMode: input.permissionMode,
       ...(input.model ? { model: input.model } : {}),
-      ...(input.settings ? { settings: input.settings } : {}),
+      ...(input.settings ? { settings: input.settings, settingsApplied: false } : {}),
       ...(workspace ? { workspace } : {}),
       ...(taken ? { pr: threadPullRequest(taken) } : {}),
       ...(input.openedBy ? { openedBy: input.openedBy } : {}),
@@ -3724,7 +3773,7 @@ export class Hub {
     if (asked?.kind !== "user" || asked.from !== "coordinator") return;
     // Its conclusion: what it said last, after its tools, not how it set out.
     const last = turn.findLast((i) => i.kind === "agent" || i.kind === "user");
-    const summary = last?.kind === "agent" ? leadOf(last.text, 2, RESULT_LIMIT) : "";
+    const summary = last?.kind === "agent" ? resultLead(last.text) : "";
     if (!summary) return;
     const changed = await this.review(threadId).catch(() => undefined);
     // Meanwhile the thread may have started again, or gone with its coordinator, or its
@@ -3741,6 +3790,10 @@ export class Hub {
       threadId,
       title: thread.title,
       summary,
+      // The whole answer when it says more than its first sentences: a table, a list.
+      ...(last?.kind === "agent" && summaryOf(last.text, REPORT_LIMIT) !== summary
+        ? { report: last.text.trim().slice(0, REPORT_LIMIT) }
+        : {}),
       files: files.slice(0, RESULT_FILES),
       ...(more ? { moreFiles: more } : {}),
       at: Date.now(),
@@ -3851,13 +3904,20 @@ export class Hub {
           session = undefined;
         } else {
           // A new model can bring other effort levels, for the picker too.
-          this.catalog.learn(thread.agentId, session.model, session.settings, false);
+          this.catalog.learn(thread.agentId, session.model, session.settings, false, true);
         }
       }
       const settings = session && settingValues(session.settings);
+      const savedSettings = this.requireThread(threadId).settings;
       this.updateThread(threadId, {
         model: session?.model?.current ?? model,
-        ...(settings ? { settings } : {}),
+        ...(session
+          ? settings
+            ? { settings, settingsApplied: true }
+            : { settings: undefined, settingsApplied: undefined }
+          : savedSettings && Object.keys(savedSettings).length > 0
+            ? { settingsApplied: false }
+            : {}),
       });
     });
   }
@@ -3906,11 +3966,12 @@ export class Hub {
         }
       }
       // One change can move others, so a running agent's own values win.
-      const settings = (session && settingValues(session.settings)) ?? {
+      const confirmed = session && settingValues(session.settings);
+      const settings = confirmed ?? {
         ...this.requireThread(threadId).settings,
         [settingId]: value,
       };
-      this.updateThread(threadId, { settings });
+      this.updateThread(threadId, { settings, settingsApplied: Boolean(confirmed) });
     });
   }
 
@@ -4189,7 +4250,7 @@ export class Hub {
       .listThreads()
       .find(
         (t) =>
-          !t.archived &&
+          (!t.archived || this.unarchiving.has(t.id)) &&
           t.id !== except &&
           t.workspace?.branch === branch &&
           (t.projectId === projectId || (!!repo && repoOf(t.projectId) === repo)),
@@ -4624,6 +4685,7 @@ export class Hub {
               agentId: handoff.from,
               model: undefined,
               settings: undefined,
+              settingsApplied: undefined,
               canCompact: undefined,
               commands: undefined,
             }
@@ -4694,21 +4756,29 @@ export class Hub {
   private async setOneArchived(threadId: string, archived: boolean): Promise<void> {
     const thread = this.requireThread(threadId);
     if (!!thread.archived === archived) return;
-    // Another thread took the pull request over while this one was in the archive.
-    const taken = thread.workspace?.pullRequest;
-    if (!archived && taken) {
-      this.noThreadOn(
-        thread.projectId,
-        { number: taken, branch: thread.workspace!.branch },
-        threadId,
-      );
-    }
     const project = this.store.getProject(thread.projectId);
     await this.exclusive(threadId, "Attends que le fil soit rangé.", async () => {
       if (!archived) {
-        // Its folder comes back first: if that fails, the thread stays in the archive as it was.
-        if (thread.workspace?.base && project) await this.prepareWorkspace(threadId, project);
-        this.updateThread(threadId, { archived: false });
+        const live = this.requireThread(threadId);
+        if (!live.archived) return;
+        // Another thread took the pull request over while this one was in the archive, or is
+        // concurrently unarchiving it right now (even if this thread originated the branch).
+        const branch = live.workspace?.branch;
+        if (branch) {
+          const on = this.threadOnPullRequest(live.projectId, branch, threadId);
+          const prNumber = live.workspace?.pullRequest ?? on?.workspace?.pullRequest;
+          if (prNumber) {
+            this.noThreadOn(live.projectId, { number: prNumber, branch }, threadId);
+          }
+        }
+        this.unarchiving.add(threadId);
+        try {
+          // Its folder comes back first: if that fails, the thread stays in the archive as it was.
+          if (live.workspace?.base && project) await this.prepareWorkspace(threadId, project);
+          this.updateThread(threadId, { archived: false });
+        } finally {
+          this.unarchiving.delete(threadId);
+        }
         return;
       }
       await this.releaseFolder(threadId);
@@ -4881,6 +4951,7 @@ export class Hub {
         agentId,
         model: undefined,
         settings: undefined,
+        settingsApplied: undefined,
         usage: undefined,
         canCompact: undefined,
         commands: undefined,
@@ -6284,12 +6355,17 @@ export class Hub {
           this.wrote(() => {
             this.catalog.learn(thread.agentId, model, settings, false);
             const current = this.store.getThread(thread.id);
-            if (model && model.current !== current?.model) {
+            if (!current) return;
+            if (model && model.current !== current.model) {
               this.updateThread(thread.id, { model: model.current });
             }
             const values = settingValues(settings);
-            if (values && JSON.stringify(values) !== JSON.stringify(current?.settings)) {
-              this.updateThread(thread.id, { settings: values });
+            if (
+              values &&
+              (JSON.stringify(values) !== JSON.stringify(current.settings) ||
+                current.settingsApplied !== true)
+            ) {
+              this.updateThread(thread.id, { settings: values, settingsApplied: true });
             }
           });
         },
@@ -6350,7 +6426,7 @@ export class Hub {
         const offered = !!wanted && model.choices.some((c) => c.id === wanted);
         if (wanted && wanted !== model.current && offered) {
           await session.setModel(wanted);
-          this.catalog.learn(thread.agentId, session.model, session.settings, false);
+          this.catalog.learn(thread.agentId, session.model, session.settings, false, true);
         }
         this.updateThread(thread.id, { model: session.model?.current ?? model.current });
         // A thread a coordinator opened: the model its agent really started on, for the log.
@@ -6395,7 +6471,13 @@ export class Hub {
       }
     }
     const values = settingValues(session.settings);
-    if (values) this.updateThread(threadId, { settings: values });
+    if (values) {
+      this.updateThread(threadId, { settings: values, settingsApplied: true });
+    } else if (thread?.settings && Object.keys(thread.settings).length > 0) {
+      // The session reported no settings on this start (e.g. session/load omitted configOptions):
+      // keep the saved values, but report honestly that they were not confirmed live.
+      this.updateThread(threadId, { settingsApplied: false });
+    }
   }
 
   private applyUpdate(threadId: string, update: acp.SessionUpdate): void {

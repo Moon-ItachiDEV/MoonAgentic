@@ -94,6 +94,12 @@ export function Pop(props: {
   title: string;
   /** Wider, for a command's output. */
   wide?: boolean;
+  /** Its width on wide screens, when neither the default nor `wide` fits what it shows. */
+  width?: number;
+  /** Hung from the start of its button rather than its end. */
+  start?: boolean;
+  /** Added to its class, for what it shows. */
+  className?: string;
   /** A press outside and Escape leave it open (a command running). */
   locked?: boolean;
   children: ReactNode;
@@ -113,7 +119,7 @@ export function Pop(props: {
       const W = innerWidth;
       const H = innerHeight;
       const phone = W < PHONE;
-      const w = phone ? W - 24 : props.wide ? 420 : 360;
+      const w = phone ? W - 24 : Math.min(W - 24, props.width ?? (props.wide ? 420 : 360));
       const h = el.offsetHeight;
       const a = props.anchor?.isConnected ? props.anchor.getBoundingClientRect() : null;
       if (!a || !a.width) {
@@ -121,7 +127,7 @@ export function Pop(props: {
         return;
       }
       const top = phone ? 54 : 12;
-      let x = phone ? 12 : a.width > w ? a.left : a.right - w;
+      let x = phone ? 12 : a.width > w || props.start ? a.left : a.right - w;
       x = Math.max(12, Math.min(x, W - w - 12));
       let y = a.bottom + 6;
       let up = false;
@@ -151,7 +157,7 @@ export function Pop(props: {
       removeEventListener("resize", paint);
       document.removeEventListener("scroll", scrolled, true);
     };
-  }, [shown, props.anchor, props.wide]);
+  }, [shown, props.anchor, props.wide, props.width, props.start]);
 
   if (!shown) return null;
   const style = place
@@ -161,11 +167,14 @@ export function Pop(props: {
         width: place.w,
         "--ox": `${place.ox}px`,
       } as CSSProperties)
-    : ({ visibility: "hidden", width: props.wide ? 420 : 360 } as CSSProperties);
+    : ({
+        visibility: "hidden",
+        width: props.width ?? (props.wide ? 420 : 360),
+      } as CSSProperties);
   return createPortal(
     <div
       ref={box}
-      className={`skpop${props.open && place ? " on" : ""}${props.open ? "" : " out"}${place?.up ? " up" : ""}`}
+      className={`skpop${props.className ? ` ${props.className}` : ""}${props.open && place ? " on" : ""}${props.open ? "" : " out"}${place?.up ? " up" : ""}`}
       role="dialog"
       aria-label={props.title}
       style={style}

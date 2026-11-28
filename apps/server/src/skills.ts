@@ -35,6 +35,7 @@ import {
 import { frontMatter, hermesSkillsDir } from "./files.ts";
 import { shallowClone } from "./github.ts";
 import { agentEnv } from "./session.ts";
+import { plainLabel } from "./labels.ts";
 import { killTree } from "./spawn.ts";
 
 /** A refusal worth showing as it is. */
@@ -619,6 +620,8 @@ const RUN_TIMEOUT_MS = 15 * 60_000;
 interface Run {
   child: ChildProcess;
   timer: ReturnType<typeof setTimeout>;
+  /** « Arrêter » was pressed. */
+  stopped?: boolean;
 }
 
 /**
@@ -649,6 +652,8 @@ export class SkillRuns {
     if (!existsSync(place.base)) throw new SkillError(`Le dossier ${place.base} n'existe plus.`);
     const before = snapshot(place);
     const { file, args, verbatim } = this.shell(command);
+    const label = plainLabel(command);
+    console.log(`Skills : « ${label} » lancée dans ${place.base}`);
     const child = spawn(file, args, {
       cwd: place.base,
       env: { ...agentEnv(), NO_COLOR: "1", FORCE_COLOR: "0", npm_config_color: "false" },
@@ -680,25 +685,50 @@ export class SkillRuns {
     }, RUN_TIMEOUT_MS);
     child.on("close", (code) => {
       clearTimeout(timer);
+      const stopped = this.runs.get(runId)?.stopped === true;
       this.runs.delete(runId);
       const after = snapshot(place);
       const added = [...after.skills].filter((s) => !before.skills.has(s));
       const changed = WATCHED.filter((f) => before.files.get(f) !== after.files.get(f));
       if (added.length) onAdded(added);
-      this.emit(runId, { ended: { code, added, changed, ...(error ? { error } : {}) } });
+      console.log(
+        `Skills : « ${label} » ${stopped ? "arrêtée depuis l'app" : error ? `en échec (${error})` : `terminée, code ${code ?? "aucun"}`}` +
+          ` · ${added.length ? `ajoutée${added.length > 1 ? "s" : ""} : ${added.join(", ")}` : "aucune skill ajoutée"}`,
+      );
+      this.emit(runId, {
+        ended: {
+          code,
+          added,
+          changed,
+          ...(error ? { error } : {}),
+          ...(stopped ? { stopped } : {}),
+        },
+      });
     });
     this.runs.set(runId, { child, timer });
   }
 
-  input(runId: string, text: string): void {
+  /**
+   * Answers the command. With `end`, its input is closed after the answer: a script that waits
+   * for the end of its input before reading it (Impeccable does, outside a terminal) goes on,
+   * and one asking more questions takes its defaults.
+   */
+  input(runId: string, text: string, end = false): void {
     const run = this.runs.get(runId);
     if (!run) throw new SkillError("La commande est déjà terminée.");
-    run.child.stdin?.write(`${text}\n`);
+    // An empty answer is Enter on a question's default: sent, unless the input closes.
+    if (text || !end) run.child.stdin?.write(`${text}\n`);
+    if (end) {
+      run.child.stdin?.end();
+      console.log("Skills : entrée de la commande fermée, elle prend ses choix par défaut.");
+    }
   }
 
   stop(runId: string): void {
     const run = this.runs.get(runId);
-    if (run) void killTree(run.child, "SIGTERM");
+    if (!run) return;
+    run.stopped = true;
+    void killTree(run.child, "SIGTERM");
   }
 
   stopAll(): void {
