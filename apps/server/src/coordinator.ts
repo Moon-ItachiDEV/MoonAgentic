@@ -1001,7 +1001,7 @@ export class Coordinators {
         console.log(
           openedLine({
             threadId: id,
-            coordinator: `${coordinator.agentId} · ${coordinator.model ?? "modèle par défaut"}`,
+            coordinator: `le coordinateur ${coordinator.id} (${coordinator.agentId} · ${coordinator.model ?? "modèle par défaut"})`,
             kind,
             agentId,
             agentFrom: asked

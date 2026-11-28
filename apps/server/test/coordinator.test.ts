@@ -495,7 +495,7 @@ describe("a project's coordinator", () => {
   });
 
   it("never hands a thread to an orchestrator, even one asked by name or last run", async () => {
-    const { store, tokens, post, say, hold } = await coordinated();
+    const { store, tokens, post, say, hold, coordinatorId } = await coordinated();
     const logged: string[] = [];
     const spy = vi.spyOn(console, "log").mockImplementation((line: unknown) => {
       logged.push(String(line));
@@ -527,7 +527,7 @@ describe("a project's coordinator", () => {
     expect(named.result.opened.agent_name).toBe("Démo précis");
     // The day's log says where the agent and the model came from.
     expect(logged.join("\n")).toContain(
-      `[coordinateur] fil ${named.result.opened.id} ouvert par demo · `,
+      `[coordinateur] fil ${named.result.opened.id} ouvert par le coordinateur ${coordinatorId} (demo · `,
     );
     expect(logged.join("\n")).toContain(
       "agent demo-2 (demandé par le coordinateur) · modèle precis (demandé par le coordinateur : « Orchestrator (Démo précis) » ; orchestrateur « orch-x » remplacé)",
