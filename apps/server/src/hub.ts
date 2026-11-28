@@ -26,7 +26,7 @@ import { Hermes, type WebhookSend } from "./hermes.ts";
 import { HermesCli, type HermesRunner, hermesRunner } from "./hermes-cli.ts";
 import { ThreadClock, type WidgetData, widgetData } from "./widget.ts";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, statSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -2537,7 +2537,8 @@ export class Hub {
               (r.name.toLowerCase() === message.name.toLowerCase() &&
                 r.projectId === message.projectId),
           );
-        // Each repository cloned anew once, whatever how many of its skills are checked.
+        // Each repository cloned anew once, whatever how many of its skills are checked, apart
+        // from the clones kept for installs: one running now keeps reading its own.
         const fresh = new Map<string, Promise<string>>();
         const heads = new Map<string, Promise<string | undefined>>();
         const keyOf = (repo: string, ref?: string) => `${repo.toLowerCase()}@${ref ?? ""}`;
@@ -2552,26 +2553,42 @@ export class Hub {
             const key = keyOf(repo, ref);
             let clone = fresh.get(key);
             if (!clone) {
-              this.skillRepos.forget(repo, ref);
-              clone = this.skillRepos.get(repo, ref);
+              clone = this.skillRepos.fresh(repo, ref);
               fresh.set(key, clone);
             }
             return clone;
           },
         };
         const failed: string[] = [];
-        // One after the other: a few repositories, each read once.
-        for (const record of wanted) {
-          try {
-            const place = this.skillPlace(record.projectId);
-            const installed = scanSkills(place).find(
-              (s) => s.name.toLowerCase() === record.name.toLowerCase(),
-            );
-            if (!installed) continue;
-            this.skillRecords.set(await checkUpdate(record, from, installed.copies[0]?.dir));
-          } catch (error) {
-            failed.push(
-              `${record.name} : ${error instanceof Error ? error.message : String(error)}`,
+        try {
+          // One after the other: a few repositories, each read once.
+          for (const record of wanted) {
+            try {
+              const place = this.skillPlace(record.projectId);
+              const installed = scanSkills(place).find(
+                (s) => s.name.toLowerCase() === record.name.toLowerCase(),
+              );
+              if (!installed) continue;
+              const checked = await checkUpdate(record, from, installed.copies[0]?.dir);
+              // Removed, moved or updated meanwhile: what was read is about another install.
+              const now = this.skillRecords.get(record.name, record.projectId);
+              if (now?.installedAt !== record.installedAt) continue;
+              this.skillRecords.set({
+                ...now,
+                source: checked.source,
+                ...(checked.latest ? { latest: checked.latest } : {}),
+              });
+            } catch (error) {
+              failed.push(
+                `${record.name} : ${error instanceof Error ? error.message : String(error)}`,
+              );
+            }
+          }
+        } finally {
+          for (const clone of fresh.values()) {
+            void clone.then(
+              (dir) => rmSync(path.dirname(dir), { recursive: true, force: true }),
+              () => {},
             );
           }
         }

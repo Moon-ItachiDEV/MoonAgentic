@@ -117,6 +117,7 @@ describe("skills.checkUpdates", () => {
     mkdirSync(path.join(dir, ".home"));
     const store = new Store(path.join(dir, "state.sqlite"));
     let clones = 0;
+    let meanwhile: (() => Promise<unknown>) | undefined;
     const hub = new Hub(store, new Agents({ demo: true }), {
       worktreesDir: path.join(dir, ".worktrees"),
       homeDir: path.join(dir, ".home"),
@@ -127,7 +128,10 @@ describe("skills.checkUpdates", () => {
         mkdirSync(path.dirname(dest), { recursive: true });
         execFileSync("git", ["clone", "-q", "--", r.dir, dest]);
       },
-      skillsRemoteCommit: async () => r.git("rev-parse", "HEAD"),
+      skillsRemoteCommit: async () => {
+        await meanwhile?.();
+        return r.git("rev-parse", "HEAD");
+      },
     });
     cleanups.push(async () => {
       await hub.close();
@@ -183,5 +187,16 @@ describe("skills.checkUpdates", () => {
     expect(updated?.source).toMatchObject({ commit: v2 });
     expect(updated?.latest).toBeUndefined();
     expect(updated?.description).toBe("v2");
+
+    // Removed while GitHub was asked: the check writes nothing back for it.
+    meanwhile = async () => {
+      meanwhile = undefined;
+      await ask({ type: "skills.remove", name: "pdf" });
+    };
+    r.write({ "skills/pdf/SKILL.md": skillMd("pdf", "v3") });
+    after = await ask({ type: "skills.checkUpdates" });
+    expect(pdf(after)).toBeUndefined();
+    const docxNow = after.find((s) => s.name === "docx");
+    expect(docxNow?.latest?.changed).toBe(true);
   });
 });

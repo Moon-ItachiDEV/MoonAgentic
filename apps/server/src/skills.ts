@@ -480,6 +480,22 @@ export class RepoCache {
     }
   }
 
+  /**
+   * A clone made now and kept by no one: for reading what GitHub holds today while installs
+   * go on with theirs. Its caller removes the folder above it once done.
+   */
+  async fresh(repo: string, ref?: string): Promise<string> {
+    const parent = mkdtempSync(path.join(os.tmpdir(), "moonagentic-skills-"));
+    const dir = path.join(parent, "repo");
+    try {
+      await this.clone(`https://github.com/${repo}.git`, dir, ref);
+    } catch (error) {
+      rmSync(parent, { recursive: true, force: true });
+      throw error;
+    }
+    return dir;
+  }
+
   /** Drops the clone kept for a repository, so the next read clones it anew. */
   forget(repo: string, ref?: string): void {
     const key = `${repo.toLowerCase()}@${ref ?? ""}`;
