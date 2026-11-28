@@ -305,15 +305,17 @@ describe("commands that install skills", () => {
         place,
         () => {},
       );
-      // An answer alone leaves it waiting; the end of the input lets it go on.
+      // An answer alone leaves it waiting; the end of the input lets it go on. Enter alone
+      // (an empty answer) is sent too, for a question's default.
       setTimeout(() => runs.input("r3", "1"), 100);
+      setTimeout(() => runs.input("r3", ""), 200);
       setTimeout(() => {
         expect(parts.join("")).not.toContain("answers:");
         runs.input("r3", "", true);
       }, 600);
     });
     expect((await ended).code).toBe(0);
-    expect(parts.join("")).toContain('answers:"1\\n"');
+    expect(parts.join("")).toContain('answers:"1\\n\\n"');
   });
 
   it("stops a command", async () => {
