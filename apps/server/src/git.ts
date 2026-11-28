@@ -1090,7 +1090,14 @@ export async function ship(
   const auth = await githubGitAuth();
   await git(
     dir,
-    [...auth.args, "push", "-u", remote, options.branch],
+    // Named in full: a tag of the same name would make git refuse the push as ambiguous.
+    [
+      ...auth.args,
+      "push",
+      "-u",
+      remote,
+      `refs/heads/${options.branch}:refs/heads/${options.branch}`,
+    ],
     auth.env,
     NETWORK_TIMEOUT_MS,
   );
@@ -1526,7 +1533,16 @@ export async function syncTarget(
     "--symbolic-full-name",
     `${baseBranch}@{upstream}`,
   ]);
-  const remoteRef = upstream.code === 0 ? upstream.stdout.trim() : "";
+  let remoteRef = upstream.code === 0 ? upstream.stdout.trim() : "";
+  // A base that has no branch here, as a pull request taken over may target (release/v2):
+  // the main remote's copy of it.
+  const hasLocal =
+    (await gitCode(dir, ["rev-parse", "-q", "--verify", `refs/heads/${baseBranch}^{commit}`]))
+      .code === 0;
+  if (!remoteRef && !hasLocal && safeBranch(baseBranch)) {
+    const remote = await mainRemote(dir).catch(() => undefined);
+    if (remote) remoteRef = `${remote}/${baseBranch}`;
+  }
   const slash = remoteRef.indexOf("/");
   if (slash <= 0) return baseBranch;
   const remote = remoteRef.slice(0, slash);
@@ -1560,6 +1576,7 @@ export async function syncTarget(
   if ((await gitCode(dir, ["rev-parse", "-q", "--verify", `${remoteRef}^{commit}`])).code !== 0) {
     return baseBranch;
   }
+  if (!hasLocal) return remoteRef;
   // The remote's copy when it is ahead, unless the local branch has commits it does not.
   const [local, remoteHead] = await Promise.all(
     [baseBranch, remoteRef].map(async (ref) =>
@@ -1716,7 +1733,7 @@ export async function changedPaths(dir: string, base: string): Promise<string[]>
 }
 
 /** A branch name GitHub gave, kept only when git could read it as nothing else. */
-const safeBranch = (name: string) =>
+export const safeBranch = (name: string) =>
   /^[A-Za-z0-9._/-]{1,200}$/.test(name) && !name.startsWith("-") && !name.includes("..")
     ? name
     : undefined;
@@ -1770,4 +1787,219 @@ export async function fetchPullRequest(
     if (found.code === 0 && found.stdout.trim()) return { head, mergeBase: found.stdout.trim() };
   }
   throw new Error(`Je ne trouve pas la branche ${branch ?? "de base"} de la PR #${number}.`);
+}
+
+/** The remote a repository fetches from and pushes to: `origin`, else its only one. */
+async function mainRemote(dir: string): Promise<string | undefined> {
+  const remotes = (await git(dir, ["remote"]))
+    .split(/\r?\n/)
+    .map((r) => r.trim())
+    .filter(Boolean);
+  return remotes.includes("origin") ? "origin" : remotes[0];
+}
+
+/** Brings these branches of the remote under `refs/remotes/<remote>/`; says whether it could. */
+async function fetchBranches(
+  dir: string,
+  remote: string,
+  branches: string[],
+  timeout: number,
+): Promise<boolean> {
+  const auth = await githubGitAuth().catch(() => ({ args: [] as string[], env: {} }));
+  return git(
+    dir,
+    [
+      ...auth.args,
+      "fetch",
+      "-q",
+      "--no-tags",
+      remote,
+      ...branches.map((b) => `+refs/heads/${b}:refs/remotes/${remote}/${b}`),
+    ],
+    auth.env,
+    timeout,
+  ).then(
+    () => true,
+    () => false,
+  );
+}
+
+/** Where `branch` leaves `base`, from the remote's copy of `base` or else the local one. */
+async function startOnBase(
+  dir: string,
+  remote: string | undefined,
+  base: string | undefined,
+  branch: string,
+): Promise<string | undefined> {
+  const candidates = [
+    ...(base && remote ? [`refs/remotes/${remote}/${base}`] : []),
+    ...(base ? [`refs/heads/${base}`] : []),
+  ];
+  for (const candidate of candidates) {
+    const found = await gitCode(dir, ["merge-base", candidate, branch]);
+    if (found.code === 0 && found.stdout.trim()) return found.stdout.trim();
+  }
+  return undefined;
+}
+
+/**
+ * Whether `branch` is the repository's default branch on its main remote (or `main`/`master`
+ * when the remote's `HEAD` is unknown): a thread must never take it over to push to it directly.
+ */
+export async function isRepoDefaultBranch(dir: string, branch: string): Promise<boolean> {
+  const remote = await mainRemote(dir).catch(() => undefined);
+  if (!remote) return branch === "main" || branch === "master";
+  return isDefaultBranch(dir, branch, `${remote}/${branch}`);
+}
+
+/**
+ * Readies `branch`, the branch of pull request #`number` that someone else opened, for a thread
+ * to work on: brought from the remote, its local branch made at the pull request's last commit
+ * or moved up to it when behind. A local branch with commits of its own is never moved back:
+ * they are someone's work, while a diverged local branch is refused clearly. Says where the
+ * pull request's changes start, from its base branch.
+ */
+export async function takeOverBranch(
+  dir: string,
+  options: { branch: string; base: string; number: number; head?: string | undefined },
+): Promise<{ base: string }> {
+  const { number } = options;
+  const branch = safeBranch(options.branch);
+  if (!branch) {
+    throw new Error(
+      `La branche « ${options.branch} » de la PR #${number} a un nom que MoonAgentic ne prend pas.`,
+    );
+  }
+  const base = safeBranch(options.base);
+  if (base && branch === base) {
+    throw new Error(
+      `La PR #${number} a la même branche source et cible (${branch}) : impossible de la reprendre.`,
+    );
+  }
+  const remote = await mainRemote(dir);
+  if (!remote) throw new Error("Ce dépôt n'a pas de remote d'où prendre la branche de la PR.");
+  if (await isDefaultBranch(dir, branch, `${remote}/${branch}`)) {
+    throw new Error(
+      `La PR #${number} part de la branche par défaut (${branch}) : MoonAgentic ne pousse pas directement dessus.`,
+    );
+  }
+  const head = options.head && /^[0-9a-f]{40,64}$/i.test(options.head) ? options.head : undefined;
+  const toFetch = [...new Set([branch, ...(base ? [base] : [])])];
+  const fetched = await fetchBranches(dir, remote, toFetch, NETWORK_TIMEOUT_MS);
+  const tracking = `refs/remotes/${remote}/${branch}`;
+  const commitOf = async (ref: string) => {
+    const found = await gitCode(dir, ["rev-parse", "-q", "--verify", `${ref}^{commit}`]);
+    return found.code === 0 ? found.stdout.trim() : undefined;
+  };
+  await oneAtATime(dir, async () => {
+    // Prune deleted worktrees first so stale entries never permanently block taking over the PR.
+    await git(dir, ["worktree", "prune"]).catch(() => undefined);
+    const [tip, local] = await Promise.all([commitOf(tracking), commitOf(`refs/heads/${branch}`)]);
+    if (!fetched) {
+      // Without a successful fetch, only proceed when the exact commit GitHub reported is already
+      // present locally (or an ancestor of unpushed local commits) so stale history is never used.
+      const hasHead =
+        !!head &&
+        (tip === head ||
+          local === head ||
+          (!!local &&
+            (await gitCode(dir, ["merge-base", "--is-ancestor", head, local])).code === 0));
+      if (!hasHead) {
+        throw new Error(
+          `Je n'ai pas pu récupérer la branche ${branch} de la PR #${number} : vérifie l'accès au dépôt sur GitHub.`,
+        );
+      }
+    }
+    if (!tip && !local) {
+      throw new Error(
+        `Je n'ai pas pu récupérer la branche ${branch} de la PR #${number} : vérifie l'accès au dépôt sur GitHub.`,
+      );
+    }
+    if ((await checkedOutBranches(dir)).has(branch)) {
+      throw new Error(
+        `La branche ${branch} de la PR #${number} est déjà ouverte dans une autre copie de travail de ce dépôt (le dossier du projet, peut-être) : change de branche là-bas, puis réessaie.`,
+      );
+    }
+    // Only trust `tip` as the PR's current commit when the fetch succeeded or it matches `head`.
+    const remoteTip = fetched ? tip : head && tip === head ? tip : undefined;
+    if (!local) {
+      await git(dir, ["branch", "--no-track", "--", branch, remoteTip!]);
+    } else if (remoteTip && remoteTip !== local) {
+      if ((await gitCode(dir, ["merge-base", "--is-ancestor", local, remoteTip])).code === 0) {
+        // Only forward, and only from where it was just seen.
+        await git(dir, ["update-ref", `refs/heads/${branch}`, remoteTip, local]);
+      } else if (
+        (await gitCode(dir, ["merge-base", "--is-ancestor", remoteTip, local])).code !== 0
+      ) {
+        // Diverged local branch vs GitHub PR (rebase, force-push, or competing commits): refuse
+        // rather than silently starting from stale commits that cannot be pushed.
+        throw new Error(
+          `La branche locale ${branch} a divergé de la PR #${number} sur GitHub : réconcilie-la ou supprime ta copie locale avant de reprendre la PR.`,
+        );
+      }
+      // Otherwise remoteTip is an ancestor of local: keep the local branch's unpushed commits.
+    }
+    // A plain `git pull` or `git push` the agent runs itself goes to the same branch.
+    if (tip) {
+      await gitCode(dir, ["branch", `--set-upstream-to=${remote}/${branch}`, "--", branch]);
+    }
+  });
+  const start = await startOnBase(dir, remote, base, `refs/heads/${branch}`);
+  if (!start) {
+    throw new Error(`Je ne trouve pas la branche ${base ?? "de base"} de la PR #${number}.`);
+  }
+  return { base: start };
+}
+
+/**
+ * Brings a thread's folder up to its pull request's branch on the remote, when others pushed
+ * to it meanwhile: only forward, only when the folder is on that branch with nothing left
+ * uncommitted, and only while `may` still allows it inside the repository lock. Says where the
+ * pull request's changes start now, or undefined when nothing moved. Never fails: a folder it
+ * cannot bring up is left as it is.
+ */
+export async function catchUpBranch(
+  dir: string,
+  options: {
+    branch: string;
+    base?: string | undefined;
+    /** Repository folder to serialize branch/worktree mutations with; defaults to `dir`. */
+    repoDir?: string | undefined;
+    /** Re-checked inside the repository lock right before moving HEAD. */
+    may?: (() => boolean) | undefined;
+  },
+): Promise<string | undefined> {
+  try {
+    const may = options.may ?? (() => true);
+    if (!may()) return undefined;
+    const branch = safeBranch(options.branch);
+    const remote = await mainRemote(dir);
+    if (!branch || !remote || !may()) return undefined;
+    const base = options.base ? safeBranch(options.base) : undefined;
+    const toFetch = [...new Set([branch, ...(base ? [base] : [])])];
+    const fetched = await fetchBranches(dir, remote, toFetch, START_FETCH_TIMEOUT_MS);
+    if (!fetched || !may()) return undefined;
+    const tracking = `refs/remotes/${remote}/${branch}`;
+    return await oneAtATime(options.repoDir ?? dir, async () => {
+      if (!may()) return undefined;
+      const [on, head, tip, changed] = await Promise.all([
+        gitCode(dir, ["branch", "--show-current"]),
+        gitCode(dir, ["rev-parse", "HEAD"]),
+        gitCode(dir, ["rev-parse", "-q", "--verify", `${tracking}^{commit}`]),
+        gitCode(dir, ["status", "--porcelain"]),
+      ]);
+      if (on.code || head.code || tip.code || changed.code) return undefined;
+      if (on.stdout.trim() !== branch || changed.stdout.trim()) return undefined;
+      if (head.stdout.trim() === tip.stdout.trim()) return undefined;
+      const behind = await gitCode(dir, ["merge-base", "--is-ancestor", "HEAD", tracking]);
+      if (behind.code !== 0) return undefined;
+      // Re-checked right before moving HEAD so a cancelled turn or shutdown never mutates it.
+      if (!may()) return undefined;
+      const moved = await gitCode(dir, ["merge", "--ff-only", "-q", tracking]);
+      if (moved.code !== 0) return undefined;
+      return await startOnBase(dir, remote, base, "HEAD");
+    });
+  } catch {
+    return undefined;
+  }
 }
