@@ -209,11 +209,20 @@ export interface FoundSkill {
 }
 
 /** A command that installs skills, as it will run: where, and the npm package it starts. */
+/**
+ * What MoonAgentic makes of a command before it runs: a known skills installer runs on « Lancer »,
+ * any other command only once the user said they trust it, and a line that chains commands,
+ * redirects them, expands variables or starts a shell does not run at all.
+ */
+export type SkillCommandCheck =
+  { kind: "known" } | { kind: "unknown" } | { kind: "refused"; reason: string };
+
 export interface SkillCommandPlan {
   command: string;
   dir: string;
   /** The package `npx` starts, read from npm: shown before it runs. */
   npm?: { name: string; version?: string };
+  check: SkillCommandCheck;
 }
 
 /** How a command that installs skills ended: what it added and what else it changed. */
@@ -2650,6 +2659,8 @@ export const ClientMessage = z.discriminatedUnion("type", [
     runId: id,
     command: skillCommand,
     projectId: id.optional(),
+    /** The user said they trust a command that is not a known installer: see SkillCommandCheck. */
+    confirmed: z.boolean().optional(),
   }),
   /** Types a line into a running command, for a question it asks. */
   z.object({

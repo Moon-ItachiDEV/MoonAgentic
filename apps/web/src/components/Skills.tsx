@@ -634,6 +634,8 @@ function Run(props: {
   );
   const [answer, setAnswer] = useState("");
   const [error, setError] = useState("");
+  // A command that is not a known installer runs only once the user says they trust it.
+  const [trusted, setTrusted] = useState(false);
   // Pressed twice, it starts once.
   const [starting, setStarting] = useState(false);
   const startOnce = useRef(false);
@@ -668,6 +670,7 @@ function Run(props: {
           runId,
           command: props.plan.command,
           ...projectOf(props.where),
+          ...(props.plan.check.kind === "unknown" ? { confirmed: true } : {}),
         });
         props.onStart(runId);
       } catch (e) {
@@ -677,6 +680,7 @@ function Run(props: {
         setStarting(false);
       }
     };
+    const { check } = props.plan;
     return (
       <>
         <div className="gl2">Commande</div>
@@ -688,10 +692,19 @@ function Run(props: {
           <span className="mono">{props.plan.dir}</span>
         </div>
         <div className="skp">
-          <span className="wnp">
-            <I n="warn" s={14} />
-            Script tiers
-          </span>
+          {check.kind === "refused" ? (
+            <span className="wnp">
+              <I n="warn" s={14} />
+              Ne sera pas lancée
+            </span>
+          ) : check.kind === "known" ? (
+            <span className="ppill">Installateur connu</span>
+          ) : (
+            <span className="wnp">
+              <I n="warn" s={14} />
+              Script tiers
+            </span>
+          )}
           {props.plan.npm && (
             <span className="ppill mono">
               npm · {props.plan.npm.name}
@@ -699,11 +712,38 @@ function Run(props: {
             </span>
           )}
         </div>
-        <Problem text={error} />
+        {check.kind === "unknown" && (
+          <>
+            <p className="skw">
+              Ce n'est pas un installateur connu : elle tournera avec tous les droits de cet
+              ordinateur.
+            </p>
+            <div className="ins">
+              <div className="it ro">
+                <span className="tx">Je sais d'où vient cette commande</span>
+                <button
+                  type="button"
+                  className="tog"
+                  role="switch"
+                  aria-checked={trusted}
+                  aria-label="Je sais d'où vient cette commande"
+                  onClick={() => setTrusted(!trusted)}
+                />
+              </div>
+            </div>
+          </>
+        )}
+        <Problem text={check.kind === "refused" ? check.reason : error} />
         <div className="cfa">
-          <button className="b2 ink press" disabled={starting} onClick={() => void start()}>
-            Lancer
-          </button>
+          {check.kind !== "refused" && (
+            <button
+              className="b2 ink press"
+              disabled={starting || (check.kind === "unknown" && !trusted)}
+              onClick={() => void start()}
+            >
+              Lancer
+            </button>
+          )}
           <button className="b2 soft press" onClick={props.onBack}>
             Annuler
           </button>

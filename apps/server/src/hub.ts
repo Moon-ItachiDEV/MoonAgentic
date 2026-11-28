@@ -2536,16 +2536,22 @@ export class Hub {
       }
       case "skills.run": {
         const place = this.skillPlace(message.projectId);
-        this.skillRuns.start(message.runId, message.command, place, (added) => {
-          for (const name of added) {
-            this.skillRecords.set({
-              name,
-              ...(message.projectId ? { projectId: message.projectId } : {}),
-              source: { kind: "command", command: message.command },
-              installedAt: Date.now(),
-            });
-          }
-        });
+        this.skillRuns.start(
+          message.runId,
+          message.command,
+          place,
+          (added) => {
+            for (const name of added) {
+              this.skillRecords.set({
+                name,
+                ...(message.projectId ? { projectId: message.projectId } : {}),
+                source: { kind: "command", command: message.command },
+                installedAt: Date.now(),
+              });
+            }
+          },
+          { confirmed: message.confirmed === true },
+        );
         client.send({ type: "done", requestId: message.requestId });
         return;
       }
