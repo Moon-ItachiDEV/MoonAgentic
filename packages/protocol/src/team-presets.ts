@@ -1,3 +1,4 @@
+import { isOrchestratorModel } from "./orchestrator.ts";
 import {
   type AgentInfo,
   agentSettingsFor,
@@ -210,7 +211,10 @@ export function pickMember(agents: AgentInfo[], prefer: RegExp[]): TeamMember | 
   const usable = agents.filter((a) => a.available && !a.modelsError);
   for (const pattern of prefer) {
     for (const agent of usable) {
-      const model = agent.models?.find((m) => pattern.test(m.name) || pattern.test(m.id));
+      // A role does work: never an orchestrator named after the model it prefers.
+      const model = agent.models?.find(
+        (m) => !isOrchestratorModel(m) && (pattern.test(m.name) || pattern.test(m.id)),
+      );
       if (model) return { agentId: agent.id, model: model.id };
     }
   }

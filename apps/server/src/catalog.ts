@@ -25,6 +25,7 @@ import {
 } from "./mcp-secrets.ts";
 import { AgentSession, describe, type ModelOption, needsSignIn } from "./session.ts";
 import { isRecord, type Store } from "./store.ts";
+import { isOrchestrator } from "./worker-model.ts";
 
 const DISCOVERY_TIMEOUT_MS = 30_000;
 
@@ -141,13 +142,21 @@ export class AgentCatalog {
     this.broadcast({ type: "agents", agents: this.list() });
   }
 
+  /**
+   * The model a thread starts on when none was picked: the agent's preferred one, else the one
+   * it last ran. Never an orchestrator (« Orchestrator (Neon) »), which only hands work out:
+   * it is the last one a coordinator left the agent on, not a choice for the work itself.
+   */
   defaultModel(agentId: string): string | undefined {
     const known = this.store.getAgentModels(agentId);
     if (!known) return undefined;
+    const workers = known.models.filter((m) => !isOrchestrator(m.id) && !isOrchestrator(m.name));
     const preferred = this.agents.preferredModel(agentId);
-    const match =
-      preferred && known.models.find((m) => preferred.test(m.name) || preferred.test(m.id));
-    return match?.id ?? known.current;
+    const match = preferred && workers.find((m) => preferred.test(m.name) || preferred.test(m.id));
+    if (match) return match.id;
+    if (!known.current) return undefined;
+    if (workers.some((m) => m.id === known.current)) return known.current;
+    return workers[0]?.id ?? known.current;
   }
 
   /** Settings known for `model`, falling back to the agent's general settings when unobserved. */

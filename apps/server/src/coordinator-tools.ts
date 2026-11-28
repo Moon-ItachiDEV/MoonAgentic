@@ -316,7 +316,7 @@ export const COORDINATOR_TOOLS: CoordinatorTool[] = [
         model: {
           type: "string",
           description:
-            "Modèle précis de cet agent (son identifiant ou son nom, comme dans list_agents), seulement si l'utilisateur l'a demandé.",
+            "Modèle précis de cet agent (son identifiant ou son nom, comme dans list_agents), seulement si l'utilisateur l'a demandé. Jamais un orchestrateur : un fil travaille, MoonAgentic le remplace par le modèle dont il porte le nom.",
         },
         effort: {
           type: "string",
