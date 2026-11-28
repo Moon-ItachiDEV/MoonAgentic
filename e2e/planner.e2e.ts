@@ -153,6 +153,117 @@ describe("planner", () => {
     await page.close();
   });
 
+  it("starts a card by itself once the cards it waits for are done, told what they gave", async () => {
+    const page = await onPlanner("enchainer");
+    for (const title of ["Lecture Fable", "Lecture Neon", "Synthèse des lectures"]) {
+      await page.getByRole("button", { name: "Ajouter une tâche", exact: true }).click();
+      await page.getByLabel("Nouvelle tâche, À faire").fill(title);
+      await page.keyboard.press("Enter");
+      await page.locator(".pc", { hasText: title }).waitFor();
+    }
+    /** Opens the launch of card `n` on the demo agent, with full access: nothing asks. */
+    // The board shows every project's cards: each one is found by its title.
+    const titles = ["Lecture Fable", "Lecture Neon", "Synthèse des lectures"];
+    const launchOf = async (n: number) => {
+      await page
+        .locator(".pc", { hasText: titles[n - 1]! })
+        .getByRole("button", { name: `Lancer la tâche ${n}` })
+        .click();
+      const detail = page.getByRole("dialog", { name: `Tâche #${n}` });
+      const launch = detail.getByRole("form", { name: `Lancer la tâche ${n}` });
+      await launch.waitFor();
+      await launch.getByRole("button", { name: /^Modèle : / }).click();
+      await page
+        .getByRole("dialog", { name: "Modèle" })
+        .getByRole("group", { name: "Agent de démo", exact: true })
+        .getByRole("radio")
+        .first()
+        .click();
+      await launch.getByRole("radio", { name: "Accès complet" }).click();
+      return { detail, launch };
+    };
+
+    // The synthesis waits for the two readings.
+    const { detail, launch } = await launchOf(3);
+    const after = launch.getByRole("group", { name: "Lancer après" });
+    await after.getByRole("button", { name: /Lecture Fable/ }).click();
+    await after.getByRole("button", { name: /Lecture Neon/ }).click();
+    if (shots) {
+      await page.waitForTimeout(400);
+      await page.screenshot({ path: path.join(shots, "planner-lancer-apres.png") });
+    }
+    await launch.getByRole("button", { name: "Lancer après #1 et #2" }).click();
+    await launch.waitFor({ state: "detached" });
+    await detail.getByText("Lancée après").waitFor();
+    if (shots) await page.screenshot({ path: path.join(shots, "planner-detail-apres.png") });
+    expect(await detail.getByText("#1 et #2").count()).toBe(1);
+    await page.keyboard.press("Escape");
+    const synthesis = page.locator(".pc", { hasText: "Synthèse des lectures" });
+    await expect.poll(() => synthesis.locator(".pcw").textContent()).toBe("Après #1 et #2");
+    if (shots) {
+      await page.waitForTimeout(500);
+      await page.screenshot({ path: path.join(shots, "planner-carte-apres.png") });
+    }
+
+    // Both readings started and done: the synthesis starts by itself.
+    for (const n of [1, 2]) {
+      const { launch: own } = await launchOf(n);
+      await own.getByRole("button", { name: "Lancer la tâche" }).click();
+      await own.waitFor({ state: "detached" });
+      await page.keyboard.press("Escape");
+    }
+    await expect
+      .poll(async () => (await column(page, "En test")).filter((t) => titles.includes(t)).sort(), {
+        timeout: 60_000,
+      })
+      .toEqual(titles);
+    if (shots) await page.screenshot({ path: path.join(shots, "planner-synthese-faite.png") });
+
+    // Its thread was told the card, then what each reading gave.
+    await synthesis.click();
+    await page
+      .getByRole("dialog", { name: "Tâche #3" })
+      .getByRole("button", { name: "Ouvrir le fil" })
+      .click();
+    await expect.poll(() => pathname(page)).toMatch(/^\/t\//);
+    const first = page.locator(".uw").first();
+    await expect.poll(() => first.textContent()).toContain("#1 · Lecture Fable");
+    expect(await first.textContent()).toContain("#2 · Lecture Neon");
+    // Each reading's whole last answer, even one still being saved when its turn ended.
+    expect((await first.textContent())!.match(/la réponse vaut 42\./g)).toHaveLength(2);
+    if (shots) await page.screenshot({ path: path.join(shots, "planner-fil-synthese.png") });
+    await page.close();
+  });
+
+  it("shows on a phone what a card waits for", async () => {
+    const page = await onPlanner("telephone");
+    for (const title of ["Lecture Opus", "Synthèse courte"]) {
+      await page.getByRole("button", { name: "Ajouter une tâche", exact: true }).click();
+      await page.getByLabel("Nouvelle tâche, À faire").fill(title);
+      await page.keyboard.press("Enter");
+      await page.locator(".pc", { hasText: title }).waitFor();
+    }
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page
+      .locator(".pc", { hasText: "Synthèse courte" })
+      .getByRole("button", { name: "Lancer la tâche 2" })
+      .click();
+    const launch = page.getByRole("form", { name: "Lancer la tâche 2" });
+    await launch.waitFor();
+    await launch
+      .getByRole("group", { name: "Lancer après" })
+      .getByRole("button", { name: /Lecture Opus/ })
+      .click();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
+      390,
+    );
+    if (shots) {
+      await page.waitForTimeout(400);
+      await page.screenshot({ path: path.join(shots, "planner-telephone-lancer-apres.png") });
+    }
+    await page.close();
+  });
+
   it("gives the planned tasks and the timeline their own address", async () => {
     const page = await onPlanner("adresses");
     const tab = (name: string) => page.getByRole("tab", { name, exact: true });
