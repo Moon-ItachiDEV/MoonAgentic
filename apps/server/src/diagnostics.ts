@@ -869,12 +869,6 @@ export class DiagnosticsMonitor {
   }
 
   /**
-   * What « /log » shows: the server's lines that name one of `ids` (a thread, the coordinator
-   * that opened it), from today's and yesterday's files, then the end of today's. While a
-   * project is locked, the end of the file is left out: it may speak of that project. The
-   * lines on the thread asked for stay, the thread being one the window may see.
-   */
-  /**
    * The GitHub sign-in's lines (`[github] …`: read, signed in, refused, erased and why) from
    * yesterday's and today's files, oldest first: they say when and why it was lost.
    */
@@ -888,13 +882,19 @@ export class DiagnosticsMonitor {
     days.forEach((day, i) => {
       const file = path.join(this.options.logDir, `moonagentic-${day}.log`);
       for (const raw of readRawLogTail(file, JOURNAL_SCAN_LINES, JOURNAL_SCAN_BYTES)) {
-        if (!raw.includes(GITHUB_TAG)) continue;
+        if (!GITHUB_LINE.test(raw)) continue;
         found.push(clip(`${i === 0 ? `${shortDay(day)} ` : ""}${redact(raw)}`));
       }
     });
     return found.slice(-GITHUB_LINES);
   }
 
+  /**
+   * What « /log » shows: the server's lines that name one of `ids` (a thread, the coordinator
+   * that opened it), from today's and yesterday's files, then the end of today's. While a
+   * project is locked, the end of the file is left out: it may speak of that project. The
+   * lines on the thread asked for stay, the thread being one the window may see.
+   */
   journal(ids: readonly string[], locked: boolean): Omit<ServerJournal, "running"> {
     const at = this.now();
     const today = localDay(at);
@@ -957,8 +957,8 @@ const JOURNAL_SCAN_LINES = 20_000;
 const JOURNAL_ABOUT_LINES = 40;
 const JOURNAL_RECENT_LINES = 60;
 const JOURNAL_LINE_CHARS = 600;
-/** What `GithubAccount` puts before each of its lines in the server's journal. */
-const GITHUB_TAG = "[github] ";
+/** Anchored match for `GithubAccount` lines (`HH:MM:SS [github] …`), never mid-line mentions. */
+const GITHUB_LINE = /^(?:\d{2}:\d{2}:\d{2} )?\[github\] /;
 const GITHUB_LINES = 30;
 
 /** `2026-11-27` as `27/11`. */

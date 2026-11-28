@@ -1,5 +1,14 @@
 import { execFile } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import type { GithubVault } from "@moonagentic/protocol";
 import { findOnPath } from "./agents.ts";
@@ -17,6 +26,24 @@ const VAULT_TIMEOUT_MS = 20_000;
 const SERVICE = "MoonAgentic";
 const ACCOUNT = "github";
 
+/** Failure of an OS vault helper, keeping exit code, stderr and timeout flag for callers. */
+export class VaultCommandError extends Error {
+  readonly code: number | string | null;
+  readonly stderr: string;
+  readonly killed: boolean;
+  constructor(
+    message: string,
+    details: { code: number | string | null; stderr: string; killed: boolean },
+  ) {
+    super(message);
+    this.code = details.code;
+    this.stderr = details.stderr;
+    this.killed = details.killed;
+  }
+}
+
+export type VaultPipe = (command: string, args: string[], input: string) => Promise<string>;
+
 /** Runs a command with `input` on its standard input: secrets never go on a command line. */
 function pipe(command: string, args: string[], input: string): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -25,13 +52,33 @@ function pipe(command: string, args: string[], input: string): Promise<string> {
       args,
       { timeout: VAULT_TIMEOUT_MS, windowsHide: true, maxBuffer: 1024 * 1024 },
       (error, stdout, stderr) => {
-        if (error) reject(new Error(stderr.trim().split("\n")[0] || error.message));
-        else resolve(stdout);
+        if (error) {
+          const detail = stderr.trim().split("\n")[0] || error.message;
+          const code =
+            typeof error.code === "number" || typeof error.code === "string" ? error.code : null;
+          reject(new VaultCommandError(detail, { code, stderr, killed: !!error.killed }));
+        } else {
+          resolve(stdout);
+        }
       },
     );
     child.stdin?.on("error", () => undefined);
     child.stdin?.end(input);
   });
+}
+
+/** Writes a vault file atomically so a crash or reboot mid-write never truncates it. */
+function atomicWritePrivate(file: string, content: string): void {
+  mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  const temp = `${file}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+  try {
+    writeFileSync(temp, content, { mode: 0o600 });
+    if (process.platform !== "win32") chmodSync(temp, 0o600);
+    renameSync(temp, file);
+  } catch (error) {
+    rmSync(temp, { force: true });
+    throw error;
+  }
 }
 
 /** A file only its owner reads, in MoonAgentic's private data folder. */
@@ -43,8 +90,7 @@ export function fileVault(file: string): TokenVault {
       return readFileSync(file, "utf8").trim() || undefined;
     },
     write: async (token) => {
-      mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-      writeFileSync(file, token, { mode: 0o600 });
+      atomicWritePrivate(file, token);
     },
     clear: async () => rmSync(file, { force: true }),
   };
@@ -90,7 +136,7 @@ export function windowsVault(file: string): TokenVault {
     read: async () => {
       if (!existsSync(file)) return undefined;
       const sealed = readFileSync(file, "utf8").trim();
-      if (!sealed) return undefined;
+      if (!sealed) throw new Error("Le fichier chiffré de la connexion GitHub est vide.");
       const out = await powershell(
         `${DPAPI}$b=[Convert]::FromBase64String([Console]::In.ReadToEnd().Trim());` +
           "[Console]::Out.Write([Text.Encoding]::UTF8.GetString(" +
@@ -111,63 +157,79 @@ export function windowsVault(file: string): TokenVault {
         token,
       );
       if (!sealed.trim()) throw new Error("Windows n'a pas pu chiffrer la connexion GitHub.");
-      mkdirSync(path.dirname(file), { recursive: true });
-      writeFileSync(file, sealed.trim(), { mode: 0o600 });
+      atomicWritePrivate(file, sealed.trim());
     },
     clear: async () => rmSync(file, { force: true }),
   };
 }
 
+/** `security find-generic-password` exits 44 (errSecItemNotFound) only when no item exists. */
+function isMacosNotFound(error: unknown): boolean {
+  if (!(error instanceof VaultCommandError)) return false;
+  return !error.killed && (error.code === 44 || /could not be found/i.test(error.stderr));
+}
+
 /** The macOS keychain, through `security`, fed on its standard input. */
-export function macosVault(): TokenVault {
+export function macosVault(run: VaultPipe = pipe): TokenVault {
   return {
     kind: "macos",
     read: async () => {
       try {
-        const out = await pipe(
+        const out = await run(
           "security",
           ["find-generic-password", "-s", SERVICE, "-a", ACCOUNT, "-w"],
           "",
         );
         return out.trim() || undefined;
-      } catch {
-        return undefined; // none kept
+      } catch (error) {
+        // Locked keychain, timeout or denied ACL must throw so currentToken() retries later
+        // instead of caching « no sign-in » for the rest of the server's life.
+        if (isMacosNotFound(error)) return undefined;
+        throw error;
       }
     },
     write: async (token) => {
-      // A token is letters, digits and `_`: nothing to quote.
-      if (!/^[A-Za-z0-9_]+$/.test(token)) throw new Error("Jeton GitHub inattendu.");
-      await pipe(
+      // Bare tokens (`gho_…`) and `v1.<base64url>` bundles only use these safe ASCII characters:
+      // nothing to quote or escape for `security -i`.
+      if (!/^[A-Za-z0-9_.-]+$/.test(token)) throw new Error("Jeton GitHub inattendu.");
+      await run(
         "security",
         ["-i"],
         `add-generic-password -U -s ${SERVICE} -a ${ACCOUNT} -w ${token}\n`,
       );
     },
     clear: async () => {
-      await pipe("security", ["delete-generic-password", "-s", SERVICE, "-a", ACCOUNT], "").catch(
+      await run("security", ["delete-generic-password", "-s", SERVICE, "-a", ACCOUNT], "").catch(
         () => {},
       );
     },
   };
 }
 
+/** `secret-tool lookup` exits 1 with an empty stderr only when no matching secret exists. */
+function isLinuxNotFound(error: unknown): boolean {
+  if (!(error instanceof VaultCommandError)) return false;
+  return !error.killed && error.code === 1 && error.stderr.trim() === "";
+}
+
 /** The Linux secret service (GNOME Keyring, KWallet), through `secret-tool`. */
-export function linuxVault(secretTool: string): TokenVault {
+export function linuxVault(secretTool: string, run: VaultPipe = pipe): TokenVault {
   const attrs = ["service", SERVICE.toLowerCase(), "account", ACCOUNT];
   return {
     kind: "linux",
     read: async () => {
       try {
-        return (await pipe(secretTool, ["lookup", ...attrs], "")).trim() || undefined;
-      } catch {
-        return undefined;
+        return (await run(secretTool, ["lookup", ...attrs], "")).trim() || undefined;
+      } catch (error) {
+        if (isLinuxNotFound(error)) return undefined;
+        throw error;
       }
     },
     write: async (token) => {
-      await pipe(secretTool, ["store", `--label=${SERVICE} GitHub`, ...attrs], token);
+      await run(secretTool, ["store", `--label=${SERVICE} GitHub`, ...attrs], token);
     },
     clear: async () => {
-      await pipe(secretTool, ["clear", ...attrs], "").catch(() => {});
+      await run(secretTool, ["clear", ...attrs], "").catch(() => {});
     },
   };
 }
@@ -189,7 +251,24 @@ export function systemVault(dataDir: string, platform = process.platform): Token
     get kind() {
       return kind;
     },
-    read: async () => (await linux.read()) ?? (await file.read()),
+    read: async () => {
+      try {
+        const fromKeyring = await linux.read();
+        if (fromKeyring !== undefined) return fromKeyring;
+      } catch (error) {
+        // If a previous write fell back to the private file, still read it; otherwise let the
+        // keyring error bubble up so the server retries instead of caching « not signed in ».
+        const fromFile = await file.read();
+        if (fromFile !== undefined) {
+          kind = "file";
+          return fromFile;
+        }
+        throw error;
+      }
+      const fromFile = await file.read();
+      if (fromFile !== undefined) kind = "file";
+      return fromFile;
+    },
     write: async (token) => {
       try {
         await linux.write(token);
