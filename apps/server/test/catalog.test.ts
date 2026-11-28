@@ -112,6 +112,25 @@ describe("AgentCatalog per-model settings", () => {
     ).toBe("medium");
   });
 
+  it("never starts a thread on an orchestrator the agent was last left on", () => {
+    const { catalog, store } = setupCatalog();
+    // Its id says Neon, not orchestrator: only its name does.
+    const orchestrator = { id: "agy-neon-m7", name: "Orchestrator (Neon)" };
+    store.setAgentModels("antigravity", {
+      current: orchestrator.id,
+      models: [orchestrator, { id: "gemini-4-neon", name: "Gemini 4 Neon" }],
+    });
+    expect(catalog.defaultModel("antigravity")).toBe("gemini-4-neon");
+    store.setAgentModels("antigravity", {
+      current: orchestrator.id,
+      models: [orchestrator, { id: "gemini-4-carbon", name: "Gemini 4 Carbon" }],
+    });
+    expect(catalog.defaultModel("antigravity")).toBe("gemini-4-carbon");
+    // An agent that offers nothing else keeps it.
+    store.setAgentModels("antigravity", { current: orchestrator.id, models: [orchestrator] });
+    expect(catalog.defaultModel("antigravity")).toBe(orchestrator.id);
+  });
+
   it("prunes removed models and discovers both initial and preferred models", async () => {
     const { catalog } = setupCatalog();
     await catalog.discover("demo");

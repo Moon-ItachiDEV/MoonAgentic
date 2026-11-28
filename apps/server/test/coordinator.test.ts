@@ -494,6 +494,37 @@ describe("a project's coordinator", () => {
     expect(store.getThread(tests.result.opened.id)).toMatchObject({ model: "precis" });
   });
 
+  it("never hands a thread to an orchestrator, even one asked by name or last run", async () => {
+    const { store, tokens, post, say, hold } = await coordinated();
+    await say("/fils");
+    await hold();
+    // demo-2 was last left on its orchestrator, as Antigravity is by a coordinator on Neon.
+    store.setAgentModels("demo-2", {
+      current: "orch-x",
+      models: [
+        { id: "orch-x", name: "Orchestrator (Démo précis)" },
+        { id: "rapide", name: "Démo rapide" },
+        { id: "precis", name: "Démo précis" },
+      ],
+    });
+    const call = async (args: unknown) =>
+      (await (await post(tokens[0]!, { tool: "open_thread", args })).json()) as {
+        result: { opened: { id: string; agent_name: string } };
+      };
+    const named = await call({
+      task_key: "n",
+      title: "N",
+      brief: "B",
+      agent: "demo-2",
+      model: "Orchestrator (Démo précis)",
+    });
+    expect(store.getThread(named.result.opened.id)).toMatchObject({ model: "precis" });
+    expect(named.result.opened.agent_name).toBe("Démo précis");
+    // An agent asked without a model starts on its own default, never the orchestrator.
+    const bare = await call({ task_key: "b", title: "B", brief: "B", agent: "demo-2" });
+    expect(bare.result.opened.agent_name).toBe("Démo précis");
+  });
+
   it("restarts its agent from the project's settings, its conversation kept", async () => {
     const { hub, store, projectId, otherId, coordinatorId, say, hold } = await coordinated();
     const client: Client = { send: () => undefined };

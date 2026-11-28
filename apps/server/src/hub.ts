@@ -3217,10 +3217,8 @@ export class Hub {
     return this.scheduler.add({
       ...input,
       agentId,
-      // A coordinator's orchestrator hands work out: the schedule runs on a model that does it.
-      model: route
-        ? route.model
-        : coordinator && this.coordinators.workerModel(coordinator.agentId, coordinator.model),
+      // An orchestrator hands work out: the schedule runs on a model that does it.
+      model: this.coordinators.workerModel(agentId, route ? route.model : coordinator?.model),
       permissionMode: "supervised",
       isolated: !!project.git,
       by: "hermes",

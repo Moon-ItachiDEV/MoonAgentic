@@ -960,17 +960,15 @@ export class Coordinators {
         // Validate the agent before reading its models or effort so unknown or uninstalled
         // agents fail with their real reason rather than "pas encore connus".
         this.host.checkAgent(agentId);
-        // The coordinator's own model, when the thread falls back on it: never its orchestrator,
-        // which hands work out rather than doing it.
         const inherited = asked ? asked === coordinator.agentId : !route;
         const askedModel = str("model", 200);
-        const model =
+        // Never an orchestrator, whoever picked it (the coordinator, a route, the agent's last
+        // model): it hands work out rather than doing it, and a thread is where work is done.
+        const model = this.workerModel(
+          agentId,
           (askedModel && this.modelAsked(agentId, askedModel)) ??
-          (inherited
-            ? this.workerModel(coordinator.agentId, coordinator.model)
-            : asked
-              ? undefined
-              : route?.model);
+            (inherited ? coordinator.model : asked ? undefined : route?.model),
+        );
         // The route's settings come with its agent and model, asked by name or not.
         const routed =
           route?.settings && route.agentId === agentId && (route.model ?? undefined) === model
