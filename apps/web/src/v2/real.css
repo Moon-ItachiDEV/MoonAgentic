@@ -1094,8 +1094,11 @@ button.sct {
 a.b2 {
   text-decoration: none;
 }
-.scr.wide .sheet.artsh {
-  width: min(960px, calc(100% - 48px));
+/* Three quarters of a wide screen: above the window sizes of fenetres.css and wide.css. */
+.scr.wide .sheet.tall.artsh {
+  width: min(75%, calc(100% - var(--sbw) - 48px));
+  height: calc(100% - 64px);
+  max-height: none;
 }
 .rqa .b2 {
   flex: 1 1 auto;

@@ -70,9 +70,15 @@ async function send(page: Page, text: string) {
   await page.keyboard.press("Enter");
 }
 
-/** The page shown in the sheet, once its script has run. */
-async function shownPage(page: Page) {
-  const sheet = page.getByRole("dialog", { name: TITLE });
+/**
+ * The page shown, once its script has run: beside the thread on a wide screen, in a sheet on a
+ * phone or from the page of every artifact.
+ */
+async function shownPage(page: Page, where: "split" | "sheet" = "sheet") {
+  const sheet =
+    where === "split"
+      ? page.getByRole("region", { name: `Artefact ${TITLE}` })
+      : page.getByRole("dialog", { name: TITLE });
   const frame = sheet.frameLocator("iframe");
   await frame.getByRole("heading", { name: TITLE }).waitFor();
   await frame.locator("#lance").waitFor();
@@ -97,30 +103,52 @@ describe("published artifacts", () => {
     await card.waitFor();
     threadPath = new URL(page.url()).pathname;
     expect(await card.textContent()).toContain("Page HTML");
-    // HTML artifacts preview inline in the thread with the same opaque-origin sandbox.
-    const inlineFrame = page.frameLocator(`iframe[title="Aperçu de ${TITLE}"]`);
+    // Nothing of the page is asked for or run before its preview is tapped.
+    const inlineSel = `iframe[title="Aperçu de ${TITLE}"]`;
+    const launch = page.getByRole("button", { name: `Lancer l'aperçu de ${TITLE}` });
+    await launch.waitFor();
+    expect(await page.locator(inlineSel).count()).toBe(0);
+    expect(page.frames().some((f) => f.url().includes("/api/artifacts/"))).toBe(false);
+    if (shots) await page.screenshot({ path: path.join(shots, "publie-carte.png") });
+
+    // Tapped, it runs in the thread with the same opaque-origin sandbox as the sheet.
+    await launch.click();
+    const inlineFrame = page.frameLocator(inlineSel);
     await inlineFrame.getByRole("heading", { name: TITLE }).waitFor();
     await inlineFrame.getByRole("button", { name: "Toucher" }).click();
     await inlineFrame.getByRole("button", { name: "Touché" }).waitFor();
-    const inlineOrigin = page.frames().find((f) => f.url().includes("/api/artifacts/"))!;
-    expect(await inlineOrigin.evaluate(() => window.origin)).toBe("null");
-    if (shots) await page.screenshot({ path: path.join(shots, "publie-carte.png") });
+    const inlineOrigin = (await page.locator(inlineSel).elementHandle())!;
+    expect(await (await inlineOrigin.contentFrame())!.evaluate(() => window.origin)).toBe("null");
+    if (shots) await page.screenshot({ path: path.join(shots, "publie-carte-lancee.png") });
 
-    // Folding unmounts the inline preview; unfolding brings it back.
+    // Folding unmounts it; unfolding brings back its place, which waits for a tap again.
     await page.getByRole("button", { name: `Réduire l'aperçu de ${TITLE}` }).click();
-    await page.locator(`iframe[title="Aperçu de ${TITLE}"]`).waitFor({ state: "detached" });
+    await page.locator(inlineSel).waitFor({ state: "detached" });
     await page.getByRole("button", { name: `Afficher l'aperçu de ${TITLE}` }).click();
-    await inlineFrame.getByRole("heading", { name: TITLE }).waitFor();
+    await launch.waitFor();
+    expect(await page.locator(inlineSel).count()).toBe(0);
 
+    // Opened, it takes the left of the screen; the thread stays on the right, to answer.
     await card.click();
-    const { sheet, frame } = await shownPage(page);
+    const { sheet, frame } = await shownPage(page, "split");
     // Its script runs: a button of the page answers a tap.
     await frame.getByRole("button", { name: "Toucher" }).click();
     await frame.getByRole("button", { name: "Touché" }).waitFor();
-    const shown = page.frames().find((f) => f.url().includes("/api/artifacts/"))!;
+    // The split's own frame, not the first one of the page.
+    const shown = (await (await sheet.locator("iframe").elementHandle())!.contentFrame())!;
     expect(await shown.evaluate(() => window.origin)).toBe("null");
+    // Once both have slid into place.
+    await expect
+      .poll(async () => {
+        const side = (await sheet.boundingBox())!;
+        const thread = (await page.locator(".view").first().boundingBox())!;
+        return thread.x - (side.x + side.width);
+      })
+      .toBeGreaterThanOrEqual(-1);
+    expect(await page.getByRole("combobox", { name: "Message" }).isEnabled()).toBe(true);
     if (shots) await page.screenshot({ path: path.join(shots, "publie-apercu.png") });
-    await sheet.getByRole("button", { name: "Fermer", exact: true }).click();
+    await sheet.getByRole("button", { name: "Fermer l'artefact" }).click();
+    await sheet.waitFor({ state: "detached" });
 
     // Published again with its id: a second version, the first still there.
     const said = (await page
@@ -133,15 +161,18 @@ describe("published artifacts", () => {
     await send(page, `/publie ${TITLE} # ${id}`);
     await page.getByText("Page HTML · version 2").waitFor();
     await card.last().click();
-    const again = await shownPage(page);
+    const again = await shownPage(page, "split");
     await again.frame.getByText("Version suivante").waitFor();
+    // Both cards of the thread, one after the other.
+    await again.sheet.getByText("2 sur 2").waitFor();
     await again.sheet.getByRole("button", { name: "Version" }).click();
     const versions = page.getByRole("menu", { name: "Version" });
     await versions.getByRole("menuitemradio", { name: /^Version 2 · actuelle/ }).waitFor();
     if (shots) await page.screenshot({ path: path.join(shots, "publie-versions.png") });
     await versions.getByRole("menuitemradio", { name: /^Version 1/ }).click();
     await again.sheet.frameLocator("iframe").getByText("Première version").waitFor();
-    await again.sheet.getByRole("button", { name: "Fermer", exact: true }).click();
+    await page.keyboard.press("Escape");
+    await again.sheet.waitFor({ state: "detached" });
 
     // Listed with the others, under its name.
     const pages = page.getByRole("navigation", { name: "Pages" });

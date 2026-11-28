@@ -1,5 +1,6 @@
 import { splitVerdict } from "../review-verdict.ts";
 import { ArtifactCard } from "./ArtifactCard.tsx";
+import { ArtifactOpen } from "./artifact-open.ts";
 import { HERMES_AVATAR } from "../hermes.ts";
 import { VerdictCard } from "./VerdictCard.tsx";
 import { NEW_FOR, newMarkLabel } from "../new-mark.ts";
@@ -17,14 +18,17 @@ import {
 } from "@moonagentic/protocol";
 import {
   Fragment,
+  lazy,
   memo,
   type ReactNode,
+  Suspense,
   useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import { messageTokens } from "../commands.ts";
 import { imageBlob } from "../attachments.ts";
@@ -36,6 +40,7 @@ import { answerHead } from "../long-answer.ts";
 import { hasFocus, onFocusRequest, takeFocus } from "../focus.ts";
 import { useLiveText } from "../live-text.ts";
 import type { Held } from "../state.ts";
+import type { SplitSide } from "./Artifacts.tsx";
 import { useThreadTimeline } from "../use-store.ts";
 import { AgentPlan } from "./AgentPlan.tsx";
 import { Glyph, I } from "../v2/I.tsx";
@@ -67,6 +72,11 @@ import { Mascot } from "./Mascot.tsx";
 import { mascotExpression } from "../mascot.ts";
 import { speakerName } from "../speaker.ts";
 import type { GlyphKind } from "../glyphs.ts";
+
+// A thread's artifacts are shown on demand, with the rest of « Artefacts ».
+const ArtifactViewer = lazy(() =>
+  import("./Artifacts.tsx").then((m) => ({ default: m.ArtifactViewer })),
+);
 
 /** The working line's verb, when the agent's name stands before it. */
 const WORKING_VERB: Partial<Record<GlyphKind, string>> = {
@@ -123,7 +133,8 @@ function Conversation({
   const loose = isDiscussionsProject(
     connection.getState().projects.find((p) => p.id === thread.projectId),
   );
-  const pillPlan = useScreen().roomy || loose ? undefined : thread.plan?.item;
+  const screen = useScreen();
+  const pillPlan = screen.roomy || loose ? undefined : thread.plan?.item;
   const items = itemsProp ?? timeline.items;
   const held = heldProp ?? timeline.held;
   const lead = thread.parentId ? threads.find((t) => t.id === thread.parentId) : undefined;
@@ -145,6 +156,35 @@ function Conversation({
     opener.current = openThread;
   });
   const onOpenThread = useCallback((id: string) => opener.current(id), []);
+  // The artifact opened from one of its cards, beside the conversation or in a sheet, and
+  // where: a thread in a project's side panel shows it over the coordinator, the coordinator
+  // over that panel, a thread on its own page moves aside for it.
+  const [artifactShown, setArtifactShown] = useState<{
+    threadId: string;
+    itemId: string | null;
+    side: SplitSide;
+  }>();
+  const shownHere = artifactShown?.threadId === thread.id ? artifactShown : undefined;
+  const threadId = thread.id;
+  const openArtifact = useCallback(
+    (itemId: string) => {
+      const el = view.current;
+      const scr = el?.closest<HTMLElement>(".scr");
+      const side: SplitSide = el?.closest(".rpan")
+        ? "pane"
+        : scr?.dataset.s === "project" &&
+            scr.classList.contains("sp") &&
+            !scr.classList.contains("pclosed")
+          ? "coordinator"
+          : "page";
+      setArtifactShown({ threadId, itemId, side });
+    },
+    [threadId],
+  );
+  const online = useSyncExternalStore(
+    connection.subscribe,
+    () => connection.getState().status === "open",
+  );
   const agent = agents.find((a) => a.id === thread.agentId);
   // Who wrote each item: the thread's agent, or the one it was handed over from.
   const authors = useMemo(() => {
@@ -445,166 +485,188 @@ function Conversation({
     );
   };
 
+  const artifactItems = useMemo(
+    () =>
+      (items ?? []).filter((i): i is Extract<Item, { kind: "artifact" }> => i.kind === "artifact"),
+    [items],
+  );
+
   return (
-    <div
-      className="view"
-      id="view"
-      ref={view}
-      onScroll={(e) => {
-        const el = e.currentTarget;
-        // Back near the end, the reader follows again. Only going up leaves it: an answer
-        // that grew a lot since the last look makes the page longer, not the reader gone.
-        if (el.scrollHeight - el.scrollTop - el.clientHeight < 80) pinned.current = true;
-        else if (el.scrollTop < scrolledTo.current) pinned.current = false;
-        scrolledTo.current = el.scrollTop;
-        if (anchor.current) markAnchor();
-      }}
-    >
-      <div className={`feed${working ? " working" : ""}`} ref={feed}>
-        {intro}
-        {strip && (
-          <TeamPanel
-            key={strip.lead.id}
-            lead={strip.lead}
-            team={strip.team}
-            threads={threads}
-            agents={agents}
-            onOpenThread={onOpenThread}
-            own={strip.lead.id === thread.id}
-          />
-        )}
-        {thread.prReview && (
-          <ReviewCard
+    <ArtifactOpen.Provider value={openArtifact}>
+      {shownHere && (
+        <Suspense fallback={null}>
+          <ArtifactViewer
             thread={thread}
-            review={thread.prReview}
-            threads={threads}
-            agents={agents}
-            onOpenThread={onOpenThread}
+            items={artifactItems}
+            shownId={shownHere.itemId}
+            wide={screen.wide}
+            side={shownHere.side}
+            online={online}
+            onShow={(itemId) => setArtifactShown({ ...shownHere, itemId })}
+            onClose={() => setArtifactShown({ ...shownHere, itemId: null })}
           />
-        )}
-        {lead && (
-          <button className="hook up" onClick={() => onOpenThread(lead.id)}>
-            <I n="back" s={16} className="hk" />
-            <span className="t">
-              {lead.prReview
-                ? `Relecteur de la « ${lead.title} »`
-                : `Sous-tâche de l'équipe « ${lead.title.replace(/^Équipe : /, "")} »`}
-            </span>
-          </button>
-        )}
-        {earlier > 0 && (
-          <button
-            ref={more}
-            className="evt earlier"
-            disabled={pagingState === "busy"}
-            // What is held is drawn first; then the page before it is asked for.
-            onClick={() => (undrawn ? drawAbove(undrawn) : void loadEarlier())}
-          >
-            {pagingState === "busy"
-              ? "Chargement des messages précédents…"
-              : pagingState === "failed"
-                ? "Les messages précédents ne sont pas arrivés. Réessayer"
-                : "Afficher les messages précédents"}
-          </button>
-        )}
-        <div ref={top} className="feed-top" />
-        {blocks.map((block, b) => {
-          if (b < undrawn) return null;
-          if (block.kind === "detail") {
-            const live =
-              working && b === blocks.length - 1 && block.indices.some((i) => i > lastUser);
-            // The image being generated has its place in the thread, not only in the detail.
-            const drafting = live ? imageInProgress(items!, block.indices) : undefined;
-            // Once made, the image takes the sketch's place when no answer shows it.
-            const made = unshownImages(items!, block.indices);
-            return (
-              <Fragment key={block.key}>
-                <ActivityDetail
-                  items={items!}
-                  indices={block.indices}
-                  live={live}
-                  revealed={!!reveal && block.indices.some((i) => items![i]?.id === reveal)}
-                  onFold={onFold}
-                  render={renderItem}
-                  mascot={mascotBadge}
-                  quiet={thread.kind === "coordinator"}
-                  thread={thread}
-                  agents={agents}
-                  threads={threads}
-                  openQuestion={openQuestion}
-                  working={working}
-                  lastUser={lastUser}
-                  authors={authors}
-                  relayed={relayed}
-                  firstNew={firstNew}
-                  newLabel={newLabel}
-                />
-                {drafting && <ImageDraft since={drafting.at} />}
-                {made.length > 0 && (
-                  <div className="made-imgs">
-                    <Markdown text={imagesMarkdown(made)} threadId={thread.id} />
-                  </div>
-                )}
-              </Fragment>
-            );
-          }
-          if (!team) return renderItem(block.index);
-          // An answer gets its agent's name unless the block just above is one too:
-          // what is folded away does not count.
-          const above = blocks[b - 1];
-          const showBy =
-            items![block.index]?.kind === "agent" &&
-            !(above?.kind === "item" && items![above.index]?.kind === "agent");
-          return renderItem(block.index, block.clamp, showBy);
-        })}
-        {/* Its branch's pull request, as it is now: a team shows its own in its card. */}
-        {thread.workspace?.base && !thread.team && <PrCard key={thread.id} thread={thread} />}
-        {/* The live line of the stretch at work says what the agent does: no second line. */}
-        {thread.status === "running" && thread.inLine && (
-          <div className="live" role="status">
-            <I n="clock" s={16} className="lq" />
-            <span className="lt">En file</span>
-          </div>
-        )}
-        {thread.status === "running" && !thread.inLine && blocks.at(-1)?.kind !== "detail" && (
-          <div className="live" role="status">
-            {mascot ? (
-              <Mascot mascot={mascot} expression={mascotExpression(lastItem)} name={agent.name} />
-            ) : (
-              <Glyph />
-            )}
-            <span className="shimmer">
-              {agent ? speakerName(agent, thread) : "L'agent"}{" "}
-              {WORKING_VERB[lastGlyph] ?? "travaille…"}
-            </span>
-          </div>
-        )}
-        {working && thread.quietSince && (
-          <QuietNotice
-            since={thread.quietSince}
-            name={agent ? speakerName(agent, thread) : "L'agent"}
-            threadId={thread.id}
-          />
-        )}
-        {thread.status === "error" && thread.error && agentStopped(thread.error) && (
-          <StoppedNotice key={thread.id} thread={thread} name={agent?.name ?? "L'agent"} />
-        )}
-        {thread.status === "error" && thread.error && !agentStopped(thread.error) && (
-          <div className="ntc err" role="alert">
-            {mascot && agent ? (
-              <Mascot mascot={mascot} expression="error" name={agent.name} still />
-            ) : (
-              <I n="errc" s={20} className="ni" />
-            )}
-            <span className="tx">
-              <b>Le tour s'est arrêté</b>
-              <small>{thread.error}</small>
-            </span>
-          </div>
-        )}
+        </Suspense>
+      )}
+      <div
+        className="view"
+        id="view"
+        ref={view}
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          // Back near the end, the reader follows again. Only going up leaves it: an answer
+          // that grew a lot since the last look makes the page longer, not the reader gone.
+          if (el.scrollHeight - el.scrollTop - el.clientHeight < 80) pinned.current = true;
+          else if (el.scrollTop < scrolledTo.current) pinned.current = false;
+          scrolledTo.current = el.scrollTop;
+          if (anchor.current) markAnchor();
+        }}
+      >
+        <div className={`feed${working ? " working" : ""}`} ref={feed}>
+          {intro}
+          {strip && (
+            <TeamPanel
+              key={strip.lead.id}
+              lead={strip.lead}
+              team={strip.team}
+              threads={threads}
+              agents={agents}
+              onOpenThread={onOpenThread}
+              own={strip.lead.id === thread.id}
+            />
+          )}
+          {thread.prReview && (
+            <ReviewCard
+              thread={thread}
+              review={thread.prReview}
+              threads={threads}
+              agents={agents}
+              onOpenThread={onOpenThread}
+            />
+          )}
+          {lead && (
+            <button className="hook up" onClick={() => onOpenThread(lead.id)}>
+              <I n="back" s={16} className="hk" />
+              <span className="t">
+                {lead.prReview
+                  ? `Relecteur de la « ${lead.title} »`
+                  : `Sous-tâche de l'équipe « ${lead.title.replace(/^Équipe : /, "")} »`}
+              </span>
+            </button>
+          )}
+          {earlier > 0 && (
+            <button
+              ref={more}
+              className="evt earlier"
+              disabled={pagingState === "busy"}
+              // What is held is drawn first; then the page before it is asked for.
+              onClick={() => (undrawn ? drawAbove(undrawn) : void loadEarlier())}
+            >
+              {pagingState === "busy"
+                ? "Chargement des messages précédents…"
+                : pagingState === "failed"
+                  ? "Les messages précédents ne sont pas arrivés. Réessayer"
+                  : "Afficher les messages précédents"}
+            </button>
+          )}
+          <div ref={top} className="feed-top" />
+          {blocks.map((block, b) => {
+            if (b < undrawn) return null;
+            if (block.kind === "detail") {
+              const live =
+                working && b === blocks.length - 1 && block.indices.some((i) => i > lastUser);
+              // The image being generated has its place in the thread, not only in the detail.
+              const drafting = live ? imageInProgress(items!, block.indices) : undefined;
+              // Once made, the image takes the sketch's place when no answer shows it.
+              const made = unshownImages(items!, block.indices);
+              return (
+                <Fragment key={block.key}>
+                  <ActivityDetail
+                    items={items!}
+                    indices={block.indices}
+                    live={live}
+                    revealed={!!reveal && block.indices.some((i) => items![i]?.id === reveal)}
+                    onFold={onFold}
+                    render={renderItem}
+                    mascot={mascotBadge}
+                    quiet={thread.kind === "coordinator"}
+                    thread={thread}
+                    agents={agents}
+                    threads={threads}
+                    openQuestion={openQuestion}
+                    working={working}
+                    lastUser={lastUser}
+                    authors={authors}
+                    relayed={relayed}
+                    firstNew={firstNew}
+                    newLabel={newLabel}
+                  />
+                  {drafting && <ImageDraft since={drafting.at} />}
+                  {made.length > 0 && (
+                    <div className="made-imgs">
+                      <Markdown text={imagesMarkdown(made)} threadId={thread.id} />
+                    </div>
+                  )}
+                </Fragment>
+              );
+            }
+            if (!team) return renderItem(block.index);
+            // An answer gets its agent's name unless the block just above is one too:
+            // what is folded away does not count.
+            const above = blocks[b - 1];
+            const showBy =
+              items![block.index]?.kind === "agent" &&
+              !(above?.kind === "item" && items![above.index]?.kind === "agent");
+            return renderItem(block.index, block.clamp, showBy);
+          })}
+          {/* Its branch's pull request, as it is now: a team shows its own in its card. */}
+          {thread.workspace?.base && !thread.team && <PrCard key={thread.id} thread={thread} />}
+          {/* The live line of the stretch at work says what the agent does: no second line. */}
+          {thread.status === "running" && thread.inLine && (
+            <div className="live" role="status">
+              <I n="clock" s={16} className="lq" />
+              <span className="lt">En file</span>
+            </div>
+          )}
+          {thread.status === "running" && !thread.inLine && blocks.at(-1)?.kind !== "detail" && (
+            <div className="live" role="status">
+              {mascot ? (
+                <Mascot mascot={mascot} expression={mascotExpression(lastItem)} name={agent.name} />
+              ) : (
+                <Glyph />
+              )}
+              <span className="shimmer">
+                {agent ? speakerName(agent, thread) : "L'agent"}{" "}
+                {WORKING_VERB[lastGlyph] ?? "travaille…"}
+              </span>
+            </div>
+          )}
+          {working && thread.quietSince && (
+            <QuietNotice
+              since={thread.quietSince}
+              name={agent ? speakerName(agent, thread) : "L'agent"}
+              threadId={thread.id}
+            />
+          )}
+          {thread.status === "error" && thread.error && agentStopped(thread.error) && (
+            <StoppedNotice key={thread.id} thread={thread} name={agent?.name ?? "L'agent"} />
+          )}
+          {thread.status === "error" && thread.error && !agentStopped(thread.error) && (
+            <div className="ntc err" role="alert">
+              {mascot && agent ? (
+                <Mascot mascot={mascot} expression="error" name={agent.name} still />
+              ) : (
+                <I n="errc" s={20} className="ni" />
+              )}
+              <span className="tx">
+                <b>Le tour s'est arrêté</b>
+                <small>{thread.error}</small>
+              </span>
+            </div>
+          )}
+        </div>
+        <div className="end" />
       </div>
-      <div className="end" />
-    </div>
+    </ArtifactOpen.Provider>
   );
 }
 

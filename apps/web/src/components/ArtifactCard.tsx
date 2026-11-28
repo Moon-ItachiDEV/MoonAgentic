@@ -1,15 +1,14 @@
-// An artifact the agent published, in its thread: HTML pages show a lazy sandboxed inline
-// preview loaded on demand with the rest of « Artefacts », and every card opens the full sheet.
-import type { Artifact, Item, Thread } from "@moonagentic/protocol";
-import { lazy, Suspense, useState, useSyncExternalStore } from "react";
-import { KIND_LABEL } from "../artifacts.ts";
+// An artifact the agent published, in its thread: HTML pages show their place in the
+// conversation, the page loaded and run once tapped, on demand with the rest of « Artefacts »;
+// every card opens the artifact beside the conversation, or in a sheet on a phone.
+import type { Item, Thread } from "@moonagentic/protocol";
+import { lazy, Suspense, useContext, useSyncExternalStore } from "react";
+import { artifactOf, KIND_LABEL } from "../artifacts.ts";
 import { connection } from "../connection.ts";
 import { I } from "../v2/I.tsx";
+import { ArtifactOpen } from "./artifact-open.ts";
 import { ImageThumb } from "./ArtifactThumb.tsx";
 
-const ArtifactSheet = lazy(() =>
-  import("./Artifacts.tsx").then((m) => ({ default: m.ArtifactSheet })),
-);
 const InlineHtmlCard = lazy(() =>
   import("./Artifacts.tsx").then((m) => ({ default: m.InlineHtmlCard })),
 );
@@ -30,30 +29,11 @@ export function ArtifactCard({
     connection.subscribe,
     () => connection.getState().status === "open",
   );
-  const [open, setOpen] = useState(false);
-  // Loaded the first time it is opened, then kept: it closes with its own motion.
-  const [loaded, setLoaded] = useState(false);
-  const artifact: Artifact = {
-    threadId: thread.id,
-    threadTitle: thread.title,
-    projectId: thread.projectId,
-    path: "",
-    kind: item.artifactKind,
-    size: 0,
-    mtime: item.at,
-    id: item.artifactId,
-    title: item.title,
-  };
-  const openSheet = () => {
-    setLoaded(true);
-    setOpen(true);
-  };
+  const open = useContext(ArtifactOpen);
+  const artifact = artifactOf(item, thread);
+  const openIt = () => open(item.id);
   const compact = (
-    <button
-      className="artc press"
-      aria-label={`Ouvrir l'artefact ${item.title}`}
-      onClick={openSheet}
-    >
+    <button className="artc press" aria-label={`Ouvrir l'artefact ${item.title}`} onClick={openIt}>
       {item.artifactKind === "image" ? (
         <ImageThumb artifact={artifact} online={online} version={item.version} />
       ) : (
@@ -71,25 +51,11 @@ export function ArtifactCard({
       <I n="right" s={15} className="go" />
     </button>
   );
-  return (
-    <>
-      {item.artifactKind === "html" ? (
-        <Suspense fallback={compact}>
-          <InlineHtmlCard artifact={artifact} item={item} online={online} onOpen={openSheet} />
-        </Suspense>
-      ) : (
-        compact
-      )}
-      {loaded && (
-        <Suspense fallback={null}>
-          <ArtifactSheet
-            artifact={open ? artifact : null}
-            online={online}
-            version={item.version}
-            onClose={() => setOpen(false)}
-          />
-        </Suspense>
-      )}
-    </>
+  return item.artifactKind === "html" ? (
+    <Suspense fallback={compact}>
+      <InlineHtmlCard artifact={artifact} item={item} online={online} onOpen={openIt} />
+    </Suspense>
+  ) : (
+    compact
   );
 }

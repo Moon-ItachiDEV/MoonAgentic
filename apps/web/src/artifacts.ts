@@ -1,5 +1,5 @@
 // « Artefacts »: how the list of pages, images and PDFs made by the agents is shown.
-import type { Artifact, ArtifactKind, Project, Thread } from "@moonagentic/protocol";
+import type { Artifact, ArtifactKind, Item, Project, Thread } from "@moonagentic/protocol";
 import { fileSize } from "./file-tree.ts";
 import { seenAgo } from "./remote.ts";
 
@@ -23,6 +23,22 @@ export const fileName = (file: string) => file.slice(file.lastIndexOf("/") + 1);
 
 /** What an artifact is called: the name the agent gave it, else its file's. */
 export const artifactName = (artifact: Artifact) => artifact.title ?? fileName(artifact.path);
+
+/** What a thread's card of a published artifact shows: the artifact, at its version. */
+export const artifactOf = (
+  item: Extract<Item, { kind: "artifact" }>,
+  thread: Thread,
+): Artifact => ({
+  threadId: thread.id,
+  threadTitle: thread.title,
+  projectId: thread.projectId,
+  path: "",
+  kind: item.artifactKind,
+  size: 0,
+  mtime: item.at,
+  id: item.artifactId,
+  title: item.title,
+});
 
 /** One artifact among the others: a published one by its id, else by its file. */
 export const artifactKey = (artifact: Artifact) =>
