@@ -1451,7 +1451,7 @@ function RunCards(props: { hidden: string | null }) {
       >
         {open && opened?.started && (
           <Run
-            plan={{ command: opened.started.command, dir: "" }}
+            plan={{ command: opened.started.command, dir: "", check: { kind: "known" } }}
             where={opened.started.projectId ?? ALL}
             runId={open.runId}
             onStart={() => {}}
