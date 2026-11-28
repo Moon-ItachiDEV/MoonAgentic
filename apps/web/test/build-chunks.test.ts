@@ -114,7 +114,7 @@ describe("web production build chunks", () => {
     for (const suffix of [
       "/components/ReviewPanel.tsx",
       "/components/LogCard.tsx",
-      "/components/RequestsDialog.tsx",
+      "/components/ProjectsPage.tsx",
       "/components/PullRequests.tsx",
     ]) {
       const matched = chunks.filter((c) => c.facadeModuleId?.replace(/\\/g, "/").endsWith(suffix));

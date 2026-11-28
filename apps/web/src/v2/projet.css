@@ -1091,13 +1091,23 @@ html[data-dev="desk"] .scr.wide .nip .niadd {
   padding: 10px 14px;
   border-radius: 16px;
   text-align: left;
-  background: var(--group);
+  /* Un léger dégradé à la teinte de l'icône du projet. */
+  --pjk: 13%;
+  --pjb: var(--group);
+  background: linear-gradient(
+    120deg,
+    color-mix(in srgb, var(--pc, var(--pc-moon)) var(--pjk), var(--pjb)) 0%,
+    var(--pjb) 70%
+  );
   box-shadow: 0 0 0 0.5px var(--glass-ring);
-  transition: background-color 160ms var(--out);
+}
+.pjc.arch {
+  --pjk: 5%;
 }
 @media (hover: hover) {
   .pjc:hover {
-    background: var(--hover);
+    --pjb: var(--hover);
+    --pjk: 17%;
   }
 }
 .pjc .pjt {

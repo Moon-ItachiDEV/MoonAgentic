@@ -35,7 +35,7 @@ export function ProjectsPage(props: {
     return (
       <button
         key={p.id}
-        className={`pjc press${p.archived ? " arch" : ""}`}
+        className={`pjc press${p.color ? ` pc-${p.color}` : ""}${p.archived ? " arch" : ""}`}
         title={p.path}
         onClick={() => props.onPickProject(p.id)}
       >
