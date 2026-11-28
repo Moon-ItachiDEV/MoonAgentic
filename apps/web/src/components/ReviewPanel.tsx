@@ -641,20 +641,33 @@ export function ReviewPanel({
                     onChange={(e) => setMessage(e.target.value)}
                   />
                   <div className="dbt">
-                    <button
-                      className="b2 soft press"
-                      disabled={!canShip}
-                      onClick={() => void shipWith(false)}
-                    >
-                      Commit et push
-                    </button>
-                    <button
-                      className="b2 ink press"
-                      disabled={!canShip}
-                      onClick={() => void shipWith(true)}
-                    >
-                      Commit et PR
-                    </button>
+                    {workspace?.pullRequest ? (
+                      // A pull request taken over: its commits go to it, no other is opened.
+                      <button
+                        className="b2 ink press"
+                        disabled={!canShip}
+                        onClick={() => void shipWith(false)}
+                      >
+                        Commit et push sur la PR #{workspace.pullRequest}
+                      </button>
+                    ) : (
+                      <>
+                        <button
+                          className="b2 soft press"
+                          disabled={!canShip}
+                          onClick={() => void shipWith(false)}
+                        >
+                          Commit et push
+                        </button>
+                        <button
+                          className="b2 ink press"
+                          disabled={!canShip}
+                          onClick={() => void shipWith(true)}
+                        >
+                          Commit et PR
+                        </button>
+                      </>
+                    )}
                   </div>
                 </div>
               )}

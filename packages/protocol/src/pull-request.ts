@@ -19,6 +19,10 @@ export interface PullRequestInfo {
   head: string;
   /** The branch it merges into. */
   base: string;
+  /** Its own branch, when GitHub said. */
+  branch?: string;
+  /** Its branch is in another repository, a fork: nothing here can push to it. */
+  fork?: boolean;
   /** Whether it conflicts with its base; `null` while GitHub has not worked it out. */
   conflicts: boolean | null;
   /** The repository's rules hold the merge back: a required review or check is missing. */
