@@ -205,6 +205,8 @@ export interface CoordinatorHost extends Pick<
   outsideProjects(projectId: string): boolean;
   /** Whether a turn is running on the thread. */
   running(threadId: string): boolean;
+  /** The turn running on the thread, to tell it from the next one. */
+  turnOf(threadId: string): string | undefined;
   /** A team's real state, for a message to its lead. */
   leadContext(threadId: string): string | undefined;
   updateThread(threadId: string, patch: Parameters<Store["updateThread"]>[1]): void;
@@ -677,6 +679,10 @@ export class Coordinators {
       );
     }
     const coordinator = caller;
+    // A call that waited (on GitHub, on the user) acts only in the turn it was made in: the
+    // turn stopped meanwhile, another one, such as a wake by its threads, does not let it on.
+    const turn = this.host.turnOf(caller.id);
+    const sameTurn = () => this.host.running(caller.id) && this.host.turnOf(caller.id) === turn;
     const input =
       typeof args === "object" && args !== null ? (args as Record<string, unknown>) : {};
     const str = (key: string, max: number) => {
@@ -1000,7 +1006,7 @@ export class Coordinators {
           pullRequest = await this.host.pullRequestToTakeOver(scope.projectId, prRef);
           // Re-check turn state, coordinator status, and deduplication after awaiting GitHub:
           // the turn may have been cancelled or a parallel open_thread call may have finished.
-          if (signal?.aborted || !this.host.running(coordinator.id)) {
+          if (signal?.aborted || !sameTurn()) {
             throw new Error("Le coordinateur n'agit que pendant qu'il répond à l'utilisateur.");
           }
           this.stillCoordinator(coordinator.id);

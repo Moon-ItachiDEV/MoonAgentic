@@ -491,6 +491,10 @@ describe("a coordinator", () => {
     await expect.poll(() => github.asked.length, SLOW).toBe(8);
     await hub.cancel(coordinatorId);
     await hub.whenIdle(coordinatorId);
+    // Another turn started meanwhile (the user's, or a wake by its threads) is not the one
+    // the call was made in: it does not let it through either.
+    await hub.handle(client, { type: "thread.send", threadId: coordinatorId, text: "Tour 3" });
+    await expect.poll(() => store.getThread(coordinatorId)!.status, SLOW).toBe("waiting");
     releaseCancel();
     const cancelledRes = await pending;
     expect(cancelledRes.error).toContain("pendant qu'il répond");

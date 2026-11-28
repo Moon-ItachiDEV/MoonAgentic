@@ -955,6 +955,7 @@ export class Hub {
       removing: (id) => this.removingProjects.has(id),
       outsideProjects: (id) => this.isDiscussions(id),
       running: (id) => this.turns.has(id),
+      turnOf: (id) => this.turnIds.get(id),
       leadContext: (id) => this.leadContext(id),
       updateThread: (id, patch) => this.updateThread(id, patch),
       pullRequestToTakeOver: (projectId, ref) => this.pullRequestToTakeOver(projectId, ref),
