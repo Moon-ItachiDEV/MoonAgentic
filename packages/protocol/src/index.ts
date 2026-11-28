@@ -753,6 +753,11 @@ export interface Thread {
   model?: string;
   /** The value of each of the agent's other settings, by setting id. */
   settings?: Record<string, string>;
+  /**
+   * True once a running session confirmed the thread's current `settings`; false when they
+   * were set before the agent started, changed while offline, or omitted on session resume.
+   */
+  settingsApplied?: boolean;
   /** Hidden when the agent does not report it. */
   usage?: ContextUsage;
   /** True when the agent offers a /compact command to shrink its context. */

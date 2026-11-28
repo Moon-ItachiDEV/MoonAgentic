@@ -1546,18 +1546,25 @@ export async function syncTarget(
   const slash = remoteRef.indexOf("/");
   if (slash <= 0) return baseBranch;
   const remote = remoteRef.slice(0, slash);
+  const remoteBranch = remoteRef.slice(slash + 1);
   const key = `${dir}\0${remoteRef}`;
   const last = fetchedAt.get(key) ?? 0;
   if (!fetching.has(key) && Date.now() - last > FETCH_EVERY_MS) {
     fetchedAt.set(key, Date.now());
     const run = (async () => {
-      const auth = await githubGitAuth().catch(() => ({ args: [] as string[], env: {} }));
-      await git(
-        dir,
-        [...auth.args, "fetch", "-q", "--no-tags", remote, remoteRef.slice(slash + 1)],
-        auth.env,
-        fetchTimeout,
-      ).catch(() => undefined);
+      // Explicit refspec updates `refs/remotes/<remote>/<branch>` even on single-branch clones
+      // whose `remote.<remote>.fetch` only maps the default branch.
+      if (safeBranch(remoteBranch)) {
+        await fetchBranches(dir, remote, [remoteBranch], fetchTimeout);
+      } else {
+        const auth = await githubGitAuth().catch(() => ({ args: [] as string[], env: {} }));
+        await git(
+          dir,
+          [...auth.args, "fetch", "-q", "--no-tags", "--", remote, remoteBranch],
+          auth.env,
+          fetchTimeout,
+        ).catch(() => undefined);
+      }
     })().finally(() => fetching.delete(key));
     fetching.set(key, run);
   }

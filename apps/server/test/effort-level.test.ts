@@ -17,6 +17,9 @@ describe("the effort level a coordinator asks for", () => {
     const settings = levels("Low", "Medium", "High", "X High", "Max");
     expect(pickEffort(settings, "xhigh", "Neon").choice.id).toBe("xhigh");
     expect(pickEffort(settings, "x-high", "Neon").choice.id).toBe("xhigh");
+    expect(pickEffort(settings, "extra-high", "Neon").choice.id).toBe("xhigh");
+    expect(pickEffort(settings, "extra high", "Neon").choice.id).toBe("xhigh");
+    expect(pickEffort(levels("Low", "Extra High"), "xhigh", "Neon").choice.id).toBe("extrahigh");
     expect(pickEffort(settings, "HIGH", "Neon").choice.id).toBe("high");
     // The same level in the other language.
     expect(pickEffort(settings, "élevé", "Neon").choice.id).toBe("high");
@@ -53,6 +56,8 @@ describe("the effort level a coordinator asks for", () => {
       expect(() => pickEffort(withBlankName, blank, "Neon")).toThrow("ne propose pas l'effort");
     }
     expect(() => pickEffort([], "high", "Neon")).toThrow("pas encore connus");
+    expect(() => pickEffort([], "high", "Neon", false)).toThrow("pas encore connus");
+    expect(() => pickEffort([], "high", "Neon", true)).toThrow("ne propose pas de niveau d'effort");
     expect(() => pickEffort([levels("Low")[0]!], "high", "Neon")).toThrow(
       "ne propose pas de niveau d'effort",
     );

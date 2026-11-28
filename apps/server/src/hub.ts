@@ -603,6 +603,8 @@ export class Hub {
   private readonly prFixing = new Set<string>();
   /** Expected head SHA reported by GitHub when a thread takes over an existing pull request. */
   private readonly takenPrHeads = new Map<string, string>();
+  /** Archived threads currently restoring their workspace to come back out of the archive. */
+  private readonly unarchiving = new Set<string>();
   private readonly pendingForms = new Map<
     string,
     { form: FormQuestions; answer: (r: acp.CreateElicitationResponse) => void }
@@ -2778,7 +2780,7 @@ export class Hub {
       status: "idle",
       permissionMode: input.permissionMode,
       ...(input.model ? { model: input.model } : {}),
-      ...(input.settings ? { settings: input.settings } : {}),
+      ...(input.settings ? { settings: input.settings, settingsApplied: false } : {}),
       ...(workspace ? { workspace } : {}),
       ...(taken ? { pr: threadPullRequest(taken) } : {}),
       ...(input.openedBy ? { openedBy: input.openedBy } : {}),
@@ -3848,13 +3850,20 @@ export class Hub {
           session = undefined;
         } else {
           // A new model can bring other effort levels, for the picker too.
-          this.catalog.learn(thread.agentId, session.model, session.settings, false);
+          this.catalog.learn(thread.agentId, session.model, session.settings, false, true);
         }
       }
       const settings = session && settingValues(session.settings);
+      const savedSettings = this.requireThread(threadId).settings;
       this.updateThread(threadId, {
         model: session?.model?.current ?? model,
-        ...(settings ? { settings } : {}),
+        ...(session
+          ? settings
+            ? { settings, settingsApplied: true }
+            : { settings: undefined, settingsApplied: undefined }
+          : savedSettings && Object.keys(savedSettings).length > 0
+            ? { settingsApplied: false }
+            : {}),
       });
     });
   }
@@ -3903,11 +3912,12 @@ export class Hub {
         }
       }
       // One change can move others, so a running agent's own values win.
-      const settings = (session && settingValues(session.settings)) ?? {
+      const confirmed = session && settingValues(session.settings);
+      const settings = confirmed ?? {
         ...this.requireThread(threadId).settings,
         [settingId]: value,
       };
-      this.updateThread(threadId, { settings });
+      this.updateThread(threadId, { settings, settingsApplied: Boolean(confirmed) });
     });
   }
 
@@ -4186,7 +4196,7 @@ export class Hub {
       .listThreads()
       .find(
         (t) =>
-          !t.archived &&
+          (!t.archived || this.unarchiving.has(t.id)) &&
           t.id !== except &&
           t.workspace?.branch === branch &&
           (t.projectId === projectId || (!!repo && repoOf(t.projectId) === repo)),
@@ -4606,6 +4616,7 @@ export class Hub {
               agentId: handoff.from,
               model: undefined,
               settings: undefined,
+              settingsApplied: undefined,
               canCompact: undefined,
               commands: undefined,
             }
@@ -4676,21 +4687,29 @@ export class Hub {
   private async setOneArchived(threadId: string, archived: boolean): Promise<void> {
     const thread = this.requireThread(threadId);
     if (!!thread.archived === archived) return;
-    // Another thread took the pull request over while this one was in the archive.
-    const taken = thread.workspace?.pullRequest;
-    if (!archived && taken) {
-      this.noThreadOn(
-        thread.projectId,
-        { number: taken, branch: thread.workspace!.branch },
-        threadId,
-      );
-    }
     const project = this.store.getProject(thread.projectId);
     await this.exclusive(threadId, "Attends que le fil soit rangé.", async () => {
       if (!archived) {
-        // Its folder comes back first: if that fails, the thread stays in the archive as it was.
-        if (thread.workspace?.base && project) await this.prepareWorkspace(threadId, project);
-        this.updateThread(threadId, { archived: false });
+        const live = this.requireThread(threadId);
+        if (!live.archived) return;
+        // Another thread took the pull request over while this one was in the archive, or is
+        // concurrently unarchiving it right now (even if this thread originated the branch).
+        const branch = live.workspace?.branch;
+        if (branch) {
+          const on = this.threadOnPullRequest(live.projectId, branch, threadId);
+          const prNumber = live.workspace?.pullRequest ?? on?.workspace?.pullRequest;
+          if (prNumber) {
+            this.noThreadOn(live.projectId, { number: prNumber, branch }, threadId);
+          }
+        }
+        this.unarchiving.add(threadId);
+        try {
+          // Its folder comes back first: if that fails, the thread stays in the archive as it was.
+          if (live.workspace?.base && project) await this.prepareWorkspace(threadId, project);
+          this.updateThread(threadId, { archived: false });
+        } finally {
+          this.unarchiving.delete(threadId);
+        }
         return;
       }
       await this.releaseFolder(threadId);
@@ -4863,6 +4882,7 @@ export class Hub {
         agentId,
         model: undefined,
         settings: undefined,
+        settingsApplied: undefined,
         usage: undefined,
         canCompact: undefined,
         commands: undefined,
@@ -6266,12 +6286,17 @@ export class Hub {
           this.wrote(() => {
             this.catalog.learn(thread.agentId, model, settings, false);
             const current = this.store.getThread(thread.id);
-            if (model && model.current !== current?.model) {
+            if (!current) return;
+            if (model && model.current !== current.model) {
               this.updateThread(thread.id, { model: model.current });
             }
             const values = settingValues(settings);
-            if (values && JSON.stringify(values) !== JSON.stringify(current?.settings)) {
-              this.updateThread(thread.id, { settings: values });
+            if (
+              values &&
+              (JSON.stringify(values) !== JSON.stringify(current.settings) ||
+                current.settingsApplied !== true)
+            ) {
+              this.updateThread(thread.id, { settings: values, settingsApplied: true });
             }
           });
         },
@@ -6332,7 +6357,7 @@ export class Hub {
         const offered = !!wanted && model.choices.some((c) => c.id === wanted);
         if (wanted && wanted !== model.current && offered) {
           await session.setModel(wanted);
-          this.catalog.learn(thread.agentId, session.model, session.settings, false);
+          this.catalog.learn(thread.agentId, session.model, session.settings, false, true);
         }
         this.updateThread(thread.id, { model: session.model?.current ?? model.current });
         // A thread a coordinator opened: the model its agent really started on, for the log.
@@ -6377,7 +6402,13 @@ export class Hub {
       }
     }
     const values = settingValues(session.settings);
-    if (values) this.updateThread(threadId, { settings: values });
+    if (values) {
+      this.updateThread(threadId, { settings: values, settingsApplied: true });
+    } else if (thread?.settings && Object.keys(thread.settings).length > 0) {
+      // The session reported no settings on this start (e.g. session/load omitted configOptions):
+      // keep the saved values, but report honestly that they were not confirmed live.
+      this.updateThread(threadId, { settingsApplied: false });
+    }
   }
 
   private applyUpdate(threadId: string, update: acp.SessionUpdate): void {
