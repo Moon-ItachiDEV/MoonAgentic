@@ -736,6 +736,7 @@ export class Hub {
     { item: TextItem; dirty: boolean; timer?: NodeJS.Timeout }
   >();
   private closed = false;
+  private chainsReady = false;
   private indexTimer: ReturnType<typeof setTimeout> | undefined;
   /**
    * Why the database refuses writes right now, in the user's words, while a cause outside
@@ -925,7 +926,13 @@ export class Hub {
       // Tasks due while the app is replaced start after, as after any stop.
       pause: () => this.scheduler.close(),
       resume: () => {
-        if (!this.closed) void this.recovered.then(() => this.scheduler.start());
+        if (!this.closed) {
+          void this.recovered.then(() => {
+            if (this.closed) return;
+            this.scheduler.start();
+            this.planner.startChains();
+          });
+        }
       },
       ...(options.shell ? { shell: options.shell } : {}),
       ...(options.appGit ? { git: options.appGit } : {}),
@@ -943,6 +950,13 @@ export class Hub {
           text,
           auto: true,
         }),
+      canStart: (card) =>
+        !this.closed &&
+        this.chainsReady &&
+        !this.app.switching &&
+        !this.storageDown &&
+        !this.paused(card.projectId) &&
+        !this.removingProjects.has(card.projectId),
       items: (id) => this.items(id),
     });
     this.quotas = new Quotas({
@@ -1078,10 +1092,12 @@ export class Hub {
     // Once the threads say what they really are: a turn the last stop cut short is over,
     // and its card must not stay at work.
     this.planner.syncThreads();
+    this.chainsReady = !Object.keys(this.pendingRestores()).length;
     this.recovered = this.finishRestores();
     // Tasks that were due while the server was off start once what was interrupted is put right.
     void this.recovered.then(() => {
       if (this.closed) return;
+      this.chainsReady = true;
       this.scheduler.start();
       // Cards whose awaited cards finished while the server was off start now.
       this.planner.startChains();
@@ -3836,6 +3852,8 @@ export class Hub {
     // A coordinator free again hears what its threads did meanwhile. Not after a stop or an
     // error: the user looks at it first, and the news waits for its next turn.
     if (thread?.kind === "coordinator" && !cancelled && !failed) this.wakeCoordinator(threadId);
+    // Cards waiting on this thread's card now see its final outcome (or why it is held).
+    this.planner.threadReady(threadId);
   }
 
   /**
@@ -5962,12 +5980,14 @@ export class Hub {
       await this.catchUpPullRequest(thread.id);
       // Stopped meanwhile, the server too: no agent is started for it.
       if (this.closed || this.cancelled.has(thread.id)) {
+        this.cancelled.add(thread.id);
         this.settleTurn(thread.id, { status: "idle" });
         return;
       }
       session = await this.session(thread);
       await this.checkpoint(thread.id, itemId);
-      if (this.cancelled.has(thread.id)) {
+      if (this.closed || this.cancelled.has(thread.id)) {
+        this.cancelled.add(thread.id);
         this.settleTurn(thread.id, { status: "idle" });
         return;
       }
@@ -6015,6 +6035,7 @@ export class Hub {
         ...this.linksFor(session, text),
         ...this.attachments.blocks(thread.id, images, !!session.promptCapabilities.image),
       ]);
+      if (stopReason === "cancelled") this.cancelled.add(thread.id);
       const error =
         stopReason === "refusal"
           ? "L'agent a refusé de continuer."
@@ -6406,6 +6427,7 @@ export class Hub {
     this.broadcast({ type: "project", project: this.withGit(project) });
     if (!paused) {
       this.admit();
+      this.planner.startChains();
       // Its coordinator hears what its threads did while it was on hold.
       for (const t of this.store.listThreads())
         if (t.projectId === project.id && t.kind === "coordinator") this.wakeCoordinator(t.id);
@@ -6960,6 +6982,7 @@ export class Hub {
     this.store.waitOnHold(true);
     console.log("Base de données : les écritures passent de nouveau.");
     this.broadcast({ type: "storage", error: null });
+    if (this.chainsReady) this.planner.startChains();
   }
 
   /** Writes the text and the ends of turns that the database refused; throws if it still does. */
@@ -7835,8 +7858,19 @@ export class Hub {
     // A turn's end that waits to be written still shows over a change of anything else.
     const thread = patch.status ? saved : this.asEnded(saved);
     this.broadcast({ type: "thread", thread });
-    // A card that follows this thread moves with it.
-    this.planner.syncThread(thread);
+    // A card that follows this thread moves with it; turns stopped early are postponed, and
+    // chained cards wait until afterTurn finishes (and never launch during shutdown).
+    if (
+      patch.status !== undefined ||
+      patch.archived !== undefined ||
+      patch.pr !== undefined ||
+      patch.team !== undefined ||
+      patch.held !== undefined
+    ) {
+      const stopped = patch.status === "idle" && this.cancelled.has(threadId);
+      const deferStart = this.closed || this.turns.has(threadId);
+      this.planner.syncThread(thread, { stopped, deferStart });
+    }
   }
 
   private sendToViewers(threadId: string, message: ServerMessage): void {
