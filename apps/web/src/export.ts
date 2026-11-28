@@ -20,7 +20,9 @@ export function threadMarkdown(thread: Thread, items: Item[], agents: AgentInfo[
             ? "## Coordinateur"
             : item.from === "goal"
               ? "## Objectif (relance automatique)"
-              : "## Toi",
+              : item.from === "threads"
+                ? "## MoonAgentic (nouvelles des fils)"
+                : "## Toi",
           "",
         );
         if (item.text) lines.push(item.text, "");

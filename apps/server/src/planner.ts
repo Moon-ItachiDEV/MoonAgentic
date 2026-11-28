@@ -1,5 +1,14 @@
 import { randomUUID } from "node:crypto";
-import type { PlanStatus, PlanTask, ServerMessage, TeamTask, Thread } from "@moonagentic/protocol";
+import {
+  MAX_PLAN_AFTER,
+  type Item,
+  type PlanLaunch,
+  type PlanStatus,
+  type PlanTask,
+  type ServerMessage,
+  type TeamTask,
+  type Thread,
+} from "@moonagentic/protocol";
 import type { Store } from "./store.ts";
 
 const LAID = "planLaid";
@@ -54,6 +63,39 @@ export function threadStatus(thread: Thread): PlanStatus {
 export const cardText = (card: PlanTask): string =>
   card.description ? `${card.title}\n\n${card.description}` : card.title;
 
+/** How much of the last answer of each card waited for its thread is told. */
+export const RESULT_CLIP = 6_000;
+
+/** The work of a card it waits for is over: delivered, or the user's to check. */
+const over = (card: PlanTask) => card.status === "test" || card.status === "live";
+
+/** « #3 », « #3 et #4 », « #3, #4 et #5 ». */
+export function numbersText(numbers: number[]): string {
+  const all = numbers.map((n) => `#${n}`);
+  return all.length < 2 ? (all[0] ?? "") : `${all.slice(0, -1).join(", ")} et ${all.at(-1)}`;
+}
+
+/** What one card waited for gave: its thread, its pull request, its agent's last answer. */
+export function resultText(card: PlanTask, thread: Thread | undefined, items: Item[]): string {
+  const lines = [`#${card.number} · ${card.title}`];
+  if (thread) {
+    lines.push(`Fil : « ${thread.title} »`);
+    if (thread.pr?.url) lines.push(`Pull request : ${thread.pr.url}`);
+    if (thread.workspace?.branch) lines.push(`Branche : ${thread.workspace.branch}`);
+    const last = items.findLast((i) => i.kind === "agent" && i.text.trim());
+    if (last?.kind === "agent") {
+      const text = last.text.trim();
+      lines.push(
+        "Dernière réponse de l'agent :",
+        text.length > RESULT_CLIP ? `${text.slice(0, RESULT_CLIP)}…` : text,
+      );
+    }
+  } else if (card.description) {
+    lines.push(card.description);
+  }
+  return lines.join("\n");
+}
+
 /**
  * Writes down when the card's work really began and ended, from where it now stands: it
  * began when it first left « À faire », and ended when it was delivered.
@@ -76,6 +118,14 @@ export interface PlanAdd {
   due?: number | undefined;
 }
 
+/** What the planner needs to start a card's work by itself. */
+export interface PlannerHost {
+  /** Starts a thread on the card, told `text`, as `launch` says; returns it, or throws. */
+  start: (card: PlanTask, launch: PlanLaunch, text: string) => string;
+  /** A thread's timeline, with what its agent is still writing: the database gets it later. */
+  items?: (threadId: string) => Item[];
+}
+
 export interface PlanPatch {
   title?: string | undefined;
   description?: string | null | undefined;
@@ -95,9 +145,14 @@ export class Planner {
   /** The threads some card follows, so that any other thread's change costs nothing here. */
   private followed: Set<string> | undefined;
 
-  constructor(store: Store, broadcast: (message: ServerMessage) => void) {
+  private readonly host: PlannerHost | undefined;
+  /** Cards to look at again once the current change is saved: a start changes cards too. */
+  private chaining: Set<string> | undefined;
+
+  constructor(store: Store, broadcast: (message: ServerMessage) => void, host?: PlannerHost) {
     this.store = store;
     this.broadcast = broadcast;
+    this.host = host;
   }
 
   list(): PlanTask[] {
@@ -156,8 +211,11 @@ export class Planner {
           throw new Error("Ce fil n'est pas dans le projet de la carte.");
         }
         next.threadId = thread.id;
-        // From now on the card stands where its thread does.
+        // From now on the card stands where its thread does, and waits for nothing.
         next.status = threadStatus(thread);
+        delete next.after;
+        delete next.launch;
+        delete next.held;
       }
     }
     return this.put({ ...next, updatedAt: Date.now() });
@@ -167,20 +225,168 @@ export class Planner {
    * Starts the card's work in a new thread, made by `start` from the card, and links the two.
    * A card a team does, or one whose thread still exists, is not started again.
    */
-  run(id: string, start: (card: PlanTask) => string): string {
+  run(id: string, start: (card: PlanTask, text: string) => string): string {
     const card = this.store.getPlanTask(id);
     if (!card) throw new Error("Cette carte n'existe plus.");
     if (card.team) throw new Error("Cette carte est déjà confiée à une équipe.");
     if (this.threadOf(card)) throw new Error("Cette carte a déjà son fil : ouvre-le.");
-    const threadId = start(card);
+    const threadId = start(card, this.textOf(card));
     const thread = this.store.getThread(threadId);
+    // Started, by hand or by itself: it waits for nothing any more.
+    const { after: _after, launch: _launch, held: _held, ...rest } = card;
     this.put({
-      ...card,
+      ...rest,
       threadId,
       status: thread ? threadStatus(thread) : "doing",
       updatedAt: Date.now(),
     });
     return threadId;
+  }
+
+  /**
+   * What the card's thread is first told: the card, then what each card it waits for gave,
+   * for a card that sums their work up.
+   */
+  textOf(card: PlanTask): string {
+    const text = cardText(card);
+    const before = this.waitsFor(card).filter(over);
+    if (!before.length) return text;
+    const results = before.map((c) => {
+      const thread = this.threadOf(c) ?? (c.team ? this.store.getThread(c.team.leadId) : undefined);
+      const items = thread
+        ? (this.host?.items ?? ((id) => this.store.listItems(id)))(thread.id)
+        : [];
+      return resultText(c, thread, items);
+    });
+    return `${text}\n\n---\nCe qu'ont donné les tâches attendues :\n\n${results.join("\n\n")}`;
+  }
+
+  /** The cards this one waits for that still exist, in the order given. */
+  private waitsFor(card: PlanTask): PlanTask[] {
+    return (card.after ?? []).flatMap((id) => {
+      const found = this.store.getPlanTask(id);
+      return found ? [found] : [];
+    });
+  }
+
+  /**
+   * Makes the card start by itself once each card of `after` is done, as `launch` says; no
+   * cards takes that away. When they are all done already, it starts now.
+   */
+  chain(id: string, after: string[], launch: PlanLaunch | undefined): PlanTask {
+    const card = this.store.getPlanTask(id);
+    if (!card) throw new Error("Cette carte n'existe plus.");
+    if (!after.length) {
+      const { after: _after, launch: _launch, held: _held, ...rest } = card;
+      return this.put({ ...rest, updatedAt: Date.now() });
+    }
+    if (card.team) throw new Error("Cette carte est déjà confiée à une équipe.");
+    if (this.threadOf(card)) throw new Error("Cette carte a déjà son fil : elle ne démarre plus.");
+    if (!launch) throw new Error("Choisis l'agent qui la lancera.");
+    const ids = [...new Set(after)];
+    if (ids.length > MAX_PLAN_AFTER) {
+      throw new Error(`Une carte attend au plus ${MAX_PLAN_AFTER} cartes.`);
+    }
+    const cards = this.list();
+    for (const other of ids) {
+      if (other === card.id) throw new Error("Une carte ne peut pas s'attendre elle-même.");
+      const found = cards.find((c) => c.id === other);
+      if (!found || found.projectId !== card.projectId) {
+        throw new Error("Une carte attendue n'est pas dans le projet de celle-ci.");
+      }
+    }
+    // A card that waits, even from far, for this one would never start, nor would this one.
+    const seen = new Set<string>();
+    const reaches = (from: string): boolean => {
+      if (from === card.id) return true;
+      if (seen.has(from)) return false;
+      seen.add(from);
+      return (cards.find((c) => c.id === from)?.after ?? []).some(reaches);
+    };
+    const loop = ids.map((i) => cards.find((c) => c.id === i)!).find((c) => reaches(c.id));
+    if (loop) {
+      throw new Error(`#${loop.number} attend déjà celle-ci : elles s'attendraient l'une l'autre.`);
+    }
+    const { held: _held, ...rest } = card;
+    const next = this.put({ ...rest, after: ids, launch, updatedAt: Date.now() });
+    this.startReady([next.id]);
+    return this.store.getPlanTask(next.id) ?? next;
+  }
+
+  /**
+   * Starts each card whose cards it waits for are all done, and says on the others why they
+   * wait when one of theirs failed. Called after a card changes, and once at start.
+   */
+  private startReady(ids: Iterable<string>): void {
+    if (this.chaining) {
+      for (const id of ids) this.chaining.add(id);
+      return;
+    }
+    this.chaining = new Set(ids);
+    try {
+      while (this.chaining.size) {
+        const [first] = this.chaining;
+        this.chaining.delete(first!);
+        const card = this.store.getPlanTask(first!);
+        if (card?.after?.length && card.launch) this.tryStart(card, card.launch);
+      }
+    } finally {
+      this.chaining = undefined;
+    }
+  }
+
+  private tryStart(card: PlanTask, launch: PlanLaunch): void {
+    // Delivered by hand meanwhile: there is nothing left to start.
+    if (card.team || this.threadOf(card) || card.status === "live") return;
+    const before = this.waitsFor(card);
+    // Every card it waited for was deleted: there is nothing left to wait for, nor to start on.
+    if (!before.length) {
+      const { after: _after, launch: _launch, held: _held, ...rest } = card;
+      this.put({ ...rest, updatedAt: Date.now() });
+      return;
+    }
+    const stuck = before.filter((c) => c.status === "report");
+    if (stuck.length) {
+      const failed = stuck.some((c) => this.failed(c));
+      const held = `${numbersText(stuck.map((c) => c.number))} ${
+        stuck.length > 1
+          ? failed
+            ? "ont échoué"
+            : "sont reportées"
+          : failed
+            ? "a échoué"
+            : "est reportée"
+      } : elle attend.`;
+      if (held !== card.held) this.put({ ...card, held, updatedAt: Date.now() });
+      return;
+    }
+    if (!before.every(over)) {
+      if (card.held) {
+        const { held: _held, ...rest } = card;
+        this.put({ ...rest, updatedAt: Date.now() });
+      }
+      return;
+    }
+    if (!this.host) return;
+    try {
+      this.run(card.id, (c, text) => this.host!.start(c, launch, text));
+    } catch (error) {
+      const held = `Pas lancée : ${error instanceof Error ? error.message : String(error)}`;
+      const now = this.store.getPlanTask(card.id);
+      if (now && held !== now.held) this.put({ ...now, held, updatedAt: Date.now() });
+    }
+  }
+
+  /** The card's work stopped on an error, rather than being put back by hand. */
+  private failed(card: PlanTask): boolean {
+    if (card.team) return true;
+    const thread = this.threadOf(card);
+    return !!thread && (thread.status === "error" || thread.team?.phase === "failed");
+  }
+
+  /** Looks at every card that waits for others: called once the server is ready. */
+  startChains(): void {
+    this.startReady(this.list().flatMap((c) => (c.after?.length ? [c.id] : [])));
   }
 
   /** Moves the cards that follow this thread to where it now stands. Called as it changes. */
@@ -215,6 +421,20 @@ export class Planner {
     if (!this.store.getPlanTask(id)) return;
     this.store.deletePlanTask(id);
     this.broadcast({ type: "planTaskRemoved", id });
+    // The cards that waited for it wait for the others only, which may all be done.
+    const left: string[] = [];
+    for (const card of this.list()) {
+      if (!card.after?.includes(id)) continue;
+      const after = card.after.filter((a) => a !== id);
+      if (after.length) {
+        this.put({ ...card, after, updatedAt: Date.now() });
+        left.push(card.id);
+      } else {
+        const { after: _after, launch: _launch, held: _held, ...rest } = card;
+        this.put({ ...rest, updatedAt: Date.now() });
+      }
+    }
+    this.startReady(left);
   }
 
   /**
@@ -268,9 +488,14 @@ export class Planner {
 
   private put(card: PlanTask): PlanTask {
     if (card.threadId) this.followed?.add(card.threadId);
+    const before = this.store.getPlanTask(card.id);
     const task = stamped(card, Date.now());
     this.store.putPlanTask(task);
     this.broadcast({ type: "planTask", task });
+    // Its work moved: the cards that wait for it may start now, or have to wait.
+    if (before?.status !== task.status) {
+      this.startReady(this.list().flatMap((c) => (c.after?.includes(task.id) ? [c.id] : [])));
+    }
     return task;
   }
 }
