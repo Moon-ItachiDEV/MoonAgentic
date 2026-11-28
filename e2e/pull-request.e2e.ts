@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { type Browser, chromium } from "playwright";
+import { type Browser, type Page, chromium } from "playwright";
 import { standIn } from "./stand-in.ts";
 import { addProject, pickAgent } from "./ui.ts";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -145,6 +145,23 @@ afterAll(async () => {
   }
 });
 
+/**
+ * The thread with the pull request, on its own branch: not in the sidebar (it is on its
+ * project's page), found with the search, which opens it on its own page.
+ */
+async function openThread(page: Page) {
+  await page
+    .getByRole("complementary", { name: "Menu" })
+    .getByRole("button", { name: "Rechercher" })
+    .click();
+  await page.getByRole("combobox", { name: "Rechercher" }).fill("Regarde https");
+  await page
+    .getByRole("option", { name: /Regarde https/ })
+    .first()
+    .click();
+  await page.waitForURL(/\/t\//);
+}
+
 describe("pull requests", () => {
   it("follows the thread's pull request: CI, conflicts, merge, and colors its links", async () => {
     const page = await browser.newPage({ viewport: { width: 1280, height: 820 } });
@@ -265,10 +282,7 @@ describe("pull requests", () => {
       statusCheckRollup: [run("Tests", "COMPLETED", "FAILURE")],
     });
     await page.goto(url);
-    await page
-      .getByText(/^Regarde https/)
-      .first()
-      .click();
+    await openThread(page);
     const pr = page.getByRole("region", { name: "Pull request" });
     await pr.getByText("Conflits avec main").waitFor();
     const watch = pr.getByRole("switch", { name: "Corriger tout seul" });
@@ -380,10 +394,7 @@ describe("pull requests", () => {
       }),
     );
     await page.goto(url);
-    await page
-      .getByText(/^Regarde https/)
-      .first()
-      .click();
+    await openThread(page);
     const pr = page.getByRole("region", { name: "Pull request" });
     // The card counts the open ones: the resolved conversation is left out.
     const open = pr.getByRole("button", { name: /^Remarques/ });
