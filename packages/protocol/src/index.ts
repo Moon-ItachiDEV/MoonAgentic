@@ -13,9 +13,11 @@ export {
 } from "./app-update.ts";
 import type { AppInfo } from "./app-update.ts";
 export {
+  greenToMerge,
   NOT_STARTED,
   type Notice,
   noticesFor,
+  prReadyTag,
   settledTags,
   waitingTag,
   type Work,
@@ -211,11 +213,20 @@ export interface FoundSkill {
 }
 
 /** A command that installs skills, as it will run: where, and the npm package it starts. */
+/**
+ * What MoonAgentic makes of a command before it runs: a known skills installer runs on « Lancer »,
+ * any other command only once the user said they trust it, and a line that chains commands,
+ * redirects them, expands variables or starts a shell does not run at all.
+ */
+export type SkillCommandCheck =
+  { kind: "known" } | { kind: "unknown" } | { kind: "refused"; reason: string };
+
 export interface SkillCommandPlan {
   command: string;
   dir: string;
   /** The package `npx` starts, read from npm: shown before it runs. */
   npm?: { name: string; version?: string };
+  check: SkillCommandCheck;
 }
 
 /** How a command that installs skills ended: what it added and what else it changed. */
@@ -765,8 +776,9 @@ export interface Thread {
   /** The value of each of the agent's other settings, by setting id. */
   settings?: Record<string, string>;
   /**
-   * True once a running session confirmed the thread's current `settings`; false when they
-   * were set before the agent started, changed while offline, or omitted on session resume.
+   * Whether a running session confirmed the reasoning effort in `settings`: false when it was
+   * set before the agent started, changed (or the model changed) while the agent was stopped,
+   * or left out by a resumed session. Changing another setting of a stopped agent leaves it.
    */
   settingsApplied?: boolean;
   /** Hidden when the agent does not report it. */
@@ -1225,7 +1237,15 @@ export function orderedFavorites(favorites: Favorites, order: FavoriteRef[] = []
   return out;
 }
 
-export const SCHEDULE_REPEATS = ["once", "hourly", "daily", "weekdays", "weekly"] as const;
+/** How a planned task comes back; `release`: each time the project's repository publishes one. */
+export const SCHEDULE_REPEATS = [
+  "once",
+  "hourly",
+  "daily",
+  "weekdays",
+  "weekly",
+  "release",
+] as const;
 export type ScheduleRepeat = (typeof SCHEDULE_REPEATS)[number];
 
 /**
@@ -1264,6 +1284,11 @@ export interface Schedule {
   lastBy?: "hand";
   /** Planned by Hermes from Discord rather than by hand. */
   by?: "hermes";
+  /**
+   * A task started on each new release: the tag of the latest release it has seen, "" when
+   * the repository had none. Absent until its first look, which only takes note of it.
+   */
+  release?: string;
   /** The planner card it starts, by id: its thread is then that card's. */
   cardId?: string;
   createdAt: number;
@@ -2640,6 +2665,8 @@ export const ClientMessage = z.discriminatedUnion("type", [
     runId: id,
     command: skillCommand,
     projectId: id.optional(),
+    /** The user said they trust a command that is not a known installer: see SkillCommandCheck. */
+    confirmed: z.boolean().optional(),
   }),
   /** Types a line into a running command, for a question it asks. */
   z.object({

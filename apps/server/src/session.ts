@@ -239,7 +239,9 @@ function settingsOf(state: SessionState): AgentSetting[] {
  * stay in sync even when they notify mode changes through `current_mode_update` alone.
  */
 function applyCurrentMode(state: SessionState, modeId: string): void {
-  if (state.modes) state.modes = { ...state.modes, currentModeId: modeId };
+  // A mode the agent never offered is not taken.
+  if (state.modes?.availableModes.some((m) => m.id === modeId))
+    state.modes = { ...state.modes, currentModeId: modeId };
   if (!state.options.length) return;
   state.options = state.options.map((o) => {
     if (!isConfigOption(o) || settingKind(o) !== "mode" || o.type !== "select") return o;

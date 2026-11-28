@@ -110,13 +110,9 @@ describe("web production build chunks", () => {
     expect(html).not.toContain(planner.fileName);
     expect(html).not.toContain(settings.fileName);
 
-    // Secondary modals and panels stay on-demand so the main entry chunk keeps headroom.
-    for (const suffix of [
-      "/components/ReviewPanel.tsx",
-      "/components/LogCard.tsx",
-      "/components/RequestsDialog.tsx",
-      "/components/PullRequests.tsx",
-    ]) {
+    // The review panel is the heaviest of the screens one tap away: on demand, so the main
+    // entry chunk keeps headroom.
+    for (const suffix of ["/components/ReviewPanel.tsx"]) {
       const matched = chunks.filter((c) => c.facadeModuleId?.replace(/\\/g, "/").endsWith(suffix));
       expect(matched, `expected one dynamic chunk for ${suffix}`).toHaveLength(1);
       const chunk = matched[0]!;
@@ -125,6 +121,20 @@ describe("web production build chunks", () => {
       expect(entry!.imports).not.toContain(chunk.fileName);
       expect(entry!.dynamicImports).toContain(chunk.fileName);
       expect(html).not.toContain(chunk.fileName);
+    }
+    // The small ones stay in the page: a chunk of their own took nothing off the first load
+    // (a few hundred bytes either way) and made their first opening wait for a fetch.
+    for (const suffix of [
+      "/components/LogCard.tsx",
+      "/components/RequestsDialog.tsx",
+      "/components/PullRequests.tsx",
+    ]) {
+      const own = chunks.filter((c) => c.facadeModuleId?.replace(/\\/g, "/").endsWith(suffix));
+      expect(own, `expected no chunk of its own for ${suffix}`).toHaveLength(0);
+      expect(
+        entry!.moduleIds.some((id) => id.replace(/\\/g, "/").endsWith(suffix)),
+        `expected ${suffix} in the entry chunk`,
+      ).toBe(true);
     }
     // NewProjectDialog shares helpers with lazy Settings/ProjectSettings chunks, so Rolldown
     // emits it as a shared chunk dynamically imported by entry and never eagerly loaded.

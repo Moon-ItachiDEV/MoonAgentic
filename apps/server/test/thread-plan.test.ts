@@ -106,4 +106,65 @@ describe("a thread's plan", () => {
     expect(store.getThread(id)!.plan!.entries.map((e) => e.content)).toEqual(["Relire", "Tester"]);
     // Five steps of a second or so, twice.
   }, 45_000);
+
+  it("gives way to the agent's own once every step of the tool's is done", async () => {
+    const { hub, store, projectId, ask } = await served();
+    const id = hub.createThread({
+      projectId,
+      agentId: "demo",
+      permissionMode: "full",
+      text: "/etapes 2 Relire; Tester",
+    });
+    await hub.whenIdle(id);
+    expect(store.getThread(id)!.plan).toMatchObject({ from: "tool" });
+    await ask(id, "Corrige answer en 5 étapes");
+    expect(store.getThread(id)!.plan).toMatchObject({ from: "agent" });
+    expect(store.getThread(id)!.plan!.entries).toHaveLength(5);
+  }, 45_000);
+
+  it("keeps its steps as they read: no character turns them around", async () => {
+    const { hub, store, projectId } = await served();
+    const id = hub.createThread({
+      projectId,
+      agentId: "demo",
+      permissionMode: "full",
+      text: "/etapes 0 \u202Eetirw\u202C Relire; Tester",
+    });
+    await hub.whenIdle(id);
+    expect(store.getThread(id)!.plan!.entries.map((e) => e.content)).toEqual([
+      "etirw Relire",
+      "Tester",
+    ]);
+  });
+
+  it("goes back with the thread to before the message it came with", async () => {
+    const { hub, store, projectId, ask } = await served();
+    const id = hub.createThread({
+      projectId,
+      agentId: "demo",
+      permissionMode: "full",
+      isolated: true,
+      text: "Corrige answer en 5 étapes",
+    });
+    await hub.whenIdle(id);
+    const first = store.getThread(id)!.plan!.item;
+    await ask(id, "Encore en 5 étapes");
+    const second = store.getThread(id)!.plan!.item;
+    expect(second).not.toBe(first);
+    const users = () => store.listItems(id).filter((i) => i.kind === "user");
+    // Back to before the second message: the first answer's plan again.
+    await hub.restore(id, users()[1]!.id);
+    expect(store.getThread(id)!.plan).toMatchObject({ from: "agent", item: first });
+    // Back to the start: no plan any more.
+    await hub.restore(id, users()[0]!.id);
+    expect(store.getThread(id)!.plan).toBeUndefined();
+  }, 45_000);
+
+  it("is not kept for a coordinator, whose page shows no pill", async () => {
+    const { hub, store, projectId, ask } = await served();
+    const coordinatorId = hub.openCoordinator(projectId, "demo");
+    await ask(coordinatorId, "Corrige answer en 5 étapes");
+    expect(store.listItems(coordinatorId).some((i) => i.kind === "plan")).toBe(true);
+    expect(store.getThread(coordinatorId)!.plan).toBeUndefined();
+  }, 45_000);
 });

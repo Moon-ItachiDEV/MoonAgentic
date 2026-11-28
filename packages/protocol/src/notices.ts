@@ -1,6 +1,12 @@
 // What is worth a notification when threads change: pure, so the page and the server (for
 // Web Push) say the same. Easy to test.
-import type { PlanTask, Schedule, Thread } from "./index.ts";
+import {
+  type PlanTask,
+  prReady,
+  type Schedule,
+  type Thread,
+  type ThreadPullRequest,
+} from "./index.ts";
 
 export interface Notice {
   /** One per thread and kind: a newer one replaces the one still on screen. */
@@ -19,8 +25,19 @@ const TEAM_NOTICE: Partial<Record<NonNullable<Thread["team"]>["phase"], string>>
 };
 
 /**
+ * A pull request that only waits for the user's merge, its checks all run and green: one
+ * without any check is not said, nothing having been tested.
+ */
+export const greenToMerge = (pr: ThreadPullRequest | undefined): boolean =>
+  !!pr && prReady(pr) && pr.checks === "passed";
+
+/** The tag of the notice that says a thread's pull request is ready to merge. */
+export const prReadyTag = (threadId: string) => `${threadId}:pr`;
+
+/**
  * The notices owed for what changed between two lists of threads: a thread that now waits
- * for the user's answer, a team that finished, failed or is stuck. Only a change counts, so
+ * for the user's answer, a team that finished, failed or is stuck, a pull request whose
+ * checks all passed and that only waits for its merge. Only a change counts, so
  * a thread seen for the first time says nothing, whatever its state.
  */
 export function noticesFor(before: Thread[], after: Thread[]): Notice[] {
@@ -42,6 +59,16 @@ export function noticesFor(before: Thread[], after: Thread[]): Notice[] {
     if (title) {
       notices.push({ tag: `${thread.id}:team`, threadId: thread.id, title, body: thread.title });
     }
+    const pr = thread.pr;
+    // Said again when new commits made its checks run again and pass.
+    if (pr && greenToMerge(pr) && !(greenToMerge(was.pr) && was.pr?.number === pr.number)) {
+      notices.push({
+        tag: prReadyTag(thread.id),
+        threadId: thread.id,
+        title: `PR #${pr.number} prête à fusionner`,
+        body: thread.title,
+      });
+    }
   }
   return notices;
 }
@@ -55,13 +82,17 @@ export const waitingTag = (threadId: string) => `${threadId}:waiting`;
  */
 export function settledTags(before: Thread[], after: Thread[]): string[] {
   const now = new Map(after.map((t) => [t.id, t]));
-  return before
-    .filter((was) => {
-      if (was.status !== "waiting") return false;
-      const thread = now.get(was.id);
-      return !thread || thread.archived || thread.status !== "waiting";
-    })
-    .map((was) => waitingTag(was.id));
+  return before.flatMap((was) => {
+    const thread = now.get(was.id);
+    const gone = !thread || !!thread.archived;
+    return [
+      ...(was.status === "waiting" && (gone || thread.status !== "waiting")
+        ? [waitingTag(was.id)]
+        : []),
+      // Merged, closed, or red again: the notice that it is ready says nothing true any more.
+      ...(greenToMerge(was.pr) && (gone || !greenToMerge(thread.pr)) ? [prReadyTag(was.id)] : []),
+    ];
+  });
 }
 
 /** What the work MoonAgentic starts by itself is made of: its threads, cards and tasks. */

@@ -84,7 +84,14 @@ async function fakeGithub(options: { answers?: Record<string, unknown>[] } = {})
 }
 
 function account(url: string, vault: TokenVault, onLogin?: (r: LoginResult) => void) {
-  return new GithubAccount({ vault, webUrl: url, apiUrl: url, onLogin });
+  return new GithubAccount({
+    vault,
+    webUrl: url,
+    apiUrl: url,
+    onLogin,
+    confirmRefusalMs: 0,
+    log: () => {},
+  });
 }
 
 describe("GithubAccount", () => {
