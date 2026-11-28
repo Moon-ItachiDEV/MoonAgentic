@@ -287,6 +287,37 @@ describe("commands that install skills", () => {
     expect(log).toContain("got y");
   });
 
+  it("closes the input of a command that reads it to its end, as Impeccable does outside a terminal", async () => {
+    const place = home();
+    const parts: string[] = [];
+    const ended = new Promise<SkillRunEnd>((resolve) => {
+      const runs = new SkillRuns((_id, part) => {
+        if (part.output) parts.push(part.output);
+        if (part.ended) resolve(part.ended);
+      });
+      runs.start(
+        "r3",
+        node([
+          "let got = '';",
+          "process.stdin.on('data', (d) => { got += d; });",
+          "process.stdin.on('end', () => { console.log('answers:' + JSON.stringify(got)); });",
+        ]),
+        place,
+        () => {},
+      );
+      // An answer alone leaves it waiting; the end of the input lets it go on. Enter alone
+      // (an empty answer) is sent too, for a question's default.
+      setTimeout(() => runs.input("r3", "1"), 100);
+      setTimeout(() => runs.input("r3", ""), 200);
+      setTimeout(() => {
+        expect(parts.join("")).not.toContain("answers:");
+        runs.input("r3", "", true);
+      }, 600);
+    });
+    expect((await ended).code).toBe(0);
+    expect(parts.join("")).toContain('answers:"1\\n\\n"');
+  });
+
   it("stops a command", async () => {
     const place = home();
     const started = Date.now();
@@ -296,6 +327,7 @@ describe("commands that install skills", () => {
       setTimeout(() => runs.stop("r2"), 100);
     });
     expect((await ended).added).toEqual([]);
+    expect((await ended).stopped).toBe(true);
     // Stopped, not left to end by itself.
     expect(Date.now() - started).toBeLessThan(15_000);
   });

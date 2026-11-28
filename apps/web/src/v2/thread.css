@@ -259,16 +259,59 @@ html[data-dev="touch"] .uact {
 .rsl.x .done svg {
   color: var(--err);
 }
-.rsl p {
+.rsl > p {
   margin: 0;
   font-size: 15px;
   line-height: 1.5;
   color: var(--fg2);
   padding-left: 24px;
 }
-.rsl .chips {
-  padding-left: 24px;
+/* The whole report, in a window hung from « Lire le rapport »: drawn as the thread drew it. */
+.skpop.rpop {
+  max-height: min(70vh, 640px);
+}
+.rpop .skb {
+  display: grid;
+  gap: 14px;
+}
+.rpop .rpt .md {
+  font-size: 15px;
+  color: var(--fg2);
+}
+/* A column breaks between words, never inside one: a wide table scrolls instead. */
+.rpop .rpt .md th,
+.rpop .rpt .md td {
+  overflow-wrap: normal;
+}
+.rpop .chips {
   margin: 0;
+}
+.rsl .rmore {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding-left: 24px;
+  font-size: 14px;
+  color: var(--muted);
+  cursor: pointer;
+}
+.rsl .rmore:hover {
+  color: var(--fg2);
+}
+.rsl .rmore .n {
+  color: var(--faint);
+}
+.rsl .rmore .n::before {
+  content: "·";
+  margin-right: 6px;
+}
+.rsl .rmore svg {
+  color: var(--faint);
+  transition: transform 220ms var(--out);
+}
+.rsl .rmore[aria-expanded="true"] svg {
+  transform: rotate(90deg);
 }
 .evt.earlier,
 .evt.more-text {
@@ -1733,4 +1776,69 @@ kbd {
 }
 .lge {
   color: var(--err-tx);
+}
+
+/* Sur l'iPad et l'ordinateur : le plan à côté du nom du fil, puis ses étapes accrochées dessous. */
+.plc {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 30px;
+  padding: 0 10px 0 7px;
+  margin-left: 2px;
+  border-radius: 15px;
+  font: inherit;
+  color: var(--fg);
+  background: var(--hover);
+  transition:
+    background-color 150ms var(--out),
+    transform 160ms var(--out);
+}
+.plc .plr {
+  width: 18px;
+  height: 18px;
+}
+.plc .plr.all svg {
+  width: 11px;
+  height: 11px;
+}
+.plc .pln {
+  font-size: 13px;
+  font-weight: 600;
+}
+@media (hover: hover) and (pointer: fine) {
+  .plc:hover {
+    background: color-mix(in srgb, var(--fg) 9%, transparent);
+  }
+}
+.plc[aria-expanded="true"] {
+  background: color-mix(in srgb, var(--fg) 9%, transparent);
+}
+.plc:active {
+  transform: scale(0.97);
+}
+html:not([data-dev="desk"]) .scr.roomy .plc {
+  height: 34px;
+  border-radius: 17px;
+}
+.rpan .phd.crumb .plc {
+  margin-left: 6px;
+}
+.plpop .plst {
+  padding: 6px 0 2px;
+  overflow: visible;
+}
+.plpop .plst li {
+  gap: 12px;
+  padding-bottom: 18px;
+  font-size: 15px;
+  line-height: 22px;
+}
+.rpan .phd.crumb:has(.plc) .cr {
+  flex: none;
+  white-space: nowrap;
+}
+.skb:has(> .plpop) {
+  padding-bottom: 14px;
 }

@@ -1,8 +1,10 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import {
+  agentSettingsFor,
   DEFAULT_PARALLEL,
   defaultTeam,
+  inPlanMode,
   isOrchestratorModel,
   MAX_PROJECT_MEMORY,
   ORIGIN_MARK,
@@ -45,6 +47,7 @@ import {
 import type { Hub } from "./hub.ts";
 import type { McpServerRecord } from "./mcp.ts";
 import { effortLevels, effortOfValues, pickEffort } from "./effort-level.ts";
+import { modelFamily } from "./model-family.ts";
 import { mergePlan } from "./plan-steps.ts";
 import { coordinatorSettingsOf, isTeamPreset } from "./saved-shapes.ts";
 import { fold, isRecord, type Store } from "./store.ts";
@@ -66,20 +69,27 @@ const SEARCH_SNIPPETS_PER_THREAD = 3;
  * How a thread's agent answers, so the user reads it at a glance: in French, the result first.
  * A review ends with a block the thread shows as a card (`VERDICT_FENCE`).
  */
-export function replyGuide(kind: string | undefined): string {
+export function replyGuide(kind: string | undefined, verifying = false): string {
   const lines = [
     "Réponds en français, en phrases simples. Commence par le résultat en une ou deux phrases, puis seulement le détail utile.",
   ];
+  if (verifying)
+    lines.push(
+      "Tu vérifies des constats trouvés par un autre agent. Pour chacun, écris un test qui vérifie le bon comportement : il échoue sur le code actuel si le constat est vrai. Lance-le. Ne corrige rien et ne commite pas tes tests. Termine par une ligne par constat : CONFIRMÉ (le test échoue), RÉFUTÉ (le test passe) ou NON PROUVÉ (aucun test possible, dis pourquoi), avec le fichier du test, la commande pour le rejouer et la ligne de sortie qui le montre.",
+    );
   if (kind === "relecture")
     lines.push(
       `Pour une relecture, commence par ton verdict en une phrase, puis termine ta réponse par un bloc \`\`\`${VERDICT_FENCE} contenant ce JSON, en français, sans rien après : {"verdict": "prete | a-corriger", "bloquants": [{"texte": "le problème en une phrase", "ou": "fichier:ligne"}], "importants": [...], "remarques": [...], "verifs": [{"texte": "Pas de conflit avec main", "ok": true}]}. Les listes vides restent [].`,
     );
+  lines.push(
+    "Ta dernière réponse est ton rapport. Ses deux premières phrases s'affichent seules, comme résumé, là où l'utilisateur a demandé le travail : écris-les en phrases complètes, sans tableau, liste ni titre avant elles. Range ensuite le détail sous de courts titres en gras (par exemple **Fait**, **À regarder**, **En cours**), une phrase simple par puce. Un tableau seulement pour comparer plusieurs colonnes, jamais à la place d'une phrase.",
+  );
   return lines.join("\n");
 }
 
 /** The user's own words, joined to the brief of a thread opened for them, with how to answer. */
-const withOrigin = (brief: string, asked: string | undefined, kind?: string) =>
-  `${brief}${REPLY_MARK}${replyGuide(kind)}${
+const withOrigin = (brief: string, asked: string | undefined, kind?: string, verifying = false) =>
+  `${brief}${REPLY_MARK}${replyGuide(kind, verifying)}${
     asked
       ? `${ORIGIN_MARK}${asked
           .split("\n")
@@ -151,11 +161,12 @@ Ce que tu fais :
 - Une question rapide ou un point d'avancement : tu réponds toi-même, en quelques phrases. Pour l'avancement, lis l'état réel avec list_threads, puis read_thread si on te demande le détail d'un fil. Pour retrouver une décision ou un sujet passé, utilise search_threads. N'invente jamais un état.
 - Pour la mémoire durable du projet (partagée entre tous les agents, fils et branches), utilise read_memory et save_memory pour noter les décisions, conventions ou pièges durables.
 - Un bug, une fonctionnalité, une relecture, toute tâche qui demande du travail : tu ne la fais pas toi-même et tu ne modifies aucun fichier. Tu ouvres un fil avec open_thread, avec un titre court et une consigne claire, car l'agent du fil ne voit pas cette conversation. La consigne s'affiche dans le fil sous « Coordinateur » : écris-la en français, en deux à quatre phrases simples (ce qu'il faut faire, où, et ce qui est attendu), sans liste de commandes, sans titres ni notes internes, sans recopier le message de l'utilisateur (MoonAgentic le joint déjà). Donne toujours kind : les réglages de l'utilisateur en déduisent l'agent. Si l'utilisateur demande un agent, un modèle ou un niveau d'effort précis, lis list_agents puis donne agent, model et effort à open_thread : un niveau ou un modèle absent est refusé, dis-le sans en choisir un autre. La réponse donne effort, et effort_applied devient vrai quand l'agent a démarré dessus (list_threads ou read_thread pour le confirmer). Donne aussi steps, le plan du fil en 3 à 6 étapes courtes, verbe en tête : il s'affiche en haut du fil et son agent le tient à jour. Si l'outil répond que le fil est en file, dis-le : il démarrera seul. Pour travailler sur une PR déjà ouverte (y ajouter des commits, corriger ses remarques ou sa CI), donne pull_request à open_thread : le fil part de sa branche et y pousse, sans ouvrir d'autre PR.
+- Un audit, une recherche de bugs ou de failles, une relecture qui doit trouver des problèmes : audit prouvé. 1) Un fil analyseur (kind « question ») liste les constats, chacun avec fichier:ligne et le scénario qui le montre, sans rien corriger. 2) Quand il a fini (son résultat arrive dans cette conversation, et tu agis au message suivant de l'utilisateur), ouvre un fil vérificateur par lot de constats avec verifies = l'id du fil analyseur, kind « tests », sur un modèle d'une autre famille (lis list_agents : Claude Opus ou Sonnet pour vérifier Gemini, Gemini ou GPT pour vérifier Claude). Sa consigne donne seulement les constats (fichier, ligne, scénario annoncé), jamais le raisonnement de l'analyseur. 3) Tu tranches avec read_thread sur ce que les tests montrent : CONFIRMÉ seulement si un test échoue sur le code actuel ; RÉFUTÉ si le test passe ; NON PROUVÉ sinon, jamais compté comme vrai. Si l'analyseur conteste une réfutation, un seul aller-retour avec message_thread, puis tu décides. 4) Ton rapport ne garde que les constats confirmés, du plus grave au moins grave, chacun avec la commande pour rejouer son test, puis le nombre de réfutés et de non prouvés.
 - Une tâche trop grosse pour un seul fil, avec plusieurs morceaux indépendants, ou quand l'utilisateur demande une équipe : start_team.
 - Un sujet qui a déjà son fil : tu le relances avec message_thread plutôt que d'en ouvrir un second. Si son agent travaille, ton message attend la fin de son tour ; mode steer seulement pour une correction urgente, car il coupe le travail en cours.
 - resolve_thread seulement quand l'utilisateur dit que le sujet est clos.
 
-Si un outil échoue, dis-le tout de suite à l'utilisateur en une phrase, avec ce qu'il peut faire, au lieu de chercher longtemps un autre chemin. N'utilise pas le mode plan : tu ne codes pas, tu ouvres des fils.
+Si un outil échoue, dis-le tout de suite à l'utilisateur en une phrase, avec ce qu'il peut faire, au lieu de chercher longtemps un autre chemin. N'entre pas de toi-même en mode plan : tu ne codes pas, tu ouvres des fils. Si l'utilisateur t'a mis en mode plan, n'ouvre ni fil ni équipe : présente les fils que tu ouvrirais (titre, agent, étapes) et attends qu'il valide.
 
 Après un outil, dis en une phrase ce que tu as fait, en nommant l'agent qui reçoit la mission (agent_name dans la réponse de l'outil), par exemple « J'ai confié la retouche à Gemini 4 Neon. » : l'interface montre déjà le fil ouvert et son état juste en dessous, ne le décris pas. Reste bref : pas de plan, pas de récapitulatif, pas de liste des outils utilisés. Réponds dans la langue de l'utilisateur.
 
@@ -532,12 +543,10 @@ export class Coordinators {
         `${agent.name} ne propose pas de choix de modèle. Dis-le à l'utilisateur sans ouvrir le fil.`,
       );
     }
-    const lower = asked.toLowerCase();
+    const target = fold(asked);
     const found =
       agent.models.find((m) => m.id === asked) ??
-      agent.models.find(
-        (m) => m.id.toLowerCase() === lower || m.name.trim().toLowerCase() === lower,
-      );
+      agent.models.find((m) => fold(m.id) === target || fold(m.name.trim()) === target);
     if (!found) {
       throw new Error(
         `${agent.name} ne propose pas le modèle « ${asked} ». Modèles disponibles : ${workers(
@@ -559,7 +568,41 @@ export class Coordinators {
   private effortShown(t: Thread): { effort?: string; effort_applied?: boolean } {
     const effort = effortOfValues(this.host.catalog.settingsFor(t.agentId, t.model), t.settings);
     if (!effort) return {};
-    return { effort, effort_applied: !t.held && this.store.getSessionId(t.id) !== null };
+    const applied =
+      t.settingsApplied !== undefined
+        ? !t.held && t.settingsApplied
+        : !t.held && this.store.getSessionId(t.id) !== null;
+    return { effort, effort_applied: applied };
+  }
+
+  /** Result for an already-open thread, noting when the caller asked for a different effort. */
+  private alreadyOpenResult(existing: Thread, askedEffort: string | undefined) {
+    const opened = this.threadForCoordinator(existing);
+    if (!askedEffort) return { already_open: true, opened };
+    const settings = this.host.catalog.settingsFor(existing.agentId, existing.model);
+    const setting = settings.find((s) => s.kind === "effort");
+    const currentId =
+      setting && existing.settings && Object.hasOwn(existing.settings, setting.id)
+        ? existing.settings[setting.id]
+        : undefined;
+    let sameEffort = false;
+    if (setting && currentId !== undefined) {
+      try {
+        sameEffort =
+          pickEffort(settings, askedEffort, this.speaker(existing), true).choice.id === currentId;
+      } catch {
+        sameEffort = false;
+      }
+    }
+    if (sameEffort) return { already_open: true, opened };
+    const currentLabel = opened.effort
+      ? `tourne sur l'effort « ${opened.effort} »`
+      : "n'a pas d'effort fixé";
+    return {
+      already_open: true,
+      opened,
+      note: `Ce fil existait déjà et ${currentLabel}, pas « ${askedEffort} » demandé.`,
+    };
   }
 
   /** What a bridge caller is shown of a thread: its real state, nothing made up. */
@@ -658,6 +701,21 @@ export class Coordinators {
           : "Cet outil n'est utilisable que pendant une réponse en cours.",
       );
     }
+    // In plan mode (`/plan`) the agent proposes and waits for the user's go: it may keep its
+    // own plan, nothing else. Without this, a coordinator put in plan mode opened its threads
+    // at once, its own tools passing without a question.
+    if (
+      WRITES.has(tool) &&
+      // A thread keeps its own plan; a coordinator's update_plan changes another thread's.
+      !(tool === "update_plan" && mode !== "coordinator") &&
+      inPlanMode(this.host.catalog.settingsFor(caller.agentId, caller.model), caller.settings)
+    ) {
+      throw new Error(
+        mode === "coordinator"
+          ? `Mode plan : n'appelle pas « ${tool} » maintenant. Présente d'abord ton plan à l'utilisateur (les fils que tu ouvrirais, avec leur agent et leurs étapes) et attends qu'il le valide : il quittera alors le mode plan et tu pourras agir.`
+          : `Mode plan : n'appelle pas « ${tool} » maintenant. Présente d'abord ton plan à l'utilisateur et attends qu'il le valide.`,
+      );
+    }
     const coordinator = caller;
     const input =
       typeof args === "object" && args !== null ? (args as Record<string, unknown>) : {};
@@ -729,28 +787,43 @@ export class Coordinators {
           .list()
           .filter((a) => a.available)
           .map((a) => {
-            const levels = (model?: string) =>
-              effortLevels(this.host.catalog.settingsFor(a.id, model));
+            const levels = (model?: string) => effortLevels(agentSettingsFor(a, model));
             return {
               id: a.id,
               name: a.name,
-              ...(a.models?.length
+              ...(a.models === undefined
                 ? {
-                    // Never an orchestrator to hand work to: a thread does the work.
-                    models: workers(a.models).map((m) => {
-                      const efforts = levels(m.id);
-                      return {
-                        id: m.id,
-                        name: m.name,
-                        ...(m.id === a.defaultModel ? { default: true } : {}),
-                        ...(efforts.length ? { efforts } : {}),
-                      };
-                    }),
-                  }
-                : {
                     models: "pas encore connus : l'agent doit avoir démarré une fois",
                     ...(levels().length ? { efforts: levels() } : {}),
-                  }),
+                  }
+                : a.models.length
+                  ? {
+                      // Never an orchestrator to hand work to: a thread does the work.
+                      models: workers(a.models).map((m) => {
+                        const observed =
+                          !a.modelSettings ||
+                          Object.hasOwn(a.modelSettings, m.id) ||
+                          a.models!.length <= 1;
+                        const efforts = observed ? levels(m.id) : undefined;
+                        return {
+                          id: m.id,
+                          name: m.name,
+                          ...(m.id === a.defaultModel ? { default: true } : {}),
+                          ...(!observed
+                            ? {
+                                efforts:
+                                  "pas encore observés pour ce modèle (vérifiés par open_thread)",
+                              }
+                            : efforts?.length
+                              ? { efforts }
+                              : {}),
+                        };
+                      }),
+                    }
+                  : {
+                      models: [],
+                      ...(levels().length ? { efforts: levels() } : {}),
+                    }),
             };
           });
       case "list_threads": {
@@ -950,11 +1023,19 @@ export class Coordinators {
           throw new Error(`« kind » doit être l'un de : ${THREAD_KINDS.join(", ")}.`);
         const steps =
           input.steps === undefined || input.steps === null ? [] : planInput(input.steps, true);
+        const askedEffort = str("effort", 40);
+        // A thread that checks another's findings: it runs a model of another family.
+        const verifiesId = str("verifies", 100);
+        const checked = verifiesId ? mine().find((t) => t.id === verifiesId) : undefined;
+        if (verifiesId && !checked)
+          throw new Error(
+            "« verifies » doit être l'id d'un fil de ce projet (list_threads) : celui dont les constats sont vérifiés.",
+          );
         // A retry, or the same subject asked twice: the thread already open, not a second one.
         const known = mine().find(
           (t) => t.openedBy === coordinator.id && t.taskKey === taskKey && !t.archived,
         );
-        if (known) return { already_open: true, opened: this.threadForCoordinator(known) };
+        if (known) return this.alreadyOpenResult(known, askedEffort);
         const opened = this.openedThisTurn.get(coordinator.id) ?? 0;
         if (opened >= MAX_OPENED_PER_TURN)
           throw new Error(
@@ -978,56 +1059,128 @@ export class Coordinators {
           prRef = str("pull_request", 300);
         }
         let pullRequest: PullRequestInfo | undefined;
+        let activeCoordinator = coordinator;
         if (prRef) {
           pullRequest = await this.host.pullRequestToTakeOver(scope.projectId, prRef);
           // Re-check turn state, coordinator status, and deduplication after awaiting GitHub:
           // the turn may have been cancelled or a parallel open_thread call may have finished.
-          if (signal?.aborted || !this.host.running(coordinator.id)) {
+          if (signal?.aborted || !this.host.running(activeCoordinator.id)) {
             throw new Error("Le coordinateur n'agit que pendant qu'il répond à l'utilisateur.");
           }
-          this.stillCoordinator(coordinator.id);
+          this.stillCoordinator(activeCoordinator.id);
+          activeCoordinator = this.store.getThread(activeCoordinator.id)!;
           const knownNow = mine().find(
-            (t) => t.openedBy === coordinator.id && t.taskKey === taskKey && !t.archived,
+            (t) => t.openedBy === activeCoordinator.id && t.taskKey === taskKey && !t.archived,
           );
-          if (knownNow) return { already_open: true, opened: this.threadForCoordinator(knownNow) };
+          if (knownNow) return this.alreadyOpenResult(knownNow, askedEffort);
           const on = this.host.threadOnPullRequest(scope.projectId, pullRequest.branch!);
           const own = on && mine().find((t) => t.id === on.id);
-          if (own) return { already_open: true, opened: this.threadForCoordinator(own) };
+          if (own) return this.alreadyOpenResult(own, askedEffort);
         }
         // Asked by name, else where the settings send this kind of work, else where they
         // send any work, else its own agent.
         const routing = this.coordinatorSettings();
         const route = routeFor(routing, scope.projectId, kind as WorkKind | undefined);
         const asked = str("agent", 200);
-        const agentId = asked ?? route?.agentId ?? coordinator.agentId;
+        const agentId = asked ?? route?.agentId ?? activeCoordinator.agentId;
         // Validate the agent before reading its models or effort so unknown or uninstalled
         // agents fail with their real reason rather than "pas encore connus".
         this.host.checkAgent(agentId);
-        const inherited = asked ? asked === coordinator.agentId : !route;
+        const inherited = asked ? asked === activeCoordinator.agentId : !route;
         const askedModel = str("model", 200);
         const picked =
           (askedModel && this.modelAsked(agentId, askedModel)) ??
-          (inherited ? coordinator.model : asked ? undefined : route?.model);
+          (inherited ? activeCoordinator.model : asked ? undefined : route?.model);
         // Never an orchestrator, whoever picked it (the coordinator, a route, the agent's last
         // model): it hands work out rather than doing it, and a thread is where work is done.
         const model = this.workerModel(agentId, picked);
-        // The route's settings come with its agent and model, asked by name or not.
+        const defaultModel = this.host.catalog.defaultModel(agentId);
+        // The route's settings come with its agent and model, whether the default was named or omitted.
         const routed =
-          route?.settings && route.agentId === agentId && (route.model ?? undefined) === picked
+          route?.settings &&
+          route.agentId === agentId &&
+          (route.model ?? defaultModel) === (picked ?? defaultModel)
             ? route.settings
             : undefined;
+        // Probe unobserved per-model settings on demand so multi-model agents never borrow
+        // another model's effort choices (e.g. sonnet vs opus/haiku).
+        const effectiveModel = model ?? defaultModel;
+        if (
+          askedEffort &&
+          effectiveModel &&
+          this.host.catalog.needsModelProbe(agentId, effectiveModel)
+        ) {
+          await this.host.catalog.probeModel(
+            agentId,
+            effectiveModel,
+            this.store.getProject(scope.projectId)?.path,
+            signal,
+          );
+          if (signal?.aborted || !this.host.running(activeCoordinator.id)) {
+            throw new Error("Le coordinateur n'agit que pendant qu'il répond à l'utilisateur.");
+          }
+          this.stillCoordinator(activeCoordinator.id);
+          activeCoordinator = this.store.getThread(activeCoordinator.id)!;
+          const knownAfterProbe = mine().find(
+            (t) => t.openedBy === activeCoordinator.id && t.taskKey === taskKey && !t.archived,
+          );
+          if (knownAfterProbe) return this.alreadyOpenResult(knownAfterProbe, askedEffort);
+          if (pullRequest?.branch) {
+            const on = this.host.threadOnPullRequest(scope.projectId, pullRequest.branch);
+            const own = on && mine().find((t) => t.id === on.id);
+            if (own) return this.alreadyOpenResult(own, askedEffort);
+          }
+        }
         // An effort asked for is the agent's level of that name, or no thread at all.
-        const askedEffort = str("effort", 40);
+        // If probing failed to observe this model on a multi-model agent, never fall back to
+        // another model's effort choices.
+        const stillUnobserved =
+          !!effectiveModel && this.host.catalog.needsModelProbe(agentId, effectiveModel);
+        const agentInfo = this.host.catalog.list().find((a) => a.id === agentId);
+        const effortKnown =
+          !stillUnobserved &&
+          (agentInfo?.settings !== undefined ||
+            (!!effectiveModel &&
+              !!agentInfo?.modelSettings &&
+              Object.hasOwn(agentInfo.modelSettings, effectiveModel)));
         const effort =
           askedEffort &&
           pickEffort(
-            this.host.catalog.settingsFor(agentId, model),
+            stillUnobserved ? [] : this.host.catalog.settingsFor(agentId, effectiveModel),
             askedEffort,
             this.speakerOf(agentId, model),
+            effortKnown,
           );
         const settings = effort ? { ...routed, [effort.setting.id]: effort.choice.id } : routed;
+        if (checked) {
+          // Refresh `checked` after any async wait (e.g. pullRequestToTakeOver) and compare
+          // effective models (explicit or agent default).
+          const liveChecked = this.store.getThread(checked.id) ?? checked;
+          const agents = this.host.catalog.list();
+          const resolved = (agent: string, asked: string | undefined) =>
+            asked ?? this.host.catalog.defaultModel(agent);
+          const family = (agent: string, asked: string | undefined) => {
+            const id = resolved(agent, asked);
+            const name = id
+              ? agents.find((a) => a.id === agent)?.models?.find((m) => m.id === id)?.name
+              : undefined;
+            return modelFamily(agent, id, name);
+          };
+          const sameFamily =
+            family(agentId, model) === family(liveChecked.agentId, liveChecked.model);
+          // On a multi-model agent whose effective default model is still unknown, reusing the
+          // same agent cannot guarantee a different model family: fail closed.
+          const unknownSameAgent =
+            agentId === liveChecked.agentId &&
+            (!resolved(agentId, model) || !resolved(liveChecked.agentId, liveChecked.model));
+          if (sameFamily || unknownSameAgent) {
+            throw new Error(
+              `Le fil vérifié tourne sur ${liveChecked.model ?? liveChecked.agentId} : un vérificateur doit être d'une autre famille de modèles (par exemple Claude pour vérifier Gemini, et inversement). Choisis agent et model avec list_agents.`,
+            );
+          }
+        }
         // Re-read the per-turn counter after any async wait so concurrent calls respect the cap.
-        const openedNow = this.openedThisTurn.get(coordinator.id) ?? 0;
+        const openedNow = this.openedThisTurn.get(activeCoordinator.id) ?? 0;
         if (openedNow >= MAX_OPENED_PER_TURN)
           throw new Error(
             `Tu as déjà ouvert ${openedNow} fils pour ce message : demande à l'utilisateur avant d'en ouvrir d'autres.`,
@@ -1037,17 +1190,17 @@ export class Coordinators {
           agentId,
           model,
           ...(settings ? { settings } : {}),
-          permissionMode: coordinator.permissionMode,
+          permissionMode: activeCoordinator.permissionMode,
           isolated: true,
           ...(pullRequest ? { pullRequest } : {}),
           title,
-          text: withOrigin(brief, this.askedSince(coordinator.id), kind),
-          openedBy: coordinator.id,
+          text: withOrigin(brief, this.askedSince(activeCoordinator.id), kind, !!checked),
+          openedBy: activeCoordinator.id,
           taskKey,
           // Past what it may run at once, the thread waits in line, in plain sight.
-          held: this.atWork(coordinator.id) >= this.parallel(),
+          held: this.atWork(activeCoordinator.id) >= this.parallel(),
         });
-        this.openedThisTurn.set(coordinator.id, openedNow + 1);
+        this.openedThisTurn.set(activeCoordinator.id, openedNow + 1);
         console.log(
           openedLine({
             threadId: id,
