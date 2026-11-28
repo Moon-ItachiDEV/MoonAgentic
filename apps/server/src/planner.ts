@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
   MAX_PLAN_AFTER,
+  NOT_STARTED,
   type Item,
   type PlanLaunch,
   type PlanStatus,
@@ -212,6 +213,8 @@ export class Planner {
         if (!thread || thread.projectId !== task.projectId) {
           throw new Error("Ce fil n'est pas dans le projet de la carte.");
         }
+        // Linked by hand: it first stops waiting, as a card started by hand does.
+        if (task.after?.length) this.unchain(task);
         next.threadId = thread.id;
         // From now on the card stands where its thread does, and waits for nothing.
         next.status = threadStatus(thread);
@@ -227,12 +230,21 @@ export class Planner {
    * Starts the card's work in a new thread, made by `start` from the card, and links the two.
    * A card a team does, or one whose thread still exists, is not started again.
    */
-  run(id: string, start: (card: PlanTask, text: string) => string): string {
+  run(
+    id: string,
+    start: (card: PlanTask, text: string) => string,
+    /** `after`: started by itself once the cards it waited for were done. */
+    by: "hand" | "after" = "hand",
+  ): string {
     const card = this.store.getPlanTask(id);
     if (!card) throw new Error("Cette carte n'existe plus.");
     if (card.team) throw new Error("Cette carte est déjà confiée à une équipe.");
     if (this.threadOf(card)) throw new Error("Cette carte a déjà son fil : ouvre-le.");
-    const threadId = start(card, this.textOf(card));
+    const text = this.textOf(card);
+    // Started otherwise, it first stops waiting: seen changing alone, the start is not taken
+    // for one after its cards, which the phone is told of (workNoticesFor).
+    if (by === "hand" && card.after?.length) this.unchain(card);
+    const threadId = start(card, text);
     const thread = this.store.getThread(threadId);
     // Started, by hand or by itself: it waits for nothing any more.
     const { after: _after, launch: _launch, held: _held, ...rest } = card;
@@ -371,9 +383,9 @@ export class Planner {
     }
     if (!this.host || (this.host.canStart && !this.host.canStart(card))) return;
     try {
-      this.run(card.id, (c, text) => this.host!.start(c, launch, text));
+      this.run(card.id, (c, text) => this.host!.start(c, launch, text), "after");
     } catch (error) {
-      const held = `Pas lancée : ${error instanceof Error ? error.message : String(error)}`;
+      const held = `${NOT_STARTED}${error instanceof Error ? error.message : String(error)}`;
       const now = this.store.getPlanTask(card.id);
       if (now && held !== now.held) this.put({ ...now, held, updatedAt: Date.now() });
     }
@@ -432,6 +444,12 @@ export class Planner {
       if (card.status === "report" && status === "test") continue;
       if (status !== card.status) this.put({ ...card, status, updatedAt: Date.now() }, true);
     }
+  }
+
+  /** The card no longer waits for others, nor says why it waits. */
+  private unchain(card: PlanTask): PlanTask {
+    const { after: _after, launch: _launch, held: _held, ...rest } = card;
+    return this.put({ ...rest, updatedAt: Date.now() });
   }
 
   private threadOf(card: PlanTask): Thread | undefined {

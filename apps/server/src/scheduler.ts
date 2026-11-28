@@ -213,7 +213,13 @@ export class Scheduler {
     }
     const threadId = this.host.start(schedule);
     const { lastError: _, ...rest } = schedule;
-    this.put({ ...rest, runs: schedule.runs + 1, lastAt: this.now(), lastThreadId: threadId });
+    this.put({
+      ...rest,
+      runs: schedule.runs + 1,
+      lastAt: this.now(),
+      lastThreadId: threadId,
+      lastBy: "hand",
+    });
     return threadId;
   }
 
@@ -260,7 +266,7 @@ export class Scheduler {
   }
 
   private fire(schedule: Schedule, now: number): void {
-    const { lastError: _, ...rest } = schedule;
+    const { lastError: _, lastBy: _by, ...rest } = schedule;
     let next: Schedule = { ...rest, lastAt: now };
     if (schedule.lastThreadId && this.host.running(schedule.lastThreadId)) {
       next.lastError = STILL_RUNNING;
@@ -314,7 +320,8 @@ export class Scheduler {
       // Closed, removed, paused or changed while GitHub answered: nothing more to do.
       const schedule = this.closed ? undefined : this.store.getSchedule(id);
       if (!schedule || !schedule.enabled || schedule.repeat !== "release") return;
-      const { lastError: _, ...rest } = schedule;
+      // A run of its own: the last one by hand, if any, is no longer the last.
+      const { lastError: _, lastBy: _by, ...rest } = schedule;
       if (failure !== undefined) return this.put({ ...rest, lastError: failure });
       const tag = latest?.tag ?? "";
       const seen = this.startedFor.get(id) ?? schedule.release;

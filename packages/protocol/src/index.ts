@@ -14,11 +14,15 @@ export {
 import type { AppInfo } from "./app-update.ts";
 export {
   greenToMerge,
+  NOT_STARTED,
   type Notice,
   noticesFor,
   prReadyTag,
   settledTags,
   waitingTag,
+  type Work,
+  type WorkNotice,
+  workNoticesFor,
 } from "./notices.ts";
 export { isOrchestrator, isOrchestratorModel } from "./orchestrator.ts";
 export {
@@ -1276,6 +1280,8 @@ export interface Schedule {
   lastThreadId?: string;
   /** Why its last time did not start, in words for the user. */
   lastError?: string;
+  /** Its last run was started by the user (« Lancer maintenant »), not by its time. */
+  lastBy?: "hand";
   /** Planned by Hermes from Discord rather than by hand. */
   by?: "hermes";
   /**

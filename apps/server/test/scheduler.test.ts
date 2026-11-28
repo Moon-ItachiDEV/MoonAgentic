@@ -309,6 +309,18 @@ describe("tasks started on each release", () => {
     expect(started.map((s) => s.release?.tag)).toEqual(["v1.0.0"]);
   });
 
+  it("tells a run for a release from one started by hand, for the phone's notice", async () => {
+    const { plan, release, add, look } = onRelease();
+    const task = add();
+    await look(0);
+    plan.runNow(task.id);
+    expect(plan.list()[0]!.lastBy).toBe("hand");
+    release.latest = { tag: "v1.0.0" };
+    await look();
+    expect(plan.list()[0]).toMatchObject({ runs: 2, lastThreadId: "t2" });
+    expect(plan.list()[0]).not.toHaveProperty("lastBy");
+  });
+
   it("waits for the run before to finish, then starts for the release", async () => {
     const { plan, release, started, running, add, look } = onRelease();
     release.latest = { tag: "v1" };
