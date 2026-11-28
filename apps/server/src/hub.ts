@@ -3977,6 +3977,7 @@ export class Hub {
     if (thread.prReview)
       throw new Error("Cette discussion relit une PR : elle n'a rien à pousser.");
     const sent = async () => {
+      if (workspace.pullRequest) await this.stillOpen(threadId, workspace.pullRequest);
       const result = await ship(workspace.path, {
         branch: workspace.branch,
         message,
@@ -4002,13 +4003,28 @@ export class Hub {
       byItsAgent,
     ).then((result) => {
       // Its pull request shows on the lists at once, without waiting for the next round.
-      if (result.prOpened && !this.closed) {
+      if ((result.prOpened || workspace.pullRequest) && !this.closed) {
         const asked = this.pullRequest(threadId).catch(() => undefined);
         this.steps.add(asked);
         void asked.finally(() => this.steps.delete(asked));
       }
       return result;
     });
+  }
+
+  /**
+   * Refuses to push for a pull request taken over that GitHub, or else the last look at it,
+   * says is merged or closed: the push would only bring its deleted branch back.
+   */
+  private async stillOpen(threadId: string, number: number): Promise<void> {
+    const on = await this.branchOnGithub(threadId).catch(() => undefined);
+    const now = on ? await on.github.find(on.repo, on.ref).catch(() => undefined) : undefined;
+    const state = now?.state ?? this.store.getThread(threadId)?.pr?.state;
+    if (state === "merged" || state === "closed") {
+      throw new Error(
+        `La PR #${number} est ${state === "merged" ? "fusionnée" : "fermée"} : rien n'est poussé. Pour continuer ce travail, ouvre un nouveau fil.`,
+      );
+    }
   }
 
   /**
@@ -4043,7 +4059,7 @@ export class Hub {
   /** Where a thread's branch is pushed, and what can ask GitHub about it; nothing without both. */
   private async branchOnGithub(
     threadId: string,
-  ): Promise<{ github: PullRequests; repo: string; branch: string } | undefined> {
+  ): Promise<{ github: PullRequests; repo: string; branch: string; ref: string } | undefined> {
     const thread = this.requireThread(threadId);
     const workspace = thread.workspace;
     if (!workspace?.base) return undefined;
@@ -4053,14 +4069,16 @@ export class Hub {
       thread.projectId,
       existsSync(workspace.path) ? workspace.path : undefined,
     );
-    return repo ? { github, repo, branch: workspace.branch } : undefined;
+    // A pull request taken over is asked by its number: another one may come from that branch.
+    const ref = workspace.pullRequest ? String(workspace.pullRequest) : workspace.branch;
+    return repo ? { github, repo, branch: workspace.branch, ref } : undefined;
   }
 
   /** The pull request of the thread's branch as GitHub describes it now, whoever opened it. */
   async pullRequest(threadId: string): Promise<PullRequestInfo | undefined> {
     const on = await this.branchOnGithub(threadId);
     const asked = ++this.prAsked;
-    const pr = await on?.github.find(on.repo, on.branch);
+    const pr = await on?.github.find(on.repo, on.ref);
     // GitHub may answer after the hub has closed, and its store with it.
     if (on && !this.closed) await this.notePullRequest(threadId, pr, asked);
     return pr;
@@ -4074,6 +4092,9 @@ export class Hub {
   async pullRequestToTakeOver(projectId: string, ref: string): Promise<PullRequestInfo> {
     const project = this.store.getProject(projectId);
     if (!project || this.removingProjects.has(project.id)) throw new Error("Projet introuvable.");
+    if (this.isDiscussions(project.id)) {
+      throw new Error("Une discussion hors projet ne peut pas reprendre une PR : ouvre le projet.");
+    }
     if (!this.withGit(project).git) throw new Error("Ce projet n'est pas un dépôt git.");
     const repo = await this.githubRemoteFor(project.id, project.path);
     if (!repo) throw new Error("Ce projet n'est pas relié à un dépôt GitHub.");
@@ -4144,7 +4165,7 @@ export class Hub {
   }
 
   /** The thread of the app that already works on this pull request's branch, if any. */
-  threadOnPullRequest(projectId: string, branch: string): Thread | undefined {
+  threadOnPullRequest(projectId: string, branch: string, except?: string): Thread | undefined {
     const project = this.store.getProject(projectId);
     const repos = new Map<string, string | undefined>();
     const repoOf = (id: string): string | undefined => {
@@ -4164,14 +4185,19 @@ export class Hub {
       .find(
         (t) =>
           !t.archived &&
+          t.id !== except &&
           t.workspace?.branch === branch &&
           (t.projectId === projectId || (!!repo && repoOf(t.projectId) === repo)),
       );
   }
 
   /** Refuses a second thread on the branch of a pull request a thread already works on. */
-  private noThreadOn(projectId: string, pr: PullRequestInfo): void {
-    const on = pr.branch ? this.threadOnPullRequest(projectId, pr.branch) : undefined;
+  private noThreadOn(
+    projectId: string,
+    pr: { number: number; branch?: string | undefined },
+    except?: string,
+  ): void {
+    const on = pr.branch ? this.threadOnPullRequest(projectId, pr.branch, except) : undefined;
     if (on) {
       // Never leak a thread's title across a `/lock` boundary.
       if (this.locks.isLocked(on.projectId)) {
@@ -4194,7 +4220,7 @@ export class Hub {
   ): Promise<{ pr: PullRequestInfo; remarks: PullRequestRemark[] } | undefined> {
     const on = await this.branchOnGithub(threadId);
     if (!on?.github.remarks) return undefined;
-    const pr = await on.github.find(on.repo, on.branch);
+    const pr = await on.github.find(on.repo, on.ref);
     if (!pr || (pr.state !== "open" && pr.state !== "draft")) return undefined;
     const settled = new Set(
       this.store.getSetting<Record<string, string[]>>(SETTLED_REVIEWS, {})[pr.url] ?? [],
@@ -4327,6 +4353,8 @@ export class Hub {
     const thread = this.store.getThread(threadId);
     const branch = thread?.workspace?.base ? thread.workspace.branch : undefined;
     if (!thread?.archived || !branch || thread.pr?.state !== "merged") return;
+    // A pull request taken over: its branch was someone else's, not one MoonAgentic made.
+    if (thread.workspace?.pullRequest) return;
     if (this.store.getSetting<string[]>(KEEP_MERGED_BRANCHES, []).includes(thread.projectId))
       return;
     // Kept on the thread when it was merged, for a thread the user resolves later.
@@ -4435,7 +4463,10 @@ export class Hub {
         }
         for (const thread of group) {
           if (this.closed) return;
-          const found = openByBranch?.get(thread.workspace!.branch);
+          const listed = openByBranch?.get(thread.workspace!.branch);
+          const taken = thread.workspace!.pullRequest;
+          // A pull request taken over is the one of its number, never another of its branch.
+          const found = listed && (!taken || listed.number === taken) ? listed : undefined;
           if (found) {
             await this.notePullRequest(thread.id, found, asked).catch(() => undefined);
           } else {
@@ -4461,7 +4492,7 @@ export class Hub {
   ): Promise<PullRequestInfo | undefined> {
     const on = await this.branchOnGithub(threadId);
     if (!on) throw new Error(NO_GITHUB("merger depuis MoonAgentic"));
-    const pr = await on.github.find(on.repo, on.branch);
+    const pr = await on.github.find(on.repo, on.ref);
     if (!pr || pr.number !== number)
       throw new Error("Cette pull request n'est plus celle de la branche du fil.");
     if (pr.state !== "open") {
@@ -4643,6 +4674,15 @@ export class Hub {
   private async setOneArchived(threadId: string, archived: boolean): Promise<void> {
     const thread = this.requireThread(threadId);
     if (!!thread.archived === archived) return;
+    // Another thread took the pull request over while this one was in the archive.
+    const taken = thread.workspace?.pullRequest;
+    if (!archived && taken) {
+      this.noThreadOn(
+        thread.projectId,
+        { number: taken, branch: thread.workspace!.branch },
+        threadId,
+      );
+    }
     const project = this.store.getProject(thread.projectId);
     await this.exclusive(threadId, "Attends que le fil soit rangé.", async () => {
       if (!archived) {

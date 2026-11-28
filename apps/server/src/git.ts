@@ -1090,7 +1090,14 @@ export async function ship(
   const auth = await githubGitAuth();
   await git(
     dir,
-    [...auth.args, "push", "-u", remote, options.branch],
+    // Named in full: a tag of the same name would make git refuse the push as ambiguous.
+    [
+      ...auth.args,
+      "push",
+      "-u",
+      remote,
+      `refs/heads/${options.branch}:refs/heads/${options.branch}`,
+    ],
     auth.env,
     NETWORK_TIMEOUT_MS,
   );
@@ -1526,7 +1533,16 @@ export async function syncTarget(
     "--symbolic-full-name",
     `${baseBranch}@{upstream}`,
   ]);
-  const remoteRef = upstream.code === 0 ? upstream.stdout.trim() : "";
+  let remoteRef = upstream.code === 0 ? upstream.stdout.trim() : "";
+  // A base that has no branch here, as a pull request taken over may target (release/v2):
+  // the main remote's copy of it.
+  const hasLocal =
+    (await gitCode(dir, ["rev-parse", "-q", "--verify", `refs/heads/${baseBranch}^{commit}`]))
+      .code === 0;
+  if (!remoteRef && !hasLocal && safeBranch(baseBranch)) {
+    const remote = await mainRemote(dir).catch(() => undefined);
+    if (remote) remoteRef = `${remote}/${baseBranch}`;
+  }
   const slash = remoteRef.indexOf("/");
   if (slash <= 0) return baseBranch;
   const remote = remoteRef.slice(0, slash);
@@ -1560,6 +1576,7 @@ export async function syncTarget(
   if ((await gitCode(dir, ["rev-parse", "-q", "--verify", `${remoteRef}^{commit}`])).code !== 0) {
     return baseBranch;
   }
+  if (!hasLocal) return remoteRef;
   // The remote's copy when it is ahead, unless the local branch has commits it does not.
   const [local, remoteHead] = await Promise.all(
     [baseBranch, remoteRef].map(async (ref) =>
@@ -1774,7 +1791,10 @@ export async function fetchPullRequest(
 
 /** The remote a repository fetches from and pushes to: `origin`, else its only one. */
 async function mainRemote(dir: string): Promise<string | undefined> {
-  const remotes = (await git(dir, ["remote"])).split("\n").filter(Boolean);
+  const remotes = (await git(dir, ["remote"]))
+    .split(/\r?\n/)
+    .map((r) => r.trim())
+    .filter(Boolean);
   return remotes.includes("origin") ? "origin" : remotes[0];
 }
 
@@ -1924,7 +1944,7 @@ export async function takeOverBranch(
       await gitCode(dir, ["branch", `--set-upstream-to=${remote}/${branch}`, "--", branch]);
     }
   });
-  const start = await startOnBase(dir, remote, base, branch);
+  const start = await startOnBase(dir, remote, base, `refs/heads/${branch}`);
   if (!start) {
     throw new Error(`Je ne trouve pas la branche ${base ?? "de base"} de la PR #${number}.`);
   }

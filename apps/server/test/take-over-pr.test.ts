@@ -741,3 +741,79 @@ describe("pull request takeover security and race hardening (C1–C5)", () => {
     expect(caught).not.toContain(secretTitle);
   });
 });
+
+describe("pull request takeover, after the review's medium points (M1–M6)", () => {
+  it("compares and syncs with a base that has no branch here, from the remote's copy (M1)", async () => {
+    const { hub, repo, other, github, onPr, workspace } = await setup();
+    // The pull request targets release/v2, a branch only GitHub has.
+    git(other, "push", "-q", "origin", `main:refs/heads/release/v2`);
+    git(other, "checkout", "-q", "-b", "release/v2", "origin/main");
+    writeFileSync(path.join(other, "release.txt"), "v2\n");
+    git(other, "add", "-A");
+    git(other, "commit", "-q", "-m", "Sur release");
+    git(other, "push", "-q", "origin", "release/v2");
+    github.pr = { ...github.pr, base: "release/v2" };
+    expect(git(repo, "branch", "--list", "release/v2")).toBe("");
+
+    const threadId = await onPr();
+    const forecast = await hub.forecast(threadId);
+    expect(forecast).toMatchObject({ target: "origin/release/v2", behind: 1, conflicts: [] });
+    await hub.syncWithBase(threadId);
+    expect(git(workspace(threadId).path, "log", "-1", "--format=%s", "HEAD^2")).toBe("Sur release");
+  });
+
+  it("refuses to bring back from the archive a thread whose pull request another took over (M2)", async () => {
+    const { hub, store, projectId, onPr } = await setup();
+    const first = await onPr();
+    await hub.setArchived(first, true);
+    const second = await onPr();
+    await expect(hub.setArchived(first, false)).rejects.toThrow(
+      `Le fil « ${store.getThread(second)!.title} » travaille déjà sur la branche de la PR #243`,
+    );
+    expect(store.getThread(first)!.archived).toBe(true);
+    expect(hub.threadOnPullRequest(projectId, BRANCH)?.id).toBe(second);
+  });
+
+  it("follows its pull request by number, not another one of the same branch (M3)", async () => {
+    const { github, onPr, hub } = await setup();
+    const threadId = await onPr();
+    github.asked.length = 0;
+    await hub.pullRequest(threadId);
+    expect(github.asked).toEqual(["moon/demo 243"]);
+  });
+
+  it("pushes nothing once its pull request is merged or closed (M4)", async () => {
+    const { hub, bare, github, onPr, workspace } = await setup();
+    const threadId = await onPr();
+    const tree = workspace(threadId).path;
+    writeFileSync(path.join(tree, "export.txt"), "v2\n");
+    const before = git(bare, "rev-parse", BRANCH);
+    github.pr = { ...github.pr, state: "merged" };
+    await expect(hub.ship(threadId, "Trop tard", false)).rejects.toThrow(
+      "La PR #243 est fusionnée : rien n'est poussé.",
+    );
+    expect(git(bare, "rev-parse", BRANCH)).toBe(before);
+    // Still open, the push goes, and the pull request is read again at once.
+    github.pr = { ...github.pr, state: "open" };
+    github.asked.length = 0;
+    await hub.ship(threadId, "À temps", false);
+    expect(git(bare, "log", "-1", "--format=%s", BRANCH)).toBe("À temps");
+    await expect.poll(() => github.asked.length, SLOW).toBeGreaterThanOrEqual(2);
+  });
+
+  it("pushes a branch that has a tag of the same name (M6)", async () => {
+    const { hub, repo, bare, onPr, workspace } = await setup();
+    git(repo, "tag", BRANCH, "main");
+    const threadId = await onPr();
+    writeFileSync(path.join(workspace(threadId).path, "export.txt"), "v2\n");
+    await hub.ship(threadId, "Malgré le tag", false);
+    expect(git(bare, "log", "-1", "--format=%s", `refs/heads/${BRANCH}`)).toBe("Malgré le tag");
+  });
+
+  it("is refused outside any project (L3)", async () => {
+    const { hub } = await setup();
+    await expect(hub.pullRequestToTakeOver(hub.discussionsProject(), "243")).rejects.toThrow(
+      "Une discussion hors projet ne peut pas reprendre une PR",
+    );
+  });
+});
