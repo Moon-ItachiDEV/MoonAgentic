@@ -1175,6 +1175,7 @@ describe("pull requests through MoonAgentic's own GitHub sign-in", () => {
       state: "open",
       head: "a".repeat(40),
       base: "main",
+      branch: "feature",
       conflicts: false,
       blocked: false,
       // The run again counts once, as its last run.

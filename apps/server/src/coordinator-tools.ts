@@ -323,6 +323,11 @@ export const COORDINATOR_TOOLS: CoordinatorTool[] = [
           description:
             "Niveau d'effort (raisonnement) précis, seulement si l'utilisateur l'a demandé : le nom d'un niveau de ce modèle dans list_agents (par exemple high, xhigh, UltraMoon pour le plus haut). Un niveau que le modèle n'a pas est refusé, jamais remplacé.",
         },
+        pull_request: {
+          type: "string",
+          description:
+            "Une pull request déjà ouverte sur laquelle le fil doit travailler (son numéro comme 243, son adresse ou sa branche), quand l'utilisateur veut y ajouter des commits ou corriger ses remarques : le fil part de sa branche et y pousse ses commits, sans ouvrir d'autre PR. Si un fil travaille déjà dessus, il est rendu avec already_open : envoie-lui la suite avec message_thread.",
+        },
       },
       required: ["task_key", "title", "brief"],
     },

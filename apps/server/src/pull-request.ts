@@ -105,6 +105,8 @@ function parsePullRequestRecord(raw: unknown, repo: string): PullRequestInfo | u
             : "open",
     head: text(raw.headRefOid),
     base: text(raw.baseRefName),
+    ...(text(raw.headRefName) ? { branch: text(raw.headRefName) } : {}),
+    ...(raw.isCrossRepository === true ? { fork: true } : {}),
     conflicts:
       raw.mergeable === "CONFLICTING" ? true : raw.mergeable === "MERGEABLE" ? false : null,
     blocked: raw.mergeStateStatus === "BLOCKED",
@@ -262,7 +264,8 @@ export function ghPullRequests(run: GhRun): PullRequests {
     async find(repo, ref) {
       let out: string;
       try {
-        out = await run(["pr", "view", ref, "--repo", repo, "--json", FIELDS], ASK_TIMEOUT_MS);
+        // Its branch too, for a thread that takes it over.
+        out = await run(["pr", "view", ref, "--repo", repo, "--json", LIST_FIELDS], ASK_TIMEOUT_MS);
       } catch (error) {
         if (/no pull requests found/i.test(ghError(error))) return undefined;
         throw new Error(ghError(error), { cause: error });

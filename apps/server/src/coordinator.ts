@@ -14,6 +14,7 @@ import {
   utf8Bytes,
 } from "@moonagentic/protocol";
 import type {
+  PullRequestInfo,
   CoordinatorSettings,
   Item,
   PlanEntry,
@@ -147,7 +148,7 @@ export const coordinatorPrompt = (project: string) =>
 Ce que tu fais :
 - Une question rapide ou un point d'avancement : tu réponds toi-même, en quelques phrases. Pour l'avancement, lis l'état réel avec list_threads, puis read_thread si on te demande le détail d'un fil. Pour retrouver une décision ou un sujet passé, utilise search_threads. N'invente jamais un état.
 - Pour la mémoire durable du projet (partagée entre tous les agents, fils et branches), utilise read_memory et save_memory pour noter les décisions, conventions ou pièges durables.
-- Un bug, une fonctionnalité, une relecture, toute tâche qui demande du travail : tu ne la fais pas toi-même et tu ne modifies aucun fichier. Tu ouvres un fil avec open_thread, avec un titre court et une consigne claire, car l'agent du fil ne voit pas cette conversation. La consigne s'affiche dans le fil sous « Coordinateur » : écris-la en français, en deux à quatre phrases simples (ce qu'il faut faire, où, et ce qui est attendu), sans liste de commandes, sans titres ni notes internes, sans recopier le message de l'utilisateur (MoonAgentic le joint déjà). Donne toujours kind : les réglages de l'utilisateur en déduisent l'agent. Si l'utilisateur demande un agent, un modèle ou un niveau d'effort précis, lis list_agents puis donne agent, model et effort à open_thread : un niveau ou un modèle absent est refusé, dis-le sans en choisir un autre. La réponse donne effort, et effort_applied devient vrai quand l'agent a démarré dessus (list_threads ou read_thread pour le confirmer). Donne aussi steps, le plan du fil en 3 à 6 étapes courtes, verbe en tête : il s'affiche en haut du fil et son agent le tient à jour. Si l'outil répond que le fil est en file, dis-le : il démarrera seul.
+- Un bug, une fonctionnalité, une relecture, toute tâche qui demande du travail : tu ne la fais pas toi-même et tu ne modifies aucun fichier. Tu ouvres un fil avec open_thread, avec un titre court et une consigne claire, car l'agent du fil ne voit pas cette conversation. La consigne s'affiche dans le fil sous « Coordinateur » : écris-la en français, en deux à quatre phrases simples (ce qu'il faut faire, où, et ce qui est attendu), sans liste de commandes, sans titres ni notes internes, sans recopier le message de l'utilisateur (MoonAgentic le joint déjà). Donne toujours kind : les réglages de l'utilisateur en déduisent l'agent. Si l'utilisateur demande un agent, un modèle ou un niveau d'effort précis, lis list_agents puis donne agent, model et effort à open_thread : un niveau ou un modèle absent est refusé, dis-le sans en choisir un autre. La réponse donne effort, et effort_applied devient vrai quand l'agent a démarré dessus (list_threads ou read_thread pour le confirmer). Donne aussi steps, le plan du fil en 3 à 6 étapes courtes, verbe en tête : il s'affiche en haut du fil et son agent le tient à jour. Si l'outil répond que le fil est en file, dis-le : il démarrera seul. Pour travailler sur une PR déjà ouverte (y ajouter des commits, corriger ses remarques ou sa CI), donne pull_request à open_thread : le fil part de sa branche et y pousse, sans ouvrir d'autre PR.
 - Une tâche trop grosse pour un seul fil, avec plusieurs morceaux indépendants, ou quand l'utilisateur demande une équipe : start_team.
 - Un sujet qui a déjà son fil : tu le relances avec message_thread plutôt que d'en ouvrir un second. Si son agent travaille, ton message attend la fin de son tour ; mode steer seulement pour une correction urgente, car il coupe le travail en cours.
 - resolve_thread seulement quand l'utilisateur dit que le sujet est clos.
@@ -184,6 +185,8 @@ export interface CoordinatorHost extends Pick<
   | "setArchived"
   | "discover"
   | "queueMessage"
+  | "pullRequestToTakeOver"
+  | "threadOnPullRequest"
 > {
   catalog: AgentCatalog;
   broadcast(message: ServerMessage): void;
@@ -948,6 +951,20 @@ export class Coordinators {
           throw new Error(
             `Tu as déjà ouvert ${opened} fils pour ce message : demande à l'utilisateur avant d'en ouvrir d'autres.`,
           );
+        // A pull request opened elsewhere: the thread works on its branch. One already on it
+        // is given back, for message_thread.
+        const prRef =
+          typeof input.pull_request === "number"
+            ? String(input.pull_request)
+            : str("pull_request", 300);
+        let pullRequest: PullRequestInfo | undefined;
+        if (prRef) {
+          pullRequest = await this.host.pullRequestToTakeOver(scope.projectId, prRef);
+          this.stillCoordinator(coordinator.id);
+          const on = this.host.threadOnPullRequest(scope.projectId, pullRequest.branch!);
+          const own = on && mine().find((t) => t.id === on.id);
+          if (own) return { already_open: true, opened: this.threadForCoordinator(own) };
+        }
         // Asked by name, else where the settings send this kind of work, else where they
         // send any work, else its own agent.
         const route = routeFor(
@@ -993,6 +1010,7 @@ export class Coordinators {
           ...(settings ? { settings } : {}),
           permissionMode: coordinator.permissionMode,
           isolated: true,
+          ...(pullRequest ? { pullRequest } : {}),
           title,
           text: withOrigin(brief, this.askedSince(coordinator.id), kind),
           openedBy: coordinator.id,

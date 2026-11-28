@@ -433,6 +433,11 @@ export interface Workspace {
   /** The pull request, or the page to open one, after the last push. */
   prUrl?: string;
   prOpened?: boolean;
+  /**
+   * The number of a pull request opened elsewhere that the thread took over: `branch` is that
+   * pull request's own, made by someone else, so its commits go to it and none is opened.
+   */
+  pullRequest?: number;
 }
 
 /** One changed file in a thread's workspace, compared with where its branch started. */
@@ -2014,6 +2019,11 @@ export const ClientMessage = z.discriminatedUnion("type", [
         .optional(),
       /** Gives the thread its own branch and worktree, when the project is a git repository. */
       isolated: z.boolean().optional(),
+      /**
+       * Works on the branch of this open pull request instead of a new one, its commits pushed
+       * to it: its number (243, #243), its address or its branch.
+       */
+      pullRequest: z.string().trim().min(1).max(300).optional(),
       text: messageText,
       attachments,
       /** The text is a goal: the agent works toward it over this many turns at most. */

@@ -100,6 +100,7 @@ import {
   nothingPast,
   unfinishedMerge,
   ensureWorktree,
+  catchUpBranch,
   fetchPullRequest,
   forkPoint,
   githubRemote,
@@ -124,6 +125,7 @@ import {
   ship,
   type MergeForecast,
   type ShipResult,
+  takeOverBranch,
 } from "./git.ts";
 import {
   calledSkills,
@@ -278,6 +280,13 @@ export const ARTIFACT_HINT =
  */
 export const PULL_REQUEST_HINT =
   "Pour committer, pousser ta branche et ouvrir une pull request, utilise l'outil open_pull_request de MoonAgentic : il passe par la connexion GitHub de l'application, sans gh ni identifiants git. Ne renvoie pas l'utilisateur vers le panneau Code pour ça.";
+
+/**
+ * What the agent of a thread that took over a pull request opened elsewhere is told when it
+ * starts, in place of {@link PULL_REQUEST_HINT}: its commits go to that pull request.
+ */
+export const takenPullRequestHint = (number: number, url: string | undefined, branch: string) =>
+  `Ce fil reprend la pull request #${number}${url ? ` (${url})` : ""} : ton dossier de travail est sur sa branche ${branch}. Pour y ajouter ton travail, utilise l'outil open_pull_request de MoonAgentic : il commite, pousse sur cette branche avec la connexion GitHub de l'application, et la PR se met à jour. N'ouvre pas d'autre pull request.`;
 
 /**
  * What a project thread's agent is told when it starts: the plan at the top of its thread is
@@ -933,6 +942,8 @@ export class Hub {
       running: (id) => this.turns.has(id),
       leadContext: (id) => this.leadContext(id),
       updateThread: (id, patch) => this.updateThread(id, patch),
+      pullRequestToTakeOver: (projectId, ref) => this.pullRequestToTakeOver(projectId, ref),
+      threadOnPullRequest: (projectId, branch) => this.threadOnPullRequest(projectId, branch),
       items: (id) => this.items(id),
       putItem: (id, item) => this.putItem(id, item),
       requireThread: (id) => this.requireThread(id),
@@ -1525,7 +1536,11 @@ export class Hub {
         });
         return;
       case "thread.create": {
-        const id = this.createThread(message);
+        const { pullRequest: ref, ...rest } = message;
+        const pullRequest = ref
+          ? await this.pullRequestToTakeOver(message.projectId, ref)
+          : undefined;
+        const id = this.createThread({ ...rest, ...(pullRequest ? { pullRequest } : {}) });
         watch(client, id);
         client.send({ type: "created", requestId: message.requestId, id });
         client.send(this.opening(id));
@@ -2700,16 +2715,43 @@ export class Hub {
     attachments?: string[] | undefined;
     /** The text is a goal the agent works toward, over this many turns at most. */
     goal?: { maxTurns?: number | undefined } | undefined;
+    /**
+     * An open pull request opened elsewhere, from {@link Hub.pullRequestToTakeOver}: the thread
+     * works on its branch, and its commits go to it.
+     */
+    pullRequest?: PullRequestInfo | undefined;
   }): string {
     const project = this.store.getProject(input.projectId);
     if (!project || this.removingProjects.has(project.id)) throw new Error("Projet introuvable.");
+    const taken = input.pullRequest;
+    if (taken) {
+      if (
+        !taken.branch ||
+        input.worksIn ||
+        input.parentId ||
+        input.team ||
+        !this.withGit(project).git
+      ) {
+        throw new Error("Seul un fil qui travaille sur sa propre branche peut reprendre une PR.");
+      }
+      this.noThreadOn(input.projectId, taken);
+    }
     this.agents.launch(input.agentId);
     const now = Date.now();
     const id = randomUUID();
     const title = titleFrom(input.title ?? input.text, input.attachments?.length);
     // The worktree itself is made when the agent first starts, so creating stays instant.
-    const workspace =
-      input.isolated && !input.worksIn && this.withGit(project).git
+    const workspace: Workspace | undefined = taken
+      ? {
+          // Its folder is the thread's own, its branch the pull request's.
+          path: this.ownWorkspace(title, id).path,
+          branch: taken.branch!,
+          baseBranch: taken.base,
+          pullRequest: taken.number,
+          prUrl: taken.url,
+          prOpened: true,
+        }
+      : input.isolated && !input.worksIn && this.withGit(project).git
         ? this.ownWorkspace(title, id)
         : undefined;
     const thread: Thread = {
@@ -2722,6 +2764,7 @@ export class Hub {
       ...(input.model ? { model: input.model } : {}),
       ...(input.settings ? { settings: input.settings } : {}),
       ...(workspace ? { workspace } : {}),
+      ...(taken ? { pr: threadPullRequest(taken) } : {}),
       ...(input.openedBy ? { openedBy: input.openedBy } : {}),
       ...(input.taskKey ? { taskKey: input.taskKey } : {}),
       ...(input.held && input.text ? { held: input.text } : {}),
@@ -3923,7 +3966,8 @@ export class Hub {
       const result = await ship(workspace.path, {
         branch: workspace.branch,
         message,
-        pr,
+        // A pull request taken over is the branch's own: never a second one beside it.
+        pr: pr && !workspace.pullRequest,
         title: title ?? thread.title,
         ...(body ? { body } : {}),
         ...(files ? { files } : {}),
@@ -4006,6 +4050,75 @@ export class Hub {
     // GitHub may answer after the hub has closed, and its store with it.
     if (on && !this.closed) await this.notePullRequest(threadId, pr, asked);
     return pr;
+  }
+
+  /**
+   * The open pull request of the project's GitHub repository that `ref` names (243, #243, its
+   * address or its branch), for a thread to take over: on a branch of the repository itself,
+   * which the app's sign-in can push to. A thread already on it is the caller's to look for.
+   */
+  async pullRequestToTakeOver(projectId: string, ref: string): Promise<PullRequestInfo> {
+    const project = this.store.getProject(projectId);
+    if (!project || this.removingProjects.has(project.id)) throw new Error("Projet introuvable.");
+    if (!this.withGit(project).git) throw new Error("Ce projet n'est pas un dépôt git.");
+    const repo = await this.githubRemoteFor(project.id, project.path);
+    if (!repo) throw new Error("Ce projet n'est pas relié à un dépôt GitHub.");
+    const typed = ref.trim();
+    const at = parsePullRequestUrl(typed);
+    if (at && at.repo.toLowerCase() !== repo.toLowerCase()) {
+      throw new Error(`Cette PR est dans ${at.repo}, mais ce projet est ${repo}.`);
+    }
+    const number = at?.number ?? /^#?(\d{1,9})$/.exec(typed)?.[1];
+    const asked = number === undefined ? typed : String(number);
+    if (!asked || /\s/.test(asked))
+      throw new Error("Donne le numéro de la PR, son adresse ou sa branche.");
+    const github = await this.pullRequests();
+    if (!github) throw new Error(NO_GITHUB("lire la PR"));
+    const pr = await github.find(repo, asked);
+    const named = number === undefined ? `de la branche ${asked}` : `#${asked}`;
+    if (!pr) throw new Error(`Aucune PR ${named} dans ${repo}.`);
+    if (pr.state === "merged" || pr.state === "closed") {
+      throw new Error(
+        `La PR #${pr.number} est déjà ${pr.state === "merged" ? "fusionnée" : "fermée"} : il n'y a plus rien à y pousser.`,
+      );
+    }
+    if (pr.fork) {
+      throw new Error(
+        `La PR #${pr.number} vient d'un fork : MoonAgentic ne peut pousser que sur les branches de ${repo}.`,
+      );
+    }
+    // `gh` too old to say its branch: the branch asked by name is it.
+    const branch = pr.branch ?? (number === undefined ? asked : undefined);
+    if (!branch) throw new Error(`GitHub n'a pas donné la branche de la PR #${pr.number}.`);
+    return { ...pr, branch };
+  }
+
+  /** The thread of the app that already works on this pull request's branch, if any. */
+  threadOnPullRequest(projectId: string, branch: string): Thread | undefined {
+    const project = this.store.getProject(projectId);
+    const repoOf = (id: string) => {
+      const p = this.store.getProject(id);
+      return p && (gitRootCommonDir(p.path) ?? path.resolve(p.path));
+    };
+    const repo = project && repoOf(project.id);
+    return this.store
+      .listThreads()
+      .find(
+        (t) =>
+          !t.archived &&
+          t.workspace?.branch === branch &&
+          (t.projectId === projectId || (!!repo && repoOf(t.projectId) === repo)),
+      );
+  }
+
+  /** Refuses a second thread on the branch of a pull request a thread already works on. */
+  private noThreadOn(projectId: string, pr: PullRequestInfo): void {
+    const on = pr.branch ? this.threadOnPullRequest(projectId, pr.branch) : undefined;
+    if (on) {
+      throw new Error(
+        `Le fil « ${on.title} » travaille déjà sur la branche de la PR #${pr.number} : continue dans celui-là.`,
+      );
+    }
   }
 
   /**
@@ -5393,6 +5506,7 @@ export class Hub {
       // A pooled session whose connection already closed is replaced, not continued.
       const continuing = this.pool.has(thread.id) && !this.pool.isDead(thread.id);
       await this.catchUpFolder(thread.id);
+      await this.catchUpPullRequest(thread.id);
       // Stopped meanwhile, the server too: no agent is started for it.
       if (this.closed || this.cancelled.has(thread.id)) {
         this.settleTurn(thread.id, { status: "idle" });
@@ -5433,7 +5547,13 @@ export class Hub {
             : ARTIFACT_HINT
           : undefined;
       // And how its work reaches GitHub, when the thread has a branch of its own to send.
-      const sending = showing && this.sendsItsBranch(thread.id) ? PULL_REQUEST_HINT : undefined;
+      const taken = thread.workspace?.pullRequest;
+      const sending =
+        showing && this.sendsItsBranch(thread.id)
+          ? taken
+            ? takenPullRequestHint(taken, thread.workspace?.prUrl, thread.workspace!.branch)
+            : PULL_REQUEST_HINT
+          : undefined;
       const preamble =
         [memory, history, showing, sending].filter(Boolean).join("\n\n") || undefined;
       const said = text.trim() || !images.length ? text : IMAGES_ONLY;
@@ -5637,6 +5757,32 @@ export class Hub {
   }
 
   /**
+   * Brings the folder of a thread on a pull request opened elsewhere up to what others pushed
+   * to it since the last turn, when nothing the agent did is left uncommitted: it starts from
+   * the pull request's last commit. Never holds the turn on a failure, nor a stop.
+   */
+  private async catchUpPullRequest(threadId: string): Promise<void> {
+    const workspace = this.store.getThread(threadId)?.workspace;
+    if (this.closed || !workspace?.pullRequest || !workspace.base) return;
+    if (!existsSync(workspace.path)) return;
+    const stopped = new Promise<undefined>((resolve) =>
+      this.catchingUp.set(threadId, () => resolve(undefined)),
+    );
+    try {
+      const base = await Promise.race([
+        catchUpBranch(workspace.path, { branch: workspace.branch, base: workspace.baseBranch }),
+        stopped,
+      ]);
+      const now = this.store.getThread(threadId)?.workspace;
+      if (base && now && now.base !== base) {
+        this.updateThread(threadId, { workspace: { ...now, base } });
+      }
+    } finally {
+      this.catchingUp.delete(threadId);
+    }
+  }
+
+  /**
    * Whether the project's folder may be brought up to GitHub's copy now: the project lets it,
    * no turn works in it but `threadId`'s own, which is not being stopped, and the server runs.
    */
@@ -5652,7 +5798,18 @@ export class Hub {
     if (worksIn) return this.borrowedFolder(worksIn);
     let workspace = this.store.getThread(threadId)?.workspace;
     if (!workspace) return project.path;
-    if (!workspace.base) {
+    if (!workspace.base && workspace.pullRequest) {
+      // A pull request opened elsewhere: its branch, brought from GitHub, and where its
+      // changes start from its base, so the Code panel shows the pull request.
+      const { base } = await takeOverBranch(project.path, {
+        branch: workspace.branch,
+        base: workspace.baseBranch ?? "main",
+        number: workspace.pullRequest,
+      });
+      const { subdir } = await worktreeStart(project.path);
+      workspace = { ...workspace, base, ...(subdir ? { subdir } : {}) };
+      this.updateThread(threadId, { workspace });
+    } else if (!workspace.base) {
       // Where the branch starts is written down before git makes anything, so a stop in
       // between is finished next time. A branch made before that rule keeps its own start.
       const start = await freshStart(project.path, () => this.mayMoveFolder(project.id));
@@ -6885,6 +7042,13 @@ export class Hub {
       pushed: true,
       ...(result.commit ? { commit: result.commit } : {}),
     };
+    if (workspace.pullRequest) {
+      return {
+        ...sent,
+        ...(workspace.prUrl ? { pull_request: workspace.prUrl } : {}),
+        next: `Les commits sont poussés sur la branche de la PR #${workspace.pullRequest}, qui se met à jour : aucune autre pull request n'est ouverte. Écris son adresse complète dans ta réponse.`,
+      };
+    }
     if (result.prOpened) {
       return {
         ...sent,

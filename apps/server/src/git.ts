@@ -1771,3 +1771,155 @@ export async function fetchPullRequest(
   }
   throw new Error(`Je ne trouve pas la branche ${branch ?? "de base"} de la PR #${number}.`);
 }
+
+/** The remote a repository fetches from and pushes to: `origin`, else its only one. */
+async function mainRemote(dir: string): Promise<string | undefined> {
+  const remotes = (await git(dir, ["remote"])).split("\n").filter(Boolean);
+  return remotes.includes("origin") ? "origin" : remotes[0];
+}
+
+/** Brings these branches of the remote under `refs/remotes/<remote>/`; says whether it could. */
+async function fetchBranches(
+  dir: string,
+  remote: string,
+  branches: string[],
+  timeout: number,
+): Promise<boolean> {
+  const auth = await githubGitAuth().catch(() => ({ args: [] as string[], env: {} }));
+  return git(
+    dir,
+    [
+      ...auth.args,
+      "fetch",
+      "-q",
+      "--no-tags",
+      remote,
+      ...branches.map((b) => `+refs/heads/${b}:refs/remotes/${remote}/${b}`),
+    ],
+    auth.env,
+    timeout,
+  ).then(
+    () => true,
+    () => false,
+  );
+}
+
+/** Where `branch` leaves `base`, from the remote's copy of `base` or else the local one. */
+async function startOnBase(
+  dir: string,
+  remote: string | undefined,
+  base: string | undefined,
+  branch: string,
+): Promise<string | undefined> {
+  const candidates = [
+    ...(base && remote ? [`refs/remotes/${remote}/${base}`] : []),
+    ...(base ? [`refs/heads/${base}`] : []),
+  ];
+  for (const candidate of candidates) {
+    const found = await gitCode(dir, ["merge-base", candidate, branch]);
+    if (found.code === 0 && found.stdout.trim()) return found.stdout.trim();
+  }
+  return undefined;
+}
+
+/**
+ * Readies `branch`, the branch of pull request #`number` that someone else opened, for a thread
+ * to work on: brought from the remote, its local branch made at the pull request's last commit
+ * or moved up to it when behind. A local branch with commits of its own is never moved back:
+ * they are someone's work. Says where the pull request's changes start, from its base branch.
+ */
+export async function takeOverBranch(
+  dir: string,
+  options: { branch: string; base: string; number: number },
+): Promise<{ base: string }> {
+  const { number } = options;
+  const branch = safeBranch(options.branch);
+  if (!branch) {
+    throw new Error(
+      `La branche « ${options.branch} » de la PR #${number} a un nom que MoonAgentic ne prend pas.`,
+    );
+  }
+  const base = safeBranch(options.base);
+  const remote = await mainRemote(dir);
+  if (!remote) throw new Error("Ce dépôt n'a pas de remote d'où prendre la branche de la PR.");
+  await fetchBranches(dir, remote, [branch, ...(base ? [base] : [])], NETWORK_TIMEOUT_MS);
+  const tracking = `refs/remotes/${remote}/${branch}`;
+  const commitOf = async (ref: string) => {
+    const found = await gitCode(dir, ["rev-parse", "-q", "--verify", `${ref}^{commit}`]);
+    return found.code === 0 ? found.stdout.trim() : undefined;
+  };
+  await oneAtATime(dir, async () => {
+    const [tip, local] = await Promise.all([commitOf(tracking), commitOf(`refs/heads/${branch}`)]);
+    if (!tip && !local) {
+      throw new Error(
+        `Je n'ai pas pu récupérer la branche ${branch} de la PR #${number} : vérifie l'accès au dépôt sur GitHub.`,
+      );
+    }
+    if ((await checkedOutBranches(dir)).has(branch)) {
+      throw new Error(
+        `La branche ${branch} de la PR #${number} est déjà ouverte dans une autre copie de travail de ce dépôt (le dossier du projet, peut-être) : change de branche là-bas, puis réessaie.`,
+      );
+    }
+    if (!local) {
+      await git(dir, ["branch", "--no-track", "--", branch, tip!]);
+    } else if (
+      tip &&
+      tip !== local &&
+      (await gitCode(dir, ["merge-base", "--is-ancestor", local, tip])).code === 0
+    ) {
+      // Only forward, and only from where it was just seen.
+      await git(dir, ["update-ref", `refs/heads/${branch}`, tip, local]);
+    }
+    // A plain `git pull` or `git push` the agent runs itself goes to the same branch.
+    if (tip) {
+      await gitCode(dir, ["branch", `--set-upstream-to=${remote}/${branch}`, "--", branch]);
+    }
+  });
+  const start = await startOnBase(dir, remote, base, branch);
+  if (!start) {
+    throw new Error(`Je ne trouve pas la branche ${base ?? "de base"} de la PR #${number}.`);
+  }
+  return { base: start };
+}
+
+/**
+ * Brings a thread's folder up to its pull request's branch on the remote, when others pushed
+ * to it meanwhile: only forward, only when the folder is on that branch with nothing left
+ * uncommitted. Says where the pull request's changes start now, or undefined when nothing
+ * moved. Never fails: a folder it cannot bring up is left as it is.
+ */
+export async function catchUpBranch(
+  dir: string,
+  options: { branch: string; base?: string | undefined },
+): Promise<string | undefined> {
+  try {
+    const branch = safeBranch(options.branch);
+    const remote = await mainRemote(dir);
+    if (!branch || !remote) return undefined;
+    const base = options.base ? safeBranch(options.base) : undefined;
+    const fetched = await fetchBranches(
+      dir,
+      remote,
+      [branch, ...(base ? [base] : [])],
+      START_FETCH_TIMEOUT_MS,
+    );
+    if (!fetched) return undefined;
+    const tracking = `refs/remotes/${remote}/${branch}`;
+    const [on, head, tip, changed] = await Promise.all([
+      gitCode(dir, ["branch", "--show-current"]),
+      gitCode(dir, ["rev-parse", "HEAD"]),
+      gitCode(dir, ["rev-parse", "-q", "--verify", `${tracking}^{commit}`]),
+      gitCode(dir, ["status", "--porcelain"]),
+    ]);
+    if (on.code || head.code || tip.code || changed.code) return undefined;
+    if (on.stdout.trim() !== branch || changed.stdout.trim()) return undefined;
+    if (head.stdout.trim() === tip.stdout.trim()) return undefined;
+    const behind = await gitCode(dir, ["merge-base", "--is-ancestor", "HEAD", tracking]);
+    if (behind.code !== 0) return undefined;
+    const moved = await gitCode(dir, ["merge", "--ff-only", "-q", tracking]);
+    if (moved.code !== 0) return undefined;
+    return await startOnBase(dir, remote, base, "HEAD");
+  } catch {
+    return undefined;
+  }
+}
