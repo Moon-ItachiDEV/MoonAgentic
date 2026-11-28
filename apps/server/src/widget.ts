@@ -234,7 +234,10 @@ export function widgetData(input: WidgetInput): WidgetData {
   const actions = input.hermes.log.filter((a) => !a.project || !lockedNames.has(a.project));
   const log = actions.slice(0, MAX_LINES);
   const next = input.schedules
-    .filter((s) => s.by === "hermes" && s.enabled && !input.locked(s.projectId))
+    // A task waiting for a release has no time to show.
+    .filter(
+      (s) => s.by === "hermes" && s.enabled && s.repeat !== "release" && !input.locked(s.projectId),
+    )
     .sort((a, b) => a.nextAt - b.nextAt)
     .slice(0, MAX_LINES)
     .map((s) => ({ title: s.title, at: s.nextAt }));

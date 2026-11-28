@@ -131,7 +131,52 @@ export const PROJECT_READ_TOOLS: CoordinatorTool[] = [
       "Lit la mémoire partagée de ce projet (notes durables communes à tous les agents, fils et branches du projet dans MoonAgentic).",
     inputSchema: { type: "object", properties: {} },
   },
+  {
+    name: "list_issues",
+    description:
+      "Liste les issues ouvertes du dépôt GitHub de ce projet (les 100 dernières), avec la connexion GitHub de MoonAgentic : numéro, titre, étiquettes, adresse. Avec query, seulement celles dont le titre contient tous ces mots. À lire avant open_issue pour ne pas ouvrir une issue qui existe déjà sous un autre titre. Lecture seule.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        query: {
+          type: "string",
+          description: "Mots à trouver dans le titre, facultatif.",
+        },
+      },
+    },
+  },
 ];
+
+/**
+ * Opens an issue on the project's GitHub repository with MoonAgentic's own GitHub sign-in:
+ * what a recurring review writes down when it finds something critical.
+ */
+export const OPEN_ISSUE_TOOL: CoordinatorTool = {
+  name: "open_issue",
+  description:
+    "Ouvre une issue sur le dépôt GitHub de ce projet, sans gh, avec la connexion GitHub de MoonAgentic : pour un problème que tu as trouvé et qui doit être suivi (un bug critique pendant une veille, un test qui échoue après une release), ou quand l'utilisateur demande une issue. Lis d'abord list_issues : si le problème y est déjà, n'en ouvre pas d'autre. Une issue ouverte avec le même titre est rendue au lieu d'en créer une seconde. Rend l'adresse de l'issue : écris-la en entier dans ta réponse.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      title: {
+        type: "string",
+        description: "Titre de l'issue, une ligne courte qui dit le problème.",
+      },
+      body: {
+        type: "string",
+        description:
+          "Description en Markdown : ce qui ne va pas, comment le reproduire, ce que tu as vu (fichier, ligne, sortie d'un test), pourquoi c'est critique.",
+      },
+      labels: {
+        type: "array",
+        items: { type: "string" },
+        maxItems: 10,
+        description: 'Étiquettes, facultatives, comme ["bug", "critique"].',
+      },
+    },
+    required: ["title"],
+  },
+};
 
 /** Updates the project's durable shared memory notes (visible to every agent and worktree). */
 export const MEMORY_WRITE_TOOL: CoordinatorTool = {
@@ -244,13 +289,14 @@ export const OPEN_PULL_REQUEST_TOOL: CoordinatorTool = {
 
 /**
  * Tools available to a regular project thread: read-only project context, the shared memory,
- * what it shows the user and the pull request of its own branch.
+ * what it shows the user, the pull request of its own branch and the project's issues.
  */
 export const THREAD_TOOLS: CoordinatorTool[] = [
   ...PROJECT_READ_TOOLS,
   MEMORY_WRITE_TOOL,
   PUBLISH_ARTIFACT_TOOL,
   OPEN_PULL_REQUEST_TOOL,
+  OPEN_ISSUE_TOOL,
   UPDATE_PLAN_TOOL,
 ];
 
@@ -280,6 +326,7 @@ export const COORDINATOR_TOOLS: CoordinatorTool[] = [
   },
   MEMORY_WRITE_TOOL,
   PUBLISH_ARTIFACT_TOOL,
+  OPEN_ISSUE_TOOL,
   UPDATE_THREAD_PLAN_TOOL,
   {
     name: "open_thread",

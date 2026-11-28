@@ -1066,7 +1066,8 @@ export class Hermes {
         }
         const text = card ? (str("message", 20_000) ?? card.title) : need("message", 20_000);
         const title = str("title", 200) ?? card?.title;
-        const at = timeOf(need("when", 30), "when");
+        // A task started on each release has no time: its first look at GitHub comes at once.
+        const at = repeat === "release" ? Date.now() : timeOf(need("when", 30), "when");
         const schedule = this.host.addSchedule({
           projectId: project.id,
           ...(title ? { title } : {}),
@@ -1079,7 +1080,10 @@ export class Hermes {
         return {
           planned: schedule.title,
           project: project.name,
-          next: new Date(schedule.nextAt).toISOString(),
+          next:
+            repeat === "release"
+              ? "à chaque nouvelle release du dépôt GitHub du projet"
+              : new Date(schedule.nextAt).toISOString(),
           repeat,
           ...(card ? { starts_card: `#${card.number}` } : {}),
         };

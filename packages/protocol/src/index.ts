@@ -12,7 +12,14 @@ export {
   type UpdateNote,
 } from "./app-update.ts";
 import type { AppInfo } from "./app-update.ts";
-export { type Notice, noticesFor, settledTags, waitingTag } from "./notices.ts";
+export {
+  greenToMerge,
+  type Notice,
+  noticesFor,
+  prReadyTag,
+  settledTags,
+  waitingTag,
+} from "./notices.ts";
 export { isOrchestrator, isOrchestratorModel } from "./orchestrator.ts";
 export {
   limitsModel,
@@ -1217,7 +1224,15 @@ export function orderedFavorites(favorites: Favorites, order: FavoriteRef[] = []
   return out;
 }
 
-export const SCHEDULE_REPEATS = ["once", "hourly", "daily", "weekdays", "weekly"] as const;
+/** How a planned task comes back; `release`: each time the project's repository publishes one. */
+export const SCHEDULE_REPEATS = [
+  "once",
+  "hourly",
+  "daily",
+  "weekdays",
+  "weekly",
+  "release",
+] as const;
 export type ScheduleRepeat = (typeof SCHEDULE_REPEATS)[number];
 
 /**
@@ -1254,6 +1269,11 @@ export interface Schedule {
   lastError?: string;
   /** Planned by Hermes from Discord rather than by hand. */
   by?: "hermes";
+  /**
+   * A task started on each new release: the tag of the latest release it has seen, "" when
+   * the repository had none. Absent until its first look, which only takes note of it.
+   */
+  release?: string;
   /** The planner card it starts, by id: its thread is then that card's. */
   cardId?: string;
   createdAt: number;
