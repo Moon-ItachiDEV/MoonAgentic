@@ -998,18 +998,23 @@ export function createHttpServer(options: {
         dropRest(req);
         return json(res, 415, { message: "Demande de journal attendue en JSON." });
       }
-      void readJson(req, MAX_CLIENT_ERROR_BODY).then((body) => {
-        if (res.writableEnded) return;
-        if (!diagnostics)
-          return json(res, 503, { message: "Journal indisponible sur ce serveur." });
-        const threadId = typeof body?.threadId === "string" ? body.threadId : undefined;
-        const about = threadId ? hub.journalOf(threadId) : undefined;
-        if (threadId && !about) return json(res, 404, { message: "Fil introuvable." });
-        json(res, 200, {
-          ...diagnostics.journal(about?.ids ?? [], hub.hasLockedProjects()),
-          ...(about?.running ? { running: about.running } : {}),
+      void readJson(req, MAX_CLIENT_ERROR_BODY)
+        .then((body) => {
+          if (res.writableEnded) return;
+          if (!diagnostics)
+            return json(res, 503, { message: "Journal indisponible sur ce serveur." });
+          const threadId = typeof body?.threadId === "string" ? body.threadId : undefined;
+          const about = threadId ? hub.journalOf(threadId) : undefined;
+          if (threadId && !about) return json(res, 404, { message: "Fil introuvable." });
+          json(res, 200, {
+            ...diagnostics.journal(about?.ids ?? [], hub.hasLockedProjects()),
+            ...(about?.running ? { running: about.running } : {}),
+          });
+        })
+        .catch((error: unknown) => {
+          hub.storageFailed(error);
+          if (!res.writableEnded) json(res, 500, { message: refusal(error) });
         });
-      });
       return;
     }
     if (req.url === "/api/client-error") {

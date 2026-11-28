@@ -2,7 +2,7 @@ import type { AgentInfo, Thread } from "@moonagentic/protocol";
 import { useEffect, useRef, useState } from "react";
 import { connection } from "../connection.ts";
 import { copyDiagnosticText } from "../diagnostics.ts";
-import { logMarkdown } from "../log.ts";
+import { guardJournalAgainstLock, logMarkdown } from "../log.ts";
 import { I } from "../v2/I.tsx";
 import { Markdown } from "./Markdown.tsx";
 
@@ -34,8 +34,13 @@ export function LogCard(props: {
     connection.journal(threadId).then(
       (journal) => {
         if (!live) return;
+        const safe = guardJournalAgainstLock(journal, threadId, connection.getState());
+        if (!safe) {
+          facts.current.onClose();
+          return;
+        }
         const { thread, threads, agents } = facts.current;
-        setText(logMarkdown({ journal, thread, threads, agents }));
+        setText(logMarkdown({ journal: safe, thread, threads, agents }));
       },
       (e: unknown) => live && setError(e instanceof Error ? e.message : String(e)),
     );

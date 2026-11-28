@@ -1,6 +1,6 @@
 // What « /log » shows in the chat: the conversation's own facts and what the server wrote
 // about it, as a Markdown text that reads as it is and pastes as it is to an agent.
-import type { AgentInfo, ServerJournal, Thread } from "@moonagentic/protocol";
+import type { AgentInfo, Project, ServerJournal, Thread } from "@moonagentic/protocol";
 import { effortOf } from "./effort.ts";
 import { modelNameOf } from "./model-label.ts";
 
@@ -17,10 +17,39 @@ const stamp = (at: number) => {
 };
 /** A fence no line of the journal closes. */
 const block = (lines: string[]) => {
-  const longest = Math.max(2, ...lines.map((l) => /`+/.exec(l)?.[0].length ?? 0));
+  // Neutralize CR/LF so a single log line cannot forge a closing fence or Markdown outside it.
+  const safe = lines.map((l) => l.replace(/\r\n?|\n/g, " "));
+  let longest = 2;
+  for (const line of safe) {
+    for (const match of line.matchAll(/`+/g)) {
+      if (match[0].length > longest) longest = match[0].length;
+    }
+  }
   const fence = "`".repeat(longest + 1);
-  return [`${fence}text`, ...lines, fence];
+  return [`${fence}text`, ...safe, fence];
 };
+
+/**
+ * Re-checks a journal response against the current lock state: an in-flight `/api/log`
+ * captured before `/lock` must never paint unmasked tail lines or a newly locked thread.
+ * Returns `null` when the requested thread itself is now hidden behind a lock.
+ */
+export function guardJournalAgainstLock(
+  journal: ServerJournal,
+  threadId: string | undefined,
+  state: {
+    projects: readonly Pick<Project, "id" | "locked">[];
+    threads: readonly Pick<Thread, "id" | "projectId">[];
+  },
+): ServerJournal | null {
+  const lockedProjects = new Set(state.projects.filter((p) => p.locked).map((p) => p.id));
+  if (lockedProjects.size === 0) return journal;
+  if (threadId) {
+    const visible = state.threads.find((t) => t.id === threadId);
+    if (!visible || lockedProjects.has(visible.projectId)) return null;
+  }
+  return journal.masked ? journal : { ...journal, recent: [], masked: true };
+}
 
 /** « Name (`id`) », or the id alone when it is all there is. */
 const named = (name: string | undefined, id: string) =>
@@ -74,7 +103,7 @@ export function logMarkdown(options: {
     }
     if (lead) lines.push(`- Chef d'équipe \`${lead.id}\` : ${agentLine(lead, agents)}`);
     if (t.role) lines.push(`- Rôle : ${t.role}`);
-    if (t.error) lines.push(`- Dernière erreur : ${t.error.split("\n")[0]}`);
+    if (t.error) lines.push(`- Dernière erreur : ${t.error.split(/\r\n?|\n/)[0]}`);
     lines.push("", "## Le serveur sur ce fil", "");
     if (journal.about.length) lines.push(...block(journal.about));
     else lines.push("Aucune ligne aujourd'hui ni hier.");

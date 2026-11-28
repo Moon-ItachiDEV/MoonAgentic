@@ -267,10 +267,10 @@ function countDirEntriesSafe(dir: string): number {
 }
 
 /**
- * Reads only the tail of a log file (capped at `maxReadBytes`) so a large daily log never
- * spikes memory, redacting every line as defense-in-depth.
+ * Reads the tail of a log file (capped at `maxReadBytes`) without redacting lines yet, so
+ * callers scanning thousands of lines can filter before redacting only what will be returned.
  */
-export function readLogTail(
+function readRawLogTail(
   file: string,
   maxLines = 120,
   maxReadBytes = MAX_TAIL_READ_BYTES,
@@ -285,13 +285,22 @@ export function readLogTail(
     const buf = Buffer.allocUnsafe(length);
     const read = readSync(fd, buf, 0, length, start);
     const text = buf.subarray(0, read).toString("utf8");
-    const lines = text.split(/\r?\n/);
+    const hasCr = text.includes("\r");
+    const raw = text.split("\n");
     // If we started mid-file, drop the first line which may be truncated mid-character.
-    if (start > 0 && lines.length > 0) lines.shift();
-    return lines
-      .filter((line) => line.length > 0)
-      .slice(-maxLines)
-      .map((line) => redact(line));
+    if (start > 0 && raw.length > 0) raw.shift();
+    const lines: string[] = [];
+    for (let i = 0; i < raw.length; i += 1) {
+      let line = raw[i]!;
+      if (hasCr) {
+        if (line.endsWith("\r")) line = line.slice(0, -1);
+        // Normalize bare CR to space so a single log line cannot forge line breaks in Markdown
+        // or split a quoted secret before redaction.
+        if (line.includes("\r")) line = line.replace(/\r/g, " ");
+      }
+      if (line.length > 0) lines.push(line);
+    }
+    return lines.length > maxLines ? lines.slice(-maxLines) : lines;
   } catch {
     return [];
   } finally {
@@ -303,6 +312,18 @@ export function readLogTail(
       }
     }
   }
+}
+
+/**
+ * Reads only the tail of a log file (capped at `maxReadBytes`) so a large daily log never
+ * spikes memory, redacting every line as defense-in-depth.
+ */
+export function readLogTail(
+  file: string,
+  maxLines = 120,
+  maxReadBytes = MAX_TAIL_READ_BYTES,
+): string[] {
+  return readRawLogTail(file, maxLines, maxReadBytes).map((line) => redact(line));
 }
 
 function ramPressureLabel(usedRatio: number, freeBytes: number): string {
@@ -846,22 +867,46 @@ export class DiagnosticsMonitor {
     const yesterday = localDay(at - 86_400_000);
     const file = (day: string) => path.join(this.options.logDir, `moonagentic-${day}.log`);
     const named = ids.filter((id) => id.length >= 6);
-    const about = named.length
-      ? [
-          ...readLogTail(file(yesterday), JOURNAL_SCAN_LINES, JOURNAL_SCAN_BYTES).map(
-            (line) => `${shortDay(yesterday)} ${line}`,
-          ),
-          ...readLogTail(file(today), JOURNAL_SCAN_LINES, JOURNAL_SCAN_BYTES),
-        ]
-          .filter((line) => named.some((id) => line.includes(id)))
-          .slice(-JOURNAL_ABOUT_LINES)
-      : [];
-    const recent = locked ? [] : readLogTail(file(today), JOURNAL_RECENT_LINES);
+    const collect = (lines: readonly string[], limit: number, prefix = ""): string[] => {
+      // Scan newest-first and redact only matching candidates, then re-verify the match on the
+      // redacted line so a hit inside a masked secret is dropped without redacting the whole file.
+      const found: string[] = [];
+      for (let i = lines.length - 1; i >= 0 && found.length < limit; i -= 1) {
+        const raw = lines[i]!;
+        if (!named.some((id) => raw.includes(id))) continue;
+        const safe = redact(raw);
+        if (!named.some((id) => safe.includes(id))) continue;
+        found.push(clip(prefix ? `${prefix}${safe}` : safe));
+      }
+      return found.reverse();
+    };
+    let about: string[] = [];
+    let recent: string[] = [];
+    if (named.length) {
+      // Read today's log once and reuse it for both `about` and `recent`.
+      const todayLines = readRawLogTail(file(today), JOURNAL_SCAN_LINES, JOURNAL_SCAN_BYTES);
+      const todayAbout = collect(todayLines, JOURNAL_ABOUT_LINES);
+      const remaining = JOURNAL_ABOUT_LINES - todayAbout.length;
+      const yesterdayAbout =
+        remaining > 0
+          ? collect(
+              readRawLogTail(file(yesterday), JOURNAL_SCAN_LINES, JOURNAL_SCAN_BYTES),
+              remaining,
+              `${shortDay(yesterday)} `,
+            )
+          : [];
+      about = [...yesterdayAbout, ...todayAbout];
+      recent = locked
+        ? []
+        : todayLines.slice(-JOURNAL_RECENT_LINES).map((line) => clip(redact(line)));
+    } else if (!locked) {
+      recent = readRawLogTail(file(today), JOURNAL_RECENT_LINES).map((line) => clip(redact(line)));
+    }
     return {
       generatedAt: at,
       ...(this.options.appVersion ? { version: this.options.appVersion } : {}),
-      about: about.map((line) => clip(redact(line))),
-      recent: recent.map((line) => clip(redact(line))),
+      about,
+      recent,
       masked: locked,
     };
   }

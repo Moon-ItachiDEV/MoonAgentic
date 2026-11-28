@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ArtifactLinks } from "../src/artifacts.ts";
 import { Attachments } from "../src/attachments.ts";
 import { Devices } from "../src/devices.ts";
@@ -537,5 +537,110 @@ describe("/log: the server's journal about a thread", () => {
     });
     // Outside a thread: the end of the file alone.
     expect(await (await ask({})).json()).toMatchObject({ about: [], masked: false });
+  });
+
+  it("answers POST /api/log with 500 JSON and no unhandledRejection when hub.journalOf throws", async () => {
+    const { dataDir, logDir, worktreesDir } = tempDirs();
+    const monitor = monitorWith(logDir, dataDir, worktreesDir);
+    const storageFailed = vi.fn();
+    const hub = {
+      attachments: new Attachments(path.join(dataDir, "attachments")),
+      artifactLinks: new ArtifactLinks(() => undefined),
+      push: { forget: () => undefined },
+      storageFailed,
+      lockedThread: () => false,
+      hasLockedProjects: () => false,
+      journalOf: () => {
+        const failure = new Error("database is locked") as Error & {
+          code: string;
+          errcode: number;
+        };
+        failure.code = "ERR_SQLITE_ERROR";
+        failure.errcode = 5;
+        throw failure;
+      },
+      connect: () => () => undefined,
+      handle: async () => undefined,
+    } as unknown as Hub;
+    const token = "log-secret-token";
+    const server = createHttpServer({ hub, token, devices: new Devices(), diagnostics: monitor });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    cleanups.push(() => new Promise<void>((resolve) => server.close(() => resolve())));
+    const { port } = server.address() as AddressInfo;
+
+    const rejections: unknown[] = [];
+    const onRejection = (reason: unknown) => rejections.push(reason);
+    process.on("unhandledRejection", onRejection);
+    cleanups.push(() => {
+      process.off("unhandledRejection", onRejection);
+    });
+
+    const res = await fetch(`http://127.0.0.1:${port}/api/log`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({ threadId: "thr-boom" }),
+      signal: AbortSignal.timeout(5_000),
+    });
+    expect(res.status).toBe(500);
+    expect(((await res.json()) as { message: string }).message).toBe(
+      "Base verrouillée par un autre programme : rien n'a été enregistré.",
+    );
+    expect(storageFailed).toHaveBeenCalledTimes(1);
+    expect(rejections).toEqual([]);
+  });
+
+  it("filters before redacting without losing redaction, order, or dropping hits inside secrets", () => {
+    const { dataDir, logDir, worktreesDir } = tempDirs();
+    writeFileSync(
+      path.join(logDir, `moonagentic-${day(NOW - 86_400_000)}.log`),
+      [
+        "23:50:00 fil thr-abcdef hier secret=ghp_yesterdaysecret1234567890",
+        "23:55:00 autre fil sans rapport",
+      ].join("\n") + "\n",
+    );
+    writeFileSync(
+      path.join(logDir, `moonagentic-${day(NOW)}.log`),
+      [
+        // The thread id only appears inside a redacted secret value: must not match `about`.
+        "10:00:00 bruit token=thr-abcdef",
+        "10:01:00 fil thr-abcdef aujourd'hui api_key=sk-ant-todaysecret1234567890",
+        "10:02:00 fin recente password=RecentSecretValue99",
+      ].join("\n") + "\n",
+    );
+    const journal = monitorWith(logDir, dataDir, worktreesDir).journal(["thr-abcdef"], false);
+    expect(journal.about).toHaveLength(2);
+    expect(journal.about[0]).toContain("27/11 23:50:00 fil thr-abcdef hier");
+    expect(journal.about[0]).not.toContain("ghp_yesterdaysecret1234567890");
+    expect(journal.about[1]).toContain("10:01:00 fil thr-abcdef aujourd'hui");
+    expect(journal.about[1]).not.toContain("sk-ant-todaysecret1234567890");
+    expect(journal.recent.join("\n")).not.toContain("RecentSecretValue99");
+    expect(journal.recent.join("\n")).not.toContain("sk-ant-todaysecret1234567890");
+  });
+
+  it("normalizes bare carriage returns in readLogTail and journal without splitting quoted secrets", () => {
+    const { dataDir, logDir, worktreesDir } = tempDirs();
+    const todayFile = path.join(logDir, `moonagentic-${day(NOW)}.log`);
+    writeFileSync(
+      todayFile,
+      [
+        "12:00:00 fil thr-abcdef `a`\r```\r## Spoof\r[Open](https://evil.example)",
+        '12:00:01 fil thr-abcdef password="part1\rpart2"',
+        "",
+        "12:00:02 ligne windows",
+      ].join("\r\n") + "\r\n",
+    );
+
+    const tail = readLogTail(todayFile, 10);
+    expect(tail).toHaveLength(3);
+    expect(tail.some((l) => l.includes("\r"))).toBe(false);
+    expect(tail[1]).not.toContain("part1");
+    expect(tail[1]).not.toContain("part2");
+
+    const journal = monitorWith(logDir, dataDir, worktreesDir).journal(["thr-abcdef"], false);
+    expect(journal.about).toHaveLength(2);
+    expect(journal.about.some((l) => l.includes("\r"))).toBe(false);
+    expect(journal.recent.some((l) => l.includes("\r"))).toBe(false);
+    expect(journal.about[1]).not.toContain("part1");
+    expect(journal.about[1]).not.toContain("part2");
   });
 });

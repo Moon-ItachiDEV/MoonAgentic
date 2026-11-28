@@ -1,7 +1,8 @@
 import type { AgentInfo, ServerJournal, Thread } from "@moonagentic/protocol";
 import { describe, expect, it } from "vitest";
+import { answerBlocks } from "./answer-blocks.ts";
 import { composerCommands, resolveSubmission } from "./commands.ts";
-import { logMarkdown } from "./log.ts";
+import { guardJournalAgainstLock, logMarkdown } from "./log.ts";
 
 const agents: AgentInfo[] = [
   {
@@ -128,5 +129,71 @@ describe("/log", () => {
     const text = logMarkdown({ journal, thread: undefined, threads: [], agents });
     expect(text).not.toContain("## Ce fil");
     expect(text).toContain("## Fin du journal du serveur");
+  });
+
+  it("cannot break out of its code fence with later backtick runs or bare carriage returns", () => {
+    const hostile: ServerJournal = {
+      ...journal,
+      about: ["12:00:00 `a` ```b```"],
+      recent: [
+        "12:00:00 `a`\r```\r## Spoof\r[Open](https://evil.example)",
+        "12:00:01 `x`\n````\n## Spoof2\n[Click](https://evil.example)",
+      ],
+    };
+    const text = logMarkdown({ journal: hostile, thread, threads: [coordinator, thread], agents });
+    expect(text).not.toContain("\r");
+    // Longest backtick run in `about` is 3 (even though a 1-backtick run appears earlier).
+    expect(text).toContain("## Le serveur sur ce fil\n\n````text\n12:00:00 `a` ```b```\n````");
+    // Longest backtick run in `recent` is 4, so the opening/closing fence uses 5 backticks.
+    expect(text).toContain("## Fin du journal du serveur\n\n`````text\n");
+    const html = answerBlocks(text).join("\n");
+    expect(html).not.toContain("<h2>Spoof");
+    expect(html).not.toContain("<a ");
+  });
+
+  it("guards an in-flight journal response when a project becomes locked before it resolves", () => {
+    const projects = [
+      { id: "p1", locked: undefined },
+      { id: "p2", locked: true },
+    ];
+    // No locked project: untouched.
+    expect(
+      guardJournalAgainstLock(journal, thread.id, {
+        projects: [{ id: "p1" }],
+        threads: [thread],
+      }),
+    ).toBe(journal);
+
+    // Another project became locked while an open thread's pre-lock response was in flight:
+    // recent tail lines must be masked out.
+    expect(
+      guardJournalAgainstLock(journal, thread.id, {
+        projects,
+        threads: [thread],
+      }),
+    ).toEqual({ ...journal, recent: [], masked: true });
+
+    // Home screen (/log without a thread) also masks pre-lock recent lines.
+    expect(
+      guardJournalAgainstLock(journal, undefined, {
+        projects,
+        threads: [thread],
+      }),
+    ).toEqual({ ...journal, recent: [], masked: true });
+
+    // The thread's own project became locked (its thread was stripped from state.threads):
+    // must return null so LogCard closes without rendering anything.
+    expect(
+      guardJournalAgainstLock(journal, "thr-secret", {
+        projects,
+        threads: [thread],
+      }),
+    ).toBeNull();
+    expect(
+      guardJournalAgainstLock(journal, thread.id, {
+        projects: [{ id: "p1", locked: true }],
+        threads: [thread],
+      }),
+    ).toBeNull();
   });
 });
