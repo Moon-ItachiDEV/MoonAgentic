@@ -234,6 +234,16 @@ describe("plan mode", () => {
     expect(store.listThreads().filter((t) => t.openedBy === coordinatorId)).toHaveLength(1);
   });
 
+  it("keeps the coordinator from changing another thread's plan meanwhile", async () => {
+    const { hub, projectId, say } = await served();
+    const coordinatorId = hub.openCoordinator(projectId, "demo");
+    await say(coordinatorId, "/fils");
+    await hub.setSetting(coordinatorId, "mode", "plan");
+    expect(await say(coordinatorId, "/etapes 0 Lire; Tester")).toMatch(
+      /^Mode plan : n'appelle pas « update_plan » maintenant/,
+    );
+  });
+
   it("leaves the approval of the plan to the user, even in full access", async () => {
     const { hub, store, projectId, client, say } = await served();
     const threadId = hub.createThread({
@@ -249,6 +259,8 @@ describe("plan mode", () => {
     await soon(() => store.getThread(threadId)!.status).toBe("waiting");
     const request = hub.snapshot().requests.find((r) => r.threadId === threadId)!;
     expect(request).toBeDefined();
+    // Each plan is read: approving one is never granted for the whole thread.
+    expect(request.options.map((o) => o.name)).not.toContain("Autoriser pour ce fil");
     await hub.handle(client, {
       type: "permission.respond",
       threadId,

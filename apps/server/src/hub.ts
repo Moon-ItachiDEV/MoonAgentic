@@ -6815,8 +6815,9 @@ export class Hub {
     );
     // Only offer « Autoriser pour ce fil » for a single non-read-only action so a chained
     // command (`npm test && rm -rf dist`) cannot silently grant multiple programs at once.
+    // Approving a plan is never granted once for the whole thread: each plan is read.
     const grant =
-      allow && keys?.length === 1 && !readOnlyDenied
+      allow && keys?.length === 1 && !readOnlyDenied && request.toolCall.kind !== "switch_mode"
         ? { key: keys[0]!, optionId: allow.optionId }
         : undefined;
     const id = `permission:${randomUUID()}`;

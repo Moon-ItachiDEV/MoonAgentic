@@ -670,7 +670,8 @@ export class Coordinators {
     // at once, its own tools passing without a question.
     if (
       WRITES.has(tool) &&
-      tool !== "update_plan" &&
+      // A thread keeps its own plan; a coordinator's update_plan changes another thread's.
+      !(tool === "update_plan" && mode !== "coordinator") &&
       inPlanMode(this.host.catalog.settingsFor(caller.agentId, caller.model), caller.settings)
     ) {
       throw new Error(
@@ -1055,8 +1056,10 @@ export class Coordinators {
           );
         const settings = effort ? { ...routed, [effort.setting.id]: effort.choice.id } : routed;
         if (checked) {
-          const family = (agent: string, id: string | undefined) =>
-            modelFamily(
+          // A thread given no model runs its agent's default one: that is the model compared.
+          const family = (agent: string, asked: string | undefined) => {
+            const id = asked ?? this.host.catalog.defaultModel(agent);
+            return modelFamily(
               agent,
               id,
               id
@@ -1066,6 +1069,7 @@ export class Coordinators {
                     ?.models?.find((m) => m.id === id)?.name
                 : undefined,
             );
+          };
           if (family(agentId, model) === family(checked.agentId, checked.model)) {
             throw new Error(
               `Le fil vérifié tourne sur ${checked.model ?? checked.agentId} : un vérificateur doit être d'une autre famille de modèles (par exemple Claude pour vérifier Gemini, et inversement). Choisis agent et model avec list_agents.`,
