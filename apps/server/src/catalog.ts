@@ -397,9 +397,11 @@ export class AgentCatalog {
         },
       })
         .then(async (session) => {
+          const onStop = () => void session.close().catch(() => undefined);
+          stop.signal.addEventListener("abort", onStop, { once: true });
           try {
             if (stop.signal.aborted) return;
-            this.learn(agentId, session.model, session.settings, session.fresh);
+            this.learn(agentId, session.model, session.settings, false, true, true);
             if (
               !stop.signal.aborted &&
               session.model &&
@@ -416,6 +418,7 @@ export class AgentCatalog {
               }
             }
           } finally {
+            stop.signal.removeEventListener("abort", onStop);
             await session.close();
           }
         })

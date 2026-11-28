@@ -1734,3 +1734,68 @@ kbd {
 .lge {
   color: var(--err-tx);
 }
+
+/* Sur l'iPad et l'ordinateur : le plan à côté du nom du fil, puis ses étapes accrochées dessous. */
+.plc {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 30px;
+  padding: 0 10px 0 7px;
+  margin-left: 2px;
+  border-radius: 15px;
+  font: inherit;
+  color: var(--fg);
+  background: var(--hover);
+  transition:
+    background-color 150ms var(--out),
+    transform 160ms var(--out);
+}
+.plc .plr {
+  width: 18px;
+  height: 18px;
+}
+.plc .plr.all svg {
+  width: 11px;
+  height: 11px;
+}
+.plc .pln {
+  font-size: 13px;
+  font-weight: 600;
+}
+@media (hover: hover) and (pointer: fine) {
+  .plc:hover {
+    background: color-mix(in srgb, var(--fg) 9%, transparent);
+  }
+}
+.plc[aria-expanded="true"] {
+  background: color-mix(in srgb, var(--fg) 9%, transparent);
+}
+.plc:active {
+  transform: scale(0.97);
+}
+html:not([data-dev="desk"]) .scr.roomy .plc {
+  height: 34px;
+  border-radius: 17px;
+}
+.rpan .phd.crumb .plc {
+  margin-left: 6px;
+}
+.plpop .plst {
+  padding: 6px 0 2px;
+  overflow: visible;
+}
+.plpop .plst li {
+  gap: 12px;
+  padding-bottom: 18px;
+  font-size: 15px;
+  line-height: 22px;
+}
+.rpan .phd.crumb:has(.plc) .cr {
+  flex: none;
+  white-space: nowrap;
+}
+.skb:has(> .plpop) {
+  padding-bottom: 14px;
+}

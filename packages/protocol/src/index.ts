@@ -258,6 +258,25 @@ export function agentSettingsFor(
   return agent.settings ?? [];
 }
 
+/** A mode that plans before acting: Claude's « plan », Codex's « Plan »… */
+export const isPlanChoice = (choice: ModelChoice) =>
+  /plan/i.test(choice.id) || /plan/i.test(choice.name);
+
+/**
+ * Whether a thread's agent is in its plan mode now (`/plan`): its own value of the mode
+ * setting, or the agent's when the thread has none yet.
+ */
+export function inPlanMode(
+  settings: AgentSetting[] | undefined,
+  values: Record<string, string> | undefined,
+): boolean {
+  const mode = settings?.find((s) => s.kind === "mode");
+  if (!mode) return false;
+  const current = values?.[mode.id] ?? mode.current;
+  const choice = mode.choices.find((c) => c.id === current);
+  return !!choice && isPlanChoice(choice);
+}
+
 /** How much of the agent's context window the conversation fills, as the agent reports it. */
 export interface ContextUsage {
   used: number;

@@ -500,6 +500,41 @@ const app = acp
       );
       return { stopReason: "end_turn" };
     }
+    // As Claude Code does in plan mode: it shows its plan and asks to leave the mode to carry
+    // it out (ExitPlanMode). Approved, it is back in its usual mode.
+    if (/(?:^|\n)\/plan-pret$/.test(ask.trim())) {
+      const call = {
+        toolCallId: `exit-plan-${randomUUID()}`,
+        title: "Ready to code?",
+        kind: "switch_mode" as const,
+      };
+      await update({ sessionUpdate: "tool_call", ...call, status: "pending" });
+      const permission: acp.RequestPermissionResponse = await client.request(
+        "session/request_permission",
+        {
+          sessionId,
+          toolCall: call,
+          options: [
+            { optionId: "acceptEdits", name: "Yes, and auto-accept edits", kind: "allow_always" },
+            { optionId: "default", name: "Yes, and manually approve edits", kind: "allow_once" },
+            { optionId: "plan", name: "No, keep planning", kind: "reject_once" },
+          ],
+        } satisfies acp.RequestPermissionRequest,
+      );
+      if (permission.outcome.outcome === "cancelled") return { stopReason: "cancelled" };
+      const approved = permission.outcome.optionId !== "plan";
+      if (approved) {
+        modes.set(sessionId, "agent");
+        await update({ sessionUpdate: "current_mode_update", currentModeId: "agent" });
+        await update({
+          sessionUpdate: "config_option_update",
+          configOptions: configOptions(sessionId),
+        });
+      }
+      await update({ sessionUpdate: "tool_call_update", ...call, status: "completed" });
+      await say(approved ? "Plan validé." : "Je reste en mode plan.", "agent_message_chunk");
+      return { stopReason: "end_turn" };
+    }
     // As Antigravity does: it asks before its MoonAgentic tool, named only in the title.
     const agy = ask.trim().match(/(?:^|\n)\/fils-agy( commande)?$/);
     if (agy) {

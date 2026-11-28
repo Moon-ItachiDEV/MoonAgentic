@@ -4,6 +4,7 @@ import {
   agentSettingsFor,
   DEFAULT_PARALLEL,
   defaultTeam,
+  inPlanMode,
   isOrchestratorModel,
   MAX_PROJECT_MEMORY,
   ORIGIN_MARK,
@@ -46,6 +47,7 @@ import {
 import type { Hub } from "./hub.ts";
 import type { McpServerRecord } from "./mcp.ts";
 import { effortLevels, effortOfValues, pickEffort } from "./effort-level.ts";
+import { modelFamily } from "./model-family.ts";
 import { mergePlan } from "./plan-steps.ts";
 import { coordinatorSettingsOf, isTeamPreset } from "./saved-shapes.ts";
 import { fold, isRecord, type Store } from "./store.ts";
@@ -67,10 +69,14 @@ const SEARCH_SNIPPETS_PER_THREAD = 3;
  * How a thread's agent answers, so the user reads it at a glance: in French, the result first.
  * A review ends with a block the thread shows as a card (`VERDICT_FENCE`).
  */
-export function replyGuide(kind: string | undefined): string {
+export function replyGuide(kind: string | undefined, verifying = false): string {
   const lines = [
     "Réponds en français, en phrases simples. Commence par le résultat en une ou deux phrases, puis seulement le détail utile.",
   ];
+  if (verifying)
+    lines.push(
+      "Tu vérifies des constats trouvés par un autre agent. Pour chacun, écris un test qui vérifie le bon comportement : il échoue sur le code actuel si le constat est vrai. Lance-le. Ne corrige rien et ne commite pas tes tests. Termine par une ligne par constat : CONFIRMÉ (le test échoue), RÉFUTÉ (le test passe) ou NON PROUVÉ (aucun test possible, dis pourquoi), avec le fichier du test, la commande pour le rejouer et la ligne de sortie qui le montre.",
+    );
   if (kind === "relecture")
     lines.push(
       `Pour une relecture, commence par ton verdict en une phrase, puis termine ta réponse par un bloc \`\`\`${VERDICT_FENCE} contenant ce JSON, en français, sans rien après : {"verdict": "prete | a-corriger", "bloquants": [{"texte": "le problème en une phrase", "ou": "fichier:ligne"}], "importants": [...], "remarques": [...], "verifs": [{"texte": "Pas de conflit avec main", "ok": true}]}. Les listes vides restent [].`,
@@ -79,8 +85,8 @@ export function replyGuide(kind: string | undefined): string {
 }
 
 /** The user's own words, joined to the brief of a thread opened for them, with how to answer. */
-const withOrigin = (brief: string, asked: string | undefined, kind?: string) =>
-  `${brief}${REPLY_MARK}${replyGuide(kind)}${
+const withOrigin = (brief: string, asked: string | undefined, kind?: string, verifying = false) =>
+  `${brief}${REPLY_MARK}${replyGuide(kind, verifying)}${
     asked
       ? `${ORIGIN_MARK}${asked
           .split("\n")
@@ -152,11 +158,12 @@ Ce que tu fais :
 - Une question rapide ou un point d'avancement : tu réponds toi-même, en quelques phrases. Pour l'avancement, lis l'état réel avec list_threads, puis read_thread si on te demande le détail d'un fil. Pour retrouver une décision ou un sujet passé, utilise search_threads. N'invente jamais un état.
 - Pour la mémoire durable du projet (partagée entre tous les agents, fils et branches), utilise read_memory et save_memory pour noter les décisions, conventions ou pièges durables.
 - Un bug, une fonctionnalité, une relecture, toute tâche qui demande du travail : tu ne la fais pas toi-même et tu ne modifies aucun fichier. Tu ouvres un fil avec open_thread, avec un titre court et une consigne claire, car l'agent du fil ne voit pas cette conversation. La consigne s'affiche dans le fil sous « Coordinateur » : écris-la en français, en deux à quatre phrases simples (ce qu'il faut faire, où, et ce qui est attendu), sans liste de commandes, sans titres ni notes internes, sans recopier le message de l'utilisateur (MoonAgentic le joint déjà). Donne toujours kind : les réglages de l'utilisateur en déduisent l'agent. Si l'utilisateur demande un agent, un modèle ou un niveau d'effort précis, lis list_agents puis donne agent, model et effort à open_thread : un niveau ou un modèle absent est refusé, dis-le sans en choisir un autre. La réponse donne effort, et effort_applied devient vrai quand l'agent a démarré dessus (list_threads ou read_thread pour le confirmer). Donne aussi steps, le plan du fil en 3 à 6 étapes courtes, verbe en tête : il s'affiche en haut du fil et son agent le tient à jour. Si l'outil répond que le fil est en file, dis-le : il démarrera seul. Pour travailler sur une PR déjà ouverte (y ajouter des commits, corriger ses remarques ou sa CI), donne pull_request à open_thread : le fil part de sa branche et y pousse, sans ouvrir d'autre PR.
+- Un audit, une recherche de bugs ou de failles, une relecture qui doit trouver des problèmes : audit prouvé. 1) Un fil analyseur (kind « question ») liste les constats, chacun avec fichier:ligne et le scénario qui le montre, sans rien corriger. 2) Quand il a fini (son résultat arrive dans cette conversation, et tu agis au message suivant de l'utilisateur), ouvre un fil vérificateur par lot de constats avec verifies = l'id du fil analyseur, kind « tests », sur un modèle d'une autre famille (lis list_agents : Claude Opus ou Sonnet pour vérifier Gemini, Gemini ou GPT pour vérifier Claude). Sa consigne donne seulement les constats (fichier, ligne, scénario annoncé), jamais le raisonnement de l'analyseur. 3) Tu tranches avec read_thread sur ce que les tests montrent : CONFIRMÉ seulement si un test échoue sur le code actuel ; RÉFUTÉ si le test passe ; NON PROUVÉ sinon, jamais compté comme vrai. Si l'analyseur conteste une réfutation, un seul aller-retour avec message_thread, puis tu décides. 4) Ton rapport ne garde que les constats confirmés, du plus grave au moins grave, chacun avec la commande pour rejouer son test, puis le nombre de réfutés et de non prouvés.
 - Une tâche trop grosse pour un seul fil, avec plusieurs morceaux indépendants, ou quand l'utilisateur demande une équipe : start_team.
 - Un sujet qui a déjà son fil : tu le relances avec message_thread plutôt que d'en ouvrir un second. Si son agent travaille, ton message attend la fin de son tour ; mode steer seulement pour une correction urgente, car il coupe le travail en cours.
 - resolve_thread seulement quand l'utilisateur dit que le sujet est clos.
 
-Si un outil échoue, dis-le tout de suite à l'utilisateur en une phrase, avec ce qu'il peut faire, au lieu de chercher longtemps un autre chemin. N'utilise pas le mode plan : tu ne codes pas, tu ouvres des fils.
+Si un outil échoue, dis-le tout de suite à l'utilisateur en une phrase, avec ce qu'il peut faire, au lieu de chercher longtemps un autre chemin. N'entre pas de toi-même en mode plan : tu ne codes pas, tu ouvres des fils. Si l'utilisateur t'a mis en mode plan, n'ouvre ni fil ni équipe : présente les fils que tu ouvrirais (titre, agent, étapes) et attends qu'il valide.
 
 Après un outil, dis en une phrase ce que tu as fait, en nommant l'agent qui reçoit la mission (agent_name dans la réponse de l'outil), par exemple « J'ai confié la retouche à Gemini 4 Neon. » : l'interface montre déjà le fil ouvert et son état juste en dessous, ne le décris pas. Reste bref : pas de plan, pas de récapitulatif, pas de liste des outils utilisés. Réponds dans la langue de l'utilisateur.
 
@@ -691,6 +698,21 @@ export class Coordinators {
           : "Cet outil n'est utilisable que pendant une réponse en cours.",
       );
     }
+    // In plan mode (`/plan`) the agent proposes and waits for the user's go: it may keep its
+    // own plan, nothing else. Without this, a coordinator put in plan mode opened its threads
+    // at once, its own tools passing without a question.
+    if (
+      WRITES.has(tool) &&
+      // A thread keeps its own plan; a coordinator's update_plan changes another thread's.
+      !(tool === "update_plan" && mode !== "coordinator") &&
+      inPlanMode(this.host.catalog.settingsFor(caller.agentId, caller.model), caller.settings)
+    ) {
+      throw new Error(
+        mode === "coordinator"
+          ? `Mode plan : n'appelle pas « ${tool} » maintenant. Présente d'abord ton plan à l'utilisateur (les fils que tu ouvrirais, avec leur agent et leurs étapes) et attends qu'il le valide : il quittera alors le mode plan et tu pourras agir.`
+          : `Mode plan : n'appelle pas « ${tool} » maintenant. Présente d'abord ton plan à l'utilisateur et attends qu'il le valide.`,
+      );
+    }
     const coordinator = caller;
     const input =
       typeof args === "object" && args !== null ? (args as Record<string, unknown>) : {};
@@ -999,6 +1021,13 @@ export class Coordinators {
         const steps =
           input.steps === undefined || input.steps === null ? [] : planInput(input.steps, true);
         const askedEffort = str("effort", 40);
+        // A thread that checks another's findings: it runs a model of another family.
+        const verifiesId = str("verifies", 100);
+        const checked = verifiesId ? mine().find((t) => t.id === verifiesId) : undefined;
+        if (verifiesId && !checked)
+          throw new Error(
+            "« verifies » doit être l'id d'un fil de ce projet (list_threads) : celui dont les constats sont vérifiés.",
+          );
         // A retry, or the same subject asked twice: the thread already open, not a second one.
         const known = mine().find(
           (t) => t.openedBy === coordinator.id && t.taskKey === taskKey && !t.archived,
@@ -1120,6 +1149,33 @@ export class Coordinators {
             effortKnown,
           );
         const settings = effort ? { ...routed, [effort.setting.id]: effort.choice.id } : routed;
+        if (checked) {
+          // Refresh `checked` after any async wait (e.g. pullRequestToTakeOver) and compare
+          // effective models (explicit or agent default).
+          const liveChecked = this.store.getThread(checked.id) ?? checked;
+          const agents = this.host.catalog.list();
+          const resolved = (agent: string, asked: string | undefined) =>
+            asked ?? this.host.catalog.defaultModel(agent);
+          const family = (agent: string, asked: string | undefined) => {
+            const id = resolved(agent, asked);
+            const name = id
+              ? agents.find((a) => a.id === agent)?.models?.find((m) => m.id === id)?.name
+              : undefined;
+            return modelFamily(agent, id, name);
+          };
+          const sameFamily =
+            family(agentId, model) === family(liveChecked.agentId, liveChecked.model);
+          // On a multi-model agent whose effective default model is still unknown, reusing the
+          // same agent cannot guarantee a different model family: fail closed.
+          const unknownSameAgent =
+            agentId === liveChecked.agentId &&
+            (!resolved(agentId, model) || !resolved(liveChecked.agentId, liveChecked.model));
+          if (sameFamily || unknownSameAgent) {
+            throw new Error(
+              `Le fil vérifié tourne sur ${liveChecked.model ?? liveChecked.agentId} : un vérificateur doit être d'une autre famille de modèles (par exemple Claude pour vérifier Gemini, et inversement). Choisis agent et model avec list_agents.`,
+            );
+          }
+        }
         // Re-read the per-turn counter after any async wait so concurrent calls respect the cap.
         const openedNow = this.openedThisTurn.get(activeCoordinator.id) ?? 0;
         if (openedNow >= MAX_OPENED_PER_TURN)
@@ -1135,13 +1191,13 @@ export class Coordinators {
           isolated: true,
           ...(pullRequest ? { pullRequest } : {}),
           title,
-          text: withOrigin(brief, this.askedSince(activeCoordinator.id), kind),
+          text: withOrigin(brief, this.askedSince(activeCoordinator.id), kind, !!checked),
           openedBy: activeCoordinator.id,
           taskKey,
           // Past what it may run at once, the thread waits in line, in plain sight.
           held: this.atWork(activeCoordinator.id) >= this.parallel(),
         });
-        this.openedThisTurn.set(coordinator.id, openedNow + 1);
+        this.openedThisTurn.set(activeCoordinator.id, openedNow + 1);
         console.log(
           openedLine({
             threadId: id,
