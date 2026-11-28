@@ -2558,7 +2558,13 @@ export const ClientMessage = z.discriminatedUnion("type", [
     projectId: id.optional(),
   }),
   /** Types a line into a running command, for a question it asks. */
-  z.object({ type: z.literal("skills.runInput"), runId: id, text: z.string().max(2000) }),
+  z.object({
+    type: z.literal("skills.runInput"),
+    runId: id,
+    text: z.string().max(2000),
+    /** Closes the command's input after the answer: it goes on with its defaults. */
+    end: z.boolean().optional(),
+  }),
   /** Stops a running command. */
   z.object({ type: z.literal("skills.runStop"), runId: id }),
   /** Puts the project on hold, or lets it go on; see {@link Project.paused}. */

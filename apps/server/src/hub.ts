@@ -2415,7 +2415,7 @@ export class Hub {
         return;
       }
       case "skills.runInput":
-        this.skillRuns.input(message.runId, message.text);
+        this.skillRuns.input(message.runId, message.text, message.end);
         return;
       case "skills.runStop":
         this.skillRuns.stop(message.runId);

@@ -649,6 +649,7 @@ export class SkillRuns {
     if (!existsSync(place.base)) throw new SkillError(`Le dossier ${place.base} n'existe plus.`);
     const before = snapshot(place);
     const { file, args, verbatim } = this.shell(command);
+    console.log(`Skills : « ${command} » lancée dans ${place.base}`);
     const child = spawn(file, args, {
       cwd: place.base,
       env: { ...agentEnv(), NO_COLOR: "1", FORCE_COLOR: "0", npm_config_color: "false" },
@@ -685,20 +686,35 @@ export class SkillRuns {
       const added = [...after.skills].filter((s) => !before.skills.has(s));
       const changed = WATCHED.filter((f) => before.files.get(f) !== after.files.get(f));
       if (added.length) onAdded(added);
+      console.log(
+        `Skills : « ${command} » ${error ? `en échec (${error})` : `terminée, code ${code ?? "aucun (arrêtée)"}`}` +
+          ` · ${added.length ? `ajoutée${added.length > 1 ? "s" : ""} : ${added.join(", ")}` : "aucune skill ajoutée"}`,
+      );
       this.emit(runId, { ended: { code, added, changed, ...(error ? { error } : {}) } });
     });
     this.runs.set(runId, { child, timer });
   }
 
-  input(runId: string, text: string): void {
+  /**
+   * Answers the command. With `end`, its input is closed after the answer: a script that waits
+   * for the end of its input before reading it (Impeccable does, outside a terminal) goes on,
+   * and one asking more questions takes its defaults.
+   */
+  input(runId: string, text: string, end = false): void {
     const run = this.runs.get(runId);
     if (!run) throw new SkillError("La commande est déjà terminée.");
-    run.child.stdin?.write(`${text}\n`);
+    if (text) run.child.stdin?.write(`${text}\n`);
+    if (end) {
+      run.child.stdin?.end();
+      console.log("Skills : entrée de la commande fermée, elle prend ses choix par défaut.");
+    }
   }
 
   stop(runId: string): void {
     const run = this.runs.get(runId);
-    if (run) void killTree(run.child, "SIGTERM");
+    if (!run) return;
+    console.log("Skills : commande arrêtée depuis l'app.");
+    void killTree(run.child, "SIGTERM");
   }
 
   stopAll(): void {

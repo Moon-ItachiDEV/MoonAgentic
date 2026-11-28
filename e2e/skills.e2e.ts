@@ -285,6 +285,45 @@ describe("skills", () => {
     await page.close();
   });
 
+  it("offers the defaults to a command that says nothing while it waits, as Impeccable does", async () => {
+    const page = await browser.newPage({ viewport: SIZES.desk });
+    const region = await openSkills(page);
+    await region.getByRole("button", { name: "Installer une skill" }).click();
+    await page.getByRole("menuitem", { name: "Par commande" }).click();
+    const pop = page.getByRole("dialog", { name: "Par commande" });
+    // Its question is not printed until its input ends, and an answer alone does not end it.
+    await pop
+      .getByLabel("Commande")
+      .fill(
+        nodeLine([
+          "import { mkdirSync, writeFileSync } from 'node:fs';",
+          "console.log('Detected harnesses:');",
+          "let got = '';",
+          "process.stdin.setEncoding('utf8');",
+          "for await (const chunk of process.stdin) got += chunk;",
+          "console.log('Install target [1]: ' + JSON.stringify(got));",
+          "mkdirSync('.claude/skills/muette', { recursive: true });",
+          "writeFileSync('.claude/skills/muette/SKILL.md', '---\\ndescription: Muette\\n---\\n');",
+        ]),
+      );
+    await pop.getByRole("button", { name: "Voir ce qui va tourner" }).click();
+    await page
+      .getByRole("dialog", { name: "Lancer la commande ?" })
+      .getByRole("button", { name: "Lancer" })
+      .click();
+    const running = page.getByRole("dialog", { name: "Installation" });
+    await running.getByText("Detected harnesses:").waitFor();
+    const defaults = running.getByRole("button", { name: "Choix par défaut" });
+    await defaults.waitFor({ timeout: 10_000 });
+    await running.getByLabel("Réponse au script").waitFor();
+    await shot(page, "skill-silencieuse");
+    await defaults.click();
+    const done = page.getByRole("dialog", { name: "Terminée" });
+    await done.getByText('Install target [1]: ""').waitFor();
+    await done.locator(".it", { hasText: "muette" }).getByText("Nouvelle").waitFor();
+    await page.close();
+  });
+
   it("writes from the project's settings a skill just installed there", async () => {
     const page = await browser.newPage({ viewport: SIZES.desk });
     await page.goto(url);
