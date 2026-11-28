@@ -1,6 +1,7 @@
 // « /revue » : a pull request read by three agents at once, one per model maker, and what
 // they found put together. Types, the default reviewers, and the pure grouping of findings.
 import type { AgentInfo, Favorites, TeamMember } from "./index.ts";
+import { isOrchestrator, isOrchestratorModel } from "./orchestrator.ts";
 
 /** How bad a finding is, worst first. */
 export const REVIEW_SEVERITIES = ["critical", "major", "minor"] as const;
@@ -181,7 +182,9 @@ export const REVIEW_JUDGE: ReviewSlot = {
 /** Models picked from a list ordered as they come: newest last is not assumed. */
 const firstMatching = (agent: AgentInfo, patterns: RegExp[]) => {
   for (const pattern of patterns) {
-    const found = agent.models?.find((m) => pattern.test(m.name) || pattern.test(m.id));
+    const found = agent.models?.find(
+      (m) => !isOrchestratorModel(m) && (pattern.test(m.name) || pattern.test(m.id)),
+    );
     if (found) return found.id;
   }
   return undefined;
@@ -201,9 +204,11 @@ export function slotReviewer(
   if (!agent?.available || agent.modelsError) return undefined;
   const model =
     firstMatching(agent, slot.prefer) ??
-    (favorites[agent.id] ?? []).find(
-      (m) => !agent.models || agent.models.some((x) => x.id === m),
-    ) ??
+    (favorites[agent.id] ?? []).find((m) => {
+      // A review is work: never a favorite orchestrator.
+      const known = agent.models?.find((x) => x.id === m);
+      return agent.models ? !!known && !isOrchestratorModel(known) : !isOrchestrator(m);
+    }) ??
     agent.defaultModel;
   return { agentId: agent.id, ...(model ? { model } : {}) };
 }

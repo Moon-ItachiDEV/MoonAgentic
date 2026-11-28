@@ -1,7 +1,6 @@
-import type { AgentInfo } from "@moonagentic/protocol";
+import { type AgentInfo, isOrchestrator } from "@moonagentic/protocol";
 
-/** A mode made to split work and hand it out (« Orchestrator (Neon) »), by its id or its name. */
-export const isOrchestrator = (text: string): boolean => /orchestrat/i.test(text);
+export { isOrchestrator };
 
 /**
  * The model a thread works on when it would take its coordinator's. An orchestrator only
@@ -17,7 +16,8 @@ export function workerModel(
   const models = agent?.models;
   const own = models?.find((m) => m.id === model);
   if (!isOrchestrator(model) && !(own && isOrchestrator(own.name))) return model;
-  if (!models) return undefined;
+  // Unknown, or an agent that offers no choice of model: the agent picks.
+  if (!models?.length) return undefined;
   const workers = models.filter((m) => !isOrchestrator(m.id) && !isOrchestrator(m.name));
   if (!workers.length) return model;
   const words = (name: string) =>

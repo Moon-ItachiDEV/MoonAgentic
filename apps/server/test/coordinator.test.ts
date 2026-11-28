@@ -4,7 +4,7 @@ import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { Agents } from "../src/agents.ts";
 import {
   ORIGIN_MARK,
@@ -492,6 +492,192 @@ describe("a project's coordinator", () => {
     });
     const tests = await call({ task_key: "t", title: "T", brief: "B", kind: "tests" });
     expect(store.getThread(tests.result.opened.id)).toMatchObject({ model: "precis" });
+  });
+
+  it("never hands a thread to an orchestrator, even one asked by name or last run", async () => {
+    const { hub, store, tokens, post, say, hold, coordinatorId } = await coordinated();
+    const logged: string[] = [];
+    const spy = vi.spyOn(console, "log").mockImplementation((line: unknown) => {
+      logged.push(String(line));
+    });
+    onTestFinished(() => spy.mockRestore());
+    await say("/fils");
+    await hold();
+    // demo-2 was last left on its orchestrator, as Antigravity is by a coordinator on Neon.
+    store.setAgentModels("demo-2", {
+      current: "orch-x",
+      models: [
+        { id: "orch-x", name: "Orchestrator (Démo précis)" },
+        { id: "rapide", name: "Démo rapide" },
+        { id: "precis", name: "Démo précis" },
+      ],
+    });
+    const call = async (args: unknown) =>
+      (await (await post(tokens[0]!, { tool: "open_thread", args })).json()) as {
+        result: { opened: { id: string; agent_name: string } };
+      };
+    const named = await call({
+      task_key: "n",
+      title: "N",
+      brief: "B",
+      agent: "demo-2",
+      model: "Orchestrator (Démo précis)",
+    });
+    expect(store.getThread(named.result.opened.id)).toMatchObject({ model: "precis" });
+    expect(named.result.opened.agent_name).toBe("Démo précis");
+    // The day's log says where the agent and the model came from.
+    expect(logged.join("\n")).toContain(
+      `[coordinateur] fil ${named.result.opened.id} ouvert par le coordinateur ${coordinatorId} (demo · `,
+    );
+    expect(logged.join("\n")).toContain(
+      "agent demo-2 (demandé par le coordinateur) · modèle precis (demandé par le coordinateur : « Orchestrator (Démo précis) » ; orchestrateur « orch-x » remplacé)",
+    );
+    // An agent asked without a model starts on its own default, never the orchestrator.
+    const bare = await call({ task_key: "b", title: "B", brief: "B", agent: "demo-2" });
+    expect(bare.result.opened.agent_name).toBe("Démo précis");
+    // A route set on the orchestrator keeps its effort on the model that replaces it.
+    await hub.handle(
+      { send: () => undefined },
+      {
+        type: "coordinator.setRoute",
+        kind: "default",
+        agentId: "demo-2",
+        model: "orch-x",
+        settings: { effort: "max" },
+      },
+    );
+    const routed = await call({ task_key: "r", title: "R", brief: "B" });
+    expect(store.getThread(routed.result.opened.id)).toMatchObject({
+      model: "precis",
+      settings: { effort: "max" },
+    });
+  });
+
+  it("never leaves a coordinator-opened thread on an orchestrator at session start, while keeping an explicit coordinator on it", async () => {
+    const { hub, store, otherId, tokens, post, say, hold } = await coordinated();
+    const dir = mkdtempSync(path.join(os.tmpdir(), "moonagentic-mock-agy-"));
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
+    const script = path.join(dir, "mock-agy.mjs");
+    writeFileSync(
+      script,
+      `import readline from "node:readline";
+      let model = "agy-neon-m7";
+      const opts = () => [
+        {
+          id: "model",
+          name: "Model",
+          category: "model",
+          type: "select",
+          currentValue: model,
+          options: [
+            { value: "agy-neon-m7", name: "Orchestrator (Neon)" },
+            { value: "gemini-4-neon", name: "Gemini 4 Neon" },
+          ],
+        },
+      ];
+      const send = (msg) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...msg }) + "\\n");
+      readline.createInterface({ input: process.stdin }).on("line", (line) => {
+        if (!line.trim()) return;
+        const { id, method, params } = JSON.parse(line);
+        if (method === "initialize") {
+          send({ id, result: { protocolVersion: 1, agentCapabilities: {}, agentInfo: { name: "mock-agy", version: "1.0.0" } } });
+        } else if (method === "session/new") {
+          send({ id, result: { sessionId: "s1", configOptions: opts() } });
+        } else if (method === "session/set_config_option") {
+          if (params.configId === "model") model = params.value;
+          send({ id, result: { configOptions: opts() } });
+        } else if (method === "session/prompt") {
+          send({
+            method: "session/update",
+            params: {
+              sessionId: params.sessionId,
+              update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "ran:" + model } },
+            },
+          });
+          send({ id, result: { stopReason: "end_turn" } });
+        }
+      });`,
+    );
+    const agyId = hub.addCustomAgent({
+      name: "Mock Agy",
+      command: process.execPath,
+      args: [script],
+    });
+    const coldAgyId = hub.addCustomAgent({
+      name: "Mock Agy Cold",
+      command: process.execPath,
+      args: [script],
+    });
+    const client: Client = { send: () => undefined };
+
+    // 1. A coordinator explicitly opened on the orchestrator stays on it.
+    const agyCoordId = hub.openCoordinator(otherId, agyId, "agy-neon-m7");
+    await hub.handle(client, { type: "thread.send", threadId: agyCoordId, text: "Bonjour" });
+    await hub.whenIdle(agyCoordId);
+    expect(store.getThread(agyCoordId)).toMatchObject({ model: "agy-neon-m7" });
+    expect(store.listItems(agyCoordId).find((i) => i.kind === "agent")?.text).toBe(
+      "ran:agy-neon-m7",
+    );
+
+    const logged: string[] = [];
+    const spy = vi.spyOn(console, "log").mockImplementation((line: unknown) => {
+      logged.push(String(line));
+    });
+    onTestFinished(() => spy.mockRestore());
+
+    // Route with a stale/retired model id, and a cold-start route with an opaque orchestrator id.
+    await hub.handle(client, {
+      type: "coordinator.setRoute",
+      kind: "relecture",
+      agentId: agyId,
+      model: "gemini-3-retired",
+    });
+    expect(store.getAgentModels(coldAgyId)).toBeUndefined();
+    await hub.handle(client, {
+      type: "coordinator.setRoute",
+      kind: "tests",
+      agentId: coldAgyId,
+      model: "agy-neon-m7",
+    });
+
+    await say("/fils");
+    await hold();
+    const call = async (args: unknown) =>
+      (await (await post(tokens[0]!, { tool: "open_thread", args })).json()) as {
+        result: { opened: { id: string } };
+      };
+
+    // 2. Stale route model not offered by the agent switches to its worker default, never orchestrator.
+    const stale = await call({
+      task_key: "stale-route",
+      title: "Relecture",
+      brief: "Relis",
+      kind: "relecture",
+    });
+    await hub.whenIdle(stale.result.opened.id);
+    expect(store.getThread(stale.result.opened.id)).toMatchObject({ model: "gemini-4-neon" });
+    expect(store.listItems(stale.result.opened.id).find((i) => i.kind === "agent")?.text).toBe(
+      "ran:gemini-4-neon",
+    );
+    expect(logged.join("\n")).toContain(
+      `[coordinateur] fil ${stale.result.opened.id} démarré · ${agyId} était sur agy-neon-m7 · voulu gemini-3-retired (absent de ses modèles, remplacé par gemini-4-neon) · tourne sur gemini-4-neon`,
+    );
+
+    // 3. Cold-start uncached agent_models learns the opaque id is an orchestrator and swaps to worker.
+    const cold = await call({
+      task_key: "cold-orch",
+      title: "Tests",
+      brief: "Teste",
+      kind: "tests",
+    });
+    await hub.whenIdle(cold.result.opened.id);
+    expect(store.getThread(cold.result.opened.id)).toMatchObject({ model: "gemini-4-neon" });
+    expect(store.listItems(cold.result.opened.id).find((i) => i.kind === "agent")?.text).toBe(
+      "ran:gemini-4-neon",
+    );
+    expect(logged.join("\n")).toContain(
+      `[coordinateur] fil ${cold.result.opened.id} démarré · ${coldAgyId} était sur agy-neon-m7 · voulu agy-neon-m7 (orchestrateur remplacé par gemini-4-neon) · tourne sur gemini-4-neon`,
+    );
   });
 
   it("restarts its agent from the project's settings, its conversation kept", async () => {

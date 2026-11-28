@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ArtifactLinks } from "../src/artifacts.ts";
 import { Attachments } from "../src/attachments.ts";
 import { Devices } from "../src/devices.ts";
@@ -412,5 +412,313 @@ describe("diagnostics HTTP endpoints", () => {
     const body = (await res.json()) as { text: string; generatedAt: number };
     expect(body.generatedAt).toBeGreaterThan(0);
     expect(body.text).toContain("[ordinateur / window] (/settings) TypeError: cannot read x");
+  });
+});
+
+describe("/log: the server's journal about a thread", () => {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const day = (at: number) => {
+    const d = new Date(at);
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  };
+  const NOW = new Date(2026, 10, 28, 19, 30).getTime();
+
+  function monitorWith(logDir: string, dataDir: string, worktreesDir: string, at = NOW) {
+    const monitor = new DiagnosticsMonitor({
+      dataDir,
+      logDir,
+      worktreesDir,
+      getAgents: () => [],
+      getRunningTurns: () => 0,
+      getStartingAgents: () => 0,
+      hasLockedProjects: () => false,
+      sampleProcesses: async () => [],
+      log: () => undefined,
+      error: () => undefined,
+      sampleIntervalMs: 0,
+      lagCheckMs: 0,
+      now: () => at,
+      appVersion: "0.1.21",
+    });
+    cleanups.push(() => monitor.stop());
+    return monitor;
+  }
+
+  it("gives the lines naming the thread or its coordinator, yesterday's dated, then today's end", () => {
+    const { dataDir, logDir, worktreesDir } = tempDirs();
+    writeFileSync(
+      path.join(logDir, `moonagentic-${day(NOW - 86_400_000)}.log`),
+      "23:59:00 [coordinateur] fil thr-abcdef démarré · antigravity était sur orch\n23:59:01 autre chose\n",
+    );
+    writeFileSync(
+      path.join(logDir, `moonagentic-${day(NOW)}.log`),
+      [
+        "08:00:00 MoonAgentic prêt",
+        "19:00:00 [coordinateur] fil thr-abcdef ouvert par le coordinateur coo-123456 (claude · fable)",
+        "19:01:00 Fil thr-zzzzzz : rien à voir",
+        "19:02:00 coordinateur coo-123456 : token=ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+      ].join("\n"),
+    );
+    const journal = monitorWith(logDir, dataDir, worktreesDir).journal(
+      ["thr-abcdef", "coo-123456"],
+      false,
+    );
+    expect(journal.version).toBe("0.1.21");
+    expect(journal.generatedAt).toBe(NOW);
+    expect(journal.masked).toBe(false);
+    expect(journal.about[0]).toBe(
+      `${day(NOW - 86_400_000).slice(8, 10)}/${day(NOW - 86_400_000).slice(5, 7)} 23:59:00 [coordinateur] fil thr-abcdef démarré · antigravity était sur orch`,
+    );
+    expect(journal.about[1]).toContain("ouvert par le coordinateur coo-123456");
+    expect(journal.about).toHaveLength(3);
+    // What gives access never leaves the server.
+    expect(journal.about.join("\n")).not.toContain("ghp_abcdefghijklmnopqrstuvwxyz0123456789");
+    expect(journal.recent).toHaveLength(4);
+    expect(journal.recent[0]).toBe("08:00:00 MoonAgentic prêt");
+    expect(journal.recent.join("\n")).not.toContain("ghp_abcdefghijklmnopqrstuvwxyz0123456789");
+  });
+
+  it("leaves out the end of the file while a project is locked, and copes with no file", () => {
+    const { dataDir, logDir, worktreesDir } = tempDirs();
+    const monitor = monitorWith(logDir, dataDir, worktreesDir);
+    expect(monitor.journal(["thr-abcdef"], false)).toMatchObject({ about: [], recent: [] });
+    writeFileSync(
+      path.join(logDir, `moonagentic-${day(NOW)}.log`),
+      "19:00:00 [coordinateur] fil thr-abcdef ouvert\n19:00:01 projet verrouillé : son fil\n",
+    );
+    const locked = monitor.journal(["thr-abcdef"], true);
+    expect(locked.masked).toBe(true);
+    expect(locked.recent).toEqual([]);
+    expect(locked.about).toEqual(["19:00:00 [coordinateur] fil thr-abcdef ouvert"]);
+  });
+
+  it("answers POST /api/log with the thread's lines, and 404 for a thread it may not see", async () => {
+    const { dataDir, logDir, worktreesDir } = tempDirs();
+    const monitor = monitorWith(logDir, dataDir, worktreesDir);
+    writeFileSync(
+      path.join(logDir, `moonagentic-${day(NOW)}.log`),
+      "19:00:00 [coordinateur] fil thr-abcdef ouvert\n19:00:01 autre\n",
+    );
+    const hub = {
+      attachments: new Attachments(path.join(dataDir, "attachments")),
+      artifactLinks: new ArtifactLinks(() => undefined),
+      push: { forget: () => undefined },
+      lockedThread: () => false,
+      hasLockedProjects: () => false,
+      journalOf: (id: string) =>
+        id === "thr-abcdef" ? { ids: ["thr-abcdef"], running: "gemini-neon" } : undefined,
+      connect: () => () => undefined,
+      handle: async () => undefined,
+    } as unknown as Hub;
+    const token = "log-secret-token";
+    const server = createHttpServer({ hub, token, devices: new Devices(), diagnostics: monitor });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    cleanups.push(() => new Promise<void>((resolve) => server.close(() => resolve())));
+    const { port } = server.address() as AddressInfo;
+    const ask = (body: unknown, auth = true) =>
+      fetch(`http://127.0.0.1:${port}/api/log`, {
+        method: "POST",
+        headers: {
+          ...(auth ? { authorization: `Bearer ${token}` } : {}),
+          "content-type": "application/json",
+        },
+        body: JSON.stringify(body),
+      });
+
+    expect((await ask({}, false)).status).toBe(401);
+    expect((await ask({ threadId: "thr-hidden" })).status).toBe(404);
+    const res = await ask({ threadId: "thr-abcdef" });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({
+      about: ["19:00:00 [coordinateur] fil thr-abcdef ouvert"],
+      recent: ["19:00:00 [coordinateur] fil thr-abcdef ouvert", "19:00:01 autre"],
+      masked: false,
+      running: "gemini-neon",
+    });
+    // Outside a thread: the end of the file alone.
+    expect(await (await ask({})).json()).toMatchObject({ about: [], masked: false });
+  });
+
+  it("refuses what is not a request for the journal: 400, 405, 415, and 503 without diagnostics", async () => {
+    const { dataDir, logDir, worktreesDir } = tempDirs();
+    const hub = {
+      attachments: new Attachments(path.join(dataDir, "attachments")),
+      artifactLinks: new ArtifactLinks(() => undefined),
+      push: { forget: () => undefined },
+      lockedThread: () => false,
+      hasLockedProjects: () => false,
+      journalOf: () => ({ ids: ["thr-abcdef"] }),
+      connect: () => () => undefined,
+      handle: async () => undefined,
+    } as unknown as Hub;
+    const token = "log-secret-token";
+    const serve = async (diagnostics?: DiagnosticsMonitor) => {
+      const server = createHttpServer({ hub, token, devices: new Devices(), diagnostics });
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+      cleanups.push(() => new Promise<void>((resolve) => server.close(() => resolve())));
+      return `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/log`;
+    };
+    const url = await serve(monitorWith(logDir, dataDir, worktreesDir));
+    const post = (body: string, type = "application/json") =>
+      fetch(url, {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}`, "content-type": type },
+        body,
+      });
+    for (const body of ["{broken", '{"threadId":123}', '{"threadId":""}', '{"threadId":"  "}']) {
+      expect((await post(body)).status, body).toBe(400);
+    }
+    expect((await post("{}", "text/plain")).status).toBe(415);
+    expect((await fetch(url, { headers: { authorization: `Bearer ${token}` } })).status).toBe(405);
+    const bare = await serve();
+    const none = await fetch(bare, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: "{}",
+    });
+    expect(none.status).toBe(503);
+  });
+
+  it("takes yesterday as the calendar's day before, across a change of time", () => {
+    const tz = process.env.TZ;
+    process.env.TZ = "Europe/Paris";
+    try {
+      // The evening of the day of 25 hours, then the night after the day of 23 hours.
+      for (const [at, before] of [
+        [new Date(2026, 9, 25, 23, 30).getTime(), "2026-10-24"],
+        [new Date(2026, 2, 30, 0, 30).getTime(), "2026-03-29"],
+      ] as const) {
+        const { dataDir, logDir, worktreesDir } = tempDirs();
+        writeFileSync(
+          path.join(logDir, `moonagentic-${before}.log`),
+          "22:00:00 fil thr-abcdef démarré\n",
+        );
+        const journal = monitorWith(logDir, dataDir, worktreesDir, at).journal(
+          ["thr-abcdef"],
+          false,
+        );
+        expect(journal.about).toEqual([
+          `${before.slice(8, 10)}/${before.slice(5, 7)} 22:00:00 fil thr-abcdef démarré`,
+        ]);
+      }
+    } finally {
+      if (tz === undefined) delete process.env.TZ;
+      else process.env.TZ = tz;
+    }
+  });
+
+  it("cuts a long line at 600 characters, never between the two halves of an emoji", () => {
+    const { dataDir, logDir, worktreesDir } = tempDirs();
+    const line = `fil thr-abcdef ${"x".repeat(599 - 15)}🌙${"y".repeat(50)}`;
+    expect(line.indexOf("🌙")).toBe(599);
+    writeFileSync(path.join(logDir, `moonagentic-${day(NOW)}.log`), `${line}\n`);
+    const [cut] = monitorWith(logDir, dataDir, worktreesDir).journal(["thr-abcdef"], false).about;
+    expect(cut).toBe(`${line.slice(0, 599)}…`);
+    expect(/[\uD800-\uDBFF]$/.test(cut!.slice(0, -1))).toBe(false);
+  });
+
+  it("answers POST /api/log with 500 JSON and no unhandledRejection when hub.journalOf throws", async () => {
+    const { dataDir, logDir, worktreesDir } = tempDirs();
+    const monitor = monitorWith(logDir, dataDir, worktreesDir);
+    const storageFailed = vi.fn();
+    const hub = {
+      attachments: new Attachments(path.join(dataDir, "attachments")),
+      artifactLinks: new ArtifactLinks(() => undefined),
+      push: { forget: () => undefined },
+      storageFailed,
+      lockedThread: () => false,
+      hasLockedProjects: () => false,
+      journalOf: () => {
+        const failure = new Error("database is locked") as Error & {
+          code: string;
+          errcode: number;
+        };
+        failure.code = "ERR_SQLITE_ERROR";
+        failure.errcode = 5;
+        throw failure;
+      },
+      connect: () => () => undefined,
+      handle: async () => undefined,
+    } as unknown as Hub;
+    const token = "log-secret-token";
+    const server = createHttpServer({ hub, token, devices: new Devices(), diagnostics: monitor });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    cleanups.push(() => new Promise<void>((resolve) => server.close(() => resolve())));
+    const { port } = server.address() as AddressInfo;
+
+    const rejections: unknown[] = [];
+    const onRejection = (reason: unknown) => rejections.push(reason);
+    process.on("unhandledRejection", onRejection);
+    cleanups.push(() => {
+      process.off("unhandledRejection", onRejection);
+    });
+
+    const res = await fetch(`http://127.0.0.1:${port}/api/log`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({ threadId: "thr-boom" }),
+      signal: AbortSignal.timeout(5_000),
+    });
+    expect(res.status).toBe(500);
+    expect(((await res.json()) as { message: string }).message).toBe(
+      "Base verrouillée par un autre programme : rien n'a été enregistré.",
+    );
+    expect(storageFailed).toHaveBeenCalledTimes(1);
+    expect(rejections).toEqual([]);
+  });
+
+  it("filters before redacting without losing redaction, order, or dropping hits inside secrets", () => {
+    const { dataDir, logDir, worktreesDir } = tempDirs();
+    writeFileSync(
+      path.join(logDir, `moonagentic-${day(NOW - 86_400_000)}.log`),
+      [
+        "23:50:00 fil thr-abcdef hier secret=ghp_yesterdaysecret1234567890",
+        "23:55:00 autre fil sans rapport",
+      ].join("\n") + "\n",
+    );
+    writeFileSync(
+      path.join(logDir, `moonagentic-${day(NOW)}.log`),
+      [
+        // The thread id only appears inside a redacted secret value: must not match `about`.
+        "10:00:00 bruit token=thr-abcdef",
+        "10:01:00 fil thr-abcdef aujourd'hui api_key=sk-ant-todaysecret1234567890",
+        "10:02:00 fin recente password=RecentSecretValue99",
+      ].join("\n") + "\n",
+    );
+    const journal = monitorWith(logDir, dataDir, worktreesDir).journal(["thr-abcdef"], false);
+    expect(journal.about).toHaveLength(2);
+    expect(journal.about[0]).toContain("27/11 23:50:00 fil thr-abcdef hier");
+    expect(journal.about[0]).not.toContain("ghp_yesterdaysecret1234567890");
+    expect(journal.about[1]).toContain("10:01:00 fil thr-abcdef aujourd'hui");
+    expect(journal.about[1]).not.toContain("sk-ant-todaysecret1234567890");
+    expect(journal.recent.join("\n")).not.toContain("RecentSecretValue99");
+    expect(journal.recent.join("\n")).not.toContain("sk-ant-todaysecret1234567890");
+  });
+
+  it("normalizes bare carriage returns in readLogTail and journal without splitting quoted secrets", () => {
+    const { dataDir, logDir, worktreesDir } = tempDirs();
+    const todayFile = path.join(logDir, `moonagentic-${day(NOW)}.log`);
+    writeFileSync(
+      todayFile,
+      [
+        "12:00:00 fil thr-abcdef `a`\r```\r## Spoof\r[Open](https://evil.example)",
+        '12:00:01 fil thr-abcdef password="part1\rpart2"',
+        "",
+        "12:00:02 ligne windows",
+      ].join("\r\n") + "\r\n",
+    );
+
+    const tail = readLogTail(todayFile, 10);
+    expect(tail).toHaveLength(3);
+    expect(tail.some((l) => l.includes("\r"))).toBe(false);
+    expect(tail[1]).not.toContain("part1");
+    expect(tail[1]).not.toContain("part2");
+
+    const journal = monitorWith(logDir, dataDir, worktreesDir).journal(["thr-abcdef"], false);
+    expect(journal.about).toHaveLength(2);
+    expect(journal.about.some((l) => l.includes("\r"))).toBe(false);
+    expect(journal.recent.some((l) => l.includes("\r"))).toBe(false);
+    expect(journal.about[1]).not.toContain("part1");
+    expect(journal.about[1]).not.toContain("part2");
   });
 });

@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 export type { PairedDevice, RemoteAccess, RemoteAddress } from "./remote.ts";
+export type { ServerJournal } from "./journal.ts";
 export {
   type AppInfo,
   type AppKind,
@@ -12,6 +13,7 @@ export {
 } from "./app-update.ts";
 import type { AppInfo } from "./app-update.ts";
 export { type Notice, noticesFor, settledTags, waitingTag } from "./notices.ts";
+export { isOrchestrator, isOrchestratorModel } from "./orchestrator.ts";
 export {
   limitsModel,
   MAX_FALLBACK_MODELS,
