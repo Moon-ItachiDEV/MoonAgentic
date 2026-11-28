@@ -324,6 +324,31 @@ describe("skills", () => {
     await page.close();
   });
 
+  it("says a command was stopped, not that it failed, and whether it changed anything", async () => {
+    const page = await browser.newPage({ viewport: SIZES.desk });
+    const region = await openSkills(page);
+    await region.getByRole("button", { name: "Installer une skill" }).click();
+    await page.getByRole("menuitem", { name: "Par commande" }).click();
+    const pop = page.getByRole("dialog", { name: "Par commande" });
+    await pop
+      .getByLabel("Commande")
+      .fill(nodeLine(["console.log('Detected harnesses:');", "setTimeout(() => {}, 60_000);"]));
+    await pop.getByRole("button", { name: "Voir ce qui va tourner" }).click();
+    await page
+      .getByRole("dialog", { name: "Lancer la commande ?" })
+      .getByRole("button", { name: "Lancer" })
+      .click();
+    const running = page.getByRole("dialog", { name: "Installation" });
+    await running.getByText("Detected harnesses:").waitFor();
+    await running.getByRole("button", { name: "Arrêter" }).click();
+    const stopped = page.getByRole("dialog", { name: "Arrêtée" });
+    await stopped.getByText("Rien de modifié").waitFor();
+    await shot(page, "skill-arretee");
+    expect(await stopped.getByText(/Code de sortie/).count()).toBe(0);
+    await stopped.getByRole("button", { name: "Terminé" }).click();
+    await page.close();
+  });
+
   it("writes from the project's settings a skill just installed there", async () => {
     const page = await browser.newPage({ viewport: SIZES.desk });
     await page.goto(url);

@@ -217,6 +217,8 @@ export interface SkillRunEnd {
   /** Other files it changed among those agents read (settings, hooks…), relative to `dir`. */
   changed: string[];
   error?: string;
+  /** Stopped from the app (« Arrêter »): its exit code says nothing then. */
+  stopped?: boolean;
 }
 
 /** A `/` command written for the project, in `.moonagentic/commands/<name>.md`. */

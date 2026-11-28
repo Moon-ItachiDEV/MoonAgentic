@@ -776,9 +776,14 @@ function Run(props: {
   const scope = props.where === ALL ? undefined : props.where;
   const pathsOf = (name: string) =>
     skills?.find((s) => s.name === name && s.projectId === scope)?.paths ?? [];
-  const failed = ended.error || (ended.code !== 0 && !ended.added.length);
+  const failed = !ended.stopped && (ended.error || (ended.code !== 0 && !ended.added.length));
   return (
     <>
+      {ended.stopped && !ended.added.length && !ended.changed.length && (
+        <div className="skst">
+          <span className="ppill">Rien de modifié</span>
+        </div>
+      )}
       {ended.added.length > 0 && (
         <>
           <div className="gl2">
@@ -802,7 +807,8 @@ function Run(props: {
       {ended.changed.length > 0 && (
         <>
           <div className="gl2">
-            Autres changements<span className="gcn">{ended.changed.length}</span>
+            {ended.stopped ? "Modifié avant l'arrêt" : "Autres changements"}
+            <span className="gcn">{ended.changed.length}</span>
           </div>
           <div className="ins">
             {ended.changed.map((file) => (
@@ -867,6 +873,11 @@ export function InstallSkill(props: {
       ? !!connection.getState().skillRuns[opened.runId]?.ended
       : false,
   );
+  const stopped = useSyncExternalStore(connection.subscribe, () =>
+    opened?.kind === "run" && opened.runId
+      ? !!connection.getState().skillRuns[opened.runId]?.ended?.stopped
+      : false,
+  );
   let title = "";
   let body: ReactNode = null;
   if (opened?.kind === "github") {
@@ -894,7 +905,13 @@ export function InstallSkill(props: {
       />
     );
   } else if (opened?.kind === "run") {
-    title = !opened.runId ? "Lancer la commande ?" : ended ? "Terminée" : "Installation";
+    title = !opened.runId
+      ? "Lancer la commande ?"
+      : ended
+        ? stopped
+          ? "Arrêtée"
+          : "Terminée"
+        : "Installation";
     body = (
       <Run
         plan={opened.plan}

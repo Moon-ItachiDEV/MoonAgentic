@@ -619,6 +619,8 @@ const RUN_TIMEOUT_MS = 15 * 60_000;
 interface Run {
   child: ChildProcess;
   timer: ReturnType<typeof setTimeout>;
+  /** « Arrêter » was pressed. */
+  stopped?: boolean;
 }
 
 /**
@@ -681,16 +683,25 @@ export class SkillRuns {
     }, RUN_TIMEOUT_MS);
     child.on("close", (code) => {
       clearTimeout(timer);
+      const stopped = this.runs.get(runId)?.stopped === true;
       this.runs.delete(runId);
       const after = snapshot(place);
       const added = [...after.skills].filter((s) => !before.skills.has(s));
       const changed = WATCHED.filter((f) => before.files.get(f) !== after.files.get(f));
       if (added.length) onAdded(added);
       console.log(
-        `Skills : « ${command} » ${error ? `en échec (${error})` : `terminée, code ${code ?? "aucun (arrêtée)"}`}` +
+        `Skills : « ${command} » ${stopped ? "arrêtée depuis l'app" : error ? `en échec (${error})` : `terminée, code ${code ?? "aucun"}`}` +
           ` · ${added.length ? `ajoutée${added.length > 1 ? "s" : ""} : ${added.join(", ")}` : "aucune skill ajoutée"}`,
       );
-      this.emit(runId, { ended: { code, added, changed, ...(error ? { error } : {}) } });
+      this.emit(runId, {
+        ended: {
+          code,
+          added,
+          changed,
+          ...(error ? { error } : {}),
+          ...(stopped ? { stopped } : {}),
+        },
+      });
     });
     this.runs.set(runId, { child, timer });
   }
@@ -713,7 +724,7 @@ export class SkillRuns {
   stop(runId: string): void {
     const run = this.runs.get(runId);
     if (!run) return;
-    console.log("Skills : commande arrêtée depuis l'app.");
+    run.stopped = true;
     void killTree(run.child, "SIGTERM");
   }
 

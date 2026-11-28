@@ -325,6 +325,7 @@ describe("commands that install skills", () => {
       setTimeout(() => runs.stop("r2"), 100);
     });
     expect((await ended).added).toEqual([]);
+    expect((await ended).stopped).toBe(true);
     // Stopped, not left to end by itself.
     expect(Date.now() - started).toBeLessThan(15_000);
   });
