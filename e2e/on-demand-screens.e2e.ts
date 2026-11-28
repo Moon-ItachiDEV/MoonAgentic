@@ -156,44 +156,29 @@ describe("the screens one tap away, once the page is drawn", () => {
 });
 
 describe("a screen whose file could not be fetched", () => {
+  // Whether a browser fetches again a file whose `import()` failed is its own business: the
+  // Chromium of this repository's Playwright does not, a newer one does. Nothing here depends
+  // on it: the file stays missing for as long as the page is not loaded again.
   const file = /\/assets\/NewProjectDialog-[^/]+\.js/;
   const failed = (page: Page) =>
     page.getByRole("alertdialog", { name: "Impossible de charger cet écran" });
   /** The sheet is in place (risen), so it answers Escape and its veil a tap. */
   const risen = (page: Page) =>
     expect.poll(() => page.locator(".sheet.on").count(), { timeout: 5_000 }).toBe(1);
-
-  it("is asked for again at the next opening, without reloading the page", async () => {
-    const context = await browser.newContext({ viewport: { width: 1280, height: 820 } });
-    const page = await context.newPage();
-    let asked = 0;
-    // The first fetch fails (a phone just woken up); the next ones go through.
-    await page.route(file, (route) => {
-      asked++;
-      return asked === 1 ? route.abort("connectionreset") : route.continue();
-    });
-    await page.goto(url);
-    const open = page.getByRole("button", { name: "Nouveau projet" }).first();
-    await open.waitFor();
-    await expect.poll(() => asked).toBe(1);
-    await open.click();
-    await page.getByRole("dialog", { name: "Nouveau projet" }).waitFor();
-    expect(asked).toBe(2);
-    await context.close();
-  });
-
-  it("says so in a sheet closed like any other, and comes back with « Réessayer »", async () => {
-    const context = await browser.newContext({ viewport: { width: 1280, height: 820 } });
-    const page = await context.newPage();
-    let gone = true;
-    let asked = 0;
-    // What the server answers for a file an update removed: 404, no body, never the page.
-    await page.route(file, (route) => {
-      asked++;
-      return gone
+  /** What the server answers for a file an update removed: 404, no body, never the page. */
+  const missing = async (page: Page, state: { gone: boolean; asked: number }) =>
+    page.route(file, (route) => {
+      state.asked++;
+      return state.gone
         ? route.fulfill({ status: 404, headers: { "cache-control": "no-store" }, body: "" })
         : route.continue();
     });
+
+  it("says so in a sheet closed like any other, without fetching in a loop", async () => {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 820 } });
+    const page = await context.newPage();
+    const state = { gone: true, asked: 0 };
+    await missing(page, state);
     await page.goto(url);
     const open = page.getByRole("button", { name: "Nouveau projet" }).first();
     await open.click();
@@ -208,15 +193,44 @@ describe("a screen whose file could not be fetched", () => {
     await risen(page);
     await page.keyboard.press("Escape");
     await expect.poll(() => failed(page).count(), { timeout: 3_000 }).toBe(0);
-    // Nothing was fetched in a loop meanwhile: once when the page opened, once per opening.
-    expect(asked).toBe(3);
-    // The file is there again: « Réessayer » shows the screen, the page is not reloaded.
+    // At most once when the page opened and once per opening, on a browser that asks again.
+    expect(state.asked).toBeGreaterThanOrEqual(1);
+    expect(state.asked).toBeLessThanOrEqual(3);
+    await context.close();
+  });
+
+  it("offers « Réessayer » once, then the page, which brings the screen back", async () => {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 820 } });
+    const page = await context.newPage();
+    const state = { gone: true, asked: 0 };
+    await missing(page, state);
+    await page.goto(url);
+    const open = page.getByRole("button", { name: "Nouveau projet" }).first();
     await open.click();
     await failed(page).waitFor();
-    gone = false;
-    await failed(page).getByRole("button", { name: "Réessayer" }).click();
-    await page.getByRole("dialog", { name: "Nouveau projet" }).waitFor();
+    const again = failed(page).getByRole("button", { name: "Réessayer" });
+    const reload = failed(page).getByRole("button", { name: "Recharger la page" });
+    expect(await reload.count()).toBe(0);
+    // The file is still missing: the second failure offers the page instead of a dead button.
+    await again.click();
+    await reload.waitFor();
+    expect(await again.count()).toBe(0);
+    // Closed and opened again, the screen starts over with « Réessayer ».
+    await risen(page);
+    await page.keyboard.press("Escape");
     await expect.poll(() => failed(page).count(), { timeout: 3_000 }).toBe(0);
+    await open.click();
+    await again.waitFor();
+    await again.click();
+    await reload.waitFor();
+    // The file is there again. The page loaded again shows the screen on every browser.
+    state.gone = false;
+    const loaded = page.waitForEvent("load");
+    await reload.click();
+    await loaded;
+    await open.click();
+    await page.getByRole("dialog", { name: "Nouveau projet" }).waitFor();
+    expect(await failed(page).count()).toBe(0);
     await context.close();
   });
 });

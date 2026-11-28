@@ -2169,7 +2169,10 @@ const FETCH_FAILED =
 /**
  * Keeps a screen loaded on demand from taking the page down with it: one that cannot be loaded
  * or drawn says so in a sheet of its own, closed like any other (its veil, Escape). Its file is
- * asked for again each time it is opened, and by « Réessayer ».
+ * asked for again each time it is opened, and by « Réessayer ». Some browsers keep a file that
+ * failed and never fetch it again (WebKit, older Chromium): when « Réessayer » fails too, the
+ * sheet offers to load the page again, the one thing that works on all of them, and for a file
+ * an update removed.
  */
 function LazyOverlay({
   open,
@@ -2186,12 +2189,20 @@ function LazyOverlay({
   children: ReactNode;
 }) {
   const wasOpen = useRef(open);
-  if (open && !wasOpen.current) retry();
+  // « Réessayer » was pressed since the screen was opened: a failure after it offers the page.
+  const retried = useRef(false);
+  if (open && !wasOpen.current) {
+    retried.current = false;
+    retry();
+  }
   wasOpen.current = open;
   return (
     <ErrorBoundary
       resetKey={resetKey}
-      onReload={retry}
+      onReload={() => {
+        retried.current = true;
+        retry();
+      }}
       fallback={(error, again) => (
         <Sheet open={open} onClose={onClose} label="Impossible de charger cet écran">
           <div className="cfw" role="alertdialog" aria-label="Impossible de charger cet écran">
@@ -2203,9 +2214,15 @@ function LazyOverlay({
                 : error.message}
             </span>
             <div className="cfa">
-              <button type="button" className="b2 ink press" onClick={again}>
-                Réessayer
-              </button>
+              {retried.current ? (
+                <button type="button" className="b2 ink press" onClick={() => location.reload()}>
+                  Recharger la page
+                </button>
+              ) : (
+                <button type="button" className="b2 ink press" onClick={again}>
+                  Réessayer
+                </button>
+              )}
               <button type="button" className="b2 soft press" onClick={onClose}>
                 Fermer
               </button>

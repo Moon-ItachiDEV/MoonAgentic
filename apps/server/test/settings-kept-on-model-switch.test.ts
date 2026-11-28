@@ -43,7 +43,8 @@ const MOCK = `
 import readline from "node:readline";
 import fs from "node:fs";
 import path from "node:path";
-const dir = path.dirname(new URL(import.meta.url).pathname);
+import { fileURLToPath } from "node:url";
+const dir = path.dirname(fileURLToPath(import.meta.url));
 const cfg = () => JSON.parse(fs.readFileSync(path.join(dir, "cfg.json"), "utf8"));
 const stateFile = path.join(dir, "state.json");
 const load = () => { try { return JSON.parse(fs.readFileSync(stateFile, "utf8")); } catch { return {}; } };
