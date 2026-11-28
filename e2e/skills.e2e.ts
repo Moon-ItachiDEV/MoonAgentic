@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { type Browser, chromium, type Page } from "playwright";
+import { type Browser, chromium, type Locator, type Page } from "playwright";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { Store } from "../apps/server/src/store.ts";
 
@@ -108,6 +108,13 @@ const shot = async (page: Page, name: string) => {
 };
 
 /** Réglages › Skills, opened by its address once the page knows its token. */
+/** A card's two lines under its name: its agents, then where it is, when and where from. */
+const lines = (card: Locator) =>
+  card
+    .locator("small")
+    .allTextContents()
+    .then((t) => t.join(" | "));
+
 async function openSkills(page: Page) {
   await page.goto(url);
   await page.locator("#scr").waitFor();
@@ -152,10 +159,15 @@ describe("skills", () => {
     const region = await openSkills(page);
     const pdf = region.getByRole("button", { name: /^pdf/ });
     await pdf.waitFor();
-    expect(await pdf.locator("small").textContent()).toBe("Trouvée sur le PC · Claude Code");
-    expect(await region.getByRole("button", { name: /^docx/ }).locator("small").textContent()).toBe(
-      "Trouvée sur le PC · Codex",
+    expect(await lines(pdf)).toBe("Claude Code | Trouvée sur le PC");
+    // Filed by usage, its project's name on its card.
+    expect(await lines(region.getByRole("button", { name: /^docx/ }))).toBe(
+      "Codex | Alpha · Trouvée sur le PC",
     );
+    await region
+      .getByRole("region", { name: "Documents" })
+      .getByRole("button", { name: /^pdf/ })
+      .waitFor();
     await shot(page, "skills-desk");
 
     // Its window hangs from its line.
@@ -168,13 +180,11 @@ describe("skills", () => {
     await shot(page, "skill-detail-desk");
     await pop.getByRole("switch", { name: "Codex" }).click();
     await expect.poll(() => existsSync(path.join(home, ".agents/skills/pdf/SKILL.md"))).toBe(true);
-    await expect
-      .poll(() => pdf.locator("small").textContent())
-      .toBe("Trouvée sur le PC · Claude Code, Codex");
+    await expect.poll(() => lines(pdf)).toBe("Claude Code, Codex | Trouvée sur le PC");
     // Taken off Claude Code. Every switch waits while the server works: only the line it
     // sends back says the folder is gone.
     await pop.getByRole("switch", { name: "Claude Code" }).click();
-    await expect.poll(() => pdf.locator("small").textContent()).toBe("Trouvée sur le PC · Codex");
+    await expect.poll(() => lines(pdf)).toBe("Codex | Trouvée sur le PC");
     expect(existsSync(path.join(home, ".claude/skills/pdf"))).toBe(false);
     // The last agent cannot be taken off.
     await expect
@@ -241,7 +251,7 @@ describe("skills", () => {
       await shot(page, `skill-fin-${device}`);
       await done.getByRole("button", { name: "Terminé" }).click();
       const row = region.getByRole("button", { name: new RegExp(`^${name}`) });
-      expect(await row.locator("small").textContent()).toBe("Commande · Claude Code");
+      expect(await lines(row)).toBe("Claude Code | à l'instant · Commande");
       expect(readFileSync(path.join(home, ".claude/skills", name, "SKILL.md"), "utf8")).toContain(
         "Démo",
       );
@@ -346,6 +356,89 @@ describe("skills", () => {
     await shot(page, "skill-arretee");
     expect(await stopped.getByText(/Code de sortie/).count()).toBe(0);
     await stopped.getByRole("button", { name: "Terminé" }).click();
+    await page.close();
+  });
+
+  it("files a skill under another usage, and sorts the cards by place or by date", async () => {
+    put(
+      path.join(home, ".claude/skills/maquettes/SKILL.md"),
+      skillMd("maquettes", "Interfaces et CSS"),
+    );
+    const page = await browser.newPage({ viewport: SIZES.desk });
+    const region = await openSkills(page);
+    const front = region.getByRole("region", { name: "Front-end" });
+    await front.getByRole("button", { name: /^maquettes/ }).click();
+    const pop = page.getByRole("dialog", { name: "maquettes" });
+    await pop.getByRole("button", { name: /^Usage/ }).click();
+    await page.getByRole("menuitemradio", { name: "Serveur" }).click();
+    await region
+      .getByRole("region", { name: "Serveur" })
+      .getByRole("button", { name: /^maquettes/ })
+      .waitFor();
+    await page.keyboard.press("Escape");
+    // Kept by the server: the same after a reload.
+    await page.reload();
+    await region
+      .getByRole("region", { name: "Serveur" })
+      .getByRole("button", { name: /^maquettes/ })
+      .waitFor();
+    await shot(page, "skills-usage");
+
+    await region.getByRole("button", { name: /^Ranger/ }).click();
+    await page.getByRole("menuitemradio", { name: "Par endroit" }).click();
+    await region.getByRole("region", { name: "Tous les projets" }).waitFor();
+    await region
+      .getByRole("region", { name: "Alpha" })
+      .getByRole("button", { name: /^docx/ })
+      .waitFor();
+    // Kept on this device.
+    await page.reload();
+    await region.getByRole("region", { name: "Tous les projets" }).waitFor();
+    await region.getByRole("button", { name: /^Ranger/ }).click();
+    await page.getByRole("menuitemradio", { name: "Par usage" }).click();
+    await page.close();
+  });
+
+  it("shows a command still running when the settings are opened again, and puts it away once ended", async () => {
+    const page = await browser.newPage({ viewport: SIZES.desk });
+    const region = await openSkills(page);
+    await region.getByRole("button", { name: "Installer une skill" }).click();
+    await page.getByRole("menuitem", { name: "Par commande" }).click();
+    const pop = page.getByRole("dialog", { name: "Par commande" });
+    await pop
+      .getByLabel("Commande")
+      .fill(nodeLine(["console.log('Detected harnesses:');", "setTimeout(() => {}, 60_000);"]));
+    await pop.getByRole("button", { name: "Voir ce qui va tourner" }).click();
+    await page
+      .getByRole("dialog", { name: "Lancer la commande ?" })
+      .getByRole("button", { name: "Lancer" })
+      .click();
+    await page
+      .getByRole("dialog", { name: "Installation" })
+      .getByText("Detected harnesses:")
+      .waitFor();
+
+    // The settings left and opened again, after a reload: the command is there, running.
+    await page.reload();
+    const again = await openSkills(page);
+    const card = again.getByRole("button", { name: /Detected harnesses:/ });
+    await card.waitFor();
+    await shot(page, "skills-installation-en-cours");
+    // Before it is opened again, the stop not yet asked: nothing ended is put away by itself.
+    expect(await page.locator(".sknow", { hasText: "Installation arrêtée" }).count()).toBe(0);
+    await card.click();
+    const running = page.getByRole("dialog", { name: "Installation" });
+    await running.getByText("Detected harnesses:").waitFor();
+    await running.getByRole("button", { name: "Arrêter" }).click();
+    await page.getByRole("dialog", { name: "Arrêtée" }).getByText("Rien de modifié").waitFor();
+    await page.keyboard.press("Escape");
+    // Seen in its window, it is put away.
+    const stopped = page.locator(".sknow", { hasText: "Installation arrêtée" });
+    await expect.poll(() => stopped.count()).toBe(0);
+    await page.reload();
+    await openSkills(page);
+    await page.waitForTimeout(300);
+    expect(await stopped.count()).toBe(0);
     await page.close();
   });
 

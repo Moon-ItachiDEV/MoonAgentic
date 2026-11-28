@@ -27,6 +27,7 @@ import {
   setSkillAgents,
   shellFor,
   SkillRecords,
+  guessUsage,
   SkillRuns,
   type SkillPlace,
   skillsIn,
@@ -102,6 +103,7 @@ describe("the installed skills", () => {
         agents: ["hermes"],
         paths: [path.join(place.base, "hermes", "skills", "maison")],
         files: 1,
+        usage: "other",
       },
       {
         name: "pdf",
@@ -111,8 +113,27 @@ describe("the installed skills", () => {
         files: 1,
         source: { kind: "github", repo: "anthropics/skills", path: "skills/pdf" },
         installedAt: 5,
+        usage: "docs",
       },
     ]);
+  });
+
+  it("files a skill under the usage its words tell, or the one chosen for it", () => {
+    expect(guessUsage("frontend-design", "Create distinctive interfaces")).toBe("front");
+    expect(guessUsage("impeccable", "Design skills for UI and CSS")).toBe("front");
+    expect(guessUsage("api-design", "REST API and database schemas")).toBe("back");
+    expect(guessUsage("docker-deploy", "Deploy a server with Docker")).toBe("server");
+    expect(guessUsage("memoire-projet", "Tenir la mémoire du projet")).toBe("memory");
+    expect(guessUsage("xlsx", "Tableurs et formules")).toBe("docs");
+    expect(guessUsage("home-assistant", "Piloter la maison")).toBe("other");
+    // Chosen in its window, for a skill MoonAgentic did not install too.
+    const place = home({
+      ".claude/skills/maison/SKILL.md": skillMd("maison", "Piloter la maison"),
+    });
+    const records = new SkillRecords();
+    records.set({ name: "maison", usage: "server" });
+    expect(listSkills(place, records)[0]).toMatchObject({ name: "maison", usage: "server" });
+    expect(listSkills(place, records)[0]).not.toHaveProperty("source");
   });
 
   it("leaves out a project's link that leads out of the project", () => {
@@ -316,6 +337,31 @@ describe("commands that install skills", () => {
     });
     expect((await ended).code).toBe(0);
     expect(parts.join("")).toContain('answers:"1\\n\\n"');
+  });
+
+  it("keeps a command for the settings opened again, until it is put away", async () => {
+    const place = home();
+    const parts: unknown[] = [];
+    const runs = new SkillRuns((_id, part) => parts.push(part));
+    const ended = new Promise<void>((resolve) => {
+      const check = setInterval(() => {
+        if (runs.list()[0]?.ended) {
+          clearInterval(check);
+          resolve();
+        }
+      }, 20);
+    });
+    runs.start("r4", node(["console.log('bonjour');"]), place, () => {}, "alpha");
+    // Shown at once, with where it runs, before it ends.
+    expect(runs.list()).toMatchObject([{ runId: "r4", projectId: "alpha", output: "" }]);
+    expect(parts[0]).toMatchObject({ started: { projectId: "alpha" } });
+    await ended;
+    expect(runs.list()[0]).toMatchObject({ output: expect.stringContaining("bonjour") });
+    // Its id is taken while it is kept.
+    expect(() => runs.start("r4", node([]), place, () => {})).toThrow();
+    runs.dismiss("r4");
+    expect(runs.list()).toEqual([]);
+    expect(parts.at(-1)).toEqual({ dismissed: true });
   });
 
   it("stops a command", async () => {

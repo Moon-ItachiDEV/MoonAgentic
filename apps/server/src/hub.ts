@@ -2406,7 +2406,7 @@ export class Hub {
         return;
       }
       case "skills.list":
-        client.send({ type: "skills", requestId: message.requestId, skills: this.allSkills() });
+        client.send(this.skillsReply(message.requestId));
         return;
       case "skills.find": {
         const src = parseSkillSource(message.source);
@@ -2452,13 +2452,13 @@ export class Hub {
             installedAt: Date.now(),
           });
         });
-        client.send({ type: "skills", requestId: message.requestId, skills: this.allSkills() });
+        client.send(this.skillsReply(message.requestId));
         return;
       }
       case "skills.update": {
         const place = this.skillPlace(message.projectId);
         const record = this.skillRecords.get(message.name, message.projectId);
-        if (record?.source.kind !== "github") {
+        if (record?.source?.kind !== "github") {
           throw new SkillError("Seule une skill venue de GitHub se met à jour d'ici.");
         }
         const { repo, path: at, ref } = record.source;
@@ -2471,16 +2471,16 @@ export class Hub {
           name: message.name,
         });
         this.skillRecords.set({ ...record, installedAt: Date.now() });
-        client.send({ type: "skills", requestId: message.requestId, skills: this.allSkills() });
+        client.send(this.skillsReply(message.requestId));
         return;
       }
       case "skills.setAgents":
         setSkillAgents(this.skillPlace(message.projectId), message.name, message.agents);
-        client.send({ type: "skills", requestId: message.requestId, skills: this.allSkills() });
+        client.send(this.skillsReply(message.requestId));
         return;
       case "skills.move": {
         if (message.to === message.projectId) {
-          client.send({ type: "skills", requestId: message.requestId, skills: this.allSkills() });
+          client.send(this.skillsReply(message.requestId));
           return;
         }
         moveSkill(this.skillPlace(message.projectId), this.skillPlace(message.to), message.name);
@@ -2490,13 +2490,13 @@ export class Hub {
           const { projectId: _from, ...rest } = record;
           this.skillRecords.set({ ...rest, ...(message.to ? { projectId: message.to } : {}) });
         }
-        client.send({ type: "skills", requestId: message.requestId, skills: this.allSkills() });
+        client.send(this.skillsReply(message.requestId));
         return;
       }
       case "skills.remove":
         removeSkillEverywhere(this.skillPlace(message.projectId), message.name);
         this.skillRecords.drop(message.name, message.projectId);
-        client.send({ type: "skills", requestId: message.requestId, skills: this.allSkills() });
+        client.send(this.skillsReply(message.requestId));
         return;
       case "skills.preview": {
         const place = this.skillPlace(message.projectId);
@@ -2509,16 +2509,22 @@ export class Hub {
       }
       case "skills.run": {
         const place = this.skillPlace(message.projectId);
-        this.skillRuns.start(message.runId, message.command, place, (added) => {
-          for (const name of added) {
-            this.skillRecords.set({
-              name,
-              ...(message.projectId ? { projectId: message.projectId } : {}),
-              source: { kind: "command", command: message.command },
-              installedAt: Date.now(),
-            });
-          }
-        });
+        this.skillRuns.start(
+          message.runId,
+          message.command,
+          place,
+          (added) => {
+            for (const name of added) {
+              this.skillRecords.set({
+                name,
+                ...(message.projectId ? { projectId: message.projectId } : {}),
+                source: { kind: "command", command: message.command },
+                installedAt: Date.now(),
+              });
+            }
+          },
+          message.projectId,
+        );
         client.send({ type: "done", requestId: message.requestId });
         return;
       }
@@ -2528,6 +2534,21 @@ export class Hub {
       case "skills.runStop":
         this.skillRuns.stop(message.runId);
         return;
+      case "skills.runDismiss":
+        this.skillRuns.dismiss(message.runId);
+        return;
+      case "skills.setUsage": {
+        const record = this.skillRecords.get(message.name, message.projectId);
+        this.skillRecords.set({
+          ...(record ?? {
+            name: message.name,
+            ...(message.projectId ? { projectId: message.projectId } : {}),
+          }),
+          usage: message.usage,
+        });
+        client.send(this.skillsReply(message.requestId));
+        return;
+      }
       case "composer.catalog": {
         const dir = this.folderOf(message.projectId, message.threadId);
         client.send({
@@ -2789,6 +2810,16 @@ export class Hub {
       throw new SkillError("Ce projet est verrouillé : saisis le code pour l'ouvrir.");
     }
     return { scope: "project", base: project.path, env, home: this.homeDir };
+  }
+
+  /** The installed skills, and the commands installing some that the settings show. */
+  private skillsReply(requestId: string) {
+    return {
+      type: "skills" as const,
+      requestId,
+      skills: this.allSkills(),
+      runs: this.skillRuns.list(),
+    };
   }
 
   /** The skills of every project (the home folder's), then each open project's. */

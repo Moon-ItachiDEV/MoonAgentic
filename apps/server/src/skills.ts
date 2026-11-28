@@ -31,6 +31,9 @@ import {
   type SkillRunEnd,
   type SkillSource,
   SKILL_REF,
+  type SkillRunInfo,
+  type SkillRunStart,
+  type SkillUsage,
 } from "@moonagentic/protocol";
 import { frontMatter, hermesSkillsDir } from "./files.ts";
 import { shallowClone } from "./github.ts";
@@ -201,8 +204,11 @@ function countFiles(dir: string, limit = 2000): number {
 export interface SkillRecord {
   name: string;
   projectId?: string;
-  source: SkillSource;
-  installedAt: number;
+  /** Left out for a skill MoonAgentic did not install, filed under a usage all the same. */
+  source?: SkillSource;
+  installedAt?: number;
+  /** Chosen in its window. */
+  usage?: SkillUsage;
 }
 
 /** The records, kept in one JSON file of MoonAgentic's data folder (in memory without one). */
@@ -258,9 +264,47 @@ export function listSkills(
       agents: SKILL_AGENTS.filter((a) => s.copies.some((c) => c.agent === a)),
       paths: s.copies.map((c) => c.shown),
       files: countFiles(s.copies[0]!.dir),
-      ...(record ? { source: record.source, installedAt: record.installedAt } : {}),
+      ...(record?.source ? { source: record.source } : {}),
+      ...(record?.installedAt ? { installedAt: record.installedAt } : {}),
+      usage: record?.usage ?? guessUsage(s.name, s.description),
     };
   });
+}
+
+/** Words that tell what a skill is for, in its name or its description. */
+const USAGE_WORDS: [SkillUsage, RegExp][] = [
+  [
+    "docs",
+    /\b(pdf|docx?|xlsx?|pptx?|word|excel|powerpoint|spreadsheets?|tableurs?|documents?|slides?)\b/g,
+  ],
+  ["memory", /\b(memory|m[ée]moire|remember|souvenirs?|context|contexte|notes?|journal)\b/g],
+  [
+    "front",
+    /\b(front-?end|ui|ux|interfaces?|design|css|html|react|vue|svelte|tailwind|components?|composants?|animations?|layouts?|typography|accessibility|accessibilit[ée])\b/g,
+  ],
+  [
+    "back",
+    /\b(back-?end|api|apis|rest|graphql|database|databases|sql|postgres(ql)?|mysql|sqlite|prisma|orm|migrations?|auth|endpoints?)\b/g,
+  ],
+  [
+    "server",
+    /\b(servers?|serveurs?|deploy(ment)?|d[ée]ploie(ment)?|docker|kubernetes|k8s|devops|ci|cd|infra(structure)?|nginx|cloud|hosting|release|versions?|monitoring|logs?)\b/g,
+  ],
+];
+
+/** What a skill is for, from the words of its name and description: the most found wins. */
+export function guessUsage(name: string, description: string): SkillUsage {
+  const text = `${name.replace(/[-_]/g, " ")} ${description}`.toLowerCase();
+  let best: SkillUsage = "other";
+  let most = 0;
+  for (const [usage, words] of USAGE_WORDS) {
+    const found = text.match(words)?.length ?? 0;
+    if (found > most) {
+      best = usage;
+      most = found;
+    }
+  }
+  return best;
 }
 
 /** Removes one copy: a link is removed itself, never what it points at. */
@@ -615,6 +659,10 @@ export async function planCommand(
 // eslint-disable-next-line no-control-regex
 const ANSI = /\u001b\[[0-?]*[ -/]*[@-~]|\u001b\][^\u0007]*(?:\u0007|\u001b\\)|\u001b[@-Z\\-_]/g;
 const MAX_LOG = 256 * 1024;
+/** What is kept of a command's output for the settings opened again later. */
+const KEPT_LOG = 64_000;
+/** Ended commands kept until put away, the latest ones. */
+const KEPT_ENDED = 5;
 const RUN_TIMEOUT_MS = 15 * 60_000;
 
 interface Run {
@@ -628,17 +676,60 @@ interface Run {
  * Commands that install skills, one at a time per id: what they print is passed on as it
  * comes, a line can be typed in for a question, and they can be stopped.
  */
+/** A part of a command's life, passed on to every device. */
+export interface SkillRunPart {
+  started?: SkillRunStart;
+  output?: string;
+  ended?: SkillRunEnd;
+  dismissed?: boolean;
+}
+
 export class SkillRuns {
   private readonly runs = new Map<string, Run>();
+  /** Running and ended commands, until put away: the settings show them again. */
+  private readonly kept = new Map<string, SkillRunInfo>();
 
-  private readonly emit: (runId: string, part: { output?: string; ended?: SkillRunEnd }) => void;
+  private readonly emit: (runId: string, part: SkillRunPart) => void;
   private readonly shell: (command: string) => { file: string; args: string[]; verbatim?: boolean };
   constructor(
-    emit: (runId: string, part: { output?: string; ended?: SkillRunEnd }) => void,
+    emit: (runId: string, part: SkillRunPart) => void,
     shell: (command: string) => { file: string; args: string[]; verbatim?: boolean } = shellFor,
   ) {
-    this.emit = emit;
+    this.emit = (runId, part) => {
+      this.keep(runId, part);
+      emit(runId, part);
+    };
     this.shell = shell;
+  }
+
+  private keep(runId: string, part: SkillRunPart): void {
+    if (part.started) {
+      this.kept.set(runId, { runId, ...part.started, output: "" });
+      return;
+    }
+    const info = this.kept.get(runId);
+    if (!info) return;
+    if (part.output) info.output = (info.output + part.output).slice(-KEPT_LOG);
+    if (part.ended) {
+      info.ended = part.ended;
+      const ended = [...this.kept.values()].filter((r) => r.ended);
+      for (const old of ended.slice(0, Math.max(0, ended.length - KEPT_ENDED))) {
+        this.kept.delete(old.runId);
+      }
+    }
+  }
+
+  /** The commands running and those ended not yet put away, oldest first. */
+  list(): SkillRunInfo[] {
+    return [...this.kept.values()].map((r) => ({ ...r }));
+  }
+
+  /** Puts an ended command away; a running one stays. */
+  dismiss(runId: string): void {
+    const info = this.kept.get(runId);
+    if (!info?.ended) return;
+    this.kept.delete(runId);
+    this.emit(runId, { dismissed: true });
   }
 
   /** Starts the command in the place's folder; resolves once it started. */
@@ -647,8 +738,11 @@ export class SkillRuns {
     command: string,
     place: SkillPlace,
     onAdded: (names: string[]) => void,
+    projectId?: string,
   ): void {
-    if (this.runs.has(runId)) throw new SkillError("Cette commande tourne déjà.");
+    if (this.runs.has(runId) || this.kept.has(runId)) {
+      throw new SkillError("Cette commande tourne déjà.");
+    }
     if (!existsSync(place.base)) throw new SkillError(`Le dossier ${place.base} n'existe plus.`);
     const before = snapshot(place);
     const { file, args, verbatim } = this.shell(command);
@@ -661,6 +755,9 @@ export class SkillRuns {
       windowsHide: true,
       windowsVerbatimArguments: verbatim,
       detached: process.platform !== "win32",
+    });
+    this.emit(runId, {
+      started: { command, ...(projectId ? { projectId } : {}), startedAt: Date.now() },
     });
     let size = 0;
     const out = (chunk: Buffer) => {

@@ -297,6 +297,7 @@ type ReplyTo<T extends Request["type"]> = T extends "files.search"
                                                     | "skills.move"
                                                     | "skills.update"
                                                     | "skills.remove"
+                                                    | "skills.setUsage"
                                                 ? Extract<ServerMessage, { type: "skills" }>
                                                 : T extends "skills.find"
                                                   ? Extract<ServerMessage, { type: "skillsFound" }>
