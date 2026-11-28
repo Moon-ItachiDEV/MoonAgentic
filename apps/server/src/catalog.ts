@@ -28,6 +28,8 @@ import { isRecord, type Store } from "./store.ts";
 import { isOrchestrator } from "./worker-model.ts";
 
 const DISCOVERY_TIMEOUT_MS = 30_000;
+/** How long a model whose probe learnt nothing is left alone before the agent is started for it again. */
+const PROBE_RETRY_MS = 5 * 60_000;
 
 // What the saved settings hold, as far as the code that reads them relies on it. An entry
 // of another shape (a damaged file, a hand edit) is left out by the store instead of
@@ -76,6 +78,8 @@ export class AgentCatalog {
   private readonly discoveries = new Map<string, { done: Promise<void>; stop: AbortController }>();
   /** In-flight per-model settings probes, deduplicated by `${agentId}\0${model}`. */
   private readonly probes = new Map<string, { done: Promise<void>; stop: AbortController }>();
+  /** Probes that learnt nothing, by the same key: why, and when, so the next call does not start the agent again. */
+  private readonly probeFailures = new Map<string, { at: number; why: string }>();
   /** Why listing an agent's models failed, until a retry succeeds. */
   private readonly discoveryErrors = new Map<string, string>();
 
@@ -369,6 +373,21 @@ export class AgentCatalog {
   }
 
   /**
+   * Why the last probe of `model` learnt nothing, while that still stands: the model is still
+   * unobserved, and the failure is recent enough not to be tried again.
+   */
+  probeFailure(agentId: string, model: string): string | undefined {
+    const key = `${agentId}\0${model}`;
+    const failed = this.probeFailures.get(key);
+    if (!failed) return undefined;
+    if (Date.now() - failed.at > PROBE_RETRY_MS || !this.needsModelProbe(agentId, model)) {
+      this.probeFailures.delete(key);
+      return undefined;
+    }
+    return failed.why;
+  }
+
+  /**
    * Starts `agentId` briefly to switch to `model` and cache its real per-model settings before
    * opening a thread with an explicit effort level. Deduplicated per `(agentId, model)` and
    * best-effort: failures leave existing cached settings untouched.
@@ -377,7 +396,10 @@ export class AgentCatalog {
     if (signal?.aborted || !this.needsModelProbe(agentId, model)) return Promise.resolve();
     const key = `${agentId}\0${model}`;
     let running = this.probes.get(key);
+    // An agent that just refused this model refuses it again: asking costs a start each time.
+    if (!running && this.probeFailure(agentId, model) !== undefined) return Promise.resolve();
     if (!running) {
+      let why = "l'agent n'a pas démarré";
       let launch;
       try {
         launch = this.agents.launch(agentId);
@@ -402,6 +424,7 @@ export class AgentCatalog {
           try {
             if (stop.signal.aborted) return;
             this.learn(agentId, session.model, session.settings, false, true, true);
+            why = "l'agent ne propose plus ce modèle";
             if (
               !stop.signal.aborted &&
               session.model &&
@@ -413,8 +436,9 @@ export class AgentCatalog {
                 if (!stop.signal.aborted) {
                   this.learn(agentId, session.model, session.settings, false, true, true);
                 }
-              } catch {
+              } catch (error) {
                 // Best-effort probe; keep whatever settings are already known.
+                why = describe(error);
               }
             }
           } finally {
@@ -423,8 +447,18 @@ export class AgentCatalog {
           }
         })
         // Catch failures from start, learn, or close so `done` never rejects unhandled.
-        .catch(() => undefined)
-        .finally(() => this.probes.delete(key));
+        .catch((error) => {
+          if (why === "l'agent n'a pas démarré") why = describe(error) || why;
+        })
+        .finally(() => {
+          this.probes.delete(key);
+          // A probe stopped on purpose (agent removed, server closing) failed at nothing.
+          if (!stop.signal.aborted && this.needsModelProbe(agentId, model)) {
+            this.probeFailures.set(key, { at: Date.now(), why });
+          } else {
+            this.probeFailures.delete(key);
+          }
+        });
       running = { done, stop };
       this.probes.set(key, running);
     }
@@ -467,6 +501,9 @@ export class AgentCatalog {
     const prefix = `${agentId}\0`;
     for (const [key, probe] of this.probes) {
       if (key.startsWith(prefix)) probe.stop.abort();
+    }
+    for (const key of this.probeFailures.keys()) {
+      if (key.startsWith(prefix)) this.probeFailures.delete(key);
     }
     this.discoveryErrors.delete(agentId);
     this.saveCustomAgents(agents.filter((a) => a.id !== agentId));

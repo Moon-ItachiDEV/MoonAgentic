@@ -125,7 +125,7 @@ export function ProjectsPage(props: {
         </section>
       )}
       {others.length > 0 && (
-        <section className="pjg" aria-label={pinned.length ? "Autres projets" : "Projets"}>
+        <section className="pjg" aria-label={pinned.length ? "Autres projets" : undefined}>
           {pinned.length > 0 && <h2>Autres projets</h2>}
           <div className="pjgrid">{others.map(card)}</div>
         </section>

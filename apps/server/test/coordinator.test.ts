@@ -1207,7 +1207,8 @@ describe("a project's coordinator", () => {
       model: "haiku",
       effort: "high",
     });
-    expect(probeFailed.error).toContain("ne sont pas encore connus");
+    expect(probeFailed.error).toContain("n'a pas pu vérifier les niveaux d'effort");
+    expect(probeFailed.error).toContain("model unavailable");
     expect(store.listThreads()).toHaveLength(beforeCount);
 
     // Unobserved opus is probed on demand: UltraMoon picks opus's true highest ("max"), not sonnet's "high".

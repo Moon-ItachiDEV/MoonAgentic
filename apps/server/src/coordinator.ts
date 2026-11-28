@@ -130,7 +130,9 @@ function planInput(raw: unknown, plain: boolean): { content: string; status: Pla
   return raw.map((step, i) => {
     const title = plain ? step : isRecord(step) ? (step.title ?? step.content) : undefined;
     const status = plain ? "pending" : isRecord(step) ? step.status : undefined;
-    if (typeof title !== "string" || !title.trim() || title.length > PLAN_STEP_MAX)
+    // A step reads as it is written: no character reorders or hides it.
+    const words = typeof title === "string" ? plainLabel(title) : "";
+    if (!words || words.length > PLAN_STEP_MAX)
       throw new Error(
         `L'étape ${i + 1} doit avoir un titre d'au plus ${PLAN_STEP_MAX} caractères.`,
       );
@@ -138,7 +140,7 @@ function planInput(raw: unknown, plain: boolean): { content: string; status: Pla
       throw new Error(
         `L'état de l'étape ${i + 1} doit être l'un de : ${PLAN_STATUSES.join(", ")}.`,
       );
-    return { content: title.trim().replace(/\s+/g, " "), status: status as PlanStatus };
+    return { content: words, status: status as PlanStatus };
   });
 }
 const BRIDGE = fileURLToPath(new URL("./coordinator-bridge.ts", import.meta.url));
@@ -563,9 +565,14 @@ export class Coordinators {
         `${agent.name} ne propose pas de choix de modèle. Dis-le à l'utilisateur sans ouvrir le fil.`,
       );
     }
+    // The exact id, then the name as written, then only what accents tell apart.
+    const lower = asked.toLowerCase();
     const target = fold(asked);
     const found =
       agent.models.find((m) => m.id === asked) ??
+      agent.models.find(
+        (m) => m.id.toLowerCase() === lower || m.name.trim().toLowerCase() === lower,
+      ) ??
       agent.models.find((m) => fold(m.id) === target || fold(m.name.trim()) === target);
     if (!found) {
       throw new Error(
@@ -615,9 +622,11 @@ export class Coordinators {
       }
     }
     if (sameEffort) return { already_open: true, opened };
-    const currentLabel = opened.effort
-      ? `tourne sur l'effort « ${opened.effort} »`
-      : "n'a pas d'effort fixé";
+    const currentLabel = !opened.effort
+      ? "n'a pas d'effort fixé"
+      : opened.effort_applied
+        ? `tourne sur l'effort « ${opened.effort} »`
+        : `est réglé sur l'effort « ${opened.effort} », que son agent n'a pas encore confirmé`;
     return {
       already_open: true,
       opened,
@@ -830,10 +839,9 @@ export class Coordinators {
                   ? {
                       // Never an orchestrator to hand work to: a thread does the work.
                       models: workers(a.models).map((m) => {
+                        // The rule of `needsModelProbe`: what open_thread would verify first.
                         const observed =
-                          !a.modelSettings ||
-                          Object.hasOwn(a.modelSettings, m.id) ||
-                          a.models!.length <= 1;
+                          a.models!.length <= 1 || Object.hasOwn(a.modelSettings ?? {}, m.id);
                         const efforts = observed ? levels(m.id) : undefined;
                         return {
                           id: m.id,
@@ -1071,42 +1079,7 @@ export class Coordinators {
           throw new Error(
             `Tu as déjà ouvert ${opened} fils pour ce message : demande à l'utilisateur avant d'en ouvrir d'autres.`,
           );
-        // A pull request opened elsewhere: the thread works on its branch. One already on it
-        // is given back, for message_thread.
-        let prRef: string | undefined;
-        if (typeof input.pull_request === "number") {
-          if (
-            !Number.isInteger(input.pull_request) ||
-            input.pull_request < 1 ||
-            input.pull_request > 999_999_999
-          ) {
-            throw new Error(
-              "« pull_request » doit être un numéro de PR valide, son adresse ou sa branche.",
-            );
-          }
-          prRef = String(input.pull_request);
-        } else {
-          prRef = str("pull_request", 300);
-        }
-        let pullRequest: PullRequestInfo | undefined;
         let activeCoordinator = coordinator;
-        if (prRef) {
-          pullRequest = await this.host.pullRequestToTakeOver(scope.projectId, prRef);
-          // Re-check turn state, coordinator status, and deduplication after awaiting GitHub:
-          // the turn may have been cancelled or a parallel open_thread call may have finished.
-          if (signal?.aborted || !sameTurn()) {
-            throw new Error("Le coordinateur n'agit que pendant qu'il répond à l'utilisateur.");
-          }
-          this.stillCoordinator(activeCoordinator.id);
-          activeCoordinator = this.store.getThread(activeCoordinator.id)!;
-          const knownNow = mine().find(
-            (t) => t.openedBy === activeCoordinator.id && t.taskKey === taskKey && !t.archived,
-          );
-          if (knownNow) return this.alreadyOpenResult(knownNow, askedEffort);
-          const on = this.host.threadOnPullRequest(scope.projectId, pullRequest.branch!);
-          const own = on && mine().find((t) => t.id === on.id);
-          if (own) return this.alreadyOpenResult(own, askedEffort);
-        }
         // Asked by name, else where the settings send this kind of work, else where they
         // send any work, else its own agent.
         const routing = this.coordinatorSettings();
@@ -1126,10 +1099,12 @@ export class Coordinators {
         const model = this.workerModel(agentId, picked);
         const defaultModel = this.host.catalog.defaultModel(agentId);
         // The route's settings come with its agent and model, whether the default was named or omitted.
+        // The model the thread really gets counts too: an orchestrator picked (the
+        // coordinator's own, say) gives way to the agent's default, which may be the route's.
+        const onRoute = (m: string | undefined) =>
+          (route?.model ?? defaultModel) === (m ?? defaultModel);
         const routed =
-          route?.settings &&
-          route.agentId === agentId &&
-          (route.model ?? defaultModel) === (picked ?? defaultModel)
+          route?.settings && route.agentId === agentId && (onRoute(picked) || onRoute(model))
             ? route.settings
             : undefined;
         // Probe unobserved per-model settings on demand so multi-model agents never borrow
@@ -1155,17 +1130,20 @@ export class Coordinators {
             (t) => t.openedBy === activeCoordinator.id && t.taskKey === taskKey && !t.archived,
           );
           if (knownAfterProbe) return this.alreadyOpenResult(knownAfterProbe, askedEffort);
-          if (pullRequest?.branch) {
-            const on = this.host.threadOnPullRequest(scope.projectId, pullRequest.branch);
-            const own = on && mine().find((t) => t.id === on.id);
-            if (own) return this.alreadyOpenResult(own, askedEffort);
-          }
         }
         // An effort asked for is the agent's level of that name, or no thread at all.
         // If probing failed to observe this model on a multi-model agent, never fall back to
         // another model's effort choices.
         const stillUnobserved =
           !!effectiveModel && this.host.catalog.needsModelProbe(agentId, effectiveModel);
+        if (askedEffort && stillUnobserved) {
+          const why = this.host.catalog.probeFailure(agentId, effectiveModel!);
+          throw new Error(
+            `MoonAgentic n'a pas pu vérifier les niveaux d'effort de ${this.speakerOf(agentId, model)}${
+              why ? ` (${why})` : ""
+            }. Dis-le à l'utilisateur sans ouvrir le fil : il peut l'ouvrir sans effort précisé.`,
+          );
+        }
         const agentInfo = this.host.catalog.list().find((a) => a.id === agentId);
         const effortKnown =
           !stillUnobserved &&
@@ -1183,7 +1161,7 @@ export class Coordinators {
           );
         const settings = effort ? { ...routed, [effort.setting.id]: effort.choice.id } : routed;
         if (checked) {
-          // Refresh `checked` after any async wait (e.g. pullRequestToTakeOver) and compare
+          // Refresh `checked` after any async wait (e.g. probeModel) and compare
           // effective models (explicit or agent default).
           const liveChecked = this.store.getThread(checked.id) ?? checked;
           const agents = this.host.catalog.list();
@@ -1209,6 +1187,42 @@ export class Coordinators {
             );
           }
         }
+        // Checked last, once nothing else refuses the thread: it asks GitHub.
+        // A pull request opened elsewhere: the thread works on its branch. One already on it
+        // is given back, for message_thread.
+        let prRef: string | undefined;
+        if (typeof input.pull_request === "number") {
+          if (
+            !Number.isInteger(input.pull_request) ||
+            input.pull_request < 1 ||
+            input.pull_request > 999_999_999
+          ) {
+            throw new Error(
+              "« pull_request » doit être un numéro de PR valide, son adresse ou sa branche.",
+            );
+          }
+          prRef = String(input.pull_request);
+        } else {
+          prRef = str("pull_request", 300);
+        }
+        let pullRequest: PullRequestInfo | undefined;
+        if (prRef) {
+          pullRequest = await this.host.pullRequestToTakeOver(scope.projectId, prRef);
+          // Re-check turn state, coordinator status, and deduplication after awaiting GitHub:
+          // the turn may have been cancelled or a parallel open_thread call may have finished.
+          if (signal?.aborted || !sameTurn()) {
+            throw new Error("Le coordinateur n'agit que pendant qu'il répond à l'utilisateur.");
+          }
+          this.stillCoordinator(activeCoordinator.id);
+          activeCoordinator = this.store.getThread(activeCoordinator.id)!;
+          const knownNow = mine().find(
+            (t) => t.openedBy === activeCoordinator.id && t.taskKey === taskKey && !t.archived,
+          );
+          if (knownNow) return this.alreadyOpenResult(knownNow, askedEffort);
+          const on = this.host.threadOnPullRequest(scope.projectId, pullRequest.branch!);
+          const own = on && mine().find((t) => t.id === on.id);
+          if (own) return this.alreadyOpenResult(own, askedEffort);
+        }
         // Re-read the per-turn counter after any async wait so concurrent calls respect the cap.
         const openedNow = this.openedThisTurn.get(activeCoordinator.id) ?? 0;
         if (openedNow >= MAX_OPENED_PER_TURN)
@@ -1227,6 +1241,10 @@ export class Coordinators {
           text: withOrigin(brief, this.askedSince(activeCoordinator.id), kind, !!checked),
           openedBy: activeCoordinator.id,
           taskKey,
+          // Its plan is there before its agent starts: the agent keeps it from then on.
+          ...(steps.length
+            ? { plan: { entries: mergePlan(undefined, steps, Date.now()), from: "tool" as const } }
+            : {}),
           // Past what it may run at once, the thread waits in line, in plain sight.
           held: this.atWork(activeCoordinator.id) >= this.parallel(),
         });
@@ -1256,11 +1274,6 @@ export class Coordinators {
             effort: effort ? effort.choice.id : undefined,
           }),
         );
-        // Its plan is there before its agent starts: the agent keeps it from then on.
-        if (steps.length)
-          this.host.updateThread(id, {
-            plan: { entries: mergePlan(undefined, steps, Date.now()), from: "tool" },
-          });
         this.host.putItem(coordinator.id, {
           id: `opened:${id}`,
           kind: "opened",
