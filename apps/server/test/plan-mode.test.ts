@@ -55,7 +55,144 @@ async function served() {
     await hub.whenIdle(threadId);
     return store.getThread(threadId)!.summary;
   };
-  return { hub, store, projectId, client, say };
+  return { root, hub, store, projectId, client, say };
+}
+
+/**
+ * Minimal ACP agent declaring `mode` solely through `configOptions` (no legacy `modes` field)
+ * and notifying mode changes through `current_mode_update` without a companion
+ * `config_option_update`.
+ */
+function writeConfigModeAgent(dir: string): string {
+  const agent = path.join(dir, "config-mode-agent.mjs");
+  writeFileSync(
+    agent,
+    `import { createInterface } from "node:readline";
+
+let currentMode = "default";
+let pendingPromptId = null;
+let pendingTimer = null;
+
+const send = (msg) => console.log(JSON.stringify({ jsonrpc: "2.0", ...msg }));
+const notify = (update) =>
+  send({ method: "session/update", params: { sessionId: "s1", update } });
+
+const configOptions = () => [
+  {
+    id: "mode",
+    name: "Mode",
+    category: "mode",
+    type: "select",
+    currentValue: currentMode,
+    options: [
+      { value: "default", name: "Default" },
+      { value: "plan", name: "Plan Mode" },
+    ],
+  },
+];
+
+createInterface({ input: process.stdin }).on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (!msg.method) {
+    if (msg.id === 901 && pendingPromptId !== null) {
+      const promptId = pendingPromptId;
+      pendingPromptId = null;
+      const outcome = msg.result?.outcome ?? { outcome: "cancelled" };
+      const approved = outcome.outcome === "selected" && outcome.optionId !== "plan";
+      if (approved) {
+        currentMode = "default";
+        notify({ sessionUpdate: "current_mode_update", currentModeId: "default" });
+      }
+      notify({ sessionUpdate: "tool_call_update", toolCallId: "exit-1", status: "completed" });
+      notify({
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: approved ? "Plan validé." : "Je reste en mode plan." },
+      });
+      send({
+        id: promptId,
+        result: { stopReason: outcome.outcome === "cancelled" ? "cancelled" : "end_turn" },
+      });
+    }
+    return;
+  }
+  if (msg.method === "initialize") {
+    send({
+      id: msg.id,
+      result: {
+        protocolVersion: 1,
+        agentCapabilities: {},
+        agentInfo: { name: "mock-config-mode", version: "0.1.0" },
+      },
+    });
+  } else if (msg.method === "session/new") {
+    send({ id: msg.id, result: { sessionId: "s1", configOptions: configOptions() } });
+  } else if (msg.method === "session/set_config_option") {
+    if (msg.params?.configId === "mode" && typeof msg.params?.value === "string") {
+      currentMode = msg.params.value;
+    }
+    send({ id: msg.id, result: { configOptions: configOptions() } });
+  } else if (msg.method === "session/cancel") {
+    if (pendingTimer) {
+      clearTimeout(pendingTimer);
+      pendingTimer = null;
+    }
+    if (pendingPromptId !== null) {
+      const promptId = pendingPromptId;
+      pendingPromptId = null;
+      send({ id: promptId, result: { stopReason: "cancelled" } });
+    }
+  } else if (msg.method === "session/prompt") {
+    const text = (msg.params?.prompt ?? [])
+      .filter((b) => b.type === "text")
+      .map((b) => b.text)
+      .join("\\n");
+    if (text.includes("CMD_ENTER_PLAN_AND_EXIT")) {
+      pendingPromptId = msg.id;
+      currentMode = "plan";
+      notify({ sessionUpdate: "current_mode_update", currentModeId: "plan" });
+      pendingTimer = setTimeout(() => {
+        pendingTimer = null;
+        if (pendingPromptId === null) return;
+        const toolCall = {
+          toolCallId: "exit-1",
+          title: "Ready to code?",
+          kind: "switch_mode",
+          status: "pending",
+        };
+        notify({ sessionUpdate: "tool_call", ...toolCall });
+        send({
+          id: 901,
+          method: "session/request_permission",
+          params: {
+            sessionId: "s1",
+            toolCall,
+            options: [
+              { optionId: "acceptEdits", name: "Yes, and auto-accept edits", kind: "allow_always" },
+              { optionId: "default", name: "Yes, and manually approve edits", kind: "allow_once" },
+              { optionId: "plan", name: "No, keep planning", kind: "reject_once" },
+            ],
+          },
+        });
+      }, 50);
+    } else if (text.includes("CMD_UNKNOWN_MODE")) {
+      notify({ sessionUpdate: "current_mode_update", currentModeId: "nonexistent" });
+      notify({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "ignored" } });
+      send({ id: msg.id, result: { stopReason: "end_turn" } });
+    } else if (text.includes("CMD_LEAVE_PLAN")) {
+      currentMode = "default";
+      notify({ sessionUpdate: "current_mode_update", currentModeId: "default" });
+      notify({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "left" } });
+      send({ id: msg.id, result: { stopReason: "end_turn" } });
+    } else {
+      notify({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "ok" } });
+      send({ id: msg.id, result: { stopReason: "end_turn" } });
+    }
+  }
+});
+`,
+  );
+  return agent;
 }
 
 describe("plan mode", () => {
@@ -124,5 +261,81 @@ describe("plan mode", () => {
 
     // Out of plan mode, the same request passes on its own in full access, as before.
     expect(await say(threadId, "/plan-pret")).toBe("Plan validé.");
+  }, 30_000);
+
+  it("tracks current_mode_update for configOptions modes and holds ExitPlanMode in full access", async () => {
+    const { root, hub, store, projectId, client } = await served();
+    const agentId = hub.addCustomAgent({
+      name: "ConfigModeAgent",
+      command: process.execPath,
+      args: [writeConfigModeAgent(root)],
+    });
+    const threadId = hub.createThread({
+      projectId,
+      agentId,
+      permissionMode: "full",
+      text: "CMD_HELLO",
+    });
+    await hub.whenIdle(threadId);
+    expect(store.getThread(threadId)!.settings).toMatchObject({ mode: "default" });
+
+    await hub.handle(client, {
+      type: "thread.send",
+      threadId,
+      text: "CMD_ENTER_PLAN_AND_EXIT",
+    });
+    await expect
+      .poll(() => store.getThread(threadId)!.status, { timeout: 10_000 })
+      .not.toBe("running");
+
+    const waiting = store.getThread(threadId)!;
+    const settings = hub.snapshot().agents.find((a) => a.id === agentId)?.settings;
+    expect(waiting.status).toBe("waiting");
+    expect(waiting.settings).toMatchObject({ mode: "plan" });
+    expect(inPlanMode(settings, waiting.settings)).toBe(true);
+    const request = hub.snapshot().requests.find((r) => r.threadId === threadId)!;
+    expect(request).toBeDefined();
+
+    await hub.handle(client, {
+      type: "permission.respond",
+      threadId,
+      itemId: request.itemId,
+      optionId: "default",
+    });
+    await hub.whenIdle(threadId);
+    const done = store.getThread(threadId)!;
+    expect(done.status).toBe("idle");
+    expect(done.summary).toBe("Plan validé.");
+    expect(done.settings).toMatchObject({ mode: "default" });
+  }, 30_000);
+
+  it("ignores unknown mode ids and leaves plan mode on current_mode_update without config_option_update", async () => {
+    const { root, hub, store, projectId, say } = await served();
+    const agentId = hub.addCustomAgent({
+      name: "ConfigModeAgent",
+      command: process.execPath,
+      args: [writeConfigModeAgent(root)],
+    });
+    const threadId = hub.createThread({
+      projectId,
+      agentId,
+      permissionMode: "full",
+      text: "CMD_HELLO",
+    });
+    await hub.whenIdle(threadId);
+    await hub.setSetting(threadId, "mode", "plan");
+    const agentSettings = () => hub.snapshot().agents.find((a) => a.id === agentId)?.settings;
+    expect(store.getThread(threadId)!.settings).toMatchObject({ mode: "plan" });
+    expect(inPlanMode(agentSettings(), store.getThread(threadId)!.settings)).toBe(true);
+
+    // An unknown mode id must not corrupt the current configOption mode.
+    await say(threadId, "CMD_UNKNOWN_MODE");
+    expect(store.getThread(threadId)!.settings).toMatchObject({ mode: "plan" });
+    expect(inPlanMode(agentSettings(), store.getThread(threadId)!.settings)).toBe(true);
+
+    // A valid current_mode_update back to default leaves plan mode without config_option_update.
+    await say(threadId, "CMD_LEAVE_PLAN");
+    expect(store.getThread(threadId)!.settings).toMatchObject({ mode: "default" });
+    expect(inPlanMode(agentSettings(), store.getThread(threadId)!.settings)).toBe(false);
   }, 30_000);
 });
