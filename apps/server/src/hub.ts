@@ -6004,9 +6004,41 @@ export class Hub {
       const model = session.model;
       if (model) {
         // A continued session already runs the model it was left on.
-        const wanted =
-          this.store.getThread(thread.id)?.model ??
-          (session.fresh ? this.catalog.defaultModel(thread.agentId) : undefined);
+        const rawWanted = this.store.getThread(thread.id)?.model || undefined;
+        const coordinatorWorker = Boolean(
+          thread.openedBy && thread.kind !== "coordinator" && session.fresh,
+        );
+        let wanted: string | undefined;
+        let note = "";
+        if (coordinatorWorker) {
+          // Now that the agent's real model list and names are learned, never leave a
+          // coordinator-opened thread on an orchestrator (cold-start opaque id or retired route).
+          const safe = rawWanted
+            ? this.coordinators.workerModel(thread.agentId, rawWanted)
+            : undefined;
+          const safeOffered = !!safe && model.choices.some((c) => c.id === safe);
+          if (rawWanted && safeOffered) {
+            wanted = safe;
+            if (safe !== rawWanted) note = ` (orchestrateur remplacé par ${safe})`;
+          } else {
+            const fallback = this.catalog.defaultModel(thread.agentId) || undefined;
+            const fallbackOffered = !!fallback && model.choices.some((c) => c.id === fallback);
+            wanted = fallbackOffered ? fallback : undefined;
+            if (rawWanted) {
+              const absent = !model.choices.some((c) => c.id === rawWanted);
+              note = absent
+                ? wanted
+                  ? ` (absent de ses modèles, remplacé par ${wanted})`
+                  : " (absent de ses modèles)"
+                : wanted && wanted !== rawWanted
+                  ? ` (orchestrateur remplacé par ${wanted})`
+                  : "";
+            }
+          }
+        } else {
+          wanted =
+            rawWanted ?? (session.fresh ? this.catalog.defaultModel(thread.agentId) : undefined);
+        }
         const offered = !!wanted && model.choices.some((c) => c.id === wanted);
         if (wanted && wanted !== model.current && offered) {
           await session.setModel(wanted);
@@ -6014,10 +6046,10 @@ export class Hub {
         }
         this.updateThread(thread.id, { model: session.model?.current ?? model.current });
         // A thread a coordinator opened: the model its agent really started on, for the log.
-        if (thread.openedBy && session.fresh) {
+        if (coordinatorWorker) {
           console.log(
             `[coordinateur] fil ${thread.id} démarré · ${thread.agentId} était sur ${model.current}` +
-              ` · voulu ${wanted ?? "aucun"}${wanted && !offered ? " (absent de ses modèles)" : ""}` +
+              ` · voulu ${rawWanted ?? wanted ?? "aucun"}${note}` +
               ` · tourne sur ${session.model?.current ?? model.current}`,
           );
         }
