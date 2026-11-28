@@ -238,10 +238,11 @@ describe("commands that install skills", () => {
       command: "npx impeccable install",
       dir: "/p",
       npm: { name: "impeccable", version: "4.11.1" },
+      check: { kind: "known" },
     });
     expect(shellFor("echo a", "win32", "C:\\cmd.exe")).toEqual({
       file: "C:\\cmd.exe",
-      args: ["/d", "/s", "/c", '"echo a"'],
+      args: ["/d", "/v:off", "/s", "/c", '"echo a"'],
       verbatim: true,
     });
   });
@@ -271,9 +272,15 @@ describe("commands that install skills", () => {
         if (part.output?.includes("Ok to proceed?")) runs.input("r1", "y");
         if (part.ended) resolve(part.ended);
       });
-      runs.start("r1", command, place, (names) => {
-        added = names;
-      });
+      runs.start(
+        "r1",
+        command,
+        place,
+        (names) => {
+          added = names;
+        },
+        { confirmed: true },
+      );
     });
     expect(await ended).toEqual({
       code: 0,
@@ -304,6 +311,7 @@ describe("commands that install skills", () => {
         ]),
         place,
         () => {},
+        { confirmed: true },
       );
       // An answer alone leaves it waiting; the end of the input lets it go on. Enter alone
       // (an empty answer) is sent too, for a question's default.
@@ -323,7 +331,9 @@ describe("commands that install skills", () => {
     const started = Date.now();
     const ended = new Promise<SkillRunEnd>((resolve) => {
       const runs = new SkillRuns((_id, part) => part.ended && resolve(part.ended));
-      runs.start("r2", node(["setTimeout(() => {}, 30_000);"]), place, () => {});
+      runs.start("r2", node(["setTimeout(() => {}, 30_000);"]), place, () => {}, {
+        confirmed: true,
+      });
       setTimeout(() => runs.stop("r2"), 100);
     });
     expect((await ended).added).toEqual([]);
