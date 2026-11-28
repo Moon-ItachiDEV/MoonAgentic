@@ -961,3 +961,171 @@ html:not([data-dev="desk"]) .scr.roomy .mtop .gb.tok:active {
   background: var(--ink);
   color: var(--on-ink);
 }
+
+/* Barre latérale : « Projets », et son « + » qui crée un projet, visible au survol */
+.nip {
+  position: relative;
+  display: grid;
+}
+.nip .niadd {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  translate: 0 -50%;
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  display: grid;
+  place-items: center;
+  color: var(--fg2);
+  opacity: 0;
+  transition: opacity 160ms var(--out);
+}
+.nip:hover .niadd,
+.nip:focus-within .niadd {
+  opacity: 1;
+}
+@media (hover: hover) {
+  .nip .niadd:hover {
+    background: var(--sunken);
+  }
+}
+@media (hover: none) {
+  .nip .niadd {
+    opacity: 1;
+  }
+}
+html[data-dev="desk"] .scr.wide .nip .niadd {
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+}
+
+/* Page « Projets » */
+.pjv {
+  gap: 22px;
+}
+.pjbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+.pjs {
+  flex: 1;
+  min-width: 0;
+  height: 40px;
+  padding: 0 14px;
+  border-radius: 20px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--faint);
+  background: var(--group);
+  box-shadow: 0 0 0 0.5px var(--glass-ring);
+}
+.pjs input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: none;
+  font: inherit;
+  font-size: 15px;
+  color: var(--fg);
+}
+.pjs input::-webkit-search-cancel-button {
+  display: none;
+}
+.pjsort {
+  flex: none;
+  width: 40px;
+  height: 40px;
+  border-radius: 20px;
+  display: grid;
+  place-items: center;
+  color: var(--fg2);
+}
+.pjsort[aria-expanded="true"] {
+  background: var(--hover);
+}
+@media (hover: hover) {
+  .pjsort:hover {
+    background: var(--hover);
+  }
+}
+.pjnew {
+  flex: none;
+  height: 40px;
+  padding: 0 16px;
+  border-radius: 20px;
+  font-size: 15px;
+  font-weight: 500;
+  color: var(--on-ink);
+  background: var(--ink);
+}
+.pjg {
+  display: grid;
+  gap: 10px;
+  flex: none;
+}
+.pjg h2 {
+  margin: 0 4px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--muted);
+}
+.pjgrid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 8px;
+}
+.scr.roomy .pjgrid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.pjc {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 62px;
+  padding: 10px 14px;
+  border-radius: 16px;
+  text-align: left;
+  background: var(--group);
+  box-shadow: 0 0 0 0.5px var(--glass-ring);
+  transition: background-color 160ms var(--out);
+}
+@media (hover: hover) {
+  .pjc:hover {
+    background: var(--hover);
+  }
+}
+.pjc .pjt {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+}
+.pjc b {
+  font-size: 15px;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pjc small {
+  font-size: 13px;
+  color: var(--muted);
+}
+.pjc.arch b,
+.pjc.arch .pj-fold,
+.pjc.arch .pj-ico {
+  opacity: 0.55;
+}
+.pjc .lk {
+  color: var(--faint);
+  display: grid;
+}
+.scr.wide[data-s="projects"] .view {
+  padding-inline: max(28px, calc(50% - 400px));
+}

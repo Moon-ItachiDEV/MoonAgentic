@@ -270,6 +270,10 @@ export const ICONS = {
     "0 0 24 24",
     '<path d="M12 10.5V17M12 7v.01" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>',
   ],
+  sort: [
+    "0 0 24 24",
+    '<path d="M7.5 4v16M4 7.5 7.5 4 11 7.5M16.5 20V4M13 16.5l3.5 3.5 3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>',
+  ],
 } as const satisfies Record<string, readonly [viewBox: string, body: string]>;
 
 export type IconName = keyof typeof ICONS;

@@ -1,10 +1,11 @@
-import type { Team, Thread } from "@moonagentic/protocol";
+import type { Schedule, Team, Thread } from "@moonagentic/protocol";
 import { describe, expect, it } from "vitest";
 import {
   checksLabel,
   groupThreads,
   shortAgo,
   threadLine,
+  schedulesWaiting,
   waitingCount,
   pinnedFirst,
 } from "./project-threads.ts";
@@ -178,5 +179,52 @@ describe("small labels", () => {
       { id: "d", pinned: true },
     ];
     expect(pinnedFirst(projects).map((p) => p.id)).toEqual(["b", "d", "a", "c"]);
+  });
+});
+
+describe("what waits on the user, beside the menu's lines", () => {
+  const schedule = (id: string, patch: Partial<Schedule> = {}): Schedule => ({
+    id,
+    projectId: "p",
+    title: id,
+    text: "t",
+    agentId: "demo",
+    permissionMode: "supervised",
+    repeat: "daily",
+    nextAt: 1,
+    enabled: true,
+    runs: 1,
+    createdAt: 1,
+    ...patch,
+  });
+
+  it("counts the project's coordinator when it asks something", () => {
+    const threads = [
+      thread("asks", { status: "waiting" }),
+      thread("coord", { kind: "coordinator", status: "waiting" }),
+      thread("other-coord", { kind: "coordinator", status: "waiting", projectId: "q" }),
+      thread("quiet-coord", { kind: "coordinator", status: "idle" }),
+    ];
+    expect(waitingCount(threads, "p")).toBe(2);
+  });
+
+  it("counts the planned tasks whose last run waits, failed or did not start", () => {
+    const threads = [
+      thread("asks", { status: "waiting" }),
+      thread("done", { status: "idle" }),
+      thread("lead"),
+      thread("coder", { parentId: "lead", status: "waiting" }),
+      thread("resolved", { status: "waiting", archived: true }),
+    ];
+    const schedules = [
+      schedule("a", { lastThreadId: "asks" }),
+      schedule("b", { lastThreadId: "done" }),
+      schedule("c", { lastThreadId: "lead" }),
+      schedule("d", { lastThreadId: "resolved" }),
+      schedule("e", { lastError: "Agent introuvable." }),
+      schedule("f", { lastThreadId: "gone" }),
+      schedule("g"),
+    ];
+    expect(schedulesWaiting(schedules, threads)).toBe(3);
   });
 });

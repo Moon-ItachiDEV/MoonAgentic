@@ -128,12 +128,12 @@ describe("planner", () => {
       .poll(() => card.locator(".pcw").textContent(), { timeout: 15_000 })
       .toBe("Agent de démo · attend ton accord");
     expect(await column(page, "En cours")).toEqual(["Dire bonjour au projet"]);
-    await pages(page)
-      .getByRole("button", { name: /^À traiter/ })
-      .click();
-    const requests = page.getByRole("region", { name: "À traiter" });
-    await requests.getByRole("button", { name: "Autoriser cette fois" }).click();
-    await requests.getByText("Rien ne t'attend").waitFor();
+    // Answered in its thread, from the card above the composer.
+    await card.click();
+    await detail.getByRole("button", { name: "Ouvrir le fil" }).click();
+    const decision = page.locator(".dc");
+    await decision.getByRole("button", { name: "Autoriser cette fois" }).click();
+    await expect.poll(() => decision.count()).toBe(0);
     await pages(page).getByRole("button", { name: "Planner", exact: true }).click();
 
     // Its agent done, the work is to check: the card went there by itself.

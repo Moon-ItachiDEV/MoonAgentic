@@ -6985,7 +6985,7 @@ export class Hub {
 
   /**
    * Asks the user once before a supervised coordinator launches a saved full-access team.
-   * Reuses the same permission card and « À traiter » queue as agent permissions.
+   * Reuses the same permission card and list of requests as agent permissions.
    */
   private confirmTeamPermission(
     coordinatorId: string,
@@ -7247,7 +7247,7 @@ export class Hub {
   /**
    * Asks the user before a thread outside full access writes the project's shared memory:
    * every later session of the project starts with what is written there. Same card and
-   * « À traiter » queue as an agent's own requests.
+   * list of requests as an agent's own.
    */
   private confirmMemoryWrite(
     threadId: string,
@@ -7275,7 +7275,7 @@ export class Hub {
 
   /**
    * Asks the user to allow what one of MoonAgentic's own tools is about to do, with the same
-   * card and « À traiter » queue as an agent's own requests. False when refused or cancelled.
+   * card and list of requests as an agent's own. False when refused or cancelled.
    */
   private confirmWithUser(threadId: string, title: string, signal?: AbortSignal): Promise<boolean> {
     if (signal?.aborted) return Promise.resolve(false);
