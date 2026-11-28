@@ -10,7 +10,7 @@ import {
 } from "@moonagentic/protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Agents } from "../src/agents.ts";
-import { type Client, Hub, leadOf, summaryOf } from "../src/hub.ts";
+import { type Client, Hub, leadOf, resultLead, summaryOf } from "../src/hub.ts";
 import { openPullRequestWith } from "../src/git.ts";
 import {
   apiPullRequests,
@@ -650,6 +650,15 @@ describe("a thread's summary", () => {
     expect(leadOf("- La PR 249 est ouverte.\n- Sa CI tourne.", 2, 400)).toBe(
       "La PR 249 est ouverte.",
     );
+  });
+
+  it("still tells a result whose answer is only a table, code or titles", () => {
+    const table = "| Problème | Gravité |\n|---|---|\n| /lock | Critique |";
+    expect(leadOf(table, 2, 400)).toBe("");
+    expect(resultLead(table)).toBe("Terminé : tout est dans le rapport.");
+    expect(resultLead("```ts\ncode\n```")).toBe("Terminé : tout est dans le rapport.");
+    expect(resultLead("La PR est verte.")).toBe("La PR est verte.");
+    expect(resultLead("  ")).toBe("");
   });
 });
 

@@ -506,6 +506,16 @@ export function leadOf(reply: string, sentences = 2, limit = SUMMARY_LIMIT): str
   return summaryOf(parts.slice(0, sentences).join(" "), limit);
 }
 
+/**
+ * What a finished thread's result says first: its first sentences, or, when its answer is
+ * only a table, code or titles, that the report holds it all, so the result is still told.
+ */
+export function resultLead(reply: string): string {
+  return (
+    leadOf(reply, 2, RESULT_LIMIT) || (reply.trim() ? "Terminé : tout est dans le rapport." : "")
+  );
+}
+
 const settingValues = (settings: AgentSetting[]) =>
   settings.length ? Object.fromEntries(settings.map((s) => [s.id, s.current])) : undefined;
 
@@ -3757,7 +3767,7 @@ export class Hub {
     if (asked?.kind !== "user" || asked.from !== "coordinator") return;
     // Its conclusion: what it said last, after its tools, not how it set out.
     const last = turn.findLast((i) => i.kind === "agent" || i.kind === "user");
-    const summary = last?.kind === "agent" ? leadOf(last.text, 2, RESULT_LIMIT) : "";
+    const summary = last?.kind === "agent" ? resultLead(last.text) : "";
     if (!summary) return;
     const changed = await this.review(threadId).catch(() => undefined);
     // Meanwhile the thread may have started again, or gone with its coordinator, or its
