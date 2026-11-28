@@ -1645,22 +1645,22 @@ describe("composer", () => {
       .poll(() => page.getByRole("button", { name: "Arrêter", exact: true }).count())
       .toBe(0);
 
-    // A thread of a project is renamed from its line too: a right click in the sidebar.
-    await side
-      .getByRole("button", { name: /^Une question à déplacer/ })
-      .first()
-      .click({ button: "right" });
+    // On its own branch now, it is listed on the project's page, no longer in the sidebar.
+    expect(await side.getByRole("button", { name: /^Une question à déplacer/ }).count()).toBe(0);
+    // A thread of a project is renamed from its line too: a right click on the project's page.
+    await side.getByRole("button", { name: /^destination/ }).click();
+    await page.waitForURL(/\/p\//);
+    const line = page.locator(".trow", { hasText: "Une question à déplacer" });
+    await line.click({ button: "right" });
     await page.getByRole("menuitem", { name: "Renommer" }).click();
     const name = page.getByRole("textbox", { name: "Nom du fil" });
     await name.fill("Question du projet");
     await shot(page, "c25-renommer-fil");
-    // Leaving the field saves it too.
+    // Renamed in the thread it opens; leaving the field saves it too.
     await name.press("Tab");
-    await side
-      .getByRole("button", { name: /^Question du projet/ })
-      .first()
-      .waitFor();
     await page.locator(".phb .pht", { hasText: "Question du projet" }).waitFor();
+    await side.getByRole("button", { name: /^destination/ }).click();
+    await page.locator(".trow", { hasText: "Question du projet" }).waitFor();
     await page.close();
   });
 });

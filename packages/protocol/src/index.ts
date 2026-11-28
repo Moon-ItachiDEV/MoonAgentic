@@ -217,6 +217,8 @@ export interface SkillRunEnd {
   /** Other files it changed among those agents read (settings, hooks…), relative to `dir`. */
   changed: string[];
   error?: string;
+  /** Stopped from the app (« Arrêter »): its exit code says nothing then. */
+  stopped?: boolean;
 }
 
 /** A `/` command written for the project, in `.moonagentic/commands/<name>.md`. */
@@ -256,6 +258,25 @@ export function agentSettingsFor(
     return agent.modelSettings[model]!;
   }
   return agent.settings ?? [];
+}
+
+/** A mode that plans before acting: Claude's « plan », Codex's « Plan »… */
+export const isPlanChoice = (choice: ModelChoice) =>
+  /plan/i.test(choice.id) || /plan/i.test(choice.name);
+
+/**
+ * Whether a thread's agent is in its plan mode now (`/plan`): its own value of the mode
+ * setting, or the agent's when the thread has none yet.
+ */
+export function inPlanMode(
+  settings: AgentSetting[] | undefined,
+  values: Record<string, string> | undefined,
+): boolean {
+  const mode = settings?.find((s) => s.kind === "mode");
+  if (!mode) return false;
+  const current = values?.[mode.id] ?? mode.current;
+  const choice = mode.choices.find((c) => c.id === current);
+  return !!choice && isPlanChoice(choice);
 }
 
 /** How much of the agent's context window the conversation fills, as the agent reports it. */
@@ -734,6 +755,11 @@ export interface Thread {
   model?: string;
   /** The value of each of the agent's other settings, by setting id. */
   settings?: Record<string, string>;
+  /**
+   * True once a running session confirmed the thread's current `settings`; false when they
+   * were set before the agent started, changed while offline, or omitted on session resume.
+   */
+  settingsApplied?: boolean;
   /** Hidden when the agent does not report it. */
   usage?: ContextUsage;
   /** True when the agent offers a /compact command to shrink its context. */
@@ -1105,8 +1131,10 @@ export type Item =
       kind: "result";
       threadId: string;
       title: string;
-      /** The start of the thread's last answer. */
+      /** The start of the thread's last answer: its first sentences, without Markdown. */
       summary: string;
+      /** The thread's last answer whole, in Markdown, when it says more than `summary`. */
+      report?: string;
       /** The files changed on its branch, the first of them. */
       files: string[];
       /** How many more it changed. */
@@ -2559,7 +2587,13 @@ export const ClientMessage = z.discriminatedUnion("type", [
     projectId: id.optional(),
   }),
   /** Types a line into a running command, for a question it asks. */
-  z.object({ type: z.literal("skills.runInput"), runId: id, text: z.string().max(2000) }),
+  z.object({
+    type: z.literal("skills.runInput"),
+    runId: id,
+    text: z.string().max(2000),
+    /** Closes the command's input after the answer: it goes on with its defaults. */
+    end: z.boolean().optional(),
+  }),
   /** Stops a running command. */
   z.object({ type: z.literal("skills.runStop"), runId: id }),
   /** Puts the project on hold, or lets it go on; see {@link Project.paused}. */

@@ -57,6 +57,7 @@ export function threadMarkdown(thread: Thread, items: Item[], agents: AgentInfo[
         return;
       case "result":
         lines.push(`> Résultat de « ${item.title} » : ${item.summary}`, "");
+        if (item.report) lines.push(item.report, "");
         return;
       case "thought":
       case "permission":

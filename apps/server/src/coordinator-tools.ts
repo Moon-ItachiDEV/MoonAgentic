@@ -265,7 +265,10 @@ export const READONLY_THREAD_TOOLS: CoordinatorTool[] = [
 export const DISCUSSION_TOOLS: CoordinatorTool[] = [PUBLISH_ARTIFACT_TOOL];
 
 /** Read-only MoonAgentic tool names that never mutate project state. */
-export const READ_ONLY_TOOL_NAMES = new Set(PROJECT_READ_TOOLS.map((t) => t.name));
+export const READ_ONLY_TOOL_NAMES = new Set([
+  ...PROJECT_READ_TOOLS.map((t) => t.name),
+  "list_agents",
+]);
 
 export const COORDINATOR_TOOLS: CoordinatorTool[] = [
   ...PROJECT_READ_TOOLS,
@@ -322,6 +325,11 @@ export const COORDINATOR_TOOLS: CoordinatorTool[] = [
           type: "string",
           description:
             "Niveau d'effort (raisonnement) précis, seulement si l'utilisateur l'a demandé : le nom d'un niveau de ce modèle dans list_agents (par exemple high, xhigh, UltraMoon pour le plus haut). Un niveau que le modèle n'a pas est refusé, jamais remplacé.",
+        },
+        verifies: {
+          type: "string",
+          description:
+            "Pour un audit prouvé : l'id du fil (list_threads) dont ce fil vérifie les constats. Le fil doit tourner sur un modèle d'une autre famille que celui-là (Claude pour vérifier Gemini, et inversement), sinon il est refusé. Il écrit un test par constat et rend CONFIRMÉ, RÉFUTÉ ou NON PROUVÉ.",
         },
         pull_request: {
           type: "string",

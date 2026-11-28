@@ -820,4 +820,100 @@ describe("pull request takeover, after the review's medium points (M1–M6)", ()
       "Une discussion hors projet ne peut pas reprendre une PR",
     );
   });
+
+  it("syncs a non-local PR base branch even on a single-branch clone", async () => {
+    const { hub, repo, other, github, onPr, workspace } = await setup();
+    // Simulate a `--single-branch` clone whose fetch refspec only tracks `main`.
+    git(repo, "config", "remote.origin.fetch", "+refs/heads/main:refs/remotes/origin/main");
+    git(other, "push", "-q", "origin", "main:refs/heads/release/v2");
+    git(other, "checkout", "-q", "-b", "release/v2", "origin/main");
+    writeFileSync(path.join(other, "release.txt"), "v1\n");
+    git(other, "add", "-A");
+    git(other, "commit", "-q", "-m", "Release 1");
+    git(other, "push", "-q", "origin", "release/v2");
+    github.pr = { ...github.pr, base: "release/v2" };
+
+    const threadId = await onPr();
+    // Another commit lands on `release/v2` after takeover: `syncTarget` must update
+    // `refs/remotes/origin/release/v2` explicitly despite the single-branch refspec.
+    writeFileSync(path.join(other, "release.txt"), "v2\n");
+    git(other, "commit", "-q", "-am", "Release 2");
+    git(other, "push", "-q", "origin", "release/v2");
+
+    const forecast = await hub.forecast(threadId);
+    expect(forecast).toMatchObject({ target: "origin/release/v2", behind: 2, conflicts: [] });
+    await hub.syncWithBase(threadId);
+    expect(git(workspace(threadId).path, "log", "-1", "--format=%s", "HEAD^2")).toBe("Release 2");
+  });
+
+  it("prevents concurrent unarchive and createThread races on the same PR branch", async () => {
+    const { hub, store, projectId, onPr } = await setup();
+    const first = await onPr();
+    await hub.setArchived(first, true);
+    const second = await onPr();
+    await hub.setArchived(second, true);
+
+    // Concurrent unarchives of two archived threads on PR #243: only one succeeds.
+    const [r1, r2] = await Promise.allSettled([
+      hub.setArchived(first, false),
+      hub.setArchived(second, false),
+    ]);
+    expect(r1.status).toBe("fulfilled");
+    expect(r2.status).toBe("rejected");
+    if (r2.status === "rejected") {
+      expect(String(r2.reason)).toContain("travaille déjà sur la branche de la PR #243");
+    }
+    expect(store.getThread(first)!.archived).toBeUndefined();
+    expect(store.getThread(second)!.archived).toBe(true);
+
+    // Creating a new thread on PR #243 while an archived thread is mid-unarchive is also refused.
+    await hub.setArchived(first, true);
+    const pr = await hub.pullRequestToTakeOver(projectId, "243");
+    const restoring = hub.setArchived(first, false);
+    expect(() =>
+      hub.createThread({
+        projectId,
+        agentId: "demo",
+        permissionMode: "full",
+        isolated: true,
+        text: "Conflit",
+        pullRequest: pr,
+      }),
+    ).toThrow("travaille déjà sur la branche de la PR #243");
+    await restoring;
+    expect(store.getThread(first)!.archived).toBeUndefined();
+
+    // M3: An archived thread that originated a branch (no workspace.pullRequest) cannot unarchive
+    // if another active thread (even held in queue) has taken over a PR on that same branch.
+    const originated = hub.createThread({
+      projectId,
+      agentId: "demo",
+      permissionMode: "full",
+      isolated: true,
+      text: "/consignes",
+    });
+    await hub.whenIdle(originated);
+    const origBranch = store.getThread(originated)!.workspace!.branch;
+    await hub.setArchived(originated, true);
+    const origPr: PullRequestInfo = {
+      ...pr,
+      number: 500,
+      url: "https://github.com/moon/demo/pull/500",
+      branch: origBranch,
+    };
+    const takeoverHeld = hub.createThread({
+      projectId,
+      agentId: "demo",
+      permissionMode: "full",
+      isolated: true,
+      text: "Reprise en file",
+      held: true,
+      pullRequest: origPr,
+    });
+    expect(store.getThread(takeoverHeld)!.held).toBeTruthy();
+    await expect(hub.setArchived(originated, false)).rejects.toThrow(
+      "travaille déjà sur la branche de la PR #500",
+    );
+    expect(store.getThread(originated)!.archived).toBe(true);
+  });
 });

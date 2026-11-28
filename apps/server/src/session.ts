@@ -233,6 +233,21 @@ function settingsOf(state: SessionState): AgentSetting[] {
   ];
 }
 
+/**
+ * Applies a `current_mode_update` notification to both legacy `modes` and any `mode` config
+ * option whose choices include `modeId`, so agents that declare modes via `configOptions`
+ * stay in sync even when they notify mode changes through `current_mode_update` alone.
+ */
+function applyCurrentMode(state: SessionState, modeId: string): void {
+  if (state.modes) state.modes = { ...state.modes, currentModeId: modeId };
+  if (!state.options.length) return;
+  state.options = state.options.map((o) => {
+    if (!isConfigOption(o) || settingKind(o) !== "mode" || o.type !== "select") return o;
+    const flat = o.options.flatMap((c) => ("group" in c ? c.options : [c]));
+    return flat.some((c) => c.value === modeId) ? { ...o, currentValue: modeId } : o;
+  });
+}
+
 /** An agent that does not answer a change of model or setting within this is given up on. */
 export class SettingTimeout extends Error {
   constructor() {
@@ -664,7 +679,7 @@ export class AgentSession {
       if (update.sessionUpdate === "config_option_update") {
         state.options = update.configOptions;
       } else if (update.sessionUpdate === "current_mode_update") {
-        if (state.modes) state.modes = { ...state.modes, currentModeId: update.currentModeId };
+        applyCurrentMode(state, update.currentModeId);
       } else {
         if (!replaying && PROGRESS_UPDATES.has(update.sessionUpdate)) watchdog.progress();
         // A replay repeats old messages, which the timeline already holds, but its commands

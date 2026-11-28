@@ -74,6 +74,8 @@ export const agentCommands = (update: acp.AvailableCommandsUpdate): AgentCommand
  */
 export class AgentCatalog {
   private readonly discoveries = new Map<string, { done: Promise<void>; stop: AbortController }>();
+  /** In-flight per-model settings probes, deduplicated by `${agentId}\0${model}`. */
+  private readonly probes = new Map<string, { done: Promise<void>; stop: AbortController }>();
   /** Why listing an agent's models failed, until a retry succeeds. */
   private readonly discoveryErrors = new Map<string, string>();
 
@@ -177,6 +179,8 @@ export class AgentCatalog {
     model: ModelOption | undefined,
     settings: AgentSetting[],
     fresh: boolean,
+    authoritative = fresh,
+    modelOnly = false,
   ): void {
     const before = this.store.getAgentModels(agentId);
     if (!fresh && !model && (!before || !settings.length)) return;
@@ -209,19 +213,27 @@ export class AgentCatalog {
         if (validModelIds.has(id)) nextModelSettings[id] = list;
       }
     }
-    if (activeModel && !(keep && !settings.length)) {
+    if (activeModel && (authoritative || !(keep && !settings.length))) {
       const prevForModel = Object.hasOwn(nextModelSettings, activeModel)
         ? nextModelSettings[activeModel]
         : undefined;
-      nextModelSettings[activeModel] = fresh
-        ? settings
-        : mergeDefaults(settings, prevForModel, before?.settings);
+      // First authoritative observation of a model keeps its own defaults rather than borrowing
+      // another model's defaults from `before.settings`.
+      nextModelSettings[activeModel] =
+        fresh || (authoritative && !prevForModel)
+          ? settings
+          : mergeDefaults(settings, prevForModel, before?.settings);
     }
 
     let nextSettings: AgentSetting[];
     if (keep && !settings.length) {
       // A continued session that leaves its settings out does not take them away.
       nextSettings = before.settings ?? [];
+    } else if (modelOnly && keep && before.settings?.length) {
+      // A background per-model probe must not overwrite the agent's general fallback settings
+      // with another model's choices; only append unseen setting ids.
+      const extra = settings.filter((s) => !before.settings!.some((b) => b.id === s.id));
+      nextSettings = extra.length ? [...before.settings, ...extra] : before.settings;
     } else {
       const normalized = keep ? mergeDefaults(settings, before.settings) : settings;
       // Switching to a model without reasoning effort does not wipe effort from models that have it.
@@ -328,7 +340,7 @@ export class AgentCatalog {
             ) {
               try {
                 await session.setModel(wanted);
-                this.learn(agentId, session.model, session.settings, false);
+                this.learn(agentId, session.model, session.settings, false, true);
               } catch {
                 // Switching during discovery is best effort; keep what the initial model reported.
               }
@@ -346,6 +358,90 @@ export class AgentCatalog {
       .finally(() => this.discoveries.delete(agentId));
     this.discoveries.set(agentId, { done, stop });
     return done;
+  }
+
+  /** Whether `model` belongs to a multi-model agent whose per-model settings are not yet cached. */
+  needsModelProbe(agentId: string, model: string): boolean {
+    const known = this.store.getAgentModels(agentId);
+    if (!known || known.models.length <= 1) return false;
+    if (!known.models.some((m) => m.id === model)) return false;
+    return !Object.hasOwn(known.modelSettings ?? {}, model);
+  }
+
+  /**
+   * Starts `agentId` briefly to switch to `model` and cache its real per-model settings before
+   * opening a thread with an explicit effort level. Deduplicated per `(agentId, model)` and
+   * best-effort: failures leave existing cached settings untouched.
+   */
+  probeModel(agentId: string, model: string, cwd?: string, signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted || !this.needsModelProbe(agentId, model)) return Promise.resolve();
+    const key = `${agentId}\0${model}`;
+    let running = this.probes.get(key);
+    if (!running) {
+      let launch;
+      try {
+        launch = this.agents.launch(agentId);
+      } catch {
+        return Promise.resolve();
+      }
+      const stop = new AbortController();
+      const done = AgentSession.start({
+        launch,
+        cwd: cwd ?? this.homeDir,
+        previousSessionId: null,
+        signal: AbortSignal.any([stop.signal, AbortSignal.timeout(DISCOVERY_TIMEOUT_MS)]),
+        handlers: {
+          onUpdate: () => undefined,
+          requestPermission: async () => ({ outcome: { outcome: "cancelled" } }),
+          onExit: () => undefined,
+        },
+      })
+        .then(async (session) => {
+          const onStop = () => void session.close().catch(() => undefined);
+          stop.signal.addEventListener("abort", onStop, { once: true });
+          try {
+            if (stop.signal.aborted) return;
+            this.learn(agentId, session.model, session.settings, false, true, true);
+            if (
+              !stop.signal.aborted &&
+              session.model &&
+              session.model.current !== model &&
+              session.model.choices.some((c) => c.id === model)
+            ) {
+              try {
+                await session.setModel(model);
+                if (!stop.signal.aborted) {
+                  this.learn(agentId, session.model, session.settings, false, true, true);
+                }
+              } catch {
+                // Best-effort probe; keep whatever settings are already known.
+              }
+            }
+          } finally {
+            stop.signal.removeEventListener("abort", onStop);
+            await session.close();
+          }
+        })
+        // Catch failures from start, learn, or close so `done` never rejects unhandled.
+        .catch(() => undefined)
+        .finally(() => this.probes.delete(key));
+      running = { done, stop };
+      this.probes.set(key, running);
+    }
+    if (!signal) return running.done;
+    return new Promise<void>((resolve) => {
+      const onAbort = () => resolve();
+      if (signal.aborted) {
+        resolve();
+        return;
+      }
+      signal.addEventListener("abort", onAbort, { once: true });
+      const finish = () => {
+        signal.removeEventListener("abort", onAbort);
+        resolve();
+      };
+      running.done.then(finish, finish);
+    });
   }
 
   /** Adds an ACP agent of the user's own, started by `command` with `args`. */
@@ -368,6 +464,10 @@ export class AgentCatalog {
     if (!agents.some((a) => a.id === agentId))
       throw new Error("Cet agent n'a pas été ajouté par toi.");
     this.discoveries.get(agentId)?.stop.abort();
+    const prefix = `${agentId}\0`;
+    for (const [key, probe] of this.probes) {
+      if (key.startsWith(prefix)) probe.stop.abort();
+    }
     this.discoveryErrors.delete(agentId);
     this.saveCustomAgents(agents.filter((a) => a.id !== agentId));
   }
@@ -628,11 +728,11 @@ export class AgentCatalog {
 
   /** Stops the agents started only to be checked, and resolves once they are gone. */
   async close(): Promise<void> {
-    const discoveries = [...this.discoveries.values()];
-    for (const d of discoveries) d.stop.abort();
+    const running = [...this.discoveries.values(), ...this.probes.values()];
+    for (const d of running) d.stop.abort();
     await Promise.all([
       this.ready.catch(() => undefined),
-      ...discoveries.map((d) => d.done.catch(() => undefined)),
+      ...running.map((d) => d.done.catch(() => undefined)),
     ]);
   }
 }

@@ -7,41 +7,13 @@ import { prBoard } from "../pr-board.ts";
 import { readPref, writePref } from "../prefs.ts";
 import { pinnedFirst, waitingCount } from "../project-threads.ts";
 import { RECENT } from "../recent.ts";
-import {
-  childrenOf as membersOf,
-  conversationsByProject,
-  lineStatus,
-  type LineStatus,
-} from "../sidebar-tree.ts";
-import { Glyph, I } from "../v2/I.tsx";
+import { childrenOf as membersOf, conversationsByProject, lineStatus } from "../sidebar-tree.ts";
+import { I } from "../v2/I.tsx";
 import { usePullToSearch } from "../v2/pull-search.ts";
 import { useThreadRowMenu } from "../v2/ThreadRowMenu.tsx";
 import { Wordmark } from "./MoonMark.tsx";
 import { ProjectIcon } from "./ProjectIcon.tsx";
 import { fuzzyMatch, type QuickAction } from "../quick-actions.ts";
-
-/** What a line of the menu shows before its title: at work, waiting for the user, failed. */
-function Mark({ status }: { status: LineStatus }) {
-  if (status === "running" || status === "queued")
-    return (
-      <span className="wi2" role="img" aria-label={status === "queued" ? "En file" : "En cours"}>
-        <Glyph />
-      </span>
-    );
-  if (status === "waiting")
-    return (
-      <span className="wi2" role="img" aria-label="Attend ta réponse">
-        <i className="ud" />
-      </span>
-    );
-  if (status === "error")
-    return (
-      <span className="wi2 err" role="img" aria-label="Erreur">
-        <i className="ud" />
-      </span>
-    );
-  return <span className="wi2" />;
-}
 
 const SEARCH_DELAY_MS = 150;
 const MAX_FOUND = 12;
@@ -109,9 +81,10 @@ export function Sidebar(props: {
   const locked = new Set(state.projects.filter((p) => p.locked || p.archived).map((p) => p.id));
   const shown = lines.filter((t) => !locked.has(t.projectId));
   const pinned = shown.filter((t) => t.pinned);
-  // « Code » : the conversations with a branch of their own. « Récents » : the others.
-  const code = shown.filter((t) => !t.pinned && t.workspace);
-  const recent = shown.filter((t) => !t.pinned && !t.workspace);
+  // A project's conversations with a branch of their own are on its page (« Fils »), not
+  // here: « Récents » keeps the others.
+  const inCodeProject = new Set(codeProjects.map((p) => p.id));
+  const recent = shown.filter((t) => !t.pinned && !(t.workspace && inCodeProject.has(t.projectId)));
   // A resolved team counts once too; those of a project are listed on its page.
   const resolvedLeads = new Set(state.threads.filter((t) => t.archived).map((t) => t.id));
   const resolved = state.threads
@@ -130,41 +103,35 @@ export function Sidebar(props: {
     const head = list.filter((t, i) => i < RECENT || t.id === props.activeThreadId);
     return { rows: all ? list : head, more: list.length - head.length, all };
   };
-  const row = (t: Thread, mark: boolean) => (
+  const row = (t: Thread) => (
     <button
       key={t.id}
-      className={`rc${mark ? " wo" : ""}${t.id === props.activeThreadId ? " on" : ""}${t.unread ? " unread" : ""}`}
+      className={`rc${t.id === props.activeThreadId ? " on" : ""}${t.unread ? " unread" : ""}`}
       aria-current={t.id === props.activeThreadId ? "page" : undefined}
       onClick={() => props.onOpenThread(t.id)}
       {...bind(t)}
     >
-      {mark && <Mark status={lineStatus(t, members.get(t.id))} />}
       <span className="nm">{t.title}</span>
-      {!mark && lineStatus(t, members.get(t.id)) === "waiting" && (
+      {lineStatus(t, members.get(t.id)) === "waiting" && (
         <i className="ud" role="img" aria-label="Attend ta réponse" />
       )}
       {t.unread && <i className="nr" role="img" aria-label="Non lu" />}
     </button>
   );
-  const more = (key: string, n: number, all: boolean, wide = false) =>
+  const more = (key: string, n: number, all: boolean) =>
     (n > 0 || all) && (
-      <button
-        className={`rc more${wide ? " wo" : ""}`}
-        aria-expanded={all}
-        onClick={() => toggle(key)}
-      >
-        {wide && <span className="wi2" />}
+      <button className="rc more" aria-expanded={all} onClick={() => toggle(key)}>
         <span className="nm">{all ? "Voir moins" : `Voir plus (${n})`}</span>
       </button>
     );
-  const section = (key: string, title: string, list: Thread[], mark: boolean) => {
+  const section = (key: string, title: string, list: Thread[]) => {
     if (!list.length) return null;
     const { rows, more: n, all } = cut(key, list);
     return (
       <>
-        <div className={`dsec${mark ? " wo" : ""}`}>{title}</div>
-        {rows.map((t) => row(t, mark))}
-        {more(key, n, all, mark)}
+        <div className="dsec">{title}</div>
+        {rows.map(row)}
+        {more(key, n, all)}
       </>
     );
   };
@@ -333,14 +300,13 @@ export function Sidebar(props: {
             </button>
           </div>
         </div>
-        {section("pinned", "Épinglés", pinned, false)}
-        {section("code", "Code", code, true)}
+        {section("pinned", "Épinglés", pinned)}
         {(recent.length > 0 || resolved.length > 0) && <div className="dsec">Récents</div>}
         {(() => {
           const { rows, more: n, all } = cut("recent", recent);
           return (
             <>
-              {rows.map((t) => row(t, false))}
+              {rows.map(row)}
               {more("recent", n, all)}
             </>
           );
@@ -354,7 +320,7 @@ export function Sidebar(props: {
             <span className="nm">Résolus ({resolved.length})</span>
           </button>
         )}
-        {resolvedOpen && resolved.map((t) => row(t, false))}
+        {resolvedOpen && resolved.map(row)}
       </div>
       <div className="dfoot">
         <button className="me press" aria-label="Réglages" onClick={props.onOpenSettings}>

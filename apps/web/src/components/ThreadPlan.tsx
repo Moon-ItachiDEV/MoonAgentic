@@ -88,3 +88,36 @@ export function PlanPill({
     </button>
   );
 }
+
+/**
+ * On the iPad and the computer, beside the thread's name in its header: how far its plan is.
+ * A press hangs the whole list from it.
+ */
+export function PlanChip({
+  thread,
+  entries,
+  open,
+  onOpen,
+}: {
+  thread: Thread;
+  entries: PlanEntry[];
+  open: boolean;
+  onOpen: (anchor: HTMLElement) => void;
+}) {
+  const { done, total } = planCount(entries);
+  return (
+    <button
+      type="button"
+      className="plc press"
+      aria-label={`Plan de ${thread.title} : ${done} étapes faites sur ${total}`}
+      aria-haspopup="dialog"
+      aria-expanded={open}
+      onClick={(event) => onOpen(event.currentTarget)}
+    >
+      <PlanRing entries={entries} />
+      <span className="pln">
+        {done}/{total}
+      </span>
+    </button>
+  );
+}

@@ -102,9 +102,6 @@ samp {
   color: var(--muted);
   font-size: 14px;
 }
-.rc .wi2.err .ud {
-  background: var(--err);
-}
 .pj .lk {
   color: var(--faint);
   display: grid;
