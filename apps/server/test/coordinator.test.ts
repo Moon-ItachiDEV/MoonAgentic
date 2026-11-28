@@ -4,7 +4,7 @@ import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { Agents } from "../src/agents.ts";
 import {
   ORIGIN_MARK,
@@ -496,6 +496,11 @@ describe("a project's coordinator", () => {
 
   it("never hands a thread to an orchestrator, even one asked by name or last run", async () => {
     const { store, tokens, post, say, hold } = await coordinated();
+    const logged: string[] = [];
+    const spy = vi.spyOn(console, "log").mockImplementation((line: unknown) => {
+      logged.push(String(line));
+    });
+    onTestFinished(() => spy.mockRestore());
     await say("/fils");
     await hold();
     // demo-2 was last left on its orchestrator, as Antigravity is by a coordinator on Neon.
@@ -520,6 +525,13 @@ describe("a project's coordinator", () => {
     });
     expect(store.getThread(named.result.opened.id)).toMatchObject({ model: "precis" });
     expect(named.result.opened.agent_name).toBe("Démo précis");
+    // The day's log says where the agent and the model came from.
+    expect(logged.join("\n")).toContain(
+      `[coordinateur] fil ${named.result.opened.id} ouvert par demo · `,
+    );
+    expect(logged.join("\n")).toContain(
+      "agent demo-2 (demandé par le coordinateur) · modèle precis (demandé par le coordinateur : « Orchestrator (Démo précis) » ; orchestrateur « orch-x » remplacé)",
+    );
     // An agent asked without a model starts on its own default, never the orchestrator.
     const bare = await call({ task_key: "b", title: "B", brief: "B", agent: "demo-2" });
     expect(bare.result.opened.agent_name).toBe("Démo précis");

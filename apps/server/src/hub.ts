@@ -6007,11 +6007,20 @@ export class Hub {
         const wanted =
           this.store.getThread(thread.id)?.model ??
           (session.fresh ? this.catalog.defaultModel(thread.agentId) : undefined);
-        if (wanted && wanted !== model.current && model.choices.some((c) => c.id === wanted)) {
+        const offered = !!wanted && model.choices.some((c) => c.id === wanted);
+        if (wanted && wanted !== model.current && offered) {
           await session.setModel(wanted);
           this.catalog.learn(thread.agentId, session.model, session.settings, false);
         }
         this.updateThread(thread.id, { model: session.model?.current ?? model.current });
+        // A thread a coordinator opened: the model its agent really started on, for the log.
+        if (thread.openedBy && session.fresh) {
+          console.log(
+            `[coordinateur] fil ${thread.id} démarré · ${thread.agentId} était sur ${model.current}` +
+              ` · voulu ${wanted ?? "aucun"}${wanted && !offered ? " (absent de ses modèles)" : ""}` +
+              ` · tourne sur ${session.model?.current ?? model.current}`,
+          );
+        }
       }
       // After the model, which can change the effort levels on offer.
       await this.applySettings(thread.id, session);

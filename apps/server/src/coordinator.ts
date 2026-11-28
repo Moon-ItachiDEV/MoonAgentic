@@ -962,13 +962,12 @@ export class Coordinators {
         this.host.checkAgent(agentId);
         const inherited = asked ? asked === coordinator.agentId : !route;
         const askedModel = str("model", 200);
+        const picked =
+          (askedModel && this.modelAsked(agentId, askedModel)) ??
+          (inherited ? coordinator.model : asked ? undefined : route?.model);
         // Never an orchestrator, whoever picked it (the coordinator, a route, the agent's last
         // model): it hands work out rather than doing it, and a thread is where work is done.
-        const model = this.workerModel(
-          agentId,
-          (askedModel && this.modelAsked(agentId, askedModel)) ??
-            (inherited ? coordinator.model : asked ? undefined : route?.model),
-        );
+        const model = this.workerModel(agentId, picked);
         // The route's settings come with its agent and model, asked by name or not.
         const routed =
           route?.settings && route.agentId === agentId && (route.model ?? undefined) === model
@@ -999,6 +998,31 @@ export class Coordinators {
           held: this.atWork(coordinator.id) >= this.parallel(),
         });
         this.openedThisTurn.set(coordinator.id, opened + 1);
+        console.log(
+          openedLine({
+            threadId: id,
+            coordinator: `${coordinator.agentId} · ${coordinator.model ?? "modèle par défaut"}`,
+            kind,
+            agentId,
+            agentFrom: asked
+              ? "demandé par le coordinateur"
+              : route
+                ? routeOrigin(this.coordinatorSettings(), scope.projectId, kind)
+                : "agent du coordinateur",
+            askedModel,
+            picked,
+            modelFrom: askedModel
+              ? "demandé par le coordinateur"
+              : inherited
+                ? "modèle du coordinateur"
+                : asked
+                  ? "aucun"
+                  : "réglage",
+            model,
+            defaultModel: this.host.catalog.defaultModel(agentId),
+            effort: effort ? effort.choice.id : undefined,
+          }),
+        );
         // Its plan is there before its agent starts: the agent keeps it from then on.
         if (steps.length)
           this.host.updateThread(id, {
@@ -1122,4 +1146,48 @@ export class Coordinators {
         throw new Error(`Outil inconnu : ${tool}`);
     }
   }
+}
+
+/** Where a thread's agent came from in the settings, as `routeFor` found it. */
+function routeOrigin(
+  settings: Pick<CoordinatorSettings, "routes" | "projectRoutes">,
+  projectId: string | undefined,
+  kind: string | undefined,
+): string {
+  const own = projectId ? settings.projectRoutes?.[projectId] : undefined;
+  const k = kind as WorkKind | undefined;
+  if (k && own?.[k]) return `réglage du projet pour « ${kind} »`;
+  if (own?.default) return "réglage du projet « Par défaut »";
+  if (k && settings.routes[k]) return `Réglages › Coordinateur pour « ${kind} »`;
+  return "Réglages › Coordinateur « Par défaut »";
+}
+
+/**
+ * One line of the day's log for each thread a coordinator opens: the agent and model it got,
+ * and where each came from, so a thread on an unexpected model can be traced afterwards.
+ * Ids only, never a title or a brief.
+ */
+export function openedLine(o: {
+  threadId: string;
+  coordinator: string;
+  kind: string | undefined;
+  agentId: string;
+  agentFrom: string;
+  askedModel: string | undefined;
+  picked: string | undefined;
+  modelFrom: string;
+  model: string | undefined;
+  defaultModel: string | undefined;
+  effort: string | undefined;
+}): string {
+  const model = o.model ?? `aucun, l'agent démarre sur son défaut (${o.defaultModel ?? "inconnu"})`;
+  const swapped =
+    o.picked && o.picked !== o.model ? ` ; orchestrateur « ${o.picked} » remplacé` : "";
+  return [
+    `[coordinateur] fil ${o.threadId} ouvert par ${o.coordinator}`,
+    `type ${o.kind ?? "aucun"}`,
+    `agent ${o.agentId} (${o.agentFrom})`,
+    `modèle ${model} (${o.modelFrom}${o.askedModel ? ` : « ${o.askedModel} »` : ""}${swapped})`,
+    ...(o.effort ? [`effort ${o.effort}`] : []),
+  ].join(" · ");
 }
