@@ -50,6 +50,7 @@ import { coordinatorSettingsOf, isTeamPreset } from "./saved-shapes.ts";
 import { fold, isRecord, type Store } from "./store.ts";
 import { plainLabel } from "./labels.ts";
 import { workerModel } from "./worker-model.ts";
+import { LAST_WAKE, ThreadNews, WAKE_GUIDE } from "./thread-news.ts";
 
 /** Threads a coordinator may open while answering one message, so a mistake cannot flood. */
 const MAX_OPENED_PER_TURN = 4;
@@ -154,6 +155,7 @@ Ce que tu fais :
 - Une tâche trop grosse pour un seul fil, avec plusieurs morceaux indépendants, ou quand l'utilisateur demande une équipe : start_team.
 - Un sujet qui a déjà son fil : tu le relances avec message_thread plutôt que d'en ouvrir un second. Si son agent travaille, ton message attend la fin de son tour ; mode steer seulement pour une correction urgente, car il coupe le travail en cours.
 - resolve_thread seulement quand l'utilisateur dit que le sujet est clos.
+- Quand un fil que tu as ouvert finit son tour, s'arrête sur une erreur ou attend une réponse, MoonAgentic te prévient par un message à part, qui n'est pas de l'utilisateur : inutile de surveiller les fils ou de demander à l'utilisateur de te prévenir.
 
 Si un outil échoue, dis-le tout de suite à l'utilisateur en une phrase, avec ce qu'il peut faire, au lieu de chercher longtemps un autre chemin. N'utilise pas le mode plan : tu ne codes pas, tu ouvres des fils.
 
@@ -260,6 +262,8 @@ export class Coordinators {
   private readonly openedThisTurn = new Map<string, number>();
   /** Where this server answers a bridge, once it listens. */
   url: string | undefined;
+  /** What the threads coordinators opened have done, until their coordinator hears it. */
+  readonly news = new ThreadNews();
 
   constructor(store: Store, host: CoordinatorHost) {
     this.store = store;
@@ -269,6 +273,7 @@ export class Coordinators {
   /** The thread is deleted: nothing is kept for it. */
   forget(threadId: string): void {
     this.openedThisTurn.delete(threadId);
+    this.news.forget(threadId);
   }
 
   /** How coordinators route work, as set in the settings. */
@@ -333,7 +338,20 @@ export class Coordinators {
     const thread = this.store.getThread(threadId);
     if (thread?.kind !== "coordinator") return undefined;
     this.openedThisTurn.delete(threadId);
+    this.news.userWrote(threadId);
     return coordinatorPrompt(this.store.getProject(thread.projectId)?.name ?? "");
+  }
+
+  /**
+   * For the coordinator woken by what its threads did: its part, then what to do with the
+   * news. The threads it may open stay counted from the user's last message.
+   */
+  wakeContext(coordinatorId: string, last: boolean): string {
+    const thread = this.store.getThread(coordinatorId);
+    const project = thread ? this.store.getProject(thread.projectId)?.name : undefined;
+    return [coordinatorPrompt(project ?? ""), WAKE_GUIDE, ...(last ? [LAST_WAKE] : [])].join(
+      "\n\n",
+    );
   }
 
   /**

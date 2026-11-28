@@ -381,7 +381,10 @@ function Conversation({
   const lastUser = items?.findLastIndex((i) => i.kind === "user") ?? -1;
   const working = thread.status === "running" || thread.status === "waiting";
   // What the threads brought back since the user last wrote: the first of it is marked.
-  const lastOwn = items?.findLastIndex((i) => i.kind === "user" && i.from !== "coordinator") ?? -1;
+  const lastOwn =
+    items?.findLastIndex(
+      (i) => i.kind === "user" && i.from !== "coordinator" && i.from !== "threads",
+    ) ?? -1;
   // ...and so is a message the server wrote on its own, such as pull requests turned green.
   const firstNew =
     items?.findIndex((i, n) => n > lastOwn && (i.kind === "result" || i.id.startsWith("green:"))) ??
@@ -412,6 +415,8 @@ function Conversation({
   const renderItem = (i: number, clamp?: boolean, showBy?: boolean) => {
     const item = items![i]!;
     if (item.id === pillPlan && i !== firstNew) return null;
+    // What wakes a coordinator is said by the result cards above and its own answer.
+    if (item.kind === "user" && item.from === "threads") return null;
     return (
       <div key={item.id} className="item" data-item={item.id}>
         {i === firstNew && (

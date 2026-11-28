@@ -325,6 +325,32 @@ const app = acp
       }
     };
 
+    // As a coordinator woken by what its threads did: a question held in a form, it answers
+    // itself in the thread; anything else, it says what it heard.
+    const news = ask.indexOf("Nouvelles des fils que tu as ouverts");
+    if (news >= 0) {
+      const told = ask.slice(news);
+      const held = told.match(/\]\(fil:([^)]+)\) attend, son tour retenu/);
+      if (held) {
+        const said = await callMoonAgentic(sessionId, "message_thread", {
+          thread_id: held[1],
+          text: "Prends la file en mémoire.",
+          mode: "steer",
+        });
+        await say(
+          said.includes('"sent_to"') ? "J'ai répondu à sa question à sa place." : said,
+          "agent_message_chunk",
+        );
+        return { stopReason: "end_turn" };
+      }
+      const n = told.match(/\]\(fil:/g)?.length ?? 0;
+      await say(`Bien reçu : ${n} nouvelle${n > 1 ? "s" : ""}.`, "agent_message_chunk");
+      return { stopReason: "end_turn" };
+    }
+    // What a coordinator asked a thread, without what MoonAgentic adds around it.
+    const reply = ask.indexOf("\n\n---\nComment répondre");
+    const brief = reply >= 0 ? ask.slice(0, reply).split("\n").at(-1)?.trim() : undefined;
+    if (brief === "/plante") throw new Error("Le fil a planté exprès.");
     if (ask.includes("boom")) throw new Error("Le démo a planté exprès.");
     // A subscription quota run out, for the models the file lists (« model » or « model|words »):
     // read at every message, so a test can spend a quota and give it back.
@@ -486,12 +512,13 @@ const app = acp
     };
     // As a coordinator's agent does: a real call to MoonAgentic's own tools.
     // Its part, given before the message, comes in the same text: the message is the end.
-    const opening = ask.match(/(?:^|\n)\/ouvre (.+)$/);
+    // `/ouvre <titre>`, or `/ouvre <titre> = <consigne>` for a brief of its own.
+    const opening = ask.match(/(?:^|\n)\/ouvre (.+?)(?: = (.+))?$/);
     if (opening) {
       const said = await callMoonAgentic(sessionId, "open_thread", {
         task_key: opening[1]!.toLowerCase().replace(/[^a-z0-9]+/g, "-"),
         title: opening[1],
-        brief: `Corrige : ${opening[1]}`,
+        brief: opening[2] ?? `Corrige : ${opening[1]}`,
         kind: "bug",
       });
       await say(
@@ -674,7 +701,7 @@ const app = acp
       await say("Je réfléchis…", "agent_message_chunk");
       await new Promise(() => undefined);
     }
-    if (ask.trim() === "/choix" || ask.trim() === "/apercus") {
+    if (ask.trim() === "/choix" || ask.trim() === "/apercus" || brief === "/choix") {
       // As Claude Code asks: a tool call, then a form the turn waits on; the answer comes
       // back as the form's content and the turn goes on.
       const previews = ask.trim() === "/apercus";

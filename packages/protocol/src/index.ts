@@ -1039,9 +1039,10 @@ export type Item =
       /**
        * Not typed by the user: written by the project's coordinator, an agent, or sent by
        * the server to take the thread's goal one turn further, to fix its pull request, or
-       * with the review remarks the user picked on GitHub.
+       * with the review remarks the user picked on GitHub; or, in a coordinator's
+       * conversation, what the threads it opened have done (`threads`), which wakes it.
        */
-      from?: "coordinator" | "goal" | "pr" | "remarks" | "hermes";
+      from?: "coordinator" | "goal" | "pr" | "remarks" | "hermes" | "threads";
       /** Sent by Hermes, and its answer went back to Discord. */
       relayed?: true;
       /** The thread's files just before this message, for threads with their own branch. */
