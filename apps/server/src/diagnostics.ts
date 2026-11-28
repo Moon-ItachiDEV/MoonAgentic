@@ -6,6 +6,7 @@ import { closeSync, fstatSync, openSync, readdirSync, readSync, statSync } from 
 import os from "node:os";
 import path from "node:path";
 import { monitorEventLoopDelay } from "node:perf_hooks";
+import type { ServerJournal } from "@moonagentic/protocol";
 import { redact } from "./redact.ts";
 
 type LoopHistogram = ReturnType<typeof monitorEventLoopDelay>;
@@ -266,10 +267,10 @@ function countDirEntriesSafe(dir: string): number {
 }
 
 /**
- * Reads only the tail of a log file (capped at `maxReadBytes`) so a large daily log never
- * spikes memory, redacting every line as defense-in-depth.
+ * Reads the tail of a log file (capped at `maxReadBytes`) without redacting lines yet, so
+ * callers scanning thousands of lines can filter before redacting only what will be returned.
  */
-export function readLogTail(
+function readRawLogTail(
   file: string,
   maxLines = 120,
   maxReadBytes = MAX_TAIL_READ_BYTES,
@@ -282,15 +283,30 @@ export function readLogTail(
     const start = Math.max(0, size - maxReadBytes);
     const length = size - start;
     const buf = Buffer.allocUnsafe(length);
-    const read = readSync(fd, buf, 0, length, start);
+    // A read may give less than asked: read on until the end, or the newest lines are lost.
+    let read = 0;
+    while (read < length) {
+      const got = readSync(fd, buf, read, length - read, start + read);
+      if (got <= 0) break;
+      read += got;
+    }
     const text = buf.subarray(0, read).toString("utf8");
-    const lines = text.split(/\r?\n/);
+    const hasCr = text.includes("\r");
+    const raw = text.split("\n");
     // If we started mid-file, drop the first line which may be truncated mid-character.
-    if (start > 0 && lines.length > 0) lines.shift();
-    return lines
-      .filter((line) => line.length > 0)
-      .slice(-maxLines)
-      .map((line) => redact(line));
+    if (start > 0 && raw.length > 0) raw.shift();
+    const lines: string[] = [];
+    for (let i = 0; i < raw.length; i += 1) {
+      let line = raw[i]!;
+      if (hasCr) {
+        if (line.endsWith("\r")) line = line.slice(0, -1);
+        // Normalize bare CR to space so a single log line cannot forge line breaks in Markdown
+        // or split a quoted secret before redaction.
+        if (line.includes("\r")) line = line.replace(/\r/g, " ");
+      }
+      if (line.length > 0) lines.push(line);
+    }
+    return lines.length > maxLines ? lines.slice(-maxLines) : lines;
   } catch {
     return [];
   } finally {
@@ -302,6 +318,18 @@ export function readLogTail(
       }
     }
   }
+}
+
+/**
+ * Reads only the tail of a log file (capped at `maxReadBytes`) so a large daily log never
+ * spikes memory, redacting every line as defense-in-depth.
+ */
+export function readLogTail(
+  file: string,
+  maxLines = 120,
+  maxReadBytes = MAX_TAIL_READ_BYTES,
+): string[] {
+  return readRawLogTail(file, maxLines, maxReadBytes).map((line) => redact(line));
 }
 
 function ramPressureLabel(usedRatio: number, freeBytes: number): string {
@@ -832,4 +860,83 @@ export class DiagnosticsMonitor {
     const text = lines.map((line) => redact(line)).join("\n") + "\n";
     return { text, generatedAt };
   }
+
+  /**
+   * What « /log » shows: the server's lines that name one of `ids` (a thread, the coordinator
+   * that opened it), from today's and yesterday's files, then the end of today's. While a
+   * project is locked, the end of the file is left out: it may speak of that project. The
+   * lines on the thread asked for stay, the thread being one the window may see.
+   */
+  journal(ids: readonly string[], locked: boolean): Omit<ServerJournal, "running"> {
+    const at = this.now();
+    const today = localDay(at);
+    // The calendar's day before, not 24 hours before: a day of 23 or 25 hours (a change of
+    // time) would give today again, or the day before yesterday.
+    const now = new Date(at);
+    const yesterday = localDay(
+      new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 12).getTime(),
+    );
+    const file = (day: string) => path.join(this.options.logDir, `moonagentic-${day}.log`);
+    const named = ids.filter((id) => id.length >= 6);
+    const collect = (lines: readonly string[], limit: number, prefix = ""): string[] => {
+      // Scan newest-first and redact only matching candidates, then re-verify the match on the
+      // redacted line so a hit inside a masked secret is dropped without redacting the whole file.
+      const found: string[] = [];
+      for (let i = lines.length - 1; i >= 0 && found.length < limit; i -= 1) {
+        const raw = lines[i]!;
+        if (!named.some((id) => raw.includes(id))) continue;
+        const safe = redact(raw);
+        if (!named.some((id) => safe.includes(id))) continue;
+        found.push(clip(prefix ? `${prefix}${safe}` : safe));
+      }
+      return found.reverse();
+    };
+    let about: string[] = [];
+    let recent: string[] = [];
+    if (named.length) {
+      // Read today's log once and reuse it for both `about` and `recent`.
+      const todayLines = readRawLogTail(file(today), JOURNAL_SCAN_LINES, JOURNAL_SCAN_BYTES);
+      const todayAbout = collect(todayLines, JOURNAL_ABOUT_LINES);
+      const remaining = JOURNAL_ABOUT_LINES - todayAbout.length;
+      const yesterdayAbout =
+        remaining > 0
+          ? collect(
+              readRawLogTail(file(yesterday), JOURNAL_SCAN_LINES, JOURNAL_SCAN_BYTES),
+              remaining,
+              `${shortDay(yesterday)} `,
+            )
+          : [];
+      about = [...yesterdayAbout, ...todayAbout];
+      recent = locked
+        ? []
+        : todayLines.slice(-JOURNAL_RECENT_LINES).map((line) => clip(redact(line)));
+    } else if (!locked) {
+      recent = readRawLogTail(file(today), JOURNAL_RECENT_LINES).map((line) => clip(redact(line)));
+    }
+    return {
+      generatedAt: at,
+      ...(this.options.appVersion ? { version: this.options.appVersion } : {}),
+      about,
+      recent,
+      masked: locked,
+    };
+  }
 }
+
+const JOURNAL_SCAN_BYTES = 2 * 1024 * 1024;
+const JOURNAL_SCAN_LINES = 20_000;
+const JOURNAL_ABOUT_LINES = 40;
+const JOURNAL_RECENT_LINES = 60;
+const JOURNAL_LINE_CHARS = 600;
+
+/** `2026-11-27` as `27/11`. */
+const shortDay = (day: string) => `${day.slice(8, 10)}/${day.slice(5, 7)}`;
+/** A line kept to what a screen reads: a stack or a JSON dump is cut. */
+const clip = (line: string) => {
+  if (line.length <= JOURNAL_LINE_CHARS) return line;
+  // Not between the two halves of an emoji.
+  const end = /[\uD800-\uDBFF]/.test(line[JOURNAL_LINE_CHARS - 1]!)
+    ? JOURNAL_LINE_CHARS - 1
+    : JOURNAL_LINE_CHARS;
+  return `${line.slice(0, end)}…`;
+};

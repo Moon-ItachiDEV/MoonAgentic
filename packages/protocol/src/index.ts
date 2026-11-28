@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 export type { PairedDevice, RemoteAccess, RemoteAddress } from "./remote.ts";
+export type { ServerJournal } from "./journal.ts";
 export {
   type AppInfo,
   type AppKind,

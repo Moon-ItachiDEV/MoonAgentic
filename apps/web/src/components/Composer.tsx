@@ -128,6 +128,8 @@ export function Composer(props: {
   onRequests: () => void;
   /** Opens the agents' connections. */
   onConnections: () => void;
+  /** Shows the server's journal in the chat, for this conversation. */
+  onLog: () => void;
   /** Opens the settings. */
   onSettings: () => void;
   /** Opens Réglages › Abonnements. */
@@ -612,6 +614,9 @@ export function Composer(props: {
         return;
       case "connections":
         props.onConnections();
+        return;
+      case "log":
+        props.onLog();
         return;
       case "settings":
         props.onSettings();

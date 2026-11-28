@@ -7201,6 +7201,22 @@ export class Hub {
     });
   }
 
+  /**
+   * What « /log » looks for about a thread in the server's journal: its id, and those of the
+   * coordinator or lead that opened it; and the model its agent runs on right now. Nothing
+   * for a thread unknown, or of a locked project.
+   */
+  journalOf(threadId: string): { ids: string[]; running?: string } | undefined {
+    const thread = this.store.getThread(threadId);
+    if (!thread || this.locks.isLocked(thread.projectId)) return undefined;
+    const ids = [thread.id, thread.openedBy, thread.parentId, thread.worksIn].filter(
+      (id): id is string => !!id,
+    );
+    const live = this.pool.liveSessions().find((s) => s.threadId === threadId)?.session;
+    const running = live && !live.closed ? live.model?.current : undefined;
+    return { ids: [...new Set(ids)], ...(running ? { running } : {}) };
+  }
+
   /** Tells every client how a sign-in to GitHub started from MoonAgentic ended. */
   githubLoginEnded(result: LoginResult): void {
     this.broadcast({ type: "githubLogin", ...result });
