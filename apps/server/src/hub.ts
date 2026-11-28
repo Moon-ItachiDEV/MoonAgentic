@@ -37,6 +37,7 @@ import {
   packSnapshot,
   GOAL_MORE_TURNS,
   GOAL_TURNS,
+  inPlanMode,
   MAX_QUEUED_MESSAGES,
   mcpReaches,
   PR_WATCH_TRIES,
@@ -6888,6 +6889,14 @@ export class Hub {
     folder?: string,
   ): string | undefined {
     const threadId = thread.id;
+    // Leaving plan mode is approving its plan: the user put the agent there to read the plan
+    // first, so it waits for them even in « Accès complet ».
+    if (
+      request.toolCall.kind === "switch_mode" &&
+      inPlanMode(this.catalog.settingsFor(thread.agentId, thread.model), thread.settings)
+    ) {
+      return undefined;
+    }
     const readOnlyDenied = this.readOnlyDenied(thread, request);
     // MoonAgentic's own tools are already limited by the server: asking the user before each
     // one would make them useless. The server itself asks before a thread outside full access

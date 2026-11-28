@@ -5,6 +5,7 @@ import {
   type AgentCommand,
   type AgentInfo,
   type AgentSetting,
+  isPlanChoice,
   type ProjectCommand,
 } from "@moonagentic/protocol";
 
@@ -78,7 +79,7 @@ export function planModes(
 ): { setting: AgentSetting; plan: string; normal: string } | undefined {
   const setting = settings?.find((s) => s.kind === "mode");
   if (!setting) return undefined;
-  const plan = setting.choices.find((c) => /plan/i.test(c.id) || /plan/i.test(c.name));
+  const plan = setting.choices.find(isPlanChoice);
   if (!plan) return undefined;
   // Back to the agent's usual mode, or to the first one that is not planning.
   const normal =

@@ -168,3 +168,55 @@ describe("a thread's plan on the phone", () => {
     }, 90_000);
   }
 });
+
+describe("a thread's plan on the computer", () => {
+  for (const scheme of ["light", "dark"] as const) {
+    it(`shows beside the thread's name and in the panel by the coordinator (${scheme})`, async () => {
+      const thread = await seeded();
+      const context = await browser.newContext({
+        viewport: { width: 1440, height: 900 },
+        colorScheme: scheme,
+        deviceScaleFactor: shots ? 2 : 1,
+      });
+      const page = await context.newPage();
+      await page.goto(url);
+      await page.locator(".scr").waitFor();
+      await page.goto(new URL(thread, url).href);
+      await expect.poll(() => composer(page).isEnabled()).toBe(true);
+      await say(page, `/etapes 1 ${STEPS.slice(0, 3).join("; ")}`);
+
+      // In the header, beside the thread's name: how far its plan is.
+      const chip = page.locator(".phl .plc");
+      await expect
+        .poll(() => chip.getAttribute("aria-label"), { timeout: 20_000 })
+        .toMatch(/1 étapes faites sur 3$/);
+      await expect.poll(() => chip.textContent()).toBe("1/3");
+      await expect.poll(() => page.locator(".view").getByText("update_plan").count()).toBe(0);
+      await chip.click();
+      const pop = page.getByRole("dialog", { name: "Plan · 1/3" });
+      await pop.waitFor();
+      await expect
+        .poll(() => pop.getByRole("listitem").allTextContents())
+        .toEqual(STEPS.slice(0, 3));
+      await expect.poll(() => pop.locator(".plm.d").count()).toBe(1);
+      await shot(page, `plan-bureau-${scheme}-1-fil`);
+      await page.keyboard.press("Escape");
+      await pop.waitFor({ state: "detached" });
+
+      // On the project's page, the thread opened beside the coordinator shows it the same way.
+      await page.getByRole("button", { name: "Retour" }).click();
+      await page.waitForURL(/\/p\//);
+      await page.locator(".rpan .trow").first().click();
+      const paneChip = page.locator(".rpan .crumb .plc");
+      await expect.poll(() => paneChip.textContent(), { timeout: 20_000 }).toBe("1/3");
+      await paneChip.click();
+      await pop.waitFor();
+      await expect.poll(() => pop.getByRole("listitem").count()).toBe(3);
+      await shot(page, `plan-bureau-${scheme}-2-panneau`);
+      // A press beside it closes it.
+      await page.mouse.click(200, 400);
+      await pop.waitFor({ state: "detached" });
+      await context.close();
+    }, 90_000);
+  }
+});

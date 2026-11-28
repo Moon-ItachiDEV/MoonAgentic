@@ -39,7 +39,6 @@ import type { Held } from "../state.ts";
 import { useThreadTimeline } from "../use-store.ts";
 import { AgentPlan } from "./AgentPlan.tsx";
 import { Glyph, I } from "../v2/I.tsx";
-import { useScreen } from "../v2/use-screen.ts";
 import { GROUP_LABEL, threadLine } from "../project-threads.ts";
 import { prParts } from "../pr-links.ts";
 import { PrChip } from "./PrChip.tsx";
@@ -119,11 +118,12 @@ function Conversation({
   intro,
 }: ThreadViewProps) {
   const timeline = useThreadTimeline(thread.id);
-  // On the phone a project thread's plan is its pill at the top: not drawn a second time below.
+  // A project thread's plan is its pill at the top, in its header on the iPad and the
+  // computer: not drawn a second time below.
   const loose = isDiscussionsProject(
     connection.getState().projects.find((p) => p.id === thread.projectId),
   );
-  const pillPlan = useScreen().roomy || loose ? undefined : thread.plan?.item;
+  const pillPlan = loose ? undefined : thread.plan?.item;
   const items = itemsProp ?? timeline.items;
   const held = heldProp ?? timeline.held;
   const lead = thread.parentId ? threads.find((t) => t.id === thread.parentId) : undefined;

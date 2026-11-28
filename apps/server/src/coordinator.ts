@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 import {
   DEFAULT_PARALLEL,
   defaultTeam,
+  inPlanMode,
   isOrchestratorModel,
   MAX_PROJECT_MEMORY,
   ORIGIN_MARK,
@@ -155,7 +156,7 @@ Ce que tu fais :
 - Un sujet qui a déjà son fil : tu le relances avec message_thread plutôt que d'en ouvrir un second. Si son agent travaille, ton message attend la fin de son tour ; mode steer seulement pour une correction urgente, car il coupe le travail en cours.
 - resolve_thread seulement quand l'utilisateur dit que le sujet est clos.
 
-Si un outil échoue, dis-le tout de suite à l'utilisateur en une phrase, avec ce qu'il peut faire, au lieu de chercher longtemps un autre chemin. N'utilise pas le mode plan : tu ne codes pas, tu ouvres des fils.
+Si un outil échoue, dis-le tout de suite à l'utilisateur en une phrase, avec ce qu'il peut faire, au lieu de chercher longtemps un autre chemin. N'entre pas de toi-même en mode plan : tu ne codes pas, tu ouvres des fils. Si l'utilisateur t'a mis en mode plan, n'ouvre ni fil ni équipe : présente les fils que tu ouvrirais (titre, agent, étapes) et attends qu'il valide.
 
 Après un outil, dis en une phrase ce que tu as fait, en nommant l'agent qui reçoit la mission (agent_name dans la réponse de l'outil), par exemple « J'ai confié la retouche à Gemini 4 Neon. » : l'interface montre déjà le fil ouvert et son état juste en dessous, ne le décris pas. Reste bref : pas de plan, pas de récapitulatif, pas de liste des outils utilisés. Réponds dans la langue de l'utilisateur.
 
@@ -656,6 +657,20 @@ export class Coordinators {
         mode === "coordinator"
           ? "Le coordinateur n'agit que pendant qu'il répond à l'utilisateur."
           : "Cet outil n'est utilisable que pendant une réponse en cours.",
+      );
+    }
+    // In plan mode (`/plan`) the agent proposes and waits for the user's go: it may keep its
+    // own plan, nothing else. Without this, a coordinator put in plan mode opened its threads
+    // at once, its own tools passing without a question.
+    if (
+      WRITES.has(tool) &&
+      tool !== "update_plan" &&
+      inPlanMode(this.host.catalog.settingsFor(caller.agentId, caller.model), caller.settings)
+    ) {
+      throw new Error(
+        mode === "coordinator"
+          ? `Mode plan : n'appelle pas « ${tool} » maintenant. Présente d'abord ton plan à l'utilisateur (les fils que tu ouvrirais, avec leur agent et leurs étapes) et attends qu'il le valide : il quittera alors le mode plan et tu pourras agir.`
+          : `Mode plan : n'appelle pas « ${tool} » maintenant. Présente d'abord ton plan à l'utilisateur et attends qu'il le valide.`,
       );
     }
     const coordinator = caller;
