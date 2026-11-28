@@ -2,17 +2,16 @@ import type { Artifact, Project } from "@moonagentic/protocol";
 import { useEffect, useState } from "react";
 import { artifactKey, artifactName, KIND_LABEL } from "../artifacts.ts";
 import { connection, newId } from "../connection.ts";
-import { codeThreads, tabProjects } from "../project-pick.ts";
+import { tabProjects } from "../project-pick.ts";
 import { waitingCount } from "../project-threads.ts";
 import { seenAgo } from "../remote.ts";
-import { lineStatus } from "../sidebar-tree.ts";
 import type { State } from "../state.ts";
-import { Glyph, I } from "../v2/I.tsx";
+import { I } from "../v2/I.tsx";
 import { useKeyboardOpen } from "../v2/keyboard.ts";
 import { ProjectIcon } from "./ProjectIcon.tsx";
 
-export type TabPop = "projects" | "code" | "artifacts" | null;
-const POS = { projects: 1, code: 2, artifacts: 3 } as const;
+export type TabPop = "projects" | "artifacts" | null;
+const POS = { projects: 1, artifacts: 2 } as const;
 const SHOWN = 4;
 
 /** The phone's tabs on the home page: « Nouveau », then three lists that open above their tab. */
@@ -25,7 +24,7 @@ export function TabBar(props: {
   // With the phone's keyboard up the tabs step aside (v2/keyboard.ts): they take no touch.
   const keyboard = useKeyboardOpen();
   const waiting = props.state.requests.length > 0;
-  const tab = (id: Exclude<TabPop, null>, icon: "stack" | "tcode" | "copies", label: string) => (
+  const tab = (id: Exclude<TabPop, null>, icon: "stack" | "copies", label: string) => (
     <button
       className={pop === id ? "on pop" : undefined}
       aria-expanded={pop === id}
@@ -52,7 +51,6 @@ export function TabBar(props: {
         Nouveau
       </button>
       {tab("projects", "stack", "Projets")}
-      {tab("code", "tcode", "Code")}
       {tab("artifacts", "copies", "Artefacts")}
     </nav>
   );
@@ -64,8 +62,6 @@ export function TabPopover(props: {
   pop: Exclude<TabPop, null>;
   onPickProject: (id: string) => void;
   onNewProject: () => void;
-  onOpenThread: (id: string) => void;
-  onNewThread: () => void;
   onOpenArtifacts: () => void;
 }) {
   const { state, pop } = props;
@@ -75,7 +71,7 @@ export function TabPopover(props: {
     <div
       className="tpop"
       role="menu"
-      aria-label={pop === "projects" ? "Projets" : pop === "code" ? "Code" : "Artefacts"}
+      aria-label={pop === "projects" ? "Projets" : "Artefacts"}
       style={{ "--tp": POS[pop] } as React.CSSProperties}
     >
       {pop === "projects" && (
@@ -101,43 +97,6 @@ export function TabPopover(props: {
           <button className="pi2 add" role="menuitem" onClick={props.onNewProject}>
             <I n="plus" s={19} />
             <span className="nm">Nouveau projet</span>
-          </button>
-        </>
-      )}
-      {pop === "code" && (
-        <>
-          {codeThreads(state)
-            .slice(0, SHOWN)
-            .map((t) => {
-              const status = lineStatus(t);
-              return (
-                <button
-                  key={t.id}
-                  className="pi2"
-                  role="menuitem"
-                  onClick={() => props.onOpenThread(t.id)}
-                >
-                  {status === "running" || status === "queued" ? (
-                    <Glyph />
-                  ) : status === "waiting" ? (
-                    <span className="ud lead" role="img" aria-label="Attend ta réponse" />
-                  ) : (
-                    <I n="tcode" s={19} className="lead" />
-                  )}
-                  <span className="nm">
-                    {t.title}
-                    <small>
-                      {[t.workspace?.branch, state.projects.find((p) => p.id === t.projectId)?.name]
-                        .filter(Boolean)
-                        .join(" · ")}
-                    </small>
-                  </span>
-                </button>
-              );
-            })}
-          <button className="pi2 add" role="menuitem" onClick={props.onNewThread}>
-            <I n="plus" s={19} />
-            <span className="nm">Nouvelle session de code</span>
           </button>
         </>
       )}

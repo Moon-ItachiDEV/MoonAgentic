@@ -34,11 +34,11 @@ import { LockSheet } from "./components/LockSheet.tsx";
 import { ErrorBoundary } from "./components/ErrorBoundary.tsx";
 import type { QuickAction } from "./quick-actions.ts";
 import { ProjectRequests, projectRequests } from "./components/ProjectRequests.tsx";
-import { RequestsDialog } from "./components/RequestsDialog.tsx";
 import { PairGate } from "./components/PairGate.tsx";
 import { CoordinatorStart, ProjectOverview } from "./components/ProjectPage.tsx";
 import { ProjectIcon } from "./components/ProjectIcon.tsx";
 import type { ProjectSection } from "./components/ProjectSettings.tsx";
+import { ProjectsPage } from "./components/ProjectsPage.tsx";
 import { PullRequests } from "./components/PullRequests.tsx";
 import { steady, useSame } from "./steady.tsx";
 import { coordinatorOf, listedThreads, waitingCount } from "./project-threads.ts";
@@ -690,11 +690,7 @@ export function App() {
       icon: <I n="folder" s={17} />,
       run: () => setCreatingProject(true),
     },
-    {
-      label: `À traiter${state.requests.length ? ` (${state.requests.length})` : ""}`,
-      icon: <I n="hand" s={17} />,
-      run: () => go({ name: "inbox" }),
-    },
+    { label: "Projets", icon: <I n="folder" s={17} />, run: () => go({ name: "projects" }) },
     { label: "Planner", icon: <I n="grid" s={17} />, run: openPlanner },
     ...(project && !project.locked
       ? [
@@ -806,7 +802,6 @@ export function App() {
         onCreated={(id) => navigate({ name: "thread", threadId: id })}
         onExport={() => exportThread(t)}
         onSearch={() => setSearching(true)}
-        onRequests={() => go({ name: "inbox" })}
         onConnections={openAgents}
         onLog={() => setLogAsked({ key: t?.id ?? "", at: Date.now(), locked: lockedIds })}
         onArchive={() => t && setArchived(t.id, true)}
@@ -876,8 +871,8 @@ export function App() {
             ? "arts"
             : route.name;
   const menuPage =
-    route.name === "inbox"
-      ? "inbox"
+    route.name === "projects"
+      ? "projects"
       : route.name === "planner"
         ? route.view === "planifiees"
           ? "schedules"
@@ -888,8 +883,8 @@ export function App() {
             ? "prs"
             : undefined;
   const pageTitle =
-    route.name === "inbox"
-      ? "À traiter"
+    route.name === "projects"
+      ? "Projets"
       : route.name === "planner"
         ? route.view === "planifiees"
           ? "Tâches planifiées"
@@ -1313,7 +1308,7 @@ export function App() {
           searching={searching}
           onSearching={setSearching}
           onListActions={() => quickActions}
-          onOpenInbox={() => go({ name: "inbox" })}
+          onOpenProjects={() => go({ name: "projects" })}
           onOpenPlanner={openPlanner}
           onOpenSchedules={() => go({ name: "planner", view: "planifiees" })}
           onOpenArtifacts={() => go({ name: "artifacts" })}
@@ -1477,6 +1472,16 @@ export function App() {
               }}
             />
           )
+        ) : route.name === "projects" ? (
+          <ProjectsPage
+            projects={state.projects}
+            threads={state.threads}
+            onPickProject={(id) => {
+              pickProject(id);
+              go({ name: "project", projectId: id });
+            }}
+            onNewProject={() => setCreatingProject(true)}
+          />
         ) : route.name === "artifacts" ? (
           <ErrorBoundary key="artifacts">
             <Suspense fallback={<div className="view" />}>
@@ -1509,16 +1514,6 @@ export function App() {
               />
             </Suspense>
           </ErrorBoundary>
-        ) : route.name === "inbox" ? (
-          <RequestsDialog
-            requests={state.requests}
-            threads={state.threads}
-            projects={state.projects}
-            onOpenThread={(id, itemId) => {
-              focusItem(id, itemId);
-              openThread(id);
-            }}
-          />
         ) : (
           <PullRequests threads={state.threads} onOpenThread={openThread} />
         )}
@@ -1546,13 +1541,6 @@ export function App() {
             onNewProject={() => {
               setTabPop(null);
               setCreatingProject(true);
-            }}
-            onOpenThread={(id) => go({ name: "thread", threadId: id })}
-            onNewThread={() => {
-              setTabPop(null);
-              const first = codeProjects[0];
-              if (first) pickProject(first.id);
-              else setCreatingProject(true);
             }}
             onOpenArtifacts={() => go({ name: "artifacts" })}
           />

@@ -121,7 +121,7 @@ html[data-dev="desk"] .scr.wide .drawer .dtop {
   padding-top: 10px;
 }
 
-/* Large : ce que les onglets du bas offraient (nouveau projet) passe dans la barre latérale */
+/* Écran large seulement. */
 .scr:not(.wide) .wo {
   display: none !important;
 }

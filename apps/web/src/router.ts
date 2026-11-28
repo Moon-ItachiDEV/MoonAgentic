@@ -39,10 +39,10 @@ export type Route =
   /** A project's page, with one of its threads open beside its coordinator when given. */
   | { name: "project"; projectId: string; threadId?: string }
   | { name: "thread"; threadId: string }
+  /** Every project of the user's, and where a new one starts. */
+  | { name: "projects" }
   /** The pages, images and PDFs the agents made in their threads' branches. */
   | { name: "artifacts" }
-  /** What the agents wait for: permissions to give, questions to answer. */
-  | { name: "inbox" }
   /** The pull requests of the threads, open and merged. */
   | { name: "prs" }
   | { name: "settings"; section: SettingsSection };
@@ -71,8 +71,8 @@ const parse = (pathname: string): Route => {
   } catch {
     // an address no project can have
   }
+  if (pathname === "/projets") return { name: "projects" };
   if (pathname === "/artefacts") return { name: "artifacts" };
-  if (pathname === "/a-traiter") return { name: "inbox" };
   if (pathname === "/pull-requests") return { name: "prs" };
   const planner = /^\/planner(?:\/([a-z]+))?$/.exec(pathname);
   if (planner) {
@@ -101,10 +101,10 @@ const pathOf = (route: Route): string =>
         ? `/planner${route.view ? `/${route.view}` : ""}`
         : route.name === "settings"
           ? `/reglages/${route.section}`
-          : route.name === "artifacts"
-            ? "/artefacts"
-            : route.name === "inbox"
-              ? "/a-traiter"
+          : route.name === "projects"
+            ? "/projets"
+            : route.name === "artifacts"
+              ? "/artefacts"
               : route.name === "prs"
                 ? "/pull-requests"
                 : "/";

@@ -206,4 +206,35 @@ describe("the project's menu", () => {
     expect(seen.every((p) => p === "access")).toBe(true);
     await context.close();
   });
+
+  it("lists the projects on their own page, found by name, and makes a new one from « + »", async () => {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 820 } });
+    await page.goto(url);
+    const menu = page.getByRole("complementary", { name: "Menu" });
+    // No « À traiter » any more: each line of the menu says what waits there.
+    await menu.locator(".nip .ni").waitFor();
+    expect(await menu.getByRole("button", { name: /^À traiter/ }).count()).toBe(0);
+    await menu.locator(".nip .ni").click();
+    await page.waitForURL(/\/projets$/);
+    const list = page.getByRole("region", { name: "Projets" });
+    const card = list.getByRole("button", { name: /^atelier/ });
+    await card.waitFor();
+    await list.getByLabel("Chercher un projet").fill("zzz");
+    await list.getByText("Aucun projet ne correspond").waitFor();
+    await list.getByLabel("Chercher un projet").fill("ate");
+    await card.waitFor();
+    // Sorted as asked, kept for the next visit.
+    await list.getByRole("button", { name: "Trier" }).click();
+    await page.getByRole("menuitemradio", { name: "A à Z" }).click();
+    expect(await page.evaluate(() => localStorage.getItem("moonagentic.projectsSort"))).toBe(
+      "name",
+    );
+    // The « + » beside « Projets » opens the same window as the page's button.
+    await menu.getByRole("button", { name: "Nouveau projet" }).click();
+    await page.getByRole("dialog", { name: "Nouveau projet" }).waitFor();
+    await page.keyboard.press("Escape");
+    await card.click();
+    await page.waitForURL(/\/p\//);
+    await page.close();
+  });
 });

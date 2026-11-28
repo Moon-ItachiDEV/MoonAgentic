@@ -14,8 +14,9 @@ import { Store } from "../src/store.ts";
 import { removeTempDir } from "./temp-dir.ts";
 
 const cleanups: (() => void | Promise<void>)[] = [];
-// Closing the database waits, up to 10 s, for the copy of its log under way (checkpoints.ts): after
-// the removal of 20 000 messages, a Windows runner took longer than the 10 s a hook has.
+// Closing the database waits, up to 10 s, for the copy of its log under way (checkpoints.ts), then
+// copies what is left of it: after the removal of 20 000 messages, a Windows runner took longer
+// than the 10 s a hook has. What `seeded` wrote is copied before the test, see there.
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0)) await cleanup();
 }, 30_000);
@@ -150,6 +151,18 @@ function seeded(threads: number, inP0: number, items = 5) {
     }
   });
   store.indexSearch();
+  // Written in one go, the whole database is still in its log (157 MB for 20 000 messages,
+  // the database file itself empty): the server copies it a second at a time, which this
+  // synchronous filling never let happen. Left as it is, that copy fell to the closing in
+  // afterEach, on the server's thread, and on a slow Windows runner took more than the 30 s
+  // of the hook (CI of PR 253, 2026-11-28). Copied here, as a real database's log is.
+  store.db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+  // The first write to a log begun again waits for the disk: one write here, not in the
+  // measured work.
+  const { user_version: version } = store.db.prepare("PRAGMA user_version").get() as {
+    user_version: number;
+  };
+  store.db.exec(`PRAGMA user_version = ${version}`);
   const hub = new Hub(store, new Agents({ demo: true }), {
     worktreesDir: path.join(dir, "worktrees"),
     homeDir: dir,

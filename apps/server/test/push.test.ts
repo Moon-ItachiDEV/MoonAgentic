@@ -400,4 +400,132 @@ describe("web push", () => {
       threadId,
     });
   });
+  it("is sent by the hub when a card starts by itself, or could not start", async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "moonagentic-push-plan-"));
+    mkdirSync(path.join(dir, ".home"));
+    const s = new Store(path.join(dir, "state.sqlite"));
+    const svc = service();
+    const hub = new Hub(s, new Agents({ demo: true }), {
+      worktreesDir: path.join(dir, ".worktrees"),
+      homeDir: path.join(dir, ".home"),
+      pushSend: svc.send,
+    });
+    cleanups.push(async () => {
+      await hub.close();
+      s.close();
+      rmSync(dir, { recursive: true, force: true });
+    });
+    const replies: ServerMessage[] = [];
+    const phone = { send: (m: ServerMessage) => void replies.push(m), deviceId: "telephone" };
+    const b = browser();
+    await hub.handle(phone, {
+      type: "push.subscribe",
+      requestId: "r1",
+      endpoint: ENDPOINT,
+      ...b,
+      muted: [],
+    });
+    const projectId = hub.createProject("demo", dir);
+    const first = hub.planner.add({ projectId, title: "Veille" });
+    const next = hub.planner.add({ projectId, title: "Synthèse" });
+    const broken = hub.planner.add({ projectId, title: "Rapport" });
+    hub.planner.chain(next.id, [first.id], { agentId: "demo", permissionMode: "full" });
+    hub.planner.chain(broken.id, [first.id], { agentId: "nulle-part", permissionMode: "full" });
+    // The card they wait for is done: both try to start, one with an agent that does not exist.
+    await hub.handle(phone, { type: "plan.update", requestId: "u", id: first.id, status: "test" });
+    await expect.poll(() => svc.sent.length, { timeout: 10_000 }).toBeGreaterThanOrEqual(2);
+    const told = svc.sent.map((m) => JSON.parse(b.decrypt(m.body)) as Record<string, string>);
+    const started = hub.planner.list().find((c) => c.id === next.id)!;
+    expect(told).toContainEqual({
+      title: "Carte lancée",
+      body: "#2 · Synthèse",
+      tag: `plan:${next.id}:start`,
+      threadId: started.threadId,
+    });
+    expect(told).toContainEqual(
+      expect.objectContaining({
+        title: "Carte pas lancée",
+        tag: `plan:${broken.id}:failed`,
+        threadId: "",
+        path: "/planner",
+      }),
+    );
+    expect(told.find((t) => t.title === "Carte pas lancée")!.body).toMatch(/^#3 · Rapport : /);
+
+    // A waiting card the user starts by hand, or links to a thread: they know, nothing is sent.
+    const third = hub.planner.add({ projectId, title: "Attendue" });
+    const byHand = hub.planner.add({ projectId, title: "À la main" });
+    const linked = hub.planner.add({ projectId, title: "Liée" });
+    hub.planner.chain(byHand.id, [third.id], { agentId: "demo", permissionMode: "full" });
+    hub.planner.chain(linked.id, [third.id], { agentId: "demo", permissionMode: "full" });
+    const sentBefore = svc.sent.length;
+    await hub.handle(phone, {
+      type: "plan.run",
+      requestId: "run",
+      id: byHand.id,
+      agentId: "demo",
+      permissionMode: "full",
+    });
+    const other = hub.createThread({
+      projectId,
+      agentId: "demo",
+      permissionMode: "full",
+      text: "bonjour",
+    });
+    await hub.handle(phone, {
+      type: "plan.update",
+      requestId: "l",
+      id: linked.id,
+      threadId: other,
+    });
+    expect(hub.planner.list().find((c) => c.id === byHand.id)!.threadId).toBeTruthy();
+    expect(hub.planner.list().find((c) => c.id === linked.id)!.threadId).toBe(other);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const later = svc.sent
+      .slice(sentBefore)
+      .map((m) => (JSON.parse(b.decrypt(m.body)) as Record<string, string>).title);
+    expect(later).not.toContain("Carte lancée");
+  });
+  it("tells no error at a restart about a card's thread the stop cut short", async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "moonagentic-push-restart-"));
+    mkdirSync(path.join(dir, ".home"));
+    const s = new Store(path.join(dir, "state.sqlite"));
+    const options = {
+      worktreesDir: path.join(dir, ".worktrees"),
+      homeDir: path.join(dir, ".home"),
+    };
+    const first = new Hub(s, new Agents({ demo: true }), options);
+    const projectId = first.createProject("demo", dir);
+    const threadId = first.createThread({
+      projectId,
+      agentId: "demo",
+      permissionMode: "full",
+      text: "bonjour",
+    });
+    const card = first.planner.add({ projectId, title: "Veille" });
+    first.planner.update(card.id, { threadId });
+    await first.close();
+    // The server stopped while the agent was at work.
+    s.updateThread(threadId, { status: "running" });
+    const svc = service();
+    const hub = new Hub(s, new Agents({ demo: true }), { ...options, pushSend: svc.send });
+    cleanups.push(async () => {
+      await hub.close();
+      s.close();
+      rmSync(dir, { recursive: true, force: true });
+    });
+    expect(s.getThread(threadId)!.status).toBe("error");
+    const b = browser();
+    const phone = { send: () => undefined, deviceId: "telephone" };
+    await hub.handle(phone, {
+      type: "push.subscribe",
+      requestId: "r",
+      endpoint: ENDPOINT,
+      ...b,
+      muted: [],
+    });
+    await hub.handle(phone, { type: "thread.rename", threadId, title: "Veille du matin" });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(svc.sent).toEqual([]);
+  });
 });

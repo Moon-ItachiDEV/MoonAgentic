@@ -125,8 +125,6 @@ export function Composer(props: {
   onExport: () => void;
   /** Opens the quick search. */
   onSearch: () => void;
-  /** Opens what the agents wait for. */
-  onRequests: () => void;
   /** Opens the agents' connections. */
   onConnections: () => void;
   /** Shows the server's journal in the chat, for this conversation. */
@@ -610,9 +608,6 @@ export function Composer(props: {
         return;
       case "search":
         props.onSearch();
-        return;
-      case "requests":
-        props.onRequests();
         return;
       case "connections":
         props.onConnections();
