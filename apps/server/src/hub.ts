@@ -52,6 +52,7 @@ import type {
   ProjectQuotaRules,
   Schedule,
   ScheduleRepeat,
+  PlanLaunch,
   ThreadQuota,
 } from "@moonagentic/protocol";
 import type {
@@ -144,7 +145,7 @@ import { type BranchOwner, deleteMergedBranches, projectBranches } from "./branc
 import { AgentCatalog, agentCommands } from "./catalog.ts";
 import { Coordinators, TEAM_PRESETS_SETTING } from "./coordinator.ts";
 import { historyBefore, projectMemoryContext } from "./history.ts";
-import { cardText, Planner } from "./planner.ts";
+import { Planner } from "./planner.ts";
 import { COORDINATOR_TOOLS, THREAD_TOOLS } from "./coordinator-tools.ts";
 import { localPullRequests, parsePullRequestUrl, type PullRequests } from "./pull-request.ts";
 import { Scheduler } from "./scheduler.ts";
@@ -810,6 +811,14 @@ export class Hub {
         updatePlanCard: (id, patch) => this.planner.update(id, patch),
         removePlanCard: (id) => this.planner.remove(id),
         addSchedule: (input) => this.hermesSchedule(input),
+        chainPlanCard: (id, after) =>
+          this.planner.chain(
+            id,
+            after,
+            after.length
+              ? this.hermesLaunch(this.planner.list().find((c) => c.id === id)?.projectId ?? "")
+              : undefined,
+          ),
         pendingRequests: () => this.pendingRequests(),
         pendingQuestions: () => this.pendingQuestions(),
         respondToPermission: (threadId, itemId, optionId) =>
@@ -863,7 +872,21 @@ export class Hub {
       ...(options.shell ? { shell: options.shell } : {}),
       ...(options.appGit ? { git: options.appGit } : {}),
     });
-    this.planner = new Planner(store, (m) => this.broadcast(m));
+    this.planner = new Planner(store, (m) => this.broadcast(m), {
+      // A card whose awaited cards are done starts as it was set to, like a planned task.
+      start: (card, launch, text) =>
+        this.createThread({
+          projectId: card.projectId,
+          agentId: launch.agentId,
+          permissionMode: launch.permissionMode,
+          model: launch.model,
+          isolated: launch.isolated,
+          title: card.title,
+          text,
+          auto: true,
+        }),
+      items: (id) => this.items(id),
+    });
     this.quotas = new Quotas({
       readers: options.quotaReaders ?? {},
       available: () =>
@@ -877,6 +900,23 @@ export class Hub {
     this.quotas.start(options.quotaEveryMs);
     this.scheduler = new Scheduler(store, (m) => this.broadcast(m), {
       start: (s) => {
+        const model =
+          s.by === "hermes" ? this.coordinators.workerModel(s.agentId, s.model) : s.model;
+        // A task planned for a card starts that card: its thread is then the card's.
+        if (s.cardId) {
+          return this.planner.run(s.cardId, (card, text) =>
+            this.createThread({
+              projectId: card.projectId,
+              agentId: s.agentId,
+              permissionMode: s.permissionMode,
+              model,
+              isolated: s.isolated,
+              title: card.title,
+              text,
+              auto: true,
+            }),
+          );
+        }
         const id = this.createThread({
           projectId: s.projectId,
           agentId: s.agentId,
@@ -984,6 +1024,8 @@ export class Hub {
     void this.recovered.then(() => {
       if (this.closed) return;
       this.scheduler.start();
+      // Cards whose awaited cards finished while the server was off start now.
+      this.planner.startChains();
       this.startQuotaTick(options.quotaTickMs ?? QUOTA_TICK_MS);
       // Threads left in line when the server stopped start once places are free: until
       // now, only the end of another turn of their coordinator made them move.
@@ -2243,7 +2285,7 @@ export class Hub {
         client.send({ type: "done", requestId: message.requestId });
         return;
       case "plan.run": {
-        const id = this.planner.run(message.id, (card) =>
+        const id = this.planner.run(message.id, (card, text) =>
           this.createThread({
             projectId: card.projectId,
             agentId: message.agentId,
@@ -2251,12 +2293,18 @@ export class Hub {
             model: message.model,
             isolated: message.isolated,
             title: card.title,
-            text: cardText(card),
+            text,
           }),
         );
         client.send({ type: "created", requestId: message.requestId, id });
         return;
       }
+      case "plan.chain":
+        // Checked now, so a missing agent is said at once rather than when it starts.
+        if (message.launch) this.agents.launch(message.launch.agentId);
+        this.planner.chain(message.id, message.after, message.launch);
+        client.send({ type: "done", requestId: message.requestId });
+        return;
       case "schedule.add": {
         if (!this.store.getProject(message.projectId)) throw new Error("Projet introuvable.");
         // Checked now, so a missing agent is said at once rather than at the task's time.
@@ -3261,29 +3309,45 @@ export class Hub {
     text: string;
     at: number;
     repeat: ScheduleRepeat;
+    cardId?: string;
   }): Schedule {
-    const found = this.store.getProject(input.projectId);
+    const launch = this.hermesLaunch(input.projectId);
+    return this.scheduler.add({
+      ...input,
+      agentId: launch.agentId,
+      model: launch.model,
+      permissionMode: launch.permissionMode,
+      isolated: launch.isolated,
+      by: "hermes",
+    });
+  }
+
+  /**
+   * How work Hermes plans starts: on the agent coordinators send work to, supervised, on its
+   * own branch when the project is a git repository.
+   */
+  private hermesLaunch(projectId: string): PlanLaunch {
+    const found = this.store.getProject(projectId);
     if (!found) throw new Error("Projet introuvable.");
     const project = this.withGit(found);
     // Where the settings send any work of this project, as for a thread a coordinator opens.
-    const route = routeFor(this.coordinators.coordinatorSettings(), input.projectId, undefined);
+    const route = routeFor(this.coordinators.coordinatorSettings(), projectId, undefined);
     const coordinator = this.store
       .listThreads()
-      .find((t) => t.projectId === input.projectId && t.kind === "coordinator");
+      .find((t) => t.projectId === projectId && t.kind === "coordinator");
     const agentId = route?.agentId ?? coordinator?.agentId;
     if (!agentId) {
       throw new Error("Aucun agent par défaut : ouvre le coordinateur du projet dans MoonAgentic.");
     }
     this.agents.launch(agentId);
-    return this.scheduler.add({
-      ...input,
+    // An orchestrator hands work out: the work runs on a model that does it.
+    const model = this.coordinators.workerModel(agentId, route ? route.model : coordinator?.model);
+    return {
       agentId,
-      // An orchestrator hands work out: the schedule runs on a model that does it.
-      model: this.coordinators.workerModel(agentId, route ? route.model : coordinator?.model),
+      ...(model ? { model } : {}),
       permissionMode: "supervised",
-      isolated: !!project.git,
-      by: "hermes",
-    });
+      ...(project.git ? { isolated: true } : {}),
+    };
   }
 
   /** Changes a message that waits; an empty text takes it out. */

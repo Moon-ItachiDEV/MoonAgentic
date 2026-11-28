@@ -91,6 +91,33 @@ export function cardWork(card: PlanTask, threads: Thread[], agents: AgentInfo[])
   );
 }
 
+/** « #3 », « #3 et #4 », « #3, #4 et #5 ». */
+export function numbersText(numbers: number[]): string {
+  const all = numbers.map((n) => `#${n}`);
+  return all.length < 2 ? (all[0] ?? "") : `${all.slice(0, -1).join(", ")} et ${all.at(-1)}`;
+}
+
+/** The numbers of the cards this one waits for that still exist, in the order given. */
+export const afterNumbers = (card: PlanTask, cards: PlanTask[]): number[] =>
+  (card.after ?? []).flatMap((id) => {
+    const found = cards.find((c) => c.id === id);
+    return found ? [found.number] : [];
+  });
+
+/**
+ * What a card that starts after others says while it waits: the cards it waits for, or,
+ * in red, why it does not start for now.
+ */
+export function afterLabel(
+  card: PlanTask,
+  cards: PlanTask[],
+): { text: string; tone: "" | "err" } | undefined {
+  const numbers = afterNumbers(card, cards);
+  if (card.threadId || card.team || !numbers.length) return undefined;
+  if (card.held) return { text: card.held.replace(/ : elle attend\.$/, ""), tone: "err" };
+  return { text: `Après ${numbersText(numbers)}`, tone: "" };
+}
+
 /** The thread a card follows: its column is then that thread's real state, not the user's choice. */
 export const followedThread = (card: PlanTask, threads: Thread[]): Thread | undefined =>
   card.team || !card.threadId ? undefined : threads.find((t) => t.id === card.threadId);

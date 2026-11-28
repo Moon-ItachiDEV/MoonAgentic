@@ -25,6 +25,13 @@ const project = {
   description: "Le projet : son nom (comme dans list_projects) ou son identifiant.",
 };
 
+const after = {
+  type: "array",
+  items: { type: "string" },
+  description:
+    "Les cartes du même projet qu'elle attend, comme [\"#3\", \"#4\"] : quand toutes sont en test ou livrées, elle démarre seule sur l'agent par défaut du projet, et son fil reçoit ce qu'elles ont donné (fil, PR, dernière réponse). Si l'une échoue, elle attend. Une liste vide : elle n'attend plus.",
+};
+
 export const HERMES_TOOLS: CoordinatorTool[] = [
   {
     name: "list_projects",
@@ -82,7 +89,7 @@ export const HERMES_TOOLS: CoordinatorTool[] = [
   {
     name: "read_planner",
     description:
-      "Lit le Planner : les cartes d'un projet, ou de tous les projets sans « project », avec leur colonne, leurs dates et le fil qui y travaille. Lecture seule.",
+      "Lit le Planner : les cartes d'un projet, ou de tous les projets sans « project », avec leur colonne, leurs dates, le fil qui y travaille et les cartes qu'elles attendent (starts_after, held quand l'une a échoué). Lecture seule.",
     inputSchema: {
       type: "object",
       properties: {
@@ -108,6 +115,7 @@ export const HERMES_TOOLS: CoordinatorTool[] = [
         column: { type: "string", description: "Sa colonne.", enum: columns },
         start: { type: "string", description: "Jour de début, AAAA-MM-JJ." },
         due: { type: "string", description: "Jour d'échéance, AAAA-MM-JJ." },
+        after,
       },
       required: ["project", "title"],
     },
@@ -115,7 +123,7 @@ export const HERMES_TOOLS: CoordinatorTool[] = [
   {
     name: "update_plan_card",
     description:
-      "Déplace une carte du Planner vers une autre colonne, ou change son titre, sa description, ses dates. Seuls les champs donnés changent ; une chaîne vide efface la description ou une date. Une carte liée à un fil ou à une équipe suit son travail : elle ne se déplace pas à la main.",
+      "Déplace une carte du Planner vers une autre colonne, ou change son titre, sa description, ses dates, ou les cartes après lesquelles elle démarre seule (after). Seuls les champs donnés changent ; une chaîne vide efface la description ou une date. Une carte liée à un fil ou à une équipe suit son travail : elle ne se déplace pas à la main.",
     inputSchema: {
       type: "object",
       properties: {
@@ -129,6 +137,7 @@ export const HERMES_TOOLS: CoordinatorTool[] = [
         description: { type: "string", description: "Nouvelle description." },
         start: { type: "string", description: "Jour de début, AAAA-MM-JJ." },
         due: { type: "string", description: "Jour d'échéance, AAAA-MM-JJ." },
+        after,
       },
       required: ["project", "card"],
     },
@@ -152,12 +161,20 @@ export const HERMES_TOOLS: CoordinatorTool[] = [
   {
     name: "schedule_task",
     description:
-      "Programme une tâche : à l'heure dite, un nouveau fil du projet démarre avec ce message, une fois ou de façon répétée.",
+      "Programme une tâche : à l'heure dite, un nouveau fil du projet démarre avec ce message, une fois ou de façon répétée. Avec « card », c'est cette carte du Planner qui démarre à l'heure dite (une fois) : son fil devient celui de la carte, et les cartes qui l'attendent (after) démarrent ensuite seules.",
     inputSchema: {
       type: "object",
       properties: {
         project,
-        message: { type: "string", description: "Ce que l'agent devra faire." },
+        message: {
+          type: "string",
+          description:
+            "Ce que l'agent devra faire. Avec « card », inutile : le fil reçoit la carte.",
+        },
+        card: {
+          type: "string",
+          description: "Une carte du Planner à lancer à cette heure, comme « #3 » (read_planner).",
+        },
         title: { type: "string", description: "Titre court, facultatif." },
         when: {
           type: "string",
@@ -169,7 +186,7 @@ export const HERMES_TOOLS: CoordinatorTool[] = [
           enum: ["once", "hourly", "daily", "weekdays", "weekly"],
         },
       },
-      required: ["project", "message", "when", "repeat"],
+      required: ["project", "when", "repeat"],
     },
   },
   {
