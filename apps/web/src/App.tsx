@@ -1578,13 +1578,6 @@ export function App() {
               setTabPop(null);
               setCreatingProject(true);
             }}
-            onOpenThread={(id) => go({ name: "thread", threadId: id })}
-            onNewThread={() => {
-              setTabPop(null);
-              const first = codeProjects[0];
-              if (first) pickProject(first.id);
-              else setCreatingProject(true);
-            }}
             onOpenArtifacts={() => go({ name: "artifacts" })}
           />
         )}

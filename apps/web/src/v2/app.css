@@ -933,7 +933,7 @@
   bottom: 0;
   z-index: 24;
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(3, 1fr);
   padding: 4px 8px calc(var(--sb) + 4px);
   background: linear-gradient(transparent, var(--bg) 28%);
 }
@@ -1169,7 +1169,7 @@
   width: min(290px, calc(100% - 24px));
   left: clamp(
     12px,
-    calc((100% / 8) * (2 * var(--tp) + 1) - 145px),
+    calc((100% / 6) * (2 * var(--tp) + 1) - 145px),
     calc(100% - min(290px, calc(100% - 24px)) - 12px)
   );
   padding: 6px;
@@ -1178,7 +1178,7 @@
   box-shadow:
     var(--float),
     0 0 0 0.5px var(--glass-ring);
-  transform-origin: calc((100% / 8) * (2 * var(--tp) + 1)) 100%;
+  transform-origin: calc((100% / 6) * (2 * var(--tp) + 1)) 100%;
   animation: tpin 340ms var(--spring) both;
 }
 @keyframes tpin {
