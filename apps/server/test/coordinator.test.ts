@@ -389,9 +389,11 @@ describe("a project's coordinator", () => {
       "search_threads",
       "read_thread",
       "read_memory",
+      "list_issues",
       "list_agents",
       "save_memory",
       "publish_artifact",
+      "open_issue",
       "update_plan",
       "open_thread",
       "start_team",
@@ -1207,7 +1209,8 @@ describe("a project's coordinator", () => {
       model: "haiku",
       effort: "high",
     });
-    expect(probeFailed.error).toContain("ne sont pas encore connus");
+    expect(probeFailed.error).toContain("n'a pas pu vérifier les niveaux d'effort");
+    expect(probeFailed.error).toContain("model unavailable");
     expect(store.listThreads()).toHaveLength(beforeCount);
 
     // Unobserved opus is probed on demand: UltraMoon picks opus's true highest ("max"), not sonnet's "high".

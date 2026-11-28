@@ -90,7 +90,8 @@ export function ScheduleDialog({
   const agentId = pick?.agentId ?? "";
   const agent = agents.find((a) => a.id === agentId);
   const model = pick?.model ?? "";
-  const at = fromField(when);
+  // A task started on each release has no time: the server looks at GitHub from now on.
+  const at = repeat === "release" ? Date.now() : fromField(when);
   const ready = !!text.trim() && at !== null && (!!schedule || (!!agentId && !!project));
 
   const submit = async () => {
@@ -206,19 +207,22 @@ export function ScheduleDialog({
             </button>
           ))}
         </div>
-        <div className="ins">
-          <label className="it ro">
-            <span className="tx">{repeat === "once" ? "Lancement" : "Premier lancement"}</span>
-            <input
-              className="dte"
-              type="datetime-local"
-              aria-label="Quand"
-              required
-              value={when}
-              onChange={(e) => setWhen(e.target.value)}
-            />
-          </label>
-        </div>
+        {/* A task started on each release has no time to choose. */}
+        {repeat !== "release" && (
+          <div className="ins">
+            <label className="it ro">
+              <span className="tx">{repeat === "once" ? "Lancement" : "Premier lancement"}</span>
+              <input
+                className="dte"
+                type="datetime-local"
+                aria-label="Quand"
+                required
+                value={when}
+                onChange={(e) => setWhen(e.target.value)}
+              />
+            </label>
+          </div>
+        )}
         <div className="gl2">Où et avec qui</div>
         <div className="ins">
           {schedule ? (

@@ -824,6 +824,13 @@ export class DiagnosticsMonitor {
     }
 
     lines.push("");
+    lines.push("--- Connexion GitHub (aujourd'hui et hier) ---");
+    // Its lines name no project or repository: shown even while one is locked.
+    const github = this.githubLines();
+    if (github.length > 0) lines.push(...github);
+    else lines.push("Aucun événement de la connexion GitHub aujourd'hui ni hier.");
+
+    lines.push("");
     lines.push("--- Boîte noire de l'ordinateur (app de bureau) ---");
     // Measures of the computer and how MoonAgentic last stopped: nothing of a project, so shown
     // even while one is locked.
@@ -859,6 +866,27 @@ export class DiagnosticsMonitor {
     // Final redaction pass as defense-in-depth.
     const text = lines.map((line) => redact(line)).join("\n") + "\n";
     return { text, generatedAt };
+  }
+
+  /**
+   * The GitHub sign-in's lines (`[github] …`: read, signed in, refused, erased and why) from
+   * yesterday's and today's files, oldest first: they say when and why it was lost.
+   */
+  githubLines(): string[] {
+    const now = new Date(this.now());
+    const days = [
+      localDay(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 12).getTime()),
+      localDay(now.getTime()),
+    ];
+    const found: string[] = [];
+    days.forEach((day, i) => {
+      const file = path.join(this.options.logDir, `moonagentic-${day}.log`);
+      for (const raw of readRawLogTail(file, JOURNAL_SCAN_LINES, JOURNAL_SCAN_BYTES)) {
+        if (!GITHUB_LINE.test(raw)) continue;
+        found.push(clip(`${i === 0 ? `${shortDay(day)} ` : ""}${redact(raw)}`));
+      }
+    });
+    return found.slice(-GITHUB_LINES);
   }
 
   /**
@@ -918,6 +946,7 @@ export class DiagnosticsMonitor {
       ...(this.options.appVersion ? { version: this.options.appVersion } : {}),
       about,
       recent,
+      github: this.githubLines(),
       masked: locked,
     };
   }
@@ -928,6 +957,9 @@ const JOURNAL_SCAN_LINES = 20_000;
 const JOURNAL_ABOUT_LINES = 40;
 const JOURNAL_RECENT_LINES = 60;
 const JOURNAL_LINE_CHARS = 600;
+/** Anchored match for `GithubAccount` lines (`HH:MM:SS [github] …`), never mid-line mentions. */
+const GITHUB_LINE = /^(?:\d{2}:\d{2}:\d{2} )?\[github\] /;
+const GITHUB_LINES = 30;
 
 /** `2026-11-27` as `27/11`. */
 const shortDay = (day: string) => `${day.slice(8, 10)}/${day.slice(5, 7)}`;

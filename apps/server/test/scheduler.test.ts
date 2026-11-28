@@ -3,7 +3,8 @@ import os from "node:os";
 import path from "node:path";
 import type { Schedule, ServerMessage } from "@moonagentic/protocol";
 import { afterEach, describe, expect, it } from "vitest";
-import { nextRun, Scheduler } from "../src/scheduler.ts";
+import type { ReleaseInfo } from "../src/issues.ts";
+import { nextRun, RELEASE_POLL_MS, Scheduler } from "../src/scheduler.ts";
 import { Store } from "../src/store.ts";
 
 const cleanups: (() => void)[] = [];
@@ -222,5 +223,156 @@ describe("scheduler", () => {
     plan.tick();
     expect(started.map((s) => s.id).sort()).toEqual([one.id, other.id].sort());
     expect(store.getSchedule(one.id)).toMatchObject({ enabled: false, runs: 1 });
+  });
+});
+
+describe("tasks started on each release", () => {
+  /** A scheduler whose project's repository has `release.latest` as its latest release. */
+  function onRelease() {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "moonagentic-sched-rel-"));
+    const store = new Store(path.join(dir, "state.sqlite"));
+    store.addProject({ id: "p", name: "p", path: "/p", createdAt: 1 });
+    const release: { latest: ReleaseInfo | null | Error } = { latest: null };
+    const started: { schedule: Schedule; release: ReleaseInfo | undefined }[] = [];
+    const running = new Set<string>();
+    const clock = { now: at(23, 8) };
+    const asked: string[] = [];
+    const plan = new Scheduler(store, () => {}, {
+      start: (schedule, r) => {
+        started.push({ schedule, release: r });
+        return `t${started.length}`;
+      },
+      running: (id) => running.has(id),
+      latestRelease: async (projectId) => {
+        asked.push(projectId);
+        if (release.latest instanceof Error) throw release.latest;
+        return release.latest;
+      },
+      now: () => clock.now,
+    });
+    cleanups.push(() => {
+      plan.close();
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
+    });
+    const add = () =>
+      plan.add({
+        projectId: "p",
+        text: "Lance les tests",
+        agentId: "demo",
+        permissionMode: "full",
+        repeat: "release",
+        at: clock.now,
+      });
+    /** One look at GitHub, its answer taken in. */
+    const look = async (minutes = 10) => {
+      clock.now += minutes * 60_000;
+      plan.tick();
+      for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0));
+    };
+    return { plan, release, started, running, clock, asked, add, look };
+  }
+
+  it("takes note of the release already out, then starts once for each new one", async () => {
+    const { plan, release, started, add, look, asked } = onRelease();
+    release.latest = { tag: "v0.1.22" };
+    const task = add();
+    expect(task).not.toHaveProperty("at");
+    await look(0);
+    // The release out before the task was planned starts nothing.
+    expect(started).toEqual([]);
+    expect(plan.list()[0]).toMatchObject({ release: "v0.1.22", runs: 0 });
+    expect(plan.list()[0]!.nextAt).toBe(at(23, 8) + RELEASE_POLL_MS);
+    await look(5);
+    expect(asked).toEqual(["p"]);
+
+    release.latest = {
+      tag: "v0.1.23",
+      name: "Planner",
+      url: "https://github.com/o/r/releases/v0.1.23",
+    };
+    await look();
+    expect(started.map((s) => s.release?.tag)).toEqual(["v0.1.23"]);
+    expect(plan.list()[0]).toMatchObject({ release: "v0.1.23", runs: 1, lastThreadId: "t1" });
+    await look();
+    await look();
+    expect(started.length).toBe(1);
+  });
+
+  it("starts on the first release of a repository that had none", async () => {
+    const { plan, release, started, add, look } = onRelease();
+    add();
+    await look(0);
+    expect(plan.list()[0]!.release).toBe("");
+    release.latest = { tag: "v1.0.0" };
+    await look();
+    expect(started.map((s) => s.release?.tag)).toEqual(["v1.0.0"]);
+  });
+
+  it("waits for the run before to finish, then starts for the release", async () => {
+    const { plan, release, started, running, add, look } = onRelease();
+    release.latest = { tag: "v1" };
+    add();
+    await look(0);
+    release.latest = { tag: "v2" };
+    await look();
+    running.add("t1");
+    release.latest = { tag: "v3" };
+    await look();
+    expect(started.length).toBe(1);
+    expect(plan.list()[0]!.lastError).toMatch(/tourne encore/);
+    running.clear();
+    await look();
+    expect(started.map((s) => s.release?.tag)).toEqual(["v2", "v3"]);
+    expect(plan.list()[0]!.lastError).toBeUndefined();
+  });
+
+  it("says why GitHub could not be asked, and keeps looking", async () => {
+    const { plan, release, started, add, look } = onRelease();
+    release.latest = new Error("MoonAgentic n'est pas connecté à GitHub.");
+    add();
+    await look(0);
+    expect(plan.list()[0]!.lastError).toMatch(/pas connecté/);
+    expect(plan.list()[0]!.release).toBeUndefined();
+    release.latest = { tag: "v1" };
+    await look();
+    // Its first answer only takes note, as for a task just planned.
+    expect(started).toEqual([]);
+    expect(plan.list()[0]).toMatchObject({ release: "v1" });
+    expect(plan.list()[0]!.lastError).toBeUndefined();
+  });
+
+  it("takes note again when a task becomes one started on each release, and leaves no time", async () => {
+    const { plan, release, started, look, clock } = onRelease();
+    const daily = plan.add({
+      projectId: "p",
+      text: "Veille",
+      agentId: "demo",
+      permissionMode: "full",
+      repeat: "daily",
+      at: at(23, 9),
+    });
+    release.latest = { tag: "v5" };
+    const moved = plan.update(daily.id, { repeat: "release" });
+    expect(moved).not.toHaveProperty("at");
+    expect(moved.nextAt).toBe(clock.now);
+    await look(0);
+    expect(started).toEqual([]);
+    expect(plan.list()[0]!.release).toBe("v5");
+    const back = plan.update(daily.id, { repeat: "daily", at: at(24, 9) });
+    expect(back).not.toHaveProperty("release");
+    expect(back.nextAt).toBe(at(24, 9));
+  });
+
+  it("does nothing more once paused or removed while GitHub answers", async () => {
+    const { plan, release, started, add, look } = onRelease();
+    release.latest = { tag: "v1" };
+    const task = add();
+    await look(0);
+    release.latest = { tag: "v2" };
+    plan.update(task.id, { enabled: false });
+    await look();
+    expect(started).toEqual([]);
+    expect(plan.list()[0]!.release).toBe("v1");
   });
 });

@@ -5,6 +5,7 @@ import type {
   ScheduleRepeat,
   ServerMessage,
 } from "@moonagentic/protocol";
+import type { ReleaseInfo } from "./issues.ts";
 import type { Store } from "./store.ts";
 
 const HOUR = 3_600_000;
@@ -13,6 +14,10 @@ const GRACE = 60_000;
 /** After a failure, the next look at the clock waits this long, so it never loops at once. */
 const RETRY_MS = 60_000;
 const STILL_RUNNING = "Le lancement précédent tournait encore : celui-ci a été sauté.";
+/** How often a task started on each release asks GitHub whether a new one is out. */
+export const RELEASE_POLL_MS = 10 * 60_000;
+const RELEASE_STILL_RUNNING =
+  "Une nouvelle release est sortie, mais le lancement précédent tourne encore : elle sera lancée quand il aura fini.";
 
 /**
  * The first time a planned task is due after `now`, on the series that starts at `at`.
@@ -22,6 +27,8 @@ const STILL_RUNNING = "Le lancement précédent tournait encore : celui-ci a ét
  */
 export function nextRun(repeat: ScheduleRepeat, at: number, now: number): number {
   if (repeat === "once") return at;
+  // Not a time but a look at GitHub, every few minutes.
+  if (repeat === "release") return Math.max(at, now + RELEASE_POLL_MS);
   if (repeat === "hourly") {
     return at > now ? at : at + (Math.floor((now - at) / HOUR) + 1) * HOUR;
   }
@@ -76,8 +83,13 @@ export interface SchedulePatch {
 }
 
 export interface SchedulerHost {
-  /** Starts a thread on the task and returns it; throws when it cannot. */
-  start: (schedule: Schedule) => string;
+  /**
+   * Starts a thread on the task and returns it; throws when it cannot. `release`: the new
+   * release a task started on each release was started for.
+   */
+  start: (schedule: Schedule, release?: ReleaseInfo) => string;
+  /** The latest release of the project's repository, null when it has none; throws when unknown. */
+  latestRelease?: (projectId: string) => Promise<ReleaseInfo | null>;
   /** True while that thread's agent is at work. */
   running: (threadId: string) => boolean;
   now?: () => number;
@@ -90,8 +102,14 @@ export class Scheduler {
   private readonly host: SchedulerHost;
   private timer: NodeJS.Timeout | undefined;
   private started = false;
+  /** Closed with the server: a look at GitHub answered afterwards changes nothing. */
+  private closed = false;
   /** A task started whose new state could not be saved: saved on the next try, not started again. */
   private readonly unsaved = new Map<string, { from: number; next: Schedule }>();
+  /** Tasks started on each release whose look at GitHub is under way. */
+  private readonly looking = new Set<string>();
+  /** The release each task was last started for, in case saving it failed: never twice for one. */
+  private readonly startedFor = new Map<string, string>();
 
   constructor(store: Store, broadcast: (message: ServerMessage) => void, host: SchedulerHost) {
     this.store = store;
@@ -118,6 +136,7 @@ export class Scheduler {
 
   close(): void {
     this.started = false;
+    this.closed = true;
     clearTimeout(this.timer);
     this.timer = undefined;
   }
@@ -135,7 +154,7 @@ export class Scheduler {
       ...(input.isolated ? { isolated: true } : {}),
       repeat: input.repeat,
       nextAt: this.firstTime(input.repeat, input.at, now),
-      ...(input.repeat !== "once" ? { at: input.at } : {}),
+      ...(timed(input.repeat) ? { at: input.at } : {}),
       enabled: true,
       runs: 0,
       ...(input.by ? { by: input.by } : {}),
@@ -160,10 +179,14 @@ export class Scheduler {
       moved || (on && !before.enabled && before.nextAt <= now)
         ? this.firstTime(repeat, at, now)
         : before.nextAt;
-    const { at: _at, ...kept } = before;
+    const { at: _at, release: seen, ...kept } = before;
     const schedule: Schedule = {
       ...kept,
-      ...(repeat !== "once" ? { at } : {}),
+      ...(timed(repeat) ? { at } : {}),
+      // A task that becomes one started on each release first takes note of the latest.
+      ...(repeat === "release" && before.repeat === "release" && seen !== undefined
+        ? { release: seen }
+        : {}),
       ...(patch.title !== undefined ? { title: patch.title } : {}),
       ...(patch.text !== undefined ? { text: patch.text } : {}),
       repeat,
@@ -212,6 +235,10 @@ export class Scheduler {
         if (!schedule.enabled || schedule.nextAt > now) continue;
         // One task that cannot be saved does not keep the others from starting.
         try {
+          if (schedule.repeat === "release") {
+            this.lookForRelease(schedule, now);
+            continue;
+          }
           const unsaved = this.unsaved.get(schedule.id);
           // Started already, only its new state was not saved: it is saved, not started again.
           if (unsaved?.from === schedule.nextAt) this.put(unsaved.next);
@@ -259,7 +286,75 @@ export class Scheduler {
     }
   }
 
+  /**
+   * Asks GitHub for the project's latest release, in the background: its next look is set
+   * first, so the clock moves on whatever GitHub answers and however long it takes. The first
+   * look only takes note of the release already out; each one after that starts the task.
+   */
+  private lookForRelease(schedule: Schedule, now: number): void {
+    if (this.looking.has(schedule.id)) return;
+    this.put({ ...schedule, nextAt: now + RELEASE_POLL_MS });
+    this.looking.add(schedule.id);
+    void this.releaseLook(schedule.id).finally(() => this.looking.delete(schedule.id));
+  }
+
+  private async releaseLook(id: string): Promise<void> {
+    let latest: ReleaseInfo | null = null;
+    let failure: string | undefined;
+    try {
+      const look = this.host.latestRelease;
+      if (!look) throw new Error("MoonAgentic ne sait pas lire les releases ici.");
+      const before = this.store.getSchedule(id);
+      if (!before) return;
+      latest = await look(before.projectId);
+    } catch (error) {
+      failure = error instanceof Error ? error.message : String(error);
+    }
+    try {
+      // Closed, removed, paused or changed while GitHub answered: nothing more to do.
+      const schedule = this.closed ? undefined : this.store.getSchedule(id);
+      if (!schedule || !schedule.enabled || schedule.repeat !== "release") return;
+      const { lastError: _, ...rest } = schedule;
+      if (failure !== undefined) return this.put({ ...rest, lastError: failure });
+      const tag = latest?.tag ?? "";
+      const seen = this.startedFor.get(id) ?? schedule.release;
+      if (seen === undefined) return this.put({ ...rest, release: tag });
+      if (!tag || tag === seen) {
+        if (schedule.lastError || seen !== schedule.release) this.put({ ...rest, release: seen });
+        this.startedFor.delete(id);
+        return;
+      }
+      if (schedule.lastThreadId && this.host.running(schedule.lastThreadId)) {
+        // Looked at again next time: the release still waits for its run.
+        return this.put({ ...schedule, lastError: RELEASE_STILL_RUNNING });
+      }
+      let threadId: string;
+      try {
+        threadId = this.host.start(schedule, latest!);
+      } catch (error) {
+        return this.put({
+          ...rest,
+          lastAt: this.now(),
+          lastError: error instanceof Error ? error.message : String(error),
+        });
+      }
+      this.startedFor.set(id, tag);
+      this.put({
+        ...rest,
+        release: tag,
+        lastAt: this.now(),
+        lastThreadId: threadId,
+        runs: schedule.runs + 1,
+      });
+      this.startedFor.delete(id);
+    } catch (error) {
+      console.error("Tâche planifiée sur release :", error);
+    }
+  }
+
   private firstTime(repeat: ScheduleRepeat, at: number, now: number): number {
+    // Its first look, which only takes note of the latest release, comes at once.
+    if (repeat === "release") return now;
     if (repeat !== "once") return nextRun(repeat, at, now - 1);
     if (at < now - GRACE) throw new Error("Ce moment est déjà passé : choisis-en un à venir.");
     return at;
@@ -297,6 +392,9 @@ export class Scheduler {
     this.broadcast({ type: "schedule", schedule });
   }
 }
+
+/** Whether the task keeps the time it was set for: one that repeats on the clock. */
+const timed = (repeat: ScheduleRepeat) => repeat !== "once" && repeat !== "release";
 
 const titleOf = (text: string): string => {
   const line = text.trim().split("\n")[0]!.trim();

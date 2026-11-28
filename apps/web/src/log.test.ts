@@ -125,6 +125,21 @@ describe("/log", () => {
     expect(text).toContain("## Fin du journal du serveur\n\nMasquée : un projet est verrouillé.");
   });
 
+  it("tells the GitHub sign-in's story, even while a project is locked", () => {
+    const line =
+      "18:00:00 [github] connexion effacée : GitHub a refusé le jeton (401) sur GET /user";
+    const text = logMarkdown({
+      journal: { ...journal, recent: [], masked: true, github: [line] },
+      thread: undefined,
+      threads: [],
+      agents,
+    });
+    expect(text).toContain(`## Connexion GitHub\n\n\`\`\`text\n${line}\n\`\`\``);
+    expect(logMarkdown({ journal, thread: undefined, threads: [], agents })).not.toContain(
+      "Connexion GitHub",
+    );
+  });
+
   it("outside a thread, gives the end of the journal alone", () => {
     const text = logMarkdown({ journal, thread: undefined, threads: [], agents });
     expect(text).not.toContain("## Ce fil");
