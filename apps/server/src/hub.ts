@@ -52,6 +52,7 @@ import type {
   ProjectQuotaRules,
   Schedule,
   ScheduleRepeat,
+  PlanLaunch,
   ThreadQuota,
 } from "@moonagentic/protocol";
 import type {
@@ -144,8 +145,9 @@ import { type BranchOwner, deleteMergedBranches, projectBranches } from "./branc
 import { AgentCatalog, agentCommands } from "./catalog.ts";
 import { Coordinators, TEAM_PRESETS_SETTING } from "./coordinator.ts";
 import { historyBefore, projectMemoryContext } from "./history.ts";
-import { cardText, Planner } from "./planner.ts";
+import { Planner } from "./planner.ts";
 import { COORDINATOR_TOOLS, THREAD_TOOLS } from "./coordinator-tools.ts";
+import { type News, newsLine, WAIT_NOTICE_MS } from "./thread-news.ts";
 import { localPullRequests, parsePullRequestUrl, type PullRequests } from "./pull-request.ts";
 import { Scheduler } from "./scheduler.ts";
 import { diffText, shipTarget, Teams, teamStatus } from "./team.ts";
@@ -367,6 +369,8 @@ export interface HubOptions {
   remoteCacheMs?: number;
   /** How long an agent may take to stop after « Arrêter » before it is killed. */
   forceStopMs?: number;
+  /** How long a thread a coordinator opened waits on the user before its coordinator hears of it. */
+  waitNoticeMs?: number;
   /** How each agent's subscription quotas are read; none are read when left out. */
   quotaReaders?: Record<string, QuotaReader>;
   /** How often every quota is read again; 0 for only when asked or after a turn. */
@@ -616,6 +620,11 @@ export class Hub {
   /** Kills the agent of each thread asked to stop, if its turn has not ended in time. */
   private readonly forceStops = new Map<string, NodeJS.Timeout>();
   private readonly forceStopMs: number;
+  /** Threads waiting on the user, until their coordinator hears of it. */
+  private readonly waitNotices = new Map<string, NodeJS.Timeout>();
+  /** The turn of each thread whose wait its coordinator already heard of: once a turn. */
+  private readonly waitNoticed = new Map<string, string>();
+  private readonly waitNoticeMs: number;
   /** Steps under way (a push, a step back, a hand-off), awaited before the server stops. */
   private readonly steps = new Set<Promise<unknown>>();
   /** The earlier run of a planned task going to the archive, by the thread of the next run. */
@@ -796,6 +805,7 @@ export class Hub {
       options.artifactsDir ?? path.join(path.dirname(options.worktreesDir), "artifacts"),
     );
     this.forceStopMs = options.forceStopMs ?? FORCE_STOP_MS;
+    this.waitNoticeMs = options.waitNoticeMs ?? WAIT_NOTICE_MS;
     this.storageRetryMs = options.storageRetryMs ?? STORAGE_RETRY_MS;
     this.pool = new AgentPool({
       idleMs: options.idleMs,
@@ -859,6 +869,14 @@ export class Hub {
         updatePlanCard: (id, patch) => this.planner.update(id, patch),
         removePlanCard: (id) => this.planner.remove(id),
         addSchedule: (input) => this.hermesSchedule(input),
+        chainPlanCard: (id, after) =>
+          this.planner.chain(
+            id,
+            after,
+            after.length
+              ? this.hermesLaunch(this.planner.list().find((c) => c.id === id)?.projectId ?? "")
+              : undefined,
+          ),
         pendingRequests: () => this.pendingRequests(),
         pendingQuestions: () => this.pendingQuestions(),
         respondToPermission: (threadId, itemId, optionId) =>
@@ -912,7 +930,21 @@ export class Hub {
       ...(options.shell ? { shell: options.shell } : {}),
       ...(options.appGit ? { git: options.appGit } : {}),
     });
-    this.planner = new Planner(store, (m) => this.broadcast(m));
+    this.planner = new Planner(store, (m) => this.broadcast(m), {
+      // A card whose awaited cards are done starts as it was set to, like a planned task.
+      start: (card, launch, text) =>
+        this.createThread({
+          projectId: card.projectId,
+          agentId: launch.agentId,
+          permissionMode: launch.permissionMode,
+          model: launch.model,
+          isolated: launch.isolated,
+          title: card.title,
+          text,
+          auto: true,
+        }),
+      items: (id) => this.items(id),
+    });
     this.quotas = new Quotas({
       readers: options.quotaReaders ?? {},
       available: () =>
@@ -926,6 +958,23 @@ export class Hub {
     this.quotas.start(options.quotaEveryMs);
     this.scheduler = new Scheduler(store, (m) => this.broadcast(m), {
       start: (s) => {
+        const model =
+          s.by === "hermes" ? this.coordinators.workerModel(s.agentId, s.model) : s.model;
+        // A task planned for a card starts that card: its thread is then the card's.
+        if (s.cardId) {
+          return this.planner.run(s.cardId, (card, text) =>
+            this.createThread({
+              projectId: card.projectId,
+              agentId: s.agentId,
+              permissionMode: s.permissionMode,
+              model,
+              isolated: s.isolated,
+              title: card.title,
+              text,
+              auto: true,
+            }),
+          );
+        }
         const id = this.createThread({
           projectId: s.projectId,
           agentId: s.agentId,
@@ -996,6 +1045,7 @@ export class Hub {
       removing: (id) => this.removingProjects.has(id),
       outsideProjects: (id) => this.isDiscussions(id),
       running: (id) => this.turns.has(id),
+      turnOf: (id) => this.turnIds.get(id),
       leadContext: (id) => this.leadContext(id),
       updateThread: (id, patch) => this.updateThread(id, patch),
       pullRequestToTakeOver: (projectId, ref) => this.pullRequestToTakeOver(projectId, ref),
@@ -1033,6 +1083,8 @@ export class Hub {
     void this.recovered.then(() => {
       if (this.closed) return;
       this.scheduler.start();
+      // Cards whose awaited cards finished while the server was off start now.
+      this.planner.startChains();
       this.startQuotaTick(options.quotaTickMs ?? QUOTA_TICK_MS);
       // Threads left in line when the server stopped start once places are free: until
       // now, only the end of another turn of their coordinator made them move.
@@ -2292,7 +2344,7 @@ export class Hub {
         client.send({ type: "done", requestId: message.requestId });
         return;
       case "plan.run": {
-        const id = this.planner.run(message.id, (card) =>
+        const id = this.planner.run(message.id, (card, text) =>
           this.createThread({
             projectId: card.projectId,
             agentId: message.agentId,
@@ -2300,12 +2352,18 @@ export class Hub {
             model: message.model,
             isolated: message.isolated,
             title: card.title,
-            text: cardText(card),
+            text,
           }),
         );
         client.send({ type: "created", requestId: message.requestId, id });
         return;
       }
+      case "plan.chain":
+        // Checked now, so a missing agent is said at once rather than when it starts.
+        if (message.launch) this.agents.launch(message.launch.agentId);
+        this.planner.chain(message.id, message.after, message.launch);
+        client.send({ type: "done", requestId: message.requestId });
+        return;
       case "schedule.add": {
         if (!this.store.getProject(message.projectId)) throw new Error("Projet introuvable.");
         // Checked now, so a missing agent is said at once rather than at the task's time.
@@ -2772,6 +2830,8 @@ export class Hub {
     /** The coordinator that opened it. */
     openedBy?: string | undefined;
     taskKey?: string | undefined;
+    /** Its plan from the start, laid down by its coordinator. */
+    plan?: Thread["plan"] | undefined;
     /** Kept in line: the text is given later, once its coordinator has a place free. */
     held?: boolean | undefined;
     /** Started by the server itself, a planned task: waits for a place when all are taken. */
@@ -2832,6 +2892,7 @@ export class Hub {
       ...(taken ? { pr: threadPullRequest(taken) } : {}),
       ...(input.openedBy ? { openedBy: input.openedBy } : {}),
       ...(input.taskKey ? { taskKey: input.taskKey } : {}),
+      ...(input.plan?.entries.length ? { plan: input.plan } : {}),
       ...(input.held && input.text ? { held: input.text } : {}),
       ...(input.parentId ? { parentId: input.parentId } : {}),
       ...(input.role ? { role: input.role } : {}),
@@ -3310,29 +3371,45 @@ export class Hub {
     text: string;
     at: number;
     repeat: ScheduleRepeat;
+    cardId?: string;
   }): Schedule {
-    const found = this.store.getProject(input.projectId);
+    const launch = this.hermesLaunch(input.projectId);
+    return this.scheduler.add({
+      ...input,
+      agentId: launch.agentId,
+      model: launch.model,
+      permissionMode: launch.permissionMode,
+      isolated: launch.isolated,
+      by: "hermes",
+    });
+  }
+
+  /**
+   * How work Hermes plans starts: on the agent coordinators send work to, supervised, on its
+   * own branch when the project is a git repository.
+   */
+  private hermesLaunch(projectId: string): PlanLaunch {
+    const found = this.store.getProject(projectId);
     if (!found) throw new Error("Projet introuvable.");
     const project = this.withGit(found);
     // Where the settings send any work of this project, as for a thread a coordinator opens.
-    const route = routeFor(this.coordinators.coordinatorSettings(), input.projectId, undefined);
+    const route = routeFor(this.coordinators.coordinatorSettings(), projectId, undefined);
     const coordinator = this.store
       .listThreads()
-      .find((t) => t.projectId === input.projectId && t.kind === "coordinator");
+      .find((t) => t.projectId === projectId && t.kind === "coordinator");
     const agentId = route?.agentId ?? coordinator?.agentId;
     if (!agentId) {
       throw new Error("Aucun agent par défaut : ouvre le coordinateur du projet dans MoonAgentic.");
     }
     this.agents.launch(agentId);
-    return this.scheduler.add({
-      ...input,
+    // An orchestrator hands work out: the work runs on a model that does it.
+    const model = this.coordinators.workerModel(agentId, route ? route.model : coordinator?.model);
+    return {
       agentId,
-      // An orchestrator hands work out: the schedule runs on a model that does it.
-      model: this.coordinators.workerModel(agentId, route ? route.model : coordinator?.model),
+      ...(model ? { model } : {}),
       permissionMode: "supervised",
-      isolated: !!project.git,
-      by: "hermes",
-    });
+      ...(project.git ? { isolated: true } : {}),
+    };
   }
 
   /** Changes a message that waits; an empty text takes it out. */
@@ -3586,7 +3663,7 @@ export class Hub {
     text: string,
     context?: string,
     byTeam?: boolean,
-    from?: "coordinator" | "goal" | "pr" | "remarks" | "hermes",
+    from?: "coordinator" | "goal" | "pr" | "remarks" | "hermes" | "threads",
     auto?: boolean,
     /** The images joined to the message, already sent to the server. */
     attachments?: readonly string[],
@@ -3749,9 +3826,16 @@ export class Hub {
     if ((atOnce || !cancelled) && this.sendNextQueued(threadId, failed && !atOnce)) return;
     if (this.continueGoal(threadId)) return;
     // A place is free: the next thread in line behind the same coordinator starts.
-    const openedBy = this.store.getThread(threadId)?.openedBy;
+    const thread = this.store.getThread(threadId);
+    const openedBy = thread?.openedBy;
     if (openedBy) this.coordinators.drainLine(openedBy);
-    if (openedBy && !cancelled) void this.reportResult(threadId);
+    if (openedBy && !cancelled) {
+      if (failed) this.reportFailure(threadId);
+      else void this.reportResult(threadId);
+    }
+    // A coordinator free again hears what its threads did meanwhile. Not after a stop or an
+    // error: the user looks at it first, and the news waits for its next turn.
+    if (thread?.kind === "coordinator" && !cancelled && !failed) this.wakeCoordinator(threadId);
   }
 
   /**
@@ -3795,6 +3879,149 @@ export class Hub {
       ...(more ? { moreFiles: more } : {}),
       at: Date.now(),
     });
+    // The questions it asked with a tool and left for the next message to answer.
+    const questions = turn.flatMap((i) =>
+      i.kind === "tool" && i.questions?.length && !i.form ? i.questions : [],
+    );
+    this.tellCoordinator(coordinatorId, {
+      threadId,
+      line: newsLine({
+        kind: "done",
+        threadId,
+        title: thread.title,
+        said: last?.kind === "agent" ? last.text : undefined,
+        questions,
+      }),
+      still: () => this.stillTurn(threadId, asked.id, "idle"),
+    });
+  }
+
+  /**
+   * The same for a thread that stopped on an error, with the error as its words: its
+   * coordinator may set it going again, or tell the user what to do.
+   */
+  private reportFailure(threadId: string): void {
+    const to = this.newsTo(threadId);
+    if (!to || to.thread.status !== "error" || to.thread.team || to.thread.queue?.length) return;
+    const error = to.thread.error ?? "";
+    this.putItem(to.coordinatorId, {
+      id: `result:${threadId}:${to.turn}`,
+      kind: "result",
+      threadId,
+      title: to.thread.title,
+      summary: summaryOf(error, RESULT_LIMIT) || "Arrêté sur une erreur.",
+      files: [],
+      failed: true,
+      at: Date.now(),
+    });
+    this.tellCoordinator(to.coordinatorId, {
+      threadId,
+      line: newsLine({ kind: "failed", threadId, title: to.thread.title, error }),
+      still: () => this.stillTurn(threadId, to.turn, "error"),
+    });
+  }
+
+  /**
+   * Who hears of what a thread did: the coordinator that opened it, for a turn it asked for.
+   * What the user asks a thread themselves is theirs to follow, and a team's member is
+   * followed by its lead.
+   */
+  private newsTo(
+    threadId: string,
+  ): { thread: Thread; coordinatorId: string; turn: string } | undefined {
+    const thread = this.store.getThread(threadId);
+    if (!thread?.openedBy || thread.archived || thread.parentId) return undefined;
+    if (this.store.getThread(thread.openedBy)?.kind !== "coordinator") return undefined;
+    const asked = this.lastTurn(threadId).findLast((i) => i.kind === "user");
+    if (asked?.kind !== "user" || asked.from !== "coordinator") return undefined;
+    return { thread, coordinatorId: thread.openedBy, turn: asked.id };
+  }
+
+  /** Whether the thread is still as its turn `turn` left it: news of it is still true. */
+  private stillTurn(threadId: string, turn: string, status: Thread["status"]): boolean {
+    const thread = this.store.getThread(threadId);
+    if (!thread || thread.archived || thread.status !== status) return false;
+    if (status !== "waiting" && this.turns.has(threadId)) return false;
+    return this.lastTurn(threadId).findLast((i) => i.kind === "user")?.id === turn;
+  }
+
+  /** Keeps what a thread did for its coordinator, which hears it at once if it is free. */
+  private tellCoordinator(coordinatorId: string, news: News): void {
+    if (this.closed) return;
+    this.coordinators.news.add(news);
+    this.wakeCoordinator(coordinatorId);
+  }
+
+  /**
+   * Wakes the coordinator with what its threads did, in one message that is not the user's,
+   * once nothing keeps it: a turn of its own, a request, an error, a quota, a message that
+   * waits. The news waits meanwhile, for the end of its next turn.
+   */
+  private wakeCoordinator(coordinatorId: string): void {
+    if (this.closed || this.turns.has(coordinatorId)) return;
+    const coordinator = this.store.getThread(coordinatorId);
+    if (coordinator?.kind !== "coordinator" || coordinator.archived) return;
+    if (coordinator.status !== "idle" || coordinator.held || coordinator.queue?.length) return;
+    if (coordinator.quota?.state === "wait" || this.busy.has(coordinatorId)) return;
+    // A project on hold starts nothing of its own: the news waits for it to go on.
+    if (this.paused(coordinator.projectId)) return;
+    if (this.storageDown || this.app.switching || this.removingProjects.has(coordinator.projectId))
+      return;
+    const wake = this.coordinators.news.take(
+      coordinatorId,
+      (news) => this.store.getThread(news.threadId)?.openedBy === coordinatorId,
+    );
+    if (!wake) return;
+    try {
+      this.send(
+        coordinatorId,
+        wake.text,
+        this.coordinators.wakeContext(coordinatorId, wake.last),
+        undefined,
+        "threads",
+      );
+    } catch (error) {
+      if (!this.storageFailed(error)) console.error("Réveil du coordinateur :", error);
+    }
+  }
+
+  /**
+   * A thread holds its turn on a question to the user. Answered within a while, nothing
+   * more; else its coordinator hears of it, once for the turn, and answers it itself or
+   * tells the user. Not for a permission request: the coordinator's page already shows
+   * those to the user, and only the user can allow anything.
+   */
+  private noticeWaiting(threadId: string): void {
+    if (this.closed || this.waitNotices.has(threadId)) return;
+    const to = this.newsTo(threadId);
+    if (!to || this.waitNoticed.get(threadId) === to.turn) return;
+    const asked = () => this.pendingQuestions().filter((q) => q.threadId === threadId);
+    const waits = () => this.stillTurn(threadId, to.turn, "waiting") && asked().length > 0;
+    const timer = setTimeout(() => {
+      this.waitNotices.delete(threadId);
+      if (this.closed || !waits()) return;
+      const now = this.newsTo(threadId);
+      if (!now || now.turn !== to.turn) return;
+      this.waitNoticed.set(threadId, to.turn);
+      this.tellCoordinator(now.coordinatorId, {
+        threadId,
+        line: newsLine({
+          kind: "waiting",
+          threadId,
+          title: now.thread.title,
+          questions: asked().flatMap((q) => q.questions),
+        }),
+        still: waits,
+      });
+    }, this.waitNoticeMs);
+    timer.unref();
+    this.waitNotices.set(threadId, timer);
+  }
+
+  private forgetWait(threadId: string): void {
+    clearTimeout(this.waitNotices.get(threadId));
+    this.waitNotices.delete(threadId);
+    this.waitNoticed.delete(threadId);
   }
 
   /** The same for a team the coordinator started, once it is done or has failed. */
@@ -3802,18 +4029,37 @@ export class Hub {
     if (!lead.openedBy || !this.store.getThread(lead.openedBy)) return;
     if (team.phase !== "done" && team.phase !== "failed") return;
     const n = team.tasks.length;
+    const summary =
+      team.phase === "done"
+        ? `Équipe terminée : ${n} morceau${n > 1 ? "x" : ""} fusionné${n > 1 ? "s" : ""}.`
+        : `Équipe en échec${team.error ? ` : ${team.error}` : "."}`;
     this.putItem(lead.openedBy, {
       id: `result:${lead.id}:${team.phase}`,
       kind: "result",
       threadId: lead.id,
       title: lead.title,
-      summary:
-        team.phase === "done"
-          ? `Équipe terminée : ${n} morceau${n > 1 ? "x" : ""} fusionné${n > 1 ? "s" : ""}.`
-          : `Équipe en échec${team.error ? ` : ${team.error}` : "."}`,
+      summary,
       files: [],
       ...(team.phase === "failed" ? { failed: true } : {}),
       at: Date.now(),
+    });
+    if (this.store.getThread(lead.openedBy)?.kind !== "coordinator") return;
+    const phase = team.phase;
+    this.tellCoordinator(lead.openedBy, {
+      threadId: lead.id,
+      line:
+        phase === "failed"
+          ? newsLine({
+              kind: "failed",
+              threadId: lead.id,
+              title: lead.title,
+              error: `équipe en échec${team.error ? `, ${team.error}` : ""}`,
+            })
+          : newsLine({ kind: "done", threadId: lead.id, title: lead.title, said: summary }),
+      still: () => {
+        const now = this.store.getThread(lead.id);
+        return !!now && !now.archived && now.team?.phase === phase;
+      },
     });
   }
 
@@ -3896,26 +4142,33 @@ export class Hub {
       let session = await this.pool.get(threadId)?.catch(() => undefined);
       const choices = session?.model?.choices ?? this.store.getAgentModels(thread.agentId)?.models;
       if (!choices?.some((c) => c.id === model)) throw new Error("Modèle inconnu.");
+      // A session that never listed its settings says nothing about them by listing none.
+      const listed = !!session?.settings.length;
+      let switched = false;
       if (session?.model) {
         if (await this.frozeOnSetting(threadId, session, (s) => s.setModel(model))) {
           session = undefined;
         } else {
-          // A new model can bring other effort levels, for the picker too.
-          this.catalog.learn(thread.agentId, session.model, session.settings, false, true);
+          switched = true;
+          // A new model can bring other effort levels, for the picker too. The values are this
+          // thread's own, carried over the switch: never the new model's defaults.
+          this.catalog.learn(thread.agentId, session.model, session.settings, false);
         }
       }
       const settings = session && settingValues(session.settings);
-      const savedSettings = this.requireThread(threadId).settings;
-      this.updateThread(threadId, {
-        model: session?.model?.current ?? model,
-        ...(session
-          ? settings
-            ? { settings, settingsApplied: true }
-            : { settings: undefined, settingsApplied: undefined }
-          : savedSettings && Object.keys(savedSettings).length > 0
-            ? { settingsApplied: false }
-            : {}),
-      });
+      const saved = this.requireThread(threadId);
+      const patch: Partial<Pick<Thread, "settings" | "settingsApplied">> = session
+        ? settings
+          ? { settings, settingsApplied: true }
+          : switched && listed
+            ? // The agent listed settings, and lists none on the new model: it has none.
+              { settings: undefined, settingsApplied: undefined }
+            : {}
+        : model !== saved.model && saved.settings && Object.keys(saved.settings).length > 0
+          ? // Another model, for the next start: its settings are not confirmed on it yet.
+            { settingsApplied: false }
+          : {};
+      this.updateThread(threadId, { model: session?.model?.current ?? model, ...patch });
     });
   }
 
@@ -3964,11 +4217,15 @@ export class Hub {
       }
       // One change can move others, so a running agent's own values win.
       const confirmed = session && settingValues(session.settings);
-      const settings = confirmed ?? {
-        ...this.requireThread(threadId).settings,
-        [settingId]: value,
-      };
-      this.updateThread(threadId, { settings, settingsApplied: Boolean(confirmed) });
+      const saved = this.requireThread(threadId).settings;
+      const settings = confirmed ?? { ...saved, [settingId]: value };
+      // The flag is what the coordinator is told of the effort: picking again the level the
+      // thread has, or changing another setting of a stopped agent, takes nothing back.
+      const effortMoved = setting.kind === "effort" && saved?.[settingId] !== value;
+      this.updateThread(threadId, {
+        settings,
+        ...(confirmed ? { settingsApplied: true } : effortMoved ? { settingsApplied: false } : {}),
+      });
     });
   }
 
@@ -4658,7 +4915,22 @@ export class Hub {
       if (moved) this.store.putItem(threadId, moved);
       // Going back before a hand-off goes back to the agent of that time, on its defaults.
       const handoff = removed.find((i) => i.kind === "handoff");
+      // The agent's plan shown atop the thread was one of the messages gone: the one still
+      // there before it takes its place, or none.
+      const kept = this.store.getThread(threadId)?.plan;
+      const planGone = !!kept?.item && removed.some((i) => i.id === kept.item);
+      const before = planGone
+        ? this.store.listItems(threadId).findLast((i) => i.kind === "plan")
+        : undefined;
       const thread = this.store.updateThread(threadId, {
+        ...(planGone
+          ? {
+              plan:
+                before?.kind === "plan" && before.entries.length
+                  ? { entries: before.entries, from: "agent" as const, item: before.id }
+                  : undefined,
+            }
+          : {}),
         status: "idle",
         usage: undefined,
         error: null,
@@ -4857,6 +5129,7 @@ export class Hub {
         this.quotaThreads.delete(threadId);
         this.quotaRetryAt.delete(threadId);
         this.coordinators.forget(threadId);
+        this.forgetWait(threadId);
         this.attachments.forget(threadId);
         await this.published.forget(threadId);
         this.store.deleteThread(threadId);
@@ -5614,6 +5887,8 @@ export class Hub {
     this.pool.clearTimers();
     for (const timer of this.forceStops.values()) clearTimeout(timer);
     this.forceStops.clear();
+    for (const timer of this.waitNotices.values()) clearTimeout(timer);
+    this.waitNotices.clear();
     // An agent still starting is stopped now rather than waited for, and its turn ends
     // as stopped, not as failed.
     // A turn in line is stopped too, as one whose agent was starting.
@@ -6131,6 +6406,9 @@ export class Hub {
     this.broadcast({ type: "project", project: this.withGit(project) });
     if (!paused) {
       this.admit();
+      // Its coordinator hears what its threads did while it was on hold.
+      for (const t of this.store.listThreads())
+        if (t.projectId === project.id && t.kind === "coordinator") this.wakeCoordinator(t.id);
       return;
     }
     const atWork = this.store
@@ -6516,14 +6794,23 @@ export class Hub {
         const now = Date.now();
         const entries = mergePlan(
           before?.kind === "plan" ? before.entries : undefined,
-          update.entries.map((e) => ({ content: e.content, status: e.status })),
+          // What the user reads as a step reads as it is written: no character reorders it.
+          update.entries.map((e) => ({ content: plainLabel(e.content), status: e.status })),
           now,
         );
         this.putItem(threadId, { id, kind: "plan", entries, at: before?.at ?? now }, true);
         // The thread's plan follows the agent's own, unless its agent or its coordinator
-        // keeps one with MoonAgentic's tool.
-        const kept = this.store.getThread(threadId)?.plan;
-        if (kept?.from !== "tool" && JSON.stringify(kept?.entries) !== JSON.stringify(entries)) {
+        // keeps one with MoonAgentic's tool and it is not over. A coordinator's own plan stays
+        // in its conversation: its page has no pill to show it in.
+        const current = this.store.getThread(threadId);
+        const kept = current?.plan;
+        const toolHolds =
+          kept?.from === "tool" && kept.entries.some((e) => e.status !== "completed");
+        if (
+          current?.kind !== "coordinator" &&
+          !toolHolds &&
+          JSON.stringify(kept?.entries) !== JSON.stringify(entries)
+        ) {
           this.wrote(() =>
             this.updateThread(threadId, { plan: { entries, from: "agent", item: id } }),
           );
@@ -7073,6 +7360,7 @@ export class Hub {
     this.wrote(() => this.updateThread(threadId, { status: "waiting" }));
     // Waiting for the user takes no place: the next turn in line may start.
     this.admit();
+    this.noticeWaiting(threadId);
     return new Promise((resolve) => {
       this.pendingForms.set(id, { form, answer: resolve });
       // Cancelled as a permission request is: by a stop, or by the agent ending.

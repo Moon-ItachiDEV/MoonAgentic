@@ -996,6 +996,17 @@ input.dte {
   color-scheme: light dark;
   min-width: 0;
 }
+.chips.pla {
+  margin-top: 8px;
+}
+.chips.pla button {
+  max-width: 100%;
+}
+.chips.pla button > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .pll {
   margin-bottom: 22px;
 }

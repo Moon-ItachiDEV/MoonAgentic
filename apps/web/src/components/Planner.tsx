@@ -1,4 +1,5 @@
 import {
+  MAX_PLAN_AFTER,
   PLAN_STATUSES,
   type AgentInfo,
   type ClientMessage,
@@ -13,6 +14,8 @@ import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } fr
 import { connection, newId } from "../connection.ts";
 import {
   PLAN_COLUMNS,
+  afterLabel,
+  afterNumbers,
   canRun,
   cardWork,
   dayToDue,
@@ -21,6 +24,7 @@ import {
   followedThread,
   isLate,
   linkableThreads,
+  numbersText,
   planLabel,
 } from "../planner.ts";
 import { useDefaults } from "../defaults.ts";
@@ -314,6 +318,7 @@ export function Planner({
                       card={card}
                       project={projectOf(card) ?? project}
                       work={cardWork(card, threads, agents)}
+                      waits={afterLabel(card, plan)}
                       late={isLate(card, now)}
                       dragging={card.id === dragId}
                       free={!card.team && !followedThread(card, threads)}
@@ -387,6 +392,7 @@ export function Planner({
             followed={followedThread(open, threads)}
             launch={launchId === open.id}
             threads={linkableThreads(open, threads)}
+            cards={plan.filter((c) => c.projectId === open.projectId)}
             onOpenThread={onOpenThread}
             onClose={() => {
               setOpenId(null);
@@ -403,6 +409,7 @@ function Card({
   card,
   project,
   work,
+  waits,
   late,
   dragging,
   free,
@@ -413,6 +420,8 @@ function Card({
   card: PlanTask;
   project: Project;
   work: ReturnType<typeof cardWork>;
+  /** The cards it starts after, or why it does not start for now. */
+  waits: ReturnType<typeof afterLabel>;
   late: boolean;
   dragging: boolean;
   /** Moved by hand: a card a thread or a team works on is moved by that work. */
@@ -467,6 +476,7 @@ function Card({
         )}
       </span>
       {doing && <span className={`pcw t-${work.tone}`}>{doing}</span>}
+      {waits && <span className={`pcw${waits.tone ? ` t-${waits.tone}` : ""}`}>{waits.text}</span>}
       {late && card.due && card.status !== "live" && (
         <span className="pcl">en retard · {dueLabel(card.due)}</span>
       )}
@@ -587,6 +597,7 @@ function Detail({
   followed,
   launch,
   threads,
+  cards,
   onOpenThread,
   onClose,
 }: {
@@ -599,10 +610,13 @@ function Detail({
   /** Opened from « Lancer »: the launch is shown at once. */
   launch: boolean;
   threads: Thread[];
+  /** The cards of its project, which it may start after. */
+  cards: PlanTask[];
   onOpenThread: (id: string) => void;
   onClose: () => void;
 }) {
   const [launching, setLaunching] = useState(launch);
+  const waits = afterNumbers(card, cards);
   const [title, setTitle] = useState(card.title);
   const [description, setDescription] = useState(card.description ?? "");
   // What another device writes shows here too, unless this one is being typed over.
@@ -649,6 +663,7 @@ function Detail({
           card={card}
           project={project}
           agents={agents}
+          cards={cards}
           // What is being typed is what the agent is told.
           before={() => {
             saveTitle();
@@ -723,6 +738,14 @@ function Detail({
             }}
           />
         </label>
+        {!card.team && !followed && waits.length > 0 && (
+          <div className="it ro">
+            <span className="tx">Lancée après</span>
+            <span className={`rt${card.held ? " mer" : ""}`}>
+              {card.held ? card.held.replace(/ : elle attend\.$/, "") : numbersText(waits)}
+            </span>
+          </div>
+        )}
         {!card.team && (
           <ChoiceRow
             title="Fil qui s'en occupe"
@@ -737,7 +760,17 @@ function Detail({
         {!card.team && !followed && !launching && (
           <button className="it acc" onClick={() => setLaunching(true)}>
             <I n="play" s={17} />
-            <span className="tx">Lancer</span>
+            <span className="tx">{waits.length ? "Changer le lancement" : "Lancer"}</span>
+          </button>
+        )}
+        {!card.team && !followed && !launching && waits.length > 0 && (
+          <button
+            className="it"
+            onClick={() =>
+              void call({ type: "plan.chain", requestId: newId(), id: card.id, after: [] })
+            }
+          >
+            <span className="tx">Ne plus attendre</span>
           </button>
         )}
         {work.threadId && (
@@ -774,15 +807,37 @@ function Launch({
   card,
   project,
   agents,
+  cards,
   before,
   onCancel,
 }: {
   card: PlanTask;
   project: Project;
   agents: AgentInfo[];
+  /** The cards of its project, which it may start after. */
+  cards: PlanTask[];
   before: () => void;
   onCancel: () => void;
 }) {
+  // Started now, or once the cards picked here are done.
+  const others = cards.filter((c) => c.id !== card.id).sort((a, b) => a.number - b.number);
+  const [after, setAfter] = useState<string[]>(() =>
+    (card.after ?? []).filter((id) => others.some((c) => c.id === id)),
+  );
+  const toggle = (id: string) =>
+    setAfter((now) =>
+      now.includes(id)
+        ? now.filter((a) => a !== id)
+        : now.length < MAX_PLAN_AFTER
+          ? [...now, id]
+          : now,
+    );
+  const afterText = numbersText(
+    after.flatMap((id) => {
+      const found = others.find((c) => c.id === id);
+      return found ? [found.number] : [];
+    }),
+  );
   const favorites = useSyncExternalStore(
     connection.subscribe,
     () => connection.getState().favorites,
@@ -807,6 +862,23 @@ function Launch({
     setBusy(true);
     before();
     try {
+      if (after.length) {
+        await connection.request({
+          type: "plan.chain",
+          requestId: newId(),
+          id: card.id,
+          after,
+          launch: {
+            agentId,
+            permissionMode: mode,
+            ...(model ? { model } : {}),
+            ...(project.git ? { isolated } : {}),
+          },
+        });
+        // It waits now: the form closes, the card says what it waits for.
+        onCancel();
+        return;
+      }
       await connection.request({
         type: "plan.run",
         requestId: newId(),
@@ -897,6 +969,25 @@ function Launch({
             </button>
           </div>
         </div>
+        {others.length > 0 && (
+          <div className="it ro col">
+            <span className="tx">Après</span>
+            <div className="chips wrap pla" role="group" aria-label="Lancer après">
+              {others.map((c) => (
+                <button
+                  key={c.id}
+                  type="button"
+                  aria-pressed={after.includes(c.id)}
+                  title={c.title}
+                  onClick={() => toggle(c.id)}
+                >
+                  <i>#{c.number}</i>
+                  <span>{c.title}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
         {project.git && (
           <div className="it ro">
             <span className="tx">Branche à part</span>
@@ -913,7 +1004,7 @@ function Launch({
       </div>
       <div className="cfa">
         <button className="b2 ink press" disabled={busy || !agentId}>
-          {busy ? "Lancement…" : "Lancer la tâche"}
+          {busy ? "Lancement…" : after.length ? `Lancer après ${afterText}` : "Lancer la tâche"}
         </button>
         <button type="button" className="b2 soft press" disabled={busy} onClick={onCancel}>
           Annuler

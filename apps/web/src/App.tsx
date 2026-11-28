@@ -11,6 +11,7 @@ import {
 import { onThreadLink } from "./components/Markdown.tsx";
 import { wholeThread } from "./whole-thread.ts";
 import { renameKey, sendRename } from "./rename.ts";
+import { onDemand } from "./on-demand.tsx";
 import {
   Fragment,
   lazy,
@@ -23,6 +24,7 @@ import {
   useState,
 } from "react";
 import { Composer as PlainComposer } from "./components/Composer.tsx";
+import { LogCard } from "./components/LogCard.tsx";
 import { Presence } from "./components/Presence.tsx";
 import { type Confirmation, ConfirmDialog } from "./components/ConfirmDialog.tsx";
 import { AppUpdateHostOnDemand } from "./components/UpdateBar.tsx";
@@ -32,10 +34,12 @@ import { LockSheet } from "./components/LockSheet.tsx";
 import { ErrorBoundary } from "./components/ErrorBoundary.tsx";
 import type { QuickAction } from "./quick-actions.ts";
 import { ProjectRequests, projectRequests } from "./components/ProjectRequests.tsx";
+import { RequestsDialog } from "./components/RequestsDialog.tsx";
 import { PairGate } from "./components/PairGate.tsx";
 import { CoordinatorStart, ProjectOverview } from "./components/ProjectPage.tsx";
 import { ProjectIcon } from "./components/ProjectIcon.tsx";
 import type { ProjectSection } from "./components/ProjectSettings.tsx";
+import { PullRequests } from "./components/PullRequests.tsx";
 import { steady, useSame } from "./steady.tsx";
 import { coordinatorOf, listedThreads, waitingCount } from "./project-threads.ts";
 import { Sidebar as PlainSidebar } from "./components/Sidebar.tsx";
@@ -76,11 +80,11 @@ const Planner = lazy(() =>
 const ProjectMenu = lazy(() =>
   import("./components/ProjectMenu.tsx").then((m) => ({ default: m.ProjectMenu })),
 );
-const DiscussionSettings = lazy(() =>
-  import("./components/DiscussionSettings.tsx").then((m) => ({ default: m.DiscussionSettings })),
+const DiscussionSettings = onDemand(() =>
+  import("./components/DiscussionSettings.tsx").then((m) => m.DiscussionSettings),
 );
-const ProjectSettings = lazy(() =>
-  import("./components/ProjectSettings.tsx").then((m) => ({ default: m.ProjectSettings })),
+const ProjectSettings = onDemand(() =>
+  import("./components/ProjectSettings.tsx").then((m) => m.ProjectSettings),
 );
 // A thread's whole plan, loaded the first time its pill is touched.
 const PlanPanel = lazy(() =>
@@ -95,30 +99,22 @@ const Artifacts = lazy(() =>
 const SettingsLayer = lazy(() =>
   import("./components/Settings.tsx").then((m) => ({ default: m.SettingsLayer })),
 );
-const RequestsDialog = lazy(() =>
-  import("./components/RequestsDialog.tsx").then((m) => ({ default: m.RequestsDialog })),
-);
-const PullRequests = lazy(() =>
-  import("./components/PullRequests.tsx").then((m) => ({ default: m.PullRequests })),
-);
-const LogCard = lazy(() =>
-  import("./components/LogCard.tsx").then((m) => ({ default: m.LogCard })),
-);
 // Opened now and then too: loaded the first time, then kept for their closing animation.
-const TeamDialog = lazy(() =>
-  import("./components/TeamDialog.tsx").then((m) => ({ default: m.TeamDialog })),
+const TeamDialog = onDemand(() => import("./components/TeamDialog.tsx").then((m) => m.TeamDialog));
+const ReviewDialog = onDemand(() =>
+  import("./components/ReviewDialog.tsx").then((m) => m.ReviewDialog),
 );
-const ReviewDialog = lazy(() =>
-  import("./components/ReviewDialog.tsx").then((m) => ({ default: m.ReviewDialog })),
+const ScheduleDialog = onDemand(() =>
+  import("./components/ScheduleDialog.tsx").then((m) => m.ScheduleDialog),
 );
-const ScheduleDialog = lazy(() =>
-  import("./components/ScheduleDialog.tsx").then((m) => ({ default: m.ScheduleDialog })),
+// The two heaviest of the screens one tap away. Out of the first load, and asked for as soon
+// as the page is drawn (they are in place, closed, from the start): the first tap finds them
+// there, where a screen fetched at the tap answers a third of a second late.
+const NewProjectDialog = onDemand(() =>
+  import("./components/NewProjectDialog.tsx").then((m) => m.NewProjectDialog),
 );
-const NewProjectDialog = lazy(() =>
-  import("./components/NewProjectDialog.tsx").then((m) => ({ default: m.NewProjectDialog })),
-);
-const ReviewPanel = lazy(() =>
-  import("./components/ReviewPanel.tsx").then((m) => ({ default: m.ReviewPanel })),
+const ReviewPanel = onDemand(() =>
+  import("./components/ReviewPanel.tsx").then((m) => m.ReviewPanel),
 );
 
 // While an agent writes, the page is told sixty times a second: the side bar and the
@@ -264,9 +260,6 @@ export function App() {
   /** « Lancer la revue » is loaded the first time it is asked for, then kept for its closing. */
   const reviewOnce = useRef(false);
   if (reviewPr !== null) reviewOnce.current = true;
-  const newProjectOnce = useRef(false);
-  if (creatingProject) newProjectOnce.current = true;
-  const reviewPanelOnce = useRef(false);
 
   // Ctrl K (⌘ K on a Mac) opens the quick search from anywhere, even while typing.
   useEffect(() => {
@@ -767,33 +760,13 @@ export function App() {
       {logAsked &&
         logAsked.key === (t?.id ?? "") &&
         (!lockedIds || logAsked.locked === lockedIds) && (
-          <ErrorBoundary
-            resetKey={String(logAsked.at)}
-            fallback={(error, reload) => (
-              <div className="dec" role="alert">
-                <b>Impossible d'afficher le journal.</b>
-                {error.message && <p className="pcw t-err">{error.message}</p>}
-                <div style={{ display: "flex", gap: 8 }}>
-                  <button className="b2 press" type="button" onClick={() => setLogAsked(null)}>
-                    Fermer
-                  </button>
-                  <button className="b2 ink press" type="button" onClick={reload}>
-                    Recharger
-                  </button>
-                </div>
-              </div>
-            )}
-          >
-            <Suspense fallback={null}>
-              <LogCard
-                thread={t}
-                threads={state.threads}
-                agents={state.agents}
-                asked={logAsked.at}
-                onClose={() => setLogAsked(null)}
-              />
-            </Suspense>
-          </ErrorBoundary>
+          <LogCard
+            thread={t}
+            threads={state.threads}
+            agents={state.agents}
+            asked={logAsked.at}
+            onClose={() => setLogAsked(null)}
+          />
         )}
       {t && !t.archived && (
         <ThreadDecisionCard
@@ -885,7 +858,6 @@ export function App() {
         state.agents.find((a) => a.available)
       )?.id;
   const reviewing = reviewOpen && !!thread?.workspace && !thread.archived;
-  if (reviewing) reviewPanelOnce.current = true;
   const reviewCount = thread ? state.reviews[thread.id]?.files?.length : undefined;
 
   /** The name the page goes by in the mockup's layout rules. */
@@ -1538,25 +1510,17 @@ export function App() {
             </Suspense>
           </ErrorBoundary>
         ) : route.name === "inbox" ? (
-          <ErrorBoundary key="inbox">
-            <Suspense fallback={<div className="view" />}>
-              <RequestsDialog
-                requests={state.requests}
-                threads={state.threads}
-                projects={state.projects}
-                onOpenThread={(id, itemId) => {
-                  focusItem(id, itemId);
-                  openThread(id);
-                }}
-              />
-            </Suspense>
-          </ErrorBoundary>
+          <RequestsDialog
+            requests={state.requests}
+            threads={state.threads}
+            projects={state.projects}
+            onOpenThread={(id, itemId) => {
+              focusItem(id, itemId);
+              openThread(id);
+            }}
+          />
         ) : (
-          <ErrorBoundary key="prs">
-            <Suspense fallback={<div className="view" />}>
-              <PullRequests threads={state.threads} onOpenThread={openThread} />
-            </Suspense>
-          </ErrorBoundary>
+          <PullRequests threads={state.threads} onOpenThread={openThread} />
         )}
         <div className="tfade" />
         {bottom && <div className="bfade" />}
@@ -1778,9 +1742,10 @@ export function App() {
         )}
         <div className="veil" id="veil" onClick={() => setDrawer(false)} />
       </section>
-      {thread?.workspace && !thread.archived && reviewPanelOnce.current && (
+      {thread?.workspace && !thread.archived && (
         <LazyOverlay
           open={reviewing}
+          retry={ReviewPanel.retry}
           resetKey={`review:${thread.id}:${reviewing ? 1 : 0}`}
           onClose={() => setReviewOpen(false)}
         >
@@ -1796,6 +1761,7 @@ export function App() {
       {route.name === "project" && routeProject && !routeProject.locked && projectSetupSeen && (
         <LazyOverlay
           open={projectSetup}
+          retry={ProjectSettings.retry}
           resetKey={`proj:${routeProject.id}:${projectSetup ? 1 : 0}`}
           onClose={() => setProjectSetup(false)}
         >
@@ -1828,6 +1794,7 @@ export function App() {
       {thread && threadSetupSeen && (
         <LazyOverlay
           open={threadSetup}
+          retry={DiscussionSettings.retry}
           resetKey={`setup:${thread.id}:${threadSetup ? 1 : 0}`}
           onClose={() => setThreadSetup(false)}
         >
@@ -1876,6 +1843,7 @@ export function App() {
       {teamOnce.current && (
         <LazyOverlay
           open={teamTask !== null && !!project}
+          retry={TeamDialog.retry}
           resetKey={`team:${teamTask !== null ? 1 : 0}`}
           onClose={() => setTeamTask(null)}
         >
@@ -1896,6 +1864,7 @@ export function App() {
       {reviewOnce.current && (
         <LazyOverlay
           open={reviewPr !== null && !!project}
+          retry={ReviewDialog.retry}
           resetKey={`review-pr:${reviewPr !== null ? 1 : 0}`}
           onClose={() => setReviewPr(null)}
         >
@@ -1919,6 +1888,7 @@ export function App() {
       {scheduleOnce.current && (
         <LazyOverlay
           open={scheduling !== null}
+          retry={ScheduleDialog.retry}
           resetKey={`schedule:${scheduling !== null ? 1 : 0}`}
           onClose={() => setScheduling(null)}
         >
@@ -1939,23 +1909,22 @@ export function App() {
           />
         </LazyOverlay>
       )}
-      {newProjectOnce.current && (
-        <LazyOverlay
+      <LazyOverlay
+        open={creatingProject}
+        retry={NewProjectDialog.retry}
+        resetKey={`new-project:${creatingProject ? 1 : 0}`}
+        onClose={() => setCreatingProject(false)}
+      >
+        <NewProjectDialog
           open={creatingProject}
-          resetKey={`new-project:${creatingProject ? 1 : 0}`}
           onClose={() => setCreatingProject(false)}
-        >
-          <NewProjectDialog
-            open={creatingProject}
-            onClose={() => setCreatingProject(false)}
-            onCreated={(id) => {
-              setCreatingProject(false);
-              pickProject(id);
-              go({ name: "project", projectId: id });
-            }}
-          />
-        </LazyOverlay>
-      )}
+          onCreated={(id) => {
+            setCreatingProject(false);
+            pickProject(id);
+            go({ name: "project", projectId: id });
+          }}
+        />
+      </LazyOverlay>
       <LockSheet />
       <AppUpdateHostOnDemand />
       <Presence show={!!confirm}>
@@ -2193,47 +2162,74 @@ function HeaderRename({
   );
 }
 
-/** Isolates chunk-load or render failures in lazy sheets/dialogs so the workspace stays usable. */
+/** What each browser says of a file of the app it could not fetch (Chromium, Safari, Firefox). */
+const FETCH_FAILED =
+  /dynamically imported module|Importing a module script failed|module script.*failed/i;
+
+/**
+ * Keeps a screen loaded on demand from taking the page down with it: one that cannot be loaded
+ * or drawn says so in a sheet of its own, closed like any other (its veil, Escape). Its file is
+ * asked for again each time it is opened, and by « Réessayer ». Some browsers keep a file that
+ * failed and never fetch it again (WebKit, older Chromium): when « Réessayer » fails too, the
+ * sheet offers to load the page again, the one thing that works on all of them, and for a file
+ * an update removed.
+ */
 function LazyOverlay({
   open,
+  retry,
   resetKey,
   onClose,
   children,
 }: {
   open: boolean;
+  /** Forgets the failed load of the screen inside (`onDemand(...).retry`). */
+  retry: () => void;
   resetKey: string;
   onClose: () => void;
   children: ReactNode;
 }) {
+  const wasOpen = useRef(open);
+  // « Réessayer » was pressed since the screen was opened: a failure after it offers the page.
+  const retried = useRef(false);
+  if (open && !wasOpen.current) {
+    retried.current = false;
+    retry();
+  }
+  wasOpen.current = open;
   return (
     <ErrorBoundary
       resetKey={resetKey}
-      fallback={(error, reload) =>
-        open ? (
-          <>
-            <div className="scrim on" onClick={onClose} aria-hidden />
-            <div
-              className="sheet on"
-              role="alertdialog"
-              aria-modal
-              aria-label="Erreur de chargement"
-            >
-              <div className="gate2">
-                <b>Impossible de charger cet écran.</b>
-                {error.message && <p className="pcw t-err">{error.message}</p>}
-                <div style={{ display: "flex", gap: 8 }}>
-                  <button className="b2 press" type="button" onClick={onClose}>
-                    Fermer
-                  </button>
-                  <button className="b2 ink press" type="button" onClick={reload}>
-                    Recharger
-                  </button>
-                </div>
-              </div>
+      onReload={() => {
+        retried.current = true;
+        retry();
+      }}
+      fallback={(error, again) => (
+        <Sheet open={open} onClose={onClose} label="Impossible de charger cet écran">
+          <div className="cfw" role="alertdialog" aria-label="Impossible de charger cet écran">
+            <div className="grab" />
+            <h3>Impossible de charger cet écran</h3>
+            <span className="ppill">
+              {FETCH_FAILED.test(error.message)
+                ? "Son fichier n'est pas arrivé : vérifie la connexion"
+                : error.message}
+            </span>
+            <div className="cfa">
+              {retried.current ? (
+                <button type="button" className="b2 ink press" onClick={() => location.reload()}>
+                  Recharger la page
+                </button>
+              ) : (
+                <button type="button" className="b2 ink press" onClick={again}>
+                  Réessayer
+                </button>
+              )}
+              <button type="button" className="b2 soft press" onClick={onClose}>
+                Fermer
+              </button>
             </div>
-          </>
-        ) : null
-      }
+          </div>
+        </Sheet>
+      )}
     >
       <Suspense fallback={null}>{children}</Suspense>
     </ErrorBoundary>

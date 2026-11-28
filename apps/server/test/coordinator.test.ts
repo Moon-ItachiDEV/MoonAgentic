@@ -48,7 +48,7 @@ function repoAt(dir: string) {
 }
 
 /** The real server, a project with its coordinator on the demo agent, and a second project. */
-async function coordinated(options?: { storageRetryMs?: number }) {
+async function coordinated(options?: { storageRetryMs?: number; waitNoticeMs?: number }) {
   const root = mkdtempSync(path.join(os.tmpdir(), "moonagentic-coord-"));
   repoAt(path.join(root, "a"));
   repoAt(path.join(root, "b"));
@@ -57,6 +57,7 @@ async function coordinated(options?: { storageRetryMs?: number }) {
     worktreesDir: path.join(root, "worktrees"),
     prWatchMs: 0,
     ...(options?.storageRetryMs !== undefined ? { storageRetryMs: options.storageRetryMs } : {}),
+    ...(options?.waitNoticeMs !== undefined ? { waitNoticeMs: options.waitNoticeMs } : {}),
   });
   // The tokens the bridge really came in with, to try them by hand afterwards.
   const tokens: string[] = [];
@@ -1206,7 +1207,8 @@ describe("a project's coordinator", () => {
       model: "haiku",
       effort: "high",
     });
-    expect(probeFailed.error).toContain("ne sont pas encore connus");
+    expect(probeFailed.error).toContain("n'a pas pu vérifier les niveaux d'effort");
+    expect(probeFailed.error).toContain("model unavailable");
     expect(store.listThreads()).toHaveLength(beforeCount);
 
     // Unobserved opus is probed on demand: UltraMoon picks opus's true highest ("max"), not sonnet's "high".
@@ -2059,6 +2061,15 @@ describe("a project", () => {
     // The whole answer comes with it when it says more than its first sentences.
     if (told.report !== undefined) expect(told.report).toBe(last.text.trim());
     expect(told.files).toEqual((await hub.review(opened.id)).files.map((f) => f.path));
+    // And its coordinator is woken with it, by a message that is not the user's, to answer.
+    await soon(() => wakes().length).toBe(1);
+    const wake = wakes()[0]!;
+    if (wake.kind !== "user") throw new Error("unreachable");
+    expect(wake.text).toContain("pas de l'utilisateur");
+    expect(wake.text).toContain(`[Export Safari](fil:${opened.id}) a fini son tour.`);
+    expect(wake.text).toContain("> C'est fait, la réponse vaut 42.");
+    await hub.whenIdle(coordinatorId);
+    expect(store.getThread(coordinatorId)!.summary).toBe("Bien reçu : 1 nouvelle.");
 
     // What the user asks the thread themselves is answered there: it is not told again.
     await hub.whenIdle(opened.id);
@@ -2068,6 +2079,86 @@ describe("a project", () => {
     await hub.whenIdle(opened.id);
     await new Promise((r) => setTimeout(r, 200));
     expect(results()).toHaveLength(1);
+    expect(wakes()).toHaveLength(1);
+
+    function wakes() {
+      return store
+        .listItems(coordinatorId)
+        .filter((i) => i.kind === "user" && i.from === "threads");
+    }
+  }, 90_000);
+
+  it("keeps what its threads did while it is busy, and tells it once its turn is over", async () => {
+    const { hub, store, coordinatorId, say, hold } = await coordinated();
+    await say("/ouvre Export Safari");
+    const opened = store.listThreads().find((t) => t.openedBy === coordinatorId)!;
+    await soon(() => store.getThread(opened.id)!.status).toBe("waiting");
+    // The coordinator waits on the user in a turn of its own.
+    await hold();
+    const own = store.listItems(coordinatorId).findLast((i) => i.kind === "permission")!;
+    const asked = store.listItems(opened.id).findLast((i) => i.kind === "permission")!;
+    hub.respondToPermission(opened.id, asked.id, "allow");
+    const wakes = () =>
+      store.listItems(coordinatorId).filter((i) => i.kind === "user" && i.from === "threads");
+    await soon(() => store.listItems(coordinatorId).some((i) => i.kind === "result")).toBe(true);
+    await new Promise((r) => setTimeout(r, 300));
+    expect(wakes()).toHaveLength(0);
+    // Its turn over, it hears it.
+    hub.respondToPermission(coordinatorId, own.id, "reject");
+    await soon(() => wakes().length).toBe(1);
+    await hub.whenIdle(coordinatorId);
+    expect(store.getThread(coordinatorId)!.summary).toBe("Bien reçu : 1 nouvelle.");
+  }, 90_000);
+
+  it("hears of a thread that stopped on an error, with the error", async () => {
+    const { store, coordinatorId, say, hub } = await coordinated();
+    await say("/ouvre Plante = /plante");
+    const opened = store.listThreads().find((t) => t.openedBy === coordinatorId)!;
+    await soon(() => store.getThread(opened.id)!.status).toBe("error");
+    await soon(
+      () => store.listItems(coordinatorId).find((i) => i.kind === "result" && i.failed)?.id,
+    ).toBeTruthy();
+    const wake = () => {
+      const item = store
+        .listItems(coordinatorId)
+        .find((i) => i.kind === "user" && i.from === "threads");
+      return item?.kind === "user" ? item.text : "";
+    };
+    await soon(wake).toContain(`[Plante](fil:${opened.id}) s'est arrêté sur une erreur :`);
+    expect(wake()).toContain("Le fil a planté exprès");
+    await hub.whenIdle(coordinatorId);
+    expect(store.getThread(coordinatorId)!.summary).toBe("Bien reçu : 1 nouvelle.");
+  }, 90_000);
+
+  it("answers itself a question a thread holds its turn on, once it has waited a while", async () => {
+    const { hub, store, coordinatorId, say } = await coordinated({ waitNoticeMs: 100 });
+    await say("/ouvre Choix = /choix");
+    const opened = store.listThreads().find((t) => t.openedBy === coordinatorId)!;
+    const wakes = () =>
+      store.listItems(coordinatorId).filter((i) => i.kind === "user" && i.from === "threads");
+    await soon(() => wakes().length).toBe(1);
+    const wake = wakes()[0]!;
+    if (wake.kind !== "user") throw new Error("unreachable");
+    expect(wake.text).toContain(
+      `[Choix](fil:${opened.id}) attend, son tour retenu, une réponse à sa question : « Quelle file de messages ? »`,
+    );
+    // The coordinator answered in the thread, as its own words.
+    await soon(() =>
+      store
+        .listItems(opened.id)
+        .some(
+          (i) =>
+            i.kind === "user" &&
+            i.from === "coordinator" &&
+            i.text === "Prends la file en mémoire.",
+        ),
+    ).toBe(true);
+    await hub.whenIdle(coordinatorId);
+    expect(store.getThread(coordinatorId)!.summary).toBe("J'ai répondu à sa question à sa place.");
+    // A permission it asks next is the user's, already shown on the coordinator's page.
+    await soon(() => store.getThread(opened.id)!.status).toBe("waiting");
+    await new Promise((r) => setTimeout(r, 400));
+    expect(wakes()).toHaveLength(1);
   }, 90_000);
 
   it("opens its next threads with the agent and model the user last gave one by hand", async () => {

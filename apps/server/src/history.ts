@@ -42,6 +42,9 @@ export function historyBefore(
   const entries = (end === -1 ? items : items.slice(0, end)).flatMap((item) => {
     switch (item.kind) {
       case "user":
+        // What woke a coordinator is MoonAgentic's news of its threads, not the user's words.
+        if (item.from === "threads")
+          return [{ isUser: false, text: `MoonAgentic : ${clip(item.text)}` }];
         return [
           {
             isUser: true,
