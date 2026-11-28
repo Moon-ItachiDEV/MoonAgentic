@@ -135,7 +135,13 @@ function runsInline(name: string, args: string[]): boolean {
     // A module given as a data: URL is code too (`node --import=data:…`).
     if (/data:/i.test(a)) return true;
     if (it.long.some((l) => a === l || a.startsWith(`${l}=`))) return true;
-    return /^-[A-Za-z]+$/.test(a) && a.slice(1).split("").some((c) => it.short.includes(c));
+    return (
+      /^-[A-Za-z]+$/.test(a) &&
+      a
+        .slice(1)
+        .split("")
+        .some((c) => it.short.includes(c))
+    );
   });
 }
 
