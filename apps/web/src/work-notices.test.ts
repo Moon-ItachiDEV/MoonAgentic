@@ -106,8 +106,11 @@ describe("notices of the work started alone", () => {
         body: "Revue du matin",
       },
     ]);
-    const byHand = schedule({ runs: 1, lastAt: 500, lastThreadId: "t9" });
+    const byHand = schedule({ runs: 1, lastAt: 500, lastThreadId: "t9", lastBy: "hand" });
     expect(workNoticesFor(work({ schedules: [due] }), work({ schedules: [byHand] }))).toEqual([]);
+    // Started by a new release (a run that moves its time later, or not at all) all the same.
+    const late = schedule({ runs: 1, lastAt: 1_000, lastThreadId: "t9" });
+    expect(workNoticesFor(work({ schedules: [due] }), work({ schedules: [late] }))).toHaveLength(1);
     // A one-time task is spent once it ran.
     const once = schedule({ repeat: "once", at: undefined });
     const ran = { ...once, enabled: false, runs: 1, lastAt: 1_000, lastThreadId: "t9" };

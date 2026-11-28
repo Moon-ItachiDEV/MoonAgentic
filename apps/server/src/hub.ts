@@ -1071,6 +1071,9 @@ export class Hub {
         this.openPullRequestForAgent(threadId, input, signal),
     });
     store.recoverAfterRestart();
+    // The turns the stop cut short are errors now, said by no broadcast: seen as at work, the
+    // next change of their thread would tell the phone of an error at each restart.
+    this.push.know(store.listThreads());
     // Messages the index does not have yet: all of them, the first time after an update.
     this.indexSearchSoon();
     this.teams.recover();
@@ -7903,6 +7906,8 @@ export class Hub {
       this.push.scheduleChanged(message.schedule);
     } else if (message.type === "scheduleRemoved") {
       this.push.scheduleRemoved(message.id);
+    } else if (message.type === "projectRemoved") {
+      this.push.projectRemoved(message.projectId);
     } else if (message.type === "threadRemoved") {
       this.push.threadRemoved(message.threadId);
       this.hermes.threadRemoved(message.threadId);

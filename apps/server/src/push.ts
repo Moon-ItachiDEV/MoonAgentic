@@ -328,6 +328,12 @@ export class Push {
     this.schedules.delete(id);
   }
 
+  /** A project removed takes its cards and planned tasks with it. */
+  projectRemoved(projectId: string): void {
+    for (const [id, card] of this.cards) if (card.projectId === projectId) this.cards.delete(id);
+    for (const [id, s] of this.schedules) if (s.projectId === projectId) this.schedules.delete(id);
+  }
+
   /** Remembers how things are, so only what changes from now on is sent. */
   know(threads: Thread[], plan: PlanTask[] = [], schedules: Schedule[] = []): void {
     for (const thread of threads) this.seen.set(thread.id, thread);

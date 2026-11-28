@@ -133,12 +133,8 @@ export function workNoticesFor(before: Work, after: Work): WorkNotice[] {
   for (const schedule of after.schedules) {
     const was = wasSchedule.get(schedule.id);
     if (!was || schedule.lastAt === was.lastAt) continue;
-    // Its clock started it: its next time moved, or a one-time task is now spent. « Lancer
-    // maintenant » leaves both where they were.
-    const byClock =
-      schedule.nextAt !== was.nextAt ||
-      (was.enabled && !schedule.enabled && schedule.repeat === "once");
-    if (!byClock) continue;
+    // « Lancer maintenant »: the user knows.
+    if (schedule.lastBy === "hand") continue;
     const card = schedule.cardId ? cards.get(schedule.cardId) : undefined;
     if (schedule.lastError) {
       // The same reason as last time was already said.
