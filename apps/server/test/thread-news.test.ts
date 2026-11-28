@@ -53,6 +53,11 @@ describe("what a coordinator hears of its threads", () => {
     expect(clipped).toContain("[…]");
     expect(clipped.endsWith("faut-il garder le test ?")).toBe(true);
     expect(clipSaid("  court  ")).toBe("court");
+    // A cut never splits an emoji in two.
+    const emojis = clipSaid(`a${"🌙".repeat(1_000)}b`);
+    expect(emojis).not.toMatch(
+      /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/,
+    );
   });
 
   it("tells all its news in one message, only the latest of each thread, never twice", () => {

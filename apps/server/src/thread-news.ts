@@ -48,7 +48,10 @@ const link = (title: string, threadId: string) =>
 export function clipSaid(text: string): string {
   const said = text.trim();
   if (said.length <= SAID_MAX) return said;
-  return `${said.slice(0, SAID_HEAD).trimEnd()}\n[…]\n${said.slice(-SAID_TAIL).trimStart()}`;
+  // Never half an emoji: a cut inside a surrogate pair drops the lone half.
+  const head = said.slice(0, SAID_HEAD).replace(/[\uD800-\uDBFF]$/, "");
+  const tail = said.slice(-SAID_TAIL).replace(/^[\uDC00-\uDFFF]/, "");
+  return `${head.trimEnd()}\n[…]\n${tail.trimStart()}`;
 }
 
 const quoted = (text: string) =>

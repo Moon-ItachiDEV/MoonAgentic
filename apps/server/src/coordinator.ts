@@ -683,6 +683,12 @@ export class Coordinators {
     // turn stopped meanwhile, another one, such as a wake by its threads, does not let it on.
     const turn = this.host.turnOf(caller.id);
     const sameTurn = () => this.host.running(caller.id) && this.host.turnOf(caller.id) === turn;
+    /** After a wait: still this coordinator, still in the turn the call was made in. */
+    const stillInTurn = () => {
+      this.stillCoordinator(caller.id);
+      if (signal?.aborted || !sameTurn())
+        throw new Error("Le coordinateur n'agit que pendant qu'il répond à l'utilisateur.");
+    };
     const input =
       typeof args === "object" && args !== null ? (args as Record<string, unknown>) : {};
     const str = (key: string, max: number) => {
@@ -1127,7 +1133,7 @@ export class Coordinators {
         const saved = this.coordinatorSettings().team;
         // Never set up by hand: the first preset, on the agents at hand, rather than failing.
         const setup = saved ?? (await this.presetTeam(scope.projectId, coordinator.permissionMode));
-        this.stillCoordinator(coordinator.id);
+        stillInTurn();
         if (!setup)
           throw new Error(
             "Aucun agent n'est prêt pour former une équipe. Dis-le tout de suite à l'utilisateur, en une phrase, sans réessayer.",
@@ -1147,7 +1153,7 @@ export class Coordinators {
             throw new Error("L'utilisateur a refusé de lancer l'équipe en accès complet.");
           }
           permissionMode = chosen;
-          this.stillCoordinator(coordinator.id);
+          stillInTurn();
         } else if (
           coordinator.permissionMode === "supervised" &&
           setup.permissionMode === "edits"
@@ -1207,7 +1213,7 @@ export class Coordinators {
         if (thread.team) throw new Error("Une équipe ne se coupe pas : utilise le mode queue.");
         await this.host.cancel(thread.id);
         await this.host.whenIdle(thread.id);
-        this.stillCoordinator(coordinator.id);
+        stillInTurn();
         this.sendFromCoordinator(thread.id, text);
         return { sent_to: thread.title, interrupted: true };
       }

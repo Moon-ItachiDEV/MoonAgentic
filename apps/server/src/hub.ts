@@ -3842,6 +3842,8 @@ export class Hub {
     if (coordinator?.kind !== "coordinator" || coordinator.archived) return;
     if (coordinator.status !== "idle" || coordinator.held || coordinator.queue?.length) return;
     if (coordinator.quota?.state === "wait" || this.busy.has(coordinatorId)) return;
+    // A project on hold starts nothing of its own: the news waits for it to go on.
+    if (this.paused(coordinator.projectId)) return;
     if (this.storageDown || this.app.switching || this.removingProjects.has(coordinator.projectId))
       return;
     const wake = this.coordinators.news.take(
@@ -6239,6 +6241,9 @@ export class Hub {
     this.broadcast({ type: "project", project: this.withGit(project) });
     if (!paused) {
       this.admit();
+      // Its coordinator hears what its threads did while it was on hold.
+      for (const t of this.store.listThreads())
+        if (t.projectId === project.id && t.kind === "coordinator") this.wakeCoordinator(t.id);
       return;
     }
     const atWork = this.store
