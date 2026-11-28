@@ -379,7 +379,11 @@ export function ProjectOverview(
                 {s.title}
                 <small className={s.lastError ? "mer" : ""}>
                   {s.lastError ??
-                    (s.enabled ? `${momentLabel(s.nextAt, now)} · ${repeatLabel(s)}` : "En pause")}
+                    (!s.enabled
+                      ? "En pause"
+                      : s.repeat === "release"
+                        ? repeatLabel(s)
+                        : `${momentLabel(s.nextAt, now)} · ${repeatLabel(s)}`)}
                 </small>
               </span>
               <I n="right" s={15} />

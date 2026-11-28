@@ -122,6 +122,8 @@ export interface PlanAdd {
 export interface PlannerHost {
   /** Starts a thread on the card, told `text`, as `launch` says; returns it, or throws. */
   start: (card: PlanTask, launch: PlanLaunch, text: string) => string;
+  /** Whether a waiting card may start on its own right now (not stopping, paused, etc.). */
+  canStart?: (card: PlanTask) => boolean;
   /** A thread's timeline, with what its agent is still writing: the database gets it later. */
   items?: (threadId: string) => Item[];
 }
@@ -367,7 +369,7 @@ export class Planner {
       }
       return;
     }
-    if (!this.host) return;
+    if (!this.host || (this.host.canStart && !this.host.canStart(card))) return;
     try {
       this.run(card.id, (c, text) => this.host!.start(c, launch, text));
     } catch (error) {
@@ -389,14 +391,31 @@ export class Planner {
     this.startReady(this.list().flatMap((c) => (c.after?.length ? [c.id] : [])));
   }
 
+  /** Evaluates cards waiting on any card linked to `threadId`, once the thread's turn is truly over. */
+  threadReady(threadId: string): void {
+    const doneIds = new Set(
+      this.list()
+        .filter((c) => c.threadId === threadId && !c.team)
+        .map((c) => c.id),
+    );
+    if (!doneIds.size) return;
+    this.startReady(
+      this.list().flatMap((c) => (c.after?.some((id) => doneIds.has(id)) ? [c.id] : [])),
+    );
+  }
+
   /** Moves the cards that follow this thread to where it now stands. Called as it changes. */
-  syncThread(thread: Thread): void {
+  syncThread(thread: Thread, options?: { stopped?: boolean; deferStart?: boolean }): void {
     this.followed ??= new Set(this.list().flatMap((c) => (c.threadId ? [c.threadId] : [])));
     if (!this.followed.has(thread.id)) return;
-    const status = threadStatus(thread);
+    // A turn cut short by the user, a pause, or server shutdown is postponed, not ready for chains.
+    const status =
+      options?.stopped && !thread.archived && thread.pr?.state !== "merged"
+        ? "report"
+        : threadStatus(thread);
     for (const card of this.list()) {
       if (card.threadId !== thread.id || card.team || card.status === status) continue;
-      this.put({ ...card, status, updatedAt: Date.now() });
+      this.put({ ...card, status, updatedAt: Date.now() }, options?.deferStart);
     }
   }
 
@@ -409,7 +428,9 @@ export class Planner {
       const thread = card.team ? undefined : this.threadOf(card);
       if (!thread) continue;
       const status = threadStatus(thread);
-      if (status !== card.status) this.put({ ...card, status, updatedAt: Date.now() });
+      // Keep a card previously postponed on a cancelled turn from looking done across a restart.
+      if (card.status === "report" && status === "test") continue;
+      if (status !== card.status) this.put({ ...card, status, updatedAt: Date.now() }, true);
     }
   }
 
@@ -486,14 +507,14 @@ export class Planner {
     }
   }
 
-  private put(card: PlanTask): PlanTask {
+  private put(card: PlanTask, deferStart = false): PlanTask {
     if (card.threadId) this.followed?.add(card.threadId);
     const before = this.store.getPlanTask(card.id);
     const task = stamped(card, Date.now());
     this.store.putPlanTask(task);
     this.broadcast({ type: "planTask", task });
     // Its work moved: the cards that wait for it may start now, or have to wait.
-    if (before?.status !== task.status) {
+    if (!deferStart && before?.status !== task.status) {
       this.startReady(this.list().flatMap((c) => (c.after?.includes(task.id) ? [c.id] : [])));
     }
     return task;

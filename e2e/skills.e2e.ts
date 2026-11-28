@@ -29,6 +29,12 @@ const nodeLine = (lines: string[]) => {
   writeFileSync(script, `${lines.join("\n")}\n`);
   return `"${process.execPath}" "${script}"`;
 };
+/** Says, in the window shown before a command runs, that the user trusts it. */
+const trust = (page: Page) =>
+  page
+    .getByRole("dialog", { name: "Lancer la commande ?" })
+    .getByRole("switch", { name: "Je sais d'où vient cette commande" })
+    .click();
 /** Lines of Node that print `prompt` and wait for a line typed in, kept as `answer`. */
 const askLine = (prompt: string) => [
   `process.stdout.write(${JSON.stringify(prompt)});`,
@@ -233,9 +239,13 @@ describe("skills", () => {
       const ask = page.getByRole("dialog", { name: "Lancer la commande ?" });
       await ask.getByText(home, { exact: true }).waitFor();
       await ask.getByText("Script tiers").waitFor();
+      // A script that is not a known installer runs only once the user says they trust it.
+      const launch = ask.getByRole("button", { name: "Lancer" });
+      expect(await launch.isDisabled()).toBe(true);
+      await ask.getByRole("switch", { name: "Je sais d'où vient cette commande" }).click();
       await shot(page, `skill-lancer-${device}`);
       expect(existsSync(path.join(home, ".claude/skills", name))).toBe(false);
-      await ask.getByRole("button", { name: "Lancer" }).click();
+      await launch.click();
 
       const running = page.getByRole("dialog", { name: "Installation" });
       const answer = running.getByLabel("Réponse au script");
@@ -277,6 +287,7 @@ describe("skills", () => {
         ]),
       );
     await pop.getByRole("button", { name: "Voir ce qui va tourner" }).click();
+    await trust(page);
     await page
       .getByRole("dialog", { name: "Lancer la commande ?" })
       .getByRole("button", { name: "Lancer" })
@@ -317,6 +328,7 @@ describe("skills", () => {
         ]),
       );
     await pop.getByRole("button", { name: "Voir ce qui va tourner" }).click();
+    await trust(page);
     await page
       .getByRole("dialog", { name: "Lancer la commande ?" })
       .getByRole("button", { name: "Lancer" })
@@ -344,6 +356,7 @@ describe("skills", () => {
       .getByLabel("Commande")
       .fill(nodeLine(["console.log('Detected harnesses:');", "setTimeout(() => {}, 60_000);"]));
     await pop.getByRole("button", { name: "Voir ce qui va tourner" }).click();
+    await trust(page);
     await page
       .getByRole("dialog", { name: "Lancer la commande ?" })
       .getByRole("button", { name: "Lancer" })
@@ -409,6 +422,7 @@ describe("skills", () => {
       .getByLabel("Commande")
       .fill(nodeLine(["console.log('Detected harnesses:');", "setTimeout(() => {}, 60_000);"]));
     await pop.getByRole("button", { name: "Voir ce qui va tourner" }).click();
+    await trust(page);
     await page
       .getByRole("dialog", { name: "Lancer la commande ?" })
       .getByRole("button", { name: "Lancer" })
@@ -442,6 +456,23 @@ describe("skills", () => {
     await page.close();
   });
 
+  it("never runs a line that hides a second command, and says why", async () => {
+    const page = await browser.newPage({ viewport: SIZES.desk });
+    const region = await openSkills(page);
+    await region.getByRole("button", { name: "Installer une skill" }).click();
+    await page.getByRole("menuitem", { name: "Par commande" }).click();
+    const pop = page.getByRole("dialog", { name: "Par commande" });
+    await pop.getByLabel("Commande").fill(`npx skills add owner/repo && ${nodeLine(["1"])}`);
+    await pop.getByRole("button", { name: "Voir ce qui va tourner" }).click();
+    const ask = page.getByRole("dialog", { name: "Lancer la commande ?" });
+    await ask.getByText("Ne sera pas lancée").waitFor();
+    await ask.getByText(/Une seule commande à la fois/).waitFor();
+    await shot(page, "skill-refusee");
+    expect(await ask.getByRole("button", { name: "Lancer" }).count()).toBe(0);
+    await ask.getByRole("button", { name: "Annuler" }).click();
+    await page.close();
+  });
+
   it("writes from the project's settings a skill just installed there", async () => {
     const page = await browser.newPage({ viewport: SIZES.desk });
     await page.goto(url);
@@ -472,6 +503,7 @@ describe("skills", () => {
         ]),
       );
     await pop.getByRole("button", { name: "Voir ce qui va tourner" }).click();
+    await trust(page);
     await page
       .getByRole("dialog", { name: "Lancer la commande ?" })
       .getByRole("button", { name: "Lancer" })

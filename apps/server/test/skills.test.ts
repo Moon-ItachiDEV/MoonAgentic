@@ -259,10 +259,11 @@ describe("commands that install skills", () => {
       command: "npx impeccable install",
       dir: "/p",
       npm: { name: "impeccable", version: "4.11.1" },
+      check: { kind: "known" },
     });
     expect(shellFor("echo a", "win32", "C:\\cmd.exe")).toEqual({
       file: "C:\\cmd.exe",
-      args: ["/d", "/s", "/c", '"echo a"'],
+      args: ["/d", "/v:off", "/s", "/c", '"echo a"'],
       verbatim: true,
     });
   });
@@ -292,9 +293,15 @@ describe("commands that install skills", () => {
         if (part.output?.includes("Ok to proceed?")) runs.input("r1", "y");
         if (part.ended) resolve(part.ended);
       });
-      runs.start("r1", command, place, (names) => {
-        added = names;
-      });
+      runs.start(
+        "r1",
+        command,
+        place,
+        (names) => {
+          added = names;
+        },
+        { confirmed: true },
+      );
     });
     expect(await ended).toEqual({
       code: 0,
@@ -325,6 +332,7 @@ describe("commands that install skills", () => {
         ]),
         place,
         () => {},
+        { confirmed: true },
       );
       // An answer alone leaves it waiting; the end of the input lets it go on. Enter alone
       // (an empty answer) is sent too, for a question's default.
@@ -351,14 +359,19 @@ describe("commands that install skills", () => {
         }
       }, 20);
     });
-    runs.start("r4", node(["console.log('bonjour');"]), place, () => {}, "alpha");
+    runs.start("r4", node(["console.log('bonjour');"]), place, () => {}, {
+      confirmed: true,
+      projectId: "alpha",
+    });
     // Shown at once, with where it runs, before it ends.
     expect(runs.list()).toMatchObject([{ runId: "r4", projectId: "alpha", output: "" }]);
     expect(parts[0]).toMatchObject({ started: { projectId: "alpha" } });
     await ended;
     expect(runs.list()[0]).toMatchObject({ output: expect.stringContaining("bonjour") });
     // Its id is taken while it is kept.
-    expect(() => runs.start("r4", node([]), place, () => {})).toThrow();
+    expect(() => runs.start("r4", node([]), place, () => {}, { confirmed: true })).toThrow(
+      /tourne déjà/,
+    );
     runs.dismiss("r4");
     expect(runs.list()).toEqual([]);
     expect(parts.at(-1)).toEqual({ dismissed: true });
@@ -369,7 +382,9 @@ describe("commands that install skills", () => {
     const started = Date.now();
     const ended = new Promise<SkillRunEnd>((resolve) => {
       const runs = new SkillRuns((_id, part) => part.ended && resolve(part.ended));
-      runs.start("r2", node(["setTimeout(() => {}, 30_000);"]), place, () => {});
+      runs.start("r2", node(["setTimeout(() => {}, 30_000);"]), place, () => {}, {
+        confirmed: true,
+      });
       setTimeout(() => runs.stop("r2"), 100);
     });
     expect((await ended).added).toEqual([]);

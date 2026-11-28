@@ -648,6 +648,31 @@ const app = acp
       await say(said, "agent_message_chunk");
       return { stopReason: "end_turn" };
     }
+    // `/issue <titre>` and `/issues [mots]`: the project's GitHub issues, with MoonAgentic's
+    // own tools, as a real agent opens one for what it found.
+    const issuing = ask.trim().match(/(?:^|\n)\/issue (.+)$/);
+    const listing = ask.trim().match(/(?:^|\n)\/issues(?: (.+))?$/);
+    if (issuing || listing) {
+      const tool = issuing ? "open_issue" : "list_issues";
+      const call = { toolCallId: `issue-${randomUUID()}`, title: tool };
+      await update({ sessionUpdate: "tool_call", ...call, kind: "other", status: "in_progress" });
+      const said = await callMoonAgentic(
+        sessionId,
+        tool,
+        issuing
+          ? {
+              title: issuing[1],
+              body: "Trouvé par l'agent de démonstration.",
+              labels: ["critique"],
+            }
+          : listing![1]
+            ? { query: listing![1] }
+            : {},
+      );
+      await update({ sessionUpdate: "tool_call_update", ...call, status: "completed" });
+      await say(said, "agent_message_chunk");
+      return { stopReason: "end_turn" };
+    }
     // `/etapes <n> A; B; C`: the plan atop its thread, kept with MoonAgentic's tool; the first
     // n steps done, the next one under way.
     const planning = ask.trim().match(/(?:^|\n)\/etapes (\d+) (.+)$/);

@@ -89,7 +89,15 @@ import type {
 } from "@moonagentic/protocol";
 import type { Agents } from "./agents.ts";
 import { cloneGithubRepo, githubRepos, githubStatus, parseGithubRepo } from "./github.ts";
-import { githubAccount, type LoginResult } from "./github-account.ts";
+import { type GithubAccount, githubAccount, type LoginResult } from "./github-account.ts";
+import {
+  latestReleaseWith,
+  listOpenIssues,
+  MAX_ISSUES,
+  openIssueWith,
+  type ReleaseInfo,
+  releaseNote,
+} from "./issues.ts";
 import { goalContext, goalMessage, goalVerdict } from "./goal.ts";
 import { nextFix, remarksMessage } from "./pr-watch.ts";
 import { mergePlan, noteTool } from "./plan-steps.ts";
@@ -736,6 +744,7 @@ export class Hub {
     { item: TextItem; dirty: boolean; timer?: NodeJS.Timeout }
   >();
   private closed = false;
+  private chainsReady = false;
   private indexTimer: ReturnType<typeof setTimeout> | undefined;
   /**
    * Why the database refuses writes right now, in the user's words, while a cause outside
@@ -925,7 +934,13 @@ export class Hub {
       // Tasks due while the app is replaced start after, as after any stop.
       pause: () => this.scheduler.close(),
       resume: () => {
-        if (!this.closed) void this.recovered.then(() => this.scheduler.start());
+        if (!this.closed) {
+          void this.recovered.then(() => {
+            if (this.closed) return;
+            this.scheduler.start();
+            this.planner.startChains();
+          });
+        }
       },
       ...(options.shell ? { shell: options.shell } : {}),
       ...(options.appGit ? { git: options.appGit } : {}),
@@ -943,6 +958,13 @@ export class Hub {
           text,
           auto: true,
         }),
+      canStart: (card) =>
+        !this.closed &&
+        this.chainsReady &&
+        !this.app.switching &&
+        !this.storageDown &&
+        !this.paused(card.projectId) &&
+        !this.removingProjects.has(card.projectId),
       items: (id) => this.items(id),
     });
     this.quotas = new Quotas({
@@ -957,7 +979,7 @@ export class Hub {
     });
     this.quotas.start(options.quotaEveryMs);
     this.scheduler = new Scheduler(store, (m) => this.broadcast(m), {
-      start: (s) => {
+      start: (s, release) => {
         const model =
           s.by === "hermes" ? this.coordinators.workerModel(s.agentId, s.model) : s.model;
         // A task planned for a card starts that card: its thread is then the card's.
@@ -980,10 +1002,10 @@ export class Hub {
           agentId: s.agentId,
           permissionMode: s.permissionMode,
           // Hermes's schedules, some saved before this rule: never on an orchestrator.
-          model: s.by === "hermes" ? this.coordinators.workerModel(s.agentId, s.model) : s.model,
+          model,
           isolated: s.isolated,
-          title: s.title,
-          text: s.text,
+          title: release ? `${s.title} · ${release.tag}` : s.title,
+          text: release ? `${s.text}\n\n${releaseNote(release)}` : s.text,
           auto: true,
         });
         // Only the latest run stays in sight: each one would otherwise leave its thread and
@@ -992,6 +1014,7 @@ export class Hub {
         return id;
       },
       running: (id) => this.turns.has(id),
+      latestRelease: (projectId) => this.latestReleaseOf(projectId),
     });
     this.teams = new Teams({
       thread: (id) => this.store.getThread(id),
@@ -1069,6 +1092,8 @@ export class Hub {
       publishArtifact: (threadId, input) => this.publishArtifact(threadId, input),
       openPullRequest: (threadId, input, signal) =>
         this.openPullRequestForAgent(threadId, input, signal),
+      listIssues: (threadId, query) => this.listIssuesForAgent(threadId, query),
+      openIssue: (threadId, input, signal) => this.openIssueForAgent(threadId, input, signal),
     });
     store.recoverAfterRestart();
     // Messages the index does not have yet: all of them, the first time after an update.
@@ -1078,10 +1103,12 @@ export class Hub {
     // Once the threads say what they really are: a turn the last stop cut short is over,
     // and its card must not stay at work.
     this.planner.syncThreads();
+    this.chainsReady = !Object.keys(this.pendingRestores()).length;
     this.recovered = this.finishRestores();
     // Tasks that were due while the server was off start once what was interrupted is put right.
     void this.recovered.then(() => {
       if (this.closed) return;
+      this.chainsReady = true;
       this.scheduler.start();
       // Cards whose awaited cards finished while the server was off start now.
       this.planner.startChains();
@@ -2523,7 +2550,7 @@ export class Hub {
               });
             }
           },
-          message.projectId,
+          { confirmed: message.confirmed === true, projectId: message.projectId },
         );
         client.send({ type: "done", requestId: message.requestId });
         return;
@@ -3867,6 +3894,8 @@ export class Hub {
     // A coordinator free again hears what its threads did meanwhile. Not after a stop or an
     // error: the user looks at it first, and the news waits for its next turn.
     if (thread?.kind === "coordinator" && !cancelled && !failed) this.wakeCoordinator(threadId);
+    // Cards waiting on this thread's card now see its final outcome (or why it is held).
+    this.planner.threadReady(threadId);
   }
 
   /**
@@ -4173,26 +4202,33 @@ export class Hub {
       let session = await this.pool.get(threadId)?.catch(() => undefined);
       const choices = session?.model?.choices ?? this.store.getAgentModels(thread.agentId)?.models;
       if (!choices?.some((c) => c.id === model)) throw new Error("Modèle inconnu.");
+      // A session that never listed its settings says nothing about them by listing none.
+      const listed = !!session?.settings.length;
+      let switched = false;
       if (session?.model) {
         if (await this.frozeOnSetting(threadId, session, (s) => s.setModel(model))) {
           session = undefined;
         } else {
-          // A new model can bring other effort levels, for the picker too.
-          this.catalog.learn(thread.agentId, session.model, session.settings, false, true);
+          switched = true;
+          // A new model can bring other effort levels, for the picker too. The values are this
+          // thread's own, carried over the switch: never the new model's defaults.
+          this.catalog.learn(thread.agentId, session.model, session.settings, false);
         }
       }
       const settings = session && settingValues(session.settings);
-      const savedSettings = this.requireThread(threadId).settings;
-      this.updateThread(threadId, {
-        model: session?.model?.current ?? model,
-        ...(session
-          ? settings
-            ? { settings, settingsApplied: true }
-            : { settings: undefined, settingsApplied: undefined }
-          : savedSettings && Object.keys(savedSettings).length > 0
-            ? { settingsApplied: false }
-            : {}),
-      });
+      const saved = this.requireThread(threadId);
+      const patch: Partial<Pick<Thread, "settings" | "settingsApplied">> = session
+        ? settings
+          ? { settings, settingsApplied: true }
+          : switched && listed
+            ? // The agent listed settings, and lists none on the new model: it has none.
+              { settings: undefined, settingsApplied: undefined }
+            : {}
+        : model !== saved.model && saved.settings && Object.keys(saved.settings).length > 0
+          ? // Another model, for the next start: its settings are not confirmed on it yet.
+            { settingsApplied: false }
+          : {};
+      this.updateThread(threadId, { model: session?.model?.current ?? model, ...patch });
     });
   }
 
@@ -4241,11 +4277,15 @@ export class Hub {
       }
       // One change can move others, so a running agent's own values win.
       const confirmed = session && settingValues(session.settings);
-      const settings = confirmed ?? {
-        ...this.requireThread(threadId).settings,
-        [settingId]: value,
-      };
-      this.updateThread(threadId, { settings, settingsApplied: Boolean(confirmed) });
+      const saved = this.requireThread(threadId).settings;
+      const settings = confirmed ?? { ...saved, [settingId]: value };
+      // The flag is what the coordinator is told of the effort: picking again the level the
+      // thread has, or changing another setting of a stopped agent, takes nothing back.
+      const effortMoved = setting.kind === "effort" && saved?.[settingId] !== value;
+      this.updateThread(threadId, {
+        settings,
+        ...(confirmed ? { settingsApplied: true } : effortMoved ? { settingsApplied: false } : {}),
+      });
     });
   }
 
@@ -5982,12 +6022,14 @@ export class Hub {
       await this.catchUpPullRequest(thread.id);
       // Stopped meanwhile, the server too: no agent is started for it.
       if (this.closed || this.cancelled.has(thread.id)) {
+        this.cancelled.add(thread.id);
         this.settleTurn(thread.id, { status: "idle" });
         return;
       }
       session = await this.session(thread);
       await this.checkpoint(thread.id, itemId);
-      if (this.cancelled.has(thread.id)) {
+      if (this.closed || this.cancelled.has(thread.id)) {
+        this.cancelled.add(thread.id);
         this.settleTurn(thread.id, { status: "idle" });
         return;
       }
@@ -6035,6 +6077,7 @@ export class Hub {
         ...this.linksFor(session, text),
         ...this.attachments.blocks(thread.id, images, !!session.promptCapabilities.image),
       ]);
+      if (stopReason === "cancelled") this.cancelled.add(thread.id);
       const error =
         stopReason === "refusal"
           ? "L'agent a refusé de continuer."
@@ -6426,6 +6469,7 @@ export class Hub {
     this.broadcast({ type: "project", project: this.withGit(project) });
     if (!paused) {
       this.admit();
+      this.planner.startChains();
       // Its coordinator hears what its threads did while it was on hold.
       for (const t of this.store.listThreads())
         if (t.projectId === project.id && t.kind === "coordinator") this.wakeCoordinator(t.id);
@@ -6980,6 +7024,7 @@ export class Hub {
     this.store.waitOnHold(true);
     console.log("Base de données : les écritures passent de nouveau.");
     this.broadcast({ type: "storage", error: null });
+    if (this.chainsReady) this.planner.startChains();
   }
 
   /** Writes the text and the ends of turns that the database refused; throws if it still does. */
@@ -7652,6 +7697,109 @@ export class Hub {
   }
 
   /**
+   * The GitHub repository of a thread's project and the sign-in that reaches it, for its
+   * agent's `list_issues` and `open_issue`; what to tell the user when there is none.
+   */
+  private async issuesRepoOf(
+    threadId: string,
+  ): Promise<{ account: GithubAccount; repo: string; thread: Thread }> {
+    const thread = this.requireLiveThread(threadId);
+    if (this.isDiscussions(thread.projectId))
+      throw new Error("Une discussion hors projet n'a pas de dépôt GitHub.");
+    const project = this.store.getProject(thread.projectId);
+    if (!project) throw new Error("Projet introuvable.");
+    const repo = await this.githubRemoteFor(
+      project.id,
+      thread.workspace && existsSync(thread.workspace.path) ? thread.workspace.path : project.path,
+    );
+    if (!repo) {
+      throw new Error(
+        "Ce projet n'est pas relié à un dépôt GitHub : il n'y a pas d'issues. Dis-le à l'utilisateur.",
+      );
+    }
+    const account = githubAccount();
+    if (!account || !(await account.currentToken())) {
+      throw new Error(
+        "MoonAgentic n'est pas connecté à GitHub. Dis à l'utilisateur de se connecter dans Connexions › GitHub puis de te le redemander.",
+      );
+    }
+    return { account, repo, thread };
+  }
+
+  /**
+   * The latest release of a project's GitHub repository, for the tasks started on each new
+   * one; throws, in words for the user, when it cannot be known.
+   */
+  private async latestReleaseOf(projectId: string): Promise<ReleaseInfo | null> {
+    const project = this.store.getProject(projectId);
+    if (!project) throw new Error("Projet introuvable.");
+    const repo = await this.githubRemoteFor(project.id, project.path);
+    if (!repo)
+      throw new Error("Ce projet n'est pas relié à un dépôt GitHub : il n'a pas de release.");
+    const account = githubAccount();
+    if (!account || !(await account.currentToken())) {
+      throw new Error(
+        "MoonAgentic n'est pas connecté à GitHub : connecte-le dans Connexions › GitHub.",
+      );
+    }
+    return latestReleaseWith(account, repo);
+  }
+
+  /** `list_issues`: the open issues of the thread's project, read with the app's sign-in. */
+  private async listIssuesForAgent(threadId: string, query?: string): Promise<unknown> {
+    const { account, repo } = await this.issuesRepoOf(threadId);
+    const issues = await listOpenIssues(account, repo, query);
+    return {
+      repo,
+      ...(query ? { query } : {}),
+      open_issues: issues.map((i) => ({
+        number: i.number,
+        title: i.title,
+        ...(i.labels.length ? { labels: i.labels } : {}),
+        url: i.url,
+      })),
+      ...(issues.length === MAX_ISSUES ? { more: "Seules les 100 dernières sont lues." } : {}),
+    };
+  }
+
+  /**
+   * `open_issue`: an issue on the project's GitHub repository, opened with the app's own
+   * sign-in. Outside full access the user agrees first: the issue is public on a public
+   * repository, and a task that runs alone could otherwise fill the tracker.
+   */
+  private async openIssueForAgent(
+    threadId: string,
+    input: { title: string; body?: string; labels?: string[] },
+    signal?: AbortSignal,
+  ): Promise<unknown> {
+    const { account, repo, thread } = await this.issuesRepoOf(threadId);
+    const title = plainLabel(input.title);
+    if (!title) throw new Error("« title » est requis.");
+    if (thread.permissionMode !== "full") {
+      const agreed = await this.confirmWithUser(
+        threadId,
+        `Ouvrir l'issue « ${prTitle(title, 80)} » sur ${repo}`,
+        signal,
+      );
+      if (!agreed) throw new Error("L'utilisateur a refusé d'ouvrir cette issue.");
+    }
+    const from = `_Ouverte par MoonAgentic depuis le fil « ${prTitle(plainLabel(thread.title) || "sans titre", 80)} »._`;
+    const { issue, opened } = await openIssueWith(account, repo, {
+      title,
+      body: input.body?.trim() ? `${input.body.trim()}\n\n---\n${from}` : from,
+      ...(input.labels?.length ? { labels: input.labels } : {}),
+    });
+    return {
+      number: issue.number,
+      issue: issue.url,
+      opened,
+      next: opened
+        ? "L'issue est ouverte. Écris son adresse complète dans ta réponse."
+        : `Une issue ouverte a déjà ce titre (#${issue.number}) : aucune autre n'est ouverte. Écris son adresse dans ta réponse, et ajoute-y ce qui est nouveau seulement si l'utilisateur le demande.`,
+    };
+  }
+
+  /**
    * Asks the user before a thread outside full access writes the project's shared memory:
    * every later session of the project starts with what is written there. Same card and
    * « À traiter » queue as an agent's own requests.
@@ -7855,8 +8003,19 @@ export class Hub {
     // A turn's end that waits to be written still shows over a change of anything else.
     const thread = patch.status ? saved : this.asEnded(saved);
     this.broadcast({ type: "thread", thread });
-    // A card that follows this thread moves with it.
-    this.planner.syncThread(thread);
+    // A card that follows this thread moves with it; turns stopped early are postponed, and
+    // chained cards wait until afterTurn finishes (and never launch during shutdown).
+    if (
+      patch.status !== undefined ||
+      patch.archived !== undefined ||
+      patch.pr !== undefined ||
+      patch.team !== undefined ||
+      patch.held !== undefined
+    ) {
+      const stopped = patch.status === "idle" && this.cancelled.has(threadId);
+      const deferStart = this.closed || this.turns.has(threadId);
+      this.planner.syncThread(thread, { stopped, deferStart });
+    }
   }
 
   private sendToViewers(threadId: string, message: ServerMessage): void {

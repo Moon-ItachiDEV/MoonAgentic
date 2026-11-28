@@ -39,6 +39,7 @@ import { frontMatter, hermesSkillsDir } from "./files.ts";
 import { shallowClone } from "./github.ts";
 import { agentEnv } from "./session.ts";
 import { plainLabel } from "./labels.ts";
+import { checkSkillCommand, PUBLIC_REGISTRY } from "./skill-command.ts";
 import { killTree } from "./spawn.ts";
 
 /** A refusal worth showing as it is. */
@@ -650,9 +651,10 @@ export async function planCommand(
   dir: string,
   latest: (name: string) => Promise<string | undefined> = npmLatest,
 ): Promise<SkillCommandPlan> {
-  const pkg = npxPackage(command);
+  const check = checkSkillCommand(command);
+  const pkg = check.kind === "refused" ? undefined : npxPackage(command);
   const npm = pkg && { name: pkg.name, version: pkg.version ?? (await latest(pkg.name)) };
-  return { command, dir, ...(npm ? { npm: npm.version ? npm : { name: npm.name } } : {}) };
+  return { command, dir, ...(npm ? { npm: npm.version ? npm : { name: npm.name } } : {}), check };
 }
 
 // Colours, cursor moves and the like, which a terminal reads and a page does not.
@@ -732,32 +734,55 @@ export class SkillRuns {
     this.emit(runId, { dismissed: true });
   }
 
-  /** Starts the command in the place's folder; resolves once it started. */
+  /**
+   * Starts the command in the place's folder; resolves once it started. A command that is not
+   * a known installer needs `confirmed`, and one that is refused never starts: see
+   * {@link checkSkillCommand}.
+   */
   start(
     runId: string,
     command: string,
     place: SkillPlace,
     onAdded: (names: string[]) => void,
-    projectId?: string,
+    options: { confirmed?: boolean; projectId?: string } = {},
   ): void {
     if (this.runs.has(runId) || this.kept.has(runId)) {
       throw new SkillError("Cette commande tourne déjà.");
     }
+    const label = plainLabel(command);
+    const check = checkSkillCommand(command);
+    if (check.kind === "refused") {
+      console.log(`Skills : « ${label} » refusée : ${check.reason}`);
+      throw new SkillError(check.reason);
+    }
+    if (check.kind === "unknown" && !options.confirmed) {
+      throw new SkillError(
+        "Ce n'est pas un installateur connu : il faut confirmer avant de la lancer.",
+      );
+    }
     if (!existsSync(place.base)) throw new SkillError(`Le dossier ${place.base} n'existe plus.`);
     const before = snapshot(place);
     const { file, args, verbatim } = this.shell(command);
-    const label = plainLabel(command);
-    console.log(`Skills : « ${label} » lancée dans ${place.base}`);
+    console.log(
+      `Skills : « ${label} » lancée dans ${place.base}` +
+        (check.kind === "known"
+          ? " (installateur connu)"
+          : " (confirmée, pas un installateur connu)"),
+    );
     const child = spawn(file, args, {
       cwd: place.base,
-      env: { ...agentEnv(), NO_COLOR: "1", FORCE_COLOR: "0", npm_config_color: "false" },
+      env: runEnv(check.kind === "known"),
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
       windowsVerbatimArguments: verbatim,
       detached: process.platform !== "win32",
     });
     this.emit(runId, {
-      started: { command, ...(projectId ? { projectId } : {}), startedAt: Date.now() },
+      started: {
+        command,
+        ...(options.projectId ? { projectId: options.projectId } : {}),
+        startedAt: Date.now(),
+      },
     });
     let size = 0;
     const out = (chunk: Buffer) => {
@@ -833,6 +858,27 @@ export class SkillRuns {
   }
 }
 
+/**
+ * What a command runs with. cmd.exe would first look in the folder it runs in for the program
+ * (a project could hold its own `npx.cmd`): told not to. A known installer comes from the
+ * public npm registry, not from one a project's `.npmrc` names.
+ */
+export function runEnv(known: boolean, source: NodeJS.ProcessEnv = agentEnv()): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(source)) {
+    if (known && key.toLowerCase() === "npm_config_registry") continue;
+    env[key] = value;
+  }
+  return {
+    ...env,
+    NO_COLOR: "1",
+    FORCE_COLOR: "0",
+    npm_config_color: "false",
+    NoDefaultCurrentDirectoryInExePath: "1",
+    ...(known ? { npm_config_registry: PUBLIC_REGISTRY } : {}),
+  };
+}
+
 /** The shell a typed line runs in: cmd.exe on Windows, sh elsewhere. */
 export function shellFor(
   command: string,
@@ -841,7 +887,8 @@ export function shellFor(
 ): { file: string; args: string[]; verbatim?: boolean } {
   if (platform === "win32") {
     // With /s, cmd.exe drops the outer quotes and runs what is between them as typed.
-    return { file: comspec, args: ["/d", "/s", "/c", `"${command}"`], verbatim: true };
+    // /d: no AutoRun from the registry; /v:off: `!x!` is never expanded.
+    return { file: comspec, args: ["/d", "/v:off", "/s", "/c", `"${command}"`], verbatim: true };
   }
   return { file: "/bin/sh", args: ["-c", command] };
 }

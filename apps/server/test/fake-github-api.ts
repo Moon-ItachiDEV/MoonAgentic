@@ -71,7 +71,7 @@ export function signedInAccount(apiUrl: string, token = "gho_test"): GithubAccou
       value = undefined;
     },
   };
-  return new GithubAccount({ vault, apiUrl, webUrl: apiUrl });
+  return new GithubAccount({ vault, apiUrl, webUrl: apiUrl, confirmRefusalMs: 0, log: () => {} });
 }
 
 /** A pull request as GitHub's GraphQL API gives it for the fields MoonAgentic asks. */

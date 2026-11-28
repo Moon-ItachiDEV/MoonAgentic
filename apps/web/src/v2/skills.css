@@ -217,6 +217,12 @@
   border-radius: 12px;
   font-size: 12px;
 }
+.skw {
+  margin: -6px 2px 12px;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--muted);
+}
 .wnp {
   display: inline-flex;
   align-items: center;
