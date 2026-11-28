@@ -283,7 +283,13 @@ function readRawLogTail(
     const start = Math.max(0, size - maxReadBytes);
     const length = size - start;
     const buf = Buffer.allocUnsafe(length);
-    const read = readSync(fd, buf, 0, length, start);
+    // A read may give less than asked: read on until the end, or the newest lines are lost.
+    let read = 0;
+    while (read < length) {
+      const got = readSync(fd, buf, read, length - read, start + read);
+      if (got <= 0) break;
+      read += got;
+    }
     const text = buf.subarray(0, read).toString("utf8");
     const hasCr = text.includes("\r");
     const raw = text.split("\n");
@@ -864,7 +870,12 @@ export class DiagnosticsMonitor {
   journal(ids: readonly string[], locked: boolean): Omit<ServerJournal, "running"> {
     const at = this.now();
     const today = localDay(at);
-    const yesterday = localDay(at - 86_400_000);
+    // The calendar's day before, not 24 hours before: a day of 23 or 25 hours (a change of
+    // time) would give today again, or the day before yesterday.
+    const now = new Date(at);
+    const yesterday = localDay(
+      new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 12).getTime(),
+    );
     const file = (day: string) => path.join(this.options.logDir, `moonagentic-${day}.log`);
     const named = ids.filter((id) => id.length >= 6);
     const collect = (lines: readonly string[], limit: number, prefix = ""): string[] => {
@@ -921,5 +932,11 @@ const JOURNAL_LINE_CHARS = 600;
 /** `2026-11-27` as `27/11`. */
 const shortDay = (day: string) => `${day.slice(8, 10)}/${day.slice(5, 7)}`;
 /** A line kept to what a screen reads: a stack or a JSON dump is cut. */
-const clip = (line: string) =>
-  line.length > JOURNAL_LINE_CHARS ? `${line.slice(0, JOURNAL_LINE_CHARS)}…` : line;
+const clip = (line: string) => {
+  if (line.length <= JOURNAL_LINE_CHARS) return line;
+  // Not between the two halves of an emoji.
+  const end = /[\uD800-\uDBFF]/.test(line[JOURNAL_LINE_CHARS - 1]!)
+    ? JOURNAL_LINE_CHARS - 1
+    : JOURNAL_LINE_CHARS;
+  return `${line.slice(0, end)}…`;
+};

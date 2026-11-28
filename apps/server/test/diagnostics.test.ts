@@ -423,7 +423,7 @@ describe("/log: the server's journal about a thread", () => {
   };
   const NOW = new Date(2026, 10, 28, 19, 30).getTime();
 
-  function monitorWith(logDir: string, dataDir: string, worktreesDir: string) {
+  function monitorWith(logDir: string, dataDir: string, worktreesDir: string, at = NOW) {
     const monitor = new DiagnosticsMonitor({
       dataDir,
       logDir,
@@ -437,7 +437,7 @@ describe("/log: the server's journal about a thread", () => {
       error: () => undefined,
       sampleIntervalMs: 0,
       lagCheckMs: 0,
-      now: () => NOW,
+      now: () => at,
       appVersion: "0.1.21",
     });
     cleanups.push(() => monitor.stop());
@@ -537,6 +537,84 @@ describe("/log: the server's journal about a thread", () => {
     });
     // Outside a thread: the end of the file alone.
     expect(await (await ask({})).json()).toMatchObject({ about: [], masked: false });
+  });
+
+  it("refuses what is not a request for the journal: 400, 405, 415, and 503 without diagnostics", async () => {
+    const { dataDir, logDir, worktreesDir } = tempDirs();
+    const hub = {
+      attachments: new Attachments(path.join(dataDir, "attachments")),
+      artifactLinks: new ArtifactLinks(() => undefined),
+      push: { forget: () => undefined },
+      lockedThread: () => false,
+      hasLockedProjects: () => false,
+      journalOf: () => ({ ids: ["thr-abcdef"] }),
+      connect: () => () => undefined,
+      handle: async () => undefined,
+    } as unknown as Hub;
+    const token = "log-secret-token";
+    const serve = async (diagnostics?: DiagnosticsMonitor) => {
+      const server = createHttpServer({ hub, token, devices: new Devices(), diagnostics });
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+      cleanups.push(() => new Promise<void>((resolve) => server.close(() => resolve())));
+      return `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/log`;
+    };
+    const url = await serve(monitorWith(logDir, dataDir, worktreesDir));
+    const post = (body: string, type = "application/json") =>
+      fetch(url, {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}`, "content-type": type },
+        body,
+      });
+    for (const body of ["{broken", '{"threadId":123}', '{"threadId":""}', '{"threadId":"  "}']) {
+      expect((await post(body)).status, body).toBe(400);
+    }
+    expect((await post("{}", "text/plain")).status).toBe(415);
+    expect((await fetch(url, { headers: { authorization: `Bearer ${token}` } })).status).toBe(405);
+    const bare = await serve();
+    const none = await fetch(bare, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: "{}",
+    });
+    expect(none.status).toBe(503);
+  });
+
+  it("takes yesterday as the calendar's day before, across a change of time", () => {
+    const tz = process.env.TZ;
+    process.env.TZ = "Europe/Paris";
+    try {
+      // The evening of the day of 25 hours, then the night after the day of 23 hours.
+      for (const [at, before] of [
+        [new Date(2026, 9, 25, 23, 30).getTime(), "2026-10-24"],
+        [new Date(2026, 2, 30, 0, 30).getTime(), "2026-03-29"],
+      ] as const) {
+        const { dataDir, logDir, worktreesDir } = tempDirs();
+        writeFileSync(
+          path.join(logDir, `moonagentic-${before}.log`),
+          "22:00:00 fil thr-abcdef démarré\n",
+        );
+        const journal = monitorWith(logDir, dataDir, worktreesDir, at).journal(
+          ["thr-abcdef"],
+          false,
+        );
+        expect(journal.about).toEqual([
+          `${before.slice(8, 10)}/${before.slice(5, 7)} 22:00:00 fil thr-abcdef démarré`,
+        ]);
+      }
+    } finally {
+      if (tz === undefined) delete process.env.TZ;
+      else process.env.TZ = tz;
+    }
+  });
+
+  it("cuts a long line at 600 characters, never between the two halves of an emoji", () => {
+    const { dataDir, logDir, worktreesDir } = tempDirs();
+    const line = `fil thr-abcdef ${"x".repeat(599 - 15)}🌙${"y".repeat(50)}`;
+    expect(line.indexOf("🌙")).toBe(599);
+    writeFileSync(path.join(logDir, `moonagentic-${day(NOW)}.log`), `${line}\n`);
+    const [cut] = monitorWith(logDir, dataDir, worktreesDir).journal(["thr-abcdef"], false).about;
+    expect(cut).toBe(`${line.slice(0, 599)}…`);
+    expect(/[\uD800-\uDBFF]$/.test(cut!.slice(0, -1))).toBe(false);
   });
 
   it("answers POST /api/log with 500 JSON and no unhandledRejection when hub.journalOf throws", async () => {

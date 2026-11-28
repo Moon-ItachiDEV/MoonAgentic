@@ -7169,7 +7169,7 @@ export class Hub {
       (id): id is string => !!id,
     );
     const live = this.pool.liveSessions().find((s) => s.threadId === threadId)?.session;
-    const running = live?.model?.current;
+    const running = live && !live.closed ? live.model?.current : undefined;
     return { ids: [...new Set(ids)], ...(running ? { running } : {}) };
   }
 

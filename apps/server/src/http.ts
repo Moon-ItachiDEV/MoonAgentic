@@ -1003,7 +1003,14 @@ export function createHttpServer(options: {
           if (res.writableEnded) return;
           if (!diagnostics)
             return json(res, 503, { message: "Journal indisponible sur ce serveur." });
-          const threadId = typeof body?.threadId === "string" ? body.threadId : undefined;
+          // `{}` outside a thread, `{ threadId }` in one: anything else is a mistake, said so.
+          const threadId = body?.threadId;
+          if (
+            !body ||
+            (threadId !== undefined && (typeof threadId !== "string" || !threadId.trim()))
+          ) {
+            return json(res, 400, { message: "Demande de journal mal formée." });
+          }
           const about = threadId ? hub.journalOf(threadId) : undefined;
           if (threadId && !about) return json(res, 404, { message: "Fil introuvable." });
           json(res, 200, {
