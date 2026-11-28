@@ -2586,8 +2586,15 @@ export class Hub {
           }
         } finally {
           for (const clone of fresh.values()) {
+            // A folder Windows still holds is left behind: never a rejection to crash on.
             void clone.then(
-              (dir) => rmSync(path.dirname(dir), { recursive: true, force: true }),
+              (dir) => {
+                try {
+                  rmSync(path.dirname(dir), { recursive: true, force: true, maxRetries: 3 });
+                } catch {
+                  // left in the temporary folder
+                }
+              },
               () => {},
             );
           }
