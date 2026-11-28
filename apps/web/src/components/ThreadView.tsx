@@ -17,8 +17,10 @@ import {
 } from "@moonagentic/protocol";
 import {
   Fragment,
+  lazy,
   memo,
   type ReactNode,
+  Suspense,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -40,7 +42,6 @@ import type { Held } from "../state.ts";
 import { useThreadTimeline } from "../use-store.ts";
 import { AgentPlan } from "./AgentPlan.tsx";
 import { Glyph, I } from "../v2/I.tsx";
-import { Pop } from "../v2/Pop.tsx";
 import { useScreen } from "../v2/use-screen.ts";
 import { GROUP_LABEL, threadLine } from "../project-threads.ts";
 import { prParts } from "../pr-links.ts";
@@ -867,6 +868,9 @@ const FeedItem = memo(function FeedItem({
   }
 });
 
+/** The window that shows a result's whole report, loaded when first opened. */
+const ReportPop = lazy(() => import("../v2/Pop.tsx").then((m) => ({ default: m.Pop })));
+
 /**
  * What a thread the coordinator opened brought back: its title and its first sentences. Its
  * whole report, drawn as it was written (tables, lists), and the files it changed open in a
@@ -882,6 +886,8 @@ function ResultCard({
   onOpenThread: (id: string) => void;
 }) {
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
+  // The window is loaded the first time it opens: few results are ever read whole.
+  const [opened, setOpened] = useState(false);
   const lead = useMemo(() => readableLead(item.summary), [item.summary]);
   const files = item.files.length ? filesLabel(item.files.length, item.moreFiles) : "";
   const title = done?.title ?? item.title;
@@ -899,6 +905,7 @@ function ResultCard({
           aria-expanded={!!anchor}
           onClick={(event) => {
             const target = event.currentTarget;
+            setOpened(true);
             setAnchor((a) => (a ? null : target));
           }}
         >
@@ -907,31 +914,35 @@ function ResultCard({
           <I n="right" s={13} />
         </button>
       )}
-      <Pop
-        open={!!anchor}
-        anchor={anchor}
-        onClose={() => setAnchor(null)}
-        title={title}
-        width={600}
-        start
-        className="rpop"
-      >
-        {item.report && (
-          <div className="a rpt">
-            <Answer text={item.report} live={false} threadId={item.threadId} />
-          </div>
-        )}
-        {files && (
-          <div className="chips wrap">
-            {item.files.map((file) => (
-              <span key={file} className="ppill mono" title={file}>
-                {file.split("/").pop()}
-              </span>
-            ))}
-            {!!item.moreFiles && <span className="ppill">+{item.moreFiles}</span>}
-          </div>
-        )}
-      </Pop>
+      {opened && (
+        <Suspense fallback={null}>
+          <ReportPop
+            open={!!anchor}
+            anchor={anchor}
+            onClose={() => setAnchor(null)}
+            title={title}
+            width={600}
+            start
+            className="rpop"
+          >
+            {item.report && (
+              <div className="a rpt">
+                <Answer text={item.report} live={false} threadId={item.threadId} />
+              </div>
+            )}
+            {files && (
+              <div className="chips wrap">
+                {item.files.map((file) => (
+                  <span key={file} className="ppill mono" title={file}>
+                    {file.split("/").pop()}
+                  </span>
+                ))}
+                {!!item.moreFiles && <span className="ppill">+{item.moreFiles}</span>}
+              </div>
+            )}
+          </ReportPop>
+        </Suspense>
+      )}
     </div>
   );
 }
