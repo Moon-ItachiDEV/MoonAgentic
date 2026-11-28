@@ -1,4 +1,4 @@
-import type { AgentInfo } from "@moonagentic/protocol";
+import type { AgentInfo, Skill } from "@moonagentic/protocol";
 import { describe, expect, it } from "vitest";
 import {
   atMessageStart,
@@ -12,6 +12,7 @@ import {
   replaceTrigger,
   resolveSubmission,
   triggerAt,
+  userSkills,
 } from "./commands.ts";
 
 const agent: AgentInfo = {
@@ -191,5 +192,51 @@ describe("the word being typed", () => {
       source: "project",
       hint: "arguments",
     });
+  });
+});
+
+describe("skills in the / menu", () => {
+  const skills: Skill[] = [
+    { name: "revue-ui", description: "Relit l'interface", scope: "project", path: "a" },
+    { name: "fond", description: "Contexte", scope: "user", path: "b", userInvocable: false },
+    { name: "manuel", description: "Déploie", scope: "user", path: "c", modelInvocable: false },
+    { name: "docs:pdf", description: "PDF", scope: "user", path: "d", plugin: "docs" },
+    // Claude Code lists its skills as its own commands too.
+    { name: "compact", description: "même nom", scope: "user", path: "e" },
+    { name: "review", description: "Ma revue", scope: "project", path: "f" },
+  ];
+  const withSkills = () =>
+    composerCommands({
+      agent,
+      agentCommands: [{ name: "compact", description: "Résume" }],
+      projectCommands: [],
+      skills,
+      inThread: true,
+    });
+
+  it("lists the skills the user may call, after the agent's commands", () => {
+    const all = withSkills();
+    const of = (name: string) => all.find((c) => c.name === name);
+    expect(of("revue-ui")).toMatchObject({ source: "skill", by: "Skill", skill: "revue-ui" });
+    expect(of("docs:pdf")).toMatchObject({ by: "Skill · docs", skill: "docs:pdf" });
+    expect(of("manuel")?.skill).toBe("manuel");
+    // Only the agent calls it.
+    expect(of("fond")).toBeUndefined();
+    expect(userSkills(skills).map((s) => s.name)).not.toContain("fond");
+    // The agent runs its own: the same skill, nothing said to be hidden.
+    expect(of("compact")).toMatchObject({ source: "agent" });
+    expect(of("compact")?.hides).toBeUndefined();
+    // A skill beats a ready-made message of the same name.
+    expect(of("review")).toMatchObject({ source: "skill", hides: ["MoonAgentic"] });
+  });
+
+  it("sends a skill picked as /name as a $name call", () => {
+    const all = withSkills();
+    expect(resolveSubmission("/revue-ui la page Réglages", all)).toEqual({
+      kind: "send",
+      text: "$revue-ui la page Réglages",
+    });
+    expect(resolveSubmission("/docs:pdf", all)).toEqual({ kind: "send", text: "$docs:pdf" });
+    expect(matchCommands(all, "pd").map((c) => c.name)).toEqual(["docs:pdf"]);
   });
 });

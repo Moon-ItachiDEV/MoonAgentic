@@ -162,6 +162,15 @@ export interface Skill {
   scope: "project" | "user";
   /** Its `SKILL.md`, relative to the project for a project skill, from the home folder otherwise. */
   path: string;
+  /** `user-invocable: false` in its front matter: only the agent calls it, the menus leave it out. */
+  userInvocable?: false;
+  /**
+   * `disable-model-invocation: true`: the agent never loads it on its own, only when the user
+   * calls it; MoonAgentic then hands its text over whatever the agent.
+   */
+  modelInvocable?: false;
+  /** The Claude Code or Antigravity plugin it comes with: it is called `plugin:skill`. */
+  plugin?: string;
 }
 
 /** The agents a skill is given to, each by the folder it reads skills from. */
@@ -170,7 +179,16 @@ export type SkillAgent = (typeof SKILL_AGENTS)[number];
 
 /** Where an installed skill came from, when MoonAgentic installed it. */
 export type SkillSource =
-  | { kind: "github"; repo: string; path: string; ref?: string }
+  | {
+      kind: "github";
+      repo: string;
+      path: string;
+      ref?: string;
+      /** The commit it was installed from. */
+      commit?: string;
+      /** Its folder's git tree at that commit: what tells a new version from the same one. */
+      tree?: string;
+    }
   | { kind: "command"; command: string }
   | { kind: "app" };
 
@@ -191,6 +209,19 @@ export interface InstalledSkill {
   files: number;
   source?: SkillSource;
   installedAt?: number;
+  /**
+   * What GitHub held when MoonAgentic last looked (skills.checkUpdates): its last commit, and
+   * whether the skill's folder changed there since it was installed.
+   */
+  latest?: SkillLatest;
+}
+
+/** A skill's repository as last read on GitHub. */
+export interface SkillLatest {
+  commit: string;
+  /** Its folder differs from the one installed: an update is there to take. */
+  changed: boolean;
+  checkedAt: number;
 }
 
 /** A skill found in a GitHub repository, before it is installed. */
@@ -2603,6 +2634,16 @@ export const ClientMessage = z.discriminatedUnion("type", [
     type: z.literal("skills.update"),
     requestId: id,
     name: skillName,
+    projectId: id.optional(),
+  }),
+  /**
+   * Looks on GitHub for a newer version of the skills installed from there (one of them when
+   * named): answered with skills, each holding what was found in `latest`.
+   */
+  z.object({
+    type: z.literal("skills.checkUpdates"),
+    requestId: id,
+    name: skillName.optional(),
     projectId: id.optional(),
   }),
   /** Removes an installed skill from every agent's folder. */

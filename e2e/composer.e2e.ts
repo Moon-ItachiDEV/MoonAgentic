@@ -47,6 +47,11 @@ beforeAll(async () => {
     "src/app.ts": "export const answer = 41;\n",
     "README.md": "# Démo\n",
     ".claude/skills/revue/SKILL.md": "---\nname: revue\ndescription: Relit le code\n---\nRelis.\n",
+    ".claude/skills/audit-ui/SKILL.md":
+      "---\nname: audit-ui\ndescription: Audite l'interface\n---\nAudite.\n",
+    // Only the agent calls it: no menu offers it.
+    ".claude/skills/contexte/SKILL.md":
+      "---\nname: contexte\ndescription: Fond\nuser-invocable: false\n---\nFond.\n",
     ".moonagentic/commands/deploy.md":
       "---\ndescription: Déploie la branche\n---\nDéploie $ARGUMENTS.\n",
   });
@@ -215,6 +220,19 @@ describe("composer", () => {
     await shot(page, "c3-skills");
     await composer(page).press("Tab");
     expect(await composer(page).inputValue()).toBe("Lis @src/app.ts avec $revue ");
+    // `/` offers the skills too, picked as a `$` call.
+    const typed = await composer(page).inputValue();
+    await composer(page).fill("/audit");
+    await expect.poll(() => options(page).first().textContent()).toContain("/audit-ui");
+    expect(await options(page).first().textContent()).toContain("Skill");
+    await shot(page, "c8-skill-dans-slash");
+    await composer(page).press("Enter");
+    expect(await composer(page).inputValue()).toBe("$audit-ui ");
+    await composer(page).fill("/contex");
+    expect(await options(page).count()).toBe(0);
+    await composer(page).fill("$contex");
+    await page.getByText("Aucun skill ne correspond.").waitFor();
+    await composer(page).fill(typed);
 
     await setAccess(page, /Accès complet/);
     await composer(page).press("Enter");

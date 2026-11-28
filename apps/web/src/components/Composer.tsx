@@ -29,6 +29,7 @@ import {
   replaceTrigger,
   resolveSubmission,
   triggerAt,
+  userSkills,
 } from "../commands.ts";
 import { onFillComposer, onOpenComposerPicker } from "../composer-fill.ts";
 import {
@@ -507,6 +508,7 @@ export function Composer(props: {
     model,
     agentCommands: thread?.commands,
     projectCommands: known.commands,
+    skills: known.skills,
     inThread: !!thread,
   });
   const rawTrigger = project ? triggerAt(text, caret) : null;
@@ -549,7 +551,7 @@ export function Composer(props: {
       ? matchCommands(commands, trigger.query).map((command) => ({ type: "command", command }))
       : trigger.kind === "@"
         ? (files ?? []).map((path) => ({ type: "file", path }))
-        : known.skills
+        : userSkills(known.skills)
             .filter((s) => s.name.toLowerCase().includes(trigger.query.toLowerCase()))
             .sort(
               (a, b) =>
@@ -691,6 +693,12 @@ export function Composer(props: {
       return;
     }
     const command = item.command;
+    if (command.skill) {
+      // A skill picked from `/` is called as with `$`, anywhere in the message.
+      const next = replaceTrigger(text, trigger, `$${command.skill}`);
+      putText(next.text, next.caret);
+      return;
+    }
     if (!atMessageStart(text, trigger)) {
       // In the middle of a message the command goes in place, and the rest of the text stays.
       if (command.action) {

@@ -9,6 +9,15 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { MAX_SETUP_FILE, type ProjectCommand, type Skill } from "@moonagentic/protocol";
 import { GIT_QUIET } from "./git-own.ts";
+import {
+  antigravityList,
+  antigravityPlugins,
+  claudePlugins,
+  ScanBudget,
+  type SkillFolder,
+  skillsUnder,
+  within,
+} from "./skill-places.ts";
 
 /** Beyond this many files, the listing stops: `@` then finds only what it saw. */
 export const MAX_FILES = 20_000;
@@ -274,15 +283,16 @@ export interface SkillRecord extends Skill {
   file: string;
 }
 
-/** Where agents keep skills inside a project; Antigravity's are the last two. */
+/** Where agents keep skills inside a project; Antigravity's are `.gemini` and `.agent`. */
 export const PROJECT_SKILL_ROOTS = [
   ".claude/skills",
   ".agents/skills",
   ".codex/skills",
   ".gemini/skills",
   ".agent/skills",
+  ".cursor/skills",
 ];
-/** Where they keep the user's own, in the home folder; Antigravity's are the last three. */
+/** Where they keep the user's own, in the home folder; Antigravity's are the `.gemini` ones. */
 const USER_SKILL_ROOTS = [
   ".claude/skills",
   ".agents/skills",
@@ -290,8 +300,13 @@ const USER_SKILL_ROOTS = [
   ".gemini/skills",
   ".gemini/config/skills",
   ".gemini/antigravity-cli/skills",
+  ".cursor/skills",
 ];
+/** Antigravity's lists of skills, in a project then in the home folder. */
+const PROJECT_SKILL_LISTS = [".agents/skills.json", ".agent/skills.json"];
+const USER_SKILL_LIST = ".gemini/config/skills.json";
 const MAX_SKILL_FILE = MAX_SETUP_FILE;
+const SKILL_NAME = /^[A-Za-z0-9][\w.:-]*$/;
 
 /** Where Hermes keeps its own skills: `HERMES_HOME`, else `~/.hermes`. */
 export function hermesSkillsDir(env: NodeJS.ProcessEnv = process.env, home = os.homedir()): string {
@@ -299,56 +314,75 @@ export function hermesSkillsDir(env: NodeJS.ProcessEnv = process.env, home = os.
   return path.join(base, "skills");
 }
 
-/** Skills found in the project and in the user's home folder; the project's win on a name. */
-export function findSkills(dir: string, home: string): SkillRecord[] {
+/** A front matter yes or no: `true` / `false`, quoted or not, in any case. */
+const flag = (value: string | undefined): boolean | undefined => {
+  const v = value?.trim().toLowerCase();
+  return v === "true" ? true : v === "false" ? false : undefined;
+};
+
+/**
+ * Skills found in the project and in the user's home folder, the project's winning on a
+ * name: the agents' skills folders, Antigravity's `skills.json` lists, then the skills of
+ * the plugins Claude Code and Antigravity load (called `plugin:skill`). One budget bounds
+ * what is read.
+ */
+export function findSkills(
+  dir: string,
+  home: string,
+  env: NodeJS.ProcessEnv = process.env,
+  budget: ScanBudget = new ScanBudget(),
+): SkillRecord[] {
   const byName = new Map<string, SkillRecord>();
-  const scan = (base: string, scope: Skill["scope"]) => {
-    const roots =
-      scope === "project"
-        ? PROJECT_SKILL_ROOTS
-        : [...USER_SKILL_ROOTS, hermesSkillsDir(process.env, base)];
-    for (const root of roots) {
-      let entries;
-      try {
-        entries = readdirSync(path.isAbsolute(root) ? root : path.join(base, root), {
-          withFileTypes: true,
-        });
-      } catch {
-        continue;
-      }
-      for (const entry of entries) {
-        if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
-        // A cloned project may hold links to files outside it, such as a key or a token:
-        // its skills must stay inside it. Links in the home folder are the user's own.
-        const file =
-          scope === "project"
-            ? resolveInside(base, `${root}/${entry.name}/SKILL.md`)
-            : path.isAbsolute(root)
-              ? path.join(root, entry.name, "SKILL.md")
-              : path.join(base, root, entry.name, "SKILL.md");
-        if (!file) continue;
-        let source: string;
-        try {
-          if (statSync(file).size > MAX_SKILL_FILE) continue;
-          source = readFileSync(file, "utf8");
-        } catch {
-          continue;
-        }
-        const { fields, body } = frontMatter(source);
-        const name = (fields.name || entry.name).trim();
-        if (!/^[A-Za-z0-9][\w.:-]*$/.test(name) || byName.has(name.toLowerCase())) continue;
-        byName.set(name.toLowerCase(), {
-          name,
-          description: fields.description || firstLine(body),
-          scope,
-          path: `${root}/${entry.name}/SKILL.md`,
-          file,
-        });
-      }
-    }
+  const homeAbs = path.resolve(home);
+  const add = (folder: SkillFolder) => {
+    const abs = path.join(folder.dir, "SKILL.md");
+    // A cloned project may hold links to files outside it, such as a key or a token:
+    // its skills must stay inside it. Links in the home folder are the user's own.
+    const file = folder.inside
+      ? resolveInside(folder.inside, path.relative(folder.inside, abs))
+      : abs;
+    if (!file) return;
+    const source = budget.read(file, MAX_SKILL_FILE);
+    if (source === undefined) return;
+    const { fields, body } = frontMatter(source);
+    const own = (fields.name || path.basename(folder.dir)).trim();
+    const name = folder.plugin ? `${folder.plugin}:${own}` : own;
+    if (!SKILL_NAME.test(name) || byName.has(name.toLowerCase())) return;
+    const shownFrom = folder.inside ?? (within(homeAbs, path.resolve(abs)) ? homeAbs : undefined);
+    const shown = shownFrom ? path.relative(shownFrom, abs).split(path.sep).join("/") : abs;
+    byName.set(name.toLowerCase(), {
+      name,
+      description: fields.description || firstLine(body),
+      scope: folder.scope,
+      path: shown,
+      file,
+      ...(flag(fields["user-invocable"]) === false ? { userInvocable: false as const } : {}),
+      ...(flag(fields["disable-model-invocation"]) === true
+        ? { modelInvocable: false as const }
+        : {}),
+      ...(folder.plugin ? { plugin: folder.plugin } : {}),
+    });
   };
-  scan(dir, "project");
-  if (path.resolve(home) !== path.resolve(dir)) scan(home, "user");
+  const project = { scope: "project" as const, inside: dir };
+  for (const root of PROJECT_SKILL_ROOTS) {
+    skillsUnder(path.join(dir, root), budget, project).forEach(add);
+  }
+  for (const list of PROJECT_SKILL_LISTS) {
+    antigravityList(path.join(dir, list), "project", budget, dir).forEach(add);
+  }
+  if (homeAbs !== path.resolve(dir)) {
+    const user = { scope: "user" as const };
+    const claudeOwn = env.CLAUDE_CONFIG_DIR?.trim();
+    const roots = [
+      ...USER_SKILL_ROOTS.map((r) => path.join(home, r)),
+      ...(claudeOwn ? [path.join(claudeOwn, "skills")] : []),
+      hermesSkillsDir(env, home),
+    ];
+    for (const root of roots) skillsUnder(root, budget, user).forEach(add);
+    antigravityList(path.join(home, USER_SKILL_LIST), "user", budget).forEach(add);
+  }
+  claudePlugins(dir, home, env, budget).forEach(add);
+  antigravityPlugins(home, budget).forEach(add);
   return [...byName.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
 
@@ -394,7 +428,8 @@ export function findProjectCommands(dir: string): ProjectCommand[] {
 /** Content blocks sent along with a message, for the files and skills it points at. */
 export type PromptLink =
   | { type: "resource_link"; uri: string; name: string; description?: string }
-  | { type: "resource"; resource: { uri: string; text: string; mimeType?: string } };
+  | { type: "resource"; resource: { uri: string; text: string; mimeType?: string } }
+  | { type: "text"; text: string };
 
 const MAX_EMBED = 100 * 1024;
 
@@ -403,11 +438,37 @@ const MAX_EMBED = 100 * 1024;
  * accepts embedded context and the file is small text, a link to it otherwise.
  */
 export function promptLinks(
-  targets: { abs: string; name: string; description?: string }[],
+  targets: {
+    abs: string;
+    name: string;
+    description?: string;
+    /**
+     * Its text goes in the message itself when the agent takes no embedded file: a skill the
+     * agent would not load on its own from a link (`disable-model-invocation`).
+     */
+    inline?: boolean;
+  }[],
   embed: boolean,
 ): PromptLink[] {
-  return targets.map(({ abs, name, description }) => {
+  return targets.map(({ abs, name, description, inline }) => {
     const uri = pathToFileURL(abs).href;
+    if (inline && !embed) {
+      try {
+        if (statSync(abs).size <= MAX_EMBED) {
+          const buffer = readFileSync(abs);
+          if (!buffer.includes(0)) {
+            const text = frontMatter(buffer.toString("utf8")).body.trim();
+            const bare = name.replace(/^\$/, "");
+            return {
+              type: "text",
+              text: `L'utilisateur appelle la skill ${bare}. Suis ses instructions :\n\n<skill name="${bare}">\n${text}\n</skill>`,
+            };
+          }
+        }
+      } catch {
+        // sent as a link below
+      }
+    }
     if (embed) {
       try {
         if (statSync(abs).size <= MAX_EMBED) {
