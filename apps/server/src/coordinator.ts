@@ -81,6 +81,9 @@ export function replyGuide(kind: string | undefined, verifying = false): string 
     lines.push(
       `Pour une relecture, commence par ton verdict en une phrase, puis termine ta réponse par un bloc \`\`\`${VERDICT_FENCE} contenant ce JSON, en français, sans rien après : {"verdict": "prete | a-corriger", "bloquants": [{"texte": "le problème en une phrase", "ou": "fichier:ligne"}], "importants": [...], "remarques": [...], "verifs": [{"texte": "Pas de conflit avec main", "ok": true}]}. Les listes vides restent [].`,
     );
+  lines.push(
+    "Ta dernière réponse est ton rapport. Ses deux premières phrases s'affichent seules, comme résumé, là où l'utilisateur a demandé le travail : écris-les en phrases complètes, sans tableau, liste ni titre avant elles. Range ensuite le détail sous de courts titres en gras (par exemple **Fait**, **À regarder**, **En cours**), une phrase simple par puce. Un tableau seulement pour comparer plusieurs colonnes, jamais à la place d'une phrase.",
+  );
   return lines.join("\n");
 }
 

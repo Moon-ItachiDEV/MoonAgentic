@@ -2056,6 +2056,8 @@ describe("a project", () => {
     const last = answers.at(-1)!;
     if (last.kind !== "agent") throw new Error("unreachable");
     expect(last.text.replace(/\s+/g, " ")).toContain(told.summary.replace(/…$/, "").slice(0, 40));
+    // The whole answer comes with it when it says more than its first sentences.
+    if (told.report !== undefined) expect(told.report).toBe(last.text.trim());
     expect(told.files).toEqual((await hub.review(opened.id)).files.map((f) => f.path));
 
     // What the user asks the thread themselves is answered there: it is not told again.

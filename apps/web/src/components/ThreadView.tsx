@@ -17,8 +17,10 @@ import {
 } from "@moonagentic/protocol";
 import {
   Fragment,
+  lazy,
   memo,
   type ReactNode,
+  Suspense,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -33,6 +35,7 @@ import { connection, newId } from "../connection.ts";
 import { isDiscussionsProject } from "../default-models.ts";
 import { openQuestion as askedQuestion } from "../decision.ts";
 import { answerHead } from "../long-answer.ts";
+import { filesLabel, readableLead } from "../result-lead.ts";
 import { hasFocus, onFocusRequest, takeFocus } from "../focus.ts";
 import { useLiveText } from "../live-text.ts";
 import type { Held } from "../state.ts";
@@ -801,28 +804,14 @@ const FeedItem = memo(function FeedItem({
         </button>
       );
     }
-    case "result": {
-      const done = threads.find((t) => t.id === item.threadId);
+    case "result":
       return (
-        <div className={`rsl${item.failed ? " x" : ""}`}>
-          <button className="done" disabled={!done} onClick={() => done && onOpenThread(done.id)}>
-            <I n={item.failed ? "errc" : "check"} s={16} />
-            {done?.title ?? item.title}
-          </button>
-          <p>{item.summary}</p>
-          {item.files.length > 0 && (
-            <div className="chips wrap">
-              {item.files.map((file) => (
-                <span key={file} className="ppill mono" title={file}>
-                  {file.split("/").pop()}
-                </span>
-              ))}
-              {!!item.moreFiles && <span className="ppill">+{item.moreFiles}</span>}
-            </div>
-          )}
-        </div>
+        <ResultCard
+          item={item}
+          done={threads.find((t) => t.id === item.threadId)}
+          onOpenThread={onOpenThread}
+        />
       );
-    }
     case "artifact":
       return <ArtifactCard item={item} thread={thread} />;
     case "moved":
@@ -880,6 +869,85 @@ const FeedItem = memo(function FeedItem({
       return <PermissionCard item={item} />;
   }
 });
+
+/** The window that shows a result's whole report, loaded when first opened. */
+const ReportPop = lazy(() => import("../v2/Pop.tsx").then((m) => ({ default: m.Pop })));
+
+/**
+ * What a thread the coordinator opened brought back: its title and its first sentences. Its
+ * whole report, drawn as it was written (tables, lists), and the files it changed open in a
+ * window hung from « Lire le rapport »: the conversation stays as short as it was.
+ */
+function ResultCard({
+  item,
+  done,
+  onOpenThread,
+}: {
+  item: Extract<Item, { kind: "result" }>;
+  done: Thread | undefined;
+  onOpenThread: (id: string) => void;
+}) {
+  const [anchor, setAnchor] = useState<HTMLElement | null>(null);
+  // The window is loaded the first time it opens: few results are ever read whole.
+  const [opened, setOpened] = useState(false);
+  const lead = useMemo(() => readableLead(item.summary), [item.summary]);
+  const files = item.files.length ? filesLabel(item.files.length, item.moreFiles) : "";
+  const title = done?.title ?? item.title;
+  return (
+    <div className={`rsl${item.failed ? " x" : ""}`}>
+      <button className="done" disabled={!done} onClick={() => done && onOpenThread(done.id)}>
+        <I n={item.failed ? "errc" : "check"} s={16} />
+        {title}
+      </button>
+      <p>{lead}</p>
+      {(item.report || files) && (
+        <button
+          className="rmore"
+          aria-haspopup="dialog"
+          aria-expanded={!!anchor}
+          onClick={(event) => {
+            const target = event.currentTarget;
+            setOpened(true);
+            setAnchor((a) => (a ? null : target));
+          }}
+        >
+          {item.report ? "Lire le rapport" : files}
+          {item.report && files && <span className="n">{files}</span>}
+          <I n="right" s={13} />
+        </button>
+      )}
+      {opened && (
+        <Suspense fallback={null}>
+          <ReportPop
+            open={!!anchor}
+            anchor={anchor}
+            onClose={() => setAnchor(null)}
+            title={title}
+            width={600}
+            start
+            className="rpop"
+          >
+            {item.report && (
+              <div className="a rpt">
+                <Answer text={item.report} live={false} threadId={item.threadId} />
+              </div>
+            )}
+            {files && (
+              <div className="chips wrap">
+                {item.files.map((file) => (
+                  <span key={file} className="ppill mono" title={file}>
+                    {file.split("/").pop()}
+                  </span>
+                ))}
+                {!!item.moreFiles && <span className="ppill">+{item.moreFiles}</span>}
+              </div>
+            )}
+          </ReportPop>
+        </Suspense>
+      )}
+    </div>
+  );
+}
 
 /** Over a coordinator's answer that links threads: how many it speaks of. */
 function ThreadCount({ text }: { text: string }) {
