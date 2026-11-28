@@ -197,6 +197,81 @@ describe("a project's coordinator", () => {
     expect(store.getThread(id)!.plan).toBeUndefined();
   });
 
+  it("checks a thread's findings only with a model of another family", async () => {
+    const { store, tokens, post, say, hold } = await coordinated();
+    await say("/fils");
+    await hold();
+    const call = async (tool: string, args: unknown) =>
+      (await (await post(tokens[0]!, { tool, args })).json()) as {
+        result?: { opened: { id: string } };
+        error?: string;
+      };
+    const analysed = await call("open_thread", {
+      task_key: "audit",
+      title: "Audit",
+      brief: "Liste les constats.",
+      kind: "question",
+      agent: "demo",
+      model: "rapide",
+    });
+    const analyser = analysed.result!.opened.id;
+    // The same model checking its own findings: refused, nothing opened.
+    const same = await call("open_thread", {
+      task_key: "verif-1",
+      title: "Vérif",
+      brief: "src/app.ts:1 answer vaut 41.",
+      kind: "tests",
+      agent: "demo",
+      model: "rapide",
+      verifies: analyser,
+    });
+    expect(same.error).toMatch(/autre famille de modèles/);
+    expect(store.listThreads().some((t) => t.taskKey === "verif-1")).toBe(false);
+    expect(
+      (await call("open_thread", { ...{ task_key: "v", title: "V", brief: "B" }, verifies: "x" }))
+        .error,
+    ).toMatch(/« verifies » doit être l'id d'un fil/);
+    // Another model: opened, told how to prove each finding.
+    const other = await call("open_thread", {
+      task_key: "verif-2",
+      title: "Vérif",
+      brief: "src/app.ts:1 answer vaut 41.",
+      kind: "tests",
+      agent: "demo-2",
+      verifies: analyser,
+    });
+    const verifier = other.result!.opened.id;
+    const brief = store.listItems(verifier).find((i) => i.kind === "user");
+    expect(brief?.kind === "user" && brief.text).toContain("CONFIRMÉ (le test échoue), RÉFUTÉ");
+
+    // Undiscovered same multi-model agent (unknown defaultModel) must fail closed, not bypass.
+    store.setAgentModels("demo-2", {
+      current: "",
+      models: [
+        { id: "alpha", name: "Alpha" },
+        { id: "beta", name: "Beta" },
+      ],
+    });
+    const d2Analysed = await call("open_thread", {
+      task_key: "audit-d2",
+      title: "Audit D2",
+      brief: "Liste les constats.",
+      kind: "question",
+      agent: "demo-2",
+      model: "alpha",
+    });
+    const d2Unknown = await call("open_thread", {
+      task_key: "verif-d2-unknown",
+      title: "Vérif D2",
+      brief: "src/app.ts:1 bug.",
+      kind: "tests",
+      agent: "demo-2",
+      verifies: d2Analysed.result!.opened.id,
+    });
+    expect(d2Unknown.error).toMatch(/autre famille de modèles/);
+    expect(store.listThreads().some((t) => t.taskKey === "verif-d2-unknown")).toBe(false);
+  });
+
   it("stops opening threads past a few for one message", async () => {
     const { tokens, post, say, hold, release } = await coordinated();
     await say("/fils");
