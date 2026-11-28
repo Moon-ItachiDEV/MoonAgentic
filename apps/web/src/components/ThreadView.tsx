@@ -36,6 +36,7 @@ import { answerHead } from "../long-answer.ts";
 import { hasFocus, onFocusRequest, takeFocus } from "../focus.ts";
 import { useLiveText } from "../live-text.ts";
 import type { Held } from "../state.ts";
+import { useScreen } from "../v2/use-screen.ts";
 import { useThreadTimeline } from "../use-store.ts";
 import { AgentPlan } from "./AgentPlan.tsx";
 import { Glyph, I } from "../v2/I.tsx";
@@ -118,12 +119,13 @@ function Conversation({
   intro,
 }: ThreadViewProps) {
   const timeline = useThreadTimeline(thread.id);
-  // A project thread's plan is its pill at the top, in its header on the iPad and the
-  // computer: not drawn a second time below.
+  // On the phone a project thread's plan is its pill at the top: not drawn a second time below.
+  // On the iPad and the computer the card stays in the conversation, with what the agent did
+  // on each step, and the pill in the header only says how far it is.
   const loose = isDiscussionsProject(
     connection.getState().projects.find((p) => p.id === thread.projectId),
   );
-  const pillPlan = loose ? undefined : thread.plan?.item;
+  const pillPlan = useScreen().roomy || loose ? undefined : thread.plan?.item;
   const items = itemsProp ?? timeline.items;
   const held = heldProp ?? timeline.held;
   const lead = thread.parentId ? threads.find((t) => t.id === thread.parentId) : undefined;
