@@ -323,6 +323,11 @@ export const COORDINATOR_TOOLS: CoordinatorTool[] = [
           description:
             "Niveau d'effort (raisonnement) précis, seulement si l'utilisateur l'a demandé : le nom d'un niveau de ce modèle dans list_agents (par exemple high, xhigh, UltraMoon pour le plus haut). Un niveau que le modèle n'a pas est refusé, jamais remplacé.",
         },
+        verifies: {
+          type: "string",
+          description:
+            "Pour un audit prouvé : l'id du fil (list_threads) dont ce fil vérifie les constats. Le fil doit tourner sur un modèle d'une autre famille que celui-là (Claude pour vérifier Gemini, et inversement), sinon il est refusé. Il écrit un test par constat et rend CONFIRMÉ, RÉFUTÉ ou NON PROUVÉ.",
+        },
         pull_request: {
           type: "string",
           description:
