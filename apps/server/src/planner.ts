@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
   MAX_PLAN_AFTER,
+  NOT_STARTED,
   type Item,
   type PlanLaunch,
   type PlanStatus,
@@ -371,7 +372,7 @@ export class Planner {
     try {
       this.run(card.id, (c, text) => this.host!.start(c, launch, text));
     } catch (error) {
-      const held = `Pas lancée : ${error instanceof Error ? error.message : String(error)}`;
+      const held = `${NOT_STARTED}${error instanceof Error ? error.message : String(error)}`;
       const now = this.store.getPlanTask(card.id);
       if (now && held !== now.held) this.put({ ...now, held, updatedAt: Date.now() });
     }

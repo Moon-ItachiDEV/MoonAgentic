@@ -1,6 +1,12 @@
 // Browser notifications, on this device only: asked for in the settings, then shown when a
 // thread starts waiting for the user or a team ends, while MoonAgentic stays open in a tab.
-import { type Notice, noticesFor, settledTags, type Thread } from "@moonagentic/protocol";
+import {
+  type Notice,
+  noticesFor,
+  settledTags,
+  type Work,
+  workNoticesFor,
+} from "@moonagentic/protocol";
 import { updateNotice } from "./app-update.ts";
 import { connection } from "./connection.ts";
 import { desktopShell } from "./desktop.ts";
@@ -70,10 +76,15 @@ export function disableNotifications(): void {
   writePref("notifications", "false");
 }
 
-/** Brings the app back on that thread; the settings' trial notice names none. */
-const openThread = (threadId: string) => {
+/**
+ * Brings the app back on that thread, or on the planner for a card that has none; the
+ * settings' trial notice names neither.
+ */
+const openThread = (threadId: string, path?: string) => {
   window.focus();
   if (threadId) navigate({ name: "thread", threadId });
+  else if (path === "/planner") navigate({ name: "planner" });
+  else if (path === "/planner/planifiees") navigate({ name: "planner", view: "planifiees" });
 };
 
 /** Shows one notification; a touch on it opens its thread. False when the browser refused. */
@@ -82,7 +93,7 @@ export async function showNotice(notice: Notice): Promise<boolean> {
     body: notice.body,
     tag: notice.tag,
     icon: "/icon-192.png",
-    data: { threadId: notice.threadId },
+    data: { threadId: notice.threadId, ...(notice.path ? { path: notice.path } : {}) },
   };
   const desktop = desktopShell();
   if (desktop) {
@@ -105,7 +116,7 @@ export async function showNotice(notice: Notice): Promise<boolean> {
     plain.set(notice.tag, shown);
     shown.onclick = () => {
       shown.close();
-      openThread(notice.threadId);
+      openThread(notice.threadId, notice.path);
     };
     return true;
   } catch {
@@ -208,9 +219,9 @@ export function startNotifications(): void {
   else if (notificationsOn()) void registration();
   // A touch on a notification shown by the service worker comes back as a message.
   navigator.serviceWorker?.addEventListener("message", (event: MessageEvent) => {
-    const data = event.data as { type?: string; threadId?: unknown } | null;
+    const data = event.data as { type?: string; threadId?: unknown; path?: unknown } | null;
     if (data?.type === "moonagentic.open" && typeof data.threadId === "string") {
-      openThread(data.threadId);
+      openThread(data.threadId, typeof data.path === "string" ? data.path : undefined);
     }
   });
   tabs?.addEventListener("message", (event: MessageEvent) => {
@@ -219,7 +230,7 @@ export function startNotifications(): void {
       tabs.postMessage({ type: "in-front", ask: data.ask });
     }
   });
-  let before: Thread[] | undefined;
+  let before: Work | undefined;
   connection.subscribe(() => {
     const state = connection.getState();
     // A newer version of MoonAgentic, once per version on this device.
@@ -228,16 +239,26 @@ export function startNotifications(): void {
       writePref("update.told", state.app!.update.version!);
       void notify(update);
     }
-    if (!state.ready || state.threads === before) return;
-    const notices = before ? noticesFor(before, state.threads) : [];
-    const settled = before ? settledTags(before, state.threads) : [];
-    before = state.threads;
-    if (!notificationsOn()) return;
+    if (!state.ready) return;
+    const now: Work = { threads: state.threads, plan: state.plan, schedules: state.schedules };
+    if (
+      now.threads === before?.threads &&
+      now.plan === before.plan &&
+      now.schedules === before.schedules
+    )
+      return;
+    const was = before;
+    before = now;
+    if (!was || !notificationsOn()) return;
     // An answer given in the app takes the notification about it away.
-    for (const tag of settled) void closeNotice(tag);
-    for (const notice of notices) {
-      const projectId = state.threads.find((t) => t.id === notice.threadId)?.projectId;
+    for (const tag of settledTags(was.threads, now.threads)) void closeNotice(tag);
+    for (const notice of noticesFor(was.threads, now.threads)) {
+      const projectId = now.threads.find((t) => t.id === notice.threadId)?.projectId;
       if (!projectId || !projectMuted(projectId)) void notify(notice);
+    }
+    // The work started without the user: a card or a planned task that starts or fails.
+    for (const { projectId, ...notice } of workNoticesFor(was, now)) {
+      if (!projectMuted(projectId)) void notify(notice);
     }
   });
 }

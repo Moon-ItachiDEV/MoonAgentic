@@ -400,4 +400,56 @@ describe("web push", () => {
       threadId,
     });
   });
+  it("is sent by the hub when a card starts by itself, or could not start", async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "moonagentic-push-plan-"));
+    mkdirSync(path.join(dir, ".home"));
+    const s = new Store(path.join(dir, "state.sqlite"));
+    const svc = service();
+    const hub = new Hub(s, new Agents({ demo: true }), {
+      worktreesDir: path.join(dir, ".worktrees"),
+      homeDir: path.join(dir, ".home"),
+      pushSend: svc.send,
+    });
+    cleanups.push(async () => {
+      await hub.close();
+      s.close();
+      rmSync(dir, { recursive: true, force: true });
+    });
+    const replies: ServerMessage[] = [];
+    const phone = { send: (m: ServerMessage) => void replies.push(m), deviceId: "telephone" };
+    const b = browser();
+    await hub.handle(phone, {
+      type: "push.subscribe",
+      requestId: "r1",
+      endpoint: ENDPOINT,
+      ...b,
+      muted: [],
+    });
+    const projectId = hub.createProject("demo", dir);
+    const first = hub.planner.add({ projectId, title: "Veille" });
+    const next = hub.planner.add({ projectId, title: "Synthèse" });
+    const broken = hub.planner.add({ projectId, title: "Rapport" });
+    hub.planner.chain(next.id, [first.id], { agentId: "demo", permissionMode: "full" });
+    hub.planner.chain(broken.id, [first.id], { agentId: "nulle-part", permissionMode: "full" });
+    // The card they wait for is done: both try to start, one with an agent that does not exist.
+    await hub.handle(phone, { type: "plan.update", requestId: "u", id: first.id, status: "test" });
+    await expect.poll(() => svc.sent.length, { timeout: 10_000 }).toBeGreaterThanOrEqual(2);
+    const told = svc.sent.map((m) => JSON.parse(b.decrypt(m.body)) as Record<string, string>);
+    const started = hub.planner.list().find((c) => c.id === next.id)!;
+    expect(told).toContainEqual({
+      title: "Carte lancée",
+      body: "#2 · Synthèse",
+      tag: `plan:${next.id}:start`,
+      threadId: started.threadId,
+    });
+    expect(told).toContainEqual(
+      expect.objectContaining({
+        title: "Carte pas lancée",
+        tag: `plan:${broken.id}:failed`,
+        threadId: "",
+        path: "/planner",
+      }),
+    );
+    expect(told.find((t) => t.title === "Carte pas lancée")!.body).toMatch(/^#3 · Rapport : /);
+  });
 });

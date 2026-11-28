@@ -843,7 +843,7 @@ export class Hub {
       // A locked project's thread titles stay on this computer.
       quiet: (projectId) => this.locks.isLocked(projectId),
     });
-    this.push.know(store.listThreads());
+    this.push.know(store.listThreads(), store.listPlanTasks(), store.listSchedules());
     this.hermes = new Hermes(
       {
         getSetting: (key, fallback) => store.getSetting(key, fallback),
@@ -7895,6 +7895,14 @@ export class Hub {
       this.push.threadChanged(message.thread);
       this.hermes.threadChanged(message.thread);
       this.threadClock.threadChanged(message.thread);
+    } else if (message.type === "planTask") {
+      this.push.cardChanged(message.task);
+    } else if (message.type === "planTaskRemoved") {
+      this.push.cardRemoved(message.id);
+    } else if (message.type === "schedule") {
+      this.push.scheduleChanged(message.schedule);
+    } else if (message.type === "scheduleRemoved") {
+      this.push.scheduleRemoved(message.id);
     } else if (message.type === "threadRemoved") {
       this.push.threadRemoved(message.threadId);
       this.hermes.threadRemoved(message.threadId);

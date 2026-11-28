@@ -12,7 +12,16 @@ export {
   type UpdateNote,
 } from "./app-update.ts";
 import type { AppInfo } from "./app-update.ts";
-export { type Notice, noticesFor, settledTags, waitingTag } from "./notices.ts";
+export {
+  NOT_STARTED,
+  type Notice,
+  noticesFor,
+  settledTags,
+  waitingTag,
+  type Work,
+  type WorkNotice,
+  workNoticesFor,
+} from "./notices.ts";
 export { isOrchestrator, isOrchestratorModel } from "./orchestrator.ts";
 export {
   limitsModel,

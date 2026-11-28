@@ -5,15 +5,19 @@ self.addEventListener("install", () => self.skipWaiting());
 self.addEventListener("activate", (event) => event.waitUntil(self.clients.claim()));
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
-  const threadId = event.notification.data && event.notification.data.threadId;
-  const path = threadId ? `/t/${encodeURIComponent(threadId)}` : "/";
+  const data = event.notification.data || {};
+  const threadId = data.threadId;
+  // A notice with no thread, a card that did not start, leads to the planner.
+  const to =
+    typeof data.path === "string" && /^\/planner(\/[a-z]+)?$/.test(data.path) ? data.path : "";
+  const path = threadId ? `/t/${encodeURIComponent(threadId)}` : to || "/";
   event.waitUntil(
     (async () => {
       const pages = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
       // A tab showing an artifact's PDF is not the app: it would not hear the message.
       const page = pages.find((p) => !new URL(p.url).pathname.startsWith("/api/"));
       if (!page) return self.clients.openWindow(path);
-      page.postMessage({ type: "moonagentic.open", threadId });
+      page.postMessage({ type: "moonagentic.open", threadId, path: to });
       return page.focus();
     })(),
   );
@@ -43,7 +47,10 @@ self.addEventListener("push", (event) => {
         body: notice.body || "",
         tag: notice.tag || undefined,
         icon: "/icon-192.png",
-        data: { threadId: typeof notice.threadId === "string" ? notice.threadId : "" },
+        data: {
+          threadId: typeof notice.threadId === "string" ? notice.threadId : "",
+          path: typeof notice.path === "string" ? notice.path : "",
+        },
       });
     })(),
   );
