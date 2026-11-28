@@ -412,10 +412,10 @@
   white-space: nowrap;
 }
 .skct b.mono {
-  font: 500 13.5px var(--mono);
+  font: 500 14px var(--mono);
 }
 .skct small {
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--muted);
   overflow: hidden;
   text-overflow: ellipsis;
