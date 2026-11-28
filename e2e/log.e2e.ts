@@ -111,7 +111,11 @@ describe("/log", () => {
 
     await card.getByRole("button", { name: "Copier" }).click();
     await card.getByRole("button", { name: "Copié" }).waitFor();
-    const copied = await page.evaluate(() => navigator.clipboard.readText());
+    // Windows' clipboard gives the lines back ended with \r\n.
+    const copied = (await page.evaluate(() => navigator.clipboard.readText())).replace(
+      /\r\n/g,
+      "\n",
+    );
     expect(copied.startsWith("# Journal MoonAgentic\n")).toBe(true);
     expect(copied).toContain(`(\`${threadId}\`)`);
     expect(copied).toContain("## Le serveur sur ce fil\n\n```text\n12:00:00 [coordinateur] fil");
