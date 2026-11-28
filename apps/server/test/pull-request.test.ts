@@ -628,6 +628,29 @@ describe("a thread's summary", () => {
     ).toBe("La PR 155 n'est pas prête. Deux secrets passent encore.");
     expect(leadOf("Fait : v0.1.10 publiée. Rien d'autre.", 1)).toBe("Fait : v0.1.10 publiée.");
   });
+
+  it("keeps tables, lists and labels out of a result's first sentences", () => {
+    // As Sonnet 5.5 ended an audit's tests: a sentence, then a table right after.
+    expect(
+      leadOf(
+        "Les 9 problèmes sont confirmés. Plusieurs sont moins graves que prévu.\n\n| | Problème | Gravité |\n|---|---|---|\n| 1 | /lock contourné | Critique |",
+        3,
+        400,
+      ),
+    ).toBe("Les 9 problèmes sont confirmés. Plusieurs sont moins graves que prévu.");
+    // A table glued to the sentence, with no blank line.
+    expect(leadOf("Tout est vert.\n| a | b |\n|---|---|\n| 1 | 2 |", 2, 400)).toBe(
+      "Tout est vert.",
+    );
+    // A label alone on its line says what follows, not the result.
+    expect(
+      leadOf("**Fait**\n\nLa PR 247 est verte.\n\n**À regarder**\n- Les captures.", 2, 400),
+    ).toBe("La PR 247 est verte.");
+    // Only a list: its first item.
+    expect(leadOf("- La PR 249 est ouverte.\n- Sa CI tourne.", 2, 400)).toBe(
+      "La PR 249 est ouverte.",
+    );
+  });
 });
 
 describe("pull requests turned green", () => {

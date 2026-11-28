@@ -259,7 +259,7 @@ html[data-dev="touch"] .uact {
 .rsl.x .done svg {
   color: var(--err);
 }
-.rsl p {
+.rsl > p {
   margin: 0;
   font-size: 15px;
   line-height: 1.5;
@@ -269,6 +269,48 @@ html[data-dev="touch"] .uact {
 .rsl .chips {
   padding-left: 24px;
   margin: 0;
+}
+/* The whole report, read in place: drawn as the thread drew it, a little smaller. */
+.rsl .rpt {
+  padding-left: 24px;
+  width: 100%;
+  box-sizing: border-box;
+}
+.rsl .rpt .md {
+  font-size: 15px;
+  color: var(--fg2);
+}
+/* A column breaks between words, never inside one: a wide table scrolls instead. */
+.rsl .rpt .md th,
+.rsl .rpt .md td {
+  overflow-wrap: normal;
+}
+.rsl .rmore {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding-left: 24px;
+  font-size: 14px;
+  color: var(--muted);
+  cursor: pointer;
+}
+.rsl .rmore:hover {
+  color: var(--fg2);
+}
+.rsl .rmore .n {
+  color: var(--faint);
+}
+.rsl .rmore .n::before {
+  content: "·";
+  margin-right: 6px;
+}
+.rsl .rmore svg {
+  color: var(--faint);
+  transition: transform 220ms var(--out);
+}
+.rsl.open .rmore svg {
+  transform: rotate(-90deg);
 }
 .evt.earlier,
 .evt.more-text {

@@ -1104,8 +1104,10 @@ export type Item =
       kind: "result";
       threadId: string;
       title: string;
-      /** The start of the thread's last answer. */
+      /** The start of the thread's last answer: its first sentences, without Markdown. */
       summary: string;
+      /** The thread's last answer whole, in Markdown, when it says more than `summary`. */
+      report?: string;
       /** The files changed on its branch, the first of them. */
       files: string[];
       /** How many more it changed. */

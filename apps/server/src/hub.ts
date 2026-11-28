@@ -220,6 +220,8 @@ const RESULT_FILES = 6;
 const WIDGET_QUOTA_WAIT_MS = 2500;
 /** How much of a thread's last answer its result carries. */
 const RESULT_LIMIT = 400;
+/** How much of a thread's last answer its result keeps whole, to read without leaving. */
+const REPORT_LIMIT = 30_000;
 
 const watch = (client: Client, threadId: string): void => {
   (client.openThreadIds ??= new Set()).add(threadId);
@@ -461,10 +463,45 @@ export function summaryOf(reply: string, limit = SUMMARY_LIMIT): string {
   return flat.length > limit ? `${flat.slice(0, limit - 1).trimEnd()}…` : flat;
 }
 
+/**
+ * What a reply says in plain sentences, before its first table, list or block of code: the
+ * rest is the report, which reads well only drawn as it was written. Titles and labels alone
+ * on their line (« **Fait** ») say what a part is about, not the result, and are left out.
+ * A reply that is only a list gives its first item.
+ */
+function proseOf(reply: string): string {
+  const blocks = reply
+    .replace(/```[\s\S]*?(```|$)/g, "\n\n")
+    .split(/\n\s*\n/)
+    .map((block) =>
+      block
+        .split("\n")
+        .filter(
+          (line) =>
+            !/^\s{0,3}#{1,6}\s/.test(line) &&
+            !/^\s*\|/.test(line) &&
+            !/^\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$/.test(line) &&
+            !/^\s*(\*\*|__)[^*_]+(\*\*|__)\s*:?\s*$/.test(line),
+        )
+        .join("\n")
+        .trim(),
+    )
+    .filter(Boolean);
+  const item = /^\s*(?:[-*+]|\d+[.)])\s+/;
+  const prose: string[] = [];
+  for (const block of blocks) {
+    if (item.test(block)) {
+      if (!prose.length) prose.push(block.split("\n")[0]!.replace(item, ""));
+      break;
+    }
+    prose.push(block);
+  }
+  return prose.join("\n\n");
+}
+
 /** A reply's first sentences, as one short line: a thread's result read at a glance. */
 export function leadOf(reply: string, sentences = 2, limit = SUMMARY_LIMIT): string {
-  // Titles say what a part is about, not the result.
-  const flat = summaryOf(reply.replace(/^\s{0,3}#{1,6}\s.*$/gm, ""), Number.MAX_SAFE_INTEGER);
+  const flat = summaryOf(proseOf(reply), Number.MAX_SAFE_INTEGER);
   const parts = flat.split(/(?<=[.!?…])\s+(?=[A-ZÀ-ÖØ-Þ«"(0-9])/);
   return summaryOf(parts.slice(0, sentences).join(" "), limit);
 }
@@ -3737,6 +3774,10 @@ export class Hub {
       threadId,
       title: thread.title,
       summary,
+      // The whole answer when it says more than its first sentences: a table, a list.
+      ...(last?.kind === "agent" && summaryOf(last.text, REPORT_LIMIT) !== summary
+        ? { report: last.text.trim().slice(0, REPORT_LIMIT) }
+        : {}),
       files: files.slice(0, RESULT_FILES),
       ...(more ? { moreFiles: more } : {}),
       at: Date.now(),
