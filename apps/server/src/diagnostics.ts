@@ -6,6 +6,7 @@ import { closeSync, fstatSync, openSync, readdirSync, readSync, statSync } from 
 import os from "node:os";
 import path from "node:path";
 import { monitorEventLoopDelay } from "node:perf_hooks";
+import type { ServerJournal } from "@moonagentic/protocol";
 import { redact } from "./redact.ts";
 
 type LoopHistogram = ReturnType<typeof monitorEventLoopDelay>;
@@ -832,4 +833,48 @@ export class DiagnosticsMonitor {
     const text = lines.map((line) => redact(line)).join("\n") + "\n";
     return { text, generatedAt };
   }
+
+  /**
+   * What « /log » shows: the server's lines that name one of `ids` (a thread, the coordinator
+   * that opened it), from today's and yesterday's files, then the end of today's. While a
+   * project is locked, the end of the file is left out: it may speak of that project. The
+   * lines on the thread asked for stay, the thread being one the window may see.
+   */
+  journal(ids: readonly string[], locked: boolean): Omit<ServerJournal, "running"> {
+    const at = this.now();
+    const today = localDay(at);
+    const yesterday = localDay(at - 86_400_000);
+    const file = (day: string) => path.join(this.options.logDir, `moonagentic-${day}.log`);
+    const named = ids.filter((id) => id.length >= 6);
+    const about = named.length
+      ? [
+          ...readLogTail(file(yesterday), JOURNAL_SCAN_LINES, JOURNAL_SCAN_BYTES).map(
+            (line) => `${shortDay(yesterday)} ${line}`,
+          ),
+          ...readLogTail(file(today), JOURNAL_SCAN_LINES, JOURNAL_SCAN_BYTES),
+        ]
+          .filter((line) => named.some((id) => line.includes(id)))
+          .slice(-JOURNAL_ABOUT_LINES)
+      : [];
+    const recent = locked ? [] : readLogTail(file(today), JOURNAL_RECENT_LINES);
+    return {
+      generatedAt: at,
+      ...(this.options.appVersion ? { version: this.options.appVersion } : {}),
+      about: about.map((line) => clip(redact(line))),
+      recent: recent.map((line) => clip(redact(line))),
+      masked: locked,
+    };
+  }
 }
+
+const JOURNAL_SCAN_BYTES = 2 * 1024 * 1024;
+const JOURNAL_SCAN_LINES = 20_000;
+const JOURNAL_ABOUT_LINES = 40;
+const JOURNAL_RECENT_LINES = 60;
+const JOURNAL_LINE_CHARS = 600;
+
+/** `2026-11-27` as `27/11`. */
+const shortDay = (day: string) => `${day.slice(8, 10)}/${day.slice(5, 7)}`;
+/** A line kept to what a screen reads: a stack or a JSON dump is cut. */
+const clip = (line: string) =>
+  line.length > JOURNAL_LINE_CHARS ? `${line.slice(0, JOURNAL_LINE_CHARS)}…` : line;

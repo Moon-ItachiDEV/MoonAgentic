@@ -25,7 +25,8 @@ export type AppAction =
   | "review"
   | "schedule"
   | "goal"
-  | "lock";
+  | "lock"
+  | "log";
 
 /**
  * Where a command comes from, in priority order when two share a name: MoonAgentic's own
@@ -130,6 +131,7 @@ export function composerCommands(options: {
   add("chercher", "Chercher dans les fils et les messages (Ctrl K)", "search");
   add("demandes", "Voir ce que les agents attendent de toi", "requests");
   add("connexions", "Voir l'état des agents et les serveurs MCP", "connections");
+  add("log", "Voir le journal du serveur, à copier pour un agent", "log");
   add("reglages", "Ouvrir les réglages de MoonAgentic", "settings");
 
   const all: ComposerCommand[] = [

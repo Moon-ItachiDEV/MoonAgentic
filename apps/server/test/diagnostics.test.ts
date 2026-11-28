@@ -414,3 +414,128 @@ describe("diagnostics HTTP endpoints", () => {
     expect(body.text).toContain("[ordinateur / window] (/settings) TypeError: cannot read x");
   });
 });
+
+describe("/log: the server's journal about a thread", () => {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const day = (at: number) => {
+    const d = new Date(at);
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  };
+  const NOW = new Date(2026, 10, 28, 19, 30).getTime();
+
+  function monitorWith(logDir: string, dataDir: string, worktreesDir: string) {
+    const monitor = new DiagnosticsMonitor({
+      dataDir,
+      logDir,
+      worktreesDir,
+      getAgents: () => [],
+      getRunningTurns: () => 0,
+      getStartingAgents: () => 0,
+      hasLockedProjects: () => false,
+      sampleProcesses: async () => [],
+      log: () => undefined,
+      error: () => undefined,
+      sampleIntervalMs: 0,
+      lagCheckMs: 0,
+      now: () => NOW,
+      appVersion: "0.1.21",
+    });
+    cleanups.push(() => monitor.stop());
+    return monitor;
+  }
+
+  it("gives the lines naming the thread or its coordinator, yesterday's dated, then today's end", () => {
+    const { dataDir, logDir, worktreesDir } = tempDirs();
+    writeFileSync(
+      path.join(logDir, `moonagentic-${day(NOW - 86_400_000)}.log`),
+      "23:59:00 [coordinateur] fil thr-abcdef démarré · antigravity était sur orch\n23:59:01 autre chose\n",
+    );
+    writeFileSync(
+      path.join(logDir, `moonagentic-${day(NOW)}.log`),
+      [
+        "08:00:00 MoonAgentic prêt",
+        "19:00:00 [coordinateur] fil thr-abcdef ouvert par le coordinateur coo-123456 (claude · fable)",
+        "19:01:00 Fil thr-zzzzzz : rien à voir",
+        "19:02:00 coordinateur coo-123456 : token=ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+      ].join("\n"),
+    );
+    const journal = monitorWith(logDir, dataDir, worktreesDir).journal(
+      ["thr-abcdef", "coo-123456"],
+      false,
+    );
+    expect(journal.version).toBe("0.1.21");
+    expect(journal.generatedAt).toBe(NOW);
+    expect(journal.masked).toBe(false);
+    expect(journal.about[0]).toBe(
+      `${day(NOW - 86_400_000).slice(8, 10)}/${day(NOW - 86_400_000).slice(5, 7)} 23:59:00 [coordinateur] fil thr-abcdef démarré · antigravity était sur orch`,
+    );
+    expect(journal.about[1]).toContain("ouvert par le coordinateur coo-123456");
+    expect(journal.about).toHaveLength(3);
+    // What gives access never leaves the server.
+    expect(journal.about.join("\n")).not.toContain("ghp_abcdefghijklmnopqrstuvwxyz0123456789");
+    expect(journal.recent).toHaveLength(4);
+    expect(journal.recent[0]).toBe("08:00:00 MoonAgentic prêt");
+    expect(journal.recent.join("\n")).not.toContain("ghp_abcdefghijklmnopqrstuvwxyz0123456789");
+  });
+
+  it("leaves out the end of the file while a project is locked, and copes with no file", () => {
+    const { dataDir, logDir, worktreesDir } = tempDirs();
+    const monitor = monitorWith(logDir, dataDir, worktreesDir);
+    expect(monitor.journal(["thr-abcdef"], false)).toMatchObject({ about: [], recent: [] });
+    writeFileSync(
+      path.join(logDir, `moonagentic-${day(NOW)}.log`),
+      "19:00:00 [coordinateur] fil thr-abcdef ouvert\n19:00:01 projet verrouillé : son fil\n",
+    );
+    const locked = monitor.journal(["thr-abcdef"], true);
+    expect(locked.masked).toBe(true);
+    expect(locked.recent).toEqual([]);
+    expect(locked.about).toEqual(["19:00:00 [coordinateur] fil thr-abcdef ouvert"]);
+  });
+
+  it("answers POST /api/log with the thread's lines, and 404 for a thread it may not see", async () => {
+    const { dataDir, logDir, worktreesDir } = tempDirs();
+    const monitor = monitorWith(logDir, dataDir, worktreesDir);
+    writeFileSync(
+      path.join(logDir, `moonagentic-${day(NOW)}.log`),
+      "19:00:00 [coordinateur] fil thr-abcdef ouvert\n19:00:01 autre\n",
+    );
+    const hub = {
+      attachments: new Attachments(path.join(dataDir, "attachments")),
+      artifactLinks: new ArtifactLinks(() => undefined),
+      push: { forget: () => undefined },
+      lockedThread: () => false,
+      hasLockedProjects: () => false,
+      journalOf: (id: string) =>
+        id === "thr-abcdef" ? { ids: ["thr-abcdef"], running: "gemini-neon" } : undefined,
+      connect: () => () => undefined,
+      handle: async () => undefined,
+    } as unknown as Hub;
+    const token = "log-secret-token";
+    const server = createHttpServer({ hub, token, devices: new Devices(), diagnostics: monitor });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    cleanups.push(() => new Promise<void>((resolve) => server.close(() => resolve())));
+    const { port } = server.address() as AddressInfo;
+    const ask = (body: unknown, auth = true) =>
+      fetch(`http://127.0.0.1:${port}/api/log`, {
+        method: "POST",
+        headers: {
+          ...(auth ? { authorization: `Bearer ${token}` } : {}),
+          "content-type": "application/json",
+        },
+        body: JSON.stringify(body),
+      });
+
+    expect((await ask({}, false)).status).toBe(401);
+    expect((await ask({ threadId: "thr-hidden" })).status).toBe(404);
+    const res = await ask({ threadId: "thr-abcdef" });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({
+      about: ["19:00:00 [coordinateur] fil thr-abcdef ouvert"],
+      recent: ["19:00:00 [coordinateur] fil thr-abcdef ouvert", "19:00:01 autre"],
+      masked: false,
+      running: "gemini-neon",
+    });
+    // Outside a thread: the end of the file alone.
+    expect(await (await ask({})).json()).toMatchObject({ about: [], masked: false });
+  });
+});

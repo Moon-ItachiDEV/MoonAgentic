@@ -296,6 +296,23 @@ describe("a locked project on the wire", () => {
     expect(left).toBeLessThan(all);
   });
 
+  it("gives /log nothing of a locked project's thread, and the ids of an open one", async () => {
+    const { hub, client, secret, open, thread } = setup();
+    const hidden = thread(secret, "plan secret");
+    const shown = hub.createThread({
+      projectId: open,
+      agentId: "demo",
+      permissionMode: "full",
+      text: "plan public",
+      openedBy: "coordo-1",
+    });
+    await hub.handle(client, { type: "lock.setPin", requestId: "r1", pin: "123456" });
+    await hub.handle(client, { type: "lock.project", requestId: "r2", projectId: secret });
+    expect(hub.journalOf(hidden)).toBeUndefined();
+    expect(hub.journalOf("unknown")).toBeUndefined();
+    expect(hub.journalOf(shown)?.ids).toEqual([shown, "coordo-1"]);
+  });
+
   it("filters search hits", async () => {
     const { hub, client, secret, thread } = setup();
     const hidden = thread(secret, "mot introuvable ailleurs");

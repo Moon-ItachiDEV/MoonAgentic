@@ -2,6 +2,7 @@ import type {
   ClientMessage,
   PairedDevice,
   RemoteAccess,
+  ServerJournal,
   ServerMessage,
 } from "@moonagentic/protocol";
 import { clearAllDrafts, forgetDrafts } from "./drafts.ts";
@@ -717,6 +718,11 @@ export class Connection {
   /** Fetches a redacted crash & performance diagnostic report from the server. */
   diagnostics(): Promise<{ text: string; generatedAt: number }> {
     return this.api<{ text: string; generatedAt: number }>("/api/diagnostics", "GET");
+  }
+
+  /** What « /log » shows of the server's journal: about `threadId`, then its latest lines. */
+  journal(threadId: string | undefined): Promise<ServerJournal> {
+    return this.api<ServerJournal>("/api/log", "POST", threadId ? { threadId } : {});
   }
 
   /** Forwards a browser error to the server log, silently ignored if offline or unauthenticated. */

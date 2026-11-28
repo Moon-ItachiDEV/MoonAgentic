@@ -22,6 +22,7 @@ import {
   useState,
 } from "react";
 import { Composer as PlainComposer } from "./components/Composer.tsx";
+import { LogCard } from "./components/LogCard.tsx";
 import { Presence } from "./components/Presence.tsx";
 import { type Confirmation, ConfirmDialog } from "./components/ConfirmDialog.tsx";
 import { AppUpdateHostOnDemand } from "./components/UpdateBar.tsx";
@@ -228,6 +229,8 @@ export function App() {
   const [teamTask, setTeamTask] = useState<string | null>(null);
   // « /revue » : the pull request typed after it, while its dialog is open.
   const [reviewPr, setReviewPr] = useState<string | null>(null);
+  /** « /log » shown above a conversation's composer: which one, and when it was asked. */
+  const [logAsked, setLogAsked] = useState<{ key: string; at: number } | null>(null);
   // The planning of a task for later: a new one with its text, or one being changed.
   const [scheduling, setScheduling] = useState<{ text: string; schedule?: Schedule } | null>(null);
   // Loaded the first time they open, then left in place, so they can slide away when closed.
@@ -711,6 +714,15 @@ export function App() {
           </button>
         </div>
       )}
+      {logAsked?.key === (t?.id ?? "") && (
+        <LogCard
+          thread={t}
+          threads={state.threads}
+          agents={state.agents}
+          asked={logAsked.at}
+          onClose={() => setLogAsked(null)}
+        />
+      )}
       {t && !t.archived && (
         <ThreadDecisionCard
           thread={t}
@@ -751,6 +763,7 @@ export function App() {
         onSearch={() => setSearching(true)}
         onRequests={() => go({ name: "inbox" })}
         onConnections={openAgents}
+        onLog={() => setLogAsked({ key: t?.id ?? "", at: Date.now() })}
         onArchive={() => t && setArchived(t.id, true)}
         onDelete={() => t && askDeleteThread(t)}
         onTeam={(task) => setTeamTask(task)}
