@@ -58,11 +58,11 @@ function useDismiss(
       event.preventDefault();
       close.current();
     };
-    // After the press that opened it.
-    const timer = setTimeout(() => document.addEventListener("pointerdown", away, true));
+    // At once: the press that opened it has already gone by, and a press that follows
+    // straight after must close it. Waiting a tick lost it on a busy machine.
+    document.addEventListener("pointerdown", away, true);
     document.addEventListener("keydown", escape, true);
     return () => {
-      clearTimeout(timer);
       document.removeEventListener("pointerdown", away, true);
       document.removeEventListener("keydown", escape, true);
     };
