@@ -41,6 +41,7 @@ import {
   mcpReaches,
   PR_WATCH_TRIES,
   RESUME_TEXT,
+  routeFor,
   spentUntil,
   threadPullRequest,
 } from "@moonagentic/protocol";
@@ -866,7 +867,8 @@ export class Hub {
           projectId: s.projectId,
           agentId: s.agentId,
           permissionMode: s.permissionMode,
-          model: s.model,
+          // Hermes's schedules, some saved before this rule: never on an orchestrator.
+          model: s.by === "hermes" ? this.coordinators.workerModel(s.agentId, s.model) : s.model,
           isolated: s.isolated,
           title: s.title,
           text: s.text,
@@ -3205,7 +3207,8 @@ export class Hub {
     const found = this.store.getProject(input.projectId);
     if (!found) throw new Error("Projet introuvable.");
     const project = this.withGit(found);
-    const route = this.coordinators.coordinatorSettings().routes.default;
+    // Where the settings send any work of this project, as for a thread a coordinator opens.
+    const route = routeFor(this.coordinators.coordinatorSettings(), input.projectId, undefined);
     const coordinator = this.store
       .listThreads()
       .find((t) => t.projectId === input.projectId && t.kind === "coordinator");
@@ -6048,9 +6051,11 @@ export class Hub {
         // A thread a coordinator opened: the model its agent really started on, for the log.
         if (coordinatorWorker) {
           console.log(
-            `[coordinateur] fil ${thread.id} démarré · ${thread.agentId} était sur ${model.current}` +
-              ` · voulu ${rawWanted ?? wanted ?? "aucun"}${note}` +
-              ` · tourne sur ${session.model?.current ?? model.current}`,
+            plainLabel(
+              `[coordinateur] fil ${thread.id} démarré · ${thread.agentId} était sur ${model.current}` +
+                ` · voulu ${rawWanted ?? wanted ?? "aucun"}${note}` +
+                ` · tourne sur ${session.model?.current ?? model.current}`,
+            ),
           );
         }
       }

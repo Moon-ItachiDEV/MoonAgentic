@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 import {
   DEFAULT_PARALLEL,
   defaultTeam,
+  isOrchestratorModel,
   MAX_PROJECT_MEMORY,
   ORIGIN_MARK,
   REPLY_MARK,
@@ -46,6 +47,7 @@ import { effortLevels, effortOfValues, pickEffort } from "./effort-level.ts";
 import { mergePlan } from "./plan-steps.ts";
 import { coordinatorSettingsOf, isTeamPreset } from "./saved-shapes.ts";
 import { fold, isRecord, type Store } from "./store.ts";
+import { plainLabel } from "./labels.ts";
 import { workerModel } from "./worker-model.ts";
 
 /** Threads a coordinator may open while answering one message, so a mistake cannot flood. */
@@ -535,7 +537,13 @@ export class Coordinators {
       );
     if (!found) {
       throw new Error(
-        `${agent.name} ne propose pas le modèle « ${asked} ». Modèles disponibles : ${agent.models.map((m) => m.name).join(", ")}. Dis-le à l'utilisateur sans ouvrir le fil ni choisir un autre modèle à sa place.`,
+        `${agent.name} ne propose pas le modèle « ${asked} ». Modèles disponibles : ${workers(
+          agent.models,
+        )
+          .map((m) => m.name)
+          .join(
+            ", ",
+          )}. Dis-le à l'utilisateur sans ouvrir le fil ni choisir un autre modèle à sa place.`,
       );
     }
     return found.id;
@@ -725,7 +733,8 @@ export class Coordinators {
               name: a.name,
               ...(a.models?.length
                 ? {
-                    models: a.models.map((m) => {
+                    // Never an orchestrator to hand work to: a thread does the work.
+                    models: workers(a.models).map((m) => {
                       const efforts = levels(m.id);
                       return {
                         id: m.id,
@@ -950,11 +959,8 @@ export class Coordinators {
           );
         // Asked by name, else where the settings send this kind of work, else where they
         // send any work, else its own agent.
-        const route = routeFor(
-          this.coordinatorSettings(),
-          scope.projectId,
-          kind as WorkKind | undefined,
-        );
+        const routing = this.coordinatorSettings();
+        const route = routeFor(routing, scope.projectId, kind as WorkKind | undefined);
         const asked = str("agent", 200);
         const agentId = asked ?? route?.agentId ?? coordinator.agentId;
         // Validate the agent before reading its models or effort so unknown or uninstalled
@@ -970,7 +976,7 @@ export class Coordinators {
         const model = this.workerModel(agentId, picked);
         // The route's settings come with its agent and model, asked by name or not.
         const routed =
-          route?.settings && route.agentId === agentId && (route.model ?? undefined) === model
+          route?.settings && route.agentId === agentId && (route.model ?? undefined) === picked
             ? route.settings
             : undefined;
         // An effort asked for is the agent's level of that name, or no thread at all.
@@ -1007,7 +1013,7 @@ export class Coordinators {
             agentFrom: asked
               ? "demandé par le coordinateur"
               : route
-                ? routeOrigin(this.coordinatorSettings(), scope.projectId, kind)
+                ? routeOrigin(routing, scope.projectId, kind)
                 : "agent du coordinateur",
             askedModel,
             picked,
@@ -1183,11 +1189,20 @@ export function openedLine(o: {
   const model = o.model ?? `aucun, l'agent démarre sur son défaut (${o.defaultModel ?? "inconnu"})`;
   const swapped =
     o.picked && o.picked !== o.model ? ` ; orchestrateur « ${o.picked} » remplacé` : "";
-  return [
-    `[coordinateur] fil ${o.threadId} ouvert par ${o.coordinator}`,
-    `type ${o.kind ?? "aucun"}`,
-    `agent ${o.agentId} (${o.agentFrom})`,
-    `modèle ${model} (${o.modelFrom}${o.askedModel ? ` : « ${o.askedModel} »` : ""}${swapped})`,
-    ...(o.effort ? [`effort ${o.effort}`] : []),
-  ].join(" · ");
+  // One line whatever an agent names its models.
+  return plainLabel(
+    [
+      `[coordinateur] fil ${o.threadId} ouvert par ${o.coordinator}`,
+      `type ${o.kind ?? "aucun"}`,
+      `agent ${o.agentId} (${o.agentFrom})`,
+      `modèle ${model} (${o.modelFrom}${o.askedModel ? ` : « ${o.askedModel} »` : ""}${swapped})`,
+      ...(o.effort ? [`effort ${o.effort}`] : []),
+    ].join(" · "),
+  );
+}
+
+/** An agent's models a thread can work on: all but its orchestrators, unless it has nothing else. */
+function workers<T extends { id: string; name: string }>(models: T[]): T[] {
+  const kept = models.filter((m) => !isOrchestratorModel(m));
+  return kept.length ? kept : models;
 }

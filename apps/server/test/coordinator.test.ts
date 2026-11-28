@@ -495,7 +495,7 @@ describe("a project's coordinator", () => {
   });
 
   it("never hands a thread to an orchestrator, even one asked by name or last run", async () => {
-    const { store, tokens, post, say, hold, coordinatorId } = await coordinated();
+    const { hub, store, tokens, post, say, hold, coordinatorId } = await coordinated();
     const logged: string[] = [];
     const spy = vi.spyOn(console, "log").mockImplementation((line: unknown) => {
       logged.push(String(line));
@@ -535,6 +535,22 @@ describe("a project's coordinator", () => {
     // An agent asked without a model starts on its own default, never the orchestrator.
     const bare = await call({ task_key: "b", title: "B", brief: "B", agent: "demo-2" });
     expect(bare.result.opened.agent_name).toBe("Démo précis");
+    // A route set on the orchestrator keeps its effort on the model that replaces it.
+    await hub.handle(
+      { send: () => undefined },
+      {
+        type: "coordinator.setRoute",
+        kind: "default",
+        agentId: "demo-2",
+        model: "orch-x",
+        settings: { effort: "max" },
+      },
+    );
+    const routed = await call({ task_key: "r", title: "R", brief: "B" });
+    expect(store.getThread(routed.result.opened.id)).toMatchObject({
+      model: "precis",
+      settings: { effort: "max" },
+    });
   });
 
   it("never leaves a coordinator-opened thread on an orchestrator at session start, while keeping an explicit coordinator on it", async () => {

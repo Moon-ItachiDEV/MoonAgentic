@@ -129,6 +129,9 @@ describe("AgentCatalog per-model settings", () => {
     // An agent that offers nothing else keeps it.
     store.setAgentModels("antigravity", { current: orchestrator.id, models: [orchestrator] });
     expect(catalog.defaultModel("antigravity")).toBe(orchestrator.id);
+    // No model of its own picked yet: none, rather than an empty id.
+    store.setAgentModels("antigravity", { current: "", models: [] });
+    expect(catalog.defaultModel("antigravity")).toBeUndefined();
   });
 
   it("prunes removed models and discovers both initial and preferred models", async () => {

@@ -176,6 +176,28 @@ describe("the default reviewers", () => {
   });
 });
 
+describe("the default reviewers, never an orchestrator", () => {
+  it("skips an orchestrator named after the model it prefers, and one put in favorites", () => {
+    const agy = (models: string[]): AgentInfo => ({
+      id: "antigravity",
+      name: "Antigravity",
+      short: "Ag",
+      available: true,
+      models: models.map((name, i) => ({ id: `m${i}`, name })),
+      defaultModel: "m2",
+    });
+    const google = REVIEW_SLOTS[2]!;
+    expect(
+      slotReviewer(google, [agy(["Orchestrator (Neon)", "Gemini 4 Neon", "Gemini 4 Carbon"])], {}),
+    ).toEqual({ agentId: "antigravity", model: "m1" });
+    expect(
+      slotReviewer(google, [agy(["Orchestrator (Neon)", "Gemini 4 Hydrogen", "Gemini 4 Carbon"])], {
+        antigravity: ["m0"],
+      }),
+    ).toEqual({ agentId: "antigravity", model: "m2" });
+  });
+});
+
 describe("the reviewer's brief", () => {
   it("keeps what GitHub wrote on one line, as data, and asks for the findings block", () => {
     const text = reviewPrompt({

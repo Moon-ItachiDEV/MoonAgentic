@@ -154,7 +154,8 @@ export class AgentCatalog {
     const preferred = this.agents.preferredModel(agentId);
     const match = preferred && workers.find((m) => preferred.test(m.name) || preferred.test(m.id));
     if (match) return match.id;
-    if (!known.current || workers.some((m) => m.id === known.current)) return known.current;
+    if (!known.current) return undefined;
+    if (workers.some((m) => m.id === known.current)) return known.current;
     return workers[0]?.id ?? known.current;
   }
 

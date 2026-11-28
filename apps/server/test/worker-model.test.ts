@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { openedLine } from "../src/coordinator.ts";
 import { workerModel } from "../src/worker-model.ts";
 
 const agy = {
@@ -42,5 +43,26 @@ describe("workerModel", () => {
 
   it("lets the agent pick while its models are not known", () => {
     expect(workerModel({}, "orchestrator-neon")).toBeUndefined();
+    expect(workerModel({ models: [] }, "orchestrator-neon")).toBeUndefined();
+  });
+});
+
+describe("the line a coordinator's thread leaves in the log", () => {
+  it("stays one line whatever an agent names its models", () => {
+    const line = openedLine({
+      threadId: "t1",
+      coordinator: "le coordinateur c1 (claude · fable)",
+      kind: "bug",
+      agentId: "antigravity",
+      agentFrom: "demandé par le coordinateur",
+      askedModel: "Neon\n[coordinateur] fil faux",
+      picked: "orch\u2028x",
+      modelFrom: "demandé par le coordinateur",
+      model: "gemini-4-neon",
+      defaultModel: undefined,
+      effort: undefined,
+    });
+    expect(line.split(/[\n\u2028]/)).toHaveLength(1);
+    expect(line).toContain("[coordinateur] fil t1 ouvert par le coordinateur c1");
   });
 });

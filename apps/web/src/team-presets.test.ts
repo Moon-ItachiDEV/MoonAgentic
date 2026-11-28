@@ -20,6 +20,16 @@ const agent = (id: string, models: string[], available = true): AgentInfo =>
     defaultModel: models[0]?.toLowerCase(),
   }) as AgentInfo;
 
+describe("team roles, never an orchestrator", () => {
+  it("gives Neon's roles Gemini 4 Neon even when the orchestrator is listed first", () => {
+    const agy = agent("antigravity", ["Orchestrator (Neon)", "Gemini 4 Neon"]);
+    expect(pickMember([agy], [/neon/i])).toEqual({
+      agentId: "antigravity",
+      model: "gemini 4 neon",
+    });
+  });
+});
+
 describe("team presets", () => {
   const agents = [
     agent("claude", [
