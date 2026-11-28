@@ -97,7 +97,11 @@ export function windowsVault(file: string): TokenVault {
           "[Security.Cryptography.ProtectedData]::Unprotect($b,$e,'CurrentUser')))",
         sealed,
       );
-      return out.trim() || undefined;
+      // A sealed file that gives nothing back is unreadable, not « no sign-in »: counted as
+      // none, it would read as signed out until the next start.
+      if (!out.trim())
+        throw new Error("Windows n'a rien rendu en déchiffrant la connexion GitHub.");
+      return out.trim();
     },
     write: async (token) => {
       const sealed = await powershell(

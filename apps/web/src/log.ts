@@ -109,6 +109,7 @@ export function logMarkdown(options: {
     else lines.push("Aucune ligne aujourd'hui ni hier.");
     lines.push("");
   }
+  if (journal.github?.length) lines.push("## Connexion GitHub", "", ...block(journal.github), "");
   lines.push("## Fin du journal du serveur", "");
   if (journal.masked) lines.push("Masquée : un projet est verrouillé.");
   else if (journal.recent.length) lines.push(...block(journal.recent));

@@ -13,6 +13,16 @@ const ASK_TIMEOUT_MS = 20_000;
 const MAX_REPOS = 300;
 /** How long the account GitHub confirmed is trusted before asking again. */
 const RECHECK_MS = 10 * 60_000;
+/** How long to wait before asking GitHub a second time, once it refused the token. */
+const CONFIRM_REFUSAL_MS = 3_000;
+
+const message = (error: unknown) =>
+  (error instanceof Error ? error.message : String(error)).split("\n")[0]!.trim();
+
+/** `/repos/owner/name/pulls?x` as `/repos/…/pulls`: a journal line names no repository. */
+export function githubPath(pathAndQuery: string): string {
+  return pathAndQuery.split("?")[0]!.replace(/^\/repos\/[^/]+\/[^/]+/, "/repos/…");
+}
 
 export interface GithubAccountOptions {
   vault: TokenVault;
@@ -23,6 +33,13 @@ export interface GithubAccountOptions {
   apiUrl?: string;
   /** Told when a sign-in started here ends, however it ends. */
   onLogin?: (result: LoginResult) => void;
+  /**
+   * Where the sign-in's story is told, never its token: the server's journal by default, so
+   * « Copier le diagnostic » and « /log » say when and why it was lost.
+   */
+  log?: (line: string) => void;
+  /** How long to wait before asking GitHub again after it refused the token once. */
+  confirmRefusalMs?: number;
 }
 
 export type LoginResult =
@@ -64,6 +81,12 @@ export class GithubAccount {
   private readonly webUrl: string;
   private readonly apiUrl: string;
   private readonly onLogin: (result: LoginResult) => void;
+  private readonly log: (line: string) => void;
+  private readonly confirmRefusalMs: number;
+  /** Why the vault could not be read last time, until a read succeeds. */
+  private readError: string | undefined;
+  /** GitHub could not be reached the last time the account was confirmed. */
+  private unreachable = false;
   /** Undefined until read from the vault; null when there is none. */
   private token: string | null | undefined;
   private loading: Promise<string | null> | undefined;
@@ -85,6 +108,8 @@ export class GithubAccount {
     this.webUrl = (options.webUrl ?? "https://github.com").replace(/\/+$/, "");
     this.apiUrl = (options.apiUrl ?? "https://api.github.com").replace(/\/+$/, "");
     this.onLogin = options.onLogin ?? (() => {});
+    this.log = options.log ?? ((line) => console.log(`[github] ${line}`));
+    this.confirmRefusalMs = options.confirmRefusalMs ?? CONFIRM_REFUSAL_MS;
   }
 
   get vaultKind(): GithubVault {
@@ -97,14 +122,32 @@ export class GithubAccount {
 
   /**
    * The token, read once from the vault. A vault that cannot be read now (PowerShell slow to
-   * start, say) counts as none this time and is read again next time.
+   * start, say) counts as none this time and is read again next time; `account()` then says so
+   * rather than « not signed in ».
    */
   async currentToken(): Promise<string | undefined> {
     if (this.token === undefined) {
       const generation = this.generation;
       this.loading ??= this.vault.read().then(
-        (t) => t ?? null,
-        () => undefined as unknown as null,
+        (t) => {
+          this.log(
+            t
+              ? `connexion relue dans le coffre (${this.vault.kind})${this.readError ? " après un échec" : ""}`
+              : `aucune connexion gardée dans le coffre (${this.vault.kind})`,
+          );
+          this.readError = undefined;
+          return t ?? null;
+        },
+        (error: unknown) => {
+          const why = message(error);
+          if (why !== this.readError) {
+            this.log(
+              `coffre (${this.vault.kind}) illisible : ${why}. Connexion gardée, nouvel essai au prochain usage`,
+            );
+          }
+          this.readError = why;
+          return undefined as unknown as null;
+        },
       );
       const read = await this.loading;
       this.loading = undefined;
@@ -159,8 +202,17 @@ export class GithubAccount {
 
   private async signedIn(): Promise<string> {
     const token = await this.currentToken();
-    if (!token) throw new Error("MoonAgentic n'est pas connecté à GitHub.");
+    if (!token) throw this.notSignedIn();
     return token;
+  }
+
+  /** Not signed in, or the sign-in kept here could not be read just now. */
+  private notSignedIn(): Error {
+    return new Error(
+      this.readError
+        ? `La connexion GitHub gardée n'a pas pu être relue (${this.readError}). Réessaie dans un instant.`
+        : "MoonAgentic n'est pas connecté à GitHub.",
+    );
   }
 
   /**
@@ -177,7 +229,7 @@ export class GithubAccount {
       );
       return await response.json();
     } catch (error) {
-      return this.forgetIfRevoked(error);
+      return this.refused(error, token, `${method} ${githubPath(pathAndQuery)}`);
     }
   }
 
@@ -198,7 +250,7 @@ export class GithubAccount {
         }),
       );
     } catch (error) {
-      return this.forgetIfRevoked(error);
+      return this.refused(error, token, "POST /graphql");
     }
     const errors = Array.isArray(body.errors) ? (body.errors as Record<string, unknown>[]) : [];
     if (errors.length) {
@@ -211,15 +263,61 @@ export class GithubAccount {
     return body.data;
   }
 
-  /** A token GitHub refuses is forgotten, so the user is asked to sign in again. */
-  private async forgetIfRevoked(error: unknown): Promise<never> {
-    if (error instanceof Unauthorized) {
-      this.generation++;
-      this.token = null;
-      this.login = undefined;
-      await this.vault.clear().catch(() => {});
+  /**
+   * A token GitHub refuses (401) is forgotten, so the user is asked to sign in again; but only
+   * once GitHub says no a second time, a few seconds later, on `/user`: a single 401 on one
+   * request (an outage on GitHub's side, one endpoint answering oddly) no longer signs out.
+   * A token refused after a newer sign-in replaced it leaves the newer one alone.
+   */
+  private async refused(error: unknown, token: string, where: string): Promise<never> {
+    if (!(error instanceof Unauthorized)) throw error;
+    const still = await this.stillRefused(token);
+    if (still === true) {
+      await this.forget(
+        token,
+        `GitHub a refusé le jeton (401) sur ${where}, puis encore sur /user`,
+      );
+      throw error;
     }
-    throw error;
+    this.log(
+      still === false
+        ? `GitHub a répondu 401 sur ${where} mais accepte le jeton sur /user : connexion gardée`
+        : `GitHub a répondu 401 sur ${where}, puis n'a pas pu être joint : connexion gardée`,
+    );
+    throw new Error("GitHub a refusé la requête (401). La connexion est gardée : réessaie.");
+  }
+
+  /** Asks `/user` again after a pause: true when GitHub still refuses, undefined if unknown. */
+  private async stillRefused(token: string): Promise<boolean | undefined> {
+    if (this.confirmRefusalMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, this.confirmRefusalMs).unref?.());
+    }
+    try {
+      await this.api("/user", token);
+      return false;
+    } catch (error) {
+      return error instanceof Unauthorized ? true : undefined;
+    }
+  }
+
+  /** Forgets `token`, unless a sign-in or sign-out already replaced it. */
+  private async forget(token: string, why: string) {
+    if (this.token !== token) {
+      // Already forgotten by a request refused at the same time, or signed out: nothing to say.
+      if (typeof this.token === "string") {
+        this.log(`${why} ; c'était un ancien jeton, la connexion actuelle est gardée`);
+      }
+      return;
+    }
+    this.generation++;
+    this.token = null;
+    this.login = undefined;
+    try {
+      await this.vault.clear();
+      this.log(`connexion effacée : ${why}`);
+    } catch (clearError) {
+      this.log(`connexion oubliée : ${why} (coffre non vidé : ${message(clearError)})`);
+    }
   }
 
   /**
@@ -229,11 +327,21 @@ export class GithubAccount {
    */
   async account(): Promise<{ login: string } | undefined> {
     const token = await this.currentToken();
-    if (!token) return undefined;
+    if (!token) {
+      // A vault that could not be read is not a sign-out: say so, and read it again next time.
+      if (this.readError) throw this.notSignedIn();
+      return undefined;
+    }
     if (this.login && Date.now() - this.checkedAt < RECHECK_MS) return { login: this.login };
     try {
       const body = await asJson(await this.api("/user", token));
       if (typeof body.login !== "string") throw new Error("GitHub n'a pas donné le compte.");
+      if (body.login !== this.login || this.unreachable) {
+        this.log(
+          `compte @${body.login} confirmé par GitHub${this.unreachable ? " (de nouveau joignable)" : ""}`,
+        );
+      }
+      this.unreachable = false;
       this.login = body.login;
       this.userId = typeof body.id === "number" ? body.id : undefined;
       this.profileName =
@@ -241,8 +349,17 @@ export class GithubAccount {
       this.checkedAt = Date.now();
       return { login: body.login };
     } catch (error) {
-      if (!(error instanceof Unauthorized) && this.login) return { login: this.login };
-      return this.forgetIfRevoked(error);
+      if (!(error instanceof Unauthorized)) {
+        if (!this.unreachable) {
+          this.log(
+            `GitHub injoignable pour confirmer le compte : ${message(error)} (connexion gardée)`,
+          );
+        }
+        this.unreachable = true;
+        if (this.login) return { login: this.login };
+        throw error;
+      }
+      return this.refused(error, token, "GET /user");
     }
   }
 
@@ -263,8 +380,7 @@ export class GithubAccount {
 
   /** The repositories the account can reach, last pushed first. */
   async repos(): Promise<GithubRepo[]> {
-    const token = await this.currentToken();
-    if (!token) throw new Error("MoonAgentic n'est pas connecté à GitHub.");
+    const token = await this.signedIn();
     const repos: GithubRepo[] = [];
     try {
       for (let page = 1; repos.length < MAX_REPOS; page++) {
@@ -289,7 +405,7 @@ export class GithubAccount {
         if (list.length < 100 || !/rel="next"/.test(response.headers.get("link") ?? "")) break;
       }
     } catch (error) {
-      return this.forgetIfRevoked(error);
+      return this.refused(error, token, "GET /user/repos");
     }
     return repos.slice(0, MAX_REPOS);
   }
@@ -359,6 +475,13 @@ export class GithubAccount {
   private finish(flow: Flow, result: LoginResult) {
     if (this.flow !== flow) return;
     this.flow = undefined;
+    this.log(
+      result.state === "done"
+        ? `connecté${result.login ? ` en tant que @${result.login}` : ""}, jeton gardé dans le coffre (${this.vault.kind})`
+        : result.state === "failed"
+          ? `connexion échouée : ${result.error}`
+          : "connexion annulée",
+    );
     this.onLogin(result);
   }
 
@@ -386,6 +509,7 @@ export class GithubAccount {
         await this.vault.write(body.access_token);
         this.generation++;
         this.token = body.access_token;
+        this.readError = undefined;
         this.login = undefined;
         // Signed in even if GitHub cannot say who right now: the status asks again later.
         const account = await this.account().catch(() => undefined);
@@ -436,8 +560,10 @@ export class GithubAccount {
     this.stopFlow();
     this.generation++;
     this.token = null;
+    this.readError = undefined;
     this.login = undefined;
     await this.vault.clear();
+    this.log("déconnecté à la demande, depuis l'app");
   }
 
   /**
