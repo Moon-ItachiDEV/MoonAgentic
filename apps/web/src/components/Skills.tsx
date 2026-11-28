@@ -602,6 +602,9 @@ function ByCommand(props: {
   );
 }
 
+/** Silence after which a running command is taken to be waiting for an answer. */
+const SILENT_MS = 5000;
+
 /** The output of a command, kept scrolled to its last line. */
 function RunLog(props: { text: string }) {
   const box = useRef<HTMLDivElement>(null);
@@ -639,6 +642,17 @@ function Run(props: {
   useEffect(() => {
     if (ended) void refresh().catch(() => {});
   }, [ended]);
+  // A script asking a question outside a terminal may print nothing until it is answered:
+  // a few seconds of silence count as a question too.
+  const outputSize = run?.output.length ?? 0;
+  const [silent, setSilent] = useState(false);
+  const [inputClosed, setInputClosed] = useState(false);
+  useEffect(() => {
+    setSilent(false);
+    if (!props.runId || ended) return;
+    const timer = setTimeout(() => setSilent(true), SILENT_MS);
+    return () => clearTimeout(timer);
+  }, [props.runId, ended, outputSize]);
 
   if (!props.runId) {
     const start = async () => {
@@ -700,11 +714,17 @@ function Run(props: {
 
   const output = run?.output ?? "";
   if (!ended) {
-    // A line left open is the command waiting for an answer.
-    const waiting = output.length > 0 && !output.endsWith("\n");
-    const send = () => {
-      connection.send({ type: "skills.runInput", runId: props.runId!, text: answer });
+    // A line left open is the command waiting for an answer, and so is a long silence.
+    const waiting = !inputClosed && ((output.length > 0 && !output.endsWith("\n")) || silent);
+    const send = (end = false) => {
+      connection.send({
+        type: "skills.runInput",
+        runId: props.runId!,
+        text: end ? "" : answer,
+        ...(end ? { end: true } : {}),
+      });
       setAnswer("");
+      if (end) setInputClosed(true);
     };
     return (
       <>
@@ -731,12 +751,17 @@ function Run(props: {
                 if (e.key === "Enter") send();
               }}
             />
-            <button className="b2 ink press" onClick={send}>
+            <button className="b2 ink press" onClick={() => send()}>
               Envoyer
             </button>
           </div>
         )}
         <div className="mga">
+          {waiting && (
+            <button className="b2 soft press" onClick={() => send(true)}>
+              Choix par défaut
+            </button>
+          )}
           <button
             className="b2 soft press"
             onClick={() => connection.send({ type: "skills.runStop", runId: props.runId! })}
@@ -751,9 +776,14 @@ function Run(props: {
   const scope = props.where === ALL ? undefined : props.where;
   const pathsOf = (name: string) =>
     skills?.find((s) => s.name === name && s.projectId === scope)?.paths ?? [];
-  const failed = ended.error || (ended.code !== 0 && !ended.added.length);
+  const failed = !ended.stopped && (ended.error || (ended.code !== 0 && !ended.added.length));
   return (
     <>
+      {ended.stopped && !ended.added.length && !ended.changed.length && (
+        <div className="skst">
+          <span className="ppill">Rien de modifié</span>
+        </div>
+      )}
       {ended.added.length > 0 && (
         <>
           <div className="gl2">
@@ -777,7 +807,8 @@ function Run(props: {
       {ended.changed.length > 0 && (
         <>
           <div className="gl2">
-            Autres changements<span className="gcn">{ended.changed.length}</span>
+            {ended.stopped ? "Modifié avant l'arrêt" : "Autres changements"}
+            <span className="gcn">{ended.changed.length}</span>
           </div>
           <div className="ins">
             {ended.changed.map((file) => (
@@ -842,6 +873,11 @@ export function InstallSkill(props: {
       ? !!connection.getState().skillRuns[opened.runId]?.ended
       : false,
   );
+  const stopped = useSyncExternalStore(connection.subscribe, () =>
+    opened?.kind === "run" && opened.runId
+      ? !!connection.getState().skillRuns[opened.runId]?.ended?.stopped
+      : false,
+  );
   let title = "";
   let body: ReactNode = null;
   if (opened?.kind === "github") {
@@ -869,7 +905,13 @@ export function InstallSkill(props: {
       />
     );
   } else if (opened?.kind === "run") {
-    title = !opened.runId ? "Lancer la commande ?" : ended ? "Terminée" : "Installation";
+    title = !opened.runId
+      ? "Lancer la commande ?"
+      : ended
+        ? stopped
+          ? "Arrêtée"
+          : "Terminée"
+        : "Installation";
     body = (
       <Run
         plan={opened.plan}
