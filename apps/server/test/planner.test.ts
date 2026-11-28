@@ -3,7 +3,15 @@ import os from "node:os";
 import path from "node:path";
 import type { ServerMessage, Team, TeamTask, Thread } from "@moonagentic/protocol";
 import { afterEach, describe, expect, it } from "vitest";
-import { cardText, Planner, pieceStatus, threadStatus } from "../src/planner.ts";
+import type { PlanLaunch, PlanTask } from "@moonagentic/protocol";
+import {
+  cardText,
+  numbersText,
+  Planner,
+  pieceStatus,
+  RESULT_CLIP,
+  threadStatus,
+} from "../src/planner.ts";
 import { Store } from "../src/store.ts";
 
 const cleanups: (() => void)[] = [];
@@ -22,6 +30,43 @@ function planner() {
   const sent: ServerMessage[] = [];
   return { store, sent, plan: new Planner(store, (m) => sent.push(m)) };
 }
+
+/** A planner that starts chained cards: each start makes a running thread, and is noted. */
+function chained(fail?: string) {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "moonagentic-plan-"));
+  const store = new Store(path.join(dir, "state.sqlite"));
+  cleanups.push(() => {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  for (const id of ["p", "q"]) store.addProject({ id, name: id, path: `/${id}`, createdAt: 1 });
+  const started: { card: PlanTask; launch: PlanLaunch; text: string }[] = [];
+  const plan = new Planner(store, () => {}, {
+    start: (card, launch, text) => {
+      if (fail) throw new Error(fail);
+      started.push({ card, launch, text });
+      const id = `fil-${card.number}`;
+      store.addThread(thread(id, { status: "running", title: `Fil de ${card.title}` }));
+      return id;
+    },
+  });
+  /** Starts a card by hand on a running thread, as « Lancer » does. */
+  const runByHand = (card: PlanTask) =>
+    plan.run(card.id, () => {
+      const id = `main-${card.number}`;
+      store.addThread(thread(id, { status: "running", title: `Fil de ${card.title}` }));
+      return id;
+    });
+  /** The thread's turn ends, as the hub then tells the planner, after the agent said `text`. */
+  const finish = (threadId: string, text: string, patch: Partial<Thread> = {}) => {
+    store.putItem(threadId, { id: `a-${threadId}`, kind: "agent", text, at: 2 });
+    store.updateThread(threadId, { status: "idle", ...patch });
+    plan.syncThread(store.getThread(threadId)!);
+  };
+  return { store, plan, started, runByHand, finish };
+}
+
+const launch: PlanLaunch = { agentId: "demo", permissionMode: "supervised", isolated: true };
 
 const thread = (id: string, patch: Partial<Thread> = {}): Thread => ({
   id,
@@ -302,5 +347,179 @@ describe("planner", () => {
     plan.add({ projectId: "q", title: "Autre" });
     store.deleteProject("p");
     expect(plan.list().map((c) => c.title)).toEqual(["Autre"]);
+  });
+});
+
+describe("planner · lancer après", () => {
+  it("starts a card once every card it waits for is done, told what they gave", () => {
+    const { plan, store, started, runByHand, finish } = chained();
+    const a = plan.add({ projectId: "p", title: "Lecture Fable" });
+    const b = plan.add({ projectId: "p", title: "Lecture Neon" });
+    const sum = plan.add({ projectId: "p", title: "Synthèse", description: "Compare les deux." });
+    const set = plan.chain(sum.id, [a.id, b.id, a.id], launch);
+    // Given twice, waited for once.
+    expect(set).toMatchObject({ after: [a.id, b.id], launch, status: "todo" });
+    expect(started).toHaveLength(0);
+
+    runByHand(a);
+    runByHand(b);
+    finish("main-1", "Fable : rien de neuf.");
+    expect(started).toHaveLength(0);
+    expect(store.getPlanTask(sum.id)!.threadId).toBeUndefined();
+
+    store.updateThread("main-2", {
+      pr: { number: 7, url: "https://github.com/o/r/pull/7", state: "open" } as Thread["pr"],
+    });
+    finish("main-2", "Neon : deux nouveautés.");
+    expect(started).toHaveLength(1);
+    const [{ card, launch: used, text }] = started as [(typeof started)[number]];
+    expect(card.id).toBe(sum.id);
+    expect(used).toEqual(launch);
+    expect(text).toContain("Synthèse\n\nCompare les deux.");
+    expect(text).toContain("#1 · Lecture Fable");
+    expect(text).toContain("Fil : « Fil de Lecture Fable »");
+    expect(text).toContain("Fable : rien de neuf.");
+    expect(text).toContain("#2 · Lecture Neon");
+    expect(text).toContain("Pull request : https://github.com/o/r/pull/7");
+    expect(text).toContain("Neon : deux nouveautés.");
+    // Started, it follows its thread and waits for nothing any more.
+    const now = store.getPlanTask(sum.id)!;
+    expect(now).toMatchObject({ threadId: "fil-3", status: "doing" });
+    expect(now.after ?? now.launch ?? now.held).toBeUndefined();
+    // Their next turns do not start it again.
+    finish("main-1", "Encore.");
+    expect(started).toHaveLength(1);
+  });
+
+  it("waits, and says why, while a card it waits for failed; goes on once it is put right", () => {
+    const { plan, store, started, runByHand, finish } = chained();
+    const a = plan.add({ projectId: "p", title: "A" });
+    const b = plan.add({ projectId: "p", title: "B" });
+    const sum = plan.add({ projectId: "p", title: "Synthèse" });
+    plan.chain(sum.id, [a.id, b.id], launch);
+    runByHand(a);
+    runByHand(b);
+    finish("main-1", "Fini.");
+    finish("main-2", "Erreur.", { status: "error" });
+    expect(started).toHaveLength(0);
+    expect(store.getPlanTask(sum.id)!.held).toBe("#2 a échoué : elle attend.");
+    // Taken up again and done, the chain goes on.
+    store.updateThread("main-2", { status: "running" });
+    plan.syncThread(store.getThread("main-2")!);
+    expect(store.getPlanTask(sum.id)!.held).toBeUndefined();
+    finish("main-2", "Fini cette fois.");
+    expect(started).toHaveLength(1);
+    expect(started[0]!.text).toContain("Fini cette fois.");
+  });
+
+  it("says a card put back by hand is postponed, not failed", () => {
+    const { plan, store, started } = chained();
+    const a = plan.add({ projectId: "p", title: "A" });
+    const b = plan.add({ projectId: "p", title: "B" });
+    const sum = plan.add({ projectId: "p", title: "S" });
+    plan.chain(sum.id, [a.id, b.id], launch);
+    plan.update(a.id, { status: "report" });
+    plan.update(b.id, { status: "report" });
+    expect(store.getPlanTask(sum.id)!.held).toBe("#1 et #2 sont reportées : elle attend.");
+    // Cards moved by hand count too: « En test » and « Livré » are done.
+    plan.update(a.id, { status: "test" });
+    plan.update(b.id, { status: "live" });
+    expect(started).toHaveLength(1);
+    // Without a thread, a card gives what it says.
+    plan.update(a.id, { description: "Notes de A" });
+  });
+
+  it("starts at once when the cards are already done", () => {
+    const { plan, store, started } = chained();
+    const a = plan.add({
+      projectId: "p",
+      title: "A",
+      description: "Ce que A a donné",
+      status: "live",
+    });
+    const sum = plan.add({ projectId: "p", title: "S" });
+    plan.chain(sum.id, [a.id], launch);
+    expect(started).toHaveLength(1);
+    expect(started[0]!.text).toContain("#1 · A\nCe que A a donné");
+    expect(store.getPlanTask(sum.id)!.threadId).toBe("fil-2");
+  });
+
+  it("refuses a loop, itself, another project's card, or a card already at work", () => {
+    const { plan, runByHand } = chained();
+    const a = plan.add({ projectId: "p", title: "A" });
+    const b = plan.add({ projectId: "p", title: "B" });
+    const c = plan.add({ projectId: "p", title: "C" });
+    const other = plan.add({ projectId: "q", title: "Ailleurs" });
+    plan.chain(b.id, [a.id], launch);
+    plan.chain(c.id, [b.id], launch);
+    expect(() => plan.chain(a.id, [c.id], launch)).toThrow("#3 attend déjà celle-ci");
+    expect(() => plan.chain(a.id, [a.id], launch)).toThrow("elle-même");
+    expect(() => plan.chain(a.id, [other.id], launch)).toThrow("pas dans le projet");
+    expect(() => plan.chain(a.id, ["inconnue"], launch)).toThrow("pas dans le projet");
+    expect(() => plan.chain(a.id, [b.id], undefined)).toThrow("agent");
+    runByHand(a);
+    expect(() => plan.chain(a.id, [c.id], launch)).toThrow("déjà son fil");
+    // An empty list takes the wait away.
+    const freed = plan.chain(c.id, [], undefined);
+    expect(freed.after ?? freed.launch).toBeUndefined();
+  });
+
+  it("waits for the others only once a card it waits for is deleted, and for none once all are", () => {
+    const { plan, store, started } = chained();
+    const a = plan.add({ projectId: "p", title: "A" });
+    const b = plan.add({ projectId: "p", title: "B" });
+    const sum = plan.add({ projectId: "p", title: "S" });
+    plan.chain(sum.id, [a.id, b.id], launch);
+    plan.update(a.id, { status: "test" });
+    plan.remove(b.id);
+    // What is left is done: it starts.
+    expect(started).toHaveLength(1);
+
+    const c = plan.add({ projectId: "p", title: "C" });
+    const lone = plan.add({ projectId: "p", title: "Seule" });
+    plan.chain(lone.id, [c.id], launch);
+    plan.remove(c.id);
+    expect(started).toHaveLength(1);
+    expect(store.getPlanTask(lone.id)!.after).toBeUndefined();
+  });
+
+  it("says on the card that its start failed, and tries again when a card it waits for moves", () => {
+    const { plan, store } = chained("Agent introuvable.");
+    const a = plan.add({ projectId: "p", title: "A" });
+    const sum = plan.add({ projectId: "p", title: "S" });
+    plan.chain(sum.id, [a.id], launch);
+    plan.update(a.id, { status: "test" });
+    expect(store.getPlanTask(sum.id)).toMatchObject({
+      held: "Pas lancée : Agent introuvable.",
+      after: [a.id],
+    });
+  });
+
+  it("looks at every waiting card once the server is ready", () => {
+    const { plan, store, started } = chained();
+    const a = plan.add({ projectId: "p", title: "A" });
+    const sum = plan.add({ projectId: "p", title: "S" });
+    plan.chain(sum.id, [a.id], launch);
+    // Done while nothing looked, as when the server was off.
+    store.putPlanTask({ ...store.getPlanTask(a.id)!, status: "live" });
+    expect(started).toHaveLength(0);
+    plan.startChains();
+    expect(started).toHaveLength(1);
+  });
+
+  it("names cards the French way and clips a long answer", () => {
+    expect([numbersText([3]), numbersText([3, 4]), numbersText([3, 4, 5])]).toEqual([
+      "#3",
+      "#3 et #4",
+      "#3, #4 et #5",
+    ]);
+    const { plan, started, runByHand, finish } = chained();
+    const a = plan.add({ projectId: "p", title: "A" });
+    const sum = plan.add({ projectId: "p", title: "S" });
+    plan.chain(sum.id, [a.id], launch);
+    runByHand(a);
+    finish("main-1", "x".repeat(RESULT_CLIP + 50));
+    expect(started[0]!.text).toContain(`${"x".repeat(RESULT_CLIP)}…`);
+    expect(started[0]!.text).not.toContain("x".repeat(RESULT_CLIP + 1));
   });
 });

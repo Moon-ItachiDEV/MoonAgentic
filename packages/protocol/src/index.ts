@@ -983,9 +983,33 @@ export interface PlanTask {
   startedAt?: number;
   /** When it was delivered. The server sets it, and clears it if the card comes back. */
   doneAt?: number;
+  /**
+   * The cards of its project it waits for, by id: once the work of each one is over (« En
+   * test » or « Livré »), its own starts by itself, as `launch` says, and its thread is told
+   * what they gave.
+   */
+  after?: string[];
+  /** How its work starts once the cards it waits for are done. Set with `after`. */
+  launch?: PlanLaunch;
+  /**
+   * Why it does not start by itself for now, in words for the user: a card it waits for
+   * failed or was put back, or its start failed. Gone once that is no longer so.
+   */
+  held?: string;
   createdAt: number;
   updatedAt: number;
 }
+
+/** How a card's work is started: the agent, model, access and branch of its thread. */
+export interface PlanLaunch {
+  agentId: string;
+  model?: string;
+  permissionMode: PermissionMode;
+  isolated?: boolean;
+}
+
+/** At most this many cards one card waits for. */
+export const MAX_PLAN_AFTER = 8;
 
 export type ToolStatus = "pending" | "in_progress" | "completed" | "failed";
 
@@ -1065,9 +1089,10 @@ export type Item =
       /**
        * Not typed by the user: written by the project's coordinator, an agent, or sent by
        * the server to take the thread's goal one turn further, to fix its pull request, or
-       * with the review remarks the user picked on GitHub.
+       * with the review remarks the user picked on GitHub; or, in a coordinator's
+       * conversation, what the threads it opened have done (`threads`), which wakes it.
        */
-      from?: "coordinator" | "goal" | "pr" | "remarks" | "hermes";
+      from?: "coordinator" | "goal" | "pr" | "remarks" | "hermes" | "threads";
       /** Sent by Hermes, and its answer went back to Discord. */
       relayed?: true;
       /** The thread's files just before this message, for threads with their own branch. */
@@ -1228,6 +1253,8 @@ export interface Schedule {
   lastError?: string;
   /** Planned by Hermes from Discord rather than by hand. */
   by?: "hermes";
+  /** The planner card it starts, by id: its thread is then that card's. */
+  cardId?: string;
   createdAt: number;
 }
 
@@ -2383,6 +2410,24 @@ export const ClientMessage = z.discriminatedUnion("type", [
     threadId: id.nullable().optional(),
   }),
   z.object({ type: z.literal("plan.remove"), requestId: id, id }),
+  /**
+   * Makes the card start by itself once the cards `after` names are done, as `launch` says;
+   * an empty `after` takes that away. Cards already done: it starts at once.
+   */
+  z.object({
+    type: z.literal("plan.chain"),
+    requestId: id,
+    id,
+    after: z.array(id).max(MAX_PLAN_AFTER),
+    launch: z
+      .object({
+        agentId: id,
+        model: id.optional(),
+        permissionMode: z.enum(PERMISSION_MODES),
+        isolated: z.boolean().optional(),
+      })
+      .optional(),
+  }),
   /**
    * Starts the card's work: a new thread of its project gets the card's title and
    * description, and the card follows it from then on. Answers `created` with the thread.
