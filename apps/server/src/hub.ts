@@ -114,10 +114,12 @@ import {
   gitCommonDir,
   gitRootCommonDir,
   isGitRepo,
+  isRepoDefaultBranch,
   isSameOrInside,
   pathsOverlap,
   matchesCheckpoint,
   prTitle,
+  safeBranch,
   restoreCheckpoint,
   reviewChanges,
   samePath,
@@ -597,6 +599,8 @@ export class Hub {
   private readonly followUps = new Map<string, string>();
   /** Threads whose turn fixes their pull request: their branch is pushed once it ends. */
   private readonly prFixing = new Set<string>();
+  /** Expected head SHA reported by GitHub when a thread takes over an existing pull request. */
+  private readonly takenPrHeads = new Map<string, string>();
   private readonly pendingForms = new Map<
     string,
     { form: FormQuestions; answer: (r: acp.CreateElicitationResponse) => void }
@@ -1540,6 +1544,15 @@ export class Hub {
         const pullRequest = ref
           ? await this.pullRequestToTakeOver(message.projectId, ref)
           : undefined;
+        // Re-check after awaiting GitHub: the server may have closed or the project been
+        // locked or removed while the PR lookup was in flight.
+        if (this.closed) throw new Error("MoonAgentic s'arrête.");
+        if (this.locks.isLocked(message.projectId)) {
+          throw new Error("Ce projet est verrouillé : saisis le code pour l'ouvrir.");
+        }
+        if (this.removingProjects.has(message.projectId)) {
+          throw new Error("Projet introuvable.");
+        }
         const id = this.createThread({ ...rest, ...(pullRequest ? { pullRequest } : {}) });
         watch(client, id);
         client.send({ type: "created", requestId: message.requestId, id });
@@ -2787,6 +2800,7 @@ export class Hub {
       updatedAt: now,
     };
     this.store.addThread(thread);
+    if (taken?.head) this.takenPrHeads.set(id, taken.head);
     this.broadcast({ type: "thread", thread });
     // A team's merge thread starts with no message: its branch is filled first.
     if ((input.text || input.attachments?.length) && !input.held) {
@@ -4065,18 +4079,39 @@ export class Hub {
     if (!repo) throw new Error("Ce projet n'est pas relié à un dépôt GitHub.");
     const typed = ref.trim();
     const at = parsePullRequestUrl(typed);
+    if (!at && typed.includes("://")) {
+      throw new Error("Ce n'est pas l'adresse d'une pull request GitHub.");
+    }
     if (at && at.repo.toLowerCase() !== repo.toLowerCase()) {
       throw new Error(`Cette PR est dans ${at.repo}, mais ce projet est ${repo}.`);
     }
-    const number = at?.number ?? /^#?(\d{1,9})$/.exec(typed)?.[1];
+    const numMatch = /^#?(\d{1,9})$/.exec(typed);
+    const parsedNumber = numMatch ? Number(numMatch[1]) : undefined;
+    if (parsedNumber !== undefined && parsedNumber < 1) {
+      throw new Error("Donne le numéro de la PR, son adresse ou sa branche.");
+    }
+    const number = at?.number ?? parsedNumber;
     const asked = number === undefined ? typed : String(number);
     if (!asked || /\s/.test(asked))
       throw new Error("Donne le numéro de la PR, son adresse ou sa branche.");
+    // Reject flag-like or unsafe branch refs before calling `gh` or GitHub.
+    if (number === undefined && !safeBranch(asked)) {
+      throw new Error("Donne le numéro de la PR, son adresse ou sa branche.");
+    }
     const github = await this.pullRequests();
     if (!github) throw new Error(NO_GITHUB("lire la PR"));
     const pr = await github.find(repo, asked);
     const named = number === undefined ? `de la branche ${asked}` : `#${asked}`;
     if (!pr) throw new Error(`Aucune PR ${named} dans ${repo}.`);
+    // Verify the resolved PR actually belongs to this repository even if `gh` resolved another URL.
+    const prAt = parsePullRequestUrl(pr.url);
+    if (!prAt || prAt.repo.toLowerCase() !== repo.toLowerCase()) {
+      throw new Error(
+        prAt
+          ? `Cette PR est dans ${prAt.repo}, mais ce projet est ${repo}.`
+          : `La PR #${pr.number} n'est pas dans ${repo}.`,
+      );
+    }
     if (pr.state === "merged" || pr.state === "closed") {
       throw new Error(
         `La PR #${pr.number} est déjà ${pr.state === "merged" ? "fusionnée" : "fermée"} : il n'y a plus rien à y pousser.`,
@@ -4090,15 +4125,38 @@ export class Hub {
     // `gh` too old to say its branch: the branch asked by name is it.
     const branch = pr.branch ?? (number === undefined ? asked : undefined);
     if (!branch) throw new Error(`GitHub n'a pas donné la branche de la PR #${pr.number}.`);
+    if (!safeBranch(branch)) {
+      throw new Error(
+        `La branche « ${branch} » de la PR #${pr.number} a un nom que MoonAgentic ne prend pas.`,
+      );
+    }
+    if (pr.base && branch === pr.base) {
+      throw new Error(
+        `La PR #${pr.number} a la même branche source et cible (${branch}) : impossible de la reprendre.`,
+      );
+    }
+    if (await isRepoDefaultBranch(project.path, branch)) {
+      throw new Error(
+        `La PR #${pr.number} part de la branche par défaut (${branch}) : MoonAgentic ne pousse pas directement dessus.`,
+      );
+    }
     return { ...pr, branch };
   }
 
   /** The thread of the app that already works on this pull request's branch, if any. */
   threadOnPullRequest(projectId: string, branch: string): Thread | undefined {
     const project = this.store.getProject(projectId);
-    const repoOf = (id: string) => {
+    const repos = new Map<string, string | undefined>();
+    const repoOf = (id: string): string | undefined => {
+      if (repos.has(id)) return repos.get(id);
       const p = this.store.getProject(id);
-      return p && (gitRootCommonDir(p.path) ?? path.resolve(p.path));
+      // Resolve the shared `.git` common dir (including for monorepo subdirectory projects)
+      // so sibling projects in the same repository detect threads on the same PR branch.
+      const dir = p
+        ? ((existsSync(p.path) ? gitCommonDir(p.path) : undefined) ?? path.resolve(p.path))
+        : undefined;
+      repos.set(id, dir);
+      return dir;
     };
     const repo = project && repoOf(project.id);
     return this.store
@@ -4115,6 +4173,12 @@ export class Hub {
   private noThreadOn(projectId: string, pr: PullRequestInfo): void {
     const on = pr.branch ? this.threadOnPullRequest(projectId, pr.branch) : undefined;
     if (on) {
+      // Never leak a thread's title across a `/lock` boundary.
+      if (this.locks.isLocked(on.projectId)) {
+        throw new Error(
+          `Un autre fil (dans un projet verrouillé) travaille déjà sur la branche de la PR #${pr.number}.`,
+        );
+      }
       throw new Error(
         `Le fil « ${on.title} » travaille déjà sur la branche de la PR #${pr.number} : continue dans celui-là.`,
       );
@@ -4664,6 +4728,7 @@ export class Hub {
         this.drafts.delete(threadId);
         this.dropHeld(threadId);
         this.prKept.delete(threadId);
+        this.takenPrHeads.delete(threadId);
         // A long timeline goes a stretch at a time, the latest first, so screens are answered
         // meanwhile: in one go, 20 000 messages held the server half a second.
         // Their room goes back to the disk a stretch at a time too.
@@ -5762,17 +5827,39 @@ export class Hub {
    * the pull request's last commit. Never holds the turn on a failure, nor a stop.
    */
   private async catchUpPullRequest(threadId: string): Promise<void> {
-    const workspace = this.store.getThread(threadId)?.workspace;
+    const thread = this.store.getThread(threadId);
+    const workspace = thread?.workspace;
+    const project = thread && this.store.getProject(thread.projectId);
     if (this.closed || !workspace?.pullRequest || !workspace.base) return;
     if (!existsSync(workspace.path)) return;
+    const turnId = this.turnIds.get(threadId);
+    let stoppedEarly = false;
+    const may = () =>
+      !this.closed &&
+      !stoppedEarly &&
+      !this.cancelled.has(threadId) &&
+      (!turnId || this.turnIds.get(threadId) === turnId) &&
+      this.turns.has(threadId) &&
+      !this.busy.has(threadId);
+    if (!may()) return;
     const stopped = new Promise<undefined>((resolve) =>
-      this.catchingUp.set(threadId, () => resolve(undefined)),
+      this.catchingUp.set(threadId, () => {
+        stoppedEarly = true;
+        resolve(undefined);
+      }),
     );
+    const step = catchUpBranch(workspace.path, {
+      branch: workspace.branch,
+      base: workspace.baseBranch,
+      repoDir: project?.path,
+      may,
+    });
+    // Tracked in `this.steps` so `hub.close()` waits for any in-flight git command to finish.
+    this.steps.add(step);
+    void step.finally(() => this.steps.delete(step));
     try {
-      const base = await Promise.race([
-        catchUpBranch(workspace.path, { branch: workspace.branch, base: workspace.baseBranch }),
-        stopped,
-      ]);
+      const base = await Promise.race([step, stopped]);
+      if (!may()) return;
       const now = this.store.getThread(threadId)?.workspace;
       if (base && now && now.base !== base) {
         this.updateThread(threadId, { workspace: { ...now, base } });
@@ -5805,7 +5892,9 @@ export class Hub {
         branch: workspace.branch,
         base: workspace.baseBranch ?? "main",
         number: workspace.pullRequest,
+        head: this.takenPrHeads.get(threadId),
       });
+      this.takenPrHeads.delete(threadId);
       const { subdir } = await worktreeStart(project.path);
       workspace = { ...workspace, base, ...(subdir ? { subdir } : {}) };
       this.updateThread(threadId, { workspace });

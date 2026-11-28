@@ -248,10 +248,14 @@ function remarksOf(raw: unknown): PullRequestRemark[] {
 /** `owner/name` and number of a pull request's address on github.com, and nothing else. */
 export function parsePullRequestUrl(url: string): { repo: string; number: number } | undefined {
   const match =
-    /^https:\/\/github\.com\/([A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9._-]{1,100})\/pull\/(\d{1,9})(?:[/?#].*)?$/.exec(
+    /^https:\/\/(?:www\.)?github\.com\/([A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9._-]{1,100})\/pull\/([1-9]\d{0,8})(?:[/?#].*)?$/i.exec(
       url.trim(),
     );
-  return match ? { repo: match[1]!, number: Number(match[2]) } : undefined;
+  if (!match) return undefined;
+  const repo = match[1]!;
+  const [, name] = repo.split("/");
+  if (name === "." || name === "..") return undefined;
+  return { repo, number: Number(match[2]) };
 }
 
 /** The first line of what `gh` said went wrong, which is the one written for people. */
@@ -264,8 +268,12 @@ export function ghPullRequests(run: GhRun): PullRequests {
     async find(repo, ref) {
       let out: string;
       try {
-        // Its branch too, for a thread that takes it over.
-        out = await run(["pr", "view", ref, "--repo", repo, "--json", LIST_FIELDS], ASK_TIMEOUT_MS);
+        // Its branch too, for a thread that takes it over. `--` ends flag parsing so a ref
+        // starting with `-` can never be read as a `gh` CLI flag.
+        out = await run(
+          ["pr", "view", "--repo", repo, "--json", LIST_FIELDS, "--", ref],
+          ASK_TIMEOUT_MS,
+        );
       } catch (error) {
         if (/no pull requests found/i.test(ghError(error))) return undefined;
         throw new Error(ghError(error), { cause: error });

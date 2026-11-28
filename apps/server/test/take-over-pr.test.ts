@@ -9,6 +9,7 @@ import type { PullRequestInfo } from "@moonagentic/protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Agents } from "../src/agents.ts";
 import { COORDINATOR_PATH } from "../src/coordinator-tools.ts";
+import { catchUpBranch, takeOverBranch } from "../src/git.ts";
 import { createHttpServer } from "../src/http.ts";
 import { ARTIFACT_HINT, type Client, Hub, PLAN_HINT, takenPullRequestHint } from "../src/hub.ts";
 import type { PullRequests } from "../src/pull-request.ts";
@@ -81,10 +82,13 @@ async function setup() {
       checks: [],
     } as PullRequestInfo,
     asked: [] as string[],
+    find: undefined as
+      ((repoName: string, ref: string) => Promise<PullRequestInfo | undefined>) | undefined,
   };
   const pullRequests: PullRequests = {
     find: async (repoName, ref) => {
       github.asked.push(`${repoName} ${ref}`);
+      if (github.find) return github.find(repoName, ref);
       return ref === "243" || ref === BRANCH ? github.pr : undefined;
     },
     merge: async () => undefined,
@@ -148,6 +152,7 @@ async function setup() {
       body: JSON.stringify(body),
     });
   return {
+    root,
     hub,
     store,
     repo,
@@ -365,5 +370,374 @@ describe("a coordinator", () => {
     expect((await open({ task_key: "x", title: "X", brief: "X.", pull_request: "#7" })).error).toBe(
       "Aucune PR #7 dans moon/demo.",
     );
+  });
+
+  it("rejects invalid numeric pull_request values and guards async TOCTOU across pullRequestToTakeOver (C1, C6)", async () => {
+    const { hub, store, github, projectId, tokens, post, say } = await setup();
+    const coordinatorId = hub.openCoordinator(projectId, "demo");
+    await say(coordinatorId, "/fils");
+    const client: Client = { send: () => undefined };
+    await hub.handle(client, { type: "thread.send", threadId: coordinatorId, text: "Regarde" });
+    await expect.poll(() => store.getThread(coordinatorId)!.status, SLOW).toBe("waiting");
+    cleanups.unshift(async () => {
+      await hub.cancel(coordinatorId);
+      await hub.whenIdle(coordinatorId);
+    });
+    const open = async (args: Record<string, unknown>) =>
+      (await (await post(tokens[0]!, { tool: "open_thread", args })).json()) as {
+        result?: { opened: { id: string }; already_open?: boolean };
+        error?: string;
+      };
+
+    // C1: negative, zero, float, or oversized PR numbers are rejected before asking GitHub.
+    for (const bad of [-5, 0, 1.5, 1_000_000_000]) {
+      const res = await open({
+        task_key: `bad-${bad}`,
+        title: "Mauvais",
+        brief: "Test.",
+        pull_request: bad,
+      });
+      expect(res.error).toContain("pull_request");
+    }
+    expect(github.asked).toEqual([]);
+
+    // C6: two concurrent open_thread calls with the same task_key deduplicate after the await.
+    let releaseDup!: () => void;
+    const dupGate = new Promise<void>((resolve) => {
+      releaseDup = resolve;
+    });
+    github.find = async (_repo, ref) => {
+      await dupGate;
+      return ref === "243" ? github.pr : undefined;
+    };
+    const p1 = open({
+      task_key: "same-key",
+      title: "Premier",
+      brief: "Premier.",
+      pull_request: 243,
+    });
+    const p2 = open({
+      task_key: "same-key",
+      title: "Second",
+      brief: "Second.",
+      pull_request: 243,
+    });
+    await expect.poll(() => github.asked.length, SLOW).toBe(2);
+    releaseDup();
+    const [r1, r2] = await Promise.all([p1, p2]);
+    expect(r1.error).toBeUndefined();
+    expect(r2.error).toBeUndefined();
+    expect(r1.result!.opened.id).toBe(r2.result!.opened.id);
+    expect([r1.result!.already_open, r2.result!.already_open].filter(Boolean)).toHaveLength(1);
+
+    // C6: concurrent open_thread calls across distinct PRs cannot exceed MAX_OPENED_PER_TURN (4).
+    let releaseCap!: () => void;
+    const capGate = new Promise<void>((resolve) => {
+      releaseCap = resolve;
+    });
+    github.find = async (_repo, ref) => {
+      await capGate;
+      const n = Number(ref);
+      return {
+        ...github.pr,
+        number: n,
+        url: `https://github.com/moon/demo/pull/${n}`,
+        branch: `feat/pr-${n}`,
+      };
+    };
+    const burst = [244, 245, 246, 247, 248].map((n) =>
+      open({
+        task_key: `pr-${n}`,
+        title: `PR ${n}`,
+        brief: `Travaille sur ${n}.`,
+        pull_request: n,
+      }),
+    );
+    await expect.poll(() => github.asked.length, SLOW).toBe(7);
+    releaseCap();
+    const burstRes = await Promise.all(burst);
+    const created = burstRes.filter((r) => r.result?.opened && !r.result.already_open);
+    const rejected = burstRes.filter((r) => r.error?.includes("Tu as déjà ouvert 4 fils"));
+    // 1 thread already opened above + 3 from this burst = 4 total (MAX_OPENED_PER_TURN).
+    expect(created).toHaveLength(3);
+    expect(rejected).toHaveLength(2);
+
+    // C6: cancelling the coordinator while pullRequestToTakeOver is pending blocks thread creation.
+    let releaseCancel!: () => void;
+    const cancelGate = new Promise<void>((resolve) => {
+      releaseCancel = resolve;
+    });
+    github.find = async () => {
+      await cancelGate;
+      return {
+        ...github.pr,
+        number: 249,
+        url: "https://github.com/moon/demo/pull/249",
+        branch: "feat/pr-249",
+      };
+    };
+    // Start a fresh turn so the per-turn cap is reset to 0.
+    await hub.cancel(coordinatorId);
+    await hub.whenIdle(coordinatorId);
+    await hub.handle(client, { type: "thread.send", threadId: coordinatorId, text: "Tour 2" });
+    await expect.poll(() => store.getThread(coordinatorId)!.status, SLOW).toBe("waiting");
+    const beforeCount = store.listThreads().length;
+    const pending = open({
+      task_key: "pr-249",
+      title: "PR 249",
+      brief: "Ne doit pas s'ouvrir.",
+      pull_request: 249,
+    });
+    await expect.poll(() => github.asked.length, SLOW).toBe(8);
+    await hub.cancel(coordinatorId);
+    await hub.whenIdle(coordinatorId);
+    releaseCancel();
+    const cancelledRes = await pending;
+    expect(cancelledRes.error).toContain("pendant qu'il répond");
+    expect(store.listThreads()).toHaveLength(beforeCount);
+  });
+});
+
+describe("pull request takeover security and race hardening (C1–C5)", () => {
+  it("blocks CLI flag-like refs, arbitrary URLs, and cross-repo PR URLs (C1)", async () => {
+    const { hub, github, projectId } = await setup();
+    for (const bad of [
+      "--web",
+      "--jq=.",
+      "-5",
+      "-R",
+      "0",
+      "#0",
+      "feat..bad",
+      "http://github.com/other/repo/pull/243",
+      "https://evil.example/moon/demo/pull/243",
+    ]) {
+      await expect(hub.pullRequestToTakeOver(projectId, bad)).rejects.toThrow();
+    }
+    await expect(
+      hub.pullRequestToTakeOver(projectId, "https://www.github.com/other/repo/pull/243"),
+    ).rejects.toThrow("Cette PR est dans other/repo, mais ce projet est moon/demo.");
+    await expect(
+      hub.pullRequestToTakeOver(projectId, "https://GITHUB.COM/other/repo/PULL/243"),
+    ).rejects.toThrow("Cette PR est dans other/repo, mais ce projet est moon/demo.");
+    // None of the invalid or cross-repo inputs ever reached github.find.
+    expect(github.asked).toEqual([]);
+
+    // Even if github.find returns a PR whose URL belongs to another repo, it is rejected.
+    github.pr = { ...github.pr, url: "https://github.com/other/repo/pull/243" };
+    await expect(hub.pullRequestToTakeOver(projectId, "243")).rejects.toThrow(
+      "Cette PR est dans other/repo, mais ce projet est moon/demo.",
+    );
+  });
+
+  it("refuses taking over the repository default branch or a PR with branch === base (C4)", async () => {
+    const { hub, repo, github, projectId } = await setup();
+    github.pr = { ...github.pr, branch: "main", base: "production" };
+    await expect(hub.pullRequestToTakeOver(projectId, "243")).rejects.toThrow("branche par défaut");
+    await expect(
+      takeOverBranch(repo, { branch: "main", base: "production", number: 243 }),
+    ).rejects.toThrow("branche par défaut");
+
+    // Custom default branch declared via refs/remotes/origin/HEAD is also refused.
+    git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/develop");
+    github.pr = { ...github.pr, branch: "develop", base: "production" };
+    await expect(hub.pullRequestToTakeOver(projectId, "243")).rejects.toThrow("branche par défaut");
+
+    // Same head and base branch is refused even if not the default branch.
+    github.pr = { ...github.pr, branch: BRANCH, base: BRANCH };
+    await expect(hub.pullRequestToTakeOver(projectId, "243")).rejects.toThrow(
+      "même branche source et cible",
+    );
+  });
+
+  it("refuses failed fetch with stale local branch, refuses diverged local branch, and prunes stale worktrees (C3)", async () => {
+    const { root, repo, onPr, store, workspace } = await setup();
+
+    // 1. Prunable worktree on BRANCH must not permanently block taking over the PR.
+    git(repo, "fetch", "-q", "origin", `${BRANCH}:${BRANCH}`);
+    const staleWorktree = path.join(root, "stale-wt");
+    git(repo, "worktree", "add", "-q", staleWorktree, BRANCH);
+    removeTempDir(staleWorktree);
+    const prunedThread = await onPr();
+    expect(store.getThread(prunedThread)!.error).toBeUndefined();
+    expect(git(workspace(prunedThread).path, "branch", "--show-current")).toBe(BRANCH);
+
+    // 2. Diverged local branch vs GitHub PR is refused cleanly instead of checking out stale code.
+    const d = await setup();
+    git(d.repo, "fetch", "-q", "origin", `${BRANCH}:${BRANCH}`);
+    git(d.repo, "checkout", "-q", BRANCH);
+    writeFileSync(path.join(d.repo, "local-diverge.txt"), "local\n");
+    git(d.repo, "add", "-A");
+    git(d.repo, "commit", "-q", "-m", "Commit local divergent");
+    git(d.repo, "checkout", "-q", "main");
+    // Meanwhile someone pushed a different commit to the PR on GitHub.
+    writeFileSync(path.join(d.other, "remote-diverge.txt"), "remote\n");
+    git(d.other, "add", "-A");
+    git(d.other, "commit", "-q", "-m", "Commit distant divergent");
+    git(d.other, "push", "-q", "origin", BRANCH);
+    d.github.pr = { ...d.github.pr, head: git(d.other, "rev-parse", "HEAD") };
+    const divergedThread = await d.onPr();
+    expect(d.store.getThread(divergedThread)!.error).toContain(
+      `La branche locale ${BRANCH} a divergé de la PR #243`,
+    );
+
+    // 3. Failed fetch with an older stale local branch (missing PR head) fails clearly.
+    const f = await setup();
+    git(f.repo, "fetch", "-q", "origin", `${BRANCH}:${BRANCH}`);
+    // Advance the PR on GitHub, then break the local remote URL so fetchBranches fails.
+    writeFileSync(path.join(f.other, "newer.txt"), "newer\n");
+    git(f.other, "add", "-A");
+    git(f.other, "commit", "-q", "-m", "Plus récent sur GitHub");
+    git(f.other, "push", "-q", "origin", BRANCH);
+    f.github.pr = { ...f.github.pr, head: git(f.other, "rev-parse", "HEAD") };
+    git(f.repo, "remote", "set-url", "origin", path.join(f.root, "missing-remote.git"));
+    const staleThread = await f.onPr();
+    expect(f.store.getThread(staleThread)!.error).toContain(
+      `Je n'ai pas pu récupérer la branche ${BRANCH} de la PR #243`,
+    );
+  });
+
+  it("does not mutate HEAD when catchUpBranch is cancelled via may() after fetch or on turn cancel/close (C2)", async () => {
+    const { hub, client, repo, other, onPr, workspace } = await setup();
+    const threadId = await onPr();
+    const tree = workspace(threadId).path;
+    const before = git(tree, "rev-parse", "HEAD");
+
+    // Someone pushes a new commit on GitHub.
+    writeFileSync(path.join(other, "export.txt"), "v2\n");
+    git(other, "commit", "-q", "-am", "Nouveau commit distant");
+    git(other, "push", "-q", "origin", BRANCH);
+
+    // Flip `may()` to false right before `git merge --ff-only` (after fetch + git inspection).
+    let checks = 0;
+    const result = await catchUpBranch(tree, {
+      branch: BRANCH,
+      base: "main",
+      repoDir: repo,
+      may: () => ++checks < 5,
+    });
+    expect(result).toBeUndefined();
+    expect(git(tree, "rev-parse", "HEAD")).toBe(before);
+    // Remote ref was fetched, proving cancellation happened right before moving HEAD.
+    expect(git(tree, "rev-parse", `refs/remotes/origin/${BRANCH}`)).toBe(
+      git(other, "rev-parse", "HEAD"),
+    );
+
+    // Cancelling a turn immediately as it begins catching up leaves HEAD untouched.
+    await hub.handle(client, { type: "thread.send", threadId, text: "/consignes" });
+    await hub.cancel(threadId);
+    await hub.whenIdle(threadId);
+    await hub.close();
+    expect(git(tree, "rev-parse", "HEAD")).toBe(before);
+  });
+
+  it("blocks /lock and shutdown TOCTOU in thread.create, deduplicates monorepo subdirs, and hides locked thread titles (C5)", async () => {
+    // 1. /lock TOCTOU during thread.create awaiting GitHub.
+    const lockedCase = await setup();
+    let releaseLock!: () => void;
+    const lockGate = new Promise<void>((resolve) => {
+      releaseLock = resolve;
+    });
+    lockedCase.github.find = async () => {
+      await lockGate;
+      return lockedCase.github.pr;
+    };
+    const sent: unknown[] = [];
+    const client: Client = { send: (m) => void sent.push(m) };
+    const createDuringLock = lockedCase.hub.handle(client, {
+      type: "thread.create",
+      requestId: "lock-race",
+      projectId: lockedCase.projectId,
+      agentId: "demo",
+      permissionMode: "full",
+      isolated: true,
+      pullRequest: "#243",
+      text: "Bonjour",
+    });
+    await expect.poll(() => lockedCase.github.asked.length, SLOW).toBe(1);
+    lockedCase.hub.locks.setPin("123456");
+    lockedCase.hub.locks.lock(lockedCase.projectId);
+    releaseLock();
+    await expect(createDuringLock).rejects.toThrow("Ce projet est verrouillé");
+    expect(lockedCase.store.listThreads()).toHaveLength(0);
+    expect(sent).toEqual([]);
+
+    // 2. Shutdown TOCTOU during thread.create awaiting GitHub.
+    const closeCase = await setup();
+    let releaseClose!: () => void;
+    const closeGate = new Promise<void>((resolve) => {
+      releaseClose = resolve;
+    });
+    closeCase.github.find = async () => {
+      await closeGate;
+      return closeCase.github.pr;
+    };
+    const createDuringClose = closeCase.hub.handle(client, {
+      type: "thread.create",
+      requestId: "close-race",
+      projectId: closeCase.projectId,
+      agentId: "demo",
+      permissionMode: "full",
+      isolated: true,
+      pullRequest: "#243",
+      text: "Bonjour",
+    });
+    await expect.poll(() => closeCase.github.asked.length, SLOW).toBe(1);
+    const closing = closeCase.hub.close();
+    releaseClose();
+    await expect(createDuringClose).rejects.toThrow("MoonAgentic s'arrête.");
+    await closing;
+    expect(closeCase.store.listThreads()).toHaveLength(0);
+
+    // 3. Monorepo sibling subdirectory deduplication and no title leak across /lock.
+    const mono = await setup();
+    const appA = path.join(mono.repo, "apps", "a");
+    const appB = path.join(mono.repo, "apps", "b");
+    mkdirSync(appA, { recursive: true });
+    mkdirSync(appB, { recursive: true });
+    const projectA = mono.hub.createProject("app-a", appA);
+    const projectB = mono.hub.createProject("app-b", appB);
+    const secretTitle = "Confidentiel Acquisition Phoenix";
+    const pr = await mono.hub.pullRequestToTakeOver(projectA, "243");
+    const threadA = mono.hub.createThread({
+      projectId: projectA,
+      agentId: "demo",
+      permissionMode: "full",
+      isolated: true,
+      title: secretTitle,
+      text: "/consignes",
+      pullRequest: pr,
+    });
+    await mono.hub.whenIdle(threadA);
+    // Sibling monorepo subdir sees the thread already on BRANCH.
+    expect(mono.hub.threadOnPullRequest(projectB, BRANCH)?.id).toBe(threadA);
+    expect(() =>
+      mono.hub.createThread({
+        projectId: projectB,
+        agentId: "demo",
+        permissionMode: "full",
+        isolated: true,
+        text: "Doublon",
+        pullRequest: pr,
+      }),
+    ).toThrow(secretTitle);
+    // Once projectA is locked, projectB is still refused without leaking projectA's thread title.
+    mono.hub.locks.setPin("123456");
+    mono.hub.locks.lock(projectA);
+    let caught = "";
+    try {
+      mono.hub.createThread({
+        projectId: projectB,
+        agentId: "demo",
+        permissionMode: "full",
+        isolated: true,
+        text: "Doublon verrouillé",
+        pullRequest: pr,
+      });
+    } catch (error) {
+      caught = error instanceof Error ? error.message : String(error);
+    }
+    expect(caught).toContain("projet verrouillé");
+    expect(caught).not.toContain(secretTitle);
   });
 });

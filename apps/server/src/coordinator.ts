@@ -953,14 +953,34 @@ export class Coordinators {
           );
         // A pull request opened elsewhere: the thread works on its branch. One already on it
         // is given back, for message_thread.
-        const prRef =
-          typeof input.pull_request === "number"
-            ? String(input.pull_request)
-            : str("pull_request", 300);
+        let prRef: string | undefined;
+        if (typeof input.pull_request === "number") {
+          if (
+            !Number.isInteger(input.pull_request) ||
+            input.pull_request < 1 ||
+            input.pull_request > 999_999_999
+          ) {
+            throw new Error(
+              "« pull_request » doit être un numéro de PR valide, son adresse ou sa branche.",
+            );
+          }
+          prRef = String(input.pull_request);
+        } else {
+          prRef = str("pull_request", 300);
+        }
         let pullRequest: PullRequestInfo | undefined;
         if (prRef) {
           pullRequest = await this.host.pullRequestToTakeOver(scope.projectId, prRef);
+          // Re-check turn state, coordinator status, and deduplication after awaiting GitHub:
+          // the turn may have been cancelled or a parallel open_thread call may have finished.
+          if (signal?.aborted || !this.host.running(coordinator.id)) {
+            throw new Error("Le coordinateur n'agit que pendant qu'il répond à l'utilisateur.");
+          }
           this.stillCoordinator(coordinator.id);
+          const knownNow = mine().find(
+            (t) => t.openedBy === coordinator.id && t.taskKey === taskKey && !t.archived,
+          );
+          if (knownNow) return { already_open: true, opened: this.threadForCoordinator(knownNow) };
           const on = this.host.threadOnPullRequest(scope.projectId, pullRequest.branch!);
           const own = on && mine().find((t) => t.id === on.id);
           if (own) return { already_open: true, opened: this.threadForCoordinator(own) };
@@ -1003,6 +1023,12 @@ export class Coordinators {
             this.speakerOf(agentId, model),
           );
         const settings = effort ? { ...routed, [effort.setting.id]: effort.choice.id } : routed;
+        // Re-read the per-turn counter after any async wait so concurrent calls respect the cap.
+        const openedNow = this.openedThisTurn.get(coordinator.id) ?? 0;
+        if (openedNow >= MAX_OPENED_PER_TURN)
+          throw new Error(
+            `Tu as déjà ouvert ${openedNow} fils pour ce message : demande à l'utilisateur avant d'en ouvrir d'autres.`,
+          );
         const id = this.host.createThread({
           projectId: scope.projectId,
           agentId,
@@ -1018,7 +1044,7 @@ export class Coordinators {
           // Past what it may run at once, the thread waits in line, in plain sight.
           held: this.atWork(coordinator.id) >= this.parallel(),
         });
-        this.openedThisTurn.set(coordinator.id, opened + 1);
+        this.openedThisTurn.set(coordinator.id, openedNow + 1);
         // Its plan is there before its agent starts: the agent keeps it from then on.
         if (steps.length)
           this.host.updateThread(id, {

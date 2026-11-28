@@ -143,6 +143,14 @@ describe("reading a pull request from gh", () => {
       repo: "Moon-ItachiDEV/MoonAgentic",
       number: 43,
     });
+    expect(parsePullRequestUrl("https://www.github.com/moon/demo/pull/43")).toEqual({
+      repo: "moon/demo",
+      number: 43,
+    });
+    expect(parsePullRequestUrl("https://GITHUB.COM/Moon/Demo/PULL/43/files#diff")).toEqual({
+      repo: "Moon/Demo",
+      number: 43,
+    });
     expect(parsePullRequestUrl("https://github.com/moon/demo/pull/7/files#diff")).toEqual({
       repo: "moon/demo",
       number: 7,
@@ -150,6 +158,8 @@ describe("reading a pull request from gh", () => {
     for (const bad of [
       "https://github.com/moon/demo/issues/7",
       "https://github.com/moon/demo/pull/abc",
+      "https://github.com/moon/demo/pull/0",
+      "https://github.com/moon/../pull/7",
       "https://evil.example/github.com/moon/demo/pull/7",
       "https://github.com.evil.example/moon/demo/pull/7",
       "http://github.com/moon/demo/pull/7",
@@ -161,6 +171,17 @@ describe("reading a pull request from gh", () => {
 });
 
 describe("pull requests through gh", () => {
+  it("terminates gh pr view flags with -- before the ref so flag-like refs cannot inject options", async () => {
+    const calls: string[][] = [];
+    const gh = ghPullRequests(async (args) => {
+      calls.push(args);
+      return view();
+    });
+    await gh.find("moon/demo", "--web");
+    expect(calls[0]!.slice(0, 4)).toEqual(["pr", "view", "--repo", "moon/demo"]);
+    expect(calls[0]!.slice(-2)).toEqual(["--", "--web"]);
+  });
+
   it("has none when gh finds none, and passes on any other failure", async () => {
     const none = ghPullRequests(async () => {
       throw new Error('no pull requests found for branch "moon/x"\nusage…');
