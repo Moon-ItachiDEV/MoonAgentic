@@ -40,6 +40,7 @@ import type { Held } from "../state.ts";
 import { useThreadTimeline } from "../use-store.ts";
 import { AgentPlan } from "./AgentPlan.tsx";
 import { Glyph, I } from "../v2/I.tsx";
+import { Pop } from "../v2/Pop.tsx";
 import { useScreen } from "../v2/use-screen.ts";
 import { GROUP_LABEL, threadLine } from "../project-threads.ts";
 import { prParts } from "../pr-links.ts";
@@ -867,9 +868,9 @@ const FeedItem = memo(function FeedItem({
 });
 
 /**
- * What a thread the coordinator opened brought back: its title, its first sentences, and a
- * way to read its whole report here, drawn as it was written (tables, lists), with the files
- * it changed. Opened, the report stands in for the first sentences, which it starts with.
+ * What a thread the coordinator opened brought back: its title and its first sentences. Its
+ * whole report, drawn as it was written (tables, lists), and the files it changed open in a
+ * window hung from « Lire le rapport »: the conversation stays as short as it was.
  */
 function ResultCard({
   item,
@@ -880,40 +881,57 @@ function ResultCard({
   done: Thread | undefined;
   onOpenThread: (id: string) => void;
 }) {
-  const [open, setOpen] = useState(false);
+  const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   const lead = useMemo(() => readableLead(item.summary), [item.summary]);
   const files = item.files.length ? filesLabel(item.files.length, item.moreFiles) : "";
-  const more = !!item.report || !!files;
+  const title = done?.title ?? item.title;
   return (
-    <div className={`rsl${item.failed ? " x" : ""}${open ? " open" : ""}`}>
+    <div className={`rsl${item.failed ? " x" : ""}`}>
       <button className="done" disabled={!done} onClick={() => done && onOpenThread(done.id)}>
         <I n={item.failed ? "errc" : "check"} s={16} />
-        {done?.title ?? item.title}
+        {title}
       </button>
-      {open && item.report ? (
-        <div className="a rpt">
-          <Answer text={item.report} live={false} threadId={item.threadId} />
-        </div>
-      ) : (
-        <p>{lead}</p>
-      )}
-      {open && files && (
-        <div className="chips wrap">
-          {item.files.map((file) => (
-            <span key={file} className="ppill mono" title={file}>
-              {file.split("/").pop()}
-            </span>
-          ))}
-          {!!item.moreFiles && <span className="ppill">+{item.moreFiles}</span>}
-        </div>
-      )}
-      {more && (
-        <button className="rmore" aria-expanded={open} onClick={() => setOpen(!open)}>
-          {open ? "Replier" : item.report ? "Lire le rapport" : files}
-          {!open && item.report && files && <span className="n">{files}</span>}
+      <p>{lead}</p>
+      {(item.report || files) && (
+        <button
+          className="rmore"
+          aria-haspopup="dialog"
+          aria-expanded={!!anchor}
+          onClick={(event) => {
+            const target = event.currentTarget;
+            setAnchor((a) => (a ? null : target));
+          }}
+        >
+          {item.report ? "Lire le rapport" : files}
+          {item.report && files && <span className="n">{files}</span>}
           <I n="right" s={13} />
         </button>
       )}
+      <Pop
+        open={!!anchor}
+        anchor={anchor}
+        onClose={() => setAnchor(null)}
+        title={title}
+        width={600}
+        start
+        className="rpop"
+      >
+        {item.report && (
+          <div className="a rpt">
+            <Answer text={item.report} live={false} threadId={item.threadId} />
+          </div>
+        )}
+        {files && (
+          <div className="chips wrap">
+            {item.files.map((file) => (
+              <span key={file} className="ppill mono" title={file}>
+                {file.split("/").pop()}
+              </span>
+            ))}
+            {!!item.moreFiles && <span className="ppill">+{item.moreFiles}</span>}
+          </div>
+        )}
+      </Pop>
     </div>
   );
 }

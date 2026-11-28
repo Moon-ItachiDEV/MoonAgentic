@@ -266,24 +266,25 @@ html[data-dev="touch"] .uact {
   color: var(--fg2);
   padding-left: 24px;
 }
-.rsl .chips {
-  padding-left: 24px;
-  margin: 0;
+/* The whole report, in a window hung from « Lire le rapport »: drawn as the thread drew it. */
+.skpop.rpop {
+  max-height: min(70vh, 640px);
 }
-/* The whole report, read in place: drawn as the thread drew it, a little smaller. */
-.rsl .rpt {
-  padding-left: 24px;
-  width: 100%;
-  box-sizing: border-box;
+.rpop .skb {
+  display: grid;
+  gap: 14px;
 }
-.rsl .rpt .md {
+.rpop .rpt .md {
   font-size: 15px;
   color: var(--fg2);
 }
 /* A column breaks between words, never inside one: a wide table scrolls instead. */
-.rsl .rpt .md th,
-.rsl .rpt .md td {
+.rpop .rpt .md th,
+.rpop .rpt .md td {
   overflow-wrap: normal;
+}
+.rpop .chips {
+  margin: 0;
 }
 .rsl .rmore {
   display: inline-flex;
@@ -309,8 +310,8 @@ html[data-dev="touch"] .uact {
   color: var(--faint);
   transition: transform 220ms var(--out);
 }
-.rsl.open .rmore svg {
-  transform: rotate(-90deg);
+.rsl .rmore[aria-expanded="true"] svg {
+  transform: rotate(90deg);
 }
 .evt.earlier,
 .evt.more-text {
