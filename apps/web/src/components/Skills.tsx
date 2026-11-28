@@ -1369,6 +1369,11 @@ function RunCards(props: { hidden: string | null }) {
     ([id, r]) => r.started && !putAway.has(id) && id !== props.hidden && id !== open?.runId,
   );
   const opened = open ? runs[open.runId] : undefined;
+  // A command that ends while its window is closed: the cards show what it installed.
+  const endedCount = list.filter(([, r]) => r.ended).length;
+  useEffect(() => {
+    if (endedCount) void refresh().catch(() => {});
+  }, [endedCount]);
   const close = () => {
     if (open && opened?.ended) dismissRun(open.runId);
     setOpen(null);

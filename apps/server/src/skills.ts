@@ -31,6 +31,7 @@ import {
   type SkillRunEnd,
   type SkillSource,
   SKILL_REF,
+  SKILL_USAGES,
   type SkillRunInfo,
   type SkillRunStart,
   type SkillUsage,
@@ -221,7 +222,11 @@ export class SkillRecords {
     if (!file) return;
     try {
       const parsed: unknown = JSON.parse(readFileSync(file, "utf8"));
-      if (Array.isArray(parsed)) this.records = parsed as SkillRecord[];
+      if (Array.isArray(parsed)) {
+        this.records = (parsed as SkillRecord[]).map(({ usage, ...r }) =>
+          usage && SKILL_USAGES.includes(usage) ? { ...r, usage } : r,
+        );
+      }
     } catch {
       // none yet
     }
@@ -281,7 +286,7 @@ const USAGE_WORDS: [SkillUsage, RegExp][] = [
   ["memory", /\b(memory|m[ée]moire|remember|souvenirs?|context|contexte|notes?|journal)\b/g],
   [
     "front",
-    /\b(front-?end|ui|ux|interfaces?|design|css|html|react|vue|svelte|tailwind|components?|composants?|animations?|layouts?|typography|accessibility|accessibilit[ée])\b/g,
+    /\b(front-?end|ui|ux|interfaces?|design|css|html|react|vue|svelte|tailwind|components?|composants?|animations?|layouts?|typography|accessibilit\w*)\b/g,
   ],
   [
     "back",

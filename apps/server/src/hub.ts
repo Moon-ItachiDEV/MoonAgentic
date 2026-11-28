@@ -2572,6 +2572,12 @@ export class Hub {
         this.skillRuns.dismiss(message.runId);
         return;
       case "skills.setUsage": {
+        const known = this.allSkills().some(
+          (s) =>
+            s.name.toLowerCase() === message.name.toLowerCase() &&
+            (s.projectId ?? "") === (message.projectId ?? ""),
+        );
+        if (!known) throw new SkillError("Cette skill n'est plus là.");
         const record = this.skillRecords.get(message.name, message.projectId);
         this.skillRecords.set({
           ...(record ?? {

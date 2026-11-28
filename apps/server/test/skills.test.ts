@@ -126,6 +126,7 @@ describe("the installed skills", () => {
     expect(guessUsage("memoire-projet", "Tenir la mémoire du projet")).toBe("memory");
     expect(guessUsage("xlsx", "Tableurs et formules")).toBe("docs");
     expect(guessUsage("home-assistant", "Piloter la maison")).toBe("other");
+    expect(guessUsage("a11y", "Vérifier l'accessibilité")).toBe("front");
     // Chosen in its window, for a skill MoonAgentic did not install too.
     const place = home({
       ".claude/skills/maison/SKILL.md": skillMd("maison", "Piloter la maison"),
@@ -134,6 +135,10 @@ describe("the installed skills", () => {
     records.set({ name: "maison", usage: "server" });
     expect(listSkills(place, records)[0]).toMatchObject({ name: "maison", usage: "server" });
     expect(listSkills(place, records)[0]).not.toHaveProperty("source");
+    // A usage the app does not know, from a skills.json written by hand, is guessed again.
+    const file = path.join(folder(), "skills.json");
+    writeFileSync(file, JSON.stringify([{ name: "maison", usage: "cuisine" }]));
+    expect(listSkills(place, new SkillRecords(file))[0]).toMatchObject({ usage: "other" });
   });
 
   it("leaves out a project's link that leads out of the project", () => {
