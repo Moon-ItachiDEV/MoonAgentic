@@ -380,9 +380,9 @@ export function findSkills(
     ];
     for (const root of roots) skillsUnder(root, budget, user).forEach(add);
     antigravityList(path.join(home, USER_SKILL_LIST), "user", budget).forEach(add);
+    claudePlugins(dir, home, env, budget).forEach(add);
+    antigravityPlugins(home, budget).forEach(add);
   }
-  claudePlugins(dir, home, env, budget).forEach(add);
-  antigravityPlugins(home, budget).forEach(add);
   return [...byName.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
 

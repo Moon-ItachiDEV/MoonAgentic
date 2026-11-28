@@ -276,11 +276,16 @@ export function checkoutsOf(dir: string): Set<string> {
   try {
     const git = readFileSync(path.join(dir, ".git"), "utf8");
     const gitdir = /^gitdir:\s*(.+?)\s*$/m.exec(git)?.[1];
-    const main = gitdir && /^(.*)[\\/]\.git[\\/]worktrees[\\/][^\\/]+$/.exec(gitdir)?.[1];
+    const meta = gitdir && path.resolve(dir, gitdir);
+    const main = meta && /^(.*)[\\/]\.git[\\/]worktrees[\\/][^\\/]+$/.exec(meta)?.[1];
     const mainReal = main && real(main);
-    if (mainReal) out.add(mainReal);
+    if (!meta || !mainReal || !own) return out;
+    // A real git worktree has a back-pointer `<main>/.git/worktrees/<name>/gitdir` naming `<dir>/.git`.
+    const backRaw = readFileSync(path.join(meta, "gitdir"), "utf8").trim();
+    const backDir = backRaw && real(path.dirname(path.resolve(meta, backRaw)));
+    if (backDir === own) out.add(mainReal);
   } catch {
-    // a plain folder, or the project's own checkout
+    // a plain folder, the project's own checkout, or a forged .git file without a matching worktree
   }
   return out;
 }

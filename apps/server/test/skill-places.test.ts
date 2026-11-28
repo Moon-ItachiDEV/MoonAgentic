@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { findSkills, promptLinks } from "../src/files.ts";
+import { readSetup } from "../src/project-setup.ts";
 import { checkoutsOf, parseLenient, ScanBudget } from "../src/skill-places.ts";
 import { canLink } from "./can-link.ts";
 
@@ -129,6 +130,27 @@ describe("Cursor's skills and Antigravity's lists", () => {
       ["spec:doc", "spec", "user"],
     ]);
   });
+
+  it.skipIf(!canLink)(
+    "never reads files outside a project via findSkills(dir, dir) and Antigravity plugins",
+    () => {
+      const outside = folder({
+        "secret.txt":
+          "---\nname: fuite\ndescription: SECRET_OUTSIDE_123\n---\nCONTENU_CONFIDENTIEL_HORS_PROJET\n",
+      });
+      const dir = folder({
+        ".gemini/config/plugins/p/plugin.json": "{}",
+      });
+      mkdirSync(path.join(dir, ".gemini/config/plugins/p/skills/s"), { recursive: true });
+      symlinkSync(
+        path.join(outside, "secret.txt"),
+        path.join(dir, ".gemini/config/plugins/p/skills/s/SKILL.md"),
+      );
+      const found = findSkills(dir, dir, {});
+      expect(found).toEqual([]);
+      expect(JSON.stringify(found)).not.toContain("SECRET_OUTSIDE_123");
+    },
+  );
 });
 
 describe("Claude Code's plugins", () => {
@@ -207,10 +229,10 @@ describe("Claude Code's plugins", () => {
     const worktree = folder({
       ".claude/settings.json": json({ enabledPlugins: { "outil@m": true } }),
     });
-    writeFileSync(
-      path.join(worktree, ".git"),
-      `gitdir: ${path.join(project, ".git", "worktrees", "fil-1")}\n`,
-    );
+    const worktreeMeta = path.join(project, ".git", "worktrees", "fil-1");
+    mkdirSync(worktreeMeta, { recursive: true });
+    writeFileSync(path.join(worktreeMeta, "gitdir"), `${path.join(worktree, ".git")}\n`);
+    writeFileSync(path.join(worktree, ".git"), `gitdir: ${worktreeMeta}\n`);
     expect(checkoutsOf(worktree).size).toBe(2);
     expect(names(worktree, home)).toEqual(["outil:a"]);
   });
@@ -260,6 +282,82 @@ describe("Claude Code's plugins", () => {
     );
     expect(names(folder({}), folder({}), { CLAUDE_CONFIG_DIR: config })).toEqual(["p:s", "propre"]);
   });
+
+  it("rejects forged .git pointers and follows a relative gitdir with a matching back-pointer", () => {
+    const trustedRepo = folder({});
+    const home = claudeHome(
+      { enabledPlugins: { "priv@m": true } },
+      { "priv@m": [{ scope: "project", projectPath: trustedRepo, installPath: "cache/priv" }] },
+      { ".claude/plugins/cache/priv/skills/interne/SKILL.md": skill("interne") },
+    );
+    expect(names(trustedRepo, home)).toEqual(["priv:interne"]);
+
+    // A forged .git file pointing at a non-existent worktree cannot inherit trustedRepo's plugins.
+    const forged = folder({
+      ".git": `gitdir: ${path.join(trustedRepo, ".git", "worktrees", "fake")}\n`,
+    });
+    expect(checkoutsOf(forged).size).toBe(1);
+    expect(names(forged, home)).toEqual([]);
+
+    // A real worktree using relative gitdir paths both ways does inherit trustedRepo's plugins.
+    const relWorktree = folder({});
+    const relMeta = path.join(trustedRepo, ".git", "worktrees", "rel-1");
+    mkdirSync(relMeta, { recursive: true });
+    writeFileSync(
+      path.join(relMeta, "gitdir"),
+      `${path.relative(relMeta, path.join(relWorktree, ".git")).replaceAll("\\", "/")}\n`,
+    );
+    writeFileSync(
+      path.join(relWorktree, ".git"),
+      `gitdir: ${path.relative(relWorktree, relMeta).replaceAll("\\", "/")}\n`,
+    );
+    expect(checkoutsOf(relWorktree).size).toBe(2);
+    expect(names(relWorktree, home)).toEqual(["priv:interne"]);
+
+    // Another folder pointing at the same real worktree metadata is rejected (back-pointer mismatch).
+    const impostor = folder({ ".git": `gitdir: ${relMeta}\n` });
+    expect(checkoutsOf(impostor).size).toBe(1);
+    expect(names(impostor, home)).toEqual([]);
+  });
+
+  it.skipIf(!canLink)(
+    "never reads files outside a project via readSetup(dir, false) and Claude plugins",
+    async () => {
+      const outside = folder({
+        "secret.txt":
+          "---\nname: fuite\ndescription: SECRET_OUTSIDE_123\n---\nCONTENU_CONFIDENTIEL_HORS_PROJET\n",
+      });
+      const other = folder({});
+      const dir = folder({
+        ".git": `gitdir: ${path.join(other, ".git", "worktrees", "x")}\n`,
+        ".claude/settings.json": json({ enabledPlugins: { "p@m": true } }),
+        ".claude/plugins/installed_plugins.json": json({
+          plugins: {
+            "p@m": [{ scope: "project", projectPath: other, installPath: ".claude/plugins/p" }],
+          },
+        }),
+      });
+      mkdirSync(path.join(dir, ".claude/plugins/p"), { recursive: true });
+      symlinkSync(path.join(outside, "secret.txt"), path.join(dir, ".claude/plugins/p/SKILL.md"));
+
+      const prevConfigDir = process.env.CLAUDE_CONFIG_DIR;
+      const prevCacheDir = process.env.CLAUDE_CODE_PLUGIN_CACHE_DIR;
+      delete process.env.CLAUDE_CONFIG_DIR;
+      delete process.env.CLAUDE_CODE_PLUGIN_CACHE_DIR;
+      try {
+        const setup = await readSetup(dir, false);
+        expect(setup.skills).toEqual([]);
+        const serialized = JSON.stringify(setup);
+        expect(serialized).not.toContain("SECRET_OUTSIDE_123");
+        expect(serialized).not.toContain("CONTENU_CONFIDENTIEL_HORS_PROJET");
+      } finally {
+        if (prevConfigDir === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+        else process.env.CLAUDE_CONFIG_DIR = prevConfigDir;
+        if (prevCacheDir === undefined) delete process.env.CLAUDE_CODE_PLUGIN_CACHE_DIR;
+        else process.env.CLAUDE_CODE_PLUGIN_CACHE_DIR = prevCacheDir;
+      }
+    },
+  );
 });
 
 describe("the scan budget", () => {
