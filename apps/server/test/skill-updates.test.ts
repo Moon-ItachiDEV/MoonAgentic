@@ -13,7 +13,9 @@ import { Store } from "../src/store.ts";
 
 const cleanups: (() => void | Promise<void>)[] = [];
 afterEach(async () => {
-  for (const cleanup of cleanups.splice(0)) await cleanup();
+  // Last made, first undone: the server and its database close before their folder goes
+  // (Windows refuses to remove a folder whose database is still open).
+  for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
 function folder(): string {
