@@ -543,9 +543,14 @@ export class Coordinators {
         `${agent.name} ne propose pas de choix de modèle. Dis-le à l'utilisateur sans ouvrir le fil.`,
       );
     }
+    // The exact id, then the name as written, then only what accents tell apart.
+    const lower = asked.toLowerCase();
     const target = fold(asked);
     const found =
       agent.models.find((m) => m.id === asked) ??
+      agent.models.find(
+        (m) => m.id.toLowerCase() === lower || m.name.trim().toLowerCase() === lower,
+      ) ??
       agent.models.find((m) => fold(m.id) === target || fold(m.name.trim()) === target);
     if (!found) {
       throw new Error(
@@ -595,9 +600,11 @@ export class Coordinators {
       }
     }
     if (sameEffort) return { already_open: true, opened };
-    const currentLabel = opened.effort
-      ? `tourne sur l'effort « ${opened.effort} »`
-      : "n'a pas d'effort fixé";
+    const currentLabel = !opened.effort
+      ? "n'a pas d'effort fixé"
+      : opened.effort_applied
+        ? `tourne sur l'effort « ${opened.effort} »`
+        : `est réglé sur l'effort « ${opened.effort} », que son agent n'a pas encore confirmé`;
     return {
       already_open: true,
       opened,
@@ -800,10 +807,9 @@ export class Coordinators {
                   ? {
                       // Never an orchestrator to hand work to: a thread does the work.
                       models: workers(a.models).map((m) => {
+                        // The rule of `needsModelProbe`: what open_thread would verify first.
                         const observed =
-                          !a.modelSettings ||
-                          Object.hasOwn(a.modelSettings, m.id) ||
-                          a.models!.length <= 1;
+                          a.models!.length <= 1 || Object.hasOwn(a.modelSettings ?? {}, m.id);
                         const efforts = observed ? levels(m.id) : undefined;
                         return {
                           id: m.id,
@@ -1096,10 +1102,12 @@ export class Coordinators {
         const model = this.workerModel(agentId, picked);
         const defaultModel = this.host.catalog.defaultModel(agentId);
         // The route's settings come with its agent and model, whether the default was named or omitted.
+        // The model the thread really gets counts too: an orchestrator picked (the
+        // coordinator's own, say) gives way to the agent's default, which may be the route's.
+        const onRoute = (m: string | undefined) =>
+          (route?.model ?? defaultModel) === (m ?? defaultModel);
         const routed =
-          route?.settings &&
-          route.agentId === agentId &&
-          (route.model ?? defaultModel) === (picked ?? defaultModel)
+          route?.settings && route.agentId === agentId && (onRoute(picked) || onRoute(model))
             ? route.settings
             : undefined;
         // Probe unobserved per-model settings on demand so multi-model agents never borrow
@@ -1136,6 +1144,14 @@ export class Coordinators {
         // another model's effort choices.
         const stillUnobserved =
           !!effectiveModel && this.host.catalog.needsModelProbe(agentId, effectiveModel);
+        if (askedEffort && stillUnobserved) {
+          const why = this.host.catalog.probeFailure(agentId, effectiveModel!);
+          throw new Error(
+            `MoonAgentic n'a pas pu vérifier les niveaux d'effort de ${this.speakerOf(agentId, model)}${
+              why ? ` (${why})` : ""
+            }. Dis-le à l'utilisateur sans ouvrir le fil : il peut l'ouvrir sans effort précisé.`,
+          );
+        }
         const agentInfo = this.host.catalog.list().find((a) => a.id === agentId);
         const effortKnown =
           !stillUnobserved &&

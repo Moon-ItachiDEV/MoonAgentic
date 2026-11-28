@@ -3896,26 +3896,33 @@ export class Hub {
       let session = await this.pool.get(threadId)?.catch(() => undefined);
       const choices = session?.model?.choices ?? this.store.getAgentModels(thread.agentId)?.models;
       if (!choices?.some((c) => c.id === model)) throw new Error("Modèle inconnu.");
+      // A session that never listed its settings says nothing about them by listing none.
+      const listed = !!session?.settings.length;
+      let switched = false;
       if (session?.model) {
         if (await this.frozeOnSetting(threadId, session, (s) => s.setModel(model))) {
           session = undefined;
         } else {
-          // A new model can bring other effort levels, for the picker too.
-          this.catalog.learn(thread.agentId, session.model, session.settings, false, true);
+          switched = true;
+          // A new model can bring other effort levels, for the picker too. The values are this
+          // thread's own, carried over the switch: never the new model's defaults.
+          this.catalog.learn(thread.agentId, session.model, session.settings, false);
         }
       }
       const settings = session && settingValues(session.settings);
-      const savedSettings = this.requireThread(threadId).settings;
-      this.updateThread(threadId, {
-        model: session?.model?.current ?? model,
-        ...(session
-          ? settings
-            ? { settings, settingsApplied: true }
-            : { settings: undefined, settingsApplied: undefined }
-          : savedSettings && Object.keys(savedSettings).length > 0
-            ? { settingsApplied: false }
-            : {}),
-      });
+      const saved = this.requireThread(threadId);
+      const patch: Partial<Pick<Thread, "settings" | "settingsApplied">> = session
+        ? settings
+          ? { settings, settingsApplied: true }
+          : switched && listed
+            ? // The agent listed settings, and lists none on the new model: it has none.
+              { settings: undefined, settingsApplied: undefined }
+            : {}
+        : model !== saved.model && saved.settings && Object.keys(saved.settings).length > 0
+          ? // Another model, for the next start: its settings are not confirmed on it yet.
+            { settingsApplied: false }
+          : {};
+      this.updateThread(threadId, { model: session?.model?.current ?? model, ...patch });
     });
   }
 
@@ -3964,11 +3971,15 @@ export class Hub {
       }
       // One change can move others, so a running agent's own values win.
       const confirmed = session && settingValues(session.settings);
-      const settings = confirmed ?? {
-        ...this.requireThread(threadId).settings,
-        [settingId]: value,
-      };
-      this.updateThread(threadId, { settings, settingsApplied: Boolean(confirmed) });
+      const saved = this.requireThread(threadId).settings;
+      const settings = confirmed ?? { ...saved, [settingId]: value };
+      // The flag is what the coordinator is told of the effort: picking again the level the
+      // thread has, or changing another setting of a stopped agent, takes nothing back.
+      const effortMoved = setting.kind === "effort" && saved?.[settingId] !== value;
+      this.updateThread(threadId, {
+        settings,
+        ...(confirmed ? { settingsApplied: true } : effortMoved ? { settingsApplied: false } : {}),
+      });
     });
   }
 

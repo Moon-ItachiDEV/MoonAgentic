@@ -756,8 +756,9 @@ export interface Thread {
   /** The value of each of the agent's other settings, by setting id. */
   settings?: Record<string, string>;
   /**
-   * True once a running session confirmed the thread's current `settings`; false when they
-   * were set before the agent started, changed while offline, or omitted on session resume.
+   * Whether a running session confirmed the reasoning effort in `settings`: false when it was
+   * set before the agent started, changed (or the model changed) while the agent was stopped,
+   * or left out by a resumed session. Changing another setting of a stopped agent leaves it.
    */
   settingsApplied?: boolean;
   /** Hidden when the agent does not report it. */
