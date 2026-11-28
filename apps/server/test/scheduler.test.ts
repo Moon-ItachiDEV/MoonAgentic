@@ -228,7 +228,7 @@ describe("scheduler", () => {
 
 describe("tasks started on each release", () => {
   /** A scheduler whose project's repository has `release.latest` as its latest release. */
-  function onRelease() {
+  function onRelease(customLatest?: (projectId: string) => Promise<ReleaseInfo | null>) {
     const dir = mkdtempSync(path.join(os.tmpdir(), "moonagentic-sched-rel-"));
     const store = new Store(path.join(dir, "state.sqlite"));
     store.addProject({ id: "p", name: "p", path: "/p", createdAt: 1 });
@@ -245,6 +245,7 @@ describe("tasks started on each release", () => {
       running: (id) => running.has(id),
       latestRelease: async (projectId) => {
         asked.push(projectId);
+        if (customLatest) return customLatest(projectId);
         if (release.latest instanceof Error) throw release.latest;
         return release.latest;
       },
@@ -270,7 +271,7 @@ describe("tasks started on each release", () => {
       plan.tick();
       for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0));
     };
-    return { plan, release, started, running, clock, asked, add, look };
+    return { store, plan, release, started, running, clock, asked, add, look };
   }
 
   it("takes note of the release already out, then starts once for each new one", async () => {
@@ -386,5 +387,105 @@ describe("tasks started on each release", () => {
     await look();
     expect(started).toEqual([]);
     expect(plan.list()[0]!.release).toBe("v1");
+  });
+
+  it("keeps watching releases after close() followed by start()", async () => {
+    const { plan, release, started, add, look } = onRelease();
+    plan.start();
+    plan.close();
+    plan.start();
+
+    release.latest = { tag: "v1" };
+    add();
+    await look(0);
+    expect(started).toEqual([]);
+    expect(plan.list()[0]).toMatchObject({ release: "v1", runs: 0 });
+
+    release.latest = { tag: "v2" };
+    await look();
+    expect(started.map((s) => s.release?.tag)).toEqual(["v2"]);
+    expect(plan.list()[0]).toMatchObject({ release: "v2", runs: 1, lastThreadId: "t1" });
+  });
+
+  it("ignores a release lookup started before close() even after start() resumes", async () => {
+    let resolveStale!: (value: ReleaseInfo | null) => void;
+    const stale = new Promise<ReleaseInfo | null>((resolve) => {
+      resolveStale = resolve;
+    });
+    cleanups.push(() => resolveStale(null));
+
+    let calls = 0;
+    const { plan, started, clock, asked, add, look } = onRelease(async () => {
+      calls += 1;
+      if (calls === 1) return { tag: "v1" };
+      if (calls === 2) return stale;
+      return { tag: "v3" };
+    });
+
+    plan.start();
+    const task = add();
+    await look(0);
+    expect(plan.list()[0]).toMatchObject({ id: task.id, release: "v1", runs: 0 });
+
+    // Start a lookup before pausing with close(), then resume with start().
+    clock.now += RELEASE_POLL_MS;
+    plan.tick();
+    expect(asked).toHaveLength(2);
+    plan.close();
+    plan.start();
+
+    // Resolving the pre-close lookup after resume must not apply or trigger a run.
+    resolveStale({ tag: "v2" });
+    for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0));
+    expect(started).toEqual([]);
+    expect(plan.list()[0]).toMatchObject({ id: task.id, release: "v1", runs: 0 });
+
+    // Subsequent polls after resume still run normally.
+    await look();
+    expect(started.map((s) => s.release?.tag)).toEqual(["v3"]);
+    expect(plan.list()[0]).toMatchObject({ id: task.id, release: "v3", runs: 1 });
+  });
+
+  it("does not spin setTimeout(0) while a release lookup is in flight, and re-arms once it settles", async () => {
+    let resolveFirst!: (value: ReleaseInfo | null) => void;
+    const first = new Promise<ReleaseInfo | null>((resolve) => {
+      resolveFirst = resolve;
+    });
+    cleanups.push(() => resolveFirst(null));
+
+    let calls = 0;
+    const { store, plan, started, clock, asked, add } = onRelease(async () => {
+      calls += 1;
+      return calls === 1 ? first : { tag: "v2" };
+    });
+
+    let listCalls = 0;
+    const originalListSchedules = store.listSchedules.bind(store);
+    store.listSchedules = () => {
+      listCalls += 1;
+      return originalListSchedules();
+    };
+
+    plan.start();
+    const task = add();
+    plan.tick();
+    expect(asked).toEqual(["p"]);
+
+    // Make the task due again while the first lookup is still pending.
+    plan.update(task.id, { repeat: "daily", at: clock.now + 3_600_000 });
+    plan.update(task.id, { repeat: "release" });
+
+    listCalls = 0;
+    await new Promise((r) => setTimeout(r, 120));
+    expect(listCalls).toBeLessThan(15);
+    expect(asked).toEqual(["p"]);
+
+    // Once the first lookup settles, arm() re-arms and runs the due lookup automatically.
+    resolveFirst({ tag: "v1" });
+    for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 10));
+
+    expect(asked).toEqual(["p", "p"]);
+    expect(started.map((s) => s.release?.tag)).toEqual(["v2"]);
+    expect(plan.list()[0]).toMatchObject({ id: task.id, release: "v2", runs: 1 });
   });
 });
