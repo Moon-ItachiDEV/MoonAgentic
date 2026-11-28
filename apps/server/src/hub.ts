@@ -2861,6 +2861,8 @@ export class Hub {
     /** The coordinator that opened it. */
     openedBy?: string | undefined;
     taskKey?: string | undefined;
+    /** Its plan from the start, laid down by its coordinator. */
+    plan?: Thread["plan"] | undefined;
     /** Kept in line: the text is given later, once its coordinator has a place free. */
     held?: boolean | undefined;
     /** Started by the server itself, a planned task: waits for a place when all are taken. */
@@ -2921,6 +2923,7 @@ export class Hub {
       ...(taken ? { pr: threadPullRequest(taken) } : {}),
       ...(input.openedBy ? { openedBy: input.openedBy } : {}),
       ...(input.taskKey ? { taskKey: input.taskKey } : {}),
+      ...(input.plan?.entries.length ? { plan: input.plan } : {}),
       ...(input.held && input.text ? { held: input.text } : {}),
       ...(input.parentId ? { parentId: input.parentId } : {}),
       ...(input.role ? { role: input.role } : {}),
@@ -4932,7 +4935,22 @@ export class Hub {
       if (moved) this.store.putItem(threadId, moved);
       // Going back before a hand-off goes back to the agent of that time, on its defaults.
       const handoff = removed.find((i) => i.kind === "handoff");
+      // The agent's plan shown atop the thread was one of the messages gone: the one still
+      // there before it takes its place, or none.
+      const kept = this.store.getThread(threadId)?.plan;
+      const planGone = !!kept?.item && removed.some((i) => i.id === kept.item);
+      const before = planGone
+        ? this.store.listItems(threadId).findLast((i) => i.kind === "plan")
+        : undefined;
       const thread = this.store.updateThread(threadId, {
+        ...(planGone
+          ? {
+              plan:
+                before?.kind === "plan" && before.entries.length
+                  ? { entries: before.entries, from: "agent" as const, item: before.id }
+                  : undefined,
+            }
+          : {}),
         status: "idle",
         usage: undefined,
         error: null,
@@ -6796,14 +6814,23 @@ export class Hub {
         const now = Date.now();
         const entries = mergePlan(
           before?.kind === "plan" ? before.entries : undefined,
-          update.entries.map((e) => ({ content: e.content, status: e.status })),
+          // What the user reads as a step reads as it is written: no character reorders it.
+          update.entries.map((e) => ({ content: plainLabel(e.content), status: e.status })),
           now,
         );
         this.putItem(threadId, { id, kind: "plan", entries, at: before?.at ?? now }, true);
         // The thread's plan follows the agent's own, unless its agent or its coordinator
-        // keeps one with MoonAgentic's tool.
-        const kept = this.store.getThread(threadId)?.plan;
-        if (kept?.from !== "tool" && JSON.stringify(kept?.entries) !== JSON.stringify(entries)) {
+        // keeps one with MoonAgentic's tool and it is not over. A coordinator's own plan stays
+        // in its conversation: its page has no pill to show it in.
+        const current = this.store.getThread(threadId);
+        const kept = current?.plan;
+        const toolHolds =
+          kept?.from === "tool" && kept.entries.some((e) => e.status !== "completed");
+        if (
+          current?.kind !== "coordinator" &&
+          !toolHolds &&
+          JSON.stringify(kept?.entries) !== JSON.stringify(entries)
+        ) {
           this.wrote(() =>
             this.updateThread(threadId, { plan: { entries, from: "agent", item: id } }),
           );
