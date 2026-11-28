@@ -9,11 +9,20 @@ describe("a model's family", () => {
     expect(modelFamily("antigravity", "sonnet-5-5")).toBe("anthropic");
     expect(modelFamily("claude", "fable")).toBe("anthropic");
     expect(modelFamily("codex", "gpt-6-codex")).toBe("openai");
+    expect(modelFamily("codex", "astra", "Astra")).toBe("openai");
+    expect(modelFamily("codex", "sol", "Sol")).toBe("openai");
+    expect(modelFamily("codex", "o3_mini")).toBe("openai");
+    expect(modelFamily("antigravity", "argon", "Argon")).toBe("google");
+    expect(modelFamily("antigravity", "hydrogen", "Hydrogen")).toBe("google");
+    expect(modelFamily("antigravity", "carbon", "Carbon")).toBe("google");
   });
 
-  it("is the agent's maker when it names no model", () => {
+  it("is the agent's maker when it names no model or uses a literal default", () => {
     expect(modelFamily("claude", undefined)).toBe("anthropic");
+    expect(modelFamily("claude", "default", "Default (recommended)")).toBe("anthropic");
     expect(modelFamily("codex", "")).toBe("openai");
+    expect(modelFamily("codex", "default", "Default")).toBe("openai");
+    expect(modelFamily("gemini", undefined)).toBe("google");
   });
 
   it("is only its own for a model of no known maker", () => {

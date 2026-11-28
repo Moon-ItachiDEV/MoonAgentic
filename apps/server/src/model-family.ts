@@ -7,17 +7,18 @@
  */
 export function modelFamily(agentId: string, model: string | undefined, name?: string): string {
   const text = `${model ?? ""} ${name ?? ""}`.toLowerCase();
-  if (/gemini|gemma|neon/.test(text)) return "google";
+  if (/gemini|gemma|\b(?:neon|argon|hydrogen|carbon)\b/.test(text)) return "google";
   if (/claude|opus|sonnet|haiku|fable/.test(text)) return "anthropic";
-  if (/gpt|codex|\bo[1-9]\b/.test(text)) return "openai";
+  if (/gpt|codex|\b(?:astra|sol)\b|(?:^|[^a-z0-9])o[1-9](?:$|[^a-z0-9])/.test(text))
+    return "openai";
   if (/grok/.test(text)) return "xai";
   if (/mistral|codestral|devstral/.test(text)) return "mistral";
   if (/deepseek/.test(text)) return "deepseek";
   if (/qwen/.test(text)) return "qwen";
   const agent = agentId.toLowerCase();
-  if (!model?.trim()) {
-    if (agent.includes("claude")) return "anthropic";
-    if (agent.includes("codex")) return "openai";
-  }
+  // Single-vendor agents belong to their maker even on a literal "default" choice or new codename.
+  if (agent.includes("claude")) return "anthropic";
+  if (agent.includes("codex")) return "openai";
+  if (agent.includes("gemini")) return "google";
   return `${agent}:${(model ?? "").toLowerCase()}`;
 }

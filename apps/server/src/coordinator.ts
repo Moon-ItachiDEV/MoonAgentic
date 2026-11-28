@@ -1056,23 +1056,29 @@ export class Coordinators {
           );
         const settings = effort ? { ...routed, [effort.setting.id]: effort.choice.id } : routed;
         if (checked) {
-          // A thread given no model runs its agent's default one: that is the model compared.
+          // Refresh `checked` after any async wait (e.g. pullRequestToTakeOver) and compare
+          // effective models (explicit or agent default).
+          const liveChecked = this.store.getThread(checked.id) ?? checked;
+          const agents = this.host.catalog.list();
+          const resolved = (agent: string, asked: string | undefined) =>
+            asked ?? this.host.catalog.defaultModel(agent);
           const family = (agent: string, asked: string | undefined) => {
-            const id = asked ?? this.host.catalog.defaultModel(agent);
-            return modelFamily(
-              agent,
-              id,
-              id
-                ? this.host.catalog
-                    .list()
-                    .find((a) => a.id === agent)
-                    ?.models?.find((m) => m.id === id)?.name
-                : undefined,
-            );
+            const id = resolved(agent, asked);
+            const name = id
+              ? agents.find((a) => a.id === agent)?.models?.find((m) => m.id === id)?.name
+              : undefined;
+            return modelFamily(agent, id, name);
           };
-          if (family(agentId, model) === family(checked.agentId, checked.model)) {
+          const sameFamily =
+            family(agentId, model) === family(liveChecked.agentId, liveChecked.model);
+          // On a multi-model agent whose effective default model is still unknown, reusing the
+          // same agent cannot guarantee a different model family: fail closed.
+          const unknownSameAgent =
+            agentId === liveChecked.agentId &&
+            (!resolved(agentId, model) || !resolved(liveChecked.agentId, liveChecked.model));
+          if (sameFamily || unknownSameAgent) {
             throw new Error(
-              `Le fil vérifié tourne sur ${checked.model ?? checked.agentId} : un vérificateur doit être d'une autre famille de modèles (par exemple Claude pour vérifier Gemini, et inversement). Choisis agent et model avec list_agents.`,
+              `Le fil vérifié tourne sur ${liveChecked.model ?? liveChecked.agentId} : un vérificateur doit être d'une autre famille de modèles (par exemple Claude pour vérifier Gemini, et inversement). Choisis agent et model avec list_agents.`,
             );
           }
         }

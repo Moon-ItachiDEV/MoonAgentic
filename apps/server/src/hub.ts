@@ -6890,14 +6890,13 @@ export class Hub {
     folder?: string,
   ): string | undefined {
     const threadId = thread.id;
+    const planning = inPlanMode(
+      this.catalog.settingsFor(thread.agentId, thread.model),
+      thread.settings,
+    );
     // Leaving plan mode is approving its plan: the user put the agent there to read the plan
     // first, so it waits for them even in « Accès complet ».
-    if (
-      request.toolCall.kind === "switch_mode" &&
-      inPlanMode(this.catalog.settingsFor(thread.agentId, thread.model), thread.settings)
-    ) {
-      return undefined;
-    }
+    if (planning && request.toolCall.kind === "switch_mode") return undefined;
     const readOnlyDenied = this.readOnlyDenied(thread, request);
     // MoonAgentic's own tools are already limited by the server: asking the user before each
     // one would make them useless. The server itself asks before a thread outside full access
@@ -6937,8 +6936,16 @@ export class Hub {
         request.toolCall,
         folder ?? thread.workspace?.path ?? this.store.getProject(thread.projectId)?.path,
       );
-    const passes =
-      (thread.permissionMode === "full" && !readOnlyDenied) || autoEdit || own || reads || granted;
+    // While in plan mode, only read-only calls and MoonAgentic's own server-guarded tools pass
+    // automatically: mutating edits, commands and prior thread grants wait for user approval
+    // even in « Accès complet » or « Éditions auto ».
+    const passes = planning
+      ? own || reads
+      : (thread.permissionMode === "full" && !readOnlyDenied) ||
+        autoEdit ||
+        own ||
+        reads ||
+        granted;
     return passes ? allow?.optionId : undefined;
   }
 

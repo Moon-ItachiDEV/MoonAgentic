@@ -350,4 +350,146 @@ describe("plan mode", () => {
     expect(store.getThread(threadId)!.settings).toMatchObject({ mode: "default" });
     expect(inPlanMode(agentSettings(), store.getThread(threadId)!.settings)).toBe(false);
   }, 30_000);
+
+  it("holds mutating execute and edit requests while in plan mode even under full or edits access, while letting read-only calls pass", async () => {
+    const { root, hub, store, projectId, client } = await served();
+    const projectDir = path.join(root, "a");
+    const agent = path.join(root, "mutating-plan-agent.mjs");
+    writeFileSync(
+      agent,
+      `import { createInterface } from "node:readline";
+      import path from "node:path";
+      let currentMode = "default";
+      let pendingPromptId = null;
+      const send = (msg) => console.log(JSON.stringify({ jsonrpc: "2.0", ...msg }));
+      const notify = (update) => send({ method: "session/update", params: { sessionId: "s1", update } });
+      const opts = () => [{
+        id: "mode",
+        name: "Mode",
+        category: "mode",
+        type: "select",
+        currentValue: currentMode,
+        options: [
+          { value: "default", name: "Default" },
+          { value: "plan", name: "Plan Mode" },
+        ],
+      }];
+      createInterface({ input: process.stdin }).on("line", (line) => {
+        if (!line.trim()) return;
+        const msg = JSON.parse(line);
+        if (!msg.method) {
+          if (msg.id === 910 && pendingPromptId !== null) {
+            const promptId = pendingPromptId;
+            pendingPromptId = null;
+            const outcome = msg.result?.outcome ?? { outcome: "cancelled" };
+            notify({
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: outcome.outcome === "selected" ? "ran:" + outcome.optionId : "cancelled" },
+            });
+            send({ id: promptId, result: { stopReason: outcome.outcome === "cancelled" ? "cancelled" : "end_turn" } });
+          }
+          return;
+        }
+        if (msg.method === "initialize") {
+          send({ id: msg.id, result: { protocolVersion: 1, agentCapabilities: {}, agentInfo: { name: "mock-plan-perm", version: "0.1.0" } } });
+        } else if (msg.method === "session/new") {
+          send({ id: msg.id, result: { sessionId: "s1", configOptions: opts() } });
+        } else if (msg.method === "session/set_config_option") {
+          if (msg.params?.configId === "mode") currentMode = msg.params.value;
+          send({ id: msg.id, result: { configOptions: opts() } });
+        } else if (msg.method === "session/cancel") {
+          if (pendingPromptId !== null) {
+            const promptId = pendingPromptId;
+            pendingPromptId = null;
+            send({ id: promptId, result: { stopReason: "cancelled" } });
+          }
+        } else if (msg.method === "session/prompt") {
+          const text = (msg.params?.prompt ?? []).filter((b) => b.type === "text").map((b) => b.text).join(" ");
+          const ask = (toolCall) => {
+            pendingPromptId = msg.id;
+            notify({ sessionUpdate: "tool_call", ...toolCall, status: "pending" });
+            send({
+              id: 910,
+              method: "session/request_permission",
+              params: {
+                sessionId: "s1",
+                toolCall,
+                options: [
+                  { optionId: "allow", name: "Autoriser", kind: "allow_once" },
+                  { optionId: "deny", name: "Refuser", kind: "reject_once" },
+                ],
+              },
+            });
+          };
+          if (text.includes("ASK_EXEC")) {
+            ask({ toolCallId: "exec-1", title: "git push --force", kind: "execute", rawInput: { command: "git push --force" } });
+          } else if (text.includes("ASK_EDIT")) {
+            ask({
+              toolCallId: "edit-1",
+              title: "Edit README.md",
+              kind: "edit",
+              locations: [{ path: path.join(${JSON.stringify(projectDir)}, "README.md") }],
+            });
+          } else if (text.includes("ASK_READ")) {
+            ask({ toolCallId: "read-1", title: "git status", kind: "execute", rawInput: { command: "git status" } });
+          } else {
+            notify({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "ok" } });
+            send({ id: msg.id, result: { stopReason: "end_turn" } });
+          }
+        }
+      });`,
+    );
+    const agentId = hub.addCustomAgent({
+      name: "MutatingPlanAgent",
+      command: process.execPath,
+      args: [agent],
+    });
+
+    // 1. Full access thread in plan mode: mutating execute waits, read-only execute still passes.
+    const fullId = hub.createThread({
+      projectId,
+      agentId,
+      permissionMode: "full",
+      text: "init",
+    });
+    await hub.whenIdle(fullId);
+    await hub.setSetting(fullId, "mode", "plan");
+
+    await hub.handle(client, { type: "thread.send", threadId: fullId, text: "ASK_READ" });
+    await hub.whenIdle(fullId);
+    expect(store.getThread(fullId)!.summary).toBe("ran:allow");
+
+    await hub.handle(client, { type: "thread.send", threadId: fullId, text: "ASK_EXEC" });
+    await soon(() => store.getThread(fullId)!.status).toBe("waiting");
+    const execReq = hub.snapshot().requests.find((r) => r.threadId === fullId)!;
+    expect(execReq).toBeDefined();
+    await hub.handle(client, {
+      type: "permission.respond",
+      threadId: fullId,
+      itemId: execReq.itemId,
+      optionId: "deny",
+    });
+    await hub.whenIdle(fullId);
+
+    // 2. Edits auto-accept thread in plan mode: in-folder edit also waits for user approval.
+    const editsId = hub.createThread({
+      projectId,
+      agentId,
+      permissionMode: "edits",
+      text: "init",
+    });
+    await hub.whenIdle(editsId);
+    await hub.setSetting(editsId, "mode", "plan");
+    await hub.handle(client, { type: "thread.send", threadId: editsId, text: "ASK_EDIT" });
+    await soon(() => store.getThread(editsId)!.status).toBe("waiting");
+    const editReq = hub.snapshot().requests.find((r) => r.threadId === editsId)!;
+    expect(editReq).toBeDefined();
+    await hub.handle(client, {
+      type: "permission.respond",
+      threadId: editsId,
+      itemId: editReq.itemId,
+      optionId: "deny",
+    });
+    await hub.whenIdle(editsId);
+  }, 30_000);
 });

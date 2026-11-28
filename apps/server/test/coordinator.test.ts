@@ -243,6 +243,33 @@ describe("a project's coordinator", () => {
     const verifier = other.result!.opened.id;
     const brief = store.listItems(verifier).find((i) => i.kind === "user");
     expect(brief?.kind === "user" && brief.text).toContain("CONFIRMÉ (le test échoue), RÉFUTÉ");
+
+    // Undiscovered same multi-model agent (unknown defaultModel) must fail closed, not bypass.
+    store.setAgentModels("demo-2", {
+      current: "",
+      models: [
+        { id: "alpha", name: "Alpha" },
+        { id: "beta", name: "Beta" },
+      ],
+    });
+    const d2Analysed = await call("open_thread", {
+      task_key: "audit-d2",
+      title: "Audit D2",
+      brief: "Liste les constats.",
+      kind: "question",
+      agent: "demo-2",
+      model: "alpha",
+    });
+    const d2Unknown = await call("open_thread", {
+      task_key: "verif-d2-unknown",
+      title: "Vérif D2",
+      brief: "src/app.ts:1 bug.",
+      kind: "tests",
+      agent: "demo-2",
+      verifies: d2Analysed.result!.opened.id,
+    });
+    expect(d2Unknown.error).toMatch(/autre famille de modèles/);
+    expect(store.listThreads().some((t) => t.taskKey === "verif-d2-unknown")).toBe(false);
   });
 
   it("stops opening threads past a few for one message", async () => {
