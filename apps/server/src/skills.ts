@@ -726,12 +726,17 @@ export class SkillRuns {
     return [...this.kept.values()].map((r) => ({ ...r }));
   }
 
+  /** The project a kept command belongs to, if any (undefined for user-level runs). */
+  projectIdOf(runId: string): string | undefined {
+    return this.kept.get(runId)?.projectId;
+  }
+
   /** Puts an ended command away; a running one stays. */
   dismiss(runId: string): void {
     const info = this.kept.get(runId);
     if (!info?.ended) return;
-    this.kept.delete(runId);
     this.emit(runId, { dismissed: true });
+    this.kept.delete(runId);
   }
 
   /**

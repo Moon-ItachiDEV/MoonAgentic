@@ -1372,6 +1372,10 @@ export class Hub {
       case "projectBranches":
       case "branchesDeleted":
         return locked(message.projectId) ? null : message;
+      case "skillRun": {
+        const projectId = message.started?.projectId ?? this.skillRuns.projectIdOf(message.runId);
+        return projectId && locked(projectId) ? null : message;
+      }
       default:
         // Whatever names a thread: its timeline, its review, its files, its pull request.
         return "threadId" in message && typeof message.threadId === "string"
@@ -1443,6 +1447,9 @@ export class Hub {
       } else if (message.type.startsWith("schedule.")) {
         projects.push(this.store.getSchedule(message.id)?.projectId);
       }
+    }
+    if ("runId" in message && typeof message.runId === "string") {
+      projects.push(this.skillRuns.projectIdOf(message.runId));
     }
     if (projects.some((p) => this.locks.isLocked(p))) lockedError();
     return false;
@@ -2845,7 +2852,7 @@ export class Hub {
       type: "skills" as const,
       requestId,
       skills: this.allSkills(),
-      runs: this.skillRuns.list(),
+      runs: this.skillRuns.list().filter((r) => !this.locks.isLocked(r.projectId)),
     };
   }
 
