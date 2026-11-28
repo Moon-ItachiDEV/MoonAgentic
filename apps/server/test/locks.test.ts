@@ -326,6 +326,68 @@ describe("a locked project on the wire", () => {
     expect(client.last("searched").hits).toEqual([]);
   });
 
+  it("keeps a conversation hidden once it moved into a project locked afterwards", async () => {
+    const { dir, hub, client, secret, open } = setup();
+    mkdirSync(path.join(dir, "Discussions"));
+    const discussions = hub.createProject("Discussions", path.join(dir, "Discussions"));
+    const moved = hub.createThread({
+      projectId: discussions,
+      agentId: "demo",
+      permissionMode: "full",
+      text: "mot introuvable ailleurs",
+    });
+    await hub.whenIdle(moved);
+    // Another project is locked already: the thread is looked at while still in Discussions.
+    await hub.handle(client, { type: "lock.setPin", requestId: "r1", pin: "123456" });
+    await hub.handle(client, { type: "lock.project", requestId: "r2", projectId: secret });
+    await hub.handle(client, { type: "thread.open", threadId: moved });
+    expect(client.last("items").threadId).toBe(moved);
+
+    await hub.handle(client, { type: "thread.move", threadId: moved, projectId: open });
+    await hub.handle(client, { type: "lock.project", requestId: "r3", projectId: open });
+
+    // What its images are served by.
+    expect(hub.lockedThread(moved)).toBe(true);
+    const before = client.messages.length;
+    await hub.handle(client, { type: "thread.open", threadId: moved });
+    expect(client.messages.slice(before)).toEqual([]);
+    await expect(
+      hub.handle(client, { type: "thread.send", threadId: moved, text: "encore" }),
+    ).rejects.toThrow(/verrouillé/);
+    await hub.handle(client, { type: "search", requestId: "s1", query: "introuvable" });
+    expect(client.last("searched").hits).toEqual([]);
+
+    // Its agent goes on working: nothing of it reaches a window that had it open, neither
+    // its timeline nor what it asks to be allowed.
+    const from = client.messages.length;
+    hub.setPermissionMode(moved, "supervised");
+    hub.send(moved, "/autorisations");
+    await expect
+      .poll(() => hub.snapshot().requests.map((r) => r.threadId), { timeout: 10_000 })
+      .toContain(moved);
+    const news = client.messages.slice(from);
+    expect(news.filter((m) => "threadId" in m && m.threadId === moved)).toEqual([]);
+    expect(news.flatMap((m) => (m.type === "requests" ? m.requests : []))).toEqual([]);
+    const later = new TestClient();
+    hub.connect(later);
+    expect(later.last("snapshot").snapshot.requests).toEqual([]);
+
+    // The code opens it again, like the rest of its project.
+    await hub.handle(client, {
+      type: "lock.unlock",
+      requestId: "r4",
+      projectId: open,
+      pin: "123456",
+    });
+    const opening = client.messages.length;
+    await hub.handle(client, { type: "thread.open", threadId: moved });
+    expect(client.messages.slice(opening)).toContainEqual(
+      expect.objectContaining({ threadId: moved }),
+    );
+    await hub.cancel(moved);
+    await hub.whenIdle(moved);
+  });
+
   it("shows it all again once the code is given, to every window", async () => {
     const { hub, client, secret, thread } = setup();
     const hidden = thread(secret, "bonjour");

@@ -1044,6 +1044,16 @@ export class Store {
     return row && this.readable(`le fil ${row.id}`, () => toThread(row));
   }
 
+  /**
+   * The project the thread is in now. Its column alone is read: /lock asks for it with every
+   * message about a thread, while a project is locked.
+   */
+  projectOfThread(id: string): string | undefined {
+    const row = this.sql(`SELECT project_id FROM threads WHERE id = ?`).get(id) as
+      { project_id: string } | undefined;
+    return row?.project_id;
+  }
+
   addThread(thread: Thread): void {
     this.sql(
       `INSERT INTO threads (id, project_id, title, agent_id, status, permission_mode, model, workspace, extra, error, created_at, updated_at)
