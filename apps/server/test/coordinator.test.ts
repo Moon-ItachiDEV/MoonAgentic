@@ -14,7 +14,12 @@ import {
   WORK_KINDS,
 } from "@moonagentic/protocol";
 import { replyGuide } from "../src/coordinator.ts";
-import { COORDINATOR_PATH, COORDINATOR_TOOLS, THREAD_KINDS } from "../src/coordinator-tools.ts";
+import {
+  COORDINATOR_PATH,
+  COORDINATOR_TOOLS,
+  READ_ONLY_TOOL_NAMES,
+  THREAD_KINDS,
+} from "../src/coordinator-tools.ts";
 import { createHttpServer } from "../src/http.ts";
 import { type Client, Hub } from "../src/hub.ts";
 import { Store } from "../src/store.ts";
@@ -888,6 +893,473 @@ describe("a project's coordinator", () => {
       agentId: "demo",
       model: "rapide",
       settings: { effort: "haut" },
+    });
+  }, 90_000);
+
+  it("probes unobserved per-model effort on demand and handles list_agents, accent-insensitive models, route defaults, and already_open effort notes", async () => {
+    const { hub, store, tokens, post, say, hold } = await coordinated();
+    const client: Client = { send: () => undefined };
+    const dir = mkdtempSync(path.join(os.tmpdir(), "moonagentic-mock-effort-"));
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
+    const script = path.join(dir, "mock-models.mjs");
+    writeFileSync(
+      script,
+      `import readline from "node:readline";
+      let model = "sonnet";
+      let effort = "medium";
+      const opts = () => [
+        {
+          id: "model",
+          name: "Model",
+          category: "model",
+          type: "select",
+          currentValue: model,
+          options: [
+            { value: "sonnet", name: "Sonnet" },
+            { value: "opus", name: "Opus" },
+            { value: "haiku", name: "Haiku" },
+            { value: "nano", name: "Nano" },
+          ],
+        },
+        ...(model === "sonnet"
+          ? [
+              { id: "mode", name: "Mode", category: "mode", type: "select", currentValue: "agent", options: [{ value: "agent", name: "Agent" }] },
+              {
+                id: "effort",
+                name: "Effort",
+                category: "thought_level",
+                type: "select",
+                currentValue: effort,
+                options: [
+                  { value: "low", name: "Low" },
+                  { value: "medium", name: "Medium" },
+                  { value: "high", name: "High" },
+                ],
+              },
+            ]
+          : model === "opus"
+            ? [
+                { id: "mode", name: "Mode", category: "mode", type: "select", currentValue: "agent", options: [{ value: "agent", name: "Agent" }] },
+                {
+                  id: "effort",
+                  name: "Effort",
+                  category: "thought_level",
+                  type: "select",
+                  currentValue: effort,
+                  options: [
+                    { value: "low", name: "Low" },
+                    { value: "medium", name: "Medium" },
+                    { value: "high", name: "High" },
+                    { value: "max", name: "Max" },
+                  ],
+                },
+              ]
+            : model === "haiku"
+              ? [{ id: "mode", name: "Mode", category: "mode", type: "select", currentValue: "agent", options: [{ value: "agent", name: "Agent" }] }]
+              : []),
+      ];
+      const send = (msg) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...msg }) + "\\n");
+      readline.createInterface({ input: process.stdin }).on("line", (line) => {
+        if (!line.trim()) return;
+        const { id, method, params } = JSON.parse(line);
+        if (method === "initialize") {
+          send({ id, result: { protocolVersion: 1, agentCapabilities: {}, agentInfo: { name: "mock-models", version: "1.0.0" } } });
+        } else if (method === "session/new") {
+          send({ id, result: { sessionId: "s1", configOptions: opts() } });
+        } else if (method === "session/set_config_option") {
+          if (params.configId === "model") {
+            model = params.value;
+            effort = model === "opus" ? "high" : "medium";
+          } else if (params.configId === "effort") {
+            effort = params.value;
+          }
+          send({ id, result: { configOptions: opts() } });
+        } else if (method === "session/prompt") {
+          send({
+            method: "session/update",
+            params: {
+              sessionId: params.sessionId,
+              update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "ran:" + model + ":" + effort } },
+            },
+          });
+          send({ id, result: { stopReason: "end_turn" } });
+        }
+      });`,
+    );
+    const multiId = hub.addCustomAgent({
+      name: "Mock Multi",
+      command: process.execPath,
+      args: [script],
+    });
+    // Zero-setting, zero-model custom agent to distinguish `models: []` / `settings: []` from undiscovered.
+    const bareScript = path.join(dir, "mock-bare.mjs");
+    writeFileSync(
+      bareScript,
+      `import readline from "node:readline";
+      const send = (msg) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...msg }) + "\\n");
+      readline.createInterface({ input: process.stdin }).on("line", (line) => {
+        if (!line.trim()) return;
+        const { id, method } = JSON.parse(line);
+        if (method === "initialize") {
+          send({ id, result: { protocolVersion: 1, agentCapabilities: {}, agentInfo: { name: "mock-bare", version: "1.0.0" } } });
+        } else if (method === "session/new") {
+          send({ id, result: { sessionId: "s-bare", configOptions: [] } });
+        }
+      });`,
+    );
+    const bareId = hub.addCustomAgent({
+      name: "Mock Bare",
+      command: process.execPath,
+      args: [bareScript],
+    });
+    await hub.discover(multiId);
+    await hub.discover(bareId);
+
+    await say("/fils");
+    await hold();
+    const call = async (tool: string, args: unknown = {}) =>
+      (await (await post(tokens[0]!, { tool, args })).json()) as {
+        result?: unknown;
+        error?: string;
+      };
+
+    expect(READ_ONLY_TOOL_NAMES.has("list_agents")).toBe(true);
+
+    // list_agents distinguishes observed vs unobserved models, undiscovered vs empty-model agents.
+    const listed = (await call("list_agents")).result as {
+      id: string;
+      models: string | { id: string; efforts?: string | string[] }[];
+    }[];
+    const multi = listed.find((a) => a.id === multiId)!;
+    expect(Array.isArray(multi.models)).toBe(true);
+    const multiModels = multi.models as { id: string; efforts?: string | string[] }[];
+    expect(multiModels.find((m) => m.id === "sonnet")?.efforts).toEqual([
+      "Low",
+      "Medium",
+      "High (UltraMoon)",
+    ]);
+    expect(multiModels.find((m) => m.id === "opus")?.efforts).toBe(
+      "pas encore observés pour ce modèle (vérifiés par open_thread)",
+    );
+    expect(listed.find((a) => a.id === bareId)?.models).toEqual([]);
+    expect(listed.find((a) => a.id === "demo-2")?.models).toBe(
+      "pas encore connus : l'agent doit avoir démarré une fois",
+    );
+
+    // Discovered zero-setting agent says it offers no effort, never "pas encore connus".
+    const bareEffort = await call("open_thread", {
+      task_key: "bare-effort",
+      title: "Bare",
+      brief: "B",
+      agent: bareId,
+      effort: "high",
+    });
+    expect(bareEffort.error).toContain("ne propose pas de niveau d'effort");
+
+    // Unobserved haiku (mode only) and nano (zero settings) are probed on demand and cleanly refused.
+    const beforeCount = store.listThreads().length;
+    const haikuRefused = await call("open_thread", {
+      task_key: "haiku-effort",
+      title: "Haiku",
+      brief: "B",
+      agent: multiId,
+      model: "haiku",
+      effort: "high",
+    });
+    expect(haikuRefused.error).toContain("Haiku ne propose pas de niveau d'effort");
+    const nanoRefused = await call("open_thread", {
+      task_key: "nano-effort",
+      title: "Nano",
+      brief: "B",
+      agent: multiId,
+      model: "nano",
+      effort: "high",
+    });
+    expect(nanoRefused.error).toContain("Nano ne propose pas de niveau d'effort");
+
+    // M1: If probing an unobserved model fails, open_thread refuses instead of borrowing another
+    // model's effort choices.
+    const failingProbeScript = path.join(dir, "mock-fail-probe.mjs");
+    writeFileSync(
+      failingProbeScript,
+      `import readline from "node:readline";
+      const opts = [
+        {
+          id: "model",
+          name: "Model",
+          category: "model",
+          type: "select",
+          currentValue: "sonnet",
+          options: [
+            { value: "sonnet", name: "Sonnet" },
+            { value: "haiku", name: "Haiku" },
+          ],
+        },
+        {
+          id: "effort",
+          name: "Effort",
+          category: "thought_level",
+          type: "select",
+          currentValue: "medium",
+          options: [{ value: "low", name: "Low" }, { value: "high", name: "High" }],
+        },
+      ];
+      const send = (msg) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...msg }) + "\\n");
+      readline.createInterface({ input: process.stdin }).on("line", (line) => {
+        if (!line.trim()) return;
+        const { id, method } = JSON.parse(line);
+        if (method === "initialize") {
+          send({ id, result: { protocolVersion: 1, agentCapabilities: {}, agentInfo: { name: "mock-fail-probe", version: "1.0.0" } } });
+        } else if (method === "session/new") {
+          send({ id, result: { sessionId: "s1", configOptions: opts } });
+        } else if (method === "session/set_config_option") {
+          send({ id, error: { code: -32000, message: "model unavailable" } });
+        }
+      });`,
+    );
+    const failProbeId = hub.addCustomAgent({
+      name: "Mock Fail Probe",
+      command: process.execPath,
+      args: [failingProbeScript],
+    });
+    await hub.discover(failProbeId);
+    const probeFailed = await call("open_thread", {
+      task_key: "probe-failed-haiku",
+      title: "Haiku fail",
+      brief: "B",
+      agent: failProbeId,
+      model: "haiku",
+      effort: "high",
+    });
+    expect(probeFailed.error).toContain("ne sont pas encore connus");
+    expect(store.listThreads()).toHaveLength(beforeCount);
+
+    // Unobserved opus is probed on demand: UltraMoon picks opus's true highest ("max"), not sonnet's "high".
+    const opusRes = await call("open_thread", {
+      task_key: "opus-ultra",
+      title: "Opus Ultra",
+      brief: "B",
+      agent: multiId,
+      model: "opus",
+      effort: "UltraMoon",
+    });
+    expect(opusRes.error).toBeUndefined();
+    const opusId = (opusRes.result as { opened: { id: string; effort?: string } }).opened.id;
+    expect((opusRes.result as { opened: { effort?: string } }).opened.effort).toBe(
+      "Max (UltraMoon)",
+    );
+    await hub.whenIdle(opusId);
+    expect(store.listItems(opusId).find((i) => i.kind === "agent")?.text).toBe("ran:opus:max");
+
+    // Retry with same effort (synonym "max") returns already_open without note; different effort adds a note.
+    const sameRetry = (
+      await call("open_thread", {
+        task_key: "opus-ultra",
+        title: "Opus Ultra",
+        brief: "B",
+        effort: "max",
+      })
+    ).result as { already_open: boolean; note?: string };
+    expect(sameRetry.already_open).toBe(true);
+    expect(sameRetry.note).toBeUndefined();
+    const diffRetry = (
+      await call("open_thread", {
+        task_key: "opus-ultra",
+        title: "Opus Ultra",
+        brief: "B",
+        effort: "low",
+      })
+    ).result as { already_open: boolean; note?: string };
+    expect(diffRetry.already_open).toBe(true);
+    expect(diffRetry.note).toContain("Max (UltraMoon)");
+    expect(diffRetry.note).toContain("« low »");
+
+    // Accent-insensitive model name matching: "Demo precis" resolves to "precis".
+    const noAccent = await call("open_thread", {
+      task_key: "accent-free",
+      title: "Sans accent",
+      brief: "B",
+      agent: "demo",
+      model: "Demo precis",
+      effort: "max",
+    });
+    expect(noAccent.error).toBeUndefined();
+    const noAccentId = (noAccent.result as { opened: { id: string } }).opened.id;
+    expect(store.getThread(noAccentId)).toMatchObject({
+      model: "precis",
+      settings: { effort: "max" },
+    });
+
+    // Route with omitted model preserves its settings when the default model is explicitly named,
+    // and never bleeds them onto a different model.
+    await hub.handle(client, {
+      type: "coordinator.setRoute",
+      kind: "relecture",
+      agentId: multiId,
+      settings: { effort: "low" },
+    });
+    const defaultNamed = await call("open_thread", {
+      task_key: "route-default-named",
+      title: "Route défaut",
+      brief: "B",
+      kind: "relecture",
+      agent: multiId,
+      model: "sonnet",
+    });
+    const defaultNamedId = (defaultNamed.result as { opened: { id: string } }).opened.id;
+    expect(store.getThread(defaultNamedId)!.settings).toMatchObject({ effort: "low" });
+    const otherModel = await call("open_thread", {
+      task_key: "route-other-model",
+      title: "Route autre",
+      brief: "B",
+      kind: "relecture",
+      agent: multiId,
+      model: "opus",
+    });
+    const otherModelId = (otherModel.result as { opened: { id: string } }).opened.id;
+    await hub.whenIdle(otherModelId);
+    expect(store.listItems(otherModelId).find((i) => i.kind === "agent")?.text).toBe(
+      "ran:opus:high",
+    );
+
+    // M5: Live setModel to a zero-setting model ("nano") clears stale settings & settingsApplied.
+    await hub.setModel(otherModelId, "nano");
+    expect(store.getThread(otherModelId)!.settings).toBeUndefined();
+    expect(store.getThread(otherModelId)!.settingsApplied).toBeUndefined();
+  }, 90_000);
+
+  it("tracks effort_applied accurately across start, offline setSetting, config-less session/load, and resolve_thread", async () => {
+    const { hub, store, tokens, post, say, hold } = await coordinated();
+    const client: Client = { send: () => undefined };
+    const dir = mkdtempSync(path.join(os.tmpdir(), "moonagentic-mock-applied-"));
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
+    const script = path.join(dir, "mock-applied.mjs");
+    writeFileSync(
+      script,
+      `import readline from "node:readline";
+      let effort = "medium";
+      const opts = () => [
+        {
+          id: "effort",
+          name: "Effort",
+          category: "thought_level",
+          type: "select",
+          currentValue: effort,
+          options: [
+            { value: "low", name: "Low" },
+            { value: "medium", name: "Medium" },
+            { value: "high", name: "High" },
+          ],
+        },
+      ];
+      const send = (msg) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...msg }) + "\\n");
+      readline.createInterface({ input: process.stdin }).on("line", (line) => {
+        if (!line.trim()) return;
+        const { id, method, params } = JSON.parse(line);
+        if (method === "initialize") {
+          send({
+            id,
+            result: {
+              protocolVersion: 1,
+              agentCapabilities: { loadSession: true },
+              agentInfo: { name: "mock-applied", version: "1.0.0" },
+            },
+          });
+        } else if (method === "session/new") {
+          send({ id, result: { sessionId: "s-applied", configOptions: opts() } });
+        } else if (method === "session/load") {
+          // Omit configOptions on resume to verify MoonAgentic does not falsely claim effort_applied: true.
+          send({ id, result: {} });
+        } else if (method === "session/set_config_option") {
+          if (params.configId === "effort") effort = params.value;
+          send({ id, result: { configOptions: opts() } });
+        } else if (method === "session/prompt") {
+          const text = params.prompt.map((b) => (b.type === "text" ? b.text : "")).join(" ");
+          if (text.includes("CONFIRM_CONFIG")) {
+            effort = "low";
+            send({
+              method: "session/update",
+              params: {
+                sessionId: params.sessionId,
+                update: { sessionUpdate: "config_option_update", configOptions: opts() },
+              },
+            });
+          }
+          send({
+            method: "session/update",
+            params: {
+              sessionId: params.sessionId,
+              update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "ok" } },
+            },
+          });
+          send({ id, result: { stopReason: "end_turn" } });
+          if (text.includes("EXIT_AFTER")) {
+            setTimeout(() => process.exit(0), 60);
+          }
+        }
+      });`,
+    );
+    const agentId = hub.addCustomAgent({
+      name: "Mock Applied",
+      command: process.execPath,
+      args: [script],
+    });
+    await hub.discover(agentId);
+
+    await say("/fils");
+    await hold();
+    const call = async (tool: string, args: unknown = {}) =>
+      (await (await post(tokens[0]!, { tool, args })).json()) as {
+        result?: unknown;
+        error?: string;
+      };
+    type Shown = { id: string; state: string; effort?: string; effort_applied?: boolean };
+    const shownOf = async (id: string) =>
+      ((await call("list_threads")).result as Shown[]).find((t) => t.id === id)!;
+
+    // 1. Fresh thread opens with effort_applied: false, becomes true once session confirms it.
+    const opened = (
+      await call("open_thread", {
+        task_key: "applied-track",
+        title: "Applied",
+        brief: "EXIT_AFTER",
+        agent: agentId,
+        effort: "high",
+      })
+    ).result as { opened: Shown };
+    const tid = opened.opened.id;
+    expect(opened.opened.effort_applied).toBe(false);
+    await hub.whenIdle(tid);
+    expect(await shownOf(tid)).toMatchObject({
+      effort: "High (UltraMoon)",
+      effort_applied: true,
+    });
+
+    // 2. Wait for worker process to exit (simulating idle eviction while sessionId remains stored).
+    await soon(() => hub.liveAgents).toBe(1);
+    expect(store.getSessionId(tid)).toBe("s-applied");
+
+    // 3. Offline setSetting changes effort while no live session exists: effort_applied becomes false.
+    await hub.setSetting(tid, "effort", "low");
+    expect(await shownOf(tid)).toMatchObject({ effort: "Low", effort_applied: false });
+
+    // 4. Resuming via session/load that omits configOptions keeps effort_applied: false.
+    await hub.handle(client, { type: "thread.send", threadId: tid, text: "resume" });
+    await hub.whenIdle(tid);
+    expect(await shownOf(tid)).toMatchObject({ effort: "Low", effort_applied: false });
+
+    // 5. Once the live session emits config_option_update, effort_applied flips back to true.
+    await hub.handle(client, { type: "thread.send", threadId: tid, text: "CONFIRM_CONFIG" });
+    await hub.whenIdle(tid);
+    expect(await shownOf(tid)).toMatchObject({ effort: "Low", effort_applied: true });
+
+    // 6. Resolving the thread clears its sessionId, yet effort_applied stays true.
+    await call("resolve_thread", { thread_id: tid });
+    expect(store.getSessionId(tid)).toBeNull();
+    expect(await shownOf(tid)).toMatchObject({
+      state: "résolu",
+      effort: "Low",
+      effort_applied: true,
     });
   }, 90_000);
 

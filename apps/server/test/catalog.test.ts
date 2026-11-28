@@ -224,4 +224,191 @@ describe("AgentCatalog per-model settings", () => {
     const agent = catalog.list().find((a) => a.id === id);
     expect(agent?.modelSettings?.hydrogen?.map((s) => s.kind)).toEqual(["mode"]);
   });
+
+  it("probes unobserved models on demand, caches empty per-model settings, and deduplicates concurrent probes", async () => {
+    const { dir, catalog } = setupCatalog();
+    const startsFile = path.join(dir, "starts.log");
+    const script = path.join(dir, "mock-three-models.mjs");
+    writeFileSync(
+      script,
+      `import { appendFileSync } from "node:fs";
+      import readline from "node:readline";
+      appendFileSync(${JSON.stringify(startsFile)}, "start\\n");
+      let model = "sonnet";
+      const opts = () => [
+        {
+          id: "model",
+          name: "Model",
+          category: "model",
+          type: "select",
+          currentValue: model,
+          options: [
+            { value: "sonnet", name: "Sonnet" },
+            { value: "opus", name: "Opus" },
+            { value: "haiku", name: "Haiku" },
+          ],
+        },
+        ...(model === "sonnet"
+          ? [{
+              id: "effort",
+              name: "Effort",
+              category: "thought_level",
+              type: "select",
+              currentValue: "medium",
+              options: [
+                { value: "low", name: "Low" },
+                { value: "medium", name: "Medium" },
+                { value: "high", name: "High" },
+              ],
+            }]
+          : model === "opus"
+            ? [{
+                id: "effort",
+                name: "Effort",
+                category: "thought_level",
+                type: "select",
+                currentValue: "high",
+                options: [
+                  { value: "low", name: "Low" },
+                  { value: "medium", name: "Medium" },
+                  { value: "high", name: "High" },
+                  { value: "max", name: "Max" },
+                ],
+              }]
+            : []),
+      ];
+      const send = (msg) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...msg }) + "\\n");
+      readline.createInterface({ input: process.stdin }).on("line", (line) => {
+        if (!line.trim()) return;
+        const { id, method, params } = JSON.parse(line);
+        if (method === "initialize") {
+          send({ id, result: { protocolVersion: 1, agentCapabilities: {}, agentInfo: { name: "mock-three", version: "1.0.0" } } });
+        } else if (method === "session/new") {
+          send({ id, result: { sessionId: "s1", configOptions: opts() } });
+        } else if (method === "session/set_config_option") {
+          if (params.configId === "model") model = params.value;
+          send({ id, result: { configOptions: opts() } });
+        }
+      });`,
+    );
+    const id = catalog.addCustomAgent({
+      name: "Mock Three",
+      command: process.execPath,
+      args: [script],
+    });
+    // Initial discovery learns only the default model (sonnet).
+    await catalog.discover(id);
+    expect(catalog.needsModelProbe(id, "sonnet")).toBe(false);
+    expect(catalog.needsModelProbe(id, "opus")).toBe(true);
+    expect(catalog.needsModelProbe(id, "haiku")).toBe(true);
+
+    // Concurrent probes for opus share a single temporary session.
+    const { readFileSync } = await import("node:fs");
+    const startsBefore = readFileSync(startsFile, "utf8").trim().split("\n").length;
+    await Promise.all([catalog.probeModel(id, "opus"), catalog.probeModel(id, "opus")]);
+    const startsAfterOpus = readFileSync(startsFile, "utf8").trim().split("\n").length;
+    expect(startsAfterOpus - startsBefore).toBe(1);
+    expect(catalog.needsModelProbe(id, "opus")).toBe(false);
+    expect(
+      catalog
+        .settingsFor(id, "opus")
+        .find((s) => s.kind === "effort")
+        ?.choices.map((c) => c.id),
+    ).toEqual(["low", "medium", "high", "max"]);
+    // M2: Opus keeps its own default ("high") instead of borrowing sonnet's ("medium"),
+    // and global fallback settings are not polluted with opus's "max".
+    expect(catalog.settingsFor(id, "opus").find((s) => s.kind === "effort")?.current).toBe("high");
+    expect(
+      catalog
+        .list()
+        .find((a) => a.id === id)
+        ?.settings?.find((s) => s.kind === "effort")
+        ?.choices.map((c) => c.id),
+    ).toEqual(["low", "medium", "high"]);
+    // Default model stays sonnet after probing opus.
+    expect(catalog.defaultModel(id)).toBe("sonnet");
+
+    // Probing haiku (zero config options beyond model) authoritatively caches `[]` without
+    // wiping sonnet/opus effort settings.
+    await catalog.probeModel(id, "haiku");
+    expect(catalog.needsModelProbe(id, "haiku")).toBe(false);
+    expect(catalog.settingsFor(id, "haiku")).toEqual([]);
+    expect(
+      catalog
+        .settingsFor(id, "sonnet")
+        .find((s) => s.kind === "effort")
+        ?.choices.map((c) => c.id),
+    ).toEqual(["low", "medium", "high"]);
+
+    // Subsequent probe on an already-cached model spawns nothing.
+    const startsAfterHaiku = readFileSync(startsFile, "utf8").trim().split("\n").length;
+    await catalog.probeModel(id, "haiku");
+    expect(readFileSync(startsFile, "utf8").trim().split("\n").length).toBe(startsAfterHaiku);
+  });
+
+  it("never emits unhandledRejection when probeModel fails in learn() with an AbortSignal (C1)", async () => {
+    const { dir, store, catalog } = setupCatalog();
+    const script = path.join(dir, "mock-fail-learn.mjs");
+    writeFileSync(
+      script,
+      `import readline from "node:readline";
+      let model = "sonnet";
+      const opts = () => [
+        {
+          id: "model",
+          name: "Model",
+          category: "model",
+          type: "select",
+          currentValue: model,
+          options: [
+            { value: "sonnet", name: "Sonnet" },
+            { value: "opus", name: "Opus" },
+          ],
+        },
+        {
+          id: "effort",
+          name: "Effort",
+          category: "thought_level",
+          type: "select",
+          currentValue: model === "opus" ? "max" : "medium",
+          options: [{ value: "medium", name: "Medium" }, ...(model === "opus" ? [{ value: "max", name: "Max" }] : [])],
+        },
+      ];
+      const send = (msg) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...msg }) + "\\n");
+      readline.createInterface({ input: process.stdin }).on("line", (line) => {
+        if (!line.trim()) return;
+        const { id, method, params } = JSON.parse(line);
+        if (method === "initialize") {
+          send({ id, result: { protocolVersion: 1, agentCapabilities: {}, agentInfo: { name: "mock-fail", version: "1.0.0" } } });
+        } else if (method === "session/new") {
+          send({ id, result: { sessionId: "s1", configOptions: opts() } });
+        } else if (method === "session/set_config_option") {
+          if (params.configId === "model") model = params.value;
+          send({ id, result: { configOptions: opts() } });
+        }
+      });`,
+    );
+    const id = catalog.addCustomAgent({
+      name: "Mock Fail Learn",
+      command: process.execPath,
+      args: [script],
+    });
+    await catalog.discover(id);
+    const rejections: unknown[] = [];
+    const onUnhandled = (reason: unknown) => void rejections.push(reason);
+    process.on("unhandledRejection", onUnhandled);
+    const orig = store.setAgentModels.bind(store);
+    store.setAgentModels = () => {
+      throw new Error("SQLITE_FULL");
+    };
+    try {
+      const ac = new AbortController();
+      await catalog.probeModel(id, "opus", dir, ac.signal);
+      await new Promise((r) => setTimeout(r, 30));
+      expect(rejections).toEqual([]);
+    } finally {
+      store.setAgentModels = orig;
+      process.off("unhandledRejection", onUnhandled);
+    }
+  });
 });

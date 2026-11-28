@@ -110,6 +110,31 @@ describe("web production build chunks", () => {
     expect(html).not.toContain(planner.fileName);
     expect(html).not.toContain(settings.fileName);
 
+    // Secondary modals and panels stay on-demand so the main entry chunk keeps headroom.
+    for (const suffix of [
+      "/components/ReviewPanel.tsx",
+      "/components/LogCard.tsx",
+      "/components/RequestsDialog.tsx",
+      "/components/PullRequests.tsx",
+    ]) {
+      const matched = chunks.filter((c) => c.facadeModuleId?.replace(/\\/g, "/").endsWith(suffix));
+      expect(matched, `expected one dynamic chunk for ${suffix}`).toHaveLength(1);
+      const chunk = matched[0]!;
+      expect(chunk.isEntry).toBe(false);
+      expect(chunk.isDynamicEntry).toBe(true);
+      expect(entry!.imports).not.toContain(chunk.fileName);
+      expect(entry!.dynamicImports).toContain(chunk.fileName);
+      expect(html).not.toContain(chunk.fileName);
+    }
+    // NewProjectDialog shares helpers with lazy Settings/ProjectSettings chunks, so Rolldown
+    // emits it as a shared chunk dynamically imported by entry and never eagerly loaded.
+    const newProject = chunks.find((c) => c.name === "NewProjectDialog");
+    expect(newProject, "expected an on-demand chunk for NewProjectDialog").toBeDefined();
+    expect(newProject!.isEntry).toBe(false);
+    expect(entry!.imports).not.toContain(newProject!.fileName);
+    expect(entry!.dynamicImports).toContain(newProject!.fileName);
+    expect(html).not.toContain(newProject!.fileName);
+
     // The update's card comes on demand with its own styles: the page's stylesheet holds the
     // capsule that announces a version (on every page), not the card.
     const styles = outputs

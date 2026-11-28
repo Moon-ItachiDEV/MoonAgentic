@@ -58,6 +58,7 @@ interface ThreadRow {
 type ThreadExtra = Pick<
   Thread,
   | "settings"
+  | "settingsApplied"
   | "usage"
   | "canCompact"
   | "commands"
@@ -96,6 +97,7 @@ export type ThreadPlace = Pick<
 const extraOf = (thread: ThreadExtra): string | null => {
   const extra: ThreadExtra = {
     ...(thread.settings ? { settings: thread.settings } : {}),
+    ...(thread.settingsApplied !== undefined ? { settingsApplied: thread.settingsApplied } : {}),
     ...(thread.usage ? { usage: thread.usage } : {}),
     ...(thread.canCompact ? { canCompact: true } : {}),
     ...(thread.commands?.length ? { commands: thread.commands } : {}),
@@ -1073,6 +1075,7 @@ export class Store {
         | "model"
         | "workspace"
         | "settings"
+        | "settingsApplied"
         | "usage"
         | "canCompact"
         | "commands"

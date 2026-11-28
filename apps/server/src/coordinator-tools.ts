@@ -265,7 +265,10 @@ export const READONLY_THREAD_TOOLS: CoordinatorTool[] = [
 export const DISCUSSION_TOOLS: CoordinatorTool[] = [PUBLISH_ARTIFACT_TOOL];
 
 /** Read-only MoonAgentic tool names that never mutate project state. */
-export const READ_ONLY_TOOL_NAMES = new Set(PROJECT_READ_TOOLS.map((t) => t.name));
+export const READ_ONLY_TOOL_NAMES = new Set([
+  ...PROJECT_READ_TOOLS.map((t) => t.name),
+  "list_agents",
+]);
 
 export const COORDINATOR_TOOLS: CoordinatorTool[] = [
   ...PROJECT_READ_TOOLS,

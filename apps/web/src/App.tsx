@@ -14,6 +14,7 @@ import { renameKey, sendRename } from "./rename.ts";
 import {
   Fragment,
   lazy,
+  type ReactNode,
   Suspense,
   useEffect,
   useLayoutEffect,
@@ -22,7 +23,6 @@ import {
   useState,
 } from "react";
 import { Composer as PlainComposer } from "./components/Composer.tsx";
-import { LogCard } from "./components/LogCard.tsx";
 import { Presence } from "./components/Presence.tsx";
 import { type Confirmation, ConfirmDialog } from "./components/ConfirmDialog.tsx";
 import { AppUpdateHostOnDemand } from "./components/UpdateBar.tsx";
@@ -30,16 +30,12 @@ import { TopRight, UpdCap } from "./components/UpdateCapsule.tsx";
 import { Home } from "./components/Home.tsx";
 import { LockSheet } from "./components/LockSheet.tsx";
 import { ErrorBoundary } from "./components/ErrorBoundary.tsx";
-import { NewProjectDialog } from "./components/NewProjectDialog.tsx";
 import type { QuickAction } from "./quick-actions.ts";
 import { ProjectRequests, projectRequests } from "./components/ProjectRequests.tsx";
-import { RequestsDialog } from "./components/RequestsDialog.tsx";
-import { ReviewPanel } from "./components/ReviewPanel.tsx";
 import { PairGate } from "./components/PairGate.tsx";
 import { CoordinatorStart, ProjectOverview } from "./components/ProjectPage.tsx";
 import { ProjectIcon } from "./components/ProjectIcon.tsx";
 import type { ProjectSection } from "./components/ProjectSettings.tsx";
-import { PullRequests } from "./components/PullRequests.tsx";
 import { steady, useSame } from "./steady.tsx";
 import { coordinatorOf, listedThreads, waitingCount } from "./project-threads.ts";
 import { Sidebar as PlainSidebar } from "./components/Sidebar.tsx";
@@ -96,6 +92,15 @@ const Artifacts = lazy(() =>
 const SettingsLayer = lazy(() =>
   import("./components/Settings.tsx").then((m) => ({ default: m.SettingsLayer })),
 );
+const RequestsDialog = lazy(() =>
+  import("./components/RequestsDialog.tsx").then((m) => ({ default: m.RequestsDialog })),
+);
+const PullRequests = lazy(() =>
+  import("./components/PullRequests.tsx").then((m) => ({ default: m.PullRequests })),
+);
+const LogCard = lazy(() =>
+  import("./components/LogCard.tsx").then((m) => ({ default: m.LogCard })),
+);
 // Opened now and then too: loaded the first time, then kept for their closing animation.
 const TeamDialog = lazy(() =>
   import("./components/TeamDialog.tsx").then((m) => ({ default: m.TeamDialog })),
@@ -105,6 +110,12 @@ const ReviewDialog = lazy(() =>
 );
 const ScheduleDialog = lazy(() =>
   import("./components/ScheduleDialog.tsx").then((m) => ({ default: m.ScheduleDialog })),
+);
+const NewProjectDialog = lazy(() =>
+  import("./components/NewProjectDialog.tsx").then((m) => ({ default: m.NewProjectDialog })),
+);
+const ReviewPanel = lazy(() =>
+  import("./components/ReviewPanel.tsx").then((m) => ({ default: m.ReviewPanel })),
 );
 
 // While an agent writes, the page is told sixty times a second: the side bar and the
@@ -243,6 +254,9 @@ export function App() {
   /** « Lancer la revue » is loaded the first time it is asked for, then kept for its closing. */
   const reviewOnce = useRef(false);
   if (reviewPr !== null) reviewOnce.current = true;
+  const newProjectOnce = useRef(false);
+  if (creatingProject) newProjectOnce.current = true;
+  const reviewPanelOnce = useRef(false);
 
   // Ctrl K (⌘ K on a Mac) opens the quick search from anywhere, even while typing.
   useEffect(() => {
@@ -733,13 +747,33 @@ export function App() {
       {logAsked &&
         logAsked.key === (t?.id ?? "") &&
         (!lockedIds || logAsked.locked === lockedIds) && (
-          <LogCard
-            thread={t}
-            threads={state.threads}
-            agents={state.agents}
-            asked={logAsked.at}
-            onClose={() => setLogAsked(null)}
-          />
+          <ErrorBoundary
+            resetKey={String(logAsked.at)}
+            fallback={(error, reload) => (
+              <div className="dec" role="alert">
+                <b>Impossible d'afficher le journal.</b>
+                {error.message && <p className="pcw t-err">{error.message}</p>}
+                <div style={{ display: "flex", gap: 8 }}>
+                  <button className="b2 press" type="button" onClick={() => setLogAsked(null)}>
+                    Fermer
+                  </button>
+                  <button className="b2 ink press" type="button" onClick={reload}>
+                    Recharger
+                  </button>
+                </div>
+              </div>
+            )}
+          >
+            <Suspense fallback={null}>
+              <LogCard
+                thread={t}
+                threads={state.threads}
+                agents={state.agents}
+                asked={logAsked.at}
+                onClose={() => setLogAsked(null)}
+              />
+            </Suspense>
+          </ErrorBoundary>
         )}
       {t && !t.archived && (
         <ThreadDecisionCard
@@ -831,6 +865,7 @@ export function App() {
         state.agents.find((a) => a.available)
       )?.id;
   const reviewing = reviewOpen && !!thread?.workspace && !thread.archived;
+  if (reviewing) reviewPanelOnce.current = true;
   const reviewCount = thread ? state.reviews[thread.id]?.files?.length : undefined;
 
   /** The name the page goes by in the mockup's layout rules. */
@@ -1480,17 +1515,25 @@ export function App() {
             </Suspense>
           </ErrorBoundary>
         ) : route.name === "inbox" ? (
-          <RequestsDialog
-            requests={state.requests}
-            threads={state.threads}
-            projects={state.projects}
-            onOpenThread={(id, itemId) => {
-              focusItem(id, itemId);
-              openThread(id);
-            }}
-          />
+          <ErrorBoundary key="inbox">
+            <Suspense fallback={<div className="view" />}>
+              <RequestsDialog
+                requests={state.requests}
+                threads={state.threads}
+                projects={state.projects}
+                onOpenThread={(id, itemId) => {
+                  focusItem(id, itemId);
+                  openThread(id);
+                }}
+              />
+            </Suspense>
+          </ErrorBoundary>
         ) : (
-          <PullRequests threads={state.threads} onOpenThread={openThread} />
+          <ErrorBoundary key="prs">
+            <Suspense fallback={<div className="view" />}>
+              <PullRequests threads={state.threads} onOpenThread={openThread} />
+            </Suspense>
+          </ErrorBoundary>
         )}
         <div className="tfade" />
         {bottom && <div className="bfade" />}
@@ -1692,17 +1735,27 @@ export function App() {
         )}
         <div className="veil" id="veil" onClick={() => setDrawer(false)} />
       </section>
-      {thread?.workspace && !thread.archived && (
-        <ReviewPanel
-          key={thread.id}
+      {thread?.workspace && !thread.archived && reviewPanelOnce.current && (
+        <LazyOverlay
           open={reviewing}
-          thread={thread}
-          review={state.reviews[thread.id]}
+          resetKey={`review:${thread.id}:${reviewing ? 1 : 0}`}
           onClose={() => setReviewOpen(false)}
-        />
+        >
+          <ReviewPanel
+            key={thread.id}
+            open={reviewing}
+            thread={thread}
+            review={state.reviews[thread.id]}
+            onClose={() => setReviewOpen(false)}
+          />
+        </LazyOverlay>
       )}
       {route.name === "project" && routeProject && !routeProject.locked && projectSetupSeen && (
-        <Suspense fallback={null}>
+        <LazyOverlay
+          open={projectSetup}
+          resetKey={`proj:${routeProject.id}:${projectSetup ? 1 : 0}`}
+          onClose={() => setProjectSetup(false)}
+        >
           <ProjectSettings
             key={routeProject.id}
             project={routeProject}
@@ -1727,10 +1780,14 @@ export function App() {
             }}
             onOpenMcp={openMcp}
           />
-        </Suspense>
+        </LazyOverlay>
       )}
       {thread && threadSetupSeen && (
-        <Suspense fallback={null}>
+        <LazyOverlay
+          open={threadSetup}
+          resetKey={`setup:${thread.id}:${threadSetup ? 1 : 0}`}
+          onClose={() => setThreadSetup(false)}
+        >
           <DiscussionSettings
             key={`setup:${thread.id}`}
             thread={thread}
@@ -1744,7 +1801,7 @@ export function App() {
             onClose={() => setThreadSetup(false)}
             onDelete={() => askDeleteThread(thread)}
           />
-        </Suspense>
+        </LazyOverlay>
       )}
       {route.name === "settings" && (
         <ErrorBoundary key="settings" resetKey={route.section}>
@@ -1774,7 +1831,11 @@ export function App() {
         </ErrorBoundary>
       )}
       {teamOnce.current && (
-        <Suspense fallback={null}>
+        <LazyOverlay
+          open={teamTask !== null && !!project}
+          resetKey={`team:${teamTask !== null ? 1 : 0}`}
+          onClose={() => setTeamTask(null)}
+        >
           <TeamDialog
             open={teamTask !== null && !!project}
             project={project}
@@ -1787,10 +1848,14 @@ export function App() {
               navigate({ name: "thread", threadId: id });
             }}
           />
-        </Suspense>
+        </LazyOverlay>
       )}
       {reviewOnce.current && (
-        <Suspense fallback={null}>
+        <LazyOverlay
+          open={reviewPr !== null && !!project}
+          resetKey={`review-pr:${reviewPr !== null ? 1 : 0}`}
+          onClose={() => setReviewPr(null)}
+        >
           <ReviewDialog
             open={reviewPr !== null && !!project}
             project={project}
@@ -1806,10 +1871,14 @@ export function App() {
               navigate({ name: "thread", threadId: id });
             }}
           />
-        </Suspense>
+        </LazyOverlay>
       )}
       {scheduleOnce.current && (
-        <Suspense fallback={null}>
+        <LazyOverlay
+          open={scheduling !== null}
+          resetKey={`schedule:${scheduling !== null ? 1 : 0}`}
+          onClose={() => setScheduling(null)}
+        >
           <ScheduleDialog
             open={scheduling !== null}
             projects={openProjects.filter((p) => !p.archived)}
@@ -1825,17 +1894,25 @@ export function App() {
               go({ name: "planner", view: "planifiees" });
             }}
           />
-        </Suspense>
+        </LazyOverlay>
       )}
-      <NewProjectDialog
-        open={creatingProject}
-        onClose={() => setCreatingProject(false)}
-        onCreated={(id) => {
-          setCreatingProject(false);
-          pickProject(id);
-          go({ name: "project", projectId: id });
-        }}
-      />
+      {newProjectOnce.current && (
+        <LazyOverlay
+          open={creatingProject}
+          resetKey={`new-project:${creatingProject ? 1 : 0}`}
+          onClose={() => setCreatingProject(false)}
+        >
+          <NewProjectDialog
+            open={creatingProject}
+            onClose={() => setCreatingProject(false)}
+            onCreated={(id) => {
+              setCreatingProject(false);
+              pickProject(id);
+              go({ name: "project", projectId: id });
+            }}
+          />
+        </LazyOverlay>
+      )}
       <LockSheet />
       <AppUpdateHostOnDemand />
       <Presence show={!!confirm}>
@@ -2070,5 +2147,52 @@ function HeaderRename({
       />
       <span>{sub}</span>
     </label>
+  );
+}
+
+/** Isolates chunk-load or render failures in lazy sheets/dialogs so the workspace stays usable. */
+function LazyOverlay({
+  open,
+  resetKey,
+  onClose,
+  children,
+}: {
+  open: boolean;
+  resetKey: string;
+  onClose: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <ErrorBoundary
+      resetKey={resetKey}
+      fallback={(error, reload) =>
+        open ? (
+          <>
+            <div className="scrim on" onClick={onClose} aria-hidden />
+            <div
+              className="sheet on"
+              role="alertdialog"
+              aria-modal
+              aria-label="Erreur de chargement"
+            >
+              <div className="gate2">
+                <b>Impossible de charger cet écran.</b>
+                {error.message && <p className="pcw t-err">{error.message}</p>}
+                <div style={{ display: "flex", gap: 8 }}>
+                  <button className="b2 press" type="button" onClick={onClose}>
+                    Fermer
+                  </button>
+                  <button className="b2 ink press" type="button" onClick={reload}>
+                    Recharger
+                  </button>
+                </div>
+              </div>
+            </div>
+          </>
+        ) : null
+      }
+    >
+      <Suspense fallback={null}>{children}</Suspense>
+    </ErrorBoundary>
   );
 }
