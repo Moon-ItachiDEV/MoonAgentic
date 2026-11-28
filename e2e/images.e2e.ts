@@ -19,6 +19,8 @@ let browser: Browser;
 let url: string;
 let dir: string;
 let repo: string;
+/** The thread the images were sent in, opened again on a phone. */
+let threadUrl: string;
 
 /** A real PNG of one colour, or of noise when it has to be heavy. */
 function png(width: number, height: number, rgb: [number, number, number] | "noise"): Buffer {
@@ -211,6 +213,8 @@ describe("images jointes", () => {
 
     await composer(page).fill("Regarde ces deux images");
     await composer(page).press("Enter");
+    await page.waitForURL(/\/t\//);
+    threadUrl = page.url();
     // In the thread, over the text; the composer is empty again.
     await expect.poll(() => sentImages(page).count()).toBe(2);
     await expect
@@ -288,9 +292,7 @@ describe("images jointes", () => {
     const context = await browser.newContext({ viewport: { width: 390, height: 800 } });
     const page = await context.newPage();
     await page.goto(url);
-    // A thread on a branch of its own is a code session: the « Code » tab lists it.
-    await page.getByRole("button", { name: "Code", exact: true }).click();
-    await page.getByRole("menuitem", { name: /^Regarde ces deux images/ }).click();
+    await page.goto(threadUrl);
     await expect.poll(() => sentImages(page).count()).toBe(2);
     await page.getByLabel("Choisir des images").setInputFiles(
       [1, 2, 3, 4, 5, 6, 7, 8].map((n) => ({

@@ -172,7 +172,7 @@ function anotherTabInFront(): Promise<boolean> {
 
 /**
  * Shows a notice unless the user already sees MoonAgentic, in this tab or another: the
- * sidebar and « À traiter » tell them there. Of several tabs in the background, one shows it.
+ * sidebar's pills tell them there. Of several tabs in the background, one shows it.
  */
 async function notify(notice: Notice): Promise<void> {
   // The server sends it through Web Push, which shows it even with the app closed.

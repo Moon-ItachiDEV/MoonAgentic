@@ -126,7 +126,7 @@ describe("web production build chunks", () => {
     // (a few hundred bytes either way) and made their first opening wait for a fetch.
     for (const suffix of [
       "/components/LogCard.tsx",
-      "/components/RequestsDialog.tsx",
+      "/components/ProjectsPage.tsx",
       "/components/PullRequests.tsx",
     ]) {
       const own = chunks.filter((c) => c.facadeModuleId?.replace(/\\/g, "/").endsWith(suffix));

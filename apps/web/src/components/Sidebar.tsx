@@ -5,7 +5,7 @@ import { isDiscussionsProject } from "../default-models.ts";
 import { plannerSignal, plannerSignalText } from "../planner.ts";
 import { prBoard } from "../pr-board.ts";
 import { readPref, writePref } from "../prefs.ts";
-import { pinnedFirst, waitingCount } from "../project-threads.ts";
+import { pinnedFirst, schedulesWaiting, waitingCount } from "../project-threads.ts";
 import { RECENT } from "../recent.ts";
 import { childrenOf as membersOf, conversationsByProject, lineStatus } from "../sidebar-tree.ts";
 import { I } from "../v2/I.tsx";
@@ -25,13 +25,13 @@ export function Sidebar(props: {
   /** The project whose page is shown. */
   activeProjectId: string | undefined;
   /** The page of the menu that is shown. */
-  page: "inbox" | "planner" | "schedules" | "artifacts" | "prs" | undefined;
+  page: "projects" | "planner" | "schedules" | "artifacts" | "prs" | undefined;
   /** The search replaces the menu while it is open (Ctrl K opens it too). */
   searching: boolean;
   onSearching: (on: boolean) => void;
   /** What the search offers besides the conversations. */
   onListActions: () => QuickAction[];
-  onOpenInbox: () => void;
+  onOpenProjects: () => void;
   onOpenPlanner: () => void;
   onOpenSchedules: () => void;
   onOpenArtifacts: () => void;
@@ -67,6 +67,7 @@ export function Sidebar(props: {
   const planSignal = plannerSignal(state.plan, state.threads, state.agents);
   const planCount = planSignal.waiting || planSignal.active;
   const prs = prBoard(state.threads);
+  const scheduled = schedulesWaiting(state.schedules, state.threads);
   const live = state.threads.filter((t) => !t.archived);
   const members = membersOf(live);
   // A team counts once, as its lead.
@@ -178,20 +179,25 @@ export function Sidebar(props: {
       </div>
       <div className="dscroll">
         <nav className="nav" aria-label="Pages">
-          <button
-            className={`ni press${props.page === "inbox" ? " on" : ""}`}
-            aria-current={props.page === "inbox" ? "page" : undefined}
-            onClick={props.onOpenInbox}
-          >
-            <I n="hand" />
-            <span>À traiter</span>
-            <span className="sp" />
-            {state.requests.length > 0 && (
-              <span className="cnt w" aria-label={`${state.requests.length} à traiter`}>
-                {state.requests.length}
-              </span>
-            )}
-          </button>
+          {/* « Projets », and a project made from its « + », seen as the pointer comes. */}
+          <div className="nip">
+            <button
+              className={`ni press${props.page === "projects" ? " on" : ""}`}
+              aria-current={props.page === "projects" ? "page" : undefined}
+              onClick={props.onOpenProjects}
+            >
+              <I n="folder" />
+              <span>Projets</span>
+            </button>
+            <button
+              className="niadd press"
+              aria-label="Nouveau projet"
+              title="Nouveau projet"
+              onClick={props.onNewProject}
+            >
+              <I n="plus" s={18} />
+            </button>
+          </div>
           <button
             className={`ni press${props.page === "planner" ? " on" : ""}`}
             aria-current={props.page === "planner" ? "page" : undefined}
@@ -214,6 +220,12 @@ export function Sidebar(props: {
           >
             <I n="clock" />
             <span>Tâches planifiées</span>
+            <span className="sp" />
+            {scheduled > 0 && (
+              <span className="cnt w" aria-label={`${scheduled} en attente`}>
+                {scheduled}
+              </span>
+            )}
           </button>
           <button
             className={`ni press${props.page === "artifacts" ? " on" : ""}`}
@@ -290,14 +302,6 @@ export function Sidebar(props: {
                   onPick={() => props.onPickProject(p.id)}
                 />
               ))}
-            <button
-              className={`pj press add${codeProjects.length ? " wo" : ""}`}
-              tabIndex={projectsOpen ? undefined : -1}
-              onClick={props.onNewProject}
-            >
-              <I n="plus" />
-              <span className="nm">Nouveau projet</span>
-            </button>
           </div>
         </div>
         {section("pinned", "Épinglés", pinned)}
