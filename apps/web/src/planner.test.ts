@@ -3,6 +3,8 @@ import { describe, expect, it } from "vitest";
 import {
   DAY,
   TIMELINE_REACH,
+  afterLabel,
+  afterNumbers,
   canRun,
   cardSpan,
   cardWork,
@@ -11,6 +13,7 @@ import {
   followedThread,
   isLate,
   linkableThreads,
+  numbersText,
   plannerSignal,
   plannerSignalText,
   timeline,
@@ -294,5 +297,26 @@ describe("plannerSignal", () => {
     const s = plannerSignal(cards, threads, agents);
     expect(s).toEqual({ live: true, waiting: 1, active: 3 });
     expect(plannerSignalText(s)).toBe("1 carte t'attend · un agent travaille · 3 en cours");
+  });
+});
+
+describe("afterLabel", () => {
+  const three = card({ id: "a", number: 3 });
+  const four = card({ id: "b", number: 4 });
+  const cards = [three, four];
+
+  it("names the cards it starts after, the French way", () => {
+    expect(numbersText([3, 4, 5])).toBe("#3, #4 et #5");
+    const sum = card({ id: "s", number: 2, after: ["a", "b", "gone"] });
+    expect(afterNumbers(sum, cards)).toEqual([3, 4]);
+    expect(afterLabel(sum, cards)).toEqual({ text: "Après #3 et #4", tone: "" });
+  });
+
+  it("says in red why it waits, and nothing once started or waiting for nothing", () => {
+    const held = card({ after: ["a"], held: "#3 a échoué : elle attend." });
+    expect(afterLabel(held, cards)).toEqual({ text: "#3 a échoué", tone: "err" });
+    expect(afterLabel(card({ after: ["a"], threadId: "t" }), cards)).toBeUndefined();
+    expect(afterLabel(card({ after: ["gone"] }), cards)).toBeUndefined();
+    expect(afterLabel(card(), cards)).toBeUndefined();
   });
 });

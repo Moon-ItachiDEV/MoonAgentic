@@ -70,6 +70,8 @@ export interface ScheduleAdd {
   at: number;
   /** Planned by Hermes from Discord. */
   by?: "hermes" | undefined;
+  /** The planner card it starts. */
+  cardId?: string | undefined;
 }
 
 export interface SchedulePatch {
@@ -156,6 +158,7 @@ export class Scheduler {
       enabled: true,
       runs: 0,
       ...(input.by ? { by: input.by } : {}),
+      ...(input.cardId ? { cardId: input.cardId } : {}),
       createdAt: now,
     };
     this.put(schedule);

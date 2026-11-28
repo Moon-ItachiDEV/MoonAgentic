@@ -19,6 +19,7 @@ import {
   type HermesNotify,
   type HermesSetupState,
   type HermesStatus,
+  MAX_PLAN_AFTER,
   type Item,
   type PendingQuestion,
   type PendingRequest,
@@ -112,12 +113,19 @@ export interface HermesHost {
     },
   ): PlanTask;
   removePlanCard(id: string): void;
+  /**
+   * Makes the card start by itself, on the agent work of its project goes to, once the cards
+   * `after` names are done; none takes that away.
+   */
+  chainPlanCard(id: string, after: string[]): PlanTask;
+  /** With `cardId`, starts that card at its time. */
   addSchedule(input: {
     projectId: string;
     title?: string;
     text: string;
     at: number;
     repeat: ScheduleRepeat;
+    cardId?: string;
   }): Schedule;
   pendingRequests(): PendingRequest[];
   pendingQuestions(): PendingQuestion[];
@@ -750,12 +758,15 @@ export class Hermes {
       return found[0];
     };
     /** A card of the project, by its number as read_planner gives it: « #12 », « 12 » or 12. */
-    const cardOf = (project: Project) => {
-      const raw = input.card;
+    const cardOf = (project: Project, raw: unknown = input.card) => {
       const asked =
         typeof raw === "number" && Number.isInteger(raw) && raw > 0
           ? String(raw)
-          : need("card", 20);
+          : raw === input.card
+            ? need("card", 20)
+            : typeof raw === "string" && raw.length <= 20
+              ? raw.trim()
+              : "";
       const m = /^#?\s*(\d+)$/.exec(asked);
       const card = m
         ? this.host.planCards().find((c) => c.projectId === project.id && c.number === Number(m[1]))
@@ -769,6 +780,40 @@ export class Hermes {
     };
     /** Only an explicit empty string clears a field; `null` is treated as omitted. */
     const cleared = (key: string) => typeof input[key] === "string" && !input[key].trim();
+    /**
+     * The cards « after » names, as a list (« #3 », 4) or one text (« #3, #4 »): undefined
+     * when not given, empty when given empty, to stop waiting.
+     */
+    const afterOf = (project: Project): PlanTask[] | undefined => {
+      const raw = input.after;
+      if (raw === undefined || raw === null) return undefined;
+      const asked =
+        typeof raw === "string"
+          ? raw.split(/[\s,;]+|\bet\b/).filter(Boolean)
+          : Array.isArray(raw)
+            ? raw
+            : typeof raw === "number"
+              ? [raw]
+              : undefined;
+      if (!asked) throw new Error('« after » : donne les numéros des cartes, comme ["#3", "#4"].');
+      if (asked.length > MAX_PLAN_AFTER) {
+        throw new Error(`« after » : au plus ${MAX_PLAN_AFTER} cartes.`);
+      }
+      return asked.map((a) => cardOf(project, a));
+    };
+    /** What read_planner and the others say of a card that waits for others. */
+    const waiting = (card: PlanTask) => {
+      if (!card.after?.length) return {};
+      const cards = this.host.planCards();
+      const numbers = card.after.flatMap((id) => {
+        const found = cards.find((c) => c.id === id);
+        return found ? [`#${found.number}`] : [];
+      });
+      return {
+        starts_after: numbers,
+        ...(card.held ? { held: card.held } : {}),
+      };
+    };
 
     switch (tool) {
       case "list_projects":
@@ -897,6 +942,7 @@ export class Hermes {
               ...(thread
                 ? { thread_id: thread.id, thread: thread.title, thread_state: stateOf(thread) }
                 : {}),
+              ...waiting(c),
             };
           }),
         };
@@ -909,7 +955,8 @@ export class Hermes {
         const start = str("start", 20);
         const due = str("due", 20);
         const status = columnOf("column");
-        const card = this.host.addPlanCard({
+        const after = afterOf(project);
+        const added = this.host.addPlanCard({
           projectId: project.id,
           title,
           ...(description ? { description } : {}),
@@ -917,6 +964,19 @@ export class Hermes {
           ...(due ? { due: dayOf(due, "due") } : {}),
           ...(status ? { status } : {}),
         });
+        let card = added;
+        if (after?.length) {
+          try {
+            card = this.host.chainPlanCard(
+              added.id,
+              after.map((c) => c.id),
+            );
+          } catch (error) {
+            // Half done is not done: the card that could not wait is not left behind.
+            this.host.removePlanCard(added.id);
+            throw error;
+          }
+        }
         this.record(`Carte ajoutée au Planner · ${title}`, project);
         return {
           added: `#${card.number} ${card.title}`,
@@ -924,6 +984,10 @@ export class Hermes {
           column: COLUMNS[card.status],
           ...(card.start ? { start: dayText(card.start) } : {}),
           ...(card.due ? { due: dayText(card.due) } : {}),
+          ...waiting(card),
+          ...(after?.length && card.threadId
+            ? { started: "maintenant, ses cartes étaient finies" }
+            : {}),
         };
       }
       case "update_plan_card": {
@@ -936,6 +1000,7 @@ export class Hermes {
         const start = str("start", 20);
         const due = str("due", 20);
         const status = columnOf("column");
+        const after = afterOf(project);
         const patch = {
           ...(title ? { title } : {}),
           ...(description ? { description } : cleared("description") ? { description: null } : {}),
@@ -943,14 +1008,24 @@ export class Hermes {
           ...(due ? { due: dayOf(due, "due") } : cleared("due") ? { due: null } : {}),
           ...(status ? { status } : {}),
         };
-        if (!Object.keys(patch).length) {
-          throw new Error("Rien à changer : donne column, title, description, start ou due.");
+        if (!Object.keys(patch).length && !after) {
+          throw new Error(
+            "Rien à changer : donne column, title, description, start, due ou after.",
+          );
         }
-        const next = this.host.updatePlanCard(card.id, patch);
+        let next = Object.keys(patch).length ? this.host.updatePlanCard(card.id, patch) : card;
+        if (after) {
+          next = this.host.chainPlanCard(
+            card.id,
+            after.map((c) => c.id),
+          );
+        }
         this.record(
           status && status !== card.status
             ? `Carte déplacée en ${COLUMNS[next.status]} · ${next.title}`
-            : `Carte modifiée · ${next.title}`,
+            : after?.length
+              ? `Carte lancée après ${after.map((c) => `#${c.number}`).join(", ")} · ${next.title}`
+              : `Carte modifiée · ${next.title}`,
           project,
         );
         return {
@@ -959,6 +1034,10 @@ export class Hermes {
           column: COLUMNS[next.status],
           ...(next.start ? { start: dayText(next.start) } : {}),
           ...(next.due ? { due: dayText(next.due) } : {}),
+          ...waiting(next),
+          ...(after?.length && next.threadId
+            ? { started: "maintenant, ses cartes étaient finies" }
+            : {}),
         };
       }
       case "remove_plan_card": {
@@ -972,12 +1051,21 @@ export class Hermes {
       case "schedule_task": {
         may("plan", "planifier");
         const project = projectOf();
-        const text = need("message", 20_000);
-        const title = str("title", 200);
         const repeat = need("repeat", 20);
         if (!(SCHEDULE_REPEATS as readonly string[]).includes(repeat)) {
           throw new Error(`« repeat » doit être l'un de : ${SCHEDULE_REPEATS.join(", ")}.`);
         }
+        // A card is started once: its thread is then the card's for good.
+        const card = input.card === undefined || input.card === null ? undefined : cardOf(project);
+        if (card) {
+          if (repeat !== "once")
+            throw new Error("Une carte se lance une seule fois : repeat « once ».");
+          if (card.team || card.threadId) {
+            throw new Error(`La carte #${card.number} a déjà son fil : elle ne se lance plus.`);
+          }
+        }
+        const text = card ? (str("message", 20_000) ?? card.title) : need("message", 20_000);
+        const title = str("title", 200) ?? card?.title;
         // A task started on each release has no time: its first look at GitHub comes at once.
         const at = repeat === "release" ? Date.now() : timeOf(need("when", 30), "when");
         const schedule = this.host.addSchedule({
@@ -986,6 +1074,7 @@ export class Hermes {
           text,
           at,
           repeat: repeat as ScheduleRepeat,
+          ...(card ? { cardId: card.id } : {}),
         });
         this.record(`Tâche planifiée · ${schedule.title}`, project);
         return {
@@ -996,6 +1085,7 @@ export class Hermes {
               ? "à chaque nouvelle release du dépôt GitHub du projet"
               : new Date(schedule.nextAt).toISOString(),
           repeat,
+          ...(card ? { starts_card: `#${card.number}` } : {}),
         };
       }
       case "list_requests": {

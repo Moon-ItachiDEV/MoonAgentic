@@ -514,6 +514,103 @@ describe("Hermes · outils", () => {
     expect(h.hub.planner.list()).toHaveLength(4);
   });
 
+  it("lance une carte après d'autres : programmées par carte, la synthèse démarre seule avec leurs résultats", async () => {
+    const h = await withHermes();
+    await h.hub.handle(h.client, { type: "hermes.connect", requestId: "r1" });
+    await h.hub.hermes.settled();
+    const add = async (title: string, more: Record<string, unknown> = {}) =>
+      await h.result("add_plan_card", { project: "Site vitrine", title, ...more });
+    await add("Veille T3 Code · Fable");
+    await add("Veille T3 Code · Neon");
+    // An unknown card is said, and no half-made card stays.
+    const unknown = await add("Synthèse", { after: ["#1", "#9"] });
+    expect(unknown.error).toContain("#9");
+    expect(h.hub.planner.list()).toHaveLength(2);
+    await add("Synthèse de la veille");
+    const set = await h.result("update_plan_card", {
+      project: "Site vitrine",
+      card: "#3",
+      after: "#1 et #2",
+    });
+    expect(set.status).toBe(200);
+    expect(set.result).toMatchObject({ starts_after: ["#1", "#2"] });
+    const synth = h.hub.planner.list().find((c) => c.number === 3)!;
+    // On the agent work of the project goes to, supervised, on its own branch.
+    expect(synth.launch).toMatchObject({
+      agentId: "demo",
+      permissionMode: "supervised",
+      isolated: true,
+    });
+    const read = await h.result("read_planner", { project: "Site vitrine" });
+    expect((read.result as { cards: Record<string, unknown>[] }).cards).toContainEqual(
+      expect.objectContaining({ card: "#3", starts_after: ["#1", "#2"] }),
+    );
+    expect(h.status().log?.map((l) => l.what)).toContain(
+      "Carte lancée après #1, #2 · Synthèse de la veille",
+    );
+
+    // A card starts once: never on a repeating task, nor when it has its thread.
+    const daily = await h.result("schedule_task", {
+      project: "Site vitrine",
+      card: "#1",
+      when: "2030-01-02T06:00",
+      repeat: "daily",
+    });
+    expect(daily.error).toContain("once");
+    for (const card of ["#1", "#2"]) {
+      const planned = await h.result("schedule_task", {
+        project: "Site vitrine",
+        card,
+        when: "2030-01-02T06:00",
+        repeat: "once",
+      });
+      expect(planned.result).toMatchObject({ starts_card: card });
+    }
+    const schedules = h.hub.scheduler.list();
+    expect(schedules.map((s) => s.title).sort()).toEqual([
+      "Veille T3 Code · Fable",
+      "Veille T3 Code · Neon",
+    ]);
+    // Their time comes: each one starts its card, whose thread is then the card's.
+    const threads = schedules.map((s) => h.hub.scheduler.runNow(s.id));
+    const byNumber = (n: number) => h.hub.planner.list().find((c) => c.number === n)!;
+    expect([byNumber(1).threadId, byNumber(2).threadId].sort()).toEqual([...threads].sort());
+    const again = await h.result("schedule_task", {
+      project: "Site vitrine",
+      card: "#1",
+      when: "2030-01-02T06:00",
+      repeat: "once",
+    });
+    expect(again.error).toContain("déjà son fil");
+
+    // Both turns over, the synthesis starts by itself, told what they gave. Supervised,
+    // each asks once on the way: the user says yes.
+    const until = Date.now() + 15_000;
+    while (!byNumber(3).threadId && Date.now() < until) {
+      const { permissions } = (await h.result("list_requests")).result as {
+        permissions: { thread_id: string; request_id: string; options: { option_id: string }[] }[];
+      };
+      for (const asked of permissions) {
+        if (!threads.includes(asked.thread_id)) continue;
+        h.hub.respondToPermission(asked.thread_id, asked.request_id, asked.options[0]!.option_id);
+      }
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    const started = byNumber(3);
+    expect(started.threadId).toBeTruthy();
+    expect(started.after).toBeUndefined();
+    const [first] = h.store.listItems(started.threadId!).filter((i) => i.kind === "user");
+    const told = first?.kind === "user" ? first.text : "";
+    expect(told).toContain("Synthèse de la veille");
+    expect(told).toContain("#1 · Veille T3 Code · Fable");
+    expect(told).toContain("#2 · Veille T3 Code · Neon");
+    expect(told).toContain("Dernière réponse de l'agent :");
+    for (const id of threads) {
+      const last = h.store.listItems(id).findLast((i) => i.kind === "agent");
+      if (last?.kind === "agent") expect(told).toContain(last.text.trim().slice(0, 40));
+    }
+  }, 25_000);
+
   it("lit le Planner d'un projet ou de tous, par colonne, sans rien y changer", async () => {
     const h = await withHermes();
     await h.hub.handle(h.client, { type: "hermes.connect", requestId: "r1" });
