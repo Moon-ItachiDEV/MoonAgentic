@@ -104,10 +104,12 @@ export class Scheduler {
   private started = false;
   /** Closed with the server: a look at GitHub answered afterwards changes nothing. */
   private closed = false;
+  /** Bumped on close(), so a release lookup started before a pause never applies after resume. */
+  private epoch = 0;
   /** A task started whose new state could not be saved: saved on the next try, not started again. */
   private readonly unsaved = new Map<string, { from: number; next: Schedule }>();
   /** Tasks started on each release whose look at GitHub is under way. */
-  private readonly looking = new Set<string>();
+  private readonly looking = new Map<string, Promise<void>>();
   /** The release each task was last started for, in case saving it failed: never twice for one. */
   private readonly startedFor = new Map<string, string>();
 
@@ -130,6 +132,7 @@ export class Scheduler {
    * once, however many of its times were missed.
    */
   start(): void {
+    this.closed = false;
     this.started = true;
     this.tick();
   }
@@ -137,6 +140,8 @@ export class Scheduler {
   close(): void {
     this.started = false;
     this.closed = true;
+    this.epoch++;
+    this.looking.clear();
     clearTimeout(this.timer);
     this.timer = undefined;
   }
@@ -294,11 +299,17 @@ export class Scheduler {
   private lookForRelease(schedule: Schedule, now: number): void {
     if (this.looking.has(schedule.id)) return;
     this.put({ ...schedule, nextAt: now + RELEASE_POLL_MS });
-    this.looking.add(schedule.id);
-    void this.releaseLook(schedule.id).finally(() => this.looking.delete(schedule.id));
+    const epoch = this.epoch;
+    const task = this.releaseLook(schedule.id, epoch).finally(() => {
+      if (this.looking.get(schedule.id) === task) {
+        this.looking.delete(schedule.id);
+        this.arm();
+      }
+    });
+    this.looking.set(schedule.id, task);
   }
 
-  private async releaseLook(id: string): Promise<void> {
+  private async releaseLook(id: string, epoch: number): Promise<void> {
     let latest: ReleaseInfo | null = null;
     let failure: string | undefined;
     try {
@@ -311,8 +322,8 @@ export class Scheduler {
       failure = error instanceof Error ? error.message : String(error);
     }
     try {
-      // Closed, removed, paused or changed while GitHub answered: nothing more to do.
-      const schedule = this.closed ? undefined : this.store.getSchedule(id);
+      // Closed, paused, removed or changed while GitHub answered: nothing more to do.
+      const schedule = this.closed || this.epoch !== epoch ? undefined : this.store.getSchedule(id);
       if (!schedule || !schedule.enabled || schedule.repeat !== "release") return;
       const { lastError: _, ...rest } = schedule;
       if (failure !== undefined) return this.put({ ...rest, lastError: failure });
@@ -368,7 +379,7 @@ export class Scheduler {
     let wait: number;
     try {
       const due = this.list()
-        .filter((s) => s.enabled)
+        .filter((s) => s.enabled && !this.looking.has(s.id))
         .map((s) => s.nextAt);
       if (due.length === 0) return;
       wait = Math.min(Math.max(atLeast, Math.min(...due) - this.now()), HOUR);
