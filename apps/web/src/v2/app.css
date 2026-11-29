@@ -4428,6 +4428,29 @@
 .prn svg:last-child {
   color: var(--faint);
 }
+/* The thread's own pull request: its number on a pill tinted by its state, as GitHub tints it. */
+.prs {
+  --pr: var(--pr-open);
+  height: 28px;
+  padding: 0 11px 0 9px;
+  border-radius: 14px;
+  gap: 6px;
+  background: color-mix(in srgb, var(--pr) 14%, transparent);
+  color: var(--pr);
+  font: 600 14px var(--sans);
+}
+.prs[data-state="draft"] {
+  --pr: var(--pr-draft);
+}
+.prs[data-state="merged"] {
+  --pr: var(--pr-merged);
+}
+.prs[data-state="closed"] {
+  --pr: var(--pr-closed);
+}
+.prs svg:last-child {
+  color: currentColor;
+}
 .prb {
   font-size: 13px;
   color: var(--muted);
@@ -4553,7 +4576,14 @@
   color: var(--fg2);
 }
 .mgl svg {
+  flex: none;
   color: var(--faint);
+}
+.mgl .mono:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .mgk {
   display: flex;
