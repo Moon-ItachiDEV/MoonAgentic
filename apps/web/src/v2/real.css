@@ -902,9 +902,6 @@ a.stp2 {
 .ins.prm .ic.mg {
   color: var(--pc-violet);
 }
-.rq {
-  flex: none;
-}
 .rqa {
   flex-wrap: wrap;
 }

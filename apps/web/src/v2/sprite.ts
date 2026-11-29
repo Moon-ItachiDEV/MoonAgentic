@@ -258,10 +258,6 @@ export const ICONS = {
     "0 0 16 16",
     '<g fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"><rect x="5" y="5" width="8.5" height="8.5" rx="2"/><path d="M10.5 3.2A1.7 1.7 0 0 0 9 2.5H4.2A1.7 1.7 0 0 0 2.5 4.2V9a1.7 1.7 0 0 0 .7 1.4"/></g>',
   ],
-  tcode: [
-    "0 0 16 16",
-    '<path d="M5.5 4.5 2 8l3.5 3.5M10.5 4.5 14 8l-3.5 3.5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>',
-  ],
   ghost: [
     "0 0 24 24",
     '<path fill="currentColor" fill-rule="evenodd" d="M5 10.5a7 7 0 0 1 14 0v8.9q-1.17 1.5-2.33 0t-2.34 0-2.33 0-2.33 0-2.34 0-2.33 0Z M9.5 9.3a1.3 1.3 0 1 0 0 2.6 1.3 1.3 0 0 0 0-2.6Z M14.5 9.3a1.3 1.3 0 1 0 0 2.6 1.3 1.3 0 0 0 0-2.6Z"/>',
@@ -269,6 +265,10 @@ export const ICONS = {
   info: [
     "0 0 24 24",
     '<path d="M12 10.5V17M12 7v.01" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>',
+  ],
+  sort: [
+    "0 0 24 24",
+    '<path d="M7.5 4v16M4 7.5 7.5 4 11 7.5M16.5 20V4M13 16.5l3.5 3.5 3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>',
   ],
 } as const satisfies Record<string, readonly [viewBox: string, body: string]>;
 

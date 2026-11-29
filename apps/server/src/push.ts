@@ -13,7 +13,15 @@ import {
   sign,
   type KeyObject,
 } from "node:crypto";
-import { type Notice, noticesFor, type Thread } from "@moonagentic/protocol";
+import {
+  type Notice,
+  noticesFor,
+  type PlanTask,
+  type Schedule,
+  type Thread,
+  type Work,
+  workNoticesFor,
+} from "@moonagentic/protocol";
 import type { PushSubscriptionRow } from "./store.ts";
 
 /** Where push subscriptions and the server's own keys are kept. */
@@ -181,6 +189,8 @@ export interface PushMessage {
   body: string;
   tag: string;
   threadId: string;
+  /** Where a touch leads when there is no thread to open. */
+  path?: string;
 }
 
 export type PushSend = (url: string, init: RequestInit) => Promise<{ status: number }>;
@@ -198,6 +208,9 @@ export class Push {
   private keys: VapidKeys | undefined;
   /** Each thread as last seen, to tell what changed. */
   private readonly seen = new Map<string, Thread>();
+  /** The planner's cards and the planned tasks as last seen, for the work started alone. */
+  private readonly cards = new Map<string, PlanTask>();
+  private readonly schedules = new Map<string, Schedule>();
 
   constructor(
     storage: PushStorage,
@@ -284,22 +297,69 @@ export class Push {
   threadChanged(thread: Thread): void {
     const was = this.seen.get(thread.id);
     this.seen.set(thread.id, thread);
-    if (!was || this.quiet(thread.projectId)) return;
-    // Sent from wherever a thread changes: a notice that fails is said, and nothing else.
-    for (const notice of noticesFor([was], [thread])) {
-      this.deliver(notice, thread.projectId).catch((error: unknown) =>
-        console.error("Notifications :", error instanceof Error ? error.message : error),
-      );
-    }
+    if (!was) return;
+    for (const notice of noticesFor([was], [thread])) this.tell(notice, thread.projectId);
+    this.work({ threads: [was], plan: [], schedules: [] }, { threads: [thread] });
   }
 
   threadRemoved(threadId: string): void {
     this.seen.delete(threadId);
   }
 
-  /** Remembers the threads as they are, so only what changes from now on is sent. */
-  know(threads: Thread[]): void {
+  /** Called with each card of the planner as it changes. */
+  cardChanged(card: PlanTask): void {
+    const was = this.cards.get(card.id);
+    this.cards.set(card.id, card);
+    if (was) this.work({ threads: [], plan: [was], schedules: [] }, {});
+  }
+
+  cardRemoved(id: string): void {
+    this.cards.delete(id);
+  }
+
+  /** Called with each planned task as it changes. */
+  scheduleChanged(schedule: Schedule): void {
+    const was = this.schedules.get(schedule.id);
+    this.schedules.set(schedule.id, schedule);
+    if (was) this.work({ threads: [], plan: [], schedules: [was] }, {});
+  }
+
+  scheduleRemoved(id: string): void {
+    this.schedules.delete(id);
+  }
+
+  /** A project removed takes its cards and planned tasks with it. */
+  projectRemoved(projectId: string): void {
+    for (const [id, card] of this.cards) if (card.projectId === projectId) this.cards.delete(id);
+    for (const [id, s] of this.schedules) if (s.projectId === projectId) this.schedules.delete(id);
+  }
+
+  /** Remembers how things are, so only what changes from now on is sent. */
+  know(threads: Thread[], plan: PlanTask[] = [], schedules: Schedule[] = []): void {
     for (const thread of threads) this.seen.set(thread.id, thread);
+    for (const card of plan) this.cards.set(card.id, card);
+    for (const schedule of schedules) this.schedules.set(schedule.id, schedule);
+  }
+
+  /**
+   * Sends what the work started without the user owes, for what changed in `before`: the
+   * rest of the cards and tasks, as now seen, only name things.
+   */
+  private work(before: Work, changed: { threads?: Thread[] }): void {
+    const after: Work = {
+      threads: changed.threads ?? [],
+      plan: [...this.cards.values()],
+      schedules: [...this.schedules.values()],
+    };
+    for (const notice of workNoticesFor(before, after)) this.tell(notice, notice.projectId);
+  }
+
+  /** Sent from wherever things change: a notice that fails is said, and nothing else. */
+  private tell(notice: Notice, projectId: string): void {
+    if (this.quiet(projectId)) return;
+    this.deliver(notice, projectId).catch((error: unknown) =>
+      console.error("Notifications :", error instanceof Error ? error.message : error),
+    );
   }
 
   /** Sends one notice to every browser that asked, but those quiet about its project. */
@@ -312,6 +372,7 @@ export class Push {
       body: notice.body.length > MAX_BODY ? `${notice.body.slice(0, MAX_BODY - 1)}…` : notice.body,
       tag: notice.tag,
       threadId: notice.threadId,
+      ...(notice.path ? { path: notice.path } : {}),
     };
     const payload = Buffer.from(JSON.stringify(message));
     await Promise.all(

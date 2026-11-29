@@ -2,6 +2,7 @@
 // so it is easy to test.
 import {
   prReady,
+  type Schedule,
   THREAD_GROUPS,
   threadGroup,
   type Thread,
@@ -46,9 +47,32 @@ export function membersByLead(threads: Thread[]): Map<string, Thread[]> {
   return members;
 }
 
-/** How many of the project's conversations wait on the user. */
+/**
+ * How many of the project's conversations wait on the user, its coordinator's own included
+ * when it asks something: the project's line is where the user learns it.
+ */
 export const waitingCount = (threads: Thread[], projectId: string): number =>
-  groupThreads(threads, projectId).find((g) => g.group === "waiting")?.threads.length ?? 0;
+  (groupThreads(threads, projectId).find((g) => g.group === "waiting")?.threads.length ?? 0) +
+  threads.filter(
+    (t) =>
+      t.projectId === projectId &&
+      t.kind === "coordinator" &&
+      !t.archived &&
+      t.status === "waiting",
+  ).length;
+
+/**
+ * How many planned tasks wait on the user: the thread of their last run asks something or
+ * failed (itself or a member of its team), or their last time did not start.
+ */
+export function schedulesWaiting(schedules: Schedule[], threads: Thread[]): number {
+  const members = membersByLead(threads);
+  return schedules.filter((s) => {
+    if (s.lastError) return true;
+    const last = s.lastThreadId ? threads.find((t) => t.id === s.lastThreadId) : undefined;
+    return !!last && !last.archived && threadGroup(last, members.get(last.id)) === "waiting";
+  }).length;
+}
 
 /**
  * The line under a thread's title: why it waits on the user when it does (itself, or a

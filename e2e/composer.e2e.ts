@@ -256,7 +256,7 @@ describe("composer", () => {
     await page.close();
   });
 
-  it("shows each agent's state, adds an agent, and answers a request from À traiter", async () => {
+  it("shows each agent's state, adds an agent, and answers a request in its thread", async () => {
     const page = await browser.newPage({ viewport: { width: 1280, height: 820 } });
     await page.goto(url);
     await menu(page).getByRole("button", { name: "Réglages" }).click();
@@ -293,26 +293,25 @@ describe("composer", () => {
     await expect.poll(() => mineRow.count()).toBe(0);
     await page.getByRole("button", { name: "Fermer les réglages" }).click();
 
-    // A supervised turn waits for the user, who answers from À traiter.
+    // A supervised turn waits for the user: its line in the sidebar says so, and the card
+    // above the thread's composer answers it.
     await pickAgent(page);
     await supervised(page);
     await composer(page).fill("Corrige la réponse");
     await composer(page).press("Enter");
-    const inbox = pages(page).getByRole("button", { name: /^À traiter/ });
+    const line = menu(page)
+      .getByRole("button", { name: /^Corrige la réponse/ })
+      .first();
     // The agent starts its process before it asks: long on a machine that runs every file of
     // these checks at once.
-    await expect.poll(() => inbox.textContent(), { timeout: 30_000 }).toContain("1");
-    await inbox.click();
-    const requests = page.getByRole("region", { name: "À traiter" });
-    await requests.getByText("Modifier src/app.ts").waitFor();
-    await shot(page, "c8-a-traiter");
-    await requests.getByRole("button", { name: "Autoriser cette fois" }).click();
-    await requests.getByText("Rien ne t'attend").waitFor();
-    await menu(page)
-      .getByRole("button", { name: /^Corrige la réponse/ })
-      .first()
-      .click();
+    await line.getByRole("img", { name: "Attend ta réponse" }).waitFor({ timeout: 30_000 });
+    await line.click();
+    const decision = page.locator(".dc");
+    await decision.getByText("Modifier src/app.ts").waitFor();
+    await shot(page, "c8-demande-dans-le-fil");
+    await decision.getByRole("button", { name: "Autoriser cette fois" }).click();
     await page.getByText("C'est fait, la réponse vaut 42.").last().waitFor();
+    expect(await line.getByRole("img", { name: "Attend ta réponse" }).count()).toBe(0);
     await page.close();
   });
 
@@ -664,7 +663,7 @@ describe("composer", () => {
       .getByRole("alertdialog", { name: "Retirer ce projet ?" })
       .getByRole("button", { name: "Retirer" })
       .click();
-    // With no project left, the section only offers to make one.
+    // With no project left, the menu still offers to make one.
     await expect.poll(() => side.getByRole("button", { name: /^projet/ }).count()).toBe(0);
     await side.getByRole("button", { name: "Nouveau projet" }).waitFor();
     await page.waitForURL((u) => u.pathname === "/");
@@ -895,18 +894,20 @@ describe("composer", () => {
     if (shots) await page.waitForTimeout(300);
     await shot(page, "p1-page-projet");
 
-    // Once answered, the thread is at rest, under what its agent really said last.
-    await pages(page)
-      .getByRole("button", { name: /^À traiter/ })
-      .click();
-    const requests = page.getByRole("region", { name: "À traiter" });
-    // Both threads opened here ask the same thing.
-    const allow = requests.getByRole("button", { name: "Autoriser cette fois" });
-    await expect.poll(() => allow.count()).toBe(2);
-    await allow.first().click();
-    await expect.poll(() => allow.count()).toBe(1);
-    await allow.first().click();
-    await requests.getByText("Rien ne t'attend").waitFor();
+    // Both threads opened here ask the same thing: the project's line says so.
+    await inSidebar.locator(".cnt").waitFor();
+    // Answered from the card above a thread's composer, which then offers the project's next
+    // request; once both are, each thread is at rest, under what its agent really said last.
+    await beside.getByRole("button", { name: /Dis bonjour/ }).click();
+    const decision = page.locator(".dc");
+    const yes = decision.getByRole("button", { name: "Autoriser cette fois" });
+    await yes.click();
+    await decision.filter({ hasText: "Dis au revoir" }).waitFor();
+    await yes.click();
+    await expect.poll(() => decision.count()).toBe(0);
+    // Back to the project's list of threads, then to another page meanwhile.
+    await page.getByRole("button", { name: "Fils de discussion", exact: true }).click();
+    await pages(page).getByRole("button", { name: "Pull requests" }).click();
     // Back on the project, its page is as it was left: on its overview.
     await inSidebar.click();
     await page.getByRole("tablist", { name: "Vue d'ensemble" }).waitFor();

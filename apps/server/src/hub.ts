@@ -852,7 +852,7 @@ export class Hub {
       // A locked project's thread titles stay on this computer.
       quiet: (projectId) => this.locks.isLocked(projectId),
     });
-    this.push.know(store.listThreads());
+    this.push.know(store.listThreads(), store.listPlanTasks(), store.listSchedules());
     this.hermes = new Hermes(
       {
         getSetting: (key, fallback) => store.getSetting(key, fallback),
@@ -1096,6 +1096,9 @@ export class Hub {
       openIssue: (threadId, input, signal) => this.openIssueForAgent(threadId, input, signal),
     });
     store.recoverAfterRestart();
+    // The turns the stop cut short are errors now, said by no broadcast: seen as at work, the
+    // next change of their thread would tell the phone of an error at each restart.
+    this.push.know(store.listThreads());
     // Messages the index does not have yet: all of them, the first time after an update.
     this.indexSearchSoon();
     this.teams.recover();
@@ -7452,7 +7455,7 @@ export class Hub {
 
   /**
    * Asks the user once before a supervised coordinator launches a saved full-access team.
-   * Reuses the same permission card and « À traiter » queue as agent permissions.
+   * Reuses the same permission card and list of requests as agent permissions.
    */
   private confirmTeamPermission(
     coordinatorId: string,
@@ -7817,7 +7820,7 @@ export class Hub {
   /**
    * Asks the user before a thread outside full access writes the project's shared memory:
    * every later session of the project starts with what is written there. Same card and
-   * « À traiter » queue as an agent's own requests.
+   * list of requests as an agent's own.
    */
   private confirmMemoryWrite(
     threadId: string,
@@ -7845,7 +7848,7 @@ export class Hub {
 
   /**
    * Asks the user to allow what one of MoonAgentic's own tools is about to do, with the same
-   * card and « À traiter » queue as an agent's own requests. False when refused or cancelled.
+   * card and list of requests as an agent's own. False when refused or cancelled.
    */
   private confirmWithUser(threadId: string, title: string, signal?: AbortSignal): Promise<boolean> {
     if (signal?.aborted) return Promise.resolve(false);
@@ -8127,6 +8130,16 @@ export class Hub {
       this.push.threadChanged(message.thread);
       this.hermes.threadChanged(message.thread);
       this.threadClock.threadChanged(message.thread);
+    } else if (message.type === "planTask") {
+      this.push.cardChanged(message.task);
+    } else if (message.type === "planTaskRemoved") {
+      this.push.cardRemoved(message.id);
+    } else if (message.type === "schedule") {
+      this.push.scheduleChanged(message.schedule);
+    } else if (message.type === "scheduleRemoved") {
+      this.push.scheduleRemoved(message.id);
+    } else if (message.type === "projectRemoved") {
+      this.push.projectRemoved(message.projectId);
     } else if (message.type === "threadRemoved") {
       this.push.threadRemoved(message.threadId);
       this.hermes.threadRemoved(message.threadId);

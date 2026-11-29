@@ -73,20 +73,15 @@ async function newThread(name: string) {
   return { page, composer };
 }
 
-/** Says yes to what the agent asks, from « À traiter ». */
+/** Says yes to what the agent asks, from the card above the thread's composer. */
 async function allow(page: Page) {
-  const inbox = page.getByRole("button", { name: /À traiter/ }).first();
-  await expect.poll(() => inbox.textContent(), { timeout: 15_000 }).toContain("1");
-  await inbox.click();
-  const requests = page.getByRole("region", { name: "À traiter" });
-  const row = requests.locator(".rq").first();
-  const answered = await row.elementHandle();
-  await row.getByRole("button", { name: "Autoriser cette fois" }).click();
-  // That request goes. The list may not stay empty: the message in line starts a turn of
-  // its own at once, and the demo agent asks again.
+  const yes = page.locator(".dc").getByRole("button", { name: "Autoriser cette fois" });
+  await yes.waitFor({ timeout: 15_000 });
+  const answered = await yes.elementHandle();
+  await yes.click();
+  // That request goes. Another card may come at once: the message in line starts a turn of
+  // its own, and the demo agent asks again.
   await answered!.waitForElementState("hidden");
-  // « À traiter » is a page: back to the thread.
-  await page.goBack();
 }
 
 describe("message queue", () => {

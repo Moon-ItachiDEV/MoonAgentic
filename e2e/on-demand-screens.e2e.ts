@@ -1,4 +1,4 @@
-// The screens one tap away from the page: « Nouveau projet », « Modifications », « À traiter »,
+// The screens one tap away from the page: « Nouveau projet », « Modifications », « Projets »,
 // « Pull requests », « /log ». Once the page is drawn they open without asking the server for a
 // file: a screen fetched at the tap answers a third of a second late (React holds back what a
 // `Suspense` reveals), a blank body under its title for the two lists. The two heaviest are
@@ -136,7 +136,7 @@ describe("the screens one tap away, once the page is drawn", () => {
     await page.context().close();
   });
 
-  it("« À traiter », « Pull requests » and « /log » show with no file left to fetch", async () => {
+  it("« Projets », « Pull requests » and « /log » show with no file left to fetch", async () => {
     const context = await browser.newContext({ viewport: { width: 1280, height: 820 } });
     const page = await context.newPage();
     await page.goto(url);
@@ -147,8 +147,8 @@ describe("the screens one tap away, once the page is drawn", () => {
     await composer.press("Enter");
     await page.getByRole("region", { name: "Journal" }).waitFor();
     const pages = page.getByRole("navigation", { name: "Pages" });
-    await pages.getByRole("button", { name: /^À traiter/ }).click();
-    await page.getByRole("region", { name: "À traiter" }).waitFor();
+    await pages.getByRole("button", { name: "Projets", exact: true }).click();
+    await page.getByRole("region", { name: "Projets" }).waitFor();
     await pages.getByRole("button", { name: /^Pull requests/ }).click();
     await page.getByRole("tablist", { name: "Pull requests" }).waitFor();
     await context.close();
