@@ -248,13 +248,32 @@ describe("the project's menu", () => {
     // Opened and left in the same moment, before the frame where it starts to rise: a slow
     // machine gives that moment to whoever presses Escape at once.
     const before = await plus.evaluate(async (button) => {
-      (button as HTMLButtonElement).click();
-      // React draws it in a task of its own; the frame where it rises comes later.
-      await new Promise((resolve) => setTimeout(resolve, 0));
-      const drawn = document.querySelector('.sheet[aria-label="Nouveau projet"]');
-      const risen = drawn?.classList.contains("on") ?? false;
-      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-      return { drawn: drawn !== null, risen };
+      // The frame where it rises is held back until Escape is pressed: left to the browser, it
+      // sometimes came before the task below, and the sheet had risen already.
+      const held = new Map<number, FrameRequestCallback>();
+      const request = window.requestAnimationFrame;
+      const cancel = window.cancelAnimationFrame;
+      let last = 0;
+      window.requestAnimationFrame = (callback) => {
+        held.set(--last, callback);
+        return last;
+      };
+      window.cancelAnimationFrame = (id) => {
+        if (!held.delete(id)) cancel.call(window, id);
+      };
+      try {
+        (button as HTMLButtonElement).click();
+        // React draws it in a task of its own.
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        const drawn = document.querySelector('.sheet[aria-label="Nouveau projet"]');
+        const risen = drawn?.classList.contains("on") ?? false;
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+        return { drawn: drawn !== null, risen };
+      } finally {
+        window.requestAnimationFrame = request;
+        window.cancelAnimationFrame = cancel;
+        for (const callback of held.values()) request.call(window, callback);
+      }
     });
     expect(before).toEqual({ drawn: true, risen: false });
     await expect
