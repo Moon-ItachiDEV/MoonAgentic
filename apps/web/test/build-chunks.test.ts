@@ -30,7 +30,7 @@ type BuiltOutput = {
 };
 
 describe("web production build chunks", () => {
-  it("splits Planner and Settings into on-demand chunks with no chunk over 500 kB", async () => {
+  it("splits Settings into an on-demand chunk with no chunk over 500 kB", async () => {
     // The 500 kB warning must be fixed by splitting code, not silenced by raising the limit.
     const config = typeof webConfig === "function" ? null : webConfig;
     expect(config?.build?.chunkSizeWarningLimit).toBeUndefined();
@@ -75,30 +75,21 @@ describe("web production build chunks", () => {
     const entry = chunks.find((c) => c.isEntry);
     expect(entry, "main entry chunk should exist").toBeDefined();
 
-    const plannerChunks = chunks.filter((c) =>
-      c.facadeModuleId?.replace(/\\/g, "/").endsWith("/components/Planner.tsx"),
-    );
     const settingsChunks = chunks.filter((c) =>
       c.facadeModuleId?.replace(/\\/g, "/").endsWith("/components/Settings.tsx"),
     );
 
-    expect(plannerChunks).toHaveLength(1);
     expect(settingsChunks).toHaveLength(1);
 
-    const planner = plannerChunks[0]!;
     const settings = settingsChunks[0]!;
 
-    expect(planner.isEntry).toBe(false);
-    expect(planner.isDynamicEntry).toBe(true);
     expect(settings.isEntry).toBe(false);
     expect(settings.isDynamicEntry).toBe(true);
     // The whole settings screen, list and pages, is one chunk.
     expect(settings.exports).toEqual(expect.arrayContaining(["SettingsLayer"]));
 
-    // Neither chunk is statically imported by the entry; both are dynamically imported.
-    expect(entry!.imports).not.toContain(planner.fileName);
+    // Settings is not statically imported by the entry; it is dynamically imported.
     expect(entry!.imports).not.toContain(settings.fileName);
-    expect(entry!.dynamicImports).toContain(planner.fileName);
     expect(entry!.dynamicImports).toContain(settings.fileName);
 
     // index.html must not eagerly load or preload the on-demand chunks.
@@ -107,7 +98,6 @@ describe("web production build chunks", () => {
       typeof htmlAsset!.source === "string"
         ? htmlAsset!.source
         : Buffer.from(htmlAsset!.source).toString("utf8");
-    expect(html).not.toContain(planner.fileName);
     expect(html).not.toContain(settings.fileName);
 
     // The review panel is the heaviest of the screens one tap away: on demand, so the main

@@ -87,6 +87,31 @@ describe("database schema versions", () => {
     db.exec(`PRAGMA user_version = ${MIGRATIONS.length + 1}`);
     expect(() => migrate(db, ":memory:")).toThrow("version plus récente");
   });
+
+  it("drops the planner and schedule tables when upgrading from schema 7 without touching projects or threads", () => {
+    const dir = folder();
+    const file = path.join(dir, "state.sqlite");
+    const old = new DatabaseSync(file);
+    migrate(old, file, MIGRATIONS.slice(0, 7));
+    old.exec(`
+      INSERT INTO projects (id, name, path, created_at) VALUES ('p1', 'demo', '/tmp/demo', 1);
+      INSERT INTO plan_tasks (id, project_id, number, data, created_at) VALUES ('c1', 'p1', 1, '{}', 1);
+      INSERT INTO schedules (id, project_id, data, created_at) VALUES ('s1', 'p1', '{}', 1);
+    `);
+    old.close();
+
+    const store = new Store(file);
+    expect(version(store.db)).toBe(MIGRATIONS.length);
+    const tables = (
+      store.db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table'`).all() as {
+        name: string;
+      }[]
+    ).map((r) => r.name);
+    expect(tables).not.toContain("plan_tasks");
+    expect(tables).not.toContain("schedules");
+    expect(store.listProjects().map((p) => p.name)).toEqual(["demo"]);
+    store.close();
+  });
 });
 
 describe("activity per day", () => {

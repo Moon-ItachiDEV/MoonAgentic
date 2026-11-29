@@ -34,12 +34,8 @@
 .scr.roomy .agrid {
   grid-template-columns: repeat(3, 1fr);
 }
-.scr.roomy:not(.wide)[data-s="planner"] .view,
 .scr.wide[data-s="arts"] .view {
   padding-inline: 28px;
-}
-.scr.roomy:not(.wide)[data-s="planner"] .kbc {
-  width: 300px;
 }
 .scr.wide[data-s="arts"] .agrid {
   grid-template-columns: repeat(4, 1fr);
@@ -208,78 +204,9 @@ html[data-dev="desk"] .scr.wide .drawer .dtop {
   }
 }
 
-/* Large : Planner en une vue, les 5 colonnes côte à côte, sans défilement */
-.scr.wide[data-s="planner"] .view,
-.scr.wide[data-s="prs"] .view,
-.scr.wide[data-s="sched"] .view {
-  padding-inline: 28px;
-}
-.scr.wide[data-s="planner"] .ovtabs {
-  width: 300px;
-  margin: 0 auto;
-}
-.scr.wide[data-s="planner"] .kbtabs {
-  display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 12px;
-  margin: 0 0 -12px;
-  padding: 0;
-  overflow: visible;
-}
-.scr.wide[data-s="planner"] .kbtabs button {
-  height: 30px;
-  padding: 0 6px;
-  border-radius: 10px;
-  justify-content: flex-start;
-  background: none !important;
-  color: var(--muted) !important;
-  font-size: 13px;
-  pointer-events: none;
-}
-.scr.wide[data-s="planner"] .kbtabs button i {
-  color: var(--faint) !important;
-}
-.scr.wide[data-s="planner"] .kb {
-  display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 12px;
-  margin: 0;
-  padding: 2px 0 4px;
-  overflow: visible;
-  scroll-snap-type: none;
-}
-.scr.wide[data-s="planner"] .kbc {
-  width: auto;
-  gap: 8px;
-  min-width: 0;
-}
-.scr.wide[data-s="planner"] .pc {
-  padding: 11px 12px;
-  border-radius: 16px;
-  gap: 6px;
-  min-width: 0;
-  width: 100%;
-}
-.scr.wide[data-s="planner"] .pct {
-  font-size: 14px;
-}
-.scr.wide[data-s="planner"] .pcm {
-  font-size: 12px;
-  flex-wrap: wrap;
-  gap: 4px 6px;
-}
-.scr.wide[data-s="planner"] .pcw,
-.scr.wide[data-s="planner"] .pcl {
-  font-size: 12px;
-}
-.scr.wide[data-s="planner"] .kbe {
-  margin: 14px 0;
-  font-size: 13px;
-}
-
 /* Large : listes de cartes sur deux colonnes */
-.scr.wide[data-s="prs"] .view,
-.scr.wide[data-s="sched"] .view {
+.scr.wide[data-s="prs"] .view {
+  padding-inline: 28px;
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   align-content: start;

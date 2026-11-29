@@ -10,7 +10,6 @@ import type {
   HermesStatus,
   PendingRequest,
   Project,
-  Schedule,
   Thread,
 } from "@moonagentic/protocol";
 import { DEFAULT_HERMES_ALLOW, DEFAULT_HERMES_NOTIFY } from "@moonagentic/protocol";
@@ -60,7 +59,6 @@ const input = (patch: Partial<WidgetInput> = {}): WidgetInput => ({
   threads: [],
   requests: [],
   questions: [],
-  schedules: [],
   hermes: hermes(),
   clock: new ThreadClock(() => NOW),
   locked: () => false,
@@ -168,9 +166,6 @@ describe("widgetData: threads", () => {
           thread("b", { status: "running", archived: true }),
           thread("c", { status: "running", held: "plus tard" }),
         ],
-        schedules: [
-          { projectId: "p2", title: "Tâche secrète", by: "hermes", enabled: true, nextAt: NOW + 1 },
-        ] as Schedule[],
       }),
     );
     expect(data.waiting).toBe(0);
@@ -193,7 +188,6 @@ describe("widgetData: Hermes", () => {
         state: "off",
         at: 5,
         log: [],
-        next: [],
       },
     );
     expect(widgetData(input({ hermes: hermes({ lastSeen: 7 }) })).hermes).toMatchObject({
@@ -259,7 +253,7 @@ describe("widgetData: Hermes", () => {
     expect(data.hermes).toMatchObject({ state: "error", title: "Fil h", at: NOW - HOUR });
   });
 
-  it("says what it just did from Discord, and lists its actions and next tasks", () => {
+  it("says what it just did from Discord, and lists its actions", () => {
     const log = [
       { what: "Message au coordinateur", project: "MoonAgentic", at: NOW - 2 * 60_000 },
       { what: "a", at: 4 },
@@ -267,23 +261,13 @@ describe("widgetData: Hermes", () => {
       { what: "c", at: 2 },
       { what: "d", at: 1 },
     ];
-    const schedules = [
-      { projectId: "p1", title: "Plus tard", by: "hermes", enabled: true, nextAt: NOW + 2 * HOUR },
-      { projectId: "p1", title: "Bientôt", by: "hermes", enabled: true, nextAt: NOW + HOUR },
-      { projectId: "p1", title: "En pause", by: "hermes", enabled: false, nextAt: NOW + 1 },
-      { projectId: "p1", title: "Pas de lui", enabled: true, nextAt: NOW + 1 },
-    ] as Schedule[];
-    const data = widgetData(input({ hermes: hermes({ log }), schedules }));
+    const data = widgetData(input({ hermes: hermes({ log }) }));
     expect(data.hermes).toMatchObject({
       state: "acted",
       title: "Message au coordinateur",
       project: "MoonAgentic",
     });
     expect(data.hermes!.log).toHaveLength(4);
-    expect(data.hermes!.next).toEqual([
-      { title: "Bientôt", at: NOW + HOUR },
-      { title: "Plus tard", at: NOW + 2 * HOUR },
-    ]);
   });
 });
 

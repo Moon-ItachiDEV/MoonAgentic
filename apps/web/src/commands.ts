@@ -23,7 +23,6 @@ export type AppAction =
   | "delete"
   | "team"
   | "review"
-  | "schedule"
   | "goal"
   | "lock"
   | "log";
@@ -113,7 +112,6 @@ export function composerCommands(options: {
     action: "review",
     hint: "n° de PR",
   });
-  add("planifier", "Lancer une tâche plus tard, une fois ou à intervalles réguliers", "schedule");
   add("goal", "Donner un objectif : l'agent enchaîne les tours jusqu'à l'atteindre", "goal");
   if (inThread) {
     add("epingler", "Épingler ou désépingler cette discussion", "pin");

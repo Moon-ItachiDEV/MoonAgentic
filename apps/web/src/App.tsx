@@ -5,7 +5,6 @@ import {
   type PendingQuestion,
   type PendingRequest,
   type Project,
-  type Schedule,
   type Thread,
 } from "@moonagentic/protocol";
 import { onThreadLink } from "./components/Markdown.tsx";
@@ -72,10 +71,6 @@ import { screenClasses, useScreen } from "./v2/use-screen.ts";
 
 export { ErrorBoundary };
 
-// The planner and the settings are loaded on demand, so they stay out of the main chunk.
-const Planner = lazy(() =>
-  import("./components/Planner.tsx").then((m) => ({ default: m.Planner })),
-);
 // Opened now and then: its editors stay out of the first load.
 const ProjectMenu = lazy(() =>
   import("./components/ProjectMenu.tsx").then((m) => ({ default: m.ProjectMenu })),
@@ -103,9 +98,6 @@ const SettingsLayer = lazy(() =>
 const TeamDialog = onDemand(() => import("./components/TeamDialog.tsx").then((m) => m.TeamDialog));
 const ReviewDialog = onDemand(() =>
   import("./components/ReviewDialog.tsx").then((m) => m.ReviewDialog),
-);
-const ScheduleDialog = onDemand(() =>
-  import("./components/ScheduleDialog.tsx").then((m) => m.ScheduleDialog),
 );
 // The two heaviest of the screens one tap away. Out of the first load, and asked for as soon
 // as the page is drawn (they are in place, closed, from the start): the first tap finds them
@@ -250,13 +242,9 @@ export function App() {
   const [logAsked, setLogAsked] = useState<{ key: string; at: number; locked: string } | null>(
     null,
   );
-  // The planning of a task for later: a new one with its text, or one being changed.
-  const [scheduling, setScheduling] = useState<{ text: string; schedule?: Schedule } | null>(null);
   // Loaded the first time they open, then left in place, so they can slide away when closed.
   const teamOnce = useRef(false);
   if (teamTask !== null) teamOnce.current = true;
-  const scheduleOnce = useRef(false);
-  if (scheduling !== null) scheduleOnce.current = true;
   /** « Lancer la revue » is loaded the first time it is asked for, then kept for its closing. */
   const reviewOnce = useRef(false);
   if (reviewPr !== null) reviewOnce.current = true;
@@ -501,13 +489,6 @@ export function App() {
   const closeSettings = () => go({ name: "home" });
   const openAgents = () => go({ name: "settings", section: "agents" });
   const openMcp = () => go({ name: "settings", section: "mcp" });
-  /** Opens the planner on its board or its timeline, the one last looked at on this device. */
-  const openPlanner = () =>
-    go(
-      readPref("plannerView") === "timeline"
-        ? { name: "planner", view: "timeline" }
-        : { name: "planner" },
-    );
   /** Opens a thread where it lives: a coordinator on its project's page. */
   const openThread = (id: string) => {
     const target = state.threads.find((t) => t.id === id);
@@ -691,7 +672,6 @@ export function App() {
       run: () => setCreatingProject(true),
     },
     { label: "Projets", icon: <I n="folder" s={17} />, run: () => go({ name: "projects" }) },
-    { label: "Planner", icon: <I n="grid" s={17} />, run: openPlanner },
     ...(project && !project.locked
       ? [
           {
@@ -701,11 +681,6 @@ export function App() {
           },
         ]
       : []),
-    {
-      label: "Tâches planifiées",
-      icon: <I n="clock" s={17} />,
-      run: () => go({ name: "planner", view: "planifiees" }),
-    },
     { label: "Connexions", icon: <I n="plug" s={17} />, run: openAgents },
     { label: "Serveurs MCP", icon: <I n="plug" s={17} />, run: openMcp },
     ...(thread
@@ -809,7 +784,6 @@ export function App() {
         onTeam={(task) => setTeamTask(task)}
         onReview={(pr) => setReviewPr(pr)}
         onLock={lockOne}
-        onSchedule={(text) => setScheduling({ text })}
         onSettings={() => go({ name: "settings", section: "general" })}
         onSubscriptions={() => go({ name: "settings", section: "subscriptions" })}
       />
@@ -863,39 +837,27 @@ export function App() {
         ? projectTab === "overview" && routeProject && !routeProject.locked && !split
           ? "overview"
           : "project"
-        : route.name === "planner"
-          ? route.view === "planifiees"
-            ? "sched"
-            : "planner"
-          : route.name === "artifacts"
-            ? "arts"
-            : route.name;
+        : route.name === "artifacts"
+          ? "arts"
+          : route.name;
   const menuPage =
     route.name === "projects"
       ? "projects"
-      : route.name === "planner"
-        ? route.view === "planifiees"
-          ? "schedules"
-          : "planner"
-        : route.name === "artifacts"
-          ? "artifacts"
-          : route.name === "prs"
-            ? "prs"
-            : undefined;
+      : route.name === "artifacts"
+        ? "artifacts"
+        : route.name === "prs"
+          ? "prs"
+          : undefined;
   const pageTitle =
     route.name === "projects"
       ? "Projets"
-      : route.name === "planner"
-        ? route.view === "planifiees"
-          ? "Tâches planifiées"
-          : "Planner"
-        : route.name === "artifacts"
-          ? "Artefacts"
-          : route.name === "prs"
-            ? "Pull requests"
-            : route.name === "settings"
-              ? "Réglages"
-              : undefined;
+      : route.name === "artifacts"
+        ? "Artefacts"
+        : route.name === "prs"
+          ? "Pull requests"
+          : route.name === "settings"
+            ? "Réglages"
+            : undefined;
   const menuButton = (dot = false) => (
     <button
       className="gb glass press"
@@ -1309,8 +1271,6 @@ export function App() {
           onSearching={setSearching}
           onListActions={() => quickActions}
           onOpenProjects={() => go({ name: "projects" })}
-          onOpenPlanner={openPlanner}
-          onOpenSchedules={() => go({ name: "planner", view: "planifiees" })}
           onOpenArtifacts={() => go({ name: "artifacts" })}
           onOpenPrs={() => go({ name: "prs" })}
           onNewThread={newLoose}
@@ -1400,15 +1360,11 @@ export function App() {
               project={routeProject}
               threads={state.threads}
               agents={state.agents}
-              schedules={state.schedules}
               coordinator={coordinator}
               online={state.status === "open"}
               settings={state.coordinator}
               onOpenSettings={() => go({ name: "settings", section: "coordinator" })}
               onOpenArtifacts={() => go({ name: "artifacts" })}
-              onSchedule={(schedule) =>
-                setScheduling(schedule ? { text: "", schedule } : { text: "" })
-              }
               {...projectThreadActions}
             />
           ) : coordinator ? (
@@ -1426,20 +1382,6 @@ export function App() {
                         Reprendre le travail récent
                       </button>
                     )}
-                    <button
-                      className="ppill"
-                      onClick={() => {
-                        pickProject(routeProject.id);
-                        go({ name: "planner" });
-                      }}
-                    >
-                      <I n="grid" s={14} />
-                      Établir un plan
-                    </button>
-                    <button className="ppill" onClick={() => setScheduling({ text: "" })}>
-                      <I n="clock" s={14} />
-                      Planifier une tâche
-                    </button>
                     <button className="ppill" onClick={openMcp}>
                       <I n="plug" s={14} />
                       Utiliser mes outils
@@ -1490,27 +1432,6 @@ export function App() {
                 projects={state.projects}
                 online={state.status === "open"}
                 onOpenThread={(id) => go({ name: "thread", threadId: id })}
-              />
-            </Suspense>
-          </ErrorBoundary>
-        ) : route.name === "planner" ? (
-          <ErrorBoundary key={`planner:${project?.id ?? ""}`}>
-            <Suspense fallback={<div className="view" />}>
-              <Planner
-                key={project?.id}
-                project={project}
-                view={route.view}
-                onView={(view) => go(view ? { name: "planner", view } : { name: "planner" })}
-                plan={state.plan}
-                schedules={state.schedules}
-                projects={openProjects}
-                onSchedule={(schedule) =>
-                  setScheduling(schedule ? { text: "", schedule } : { text: "" })
-                }
-                threads={state.threads}
-                agents={state.agents}
-                onOpenThread={(id) => go({ name: "thread", threadId: id })}
-                onNewProject={() => setCreatingProject(true)}
               />
             </Suspense>
           </ErrorBoundary>
@@ -1714,15 +1635,11 @@ export function App() {
                 project={routeProject}
                 threads={state.threads}
                 agents={state.agents}
-                schedules={state.schedules}
                 coordinator={coordinator}
                 online={state.status === "open"}
                 settings={state.coordinator}
                 onOpenSettings={() => go({ name: "settings", section: "coordinator" })}
                 onOpenArtifacts={() => go({ name: "artifacts" })}
-                onSchedule={(schedule) =>
-                  setScheduling(schedule ? { text: "", schedule } : { text: "" })
-                }
                 {...projectThreadActions}
               />
             )}
@@ -1869,30 +1786,6 @@ export function App() {
             onStarted={(id) => {
               setReviewPr(null);
               navigate({ name: "thread", threadId: id });
-            }}
-          />
-        </LazyOverlay>
-      )}
-      {scheduleOnce.current && (
-        <LazyOverlay
-          open={scheduling !== null}
-          retry={ScheduleDialog.retry}
-          resetKey={`schedule:${scheduling !== null ? 1 : 0}`}
-          onClose={() => setScheduling(null)}
-        >
-          <ScheduleDialog
-            open={scheduling !== null}
-            projects={openProjects.filter((p) => !p.archived)}
-            projectId={project?.id}
-            agents={state.agents}
-            favorites={state.favorites}
-            text={scheduling?.text ?? ""}
-            schedule={scheduling?.schedule}
-            onClose={() => setScheduling(null)}
-            onSaved={() => {
-              setScheduling(null);
-              // The planned tasks are listed at their own address.
-              go({ name: "planner", view: "planifiees" });
             }}
           />
         </LazyOverlay>

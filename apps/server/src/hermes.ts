@@ -1,6 +1,6 @@
 // Hermes Agent on Discord: the user writes in their own Discord channel, Hermes (running on
 // this computer) answers, and through its MCP bridge (`hermes-bridge.ts`) acts in MoonAgentic:
-// it talks to a project's coordinator, writes to a thread, plans, answers an agent. Back the
+// it talks to a project's coordinator, writes to a thread, answers an agent. Back the
 // other way, MoonAgentic tells the channel itself, through a Discord webhook, when a thread is
 // done, waits, or has a pull request ready.
 //
@@ -19,23 +19,17 @@ import {
   type HermesNotify,
   type HermesSetupState,
   type HermesStatus,
-  MAX_PLAN_AFTER,
   type Item,
   type PendingQuestion,
   type PendingRequest,
-  type PlanStatus,
-  type PlanTask,
   type Project,
   prReady,
   type QuestionAnswer,
-  SCHEDULE_REPEATS,
-  type Schedule,
-  type ScheduleRepeat,
   type ServerMessage,
   type Thread,
 } from "@moonagentic/protocol";
 import type { HermesCli } from "./hermes-cli.ts";
-import { ASK_WAIT_MS, PLAN_COLUMNS as COLUMNS } from "./hermes-tools.ts";
+import { ASK_WAIT_MS } from "./hermes-tools.ts";
 
 const SETTING = "hermes";
 const TOKEN_FILE = "hermes-token";
@@ -91,42 +85,6 @@ export interface HermesHost {
   whenIdle(threadId: string): Promise<void>;
   /** Sends a message as the user's, from Discord; queued when the agent is at work. */
   sendFromHermes(threadId: string, text: string): "sent" | "queued";
-  /** Every card of every Planner. */
-  planCards(): PlanTask[];
-  addPlanCard(input: {
-    projectId: string;
-    title: string;
-    description?: string;
-    start?: number;
-    due?: number;
-    status?: PlanStatus;
-  }): PlanTask;
-  /** Changes a card; `null` clears its description or a day. */
-  updatePlanCard(
-    id: string,
-    patch: {
-      title?: string;
-      description?: string | null;
-      status?: PlanStatus;
-      start?: number | null;
-      due?: number | null;
-    },
-  ): PlanTask;
-  removePlanCard(id: string): void;
-  /**
-   * Makes the card start by itself, on the agent work of its project goes to, once the cards
-   * `after` names are done; none takes that away.
-   */
-  chainPlanCard(id: string, after: string[]): PlanTask;
-  /** With `cardId`, starts that card at its time. */
-  addSchedule(input: {
-    projectId: string;
-    title?: string;
-    text: string;
-    at: number;
-    repeat: ScheduleRepeat;
-    cardId?: string;
-  }): Schedule;
   pendingRequests(): PendingRequest[];
   pendingQuestions(): PendingQuestion[];
   respondToPermission(threadId: string, itemId: string, optionId: string): void;
@@ -184,45 +142,6 @@ export function stateOf(thread: Thread): string {
   if (thread.pr && prReady(thread.pr)) return "PR prête à fusionner";
   if (thread.pr?.state === "open") return "PR ouverte";
   return "en pause";
-}
-
-/** True when `at` falls on the year, month and day written, none of them overflowing. */
-function sameDay(at: number, m: RegExpExecArray): boolean {
-  if (Number.isNaN(at)) return false;
-  const d = new Date(at);
-  return (
-    d.getFullYear() === Number(m[1]) &&
-    d.getMonth() === Number(m[2]) - 1 &&
-    d.getDate() === Number(m[3])
-  );
-}
-
-/** A day as AAAA-MM-JJ, in this computer's time. */
-function dayText(at: number): string {
-  const d = new Date(at);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-}
-
-/** A day written AAAA-MM-JJ, at midnight on this computer. */
-export function dayOf(text: string, key: string): number {
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text.trim());
-  const at = m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])).getTime() : NaN;
-  if (!m || !sameDay(at, m)) {
-    throw new Error(`« ${key} » doit être un jour AAAA-MM-JJ.`);
-  }
-  return at;
-}
-
-/** A time written AAAA-MM-JJTHH:MM, on this computer's clock. */
-export function timeOf(text: string, key: string): number {
-  const m = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})$/.exec(text.trim());
-  const at = m
-    ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5])).getTime()
-    : NaN;
-  if (!m || !sameDay(at, m) || Number(m[4]) > 23 || Number(m[5]) > 59) {
-    throw new Error(`« ${key} » doit être une date et une heure AAAA-MM-JJTHH:MM.`);
-  }
-  return at;
 }
 
 /** The lines a thread's change is worth on Discord, as the user set it. */
@@ -343,7 +262,17 @@ export class Hermes {
   }
 
   allow(): HermesAllow {
-    return { ...DEFAULT_HERMES_ALLOW, ...this.saved().allow };
+    // Picks only the known flags so older settings that still keep `plan` read cleanly.
+    const saved = this.saved().allow;
+    return {
+      coordinators:
+        typeof saved?.coordinators === "boolean"
+          ? saved.coordinators
+          : DEFAULT_HERMES_ALLOW.coordinators,
+      threads: typeof saved?.threads === "boolean" ? saved.threads : DEFAULT_HERMES_ALLOW.threads,
+      requests:
+        typeof saved?.requests === "boolean" ? saved.requests : DEFAULT_HERMES_ALLOW.requests,
+    };
   }
 
   notify(): HermesNotify {
@@ -745,75 +674,6 @@ export class Hermes {
       return thread;
     };
     const projectNamed = (id: string) => this.host.projects().find((p) => p.id === id);
-    /** A column as the app names it (or its id), any case or accent. */
-    const columnOf = (key: string): PlanStatus | undefined => {
-      const asked = str(key, 20);
-      if (!asked) return undefined;
-      const found = (Object.entries(COLUMNS) as [PlanStatus, string][]).find(
-        ([status, label]) => fold(label) === fold(asked) || status === fold(asked),
-      );
-      if (!found) {
-        throw new Error(`Colonne inconnue. Colonnes : ${Object.values(COLUMNS).join(", ")}.`);
-      }
-      return found[0];
-    };
-    /** A card of the project, by its number as read_planner gives it: « #12 », « 12 » or 12. */
-    const cardOf = (project: Project, raw: unknown = input.card) => {
-      const asked =
-        typeof raw === "number" && Number.isInteger(raw) && raw > 0
-          ? String(raw)
-          : raw === input.card
-            ? need("card", 20)
-            : typeof raw === "string" && raw.length <= 20
-              ? raw.trim()
-              : "";
-      const m = /^#?\s*(\d+)$/.exec(asked);
-      const card = m
-        ? this.host.planCards().find((c) => c.projectId === project.id && c.number === Number(m[1]))
-        : undefined;
-      if (!card) {
-        throw new Error(
-          `Aucune carte « ${asked} » dans le Planner de « ${project.name} » : lis-le avec read_planner.`,
-        );
-      }
-      return card;
-    };
-    /** Only an explicit empty string clears a field; `null` is treated as omitted. */
-    const cleared = (key: string) => typeof input[key] === "string" && !input[key].trim();
-    /**
-     * The cards « after » names, as a list (« #3 », 4) or one text (« #3, #4 »): undefined
-     * when not given, empty when given empty, to stop waiting.
-     */
-    const afterOf = (project: Project): PlanTask[] | undefined => {
-      const raw = input.after;
-      if (raw === undefined || raw === null) return undefined;
-      const asked =
-        typeof raw === "string"
-          ? raw.split(/[\s,;]+|\bet\b/).filter(Boolean)
-          : Array.isArray(raw)
-            ? raw
-            : typeof raw === "number"
-              ? [raw]
-              : undefined;
-      if (!asked) throw new Error('« after » : donne les numéros des cartes, comme ["#3", "#4"].');
-      if (asked.length > MAX_PLAN_AFTER) {
-        throw new Error(`« after » : au plus ${MAX_PLAN_AFTER} cartes.`);
-      }
-      return asked.map((a) => cardOf(project, a));
-    };
-    /** What read_planner and the others say of a card that waits for others. */
-    const waiting = (card: PlanTask) => {
-      if (!card.after?.length) return {};
-      const cards = this.host.planCards();
-      const numbers = card.after.flatMap((id) => {
-        const found = cards.find((c) => c.id === id);
-        return found ? [`#${found.number}`] : [];
-      });
-      return {
-        starts_after: numbers,
-        ...(card.held ? { held: card.held } : {}),
-      };
-    };
 
     switch (tool) {
       case "list_projects":
@@ -908,185 +768,6 @@ export class Hermes {
         return how === "sent"
           ? { sent_to: thread.title }
           : { queued_for: thread.title, delivered: "à la fin du tour en cours" };
-      }
-      case "read_planner": {
-        const asked = str("project", 200);
-        const projects = asked ? [projectOf()] : open();
-        const status = columnOf("column");
-        const today = new Date().setHours(0, 0, 0, 0);
-        const names = new Map(projects.map((p) => [p.id, p.name]));
-        const cards = this.host
-          .planCards()
-          .filter((c) => names.has(c.projectId) && (!status || c.status === status))
-          // What is still to deliver first, the nearest due date first.
-          .sort(
-            (a, b) =>
-              Number(a.status === "live") - Number(b.status === "live") ||
-              (a.due ?? Infinity) - (b.due ?? Infinity) ||
-              b.updatedAt - a.updatedAt,
-          );
-        return {
-          total: cards.length,
-          cards: cards.slice(0, 100).map((c) => {
-            const thread = c.threadId ? this.host.thread(c.threadId) : undefined;
-            return {
-              project: names.get(c.projectId),
-              card: `#${c.number}`,
-              title: c.title,
-              column: COLUMNS[c.status],
-              ...(c.description ? { description: c.description.slice(0, 500) } : {}),
-              ...(c.start ? { start: dayText(c.start) } : {}),
-              ...(c.due ? { due: dayText(c.due) } : {}),
-              ...(c.due && c.due < today && c.status !== "live" ? { late: true } : {}),
-              ...(c.doneAt ? { delivered: dayText(c.doneAt) } : {}),
-              ...(thread
-                ? { thread_id: thread.id, thread: thread.title, thread_state: stateOf(thread) }
-                : {}),
-              ...waiting(c),
-            };
-          }),
-        };
-      }
-      case "add_plan_card": {
-        may("plan", "planifier");
-        const project = projectOf();
-        const title = need("title", 200);
-        const description = str("description", 4_000);
-        const start = str("start", 20);
-        const due = str("due", 20);
-        const status = columnOf("column");
-        const after = afterOf(project);
-        const added = this.host.addPlanCard({
-          projectId: project.id,
-          title,
-          ...(description ? { description } : {}),
-          ...(start ? { start: dayOf(start, "start") } : {}),
-          ...(due ? { due: dayOf(due, "due") } : {}),
-          ...(status ? { status } : {}),
-        });
-        let card = added;
-        if (after?.length) {
-          try {
-            card = this.host.chainPlanCard(
-              added.id,
-              after.map((c) => c.id),
-            );
-          } catch (error) {
-            // Half done is not done: the card that could not wait is not left behind.
-            this.host.removePlanCard(added.id);
-            throw error;
-          }
-        }
-        this.record(`Carte ajoutée au Planner · ${title}`, project);
-        return {
-          added: `#${card.number} ${card.title}`,
-          project: project.name,
-          column: COLUMNS[card.status],
-          ...(card.start ? { start: dayText(card.start) } : {}),
-          ...(card.due ? { due: dayText(card.due) } : {}),
-          ...waiting(card),
-          ...(after?.length && card.threadId
-            ? { started: "maintenant, ses cartes étaient finies" }
-            : {}),
-        };
-      }
-      case "update_plan_card": {
-        may("plan", "planifier");
-        const project = projectOf();
-        const card = cardOf(project);
-        if (cleared("title")) throw new Error("« title » ne peut pas être vide.");
-        const title = str("title", 200);
-        const description = str("description", 4_000);
-        const start = str("start", 20);
-        const due = str("due", 20);
-        const status = columnOf("column");
-        const after = afterOf(project);
-        const patch = {
-          ...(title ? { title } : {}),
-          ...(description ? { description } : cleared("description") ? { description: null } : {}),
-          ...(start ? { start: dayOf(start, "start") } : cleared("start") ? { start: null } : {}),
-          ...(due ? { due: dayOf(due, "due") } : cleared("due") ? { due: null } : {}),
-          ...(status ? { status } : {}),
-        };
-        if (!Object.keys(patch).length && !after) {
-          throw new Error(
-            "Rien à changer : donne column, title, description, start, due ou after.",
-          );
-        }
-        let next = Object.keys(patch).length ? this.host.updatePlanCard(card.id, patch) : card;
-        if (after) {
-          next = this.host.chainPlanCard(
-            card.id,
-            after.map((c) => c.id),
-          );
-        }
-        this.record(
-          status && status !== card.status
-            ? `Carte déplacée en ${COLUMNS[next.status]} · ${next.title}`
-            : after?.length
-              ? `Carte lancée après ${after.map((c) => `#${c.number}`).join(", ")} · ${next.title}`
-              : `Carte modifiée · ${next.title}`,
-          project,
-        );
-        return {
-          updated: `#${next.number} ${next.title}`,
-          project: project.name,
-          column: COLUMNS[next.status],
-          ...(next.start ? { start: dayText(next.start) } : {}),
-          ...(next.due ? { due: dayText(next.due) } : {}),
-          ...waiting(next),
-          ...(after?.length && next.threadId
-            ? { started: "maintenant, ses cartes étaient finies" }
-            : {}),
-        };
-      }
-      case "remove_plan_card": {
-        may("plan", "planifier");
-        const project = projectOf();
-        const card = cardOf(project);
-        this.host.removePlanCard(card.id);
-        this.record(`Carte supprimée du Planner · ${card.title}`, project);
-        return { removed: `#${card.number} ${card.title}`, project: project.name };
-      }
-      case "schedule_task": {
-        may("plan", "planifier");
-        const project = projectOf();
-        const repeat = need("repeat", 20);
-        if (!(SCHEDULE_REPEATS as readonly string[]).includes(repeat)) {
-          throw new Error(`« repeat » doit être l'un de : ${SCHEDULE_REPEATS.join(", ")}.`);
-        }
-        // A card is started once: its thread is then the card's for good.
-        const card = input.card === undefined || input.card === null ? undefined : cardOf(project);
-        if (card) {
-          if (repeat !== "once")
-            throw new Error("Une carte se lance une seule fois : repeat « once ».");
-          if (card.team || card.threadId) {
-            throw new Error(`La carte #${card.number} a déjà son fil : elle ne se lance plus.`);
-          }
-        }
-        const text = card ? (str("message", 20_000) ?? card.title) : need("message", 20_000);
-        const title = str("title", 200) ?? card?.title;
-        // A task started on each release has no time: its first look at GitHub comes at once.
-        const at = repeat === "release" ? Date.now() : timeOf(need("when", 30), "when");
-        const schedule = this.host.addSchedule({
-          projectId: project.id,
-          ...(title ? { title } : {}),
-          text,
-          at,
-          repeat: repeat as ScheduleRepeat,
-          ...(card ? { cardId: card.id } : {}),
-        });
-        this.record(`Tâche planifiée · ${schedule.title}`, project);
-        return {
-          planned: schedule.title,
-          project: project.name,
-          next:
-            repeat === "release"
-              ? "à chaque nouvelle release du dépôt GitHub du projet"
-              : new Date(schedule.nextAt).toISOString(),
-          repeat,
-          ...(card ? { starts_card: `#${card.number}` } : {}),
-        };
       }
       case "list_requests": {
         const where = (threadId: string) => {

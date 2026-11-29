@@ -2,10 +2,9 @@ import type { Project, SearchHit, Thread } from "@moonagentic/protocol";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { connection, newId, type State } from "../connection.ts";
 import { isDiscussionsProject } from "../default-models.ts";
-import { plannerSignal, plannerSignalText } from "../planner.ts";
 import { prBoard } from "../pr-board.ts";
 import { readPref, writePref } from "../prefs.ts";
-import { pinnedFirst, schedulesWaiting, waitingCount } from "../project-threads.ts";
+import { pinnedFirst, waitingCount } from "../project-threads.ts";
 import { RECENT } from "../recent.ts";
 import { childrenOf as membersOf, conversationsByProject, lineStatus } from "../sidebar-tree.ts";
 import { I } from "../v2/I.tsx";
@@ -25,15 +24,13 @@ export function Sidebar(props: {
   /** The project whose page is shown. */
   activeProjectId: string | undefined;
   /** The page of the menu that is shown. */
-  page: "projects" | "planner" | "schedules" | "artifacts" | "prs" | undefined;
+  page: "projects" | "artifacts" | "prs" | undefined;
   /** The search replaces the menu while it is open (Ctrl K opens it too). */
   searching: boolean;
   onSearching: (on: boolean) => void;
   /** What the search offers besides the conversations. */
   onListActions: () => QuickAction[];
   onOpenProjects: () => void;
-  onOpenPlanner: () => void;
-  onOpenSchedules: () => void;
   onOpenArtifacts: () => void;
   onOpenPrs: () => void;
   onNewThread: () => void;
@@ -64,10 +61,7 @@ export function Sidebar(props: {
   // The menu of a line: a right click, or a finger held on it.
   const { bind, menu: rowMenu } = useThreadRowMenu(state.threads, props);
 
-  const planSignal = plannerSignal(state.plan, state.threads, state.agents);
-  const planCount = planSignal.waiting || planSignal.active;
   const prs = prBoard(state.threads);
-  const scheduled = schedulesWaiting(state.schedules, state.threads);
   const live = state.threads.filter((t) => !t.archived);
   const members = membersOf(live);
   // A team counts once, as its lead.
@@ -198,35 +192,6 @@ export function Sidebar(props: {
               <I n="plus" s={18} />
             </button>
           </div>
-          <button
-            className={`ni press${props.page === "planner" ? " on" : ""}`}
-            aria-current={props.page === "planner" ? "page" : undefined}
-            title={plannerSignalText(planSignal) || undefined}
-            onClick={props.onOpenPlanner}
-          >
-            <I n="grid" />
-            <span>Planner</span>
-            <span className="sp" />
-            {planCount > 0 && (
-              <span className={`cnt${planSignal.waiting ? " w" : ""}`} aria-hidden>
-                {planCount}
-              </span>
-            )}
-          </button>
-          <button
-            className={`ni press${props.page === "schedules" ? " on" : ""}`}
-            aria-current={props.page === "schedules" ? "page" : undefined}
-            onClick={props.onOpenSchedules}
-          >
-            <I n="clock" />
-            <span>Tâches planifiées</span>
-            <span className="sp" />
-            {scheduled > 0 && (
-              <span className="cnt w" aria-label={`${scheduled} en attente`}>
-                {scheduled}
-              </span>
-            )}
-          </button>
           <button
             className={`ni press${props.page === "artifacts" ? " on" : ""}`}
             aria-current={props.page === "artifacts" ? "page" : undefined}

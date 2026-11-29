@@ -909,7 +909,6 @@ a.stp2 {
   flex: 1 1 120px;
 }
 
-/* Planner: what the real board adds to the mockup's (drag and drop, a card's own launch). */
 .empty2 .eic.n {
   background: var(--hover);
   color: var(--muted);
@@ -942,19 +941,6 @@ a.stp2 {
 .chips button:disabled {
   opacity: 0.45;
 }
-.kbc.over {
-  border-radius: 20px;
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent);
-}
-.pc {
-  cursor: pointer;
-}
-.pc.drag {
-  opacity: 0.4;
-}
-.pc .mini {
-  margin: 2px 0 0;
-}
 .pcw.t-live {
   color: var(--accent);
   background: var(--accbg);
@@ -966,83 +952,9 @@ a.stp2 {
   color: var(--err);
   background: var(--errbg);
 }
-.kba {
-  height: 40px;
-  border-radius: 20px;
-  display: grid;
-  place-items: center;
-  color: var(--faint);
-  transition:
-    background-color 200ms var(--out),
-    color 200ms var(--out);
-}
-.kba:hover {
-  background: var(--hover);
-  color: var(--fg2);
-}
-.chips.plst {
-  margin-bottom: 22px;
-}
-input.dte {
-  border: 0;
-  background: none;
-  font: 400 16px var(--sans);
-  color: var(--fg2);
-  text-align: right;
-  outline: none;
-  color-scheme: light dark;
-  min-width: 0;
-}
-.chips.pla {
-  margin-top: 8px;
-}
-.chips.pla button {
-  max-width: 100%;
-}
-.chips.pla button > span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.pll {
-  margin-bottom: 22px;
-}
-.pll .cfa {
-  margin-top: 12px;
-}
-
-/* Tâches planifiées */
-button.sct {
-  text-align: left;
-  color: var(--fg);
-}
-.sc2 .pcm {
-  flex-wrap: wrap;
-  gap: 4px 7px;
-}
-.sc2 .scs {
-  min-width: 0;
-}
-.scf .mini {
-  flex: none;
-  margin-right: 0;
-}
-.mini.ic {
-  width: 30px;
-  padding: 0;
-  display: grid;
-  place-items: center;
-  color: var(--muted);
-}
 .ins.stw {
   padding: 12px 14px;
   margin-bottom: 10px;
-}
-.schd .chips.wrap {
-  margin-bottom: 10px;
-}
-.schd .ppill.err {
-  margin-bottom: 12px;
 }
 
 /* Artefacts */
@@ -1987,12 +1899,10 @@ html[data-dev="touch"]
     .accp,
     .mini,
     .tog,
-    .kba,
     .ovtabs button,
     .pi2,
     .mdl,
     .seg button,
-    .kbtabs button,
     .plabel
   ) {
   position: relative;
@@ -2011,12 +1921,10 @@ html[data-dev="touch"]
     .accp,
     .mini,
     .tog,
-    .kba,
     .ovtabs button,
     .pi2,
     .mdl,
     .seg button,
-    .kbtabs button,
     .plabel
   )::before {
   content: "";
@@ -2030,11 +1938,6 @@ html[data-dev="touch"] .cmp textarea {
 }
 html[data-dev="touch"] .cmp:not(.open) .line {
   padding-block: 4px;
-}
-/* The planner's columns scroll across: room inside the strip for the margin of their tabs. */
-html[data-dev="touch"] .kbtabs {
-  padding-block: 6px;
-  margin-block: -6px;
 }
 
 /* The phone's keyboard (v2/keyboard.ts): the page starts where the system pushed it (`--kbt`)

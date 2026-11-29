@@ -143,8 +143,6 @@ export function Composer(props: {
   onReview: (pr: string) => void;
   /** /lock: locks the project with the code. */
   onLock: (project: Project) => void;
-  /** Opens the planning of a task for later, with what was typed so far. */
-  onSchedule: (task: string) => void;
 }) {
   const { roomy } = useScreen();
   const { agents, thread, project } = props;
@@ -638,14 +636,6 @@ export function Composer(props: {
           return;
         }
         props.onReview(rest);
-        putText("", 0);
-        return;
-      case "schedule":
-        if (!project) {
-          connection.notify("Choisis d'abord un projet.");
-          return;
-        }
-        props.onSchedule(rest);
         putText("", 0);
         return;
       case "lock":

@@ -8,7 +8,6 @@ import type {
   PendingRequest,
   Project,
   QuotaWindow,
-  Schedule,
   Thread,
 } from "@moonagentic/protocol";
 
@@ -17,7 +16,7 @@ export const WIDGET_PATH = "/api/widget";
 
 /** Threads listed at most: a large widget shows four. */
 const MAX_THREADS = 6;
-/** Hermes's last actions and next tasks listed at most: a medium widget shows four. */
+/** Hermes's last actions listed at most: a medium widget shows four. */
 const MAX_LINES = 4;
 /** How long Hermes's last action, or its last finished turn, stays its state. */
 export const RECENT_MS = 10 * 60_000;
@@ -67,8 +66,6 @@ export interface WidgetHermes {
   at?: number;
   /** What it did lately from Discord, the latest first. */
   log: { what: string; project?: string; at: number }[];
-  /** The tasks it planned that come next, the nearest first. */
-  next: { title: string; at: number }[];
 }
 
 export interface WidgetData {
@@ -170,7 +167,6 @@ export interface WidgetInput {
   threads: Thread[];
   requests: PendingRequest[];
   questions: PendingQuestion[];
-  schedules: Schedule[];
   hermes: HermesStatus;
   clock: ThreadClock;
   /** True for a locked project: nothing of it leaves this computer. */
@@ -233,14 +229,6 @@ export function widgetData(input: WidgetInput): WidgetData {
   const lockedNames = new Set(input.projects.filter((p) => input.locked(p.id)).map((p) => p.name));
   const actions = input.hermes.log.filter((a) => !a.project || !lockedNames.has(a.project));
   const log = actions.slice(0, MAX_LINES);
-  const next = input.schedules
-    // A task waiting for a release has no time to show.
-    .filter(
-      (s) => s.by === "hermes" && s.enabled && s.repeat !== "release" && !input.locked(s.projectId),
-    )
-    .sort((a, b) => a.nextAt - b.nextAt)
-    .slice(0, MAX_LINES)
-    .map((s) => ({ title: s.title, at: s.nextAt }));
   const about = (t: Thread, title = t.title) => {
     const since = sinceOf(t);
     return {
@@ -249,7 +237,7 @@ export function widgetData(input: WidgetInput): WidgetData {
       ...(since !== undefined ? { at: since } : {}),
     };
   };
-  const state = (): Omit<WidgetHermes, "log" | "next"> => {
+  const state = (): Omit<WidgetHermes, "log"> => {
     const asks = waiting.find(own);
     if (asks) {
       const request = input.requests.find((r) => r.threadId === asks.id);
@@ -300,6 +288,6 @@ export function widgetData(input: WidgetInput): WidgetData {
     const seen = Math.max(input.hermes.lastSeen ?? 0, last?.at ?? 0);
     return { state: "rest", ...(seen ? { at: seen } : {}) };
   };
-  data.hermes = { ...state(), log, next };
+  data.hermes = { ...state(), log };
   return data;
 }

@@ -1,5 +1,5 @@
-// GitHub issues and releases of a project's repository, through MoonAgentic's own GitHub
-// sign-in: what `open_issue`, `list_issues` and the tasks started on a new release ask for.
+// GitHub issues of a project's repository, through MoonAgentic's own GitHub sign-in: what
+// `open_issue` and `list_issues` ask for.
 import type { GithubAccount } from "./github-account.ts";
 
 type Rest = Pick<GithubAccount, "rest">;
@@ -91,43 +91,4 @@ export async function openIssueWith(
   );
   if (!created) throw new Error("GitHub n'a pas donné l'adresse de l'issue.");
   return { issue: created, opened: true };
-}
-
-/** A published release: its tag, and its name and page when GitHub gave them. */
-export interface ReleaseInfo {
-  tag: string;
-  name?: string;
-  url?: string;
-}
-
-/**
- * The repository's latest published release (neither a draft nor a pre-release, as GitHub
- * counts it); null when it has none yet.
- */
-export async function latestReleaseWith(account: Rest, repo: string): Promise<ReleaseInfo | null> {
-  let raw: unknown;
-  try {
-    raw = await account.rest("GET", `/repos/${repo}/releases/latest`);
-  } catch (error) {
-    // GitHub answers 404 to a repository without any release.
-    if (error instanceof Error && /\b404\b/.test(error.message)) return null;
-    throw error;
-  }
-  const release = record(raw);
-  const tag = release?.tag_name;
-  if (typeof tag !== "string" || !tag) return null;
-  return {
-    tag,
-    ...(typeof release?.name === "string" && release.name.trim()
-      ? { name: release.name.trim() }
-      : {}),
-    ...(typeof release?.html_url === "string" ? { url: release.html_url } : {}),
-  };
-}
-
-/** What the thread started on a new release is told, after the task's own words. */
-export function releaseNote(release: ReleaseInfo): string {
-  const name = release.name && release.name !== release.tag ? ` (« ${release.name} »)` : "";
-  const page = release.url ? ` : ${release.url}` : "";
-  return `Nouvelle release publiée : ${release.tag}${name}${page}. Cette tâche a démarré pour elle.`;
 }
