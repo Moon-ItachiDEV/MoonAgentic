@@ -834,6 +834,8 @@ const FeedItem = memo(function FeedItem({
         </div>
       );
     }
+    case "restarted":
+      return <div className="evt">Session perdue : l'agent repart de l'historique du fil</div>;
     case "agent":
       return (
         <div className="a">

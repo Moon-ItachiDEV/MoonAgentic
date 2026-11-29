@@ -3438,8 +3438,9 @@ export class Hub {
 
   /**
    * Takes a thread up again after its agent stopped. The agent is gone, so the next turn
-   * starts a new session, with the thread's model as it is now: the user may have picked
-   * another one meanwhile. What waits goes first; else the agent is asked to go on.
+   * starts a new one, which continues its earlier session when it can, with the thread's
+   * model as it is now: the user may have picked another one meanwhile. What waits goes
+   * first; else the agent is asked to go on.
    */
   resume(threadId: string): void {
     const thread = this.requireLiveThread(threadId);
@@ -6137,6 +6138,10 @@ export class Hub {
                 : undefined,
             )
           : undefined;
+      // An agent that refused to go on with its earlier session works from that text alone.
+      if (!continuing && session.lostSession !== undefined) {
+        this.sessionLost(thread.id, session.lostSession);
+      }
       // Told once, when its agent starts: what it shows the user goes through its tool.
       const showing =
         !continuing && session.fresh && this.coordinatorUrl && thread.kind !== "coordinator"
@@ -6265,6 +6270,26 @@ export class Hub {
       () => undefined,
     );
     return started;
+  }
+
+  /**
+   * Says in the thread, and in the log with the agent's own reason, that the agent started
+   * again without its earlier session: asked to continue it, it refused. Without this the
+   * thread looked as if the agent still had everything in mind, when it only has the
+   * conversation as the thread tells it.
+   */
+  private sessionLost(threadId: string, reason: string): void {
+    // Masked before it is cut: half a secret is no longer known for one.
+    const why = redact(reason.split(/\r?\n/)[0]?.trim() ?? "").slice(0, 180);
+    console.warn(
+      `Fil ${threadId} : l'agent n'a pas repris sa session précédente${why ? ` (${why})` : ""}.`,
+    );
+    // Held like what an agent sends: a database that refuses the note does not end the turn.
+    this.putItem(
+      threadId,
+      { id: `restarted:${randomUUID()}`, kind: "restarted", at: Date.now() },
+      true,
+    );
   }
 
   /** Saves the thread's files before a turn, so the user can come back to this message. */

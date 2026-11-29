@@ -75,7 +75,9 @@ function setup(
 }
 
 /** Makes demo agents started from now on offer their models in another way. */
-function demoModels(style: "legacy" | "none" | "hang" | "fail" | "load" | "resume-fail" | "auth") {
+function demoModels(
+  style: "legacy" | "none" | "hang" | "fail" | "load" | "resume-fail" | "lost" | "auth",
+) {
   process.env.MOONAGENTIC_DEMO_MODELS = style;
   cleanups.push(() => {
     delete process.env.MOONAGENTIC_DEMO_MODELS;
@@ -2046,6 +2048,63 @@ describe("Composer: files, skills, commands, pins and search", () => {
     expect(store.getSessionId(threadId)).toBe(sessionId);
     // The reload replayed where the context stood, so the session went on.
     expect(store.getThread(threadId)?.usage?.used).toBe(99_000 + 24_000);
+    // Reloaded, it lost nothing: the thread has nothing to say about it.
+    expect(kinds(store.listItems(threadId))).not.toContain("restarted");
+  });
+
+  it("says in the thread, once, that its agent started again without its session", async () => {
+    demoModels("lost");
+    const { hub, store, projectId } = setup();
+    const threadId = hub.createThread({
+      projectId,
+      agentId: "demo",
+      permissionMode: "full",
+      text: "Un",
+    });
+    await hub.whenIdle(threadId);
+    const sessionId = store.getSessionId(threadId);
+    // A thread's first session is not one it lost.
+    expect(kinds(store.listItems(threadId))).not.toContain("restarted");
+    await hub.close();
+
+    const restarted = new Hub(store, new Agents({ demo: true }), {
+      worktreesDir: path.join(os.tmpdir(), "unused-worktrees"),
+    });
+    cleanups.unshift(() => restarted.close());
+    restarted.send(threadId, "Deux");
+    await restarted.whenIdle(threadId);
+    expect(store.getSessionId(threadId)).not.toBe(sessionId);
+    const items = store.listItems(threadId);
+    // Where it happened: after the message that woke the agent, before its answer.
+    const told = items.findIndex((i) => i.kind === "restarted");
+    expect(items[told - 1]).toMatchObject({ kind: "user", text: "Deux" });
+    // The same agent, still running, has it said only once.
+    restarted.send(threadId, "Trois");
+    await restarted.whenIdle(threadId);
+    expect(kinds(store.listItems(threadId)).filter((k) => k === "restarted")).toHaveLength(1);
+  });
+
+  it("says nothing of a lost session for an agent that never continues one", async () => {
+    const { hub, store, projectId } = setup();
+    const threadId = hub.createThread({
+      projectId,
+      agentId: "demo",
+      permissionMode: "full",
+      text: "Un",
+    });
+    await hub.whenIdle(threadId);
+    const sessionId = store.getSessionId(threadId);
+    await hub.close();
+
+    const restarted = new Hub(store, new Agents({ demo: true }), {
+      worktreesDir: path.join(os.tmpdir(), "unused-worktrees"),
+    });
+    cleanups.unshift(() => restarted.close());
+    restarted.send(threadId, "Deux");
+    await restarted.whenIdle(threadId);
+    // A new session each time is how this agent works, not a refusal: nothing was asked of it.
+    expect(store.getSessionId(threadId)).not.toBe(sessionId);
+    expect(kinds(store.listItems(threadId))).not.toContain("restarted");
   });
 });
 

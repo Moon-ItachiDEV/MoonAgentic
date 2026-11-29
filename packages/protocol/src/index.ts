@@ -678,10 +678,9 @@ export const AGENT_SILENCE_STOP_MS = 30 * 60_000;
 /**
  * The first line of a thread's error when its agent's process went away in the middle of a
  * turn (shut down, crashed, connection lost). What it did so far stays in the thread, which
- * « Reprendre » takes up again with a new agent session.
+ * « Reprendre » takes up again with a new agent, on its earlier session when it can continue it.
  */
 export const AGENT_STOPPED = "L'agent s'est arrêté avant la fin de sa réponse.";
-/** What « Reprendre » asks the agent, after a stop. */
 /**
  * What a coordinator's brief to a thread is followed by when the user's own words are joined
  * to it: the agent gets both, the thread shows only the brief.
@@ -720,6 +719,7 @@ export const briefOf = (text: string): string => {
   const at = [text.indexOf(REPLY_MARK), text.indexOf(ORIGIN_MARK)].filter((i) => i >= 0);
   return at.length ? text.slice(0, Math.min(...at)) : text;
 };
+/** What « Reprendre » asks the agent, after a stop. */
 export const RESUME_TEXT = "Tu as été interrompu : reprends là où tu t'es arrêté.";
 
 /** True for a thread error that says its agent stopped, as said now or by an older server. */
@@ -1221,6 +1221,11 @@ export type Item =
     }
   /** The thread went from one agent to another; agent items before it are `from`'s. */
   | { id: string; kind: "handoff"; from: AgentId; to: AgentId; at: number }
+  /**
+   * The agent was asked to continue its earlier session, refused, and opened a new one: from
+   * here it works from the conversation as the thread tells it, not from what it had in mind.
+   */
+  | { id: string; kind: "restarted"; at: number }
   /** The conversation, started outside any project, moved into this one. */
   | { id: string; kind: "moved"; projectId: string; name: string; at: number }
   /** The agent published a page, an image or a PDF to look at: a card that opens it. */
