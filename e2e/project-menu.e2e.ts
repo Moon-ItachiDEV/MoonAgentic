@@ -238,6 +238,47 @@ describe("the project's menu", () => {
     await page.close();
   });
 
+  it("leaves Escape to what is under the sort menu once it is off the page", async () => {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 820 } });
+    await page.goto(url);
+    const menu = page.getByRole("complementary", { name: "Menu" });
+    await menu.locator(".nip .ni").click();
+    await page.waitForURL(/\/projets$/);
+    await page.getByRole("button", { name: "Trier" }).click();
+    const choice = page.getByRole("menuitemradio", { name: "A à Z" });
+    await choice.waitFor();
+    // A menu's listeners are taken off a moment after it is: on a slow machine a key lands in
+    // between. Pressed here the instant the menu is removed, where that moment starts.
+    await page.evaluate(() => {
+      const remove = Node.prototype.removeChild;
+      const removed = function (this: Node, child: Node) {
+        const out = remove.call(this, child);
+        if (!(child instanceof Element) || !child.matches(".ddm")) return out;
+        Node.prototype.removeChild = remove;
+        let reached = false;
+        const under = () => {
+          reached = true;
+        };
+        window.addEventListener("keydown", under);
+        const key = new KeyboardEvent("keydown", {
+          key: "Escape",
+          bubbles: true,
+          cancelable: true,
+        });
+        document.body.dispatchEvent(key);
+        window.removeEventListener("keydown", under);
+        document.body.dataset.escapeAfterMenu = `${reached} ${key.defaultPrevented}`;
+        return out;
+      };
+      Node.prototype.removeChild = removed as typeof remove;
+    });
+    await choice.click();
+    await expect
+      .poll(() => page.evaluate(() => document.body.dataset.escapeAfterMenu))
+      .toBe("true false");
+    await page.close();
+  });
+
   it("closes « Nouveau projet » on Escape pressed before it has risen", async () => {
     const page = await browser.newPage({ viewport: { width: 1280, height: 820 } });
     await page.goto(url);
