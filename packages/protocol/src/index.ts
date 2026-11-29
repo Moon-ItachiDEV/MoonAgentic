@@ -355,6 +355,22 @@ export function inPlanMode(
   return !!choice && isPlanChoice(choice);
 }
 
+/** The agent's plan mode, when it has one, and the mode it goes back to. */
+export function planModes(
+  settings: AgentSetting[] | undefined,
+): { setting: AgentSetting; plan: string; normal: string } | undefined {
+  const setting = settings?.find((s) => s.kind === "mode");
+  if (!setting) return undefined;
+  const plan = setting.choices.find(isPlanChoice);
+  if (!plan) return undefined;
+  // Back to the agent's usual mode, or to the first one that is not planning.
+  const normal =
+    setting.current !== plan.id
+      ? setting.current
+      : setting.choices.find((c) => c.id !== plan.id)?.id;
+  return normal ? { setting, plan: plan.id, normal } : undefined;
+}
+
 /** How much of the agent's context window the conversation fills, as the agent reports it. */
 export interface ContextUsage {
   used: number;

@@ -234,6 +234,53 @@ describe("plan mode", () => {
     expect(store.listThreads().filter((t) => t.openedBy === coordinatorId)).toHaveLength(1);
   });
 
+  it("acts on the user's go to the plan it showed, and leaves plan mode", async () => {
+    const { hub, store, projectId, say } = await served();
+    const coordinatorId = hub.openCoordinator(projectId, "demo");
+    const opened = () => store.listThreads().filter((t) => t.openedBy === coordinatorId);
+    await say(coordinatorId, "/fils");
+    await hub.setSetting(coordinatorId, "mode", "plan");
+    // The user's request in plan mode: the plan, nothing opened.
+    expect(await say(coordinatorId, "/ouvre Audit d'architecture")).toMatch(
+      /^Mode plan : n'appelle pas « open_thread » maintenant/,
+    );
+    expect(opened()).toEqual([]);
+    // What its threads did, meanwhile, is not the user's go.
+    hub.send(coordinatorId, "/ouvre Audit d'architecture", undefined, undefined, "threads");
+    await hub.whenIdle(coordinatorId);
+    expect(store.getThread(coordinatorId)!.summary).toMatch(/^Mode plan : n'appelle pas/);
+    expect(opened()).toEqual([]);
+
+    // « oui go »: the coordinator opens the thread at once, with no « leave plan mode » first.
+    expect(await say(coordinatorId, "/ouvre Audit d'architecture")).toBe(
+      "J'ai ouvert le fil « Audit d'architecture ».",
+    );
+    expect(opened()).toHaveLength(1);
+    // The plan is carried out: the coordinator is back in its usual mode.
+    await soon(() => store.getThread(coordinatorId)!.settings?.mode).toBe("agent");
+
+    // A new `/plan` waits for the user's go again.
+    await hub.setSetting(coordinatorId, "mode", "plan");
+    expect(await say(coordinatorId, "/ouvre Tests")).toMatch(/^Mode plan : n'appelle pas/);
+    expect(opened()).toHaveLength(1);
+  });
+
+  it("lets the coordinator's own « Ready to code? » through on the user's go", async () => {
+    const { hub, store, projectId, client, say } = await served();
+    const coordinatorId = hub.openCoordinator(projectId, "demo");
+    await say(coordinatorId, "/fils");
+    await hub.setSetting(coordinatorId, "mode", "plan");
+    // Asked while showing its plan, the request waits for the user, as before.
+    await hub.handle(client, { type: "thread.send", threadId: coordinatorId, text: "/plan-pret" });
+    await soon(() => store.getThread(coordinatorId)!.status).toBe("waiting");
+    await hub.cancel(coordinatorId);
+    await hub.whenIdle(coordinatorId);
+    await say(coordinatorId, "Voici le plan.");
+    // Asked in the turn of the user's go, it is that go: not a second question.
+    expect(await say(coordinatorId, "/plan-pret")).toBe("Plan validé.");
+    expect(store.getThread(coordinatorId)!.settings).toMatchObject({ mode: "agent" });
+  });
+
   it("keeps the coordinator from changing another thread's plan meanwhile", async () => {
     const { hub, projectId, say } = await served();
     const coordinatorId = hub.openCoordinator(projectId, "demo");
