@@ -33,6 +33,7 @@ describe("thread export", () => {
         { id: "6", kind: "handoff", from: "a", to: "b", at: 1 },
         { id: "7", kind: "agent", text: "Je reprends.", at: 1 },
         { id: "8", kind: "moved", projectId: "p", name: "Démo", at: 1 },
+        { id: "9", kind: "restarted", at: 1 },
       ],
       [
         { id: "a", name: "Agent A", short: "A", available: true },
@@ -64,6 +65,8 @@ describe("thread export", () => {
         "Je reprends.",
         "",
         "*Déplacée dans Démo.*",
+        "",
+        "*Session perdue : l'agent repart de l'historique du fil.*",
         "",
       ].join("\n"),
     );

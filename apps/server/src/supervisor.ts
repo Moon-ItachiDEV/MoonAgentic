@@ -20,9 +20,9 @@ const CRASH_WINDOW_MS = 10 * 60_000;
 export const MAX_RESTART_DELAY_MS = 60_000;
 /** How long the server may take to stop when asked, before it is ended. */
 const STOP_LIMIT_MS = 20_000;
-/** How often a server that is ready tells its supervisor it still answers. */
 /** How long a server's output may stay open after its exit, before it is taken as read. */
 const OUTPUT_LIMIT_MS = 2_000;
+/** How often a server that is ready tells its supervisor it still answers. */
 export const HEARTBEAT_MS = 10_000;
 /**
  * Silent this long once ready, the server is taken for stuck (a loop, a stopped process) and

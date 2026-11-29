@@ -474,6 +474,11 @@ export class AgentSession {
   readonly sessionId: string;
   /** True when the agent opened a new session rather than continuing an earlier one. */
   readonly fresh: boolean;
+  /**
+   * Why the agent did not continue the thread's earlier session, when it was asked to, refused
+   * and opened a new one instead. Undefined when it went on with it, or was never asked.
+   */
+  readonly lostSession: string | undefined;
   /** The folder the agent works in. */
   readonly cwd: string;
   /** What a message may carry besides text, as the agent told when it started. */
@@ -498,6 +503,7 @@ export class AgentSession {
     inactivityMs: number;
     quietMs: number;
     fresh: boolean;
+    lostSession: string | undefined;
     cwd: string;
     promptCapabilities: acp.PromptCapabilities;
     agentVersion: string | undefined;
@@ -505,6 +511,7 @@ export class AgentSession {
   }) {
     this.sessionId = options.sessionId;
     this.fresh = options.fresh;
+    this.lostSession = options.lostSession;
     this.cwd = options.cwd;
     this.promptCapabilities = options.promptCapabilities;
     this.agentVersion = options.agentVersion;
@@ -824,11 +831,16 @@ export class AgentSession {
       const previous = options.previousSessionId;
       const askedToSignIn = (error: unknown) =>
         (error as { code?: unknown } | null)?.code === AUTH_REQUIRED;
+      // What the agent answered when it refused to continue the earlier session, kept so the
+      // thread can say its agent started again without it instead of going on as if it had.
+      let refusal: string | undefined;
       /** Continues the earlier session when the agent can, opens a new one otherwise. */
       const open = async () => {
+        refusal = undefined;
         // A refusal for lack of sign-in is not "this session is gone": it is passed on.
         const unlessSignIn = (error: unknown) => {
           if (askedToSignIn(error)) throw error;
+          refusal = describe(error);
         };
         if (previous && caps?.sessionCapabilities?.resume) {
           await connection.agent
@@ -852,6 +864,8 @@ export class AgentSession {
                 mcpServers,
               }),
             );
+            // Reloaded after all: that it could not be resumed no longer matters.
+            refusal = undefined;
           } catch (error) {
             sessionId = null;
             unlessSignIn(error);
@@ -891,6 +905,8 @@ export class AgentSession {
         inactivityMs: options.inactivityMs ?? PROMPT_INACTIVITY_MS,
         quietMs: options.quietMs ?? PROMPT_QUIET_MS,
         fresh,
+        // Set by `open` too. An empty refusal is one all the same.
+        lostSession: fresh ? (refusal as string | undefined) : undefined,
         cwd,
         promptCapabilities: caps?.promptCapabilities ?? {},
         agentVersion: init.agentInfo
