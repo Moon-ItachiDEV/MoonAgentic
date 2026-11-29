@@ -3,8 +3,10 @@ import {
   type InstalledSkill,
   type Project,
   SKILL_AGENTS,
+  SKILL_USAGES,
   type SkillAgent,
   type SkillCommandPlan,
+  type SkillUsage,
 } from "@moonagentic/protocol";
 import { type ReactNode, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { connection, newId } from "../connection.ts";
@@ -13,6 +15,8 @@ import { HERMES_AVATAR } from "../hermes.ts";
 import { I } from "../v2/I.tsx";
 import { stillToInstall } from "../skill-pick.ts";
 import { DropMenu, type DropItem, Pop } from "../v2/Pop.tsx";
+import type { IconName } from "../v2/sprite.ts";
+import { agoText } from "./PrPeek.tsx";
 
 export const AGENT_NAME: Record<SkillAgent, string> = {
   claude: "Claude Code",
@@ -20,6 +24,16 @@ export const AGENT_NAME: Record<SkillAgent, string> = {
   antigravity: "Antigravity",
   hermes: "Hermes Agent",
 };
+/** What a skill is for, as the settings name it, with its icon. */
+export const USAGE: Record<SkillUsage, { label: string; icon: IconName }> = {
+  front: { label: "Front-end", icon: "image" },
+  back: { label: "Back-end", icon: "code" },
+  server: { label: "Serveur", icon: "server" },
+  memory: { label: "Mémoire", icon: "book" },
+  docs: { label: "Documents", icon: "file" },
+  other: { label: "Autres", icon: "dots" },
+};
+
 /** Ticked for a new skill: every agent reading a project's folders. */
 const FIRST_AGENTS: SkillAgent[] = ["claude", "codex", "antigravity"];
 /** « Every project » in the choice of where a skill goes. */
@@ -67,6 +81,13 @@ function whereItems(projects: Project[]): DropItem[] {
 const whereLabel = (where: string, projects: Project[]) =>
   where === ALL ? "Tous les projets" : (projects.find((p) => p.id === where)?.name ?? "");
 const projectOf = (where: string) => (where === ALL ? {} : { projectId: where });
+
+/** Ended commands put away here, hidden before the server says so. */
+const putAway = new Set<string>();
+function dismissRun(runId: string): void {
+  putAway.add(runId);
+  connection.send({ type: "skills.runDismiss", runId });
+}
 
 /** The installed skills, read once the connection is open and after each change. */
 let cached: InstalledSkill[] | null = null;
@@ -187,6 +208,40 @@ function WhereRow(props: {
   );
 }
 
+/** The « Usage » line of a skill's window: what it is for, chosen in a menu. */
+function UsageRow(props: {
+  usage: SkillUsage;
+  disabled?: boolean;
+  onPick: (usage: SkillUsage) => void;
+}) {
+  const [anchor, setAnchor] = useState<HTMLElement | null>(null);
+  return (
+    <>
+      <button
+        className="it"
+        aria-haspopup="menu"
+        disabled={props.disabled}
+        onClick={(e) => setAnchor(anchor ? null : e.currentTarget)}
+      >
+        <span className="tx">Usage</span>
+        <span className="rt">
+          {USAGE[props.usage].label}
+          <I n="down" s={13} />
+        </span>
+      </button>
+      <DropMenu
+        open={!!anchor}
+        anchor={anchor}
+        label="Usage"
+        items={SKILL_USAGES.map((u) => ({ value: u, label: USAGE[u].label, icon: USAGE[u].icon }))}
+        value={props.usage}
+        onPick={(v) => props.onPick(v as SkillUsage)}
+        onClose={() => setAnchor(null)}
+      />
+    </>
+  );
+}
+
 function Problem(props: { text: string }) {
   if (!props.text) return null;
   return (
@@ -287,6 +342,21 @@ function SkillDetail(props: {
                 name: skill.name,
                 ...scope,
                 ...(to === ALL ? {} : { to }),
+              }),
+            )
+          }
+        />
+        <UsageRow
+          usage={skill.usage}
+          disabled={busy}
+          onPick={(usage) =>
+            run(() =>
+              connection.ask({
+                type: "skills.setUsage",
+                requestId: newId(),
+                name: skill.name,
+                ...scope,
+                usage,
               }),
             )
           }
@@ -894,12 +964,23 @@ export function InstallSkill(props: {
   installed: InstalledSkill[];
   /** Where it goes at first: every project, or this project. */
   projectId?: string;
+  /** The command its window shows, or none: the page shows it once that window is gone. */
+  onShowing?: (runId: string | null) => void;
 }) {
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   const [opened, setOpened] = useState<Opened | null>(null);
   const [where, setWhere] = useState(props.projectId ?? ALL);
   const [command, setCommand] = useState("");
+  const shownRun = opened?.kind === "run" ? opened.runId : null;
+  const onShowing = useRef(props.onShowing);
+  onShowing.current = props.onShowing;
+  useEffect(() => {
+    onShowing.current?.(shownRun);
+    return () => onShowing.current?.(null);
+  }, [shownRun]);
   const close = () => {
+    // An ended command seen in its window is put away.
+    if (shownRun && connection.getState().skillRuns[shownRun]?.ended) dismissRun(shownRun);
     setOpened(null);
     setCommand("");
   };
@@ -1113,16 +1194,293 @@ export function SkillLists(props: {
   );
 }
 
+/** How the cards are sorted, kept on this device. */
+type SortBy = "usage" | "place" | "date";
+const SORT_KEY = "moonagentic.skills.sort";
+const SORTS: { value: SortBy; label: string; icon: IconName }[] = [
+  { value: "usage", label: "Par usage", icon: "grid" },
+  { value: "place", label: "Par endroit", icon: "folder" },
+  { value: "date", label: "Par date", icon: "clock" },
+];
+function readSort(): SortBy {
+  try {
+    const kept = localStorage.getItem(SORT_KEY);
+    if (kept === "usage" || kept === "place" || kept === "date") return kept;
+  } catch {
+    // no storage: the default
+  }
+  return "usage";
+}
+
+const SOURCE_ICON = (skill: InstalledSkill): IconName =>
+  skill.source?.kind === "github"
+    ? "gh"
+    : skill.source?.kind === "command"
+      ? "code"
+      : skill.source?.kind === "app"
+        ? "edit"
+        : "folder";
+
+/** One installed skill as a card: its name, its agents, when and where from. */
+function SkillCard(props: {
+  skill: InstalledSkill;
+  /** Its project's name, shown when the cards are not sorted by place. */
+  place?: string;
+  onOpen: (anchor: HTMLElement) => void;
+}) {
+  const { skill } = props;
+  const meta = [
+    props.place,
+    skill.installedAt ? agoText(skill.installedAt) : undefined,
+    skill.source?.kind === "github" ? skill.source.repo : sourceLabel(skill),
+  ].filter(Boolean);
+  return (
+    <button
+      className="skcard press"
+      aria-haspopup="dialog"
+      onClick={(e) => props.onOpen(e.currentTarget)}
+    >
+      <span className="skci">
+        <I n={SOURCE_ICON(skill)} s={17} />
+      </span>
+      <span className="skct">
+        <b>{skill.name}</b>
+        <small>{agentsLabel(skill.agents)}</small>
+        <small>{meta.join(" · ")}</small>
+      </span>
+    </button>
+  );
+}
+
+/** Réglages › Skills: the installed skills as cards, by usage, by place or by date. */
+function SkillCards(props: { skills: InstalledSkill[]; projects: Project[] }) {
+  const [sort, setSort] = useState<SortBy>(readSort);
+  const [sortAnchor, setSortAnchor] = useState<HTMLElement | null>(null);
+  const [open, setOpen] = useState<{ key: string; anchor: HTMLElement } | null>(null);
+  const shown = props.skills.find((s) => keyOf(s) === open?.key);
+  // Kept while its window leaves, once moved or removed.
+  const last = useRef<InstalledSkill | undefined>(undefined);
+  if (shown) last.current = shown;
+  const detail = shown ?? last.current;
+  const close = () => setOpen(null);
+  const nameOf = (id?: string) => props.projects.find((p) => p.id === id)?.name;
+  const card = (s: InstalledSkill) => (
+    <SkillCard
+      key={keyOf(s)}
+      skill={s}
+      {...(sort !== "place" && s.projectId ? { place: nameOf(s.projectId) } : {})}
+      onOpen={(anchor) => setOpen({ key: keyOf(s), anchor })}
+    />
+  );
+  const groups: { title: string; skills: InstalledSkill[] }[] =
+    sort === "usage"
+      ? SKILL_USAGES.map((u) => ({
+          title: USAGE[u].label,
+          skills: props.skills.filter((s) => s.usage === u),
+        }))
+      : sort === "place"
+        ? [
+            { title: "Tous les projets", skills: props.skills.filter((s) => !s.projectId) },
+            ...placesOf(props.projects).map((p) => ({
+              title: p.name,
+              skills: props.skills.filter((s) => s.projectId === p.id),
+            })),
+          ]
+        : [
+            {
+              title: "",
+              skills: [...props.skills].sort((a, b) => (b.installedAt ?? 0) - (a.installedAt ?? 0)),
+            },
+          ];
+  if (!props.skills.length) return null;
+  const sortLabel = SORTS.find((o) => o.value === sort)!.label;
+  return (
+    <>
+      <div className="sksort">
+        <button
+          className="sksb press"
+          aria-haspopup="menu"
+          aria-label={`Ranger : ${sortLabel}`}
+          onClick={(e) => setSortAnchor(sortAnchor ? null : e.currentTarget)}
+        >
+          <span className="rt">
+            {sortLabel}
+            <I n="down" s={13} />
+          </span>
+        </button>
+      </div>
+      <DropMenu
+        open={!!sortAnchor}
+        anchor={sortAnchor}
+        label="Ranger les skills"
+        items={SORTS}
+        value={sort}
+        onPick={(v) => {
+          const by = v as SortBy;
+          setSort(by);
+          try {
+            localStorage.setItem(SORT_KEY, by);
+          } catch {
+            // kept for this visit only
+          }
+        }}
+        onClose={() => setSortAnchor(null)}
+      />
+      {groups
+        .filter((g) => g.skills.length)
+        .map((g, i) => (
+          <section key={i} aria-label={g.title || "Skills"}>
+            {g.title && (
+              <div className="gl2">
+                {g.title}
+                <span className="gcn">{g.skills.length}</span>
+              </div>
+            )}
+            <div className="skg">{g.skills.map(card)}</div>
+          </section>
+        ))}
+      <Pop
+        open={!!open && !!shown}
+        anchor={open?.anchor ?? null}
+        title={detail?.name ?? ""}
+        onClose={close}
+      >
+        {detail && (
+          <SkillDetail
+            key={keyOf(detail)}
+            skill={detail}
+            projects={props.projects}
+            onClose={close}
+          />
+        )}
+      </Pop>
+    </>
+  );
+}
+
+/**
+ * The commands installing skills that no window shows: still running, or ended and not yet
+ * put away. Each opens its window again; an ended one is put away with its ×.
+ */
+function RunCards(props: { hidden: string | null }) {
+  const runs = useSyncExternalStore(connection.subscribe, () => connection.getState().skillRuns);
+  const [open, setOpen] = useState<{ runId: string; anchor: HTMLElement } | null>(null);
+  const list = Object.entries(runs).filter(
+    ([id, r]) => r.started && !putAway.has(id) && id !== props.hidden && id !== open?.runId,
+  );
+  const opened = open ? runs[open.runId] : undefined;
+  // A command that ends while its window is closed: the cards show what it installed.
+  const endedCount = list.filter(([, r]) => r.ended).length;
+  useEffect(() => {
+    if (endedCount) void refresh().catch(() => {});
+  }, [endedCount]);
+  const close = () => {
+    if (open && opened?.ended) dismissRun(open.runId);
+    setOpen(null);
+  };
+  return (
+    <>
+      {list.map(([runId, r]) => {
+        const lastLine =
+          r.output
+            .split("\n")
+            .map((l) => l.trim())
+            .filter(Boolean)
+            .pop() ?? "";
+        const ended = r.ended;
+        const failed =
+          ended && !ended.stopped && (ended.error || (ended.code !== 0 && !ended.added.length));
+        const title = !ended
+          ? r.started!.command
+          : ended.stopped
+            ? "Installation arrêtée"
+            : failed
+              ? "Installation en échec"
+              : ended.added.length
+                ? `${ended.added.join(", ")} installée${ended.added.length > 1 ? "s" : ""}`
+                : "Installation terminée";
+        const sub = !ended
+          ? lastLine || "Démarrage"
+          : [
+              ended.stopped
+                ? ended.added.length || ended.changed.length
+                  ? "Modifié avant l'arrêt"
+                  : "Rien de modifié"
+                : failed
+                  ? (ended.error ?? `Code de sortie ${ended.code}`)
+                  : ended.added.length
+                    ? undefined
+                    : "Aucune skill ajoutée",
+              agoText(r.started!.startedAt),
+            ]
+              .filter(Boolean)
+              .join(" · ");
+        return (
+          <div key={runId} className={`sknow${ended ? " skend" : ""}`}>
+            <button
+              className="sknb press"
+              aria-haspopup="dialog"
+              onClick={(e) => setOpen({ runId, anchor: e.currentTarget })}
+            >
+              <span
+                className={`skci${ended ? (failed ? " bad" : ended.stopped ? "" : " ok") : ""}`}
+              >
+                {ended ? (
+                  <I n={failed ? "warn" : ended.stopped ? "stop" : "check"} s={17} />
+                ) : (
+                  <span className="t2-spin" />
+                )}
+              </span>
+              <span className="skct">
+                <b className={ended ? undefined : "mono"}>{title}</b>
+                <small>{sub}</small>
+              </span>
+              <span className="rt">
+                <I n="right" s={15} />
+              </span>
+            </button>
+            {ended && (
+              <button className="skx press" aria-label="Masquer" onClick={() => dismissRun(runId)}>
+                <I n="x" s={15} />
+              </button>
+            )}
+          </div>
+        );
+      })}
+      <Pop
+        open={!!open && !!opened}
+        anchor={open?.anchor ?? null}
+        title={!opened?.ended ? "Installation" : opened.ended.stopped ? "Arrêtée" : "Terminée"}
+        wide
+        onClose={close}
+      >
+        {open && opened?.started && (
+          <Run
+            plan={{ command: opened.started.command, dir: "", check: { kind: "known" } }}
+            where={opened.started.projectId ?? ALL}
+            runId={open.runId}
+            onStart={() => {}}
+            onBack={close}
+            onClose={close}
+          />
+        )}
+      </Pop>
+    </>
+  );
+}
+
 /** Réglages › Skills: every installed skill, for every project and for each project. */
 export function SkillsSettings(props: { projects: Project[] }) {
   const { skills, error } = useInstalledSkills();
+  const [showing, setShowing] = useState<string | null>(null);
   return (
     <>
       <Problem text={error} />
-      {skills && <SkillLists skills={skills} projects={props.projects} />}
       <div className="ins">
-        <InstallSkill projects={props.projects} installed={skills ?? []} />
+        <InstallSkill projects={props.projects} installed={skills ?? []} onShowing={setShowing} />
       </div>
+      <RunCards hidden={showing} />
+      {skills && <SkillCards skills={skills} projects={props.projects} />}
     </>
   );
 }

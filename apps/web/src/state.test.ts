@@ -318,4 +318,37 @@ describe("githubLogin", () => {
     state = reduce(state, { type: "githubLogin", state: "cancelled" });
     expect(state.githubLogin).toEqual({ seq: 2, state: "cancelled" });
   });
+
+  it("keeps the commands installing skills the server sends, and drops one put away", () => {
+    let state = reduce(initialState, {
+      type: "skillRun",
+      runId: "r1",
+      started: { command: "npx impeccable install", startedAt: 1 },
+    });
+    state = reduce(state, { type: "skillRun", runId: "r1", output: "Detected harnesses:\n" });
+    expect(state.skillRuns.r1).toEqual({
+      output: "Detected harnesses:\n",
+      started: { command: "npx impeccable install", startedAt: 1 },
+    });
+    // A reload: the list the server keeps takes the place of what was known.
+    state = reduce(state, {
+      type: "skills",
+      requestId: "q",
+      skills: [],
+      runs: [
+        {
+          runId: "r2",
+          command: "npx x",
+          projectId: "p",
+          startedAt: 2,
+          output: "fin",
+          ended: { code: 0, added: [], changed: [] },
+        },
+      ],
+    });
+    expect(Object.keys(state.skillRuns)).toEqual(["r2"]);
+    expect(state.skillRuns.r2!.started).toEqual({ command: "npx x", projectId: "p", startedAt: 2 });
+    state = reduce(state, { type: "skillRun", runId: "r2", dismissed: true });
+    expect(state.skillRuns).toEqual({});
+  });
 });

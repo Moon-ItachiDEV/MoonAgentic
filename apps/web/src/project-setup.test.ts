@@ -54,6 +54,7 @@ describe("project settings checks", () => {
       agents: ["claude" as const, "codex" as const],
       paths: [".claude/skills/pdf", ".agents/skills/pdf"],
       files: 1,
+      usage: "docs" as const,
     };
     // Its SKILL.md now calls it pdf-tools: still the same skill.
     const own: ProjectSkill = {

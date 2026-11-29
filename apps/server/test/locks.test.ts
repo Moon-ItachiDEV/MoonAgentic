@@ -943,6 +943,293 @@ describe("a project's settings", () => {
   });
 });
 
+describe("skill runs of a locked project", () => {
+  const nodeScript = (dir: string, filename: string, lines: string[]) => {
+    const script = path.join(dir, filename);
+    writeFileSync(script, `${lines.join("\n")}\n`);
+    return `"${process.execPath}" "${script}"`;
+  };
+
+  const waitFor = async (predicate: () => boolean, label: string, timeoutMs = 5_000) => {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (predicate()) return;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    throw new Error(`Timed out waiting for ${label}`);
+  };
+
+  const lockSecret = async (hub: Hub, client: TestClient, secret: string) => {
+    await hub.handle(client, { type: "lock.setPin", requestId: "pin-1", pin: "123456" });
+    await hub.handle(client, { type: "lock.project", requestId: "lock-1", projectId: secret });
+  };
+
+  it("hides a locked project's runs and logs from skills.list, and shows them again after unlock", async () => {
+    const { dir, hub, client, secret, open } = setup();
+    await hub.handle(client, {
+      type: "skills.run",
+      requestId: "run-sec",
+      runId: "secret-run",
+      projectId: secret,
+      command: nodeScript(dir, "secret-log.mjs", ["console.log('SECRET_SKILL_LOG_123');"]),
+      confirmed: true,
+    });
+    await hub.handle(client, {
+      type: "skills.run",
+      requestId: "run-open",
+      runId: "open-run",
+      projectId: open,
+      command: nodeScript(dir, "open-log.mjs", ["console.log('PUBLIC_SKILL_LOG_456');"]),
+      confirmed: true,
+    });
+    await waitFor(
+      () =>
+        client.messages.some(
+          (m) => m.type === "skillRun" && m.runId === "secret-run" && m.ended !== undefined,
+        ) &&
+        client.messages.some(
+          (m) => m.type === "skillRun" && m.runId === "open-run" && m.ended !== undefined,
+        ),
+      "both skill runs to end",
+    );
+
+    await lockSecret(hub, client, secret);
+
+    await hub.handle(client, { type: "skills.list", requestId: "s1" });
+    const lockedReply = client.last("skills");
+    const lockedRuns = lockedReply.runs ?? [];
+    expect(lockedRuns.map((r) => r.runId)).toEqual(["open-run"]);
+    expect(lockedRuns.some((r) => r.projectId === secret)).toBe(false);
+    expect(JSON.stringify(lockedReply)).not.toContain("SECRET_SKILL_LOG_123");
+
+    await hub.handle(client, {
+      type: "lock.unlock",
+      requestId: "unlock-1",
+      projectId: secret,
+      pin: "123456",
+    });
+    await hub.handle(client, { type: "skills.list", requestId: "s2" });
+    const unlockedRuns = client.last("skills").runs ?? [];
+    expect(unlockedRuns.map((r) => r.runId)).toEqual(["secret-run", "open-run"]);
+    expect(unlockedRuns.find((r) => r.runId === "secret-run")?.output).toContain(
+      "SECRET_SKILL_LOG_123",
+    );
+  });
+
+  it("drops live skillRun broadcast frames while a project is locked", async () => {
+    const { dir, hub, client, secret } = setup();
+    const triggerFile = path.join(dir, "trigger.flag");
+    const doneFile = path.join(dir, "done.flag");
+    await hub.handle(client, {
+      type: "skills.run",
+      requestId: "run-live",
+      runId: "live-secret",
+      projectId: secret,
+      command: nodeScript(dir, "live-secret.mjs", [
+        "import { existsSync, writeFileSync } from 'node:fs';",
+        `const trigger = ${JSON.stringify(triggerFile)};`,
+        `const done = ${JSON.stringify(doneFile)};`,
+        "console.log('READY');",
+        "const timer = setInterval(() => {",
+        "  if (existsSync(trigger)) {",
+        "    clearInterval(timer);",
+        "    console.log('LIVE_SECRET_LINE');",
+        "    writeFileSync(done, 'ok');",
+        "    process.exit(0);",
+        "  }",
+        "}, 20);",
+      ]),
+      confirmed: true,
+    });
+    await waitFor(
+      () =>
+        client.messages.some(
+          (m) =>
+            m.type === "skillRun" &&
+            m.runId === "live-secret" &&
+            (m.output?.includes("READY") ?? false),
+        ),
+      "live-secret READY output",
+    );
+
+    await lockSecret(hub, client, secret);
+    const afterLock = client.messages.length;
+
+    writeFileSync(triggerFile, "go");
+    await waitFor(() => existsSync(doneFile), "live-secret process to finish");
+    await new Promise((r) => setTimeout(r, 250));
+
+    const afterMessages = client.messages.slice(afterLock);
+    expect(afterMessages.filter((m) => m.type === "skillRun" && m.runId === "live-secret")).toEqual(
+      [],
+    );
+    expect(JSON.stringify(afterMessages)).not.toContain("LIVE_SECRET_LINE");
+
+    // Once unlocked, the completed run and its buffered output are visible again.
+    await hub.handle(client, {
+      type: "lock.unlock",
+      requestId: "unlock-live",
+      projectId: secret,
+      pin: "123456",
+    });
+    await hub.handle(client, { type: "skills.list", requestId: "s-live" });
+    const liveRun = (client.last("skills").runs ?? []).find((r) => r.runId === "live-secret");
+    expect(liveRun?.output).toContain("LIVE_SECRET_LINE");
+    expect(liveRun?.ended?.code).toBe(0);
+  });
+
+  it("refuses skills.runDismiss on a locked project's run while allowing open project runs", async () => {
+    const { dir, hub, client, secret, open } = setup();
+    await hub.handle(client, {
+      type: "skills.run",
+      requestId: "run-sec-end",
+      runId: "secret-ended",
+      projectId: secret,
+      command: nodeScript(dir, "secret-ended.mjs", ["console.log('SECRET_ENDED_LOG');"]),
+      confirmed: true,
+    });
+    await hub.handle(client, {
+      type: "skills.run",
+      requestId: "run-open-end",
+      runId: "open-ended",
+      projectId: open,
+      command: nodeScript(dir, "open-ended.mjs", ["console.log('OPEN_ENDED_LOG');"]),
+      confirmed: true,
+    });
+    await waitFor(
+      () =>
+        client.messages.some(
+          (m) => m.type === "skillRun" && m.runId === "secret-ended" && m.ended !== undefined,
+        ) &&
+        client.messages.some(
+          (m) => m.type === "skillRun" && m.runId === "open-ended" && m.ended !== undefined,
+        ),
+      "ended runs",
+    );
+
+    await lockSecret(hub, client, secret);
+    const afterLock = client.messages.length;
+
+    await expect(
+      hub.handle(client, { type: "skills.runDismiss", runId: "secret-ended" }),
+    ).rejects.toThrow(/verrouillé/);
+    expect(
+      client.messages
+        .slice(afterLock)
+        .filter((m) => m.type === "skillRun" && m.runId === "secret-ended" && m.dismissed === true),
+    ).toEqual([]);
+
+    // Open project runs remain dismissible while another project is locked.
+    await hub.handle(client, { type: "skills.runDismiss", runId: "open-ended" });
+
+    await hub.handle(client, {
+      type: "lock.unlock",
+      requestId: "unlock-dismiss",
+      projectId: secret,
+      pin: "123456",
+    });
+    await hub.handle(client, { type: "skills.list", requestId: "s-after-dismiss" });
+    expect((client.last("skills").runs ?? []).map((r) => r.runId)).toEqual(["secret-ended"]);
+  });
+
+  it("refuses skills.runInput on a locked project's running command without PIN", async () => {
+    const { dir, hub, client, secret } = setup();
+    const stdinFile = path.join(dir, "stdin-received.txt");
+    await hub.handle(client, {
+      type: "skills.run",
+      requestId: "run-input",
+      runId: "secret-stdin",
+      projectId: secret,
+      command: nodeScript(dir, "secret-stdin.mjs", [
+        "import { writeFileSync } from 'node:fs';",
+        `const out = ${JSON.stringify(stdinFile)};`,
+        "console.log('WAITING_FOR_STDIN');",
+        "process.stdin.setEncoding('utf8');",
+        "let data = '';",
+        "process.stdin.on('data', (chunk) => { data += chunk; });",
+        "process.stdin.on('end', () => {",
+        "  writeFileSync(out, data);",
+        "  process.exit(0);",
+        "});",
+      ]),
+      confirmed: true,
+    });
+    await waitFor(
+      () =>
+        client.messages.some(
+          (m) =>
+            m.type === "skillRun" &&
+            m.runId === "secret-stdin" &&
+            (m.output?.includes("WAITING_FOR_STDIN") ?? false),
+        ),
+      "secret-stdin to start",
+    );
+
+    await lockSecret(hub, client, secret);
+
+    await expect(
+      hub.handle(client, {
+        type: "skills.runInput",
+        runId: "secret-stdin",
+        text: "INJECTED_WITHOUT_PIN",
+        end: true,
+      }),
+    ).rejects.toThrow(/verrouillé/);
+    await new Promise((r) => setTimeout(r, 300));
+    expect(existsSync(stdinFile)).toBe(false);
+  });
+
+  it("refuses skills.runStop on a locked project's running command without PIN", async () => {
+    const { dir, hub, client, secret } = setup();
+    const killedFile = path.join(dir, "killed.flag");
+    await hub.handle(client, {
+      type: "skills.run",
+      requestId: "run-stop",
+      runId: "secret-running",
+      projectId: secret,
+      command: nodeScript(dir, "secret-running.mjs", [
+        "import { writeFileSync } from 'node:fs';",
+        `const killed = ${JSON.stringify(killedFile)};`,
+        "process.on('SIGTERM', () => {",
+        "  writeFileSync(killed, 'SIGTERM');",
+        "  process.exit(143);",
+        "});",
+        "console.log('RUNNING_LONG');",
+        "setTimeout(() => {}, 30_000);",
+      ]),
+      confirmed: true,
+    });
+    await waitFor(
+      () =>
+        client.messages.some(
+          (m) =>
+            m.type === "skillRun" &&
+            m.runId === "secret-running" &&
+            (m.output?.includes("RUNNING_LONG") ?? false),
+        ),
+      "secret-running to start",
+    );
+
+    await lockSecret(hub, client, secret);
+
+    await expect(
+      hub.handle(client, { type: "skills.runStop", runId: "secret-running" }),
+    ).rejects.toThrow(/verrouillé/);
+    await new Promise((r) => setTimeout(r, 300));
+    expect(existsSync(killedFile)).toBe(false);
+
+    await hub.handle(client, {
+      type: "lock.unlock",
+      requestId: "unlock-stop",
+      projectId: secret,
+      pin: "123456",
+    });
+    await hub.handle(client, { type: "skills.list", requestId: "s-after-stop" });
+    const secretRun = (client.last("skills").runs ?? []).find((r) => r.runId === "secret-running");
+    expect(secretRun?.ended).toBeUndefined();
+  });
+});
+
 describe("locks kept in a real database", () => {
   const realStore = () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), "moonagentic-locks-db-"));

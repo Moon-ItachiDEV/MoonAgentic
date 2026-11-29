@@ -188,6 +188,10 @@ export interface Skill {
 export const SKILL_AGENTS = ["claude", "codex", "antigravity", "hermes"] as const;
 export type SkillAgent = (typeof SKILL_AGENTS)[number];
 
+/** What a skill is for, by which the settings group them. */
+export const SKILL_USAGES = ["front", "back", "server", "memory", "docs", "other"] as const;
+export type SkillUsage = (typeof SKILL_USAGES)[number];
+
 /** Where an installed skill came from, when MoonAgentic installed it. */
 export type SkillSource =
   | {
@@ -220,6 +224,8 @@ export interface InstalledSkill {
   files: number;
   source?: SkillSource;
   installedAt?: number;
+  /** What it is for: chosen in its window, guessed from its name and description otherwise. */
+  usage: SkillUsage;
   /**
    * What GitHub held when MoonAgentic last looked (skills.checkUpdates): its last commit, and
    * whether the skill's folder changed there since it was installed.
@@ -270,6 +276,25 @@ export interface SkillRunEnd {
   error?: string;
   /** Stopped from the app (« Arrêter »): its exit code says nothing then. */
   stopped?: boolean;
+}
+
+/** A command that installs skills, as it started. */
+export interface SkillRunStart {
+  command: string;
+  /** Run in this project's folder; in the home folder otherwise. */
+  projectId?: string;
+  startedAt: number;
+}
+
+/**
+ * A command that installs skills, running or ended and not yet put away: kept by the server so
+ * that the settings show it again when they are opened again, on any device.
+ */
+export interface SkillRunInfo extends SkillRunStart {
+  runId: string;
+  /** The end of what it wrote. */
+  output: string;
+  ended?: SkillRunEnd;
 }
 
 /** A `/` command written for the project, in `.moonagentic/commands/<name>.md`. */
@@ -1810,13 +1835,21 @@ export type ServerMessage =
   | { type: "artifactLibraries"; on: boolean }
   | { type: "projectSetup"; requestId: string; projectId: string; setup: ProjectSetup }
   /** The skills installed for every project and for each project, after a change too. */
-  | { type: "skills"; requestId: string; skills: InstalledSkill[] }
+  | { type: "skills"; requestId: string; skills: InstalledSkill[]; runs?: SkillRunInfo[] }
   /** The skills a repository holds, read from a shallow clone of it. */
   | { type: "skillsFound"; requestId: string; repo: string; ref?: string; skills: FoundSkill[] }
   /** What a command that installs skills will run, before it runs. */
   | { type: "skillCommand"; requestId: string; plan: SkillCommandPlan }
   /** What a running command printed, then how it ended. */
-  | { type: "skillRun"; runId: string; output?: string; ended?: SkillRunEnd }
+  | {
+      type: "skillRun";
+      runId: string;
+      started?: SkillRunStart;
+      output?: string;
+      ended?: SkillRunEnd;
+      /** Put away from the settings: shown no more. */
+      dismissed?: boolean;
+    }
   | { type: "thread"; thread: Thread }
   /** The thread was deleted, its timeline with it. */
   | { type: "threadRemoved"; threadId: string }
@@ -2719,6 +2752,16 @@ export const ClientMessage = z.discriminatedUnion("type", [
   }),
   /** Stops a running command. */
   z.object({ type: z.literal("skills.runStop"), runId: id }),
+  /** Puts away an ended command, shown in the settings until then. */
+  z.object({ type: z.literal("skills.runDismiss"), runId: id }),
+  /** Files an installed skill under another usage: answered with skills. */
+  z.object({
+    type: z.literal("skills.setUsage"),
+    requestId: id,
+    name: skillName,
+    projectId: id.optional(),
+    usage: z.enum(SKILL_USAGES),
+  }),
   /** Puts the project on hold, or lets it go on; see {@link Project.paused}. */
   z.object({ type: z.literal("project.setPaused"), projectId: id, paused: z.boolean() }),
   /** What the project gives its agents, read from its folder: answered with projectSetup. */

@@ -19,6 +19,7 @@ import type {
   Schedule,
   ServerMessage,
   SkillRunEnd,
+  SkillRunStart,
   Thread,
   TimelineMark,
 } from "@moonagentic/protocol";
@@ -103,6 +104,8 @@ export interface State {
 export interface SkillRunState {
   output: string;
   ended?: SkillRunEnd;
+  /** How it started, known to every device and after a reload. */
+  started?: SkillRunStart;
 }
 export const SKILL_LOG_MAX = 64_000;
 
@@ -138,14 +141,20 @@ export function reduce(state: State, message: ServerMessage): State {
     case "agents":
       return { ...state, agents: message.agents };
     case "skillRun": {
+      if (message.dismissed) {
+        const { [message.runId]: _gone, ...rest } = state.skillRuns;
+        return { ...state, skillRuns: rest };
+      }
       const run = state.skillRuns[message.runId] ?? { output: "" };
       const output = (run.output + (message.output ?? "")).slice(-SKILL_LOG_MAX);
+      const started = message.started ?? run.started;
       return {
         ...state,
         skillRuns: {
           ...state.skillRuns,
           [message.runId]: {
             output,
+            ...(started ? { started } : {}),
             ...(run.ended ? { ended: run.ended } : {}),
             ...(message.ended ? { ended: message.ended } : {}),
           },
@@ -299,6 +308,19 @@ export function reduce(state: State, message: ServerMessage): State {
       const { type: _type, ...result } = message;
       return { ...state, githubLogin: { seq: (state.githubLogin?.seq ?? 0) + 1, ...result } };
     }
+    case "skills": {
+      // The commands the server keeps, with what each wrote: after a reload, on any device.
+      if (!message.runs) return state;
+      const skillRuns: Record<string, SkillRunState> = {};
+      for (const { runId, output, ended, ...started } of message.runs) {
+        skillRuns[runId] = {
+          output: output.slice(-SKILL_LOG_MAX),
+          started,
+          ...(ended ? { ended } : {}),
+        };
+      }
+      return { ...state, skillRuns };
+    }
     case "error":
       return message.requestId ? state : { ...state, notice: message.message };
     case "created":
@@ -316,7 +338,6 @@ export function reduce(state: State, message: ServerMessage): State {
     case "pullRequest":
     case "prRemarks":
     case "mcpTools":
-    case "skills":
     case "skillsFound":
     case "skillCommand":
     case "forecast":
