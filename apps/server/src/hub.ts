@@ -703,8 +703,6 @@ export class Hub {
   readonly app: AppUpdates;
   /** The projects locked with /lock, and the code that opens them. */
   readonly locks: ProjectLocks;
-  /** The project of each thread looked at while some are locked: a thread never moves. */
-  private readonly threadProjects = new Map<string, string>();
   /** The addresses artifacts are shown from, each for one thread's folder. */
   readonly artifactLinks = new ArtifactLinks(
     (id) => {
@@ -1335,18 +1333,10 @@ export class Hub {
     };
   }
 
-  private projectOfThread(threadId: string): string | undefined {
-    let projectId = this.threadProjects.get(threadId);
-    if (projectId === undefined) {
-      projectId = this.store.getThread(threadId)?.projectId;
-      if (projectId) this.threadProjects.set(threadId, projectId);
-    }
-    return projectId;
-  }
-
   /** Whether the thread is of a locked project: its images are not sent either. */
   lockedThread(threadId: string): boolean {
-    return this.locks.isLocked(this.projectOfThread(threadId));
+    // Asked each time, never remembered: a conversation outside any project can move into one.
+    return this.locks.isLocked(this.store.projectOfThread(threadId));
   }
 
   /**
@@ -1457,7 +1447,7 @@ export class Hub {
       projects.push(message.projectId);
     }
     if ("threadId" in message && typeof message.threadId === "string") {
-      projects.push(this.projectOfThread(message.threadId));
+      projects.push(this.store.projectOfThread(message.threadId));
     }
     if ("id" in message && typeof message.id === "string") {
       if (message.type.startsWith("plan.")) {
