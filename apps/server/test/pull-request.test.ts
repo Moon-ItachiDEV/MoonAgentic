@@ -403,7 +403,7 @@ describe("what lists of threads keep of a pull request", () => {
       checks: threadPullRequest(OPEN).checks,
     });
     expect(threadGroup(store.getThread(threadId)!)).toBe(
-      threadPullRequest(OPEN).checks === "pending" ? "idle" : "waiting",
+      threadPullRequest(OPEN).checks === "pending" ? "running" : "waiting",
     );
 
     github.pr = {

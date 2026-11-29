@@ -1003,7 +1003,8 @@ export function threadGroup(thread: Thread, members: readonly Thread[] = []): Th
     thread.status === "running" ||
     !!thread.held ||
     (thread.team && TEAM_AT_WORK.includes(thread.team.phase)) ||
-    reviewAtWork(thread.prReview)
+    reviewAtWork(thread.prReview) ||
+    checksAtWork(thread.pr)
   )
     return "running";
   if (
@@ -1017,6 +1018,13 @@ export function threadGroup(thread: Thread, members: readonly Thread[] = []): Th
     return "waiting";
   return "idle";
 }
+
+/**
+ * A pull request whose checks still run: the work is not over until they say how it went,
+ * even when its agent's turn has ended.
+ */
+const checksAtWork = (pr: ThreadPullRequest | undefined): boolean =>
+  (pr?.state === "open" || pr?.state === "draft") && pr.checks === "pending";
 
 /** An open pull request nothing holds back: only the user's merge is missing. */
 export const prReady = (pr: ThreadPullRequest): boolean =>

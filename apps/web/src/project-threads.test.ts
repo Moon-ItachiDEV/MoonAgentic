@@ -79,7 +79,7 @@ describe("a project's threads by group", () => {
   });
 
   it("counts a team once, as its lead, and lists the latest first", () => {
-    expect(ids("running")).toEqual(["works-later", "works"]);
+    expect(ids("running")).toEqual(["works-later", "works", "checking"]);
     // A team whose member asks the user something waits on them, even while it works.
     expect(ids("waiting")).toContain("lead");
     const quiet = threads.filter((t) => t.id !== "coder");
@@ -88,8 +88,19 @@ describe("a project's threads by group", () => {
         .find((g) => g.group === "running")!
         .threads.map((t) => t.id),
     ).toContain("lead");
-    expect(ids("idle").sort()).toEqual(["checking", "draft", "held", "idle"].sort());
+    expect(ids("idle").sort()).toEqual(["draft", "held", "idle"].sort());
     expect(ids("resolved")).toEqual(["done"]);
+  });
+
+  it("keeps at work a thread whose pull request's checks still run, its turn over", () => {
+    const at = (patch: Partial<NonNullable<Thread["pr"]>>) =>
+      groupThreads([thread("a", { pr: pr(patch) })], "p").find((g) => g.threads.length)!.group;
+    expect(at({ checks: "pending" })).toBe("running");
+    expect(at({ state: "draft", checks: "pending" })).toBe("running");
+    // Once they have spoken, the thread waits on the user or rests.
+    expect(at({ checks: "passed" })).toBe("waiting");
+    expect(at({ checks: "failed" })).toBe("waiting");
+    expect(at({ state: "closed", checks: "pending" })).toBe("idle");
   });
 
   it("keeps a running thread at work even when its pull request is ready", () => {
