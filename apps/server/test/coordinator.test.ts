@@ -278,6 +278,67 @@ describe("a project's coordinator", () => {
     expect(store.listThreads().some((t) => t.taskKey === "verif-d2-unknown")).toBe(false);
   });
 
+  it("sends a request about a thread's pull request to that thread, not to a new one", async () => {
+    const { store, tokens, post, say, hold } = await coordinated();
+    await say("/fils");
+    await hold();
+    const open = async (args: Record<string, unknown>) =>
+      (await (await post(tokens[0]!, { tool: "open_thread", args })).json()) as {
+        result?: { opened: { id: string }; already_open?: boolean; pull_request_thread?: string };
+        error?: string;
+      };
+    const owner = (await open({ task_key: "t3-code-3", title: "T3 Code #3", brief: "Code-le." }))
+      .result!.opened.id;
+    store.updateThread(owner, {
+      pr: {
+        url: "https://github.com/moon/demo/pull/271",
+        number: 271,
+        state: "open",
+        checks: "pending",
+      },
+    });
+    const before = store.listThreads().length;
+
+    // « Vérifie la PR 271 » : the thread that carries it is given back, with how to reach it.
+    const review = await open({
+      task_key: "revue-pr-271",
+      title: "Revue de la PR #271",
+      brief: "Vérifie la PR #271 et ses tests.",
+    });
+    expect(review.result).toMatchObject({ already_open: true, opened: { id: owner } });
+    expect(review.result!.pull_request_thread).toContain("message_thread");
+    expect(store.listThreads()).toHaveLength(before);
+    // Its address names it too.
+    expect(
+      (
+        await open({
+          task_key: "ci-271",
+          title: "Corrige la CI",
+          brief: "La CI de https://github.com/moon/demo/pull/271 est rouge.",
+        })
+      ).result,
+    ).toMatchObject({ already_open: true, opened: { id: owner } });
+
+    // A « #3 » that counts things is no pull request; nor is one no thread carries.
+    for (const [key, title] of [
+      ["suite-t3", "T3 Code #3 bis"],
+      ["revue-pr-12", "Revue de la PR #12"],
+    ]) {
+      const other = await open({ task_key: key, title, brief: "Fais-le." });
+      expect(other.result?.already_open).toBeUndefined();
+      expect(other.result!.opened.id).not.toBe(owner);
+    }
+    // The user wants a thread apart: they get one.
+    const apart = await open({
+      task_key: "revue-a-part",
+      title: "Revue de la PR #271",
+      brief: "Relis la PR #271 à part.",
+      separate: true,
+    });
+    expect(apart.result?.already_open).toBeUndefined();
+    expect(apart.result!.opened.id).not.toBe(owner);
+  });
+
   it("stops opening threads past a few for one message", async () => {
     const { tokens, post, say, hold, release } = await coordinated();
     await say("/fils");
