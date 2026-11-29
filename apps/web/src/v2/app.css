@@ -4436,7 +4436,7 @@
   border-radius: 14px;
   gap: 6px;
   background: color-mix(in srgb, var(--pr) 14%, transparent);
-  color: var(--pr);
+  color: color-mix(in srgb, var(--pr) 80%, var(--fg));
   font: 600 14px var(--sans);
 }
 .prs[data-state="draft"] {
@@ -4565,10 +4565,12 @@
 }
 .mgs {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
   padding: 4px 4px 18px;
 }
 .mgl {
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -4579,8 +4581,15 @@
   flex: none;
   color: var(--faint);
 }
-.mgl .mono:first-child {
+.mgl .mgl-src {
   min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mgl .mgl-dst {
+  flex: none;
+  max-width: 45%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

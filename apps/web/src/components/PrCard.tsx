@@ -88,11 +88,24 @@ export function MergeSheet(props: {
     >
       <div className="sbody">
         <div className="mgs">
-          {pr.branch && (
+          {(pr.branch || pr.base) && (
             <div className="mgl">
-              <span className="mono">{pr.branch}</span>
-              <I n="right" s={14} />
-              <span className="mono">{pr.base}</span>
+              {pr.branch ? (
+                <>
+                  <span className="mono mgl-src">{pr.branch}</span>
+                  {pr.base && (
+                    <>
+                      <I n="right" s={14} />
+                      <span className="mono mgl-dst">{pr.base}</span>
+                    </>
+                  )}
+                </>
+              ) : (
+                <>
+                  <span>Vers</span>
+                  <span className="mono mgl-src">{pr.base}</span>
+                </>
+              )}
             </div>
           )}
           <div className="mgk">

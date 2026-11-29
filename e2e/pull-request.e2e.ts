@@ -20,6 +20,7 @@ let dir: string;
 let repo: string;
 
 const HEAD = "a".repeat(40);
+const BRANCH = "moon/t3-code-5-audit-skills-et-installateur-2-1cdcfa";
 const run = (name: string, status: string, conclusion: string) => ({
   __typename: "CheckRun",
   name,
@@ -41,6 +42,7 @@ function github(over: Record<string, unknown>) {
       mergeable: "MERGEABLE",
       mergeStateStatus: "CLEAN",
       headRefOid: HEAD,
+      headRefName: BRANCH,
       baseRefName: "main",
       statusCheckRollup: [],
       ...over,
@@ -199,6 +201,10 @@ describe("pull requests", () => {
     await page.reload();
     await pr.locator(".stp.c", { hasText: "Tests" }).getByText("en cours").waitFor();
     await pr.locator(".stp.d", { hasText: "Lint" }).waitFor();
+    const pill = pr.getByRole("link", { name: "Ouvrir la PR #42 sur GitHub" });
+    expect(await pill.getAttribute("data-state")).toBe("open");
+    expect(await pill.locator("use").getAttribute("href")).toBe("#i-pr");
+    expect(await pr.textContent()).not.toContain(HEAD);
     // What the card learned colors the link in the conversation too.
     await expect.poll(() => chip.getAttribute("data-state")).toBe("open");
 
@@ -255,10 +261,15 @@ describe("pull requests", () => {
     await shot("pr1-verte");
     await merge.click();
     const confirm = page.getByRole("dialog", { name: "Fusionner la PR #42" });
+    await confirm.locator(".mgl-src", { hasText: BRANCH }).waitFor();
+    await confirm.locator(".mgl-dst", { hasText: "main" }).waitFor();
+    expect(await confirm.textContent()).not.toContain(HEAD);
     await confirm.getByText("2 checks verts").waitFor();
     await confirm.getByText("Sans conflit").waitFor();
     await confirm.getByRole("button", { name: "Fusionner" }).click();
     await pr.getByText("Fusionnée dans main", { exact: true }).waitFor();
+    await expect.poll(() => pill.getAttribute("data-state")).toBe("merged");
+    expect(await pill.locator("use").getAttribute("href")).toBe("#i-prMerged");
     await expect.poll(() => chip.getAttribute("data-state")).toBe("merged");
     expect(await merge.count()).toBe(0);
     await shot("pr3-mergee");
@@ -460,6 +471,120 @@ describe("pull requests", () => {
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
       390,
     );
+    expect(errors).toEqual([]);
+    await page.close();
+  });
+  it("keeps the PR pill readable in every state and fits long branch names in the merge sheet", async () => {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 820 } });
+    const errors: Error[] = [];
+    page.on("pageerror", (err) => errors.push(err));
+    const lookAgain = () =>
+      page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+
+    github({
+      baseRefName: "release/2026-q4",
+      statusCheckRollup: [run("Tests", "COMPLETED", "SUCCESS")],
+    });
+    await page.goto(url);
+    await openThread(page);
+    await page.setViewportSize({ width: 390, height: 800 });
+    const pr = page.getByRole("region", { name: "Pull request" });
+    const pill = pr.getByRole("link", { name: "Ouvrir la PR #42 sur GitHub" });
+    await pill.waitFor();
+
+    // Long source branch truncates cleanly without overflowing the sheet or wrapping the base.
+    await pr.getByRole("button", { name: "Fusionner", exact: true }).click();
+    const confirm = page.getByRole("dialog", { name: "Fusionner la PR #42" });
+    await confirm.locator(".mgl-src", { hasText: BRANCH }).waitFor();
+    const layout = await confirm.evaluate((dialog) => {
+      const sbody = dialog.querySelector(".sbody")!;
+      const src = dialog.querySelector(".mgl-src")!;
+      const dst = dialog.querySelector(".mgl-dst")!;
+      const dRect = dialog.getBoundingClientRect();
+      const sRect = src.getBoundingClientRect();
+      const bRect = dst.getBoundingClientRect();
+      return {
+        sbodyOverflow: sbody.scrollWidth - sbody.clientWidth,
+        srcTruncated: src.scrollWidth > src.clientWidth,
+        srcHeight: Math.round(sRect.height),
+        dstHeight: Math.round(bRect.height),
+        dstInside: bRect.right <= dRect.right,
+      };
+    });
+    expect(layout.sbodyOverflow).toBeLessThanOrEqual(0);
+    expect(layout.srcTruncated).toBe(true);
+    expect(layout.dstHeight).toBeLessThanOrEqual(layout.srcHeight + 2);
+    expect(layout.dstInside).toBe(true);
+    await confirm.getByRole("button", { name: "Fermer", exact: true }).click();
+
+    // Without headRefName, the merge sheet still shows the target branch.
+    github({
+      headRefName: "",
+      baseRefName: "main",
+      statusCheckRollup: [run("Tests", "COMPLETED", "SUCCESS")],
+    });
+    await lookAgain();
+    await pr.getByText("Pas de conflit avec main").waitFor();
+    await pr.getByRole("button", { name: "Fusionner", exact: true }).click();
+    await confirm.locator(".mgl").getByText("Vers").waitFor();
+    await confirm.locator(".mgl-src", { hasText: "main" }).waitFor();
+    await confirm.getByRole("button", { name: "Fermer", exact: true }).click();
+
+    // Every PR state renders the right pill attribute, icon, and WCAG AA contrast (light & dark).
+    const contrastOf = () =>
+      pill.evaluate((el) => {
+        const parse = (css: string): [number, number, number, number] => {
+          const rgb = /rgba?\(([\d.]+),\s*([\d.]+),\s*([\d.]+)(?:,\s*([\d.]+))?\)/.exec(css);
+          if (rgb) return [+rgb[1]!, +rgb[2]!, +rgb[3]!, rgb[4] === undefined ? 1 : +rgb[4]!];
+          const srgb = /color\(srgb\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)(?:\s*\/\s*([\d.]+))?\)/.exec(
+            css,
+          );
+          if (srgb) {
+            return [
+              +srgb[1]! * 255,
+              +srgb[2]! * 255,
+              +srgb[3]! * 255,
+              srgb[4] === undefined ? 1 : +srgb[4]!,
+            ];
+          }
+          throw new Error(`Couleur CSS inattendue : ${css}`);
+        };
+        const lum = (r: number, g: number, b: number) => {
+          const f = (c: number) => {
+            c /= 255;
+            return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+          };
+          return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+        };
+        const fg = parse(getComputedStyle(el).color);
+        const bg = parse(getComputedStyle(el).backgroundColor);
+        const card = parse(getComputedStyle(el.closest(".prk")!).backgroundColor);
+        const mixed = [0, 1, 2].map((i) => bg[i]! * bg[3] + card[i]! * (1 - bg[3])) as [
+          number,
+          number,
+          number,
+        ];
+        const l1 = lum(fg[0], fg[1], fg[2]);
+        const l2 = lum(mixed[0], mixed[1], mixed[2]);
+        return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+      });
+
+    for (const check of [
+      { over: { state: "OPEN", isDraft: false }, state: "open", icon: "#i-pr" },
+      { over: { state: "OPEN", isDraft: true }, state: "draft", icon: "#i-pr" },
+      { over: { state: "CLOSED", isDraft: false }, state: "closed", icon: "#i-pr" },
+      { over: { state: "MERGED", isDraft: false }, state: "merged", icon: "#i-prMerged" },
+    ]) {
+      github({ ...check.over, statusCheckRollup: [] });
+      await page.reload();
+      await expect.poll(() => pill.getAttribute("data-state")).toBe(check.state);
+      expect(await pill.locator("use").getAttribute("href")).toBe(check.icon);
+      for (const theme of ["light", "dark"] as const) {
+        await page.evaluate((t) => document.documentElement.setAttribute("data-theme", t), theme);
+        expect(await contrastOf()).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+
     expect(errors).toEqual([]);
     await page.close();
   });
