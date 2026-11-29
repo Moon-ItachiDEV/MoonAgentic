@@ -88,11 +88,26 @@ export function MergeSheet(props: {
     >
       <div className="sbody">
         <div className="mgs">
-          <div className="mgl">
-            <span className="mono">{pr.head}</span>
-            <I n="right" s={14} />
-            <span className="mono">{pr.base}</span>
-          </div>
+          {(pr.branch || pr.base) && (
+            <div className="mgl">
+              {pr.branch ? (
+                <>
+                  <span className="mono mgl-src">{pr.branch}</span>
+                  {pr.base && (
+                    <>
+                      <I n="right" s={14} />
+                      <span className="mono mgl-dst">{pr.base}</span>
+                    </>
+                  )}
+                </>
+              ) : (
+                <>
+                  <span>Vers</span>
+                  <span className="mono mgl-src">{pr.base}</span>
+                </>
+              )}
+            </div>
+          )}
           <div className="mgk">
             {passed > 0 && (
               <span className="okp">
@@ -354,11 +369,16 @@ export function PrCard({ thread }: { thread: Thread }) {
   return (
     <div className="prk" role="region" aria-label="Pull request">
       <div className="prh">
-        <a className="prn mono" href={pr.url} target="_blank" rel="noopener noreferrer">
-          <I n="gh" s={14} />#{pr.number}
-          <I n="ext" s={12} />
+        <a
+          className="prn prs"
+          data-state={pr.state}
+          href={pr.url}
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label={`Ouvrir la PR #${pr.number} sur GitHub`}
+        >
+          <I n={pr.state === "merged" ? "prMerged" : "pr"} s={14} />#{pr.number}
         </a>
-        <span className="prb mono">{pr.head}</span>
       </div>
       <b className="prt">{pr.title}</b>
       <div className="plan">

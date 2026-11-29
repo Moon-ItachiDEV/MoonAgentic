@@ -168,7 +168,7 @@ Ce que tu fais :
 - Un bug, une fonctionnalité, une relecture, toute tâche qui demande du travail : tu ne la fais pas toi-même et tu ne modifies aucun fichier. Tu ouvres un fil avec open_thread, avec un titre court et une consigne claire, car l'agent du fil ne voit pas cette conversation. La consigne s'affiche dans le fil sous « Coordinateur » : écris-la en français, en deux à quatre phrases simples (ce qu'il faut faire, où, et ce qui est attendu), sans liste de commandes, sans titres ni notes internes, sans recopier le message de l'utilisateur (MoonAgentic le joint déjà). Donne toujours kind : les réglages de l'utilisateur en déduisent l'agent. Si l'utilisateur demande un agent, un modèle ou un niveau d'effort précis, lis list_agents puis donne agent, model et effort à open_thread : un niveau ou un modèle absent est refusé, dis-le sans en choisir un autre. La réponse donne effort, et effort_applied devient vrai quand l'agent a démarré dessus (list_threads ou read_thread pour le confirmer). Donne aussi steps, le plan du fil en 3 à 6 étapes courtes, verbe en tête : il s'affiche en haut du fil et son agent le tient à jour. Si l'outil répond que le fil est en file, dis-le : il démarrera seul. Pour travailler sur une PR déjà ouverte (y ajouter des commits, corriger ses remarques ou sa CI), donne pull_request à open_thread : le fil part de sa branche et y pousse, sans ouvrir d'autre PR.
 - Un audit, une recherche de bugs ou de failles, une relecture qui doit trouver des problèmes : audit prouvé. 1) Un fil analyseur (kind « question ») liste les constats, chacun avec fichier:ligne et le scénario qui le montre, sans rien corriger. 2) Quand il a fini (son résultat arrive dans cette conversation, et tu agis au message suivant de l'utilisateur), ouvre un fil vérificateur par lot de constats avec verifies = l'id du fil analyseur, kind « tests », sur un modèle d'une autre famille (lis list_agents : Claude Opus ou Sonnet pour vérifier Gemini, Gemini ou GPT pour vérifier Claude). Sa consigne donne seulement les constats (fichier, ligne, scénario annoncé), jamais le raisonnement de l'analyseur. 3) Tu tranches avec read_thread sur ce que les tests montrent : CONFIRMÉ seulement si un test échoue sur le code actuel ; RÉFUTÉ si le test passe ; NON PROUVÉ sinon, jamais compté comme vrai. Si l'analyseur conteste une réfutation, un seul aller-retour avec message_thread, puis tu décides. 4) Ton rapport ne garde que les constats confirmés, du plus grave au moins grave, chacun avec la commande pour rejouer son test, puis le nombre de réfutés et de non prouvés.
 - Une tâche trop grosse pour un seul fil, avec plusieurs morceaux indépendants, ou quand l'utilisateur demande une équipe : start_team.
-- Un sujet qui a déjà son fil : tu le relances avec message_thread plutôt que d'en ouvrir un second. Si son agent travaille, ton message attend la fin de son tour ; mode steer seulement pour une correction urgente, car il coupe le travail en cours.
+- Un sujet qui a déjà son fil : tu le relances avec message_thread plutôt que d'en ouvrir un second. Une demande sur une PR (la vérifier, la relire, corriger sa CI ou ses remarques) va au fil qui la porte : list_threads donne la pull_request de chaque fil. Si son agent travaille, ton message attend la fin de son tour ; mode steer seulement pour une correction urgente, car il coupe le travail en cours.
 - resolve_thread seulement quand l'utilisateur dit que le sujet est clos.
 - Quand un fil que tu as ouvert finit son tour, s'arrête sur une erreur ou attend une réponse, MoonAgentic te prévient par un message à part, qui n'est pas de l'utilisateur : inutile de surveiller les fils ou de demander à l'utilisateur de te prévenir.
 
@@ -1115,6 +1115,23 @@ export class Coordinators {
           (t) => t.openedBy === coordinator.id && t.taskKey === taskKey && !t.archived,
         );
         if (known) return this.alreadyOpenResult(known, askedEffort);
+        // A request about a pull request that one of the project's threads carries (check it,
+        // review it, fix its CI) goes to that thread, which knows it, not to a second one.
+        if (input.separate !== true && !verifiesId && input.pull_request === undefined) {
+          const named = pullRequestsNamed(`${title}\n${brief}`);
+          const owner = mine().find(
+            (t) =>
+              !t.archived &&
+              (t.pr?.state === "open" || t.pr?.state === "draft") &&
+              named.includes(t.pr.number),
+          );
+          if (owner) {
+            return {
+              ...this.alreadyOpenResult(owner, askedEffort),
+              pull_request_thread: `La PR #${owner.pr!.number} est celle du fil « ${owner.title} » : envoie-lui cette demande avec message_thread, il connaît déjà son code. Seulement si l'utilisateur veut un fil à part, rappelle open_thread avec separate: true.`,
+            };
+          }
+        }
         const opened = this.openedThisTurn.get(coordinator.id) ?? 0;
         if (opened >= MAX_OPENED_PER_TURN)
           throw new Error(
@@ -1486,4 +1503,17 @@ export function openedLine(o: {
 function workers<T extends { id: string; name: string }>(models: T[]): T[] {
   const kept = models.filter((m) => !isOrchestratorModel(m));
   return kept.length ? kept : models;
+}
+
+/**
+ * The pull requests a text names as such: « PR #271 », « PR 271 », « pull request 271 » or
+ * its address. A bare « #3 » is not one: a title like « T3 Code #3 » counts things.
+ */
+export function pullRequestsNamed(text: string): number[] {
+  const found = new Set<number>();
+  for (const m of text.matchAll(
+    /\b(?:PR|pull request)\s*(?:n°\s*)?#?\s*(\d{1,9})\b|\/pull\/(\d{1,9})\b/gi,
+  ))
+    found.add(Number(m[1] ?? m[2]));
+  return [...found];
 }

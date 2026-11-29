@@ -200,9 +200,12 @@ const app = acp
     return {
       protocolVersion: acp.PROTOCOL_VERSION,
       agentCapabilities: {
-        loadSession: modelStyle === "load" || modelStyle === "resume-fail",
-        // Stands for an agent that says it resumes sessions but fails to, and can reload them.
-        ...(modelStyle === "resume-fail" ? { sessionCapabilities: { resume: {} } } : {}),
+        loadSession: modelStyle === "load" || modelStyle === "resume-fail" || modelStyle === "lost",
+        // Stands for an agent that says it resumes sessions but fails to, and can reload them;
+        // « lost » for one that can do neither any more, as when it no longer has the session.
+        ...(modelStyle === "resume-fail" || modelStyle === "lost"
+          ? { sessionCapabilities: { resume: {} } }
+          : {}),
         mcpCapabilities: { http: false, sse: false },
         promptCapabilities: {
           embeddedContext: process.env.MOONAGENTIC_DEMO_EMBED !== "0",
@@ -258,6 +261,7 @@ const app = acp
   })
   // Like a real agent reloading a saved session: it replays the model the session last ran.
   .onRequest("session/load", async ({ params, client }) => {
+    if (modelStyle === "lost") throw new Error("Session introuvable.");
     const { sessionId } = params;
     cwds.set(sessionId, params.cwd);
     mcpNames.set(

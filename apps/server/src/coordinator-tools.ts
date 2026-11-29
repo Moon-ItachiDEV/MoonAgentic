@@ -383,6 +383,11 @@ export const COORDINATOR_TOOLS: CoordinatorTool[] = [
           description:
             "Une pull request déjà ouverte sur laquelle le fil doit travailler (son numéro comme 243, son adresse ou sa branche), quand l'utilisateur veut y ajouter des commits ou corriger ses remarques : le fil part de sa branche et y pousse ses commits, sans ouvrir d'autre PR. Si un fil travaille déjà dessus, il est rendu avec already_open : envoie-lui la suite avec message_thread.",
         },
+        separate: {
+          type: "boolean",
+          description:
+            "Seulement si l'utilisateur demande un fil à part : sans lui, une demande qui nomme la PR d'un fil du projet (« PR #271 ») rend ce fil avec already_open, pour lui envoyer la suite avec message_thread.",
+        },
       },
       required: ["task_key", "title", "brief"],
     },
