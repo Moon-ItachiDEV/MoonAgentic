@@ -4,8 +4,7 @@ import {
   agentSettingsFor,
   type AgentCommand,
   type AgentInfo,
-  type AgentSetting,
-  isPlanChoice,
+  planModes,
   type ProjectCommand,
   type Skill,
 } from "@moonagentic/protocol";
@@ -79,21 +78,7 @@ const TEMPLATES: { name: string; description: string; template: string }[] = [
   },
 ];
 
-/** The agent's plan mode, when it has one, and the mode it goes back to. */
-export function planModes(
-  settings: AgentSetting[] | undefined,
-): { setting: AgentSetting; plan: string; normal: string } | undefined {
-  const setting = settings?.find((s) => s.kind === "mode");
-  if (!setting) return undefined;
-  const plan = setting.choices.find(isPlanChoice);
-  if (!plan) return undefined;
-  // Back to the agent's usual mode, or to the first one that is not planning.
-  const normal =
-    setting.current !== plan.id
-      ? setting.current
-      : setting.choices.find((c) => c.id !== plan.id)?.id;
-  return normal ? { setting, plan: plan.id, normal } : undefined;
-}
+export { planModes };
 
 /** Every command on offer, one per name, the winner of each name keeping who it hides. */
 export function composerCommands(options: {

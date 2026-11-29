@@ -39,6 +39,7 @@ import {
   GOAL_TURNS,
   inPlanMode,
   MAX_QUEUED_MESSAGES,
+  planModes,
   mcpReaches,
   PR_WATCH_TRIES,
   RESUME_TEXT,
@@ -650,6 +651,15 @@ export class Hub {
   private readonly puttingAway = new Map<string, Promise<void>>();
   /** Identifies the running turn, so a turn's plan and text stay separate from the next. */
   private readonly turnIds = new Map<string, string>();
+  /** Threads whose running turn the user started with their own message. */
+  private readonly userTurns = new Set<string>();
+  /**
+   * Coordinators in plan mode that ended a turn of the user's with their plan: the user's
+   * next message answers it, and when it says go, the coordinator acts on it.
+   */
+  private readonly planShown = new Set<string>();
+  /** Coordinators the user's go carried past plan mode: they leave it once the turn ends. */
+  private readonly planApproved = new Set<string>();
   private readonly pendingPermissions = new Map<
     string,
     {
@@ -1082,6 +1092,7 @@ export class Hub {
       outsideProjects: (id) => this.isDiscussions(id),
       running: (id) => this.turns.has(id),
       turnOf: (id) => this.turnIds.get(id),
+      approvePlan: (id) => this.approvePlan(id),
       leadContext: (id) => this.leadContext(id),
       updateThread: (id, patch) => this.updateThread(id, patch),
       pullRequestToTakeOver: (projectId, ref) => this.pullRequestToTakeOver(projectId, ref),
@@ -3872,6 +3883,9 @@ export class Hub {
     // This turn's own end is the one that counts from here.
     this.unsettled.delete(threadId);
     this.turnIds.set(threadId, randomUUID());
+    // The user's own words, here or on Discord: never a wake, a team's or a goal's next turn.
+    if (!byTeam && !auto && (!from || from === "hermes")) this.userTurns.add(threadId);
+    else this.userTurns.delete(threadId);
     this.cancelled.delete(threadId);
     this.pool.clearIdle(threadId);
     const queued = !!(byTeam || from || auto);
@@ -3898,6 +3912,8 @@ export class Hub {
    */
   private afterTurn(threadId: string): void {
     const cancelled = this.cancelled.has(threadId);
+    const byUser = this.userTurns.delete(threadId);
+    const leavePlan = this.planApproved.delete(threadId);
     this.turns.delete(threadId);
     this.diagnostics?.onActivityChanged();
     // What was said in this turn can be searched for without waiting on a search.
@@ -3960,6 +3976,18 @@ export class Hub {
     const now = this.store.getThread(threadId);
     const failed = !!now && this.asEnded(now).status === "error";
     const atOnce = this.sendAfterStop.delete(threadId);
+    // A coordinator in plan mode that answered the user has shown its plan: the user's next
+    // message may be their go. A wake, a stop or an error shows none.
+    if (
+      !leavePlan &&
+      byUser &&
+      !cancelled &&
+      !failed &&
+      now?.kind === "coordinator" &&
+      inPlanMode(this.catalog.settingsFor(now.agentId, now.model), now.settings)
+    ) {
+      this.planShown.add(threadId);
+    }
     // A quota that ran out: a fallback model takes over, or the thread waits for the reset.
     // Either is the thread's next step, never both, and nothing else goes on meanwhile.
     if (!cancelled && !this.closed && !this.turns.has(threadId) && this.onQuotaStop(threadId)) {
@@ -3983,8 +4011,44 @@ export class Hub {
         void pushed.finally(() => this.steps.delete(pushed));
         return;
       }
+      // The plan the user said go to is carried out: the coordinator is out of plan mode
+      // before anything else reaches it.
+      if (leavePlan && !this.closed) {
+        this.leavePlanMode(threadId, () => this.goOn(threadId, cancelled, failed, atOnce));
+        return;
+      }
       this.goOn(threadId, cancelled, failed, atOnce);
     });
+  }
+
+  /**
+   * Whether the coordinator's running turn is the user's answer to the plan it showed in
+   * plan mode. The coordinator acts on it only when that answer says go; it then leaves plan
+   * mode at the end of the turn, as if the user had typed `/agent`.
+   */
+  private approvePlan(coordinatorId: string): boolean {
+    if (!this.userTurns.has(coordinatorId) || !this.planShown.has(coordinatorId)) return false;
+    this.planApproved.add(coordinatorId);
+    return true;
+  }
+
+  /** Takes the thread back to its agent's usual mode, then goes on. */
+  private leavePlanMode(threadId: string, then: () => void): void {
+    this.planShown.delete(threadId);
+    const thread = this.store.getThread(threadId);
+    const settings = thread && this.catalog.settingsFor(thread.agentId, thread.model);
+    const modes = planModes(settings);
+    const left =
+      thread && modes && inPlanMode(settings, thread.settings)
+        ? this.setSetting(threadId, modes.setting.id, modes.normal)
+        : Promise.resolve();
+    const step = left
+      .catch((error: unknown) => console.error("Sortie du mode plan :", describe(error)))
+      .finally(() => {
+        if (!this.closed) this.wrote(then);
+      });
+    this.steps.add(step);
+    void step.finally(() => this.steps.delete(step));
   }
 
   /**
@@ -4380,6 +4444,8 @@ export class Hub {
       const offered = session?.settings ?? this.catalog.settingsFor(thread.agentId, thread.model);
       const setting = offered?.find((s) => s.id === settingId);
       if (!setting?.choices.some((c) => c.id === value)) throw new Error("Réglage inconnu.");
+      // Into plan mode or out of it: no plan is waiting for the user's go any more.
+      if (setting.kind === "mode") this.planShown.delete(threadId);
       if (session) {
         if (await this.frozeOnSetting(threadId, session, (s) => s.setSetting(settingId, value))) {
           session = undefined;
@@ -7474,8 +7540,15 @@ export class Hub {
       thread.settings,
     );
     // Leaving plan mode is approving its plan: the user put the agent there to read the plan
-    // first, so it waits for them even in « Accès complet ».
-    if (planning && request.toolCall.kind === "switch_mode") return undefined;
+    // first, so it waits for them even in « Accès complet ». Unless the user just said go to
+    // the plan their coordinator showed: asking them again would be asking twice.
+    if (planning && request.toolCall.kind === "switch_mode") {
+      if (thread.kind !== "coordinator" || !this.approvePlan(threadId)) return undefined;
+      return (
+        request.options.find((o) => o.kind === "allow_once") ??
+        request.options.find((o) => o.kind === "allow_always")
+      )?.optionId;
+    }
     const readOnlyDenied = this.readOnlyDenied(thread, request);
     // MoonAgentic's own tools are already limited by the server: asking the user before each
     // one would make them useless. The server itself asks before a thread outside full access
