@@ -149,6 +149,31 @@ export function parseGithubRepo(input: string): { owner: string; name: string } 
 }
 
 /**
+ * The commit a repository's branch or tag (its default branch when not given) points at on
+ * GitHub, read without cloning; undefined when there is no such branch or tag.
+ */
+export async function remoteCommit(url: string, ref?: string): Promise<string | undefined> {
+  const auth = await githubGitAuth();
+  const out = await run(
+    "git",
+    [...auth.args, "ls-remote", "--", url, ...(ref ? [ref, `${ref}^{}`] : ["HEAD"])],
+    { timeout: 60_000, env: auth.env },
+  );
+  const lines = out
+    .split(/\r?\n/)
+    .map((l) => /^([0-9a-f]{40,64})\s+(\S+)$/.exec(l.trim()))
+    .filter((m): m is RegExpExecArray => !!m);
+  if (!ref) return lines.find((m) => m[2] === "HEAD")?.[1];
+  // A tag's commit is its peeled line; then a branch; then the tag itself.
+  const wanted = [`refs/tags/${ref}^{}`, `refs/heads/${ref}`, `refs/tags/${ref}`];
+  for (const name of wanted) {
+    const found = lines.find((m) => m[2] === name);
+    if (found) return found[1];
+  }
+  return undefined;
+}
+
+/**
  * Clones only the last commit of a repository (of `ref` when given) into `dest`, signed in
  * the way other clones are: enough to read what it holds.
  */

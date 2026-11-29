@@ -3,7 +3,7 @@
 // the user typed and saw before it ran. One skill is one folder holding a `SKILL.md`, copied
 // into the folder of each agent it is given to, in the home folder (every project) or in a
 // project's folder.
-import { type ChildProcess, spawn } from "node:child_process";
+import { type ChildProcess, execFile, spawn } from "node:child_process";
 import {
   cpSync,
   existsSync,
@@ -28,6 +28,7 @@ import {
   SKILL_AGENTS,
   type SkillAgent,
   type SkillCommandPlan,
+  type SkillLatest,
   type SkillRunEnd,
   type SkillSource,
   SKILL_REF,
@@ -211,6 +212,8 @@ export interface SkillRecord {
   installedAt?: number;
   /** Chosen in its window. */
   usage?: SkillUsage;
+  /** What GitHub held when MoonAgentic last looked. */
+  latest?: SkillLatest;
 }
 
 /** The records, kept in one JSON file of MoonAgentic's data folder (in memory without one). */
@@ -232,6 +235,9 @@ export class SkillRecords {
     }
   }
   private key = (name: string, projectId?: string) => `${projectId ?? ""}\0${name.toLowerCase()}`;
+  all(): SkillRecord[] {
+    return [...this.records];
+  }
   get(name: string, projectId?: string): SkillRecord | undefined {
     const k = this.key(name, projectId);
     return this.records.find((r) => this.key(r.name, r.projectId) === k);
@@ -273,6 +279,7 @@ export function listSkills(
       ...(record?.source ? { source: record.source } : {}),
       ...(record?.installedAt ? { installedAt: record.installedAt } : {}),
       usage: record?.usage ?? guessUsage(s.name, s.description),
+      ...(record?.latest ? { latest: record.latest } : {}),
     };
   });
 }
@@ -522,6 +529,22 @@ export class RepoCache {
     }
   }
 
+  /**
+   * A clone made now and kept by no one: for reading what GitHub holds today while installs
+   * go on with theirs. Its caller removes the folder above it once done.
+   */
+  async fresh(repo: string, ref?: string): Promise<string> {
+    const parent = mkdtempSync(path.join(os.tmpdir(), "moonagentic-skills-"));
+    const dir = path.join(parent, "repo");
+    try {
+      await this.clone(`https://github.com/${repo}.git`, dir, ref);
+    } catch (error) {
+      rmSync(parent, { recursive: true, force: true });
+      throw error;
+    }
+    return dir;
+  }
+
   /** Drops the clone kept for a repository, so the next read clones it anew. */
   forget(repo: string, ref?: string): void {
     const key = `${repo.toLowerCase()}@${ref ?? ""}`;
@@ -590,6 +613,113 @@ export function installFromRepo(
     installed.push(name);
   }
   return installed;
+}
+
+/**
+ * The commit a clone holds, and the git tree of one of its folders (its root when empty):
+ * two installs of the same folder share a tree, whatever commits came between them.
+ * Undefined for a folder that is not a git clone.
+ */
+export function revisionOf(
+  repoDir: string,
+  at: string,
+): Promise<{ commit: string; tree: string } | undefined> {
+  const git = (spec: string) =>
+    new Promise<string | undefined>((resolve) =>
+      execFile(
+        "git",
+        ["rev-parse", "--verify", "--quiet", spec],
+        { cwd: repoDir, windowsHide: true, timeout: 15_000 },
+        (error, stdout) => resolve(error ? undefined : stdout.trim() || undefined),
+      ),
+    );
+  return Promise.all([git("HEAD"), git(at ? `HEAD:${at}` : "HEAD^{tree}")]).then(
+    ([commit, tree]) => (commit && tree ? { commit, tree } : undefined),
+  );
+}
+
+/** Whether two folders hold the same files with the same bytes, git's own left out. */
+export function sameFiles(a: string, b: string, limit = 2000): boolean {
+  const list = (dir: string) => {
+    const out = new Map<string, string>();
+    const walk = (d: string, rel: string, depth: number) => {
+      if (depth > 8 || out.size > limit) return;
+      for (const e of readdirSync(d, { withFileTypes: true })) {
+        if (e.name === ".git") continue;
+        const abs = path.join(d, e.name);
+        const r = rel ? `${rel}/${e.name}` : e.name;
+        if (e.isDirectory()) walk(abs, r, depth + 1);
+        else out.set(r, abs);
+      }
+    };
+    walk(dir, "", 0);
+    return out;
+  };
+  try {
+    const left = list(a);
+    const right = list(b);
+    if (left.size !== right.size || left.size > limit) return false;
+    for (const [rel, abs] of left) {
+      const other = right.get(rel);
+      if (!other || !readFileSync(abs).equals(readFileSync(other))) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** What checking a skill installed from GitHub needs: GitHub itself, as tests replace it. */
+export interface UpdateSource {
+  /** The commit the branch or tag points at now. */
+  remoteCommit: (repo: string, ref?: string) => Promise<string | undefined>;
+  /** A clone just made, not one kept from before. */
+  freshClone: (repo: string, ref?: string) => Promise<string>;
+}
+
+/**
+ * Looks on GitHub for a newer version of a skill installed from there. Without cloning when
+ * its branch has not moved; else its folder's tree tells whether the skill itself changed.
+ * A skill installed before commits were recorded is compared file by file once: the same,
+ * it takes that commit as the one installed.
+ */
+export async function checkUpdate(
+  record: SkillRecord,
+  from: UpdateSource,
+  /** Its folder as installed, for a record without a commit. */
+  installed: string | undefined,
+  now = Date.now(),
+): Promise<SkillRecord> {
+  const source = record.source;
+  if (source?.kind !== "github") return record;
+  const head = await from.remoteCommit(source.repo, source.ref);
+  if (!head)
+    throw new SkillError(`${source.repo} n'a plus de branche ${source.ref ?? "principale"}.`);
+  if (head === source.commit) {
+    return { ...record, latest: { commit: head, changed: false, checkedAt: now } };
+  }
+  if (head === record.latest?.commit) {
+    return { ...record, latest: { ...record.latest, checkedAt: now } };
+  }
+  const dir = await from.freshClone(source.repo, source.ref);
+  const rev = await revisionOf(dir, source.path);
+  if (!rev)
+    throw new SkillError(`La skill n'est plus dans ${source.repo} (${source.path || "racine"}).`);
+  if (source.tree) {
+    return {
+      ...record,
+      latest: { commit: rev.commit, changed: rev.tree !== source.tree, checkedAt: now },
+    };
+  }
+  const folder = source.path ? path.join(dir, ...source.path.split("/")) : dir;
+  if (installed && sameFiles(installed, folder)) {
+    return {
+      ...record,
+      source: { ...source, commit: rev.commit, tree: rev.tree },
+      latest: { commit: rev.commit, changed: false, checkedAt: now },
+    };
+  }
+  return { ...record, latest: { commit: rev.commit, changed: true, checkedAt: now } };
 }
 
 /** Files agents read beside their skills, watched while a command runs, relative to the base. */

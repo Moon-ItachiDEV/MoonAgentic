@@ -51,6 +51,8 @@ export const LONG_ASKS_MS: Readonly<Record<string, number>> = {
   "skills.find": 6 * 60_000,
   "skills.install": 6 * 60_000,
   "skills.update": 6 * 60_000,
+  // GitHub is asked about each repository, and each one that moved is cloned again.
+  "skills.checkUpdates": 15 * 60_000,
 };
 /** How long the page waits for the answer to a request of this type. */
 export const askTimeoutFor = (type: string, usual: number = ASK_TIMEOUT_MS): number =>
@@ -296,6 +298,7 @@ type ReplyTo<T extends Request["type"]> = T extends "files.search"
                                                     | "skills.setAgents"
                                                     | "skills.move"
                                                     | "skills.update"
+                                                    | "skills.checkUpdates"
                                                     | "skills.remove"
                                                     | "skills.setUsage"
                                                 ? Extract<ServerMessage, { type: "skills" }>
