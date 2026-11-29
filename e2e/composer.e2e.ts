@@ -987,7 +987,7 @@ describe("composer", () => {
     await demoModel.click();
     await page.getByRole("button", { name: "Activer le coordinateur" }).click();
     // Before anything is asked: ways to start, the threads still beside.
-    await page.getByRole("button", { name: "Établir un plan" }).waitFor();
+    await page.getByRole("button", { name: "Utiliser mes outils" }).waitFor();
     await beside.getByRole("button", { name: /Dis bonjour/ }).waitFor();
     // What the coordinator works with, as the server has it, in the pane beside it.
     await page.getByRole("tab", { name: "Contexte" }).click();
