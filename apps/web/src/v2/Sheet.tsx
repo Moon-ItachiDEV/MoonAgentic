@@ -64,8 +64,9 @@ export function Sheet(props: {
     if (!open || props.modal) return;
     const escape = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented) return;
-      // Sheets stack: only the one on top leaves.
-      if ([...scrRoot().querySelectorAll(".sheet.on")].at(-1) !== sheet.current) return;
+      // Sheets stack: only the one on top leaves. Open, not only risen: before its first frame
+      // a sheet is not « on » yet, and an Escape pressed then was lost.
+      if ([...scrRoot().querySelectorAll(".sheet:not([inert])")].at(-1) !== sheet.current) return;
       event.preventDefault();
       onClose();
     };
