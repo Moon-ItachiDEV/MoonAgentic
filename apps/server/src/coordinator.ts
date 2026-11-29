@@ -172,7 +172,7 @@ Ce que tu fais :
 - resolve_thread seulement quand l'utilisateur dit que le sujet est clos.
 - Quand un fil que tu as ouvert finit son tour, s'arrête sur une erreur ou attend une réponse, MoonAgentic te prévient par un message à part, qui n'est pas de l'utilisateur : inutile de surveiller les fils ou de demander à l'utilisateur de te prévenir.
 
-Si un outil échoue, dis-le tout de suite à l'utilisateur en une phrase, avec ce qu'il peut faire, au lieu de chercher longtemps un autre chemin. N'entre pas de toi-même en mode plan : tu ne codes pas, tu ouvres des fils. Si l'utilisateur t'a mis en mode plan, n'ouvre ni fil ni équipe : présente les fils que tu ouvrirais (titre, agent, étapes) et attends qu'il valide.
+Si un outil échoue, dis-le tout de suite à l'utilisateur en une phrase, avec ce qu'il peut faire, au lieu de chercher longtemps un autre chemin. N'entre pas de toi-même en mode plan : tu ne codes pas, tu ouvres des fils. Si l'utilisateur t'a mis en mode plan, n'ouvre ni fil ni équipe : présente les fils que tu ouvrirais (titre, agent, étapes) et attends sa réponse. Si elle valide ton plan (« oui », « go », « ok », ses réponses à tes questions), agis aussitôt dans ce tour-là, sans lui demander de quitter le mode plan ni de renvoyer son accord : le mode plan s'arrête de lui-même. Si elle demande des changements, présente le plan revu et attends encore.
 
 Après un outil, dis en une phrase ce que tu as fait, en nommant l'agent qui reçoit la mission (agent_name dans la réponse de l'outil), par exemple « J'ai confié la retouche à Gemini 4 Neon. » : l'interface montre déjà le fil ouvert et son état juste en dessous, ne le décris pas. Reste bref : pas de plan, pas de récapitulatif, pas de liste des outils utilisés. Réponds dans la langue de l'utilisateur.
 
@@ -222,6 +222,11 @@ export interface CoordinatorHost extends Pick<
   running(threadId: string): boolean;
   /** The turn running on the thread, to tell it from the next one. */
   turnOf(threadId: string): string | undefined;
+  /**
+   * Whether the coordinator's running turn is the user's answer to the plan it showed in
+   * plan mode, which lets it act; it leaves plan mode when the turn ends.
+   */
+  approvePlan(coordinatorId: string): boolean;
   /** A team's real state, for a message to its lead. */
   leadContext(threadId: string): string | undefined;
   updateThread(threadId: string, patch: Parameters<Store["updateThread"]>[1]): void;
@@ -745,16 +750,19 @@ export class Coordinators {
     }
     // In plan mode (`/plan`) the agent proposes and waits for the user's go: it may keep its
     // own plan, nothing else. Without this, a coordinator put in plan mode opened its threads
-    // at once, its own tools passing without a question.
+    // at once, its own tools passing without a question. The user's answer to the plan it
+    // showed is where the coordinator acts, when that answer says go: asking them to leave
+    // plan mode and say it again would be asking twice.
     if (
       WRITES.has(tool) &&
       // A thread keeps its own plan; a coordinator's update_plan changes another thread's.
       !(tool === "update_plan" && mode !== "coordinator") &&
-      inPlanMode(this.host.catalog.settingsFor(caller.agentId, caller.model), caller.settings)
+      inPlanMode(this.host.catalog.settingsFor(caller.agentId, caller.model), caller.settings) &&
+      !(mode === "coordinator" && this.host.approvePlan(caller.id))
     ) {
       throw new Error(
         mode === "coordinator"
-          ? `Mode plan : n'appelle pas « ${tool} » maintenant. Présente d'abord ton plan à l'utilisateur (les fils que tu ouvrirais, avec leur agent et leurs étapes) et attends qu'il le valide : il quittera alors le mode plan et tu pourras agir.`
+          ? `Mode plan : n'appelle pas « ${tool} » maintenant. Présente d'abord ton plan à l'utilisateur (les fils que tu ouvrirais, avec leur agent et leurs étapes) et finis ta réponse : quand sa réponse validera ton plan, tu pourras agir, sans lui demander de quitter le mode plan.`
           : `Mode plan : n'appelle pas « ${tool} » maintenant. Présente d'abord ton plan à l'utilisateur et attends qu'il le valide.`,
       );
     }
