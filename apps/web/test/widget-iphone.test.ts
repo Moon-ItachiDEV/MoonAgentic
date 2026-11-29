@@ -85,12 +85,8 @@ export const sample = (hermes: Record<string, unknown> = {}) => ({
     at: NOW - 6 * MIN,
     log: [
       { what: "Message au coordinateur", project: "MoonAgentic", at: at(18, 40) },
-      { what: "Tâche planifiée · Vérifie les quotas", project: "MoonAgentic", at: at(18, 12) },
+      { what: "Autorisation répondue · Déploiement", project: "MoonAgentic", at: at(18, 12) },
       { what: "Message au fil · Revue de la PR 174", project: "MoonAgentic", at: at(17, 58) },
-    ],
-    next: [
-      { title: "Vérifie les quotas avant la nuit", at: at(22, 0) },
-      { title: "Relis les PR ouvertes", at: at(8, 30, 27) },
     ],
     ...hermes,
   },
@@ -213,24 +209,17 @@ describe("Hermes", () => {
     expect((await show("small", "hermes", waiting)).url).toBe(URL);
   });
 
-  it("medium: its journal, its planned tasks, or what waits on Discord", async () => {
+  it("medium: its journal, or what waits on Discord", async () => {
     expect((await show("medium", "hermes journal")).texts()).toEqual([
       "Hermes · Journal",
       "Au travail",
       "6 min",
       "Message au coordinateur",
       "18:40",
-      "Tâche planifiée · Vérifie les quotas",
+      "Autorisation répondue · Déploiement",
       "18:12",
       "Message au fil · Revue de la PR 174",
       "17:58",
-    ]);
-    expect((await show("medium", "hermes taches")).texts()).toEqual([
-      "Hermes · Tâches planifiées",
-      "Vérifie les quotas avant la nuit",
-      "22:00",
-      "Relis les PR ouvertes",
-      "08:30",
     ]);
     const waiting = sample({
       state: "waiting",
@@ -282,12 +271,11 @@ describe("lock screen", () => {
     ]);
   });
 
-  it("circular: an agent's session, the threads that wait, Hermes, its next task", async () => {
+  it("circular: an agent's session, the threads that wait, Hermes", async () => {
     expect((await show("accessoryCircular")).texts()).toEqual(["86", "Claude"]);
     expect((await show("accessoryCircular", "codex")).texts()).toEqual(["12", "Codex"]);
     expect((await show("accessoryCircular", "fils")).texts()).toEqual(["1", "t'attend"]);
     expect((await show("accessoryCircular", "hermes")).texts()).toEqual(["0", "Hermes"]);
-    expect((await show("accessoryCircular", "tache")).texts()).toEqual(["22:00", "tâche"]);
   });
 });
 
@@ -502,7 +490,7 @@ describe("first try on a real iPhone", () => {
     const run = await runScript(SCRIPT, {
       fieldValuesLost: true,
       keychain,
-      alerts: [{ pick: 8 }, { pick: 0 }],
+      alerts: [{ pick: 7 }, { pick: 0 }],
       answer: paired,
     });
     expect(run.pages[0]).toContain('value="https://a&quot;&gt;&lt;b&gt;.ts.net"');
@@ -542,7 +530,7 @@ describe("first try on a real iPhone", () => {
       emptyFieldsNull: true,
       keychain,
       alerts: [
-        { pick: 8 },
+        { pick: 7 },
         {
           pick: 0,
           fields: ["https://autre.example.ts.net", "", "https://discord.com/channels/1/2"],

@@ -7,7 +7,6 @@ import {
   MAX_FILE_RESULTS,
   type Favorites,
   type Project,
-  type Schedule,
   type Thread,
   type ThreadGroup,
 } from "@moonagentic/protocol";
@@ -19,7 +18,6 @@ import { baseName, type FileDir, fileTree } from "../file-tree.ts";
 import { modelNameOf } from "../model-label.ts";
 import { groupThreads, membersByLead, shortAgo, threadLine } from "../project-threads.ts";
 import { parseRouteValue, routeChoices, routeValue } from "../route-choices.ts";
-import { momentLabel, repeatLabel } from "../schedule.ts";
 import { type Choice, ChoiceRow } from "../v2/ChoiceRow.tsx";
 import { Glyph, I } from "../v2/I.tsx";
 import { useThreadRowMenu } from "../v2/ThreadRowMenu.tsx";
@@ -190,30 +188,27 @@ function Context(props: {
   );
 }
 
-type OverviewTab = "fils" | "contexte" | "planif";
+type OverviewTab = "fils" | "contexte";
 const TABS: [OverviewTab, string][] = [
   ["fils", "Fils"],
   ["contexte", "Contexte"],
-  ["planif", "Planifiées"],
 ];
 
 /**
  * « Vue d'ensemble » of a project: its conversations by what is really going on with its
- * artifacts above, its folder and coordinator, its scheduled tasks.
+ * artifacts above, its folder and coordinator.
  */
 export function ProjectOverview(
   props: {
     project: Project;
     threads: Thread[];
     agents: AgentInfo[];
-    schedules: Schedule[];
     coordinator: Thread | undefined;
     settings: CoordinatorSettings | undefined;
     /** Its artifacts are asked once the connection is open: an ask before then fails at once. */
     online: boolean;
     onOpenSettings: () => void;
     onOpenArtifacts: () => void;
-    onSchedule: (schedule?: Schedule) => void;
     /** Shown in the right panel of a split page, beside the coordinator, with a way to close it. */
     pane?: { onClose: () => void };
   } & ThreadActions,
@@ -244,7 +239,6 @@ export function ProjectOverview(
   const groups = groupThreads(props.threads, projectId);
   const members = membersByLead(props.threads);
   const { bind, menu } = useThreadRowMenu(props.threads, props);
-  const schedules = props.schedules.filter((s) => s.projectId === projectId);
   const total = groups.reduce((n, g) => n + g.threads.length, 0);
 
   const row = (group: ThreadGroup, t: Thread) => {
@@ -362,7 +356,7 @@ export function ProjectOverview(
           </div>
         )}
       </>
-    ) : tab === "contexte" ? (
+    ) : (
       <Context
         project={props.project}
         coordinator={props.coordinator}
@@ -370,42 +364,6 @@ export function ProjectOverview(
         agents={props.agents}
         onOpenSettings={props.onOpenSettings}
       />
-    ) : schedules.length ? (
-      <>
-        <div className="ins ovins">
-          {schedules.map((s) => (
-            <button key={s.id} className="it" onClick={() => props.onSchedule(s)}>
-              <span className="tx">
-                {s.title}
-                <small className={s.lastError ? "mer" : ""}>
-                  {s.lastError ??
-                    (!s.enabled
-                      ? "En pause"
-                      : s.repeat === "release"
-                        ? repeatLabel(s)
-                        : `${momentLabel(s.nextAt, now)} · ${repeatLabel(s)}`)}
-                </small>
-              </span>
-              <I n="right" s={15} />
-            </button>
-          ))}
-        </div>
-        <button className="newth press" onClick={() => props.onSchedule()}>
-          <I n="plus" s={18} />
-          Nouvelle tâche
-        </button>
-      </>
-    ) : (
-      <div className="empty">
-        <span className="ei">
-          <I n="clock" s={24} />
-        </span>
-        <b>Aucune tâche planifiée pour ce projet</b>
-        <button className="newth press" onClick={() => props.onSchedule()}>
-          <I n="plus" s={18} />
-          Nouvelle tâche
-        </button>
-      </div>
     );
 
   if (props.pane)

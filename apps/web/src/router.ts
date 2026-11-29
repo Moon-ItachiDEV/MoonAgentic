@@ -28,14 +28,8 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
   "hermes",
 ];
 
-/** The planner's views other than its board, each at its own address. */
-export const PLANNER_VIEWS = ["timeline", "planifiees"] as const;
-export type PlannerView = (typeof PLANNER_VIEWS)[number];
-
 export type Route =
   | { name: "home" }
-  /** The planner: its board, or the view given (`/planner/planifiees`: the planned tasks). */
-  | { name: "planner"; view?: PlannerView }
   /** A project's page, with one of its threads open beside its coordinator when given. */
   | { name: "project"; projectId: string; threadId?: string }
   | { name: "thread"; threadId: string }
@@ -74,11 +68,6 @@ const parse = (pathname: string): Route => {
   if (pathname === "/projets") return { name: "projects" };
   if (pathname === "/artefacts") return { name: "artifacts" };
   if (pathname === "/pull-requests") return { name: "prs" };
-  const planner = /^\/planner(?:\/([a-z]+))?$/.exec(pathname);
-  if (planner) {
-    const view = PLANNER_VIEWS.find((v) => v === planner[1]);
-    return view ? { name: "planner", view } : { name: "planner" };
-  }
   return { name: "home" };
 };
 
@@ -97,17 +86,15 @@ const pathOf = (route: Route): string =>
       ? `/p/${encodeURIComponent(route.projectId)}${
           route.threadId ? `/f/${encodeURIComponent(route.threadId)}` : ""
         }`
-      : route.name === "planner"
-        ? `/planner${route.view ? `/${route.view}` : ""}`
-        : route.name === "settings"
-          ? `/reglages/${route.section}`
-          : route.name === "projects"
-            ? "/projets"
-            : route.name === "artifacts"
-              ? "/artefacts"
-              : route.name === "prs"
-                ? "/pull-requests"
-                : "/";
+      : route.name === "settings"
+        ? `/reglages/${route.section}`
+        : route.name === "projects"
+          ? "/projets"
+          : route.name === "artifacts"
+            ? "/artefacts"
+            : route.name === "prs"
+              ? "/pull-requests"
+              : "/";
 
 export function navigate(route: Route, options: { replace?: boolean } = {}): void {
   const path = pathOf(route);

@@ -6,7 +6,6 @@ import "./v2/app.css";
 import "./v2/wide.css";
 import "./v2/real.css";
 import "./v2/thread.css";
-import "./v2/planner.css";
 import "./v2/projet.css";
 import "./v2/fenetres.css";
 import "./v2/parametres.css";

@@ -11,9 +11,7 @@ import {
   type Item,
   type ModelChoice,
   type PermissionMode,
-  type PlanTask,
   type Project,
-  type Schedule,
   type SearchHit,
   type Thread,
   type ThreadStatus,
@@ -408,6 +406,13 @@ export const MIGRATIONS: ((db: DatabaseSync) => void)[] = [
         muted TEXT NOT NULL DEFAULT '[]',
         created_at INTEGER NOT NULL
       );
+    `);
+  },
+  // 8. The planner and planned tasks were removed.
+  (db) => {
+    db.exec(`
+      DROP TABLE IF EXISTS plan_tasks;
+      DROP TABLE IF EXISTS schedules;
     `);
   },
 ];
@@ -1564,74 +1569,6 @@ export class Store {
       }`,
     ).get(...hidden) as { first: number | null } | undefined;
     return row?.first ?? undefined;
-  }
-
-  listPlanTasks(): PlanTask[] {
-    const rows = this.sql(`SELECT id, data FROM plan_tasks ORDER BY created_at, number`).all() as {
-      id: string;
-      data: string;
-    }[];
-    return rows.flatMap(
-      (r) =>
-        this.readable(`la carte ${r.id} du planificateur`, () => recordOf<PlanTask>(r.data)) ?? [],
-    );
-  }
-
-  getPlanTask(id: string): PlanTask | undefined {
-    const row = this.sql(`SELECT data FROM plan_tasks WHERE id = ?`).get(id) as
-      { data: string } | undefined;
-    return (
-      row && this.readable(`la carte ${id} du planificateur`, () => recordOf<PlanTask>(row.data))
-    );
-  }
-
-  /** Takes the project's next card number: a number is never given twice. */
-  nextPlanNumber(projectId: string): number {
-    return this.transaction(() => {
-      const row = this.sql(`SELECT plan_next FROM projects WHERE id = ?`).get(projectId) as
-        { plan_next: number } | undefined;
-      if (!row) throw new Error("Projet introuvable.");
-      this.sql(`UPDATE projects SET plan_next = ? WHERE id = ?`).run(row.plan_next + 1, projectId);
-      return row.plan_next;
-    });
-  }
-
-  putPlanTask(task: PlanTask): void {
-    this.sql(
-      `INSERT INTO plan_tasks (id, project_id, number, data, created_at) VALUES (?, ?, ?, ?, ?)
-         ON CONFLICT (id) DO UPDATE SET data = excluded.data`,
-    ).run(task.id, task.projectId, task.number, JSON.stringify(task), task.createdAt);
-  }
-
-  deletePlanTask(id: string): void {
-    this.sql(`DELETE FROM plan_tasks WHERE id = ?`).run(id);
-  }
-
-  listSchedules(): Schedule[] {
-    const rows = this.sql(`SELECT id, data FROM schedules ORDER BY created_at, id`).all() as {
-      id: string;
-      data: string;
-    }[];
-    return rows.flatMap(
-      (r) => this.readable(`la tâche planifiée ${r.id}`, () => recordOf<Schedule>(r.data)) ?? [],
-    );
-  }
-
-  getSchedule(id: string): Schedule | undefined {
-    const row = this.sql(`SELECT data FROM schedules WHERE id = ?`).get(id) as
-      { data: string } | undefined;
-    return row && this.readable(`la tâche planifiée ${id}`, () => recordOf<Schedule>(row.data));
-  }
-
-  putSchedule(schedule: Schedule): void {
-    this.sql(
-      `INSERT INTO schedules (id, project_id, data, created_at) VALUES (?, ?, ?, ?)
-         ON CONFLICT (id) DO UPDATE SET data = excluded.data`,
-    ).run(schedule.id, schedule.projectId, JSON.stringify(schedule), schedule.createdAt);
-  }
-
-  deleteSchedule(id: string): void {
-    this.sql(`DELETE FROM schedules WHERE id = ?`).run(id);
   }
 
   /** Deletes the thread and its timeline, and gives the room they took back to the disk. */

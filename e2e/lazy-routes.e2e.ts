@@ -1,4 +1,4 @@
-// Verifies that Planner and Settings are loaded on demand in the built app,
+// Verifies that Settings is loaded on demand in the built app,
 // with stable Suspense fallbacks and working navigation.
 import { type ChildProcess, spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
@@ -15,7 +15,6 @@ let browser: Browser;
 let url: string;
 let dir: string;
 
-const isPlannerChunk = (reqUrl: string) => /\/assets\/Planner-[^/]+\.js(?:$|\?)/.test(reqUrl);
 const isSettingsChunk = (reqUrl: string) => /\/assets\/Settings-[^/]+\.js(?:$|\?)/.test(reqUrl);
 
 function routeUrl(routePath: string) {
@@ -66,7 +65,7 @@ afterAll(async () => {
 });
 
 describe("lazy-loaded routes", () => {
-  it("loads Planner and Settings only when opened, keeping layout stable during Suspense", async () => {
+  it("loads Settings only when opened, keeping layout stable during Suspense", async () => {
     const page = await browser.newPage({ viewport: { width: 1280, height: 820 } });
     const errors: Error[] = [];
     const requested: string[] = [];
@@ -74,35 +73,10 @@ describe("lazy-loaded routes", () => {
     page.on("request", (req) => requested.push(req.url()));
 
     await page.goto(url);
-    await page.getByRole("button", { name: "Planner", exact: true }).waitFor();
+    await page.getByRole("button", { name: "Réglages" }).waitFor();
 
-    // Neither on-demand chunk is requested on initial load of the home page.
-    expect(requested.some(isPlannerChunk)).toBe(false);
+    // The on-demand chunk is not requested on initial load of the home page.
     expect(requested.some(isSettingsChunk)).toBe(false);
-
-    // Delay the Planner chunk so we can verify its Suspense fallback before it resolves.
-    let plannerIntercepted!: () => void;
-    let releasePlanner!: () => void;
-    const plannerSeen = new Promise<void>((r) => {
-      plannerIntercepted = r;
-    });
-    const plannerGate = new Promise<void>((r) => {
-      releasePlanner = r;
-    });
-    await page.route(/\/assets\/Planner-[^/]+\.js/, async (route) => {
-      plannerIntercepted();
-      await plannerGate;
-      await route.continue();
-    });
-
-    await page.getByRole("button", { name: "Planner", exact: true }).click();
-    await plannerSeen;
-    await page.locator("#main > .view").waitFor();
-    expect(requested.some(isSettingsChunk)).toBe(false);
-
-    releasePlanner();
-    await page.getByText("Le planner range les tâches d'un projet").waitFor();
-    expect(requested.filter(isPlannerChunk)).toHaveLength(1);
 
     // Delay the Settings chunk: until it is there, the page under it stays as it was.
     let settingsIntercepted!: () => void;
@@ -159,7 +133,7 @@ describe("lazy-loaded routes", () => {
     await page.close();
   });
 
-  it("supports direct navigation to /reglages/appearance and /planner", async () => {
+  it("supports direct navigation to /reglages/appearance", async () => {
     const settingsPage = await browser.newPage({ viewport: { width: 1280, height: 820 } });
     const settingsErrors: Error[] = [];
     const settingsRequests: string[] = [];
@@ -169,21 +143,7 @@ describe("lazy-loaded routes", () => {
     await settingsPage.goto(routeUrl("/reglages/appearance"));
     await settingsPage.getByRole("heading", { name: "Apparence" }).waitFor();
     expect(settingsRequests.some(isSettingsChunk)).toBe(true);
-    expect(settingsRequests.some(isPlannerChunk)).toBe(false);
     expect(settingsErrors).toEqual([]);
     await settingsPage.close();
-
-    const plannerPage = await browser.newPage({ viewport: { width: 1280, height: 820 } });
-    const plannerErrors: Error[] = [];
-    const plannerRequests: string[] = [];
-    plannerPage.on("pageerror", (err) => plannerErrors.push(err));
-    plannerPage.on("request", (req) => plannerRequests.push(req.url()));
-
-    await plannerPage.goto(routeUrl("/planner"));
-    await plannerPage.getByText("Le planner range les tâches d'un projet").waitFor();
-    expect(plannerRequests.some(isPlannerChunk)).toBe(true);
-    expect(plannerRequests.some(isSettingsChunk)).toBe(false);
-    expect(plannerErrors).toEqual([]);
-    await plannerPage.close();
   });
 });

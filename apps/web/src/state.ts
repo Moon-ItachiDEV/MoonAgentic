@@ -13,10 +13,8 @@ import type {
   McpServerInfo,
   PendingQuestion,
   PendingRequest,
-  PlanTask,
   Project,
   ReviewFile,
-  Schedule,
   ServerMessage,
   SkillRunEnd,
   SkillRunStart,
@@ -62,10 +60,6 @@ export interface State {
   mcpSecretsError: string | null;
   projects: Project[];
   threads: Thread[];
-  /** The planner's cards, of every project. */
-  plan: PlanTask[];
-  /** The tasks planned for later, of every project. */
-  schedules: Schedule[];
   /** What each agent's subscription has left, as last read. */
   quotas: AgentQuota[];
   /** Whether a code for /lock is set on the computer. */
@@ -211,14 +205,6 @@ export function reduce(state: State, message: ServerMessage): State {
       return { ...state, projects: upsert(state.projects, message.project) };
     case "thread":
       return { ...state, threads: upsert(state.threads, message.thread) };
-    case "planTask":
-      return { ...state, plan: upsert(state.plan, message.task, false) };
-    case "planTaskRemoved":
-      return { ...state, plan: state.plan.filter((c) => c.id !== message.id) };
-    case "schedule":
-      return { ...state, schedules: upsert(state.schedules, message.schedule, false) };
-    case "scheduleRemoved":
-      return { ...state, schedules: state.schedules.filter((s) => s.id !== message.id) };
     case "threadRemoved": {
       const { [message.threadId]: _items, ...items } = state.items;
       const { [message.threadId]: _held, ...held } = state.held;
@@ -246,8 +232,6 @@ export function reduce(state: State, message: ServerMessage): State {
         reviews: Object.fromEntries(Object.entries(state.reviews).filter(([id]) => !gone.has(id))),
         requests: state.requests.filter((r) => !gone.has(r.threadId)),
         questions: state.questions.filter((q) => !gone.has(q.threadId)),
-        plan: state.plan.filter((c) => c.projectId !== message.projectId),
-        schedules: state.schedules.filter((s) => s.projectId !== message.projectId),
       };
     }
     case "items": {
@@ -404,8 +388,6 @@ export const initialState: State = {
   mcpSecretsError: null,
   projects: [],
   threads: [],
-  plan: [],
-  schedules: [],
   quotas: [],
   lockPin: false,
   pairedDevice: false,

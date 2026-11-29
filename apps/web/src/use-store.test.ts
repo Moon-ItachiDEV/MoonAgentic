@@ -28,8 +28,6 @@ describe("nextShellState", () => {
           },
         ],
         quotas: [],
-        plan: [],
-        schedules: [],
       },
     }),
     {

@@ -230,16 +230,10 @@ function setup() {
 }
 
 describe("a locked project on the wire", () => {
-  it("leaves its threads, cards and timelines out of everything sent", async () => {
+  it("leaves its threads and timelines out of everything sent", async () => {
     const { hub, client, secret, open, thread } = setup();
     const hidden = thread(secret, "plan secret");
     const shown = thread(open, "plan public");
-    await hub.handle(client, {
-      type: "plan.add",
-      requestId: "c1",
-      projectId: secret,
-      title: "Carte secrète",
-    });
     await hub.handle(client, { type: "lock.setPin", requestId: "r1", pin: "123456" });
     expect(client.last("snapshot").snapshot.lockPin).toBe(true);
     await hub.handle(client, { type: "lock.project", requestId: "r2", projectId: secret });
@@ -247,7 +241,6 @@ describe("a locked project on the wire", () => {
 
     const { snapshot } = client.last("snapshot");
     expect(snapshot.threads.map((t) => t.id)).toEqual([shown]);
-    expect(snapshot.plan).toEqual([]);
     expect(snapshot.projects.find((p) => p.id === secret)).toMatchObject({ locked: true });
     expect(snapshot.projects.find((p) => p.id === open)?.locked).toBeUndefined();
 
@@ -272,9 +265,6 @@ describe("a locked project on the wire", () => {
     expect(client.messages.slice(before)).toEqual([]);
     await expect(
       hub.handle(client, { type: "thread.page", requestId: "p1", threadId: hidden, before: 1 }),
-    ).rejects.toThrow(/verrouillé/);
-    await expect(
-      hub.handle(client, { type: "plan.add", requestId: "c2", projectId: secret, title: "Non" }),
     ).rejects.toThrow(/verrouillé/);
   });
 

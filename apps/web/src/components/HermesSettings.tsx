@@ -11,7 +11,6 @@ import { copyText } from "./RemoteAccess.tsx";
 const ALLOW: [keyof HermesAllow, string, string?][] = [
   ["coordinators", "Écrire aux coordinateurs"],
   ["threads", "Écrire dans un fil"],
-  ["plan", "Planifier", "Planner et tâches planifiées"],
   ["requests", "Répondre aux demandes des agents"],
 ];
 const NOTIFY: [keyof HermesNotify, string][] = [

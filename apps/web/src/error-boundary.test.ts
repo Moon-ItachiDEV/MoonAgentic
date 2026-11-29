@@ -81,9 +81,9 @@ describe("ErrorBoundary", () => {
     const boundary = new ErrorBoundary({ children: null });
     const err = new Error("crash");
 
-    boundary.componentDidCatch(err, { componentStack: "\n  in Planner" });
+    boundary.componentDidCatch(err, { componentStack: "\n  in Settings" });
 
-    expect(errorSpy).toHaveBeenCalledWith("Erreur d'affichage :", err, "\n  in Planner");
+    expect(errorSpy).toHaveBeenCalledWith("Erreur d'affichage :", err, "\n  in Settings");
   });
 
   it("forgets the error when what it shows changes, such as another thread", () => {

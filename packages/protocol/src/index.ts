@@ -14,15 +14,11 @@ export {
 import type { AppInfo } from "./app-update.ts";
 export {
   greenToMerge,
-  NOT_STARTED,
   type Notice,
   noticesFor,
   prReadyTag,
   settledTags,
   waitingTag,
-  type Work,
-  type WorkNotice,
-  workNoticesFor,
 } from "./notices.ts";
 export { isOrchestrator, isOrchestratorModel } from "./orchestrator.ts";
 export {
@@ -416,7 +412,7 @@ export interface Project {
   /** Put away: out of the lists and the pickers, its threads kept as they are. */
   archived?: boolean;
   /**
-   * Locked with /lock: nothing of it is sent, its threads, cards, plans and requests, until
+   * Locked with /lock: nothing of it is sent, its threads and requests, until
    * the code is given. Its agents keep working.
    */
   locked?: boolean;
@@ -439,7 +435,7 @@ export interface Project {
   autoPull?: false;
   /**
    * Put on hold from its settings: its running turns were stopped, and what its agents would
-   * start on their own (a coordinator's threads, a team, a planned task) waits until it goes on.
+   * start on their own (a coordinator's threads, a team) waits until it goes on.
    * What the user writes still goes.
    */
   paused?: true;
@@ -1034,68 +1030,6 @@ export const prReady = (pr: ThreadPullRequest): boolean =>
   pr.checks !== "pending" &&
   pr.checks !== "failed";
 
-/** The planner's columns, in order. */
-export const PLAN_STATUSES = ["todo", "doing", "report", "test", "live"] as const;
-export type PlanStatus = (typeof PLAN_STATUSES)[number];
-
-/** A card of a project's planner: written by the user, or laid down by a team's lead. */
-export interface PlanTask {
-  id: string;
-  projectId: string;
-  /** Its number in the project, shown as `#12`; never used twice. */
-  number: number;
-  title: string;
-  description?: string;
-  /**
-   * The user sets it, unless a thread or a team does the task: then it follows what that
-   * thread, or the team's piece, is really doing.
-   */
-  status: PlanStatus;
-  /**
-   * `lead` when a team's lead planned it, `hermes` when Hermes laid it down from Discord,
-   * `user` when written by hand.
-   */
-  source: "user" | "lead" | "hermes";
-  /** The thread that works on it: started from the card, or linked by the user. */
-  threadId?: string;
-  /** The piece of a team it stands for: its status then follows that piece. */
-  team?: { leadId: string; index: number };
-  /** The day its work is meant to start, as a timestamp. */
-  start?: number;
-  /** The day it is due, as a timestamp. */
-  due?: number;
-  /** When its work really began: when it first left « À faire ». The server sets it. */
-  startedAt?: number;
-  /** When it was delivered. The server sets it, and clears it if the card comes back. */
-  doneAt?: number;
-  /**
-   * The cards of its project it waits for, by id: once the work of each one is over (« En
-   * test » or « Livré »), its own starts by itself, as `launch` says, and its thread is told
-   * what they gave.
-   */
-  after?: string[];
-  /** How its work starts once the cards it waits for are done. Set with `after`. */
-  launch?: PlanLaunch;
-  /**
-   * Why it does not start by itself for now, in words for the user: a card it waits for
-   * failed or was put back, or its start failed. Gone once that is no longer so.
-   */
-  held?: string;
-  createdAt: number;
-  updatedAt: number;
-}
-
-/** How a card's work is started: the agent, model, access and branch of its thread. */
-export interface PlanLaunch {
-  agentId: string;
-  model?: string;
-  permissionMode: PermissionMode;
-  isolated?: boolean;
-}
-
-/** At most this many cards one card waits for. */
-export const MAX_PLAN_AFTER = 8;
-
 export type ToolStatus = "pending" | "in_progress" | "completed" | "failed";
 
 export interface PermissionOption {
@@ -1306,71 +1240,12 @@ export function orderedFavorites(favorites: Favorites, order: FavoriteRef[] = []
   return out;
 }
 
-/** How a planned task comes back; `release`: each time the project's repository publishes one. */
-export const SCHEDULE_REPEATS = [
-  "once",
-  "hourly",
-  "daily",
-  "weekdays",
-  "weekly",
-  "release",
-] as const;
-export type ScheduleRepeat = (typeof SCHEDULE_REPEATS)[number];
-
-/**
- * A task MoonAgentic starts by itself, once or again and again: at its time, a new thread
- * of its project gets the task's text, with the agent chosen when it was planned.
- */
-export interface Schedule {
-  id: string;
-  projectId: string;
-  title: string;
-  /** The message the thread starts with. */
-  text: string;
-  agentId: string;
-  model?: string;
-  permissionMode: PermissionMode;
-  /** Each run gets its own branch, when the project is a git repository. */
-  isolated?: boolean;
-  repeat: ScheduleRepeat;
-  /** When it next starts. For one that is off or has run its only time, when it last was due. */
-  nextAt: number;
-  /**
-   * The time it was set for, its runs counted from it: a daily task of 2:30 moved to 3:30 on
-   * the night the clocks go forward is back at 2:30 the day after. Older tasks have none.
-   */
-  at?: number;
-  /** Off: paused by the user, or a one-time task that has run. */
-  enabled: boolean;
-  /** How many times it really started a thread. */
-  runs: number;
-  lastAt?: number;
-  /** The thread of its last run, while that thread exists. */
-  lastThreadId?: string;
-  /** Why its last time did not start, in words for the user. */
-  lastError?: string;
-  /** Its last run was started by the user (« Lancer maintenant »), not by its time. */
-  lastBy?: "hand";
-  /** Planned by Hermes from Discord rather than by hand. */
-  by?: "hermes";
-  /**
-   * A task started on each new release: the tag of the latest release it has seen, "" when
-   * the repository had none. Absent until its first look, which only takes note of it.
-   */
-  release?: string;
-  /** The planner card it starts, by id: its thread is then that card's. */
-  cardId?: string;
-  createdAt: number;
-}
-
 /** What Hermes may do in MoonAgentic, set in Réglages › Hermes · Discord. */
 export interface HermesAllow {
   /** Write to a project's coordinator, and read its answer. */
   coordinators: boolean;
   /** Write to one thread of a project. */
   threads: boolean;
-  /** Add cards to the planner and planned tasks. */
-  plan: boolean;
   /** Answer the agents' permission requests and questions. */
   requests: boolean;
 }
@@ -1396,7 +1271,6 @@ export interface HermesAction {
 export const DEFAULT_HERMES_ALLOW: HermesAllow = {
   coordinators: true,
   threads: true,
-  plan: true,
   requests: false,
 };
 export const DEFAULT_HERMES_NOTIFY: HermesNotify = { done: true, waiting: true, prReady: true };
@@ -1649,8 +1523,6 @@ export interface Snapshot {
   agents: AgentInfo[];
   projects: Project[];
   threads: Thread[];
-  plan: PlanTask[];
-  schedules: Schedule[];
   quotas: AgentQuota[];
   /** True once a code to lock projects with is set. */
   lockPin?: boolean;
@@ -1866,11 +1738,6 @@ export type ServerMessage =
   | { type: "thread"; thread: Thread }
   /** The thread was deleted, its timeline with it. */
   | { type: "threadRemoved"; threadId: string }
-  /** A planner card, new or changed. */
-  | { type: "planTask"; task: PlanTask }
-  | { type: "planTaskRemoved"; id: string }
-  | { type: "schedule"; schedule: Schedule }
-  | { type: "scheduleRemoved"; id: string }
   /** The project was removed from MoonAgentic, with its threads; its folder stays. */
   | { type: "projectRemoved"; projectId: string }
   /**
@@ -2130,8 +1997,6 @@ const messageText = z.string().max(200_000);
 const attachments = z.array(id).max(MAX_IMAGES_PER_MESSAGE).optional();
 const saysSomething = (m: { text: string; attachments?: string[] | undefined }) =>
   m.text.trim().length > 0 || (m.attachments?.length ?? 0) > 0;
-const planTitle = z.string().trim().min(1).max(200);
-const planDescription = z.string().trim().max(4000);
 /** Names an MCP secret may take: an environment variable, or an HTTP header (RFC 9110 token). */
 export const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 export const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
@@ -2496,93 +2361,6 @@ export const ClientMessage = z.discriminatedUnion("type", [
     threadId: id,
     index: z.number().int().min(0).max(63).optional(),
   }),
-  /** Adds a card to the project's planner. */
-  z.object({
-    type: z.literal("plan.add"),
-    requestId: id,
-    projectId: id,
-    title: planTitle,
-    description: planDescription.optional(),
-    status: z.enum(PLAN_STATUSES).optional(),
-    start: z.number().int().positive().optional(),
-    due: z.number().int().positive().optional(),
-  }),
-  /**
-   * Changes a card. `null` clears its description, its days or its thread. The status
-   * of a card a thread or a team works on follows that work, and cannot be set here.
-   */
-  z.object({
-    type: z.literal("plan.update"),
-    requestId: id,
-    id,
-    title: planTitle.optional(),
-    description: planDescription.nullable().optional(),
-    status: z.enum(PLAN_STATUSES).optional(),
-    start: z.number().int().positive().nullable().optional(),
-    due: z.number().int().positive().nullable().optional(),
-    threadId: id.nullable().optional(),
-  }),
-  z.object({ type: z.literal("plan.remove"), requestId: id, id }),
-  /**
-   * Makes the card start by itself once the cards `after` names are done, as `launch` says;
-   * an empty `after` takes that away. Cards already done: it starts at once.
-   */
-  z.object({
-    type: z.literal("plan.chain"),
-    requestId: id,
-    id,
-    after: z.array(id).max(MAX_PLAN_AFTER),
-    launch: z
-      .object({
-        agentId: id,
-        model: id.optional(),
-        permissionMode: z.enum(PERMISSION_MODES),
-        isolated: z.boolean().optional(),
-      })
-      .optional(),
-  }),
-  /**
-   * Starts the card's work: a new thread of its project gets the card's title and
-   * description, and the card follows it from then on. Answers `created` with the thread.
-   */
-  z.object({
-    type: z.literal("plan.run"),
-    requestId: id,
-    id,
-    agentId: id,
-    permissionMode: z.enum(PERMISSION_MODES),
-    model: id.optional(),
-    /** Gives the thread its own branch and worktree, when the project is a git repository. */
-    isolated: z.boolean().optional(),
-  }),
-  /** Plans a task: at `at`, then as `repeat` says, a new thread starts with `text`. */
-  z.object({
-    type: z.literal("schedule.add"),
-    requestId: id,
-    projectId: id,
-    title: planTitle.optional(),
-    text: z.string().trim().min(1).max(200_000),
-    agentId: id,
-    model: id.optional(),
-    permissionMode: z.enum(PERMISSION_MODES),
-    isolated: z.boolean().optional(),
-    repeat: z.enum(SCHEDULE_REPEATS),
-    at: z.number().int().positive(),
-  }),
-  /** Changes a planned task. Turning one back on that is past due moves it to its next time. */
-  z.object({
-    type: z.literal("schedule.update"),
-    requestId: id,
-    id,
-    title: planTitle.optional(),
-    text: z.string().trim().min(1).max(200_000).optional(),
-    repeat: z.enum(SCHEDULE_REPEATS).optional(),
-    at: z.number().int().positive().optional(),
-    enabled: z.boolean().optional(),
-  }),
-  z.object({ type: z.literal("schedule.remove"), requestId: id, id }),
-  /** Starts the planned task now, whatever its time; its next time does not move. */
-  z.object({ type: z.literal("schedule.run"), requestId: id, id }),
   z.object({
     type: z.literal("thread.setArchived"),
     threadId: id,
@@ -2891,7 +2669,6 @@ export const ClientMessage = z.discriminatedUnion("type", [
       .object({
         coordinators: z.boolean(),
         threads: z.boolean(),
-        plan: z.boolean(),
         requests: z.boolean(),
       })
       .partial()

@@ -246,7 +246,7 @@ describe("on a phone", () => {
     await context.close();
   });
 
-  it("keeps every control of the home page, the settings, a project and the planner at 44 px under the finger (M3)", async () => {
+  it("keeps every control of the home page, the settings and a project at 44 px under the finger (M3)", async () => {
     await seeded();
     const { context, page } = await phone();
     await go(page, "/");
@@ -256,9 +256,6 @@ describe("on a phone", () => {
     expect(await smallTargets(page)).toEqual([]);
     await page.goto(new URL(projectPage, url).href);
     await page.locator(".plabel").waitFor();
-    expect(await smallTargets(page)).toEqual([]);
-    await page.goto(new URL("/planner", url).href);
-    await page.locator(".kbtabs button").first().waitFor();
     expect(await smallTargets(page)).toEqual([]);
     await context.close();
   });

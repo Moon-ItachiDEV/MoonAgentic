@@ -6,8 +6,8 @@
 // Lance ce script une fois dans Scriptable pour le relier à ton MoonAgentic, puis ajoute un
 // widget Scriptable et choisis ce script. Le champ « Parameter » du widget choisit quoi montrer :
 //   écran d'accueil  claude | codex | antigravity | fils | abonnements | tout
-//                    hermes | hermes journal | hermes taches | hermes discord
-//   écran verrouillé claude | codex | antigravity | fils | hermes | tache
+//                    hermes | hermes journal | hermes discord
+//   écran verrouillé claude | codex | antigravity | fils | hermes
 // Sans paramètre : petit = premier agent, moyen = abonnements, grand = tout.
 
 const KEY = "moonagentic.widget";
@@ -599,7 +599,7 @@ function mediumHermes(conf, reading, face, kind) {
   if (!h) return noHermes(conf, reading);
   const w = base(conf);
   w.url = kind === "discord" ? conf.discord || conf.url : hermesUrl(conf, h);
-  const labels = { journal: "Journal", taches: "Tâches planifiées", discord: "Discord" };
+  const labels = { journal: "Journal", discord: "Discord" };
   title(w, `Hermes · ${labels[kind]}`, reading);
   w.addSpacer(14);
   const row = w.addStack();
@@ -621,10 +621,7 @@ function mediumHermes(conf, reading, face, kind) {
     l.addSpacer();
     if (right) text(l, right, Font.regularMonospacedSystemFont(12), C.muted);
   };
-  if (kind === "taches") {
-    if (!h.next.length) text(list, "Aucune tâche planifiée", Font.systemFont(13), C.muted);
-    for (const task of h.next) line(task.title, when(task.at, data.at));
-  } else if (kind === "discord") {
+  if (kind === "discord") {
     line("", h.at ? clock(h.at) : "", true);
     const about = [h.title, h.project].filter(Boolean).join(" · ");
     if (about) text(list, about, Font.systemFont(13), C.muted, 3);
@@ -682,10 +679,6 @@ function lockCircular(conf, data, wanted) {
     const waits = h && (h.state === "waiting" || h.state === "asks") ? 1 : 0;
     if (h && waits) w.url = hermesUrl(conf, h);
     return pair(waits, "Hermes");
-  }
-  if (key === "tache") {
-    const task = data.hermes && data.hermes.next[0];
-    return pair(task ? clock(task.at) : "–", "tâche", 15);
   }
   const agent = findAgent(data, key);
   if (!agent) return pair("–", "quota");
@@ -793,7 +786,7 @@ async function build(conf, family, wanted) {
   if (family === "accessoryInline") return lockInline(conf, data, key);
   if (key.startsWith("hermes")) {
     const face = await avatar(conf);
-    const kind = /t[aâ]che/.test(key) ? "taches" : key.includes("discord") ? "discord" : "journal";
+    const kind = key.includes("discord") ? "discord" : "journal";
     return family === "small"
       ? smallHermes(conf, reading, face)
       : mediumHermes(conf, reading, face, kind);
@@ -820,7 +813,6 @@ async function main() {
     ["Petit · Hermes", "small", "hermes"],
     ["Moyen · Abonnements", "medium", "abonnements"],
     ["Moyen · Hermes journal", "medium", "hermes journal"],
-    ["Moyen · Hermes tâches", "medium", "hermes taches"],
     ["Moyen · Hermes Discord", "medium", "hermes discord"],
     ["Grand · Tout", "large", "tout"],
   ];

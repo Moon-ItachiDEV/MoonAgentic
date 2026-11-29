@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import type { ServerMessage } from "@moonagentic/protocol";
 import { afterEach, describe, expect, it } from "vitest";
 import { Agents } from "../src/agents.ts";
-import { dayOf, discordNotices, discordWebhook, sameEntry, timeOf } from "../src/hermes.ts";
+import { discordNotices, discordWebhook, sameEntry } from "../src/hermes.ts";
 import { BACKUP_SUFFIX, type HermesRun, modelOf, splitModel } from "../src/hermes-cli.ts";
 import { HERMES_PATH, HERMES_TOOLS } from "../src/hermes-tools.ts";
 import { createHttpServer } from "../src/http.ts";
@@ -291,374 +291,41 @@ describe("Hermes · outils", () => {
     await h.hub.handle(h.client, {
       type: "hermes.set",
       requestId: "r2",
-      allow: { coordinators: false, plan: false },
+      allow: { coordinators: false },
     });
     const ask = await h.result("ask_coordinator", { project: "Site vitrine", message: "Salut" });
     expect(ask.status).toBe(400);
     expect(ask.error).toContain("écrire aux coordinateurs");
-    const card = await h.result("add_plan_card", { project: "Site vitrine", title: "Logo" });
-    expect(card.error).toContain("planifier");
     expect(h.store.listItems(h.coordinatorId).some((i) => i.kind === "user")).toBe(false);
-    expect(h.hub.planner.list()).toHaveLength(0);
     // Reading stays open.
     expect((await h.result("project_status", { project: "Site vitrine" })).status).toBe(200);
   });
 
-  it("ajoute une carte au Planner et une tâche planifiée, marquées Hermes", async () => {
+  it("lit sans erreur d'anciens réglages Hermes qui contiennent encore « plan »", async () => {
     const h = await withHermes();
-    await h.hub.handle(h.client, { type: "hermes.connect", requestId: "r1" });
-    const card = await h.result("add_plan_card", {
-      project: "Site vitrine",
-      title: "Refaire le logo",
-      due: "2026-12-04",
+    h.store.setSetting("hermes", {
+      allow: { coordinators: false, threads: true, plan: true, requests: true },
     });
-    expect(card.status).toBe(200);
-    const [task] = h.hub.planner.list();
-    expect(task).toMatchObject({
-      projectId: h.projectId,
-      title: "Refaire le logo",
-      source: "hermes",
-      due: new Date(2026, 11, 4).getTime(),
+    expect(h.hub.hermes.allow()).toEqual({
+      coordinators: false,
+      threads: true,
+      requests: true,
     });
-
-    const bad = await h.result("add_plan_card", {
-      project: "Site vitrine",
-      title: "X",
-      due: "2026-02-31",
+    expect(h.hub.hermes.status().allow).toEqual({
+      coordinators: false,
+      threads: true,
+      requests: true,
     });
-    expect(bad.error).toContain("AAAA-MM-JJ");
-
-    const planned = await h.result("schedule_task", {
-      project: "Site vitrine",
-      message: "Vérifie les liens morts du site",
-      when: "2030-01-02T09:30",
-      repeat: "weekdays",
+    await h.hub.handle(h.client, {
+      type: "hermes.set",
+      requestId: "legacy-1",
+      allow: { threads: false },
     });
-    expect(planned.status).toBe(200);
-    const [schedule] = h.hub.scheduler.list();
-    expect(schedule).toMatchObject({
-      projectId: h.projectId,
-      text: "Vérifie les liens morts du site",
-      repeat: "weekdays",
-      by: "hermes",
+    expect(h.hub.hermes.allow()).toEqual({
+      coordinators: false,
+      threads: false,
+      requests: true,
     });
-    expect(schedule!.nextAt).toBe(new Date(2030, 0, 2, 9, 30).getTime());
-  });
-
-  it("pose une carte dans la colonne voulue, avec son échéance", async () => {
-    const h = await withHermes();
-    await h.hub.handle(h.client, { type: "hermes.connect", requestId: "r1" });
-    const put = async (title: string, column?: string, due?: string) =>
-      await h.result("add_plan_card", {
-        project: "Site vitrine",
-        title,
-        ...(column ? { column } : {}),
-        ...(due ? { due } : {}),
-      });
-    expect((await put("Tester /revue sur le mini-PC")).result).toMatchObject({
-      column: "À faire",
-    });
-    expect((await put("Vérifier les icônes clavier", "En cours")).result).toMatchObject({
-      column: "En cours",
-    });
-    // Any case, any accent, or the column's id.
-    const later = await h.result("add_plan_card", {
-      project: "Site vitrine",
-      title: "Publier v0.1.19",
-      column: "reporte",
-      start: "2026-11-28",
-      due: "2026-11-30",
-    });
-    expect(later.result).toMatchObject({
-      column: "Reporté",
-      start: "2026-11-28",
-      due: "2026-11-30",
-    });
-    await put("Essai", "test");
-    const cards = h.hub.planner.list();
-    expect(cards.map((c) => [c.title, c.status])).toEqual(
-      expect.arrayContaining([
-        ["Tester /revue sur le mini-PC", "todo"],
-        ["Vérifier les icônes clavier", "doing"],
-        ["Publier v0.1.19", "report"],
-        ["Essai", "test"],
-      ]),
-    );
-    const doing = cards.find((c) => c.status === "doing")!;
-    // Out of « À faire », its work began: the Timeline draws it from today.
-    expect(doing.startedAt).toBeTypeOf("number");
-    expect(cards.find((c) => c.status === "report")!.due).toBe(new Date(2026, 10, 30).getTime());
-
-    const bad = await put("X", "Plus tard");
-    expect(bad.status).toBe(400);
-    expect(bad.error).toContain("En test");
-    expect(h.hub.planner.list()).toHaveLength(4);
-  });
-
-  it("déplace, modifie et supprime une carte par son numéro", async () => {
-    const h = await withHermes();
-    await h.hub.handle(h.client, { type: "hermes.connect", requestId: "r1" });
-    await h.hub.hermes.settled();
-    const card = h.hub.planner.add({
-      projectId: h.projectId,
-      title: "Publier v0.1.19",
-      description: "Après le correctif clavier",
-      start: new Date(2026, 10, 27).getTime(),
-    });
-    const ref = `#${card.number}`;
-
-    // Models that send `null` for untouched optional fields must not wipe existing values.
-    const moved = await h.result("update_plan_card", {
-      project: "Site vitrine",
-      card: ref,
-      column: "Reporté",
-      title: null,
-      description: null,
-      start: null,
-      due: "2026-11-30",
-    });
-    expect(moved.status).toBe(200);
-    expect(moved.result).toMatchObject({
-      column: "Reporté",
-      start: "2026-11-27",
-      due: "2026-11-30",
-    });
-    expect(h.hub.planner.list()[0]).toMatchObject({
-      status: "report",
-      start: new Date(2026, 10, 27).getTime(),
-      due: new Date(2026, 10, 30).getTime(),
-      title: "Publier v0.1.19",
-      description: "Après le correctif clavier",
-    });
-
-    // Only what is given changes; an empty or blank string clears it. The number may come bare or numeric.
-    const edited = await h.result("update_plan_card", {
-      project: "Site vitrine",
-      card: card.number,
-      title: "Publier la v0.1.19",
-      description: "",
-      start: "   ",
-    });
-    expect(edited.status).toBe(200);
-    const [now] = h.hub.planner.list();
-    expect(now).toMatchObject({ title: "Publier la v0.1.19", status: "report" });
-    expect(now!.description).toBeUndefined();
-    expect(now!.start).toBeUndefined();
-    expect(now!.due).toBe(new Date(2026, 10, 30).getTime());
-
-    const emptyTitle = await h.result("update_plan_card", {
-      project: "Site vitrine",
-      card: String(card.number),
-      title: "",
-    });
-    expect(emptyTitle.status).toBe(400);
-    expect(emptyTitle.error).toContain("vide");
-    const nothing = await h.result("update_plan_card", { project: "Site vitrine", card: ref });
-    expect(nothing.error).toContain("Rien à changer");
-    const unknown = await h.result("update_plan_card", {
-      project: "Site vitrine",
-      card: "#999",
-      column: "En cours",
-    });
-    expect(unknown.error).toContain("read_planner");
-
-    // A card that follows its thread is not moved by hand.
-    const linked = h.hub.planner.add({ projectId: h.projectId, title: "Page contact" });
-    h.hub.planner.update(linked.id, { threadId: h.coordinatorId });
-    const held = await h.result("update_plan_card", {
-      project: "Site vitrine",
-      card: `#${linked.number}`,
-      column: "Livré",
-    });
-    expect(held.status).toBe(400);
-    expect(held.error).toContain("suit son fil");
-
-    // A card of another project is not found under this one.
-    repoAt(path.join(h.root, "boutique"));
-    const other = h.hub.createProject("Boutique", path.join(h.root, "boutique"));
-    for (const title of ["Panier", "Livraison"]) h.hub.planner.add({ projectId: other, title });
-    const theirs = h.hub.planner.add({ projectId: other, title: "Paiement" });
-    expect(theirs.number).toBe(3);
-    const wrong = await h.result("remove_plan_card", { project: "Site vitrine", card: "#3" });
-    expect(wrong.status).toBe(400);
-
-    const removed = await h.result("remove_plan_card", { project: "Site vitrine", card: ref });
-    expect(removed.result).toMatchObject({ removed: `${ref} Publier la v0.1.19` });
-    expect(
-      h.hub.planner
-        .list()
-        .map((c) => c.title)
-        .sort(),
-    ).toEqual(["Livraison", "Page contact", "Paiement", "Panier"]);
-    expect(h.status().log?.map((l) => l.what)).toEqual(
-      expect.arrayContaining([
-        "Carte déplacée en Reporté · Publier v0.1.19",
-        "Carte modifiée · Publier la v0.1.19",
-        "Carte supprimée du Planner · Publier la v0.1.19",
-      ]),
-    );
-
-    // Turned off in the settings, nothing changes.
-    await h.hub.handle(h.client, { type: "hermes.set", requestId: "r2", allow: { plan: false } });
-    const offUpdate = await h.result("update_plan_card", {
-      project: "Site vitrine",
-      card: `#${linked.number}`,
-      title: "Autre",
-    });
-    expect(offUpdate.error).toContain("planifier");
-    const off = await h.result("remove_plan_card", {
-      project: "Site vitrine",
-      card: `#${linked.number}`,
-    });
-    expect(off.error).toContain("planifier");
-    expect(h.hub.planner.list()).toHaveLength(4);
-  });
-
-  it("lance une carte après d'autres : programmées par carte, la synthèse démarre seule avec leurs résultats", async () => {
-    const h = await withHermes();
-    await h.hub.handle(h.client, { type: "hermes.connect", requestId: "r1" });
-    await h.hub.hermes.settled();
-    const add = async (title: string, more: Record<string, unknown> = {}) =>
-      await h.result("add_plan_card", { project: "Site vitrine", title, ...more });
-    await add("Veille T3 Code · Fable");
-    await add("Veille T3 Code · Neon");
-    // An unknown card is said, and no half-made card stays.
-    const unknown = await add("Synthèse", { after: ["#1", "#9"] });
-    expect(unknown.error).toContain("#9");
-    expect(h.hub.planner.list()).toHaveLength(2);
-    await add("Synthèse de la veille");
-    const set = await h.result("update_plan_card", {
-      project: "Site vitrine",
-      card: "#3",
-      after: "#1 et #2",
-    });
-    expect(set.status).toBe(200);
-    expect(set.result).toMatchObject({ starts_after: ["#1", "#2"] });
-    const synth = h.hub.planner.list().find((c) => c.number === 3)!;
-    // On the agent work of the project goes to, supervised, on its own branch.
-    expect(synth.launch).toMatchObject({
-      agentId: "demo",
-      permissionMode: "supervised",
-      isolated: true,
-    });
-    const read = await h.result("read_planner", { project: "Site vitrine" });
-    expect((read.result as { cards: Record<string, unknown>[] }).cards).toContainEqual(
-      expect.objectContaining({ card: "#3", starts_after: ["#1", "#2"] }),
-    );
-    expect(h.status().log?.map((l) => l.what)).toContain(
-      "Carte lancée après #1, #2 · Synthèse de la veille",
-    );
-
-    // A card starts once: never on a repeating task, nor when it has its thread.
-    const daily = await h.result("schedule_task", {
-      project: "Site vitrine",
-      card: "#1",
-      when: "2030-01-02T06:00",
-      repeat: "daily",
-    });
-    expect(daily.error).toContain("once");
-    for (const card of ["#1", "#2"]) {
-      const planned = await h.result("schedule_task", {
-        project: "Site vitrine",
-        card,
-        when: "2030-01-02T06:00",
-        repeat: "once",
-      });
-      expect(planned.result).toMatchObject({ starts_card: card });
-    }
-    const schedules = h.hub.scheduler.list();
-    expect(schedules.map((s) => s.title).sort()).toEqual([
-      "Veille T3 Code · Fable",
-      "Veille T3 Code · Neon",
-    ]);
-    // Their time comes: each one starts its card, whose thread is then the card's.
-    const threads = schedules.map((s) => h.hub.scheduler.runNow(s.id));
-    const byNumber = (n: number) => h.hub.planner.list().find((c) => c.number === n)!;
-    expect([byNumber(1).threadId, byNumber(2).threadId].sort()).toEqual([...threads].sort());
-    const again = await h.result("schedule_task", {
-      project: "Site vitrine",
-      card: "#1",
-      when: "2030-01-02T06:00",
-      repeat: "once",
-    });
-    expect(again.error).toContain("déjà son fil");
-
-    // Both turns over, the synthesis starts by itself, told what they gave. Supervised,
-    // each asks once on the way: the user says yes.
-    const until = Date.now() + 15_000;
-    while (!byNumber(3).threadId && Date.now() < until) {
-      const { permissions } = (await h.result("list_requests")).result as {
-        permissions: { thread_id: string; request_id: string; options: { option_id: string }[] }[];
-      };
-      for (const asked of permissions) {
-        if (!threads.includes(asked.thread_id)) continue;
-        h.hub.respondToPermission(asked.thread_id, asked.request_id, asked.options[0]!.option_id);
-      }
-      await new Promise((r) => setTimeout(r, 100));
-    }
-    const started = byNumber(3);
-    expect(started.threadId).toBeTruthy();
-    expect(started.after).toBeUndefined();
-    const [first] = h.store.listItems(started.threadId!).filter((i) => i.kind === "user");
-    const told = first?.kind === "user" ? first.text : "";
-    expect(told).toContain("Synthèse de la veille");
-    expect(told).toContain("#1 · Veille T3 Code · Fable");
-    expect(told).toContain("#2 · Veille T3 Code · Neon");
-    expect(told).toContain("Dernière réponse de l'agent :");
-    for (const id of threads) {
-      const last = h.store.listItems(id).findLast((i) => i.kind === "agent");
-      if (last?.kind === "agent") expect(told).toContain(last.text.trim().slice(0, 40));
-    }
-  }, 25_000);
-
-  it("lit le Planner d'un projet ou de tous, par colonne, sans rien y changer", async () => {
-    const h = await withHermes();
-    await h.hub.handle(h.client, { type: "hermes.connect", requestId: "r1" });
-    await h.hub.hermes.settled();
-    repoAt(path.join(h.root, "boutique"));
-    const other = h.hub.createProject("Boutique", path.join(h.root, "boutique"));
-    const late = h.hub.planner.add({
-      projectId: h.projectId,
-      title: "Refaire le logo",
-      due: new Date(2020, 0, 3).getTime(),
-    });
-    h.hub.planner.update(late.id, { status: "doing" });
-    const contact = h.hub.planner.add({ projectId: h.projectId, title: "Page contact" });
-    // A card a thread works on: its id, to go on with read_thread.
-    h.hub.planner.update(contact.id, { threadId: h.coordinatorId });
-    const shipped = h.hub.planner.add({ projectId: other, title: "Paiement" });
-    h.hub.planner.update(shipped.id, { status: "live" });
-    const before = JSON.stringify(h.hub.planner.list());
-
-    const one = await h.result("read_planner", { project: "Site vitrine" });
-    expect(one.status).toBe(200);
-    const cards = (one.result as { total: number; cards: Record<string, unknown>[] }).cards;
-    expect(cards).toHaveLength(2);
-    expect(cards[0]).toMatchObject({
-      project: "Site vitrine",
-      card: `#${late.number}`,
-      title: "Refaire le logo",
-      column: "En cours",
-      due: "2020-01-03",
-      late: true,
-    });
-    expect(cards[1]).toMatchObject({
-      thread_id: h.coordinatorId,
-      thread_state: expect.any(String),
-    });
-    // Its column follows the thread that works on it.
-    expect(cards[1]).toMatchObject({ title: "Page contact", column: "En test" });
-
-    const all = await h.result("read_planner");
-    expect((all.result as { total: number }).total).toBe(3);
-    const delivered = await h.result("read_planner", { column: "livré" });
-    expect((delivered.result as { cards: unknown[] }).cards).toEqual([
-      expect.objectContaining({ project: "Boutique", title: "Paiement", column: "Livré" }),
-    ]);
-    const bad = await h.result("read_planner", { column: "Plus tard" });
-    expect(bad.error).toContain("À faire");
-    // Read only: the Planner is as it was.
-    expect(JSON.stringify(h.hub.planner.list())).toBe(before);
   });
 
   it("ne voit pas un projet verrouillé ni un projet inconnu", async () => {
@@ -668,15 +335,11 @@ describe("Hermes · outils", () => {
     expect(unknown.status).toBe(400);
     expect(unknown.error).toContain("Site vitrine");
 
-    // Its Planner neither, asked by name or with all the others.
-    h.hub.planner.add({ projectId: h.projectId, title: "Carte secrète" });
     h.hub.locks.setPin("123456");
     h.hub.locks.lock(h.projectId);
-    const named = await h.result("read_planner", { project: "Site vitrine" });
-    expect(named.status).toBe(400);
-    const all = await h.result("read_planner");
-    expect(JSON.stringify(all.result)).not.toContain("Carte secrète");
-    expect((all.result as { total: number }).total).toBe(0);
+    const locked = await h.result("project_status", { project: "Site vitrine" });
+    expect(locked.status).toBe(400);
+    expect((await h.result("list_projects")).result).toEqual([]);
   });
 });
 
@@ -810,16 +473,9 @@ describe("Hermes · relecture de Neon", () => {
     expect(member.status).toBe(400);
   });
 
-  it("2. isole une tâche planifiée sur sa branche, et ne voit pas un projet archivé", async () => {
+  it("2. ne voit pas un projet archivé", async () => {
     const h = await withHermes();
     await h.hub.handle(h.client, { type: "hermes.connect", requestId: "r1" });
-    await h.result("schedule_task", {
-      project: "Site vitrine",
-      message: "Vérifie les liens",
-      when: "2030-01-02T09:30",
-      repeat: "once",
-    });
-    expect(h.hub.scheduler.list()[0]).toMatchObject({ isolated: true });
 
     await h.hub.handle(h.client, {
       type: "project.setArchived",
@@ -910,15 +566,6 @@ describe("Hermes · relecture de Neon", () => {
       .find((i) => i.kind === "user" && i.from === "hermes");
     expect(mine).toBeDefined();
     expect(mine).not.toHaveProperty("relayed");
-  });
-
-  it("6. refuse les dates impossibles", () => {
-    expect(() => timeOf("2026-02-31T09:30", "when")).toThrow();
-    expect(() => timeOf("2026-13-01T09:30", "when")).toThrow();
-    expect(() => dayOf("2026-13-01", "due")).toThrow();
-    expect(() => dayOf("2026-00-01", "due")).toThrow();
-    expect(dayOf("2028-02-29", "due")).toBe(new Date(2028, 1, 29).getTime());
-    expect(timeOf("2026-12-31T23:59", "when")).toBe(new Date(2026, 11, 31, 23, 59).getTime());
   });
 
   it("mineur : ne répond pas à la question d'un autre fil", async () => {

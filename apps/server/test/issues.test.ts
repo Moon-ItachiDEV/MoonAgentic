@@ -1,11 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  issueKey,
-  latestReleaseWith,
-  listOpenIssues,
-  openIssueWith,
-  releaseNote,
-} from "../src/issues.ts";
+import { issueKey, listOpenIssues, openIssueWith } from "../src/issues.ts";
 
 /** A stand-in for the app's GitHub sign-in: answers by method and path, writes down each call. */
 function github(answers: Record<string, unknown>) {
@@ -93,29 +87,5 @@ describe("issues of a project's repository", () => {
 
   it("compares titles without case, accents or punctuation", () => {
     expect(issueKey("  Échec : les TESTS (Windows)!")).toBe("echec les tests windows");
-  });
-});
-
-describe("the latest release of a project's repository", () => {
-  it("gives its tag, name and page; none when the repository has no release", async () => {
-    const { account } = github({
-      "GET /repos/o/r/releases/latest": {
-        tag_name: "v0.1.23",
-        name: "Planner",
-        html_url: "https://github.com/o/r/releases/tag/v0.1.23",
-      },
-    });
-    const release = await latestReleaseWith(account, "o/r");
-    expect(release).toEqual({
-      tag: "v0.1.23",
-      name: "Planner",
-      url: "https://github.com/o/r/releases/tag/v0.1.23",
-    });
-    expect(releaseNote(release!)).toBe(
-      "Nouvelle release publiée : v0.1.23 (« Planner ») : https://github.com/o/r/releases/tag/v0.1.23. Cette tâche a démarré pour elle.",
-    );
-    expect(await latestReleaseWith(github({}).account, "o/r")).toBeNull();
-    const down = github({ "GET /repos/o/r/releases/latest": new Error("GitHub a répondu 502.") });
-    await expect(latestReleaseWith(down.account, "o/r")).rejects.toThrow(/502/);
   });
 });
