@@ -5946,7 +5946,7 @@ export class Hub {
     const upTo = (work: Promise<unknown>) => within(work, deadline - Date.now());
     clearTimeout(this.indexTimer);
     clearInterval(this.prTimer);
-    this.skillRuns.stopAll();
+    const skillRunsGone = this.skillRuns.stopAll();
     this.skillRepos.clear();
     this.hermes.close();
     clearInterval(this.sweepTimer);
@@ -5974,6 +5974,8 @@ export class Hub {
       this.pool.abortStart(threadId);
     }
     await upTo(this.pool.closeAll());
+    // A command installing skills holds its folder until it is gone (Windows).
+    await upTo(skillRunsGone);
     for (const threadId of new Set([...this.pendingPermissions.values()].map((p) => p.threadId))) {
       this.settlePermissions(threadId);
     }

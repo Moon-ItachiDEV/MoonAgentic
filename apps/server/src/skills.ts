@@ -863,8 +863,17 @@ export class SkillRuns {
     void killTree(run.child, "SIGTERM");
   }
 
-  stopAll(): void {
+  /** Stops every command; resolves once they are gone, their folders no longer held. */
+  stopAll(): Promise<void> {
+    const gone = [...this.runs.values()].map(
+      ({ child }) =>
+        new Promise<void>((resolve) => {
+          if (child.exitCode !== null || child.signalCode !== null) resolve();
+          else child.once("close", () => resolve());
+        }),
+    );
     for (const id of this.runs.keys()) this.stop(id);
+    return Promise.all(gone).then(() => {});
   }
 }
 
