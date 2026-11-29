@@ -7,6 +7,7 @@ import {
   type AgentSetting,
   isPlanChoice,
   type ProjectCommand,
+  type Skill,
 } from "@moonagentic/protocol";
 
 /** Things MoonAgentic does itself rather than send to the agent. */
@@ -30,12 +31,12 @@ export type AppAction =
 
 /**
  * Where a command comes from, in priority order when two share a name: MoonAgentic's own
- * actions, then the project's commands, then the agent's, then MoonAgentic's ready-made
- * messages.
+ * actions, then the project's commands, then the agent's, then the skills (called as `$name`),
+ * then MoonAgentic's ready-made messages.
  */
-export type CommandSource = "app" | "project" | "agent" | "template";
+export type CommandSource = "app" | "project" | "agent" | "skill" | "template";
 
-const PRIORITY: CommandSource[] = ["app", "project", "agent", "template"];
+const PRIORITY: CommandSource[] = ["app", "project", "agent", "skill", "template"];
 
 export interface ComposerCommand {
   name: string;
@@ -48,9 +49,15 @@ export interface ComposerCommand {
   /** The message a project command or a ready-made message stands for. */
   template?: string;
   action?: AppAction;
+  /** The skill it calls: picked or sent, it is written `$name`. */
+  skill?: string;
   /** Who else offers a command of that name, which this one takes the place of. */
   hides?: string[];
 }
+
+/** The skills the user may call: not those only the agent calls (`user-invocable: false`). */
+export const userSkills = <T extends Pick<Skill, "userInvocable">>(skills: T[]): T[] =>
+  skills.filter((s) => s.userInvocable !== false);
 
 const TEMPLATES: { name: string; description: string; template: string }[] = [
   {
@@ -95,6 +102,8 @@ export function composerCommands(options: {
   /** The thread's own list, which beats the agent's last known one. */
   agentCommands: AgentCommand[] | undefined;
   projectCommands: ProjectCommand[];
+  /** The skills of the folder, offered as `/name` too. */
+  skills?: Skill[];
   inThread: boolean;
 }): ComposerCommand[] {
   const { agent, model, inThread } = options;
@@ -150,6 +159,13 @@ export function composerCommands(options: {
       by: agent?.name ?? "Agent",
       ...(c.hint ? { hint: c.hint } : {}),
     })),
+    ...userSkills(options.skills ?? []).map((s): ComposerCommand => ({
+      name: s.name,
+      description: s.description,
+      source: "skill",
+      by: s.plugin ? `Skill · ${s.plugin}` : "Skill",
+      skill: s.name,
+    })),
     ...TEMPLATES.map((t): ComposerCommand => ({ ...t, source: "template", by: "MoonAgentic" })),
   ];
   const byName = new Map<string, ComposerCommand>();
@@ -159,6 +175,9 @@ export function composerCommands(options: {
     const key = command.name.toLowerCase();
     const winner = byName.get(key);
     if (!winner) byName.set(key, command);
+    // An agent that lists a skill as its own command (Claude Code does) runs it itself: the
+    // same skill, nothing taken the place of.
+    else if (winner.source === "agent" && command.source === "skill") continue;
     else if (!winner.hides?.includes(command.by)) {
       byName.set(key, { ...winner, hides: [...(winner.hides ?? []), command.by] });
     }
@@ -193,6 +212,8 @@ export function resolveSubmission(text: string, commands: ComposerCommand[]): Su
   if (!command) return { kind: "send", text };
   const args = (match[2] ?? "").trim();
   if (command.action) return { kind: "action", action: command.action, rest: args };
+  if (command.skill)
+    return { kind: "send", text: args ? `$${command.skill} ${args}` : `$${command.skill}` };
   if (command.template) return { kind: "send", text: fillTemplate(command.template, args) };
   return { kind: "send", text };
 }

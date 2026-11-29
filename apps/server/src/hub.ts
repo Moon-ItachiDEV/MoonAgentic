@@ -26,7 +26,7 @@ import { Hermes, type WebhookSend } from "./hermes.ts";
 import { HermesCli, type HermesRunner, hermesRunner } from "./hermes-cli.ts";
 import { ThreadClock, type WidgetData, widgetData } from "./widget.ts";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, statSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -88,7 +88,13 @@ import type {
   Workspace,
 } from "@moonagentic/protocol";
 import type { Agents } from "./agents.ts";
-import { cloneGithubRepo, githubRepos, githubStatus, parseGithubRepo } from "./github.ts";
+import {
+  cloneGithubRepo,
+  githubRepos,
+  githubStatus,
+  parseGithubRepo,
+  remoteCommit,
+} from "./github.ts";
 import { type GithubAccount, githubAccount, type LoginResult } from "./github-account.ts";
 import {
   latestReleaseWith,
@@ -195,6 +201,9 @@ import {
   SkillRecords,
   SkillRuns,
   type SkillPlace,
+  checkUpdate,
+  revisionOf,
+  scanSkills,
   skillsIn,
 } from "./skills.ts";
 import { isRecord, type Store, StorageRefused, storageTrouble, type ThreadPlace } from "./store.ts";
@@ -363,6 +372,8 @@ export interface HubOptions {
   cloneSkills?: (url: string, dest: string, ref?: string) => Promise<void>;
   /** The environment skills folders are read from (`HERMES_HOME`); the process's own if not given. */
   skillsEnv?: NodeJS.ProcessEnv;
+  /** The commit a skills repository's branch points at on GitHub; `git ls-remote` if not given. */
+  skillsRemoteCommit?: (repo: string, ref?: string) => Promise<string | undefined>;
   idleMs?: number;
   maxLiveAgents?: number;
   /** Where pull requests are read and merged; the user's own `gh` unless given. */
@@ -770,6 +781,7 @@ export class Hub {
   private readonly skillRepos: RepoCache;
   private readonly skillRuns: SkillRuns;
   private readonly skillsEnv: NodeJS.ProcessEnv;
+  private readonly skillsRemoteCommit: (repo: string, ref?: string) => Promise<string | undefined>;
   private readonly pullRequests: () => PullRequests | undefined | Promise<PullRequests | undefined>;
   private readonly resolveGithubRemote: (dir: string) => Promise<string | undefined>;
   private readonly prIdleWatchMs: number;
@@ -829,6 +841,9 @@ export class Hub {
     });
     this.homeDir = options.homeDir ?? os.homedir();
     this.skillsEnv = options.skillsEnv ?? process.env;
+    this.skillsRemoteCommit =
+      options.skillsRemoteCommit ??
+      ((repo, ref) => remoteCommit(`https://github.com/${repo}.git`, ref));
     this.skillRecords = new SkillRecords(
       options.dataDir ? path.join(options.dataDir, "skills.json") : undefined,
     );
@@ -2467,9 +2482,12 @@ export class Hub {
         const repoName = message.repo.split("/")[1] ?? message.repo;
         const dir = await this.skillRepos.get(message.repo, message.ref);
         const names = installFromRepo(place, dir, repoName, message.paths, message.agents);
+        // The commit and the folder's tree it came from: what tells an update later.
+        const revisions = await Promise.all(message.paths.map((p) => revisionOf(dir, p)));
         message.paths.forEach((p, i) => {
           const name = names[i];
           if (!name) return;
+          const rev = revisions[i];
           this.skillRecords.set({
             name,
             ...(message.projectId ? { projectId: message.projectId } : {}),
@@ -2478,6 +2496,7 @@ export class Hub {
               repo: message.repo,
               path: p,
               ...(message.ref ? { ref: message.ref } : {}),
+              ...(rev ? { commit: rev.commit, tree: rev.tree } : {}),
             },
             installedAt: Date.now(),
           });
@@ -2500,7 +2519,91 @@ export class Hub {
           replace: true,
           name: message.name,
         });
-        this.skillRecords.set({ ...record, installedAt: Date.now() });
+        const rev = await revisionOf(dir, at);
+        const { latest: _seen, ...kept } = record;
+        const { commit: _c, tree: _t, ...from } = record.source;
+        this.skillRecords.set({
+          ...kept,
+          source: { ...from, ...(rev ? { commit: rev.commit, tree: rev.tree } : {}) },
+          installedAt: Date.now(),
+        });
+        client.send({ type: "skills", requestId: message.requestId, skills: this.allSkills() });
+        return;
+      }
+      case "skills.checkUpdates": {
+        const wanted = this.skillRecords
+          .all()
+          .filter((r) => r.source.kind === "github")
+          .filter(
+            (r) =>
+              !message.name ||
+              (r.name.toLowerCase() === message.name.toLowerCase() &&
+                r.projectId === message.projectId),
+          );
+        // Each repository cloned anew once, whatever how many of its skills are checked, apart
+        // from the clones kept for installs: one running now keeps reading its own.
+        const fresh = new Map<string, Promise<string>>();
+        const heads = new Map<string, Promise<string | undefined>>();
+        const keyOf = (repo: string, ref?: string) => `${repo.toLowerCase()}@${ref ?? ""}`;
+        const from = {
+          remoteCommit: (repo: string, ref?: string) => {
+            const key = keyOf(repo, ref);
+            const head = heads.get(key) ?? this.skillsRemoteCommit(repo, ref);
+            heads.set(key, head);
+            return head;
+          },
+          freshClone: (repo: string, ref?: string) => {
+            const key = keyOf(repo, ref);
+            let clone = fresh.get(key);
+            if (!clone) {
+              clone = this.skillRepos.fresh(repo, ref);
+              fresh.set(key, clone);
+            }
+            return clone;
+          },
+        };
+        const failed: string[] = [];
+        try {
+          // One after the other: a few repositories, each read once.
+          for (const record of wanted) {
+            try {
+              const place = this.skillPlace(record.projectId);
+              const installed = scanSkills(place).find(
+                (s) => s.name.toLowerCase() === record.name.toLowerCase(),
+              );
+              if (!installed) continue;
+              const checked = await checkUpdate(record, from, installed.copies[0]?.dir);
+              // Removed, moved or updated meanwhile: what was read is about another install.
+              const now = this.skillRecords.get(record.name, record.projectId);
+              if (now?.installedAt !== record.installedAt) continue;
+              this.skillRecords.set({
+                ...now,
+                source: checked.source,
+                ...(checked.latest ? { latest: checked.latest } : {}),
+              });
+            } catch (error) {
+              failed.push(
+                `${record.name} : ${error instanceof Error ? error.message : String(error)}`,
+              );
+            }
+          }
+        } finally {
+          for (const clone of fresh.values()) {
+            // A folder Windows still holds is left behind: never a rejection to crash on.
+            void clone.then(
+              (dir) => {
+                try {
+                  rmSync(path.dirname(dir), { recursive: true, force: true, maxRetries: 3 });
+                } catch {
+                  // left in the temporary folder
+                }
+              },
+              () => {},
+            );
+          }
+        }
+        // Asked for one skill, its failure is the answer; for all, the others still are.
+        if (message.name && failed.length) throw new SkillError(failed[0]);
         client.send({ type: "skills", requestId: message.requestId, skills: this.allSkills() });
         return;
       }
@@ -2569,7 +2672,9 @@ export class Hub {
         client.send({
           type: "catalog",
           requestId: message.requestId,
-          skills: findSkills(dir, this.homeDir).map(({ file: _file, ...skill }) => skill),
+          skills: findSkills(dir, this.homeDir, this.skillsEnv).map(
+            ({ file: _file, ...skill }) => skill,
+          ),
           commands: findProjectCommands(dir),
         });
         return;
@@ -6100,10 +6205,17 @@ export class Hub {
   private linksFor(session: AgentSession, text: string) {
     const files = mentionedFiles(text, session.cwd).map((f) => ({ abs: f.abs, name: f.rel }));
     const skills = text.includes("$")
-      ? calledSkills(text, findSkills(session.cwd, this.homeDir)).map((s) => ({
+      ? calledSkills(
+          text,
+          // A skill only the agent calls (`user-invocable: false`) is not the user's to call.
+          findSkills(session.cwd, this.homeDir, this.skillsEnv).filter(
+            (s) => s.userInvocable !== false,
+          ),
+        ).map((s) => ({
           abs: s.file,
           name: `$${s.name}`,
           description: s.description,
+          ...(s.modelInvocable === false ? { inline: true } : {}),
         }))
       : [];
     return promptLinks([...files, ...skills], !!session.promptCapabilities.embeddedContext);
