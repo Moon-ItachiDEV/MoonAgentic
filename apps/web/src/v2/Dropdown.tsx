@@ -111,8 +111,9 @@ export function Dropdown(props: {
       close.current();
     };
     const key = (event: KeyboardEvent) => {
-      // Already leaving: the keys go to what is under it.
-      if (box.current?.classList.contains("out")) return;
+      // Already leaving, or off the page (this listener is taken off a moment after it): the
+      // keys go to what is under it.
+      if (!box.current || box.current.classList.contains("out")) return;
       if (event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();
