@@ -237,4 +237,29 @@ describe("the project's menu", () => {
     await page.waitForURL(/\/p\//);
     await page.close();
   });
+
+  it("closes « Nouveau projet » on Escape pressed before it has risen", async () => {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 820 } });
+    await page.goto(url);
+    const plus = page.getByRole("complementary", { name: "Menu" }).getByRole("button", {
+      name: "Nouveau projet",
+    });
+    await plus.waitFor();
+    // Opened and left in the same moment, before the frame where it starts to rise: a slow
+    // machine gives that moment to whoever presses Escape at once.
+    const before = await plus.evaluate(async (button) => {
+      (button as HTMLButtonElement).click();
+      // React draws it in a task of its own; the frame where it rises comes later.
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      const drawn = document.querySelector('.sheet[aria-label="Nouveau projet"]');
+      const risen = drawn?.classList.contains("on") ?? false;
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      return { drawn: drawn !== null, risen };
+    });
+    expect(before).toEqual({ drawn: true, risen: false });
+    await expect
+      .poll(() => page.locator('.sheet[aria-label="Nouveau projet"]').count(), { timeout: 5_000 })
+      .toBe(0);
+    await page.close();
+  });
 });
