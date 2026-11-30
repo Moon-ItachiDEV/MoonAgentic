@@ -230,6 +230,8 @@ const RESULT_FILES = 6;
 const WIDGET_QUOTA_WAIT_MS = 2500;
 /** How much of a thread's last answer its result carries. */
 const RESULT_LIMIT = 400;
+/** A thread's result when its turn ended on a tool, with no words after it. */
+const NO_WORDS_RESULT = "Tour fini sans réponse écrite.";
 /** How much of a thread's last answer its result keeps whole, to read without leaving. */
 const REPORT_LIMIT = 30_000;
 /** Largest file of a bot's library shown as text, in bytes. */
@@ -575,9 +577,10 @@ const workFolder = (workspace: Workspace) =>
  */
 export const COORDINATOR_ALLOWED = new Set(["read", "search", "think"]);
 /**
- * What a team's reviewer may do on its own in full access: read-only inspection plus shell
- * commands (`execute`), since agents such as Codex inspect files and git diffs via the shell.
- * File edits, deletes, moves, network fetches and unknown (`other`) tools still wait on the user.
+ * What a team's reviewer may do on its own in full access: read-only inspection plus a shell
+ * command (`execute`) that `readOnlyCall` proves only reads, since agents such as Codex
+ * inspect files and git diffs via the shell. Every other command, file edits, deletes, moves,
+ * network fetches and unknown (`other`) tools still wait on the user.
  */
 export const REVIEWER_ALLOWED = new Set(["read", "search", "think", "execute"]);
 
@@ -645,10 +648,11 @@ export class Hub {
   /** Threads whose running turn the user started with their own message. */
   private readonly userTurns = new Set<string>();
   /**
-   * Coordinators in plan mode that ended a turn of the user's with their plan: the user's
-   * next message answers it, and when it says go, the coordinator acts on it.
+   * Coordinators in plan mode that ended a turn of the user's with their plan, and when: the
+   * user's next message answers it, and when it says go, the coordinator acts on it. A
+   * message written before that moment, kept while the coordinator answered, answers nothing.
    */
-  private readonly planShown = new Set<string>();
+  private readonly planShown = new Map<string, number>();
   /** Coordinators the user's go carried past plan mode: they leave it once the turn ends. */
   private readonly planApproved = new Set<string>();
   private readonly pendingPermissions = new Map<
@@ -1308,6 +1312,7 @@ export class Hub {
       app: this.app.info(),
       ...(this.storageDown ? { storageError: this.storageNotice()! } : {}),
       ...(bots.length ? { bots } : {}),
+      epoch: this.epoch,
     };
   }
 
@@ -1983,12 +1988,16 @@ export class Hub {
         return;
       case "lock.project":
         if (!this.store.getProject(message.projectId)) throw new Error("Projet introuvable.");
-        this.locks.lock(message.projectId);
+        this.locks.lock(this.lockedTogether(message.projectId));
         this.sendSnapshots();
         client.send({ type: "done", requestId: message.requestId });
         return;
       case "lock.unlock":
-        this.locks.unlock(message.projectId, message.pin, client.deviceId ?? COMPUTER_ACTOR);
+        this.locks.unlock(
+          this.lockedTogether(message.projectId),
+          message.pin,
+          client.deviceId ?? COMPUTER_ACTOR,
+        );
         this.sendSnapshots();
         client.send({ type: "done", requestId: message.requestId });
         return;
@@ -2907,6 +2916,42 @@ export class Hub {
   }
 
   /**
+   * The projects that are locked and opened with `projectId`: those whose folder holds its
+   * folder or sits inside it, or that share the git repository one of them is the root of,
+   * and so on from each. Locked alone, a project would stay readable through such another
+   * (`files.search` on a parent folder, its agents). The same links refuse a new project
+   * beside a locked one (`assertProjectPathAllowed`).
+   */
+  private lockedTogether(projectId: string): string[] {
+    const projects = this.store.listProjects();
+    const repositories = new Map<string, { any?: string; root?: string }>();
+    const repository = (p: Project) => {
+      let known = repositories.get(p.id);
+      if (!known) {
+        known = existsSync(p.path)
+          ? { any: gitCommonDir(p.path), root: gitRootCommonDir(p.path) }
+          : {};
+        repositories.set(p.id, known);
+      }
+      return known;
+    };
+    const linked = (a: Project, b: Project) => {
+      if (pathsOverlap(a.path, b.path)) return true;
+      const [ra, rb] = [repository(a), repository(b)];
+      return (!!ra.root && ra.root === rb.any) || (!!rb.root && rb.root === ra.any);
+    };
+    const group = projects.filter((p) => p.id === projectId);
+    for (let i = 0; i < group.length; i++) {
+      for (const other of projects) {
+        if (!group.includes(other) && !this.isDiscussions(other.id) && linked(group[i]!, other)) {
+          group.push(other);
+        }
+      }
+    }
+    return group.length ? group.map((p) => p.id) : [projectId];
+  }
+
+  /**
    * Refuses folders that would expose MoonAgentic's own internal data (`dataDir` / worktrees)
    * or bypass `/lock` via a parent folder, subfolder, symlink, or shared git repository.
    */
@@ -3570,8 +3615,20 @@ export class Hub {
   /** Sends a message that waited as what it is: the user's own, the coordinator's, a bot's. */
   private sendQueued(
     threadId: string,
-    message: Pick<QueuedMessage, "id" | "text" | "from" | "fromBot">,
+    message: Pick<QueuedMessage, "id" | "text" | "from" | "fromBot"> & { at?: number },
   ): void {
+    // Written while the coordinator was still answering, the user's message cannot be their
+    // go to the plan it showed at the end of that answer: they had not read it yet. Its turn
+    // shows the plan again, and the message after it answers.
+    const shownAt = this.planShown.get(threadId);
+    if (
+      shownAt !== undefined &&
+      message.at !== undefined &&
+      message.at <= shownAt &&
+      (!message.from || message.from === "hermes")
+    ) {
+      this.planShown.delete(threadId);
+    }
     if (message.from === "coordinator") {
       this.coordinators.sendFromCoordinator(threadId, message.text);
     } else if (message.from === "hermes") this.sendHermesNow(threadId, message.text);
@@ -4046,7 +4103,7 @@ export class Hub {
       now?.kind === "coordinator" &&
       inPlanMode(this.catalog.settingsFor(now.agentId, now.model), now.settings)
     ) {
-      this.planShown.add(threadId);
+      this.planShown.set(threadId, Date.now());
     }
     // A quota that ran out: a fallback model takes over, or the thread waits for the reset.
     // Either is the thread's next step, never both, and nothing else goes on meanwhile.
@@ -4148,8 +4205,9 @@ export class Hub {
     if (asked?.kind !== "user" || asked.from !== "coordinator") return;
     // Its conclusion: what it said last, after its tools, not how it set out.
     const last = turn.findLast((i) => i.kind === "agent" || i.kind === "user");
-    const summary = last?.kind === "agent" ? resultLead(last.text) : "";
-    if (!summary) return;
+    // A turn that ends on a tool (a commit, a note) has no words after it: the coordinator,
+    // told not to watch its threads, still hears that it is over.
+    const summary = (last?.kind === "agent" ? resultLead(last.text) : "") || NO_WORDS_RESULT;
     const changed = await this.review(threadId).catch(() => undefined);
     // Meanwhile the thread may have started again, or gone with its coordinator, or its
     // coordinator's conversation gone to the archive: the result goes to the one now.
@@ -4166,7 +4224,9 @@ export class Hub {
       title: thread.title,
       summary,
       // The whole answer when it says more than its first sentences: a table, a list.
-      ...(last?.kind === "agent" && summaryOf(last.text, REPORT_LIMIT) !== summary
+      ...(last?.kind === "agent" &&
+      last.text.trim() &&
+      summaryOf(last.text, REPORT_LIMIT) !== summary
         ? { report: last.text.trim().slice(0, REPORT_LIMIT) }
         : {}),
       files: files.slice(0, RESULT_FILES),
@@ -7543,16 +7603,18 @@ export class Hub {
 
   /**
    * A coordinator only reads and routes; a team reviewer may also run read-only shell checks
-   * (Codex reads files via execute). For them, what is not in their list waits on the user.
+   * (Codex reads files via execute). For them, what is not in their list waits on the user,
+   * and so does a reviewer's command that does more than read, even in « Accès complet ».
    */
   private readOnlyDenied(thread: Thread, request: acp.RequestPermissionRequest): boolean {
+    const reviewer =
+      thread.role === "reviewer" || thread.role === "reviewer2" || thread.role === "judge";
     const allowed =
-      thread.kind === "coordinator"
-        ? COORDINATOR_ALLOWED
-        : thread.role === "reviewer" || thread.role === "reviewer2" || thread.role === "judge"
-          ? REVIEWER_ALLOWED
-          : undefined;
-    return !!allowed && !allowed.has(request.toolCall.kind ?? "");
+      thread.kind === "coordinator" ? COORDINATOR_ALLOWED : reviewer ? REVIEWER_ALLOWED : undefined;
+    if (!allowed) return false;
+    const kind = request.toolCall.kind ?? "";
+    if (!allowed.has(kind)) return true;
+    return reviewer && kind === "execute" && !readOnlyCall(request.toolCall);
   }
 
   /**

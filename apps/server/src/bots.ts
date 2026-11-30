@@ -1402,8 +1402,10 @@ export class Bots {
   /* ---------- Bots talk to each other ---------- */
 
   /**
-   * A bot's turn ended. When another bot asked for it, its answer goes back: marked « Envoyé
-   * à … » here, « Message de … » there, and the card of the mission says it is done.
+   * A bot's turn ended. When another bot gave it a mission, its answer goes back: marked
+   * « Envoyé à … » here, « Message de … » there, and the card of the mission says it is done.
+   * An answer is not a mission: what the asking bot makes of it is for the user, and goes
+   * nowhere, or two bots would answer each other for ever.
    */
   turnEnded(threadId: string, cancelled: boolean): void {
     const bot = this.byThread(threadId);
@@ -1411,11 +1413,19 @@ export class Bots {
     const items = this.host.items(threadId);
     const askedAt = items.findLastIndex((i) => i.kind === "user");
     const asked = askedAt >= 0 ? items[askedAt] : undefined;
-    const asker =
+    const from =
       asked?.kind === "user" && asked.from === "bot" && asked.fromBot
         ? this.get(asked.fromBot)
         : undefined;
-    if (!asker) {
+    // The mission this turn answers: the oldest the other bot gave it that is still under
+    // way, since missions are answered in the order they came.
+    const card =
+      from &&
+      this.host
+        .items(from.threadId)
+        .find((i) => i.kind === "delegated" && i.botId === bot.id && i.state === "running");
+    const asker = card ? from : undefined;
+    if (!asker || card?.kind !== "delegated") {
       if (bot.sent) this.change(bot.id, ({ sent: _sent, ...rest }) => rest);
       return;
     }
@@ -1425,12 +1435,7 @@ export class Bots {
     if (last?.kind === "agent" && !failed)
       this.host.putItem(threadId, { ...last, sentTo: asker.id });
     this.change(bot.id, (b) => ({ ...b, sent: true }));
-    const card = this.host
-      .items(asker.threadId)
-      .findLast((i) => i.kind === "delegated" && i.botId === bot.id && i.state === "running");
-    if (card?.kind === "delegated") {
-      this.host.putItem(asker.threadId, { ...card, state: failed ? "failed" : "done" });
-    }
+    this.host.putItem(asker.threadId, { ...card, state: failed ? "failed" : "done" });
     if (!this.host.thread(asker.threadId)) return;
     const hops = (this.hops.get(threadId) ?? 0) + 1;
     this.hops.set(asker.threadId, hops);

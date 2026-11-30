@@ -6,6 +6,7 @@ import {
   CONFIRM_MS,
   Connection,
   DEVICE_REMOVED,
+  LOST_UNKNOWN,
   NOT_SENT,
   noticeMs,
   PING_MS,
@@ -595,18 +596,72 @@ describe("Connection", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it("rejects pending requests and cancels their timers when the socket closes", async () => {
+  /** The snapshot a server sends at each connection, from its run `epoch`. */
+  const snapshotOf = (epoch: string) =>
+    JSON.stringify({
+      type: "snapshot",
+      snapshot: { projects: [], threads: [], agents: [], requests: [], questions: [], epoch },
+    });
+  const create = {
+    type: "thread.create",
+    requestId: "req-1",
+    projectId: "p",
+    agentId: "demo",
+    permissionMode: "full",
+    text: "Corrige le bug et pousse",
+  } as const;
+  const creates = (socket: FakeWebSocket) =>
+    socket.sent
+      .map((f) => JSON.parse(f) as { type: string })
+      .filter((m) => m.type === "thread.create");
+
+  it("asks a request again, the same, of the server that read it when its connection died", async () => {
     const { conn, socket } = await setupConnection({ askTimeoutMs: 5_000 });
     socket.open();
-
-    const promise = conn.ask({ type: "search", requestId: "req-close", query: "z" });
-    const rejected = expect(promise).rejects.toThrow("Connexion perdue.");
-    expect(vi.getTimerCount()).toBe(1);
-
+    socket.emitMessage(snapshotOf("run-1"));
+    const asked = conn.request(create);
+    // The server read it, and the connection dies before its answer (a phone's screen locking).
     socket.closeNow();
-    expect(vi.getTimerCount()).toBe(0);
-    await rejected;
     expect(conn.getState().status).toBe("closed");
+    await vi.advanceTimersByTimeAsync(1_000);
+    const next = FakeWebSocket.instances.at(-1)!;
+    expect(next).not.toBe(socket);
+    next.open();
+    // Nothing goes before the server says which run it is.
+    expect(creates(next)).toEqual([]);
+    next.emitMessage(snapshotOf("run-1"));
+    expect(creates(next)).toEqual([create]);
+    // That run answers it as it did, without making it a second time.
+    next.emitMessage(JSON.stringify({ type: "created", requestId: "req-1", id: "t-1" }));
+    await expect(asked).resolves.toBe("t-1");
+  });
+
+  it("tells the user to look before doing it again when the server started anew meanwhile", async () => {
+    const { conn, socket } = await setupConnection({ askTimeoutMs: 5_000 });
+    socket.open();
+    socket.emitMessage(snapshotOf("run-1"));
+    const asked = conn.request(create);
+    const rejected = expect(asked).rejects.toThrow(LOST_UNKNOWN);
+    socket.closeNow();
+    await vi.advanceTimersByTimeAsync(1_000);
+    const next = FakeWebSocket.instances.at(-1)!;
+    next.open();
+    next.emitMessage(snapshotOf("run-2"));
+    await rejected;
+    expect(creates(next)).toEqual([]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("says the same when no connection comes back before the request's wait is over", async () => {
+    const { conn, socket } = await setupConnection({ askTimeoutMs: 5_000 });
+    socket.open();
+    socket.emitMessage(snapshotOf("run-1"));
+    const promise = conn.ask({ type: "search", requestId: "req-close", query: "z" });
+    const rejected = expect(promise).rejects.toThrow(LOST_UNKNOWN);
+    socket.closeNow();
+    expect(conn.getState().status).toBe("closed");
+    await vi.advanceTimersByTimeAsync(5_000);
+    await rejected;
   });
 
   it("rejects immediately without leaving a timer when the socket is not open", async () => {

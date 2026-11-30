@@ -612,9 +612,49 @@ async function filesTree(
 export function saveCheckpoint(dir: string, ref: string, beforeRemoval = false): Promise<string> {
   return withScratchIndex(dir, async (env) => {
     const tree = await filesTree(dir, env, beforeRemoval);
+    if (beforeRemoval) await refuseLostRepositories(dir, env);
     await git(dir, ["update-ref", ref, tree]);
     return tree;
   });
+}
+
+/**
+ * Before a folder goes: another git repository inside it (a clone made by an agent) is kept
+ * by its tree as the commit it is at, not as files, and its own history goes with the folder.
+ * Only a submodule the branch already records at that commit, with nothing changed in it,
+ * comes back from its own remote; any other stops the removal before anything is lost.
+ */
+async function refuseLostRepositories(dir: string, env: NodeJS.ProcessEnv): Promise<void> {
+  const links = (await git(dir, ["ls-files", "--stage", "-z"], env)).split("\0").flatMap((line) => {
+    const link = /^160000 ([0-9a-f]+) \d\t(.+)$/s.exec(line);
+    return link ? [{ commit: link[1]!, file: link[2]! }] : [];
+  });
+  const lost: string[] = [];
+  for (const link of links) {
+    const inside = path.join(dir, link.file);
+    // A submodule never checked out holds nothing of its own.
+    if (!existsSync(path.join(inside, ".git"))) continue;
+    const recorded = await git(dir, [
+      "--literal-pathspecs",
+      "ls-tree",
+      "-z",
+      "HEAD",
+      "--",
+      link.file,
+    ]).catch(() => "");
+    const untouched =
+      recorded.startsWith(`160000 commit ${link.commit}\t`) &&
+      (await git(inside, ["status", "--porcelain", "--untracked-files=all"]).then(
+        (changes) => changes.trim() === "",
+        () => false,
+      ));
+    if (!untouched) lost.push(link.file);
+  }
+  if (lost.length) {
+    throw new Error(
+      `Ce dossier contient un autre dépôt git (${lost.join(", ")}) : ses fichiers et son historique ne peuvent pas être gardés avec le fil. Déplace-le hors du dossier ou supprime-le, puis réessaie. Rien n'a été effacé.`,
+    );
+  }
 }
 
 /** Whether the folder's files are still, one for one, those `saveCheckpoint` gave as `tree`. */

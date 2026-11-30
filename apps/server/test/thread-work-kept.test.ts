@@ -385,6 +385,33 @@ describe("resolving a thread and stepping back", () => {
     expect(status.map((line) => line.trim()).sort()).toEqual(["?? notes.txt", "M README.md"]);
   });
 
+  it("refuses to resolve a thread whose folder holds a repository of its own, and removes nothing", async () => {
+    const { hub, thread, store } = server();
+    const { id, path: dir } = await thread();
+    // A library an agent cloned to read or patch: its commits and its work are nowhere else.
+    const lib = path.join(dir, "vendor", "lib");
+    mkdirSync(lib, { recursive: true });
+    git(lib, "init", "-q", "-b", "main");
+    git(lib, "config", "user.email", "test@example.com");
+    git(lib, "config", "user.name", "Test");
+    writeFileSync(path.join(lib, "lib.js"), "dans un commit du dépôt cloné\n");
+    git(lib, "add", "-A");
+    git(lib, "commit", "-q", "-m", "lib");
+    writeFileSync(path.join(lib, "patch.js"), "trois heures de travail\n");
+    leaveWork(dir);
+
+    await expect(hub.setArchived(id, true)).rejects.toThrow(/autre dépôt git \(vendor\/lib\)/);
+    expect(read(path.join(lib, "patch.js"))).toBe("trois heures de travail\n");
+    expect(workIn(dir)).toEqual(WORK);
+    expect(store.getThread(id)?.archived).toBeFalsy();
+    // Moved out of the way, the thread is resolved and comes back with its files.
+    rmSync(lib, { recursive: true, force: true });
+    await hub.setArchived(id, true);
+    expect(existsSync(dir)).toBe(false);
+    await hub.setArchived(id, false);
+    expect(workIn(dir)).toEqual(WORK);
+  });
+
   it("keeps an orphan folder's ignored files with the rest before it goes", async () => {
     const { root, repo, base } = repository();
     const worktrees = path.join(root, "worktrees");

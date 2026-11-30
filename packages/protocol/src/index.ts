@@ -1741,6 +1741,12 @@ export interface Snapshot {
   commandLists?: AgentCommand[][];
   /** The bots, Hermes first; none while Hermes is not installed. */
   bots?: Bot[];
+  /**
+   * Names this run of the server. A page whose connection died while a request was at work
+   * asks it again, with the same `requestId`, only of the run that read it: that one answers
+   * without doing it twice, where a server started since would do it again.
+   */
+  epoch?: string;
 }
 
 /** The snapshot as it is sent: each list of `/` commands once, the threads naming theirs. */

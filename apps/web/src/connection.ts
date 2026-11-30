@@ -97,6 +97,12 @@ const MAX_UNCONFIRMED = 50;
 const SPARE_MARGIN_MS = 5000;
 /** How long a notice stays: long enough to read it, a longer one staying longer. */
 export const noticeMs = (message: string) => Math.min(10_000, 4_000 + 50 * message.length);
+/**
+ * Said of a request whose connection died before the answer, when the server that read it
+ * cannot be asked again: it may be done, and doing it again would make it twice.
+ */
+export const LOST_UNKNOWN =
+  "La connexion a été coupée pendant ta demande : vérifie si elle a abouti avant de recommencer.";
 /** Said when something the user did could not leave. */
 export const NOT_SENT =
   "Pas de connexion : ton action n'est pas partie. Réessaie une fois reconnecté.";
@@ -235,6 +241,11 @@ type Pending = {
   resolve: (reply: ServerMessage) => void;
   reject: (error: Error) => void;
   timer: ReturnType<typeof setTimeout>;
+  message: Request;
+  /** The run of the server it was written to (`Snapshot.epoch`). */
+  epoch: string | undefined;
+  /** Its connection died before the answer: it is asked again on the next one. */
+  again?: boolean;
 };
 type Request = Extract<ClientMessage, { requestId: string }>;
 /** What the server answers to each kind of request. */
@@ -370,6 +381,8 @@ export class Connection {
   private noticeTimer: ReturnType<typeof setTimeout> | undefined;
   /** When each of the last actions was confirmed, by its `sendId`. */
   private readonly confirmedAt = new Map<string, number>();
+  /** The run of the server this page last connected to (`Snapshot.epoch`). */
+  private epoch: string | undefined;
 
   constructor(options: ConnectionOptions = {}) {
     this.askTimeoutMs = options.askTimeoutMs ?? ASK_TIMEOUT_MS;
@@ -650,13 +663,21 @@ export class Connection {
   ): Promise<ReplyTo<T["type"]>> {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
-        if (!this.pending.delete(message.requestId)) return;
-        reject(new Error("Le serveur MoonAgentic n'a pas répondu à temps."));
+        const pending = this.pending.get(message.requestId);
+        if (!pending) return;
+        this.pending.delete(message.requestId);
+        reject(
+          new Error(
+            pending.again ? LOST_UNKNOWN : "Le serveur MoonAgentic n'a pas répondu à temps.",
+          ),
+        );
       }, timeoutMs);
       this.pending.set(message.requestId, {
         resolve: (reply) => resolve(reply as ReplyTo<T["type"]>),
         reject,
         timer,
+        message,
+        epoch: this.epoch,
       });
       let sent = false;
       try {
@@ -960,6 +981,7 @@ export class Connection {
       clearTimeout(this.pongTimer);
       this.pongTimer = undefined;
       if (message.type === "pong") this.ponged();
+      if (message.type === "snapshot") this.askAgain(socket, message.snapshot.epoch);
       if (message.type === "ws.ticket") {
         // A little before the server stops taking it.
         this.spare = {
@@ -1006,17 +1028,44 @@ export class Connection {
     }, wait);
   }
 
-  /** The connection is gone: what waited on it fails, and a new one is tried after a wait. */
+  /**
+   * A server's snapshot at a new connection: the requests whose connection died are asked of
+   * it again, with the same id, when it is the run that read them. A server started since
+   * would do them a second time: the user is told to look first.
+   */
+  private askAgain(socket: WebSocket, epoch: string | undefined): void {
+    this.epoch = epoch;
+    for (const [requestId, p] of this.pending) {
+      if (!p.again) continue;
+      if (!epoch || p.epoch !== epoch) {
+        clearTimeout(p.timer);
+        this.pending.delete(requestId);
+        p.reject(new Error(LOST_UNKNOWN));
+        continue;
+      }
+      p.again = false;
+      socket.send(JSON.stringify(p.message));
+    }
+  }
+
+  private failPending(reason: string): void {
+    for (const p of this.pending.values()) {
+      clearTimeout(p.timer);
+      p.reject(new Error(reason));
+    }
+    this.pending.clear();
+  }
+
+  /** The connection is gone: a new one is tried after a wait. */
   private lost(which: WebSocket, wasOpen: boolean, code?: number): void {
     // Once only, whether the heartbeat or the browser noticed first.
     if (this.socket !== which) return;
     this.socket = null;
     this.stopHeartbeat();
-    for (const p of this.pending.values()) {
-      clearTimeout(p.timer);
-      p.reject(new Error("Connexion perdue."));
-    }
-    this.pending.clear();
+    // A request written may have been read and done: it is asked again of the same server,
+    // which answers it without doing it twice. Until then, or its wait over, it waits.
+    for (const p of this.pending.values()) p.again = true;
+    if (code === DEVICE_REVOKED) this.failPending(LOST_UNKNOWN);
     // Access renewed or taken back: the ticket given on this connection went with it.
     if (code === TOKEN_RENEWED || code === DEVICE_REVOKED) this.spare = undefined;
     this.set({ ...this.state, status: "closed" });

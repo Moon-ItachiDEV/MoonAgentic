@@ -127,9 +127,17 @@ export const localFiles: MarkedExtension = {
     if (token.type !== "image" && token.type !== "link") return;
     const link = token as Tokens.Image | Tokens.Link;
     const ref = writtenRef(link);
-    if (isLocalRef(ref)) link.href = LOCAL_MARK + encodeURIComponent(ref);
+    if (isLocalRef(ref)) link.href = LOCAL_MARK + encodeURIComponent(wellFormed(ref));
   },
 };
+
+/**
+ * The text with each half of a character that lost its other half (an answer cut in the
+ * middle of an emoji) written as « � »: `encodeURIComponent` throws on it, and the whole
+ * answer would not be drawn.
+ */
+const wellFormed = (text: string) =>
+  text.replace(/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g, "\ufffd");
 
 /** The local file a marked address names, or nothing for any other address. */
 export function markedRef(href: string | null): string | undefined {

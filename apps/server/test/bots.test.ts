@@ -1185,6 +1185,45 @@ describe("bots talking to each other", () => {
     expect(bots.get(nova.id)?.sent).toBeUndefined();
   });
 
+  it("sends an answer back once: the bot that gave the mission answers it to no one", async () => {
+    const { bots, items, sent, replies } = botsWith();
+    const [hermes] = bots.ensure();
+    const nova = await madeBot(bots);
+    await bots.tool(hermes!.threadId, "send_to_bot", { bot: "Nova", message: "Fais la veille." });
+    items.get(nova.threadId)!.push(
+      {
+        id: "u1",
+        kind: "user",
+        text: "Fais la veille.",
+        from: "bot",
+        fromBot: MAIN_BOT,
+        at: 1,
+      } as Item,
+      { id: "a1", kind: "agent", text: "Trois liens.", at: 2 } as Item,
+    );
+    replies.set(nova.threadId, "Trois liens.");
+    bots.turnEnded(nova.threadId, false);
+    expect(sent.at(-1)).toMatchObject({ threadId: hermes!.threadId, fromBot: nova.id });
+    const before = sent.length;
+    // Hermes's turn on that answer: what he says of it is for the user. Sent to Nova, it
+    // would be answered back, and the two would talk for ever.
+    items.get(hermes!.threadId)!.push(
+      {
+        id: "u2",
+        kind: "user",
+        text: "Trois liens.",
+        from: "bot",
+        fromBot: nova.id,
+        at: 3,
+      } as Item,
+      { id: "a2", kind: "agent", text: "Merci Nova, je transmets.", at: 4 } as Item,
+    );
+    replies.set(hermes!.threadId, "Merci Nova, je transmets.");
+    bots.turnEnded(hermes!.threadId, false);
+    expect(sent.length).toBe(before);
+    expect(items.get(hermes!.threadId)?.find((i) => i.id === "a2")).not.toHaveProperty("sentTo");
+  });
+
   it("stops bots that keep talking without the user", async () => {
     const { bots } = botsWith();
     const [hermes] = bots.ensure();

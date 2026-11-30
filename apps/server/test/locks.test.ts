@@ -588,6 +588,48 @@ describe("a locked project on the wire", () => {
     expect(hub.createProject("sub", subDir)).toBeTruthy();
   });
 
+  it("locks with a project every project whose folder holds it or sits in it, and opens them together", async () => {
+    const { dir, hub, client, secret, open } = setup();
+    const locked = () =>
+      hub
+        .snapshot()
+        .projects.filter((p) => p.locked)
+        .map((p) => p.id)
+        .sort();
+    await hub.handle(client, { type: "lock.setPin", requestId: "p", pin: "123456" });
+    // Side by side, the two folders share nothing: `open` stays open.
+    await hub.handle(client, { type: "lock.project", requestId: "l1", projectId: secret });
+    expect(locked()).toEqual([secret]);
+    await hub.handle(client, {
+      type: "lock.unlock",
+      requestId: "u1",
+      projectId: secret,
+      pin: "123456",
+    });
+
+    // A project made of the folder that holds `secret` would list its files: it is locked with it,
+    // and so is `open`, which sits in that folder too.
+    const whole = hub.createProject("tout", dir);
+    await hub.handle(client, { type: "lock.project", requestId: "l2", projectId: secret });
+    expect(locked()).toEqual([secret, whole, open].sort());
+    await expect(
+      hub.handle(client, {
+        type: "files.search",
+        requestId: "f",
+        projectId: whole,
+        query: "secret",
+        limit: 20,
+      }),
+    ).rejects.toThrow(/verrouillé/);
+    await hub.handle(client, {
+      type: "lock.unlock",
+      requestId: "u2",
+      projectId: secret,
+      pin: "123456",
+    });
+    expect(locked()).toEqual([]);
+  });
+
   it("allows unrelated projects and discussionsProject() inside a git-versioned home directory", async () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), "moonagentic-lock-home-git-"));
     const homeDir = path.join(dir, "home");

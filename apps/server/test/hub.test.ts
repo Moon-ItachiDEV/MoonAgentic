@@ -210,6 +210,63 @@ describe("Hub with the demo agent", () => {
     await hub.whenIdle(threadId);
   });
 
+  it("lets a team's reviewer with full access run only commands that read on its own", async () => {
+    const { hub, store, projectId, dir } = setup();
+    const lead = hub.createThread({ projectId, agentId: "demo", permissionMode: "full", text: "" });
+    const reviewer = hub.createThread({
+      projectId,
+      agentId: "demo",
+      permissionMode: "full",
+      text: "",
+      parentId: lead,
+      role: "reviewer",
+      worksIn: lead,
+    });
+    await hub.whenIdle(reviewer);
+    /** Whether the user is asked, rather than the hub answering at once. */
+    const asked = async (command: string) => {
+      const abort = new AbortController();
+      const answer = (
+        hub as unknown as {
+          requestPermission: (
+            threadId: string,
+            request: {
+              sessionId: string;
+              toolCall: Record<string, unknown>;
+              options: { optionId: string; name: string; kind: string }[];
+            },
+            signal: AbortSignal,
+            folder?: string,
+          ) => Promise<unknown>;
+        }
+      ).requestPermission(
+        reviewer,
+        {
+          sessionId: "s",
+          toolCall: { toolCallId: command, title: command, kind: "execute", rawInput: { command } },
+          options: [
+            { optionId: "allow", name: "Autoriser", kind: "allow_once" },
+            { optionId: "reject", name: "Refuser", kind: "reject_once" },
+          ],
+        },
+        abort.signal,
+        dir,
+      );
+      const first = await Promise.race([
+        answer.then(() => false),
+        new Promise<true>((resolve) => setTimeout(() => resolve(true), 100)),
+      ]);
+      abort.abort();
+      await answer;
+      return first;
+    };
+    // Its checks pass; what changes the coder's folder or the remote waits, as an edit does.
+    expect(await asked("git diff --stat")).toBe(false);
+    expect(await asked("rm -rf README.md .git")).toBe(true);
+    expect(await asked("git push --force origin HEAD:main")).toBe(true);
+    expect(store.listItems(reviewer).filter((i) => i.kind === "permission")).toHaveLength(2);
+  });
+
   it("shows a title, a tool call and a permission as they read: no character reorders or hides them", async () => {
     const { hub, store, client, projectId } = setup();
     const asked = client.next(isPermissionRequest);
@@ -2602,8 +2659,9 @@ describe("security boundaries", () => {
       }
     };
 
-    // Reviewer with full permissionMode: read/search/think/execute auto-approve (so shell-based
-    // reviewers like Codex can inspect diffs/files), while writes/fetch/other/missing wait.
+    // Reviewer with full permissionMode: read/search/think and commands that only read
+    // auto-approve (so shell-based reviewers like Codex can inspect diffs/files), while
+    // writes/fetch/other/missing, a command that does more and one it does not show wait.
     const reviewerId = hub.createThread({
       projectId,
       agentId,
@@ -2611,10 +2669,19 @@ describe("security boundaries", () => {
       role: "reviewer",
       text: "",
     });
-    for (const allowed of ["read", "search", "think", "execute"]) {
+    for (const allowed of ["read", "search", "think", "execute git diff --stat"]) {
       await check(reviewerId, allowed, true);
     }
-    for (const blocked of ["other", "fetch", "edit", "delete", "move", "missing"]) {
+    for (const blocked of [
+      "other",
+      "fetch",
+      "edit",
+      "delete",
+      "move",
+      "missing",
+      "execute",
+      "execute rm -rf dist",
+    ]) {
       await check(reviewerId, blocked, false);
     }
 

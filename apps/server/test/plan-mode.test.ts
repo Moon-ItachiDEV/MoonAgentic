@@ -265,6 +265,38 @@ describe("plan mode", () => {
     expect(opened()).toHaveLength(1);
   });
 
+  it("takes no message written before the plan was shown for the user's go", async () => {
+    const { hub, store, projectId, client, say } = await served();
+    const coordinatorId = hub.openCoordinator(projectId, "demo");
+    const opened = () => store.listThreads().filter((t) => t.openedBy === coordinatorId);
+    await say(coordinatorId, "/fils");
+    await hub.setSetting(coordinatorId, "mode", "plan");
+    // A second request added while the coordinator still answers the first: kept for after it.
+    await hub.handle(client, {
+      type: "thread.send",
+      threadId: coordinatorId,
+      text: "/ouvre Audit",
+    });
+    await hub.handle(client, {
+      type: "thread.queue",
+      requestId: "q",
+      threadId: coordinatorId,
+      text: "/ouvre Export",
+    });
+    expect(store.getThread(coordinatorId)!.queue).toHaveLength(1);
+    const asked = () => store.listItems(coordinatorId).filter((i) => i.kind === "user").length;
+    await soon(asked).toBe(3);
+    await soon(() => store.getThread(coordinatorId)!.status).toBe("idle");
+    await hub.whenIdle(coordinatorId);
+    // Written before the user could read any plan, it is no answer to one: the plan again.
+    expect(store.getThread(coordinatorId)!.summary).toMatch(/^Mode plan : n'appelle pas/);
+    expect(opened()).toEqual([]);
+    expect(store.getThread(coordinatorId)!.settings).toMatchObject({ mode: "plan" });
+    // The user's answer to the plan they read: their go.
+    expect(await say(coordinatorId, "/ouvre Export")).toBe("J'ai ouvert le fil « Export ».");
+    expect(opened()).toHaveLength(1);
+  });
+
   it("lets the coordinator's own « Ready to code? » through on the user's go", async () => {
     const { hub, store, projectId, client, say } = await served();
     const coordinatorId = hub.openCoordinator(projectId, "demo");

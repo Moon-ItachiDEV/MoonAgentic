@@ -1215,13 +1215,16 @@ export function Composer(props: {
         />
         {prs.length > 0 && (
           <div className="cprs">
-            {prs.map((l) => (
-              <PrChip
-                key={prKey(l)}
-                link={l}
-                onRemove={() => setPrs((had) => had.filter((h) => prKey(h) !== prKey(l)))}
-              />
-            ))}
+            {/* A chip for each pull request; all of its addresses are sent. */}
+            {prs
+              .filter((l, i) => prs.findIndex((h) => prKey(h) === prKey(l)) === i)
+              .map((l) => (
+                <PrChip
+                  key={prKey(l)}
+                  link={l}
+                  onRemove={() => setPrs((had) => had.filter((h) => prKey(h) !== prKey(l)))}
+                />
+              ))}
           </div>
         )}
         <div className="line">
@@ -1275,7 +1278,7 @@ export function Composer(props: {
               e.preventDefault();
               setPrs((had) => [
                 ...had,
-                ...taken.links.filter((l) => !had.some((h) => prKey(h) === prKey(l))),
+                ...taken.links.filter((l) => !had.some((h) => h.url === l.url)),
               ]);
               const el = e.currentTarget;
               const start = el.selectionStart;

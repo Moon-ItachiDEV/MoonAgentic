@@ -144,16 +144,20 @@ export class ProjectLocks {
     this.storage.setSetting(FAILURES_SETTING, {});
   }
 
-  /** Locks a project; a code must be set first, to open it again. */
-  lock(projectId: string): void {
+  /**
+   * Locks projects, all at once (a project and those that share its folder); a code must be
+   * set first, to open them again.
+   */
+  lock(projectIds: string | readonly string[]): void {
     if (!this.hasPin()) throw new Error("Choisis d'abord un code de verrouillage.");
-    this.save(new Set([...this.locked, projectId]));
+    this.save(new Set([...this.locked, ...[projectIds].flat()]));
   }
 
-  /** Opens a project again, for every device, with the code. */
-  unlock(projectId: string, pin: string, actor = COMPUTER_ACTOR): void {
+  /** Opens projects again, all at once, for every device, with the code. */
+  unlock(projectIds: string | readonly string[], pin: string, actor = COMPUTER_ACTOR): void {
     if (!this.check(pin, actor)) throw new Error("Code incorrect.");
-    this.save(new Set([...this.locked].filter((id) => id !== projectId)));
+    const opened = new Set([projectIds].flat());
+    this.save(new Set([...this.locked].filter((id) => !opened.has(id))));
   }
 
   /** Says whether the code is right and changes nothing; wrong ones count like any other. */

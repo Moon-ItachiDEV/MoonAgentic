@@ -11,12 +11,22 @@ export interface PrLink {
 const PATTERN =
   /https?:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)(?:[/?#][^\s,;)\]>»"']*)?/g;
 
+/** One or more links in a row, with the spaces around them: what taking them out removes. */
+const RUN = new RegExp(`[ \\t]*(?:${PATTERN.source}[ \\t]*)+`, "g");
+
+const linkOf = (m: RegExpMatchArray): PrLink => ({
+  url: m[0],
+  owner: m[1]!,
+  repo: m[2]!,
+  number: Number(m[3]),
+});
+
 /** The pull request links a text holds, in order, each once. */
 export function prLinks(text: string): PrLink[] {
   const seen = new Set<string>();
   const out: PrLink[] = [];
   for (const m of text.matchAll(PATTERN)) {
-    const link = { url: m[0], owner: m[1]!, repo: m[2]!, number: Number(m[3]) };
+    const link = linkOf(m);
     const key = prKey(link);
     if (seen.has(key)) continue;
     seen.add(key);
@@ -25,13 +35,23 @@ export function prLinks(text: string): PrLink[] {
   return out;
 }
 
+/**
+ * Every pull request address a text holds, in order, each address once: two addresses of
+ * the same pull request (its files, a remark) say different things, and both are kept.
+ */
+export function prAddresses(text: string): PrLink[] {
+  const out = new Map<string, PrLink>();
+  for (const m of text.matchAll(PATTERN)) if (!out.has(m[0])) out.set(m[0], linkOf(m));
+  return [...out.values()];
+}
+
 /** Splits a text into plain parts and pull request links. */
 export function prParts(text: string): ({ text: string } | { link: PrLink })[] {
   const parts: ({ text: string } | { link: PrLink })[] = [];
   let last = 0;
   for (const m of text.matchAll(PATTERN)) {
     if (m.index > last) parts.push({ text: text.slice(last, m.index) });
-    parts.push({ link: { url: m[0], owner: m[1]!, repo: m[2]!, number: Number(m[3]) } });
+    parts.push({ link: linkOf(m) });
     last = m.index + m[0].length;
   }
   if (last < text.length) parts.push({ text: text.slice(last) });
@@ -39,16 +59,21 @@ export function prParts(text: string): ({ text: string } | { link: PrLink })[] {
 }
 
 /**
- * Takes the links out of what is typed: the text without them (spaces tidied where a link
- * stood) and the links, for the composer to show as chips.
+ * Takes the links out of what is typed: the text without them and every address, for the
+ * composer to show as chips. Only the spaces around a link go with it: one is left between
+ * the words on each side, none at the end of a line, the indentation at its start. Every
+ * other space is the user's own, such as that of pasted code.
  */
 export function takePrLinks(text: string): { text: string; links: PrLink[] } {
-  const links = prLinks(text);
+  const links = prAddresses(text);
   if (!links.length) return { text, links };
-  const rest = text
-    .replace(PATTERN, "")
-    .replace(/[ \t]{2,}/g, " ")
-    .replace(/[ \t]+\n/g, "\n");
+  const inLine = (c: string | undefined) => c !== undefined && c !== "\n" && c !== "\r";
+  const rest = text.replace(RUN, (run: string, ...found: unknown[]) => {
+    const at = found.at(-2) as number;
+    if (!inLine(text[at + run.length])) return "";
+    // At a line's start, the spaces before the link are its indentation.
+    return inLine(text[at - 1]) ? " " : /^[ \t]*/.exec(run)![0];
+  });
   return { text: rest.trim() === "" ? "" : rest, links };
 }
 

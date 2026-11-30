@@ -1,0 +1,114 @@
+// The requests each device made, by the id it gave them, and what the server answered. A page
+// whose connection died before the answer cannot tell whether the request got here: it asks
+// again with the same id on its next connection, and is answered without the work being done
+// twice (a conversation created twice, a pull request pushed twice).
+import type { ServerMessage } from "@moonagentic/protocol";
+
+/** How long an answer is kept: past the longest wait of the page (a clone, 16 minutes). */
+export const KEEP_MS = 20 * 60_000;
+/** What the answers kept for one device may weigh, as JSON. Past it, the oldest go. */
+export const MOST_BYTES = 4 * 1024 * 1024;
+/** How many requests are kept for one device at most. */
+export const MOST_KEPT = 1000;
+
+/** Whoever the answer is for: a connection of the device. */
+export interface Asker {
+  send(message: ServerMessage): void;
+}
+
+interface Asked {
+  /** What was answered, in order. */
+  answers: ServerMessage[];
+  bytes: number;
+  /** The connections that asked again while it was at work. */
+  waiting: Set<Asker>;
+  done: boolean;
+  /** When it was done: it is forgotten `KEEP_MS` after. */
+  at: number;
+  /** Its answer weighed too much to be kept: asked again, it is done again. */
+  dropped?: boolean;
+}
+
+export class RequestMemory {
+  private readonly byDevice = new Map<string, Map<string, Asked>>();
+  private passing = false;
+
+  private readonly keepMs: number;
+  private readonly mostBytes: number;
+  private readonly now: () => number;
+
+  constructor(keepMs = KEEP_MS, mostBytes = MOST_BYTES, now: () => number = Date.now) {
+    this.keepMs = keepMs;
+    this.mostBytes = mostBytes;
+    this.now = now;
+  }
+
+  /**
+   * Whether to do a request now. Not when this device asked it already: what was answered
+   * goes to `asker` again, or will once the request is done.
+   */
+  take(device: string, requestId: string, asker: Asker): boolean {
+    const asked = this.forget(device);
+    const known = asked.get(requestId);
+    if (known && !known.dropped) {
+      if (!known.done) known.waiting.add(asker);
+      else for (const answer of known.answers) asker.send(answer);
+      return false;
+    }
+    asked.delete(requestId);
+    asked.set(requestId, { answers: [], bytes: 0, waiting: new Set(), done: false, at: 0 });
+    return true;
+  }
+
+  /** A message leaves for the device: an answer to a request at work is kept, and passed on. */
+  answered(device: string, message: ServerMessage): void {
+    const requestId = "requestId" in message ? message.requestId : undefined;
+    if (!requestId) return;
+    const known = this.byDevice.get(device)?.get(requestId);
+    // What is passed on to a connection that asked again comes back through here: kept once.
+    if (!known || known.done || this.passing) return;
+    this.passing = true;
+    try {
+      for (const asker of known.waiting) asker.send(message);
+    } finally {
+      this.passing = false;
+    }
+    if (known.dropped) return;
+    known.bytes += JSON.stringify(message).length;
+    if (known.bytes > this.mostBytes) {
+      // Only reads answer so much: asked again, it is read again.
+      known.answers = [];
+      known.dropped = true;
+    } else known.answers.push(message);
+  }
+
+  /** The request is done: what it answered is kept a while, the oldest first to go. */
+  done(device: string, requestId: string): void {
+    const asked = this.byDevice.get(device);
+    const known = asked?.get(requestId);
+    if (!asked || !known) return;
+    known.done = true;
+    known.at = this.now();
+    known.waiting.clear();
+    let bytes = 0;
+    for (const a of asked.values()) bytes += a.bytes;
+    for (const [id, a] of asked) {
+      if (bytes <= this.mostBytes && asked.size <= MOST_KEPT) break;
+      if (!a.done) continue;
+      bytes -= a.bytes;
+      asked.delete(id);
+    }
+  }
+
+  /** The requests of a device, without those done too long ago. */
+  private forget(device: string): Map<string, Asked> {
+    let asked = this.byDevice.get(device);
+    if (!asked) {
+      asked = new Map();
+      this.byDevice.set(device, asked);
+    }
+    const before = this.now() - this.keepMs;
+    for (const [id, a] of asked) if (a.done && a.at < before) asked.delete(id);
+    return asked;
+  }
+}

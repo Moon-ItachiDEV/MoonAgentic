@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { prLinks, prParts, takePrLinks, withPrLinks } from "./pr-links.ts";
+import { prAddresses, prLinks, prParts, takePrLinks, withPrLinks } from "./pr-links.ts";
 
 const URL = "https://github.com/Moon-ItachiDEV/MoonAgentic/pull/155";
 
@@ -36,6 +36,28 @@ describe("pull request links", () => {
 
   it("counts the same pull request once", () => {
     expect(prLinks(`${URL} ${URL}/files`)).toHaveLength(1);
+  });
+
+  it("takes out only the link and the spaces around it, not the indentation of pasted code", () => {
+    const pasted = `Corrige ça dans ${URL} :\n\ndef f():\n    if x:\n        return 1\n`;
+    const { text, links } = takePrLinks(pasted);
+    expect(text).toBe("Corrige ça dans :\n\ndef f():\n    if x:\n        return 1\n");
+    expect(withPrLinks(text.trim(), links)).toBe(
+      `Corrige ça dans :\n\ndef f():\n    if x:\n        return 1\n${URL}`,
+    );
+    // Links in a row, at a line's start or end, with tabs: nothing else moves.
+    expect(takePrLinks(`a  ${URL}  ${URL}/files\tb\n\t${URL} c\nd ${URL}`).text).toBe(
+      "a b\n\tc\nd",
+    );
+  });
+
+  it("sends every address of a pull request, its chip shown once", () => {
+    const files = `${URL}/files`;
+    const remark = `${URL}#discussion_r42`;
+    const { text, links } = takePrLinks(`Regarde ${files} et réponds à ${remark} ${files}`);
+    expect(links.map((l) => l.url)).toEqual([files, remark]);
+    expect(withPrLinks(text, links)).toBe(`Regarde et réponds à ${files} ${remark}`);
+    expect(prAddresses(`${URL} ${URL}`)).toHaveLength(1);
   });
 
   it("ignores issues and other GitHub pages", () => {

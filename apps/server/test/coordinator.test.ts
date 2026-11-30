@@ -4,6 +4,7 @@ import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { Agents } from "../src/agents.ts";
 import {
@@ -53,7 +54,8 @@ async function coordinated(options?: { storageRetryMs?: number; waitNoticeMs?: n
   repoAt(path.join(root, "a"));
   repoAt(path.join(root, "b"));
   const store = new Store(path.join(root, "state.sqlite"));
-  const hub = new Hub(store, new Agents({ demo: true }), {
+  const agents = new Agents({ demo: true });
+  const hub = new Hub(store, agents, {
     worktreesDir: path.join(root, "worktrees"),
     prWatchMs: 0,
     ...(options?.storageRetryMs !== undefined ? { storageRetryMs: options.storageRetryMs } : {}),
@@ -102,7 +104,19 @@ async function coordinated(options?: { storageRetryMs?: number; waitNoticeMs?: n
       headers: { "content-type": "application/json", authorization: `Bearer ${token}`, ...headers },
       body: JSON.stringify(body),
     });
-  return { hub, store, projectId, otherId, coordinatorId, say, post, tokens, hold, release };
+  return {
+    hub,
+    store,
+    agents,
+    projectId,
+    otherId,
+    coordinatorId,
+    say,
+    post,
+    tokens,
+    hold,
+    release,
+  };
 }
 
 describe("a project's coordinator", () => {
@@ -2171,6 +2185,34 @@ describe("a project", () => {
     await soon(() => wakes().length).toBe(1);
     await hub.whenIdle(coordinatorId);
     expect(store.getThread(coordinatorId)!.summary).toBe("Bien reçu : 1 nouvelle.");
+  }, 90_000);
+
+  it("hears of a thread whose turn ended on a tool, without a word after it", async () => {
+    const { hub, store, agents, coordinatorId, say, tokens, hold, release } = await coordinated();
+    const silent = fileURLToPath(new URL("./silent-agent.ts", import.meta.url));
+    agents.setCustom([{ id: "muet", name: "Muet", command: process.execPath, args: [silent] }]);
+    await say("/fils");
+    // It opens threads while it answers the user.
+    await hold();
+    const { opened } = (await hub.coordinatorCall(tokens[0]!, "open_thread", {
+      task_key: "muet",
+      title: "Lecture",
+      brief: "Lis le README.",
+      agent: "muet",
+    })) as { opened: { id: string } };
+    await soon(() => store.getThread(opened.id)!.status).toBe("idle");
+    await hub.whenIdle(opened.id);
+    expect(store.listItems(opened.id).map((i) => i.kind)).toEqual(["user", "tool"]);
+    // Told not to watch its threads, the coordinator still hears that this one is done.
+    await soon(() => store.listItems(coordinatorId).find((i) => i.kind === "result")?.summary).toBe(
+      "Tour fini sans réponse écrite.",
+    );
+    // Its next turn over, it hears it, as it does of any other.
+    await release();
+    await say("/fils");
+    await soon(() =>
+      store.listItems(coordinatorId).some((i) => i.kind === "user" && i.from === "threads"),
+    ).toBe(true);
   }, 90_000);
 
   it("hears of a thread that stopped on an error, with the error", async () => {

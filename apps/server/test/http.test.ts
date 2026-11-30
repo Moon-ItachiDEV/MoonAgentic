@@ -781,6 +781,60 @@ describe("the HTTP server", () => {
     ws.terminate();
   });
 
+  it("answers a request asked again after its connection died, without doing it twice", async () => {
+    let done!: () => void;
+    const work = new Promise<void>((resolve) => (done = resolve));
+    const handled: string[] = [];
+    const { origin, ticket } = await serve({
+      handle: async (client, message) => {
+        if (message.type !== "search") return;
+        handled.push(message.requestId);
+        if (message.query === "boom") throw new Error("Refusé");
+        if (message.requestId === "req-1") await work;
+        client.send({ type: "searched", requestId: message.requestId, hits: [] });
+      },
+    });
+    const open = async () => {
+      const ws = new WebSocket(`ws://${origin}/ws?ticket=${await ticket()}`);
+      cleanups.unshift(() => ws.terminate());
+      const received: { type: string; requestId?: string; message?: string }[] = [];
+      ws.on("message", (data) => {
+        const msg = JSON.parse(String(data)) as (typeof received)[number];
+        if (msg.requestId) received.push(msg);
+      });
+      await new Promise((resolve) => ws.once("open", resolve));
+      const ask = (requestId: string, query = "lune") =>
+        ws.send(JSON.stringify({ type: "search", requestId, query }));
+      return { ws, received, ask };
+    };
+
+    // Read, then the connection dies while the server works on it.
+    const first = await open();
+    first.ask("req-1");
+    await expect.poll(() => handled).toEqual(["req-1"]);
+    first.ws.terminate();
+    // Asked again on the next one: it waits for the answer, and the work is not done again.
+    const second = await open();
+    second.ask("req-1");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(second.received).toEqual([]);
+    done();
+    await expect
+      .poll(() => second.received)
+      .toEqual([{ type: "searched", requestId: "req-1", hits: [] }]);
+    // Done, it is answered again as it was. A failure too.
+    second.ask("req-1");
+    second.ask("req-2", "boom");
+    second.ask("req-2", "boom");
+    await expect.poll(() => second.received.length).toBe(4);
+    expect(second.received.slice(1)).toEqual([
+      { type: "searched", requestId: "req-1", hits: [] },
+      { type: "error", requestId: "req-2", message: "Refusé" },
+      { type: "error", requestId: "req-2", message: "Refusé" },
+    ]);
+    expect(handled).toEqual(["req-1", "req-2"]);
+  });
+
   it("validates sendId characters and accepts sendId on setArchived, cancel, and resume", () => {
     expect(
       decode(

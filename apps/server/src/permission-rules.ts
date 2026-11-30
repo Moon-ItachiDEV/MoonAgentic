@@ -184,7 +184,11 @@ function unwrap(command: string): string {
  * Single-pass shell tokenizer and splitter on `&&`, `||`, `;` and `|`.
  * Rejects unclosed quotes, ambiguous `\"` escapes inside double quotes, unsafe shell
  * metacharacters outside quotes (`>`, `<`, `(`, `)`, single `&`, `|&`), and expansions
- * (`$(`, `${`, backticks, newlines) anywhere in the command.
+ * (`$(`, `${`, backticks, newlines) anywhere in the command. A `$` outside single quotes is
+ * refused too: `$'…'` is a quote of bash's that reads `\'` as a quote, and `$1` or `$'\x2d'`
+ * turn into nothing or a dash once the check is done (`-de$1lete` is `-delete` to `find`).
+ * So is a backslash that starts a word or sits in an option: bash drops it, and `-\delete`,
+ * `\-i` or `--\output` reach the program as the option they spell.
  */
 function tokenize(command: string): string[][] | undefined {
   if (!command.trim() || ALWAYS_UNSAFE.test(command)) return undefined;
@@ -207,6 +211,8 @@ function tokenize(command: string): string[][] | undefined {
     if (quote) {
       // `\"` closes a double-quoted string in PowerShell while escaping `"` in bash: reject.
       if (quote === '"' && c === "\\" && command[i + 1] === '"') return undefined;
+      // Bash and PowerShell expand variables inside double quotes.
+      if (quote === '"' && c === "$") return undefined;
       if (c === quote) {
         quote = null;
       } else {
@@ -224,6 +230,8 @@ function tokenize(command: string): string[][] | undefined {
       }
     }
 
+    if (c === "$") return undefined;
+
     if (c === "'" || c === '"') {
       quote = c;
       inWord = true;
@@ -236,6 +244,7 @@ function tokenize(command: string): string[][] | undefined {
     // `\'` is a plain quote in bash, so what follows is not quoted as it looks here. Only a
     // path's backslash (`src\app.ts`) passes.
     if (c === "\\" && !/[\w.-]/.test(command[i + 1] ?? "")) return undefined;
+    if (c === "\\" && (cur === "" || cur.startsWith("-"))) return undefined;
 
     if (c === "&") {
       if (command[i + 1] !== "&" || command[i + 2] === "&") return undefined;

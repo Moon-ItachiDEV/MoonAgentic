@@ -24,6 +24,7 @@ import { Devices } from "./devices.ts";
 import type { DiagnosticsMonitor } from "./diagnostics.ts";
 import { type Client, CoordinatorRefused, HermesRefused, type Hub } from "./hub.ts";
 import { findRemoteAccess } from "./remote.ts";
+import { RequestMemory } from "./requests.ts";
 import { storageTrouble } from "./store.ts";
 
 /** How often each connection is pinged. */
@@ -1491,6 +1492,8 @@ export function createHttpServer(options: {
     // else chose could give it away.
     ws.send(JSON.stringify({ type: "ws.ticket", ticket, ttlMs: spareTtlMs }), { compress: false });
   };
+  /** The requests of each device and their answers, for a page that asks again. */
+  const requests = new RequestMemory();
   /**
    * Actions whose order matters to the client (`setArchived` before `send`, or a failure
    * reported before the trailing `ping`'s `pong`): serialized per socket without blocking
@@ -1583,7 +1586,10 @@ export function createHttpServer(options: {
         count(open, 1);
         ws.once("close", () => count(open, -1));
         const client: Client = {
-          send: (message: ServerMessage) => sendOrCut(ws, JSON.stringify(message), maxBuffered),
+          send: (message: ServerMessage) => {
+            requests.answered(whose, message);
+            sendOrCut(ws, JSON.stringify(message), maxBuffered);
+          },
           // A ping is written after all that was sent before it, the compressed messages too.
           flushed: () =>
             new Promise<void>((resolve) => {
@@ -1617,14 +1623,22 @@ export function createHttpServer(options: {
             return;
           }
           const message = decoded.message;
+          const requestId = "requestId" in message ? message.requestId : undefined;
+          // Asked again by a page whose connection died before the answer: answered, not redone.
+          if (requestId && !requests.take(whose, requestId, client)) return;
           const run = () =>
-            hub.handle(client, message).catch((error: unknown) => {
-              client.send({
-                type: "error",
-                ...("requestId" in message ? { requestId: message.requestId } : {}),
-                message: error instanceof Error ? error.message : String(error),
+            hub
+              .handle(client, message)
+              .catch((error: unknown) => {
+                client.send({
+                  type: "error",
+                  ...(requestId ? { requestId } : {}),
+                  message: error instanceof Error ? error.message : String(error),
+                });
+              })
+              .finally(() => {
+                if (requestId) requests.done(whose, requestId);
               });
-            });
           if (ORDERED_ON_SOCKET.has(message.type)) ordered = ordered.then(run);
           else void run();
         });

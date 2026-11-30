@@ -1,7 +1,7 @@
 import { Marked } from "marked";
 import { describe, expect, it } from "vitest";
 import { answerBlocks } from "./answer-blocks.ts";
-import { localFiles } from "./local-files.ts";
+import { localFiles, markedRef } from "./local-files.ts";
 
 /** An answer's HTML as it was written before it was cut: in one piece. */
 const marked = new Marked(localFiles);
@@ -150,5 +150,20 @@ describe("an answer cut into blocks", () => {
     expect(shown[0]).not.toContain("<img");
     expect(shown[0]).toContain("<a ");
     expect(shown[2]).toContain("<img");
+  });
+
+  it("draws every answer, even one Marked cannot read", () => {
+    // Quotes in quotes, thousands deep: Marked calls itself until the stack is full. The
+    // answer is shown as its text, nothing of it read as HTML.
+    const deep = answerBlocks(`Voici :\n\n${">".repeat(20_000)} <b>fin</b>`);
+    expect(deep[0]).toBe("<p>Voici :</p>\n");
+    expect(deep[1]).toContain("&gt;&gt;&gt;");
+    expect(deep.join("")).not.toContain("<b>");
+    // Half a character in a file's address: the link is still one, the half written « � ».
+    const [link] = answerBlocks("Voir [le fichier](notes\ud83d.md) puis [l'autre](a\udc00b.md).");
+    expect(markedRef(link!.match(/href="([^"]+)"/)![1]!)).toBe("notes\ufffd.md");
+    expect(link).toContain(encodeURIComponent("a\ufffdb.md"));
+    // A whole character keeps its two halves.
+    expect(markedRef(answerBlocks("[x](🌙.md)")[0]!.match(/href="([^"]+)"/)![1]!)).toBe("🌙.md");
   });
 });

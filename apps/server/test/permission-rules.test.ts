@@ -152,6 +152,34 @@ describe("permission rules", () => {
     expect(grantKeys(call({ command: "git", args: ["push"] }))).toEqual(["execute:git push"]);
   });
 
+  it("asks when bash would read a word otherwise than the rules: $ and a backslash before an option", () => {
+    for (const cmd of [
+      // $'…' is a quoting of bash's: `\'` in it is a quote, and `;` then ends the command.
+      String.raw`echo $'\'' ; touch pwned #'`,
+      String.raw`git status $'\'' ; ./sh #'`,
+      String.raw`find . -name victim $'\x2ddelete'`,
+      // An empty expansion joins the halves of an option after the check.
+      "find . -name victim -de$1lete",
+      "sort victim --out$1put=pwned",
+      'git diff "--out$1put=pwned"',
+      // A backslash bash takes away, in an option or before its dash.
+      String.raw`find . -\delete`,
+      String.raw`sed -n 1p victim \-i`,
+      String.raw`sort victim --\output=pwned`,
+      String.raw`rg a --\pre=./sh .`,
+    ]) {
+      expect(readOnlyCommand(cmd), cmd).toBe(false);
+    }
+    for (const cmd of [
+      // In single quotes a dollar or a backslash is only text.
+      "rg -n '\\$x' src",
+      "git log --format='%H $s'",
+      "Get-Content apps\\web\\src\\a.ts",
+    ]) {
+      expect(readOnlyCommand(cmd), cmd).toBe(true);
+    }
+  });
+
   it("finds the command an agent runs, whatever shape it sends", () => {
     const call = (rawInput: unknown, title = "t") => ({
       toolCallId: "x",
