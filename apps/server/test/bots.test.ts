@@ -67,7 +67,26 @@ function tempDir(): string {
   return dir;
 }
 
-/** A run's document as Hermes's cron scheduler writes it. */
+/** How long Hermes says a text is: Python counts an emoji for one. */
+const chars = (text: string) => [...text].length;
+const DOC_HEAD = "**Job ID:** j1\n**Run Time:** 2026-11-30 08:00:00\n**Schedule:** every 30m\n\n";
+
+/**
+ * A run's document exactly as Hermes 0.23.4 writes it (cron/scheduler.py, `run_job`), the
+ * lengths of the prompt and of the answer stamped before each.
+ */
+const hermesDoc = (prompt: string, response: string) =>
+  `# Cron Job: Veille\n\n${DOC_HEAD}` +
+  `**Prompt Characters:** ${chars(prompt)}\n## Prompt\n\n${prompt}\n\n` +
+  `**Response Characters:** ${chars(response)}\n## Response\n\n${response}\n`;
+/** The document of a run that raised an error (`format_run_error`). */
+const errorDoc = (prompt: string, trace: string) =>
+  `# Cron Job: Veille (FAILED)\n\n${DOC_HEAD}## Prompt\n\n${prompt}\n\n` +
+  `## Error\n\n\`\`\`\n${trace}\n\`\`\`\n`;
+/** The same file on a Windows PC: Hermes writes text, and each line ends with « \r\n » there. */
+const onWindows = (doc: string) => doc.replace(/\n/g, "\r\n");
+
+/** A run's document without the stamped lengths, as an older Hermes left them. */
 const runDoc = (response: string, failed = false) =>
   `# Cron Job: Rangement${failed ? " (FAILED)" : ""}\n\n**Job ID:** j1\n**Run Time:** 2026-11-30 22:00:00\n\n## Prompt\n\nRange.\n\n${failed ? "**Status:** BLOCKED\n**Reason:** Le dossier n'existe pas.\n" : `## Response\n${response}\n`}`;
 
@@ -357,6 +376,95 @@ describe("routines in words and from Hermes's files", () => {
     expect(runTime("notes.md")).toBeUndefined();
   });
 
+  it("reads a run's document as Hermes writes it, under Windows as elsewhere", () => {
+    const said = "Trois nouveautés ce matin.\n\n- un article\n- deux mises à jour";
+    const doc = hermesDoc("Fais la veille.", said);
+    const read = { text: said, failed: false, silent: false };
+    expect(runText(doc)).toEqual(read);
+    // On the PC each line ends with « \r\n »: the answer was not found, and took for silence.
+    expect(runText(onWindows(doc))).toEqual(read);
+    expect(runText(onWindows(hermesDoc("Fais la veille.", "[SILENT]"))).silent).toBe(true);
+  });
+
+  it("takes the answer by its stamped length: no « ## Response » quoted in it is its start", () => {
+    const prompt = "Réponds sous ce titre 🙂 :\n\n## Response\n\nTon résumé.";
+    const said = "Voici 🌙 le résumé.\n\n## Response\nLa suite compte aussi.";
+    for (const doc of [hermesDoc(prompt, said), onWindows(hermesDoc(prompt, said))]) {
+      expect(runText(doc)).toEqual({ text: said, failed: false, silent: false });
+    }
+  });
+
+  it("does not take a run for failed on a line of its prompt or of its answer", () => {
+    const said = "Error: le site ne répondait pas à 8 h.\nJe l'ai relu à 9 h : rien de neuf.";
+    const prompt = "Si tu lis :\n**Status:** BLOCKED\nsur la page, dis-le.";
+    expect(runText(hermesDoc(prompt, said))).toEqual({ text: said, failed: false, silent: false });
+  });
+
+  it("says nothing where Hermes holds the answer back, or wrote that there was none", () => {
+    for (const said of [
+      "[SILENT]",
+      "[SILENT] Rien de neuf ce matin.",
+      "Aucun changement sur les trois sites.\n\n[SILENT]",
+      "NO_REPLY",
+      "(No response generated)",
+    ]) {
+      expect(runText(hermesDoc("Fais la veille.", said)), said).toMatchObject({
+        failed: false,
+        silent: true,
+      });
+    }
+    const kept = "Le marqueur [SILENT] n'a pas servi : voici le rapport.";
+    expect(runText(hermesDoc("Fais la veille.", kept)).silent).toBe(false);
+    // A script that found nothing to wake the bot for.
+    const gate = `# Cron Job: Veille\n\n${DOC_HEAD}Script gate returned \`wakeAgent=false\` — agent skipped.\n`;
+    expect(runText(gate)).toMatchObject({ failed: false, silent: true });
+  });
+
+  it("says why a run failed: the bot's own word, the error raised, or Hermes's reason", () => {
+    // The bot says so itself, « [CRON_FAILURE] » alone on its first line.
+    expect(
+      runText(hermesDoc("Range.", "[CRON_FAILURE]\nLe dossier demande un mot de passe.")),
+    ).toEqual({ text: "Le dossier demande un mot de passe.", failed: true, silent: false });
+    expect(runText(hermesDoc("Range.", "[CRON_FAILURE]"))).toEqual({
+      text: "La routine a signalé un échec.",
+      failed: true,
+      silent: false,
+    });
+    // An error raised while it ran: the last line of its trace, whatever the prompt quotes.
+    const trace =
+      'Traceback (most recent call last):\n  File "run_agent.py", line 10, in run\n' +
+      "    raise RuntimeError(reason)\nRuntimeError: Le fournisseur a refusé la clé (401)\n";
+    const raised = errorDoc("Réponds sous :\n\n## Response\n\nTon résumé.", trace);
+    for (const doc of [raised, onWindows(raised)]) {
+      expect(runText(doc)).toEqual({
+        text: "RuntimeError: Le fournisseur a refusé la clé (401)",
+        failed: true,
+        silent: false,
+      });
+    }
+    // Stopped before it ran, by Hermes's check of its configuration.
+    const blocked =
+      "# Cron Job: Veille\n\n**Job ID:** j1\n**Run Time:** 2026-11-30 08:00:00\n" +
+      "**Status:** BLOCKED (configuration)\n\nThe pre-run configuration check found a problem, " +
+      "so the agent did not run (nothing was charged).\n\n**Reason:** Aucune clé pour ce " +
+      "fournisseur\n\nHermes tries again at the next scheduled time.";
+    expect(runText(onWindows(blocked))).toEqual({
+      text: "Aucune clé pour ce fournisseur",
+      failed: true,
+      silent: false,
+    });
+    // Or with nothing but the error under its title.
+    expect(runText("# Cron Job: j1 (FAILED)\n\nLe processus s'est arrêté (code 1)\n")).toEqual({
+      text: "Le processus s'est arrêté (code 1)",
+      failed: true,
+      silent: false,
+    });
+    expect(runText("# Cron Job: Veille\n\nError: config.yaml illisible\n")).toMatchObject({
+      text: "Error: config.yaml illisible",
+      failed: true,
+    });
+  });
+
   it("lists jobs and their runs, newest first, paused ones without a next time", () => {
     const home = tempDir();
     mkdirSync(path.join(home, "cron", "output", "j1"), { recursive: true });
@@ -474,9 +582,14 @@ describe("making bots", () => {
         c.startsWith("profile create zephyr --no-alias --description Range mes dossiers."),
       ),
     ).toBe(true);
-    expect(
-      said.some((c) => c.startsWith("-p zephyr config set platform_toolsets.acp [skills,")),
-    ).toBe(true);
+    // What it may use, in its conversation and in its routines.
+    for (const platform of ["acp", "cron"]) {
+      expect(
+        said.some((c) =>
+          c.startsWith(`-p zephyr config set platform_toolsets.${platform} [skills,`),
+        ),
+      ).toBe(true);
+    }
     // Hermes's own skills serve it too.
     expect(said).toContain(
       `-p zephyr config set skills.external_dirs ${JSON.stringify([path.join(hermes.homeOf("default"), "skills")])}`,
@@ -568,9 +681,13 @@ describe("changing bots", () => {
     await bots.update({ botId: bot.id, accesses: ["files"] });
     expect(restarted).toEqual([bot.threadId]);
     expect(bots.bridgeMode(bot.threadId)).toBe("bot");
-    expect(hermes.calls.at(-1)?.join(" ")).toBe(
-      `-p nova config set platform_toolsets.acp [${toolsetsFor(["files"]).join(",")}]`,
-    );
+    // Files alone, and no terminal: in its routines as in its conversation.
+    const only = `[${toolsetsFor(["files"]).join(",")}]`;
+    expect(only).not.toContain("terminal");
+    expect(hermes.calls.slice(-2).map((c) => c.join(" "))).toEqual([
+      `-p nova config set platform_toolsets.acp ${only}`,
+      `-p nova config set platform_toolsets.cron ${only}`,
+    ]);
   });
 
   it("pins, hides, files under a section, and asks or not before acting", async () => {
@@ -681,6 +798,49 @@ describe("routines", () => {
     expect(news).toEqual([{ threadId: bot.threadId, summary: "J'ai rangé 12 fichiers." }]);
     await bots.pollRoutines();
     expect((items.get(bot.threadId) ?? []).filter((i) => i.kind === "agent")).toHaveLength(1);
+  });
+
+  it("brings what a routine wrote on a Windows PC, and why another failed there", async () => {
+    const { bots, hermes, items, news } = botsWith();
+    const bot = await madeBot(bots);
+    const routine = await bots.createRoutine(
+      bot.id,
+      { name: "Veille", schedule: "every 30m", instruction: "Fais la veille." },
+      false,
+    );
+    const dir = path.join(hermes.homeOf(bot.profile), "cron", "output", routine.id);
+    mkdirSync(dir, { recursive: true });
+    // The files as Hermes leaves them there: each line ending with « \r\n ».
+    const write = (name: string, doc: string, inMs: number) => {
+      writeFileSync(path.join(dir, name), onWindows(doc));
+      const at = new Date(Date.now() + inMs);
+      utimesSync(path.join(dir, name), at, at);
+    };
+    write(
+      "2026-11-30_08-00-00.md",
+      hermesDoc("Fais la veille.", "Trois nouveautés ce matin."),
+      2_000,
+    );
+    write("2026-11-30_08-30-00.md", hermesDoc("Fais la veille.", "[SILENT] Rien de neuf."), 3_000);
+    write(
+      "2026-11-30_09-00-00.md",
+      errorDoc(
+        "Fais la veille.",
+        "Traceback (most recent call last):\nTimeoutError: délai dépassé\n",
+      ),
+      4_000,
+    );
+    await bots.pollRoutines();
+    expect((items.get(bot.threadId) ?? []).filter((i) => i.kind === "agent")).toMatchObject([
+      { text: "Trois nouveautés ce matin.", routine: { id: routine.id, name: "Veille" } },
+      { text: "TimeoutError: délai dépassé", routine: { id: routine.id, failed: true } },
+    ]);
+    expect(news.map((n) => n.summary)).toEqual(["Trois nouveautés ce matin.", "Veille : échec"]);
+    expect(readRuns(hermes.homeOf(bot.profile), routine.id).map((r) => r.summary)).toEqual([
+      "Échec : TimeoutError: délai dépassé",
+      "Rien d'important",
+      "Trois nouveautés ce matin.",
+    ]);
   });
 
   it("brings what a routine of a bot just made wrote, before anything looked at its routines", async () => {

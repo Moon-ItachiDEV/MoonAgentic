@@ -1,17 +1,21 @@
 // Bots: Hermes agents made in MoonAgentic. Each is its own Hermes profile
 // (`hermes -p <profile> acp`), with its own memory, model, personality (SOUL.md), accesses
-// (`platform_toolsets.acp`) and routines (Hermes's cron jobs of that profile). Hermes himself,
-// the one on Discord, is the main bot: the default profile, left as it is set up, with his skills
-// and his memory. The other bots use his skills too (`skills.external_dirs`).
+// (`platform_toolsets`, in its conversation as in its routines) and routines (Hermes's cron
+// jobs of that profile). Hermes himself, the one on Discord, is the main bot: the default
+// profile, left as it is set up, with his skills and his memory. The other bots use his skills
+// too (`skills.external_dirs`).
 //
 // Each bot talks in a thread of the Hermes agent kept out of the lists of threads. A bot gives
 // another a mission with `send_to_bot`: the message lands in that bot's conversation
 // (« Message de … »), and its answer goes back by itself (« Envoyé à … »).
 //
-// Checked against Hermes Agent's documentation and source: profiles.md, cron.md,
-// hermes_cli/subcommands/profile.py and cron.py, cron/jobs.py (jobs.json, output/<job>/*.md),
-// cron/scheduler.py (the run document), toolsets.py and tools_config.py (`platform_toolsets`),
+// Checked against Hermes Agent's documentation and source, as of Hermes 0.23.4: profiles.md,
+// cron.md, hermes_cli/subcommands/profile.py, cron.py and config.py, cron/jobs.py (jobs.json,
+// output/<job>/*.md), cron/scheduler.py (the run document), gateway/response_filters.py (a run
+// that says nothing), gateway/run_profile_reconcile.py (the running gateway takes a new profile
+// and its routines without a restart), toolsets.py and tools_config.py (`platform_toolsets`),
 // agent/skill_utils.py (`skills.external_dirs`) and agent/review_signals.py (the review).
+// Hermes writes its files as text: under Windows their lines end with « \r\n ».
 import { randomUUID } from "node:crypto";
 import {
   existsSync,
@@ -44,6 +48,7 @@ import {
   type ServerMessage,
   type Thread,
 } from "@moonagentic/protocol";
+import { saysNothing } from "./bot-silence.ts";
 import { type HermesRun, type HermesRunner, modelOf, reason, splitModel } from "./hermes-cli.ts";
 
 const BOTS_SETTING = "bots";
@@ -66,6 +71,12 @@ const MAX_FILES = 200;
 const MAX_FILE_DEPTH = 4;
 /** What a routine's run brings to the conversation, at most. */
 const MAX_ROUTINE_TEXT = 20_000;
+/** Why a run failed, at most: the last line of an error can be long. */
+const MAX_REASON = 300;
+/** What Hermes writes in a run's document where the answer goes, when there was none. */
+const NO_ANSWER = "(No response generated)";
+/** The first line by which a bot says itself that its run failed (cron/scheduler.py). */
+const SAID_FAILED = "[CRON_FAILURE]";
 /** Names Hermes keeps for itself: never a profile's (hermes_cli/profiles.py and its commands). */
 const RESERVED_PROFILES = new Set([
   "hermes",
@@ -213,7 +224,7 @@ export function freeName(name: string, bots: readonly Pick<Bot, "id" | "name">[]
   }
 }
 
-/** The toolsets of a bot's profile for its accesses, as `platform_toolsets.acp` takes them. */
+/** The toolsets of a bot's profile for its accesses, as Hermes's `platform_toolsets` takes them. */
 export function toolsetsFor(accesses: readonly BotAccess[]): string[] {
   return [
     ...BASE_TOOLSETS,
@@ -331,23 +342,82 @@ export function runTime(file: string): number | undefined {
   return new Date(y!, mo! - 1, d, h, mi, s).getTime();
 }
 
-/**
- * What a run wrote, from Hermes's run document: the part under « ## Response », or why it
- * did not run. `silent` when the bot chose to say nothing (Hermes's `[SILENT]`).
- */
-export function runText(doc: string): { text: string; failed: boolean; silent: boolean } {
-  const failed = /^# Cron Job:.*\(FAILED\)|^\*\*Status:\*\* BLOCKED|^Error: /m.test(doc);
-  const at = doc.lastIndexOf("## Response\n");
-  let text = at >= 0 ? doc.slice(at + "## Response\n".length).trim() : "";
-  if (!text && failed) {
-    text =
-      doc
-        .split("\n")
-        .map((l) => l.trim())
-        .find((l) => /^(\*\*Reason:\*\*|\*\*Scanner result:\*\*|Error:)/.test(l))
-        ?.replace(/^\*\*[^*]+\*\*\s*/, "") ?? "La routine n'a pas pu tourner.";
+/** Where `count` characters end from `from`, counted as Hermes counts them: an emoji is one. */
+function charsEnd(text: string, from: number, count: number): number {
+  let at = from;
+  for (let n = 0; n < count && at < text.length; n += 1) {
+    at += text.codePointAt(at)! > 0xffff ? 2 : 1;
   }
-  const silent = !failed && (!text || /^\[?SILENT\]?$/i.test(text) || text === "[SILENT]");
+  return at;
+}
+
+/**
+ * The answer in a run's document. Hermes stamps how long the prompt and the answer are, so a
+ * « ## Response » quoted in either is no boundary; a document without the stamps ends with its
+ * answer, under its last « ## Response ».
+ */
+function answerOf(doc: string): string | undefined {
+  const prompt = /^\*\*Prompt Characters:\*\* (\d+)\n## Prompt\n\n/m.exec(doc);
+  if (prompt) {
+    const stamp = /\*\*Response Characters:\*\* (\d+)\n## Response\n\n/y;
+    // The prompt, then the empty line Hermes leaves after it.
+    stamp.lastIndex = charsEnd(doc, prompt.index + prompt[0].length, Number(prompt[1])) + 2;
+    const answer = stamp.exec(doc);
+    if (answer) {
+      return doc.slice(stamp.lastIndex, charsEnd(doc, stamp.lastIndex, Number(answer[1])));
+    }
+  }
+  const at = doc.lastIndexOf("## Response\n");
+  return at >= 0 ? doc.slice(at + "## Response\n".length) : undefined;
+}
+
+/** Why a run did not go through: the reason Hermes gives, or the last line of its error. */
+function reasonOf(doc: string): string | undefined {
+  // An error raised while it ran: its trace, written after the prompt, the error on its last line.
+  const head = "\n## Error\n";
+  const at = doc.lastIndexOf(head);
+  const trace =
+    at < 0 ? undefined : /^\n+```\n([\s\S]*?)\n```/.exec(doc.slice(at + head.length))?.[1];
+  const error = trace
+    ?.split("\n")
+    .map((l) => l.trim())
+    .findLast(Boolean);
+  if (error) return error;
+  // Stopped before it ran: Hermes says why on a line of its own.
+  const lines = doc.split("\n").map((l) => l.trim());
+  const given = lines.find((l) => /^(\*\*Reason:\*\*|\*\*Scanner result:\*\*|Error:)/.test(l));
+  if (given) return given.replace(/^\*\*[^*]+\*\*\s*/, "");
+  // Or in plain words under its title, when the run did not get as far as its prompt.
+  if (doc.includes("\n## Prompt\n")) return undefined;
+  return lines.slice(1).find((l) => l && !/^(#|\*\*[^*]+:\*\*)/.test(l));
+}
+
+/**
+ * What a run wrote, from Hermes's run document (cron/scheduler.py, `run_job`): its answer, or why
+ * it did not run. `silent` when the bot chose to say nothing, as Hermes itself decides it.
+ */
+export function runText(written: string): { text: string; failed: boolean; silent: boolean } {
+  // Hermes writes its documents as text: under Windows each of their lines ends with « \r\n ».
+  const doc = written.replace(/\r\n?/g, "\n");
+  // A run that failed is told by the document, never by a line of its prompt or of its answer:
+  // its title says so, or it was stopped before any prompt was made.
+  const titled = /^# Cron Job:.*\(FAILED\)$/.test(doc.split("\n", 1)[0] ?? "");
+  const answer = titled ? undefined : answerOf(doc);
+  let failed = titled || (answer === undefined && /^\*\*Status:\*\* BLOCKED|^Error: /m.test(doc));
+  let text = (answer ?? "").trim();
+  if (text === NO_ANSWER) text = "";
+  if (!failed) {
+    // The bot says itself that its run failed, the rest of its answer being why.
+    const [first = "", ...rest] = text.split("\n");
+    if (first.trimEnd() === SAID_FAILED) {
+      failed = true;
+      text = rest.join("\n").trim() || "La routine a signalé un échec.";
+    }
+  }
+  if (!text && failed) {
+    text = (reasonOf(doc) ?? "La routine n'a pas pu tourner.").slice(0, MAX_REASON);
+  }
+  const silent = !failed && (!text || saysNothing(text));
   return { text: text.slice(0, MAX_ROUTINE_TEXT), failed, silent };
 }
 
@@ -873,12 +943,12 @@ export class Bots {
   private async writeToolsets(bot: Bot): Promise<void> {
     // Hermes himself keeps his own: his profile is also the one of his threads and of Discord.
     if (bot.main) return;
-    await this.hermes(bot.profile, [
-      "config",
-      "set",
-      "platform_toolsets.acp",
-      `[${toolsetsFor(bot.accesses).join(",")}]`,
-    ]);
+    const toolsets = `[${toolsetsFor(bot.accesses).join(",")}]`;
+    // For its conversation and for its routines alike: a routine runs with the toolsets of
+    // Hermes's « cron », which are all of them while none are set (cron/scheduler.py).
+    for (const platform of ["acp", "cron"]) {
+      await this.hermes(bot.profile, ["config", "set", `platform_toolsets.${platform}`, toolsets]);
+    }
   }
 
   /**
