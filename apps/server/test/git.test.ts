@@ -1220,6 +1220,9 @@ describe("what a checkpoint, a step back and the review read", () => {
     git(repo, "config", "user.email", "test@example.com");
     git(repo, "config", "user.name", "Test");
     git(repo, "config", "commit.gpgsign", "false");
+    // Files come back with the bytes written here, as on Linux. Git for Windows turns LF into
+    // CRLF as it writes files out; that has its own test below.
+    git(repo, "config", "core.autocrlf", "false");
     for (const [file, text] of Object.entries(files)) {
       mkdirSync(path.dirname(path.join(repo, file)), { recursive: true });
       writeFileSync(path.join(repo, file), text);

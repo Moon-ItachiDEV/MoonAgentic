@@ -1,6 +1,6 @@
 // The review's « Fichiers » tab: what of a thread's folder it lists and lets the page read.
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -117,7 +117,10 @@ describe("the files of a thread's folder", { timeout: 40_000 }, () => {
     // A link to a file that is listed itself reads it.
     symlinkSync("README.md", path.join(dir, "LISEZMOI.md"));
     await worktreeFiles(workspace);
-    expect(await readWorktreeFile(workspace, "LISEZMOI.md")).toEqual({ text: "# Demo\n" });
+    // Its bytes as git wrote them out: CRLF where Git for Windows converts line endings.
+    expect(await readWorktreeFile(workspace, "LISEZMOI.md")).toEqual({
+      text: readFileSync(path.join(dir, "README.md"), "utf8"),
+    });
   });
 
   it.skipIf(!canLink)("does not follow a symbolic link out of the folder", async () => {
