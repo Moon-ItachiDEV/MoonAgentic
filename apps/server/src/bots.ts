@@ -55,9 +55,13 @@ const BOTS_SETTING = "bots";
 const TEMPLATES_SETTING = "botTemplates";
 /** When each bot's routines last wrote something MoonAgentic brought to its conversation. */
 const SEEN_SETTING = "botRoutinesSeen";
+/** The Hermes profiles MoonAgentic made itself: the only ones it writes in, and deletes. */
+const MADE_SETTING = "botProfilesMade";
 /** The id of Hermes himself among the bots. */
 export const MAIN_BOT = "hermes";
 const COMMAND_MS = 60_000;
+/** How many profile names in a row may be someone else's before a bot's making gives up. */
+const MAX_PROFILE_TRIES = 20;
 /** `hermes profile create` may wait for the running gateway to serve the new profile. */
 const CREATE_MS = 180_000;
 /** How often the routines' outputs are looked for. */
@@ -233,7 +237,22 @@ export function toolsetsFor(accesses: readonly BotAccess[]): string[] {
 }
 
 const DAYS = ["dimanche", "lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi"];
+const MONTHS = [
+  "janvier",
+  "février",
+  "mars",
+  "avril",
+  "mai",
+  "juin",
+  "juillet",
+  "août",
+  "septembre",
+  "octobre",
+  "novembre",
+  "décembre",
+];
 const pad = (n: number) => String(n).padStart(2, "0");
+const MINUTES_IN = { m: 1, h: 60, d: 24 * 60 };
 
 /**
  * A routine's schedule in words, as the routines' page says it: « Toutes les heures »,
@@ -242,20 +261,25 @@ const pad = (n: number) => String(n).padStart(2, "0");
  */
 export function scheduleWords(schedule: string, display?: string): string {
   const text = schedule.trim().toLowerCase();
-  const every =
-    /^every\s+(\d+)\s*(m|min|minutes?|h|hours?|d|days?)(?:\s+at\s+(\d{1,2}):(\d{2}))?$/.exec(text);
+  // An interval, which Hermes keeps in minutes whatever was asked: « every 2h » is « every 120m ».
+  const every = /^(?:every\s+)?(\d+)\s*(m|min|mins|minutes?|h|hrs?|hours?|d|days?)$/.exec(text);
   if (every) {
-    const n = Number(every[1]);
-    const unit = every[2]![0];
-    const at = every[3] ? ` à ${pad(Number(every[3]))}:${every[4]}` : "";
-    if (unit === "m") return n === 1 ? "Toutes les minutes" : `Toutes les ${n} minutes`;
-    if (unit === "h") return n === 1 ? "Toutes les heures" : `Toutes les ${n} heures`;
-    return n === 1 ? `Tous les jours${at}` : `Tous les ${n} jours${at}`;
+    const minutes = Number(every[1]) * MINUTES_IN[every[2]![0] as keyof typeof MINUTES_IN];
+    const [n, one, many] =
+      minutes % MINUTES_IN.d === 0
+        ? [minutes / MINUTES_IN.d, "Tous les jours", "Tous les % jours"]
+        : minutes % MINUTES_IN.h === 0
+          ? [minutes / MINUTES_IN.h, "Toutes les heures", "Toutes les % heures"]
+          : [minutes, "Toutes les minutes", "Toutes les % minutes"];
+    return n === 1 ? one : many.replace("%", String(n));
   }
-  const once = /^(?:in\s+)?(\d+)\s*(m|h|d)$/.exec(text);
-  if (once) {
-    const unit = once[2] === "m" ? "min" : once[2] === "h" ? "h" : "j";
-    return `Une fois, dans ${once[1]} ${unit}`;
+  // Once, at the moment Hermes keeps for it.
+  if (/^\d{4}-\d{2}-\d{2}t\d{2}:\d{2}/.test(text)) {
+    const at = new Date(schedule.trim());
+    if (!Number.isNaN(at.getTime())) {
+      const hour = `${pad(at.getHours())}:${pad(at.getMinutes())}`;
+      return `Une fois, le ${at.getDate()} ${MONTHS[at.getMonth()]} à ${hour}`;
+    }
   }
   const fields = text.split(/\s+/);
   if (fields.length === 5) {
@@ -301,12 +325,16 @@ interface CronJob {
   next_run_at?: string | null;
 }
 
+/**
+ * A job's schedule as Hermes takes one back (cron/jobs.py, `parse_schedule`): its cron fields, the
+ * moment a one-shot runs at, or its interval (« every 120m »).
+ */
 const scheduleOf = (job: CronJob): string => {
   const s = job.schedule;
   if (typeof s === "string") return s;
   if (s && typeof s === "object") {
     const record = s as Record<string, unknown>;
-    for (const key of ["expr", "expression", "cron", "value", "display"]) {
+    for (const key of ["expr", "run_at", "display"]) {
       if (typeof record[key] === "string") return record[key] as string;
     }
   }
@@ -580,6 +608,7 @@ export interface BotsHost {
     botId: string;
     permissionMode: PermissionMode;
   }): string;
+  /** Deletes a bot's conversation, the turn it is in stopped first. */
   deleteThread(threadId: string): Promise<void>;
   thread(id: string): Thread | undefined;
   rename(threadId: string, title: string): void;
@@ -627,6 +656,8 @@ export class Bots {
   private readonly homes = new Map<string, string>();
   /** A bot whose profile is being made. */
   private readonly making = new Map<string, Promise<void>>();
+  /** A bot being deleted. */
+  private readonly removing = new Set<string>();
   /** Turns bots gave each conversation since the user last wrote in it. */
   private readonly hops = new Map<string, number>();
   /** The routines' names, as last read, for what their runs bring. */
@@ -884,9 +915,12 @@ export class Bots {
     const running = this.making.get(bot.id);
     if (running) return running;
     const work = (async () => {
+      // Deleted meanwhile: nothing more is made for it, and what was made goes with it.
+      const gone = () => !this.get(bot.id);
       try {
-        this.folder(bot);
         const run = this.cli();
+        bot = await this.withOwnProfile(bot);
+        this.folder(bot);
         const exists = await this.profileExists(bot.profile);
         if (!exists) {
           const args = ["profile", "create", bot.profile, "--no-alias"];
@@ -895,12 +929,12 @@ export class Bots {
           const done = await run(args, CREATE_MS);
           if (done.code !== 0) throw new Error(reason(done));
         }
+        if (gone()) return;
         await this.writeSoul(bot);
         await this.writeToolsets(bot);
         await this.shareSkills(bot);
-        if (this.get(bot.id)) {
-          this.change(bot.id, ({ setup: _setup, ...rest }) => rest);
-        }
+        if (gone()) return;
+        this.change(bot.id, ({ setup: _setup, ...rest }) => rest);
         for (const r of routines) {
           try {
             await this.createRoutine(bot.id, r, false);
@@ -920,6 +954,7 @@ export class Bots {
         throw error;
       } finally {
         this.making.delete(bot.id);
+        if (gone()) await this.dropProfile(bot.profile);
       }
     })();
     this.making.set(bot.id, work);
@@ -931,6 +966,33 @@ export class Bots {
   private async profileExists(profile: string): Promise<boolean> {
     const done = await this.cli()(["profile", "show", profile], COMMAND_MS);
     return done.code === 0;
+  }
+
+  /**
+   * The bot under a profile name that is its own. A profile of its name that MoonAgentic did not
+   * make is someone's, with its memory and its routines: the bot takes the next name, never its
+   * place, and nothing of that profile is written or deleted from here.
+   */
+  private async withOwnProfile(bot: Bot): Promise<Bot> {
+    if (this.host.getSetting<string[]>(MADE_SETTING, []).includes(bot.profile)) return bot;
+    const taken = new Set(
+      this.saved()
+        .filter((b) => b.id !== bot.id)
+        .map((b) => b.profile),
+    );
+    let profile = bot.profile;
+    for (let tries = 0; await this.profileExists(profile); tries += 1) {
+      // A Hermes that says yes to every name is not asked for ever.
+      if (tries === MAX_PROFILE_TRIES) {
+        throw new Error("Hermes n'a pas de nom de profil libre pour ce bot.");
+      }
+      taken.add(profile);
+      profile = profileFor(bot.name, taken);
+    }
+    const made = this.host.getSetting<string[]>(MADE_SETTING, []);
+    this.host.setSetting(MADE_SETTING, [...made.filter((p) => p !== profile), profile]);
+    if (profile === bot.profile) return bot;
+    return this.get(bot.id) ? this.change(bot.id, (b) => ({ ...b, profile })) : { ...bot, profile };
   }
 
   private async writeSoul(bot: Bot): Promise<void> {
@@ -1099,22 +1161,42 @@ export class Bots {
     const bot = this.get(id);
     if (!bot) return;
     if (bot.main) throw new Error("Hermes ne se supprime pas d'ici.");
-    this.save(this.saved().filter((b) => b.id !== id));
-    await this.host.deleteThread(bot.threadId);
-    this.homes.delete(bot.profile);
-    const seen = this.host.getSetting<Record<string, number>>(SEEN_SETTING, {});
-    if (seen[id] !== undefined) {
-      delete seen[id];
-      this.host.setSetting(SEEN_SETTING, seen);
-    }
+    if (this.removing.has(id)) return;
+    this.removing.add(id);
     try {
-      await this.hermes("default", ["profile", "delete", bot.profile, "--yes"], CREATE_MS);
+      // Its conversation first: while it cannot go, the bot stays whole.
+      await this.host.deleteThread(bot.threadId);
+      // Its profile as it is now: its making may have given it another name meanwhile.
+      const { profile } = this.get(id) ?? bot;
+      this.save(this.saved().filter((b) => b.id !== id));
+      const seen = this.host.getSetting<Record<string, number>>(SEEN_SETTING, {});
+      if (seen[id] !== undefined) {
+        delete seen[id];
+        this.host.setSetting(SEEN_SETTING, seen);
+      }
+      // A profile still on its way is deleted by its making, which finds the bot gone.
+      const making = this.making.get(id);
+      if (making) await making.catch(() => undefined);
+      else await this.dropProfile(profile);
+    } finally {
+      this.removing.delete(id);
+    }
+  }
+
+  /** Deletes a bot's Hermes profile. Only one MoonAgentic made is its own to delete. */
+  private async dropProfile(profile: string): Promise<void> {
+    this.homes.delete(profile);
+    const made = this.host.getSetting<string[]>(MADE_SETTING, []);
+    if (!made.includes(profile)) return;
+    this.host.setSetting(
+      MADE_SETTING,
+      made.filter((p) => p !== profile),
+    );
+    try {
+      await this.hermes("default", ["profile", "delete", profile, "--yes"], CREATE_MS);
     } catch (error) {
       // The bot is gone from MoonAgentic all the same: its profile stays for Hermes to remove.
-      console.error(
-        `Profil Hermes ${bot.profile} :`,
-        error instanceof Error ? error.message : error,
-      );
+      console.error(`Profil Hermes ${profile} :`, error instanceof Error ? error.message : error);
     }
   }
 

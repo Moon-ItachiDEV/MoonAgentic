@@ -6,6 +6,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   symlinkSync,
@@ -116,6 +117,13 @@ function fakeHermes(root: string) {
     return at >= 0 ? args[at + 1] : undefined;
   };
   const ok = (out = ""): HermesRun => ({ code: 0, out, err: "" });
+  /** A schedule as Hermes keeps it: an interval in minutes, whatever unit it was asked in. */
+  const kept = (asked: string) => {
+    const every = /^every (\d+)([mhd])$/.exec(asked);
+    if (!every) return { kind: "cron", expr: asked, display: asked };
+    const minutes = Number(every[1]) * { m: 1, h: 60, d: 1440 }[every[2] as "m" | "h" | "d"];
+    return { kind: "interval", minutes, display: `every ${minutes}m` };
+  };
   const run = async (full: string[]): Promise<HermesRun> => {
     calls.push(full);
     const said = full.join(" ");
@@ -153,8 +161,8 @@ function fakeHermes(root: string) {
           id,
           name: flag(args, "--name"),
           prompt: args[3],
-          schedule: { kind: "cron", expr: args[2] },
-          schedule_display: args[2],
+          schedule: kept(args[2]!),
+          schedule_display: kept(args[2]!).display,
           enabled: true,
           state: "scheduled",
           next_run_at: "2026-12-01T07:00:00+01:00",
@@ -187,7 +195,10 @@ function fakeHermes(root: string) {
                 ...(flag(args, "--name") ? { name: flag(args, "--name") } : {}),
                 ...(flag(args, "--prompt") ? { prompt: flag(args, "--prompt") } : {}),
                 ...(flag(args, "--schedule")
-                  ? { schedule: { expr: flag(args, "--schedule") } }
+                  ? {
+                      schedule: kept(flag(args, "--schedule")!),
+                      schedule_display: kept(flag(args, "--schedule")!).display,
+                    }
                   : {}),
               }
             : j,
@@ -356,10 +367,54 @@ describe("routines in words and from Hermes's files", () => {
     expect(scheduleWords("0 */3 * * *")).toBe("Toutes les 3 heures");
     expect(scheduleWords("*/15 * * * *")).toBe("Toutes les 15 minutes");
     expect(scheduleWords("0 9 1 * *")).toBe("Le 1 de chaque mois à 09:00");
-    expect(scheduleWords("every 2h")).toBe("Toutes les 2 heures");
-    expect(scheduleWords("every 1d at 7:05")).toBe("Tous les jours à 07:05");
-    expect(scheduleWords("30m")).toBe("Une fois, dans 30 min");
     expect(scheduleWords("5 4 * 2 *", "At 04:05 in February")).toBe("At 04:05 in February");
+  });
+
+  it("says an interval as it was asked, though Hermes keeps it in minutes", () => {
+    // « every 2h » is kept as « every 120m », « every 1d » as « every 1440m ».
+    expect(scheduleWords("every 120m")).toBe("Toutes les 2 heures");
+    expect(scheduleWords("every 60m")).toBe("Toutes les heures");
+    expect(scheduleWords("every 1440m")).toBe("Tous les jours");
+    expect(scheduleWords("every 2880m")).toBe("Tous les 2 jours");
+    expect(scheduleWords("every 30m")).toBe("Toutes les 30 minutes");
+    expect(scheduleWords("every 90m")).toBe("Toutes les 90 minutes");
+    expect(scheduleWords("every 1m")).toBe("Toutes les minutes");
+    expect(scheduleWords("every 2h")).toBe("Toutes les 2 heures");
+    // A bare duration is an interval too, for Hermes.
+    expect(scheduleWords("30m")).toBe("Toutes les 30 minutes");
+  });
+
+  it("says when a one-shot runs, from the moment Hermes keeps for it", () => {
+    expect(scheduleWords("2026-12-01T09:05:00")).toBe("Une fois, le 1 décembre à 09:05");
+    const home = tempDir();
+    mkdirSync(path.join(home, "cron"), { recursive: true });
+    // Asked as « in 30m »: Hermes keeps the moment, and its own words for it.
+    const job = {
+      id: "j1",
+      name: "Rappel",
+      prompt: "Rappelle le linge.",
+      schedule: { kind: "once", run_at: "2026-08-03T14:30:00", display: "once in 30m" },
+      schedule_display: "once in 30m",
+      enabled: true,
+      state: "scheduled",
+      next_run_at: "2026-08-03T14:30:00",
+    };
+    const every = {
+      id: "j2",
+      name: "Veille",
+      prompt: "Fais la veille.",
+      schedule: { kind: "interval", minutes: 120, display: "every 120m" },
+      schedule_display: "every 120m",
+      enabled: true,
+      state: "scheduled",
+      next_run_at: "2026-08-03T16:00:00",
+    };
+    writeFileSync(path.join(home, "cron", "jobs.json"), JSON.stringify({ jobs: [job, every] }));
+    const [once, veille] = readJobs(home).map((j) => routineOf(home, j));
+    expect(once).toMatchObject({ when: "Une fois, le 3 août à 14:30", active: true });
+    // What it is made again from, in a template: a schedule Hermes takes.
+    expect(once!.schedule).toBe("2026-08-03T14:30:00");
+    expect(veille).toMatchObject({ when: "Toutes les 2 heures", schedule: "every 120m" });
   });
 
   it("reads what a run said, why it failed, and when it chose to say nothing", () => {
@@ -615,6 +670,96 @@ describe("making bots", () => {
     expect(bots.get(bot.id)?.setup).toBeUndefined();
   });
 
+  it("keeps its own profile when it is made again after failing half-way", async () => {
+    const { bots, hermes } = botsWith();
+    hermes.fail.on = "platform_toolsets";
+    const bot = bots.create({ name: "Nova" });
+    await expect(bots.ready(bot.threadId)).rejects.toThrow(/Ça a raté/);
+    expect(hermes.profiles.has("nova")).toBe(true);
+    delete hermes.fail.on;
+    await bots.retry(bot.id);
+    expect(bots.get(bot.id)).toMatchObject({ profile: "nova" });
+    expect(bots.get(bot.id)?.setup).toBeUndefined();
+    expect([...hermes.profiles]).toEqual(["nova"]);
+  });
+
+  it("leaves a Hermes profile of its name that it did not make, and takes the next name", async () => {
+    const { bots, hermes, root } = botsWith();
+    // A profile the user made in Hermes himself, with its own personality and memory.
+    hermes.profiles.add("nova");
+    mkdirSync(hermes.homeOf("nova"), { recursive: true });
+    writeFileSync(path.join(hermes.homeOf("nova"), "SOUL.md"), "Le Nova de Discord.");
+    const bot = await madeBot(bots);
+    expect(bot.profile).toBe("nova-2");
+    expect(bot.setup).toBeUndefined();
+    // Its folder is under the name it took, and no other was made.
+    expect(readdirSync(path.join(root, "MoonAgentic", "Bots"))).toEqual(["nova-2"]);
+    expect(readFileSync(path.join(hermes.homeOf("nova-2"), "SOUL.md"), "utf8")).toContain(
+      "Tu es Nova",
+    );
+    const said = () => hermes.calls.map((c) => c.join(" "));
+    // Nothing of that profile is written, nor read as the bot's.
+    expect(readFileSync(path.join(hermes.homeOf("nova"), "SOUL.md"), "utf8")).toBe(
+      "Le Nova de Discord.",
+    );
+    expect(said().filter((c) => c.startsWith("-p nova "))).toEqual([]);
+    expect((await bots.settings(bot.id)).home).toBe(hermes.homeOf("nova-2"));
+    // A second bot of the name takes the one after, and deleting the first deletes its own only.
+    const twin = await madeBot(bots, "Nova");
+    expect(twin).toMatchObject({ name: "Nova 2", profile: "nova-2-2" });
+    await bots.remove(bot.id);
+    expect(said()).toContain("profile delete nova-2 --yes");
+    expect(said()).not.toContain("profile delete nova --yes");
+    expect([...hermes.profiles].sort()).toEqual(["nova", "nova-2-2"]);
+  });
+
+  it("gives up on a Hermes that says every profile name is taken", async () => {
+    const { bots, hermes } = botsWith();
+    const { run } = hermes;
+    let asked = 0;
+    hermes.run = async (args) => {
+      if (args[0] !== "profile" || args[1] !== "show") return run(args);
+      asked += 1;
+      return { code: 0, out: `Profile: ${args[2]}\n`, err: "" };
+    };
+    const bot = bots.create({ name: "Nova" });
+    await expect(bots.ready(bot.threadId)).rejects.toThrow(/nom de profil libre/);
+    expect(bots.get(bot.id)?.setup).toMatchObject({ state: "failed" });
+    expect(asked).toBe(21);
+    expect(hermes.calls).toEqual([]);
+  });
+
+  it("deletes with it the profile of a bot deleted while it was being made", async () => {
+    const { bots, hermes, threads } = botsWith();
+    // Hermes takes its time to make the profile.
+    let asked = false;
+    let made = () => {};
+    const waited = new Promise<void>((resolve) => {
+      made = resolve;
+    });
+    const { run } = hermes;
+    hermes.run = async (args) => {
+      if (args[0] === "profile" && args[1] === "create") {
+        asked = true;
+        await waited;
+      }
+      return run(args);
+    };
+    const bot = bots.create({ name: "Rangement", template: "rangement" });
+    await expect.poll(() => asked).toBe(true);
+    const removed = bots.remove(bot.id);
+    await expect.poll(() => bots.get(bot.id)).toBeUndefined();
+    expect(threads.has(bot.threadId)).toBe(false);
+    made();
+    await removed;
+    const said = hermes.calls.map((c) => c.join(" "));
+    expect(said.at(-1)).toBe("profile delete rangement --yes");
+    expect([...hermes.profiles]).toEqual([]);
+    expect(existsSync(hermes.homeOf("rangement"))).toBe(false);
+    // Nothing more was made for it: no personality, no accesses, no routine.
+    expect(said.filter((c) => c.startsWith("-p rangement "))).toEqual([]);
+  });
+
   it("starts from a template with its routines", async () => {
     const { bots, hermes } = botsWith();
     const bot = bots.create({ name: "Rangement", template: "rangement" });
@@ -734,6 +879,24 @@ describe("changing bots", () => {
     const [hermesBot] = bots.ensure();
     await expect(bots.remove(hermesBot!.id)).rejects.toThrow(/ne se supprime pas/);
   });
+
+  it("keeps a bot whole while its conversation cannot be deleted", async () => {
+    const { bots, host, hermes, threads } = botsWith();
+    const bot = await madeBot(bots);
+    const { deleteThread } = host;
+    host.deleteThread = async () => {
+      throw new Error("Attends la fin de la suppression.");
+    };
+    await expect(bots.remove(bot.id)).rejects.toThrow(/Attends la fin/);
+    expect(bots.get(bot.id)).toMatchObject({ name: "Nova", profile: "nova" });
+    expect(threads.has(bot.threadId)).toBe(true);
+    expect(hermes.profiles.has("nova")).toBe(true);
+    // Asked again once it can go: the bot goes whole.
+    host.deleteThread = deleteThread;
+    await bots.remove(bot.id);
+    expect(bots.get(bot.id)).toBeUndefined();
+    expect(hermes.calls.at(-1)).toEqual(["profile", "delete", "nova", "--yes"]);
+  });
 });
 
 describe("routines", () => {
@@ -762,6 +925,9 @@ describe("routines", () => {
       active: true,
     });
     expect(edited).toMatchObject({ when: "Tous les jours à 09:00", active: true });
+    // Asked in hours, kept by Hermes in minutes, said in hours.
+    const hourly = await bots.updateRoutine(bot.id, made.id, { schedule: "every 2h" });
+    expect(hourly).toMatchObject({ when: "Toutes les 2 heures", schedule: "every 120m" });
     await bots.deleteRoutine(bot.id, made.id);
     expect(await bots.routines(bot.id)).toEqual([]);
     await expect(bots.updateRoutine(bot.id, made.id, { active: true })).rejects.toThrow(
@@ -1190,6 +1356,52 @@ describe("bots in the app", () => {
       await app.hub.handle(app.client, { type: "bot.delete", requestId: "r3", botId: nova.id });
       expect(app.hub.bots.get(nova.id)).toBeUndefined();
       expect(app.store.getThread(nova.threadId)).toBeUndefined();
+    } finally {
+      await app.asyncCleanup();
+    }
+  });
+
+  it("stops a bot at work to delete it, and tells the bot that waited on it", async () => {
+    const app = await botsApp();
+    try {
+      await app.hub.handle(app.client, { type: "bots.open", requestId: "r1" });
+      const [hermes] = app.hub.bots.list();
+      await app.hub.handle(app.client, {
+        type: "bot.create",
+        requestId: "r2",
+        name: "Nova",
+        shape: "etoile4",
+        color: "bleu",
+      });
+      const nova = app.hub.bots.list().find((b) => b.name === "Nova")!;
+      await app.hub.bots.ready(nova.threadId);
+      // Hermes gives it a mission: its turn asks before acting, and waits for the answer.
+      await app.hub.handle(app.client, {
+        type: "thread.send",
+        threadId: hermes!.threadId,
+        text: '/outil send_to_bot {"bot":"Nova","message":"Range mes dossiers."}',
+      });
+      const asks = () =>
+        app.store.listItems(nova.threadId).some((i) => i.kind === "permission" && !i.outcome);
+      await expect.poll(asks, { timeout: 20_000 }).toBe(true);
+      expect(app.store.getThread(nova.threadId)?.status).not.toBe("idle");
+      await app.hub.handle(app.client, { type: "bot.delete", requestId: "r3", botId: nova.id });
+      expect(app.seen).toContainEqual({ type: "done", requestId: "r3" });
+      expect(app.hub.bots.get(nova.id)).toBeUndefined();
+      expect(app.store.getThread(nova.threadId)).toBeUndefined();
+      expect(app.cli.calls).toContainEqual(["profile", "delete", "nova", "--yes"]);
+      expect(app.cli.profiles.has("nova")).toBe(false);
+      // The mission did not end: its card says so, and Hermes is told.
+      const told = app.store.listItems(hermes!.threadId);
+      expect(told.find((i) => i.kind === "delegated")).toMatchObject({
+        botId: nova.id,
+        state: "failed",
+      });
+      expect(told.findLast((i) => i.kind === "user")).toMatchObject({
+        from: "bot",
+        fromBot: nova.id,
+        text: expect.stringContaining("Nova n'a pas pu finir"),
+      });
     } finally {
       await app.asyncCleanup();
     }

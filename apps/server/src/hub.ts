@@ -947,7 +947,16 @@ export class Hub {
             title: input.title,
             bot: input.botId,
           }),
-        deleteThread: (id) => this.deleteThread(id),
+        deleteThread: async (id) => {
+          // A bot at work is stopped first: its deletion was asked for, and confirmed. Its turn
+          // ends whatever its agent answers: one that does not stop is killed (`forceStopAfter`).
+          const turn = this.turns.get(id);
+          if (turn) {
+            await this.cancel(id).catch(() => undefined);
+            await turn.catch(() => undefined);
+          }
+          await this.deleteThread(id);
+        },
         thread: (id) => this.store.getThread(id),
         rename: (id, title) => this.updateThread(id, { title }),
         setPermission: (id, mode) => this.setPermissionMode(id, mode),
