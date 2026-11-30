@@ -8,6 +8,9 @@ export interface ToolField {
   enum?: string[];
   maxItems?: number;
   items?: ToolField | { type: "object"; properties: Record<string, ToolField>; required: string[] };
+  /** The fields of an object field. */
+  properties?: Record<string, ToolField>;
+  required?: string[];
 }
 
 export interface CoordinatorTool {
@@ -22,9 +25,22 @@ export interface CoordinatorTool {
 
 /**
  * What kind of thread the MCP bridge serves, enforced on both bridge and server sides. A
- * conversation outside any project (`discussion`) shares nothing: it may only publish.
+ * conversation outside any project (`discussion`) shares nothing: it may only publish. A bot's
+ * conversation has its routines (`bot`), and with MoonAgentic among its accesses the other bots
+ * (`bot-moon`); the main one, Hermes, also makes bots (`bot-main`).
  */
-export type BridgeMode = "coordinator" | "thread" | "readonly" | "discussion";
+export type BridgeMode =
+  "coordinator" | "thread" | "readonly" | "discussion" | "bot" | "bot-moon" | "bot-main";
+
+export const BRIDGE_MODES: readonly BridgeMode[] = [
+  "coordinator",
+  "thread",
+  "readonly",
+  "discussion",
+  "bot",
+  "bot-moon",
+  "bot-main",
+];
 
 /** The most characters of a page an agent gives as text to `publish_artifact`. */
 export const MAX_ARTIFACT_TEXT = 3_000_000;
@@ -310,6 +326,196 @@ export const READONLY_THREAD_TOOLS: CoordinatorTool[] = [
 /** A conversation outside any project: nothing to share, only what it shows. */
 export const DISCUSSION_TOOLS: CoordinatorTool[] = [PUBLISH_ARTIFACT_TOOL];
 
+/** The shapes and colours a bot can have, as the protocol names them (a test keeps them equal). */
+export const BOT_SHAPE_NAMES = [
+  "rond",
+  "nuage",
+  "carre",
+  "etoile4",
+  "trefle",
+  "galet",
+  "fleur",
+  "goutte",
+  "pilule",
+  "triangle",
+  "maison",
+  "soleil",
+  "hexa",
+];
+export const BOT_COLOR_NAMES = [
+  "noir",
+  "brun",
+  "rouge",
+  "orange",
+  "ambre",
+  "jaune",
+  "vert",
+  "menthe",
+  "bleu",
+  "violet",
+  "rose",
+  "gris",
+];
+
+const SCHEDULE_HELP =
+  "Quand : 5 champs cron (« 0 7 * * * » tous les jours à 7 h, « 0 9 * * 1-5 » les jours ouvrés à 9 h, « 0 8 * * 1 » chaque lundi à 8 h, « 30 18 1 * * » le 1er du mois à 18 h 30), ou « every 2h », « every 30m », « every 1d ». L'heure est celle de l'ordinateur.";
+const INSTRUCTION_HELP =
+  "Ce que le bot fera à chaque fois, écrit comme une demande complète qu'on lui fait : il ne verra pas cette conversation à ce moment-là.";
+const ROUTINE_FIELDS: Record<string, ToolField> = {
+  name: { type: "string", description: "Nom court, 2 à 4 mots (« Rangement du soir »)." },
+  schedule: { type: "string", description: SCHEDULE_HELP },
+  instruction: { type: "string", description: INSTRUCTION_HELP },
+};
+
+/** A bot's own routines: what it does by itself at set times, its answers landing in its chat. */
+export const BOT_ROUTINE_TOOLS: CoordinatorTool[] = [
+  {
+    name: "list_routines",
+    description:
+      "Tes routines, ce que tu fais toi-même à heure fixe : identifiant, nom, quand, active ou en pause, prochaine fois, instruction. Lecture seule.",
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "create_routine",
+    description:
+      "Crée une de tes routines quand l'utilisateur te demande de faire quelque chose de toi-même à heure fixe (« chaque soir », « tous les lundis »). À l'heure dite, tu reçois l'instruction et ta réponse arrive dans cette conversation, où une carte montre la routine. Dis ensuite en une phrase ce que tu feras et quand.",
+    inputSchema: {
+      type: "object",
+      properties: ROUTINE_FIELDS,
+      required: ["name", "schedule", "instruction"],
+    },
+  },
+  {
+    name: "update_routine",
+    description:
+      "Change une de tes routines (son nom, quand, son instruction), ou la met en pause et la reprend avec active. Donne seulement ce qui change.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "string", description: "Son identifiant, rendu par list_routines." },
+        ...ROUTINE_FIELDS,
+        active: { type: "boolean", description: "false la met en pause, true la reprend." },
+      },
+      required: ["id"],
+    },
+  },
+  {
+    name: "delete_routine",
+    description:
+      "Supprime une de tes routines quand l'utilisateur le demande : tu ne la lanceras plus.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "string", description: "Son identifiant, rendu par list_routines." },
+      },
+      required: ["id"],
+    },
+  },
+];
+
+/** A bot's reaction to the user's last message: an emoji under it, as on Discord. */
+export const BOT_REACT_TOOL: CoordinatorTool = {
+  name: "react",
+  description:
+    "Réagit au dernier message de l'utilisateur dans cette conversation par un emoji posé sous son message (« ❤️ », « 👍 », « 😂 »), comme sur Discord : pour un merci, une bonne nouvelle, un accord qui n'appelle pas de longue réponse. Un seul à la fois : un nouveau remplace l'ancien, un texte vide l'enlève.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      emoji: { type: "string", description: "Un seul emoji, ou rien pour l'enlever." },
+    },
+    required: ["emoji"],
+  },
+};
+
+/** The other bots: who they are, and a mission for one of them whose answer comes back. */
+export const BOT_TALK_TOOLS: CoordinatorTool[] = [
+  {
+    name: "list_bots",
+    description:
+      "Les autres bots de l'utilisateur : leur nom, leur seul travail, s'ils sont occupés. Lecture seule. Regarde-la avant de confier une mission.",
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "send_to_bot",
+    description:
+      "Confie une mission au bot dont c'est le travail : il la fait dans sa propre conversation, que l'utilisateur voit, et sa réponse revient ici d'elle-même, dans un message à part. Écris-lui la mission complète et ce qu'il doit te rendre : il ne voit pas cette conversation. Ne l'appelle pas pour ce que tu fais bien toi-même.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        bot: { type: "string", description: "Son nom ou son identifiant (list_bots)." },
+        message: { type: "string", description: "La mission, complète." },
+      },
+      required: ["bot", "message"],
+    },
+  },
+];
+
+/** Hermes makes a bot from what the user answered, one question at a time. */
+export const CREATE_BOT_TOOL: CoordinatorTool = {
+  name: "create_bot",
+  description:
+    "Crée un nouveau bot de l'utilisateur : un agent Hermes à lui, avec son profil, sa mémoire, ses routines et sa conversation dans MoonAgentic (page Bots). Avant de l'appeler, pose une seule question à la fois, dans cet ordre, en proposant une réponse si l'utilisateur hésite : 1. comment on l'appelle ; 2. son seul travail, en une phrase (sauf s'il l'a déjà dit) ; 3. ce qu'il ne doit jamais faire ; 4. ce qu'il peut utiliser (fichiers, web, terminal, navigateur, contrôle du PC). Si son travail revient à heure fixe, demande enfin quand, pour sa routine. Le bot est prêt en quelques secondes ; dis-le ensuite en une phrase.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      name: {
+        type: "string",
+        description: "Son nom, 20 caractères au plus, tel que l'utilisateur l'a choisi.",
+      },
+      job: {
+        type: "string",
+        description:
+          "Son seul travail, en une phrase (« Ranger mes téléchargements chaque soir »).",
+      },
+      rule: {
+        type: "string",
+        description: "Ce qu'il ne doit jamais faire (« Ne rien supprimer sans me demander »).",
+      },
+      accesses: {
+        type: "array",
+        items: { type: "string", enum: ["terminal", "files", "web", "browser", "computer"] },
+        description:
+          "Ce qu'il peut utiliser. Il parle toujours aux autres bots (MoonAgentic). Sans réponse : fichiers et web.",
+      },
+      shape: {
+        type: "string",
+        enum: BOT_SHAPE_NAMES,
+        description: "Sa forme, si l'utilisateur en veut une ; sinon une qui n'est pas prise.",
+      },
+      color: {
+        type: "string",
+        enum: BOT_COLOR_NAMES,
+        description: "Sa couleur, si l'utilisateur en veut une ; sinon une qui n'est pas prise.",
+      },
+      routine: {
+        type: "object",
+        description: "Sa routine, quand son travail revient à heure fixe.",
+        properties: ROUTINE_FIELDS,
+        required: ["name", "schedule", "instruction"],
+      },
+    },
+    required: ["name", "job"],
+  },
+};
+
+/** What a bot's conversation is given, by its bridge mode. */
+export const BOT_TOOLS: Record<"bot" | "bot-moon" | "bot-main", CoordinatorTool[]> = {
+  bot: [...BOT_ROUTINE_TOOLS, BOT_REACT_TOOL],
+  "bot-moon": [...BOT_ROUTINE_TOOLS, BOT_REACT_TOOL, ...BOT_TALK_TOOLS, PUBLISH_ARTIFACT_TOOL],
+  "bot-main": [
+    ...BOT_ROUTINE_TOOLS,
+    BOT_REACT_TOOL,
+    ...BOT_TALK_TOOLS,
+    CREATE_BOT_TOOL,
+    PUBLISH_ARTIFACT_TOOL,
+  ],
+};
+
+/** The bot tools the server hands to its bots module (all but publish_artifact). */
+export const BOT_TOOL_NAMES = new Set(
+  [...BOT_ROUTINE_TOOLS, BOT_REACT_TOOL, ...BOT_TALK_TOOLS, CREATE_BOT_TOOL].map((t) => t.name),
+);
+
 /** Read-only MoonAgentic tool names that never mutate project state. */
 export const READ_ONLY_TOOL_NAMES = new Set([
   ...PROJECT_READ_TOOLS.map((t) => t.name),
@@ -449,6 +655,7 @@ export function toolsForBridgeMode(mode: BridgeMode): CoordinatorTool[] {
   if (mode === "coordinator") return COORDINATOR_TOOLS;
   if (mode === "readonly") return READONLY_THREAD_TOOLS;
   if (mode === "discussion") return DISCUSSION_TOOLS;
+  if (mode === "bot" || mode === "bot-moon" || mode === "bot-main") return BOT_TOOLS[mode];
   return THREAD_TOOLS;
 }
 

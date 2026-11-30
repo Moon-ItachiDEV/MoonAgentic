@@ -1,4 +1,10 @@
-import { type Item, packSnapshot, type ServerMessage, type Thread } from "@moonagentic/protocol";
+import {
+  type Bot,
+  type Item,
+  packSnapshot,
+  type ServerMessage,
+  type Thread,
+} from "@moonagentic/protocol";
 import { describe, expect, it } from "vitest";
 import { initialState, reduce } from "./state.ts";
 
@@ -293,5 +299,47 @@ describe("githubLogin", () => {
     expect(state.skillRuns.r2!.started).toEqual({ command: "npx x", projectId: "p", startedAt: 2 });
     state = reduce(state, { type: "skillRun", runId: "r2", dismissed: true });
     expect(state.skillRuns).toEqual({});
+  });
+});
+
+describe("bots", () => {
+  it("takes them from the snapshot, then from each change", () => {
+    const nova: Bot = {
+      id: "b1",
+      name: "Nova",
+      shape: "rond",
+      color: "bleu",
+      profile: "nova",
+      threadId: "t1",
+      personality: "",
+      accesses: [],
+      notify: true,
+      createdAt: 1,
+    };
+    const empty = {
+      coordinator: { routes: {} },
+      favorites: {},
+      requests: [],
+      questions: [],
+      mcpServers: [],
+      agents: [],
+      projects: [],
+      threads: [],
+      quotas: [],
+    };
+    expect(initialState.bots).toEqual([]);
+    let state = reduce(initialState, { type: "snapshot", snapshot: { ...empty, bots: [nova] } });
+    expect(state.bots.map((b) => b.name)).toEqual(["Nova"]);
+    state = reduce(state, { type: "bots", bots: [{ ...nova, name: "Atlas" }] });
+    expect(state.bots.map((b) => b.name)).toEqual(["Atlas"]);
+    // A server without bots says none.
+    expect(reduce(state, { type: "snapshot", snapshot: empty }).bots).toEqual([]);
+  });
+
+  it("counts each change of a bot's routines, so its pages ask for them again", () => {
+    let state = reduce(initialState, { type: "botRoutinesChanged", botId: "b1" });
+    state = reduce(state, { type: "botRoutinesChanged", botId: "b1" });
+    state = reduce(state, { type: "botRoutinesChanged", botId: "b2" });
+    expect(state.botRoutinesRev).toEqual({ b1: 2, b2: 1 });
   });
 });

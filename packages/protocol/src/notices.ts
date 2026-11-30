@@ -1,6 +1,6 @@
 // What is worth a notification when threads change: pure, so the page and the server (for
 // Web Push) say the same. Easy to test.
-import { prReady, type Thread, type ThreadPullRequest } from "./index.ts";
+import { type Bot, prReady, type Thread, type ThreadPullRequest } from "./index.ts";
 
 export interface Notice {
   /** One per thread and kind: a newer one replaces the one still on screen. */
@@ -32,12 +32,27 @@ export const prReadyTag = (threadId: string) => `${threadId}:pr`;
  * checks all passed and that only waits for its merge. Only a change counts, so
  * a thread seen for the first time says nothing, whatever its state.
  */
-export function noticesFor(before: Thread[], after: Thread[]): Notice[] {
+export function noticesFor(
+  before: Thread[],
+  after: Thread[],
+  /** The bots: a bot's conversation says what its bot asks for, or nothing. */
+  bots: readonly Bot[] = [],
+): Notice[] {
   const known = new Map(before.map((t) => [t.id, t]));
   const notices: Notice[] = [];
   for (const thread of after) {
     const was = known.get(thread.id);
     if (!was || thread.archived) continue;
+    if (thread.bot) {
+      notices.push(
+        ...botNotices(
+          was,
+          thread,
+          bots.find((b) => b.id === thread.bot),
+        ),
+      );
+      continue;
+    }
     if (thread.status === "waiting" && was.status !== "waiting") {
       notices.push({
         tag: waitingTag(thread.id),
@@ -68,9 +83,12 @@ export function noticesFor(before: Thread[], after: Thread[]): Notice[] {
 /** The tag of the notice that says a thread waits for an answer. */
 export const waitingTag = (threadId: string) => `${threadId}:waiting`;
 
+/** The tag of the notice that says a bot finished. */
+export const botDoneTag = (threadId: string) => `${threadId}:done`;
+
 /**
  * The notices that no longer hold: a thread that was waiting has been answered, archived or
- * removed, so the notification about it has nothing left to say.
+ * removed, or a bot's words were read, so the notification about it has nothing left to say.
  */
 export function settledTags(before: Thread[], after: Thread[]): string[] {
   const now = new Map(after.map((t) => [t.id, t]));
@@ -83,6 +101,33 @@ export function settledTags(before: Thread[], after: Thread[]): string[] {
         : []),
       // Merged, closed, or red again: the notice that it is ready says nothing true any more.
       ...(greenToMerge(was.pr) && (gone || !greenToMerge(thread.pr)) ? [prReadyTag(was.id)] : []),
+      // A bot's words read in the app: the notice that it finished has been seen.
+      ...(was.bot && was.unread && (gone || !thread.unread) ? [botDoneTag(was.id)] : []),
     ];
   });
+}
+
+/**
+ * What a bot's conversation is worth a notification for, when its bot asks for them: it waits
+ * for the user's answer, or it said something no one has read yet (a turn ended, a routine
+ * ran) — its last words. Nothing for a bot that does not notify, nor for one gone.
+ */
+export function botNotices(was: Thread, thread: Thread, bot: Bot | undefined): Notice[] {
+  if (!bot?.notify) return [];
+  if (thread.status === "waiting" && was.status !== "waiting") {
+    return [
+      {
+        tag: waitingTag(thread.id),
+        threadId: thread.id,
+        title: bot.name,
+        body: "Attend ta réponse",
+      },
+    ];
+  }
+  if (thread.unread && thread.summary && (!was.unread || thread.summary !== was.summary)) {
+    return [
+      { tag: botDoneTag(thread.id), threadId: thread.id, title: bot.name, body: thread.summary },
+    ];
+  }
+  return [];
 }

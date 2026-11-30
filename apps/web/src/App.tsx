@@ -57,7 +57,8 @@ import { AppLock, lockApp } from "./components/AppLock.tsx";
 import { startProject } from "./project-pick.ts";
 import { readPref, writePref } from "./prefs.ts";
 import { tightest } from "./quotas.ts";
-import { navigate, useRoute } from "./router.ts";
+import { navigate, navigateBack, type Route, useRoute } from "./router.ts";
+import { routeOf, viewKey, viewOf } from "./bots/view.ts";
 import { useQuotas } from "./use-quotas.ts";
 import { useShellState, useThreadOpenQuestion } from "./use-store.ts";
 import { I, Sprite } from "./v2/I.tsx";
@@ -94,6 +95,9 @@ const Artifacts = lazy(() =>
 const SettingsLayer = lazy(() =>
   import("./components/Settings.tsx").then((m) => ({ default: m.SettingsLayer })),
 );
+// The bots' pages: fetched once the menu that leads to them is in sight, so the tap finds them.
+const loadBots = () => import("./bots/BotsView.tsx");
+const BotsView = lazy(() => loadBots().then((m) => ({ default: m.BotsView })));
 // Opened now and then too: loaded the first time, then kept for their closing animation.
 const TeamDialog = onDemand(() => import("./components/TeamDialog.tsx").then((m) => m.TeamDialog));
 const ReviewDialog = onDemand(() =>
@@ -338,6 +342,24 @@ export function App() {
     setProjectTab("chat");
     navigate({ name: "project", projectId: strayProjectId }, { replace: true });
   }, [strayProjectId]);
+  // A bot's conversation lives on the bots' pages: its thread's address (a notification, an
+  // artifact's card) leads there, and « back » does not come here again.
+  const strayBotId =
+    route.name === "thread" ? state.threads.find((t) => t.id === route.threadId)?.bot : undefined;
+  useEffect(() => {
+    if (strayBotId) navigate({ name: "bot", botId: strayBotId }, { replace: true });
+  }, [strayBotId]);
+  /** The bots' page shown, if one is. */
+  const botView = useMemo(
+    () => viewOf(route) ?? (strayBotId ? { v: "chat" as const, botId: strayBotId } : undefined),
+    [route, strayBotId],
+  );
+  const menuInSight = screen.wide || drawer;
+  useEffect(() => {
+    if (menuInSight && state.ready) void loadBots().catch(() => undefined);
+  }, [menuInSight, state.ready]);
+  /** The bots' page the settings were opened from, where closing them leads back. */
+  const settingsFrom = useRef<Route | null>(null);
   // Another project's page starts on its coordinator, not on the tab left open before.
   const pageProjectId = route.name === "project" ? route.projectId : undefined;
   // Coming back to the same project from one of its threads keeps the tab.
@@ -387,7 +409,9 @@ export function App() {
   if (state.status === "unauthorized") return <PairGate />;
 
   const thread: Thread | undefined =
-    route.name === "thread" ? state.threads.find((t) => t.id === route.threadId) : undefined;
+    route.name === "thread" && !strayBotId
+      ? state.threads.find((t) => t.id === route.threadId)
+      : undefined;
   /** A chat outside any project (« Discussions »): no changes to look at, no « <> ». */
   const looseThread =
     !!thread && isDiscussionsProject(state.projects.find((p) => p.id === thread.projectId));
@@ -478,6 +502,7 @@ export function App() {
     setReviewOpen(false);
     setLoose(false);
     setSettingsList(false);
+    settingsFrom.current = null;
     navigate(next);
   };
   /** Opens the settings: on a phone their list first, on a wider screen a section beside it. */
@@ -485,8 +510,14 @@ export function App() {
     go({ name: "settings", section: "general" });
     setSettingsList(true);
   };
-  /** Leaves the settings for where they were opened from. */
-  const closeSettings = () => go({ name: "home" });
+  /** Leaves the settings for where they were opened from: a bots' page, or home. */
+  const closeSettings = () => {
+    const from = settingsFrom.current;
+    if (!from) return go({ name: "home" });
+    settingsFrom.current = null;
+    setSettingsList(false);
+    navigateBack(from);
+  };
   const openAgents = () => go({ name: "settings", section: "agents" });
   const openMcp = () => go({ name: "settings", section: "mcp" });
   /** Opens a thread where it lives: a coordinator on its project's page. */
@@ -830,8 +861,9 @@ export function App() {
   const reviewCount = thread ? state.reviews[thread.id]?.files?.length : undefined;
 
   /** The name the page goes by in the mockup's layout rules. */
-  const screenName =
-    route.name === "home"
+  const screenName = botView
+    ? "bots"
+    : route.name === "home"
       ? "home"
       : route.name === "project"
         ? projectTab === "overview" && routeProject && !routeProject.locked && !split
@@ -840,8 +872,9 @@ export function App() {
         : route.name === "artifacts"
           ? "arts"
           : route.name;
-  const menuPage =
-    route.name === "projects"
+  const menuPage = botView
+    ? "bots"
+    : route.name === "projects"
       ? "projects"
       : route.name === "artifacts"
         ? "artifacts"
@@ -1271,6 +1304,7 @@ export function App() {
           onSearching={setSearching}
           onListActions={() => quickActions}
           onOpenProjects={() => go({ name: "projects" })}
+          onOpenBots={() => go({ name: "bots" })}
           onOpenArtifacts={() => go({ name: "artifacts" })}
           onOpenPrs={() => go({ name: "prs" })}
           onNewThread={newLoose}
@@ -1300,7 +1334,48 @@ export function App() {
         />
       </aside>
       <section className="main" id="main">
-        {route.name === "home" || route.name === "settings" ? (
+        {botView ? (
+          <ErrorBoundary key="bots" resetKey={viewKey(botView)}>
+            <Suspense fallback={<div className="view" />}>
+              <BotsView
+                view={botView}
+                bots={state.bots}
+                threads={state.threads}
+                agents={state.agents}
+                hermes={state.hermes}
+                routinesRev={state.botRoutinesRev}
+                ready={state.ready}
+                online={state.status === "open"}
+                wide={screen.wide}
+                confirm={setConfirm}
+                menu={() => setDrawer(true)}
+                decision={(t) => (
+                  <ThreadDecisionCard
+                    thread={t}
+                    requests={state.requests}
+                    questions={state.questions}
+                    threads={state.threads}
+                    agents={state.agents}
+                    own={false}
+                    onOpenThread={(id, itemId) => {
+                      focusItem(id, itemId);
+                      openThread(id);
+                    }}
+                  />
+                )}
+                openSettings={(section) => {
+                  go({ name: "settings", section });
+                  settingsFrom.current = routeOf(botView);
+                }}
+                onGo={(view, back) => {
+                  setDrawer(false);
+                  if (back) navigateBack(routeOf(view));
+                  else navigate(routeOf(view));
+                }}
+              />
+            </Suspense>
+          </ErrorBoundary>
+        ) : route.name === "home" || route.name === "settings" ? (
           <Home loading={!state.ready} />
         ) : route.name === "thread" ? (
           thread ? (
@@ -1438,11 +1513,15 @@ export function App() {
         ) : (
           <PullRequests threads={state.threads} onOpenThread={openThread} />
         )}
-        <div className="tfade" />
-        {bottom && <div className="bfade" />}
-        <div className="mtop" id="top">
-          {topBar}
-        </div>
+        {!botView && (
+          <>
+            <div className="tfade" />
+            {bottom && <div className="bfade" />}
+            <div className="mtop" id="top">
+              {topBar}
+            </div>
+          </>
+        )}
         {bottom && <Bottom>{bottom}</Bottom>}
         <div
           className="tpscrim"

@@ -1,4 +1,4 @@
-import type { Team, Thread } from "@moonagentic/protocol";
+import type { Bot, Team, Thread } from "@moonagentic/protocol";
 import { describe, expect, it } from "vitest";
 import { noticesFor, settledTags } from "@moonagentic/protocol";
 
@@ -91,5 +91,49 @@ describe("what is worth a notification", () => {
       settledTags([ready], [thread({ pr: pr({ state: "merged", checks: "passed" }) })]),
     ).toEqual(["t1:pr"]);
     expect(settledTags([ready], [ready])).toEqual([]);
+  });
+});
+
+describe("what a bot's conversation is worth a notification for", () => {
+  const nova: Bot = {
+    id: "b1",
+    name: "Nova",
+    shape: "rond",
+    color: "bleu",
+    profile: "nova",
+    threadId: "t1",
+    personality: "",
+    accesses: [],
+    notify: true,
+    createdAt: 1,
+  };
+  const chat = (over: Partial<Thread> = {}) =>
+    thread({ bot: "b1", status: "idle", summary: "Le prix a baissé", ...over });
+
+  it("tells, in the bot's name, that it waits for an answer or said something new", () => {
+    expect(
+      noticesFor([chat({ status: "running" })], [chat({ status: "waiting" })], [nova]),
+    ).toEqual([{ tag: "t1:waiting", threadId: "t1", title: "Nova", body: "Attend ta réponse" }]);
+    expect(noticesFor([chat({ status: "running" })], [chat({ unread: true })], [nova])).toEqual([
+      { tag: "t1:done", threadId: "t1", title: "Nova", body: "Le prix a baissé" },
+    ]);
+    // Still unread, nothing new said: told once.
+    expect(noticesFor([chat({ unread: true })], [chat({ unread: true })], [nova])).toEqual([]);
+    // Unread still, and a routine said something else since.
+    const later = chat({ unread: true, summary: "Encore moins cher" });
+    expect(noticesFor([chat({ unread: true })], [later], [nova]).map((n) => n.body)).toEqual([
+      "Encore moins cher",
+    ]);
+  });
+
+  it("says nothing for a bot that keeps quiet, nor for one gone", () => {
+    const was = chat({ status: "running" });
+    expect(noticesFor([was], [chat({ unread: true })], [{ ...nova, notify: false }])).toEqual([]);
+    expect(noticesFor([was], [chat({ unread: true })], [])).toEqual([]);
+  });
+
+  it("takes back the notice once its words are read", () => {
+    expect(settledTags([chat({ unread: true })], [chat()])).toEqual(["t1:done"]);
+    expect(settledTags([chat({ unread: true })], [chat({ unread: true })])).toEqual([]);
   });
 });

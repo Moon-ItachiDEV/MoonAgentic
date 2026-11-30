@@ -309,7 +309,20 @@ type ReplyTo<T extends Request["type"]> = T extends "files.search"
                                                         ServerMessage,
                                                         { type: "skillCommand" }
                                                       >
-                                                    : ServerMessage;
+                                                    : BotReplyTo<T>;
+
+/** What the server answers to the bots' requests. */
+type BotReplyTo<T extends Request["type"]> = T extends "bot.routines"
+  ? Extract<ServerMessage, { type: "botRoutines" }>
+  : T extends "bot.files"
+    ? Extract<ServerMessage, { type: "botFiles" }>
+    : T extends "bot.readFile"
+      ? Extract<ServerMessage, { type: "botFile" }>
+      : T extends "bot.templates"
+        ? Extract<ServerMessage, { type: "botTemplates" }>
+        : T extends "bot.settings"
+          ? Extract<ServerMessage, { type: "botSettings" }>
+          : ServerMessage;
 
 export class Connection {
   private state: State = initialState;

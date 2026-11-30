@@ -118,9 +118,19 @@ const listeners = new Set<() => void>();
 const reduced = () =>
   typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-/** The dock's composer text, when that is what an event is about. */
+/** The dock's composer text, or a bot's, when that is what an event is about. */
 const composerField = (target: EventTarget | null): HTMLTextAreaElement | null =>
-  target instanceof HTMLTextAreaElement && target.closest("#bottom .cmp") ? target : null;
+  target instanceof HTMLTextAreaElement && target.closest("#bottom .cmp, .bzcmp") ? target : null;
+
+/** A bot's conversation, on the bots' page shown: its own bar, messages and composer. */
+const botChat = (): Element | null =>
+  document.querySelector(".bzpg[data-v='chat']:not(.gh):not(.under)");
+
+/** What scrolls the messages: the thread's, or the bot's conversation. */
+const feedView = (): HTMLElement | null =>
+  document.querySelector<HTMLElement>("#main > .view") ??
+  botChat()?.querySelector<HTMLElement>(".bzscroll.chat") ??
+  null;
 
 /** A part held to the window's top and bottom, never drawn: where and how tall the page is. */
 let frame: HTMLElement | undefined;
@@ -231,10 +241,21 @@ function parts(): Part[] {
   const add = (name: string, el: Element | null, edge: Part["edge"]) => {
     if (el instanceof HTMLElement) out.push({ name, el, edge });
   };
-  add("top", document.getElementById("top"), "middle");
+  const bot = botChat();
+  add("top", document.getElementById("top") ?? bot?.querySelector(".bztop") ?? null, "middle");
   add("greet", document.getElementById("gstack"), "middle");
-  add("feed", document.querySelector("#main > .view > .feed"), "bottom");
-  add("dock", document.getElementById("bottom"), "content");
+  add(
+    "feed",
+    document.querySelector("#main > .view > .feed") ??
+      bot?.querySelector(".bzscroll.chat > .bzcol") ??
+      null,
+    "bottom",
+  );
+  add(
+    "dock",
+    document.getElementById("bottom") ?? bot?.querySelector(".bzbot.chat") ?? null,
+    "content",
+  );
   add("fade", document.querySelector("#main > .bfade"), "bottom");
   return out;
 }
@@ -297,7 +318,7 @@ function see(): Seen {
   stop();
   const places = new Map<string, number>();
   for (const part of parts()) places.set(part.name, place(part));
-  const view = document.querySelector<HTMLElement>("#main > .view");
+  const view = feedView();
   return {
     at,
     moving,
@@ -348,7 +369,7 @@ function land(): void {
     }
   }
   dockTeller?.();
-  const view = document.querySelector<HTMLElement>("#main > .view");
+  const view = feedView();
   if (was.pinned && view) view.scrollTop = view.scrollHeight;
   const open = shown !== null;
   if (reduced() || typeof Element.prototype.animate !== "function") {

@@ -1,5 +1,6 @@
 import type {
   AppInfo,
+  Bot,
   Defaults,
   TeamPreset,
   RoleMascots,
@@ -92,6 +93,10 @@ export interface State {
   } | null;
   /** Each command that installs skills started here: what it wrote, and how it ended. */
   skillRuns: Record<string, SkillRunState>;
+  /** The bots, Hermes first; none while Hermes is not installed. */
+  bots: Bot[];
+  /** Counts each change of a bot's routines, so its pages ask for them again. */
+  botRoutinesRev: Record<string, number>;
 }
 
 /** What a command that installs skills wrote, the last {@link SKILL_LOG_MAX} characters. */
@@ -127,6 +132,7 @@ export function reduce(state: State, message: ServerMessage): State {
         app: snapshot.app ?? null,
         storageError: snapshot.storageError ?? null,
         mcpSecretsError: snapshot.mcpSecretsError ?? null,
+        bots: snapshot.bots ?? [],
         items: keep(state.items),
         held: keep(state.held),
         reviews: keep(state.reviews),
@@ -134,6 +140,16 @@ export function reduce(state: State, message: ServerMessage): State {
     }
     case "agents":
       return { ...state, agents: message.agents };
+    case "bots":
+      return { ...state, bots: message.bots };
+    case "botRoutinesChanged":
+      return {
+        ...state,
+        botRoutinesRev: {
+          ...state.botRoutinesRev,
+          [message.botId]: (state.botRoutinesRev[message.botId] ?? 0) + 1,
+        },
+      };
     case "skillRun": {
       if (message.dismissed) {
         const { [message.runId]: _gone, ...rest } = state.skillRuns;
@@ -336,6 +352,11 @@ export function reduce(state: State, message: ServerMessage): State {
     case "pushState":
     case "pong":
     case "ws.ticket":
+    case "botRoutines":
+    case "botFiles":
+    case "botFile":
+    case "botTemplates":
+    case "botSettings":
       return state;
   }
 }
@@ -403,4 +424,6 @@ export const initialState: State = {
   notice: null,
   githubLogin: null,
   skillRuns: {},
+  bots: [],
+  botRoutinesRev: {},
 };

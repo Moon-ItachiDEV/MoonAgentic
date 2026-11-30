@@ -1,7 +1,9 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { createReadStream, readFileSync, statSync } from "node:fs";
+import { createReadStream, createWriteStream, readFileSync, statSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { isIP } from "node:net";
+import { Transform } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import os from "node:os";
 import path from "node:path";
 import { constants as zlibConstants, createBrotliCompress, createGzip } from "node:zlib";
@@ -126,6 +128,10 @@ export function pickEncoding(header: string | string[] | undefined): "br" | "gzi
 
 /** Where the images sent with messages are received and read back. */
 export const ATTACHMENTS_PATH = "/api/attachments";
+/** Files sent to a bot's folder (« + » in its conversation): `POST /api/bots/<id>/files`. */
+const BOT_FILES = /^\/api\/bots\/([^/]+)\/files$/;
+/** The largest file sent to a bot: a phone's video fits. */
+export const MAX_BOT_FILE_BYTES = 1024 * 1024 * 1024;
 
 /** Where a request from this very machine comes from. */
 const LOCAL = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
@@ -1168,6 +1174,64 @@ export function createHttpServer(options: {
           stream.pipe(res);
         },
         () => (res.headersSent ? res.destroy() : notFound()),
+      );
+      return;
+    }
+    const botFiles = BOT_FILES.exec(asked);
+    if (botFiles) {
+      // A photo, a video or any file sent to a bot: written in its folder, under « Reçus ».
+      if (!authGate()) return;
+      if (req.method !== "POST") {
+        dropRest(req);
+        res.writeHead(405).end();
+        return;
+      }
+      const tooLarge = `Fichier trop lourd : ${MAX_BOT_FILE_BYTES / 1024 / 1024 / 1024} Go au plus.`;
+      if (Number(req.headers["content-length"] ?? 0) > MAX_BOT_FILE_BYTES) {
+        json(res, 413, { message: tooLarge });
+        dropRest(req);
+        return;
+      }
+      let target: ReturnType<Hub["bots"]["incoming"]>;
+      try {
+        let name = "";
+        try {
+          name = decodeURIComponent(String(req.headers["x-file-name"] ?? ""));
+        } catch {
+          // A name that cannot be read: « fichier ».
+        }
+        target = hub.bots.incoming(decodeURIComponent(botFiles[1]!), name);
+      } catch (error) {
+        json(res, 404, { message: error instanceof Error ? error.message : String(error) });
+        dropRest(req);
+        return;
+      }
+      let size = 0;
+      // A sender that gave no length, or a false one, is cut once it goes past the limit.
+      const limit = new Transform({
+        transform(chunk: Buffer, _encoding, done) {
+          size += chunk.length;
+          if (size > MAX_BOT_FILE_BYTES) done(new Error(tooLarge));
+          else done(null, chunk);
+        },
+      });
+      pipeline(req, limit, createWriteStream(target.temp, { flags: "wx" })).then(
+        () => {
+          try {
+            json(res, 201, target.finish());
+          } catch (error) {
+            target.abort();
+            json(res, 500, { message: error instanceof Error ? error.message : String(error) });
+          }
+        },
+        (error: unknown) => {
+          target.abort();
+          if (!res.writableEnded && !res.destroyed) {
+            json(res, size > MAX_BOT_FILE_BYTES ? 413 : 500, {
+              message: error instanceof Error ? error.message : String(error),
+            });
+          }
+        },
       );
       return;
     }

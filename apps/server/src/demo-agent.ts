@@ -606,6 +606,17 @@ const app = acp
       );
       return { stopReason: "end_turn" };
     }
+    // `/outil <nom> <json>`: any MoonAgentic tool, as a bot or a coordinator would call it.
+    const anyTool = /(?:^|\n)\/outil ([a-z_]+)(?: (\{.*\}))?$/s.exec(ask.trim());
+    if (anyTool) {
+      const [, name, json] = anyTool;
+      const call = { toolCallId: `tool-${randomUUID()}`, title: name! };
+      await update({ sessionUpdate: "tool_call", ...call, kind: "other", status: "in_progress" });
+      const said = await callMoonAgentic(sessionId, name!, json ? JSON.parse(json) : {});
+      await update({ sessionUpdate: "tool_call_update", ...call, status: "completed" });
+      await say(said, "agent_message_chunk");
+      return { stopReason: "end_turn" };
+    }
     const searching = ask.trim().match(/(?:^|\n)\/cherche (.+)$/);
     if (searching) {
       const said = await callMoonAgentic(sessionId, "search_threads", { query: searching[1] });

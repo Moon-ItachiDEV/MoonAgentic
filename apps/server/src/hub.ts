@@ -5,7 +5,13 @@ import {
   THREAD_GRANT_OPTION,
 } from "./permission-rules.ts";
 import { AttachmentRefused, Attachments } from "./attachments.ts";
-import { ArtifactLinks, artifactKind, artifactUrl, findArtifacts } from "./artifacts.ts";
+import {
+  ArtifactLinks,
+  artifactKind,
+  artifactUrl,
+  findArtifacts,
+  servedType,
+} from "./artifacts.ts";
 import { ArtifactRefused, fileSlug, listed, PublishedArtifacts } from "./published-artifacts.ts";
 import type { AgentProcessRef, DiagnosticsMonitor } from "./diagnostics.ts";
 import { generatedFolders, insideAny, madeImages, resolveThreadFile } from "./thread-files.ts";
@@ -24,9 +30,10 @@ import {
 import { Push, type PushSend } from "./push.ts";
 import { Hermes, type WebhookSend } from "./hermes.ts";
 import { HermesCli, type HermesRunner, hermesRunner } from "./hermes-cli.ts";
+import { Bots } from "./bots.ts";
 import { ThreadClock, type WidgetData, widgetData } from "./widget.ts";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -79,7 +86,7 @@ import type {
   ToolContent,
   Workspace,
 } from "@moonagentic/protocol";
-import type { Agents } from "./agents.ts";
+import type { AgentLaunch, Agents } from "./agents.ts";
 import {
   cloneGithubRepo,
   githubRepos,
@@ -225,6 +232,8 @@ const WIDGET_QUOTA_WAIT_MS = 2500;
 const RESULT_LIMIT = 400;
 /** How much of a thread's last answer its result keeps whole, to read without leaving. */
 const REPORT_LIMIT = 30_000;
+/** Largest file of a bot's library shown as text, in bytes. */
+const BOT_TEXT_MAX = 512_000;
 
 const watch = (client: Client, threadId: string): void => {
   (client.openThreadIds ??= new Set()).add(threadId);
@@ -350,6 +359,8 @@ export interface HubOptions {
   hermesRunner?: HermesRunner;
   /** How often Hermes's gateway is looked at and started again; 0 for only when asked. */
   hermesGatewayMs?: number;
+  /** How often the bots' routines are looked at for what they wrote; 0 for never. */
+  botsPollMs?: number;
   homeDir?: string;
   /** How a repository of skills is cloned; a shallow git clone when not given. */
   cloneSkills?: (url: string, dest: string, ref?: string) => Promise<void>;
@@ -687,6 +698,8 @@ export class Hub {
   readonly push: Push;
   /** Hermes Agent, driven from Discord. */
   readonly hermes: Hermes;
+  /** The bots: Hermes agents made in MoonAgentic, each its own Hermes profile. */
+  readonly bots: Bots;
   /** Since when each thread waits or works, for the iPhone widgets. */
   private readonly threadClock = new ThreadClock();
   /** MoonAgentic's own version and updates. */
@@ -760,6 +773,8 @@ export class Hub {
   private readonly unsaved = new Map<string, { threadId: string; item: Item }>();
   /** How the turns whose end could not be written ended, by thread, to write then too. */
   private readonly unsettled = new Map<string, TurnEnd>();
+  /** What a bot's queued message tells its agent first, by queued message id. */
+  private readonly botContexts = new Map<string, string>();
 
   /** The user's home folder, where agents keep their personal skills. */
   private readonly homeDir: string;
@@ -849,6 +864,8 @@ export class Hub {
     }
     this.catalog = new AgentCatalog(store, agents, (m) => this.broadcast(m), this.homeDir);
     this.push = new Push(store, {
+      // A bot's conversation notifies as its bot asks.
+      bots: () => this.bots?.list() ?? [],
       ...(options.pushSend ? { send: options.pushSend } : {}),
       onError: (error) => console.error("Notifications push :", error),
       // A locked project's thread titles stay on this computer.
@@ -900,6 +917,73 @@ export class Hub {
       options.hermesGatewayMs,
     );
     this.hermes.know(store.listThreads());
+    this.bots = new Bots(
+      {
+        getSetting: (key, fallback) => store.getSetting(key, fallback),
+        setSetting: (key, value) => store.setSetting(key, value),
+        broadcast: (m) => this.broadcast(m),
+        hermesReady: () => {
+          if (options.hermesRunner) return true;
+          return !!this.catalog.list().find((a) => a.id === "hermes")?.available;
+        },
+        runner: () => {
+          if (options.hermesRunner) return options.hermesRunner;
+          try {
+            return hermesRunner(this.agents.launch("hermes").command);
+          } catch {
+            return undefined;
+          }
+        },
+        discussions: () => {
+          const projectId = this.discussionsProject();
+          return { projectId, folder: this.store.getProject(projectId)!.path };
+        },
+        createThread: (input) =>
+          this.createThread({
+            projectId: input.projectId,
+            agentId: "hermes",
+            permissionMode: input.permissionMode,
+            text: "",
+            title: input.title,
+            bot: input.botId,
+          }),
+        deleteThread: async (id) => {
+          // A bot at work is stopped first: its deletion was asked for, and confirmed. Its turn
+          // ends whatever its agent answers: one that does not stop is killed (`forceStopAfter`).
+          const turn = this.turns.get(id);
+          if (turn) {
+            await this.cancel(id).catch(() => undefined);
+            await turn.catch(() => undefined);
+          }
+          await this.deleteThread(id);
+        },
+        thread: (id) => this.store.getThread(id),
+        rename: (id, title) => this.updateThread(id, { title }),
+        setPermission: (id, mode) => this.setPermissionMode(id, mode),
+        setModel: (id, model) => this.setModel(id, model),
+        setUnread: (id, unread) => this.updateThread(id, { unread }),
+        restartAgent: async (id) => {
+          if (this.turns.has(id)) return;
+          const stopped = this.pool.stop(id);
+          this.coordinators.dropCoordinatorAccess(id);
+          await stopped;
+        },
+        items: (id) => this.items(id),
+        putItem: (id, item) => this.putItem(id, item),
+        deliver: (id, text, fromBot, context) => this.sendFromBot(id, text, fromBot, context),
+        lastReply: (id) => this.lastReply(id),
+        news: (id, summary) => {
+          const thread = this.store.getThread(id);
+          if (!thread) return;
+          const seen = [...this.clients].some((c) => c.openThreadIds?.has(id));
+          this.updateThread(id, {
+            summary: summaryOf(summary) ?? summary.slice(0, 200),
+            ...(seen ? {} : { unread: true }),
+          });
+        },
+      },
+      { pollMs: options.botsPollMs ?? 60_000 },
+    );
     this.threadClock.know(store.listThreads());
     const backupsDir =
       options.backupsDir ?? path.join(path.dirname(options.worktreesDir), "backups");
@@ -1012,6 +1096,8 @@ export class Hub {
         this.openPullRequestForAgent(threadId, input, signal),
       listIssues: (threadId, query) => this.listIssuesForAgent(threadId, query),
       openIssue: (threadId, input, signal) => this.openIssueForAgent(threadId, input, signal),
+      botMode: (threadId) => this.bots.bridgeMode(threadId),
+      botTool: (threadId, tool, input) => this.bots.tool(threadId, tool, input),
     });
     store.recoverAfterRestart();
     // The turns the stop cut short are errors now, said by no broadcast: seen as at work, the
@@ -1200,6 +1286,7 @@ export class Hub {
     const presets = this.store
       .getSetting<unknown[] | null>(TEAM_PRESETS_SETTING, null, "array")
       ?.filter(isTeamPreset);
+    const bots = this.bots.list();
     return {
       coordinator: this.coordinators.coordinatorSettings(),
       favorites: this.catalog.favorites(),
@@ -1220,6 +1307,7 @@ export class Hub {
       artifactLibraries: this.artifactLibraries(),
       app: this.app.info(),
       ...(this.storageDown ? { storageError: this.storageNotice()! } : {}),
+      ...(bots.length ? { bots } : {}),
     };
   }
 
@@ -1913,6 +2001,140 @@ export class Hub {
         this.sendSnapshots();
         client.send({ type: "done", requestId: message.requestId });
         return;
+      case "bots.open":
+        this.bots.ensure();
+        client.send({ type: "done", requestId: message.requestId });
+        // The routines' latest runs come in as the page opens.
+        void this.bots.pollRoutines();
+        return;
+      case "bot.create": {
+        const bot = this.bots.create({
+          name: message.name,
+          shape: message.shape,
+          color: message.color,
+          template: message.template,
+        });
+        client.send({ type: "created", requestId: message.requestId, id: bot.id });
+        return;
+      }
+      case "bot.update":
+        await this.bots.update(message);
+        client.send({ type: "done", requestId: message.requestId });
+        return;
+      case "bot.delete":
+        await this.bots.remove(message.botId);
+        client.send({ type: "done", requestId: message.requestId });
+        return;
+      case "bot.retry":
+        await this.bots.retry(message.botId);
+        client.send({ type: "done", requestId: message.requestId });
+        return;
+      case "bot.routines": {
+        try {
+          const routines = await this.bots.routines(message.botId);
+          client.send({
+            type: "botRoutines",
+            requestId: message.requestId,
+            botId: message.botId,
+            routines,
+          });
+        } catch (error) {
+          client.send({
+            type: "botRoutines",
+            requestId: message.requestId,
+            botId: message.botId,
+            routines: [],
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+        return;
+      }
+      case "bot.routineActive":
+        await this.bots.updateRoutine(
+          message.botId,
+          message.routineId,
+          { active: message.active },
+          false,
+        );
+        client.send({ type: "done", requestId: message.requestId });
+        return;
+      case "bot.routineDelete":
+        await this.bots.deleteRoutine(message.botId, message.routineId);
+        client.send({ type: "done", requestId: message.requestId });
+        return;
+      case "bot.routineRun":
+        await this.bots.runRoutine(message.botId, message.routineId);
+        client.send({ type: "done", requestId: message.requestId });
+        return;
+      case "bot.files": {
+        const { folder, files } = this.bots.files(message.botId);
+        client.send({
+          type: "botFiles",
+          requestId: message.requestId,
+          botId: message.botId,
+          folder,
+          files,
+        });
+        return;
+      }
+      case "bot.readFile": {
+        const bot = this.bots.get(message.botId);
+        if (!bot) throw new Error("Ce bot n'existe plus.");
+        const file = this.bots.file(message.botId, message.path);
+        const { size } = statSync(file);
+        const name = path.basename(file);
+        const served = servedType(file);
+        if (served) {
+          const { ticket } = this.artifactLinks.issueFile(bot.threadId, file, client.deviceId);
+          client.send({
+            type: "botFile",
+            requestId: message.requestId,
+            botId: bot.id,
+            path: message.path,
+            name,
+            size,
+            url: artifactUrl(ticket, name),
+            mime: served,
+          });
+          return;
+        }
+        const bytes = size <= BOT_TEXT_MAX ? readFileSync(file) : undefined;
+        const text =
+          bytes && !bytes.subarray(0, 8000).includes(0) ? bytes.toString("utf8") : undefined;
+        client.send({
+          type: "botFile",
+          requestId: message.requestId,
+          botId: bot.id,
+          path: message.path,
+          name,
+          size,
+          ...(text !== undefined ? { text } : {}),
+        });
+        return;
+      }
+      case "bot.settings":
+        client.send({
+          type: "botSettings",
+          requestId: message.requestId,
+          botId: message.botId,
+          ...(await this.bots.settings(message.botId)),
+        });
+        return;
+      case "bot.templates":
+        client.send({
+          type: "botTemplates",
+          requestId: message.requestId,
+          templates: this.bots.templates(),
+        });
+        return;
+      case "bot.share":
+        await this.bots.share(message.botId);
+        client.send({ type: "done", requestId: message.requestId });
+        return;
+      case "bot.templateDelete":
+        this.bots.deleteTemplate(message.templateId);
+        client.send({ type: "done", requestId: message.requestId });
+        return;
       case "hermes.get":
         client.send({ type: "hermes", hermes: this.hermes.status() });
         // Its model and its gateway are read from Hermes itself, and sent once known.
@@ -2539,7 +2761,14 @@ export class Hub {
           requestId: message.requestId,
           hits:
             (this.flushAll(),
-            this.store.searchItems(message.query, 30, this.locks.lockedProjects())),
+            message.threadId
+              ? this.lockedThread(message.threadId)
+                ? []
+                : this.store.searchItems(message.query, 50, [], message.threadId)
+              : this.store
+                  .searchItems(message.query, 30, this.locks.lockedProjects())
+                  // A bot's conversation is found on the bots' page, not here.
+                  .filter((hit) => !this.store.getThread(hit.threadId)?.bot)),
         });
         // What the search left unindexed is filled in the background.
         this.indexSearchSoon();
@@ -2828,6 +3057,8 @@ export class Hub {
     auto?: boolean | undefined;
     /** The images sent with the first message. */
     attachments?: string[] | undefined;
+    /** The bot whose conversation it is. */
+    bot?: string | undefined;
     /** The text is a goal the agent works toward, over this many turns at most. */
     goal?: { maxTurns?: number | undefined } | undefined;
     /**
@@ -2888,6 +3119,7 @@ export class Hub {
       ...(input.role ? { role: input.role } : {}),
       ...(input.worksIn ? { worksIn: input.worksIn } : {}),
       ...(input.team ? { team: input.team } : {}),
+      ...(input.bot ? { bot: input.bot } : {}),
       ...(input.goal && input.text.trim() && !input.openedBy && !input.held
         ? {
             goal: {
@@ -3271,10 +3503,13 @@ export class Hub {
   private sendByUser(threadId: string, text: string, attachments?: readonly string[]): void {
     // Written to by hand, a thread waiting in line starts now, its brief first.
     const held = this.store.getThread(threadId)?.held;
+    this.bots.userSpoke(threadId);
     this.send(
       threadId,
       held ? `${held}\n\n${text}` : text,
-      this.leadContext(threadId) ?? this.coordinators.coordinatorContext(threadId),
+      this.leadContext(threadId) ??
+        this.coordinators.coordinatorContext(threadId) ??
+        this.bots.context(threadId),
       undefined,
       undefined,
       undefined,
@@ -3302,27 +3537,86 @@ export class Hub {
    * coordinator leaves. With the thread free and nothing waiting before it, it is sent at
    * once: its turn ended while it was being written.
    */
-  queueMessage(threadId: string, text: string, from?: "coordinator" | "hermes"): void {
+  queueMessage(
+    threadId: string,
+    text: string,
+    from?: "coordinator" | "hermes" | "bot",
+    fromBot?: string,
+  ): string | undefined {
     const thread = this.requireLiveThread(threadId);
     const queue = thread.queue ?? [];
+    const id = randomUUID();
     if (!this.turns.has(threadId) && queue.length === 0) {
-      this.sendQueued(threadId, { text, ...(from ? { from } : {}) });
-      return;
+      this.sendQueued(threadId, {
+        id,
+        text,
+        ...(from ? { from } : {}),
+        ...(fromBot ? { fromBot } : {}),
+      });
+      return undefined;
     }
     if (queue.length >= MAX_QUEUED_MESSAGES) {
       throw new Error(`${MAX_QUEUED_MESSAGES} messages attendent déjà : retires-en un d'abord.`);
     }
     this.updateThread(threadId, {
-      queue: [...queue, { id: randomUUID(), text, ...(from ? { from } : {}), at: Date.now() }],
+      queue: [
+        ...queue,
+        { id, text, ...(from ? { from } : {}), ...(fromBot ? { fromBot } : {}), at: Date.now() },
+      ],
     });
+    return id;
   }
 
-  /** Sends a message that waited as what it is: the user's own, or the coordinator's. */
-  private sendQueued(threadId: string, message: Pick<QueuedMessage, "text" | "from">): void {
+  /** Sends a message that waited as what it is: the user's own, the coordinator's, a bot's. */
+  private sendQueued(
+    threadId: string,
+    message: Pick<QueuedMessage, "id" | "text" | "from" | "fromBot">,
+  ): void {
     if (message.from === "coordinator") {
       this.coordinators.sendFromCoordinator(threadId, message.text);
     } else if (message.from === "hermes") this.sendHermesNow(threadId, message.text);
-    else this.sendByUser(threadId, message.text);
+    else if (message.from === "bot" && message.fromBot) {
+      const context = this.botContexts.get(message.id) ?? this.bots.context(threadId);
+      this.botContexts.delete(message.id);
+      this.send(
+        threadId,
+        message.text,
+        context,
+        undefined,
+        "bot",
+        undefined,
+        undefined,
+        message.fromBot,
+      );
+    } else this.sendByUser(threadId, message.text);
+  }
+
+  /**
+   * A bot's message to another bot's conversation (a mission, or the answer to one): sent at
+   * once, or kept for after the turn under way. What its agent is told first waits with it.
+   */
+  private sendFromBot(threadId: string, text: string, fromBot: string, context: string): void {
+    const thread = this.requireLiveThread(threadId);
+    if (this.turns.has(threadId) || thread.queue?.length) {
+      const id = this.queueMessage(threadId, text, "bot", fromBot);
+      if (id) this.botContexts.set(id, context);
+      return;
+    }
+    this.send(threadId, text, context, undefined, "bot", undefined, undefined, fromBot);
+  }
+
+  /** The folder a bot's conversation works in, for a bot's thread. */
+  private botFolder(thread: Thread): string | undefined {
+    if (!thread.bot) return undefined;
+    const bot = this.bots.get(thread.bot);
+    return bot ? this.bots.folder(bot) : undefined;
+  }
+
+  /** How a thread's agent starts: a bot's Hermes as its own profile. */
+  private launchFor(thread: Thread): AgentLaunch {
+    const launch = this.agents.launch(thread.agentId);
+    if (!thread.bot) return launch;
+    return { ...launch, args: this.bots.launchArgs(thread.id, launch.args) };
   }
 
   /**
@@ -3602,10 +3896,12 @@ export class Hub {
     text: string,
     context?: string,
     byTeam?: boolean,
-    from?: "coordinator" | "goal" | "pr" | "remarks" | "hermes" | "threads",
+    from?: "coordinator" | "goal" | "pr" | "remarks" | "hermes" | "threads" | "bot",
     auto?: boolean,
     /** The images joined to the message, already sent to the server. */
     attachments?: readonly string[],
+    /** The bot that wrote it, for `from: "bot"`. */
+    fromBot?: string,
   ): void {
     const thread = this.requireLiveThread(threadId);
     if (this.turns.has(threadId)) throw new Error("L'agent travaille encore sur ce fil.");
@@ -3629,6 +3925,7 @@ export class Hub {
       ...(images.length ? { images } : {}),
       ...(byTeam ? { byTeam: true as const } : {}),
       ...(from ? { from } : {}),
+      ...(from === "bot" && fromBot ? { fromBot } : {}),
       at: Date.now(),
     });
     this.updateThread(threadId, {
@@ -3716,6 +4013,11 @@ export class Hub {
       if (!this.closed) this.reviews.turnEnded(threadId, cancelled);
     } catch (error) {
       console.error("Revue :", error);
+    }
+    try {
+      if (!this.closed) this.bots.turnEnded(threadId, cancelled);
+    } catch (error) {
+      console.error("Bots :", error);
     }
     // What the user said with a refusal is their next message, now that the agent can
     // take one. A turn they stopped starts nothing, so the words go with it.
@@ -5842,6 +6144,7 @@ export class Hub {
     const skillRunsGone = this.skillRuns.stopAll();
     this.skillRepos.clear();
     this.hermes.close();
+    this.bots.close();
     clearInterval(this.sweepTimer);
     clearInterval(this.quotaTimer);
     clearInterval(this.storageTimer);
@@ -6056,6 +6359,8 @@ export class Hub {
     if (!threadId) return project.path;
     const thread = this.requireThread(threadId);
     if (thread.projectId !== projectId) throw new Error("Ce fil n'est pas dans ce projet.");
+    const botFolder = this.botFolder(thread);
+    if (botFolder) return botFolder;
     if (thread.worksIn) {
       try {
         return this.borrowedFolder(thread.worksIn);
@@ -6077,9 +6382,10 @@ export class Hub {
     const project = this.store.getProject(thread.projectId);
     if (!project) return Promise.reject(new Error("Projet introuvable."));
     const started = this.pool.open(thread.id, (signal, owns) =>
-      this.prepareWorkspace(thread.id, project).then((cwd) =>
-        this.startSession(thread, cwd, signal, owns),
-      ),
+      (thread.bot
+        ? this.bots.ready(thread.id).then(() => this.botFolder(thread) ?? project.path)
+        : this.prepareWorkspace(thread.id, project)
+      ).then((cwd) => this.startSession(thread, cwd, signal, owns)),
     );
     started.then(
       // Only what lets a later start continue the session: a refused write just loses that.
@@ -6569,7 +6875,7 @@ export class Hub {
       : catalogMcp;
     const startedAt = Date.now();
     const session = await AgentSession.start({
-      launch: this.agents.launch(thread.agentId),
+      launch: this.launchFor(thread),
       cwd,
       previousSessionId: this.store.getSessionId(thread.id),
       mcpServers: [...userMcp, ...coordinatorMcp],
