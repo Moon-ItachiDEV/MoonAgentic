@@ -296,6 +296,28 @@ describe("widgetData: review of PR 177", () => {
     expect(data.hermes).toMatchObject({ state: "rest", at: NOW - 2 * HOUR });
   });
 
+  it("says nothing of what Hermes did in a project renamed since, then locked", () => {
+    const log = [
+      // Kept with the project's id: it is the lock's.
+      { what: "Message au fil · Offre à 2 M€", project: "Rachat Lune", projectId: "p2", at: NOW },
+      // An older entry, by the name the project had then: no open project bears it.
+      { what: "Message au fil · Le prix", project: "Ancien nom", at: NOW - 60_000 },
+      { what: "Message au coordinateur", project: "MoonAgentic", at: NOW - HOUR },
+    ];
+    const data = widgetData(
+      input({
+        // « Rachat Lune » is « Projet X » now, and locked.
+        projects: [project("p1", "MoonAgentic"), project("p2", "Projet X")],
+        locked: (id) => id === "p2",
+        hermes: hermes({ log }),
+      }),
+    );
+    expect(JSON.stringify(data)).not.toMatch(/Rachat|Offre|Ancien|prix/);
+    expect(data.hermes!.log).toEqual([log[2]]);
+    // With nothing locked, everything shows.
+    expect(widgetData(input({ hermes: hermes({ log }) })).hermes!.log).toHaveLength(3);
+  });
+
   it("does not count as at work a thread whose turn waits for a place", () => {
     const data = widgetData(
       input({

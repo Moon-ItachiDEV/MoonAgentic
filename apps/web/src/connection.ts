@@ -1,9 +1,11 @@
-import type {
-  ClientMessage,
-  PairedDevice,
-  RemoteAccess,
-  ServerJournal,
-  ServerMessage,
+import {
+  type ClientMessage,
+  MAX_MESSAGE_CHARS,
+  type PairedDevice,
+  type RemoteAccess,
+  type ServerJournal,
+  type ServerMessage,
+  tooLongText,
 } from "@moonagentic/protocol";
 import { clearAllDrafts, forgetDrafts } from "./drafts.ts";
 import { nextFrame } from "./frame.ts";
@@ -106,6 +108,24 @@ export const LOST_UNKNOWN =
 /** Said when something the user did could not leave. */
 export const NOT_SENT =
   "Pas de connexion : ton action n'est pas partie. Réessaie une fois reconnecté.";
+
+/** The messages whose text is one to an agent, written in a composer. */
+const AGENT_TEXTS: ReadonlySet<ClientMessage["type"]> = new Set([
+  "thread.create",
+  "thread.send",
+  "thread.queue",
+  "thread.queueEdit",
+  "thread.goal",
+]);
+
+/**
+ * Why the server would refuse the message for its text, said before it leaves: the composer
+ * then keeps what was written instead of clearing it for a refusal that comes after.
+ */
+function refusedText(message: ClientMessage): string | undefined {
+  if (!AGENT_TEXTS.has(message.type) || !("text" in message)) return undefined;
+  return message.text.length > MAX_MESSAGE_CHARS ? tooLongText(MAX_MESSAGE_CHARS) : undefined;
+}
 
 export interface ConnectionOptions {
   askTimeoutMs?: number;
@@ -691,7 +711,7 @@ export class Connection {
       if (!sent) {
         clearTimeout(timer);
         this.pending.delete(message.requestId);
-        reject(new Error(NOT_SENT));
+        reject(new Error(refusedText(message) ?? NOT_SENT));
       }
     });
   }
@@ -829,6 +849,11 @@ export class Connection {
       }
       this.shownBy.delete(message.threadId);
       this.openThreadIds.delete(message.threadId);
+    }
+    const refused = refusedText(message);
+    if (refused) {
+      this.notify(refused);
+      return false;
     }
     if (this.socket?.readyState !== WebSocket.OPEN) {
       // Which threads are shown is told again once connected; anything else is an action

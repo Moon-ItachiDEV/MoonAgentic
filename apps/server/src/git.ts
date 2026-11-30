@@ -9,6 +9,7 @@ import {
   rmdirSync,
   rmSync,
   statSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { rm } from "node:fs/promises";
@@ -474,7 +475,14 @@ export async function dropRefs(dir: string, prefix: string): Promise<void> {
   for (const ref of refs) await git(dir, ["update-ref", "-d", ref]);
 }
 
-/** Runs `work` with a throwaway copy of the folder's index, so its staging area is left alone. */
+/** Said of a folder that is not a repository's top, its own `.git` gone. */
+const NOT_ITS_OWN =
+  "Ce dossier n'est plus une copie de travail git à lui (son .git manque) : rien n'y a été fait.";
+
+/**
+ * Runs `work` with a throwaway copy of the folder's index, so its staging area is left alone.
+ * Only in a folder at the top of its repository, as a thread's worktree is.
+ */
 async function withScratchIndex<T>(
   dir: string,
   work: (env: NodeJS.ProcessEnv) => Promise<T>,
@@ -482,8 +490,23 @@ async function withScratchIndex<T>(
   const scratch = mkdtempSync(path.join(os.tmpdir(), "moonagentic-index-"));
   try {
     const index = path.join(scratch, "index");
-    const real = path.resolve(dir, (await git(dir, ["rev-parse", "--git-path", "index"])).trim());
-    if (existsSync(real)) copyFileSync(real, index);
+    const [top = "", own = ""] = (
+      await git(dir, ["rev-parse", "--show-toplevel", "--git-path", "index"])
+    ).split(/\r?\n/);
+    // A folder that lost its own `.git` (a removal cut short) is no repository: git would take
+    // the one around it, the user's own checkout, and act on it.
+    if (!top.trim() || canonicalPath(top.trim()) !== canonicalPath(dir)) {
+      throw new Error(NOT_ITS_OWN);
+    }
+    const real = path.resolve(dir, own.trim());
+    if (existsSync(real)) {
+      copyFileSync(real, index);
+      // With the index's own times: git re-reads a file changed in the second the index was
+      // written by its age against the index's. A copy made later would take a file rewritten
+      // in that second, at the same size, for unchanged.
+      const { atime, mtime } = statSync(real);
+      utimesSync(index, atime, mtime);
+    }
     return await work({ GIT_INDEX_FILE: index });
   } finally {
     rmSync(scratch, { recursive: true, force: true });
@@ -532,7 +555,18 @@ export function reviewChanges(
     const patch = new PatchReader(MAX_REVIEW_LINES, MAX_REVIEW_CHARS, MAX_REVIEW_FILES);
     await gitStream(
       dir,
-      ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "-M", "--submodule=short", base],
+      [
+        // Each empty line of context keeps its leading space: the page counts lines by it.
+        "-c",
+        "diff.suppressBlankEmpty=false",
+        "diff",
+        "--no-color",
+        "--no-ext-diff",
+        "--no-textconv",
+        "-M",
+        "--submodule=short",
+        base,
+      ],
       env,
       (text) => patch.take(text),
     );
@@ -586,6 +620,48 @@ async function ignoredFiles(dir: string, env: NodeJS.ProcessEnv): Promise<string
 }
 
 /**
+ * Takes off, in the scratch index `env` names, the flags that keep `git add` from looking at
+ * a file there (`skip-worktree`, `assume-unchanged`): what they hide is the folder's too. A
+ * file sparse checkout leaves out is not there, and keeps its flag.
+ */
+async function unhide(dir: string, env: NodeJS.ProcessEnv): Promise<void> {
+  const hidden = (await git(dir, ["ls-files", "-v", "-z"], env)).split("\0").flatMap((line) => {
+    const tag = line[0];
+    const file = line.slice(2);
+    if (!file || !tag || (tag !== "S" && tag === tag.toUpperCase())) return [];
+    return existsSync(path.join(dir, file)) ? [file] : [];
+  });
+  // One flag per command: given both, `update-index` takes off the first only.
+  for (const flag of ["--no-skip-worktree", "--no-assume-unchanged"]) {
+    for (const part of chunks(hidden)) await git(dir, ["update-index", flag, "--", ...part], env);
+  }
+}
+
+/** Paths given to one git command at a time, short enough for any command line (Windows). */
+function chunks(paths: string[], most = 8_000): string[][] {
+  const out: string[][] = [];
+  let part: string[] = [];
+  let length = 0;
+  for (const file of paths) {
+    if (part.length && length + file.length + 1 > most) {
+      out.push(part);
+      part = [];
+      length = 0;
+    }
+    part.push(file);
+    length += file.length + 1;
+  }
+  if (part.length) out.push(part);
+  return out;
+}
+
+/**
+ * No line ending changed: a file new to the branch is kept as its bytes are, even where git
+ * converts them (`core.autocrlf`, which Git for Windows sets), so it comes back as it was.
+ */
+const AS_THEY_ARE = ["-c", "core.autocrlf=false"];
+
+/**
  * Writes the folder's files, ignored ones aside, as a git tree, with the index `env` names.
  * `beforeRemoval` adds the files ignored one by one.
  */
@@ -594,11 +670,24 @@ async function filesTree(
   env: NodeJS.ProcessEnv,
   beforeRemoval: boolean,
 ): Promise<string> {
+  await unhide(dir, env);
+  const fresh = (await git(dir, ["ls-files", "-z", "--others", "--exclude-standard"], env))
+    .split("\0")
+    .filter(Boolean);
+  if (fresh.length) {
+    await withPathspecFile(fresh, (file) =>
+      git(dir, [...AS_THEY_ARE, "--literal-pathspecs", "add", ...pathspecArgs(file)], env),
+    );
+  }
   await git(dir, ["add", "-A"], env);
   const ignored = beforeRemoval ? await ignoredFiles(dir, env) : [];
   if (ignored.length) {
     await withPathspecFile(ignored, (file) =>
-      git(dir, ["--literal-pathspecs", "add", "--force", ...pathspecArgs(file)], env),
+      git(
+        dir,
+        [...AS_THEY_ARE, "--literal-pathspecs", "add", "--force", ...pathspecArgs(file)],
+        env,
+      ),
     );
   }
   return (await git(dir, ["write-tree"], env)).trim();
@@ -692,8 +781,29 @@ export async function restoreCheckpoint(dir: string, tree: string): Promise<void
     }
   });
   await withScratchIndex(dir, async (env) => {
+    await unhide(dir, env);
     await git(dir, ["add", "-A"], env);
     await git(dir, ["read-tree", "--reset", "-u", tree], env);
+    // Where git turns LF into CRLF as it writes, the files new to the branch, kept as their
+    // bytes were, are written again as they are.
+    const autocrlf = (await git(dir, ["config", "--get", "core.autocrlf"]).catch(() => ""))
+      .trim()
+      .toLowerCase();
+    if (!["true", "yes", "on", "1"].includes(autocrlf)) return;
+    const fresh = (
+      await git(
+        dir,
+        ["diff-index", "--cached", "-z", "--name-only", "--diff-filter=A", "HEAD"],
+        env,
+      )
+    )
+      .split("\0")
+      .filter(Boolean);
+    if (fresh.length) {
+      await withPathspecFile(fresh, (file) =>
+        git(dir, [...AS_THEY_ARE, "--literal-pathspecs", "checkout", ...pathspecArgs(file)], env),
+      );
+    }
   });
   // The folder's own staging area goes back to the last commit: what the undone turns had
   // staged would otherwise be in the agent's next commit. No file is touched by this.

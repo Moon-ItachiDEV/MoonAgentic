@@ -77,6 +77,52 @@ describe("issues of a project's repository", () => {
     });
   });
 
+  it("finds the open one of that title however many newer issues and pull requests are open", async () => {
+    const posted: string[] = [];
+    /** GitHub's list, a page at a time, and its search; `open` latest first. */
+    const tracker = (open: { number: number; title: string; pull_request?: object }[]) => ({
+      rest: async (method: string, path: string, body?: unknown) => {
+        if (method === "POST") {
+          posted.push((body as { title: string }).title);
+          return issue(9_999, (body as { title: string }).title);
+        }
+        const url = new URL(path, "https://api.github.com");
+        const per = Number(url.searchParams.get("per_page") ?? 30);
+        if (url.pathname === "/search/issues") {
+          const words = (url.searchParams.get("q") ?? "").split(" in:title ")[1]!.split(" ");
+          const items = open
+            .filter((i) => !i.pull_request && words.every((w) => issueKey(i.title).includes(w)))
+            .map((i) => issue(i.number, i.title));
+          return { total_count: items.length, items: items.slice(0, per) };
+        }
+        const page = Number(url.searchParams.get("page") ?? 1);
+        return open.slice((page - 1) * per, page * per).map((i) => ({
+          ...issue(i.number, i.title),
+          ...(i.pull_request ? { pull_request: {} } : {}),
+        }));
+      },
+    });
+    const newer = (n: number) =>
+      Array.from({ length: n }, (_, i) => ({
+        number: 10_000 - i,
+        title: `Autre sujet ${i}`,
+        ...(i % 3 ? {} : { pull_request: {} }),
+      }));
+    const daily = { number: 7, title: "Rapport quotidien : état de la CI" };
+    // The 101st latest, past the 10th page, and the very last one.
+    for (const before of [100, 1_050, 349]) {
+      const got = await openIssueWith(tracker([...newer(before), daily]), "o/r", {
+        title: "rapport quotidien, etat de la ci !",
+      });
+      expect(got).toMatchObject({ opened: false, issue: { number: 7 } });
+    }
+    expect(posted).toEqual([]);
+    // Not open at all: opened, once every page was read.
+    const opened = await openIssueWith(tracker(newer(250)), "o/r", { title: "Nouveau sujet" });
+    expect(opened).toMatchObject({ opened: true });
+    expect(posted).toEqual(["Nouveau sujet"]);
+  });
+
   it("says what GitHub refused", async () => {
     const { account } = github({
       "GET /repos/o/r/issues": [],

@@ -16,6 +16,35 @@ describe("historyBefore", () => {
     );
   });
 
+  it("calls « Utilisateur » the user's own words only, and every other message by who wrote it", () => {
+    const user = (id: string, text: string, more: Partial<Extract<Item, { kind: "user" }>> = {}) =>
+      ({ id, kind: "user", text, at: 1, ...more }) as Item;
+    const items: Item[] = [
+      user("u1", "Le brief", { from: "coordinator" }),
+      user("u2", "Un message de Veille", { from: "bot", fromBot: "veille" }),
+      user("u3", "La consigne de l'équipe", { byTeam: true }),
+      user("u4", "Continue l'objectif", { from: "goal" }),
+      user("u5", "Corrige la CI", { from: "pr" }),
+      user("u6", "Les remarques", { from: "remarks" }),
+      user("u7", "Nouvelles des fils", { from: "threads" }),
+      user("u8", "Écrit sur Discord", { from: "hermes" }),
+      user("u9", "Écrit ici"),
+      user("u10", "la suite"),
+    ];
+    const told = historyBefore(items, "u10", name)!;
+    expect([...told.matchAll(/^Utilisateur[^:]* : (.*)$/gm)].map((m) => m[1])).toEqual([
+      "Écrit sur Discord",
+      "Écrit ici",
+    ]);
+    expect(told).toContain("Coordinateur du projet (pas l'utilisateur lui-même) : Le brief");
+    expect(told).toContain("Un autre bot (pas l'utilisateur lui-même) : Un message de Veille");
+    expect(told).toContain("Moteur de l'équipe (MoonAgentic) : La consigne de l'équipe");
+    expect(told).toContain("MoonAgentic (objectif, relance automatique) : Continue l'objectif");
+    expect(told).toContain("MoonAgentic (pull request, correction automatique) : Corrige la CI");
+    expect(told).toContain("MoonAgentic (pull request, remarques de relecture) : Les remarques");
+    expect(told).toContain("MoonAgentic : Nouvelles des fils");
+  });
+
   it("keeps the full short conversation without duplication or omission markers", () => {
     const items: Item[] = [
       { id: "u0", kind: "user", text: "Demande initiale", at: 1 },

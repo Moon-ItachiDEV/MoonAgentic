@@ -107,6 +107,19 @@ describe("the files of a thread's folder", { timeout: 40_000 }, () => {
     }
   });
 
+  it.skipIf(!canLink)("does not read a file git ignores through a link to it", async () => {
+    const { workspace, dir } = await threadFolder();
+    writeFileSync(path.join(dir, "secret.txt"), "API_KEY=sk-live\n");
+    // As a cloned repository may carry it, or as an agent makes it: `ln -s secret.txt config.js`.
+    symlinkSync("secret.txt", path.join(dir, "config.js"));
+    expect((await worktreeFiles(workspace)).files).toContain("config.js");
+    await expect(readWorktreeFile(workspace, "config.js")).rejects.toThrow(/pas dans la copie/);
+    // A link to a file that is listed itself reads it.
+    symlinkSync("README.md", path.join(dir, "LISEZMOI.md"));
+    await worktreeFiles(workspace);
+    expect(await readWorktreeFile(workspace, "LISEZMOI.md")).toEqual({ text: "# Demo\n" });
+  });
+
   it.skipIf(!canLink)("does not follow a symbolic link out of the folder", async () => {
     const { workspace, dir, root } = await threadFolder();
     writeFileSync(path.join(root, "dehors.txt"), "hors du dossier\n");

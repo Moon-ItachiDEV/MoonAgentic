@@ -12,9 +12,16 @@ export function modelFamily(agentId: string, model: string | undefined, name?: s
   if (/gpt|codex|\b(?:astra|sol)\b|(?:^|[^a-z0-9])o[1-9](?:$|[^a-z0-9])/.test(text))
     return "openai";
   if (/grok/.test(text)) return "xai";
-  if (/mistral|codestral|devstral/.test(text)) return "mistral";
+  // Mistral AI names its models by more words than its own.
+  if (/mistral|mixtral|codestral|devstral|magistral|pixtral|ministral|voxtral/.test(text))
+    return "mistral";
   if (/deepseek/.test(text)) return "deepseek";
-  if (/qwen/.test(text)) return "qwen";
+  // Alibaba's Qwen team: its reasoning (QwQ) and vision (QVQ) models too.
+  if (/qwen|qwq|qvq/.test(text)) return "qwen";
+  if (/kimi|moonshot/.test(text)) return "moonshot";
+  if (/\bglm|zhipu/.test(text)) return "zhipu";
+  if (/minimax/.test(text)) return "minimax";
+  if (/llama/.test(text)) return "meta";
   const agent = agentId.toLowerCase();
   // Single-vendor agents belong to their maker even on a literal "default" choice or new codename.
   if (agent.includes("claude")) return "anthropic";

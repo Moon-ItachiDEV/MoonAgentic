@@ -135,6 +135,43 @@ describe("a thread's draft", () => {
     expect(readDraft("a")).toBe("Gardé ici");
   });
 
+  it("stays in the page while the device reads its storage but takes nothing more", () => {
+    let full = false;
+    vi.stubGlobal("localStorage", {
+      getItem: (k: string) => kept.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        if (full) throw new DOMException("QuotaExceededError", "QuotaExceededError");
+        kept.set(k, v);
+      },
+      removeItem: (k: string) => void kept.delete(k),
+    });
+    // Nothing kept yet, and nothing taken: what is typed is still there on coming back.
+    full = true;
+    writeDraft("a", "Écrit avant de changer de fil");
+    expect(readDraft("a")).toBe("Écrit avant de changer de fil");
+    // One kept before the storage filled up: the newer text, not the one it holds.
+    full = false;
+    writeDraft("b", "première version");
+    full = true;
+    writeDraft("b", "seconde version, plus longue");
+    expect(readDraft("b")).toBe("seconde version, plus longue");
+    // Sent (nothing typed any more): gone, though the storage still holds it.
+    writeDraft("b", "");
+    expect(readDraft("b")).toBe("");
+    forgetDrafts(["a"]);
+    expect(readDraft("a")).toBe("");
+    // Once the storage takes it again, what the page held is written with the next draft.
+    writeDraft("c", "Encore en mémoire");
+    full = false;
+    writeDraft("d", "Écrit");
+    forgetDraftsInMemory();
+    expect([readDraft("b"), readDraft("c"), readDraft("d")]).toEqual([
+      "",
+      "Encore en mémoire",
+      "Écrit",
+    ]);
+  });
+
   it("ignores what it cannot read", () => {
     kept.set("moonagentic.drafts", '{"a":{"text":3},"b":{"text":"ok","at":1},"c":null}');
     expect(readDraft("a")).toBe("");

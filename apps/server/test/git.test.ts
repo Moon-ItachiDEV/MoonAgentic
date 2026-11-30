@@ -24,6 +24,7 @@ import {
   prTitle,
   removeWorktree,
   restoreCheckpoint,
+  reviewChanges,
   saveCheckpoint,
 } from "../src/git.ts";
 import { Hub } from "../src/hub.ts";
@@ -239,6 +240,34 @@ describe("thread workspaces", () => {
     await hub.whenIdle(threadId);
     expect(lastTurnSaid(store.listItems(threadId))).toContain(
       "J'ai reçu l'historique, qui commence par « Un [image jointe : ",
+    );
+  });
+
+  it("goes back to before a message a screen sent, named by its id", async () => {
+    const { hub, store, projectId } = repository();
+    const threadId = hub.createThread({
+      projectId,
+      agentId: "demo",
+      permissionMode: "full",
+      isolated: true,
+      text: "Un",
+    });
+    await hub.whenIdle(threadId);
+    const dir = store.getThread(threadId)!.workspace!.path;
+    writeFileSync(path.join(dir, "README.md"), "# Demo\npremier tour\n");
+    // As the page sends every message: with an id, kept to send again until the server answers.
+    const phone = { send: () => undefined, deviceId: "2f1c9a4e-8d3b-4c6a-9f0e-1a2b3c4d5e6f" };
+    await hub.handle(phone, { type: "thread.send", threadId, text: "Deux", sendId: "m1_x-Y" });
+    await hub.whenIdle(threadId);
+    const second = store.listItems(threadId).filter((i) => i.kind === "user")[1]!;
+    expect(second).toMatchObject({
+      text: "Deux",
+      checkpoint: expect.stringMatching(/^[0-9a-f]{40}$/),
+    });
+    writeFileSync(path.join(dir, "README.md"), "# Demo\nsecond tour\n");
+    await hub.restore(threadId, second.id);
+    expect(readFileSync(path.join(dir, "README.md"), "utf8").replaceAll("\r\n", "\n")).toBe(
+      "# Demo\npremier tour\n",
     );
   });
 
@@ -1175,5 +1204,147 @@ describe("teams", () => {
       phase: "stopped",
       error: expect.stringContaining("arrêt"),
     });
+  });
+});
+
+// Audit of 2026-11-30 (implicit invariants): what a checkpoint, a step back and the review
+// read of a thread's folder is what git itself sees there, and nothing around it.
+describe("what a checkpoint, a step back and the review read", () => {
+  /** A fresh repository, and a thread's worktree of it. */
+  async function worktree(files: Record<string, string> = { "README.md": "x\n", VERSION: "v1\n" }) {
+    const root = mkdtempSync(path.join(os.tmpdir(), "moonagentic-git-"));
+    cleanups.push(() => removeTempDir(root));
+    const repo = path.join(root, "repo");
+    mkdirSync(repo);
+    git(repo, "init", "-q", "-b", "main");
+    git(repo, "config", "user.email", "test@example.com");
+    git(repo, "config", "user.name", "Test");
+    git(repo, "config", "commit.gpgsign", "false");
+    for (const [file, text] of Object.entries(files)) {
+      mkdirSync(path.dirname(path.join(repo, file)), { recursive: true });
+      writeFileSync(path.join(repo, file), text);
+    }
+    git(repo, "add", "-A");
+    git(repo, "commit", "-q", "-m", "init");
+    const base = git(repo, "rev-parse", "HEAD");
+    const dir = path.join(root, "worktrees", "abc");
+    await ensureWorktree(repo, dir, "moon/a-abc", base);
+    return { root, repo, dir, base };
+  }
+
+  /**
+   * `git add VERSION && echo v3 > VERSION` in one go: staged as `staged`, then rewritten at
+   * the same size in the second the index was written. Times are set rather than waited for.
+   */
+  function stageThenEdit(dir: string, file: string, staged: string, edited: string) {
+    // Only the file's time and size tell git whether it changed, as within one second.
+    git(dir, "config", "core.trustctime", "false");
+    const then = new Date(Math.floor(Date.now() / 1000) * 1000 - 100_000);
+    const target = path.join(dir, file);
+    writeFileSync(target, staged);
+    utimesSync(target, then, then);
+    git(dir, "add", "--", file);
+    writeFileSync(target, edited);
+    utimesSync(target, then, then);
+    const index = path.resolve(dir, git(dir, "rev-parse", "--git-path", "index"));
+    utimesSync(index, then, then);
+  }
+
+  it("saves a file rewritten at the same size in the second it was staged", async () => {
+    const { dir } = await worktree();
+    stageThenEdit(dir, "VERSION", "v2\n", "v3\n");
+    const tree = await saveCheckpoint(dir, "refs/moonagentic/t/x");
+    expect(git(dir, "cat-file", "-p", `${tree}:VERSION`)).toBe("v3");
+  });
+
+  it("lists in the review a file put back then rewritten in that same second", async () => {
+    const { dir, base } = await worktree();
+    stageThenEdit(dir, "VERSION", "v1\n", "v9\n");
+    const { files } = await reviewChanges(dir, base);
+    expect(files.map((f) => f.path)).toEqual(["VERSION"]);
+  });
+
+  it("puts such a file back as its checkpoint saved it", async () => {
+    const { dir } = await worktree();
+    const before = await saveCheckpoint(dir, "refs/moonagentic/t/before");
+    stageThenEdit(dir, "VERSION", "v1\n", "v9\n");
+    await restoreCheckpoint(dir, before);
+    expect(readFileSync(path.join(dir, "VERSION"), "utf8")).toBe("v1\n");
+  });
+
+  it("gives back the bytes of a new file where git converts line endings", async () => {
+    const { repo, dir, base } = await worktree();
+    // What the installer of Git for Windows sets for every repository of the computer.
+    git(repo, "config", "core.autocrlf", "true");
+    const script = "#!/bin/sh\necho hi\n";
+    writeFileSync(path.join(dir, "run.sh"), script);
+    // Archived, its folder removed, then brought back.
+    const tree = await saveCheckpoint(dir, "refs/moonagentic/t/archive", true);
+    await removeWorktree(repo, dir);
+    await ensureWorktree(repo, dir, "moon/a-abc", base);
+    await restoreCheckpoint(dir, tree);
+    expect(readFileSync(path.join(dir, "run.sh"), "utf8")).toBe(script);
+  });
+
+  it("keeps the edits of the files git is told not to look at", async () => {
+    const { repo, dir, base } = await worktree({
+      "README.md": "x\n",
+      "config.local.json": "defaults\n",
+      "generated.txt": "v1\n",
+    });
+    // The usual ways to keep local edits out of commits without an ignore rule.
+    git(dir, "update-index", "--skip-worktree", "config.local.json");
+    writeFileSync(path.join(dir, "config.local.json"), "my local settings\n");
+    git(dir, "update-index", "--assume-unchanged", "generated.txt");
+    writeFileSync(path.join(dir, "generated.txt"), "v2, by the agent\n");
+    const tree = await saveCheckpoint(dir, "refs/moonagentic/t/archive", true);
+    await removeWorktree(repo, dir);
+    await ensureWorktree(repo, dir, "moon/a-abc", base);
+    await restoreCheckpoint(dir, tree);
+    expect(readFileSync(path.join(dir, "config.local.json"), "utf8")).toBe("my local settings\n");
+    expect(readFileSync(path.join(dir, "generated.txt"), "utf8")).toBe("v2, by the agent\n");
+  });
+
+  it("does nothing in a folder that lost its own .git, whatever repository is around it", async () => {
+    // A versioned home: one repository holds the project and MoonAgentic's data folder.
+    const home = mkdtempSync(path.join(os.tmpdir(), "moonagentic-git-"));
+    cleanups.push(() => removeTempDir(home));
+    git(home, "init", "-q", "-b", "main");
+    git(home, "config", "user.email", "test@example.com");
+    git(home, "config", "user.name", "Test");
+    git(home, "config", "commit.gpgsign", "false");
+    writeFileSync(path.join(home, "tracked.txt"), "main\n");
+    writeFileSync(path.join(home, ".gitignore"), "data/\n");
+    git(home, "add", "-A");
+    git(home, "commit", "-q", "-m", "home");
+    const base = git(home, "rev-parse", "HEAD");
+    const dir = path.join(home, "data", "worktrees", "abc");
+    await ensureWorktree(home, dir, "moon/a-abc", base);
+    writeFileSync(path.join(dir, "tracked.txt"), "by the thread\n");
+    const tree = await saveCheckpoint(dir, "refs/moonagentic/t/before");
+    // The user's own work, in their own checkout.
+    writeFileSync(path.join(home, "tracked.txt"), "main, edited and not committed\n");
+    writeFileSync(path.join(home, "notes.txt"), "the user's notes\n");
+    // What an agent's `rm -rf .git` does, or a removal cut short.
+    rmSync(path.join(dir, ".git"));
+    const refused = "n'est plus une copie de travail git à lui";
+    await expect(saveCheckpoint(dir, "refs/moonagentic/t/after")).rejects.toThrow(refused);
+    await expect(reviewChanges(dir, base)).rejects.toThrow(refused);
+    await expect(restoreCheckpoint(dir, tree)).rejects.toThrow(refused);
+    // The user's own checkout is as it was.
+    expect(readFileSync(path.join(home, "tracked.txt"), "utf8")).toBe(
+      "main, edited and not committed\n",
+    );
+    expect(existsSync(path.join(home, "notes.txt"))).toBe(true);
+    expect(git(home, "diff", "--cached", "--name-only")).toBe("");
+  });
+
+  it("keeps the space of an empty line of context, whatever git is set to", async () => {
+    const { repo, dir, base } = await worktree({ "notes.md": "titre\n\nancien\n" });
+    // A repository (or a user) whose git writes empty context lines bare.
+    git(repo, "config", "diff.suppressBlankEmpty", "true");
+    writeFileSync(path.join(dir, "notes.md"), "titre\n\nnouveau\n");
+    const { files } = await reviewChanges(dir, base);
+    expect(files[0]!.patch.split("\n").slice(1, 5)).toEqual([" titre", " ", "-ancien", "+nouveau"]);
   });
 });

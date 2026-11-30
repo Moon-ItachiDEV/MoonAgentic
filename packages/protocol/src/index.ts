@@ -796,6 +796,11 @@ export interface PrWatch {
   max: number;
   /** What was last acted on, such as `ci:<commit>`: never twice for the same. */
   handled?: string;
+  /**
+   * Everything acted on for the branch's last commit (`ci:<commit>`, `conflict:<commit>`):
+   * a failure seen again on that commit, after another one, is not acted on again.
+   */
+  done?: string[];
   /** What the last fix was for. */
   last?: "ci" | "conflict";
   /** True once `max` fixes did not make it pass: nothing more is tried. */
@@ -1319,6 +1324,8 @@ export interface HermesAction {
   what: string;
   /** The project's name, when it was about one. */
   project?: string;
+  /** That project's id: what a lock goes by, a name changing. Absent from older entries. */
+  projectId?: string;
   at: number;
 }
 
@@ -2234,8 +2241,14 @@ const setupLine = z
 /** An item's number in its timeline, or a count of changes. */
 const seq = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 const text = z.string().min(1).max(200_000);
+/** The most characters the text of a message to an agent may hold. */
+export const MAX_MESSAGE_CHARS = 200_000;
+/** What is said of a text over `max` characters, so the user knows what to cut. */
+export function tooLongText(max: number): string {
+  return `Message trop long : ${max.toLocaleString("fr-FR").replace(/\s/g, " ")} caractères au plus.`;
+}
 /** A message's text, which may be empty when images say it all. */
-const messageText = z.string().max(200_000);
+const messageText = z.string().max(MAX_MESSAGE_CHARS);
 /** The images joined to a message, already sent to `POST /api/attachments`. */
 const attachments = z.array(id).max(MAX_IMAGES_PER_MESSAGE).optional();
 const saysSomething = (m: { text: string; attachments?: string[] | undefined }) =>

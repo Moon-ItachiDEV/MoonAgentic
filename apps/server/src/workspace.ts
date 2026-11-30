@@ -1,8 +1,9 @@
 // What the review does to a thread's own branch, beyond reading it: put a file back, look
 // ahead at a merge of the branch it started from, and make that merge. The hub keeps each
 // thread to one of these at a time and writes down the new start of the branch.
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
+import path from "node:path";
 import type { Workspace } from "@moonagentic/protocol";
 import {
   currentBranch,
@@ -122,11 +123,26 @@ export async function listedWorktreeFile(
   file: string,
 ): Promise<string | undefined> {
   if (!workspace?.base || !existsSync(workspace.path)) return undefined;
-  const listed = async (maxAge: number) =>
-    (await worktreeListing(workspace.path, maxAge).catch((): string[] => [])).includes(file);
+  const listed = async (maxAge: number) => {
+    const files = await worktreeListing(workspace.path, maxAge).catch((): string[] => []);
+    const real = files.includes(file) ? resolveInside(workspace.path, file) : undefined;
+    return real && leadsToListed(workspace.path, real, files) ? real : undefined;
+  };
   // A file the agent just made may be newer than the listing kept: it is listed again once.
-  if (!(await listed(LISTING_TTL_MS)) && !(await listed(0))) return undefined;
-  return resolveInside(workspace.path, file);
+  return (await listed(LISTING_TTL_MS)) ?? (await listed(0));
+}
+
+/**
+ * Whether the file a name leads to, links followed, is listed itself: a link the listing
+ * holds, to a file git ignores (`.env`), does not read that file.
+ */
+function leadsToListed(dir: string, real: string, files: readonly string[]): boolean {
+  try {
+    const rel = path.relative(realpathSync(dir), real).split(path.sep).join("/");
+    return files.includes(rel);
+  } catch {
+    return false;
+  }
 }
 
 /** The files of the thread's folder, listed anew: what the agent just made is in it. */
@@ -147,9 +163,11 @@ export async function readWorktreeFile(
   file: string,
 ): Promise<{ text?: string; binary?: boolean; size?: number }> {
   const ws = started(workspace);
-  const listed = (await worktreeListing(ws.path, LISTING_TTL_MS)).includes(file);
-  const real = listed ? resolveInside(ws.path, file) : undefined;
-  if (!real) throw new Error("Ce fichier n'est pas dans la copie de travail.");
+  const files = await worktreeListing(ws.path, LISTING_TTL_MS);
+  const real = files.includes(file) ? resolveInside(ws.path, file) : undefined;
+  if (!real || !leadsToListed(ws.path, real, files)) {
+    throw new Error("Ce fichier n'est pas dans la copie de travail.");
+  }
   const { size } = await stat(real);
   if (size > MAX_READ_BYTES) return { size };
   const bytes = await readFile(real);

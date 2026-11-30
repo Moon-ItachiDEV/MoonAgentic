@@ -65,7 +65,11 @@ const READ_PROGRAMS = new Set([
   "findstr",
 ]);
 
-/** Shell wrappers or privilege/exec launchers that are never blanket-granted « pour ce fil ». */
+/**
+ * Shell wrappers, privilege/exec launchers and programs that run the command given after them
+ * (`timeout 60 …`, `nohup …`): never blanket-granted « pour ce fil », or the grant given for
+ * `timeout 60 npm test` would let `timeout 60 rm -rf .` through.
+ */
 const UNGRANTABLE_PROGRAMS = new Set([
   "sh",
   "bash",
@@ -83,7 +87,59 @@ const UNGRANTABLE_PROGRAMS = new Set([
   "sudo",
   "su",
   "doas",
+  "timeout",
+  "gtimeout",
+  "nohup",
+  "nice",
+  "ionice",
+  "time",
+  "command",
+  "builtin",
+  "stdbuf",
+  "setsid",
+  "chrt",
+  "taskset",
+  "watch",
+  "flock",
+  "unbuffer",
+  "chroot",
+  "runuser",
+  "script",
+  "caffeinate",
+  "systemd-run",
+  "start",
+  "start-process",
+  "saps",
+  "invoke-expression",
+  "iex",
+  "invoke-command",
+  "icm",
 ]);
+
+/**
+ * Runners of the package or program named after them: their grant names it too, or the grant
+ * given for `npx vitest` would let `npx rimraf .` through.
+ */
+const PACKAGE_RUNNERS = new Set(["npx", "pnpx", "bunx", "uvx"]);
+
+/** Programs whose `run` (or `exec`) starts the program named next: `uv run pytest`. */
+const RUN_LAUNCHERS = new Set([
+  "uv",
+  "poetry",
+  "pipenv",
+  "pipx",
+  "pdm",
+  "hatch",
+  "rye",
+  "conda",
+  "mamba",
+  "micromamba",
+  "pixi",
+  "bundle",
+]);
+
+/** Git subcommands never granted « pour ce fil »: each one may run any program. */
+const GIT_LAUNCHERS = new Set(["config", "difftool", "mergetool", "filter-branch"]);
 
 /** Git subcommands that only read. */
 const GIT_READ = new Set([
@@ -123,6 +179,18 @@ const SHELL_PLAIN_FLAG = /^-(l|NoProfile|NoLogo|NonInteractive)$/i;
 const SYSTEM_PROGRAM = /^\/(?:usr\/(?:local\/)?)?s?bin\/[^\\/]+$/;
 
 /**
+ * A program word that names the system's program: a bare name, found on the PATH, or one in
+ * the system's folders. Given by another path (`./sh`, `sub/../bash`), it is a file of the
+ * project, whatever its name.
+ */
+const systemWord = (word: string | undefined): boolean =>
+  !!word &&
+  (!/[\\/]/.test(word) ||
+    SYSTEM_PROGRAM.test(word) ||
+    (/^[a-z]:[\\/]windows[\\/](?:system32|syswow64)[\\/]/i.test(word) &&
+      !/[\\/]\.\.?(?:[\\/]|$)/.test(word)));
+
+/**
  * True when `arg` is the long option or a shorter spelling of it: GNU programs and git take
  * `--out=x` for `--output=x`.
  */
@@ -144,8 +212,9 @@ export function commandOf(call: acp.ToolCallUpdate | acp.ToolCall): string | und
   }
   if (Array.isArray(command) && command.every((c) => typeof c === "string")) {
     const parts = command as string[];
-    // ["bash", "-lc", "git diff"]: the shell's script is the command (only when it is the sole arg).
-    const first = program(parts[0]);
+    // ["bash", "-lc", "git diff"]: the shell's script is the command (only when it is the sole
+    // arg, and the shell is the system's: `./sh` is a file of the project).
+    const first = systemWord(parts[0]) ? program(parts[0]) : "";
     if (
       first === "bash" ||
       first === "sh" ||
@@ -173,11 +242,16 @@ export function commandOf(call: acp.ToolCallUpdate | acp.ToolCall): string | und
  */
 function unwrap(command: string): string {
   const m =
-    /^\s*(?:\S*[\\/])?(?:ba|z)?sh(?:\.exe)?\s+-l?c\s+(?:'([^']*)'|"([^"\\]*)")\s*$/.exec(command) ??
-    /^\s*(?:\S*[\\/])?(?:powershell|pwsh)(?:\.exe)?\s+(?:-\w+\s+)*?-Command\s+(?:'([^']*)'|"([^"\\]*)")\s*$/i.exec(
+    /^\s*(\S*?)(?:ba|z)?sh(?:\.exe)?\s+-l?c\s+(?:'([^']*)'|"([^"\\]*)")\s*$/.exec(command) ??
+    /^\s*(\S*?)(?:powershell|pwsh)(?:\.exe)?\s+(?:-\w+\s+)*?-Command\s+(?:'([^']*)'|"([^"\\]*)")\s*$/i.exec(
       command,
     );
-  return (m ? (m[1] ?? m[2]!) : command).trim();
+  // The shell given by a path that is not the system's (`./sh -c 'ls'`) is a file of the
+  // project: the command is what it is, a program of the project, and not its script.
+  if (!m || (m[1] && !/[\\/]$/.test(m[1])) || (m[1] && !systemWord(`${m[1]}sh`))) {
+    return command.trim();
+  }
+  return (m[2] ?? m[3]!).trim();
 }
 
 /**
@@ -461,7 +535,11 @@ function readOnlyGit(args: string[]): boolean {
   if (sub === "remote") {
     if (opts.length === 0) return true;
     if (opts.every((a) => a === "-v" || a === "--verbose")) return true;
-    if (opts[0] === "show") return opts.slice(1).every((a) => a === "-n" || !a.startsWith("-"));
+    // `show` asks the remote, a name or any address given, unless `-n` keeps it here.
+    if (opts[0] === "show") {
+      const rest = opts.slice(1);
+      return rest.includes("-n") && rest.every((a) => a === "-n" || !a.startsWith("-"));
+    }
     if (opts[0] === "get-url")
       return opts.slice(1).every((a) => a === "--all" || a === "--push" || !a.startsWith("-"));
     return false;
@@ -647,9 +725,49 @@ function segmentGrantKey(w: string[]): string | undefined {
   const prog = program(head);
   if (!prog || UNGRANTABLE_PROGRAMS.has(prog)) return undefined;
   const args = w.slice(1);
+  // The program it starts is named first; an option before it may name another (`-p x`,
+  // `-c 'cmd'`), so the call is then asked each time.
+  const named = (rest: string[]): string | undefined => {
+    const quiet = rest.findIndex((a) => !/^(?:-y|--yes|-q|--quiet)$/.test(a));
+    const name = quiet < 0 ? undefined : rest[quiet];
+    return name && !name.startsWith("-") ? name : undefined;
+  };
+  if (PACKAGE_RUNNERS.has(prog)) {
+    const name = named(args);
+    return name ? `execute:${prog} ${name}` : undefined;
+  }
+  if (RUN_LAUNCHERS.has(prog)) {
+    const at = args.findIndex((a) => a === "run" || a === "exec");
+    if (at < 0) return `execute:${prog}`;
+    // Only `uv run x`, `uv tool run x`, `poetry run x`: with anything before, asked each time.
+    const before = args.slice(0, at);
+    if (before.length > 0 && !(prog === "uv" && before.length === 1 && before[0] === "tool")) {
+      return undefined;
+    }
+    const name = named(args.slice(at + 1));
+    return name ? `execute:${[prog, ...args.slice(0, at + 1), name].join(" ")}` : undefined;
+  }
+  // `-exec`, `-ok`: find runs any program on what it finds.
+  if (prog === "find" && args.some((a) => /^-(?:exec|execdir|ok|okdir)$/.test(a))) {
+    return undefined;
+  }
   if (prog === "git") {
     const parsed = gitSubcommand(args);
-    return parsed ? `execute:git ${parsed.sub}` : undefined;
+    if (!parsed) return undefined;
+    // Subcommands that run a command given to them (`rebase -x`, `bisect run`,
+    // `submodule foreach`): one grant would cover whatever is given next time.
+    const { sub, opts } = parsed;
+    // `config` and the tools change or name what later git commands run.
+    if (
+      GIT_LAUNCHERS.has(sub) ||
+      (sub === "rebase" &&
+        opts.some((a) => /^(?:-[a-wyz]*x.*|--e(?:x(?:ec?)?)?(?:=.*)?)$/.test(a))) ||
+      (sub === "bisect" && opts[0] === "run") ||
+      (sub === "submodule" && opts.includes("foreach"))
+    ) {
+      return undefined;
+    }
+    return `execute:git ${sub}`;
   }
   if (prog === "npm" || prog === "pnpm" || prog === "yarn" || prog === "gh") {
     // Skip flags (and flags taking a value like `-C dir` / `--filter pkg`) to find the subcommand.
@@ -668,12 +786,17 @@ function segmentGrantKey(w: string[]): string | undefined {
       }
     }
     if (!sub) return `execute:${prog}`;
-    if (
-      (prog === "npm" || prog === "pnpm" || prog === "yarn") &&
-      (sub === "run" || sub === "exec")
-    ) {
+    if ((prog === "npm" || prog === "pnpm" || prog === "yarn") && sub === "run") {
       const script = args.slice(subIndex + 1).find((a) => !a.startsWith("-"));
       return script ? `execute:${prog} ${sub} ${script}` : undefined;
+    }
+    // `exec`, `dlx`, `x` start the package named next, which the grant names too.
+    if (
+      (prog === "npm" || prog === "pnpm" || prog === "yarn") &&
+      (sub === "exec" || sub === "dlx" || sub === "x")
+    ) {
+      const name = named(args.slice(subIndex + 1));
+      return name ? `execute:${prog} ${sub} ${name}` : undefined;
     }
     return `execute:${prog} ${sub}`;
   }

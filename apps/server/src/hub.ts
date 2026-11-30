@@ -4,7 +4,7 @@ import {
   readOnlyCall,
   THREAD_GRANT_OPTION,
 } from "./permission-rules.ts";
-import { AttachmentRefused, Attachments } from "./attachments.ts";
+import { Attachments } from "./attachments.ts";
 import {
   ArtifactLinks,
   artifactKind,
@@ -31,7 +31,7 @@ import { Push, type PushSend } from "./push.ts";
 import { Hermes, type WebhookSend } from "./hermes.ts";
 import { HermesCli, type HermesRunner, hermesRunner } from "./hermes-cli.ts";
 import { Bots } from "./bots.ts";
-import { ThreadClock, type WidgetData, widgetData } from "./widget.ts";
+import { hermesActionShown, ThreadClock, type WidgetData, widgetData } from "./widget.ts";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { readFile } from "node:fs/promises";
@@ -97,7 +97,7 @@ import {
 import { type GithubAccount, githubAccount, type LoginResult } from "./github-account.ts";
 import { listOpenIssues, MAX_ISSUES, openIssueWith } from "./issues.ts";
 import { goalContext, goalMessage, goalVerdict } from "./goal.ts";
-import { nextFix, remarksMessage } from "./pr-watch.ts";
+import { actedOn, nextFix, remarksMessage } from "./pr-watch.ts";
 import { mergePlan, noteTool } from "./plan-steps.ts";
 import { defaultParent, findClones, usualRoots } from "./local-clones.ts";
 import {
@@ -236,6 +236,9 @@ const NO_WORDS_RESULT = "Tour fini sans réponse écrite.";
 const REPORT_LIMIT = 30_000;
 /** Largest file of a bot's library shown as text, in bytes. */
 const BOT_TEXT_MAX = 512_000;
+
+/** Said of a request that names a locked project. */
+const LOCKED_PROJECT = "Ce projet est verrouillé : saisis le code pour l'ouvrir.";
 
 const watch = (client: Client, threadId: string): void => {
   (client.openThreadIds ??= new Set()).add(threadId);
@@ -619,6 +622,13 @@ const nextTurn = () => new Promise<void>((resolve) => setImmediate(resolve));
 
 /** How many of the user's last actions are known by their id, for one sent again. */
 const MAX_SENDS_KEPT = 5000;
+/**
+ * The id of the user's message a screen sent with `sendId`, per device as `sends` is: found
+ * again after a restart. What follows `user:` names its checkpoint's git ref (`checkpointRef`),
+ * so it holds no `:`: a device's id and a `sendId` are letters, digits, `_` and `-`.
+ */
+const sentItemId = (client: Client, sendId: string) =>
+  `user:sent-${client.deviceId ?? "owner"}-${sendId}`;
 
 export class Hub {
   private readonly store: Store;
@@ -645,6 +655,11 @@ export class Hub {
   private readonly steps = new Set<Promise<unknown>>();
   /** Identifies the running turn, so a turn's plan and text stay separate from the next. */
   private readonly turnIds = new Map<string, string>();
+  /**
+   * The latest turn of each thread, kept once it ended: what its agent still sends about a
+   * call of it (it may go on after its turn's end) reaches that call's card, and no older one.
+   */
+  private readonly lastTurnIds = new Map<string, string>();
   /** Threads whose running turn the user started with their own message. */
   private readonly userTurns = new Set<string>();
   /**
@@ -1084,6 +1099,7 @@ export class Hub {
       requireThread: (id) => this.requireThread(id),
       pendingRequests: () => this.pendingRequests(),
       createThread: (input) => this.createThread(input),
+      dropHalfOpened: (id) => this.dropHalfOpened(id),
       startTeam: (input) => this.startTeam(input),
       send: (...args) => this.send(...args),
       queueMessage: (...args) => this.queueMessage(...args),
@@ -1104,6 +1120,8 @@ export class Hub {
       botTool: (threadId, tool, input) => this.bots.tool(threadId, tool, input),
     });
     store.recoverAfterRestart();
+    // The missions between bots those turns were: their cards stop saying they run.
+    this.bots.recover();
     // The turns the stop cut short are errors now, said by no broadcast: seen as at work, the
     // next change of their thread would tell the phone of an error at each restart.
     this.push.know(store.listThreads());
@@ -1273,7 +1291,7 @@ export class Hub {
     const send = client.send.bind(client);
     client.send = (message) => {
       const shown = this.shown(message);
-      if (shown) send(shown);
+      if (shown && !this.heldBack(client, shown)) send(shown);
     };
     this.clients.add(client);
     this.quotas.onClientConnect();
@@ -1314,6 +1332,15 @@ export class Hub {
       ...(bots.length ? { bots } : {}),
       epoch: this.epoch,
     };
+  }
+
+  /**
+   * Whether the images filed under this name may be served: a thread known by exactly this id,
+   * of an open project. Another spelling (`ABC…` for `abc…`) names no thread, though a file
+   * system that ignores case (macOS, Windows) would find its folder.
+   */
+  imagesShown(threadId: string): boolean {
+    return !!this.store.getThread(threadId) && !this.lockedThread(threadId);
   }
 
   /** Whether the thread is of a locked project: its images are not sent either. */
@@ -1361,6 +1388,12 @@ export class Hub {
         const projectId = message.started?.projectId ?? this.skillRuns.projectIdOf(message.runId);
         return projectId && locked(projectId) ? null : message;
       }
+      case "hermes": {
+        // Its last actions name their project and, often, a thread's title.
+        const projects = this.store.listProjects();
+        const log = message.hermes.log.filter((a) => hermesActionShown(a, projects, locked));
+        return { ...message, hermes: { ...message.hermes, log } };
+      }
       default:
         // Whatever names a thread: its timeline, its review, its files, its pull request.
         return "threadId" in message && typeof message.threadId === "string"
@@ -1381,7 +1414,7 @@ export class Hub {
     if (message.type === "ping" || message.type === "thread.leave") return false;
     if (message.type === "thread.open") return this.lockedThread(message.threadId);
     const lockedError = () => {
-      throw new Error("Ce projet est verrouillé : saisis le code pour l'ouvrir.");
+      throw new Error(LOCKED_PROJECT);
     };
     if (message.type === "mcp.add") {
       if (message.server.projectIds?.some((p) => this.locks.isLocked(p))) lockedError();
@@ -1419,6 +1452,12 @@ export class Hub {
       if (current?.projectIds?.some((p) => this.locks.isLocked(p))) lockedError();
       return false;
     }
+    if (this.projectsNamed(message).some((p) => this.locks.isLocked(p))) lockedError();
+    return false;
+  }
+
+  /** The projects a message names at its top level: by id, by thread or by skill run. */
+  private projectsNamed(message: ClientMessage): (string | undefined)[] {
     const projects: (string | undefined)[] = [];
     if ("projectId" in message && typeof message.projectId === "string") {
       projects.push(message.projectId);
@@ -1429,8 +1468,46 @@ export class Hub {
     if ("runId" in message && typeof message.runId === "string") {
       projects.push(this.skillRuns.projectIdOf(message.runId));
     }
-    if (projects.some((p) => this.locks.isLocked(p))) lockedError();
-    return false;
+    if (message.type === "mcp.tools") {
+      const server = this.catalog.mcpServerInfos().find((s) => s.id === message.id);
+      projects.push(...(server?.projectIds ?? []));
+    }
+    return projects;
+  }
+
+  /**
+   * The projects each window's requests still being answered name, by request id. An answer
+   * that leaves after one of them was locked is held back: asked just before the lock, it
+   * would carry the project's rules, files or pull request to a screen that may no longer
+   * see them (the request then fails with the lock's words, see `handle`).
+   */
+  private readonly answering = new WeakMap<Client, Map<string, (string | undefined)[]>>();
+
+  private heldBack(client: Client, message: ServerMessage): boolean {
+    if (!("requestId" in message) || typeof message.requestId !== "string") return false;
+    const named = this.answering.get(client)?.get(message.requestId);
+    return !!named?.some((p) => this.locks.isLocked(p));
+  }
+
+  /** Notes what a request names while it is answered; undefined when it names no project. */
+  private answeringFor(
+    client: Client,
+    message: ClientMessage,
+  ): { locked(): boolean; done(): void } | undefined {
+    if (message.type.startsWith("lock.") || !("requestId" in message)) return undefined;
+    const requestId = message.requestId;
+    if (typeof requestId !== "string") return undefined;
+    const named = this.projectsNamed(message).filter((p): p is string => !!p);
+    if (!named.length) return undefined;
+    let open = this.answering.get(client);
+    if (!open) this.answering.set(client, (open = new Map()));
+    open.set(requestId, named);
+    return {
+      locked: () => named.some((p) => this.locks.isLocked(p)),
+      done: () => {
+        if (open.get(requestId) === named) open.delete(requestId);
+      },
+    };
   }
 
   /** Every window gets the whole state again, as /lock now lets it out. */
@@ -1478,15 +1555,34 @@ export class Hub {
     }
   }
 
+  /**
+   * A message or a « Reprendre » taken before the server started again (or past what `sends`
+   * keeps), sent again by a screen that never heard it got there: its message, named by the
+   * send's id, is in the thread already.
+   */
+  private doneBefore(client: Client, message: ClientMessage): boolean {
+    if (message.type !== "thread.send" && message.type !== "thread.resume") return false;
+    if (!message.sendId) return false;
+    return !!this.store.getItem(message.threadId, sentItemId(client, message.sendId));
+  }
+
   /** Does what a screen asks. A write the database refuses is said in the user's words. */
   async handle(client: Client, message: ClientMessage): Promise<void> {
+    const answering = this.answeringFor(client, message);
     try {
       await this.dispatch(client, message);
     } catch (error) {
       const refused = storageTrouble(error);
-      if (!refused || !this.storageFailed(error)) throw error;
+      const said = !!refused && this.storageFailed(error);
+      // Locked meanwhile: the failure says nothing of the project either.
+      if (answering?.locked()) throw new Error(LOCKED_PROJECT, { cause: error });
+      if (!said) throw error;
       throw new Error(`${refused} : rien n'a été enregistré.`, { cause: error });
+    } finally {
+      answering?.done();
     }
+    // Its answer was held back: the request ends, and says why.
+    if (answering?.locked()) throw new Error(LOCKED_PROJECT);
   }
 
   private async dispatch(client: Client, message: ClientMessage): Promise<void> {
@@ -1497,6 +1593,7 @@ export class Hub {
     const sent = this.sendKey(client, message);
     if (sent && this.alreadySent(sent.actor, sent.key)) return;
     if (sent) this.rememberSend(sent.actor, sent.key);
+    if (sent && this.doneBefore(client, message)) return;
     try {
       await this.runMessage(client, message);
     } catch (error) {
@@ -1725,7 +1822,12 @@ export class Hub {
         return;
       }
       case "thread.send":
-        this.sendByUser(message.threadId, message.text, message.attachments);
+        this.sendByUser(
+          message.threadId,
+          message.text,
+          message.attachments,
+          message.sendId && sentItemId(client, message.sendId),
+        );
         return;
       case "thread.queue":
         this.queueMessage(message.threadId, message.text);
@@ -1762,7 +1864,7 @@ export class Hub {
         await this.cancel(message.threadId);
         return;
       case "thread.resume":
-        this.resume(message.threadId);
+        this.resume(message.threadId, message.sendId && sentItemId(client, message.sendId));
         return;
       case "thread.quotaWait":
         await this.waitInsteadOfFallback(message.threadId);
@@ -3184,10 +3286,10 @@ export class Hub {
     this.broadcast({ type: "thread", thread });
     // A team's merge thread starts with no message: its branch is filled first.
     if ((input.text || input.attachments?.length) && !input.held) {
-      if (input.openedBy)
-        this.coordinators.sendFromCoordinator(thread.id, input.text, input.byTeam);
-      else {
-        try {
+      try {
+        if (input.openedBy)
+          this.coordinators.sendFromCoordinator(thread.id, input.text, input.byTeam);
+        else
           this.send(
             thread.id,
             input.text,
@@ -3197,16 +3299,65 @@ export class Hub {
             input.auto,
             input.attachments,
           );
-        } catch (error) {
-          // An image that is no longer there: no empty conversation is left behind for it.
-          if (!(error instanceof AttachmentRefused)) throw error;
-          this.store.deleteThread(thread.id);
-          this.broadcast({ type: "threadRemoved", threadId: thread.id });
-          throw error;
-        }
+      } catch (error) {
+        // A first message refused (an image no longer there, the storage down, an update
+        // being installed): no conversation is left that never got it. A coordinator trying
+        // again would find it « already open » and its brief would never go.
+        this.dropUnstarted(thread.id);
+        throw error;
       }
     }
     return thread.id;
+  }
+
+  /**
+   * Removes a thread just made whose first message did not go, with what that message left.
+   * False when the storage refused the removal too: the thread stays as it is.
+   */
+  private dropUnstarted(threadId: string): boolean {
+    if (this.turns.has(threadId)) return false;
+    try {
+      this.store.transaction(() => {
+        while (this.store.deleteSomeItems(threadId, DELETE_BATCH));
+        this.store.deleteThread(threadId);
+      });
+    } catch (error) {
+      console.error("Fil sans premier message :", error);
+      return false;
+    }
+    this.dropHeld(threadId);
+    this.dropLog(threadId);
+    this.takenPrHeads.delete(threadId);
+    this.attachments.forget(threadId);
+    this.broadcast({ type: "threadRemoved", threadId });
+    return true;
+  }
+
+  /**
+   * For a coordinator trying again: removes the thread it opened for that subject when its
+   * brief never went (no message, never started, not waiting in line), so the retry opens
+   * it whole instead of answering « already open ». True when it was removed; throws when
+   * it is such a thread and the storage still refuses to remove it.
+   */
+  private dropHalfOpened(threadId: string): boolean {
+    const thread = this.store.getThread(threadId);
+    if (
+      !thread?.openedBy ||
+      thread.team ||
+      thread.held ||
+      thread.queue?.length ||
+      thread.status !== "idle" ||
+      this.turns.has(threadId) ||
+      this.busy.has(threadId) ||
+      this.heldIn(threadId) ||
+      this.store.lastItem(threadId) ||
+      this.store.getSessionId(threadId) !== null ||
+      (thread.workspace && existsSync(thread.workspace.path))
+    )
+      return false;
+    if (!this.dropUnstarted(threadId))
+      throw new StorageRefused(this.storageDown ?? "Base de données");
+    return true;
   }
 
   /** Starts a team on the task; returns its lead's thread. */
@@ -3545,22 +3696,32 @@ export class Hub {
    * waits for a place when the server runs as many turns as it may.
    */
   /** A message the user wrote, sent to the thread as theirs. */
-  private sendByUser(threadId: string, text: string, attachments?: readonly string[]): void {
+  private sendByUser(
+    threadId: string,
+    text: string,
+    attachments?: readonly string[],
+    /** The message's id when a screen named the action, see `doneBefore`. */
+    sentId?: string,
+  ): void {
     // Written to by hand, a thread waiting in line starts now, its brief first.
     const held = this.store.getThread(threadId)?.held;
     this.bots.userSpoke(threadId);
+    const lead = this.leadContext(threadId);
+    const coordinator = lead ?? this.coordinators.coordinatorContext(threadId);
     this.send(
       threadId,
       held ? `${held}\n\n${text}` : text,
-      this.leadContext(threadId) ??
-        this.coordinators.coordinatorContext(threadId) ??
-        this.bots.context(threadId),
+      coordinator ?? this.bots.context(threadId),
       undefined,
       undefined,
       undefined,
       attachments,
+      undefined,
+      sentId,
     );
-    // Only once it is sent: a refusal keeps the brief where it was.
+    // Only once it is sent: a refusal keeps the brief where it was, and the coordinator's
+    // budgets as they were.
+    if (!lead && coordinator) this.coordinators.userReached(threadId);
     if (held) this.updateThread(threadId, { held: null });
   }
 
@@ -3570,11 +3731,11 @@ export class Hub {
    * model as it is now: the user may have picked another one meanwhile. What waits goes
    * first; else the agent is asked to go on.
    */
-  resume(threadId: string): void {
+  resume(threadId: string, sentId?: string): void {
     const thread = this.requireLiveThread(threadId);
     if (this.turns.has(threadId)) throw new Error("L'agent travaille encore sur ce fil.");
     if (thread.queue?.length && this.sendNextQueued(threadId)) return;
-    this.sendByUser(threadId, RESUME_TEXT);
+    this.sendByUser(threadId, RESUME_TEXT, undefined, sentId);
   }
 
   /**
@@ -3692,13 +3853,10 @@ export class Hub {
 
   private sendHermesNow(threadId: string, text: string): void {
     const held = this.store.getThread(threadId)?.held;
-    this.send(
-      threadId,
-      held ? `${held}\n\n${text}` : text,
-      this.leadContext(threadId) ?? this.coordinators.coordinatorContext(threadId),
-      undefined,
-      "hermes",
-    );
+    const lead = this.leadContext(threadId);
+    const coordinator = lead ?? this.coordinators.coordinatorContext(threadId);
+    this.send(threadId, held ? `${held}\n\n${text}` : text, coordinator, undefined, "hermes");
+    if (!lead && coordinator) this.coordinators.userReached(threadId);
     if (held) this.updateThread(threadId, { held: null });
   }
 
@@ -3762,7 +3920,13 @@ export class Hub {
     }
     const { error: _error, ...kept } = watch;
     this.updateThread(threadId, {
-      prWatch: { ...kept, tries: watch.tries + 1, handled: fix.key, last: fix.kind },
+      prWatch: {
+        ...kept,
+        tries: watch.tries + 1,
+        handled: fix.key,
+        done: actedOn(watch, fix.key),
+        last: fix.kind,
+      },
     });
   }
 
@@ -3935,7 +4099,9 @@ export class Hub {
     if (!thread || !first || thread.archived || this.turns.has(threadId)) return false;
     if (afterError && first.from !== "coordinator") return false;
     // What a coordinator left in a row is one message, as it always was.
-    const run = first.from === "coordinator" ? queue.findIndex((m) => !m.from) : 1;
+    // The run ends at the first message that is not the coordinator's: the user's, the
+    // user's own sent through Hermes, a bot's each go as what they are.
+    const run = first.from === "coordinator" ? queue.findIndex((m) => m.from !== "coordinator") : 1;
     const taken = queue.slice(0, run < 0 ? queue.length : run);
     try {
       this.sendQueued(threadId, { ...first, text: taken.map((m) => m.text).join("\n\n") });
@@ -3959,6 +4125,8 @@ export class Hub {
     attachments?: readonly string[],
     /** The bot that wrote it, for `from: "bot"`. */
     fromBot?: string,
+    /** The message's id when a screen named the action, see `doneBefore`. */
+    sentId?: string,
   ): void {
     const thread = this.requireLiveThread(threadId);
     if (this.turns.has(threadId)) throw new Error("L'agent travaille encore sur ce fil.");
@@ -3974,7 +4142,7 @@ export class Hub {
     const images = attachments?.length ? this.attachments.bind(threadId, attachments) : [];
     // A step back left over from a failure must never replay over the turns that follow.
     if (this.pendingRestores()[threadId]) this.setPendingRestore(threadId, undefined);
-    const itemId = `user:${randomUUID()}`;
+    const itemId = sentId ?? `user:${randomUUID()}`;
     this.putItem(threadId, {
       id: itemId,
       kind: "user",
@@ -3994,7 +4162,9 @@ export class Hub {
     this.quotaRetryAt.delete(threadId);
     // This turn's own end is the one that counts from here.
     this.unsettled.delete(threadId);
-    this.turnIds.set(threadId, randomUUID());
+    const turnId = randomUUID();
+    this.turnIds.set(threadId, turnId);
+    this.lastTurnIds.set(threadId, turnId);
     // The user's own words, here or on Discord: never a wake, a team's or a goal's next turn.
     if (!byTeam && !auto && (!from || from === "hermes")) this.userTurns.add(threadId);
     else this.userTurns.delete(threadId);
@@ -5312,7 +5482,11 @@ export class Hub {
     // A team goes to the archive whole, and comes back whole: never its lead alone.
     const members = this.teamMembers(threadId);
     const order = archived ? [...members, threadId] : [threadId, ...members.reverse()];
-    for (const id of order) await this.setOneArchived(id, archived);
+    await this.wholeTeam(
+      order,
+      archived ? "Attends que l'équipe soit rangée." : "Attends que l'équipe revienne.",
+      (id) => this.setOneArchived(id, archived),
+    );
   }
 
   /** Whether the thread runs a team or a review still at work, or is one of its threads. */
@@ -5414,7 +5588,39 @@ export class Hub {
           : "Arrête d'abord l'agent de ce fil.",
       );
     this.refuseGroupAtWork(threadId);
-    for (const id of [...members, threadId]) await this.deleteOneThread(id);
+    await this.wholeTeam(
+      [...members, threadId],
+      "Attends la fin de la suppression de l'équipe.",
+      (id) => this.deleteOneThread(id),
+    );
+  }
+
+  /**
+   * Does `each` to a team's threads one after the other, all of them held from the start: a
+   * message that reaches one meanwhile is refused, and starts no turn that would stop the
+   * others and leave the team half done. A thread alone is left to `each`.
+   */
+  private async wholeTeam(
+    ids: string[],
+    reason: string,
+    each: (id: string) => Promise<void>,
+  ): Promise<void> {
+    if (ids.length > 1) {
+      if (ids.some((id) => this.turns.has(id)))
+        throw new Error("Arrête d'abord les agents de cette équipe.");
+      const held = ids.find((id) => this.busy.has(id));
+      if (held) throw new Error(this.busy.get(held));
+      for (const id of ids) this.busy.set(id, reason);
+    }
+    try {
+      for (const id of ids) {
+        // Its own step holds it from here.
+        if (this.busy.get(id) === reason) this.busy.delete(id);
+        await each(id);
+      }
+    } finally {
+      for (const id of ids) if (this.busy.get(id) === reason) this.busy.delete(id);
+    }
   }
 
   /**
@@ -5455,6 +5661,7 @@ export class Hub {
         this.setPendingRestore(threadId, undefined);
         this.dropLog(threadId);
         this.threadGrants.delete(threadId);
+        this.lastTurnIds.delete(threadId);
         this.greenTold.delete(threadId);
         this.quotaThreads.delete(threadId);
         this.quotaRetryAt.delete(threadId);
@@ -5462,8 +5669,10 @@ export class Hub {
         this.forgetWait(threadId);
         this.attachments.forget(threadId);
         await this.published.forget(threadId);
-        this.store.deleteThread(threadId);
+        const released = this.store.deleteThread(threadId);
         this.broadcast({ type: "threadRemoved", threadId });
+        // A coordinator's threads go on, with no one to report to until the next one.
+        for (const thread of released) this.broadcast({ type: "thread", thread });
       } finally {
         this.deletingThreads.delete(threadId);
       }
@@ -5700,7 +5909,8 @@ export class Hub {
     tried: FavoriteRef[],
   ): Promise<void> {
     await this.putOn(threadId, to);
-    if (this.closed) return;
+    // Noted even when the server stops meanwhile (it waits for this step): the note is all
+    // that remembers the thread's own model, and the next start brings it back to it.
     this.setThreadQuota(threadId, {
       state: "relief",
       from: own,
@@ -5709,6 +5919,7 @@ export class Hub {
       ...(back ? { back } : {}),
       ...(tried.length ? { tried } : {}),
     });
+    if (this.closed) return;
     this.send(threadId, RESUME_TEXT, undefined, undefined, undefined, true);
   }
 
@@ -5796,6 +6007,9 @@ export class Hub {
       const thread = this.store.getThread(threadId);
       const quota = thread?.quota;
       if (!thread || !quota || thread.archived) {
+        // Archived on its fallback, it keeps the note of its own model: taken out of the
+        // archive, it goes back to it as any other.
+        if (thread?.archived && quota?.state === "relief") continue;
         if (thread?.quota) this.setThreadQuota(threadId, null);
         else this.quotaThreads.delete(threadId);
         continue;
@@ -5810,7 +6024,10 @@ export class Hub {
       const due = at !== undefined ? at + RESET_MARGIN_MS : this.quotaRetryAt.get(threadId);
       if (due !== undefined && now < due) continue;
       if (now - quota.since > GIVE_UP_AFTER_MS) {
-        this.setThreadQuota(threadId, null);
+        // Waiting, it is on its own model already; on a fallback, it goes back to it, or
+        // nothing would remember that model any more.
+        if (quota.state === "wait") this.setThreadQuota(threadId, null);
+        else this.runQuotaStep(threadId, () => this.putBack(threadId, own));
         continue;
       }
       // The figures may say it is not back yet, and when it will be. The thread is held
@@ -5876,6 +6093,11 @@ export class Hub {
     if (!this.isDiscussions(thread.projectId)) {
       throw new Error("Seule une discussion hors projet se déplace dans un projet.");
     }
+    // A project has one coordinator, which leads its own threads only; a team goes whole.
+    if (thread.kind === "coordinator") throw new Error("Un coordinateur reste dans son projet.");
+    if (thread.team || thread.parentId) throw new Error("Une équipe reste dans son projet.");
+    // Its coordinator gives it its brief when a place frees: it leaves that coordinator.
+    if (thread.held) throw new Error("Ce fil attend son tour : déplace-le une fois lancé.");
     const from = this.store.getProject(thread.projectId);
     // Asked again after each wait: the project can be removed or locked meanwhile.
     const checkTarget = () => {
@@ -6100,7 +6322,7 @@ export class Hub {
     // which is then kept to be written later. A turn never waits on a lost answer.
     this.putItem(threadId, { ...item, outcome: optionId }, true);
     this.broadcastRequests();
-    if (![...this.pendingPermissions.values()].some((p) => p.threadId === threadId)) {
+    if (this.askedInTurn(threadId)) {
       this.wrote(() => this.updateThread(threadId, { status: "running" }));
     }
     const answer =
@@ -6136,10 +6358,22 @@ export class Hub {
       true,
     );
     this.broadcastRequests();
-    if (![...this.pendingPermissions.values()].some((p) => p.threadId === threadId)) {
+    if (this.askedInTurn(threadId)) {
       this.wrote(() => this.updateThread(threadId, { status: "running" }));
     }
     asked.answer({ action: "accept", content });
+  }
+
+  /**
+   * An answer given, the thread is at work again: only when a turn of it is in flight and
+   * nothing else waits on the user. A request an agent made between two turns (a task of its
+   * own) changes nothing of the thread's state: no turn would ever end the one it was given.
+   */
+  private askedInTurn(threadId: string): boolean {
+    return (
+      this.turns.has(threadId) &&
+      ![...this.pendingPermissions.values()].some((p) => p.threadId === threadId)
+    );
   }
 
   /** Lists the agent's models before its first thread, from the project's folder if given. */
@@ -7155,7 +7389,7 @@ export class Hub {
         return;
       }
       case "plan": {
-        const id = `plan:${this.turnIds.get(threadId) ?? "late"}`;
+        const id = `plan:${this.cardTurn(threadId)}`;
         const before = this.itemOf(threadId, id);
         const now = Date.now();
         const entries = mergePlan(
@@ -7468,10 +7702,15 @@ export class Hub {
     this.sendToViewers(threadId, this.opening(threadId));
   }
 
+  /** The turn whose cards what the agent sends now belongs to: the running one, else its last. */
+  private cardTurn(threadId: string): string {
+    return this.turnIds.get(threadId) ?? this.lastTurnIds.get(threadId) ?? "late";
+  }
+
   private upsertTool(threadId: string, update: acp.ToolCall | acp.ToolCallUpdate): void {
     // Agents may number their tool calls from scratch on every turn or session, so the turn
     // is part of the item's id: a later call never replaces an earlier turn's card.
-    const id = `tool:${this.turnIds.get(threadId) ?? "late"}:${update.toolCallId}`;
+    const id = `tool:${this.cardTurn(threadId)}:${update.toolCallId}`;
     const existing = this.itemOf(threadId, id) as ToolItem | undefined;
     const content = update.content ? toolContent(update.content) : undefined;
     const questions = toolQuestions(update.rawInput) ?? existing?.questions;
@@ -7482,7 +7721,7 @@ export class Hub {
     const title = update.title ? plainLabel(update.title) : undefined;
     // A new call joins the step of the agent's plan it is on.
     if (!existing && title) {
-      const planId = `plan:${this.turnIds.get(threadId) ?? "late"}`;
+      const planId = `plan:${this.cardTurn(threadId)}`;
       const plan = this.itemOf(threadId, planId);
       const entries = plan?.kind === "plan" ? noteTool(plan.entries, title) : undefined;
       if (plan?.kind === "plan" && entries) this.putItem(threadId, { ...plan, entries }, true);
@@ -7551,8 +7790,14 @@ export class Hub {
     // Only offer « Autoriser pour ce fil » for a single non-read-only action so a chained
     // command (`npm test && rm -rf dist`) cannot silently grant multiple programs at once.
     // Approving a plan is never granted once for the whole thread: each plan is read.
+    // An agent whose own option already carries the id of « Autoriser pour ce fil » does not
+    // get it: pressing that option of its (a refusal, maybe) must answer the agent, never grant.
     const grant =
-      allow && keys?.length === 1 && !readOnlyDenied && request.toolCall.kind !== "switch_mode"
+      allow &&
+      keys?.length === 1 &&
+      !readOnlyDenied &&
+      request.toolCall.kind !== "switch_mode" &&
+      !request.options.some((o) => o.optionId === THREAD_GRANT_OPTION)
         ? { key: keys[0]!, optionId: allow.optionId }
         : undefined;
     const id = `permission:${randomUUID()}`;
@@ -7585,8 +7830,11 @@ export class Hub {
       true,
     );
     // Asked from the agent's connection, which keeps an error to itself: a refused write
-    // must not leave the question unasked.
-    this.wrote(() => this.updateThread(threadId, { status: "waiting" }));
+    // must not leave the question unasked. Between two turns, it is asked all the same, but
+    // the thread is not said to wait: no turn would end that.
+    if (this.turns.has(threadId)) {
+      this.wrote(() => this.updateThread(threadId, { status: "waiting" }));
+    }
     // Waiting for the user takes no place: the next turn in line may start.
     this.admit();
     return new Promise((resolve) => {
@@ -7713,7 +7961,7 @@ export class Hub {
     // The question is the tool call's own card when the agent names it, else a card of its own.
     const call =
       typeof asked.toolCallId === "string"
-        ? `tool:${this.turnIds.get(threadId) ?? "late"}:${asked.toolCallId}`
+        ? `tool:${this.cardTurn(threadId)}:${asked.toolCallId}`
         : undefined;
     const existing = call ? (this.itemOf(threadId, call) as ToolItem | undefined) : undefined;
     const id = existing?.kind === "tool" && call ? call : `tool:ask:${randomUUID()}`;
@@ -7732,7 +7980,9 @@ export class Hub {
       },
       true,
     );
-    this.wrote(() => this.updateThread(threadId, { status: "waiting" }));
+    if (this.turns.has(threadId)) {
+      this.wrote(() => this.updateThread(threadId, { status: "waiting" }));
+    }
     // Waiting for the user takes no place: the next turn in line may start.
     this.admit();
     this.noticeWaiting(threadId);

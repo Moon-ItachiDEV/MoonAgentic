@@ -84,6 +84,27 @@ describe("supervisor", () => {
     expect(lines.join("\n")).not.toContain("split999999");
   });
 
+  it("writes a line too long to hold by its start only: no half of a secret cut in two", () => {
+    const secret = "S3cr3tVal-abcdefghijklmnopqrstuvwxyz0123";
+    // One line of 70 kB, given in reads of which the first ends in the middle of the secret.
+    const head = `${"x".repeat(65_536 - 30)} password=`;
+    const line = `${head}${secret} ${"y".repeat(4_000)}`;
+    for (let kept = 4; kept <= secret.length - 4; kept += 4) {
+      const lines: string[] = [];
+      const buf = createLineBuffer((l) => lines.push(redact(l)));
+      const cut = head.length + kept;
+      buf.push(Buffer.from(line.slice(0, cut)));
+      buf.push(Buffer.from(`${line.slice(cut)}\nla ligne suivante\n`));
+      buf.flush();
+      expect(lines.join("\n"), `cut after ${kept}`).not.toContain(secret.slice(kept));
+      expect(lines.join("\n"), `cut after ${kept}`).not.toContain(secret.slice(0, kept));
+      // Its start is kept, said cut, and what follows it is written as it comes.
+      expect(lines).toHaveLength(2);
+      expect(lines[0]!.startsWith("xxxx")).toBe(true);
+      expect(lines[1]).toBe("la ligne suivante");
+    }
+  });
+
   it("detects service managers where stdout/stderr must be redacted", () => {
     const piped = () => ["9:99999"];
     expect(shouldRedactOutput({}, piped)).toBe(false);

@@ -70,6 +70,37 @@ export async function listOpenIssues(
   });
 }
 
+/** Pages of open issues read for a duplicate before GitHub's search is asked instead. */
+const MAX_PAGES = 10;
+
+/**
+ * The open issue of that title (case, accents, punctuation aside), however many are open:
+ * every page of the list, pull requests included as GitHub counts them, then its search past
+ * `MAX_PAGES` pages.
+ */
+async function openIssueTitled(account: Rest, repo: string, title: string) {
+  const key = issueKey(title);
+  for (let page = 1; page <= MAX_PAGES; page += 1) {
+    const list = await account.rest(
+      "GET",
+      `/repos/${repo}/issues?state=open&per_page=${MAX_ISSUES}&sort=created&direction=desc&page=${page}`,
+    );
+    const raw = Array.isArray(list) ? list : [];
+    const same = raw.flatMap((r) => issueOf(r) ?? []).find((i) => issueKey(i.title) === key);
+    if (same) return same;
+    // The last page: every open one was read.
+    if (raw.length < MAX_ISSUES) return undefined;
+  }
+  const words = key.split(" ").filter(Boolean).join(" ");
+  const q = encodeURIComponent(`repo:${repo} is:issue is:open in:title ${words}`);
+  const found = record(
+    await account.rest("GET", `/search/issues?q=${q}&per_page=${MAX_ISSUES}`),
+  )?.items;
+  return (Array.isArray(found) ? found : [])
+    .flatMap((r) => issueOf(r) ?? [])
+    .find((i) => issueKey(i.title) === key);
+}
+
 /**
  * Opens an issue, unless one already open has the same title: then that one comes back, so a
  * task that runs every day does not open the same issue every day.
@@ -79,8 +110,7 @@ export async function openIssueWith(
   repo: string,
   input: { title: string; body?: string; labels?: string[] },
 ): Promise<{ issue: IssueInfo; opened: boolean }> {
-  const key = issueKey(input.title);
-  const same = (await listOpenIssues(account, repo)).find((i) => issueKey(i.title) === key);
+  const same = await openIssueTitled(account, repo, input.title);
   if (same) return { issue: same, opened: false };
   const created = issueOf(
     await account.rest("POST", `/repos/${repo}/issues`, {

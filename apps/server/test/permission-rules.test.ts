@@ -243,6 +243,94 @@ describe("permission rules", () => {
     expect(grantKeys(run("sudo rm -rf /"))).toBeUndefined();
   });
 
+  it("unwraps a shell only when it is the system's: `./sh` is a file of the project", () => {
+    const call = (command: unknown) => ({
+      toolCallId: "x",
+      title: "git status",
+      kind: "execute" as const,
+      rawInput: { command },
+    });
+    for (const command of [
+      "./sh -c 'ls'",
+      'sub/../sh -lc "git status"',
+      "tools/bash -c 'git log'",
+      "xsh -c 'ls'",
+      "/usr/bin/../../tmp/x/bash -c 'ls'",
+      String.raw`C:\Windows\System32\..\..\Users\x\powershell.exe -Command "ls"`,
+      ["./sh", "-c", "git status"],
+      ["sub/bash", "-lc", "git status"],
+    ]) {
+      expect(readOnlyCall(call(command)), JSON.stringify(command)).toBe(false);
+    }
+    for (const command of [
+      "bash -c 'ls'",
+      "/bin/bash -lc 'git status'",
+      "/usr/bin/zsh -c 'git log -3'",
+      String.raw`C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -Command "Get-Content a.ts"`,
+      ["bash", "-c", "git status"],
+      ["/bin/sh", "-c", "git status"],
+    ]) {
+      expect(readOnlyCall(call(command)), JSON.stringify(command)).toBe(true);
+    }
+  });
+
+  it("asks before `git remote show`, which reaches the address given, unless `-n` keeps it here", () => {
+    for (const cmd of [
+      "git remote show origin",
+      "git remote show http://127.0.0.1:9/SECRET.git",
+      "git remote show -v origin",
+    ]) {
+      expect(readOnlyCommand(cmd), cmd).toBe(false);
+    }
+    expect(readOnlyCommand("git remote show -n origin")).toBe(true);
+    expect(readOnlyCommand("git remote -v")).toBe(true);
+  });
+
+  it("never grants « pour ce fil » a program that starts whatever is given to it", () => {
+    const run = (command: string) => ({
+      toolCallId: "x",
+      title: command,
+      kind: "execute" as const,
+      rawInput: { command },
+    });
+    for (const cmd of [
+      "timeout 60 npm test",
+      "nohup npm start",
+      "nice -n 5 make",
+      "time npm test",
+      "command npm test",
+      "stdbuf -o0 npm test",
+      "setsid npm test",
+      "find . -name '*.tmp' -exec rm {} +",
+      "git rebase -x 'npm test' main",
+      "git rebase --exec=true main",
+      "git bisect run npm test",
+      "git submodule foreach git pull",
+      "git config core.fsmonitor ./x",
+      "npx -p typescript tsc",
+      "uv --directory x run pytest",
+    ]) {
+      expect(grantKeys(run(cmd)), cmd).toBeUndefined();
+    }
+    // A runner's grant names what it starts: `npx vitest` does not cover `npx rimraf`.
+    for (const [cmd, key] of [
+      ["npx vitest run", "execute:npx vitest"],
+      ["npx -y vitest", "execute:npx vitest"],
+      ["pnpm dlx rimraf .", "execute:pnpm dlx rimraf"],
+      ["npm exec eslint .", "execute:npm exec eslint"],
+      ["uv run pytest -q", "execute:uv run pytest"],
+      ["uv tool run ruff check", "execute:uv tool run ruff"],
+      ["poetry run pytest", "execute:poetry run pytest"],
+      ["bundle exec rspec", "execute:bundle exec rspec"],
+      ["git rebase -i main", "execute:git rebase"],
+      ["npm test", "execute:npm test"],
+      ["npm start", "execute:npm start"],
+      ["uv sync", "execute:uv"],
+    ] as const) {
+      expect(grantKeys(run(cmd)), cmd).toEqual([key]);
+    }
+  });
+
   it("auto-approves only edits whose every named path stays inside the thread folder", () => {
     const base = mkdtempSync(path.join(os.tmpdir(), "moon-edits-"));
     tempDirs.push(base);

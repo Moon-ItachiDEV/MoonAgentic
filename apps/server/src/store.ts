@@ -943,12 +943,17 @@ export class Store {
       `UPDATE threads SET extra = NULLIF(json_remove(extra, '$.quietSince', '$.inLine'), '{}') WHERE CASE WHEN json_valid(extra) THEN json_extract(extra, '$.quietSince') IS NOT NULL OR json_extract(extra, '$.inLine') IS NOT NULL END`,
     );
     const pending = this.sql(
-      `SELECT thread_id, data FROM items WHERE CASE WHEN json_valid(data) THEN json_extract(data, '$.kind') = 'permission' END`,
+      `SELECT thread_id, data FROM items WHERE CASE WHEN json_valid(data) THEN json_extract(data, '$.kind') = 'permission' OR (json_extract(data, '$.kind') = 'tool' AND json_extract(data, '$.form') = 'open') END`,
     ).all() as { thread_id: string; data: string }[];
     for (const row of pending) {
       const item = this.readItem(row.data);
       if (item?.kind === "permission" && item.outcome === null) {
         this.putItem(row.thread_id, { ...item, outcome: "cancelled" });
+      }
+      // A question the stop left unanswered is no longer asked: shown open, the screen would
+      // look for it on a decision card that nothing holds any more.
+      if (item?.kind === "tool" && item.form === "open") {
+        this.putItem(row.thread_id, { ...item, form: "cancelled", status: "failed" });
       }
     }
   }
@@ -1221,11 +1226,46 @@ export class Store {
   }
 
   /** Puts the thread in another project: it then works in that project's folder. */
+  /**
+   * Takes the thread into another project. It leaves the coordinator that opened it, in the
+   * same write: a coordinator only ever leads threads of its own project.
+   */
   moveThread(id: string, projectId: string): Thread {
-    this.sql(`UPDATE threads SET project_id = ? WHERE id = ?`).run(projectId, id);
-    const moved = this.getThread(id);
-    if (!moved) throw new Error(`Unknown thread ${id}`);
-    return moved;
+    return this.transaction(() => {
+      const current = this.getThread(id);
+      if (!current) throw new Error(`Unknown thread ${id}`);
+      const { openedBy: _by, taskKey: _key, ...kept } = current;
+      this.sql(`UPDATE threads SET project_id = ?, extra = ? WHERE id = ?`).run(
+        projectId,
+        extraOf(kept),
+        id,
+      );
+      return this.getThread(id)!;
+    });
+  }
+
+  /**
+   * Gives `coordinatorId`, new in its project, the threads a coordinator of that project opened
+   * and that have none any more: its conversation was deleted. Returns them.
+   */
+  adoptOpened(coordinatorId: string): Thread[] {
+    return this.transaction(() => {
+      const coordinator = this.getThread(coordinatorId);
+      if (coordinator?.kind !== "coordinator")
+        throw new Error(`Unknown coordinator ${coordinatorId}`);
+      const threads = this.listThreads();
+      const ids = new Set(threads.map((t) => t.id));
+      const reparent = this.sql(`UPDATE threads SET extra = ? WHERE id = ?`);
+      const adopted: string[] = [];
+      for (const t of threads) {
+        if (t.projectId !== coordinator.projectId || t.id === coordinatorId) continue;
+        // Only a coordinator gives a thread its subject (`task_key`).
+        if (!t.taskKey || (t.openedBy && ids.has(t.openedBy))) continue;
+        reparent.run(extraOf({ ...t, openedBy: coordinatorId }), t.id);
+        adopted.push(t.id);
+      }
+      return adopted.map((id) => this.getThread(id)!);
+    });
   }
 
   getSessionId(threadId: string): string | null {
@@ -1586,9 +1626,28 @@ export class Store {
   }
 
   /** Deletes the thread and its timeline, and gives the room they took back to the disk. */
-  deleteThread(id: string): void {
-    this.sql(`DELETE FROM threads WHERE id = ?`).run(id);
+  /**
+   * Deletes the thread's row. A coordinator's threads lose their opener in the same write, so
+   * none names a thread that is gone; the project's next coordinator takes them back
+   * (`adoptOpened`). Returns the threads that changed.
+   */
+  deleteThread(id: string): Thread[] {
+    const released = this.transaction(() => {
+      const changed: string[] = [];
+      if (this.getThread(id)?.kind === "coordinator") {
+        const write = this.sql(`UPDATE threads SET extra = ? WHERE id = ?`);
+        for (const t of this.listThreads()) {
+          if (t.openedBy !== id) continue;
+          const { openedBy: _by, ...kept } = t;
+          write.run(extraOf(kept), t.id);
+          changed.push(t.id);
+        }
+      }
+      this.sql(`DELETE FROM threads WHERE id = ?`).run(id);
+      return changed;
+    });
     this.shrink();
+    return released.map((thread) => this.getThread(thread)!);
   }
 
   /** Deletes up to `limit` of the thread's messages, the latest first; true while some remain. */

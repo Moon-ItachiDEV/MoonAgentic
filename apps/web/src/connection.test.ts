@@ -1,3 +1,4 @@
+import { MAX_MESSAGE_CHARS } from "@moonagentic/protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { HIDDEN_FRAME_MS } from "./frame.ts";
 import {
@@ -662,6 +663,35 @@ describe("Connection", () => {
     expect(conn.getState().status).toBe("closed");
     await vi.advanceTimersByTimeAsync(5_000);
     await rejected;
+  });
+
+  it("keeps a text too long for the server from leaving, so the composer still holds it", async () => {
+    const { conn, socket } = await setupConnection();
+    socket.open();
+    const tooLong = "Message trop long : 200 000 caractères au plus.";
+    // The server reads no more than this in a message: one character more is refused here.
+    expect(
+      conn.send({ type: "thread.send", threadId: "t", text: "x".repeat(MAX_MESSAGE_CHARS + 1) }),
+    ).toBe(false);
+    expect(conn.getState().notice).toBe(tooLong);
+    expect(socket.sent.filter((f) => f.includes('"thread.send"'))).toEqual([]);
+    // A request says it too, rather than « no connection ».
+    await expect(
+      conn.ask({
+        type: "thread.queue",
+        requestId: "q",
+        threadId: "t",
+        text: "x".repeat(MAX_MESSAGE_CHARS + 1),
+      }),
+    ).rejects.toThrow(tooLong);
+    expect(socket.sent.filter((f) => f.includes('"thread.queue"'))).toEqual([]);
+    // At the limit, it goes.
+    conn.dismissNotice();
+    expect(
+      conn.send({ type: "thread.send", threadId: "t", text: "x".repeat(MAX_MESSAGE_CHARS) }),
+    ).toBe(true);
+    expect(socket.sent.filter((f) => f.includes('"thread.send"'))).toHaveLength(1);
+    expect(conn.getState().notice).toBeNull();
   });
 
   it("rejects immediately without leaving a timer when the socket is not open", async () => {

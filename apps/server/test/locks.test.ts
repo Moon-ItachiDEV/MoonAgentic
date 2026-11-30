@@ -2,9 +2,11 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import type { AddressInfo } from "node:net";
 import type { ServerMessage } from "@moonagentic/protocol";
 import { afterEach, describe, expect, it } from "vitest";
 import { Agents } from "../src/agents.ts";
+import { ATTACHMENTS_PATH, createHttpServer } from "../src/http.ts";
 import { type Client, Hub } from "../src/hub.ts";
 import {
   COMPUTER_ACTOR,
@@ -628,6 +630,109 @@ describe("a locked project on the wire", () => {
       pin: "123456",
     });
     expect(locked()).toEqual([]);
+  });
+
+  it("holds back what a request asked just before the lock would tell of the project", async () => {
+    const { dir, hub, client, secret } = setup();
+    writeFileSync(path.join(dir, "secret", "AGENTS.md"), "# règles SECRET-7f3a\n");
+    writeFileSync(path.join(dir, "secret", "SECRET-7f3a-plan.txt"), "x\n");
+    await hub.handle(client, { type: "lock.setPin", requestId: "pin", pin: "123456" });
+    const phone = new TestClient("phone");
+    hub.connect(phone);
+    // The phone asks; before the server has read the folder, the computer locks the project.
+    const asked = [
+      hub.handle(phone, { type: "project.setup", requestId: "s", projectId: secret }),
+      hub.handle(phone, {
+        type: "files.search",
+        requestId: "f",
+        projectId: secret,
+        query: "plan",
+        limit: 20,
+      }),
+    ];
+    await hub.handle(client, { type: "lock.project", requestId: "lock", projectId: secret });
+    const lockedAt = phone.messages.findLastIndex((m) => m.type === "snapshot");
+    const outcomes = await Promise.allSettled(asked);
+    const after = phone.messages.slice(lockedAt + 1);
+    expect(after.map((m) => m.type)).toEqual([]);
+    expect(JSON.stringify(after)).not.toContain("SECRET-7f3a");
+    // Each request ends, with the lock's words and nothing of the project.
+    expect(outcomes.map((o) => o.status === "rejected" && (o.reason as Error).message)).toEqual([
+      "Ce projet est verrouillé : saisis le code pour l'ouvrir.",
+      "Ce projet est verrouillé : saisis le code pour l'ouvrir.",
+    ]);
+    // Opened again, the same questions are answered.
+    await hub.handle(client, {
+      type: "lock.unlock",
+      requestId: "u",
+      projectId: secret,
+      pin: "123456",
+    });
+    await hub.handle(phone, { type: "project.setup", requestId: "s2", projectId: secret });
+    expect(phone.last("projectSetup").requestId).toBe("s2");
+  });
+
+  it("serves a thread's images only by the thread's exact id: another spelling names no thread", async () => {
+    const { dir, hub, client, secret, thread } = setup();
+    const hidden = thread(secret, "plan secret");
+    await hub.whenIdle(hidden);
+    const server = createHttpServer({ hub, token: "jeton" });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    cleanups.unshift(async () => {
+      server.closeAllConnections();
+      await new Promise((resolve) => server.close(resolve));
+    });
+    const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const png = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+      "base64",
+    );
+    const image = hub.attachments.add(png, "secret.png");
+    await hub.handle(client, {
+      type: "thread.send",
+      threadId: hidden,
+      text: "image",
+      attachments: [image.id],
+    });
+    await hub.whenIdle(hidden);
+    const get = async (threadId: string) => {
+      const reply = await fetch(`${origin}${ATTACHMENTS_PATH}/${threadId}/${image.id}`, {
+        headers: { authorization: "Bearer jeton" },
+      });
+      await reply.arrayBuffer();
+      return reply.status;
+    };
+    // macOS and Windows find a folder by its name in any case; here a link of the other
+    // spelling stands for that.
+    const upper = hidden.toUpperCase();
+    expect(upper).not.toBe(hidden);
+    const folder = path.join(dir, "attachments");
+    if (!existsSync(path.join(folder, upper))) {
+      symlinkSync(path.join(folder, hidden), path.join(folder, upper));
+    }
+    expect(await get(hidden)).toBe(200);
+    expect(await get(upper)).toBe(404);
+    await hub.handle(client, { type: "lock.setPin", requestId: "pin", pin: "123456" });
+    await hub.handle(client, { type: "lock.project", requestId: "lock", projectId: secret });
+    expect(await get(hidden)).toBe(404);
+    expect(await get(upper)).toBe(404);
+  });
+
+  it("leaves Hermes's actions in a locked project out of its status, as it is renamed", async () => {
+    const { hub, client, secret } = setup();
+    await hub.handle(client, { type: "lock.setPin", requestId: "pin", pin: "123456" });
+    await hub.handle(client, { type: "lock.project", requestId: "lock", projectId: secret });
+    const status = hub.hermes.status();
+    const log = [
+      { what: "Message au fil · Offre", project: "secret", projectId: secret, at: 2 },
+      { what: "Message au fil · Prix", project: "nom d'avant", at: 1 },
+      { what: "Message au coordinateur", project: "open", at: 0 },
+    ];
+    const shown = (hub as unknown as { shown: (m: ServerMessage) => ServerMessage | null }).shown({
+      type: "hermes",
+      hermes: { ...status, log },
+    });
+    expect(shown?.type === "hermes" && shown.hermes.log).toEqual([log[2]]);
   });
 
   it("allows unrelated projects and discussionsProject() inside a git-versioned home directory", async () => {

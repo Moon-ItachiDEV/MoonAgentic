@@ -13,6 +13,7 @@ import {
   MAX_IMAGE_BYTES,
   type RemoteAccess,
   type ServerMessage,
+  tooLongText,
 } from "@moonagentic/protocol";
 import { type WebSocket, WebSocketServer } from "ws";
 import { AttachmentRefused } from "./attachments.ts";
@@ -585,8 +586,7 @@ function tooLong(
     if (issue.code !== "too_big" || issue.origin !== "string" || issue.path.at(-1) !== "text") {
       continue;
     }
-    const most = Number(issue.maximum).toLocaleString("fr-FR").replace(/\s/g, " ");
-    return `Message trop long : ${most} caractères au plus.`;
+    return tooLongText(Number(issue.maximum));
   }
   return undefined;
 }
@@ -1296,9 +1296,9 @@ export function createHttpServer(options: {
       }
       if (parts.length === 2 && req.method === "GET") {
         // A locked project's images stay on this computer, like the rest of its threads.
-        const found = hub.lockedThread(parts[0]!)
-          ? undefined
-          : hub.attachments.find(parts[0]!, parts[1]!);
+        const found = hub.imagesShown(parts[0]!)
+          ? hub.attachments.find(parts[0]!, parts[1]!)
+          : undefined;
         if (!found) {
           res.writeHead(404, { "cache-control": "no-store" }).end();
           return;
@@ -1617,6 +1617,9 @@ export function createHttpServer(options: {
         ws.on("error", () => ws.terminate());
         let ordered = Promise.resolve();
         ws.on("message", (data) => {
+          // Shut out (device revoked, token renewed), it is closing: `ws` still hands over what
+          // arrives until the other side answers the close, up to 30 s, and none of it is done.
+          if (!sockets.has(ws)) return;
           const decoded = decode(data.toString());
           if ("error" in decoded) {
             client.send(decoded.error);
