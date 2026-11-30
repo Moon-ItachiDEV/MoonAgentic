@@ -1361,51 +1361,56 @@ describe("bots in the app", () => {
     }
   });
 
-  it("stops a bot at work to delete it, and tells the bot that waited on it", async () => {
-    const app = await botsApp();
-    try {
-      await app.hub.handle(app.client, { type: "bots.open", requestId: "r1" });
-      const [hermes] = app.hub.bots.list();
-      await app.hub.handle(app.client, {
-        type: "bot.create",
-        requestId: "r2",
-        name: "Nova",
-        shape: "etoile4",
-        color: "bleu",
-      });
-      const nova = app.hub.bots.list().find((b) => b.name === "Nova")!;
-      await app.hub.bots.ready(nova.threadId);
-      // Hermes gives it a mission: its turn asks before acting, and waits for the answer.
-      await app.hub.handle(app.client, {
-        type: "thread.send",
-        threadId: hermes!.threadId,
-        text: '/outil send_to_bot {"bot":"Nova","message":"Range mes dossiers."}',
-      });
-      const asks = () =>
-        app.store.listItems(nova.threadId).some((i) => i.kind === "permission" && !i.outcome);
-      await expect.poll(asks, { timeout: 20_000 }).toBe(true);
-      expect(app.store.getThread(nova.threadId)?.status).not.toBe("idle");
-      await app.hub.handle(app.client, { type: "bot.delete", requestId: "r3", botId: nova.id });
-      expect(app.seen).toContainEqual({ type: "done", requestId: "r3" });
-      expect(app.hub.bots.get(nova.id)).toBeUndefined();
-      expect(app.store.getThread(nova.threadId)).toBeUndefined();
-      expect(app.cli.calls).toContainEqual(["profile", "delete", "nova", "--yes"]);
-      expect(app.cli.profiles.has("nova")).toBe(false);
-      // The mission did not end: its card says so, and Hermes is told.
-      const told = app.store.listItems(hermes!.threadId);
-      expect(told.find((i) => i.kind === "delegated")).toMatchObject({
-        botId: nova.id,
-        state: "failed",
-      });
-      expect(told.findLast((i) => i.kind === "user")).toMatchObject({
-        from: "bot",
-        fromBot: nova.id,
-        text: expect.stringContaining("Nova n'a pas pu finir"),
-      });
-    } finally {
-      await app.asyncCleanup();
-    }
-  });
+  // Two agents to start, and one to stop: as long as the mission below may take on Windows.
+  it(
+    "stops a bot at work to delete it, and tells the bot that waited on it",
+    { timeout: 60_000 },
+    async () => {
+      const app = await botsApp();
+      try {
+        await app.hub.handle(app.client, { type: "bots.open", requestId: "r1" });
+        const [hermes] = app.hub.bots.list();
+        await app.hub.handle(app.client, {
+          type: "bot.create",
+          requestId: "r2",
+          name: "Nova",
+          shape: "etoile4",
+          color: "bleu",
+        });
+        const nova = app.hub.bots.list().find((b) => b.name === "Nova")!;
+        await app.hub.bots.ready(nova.threadId);
+        // Hermes gives it a mission: its turn asks before acting, and waits for the answer.
+        await app.hub.handle(app.client, {
+          type: "thread.send",
+          threadId: hermes!.threadId,
+          text: '/outil send_to_bot {"bot":"Nova","message":"Range mes dossiers."}',
+        });
+        const asks = () =>
+          app.store.listItems(nova.threadId).some((i) => i.kind === "permission" && !i.outcome);
+        await expect.poll(asks, { timeout: 20_000 }).toBe(true);
+        expect(app.store.getThread(nova.threadId)?.status).not.toBe("idle");
+        await app.hub.handle(app.client, { type: "bot.delete", requestId: "r3", botId: nova.id });
+        expect(app.seen).toContainEqual({ type: "done", requestId: "r3" });
+        expect(app.hub.bots.get(nova.id)).toBeUndefined();
+        expect(app.store.getThread(nova.threadId)).toBeUndefined();
+        expect(app.cli.calls).toContainEqual(["profile", "delete", "nova", "--yes"]);
+        expect(app.cli.profiles.has("nova")).toBe(false);
+        // The mission did not end: its card says so, and Hermes is told.
+        const told = app.store.listItems(hermes!.threadId);
+        expect(told.find((i) => i.kind === "delegated")).toMatchObject({
+          botId: nova.id,
+          state: "failed",
+        });
+        expect(told.findLast((i) => i.kind === "user")).toMatchObject({
+          from: "bot",
+          fromBot: nova.id,
+          text: expect.stringContaining("Nova n'a pas pu finir"),
+        });
+      } finally {
+        await app.asyncCleanup();
+      }
+    },
+  );
 
   it(
     "lets Hermes make a bot and give it a mission whose answer comes back",
