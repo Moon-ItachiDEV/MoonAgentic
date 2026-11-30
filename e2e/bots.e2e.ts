@@ -182,6 +182,9 @@ describe("Bots", () => {
     await shown(page).locator(".bzwho", { hasText: "Nova" }).waitFor();
     await page.getByText("Nova est créé").waitFor();
     await expect.poll(() => entry.locator(".cnt").textContent()).toBe("2");
+    // Its Hermes profile is made behind its conversation, « se prépare sur le PC » meanwhile:
+    // slower than the page on a Windows runner.
+    await shown(page).locator(".bzsetup").waitFor({ state: "detached" });
     expect(existsSync(path.join(hermesHome, "profiles", "nova"))).toBe(true);
 
     // It answers, and what it asks to do waits above its field.
