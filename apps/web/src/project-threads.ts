@@ -130,8 +130,8 @@ export const coordinatorOf = (threads: Thread[], projectId: string): Thread | un
 
 /** The threads lists show: every one but the coordinators, which live on their project's page. */
 export const listedThreads = (threads: Thread[]): Thread[] =>
-  threads.some((t) => t.kind === "coordinator")
-    ? threads.filter((t) => t.kind !== "coordinator")
+  threads.some((t) => t.kind === "coordinator" || t.bot)
+    ? threads.filter((t) => t.kind !== "coordinator" && !t.bot)
     : threads;
 
 /** Pinned projects first, each group in the order the server keeps. */

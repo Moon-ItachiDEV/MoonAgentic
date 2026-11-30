@@ -7,6 +7,7 @@ import { createInterface } from "node:readline";
 import {
   BRIDGE_BOOTSTRAP_ENV,
   BRIDGE_MODE_ENV,
+  BRIDGE_MODES,
   BRIDGE_URL_ENV,
   type BridgeMode,
   COORDINATOR_PATH,
@@ -18,10 +19,7 @@ const bootstrap = process.env[BRIDGE_BOOTSTRAP_ENV];
 const rawMode = process.env[BRIDGE_MODE_ENV];
 delete process.env[BRIDGE_BOOTSTRAP_ENV];
 delete process.env[BRIDGE_MODE_ENV];
-const mode: BridgeMode =
-  rawMode === "thread" || rawMode === "readonly" || rawMode === "discussion"
-    ? rawMode
-    : "coordinator";
+const mode: BridgeMode = BRIDGE_MODES.find((m) => m === rawMode) ?? "coordinator";
 const tools = toolsForBridgeMode(mode);
 
 /** The token of this bridge alone, asked for once with what it was started with. */

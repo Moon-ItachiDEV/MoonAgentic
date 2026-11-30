@@ -33,6 +33,7 @@ import {
   BRIDGE_BOOTSTRAP_ENV,
   BRIDGE_MODE_ENV,
   BRIDGE_URL_ENV,
+  BOT_TOOL_NAMES,
   type BridgeMode,
   COORDINATOR_TOOLS,
   MAX_ARTIFACT_TEXT,
@@ -119,7 +120,14 @@ const WRITES = new Set([
   "open_pull_request",
   "open_issue",
   "update_plan",
+  "create_bot",
+  "send_to_bot",
+  "create_routine",
+  "update_routine",
+  "delete_routine",
 ]);
+
+const BOT_MODES = new Set<BridgeMode>(["bot", "bot-moon", "bot-main"]);
 
 type PlanStatus = PlanEntry["status"];
 /** The words of a plan's step, at most. */
@@ -253,6 +261,10 @@ export interface CoordinatorHost extends Pick<
     replace: boolean,
     signal?: AbortSignal,
   ): Promise<boolean>;
+  /** The tools of a bot's conversation, or undefined for any other thread; see `Bots`. */
+  botMode(threadId: string): "bot" | "bot-moon" | "bot-main" | undefined;
+  /** One of a bot's tools (routines, other bots, making bots), for its conversation. */
+  botTool(threadId: string, tool: string, input: Record<string, unknown>): Promise<unknown>;
   /** Publishes an artifact for the thread at work, a card in its timeline; see `publish_artifact`. */
   publishArtifact(
     threadId: string,
@@ -454,7 +466,7 @@ export class Coordinators {
   coordinatorServer(thread: Thread): McpServerRecord[] {
     if (!this.url) return [];
     this.dropCoordinatorAccess(thread.id);
-    const mode = bridgeModeOf(thread, this.host.outsideProjects(thread.projectId));
+    const mode = this.modeOf(thread);
     const bootstrap = randomBytes(32).toString("base64url");
     this.bootstraps.set(bootstrap, { projectId: thread.projectId, threadId: thread.id, mode });
     return [
@@ -479,6 +491,14 @@ export class Coordinators {
         },
       },
     ];
+  }
+
+  /** What a thread's bridge serves: a bot's tools, a coordinator's, a thread's or less. */
+  private modeOf(thread: Thread): BridgeMode {
+    return (
+      this.host.botMode(thread.id) ??
+      bridgeModeOf(thread, this.host.outsideProjects(thread.projectId))
+    );
   }
 
   /** The bridge's first call: what it was started with, once, for the token of its project. */
@@ -722,10 +742,19 @@ export class Coordinators {
     const scope = this.tokens.get(token);
     const caller = scope && this.store.getThread(scope.threadId);
     if (!scope || !caller || caller.projectId !== scope.projectId) throw new CoordinatorRefused();
-    const mode = bridgeModeOf(caller, this.host.outsideProjects(caller.projectId));
+    const mode = this.modeOf(caller);
     if (mode !== scope.mode) throw new CoordinatorRefused();
     const allowed = toolsForBridgeMode(mode);
     if (!allowed.some((t) => t.name === tool)) {
+      if (BOT_MODES.has(mode)) {
+        throw new Error(
+          tool === "create_bot"
+            ? "Seul Hermes crée des bots."
+            : BOT_TOOL_NAMES.has(tool) || tool === "publish_artifact"
+              ? `L'outil « ${tool} » demande l'accès MoonAgentic : l'utilisateur l'ouvre dans les réglages du bot.`
+              : `Outil inconnu : ${tool}`,
+        );
+      }
       const coordinators = COORDINATOR_TOOLS.some((t) => t.name === tool);
       if (coordinators || THREAD_TOOLS.some((t) => t.name === tool)) {
         throw new Error(
@@ -809,6 +838,8 @@ export class Coordinators {
       if (!thread) throw new Error("Ce fil n'existe pas dans ce projet.");
       return thread;
     };
+    // A bot's tools are its own: its routines, the other bots, and making bots for Hermes.
+    if (BOT_TOOL_NAMES.has(tool)) return this.host.botTool(caller.id, tool, input);
     switch (tool) {
       case "publish_artifact": {
         const content = input.content;

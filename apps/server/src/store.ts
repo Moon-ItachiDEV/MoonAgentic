@@ -81,6 +81,7 @@ type ThreadExtra = Pick<
   | "team"
   | "prReview"
   | "plan"
+  | "bot"
 >;
 
 /** Why a turn found at work on start is over: the server stopped under it. */
@@ -120,6 +121,7 @@ const extraOf = (thread: ThreadExtra): string | null => {
     ...(thread.team ? { team: thread.team } : {}),
     ...(thread.prReview ? { prReview: thread.prReview } : {}),
     ...(thread.plan?.entries.length ? { plan: thread.plan } : {}),
+    ...(thread.bot ? { bot: thread.bot } : {}),
   };
   return Object.keys(extra).length ? JSON.stringify(extra) : null;
 };
@@ -1411,7 +1413,7 @@ export class Store {
    * Projects in `hidden` (locked ones) are excluded before `LIMIT` so they neither leak nor
    * push visible hits out of the result set.
    */
-  searchItems(query: string, limit = 30, hidden: string[] = []): SearchHit[] {
+  searchItems(query: string, limit = 30, hidden: string[] = [], threadId?: string): SearchHit[] {
     const folded = fold(query);
     // Shorter than 3 chars, the index names nothing and every message would be read.
     const match = trigramMatch(folded);
@@ -1421,9 +1423,21 @@ export class Store {
     // Every character is taken literally, `*`, `?` and `[` included: the trigram index
     // narrows candidates in descending order, and `instr` verifies the exact substring.
     const rows = (
-      hidden.length
+      threadId !== undefined
         ? this.sql(
             `SELECT i.thread_id, i.id, i.data
+               FROM search_fts
+               JOIN search_docs d ON d.n = search_fts.rowid
+               JOIN items i ON i.thread_id = d.thread_id AND i.id = d.item_id
+              WHERE search_fts MATCH ?
+                AND instr(search_fts.text, ?) > 0
+                AND d.thread_id = ?
+              ORDER BY search_fts.rowid DESC
+              LIMIT ?`,
+          ).all(match, folded, threadId, limit)
+        : hidden.length
+          ? this.sql(
+              `SELECT i.thread_id, i.id, i.data
                FROM search_fts
                JOIN search_docs d ON d.n = search_fts.rowid
                JOIN threads t ON t.id = d.thread_id
@@ -1433,9 +1447,9 @@ export class Store {
                 AND t.project_id NOT IN (${hidden.map(() => "?").join(", ")})
               ORDER BY search_fts.rowid DESC
               LIMIT ?`,
-          ).all(match, folded, ...hidden, limit)
-        : this.sql(
-            `SELECT i.thread_id, i.id, i.data FROM (
+            ).all(match, folded, ...hidden, limit)
+          : this.sql(
+              `SELECT i.thread_id, i.id, i.data FROM (
                SELECT rowid AS n FROM search_fts
                 WHERE search_fts MATCH ? AND instr(text, ?) > 0
                 ORDER BY rowid DESC LIMIT ?
@@ -1443,7 +1457,7 @@ export class Store {
              JOIN search_docs d ON d.n = hit.n
              JOIN items i ON i.thread_id = d.thread_id AND i.id = d.item_id
              ORDER BY hit.n DESC`,
-          ).all(match, folded, limit)
+            ).all(match, folded, limit)
     ) as { thread_id: string; id: string; data: string }[];
     return rows.flatMap((row): SearchHit[] => {
       const item = this.readItem(row.data);

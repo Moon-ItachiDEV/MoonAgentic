@@ -1,0 +1,905 @@
+// A bot's conversation: what the user and the bot said, the other bots' messages, the cards of
+// its missions and routines, and its field, which takes text, voice, photos and files.
+import type { Bot, Item, SearchHit, Thread } from "@moonagentic/protocol";
+import {
+  type CSSProperties,
+  memo,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { ArtifactCard } from "../components/ArtifactCard.tsx";
+import { Markdown } from "../components/Markdown.tsx";
+import { MessageImages } from "../components/MessageImages.tsx";
+import { connection, newId } from "../connection.ts";
+import { type Dictation, dictationSupported, joinDictation, startDictation } from "../dictation.ts";
+import { pastedImages } from "../images.ts";
+import { useLiveText } from "../live-text.ts";
+import { useImageDrafts } from "../use-image-drafts.ts";
+import { useThreadTimeline } from "../use-store.ts";
+import { I } from "../v2/I.tsx";
+import { BotMascot } from "./BotMascot.tsx";
+import { filesLine, onCompose, sendFileToBot, type SentFile, takeCompose } from "./data.ts";
+import { botById, type BotsEnv, threadOf } from "./env.ts";
+import { Bzi, SentIcon } from "./icons.tsx";
+import { calm } from "./motion.ts";
+import { type ChatEntry, chatEntries, firstLine, fold, openedFrom, queuedOf } from "./model.ts";
+import { tintOf } from "./shapes.ts";
+import { failed, notify } from "./toast.ts";
+import { type BotView, chatFrom } from "./view.ts";
+
+type ChatView = Extract<BotView, { v: "chat" }>;
+
+export function BotChat(props: { env: BotsEnv; view: ChatView; current: boolean }) {
+  const { env, view, current } = props;
+  const bot = botById(env, view.botId);
+  const thread = threadOf(env, bot);
+  const gone = env.ready && (!bot || !thread);
+  useEffect(() => {
+    if (current && gone) env.go({ v: "home" });
+  }, [current, gone]);
+  if (!bot || !thread) return null;
+  return (
+    <ChatBody key={bot.id} env={env} view={view} current={current} bot={bot} thread={thread} />
+  );
+}
+
+/** A file being sent to the bot's folder, then named in the message. */
+interface FileDraft {
+  key: string;
+  name: string;
+  sent?: SentFile;
+  stop: AbortController;
+}
+
+const isImage = (file: File) => file.type.startsWith("image/") && file.type !== "image/svg+xml";
+
+function ChatBody(props: {
+  env: BotsEnv;
+  view: ChatView;
+  current: boolean;
+  bot: Bot;
+  thread: Thread;
+}) {
+  const { env, view, current, bot, thread } = props;
+  const { items, held } = useThreadTimeline(thread.id);
+  const entries = useMemo(() => chatEntries(items ?? []), [items]);
+  const queue = queuedOf(thread);
+  const running = thread.status === "running";
+  const tint = tintOf(bot.color) as CSSProperties;
+
+  // Shown: the server sends its timeline, and its answers are read.
+  useEffect(() => {
+    connection.send({ type: "thread.open", threadId: thread.id });
+    return () => void connection.send({ type: "thread.leave", threadId: thread.id });
+  }, [thread.id]);
+
+  /* ---------- Scroll: at the end, unless the user went up ---------- */
+  const scroller = useRef<HTMLDivElement>(null);
+  const pinned = useRef(true);
+  const onScroll = () => {
+    const s = scroller.current;
+    if (s) pinned.current = s.scrollHeight - s.scrollTop - s.clientHeight < 90;
+  };
+  useLayoutEffect(() => {
+    const s = scroller.current;
+    if (s && pinned.current) s.scrollTop = s.scrollHeight;
+  }, [entries, queue.length, running, thread.status]);
+  // The field's height leaves room under the last message.
+  const dock = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const d = dock.current;
+    const s = scroller.current;
+    if (!d || !s || typeof ResizeObserver === "undefined") return;
+    const fit = () => {
+      s.style.setProperty("--bzdock", `${Math.round(d.offsetHeight)}px`);
+      if (pinned.current) s.scrollTop = s.scrollHeight;
+    };
+    fit();
+    const watch = new ResizeObserver(fit);
+    // Its room under the field changes too, with the phone's keyboard.
+    watch.observe(d, { box: "border-box" });
+    return () => watch.disconnect();
+  }, []);
+
+  /* ---------- What came before: a page at a time, as the user goes up ---------- */
+  const first = held?.first;
+  const earlier = items ? (held?.earlier ?? 0) : 0;
+  const asking = useRef(false);
+  const anchor = useRef<{ el: Element; top: number }>(undefined);
+  const loadEarlier = (reach?: string) => {
+    if (asking.current || first === undefined || !earlier) return;
+    asking.current = true;
+    const el = scroller.current?.querySelector("[data-item]");
+    anchor.current = el ? { el, top: el.getBoundingClientRect().top } : undefined;
+    connection
+      .ask({
+        type: "thread.page",
+        requestId: newId(),
+        threadId: thread.id,
+        before: first,
+        ...(reach ? { reach } : {}),
+      })
+      .catch(failed)
+      .finally(() => {
+        asking.current = false;
+      });
+  };
+  const loader = useRef(loadEarlier);
+  useLayoutEffect(() => {
+    loader.current = loadEarlier;
+  });
+  useLayoutEffect(() => {
+    const was = anchor.current;
+    const s = scroller.current;
+    anchor.current = undefined;
+    if (was && s && was.el.isConnected) {
+      s.scrollTop += was.el.getBoundingClientRect().top - was.top;
+    }
+  }, [first]);
+  const more = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!earlier || !more.current || typeof IntersectionObserver === "undefined") return;
+    const near = new IntersectionObserver(
+      (seen) => {
+        if (seen.some((e) => e.isIntersecting)) loader.current();
+      },
+      { root: scroller.current, rootMargin: "400px 0px 0px 0px" },
+    );
+    near.observe(more.current);
+    return () => near.disconnect();
+  }, [earlier > 0, first]);
+
+  /* ---------- Messages of other bots: the latest one opens by itself ---------- */
+  const opened = openedFrom(entries);
+  const [flipped, setFlipped] = useState<ReadonlySet<string>>(new Set());
+  const isOpen = (key: string) => (key === opened) !== flipped.has(key);
+  const flip = (key: string) => {
+    const next = new Set(flipped);
+    if (!next.delete(key)) next.add(key);
+    setFlipped(next);
+  };
+
+  /* ---------- Search in this conversation ---------- */
+  const [find, setFind] = useState<string | null>(null);
+  const [hits, setHits] = useState<SearchHit[] | null>(null);
+  const [hitsShown, setHitsShown] = useState(true);
+  const [hit, setHit] = useState<string>();
+  const [seek, setSeek] = useState<string>();
+  const findField = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (find === null) return setHits(null);
+    const q = find.trim();
+    setHitsShown(true);
+    if (q.length < 2) return setHits(null);
+    let alive = true;
+    const timer = setTimeout(() => {
+      connection.ask({ type: "search", requestId: newId(), query: q, threadId: thread.id }).then(
+        (reply) => alive && setHits(reply.hits),
+        (error: unknown) => {
+          if (!alive) return;
+          setHits([]);
+          failed(error);
+        },
+      );
+    }, 220);
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+    };
+  }, [find, thread.id]);
+  const show = (itemId: string): boolean => {
+    const s = scroller.current;
+    const id = CSS.escape(itemId);
+    const el = s?.querySelector<HTMLElement>(`[data-item="${id}"], [data-also~="${id}"]`);
+    if (!el) return false;
+    pinned.current = false;
+    el.scrollIntoView({ block: "center", behavior: calm() ? "auto" : "smooth" });
+    setHit(el.dataset.item);
+    return true;
+  };
+  const jump = (itemId: string) => {
+    setHitsShown(false);
+    if (show(itemId)) return;
+    if (earlier) {
+      setSeek(itemId);
+      loadEarlier(itemId);
+    }
+  };
+  useLayoutEffect(() => {
+    if (seek && show(seek)) setSeek(undefined);
+  }, [entries]);
+  useEffect(() => {
+    if (!hit) return;
+    const timer = setTimeout(() => setHit(undefined), 1800);
+    return () => clearTimeout(timer);
+  }, [hit]);
+
+  /* ---------- The field ---------- */
+  const [value, setValue] = useState("");
+  const area = useRef<HTMLTextAreaElement>(null);
+  const [tall, setTall] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const images = useImageDrafts();
+  const [files, setFiles] = useState<FileDraft[]>([]);
+  const filesNow = useRef(files);
+  filesNow.current = files;
+  useEffect(() => () => filesNow.current.forEach((f) => f.stop.abort()), []);
+  const [add, setAdd] = useState(false);
+  const pick = {
+    media: useRef<HTMLInputElement>(null),
+    photo: useRef<HTMLInputElement>(null),
+    file: useRef<HTMLInputElement>(null),
+  };
+  useLayoutEffect(() => {
+    const ta = area.current;
+    if (!ta) return;
+    ta.style.height = "32px";
+    const h = Math.min(ta.scrollHeight, 150);
+    ta.style.height = `${h}px`;
+    setTall(h > 34);
+  }, [value]);
+
+  // A page asked for the field filled (« Crée une routine : »), or the search.
+  useEffect(() => {
+    if (!current) return;
+    const take = () => {
+      const wish = takeCompose(bot.id);
+      if (!wish) return;
+      if (wish.search) {
+        setFind("");
+        setTimeout(() => findField.current?.focus({ preventScroll: true }), 60);
+      }
+      if (wish.text !== undefined) {
+        const text = wish.text;
+        setValue(text);
+        setTimeout(() => {
+          const ta = area.current;
+          if (!ta) return;
+          ta.focus({ preventScroll: true });
+          ta.setSelectionRange(text.length, text.length);
+        }, 380);
+      }
+    };
+    take();
+    return onCompose(take);
+  }, [current, bot.id]);
+
+  const take = (list: File[]) => {
+    const pictures = list.filter(isImage);
+    if (pictures.length) images.add(pictures);
+    for (const file of list.filter((f) => !isImage(f))) {
+      const key = newId();
+      const stop = new AbortController();
+      setFiles((now) => [...now, { key, name: file.name || "fichier", stop }]);
+      sendFileToBot(bot.id, file, stop.signal).then(
+        (sent) => setFiles((now) => now.map((f) => (f.key === key ? { ...f, sent } : f))),
+        (error: unknown) => {
+          if (stop.signal.aborted) return;
+          setFiles((now) => now.filter((f) => f.key !== key));
+          failed(error);
+        },
+      );
+    }
+  };
+  const dropFile = (key: string) => {
+    setFiles((now) => {
+      now.find((f) => f.key === key)?.stop.abort();
+      return now.filter((f) => f.key !== key);
+    });
+  };
+  const uploading = files.some((f) => !f.sent);
+
+  const send = (typed: string = value): boolean => {
+    const words = typed.trim();
+    if (images.sending || uploading) {
+      notify("Attends la fin de l'envoi des fichiers.");
+      return false;
+    }
+    const text = [words, filesLine(files.flatMap((f) => (f.sent ? [f.sent.path] : [])))]
+      .filter(Boolean)
+      .join("\n\n");
+    const pictures = images.ready;
+    if (!text && !pictures.length) return false;
+    if (running) {
+      if (pictures.length) {
+        notify("Les photos partent à la fin de sa réponse : envoie-les dans un instant.");
+        return false;
+      }
+      connection
+        .ask({ type: "thread.queue", requestId: newId(), threadId: thread.id, text })
+        .catch(failed);
+    } else {
+      const sent = connection.send({
+        type: "thread.send",
+        threadId: thread.id,
+        text,
+        ...(pictures.length ? { attachments: pictures.map((p) => p.id) } : {}),
+      });
+      if (!sent) return false;
+      if (pictures.length) images.sent();
+    }
+    setValue("");
+    setFiles([]);
+    pinned.current = true;
+    return true;
+  };
+  const sendNow = useRef(send);
+  useLayoutEffect(() => {
+    sendNow.current = send;
+  });
+
+  /* ---------- Voice: into the field, or said then sent ---------- */
+  const [rec, setRec] = useState<{ levels: number[]; heard: string } | null>(null);
+  const dictation = useRef<Dictation>(undefined);
+  const sendAfter = useRef(false);
+  const typedBefore = useRef("");
+  useEffect(() => () => dictation.current?.cancel(), []);
+  const listen = (thenSend: boolean) => {
+    if (dictation.current) return;
+    typedBefore.current = value;
+    sendAfter.current = thenSend;
+    const started = startDictation({
+      onHeard: (heard) =>
+        setRec((r) => r && { ...r, heard: `${heard.final} ${heard.interim}`.trim() }),
+      onLevel: (level) => setRec((r) => r && { ...r, levels: [...r.levels.slice(-17), level] }),
+      onEnd: (kept, heard, error) => {
+        dictation.current = undefined;
+        setRec(null);
+        if (error) notify(error);
+        if (!kept) return;
+        const next = joinDictation(typedBefore.current, heard);
+        if (!sendAfter.current || !sendNow.current(next)) setValue(next);
+      },
+    });
+    if (!started) return notify("La dictée n'est pas possible dans ce navigateur.");
+    dictation.current = started;
+    setRec({ levels: [], heard: "" });
+    navigator.vibrate?.(6);
+  };
+  const voice = dictationSupported();
+  const full = !!value.trim() || images.drafts.length > 0 || files.length > 0;
+  const goIcon = full || rec ? "up" : running ? "stop" : voice ? "wave" : "up";
+  const go = () => {
+    if (rec) {
+      sendAfter.current = true;
+      dictation.current?.stop();
+      return;
+    }
+    if (full) {
+      send();
+      return;
+    }
+    if (running) {
+      connection.send({ type: "thread.cancel", threadId: thread.id });
+      return;
+    }
+    if (voice) listen(true);
+  };
+  const suggestion = bot.suggestion?.trim() || "Que sais-tu faire ?";
+  const suggest = focused && !value && !full && !rec && !find;
+
+  /* ---------- Draw ---------- */
+  const decision = env.decision(thread);
+  const lastBot = [...entries].reverse().find((e) => e.k === "bot")?.key;
+  return (
+    <>
+      <div className="bzfade" />
+      {find === null ? (
+        <div className="bztop">
+          <button className="gb glass press" aria-label="Retour" onClick={env.back}>
+            <I n="left" s={22} />
+          </button>
+          <button
+            className="bzwho glass press"
+            aria-label={`Profil de ${bot.name}`}
+            onClick={() =>
+              env.go({ v: "profile", botId: bot.id, ...(view.from ? { from: view.from } : {}) })
+            }
+          >
+            <BotMascot bot={bot} />
+            <b>{bot.name}</b>
+          </button>
+          <button
+            className="gb glass press"
+            aria-label="Actions"
+            onClick={() => env.openCtx(bot.id, true)}
+          >
+            <Bzi n="dots" />
+          </button>
+        </div>
+      ) : (
+        <div className="bztop fd">
+          <label className="bzfind glass">
+            <Bzi n="find" />
+            <input
+              ref={findField}
+              type="search"
+              value={find}
+              placeholder={`Rechercher dans ${bot.name}`}
+              aria-label="Rechercher dans la conversation"
+              autoComplete="off"
+              enterKeyHint="search"
+              onChange={(e) => setFind(e.target.value)}
+              onFocus={() => setHitsShown(true)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  setFind(null);
+                }
+                if (e.key === "Enter" && hits?.[0]) jump(hits[0].itemId);
+              }}
+            />
+            {hits && find.trim().length >= 2 && (
+              <small>
+                {hits.length} résultat{hits.length > 1 ? "s" : ""}
+              </small>
+            )}
+            <button aria-label="Fermer la recherche" onClick={() => setFind(null)}>
+              <Bzi n="x" />
+            </button>
+          </label>
+        </div>
+      )}
+      {find !== null && hitsShown && hits && find.trim().length >= 2 && (
+        <div className="bzhits" role="listbox" aria-label="Résultats">
+          {hits.length ? (
+            hits.map((h) => (
+              <button key={h.itemId} role="option" onClick={() => jump(h.itemId)}>
+                <b>{h.kind === "user" ? "Toi" : bot.name}</b>
+                <span>
+                  <Marked text={h.snippet} query={find} />
+                </span>
+              </button>
+            ))
+          ) : (
+            <p>Rien dans cette conversation.</p>
+          )}
+        </div>
+      )}
+      <div className="bzscroll chat" ref={scroller} style={tint} onScroll={onScroll}>
+        <div className="bzcol">
+          {earlier > 0 && (
+            <button ref={more} className="bzmore" onClick={() => loadEarlier()}>
+              Messages précédents
+            </button>
+          )}
+          {entries.map((entry) => (
+            <EntryView
+              key={entry.key}
+              entry={entry}
+              env={env}
+              view={view}
+              bot={bot}
+              thread={thread}
+              open={entry.k === "from" ? isOpen(entry.key) : false}
+              onFlip={flip}
+              hit={hit === entry.key}
+              live={running && entry.key === lastBot}
+            />
+          ))}
+          {!entries.length && !queue.length && !running && items !== undefined && (
+            <div className="bzempty">
+              <BotMascot bot={bot} live="hero" big />
+            </div>
+          )}
+          {queue.map((q) => (
+            <div key={q.id} className="bzmw">
+              <div className="bzm mine q">{q.text}</div>
+              <span className="bzqx">
+                En attente ·
+                <button
+                  onClick={() =>
+                    connection
+                      .ask({
+                        type: "thread.queueEdit",
+                        requestId: newId(),
+                        threadId: thread.id,
+                        id: q.id,
+                        text: "",
+                      })
+                      .catch(failed)
+                  }
+                >
+                  Retirer
+                </button>
+              </span>
+            </div>
+          ))}
+          {running && (
+            <div className="bzbusy">
+              <BotMascot bot={bot} live="think" big />
+            </div>
+          )}
+          {thread.status === "error" && (
+            <div className="bzerr" role="alert">
+              {thread.error ?? `${bot.name} s'est arrêté.`}
+              <button
+                onClick={() => connection.send({ type: "thread.resume", threadId: thread.id })}
+              >
+                Réessayer
+              </button>
+            </div>
+          )}
+          {bot.setup && (
+            <div className={`bzsetup${bot.setup.state === "failed" ? " ko" : ""}`} role="status">
+              {bot.setup.state === "making" ? (
+                <span>
+                  <b>{bot.name}</b> se prépare sur le PC…
+                </span>
+              ) : (
+                <>
+                  <span>Son profil Hermes n'a pas pu être créé. {bot.setup.error ?? ""}</span>
+                  <button
+                    className="press"
+                    onClick={() =>
+                      connection
+                        .ask({ type: "bot.retry", requestId: newId(), botId: bot.id })
+                        .catch(failed)
+                    }
+                  >
+                    Réessayer
+                  </button>
+                </>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+      <div className="bzbot chat" ref={dock}>
+        <div className="bzdock" style={tint}>
+          {decision}
+          <button
+            className="bzsug"
+            hidden={!suggest}
+            tabIndex={-1}
+            onMouseDown={(e) => e.preventDefault()}
+            onTouchStart={(e) => e.preventDefault()}
+            onTouchEnd={(e) => {
+              e.preventDefault();
+              setValue(suggestion);
+              area.current?.focus({ preventScroll: true });
+            }}
+            onClick={() => {
+              setValue(suggestion);
+              area.current?.focus({ preventScroll: true });
+            }}
+          >
+            <BotMascot bot={bot} live={suggest ? "idle" : undefined} big />
+            <span>{suggestion}</span>
+          </button>
+          {(images.drafts.length > 0 || files.length > 0) && (
+            <div className="bzatt">
+              {images.drafts.map((d) => (
+                <span key={d.key} className={d.image ? undefined : "busy"}>
+                  {d.preview ? <img src={d.preview} alt="" /> : <Bzi n="img" />}
+                  <em>{d.name}</em>
+                  <button aria-label={`Retirer ${d.name}`} onClick={() => images.remove(d.key)}>
+                    <Bzi n="x" />
+                  </button>
+                </span>
+              ))}
+              {files.map((f) => (
+                <span key={f.key} className={f.sent ? undefined : "busy"}>
+                  <Bzi n="file" />
+                  <em>{f.name}</em>
+                  <button aria-label={`Retirer ${f.name}`} onClick={() => dropFile(f.key)}>
+                    <Bzi n="x" />
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
+          <div className={`bzcmp glass${tall ? " tall" : ""}${rec ? " rec" : ""}`}>
+            <button
+              className="bzcb"
+              aria-label="Ajouter"
+              aria-expanded={add}
+              onClick={() => setAdd(!add)}
+            >
+              <Bzi n="plus" />
+            </button>
+            {rec ? (
+              <span className="bzrec" aria-live="polite">
+                {Array.from({ length: 18 }, (_, i) => (
+                  <i key={i} style={{ "--l": rec.levels[i] ?? 0 } as CSSProperties} />
+                ))}
+                <span>{rec.heard || "Je t'écoute…"}</span>
+              </span>
+            ) : (
+              <textarea
+                ref={area}
+                rows={1}
+                value={value}
+                placeholder={`Demander à ${bot.name}`}
+                aria-label="Message"
+                autoComplete="off"
+                enterKeyHint="send"
+                onChange={(e) => setValue(e.target.value)}
+                onFocus={() => setFocused(true)}
+                onBlur={() => setTimeout(() => setFocused(false), 60)}
+                onPaste={(e) => {
+                  const pictures = pastedImages(e.clipboardData);
+                  if (!pictures.length) return;
+                  e.preventDefault();
+                  images.add(pictures);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                    e.preventDefault();
+                    send();
+                  }
+                }}
+              />
+            )}
+            {voice && (
+              <button
+                className="bzcb"
+                aria-label={rec ? "Arrêter la dictée" : "Dicter"}
+                aria-pressed={!!rec}
+                onClick={() => (rec ? dictation.current?.stop() : listen(false))}
+              >
+                <Bzi n="mic" />
+              </button>
+            )}
+            <button
+              className="bzgo press"
+              aria-label={
+                goIcon === "stop"
+                  ? "Arrêter"
+                  : goIcon === "wave"
+                    ? "Parler puis envoyer"
+                    : "Envoyer"
+              }
+              disabled={goIcon === "up" && !full && !rec}
+              onClick={go}
+            >
+              <Bzi n={goIcon} />
+            </button>
+          </div>
+        </div>
+      </div>
+      {add && (
+        <>
+          <div className="bzscrim clear" onClick={() => setAdd(false)} />
+          <div className="bzmenu bzadd" role="menu">
+            {(
+              [
+                ["img", "Photo ou vidéo", pick.media],
+                ["cam", "Prendre une photo", pick.photo],
+                ["lib", "Choisir un fichier", pick.file],
+              ] as const
+            ).map(([icon, label, input]) => (
+              <button
+                key={icon}
+                className="bzmi"
+                onClick={() => {
+                  setAdd(false);
+                  input.current?.click();
+                }}
+              >
+                <Bzi n={icon} />
+                <span>{label}</span>
+              </button>
+            ))}
+          </div>
+        </>
+      )}
+      <input
+        ref={pick.media}
+        type="file"
+        accept="image/*,video/*"
+        multiple
+        hidden
+        onChange={(e) => {
+          take([...(e.target.files ?? [])]);
+          e.target.value = "";
+        }}
+      />
+      <input
+        ref={pick.photo}
+        type="file"
+        accept="image/*"
+        capture="environment"
+        hidden
+        onChange={(e) => {
+          take([...(e.target.files ?? [])]);
+          e.target.value = "";
+        }}
+      />
+      <input
+        ref={pick.file}
+        type="file"
+        multiple
+        hidden
+        onChange={(e) => {
+          take([...(e.target.files ?? [])]);
+          e.target.value = "";
+        }}
+      />
+    </>
+  );
+}
+
+/** The search's words, marked in what it found. */
+function Marked({ text, query }: { text: string; query: string }) {
+  const q = fold(query.trim());
+  const folded = fold(text);
+  const at = q && folded.length === text.length ? folded.indexOf(q) : -1;
+  if (at < 0) return <>{text}</>;
+  return (
+    <>
+      {text.slice(0, at)}
+      <mark>{text.slice(at, at + q.length)}</mark>
+      {text.slice(at + q.length)}
+    </>
+  );
+}
+
+/** What the bot said, drawn again ten times a second at most while it writes. */
+const BotWords = memo(function BotWords(props: { text: string; threadId: string; live: boolean }) {
+  const text = useLiveText(props.text, props.live);
+  return <Markdown text={text} threadId={props.threadId} />;
+});
+
+const EntryView = memo(function EntryView(props: {
+  entry: ChatEntry;
+  env: BotsEnv;
+  view: ChatView;
+  bot: Bot;
+  thread: Thread;
+  open: boolean;
+  onFlip: (key: string) => void;
+  hit: boolean;
+  live: boolean;
+}) {
+  const { entry, env, view, thread } = props;
+  const other = (id: string) => botById(env, id);
+  const openBot = (id: string) => env.go(chatFrom(view, id));
+  switch (entry.k) {
+    case "day":
+      return <div className="bzday">{entry.label}</div>;
+    case "me":
+      return <Mine item={entry.item} threadId={thread.id} hit={props.hit} />;
+    case "from": {
+      const w = other(entry.botId);
+      return (
+        <>
+          <button
+            className="bzfrom"
+            data-item={entry.key}
+            aria-expanded={props.open}
+            onClick={() => props.onFlip(entry.key)}
+          >
+            Message de {w && <BotMascot bot={w} />}
+            <b>{w?.name ?? "un bot supprimé"}</b>
+          </button>
+          {props.open && (
+            <div className={`bzm quote${props.hit ? " hit" : ""}`}>{entry.item.text}</div>
+          )}
+        </>
+      );
+    }
+    case "bot": {
+      const to = entry.sentTo ? other(entry.sentTo) : undefined;
+      return (
+        <div
+          className={`bzm${props.hit ? " hit" : ""}`}
+          data-item={entry.key}
+          {...(entry.also ? { "data-also": entry.also.join(" ") } : {})}
+        >
+          {to && (
+            <span className="bzto">
+              <SentIcon />
+              Envoyé à <BotMascot bot={to} />
+              <b>{to.name}</b>
+            </span>
+          )}
+          {entry.routine && (
+            <span className="bzto">
+              <Bzi n="clock" s={15} />
+              <b>{entry.routine.name}</b>
+              {entry.routine.failed ? " · n'a pas abouti" : ""}
+            </span>
+          )}
+          <BotWords text={entry.text} threadId={thread.id} live={props.live} />
+        </div>
+      );
+    }
+    case "delegated": {
+      const w = other(entry.item.botId);
+      if (!w) return null;
+      const state = entry.item.state;
+      return (
+        <button className="bzrtc dg press" onClick={() => openBot(w.id)}>
+          <BotMascot bot={w} />
+          <span>
+            <b>Confié à {w.name}</b>
+            <small>
+              <i className={`bzst${state === "done" ? " ok" : state === "failed" ? " ko" : ""}`}>
+                {state === "done" ? "Terminé" : state === "failed" ? "Échoué" : "En cours"}
+              </i>{" "}
+              · {entry.item.mission}
+            </small>
+          </span>
+          <Bzi n="chev" />
+        </button>
+      );
+    }
+    case "made": {
+      const w = other(entry.botId);
+      if (!w) return null;
+      return (
+        <button className="bzrtc press" onClick={() => openBot(w.id)}>
+          <BotMascot bot={w} />
+          <span>
+            <b>{w.name}</b>
+            <small>{firstLine(w.personality)}</small>
+          </span>
+          <Bzi n="chev" />
+        </button>
+      );
+    }
+    case "routine":
+      return (
+        <button
+          className="bzrtc press"
+          onClick={() =>
+            env.go({
+              v: "routine",
+              botId: props.bot.id,
+              routineId: entry.item.routineId,
+              ...(view.from ? { from: view.from } : {}),
+            })
+          }
+        >
+          <Bzi n="clock" />
+          <span>
+            <b>{entry.item.name}</b>
+            <small>{entry.item.when}</small>
+          </span>
+          <Bzi n="chev" />
+        </button>
+      );
+    case "artifact":
+      return <ArtifactCard item={entry.item} thread={thread} />;
+    case "asked":
+      return <div className="bznote">{entry.text}</div>;
+  }
+});
+
+/** The user's message: its photos, then its words in the bot's colour. */
+function Mine(props: { item: Extract<Item, { kind: "user" }>; threadId: string; hit: boolean }) {
+  const { item } = props;
+  const words = item.text.trim();
+  // The bot's emoji under the message, as on Discord.
+  const reaction = item.reaction && (
+    <i className="bzre" role="img" aria-label={`Réaction : ${item.reaction}`}>
+      {item.reaction}
+    </i>
+  );
+  const bubble = `bzm mine${props.hit ? " hit" : ""}${reaction ? " re" : ""}`;
+  if (!item.images?.length) {
+    return (
+      <div className={bubble} data-item={item.id}>
+        {words}
+        {reaction}
+      </div>
+    );
+  }
+  return (
+    <div className={`bzmw${reaction && !words ? " re" : ""}`} data-item={item.id}>
+      <MessageImages threadId={props.threadId} images={item.images} />
+      {words ? (
+        <div className={bubble}>
+          {words}
+          {reaction}
+        </div>
+      ) : (
+        reaction
+      )}
+    </div>
+  );
+}

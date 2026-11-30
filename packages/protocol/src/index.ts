@@ -13,6 +13,8 @@ export {
 } from "./app-update.ts";
 import type { AppInfo } from "./app-update.ts";
 export {
+  botDoneTag,
+  botNotices,
   greenToMerge,
   type Notice,
   noticesFor,
@@ -826,8 +828,13 @@ export const MAX_QUEUED_MESSAGES = 20;
 export interface QueuedMessage {
   id: string;
   text: string;
-  /** Left by the project's coordinator, or sent by the user through Hermes on Discord. */
-  from?: "coordinator" | "hermes";
+  /**
+   * Left by the project's coordinator, sent by the user through Hermes on Discord, or sent by
+   * another bot (`fromBot`).
+   */
+  from?: "coordinator" | "hermes" | "bot";
+  /** The bot that sent it, for `from: "bot"`. */
+  fromBot?: string;
   /** When it was written. */
   at: number;
 }
@@ -879,6 +886,11 @@ export interface Thread {
    * project. It answers, or opens a thread for the work. Kept out of lists of threads.
    */
   kind?: "coordinator";
+  /**
+   * The bot whose conversation this is (see `Bot`): kept out of the lists of threads and
+   * projects, shown on the bots' page only.
+   */
+  bot?: string;
   /**
    * Its agent answered while no window had it open, or the user marked it so: shown until
    * it is opened.
@@ -1127,7 +1139,11 @@ export type Item =
        * with the review remarks the user picked on GitHub; or, in a coordinator's
        * conversation, what the threads it opened have done (`threads`), which wakes it.
        */
-      from?: "coordinator" | "goal" | "pr" | "remarks" | "hermes" | "threads";
+      from?: "coordinator" | "goal" | "pr" | "remarks" | "hermes" | "threads" | "bot";
+      /** The bot that wrote it, for `from: "bot"`: « Message de … ». */
+      fromBot?: string;
+      /** A bot's reaction to it, one emoji under the message, as on Discord (`react`). */
+      reaction?: string;
       /** Sent by Hermes, and its answer went back to Discord. */
       relayed?: true;
       /** The thread's files just before this message, for threads with their own branch. */
@@ -1139,7 +1155,16 @@ export type Item =
       beforeMove?: true;
       at: number;
     }
-  | { id: string; kind: "agent"; text: string; at: number }
+  | {
+      id: string;
+      kind: "agent";
+      text: string;
+      /** A bot's answer that went to the bot that asked (« Envoyé à … »). */
+      sentTo?: string;
+      /** What a bot's routine wrote when it ran (see `BotRoutine`). */
+      routine?: { id: string; name: string; failed?: true };
+      at: number;
+    }
   | { id: string; kind: "thought"; text: string; at: number }
   | {
       id: string;
@@ -1211,6 +1236,19 @@ export type Item =
   | { id: string; kind: "restarted"; at: number }
   /** The conversation, started outside any project, moved into this one. */
   | { id: string; kind: "moved"; projectId: string; name: string; at: number }
+  /** A bot gave another bot a mission: a card that follows it until that bot answers. */
+  | {
+      id: string;
+      kind: "delegated";
+      botId: string;
+      mission: string;
+      state: "running" | "done" | "failed";
+      at: number;
+    }
+  /** A bot was made from this conversation (Hermes makes them): a card that opens it. */
+  | { id: string; kind: "botMade"; botId: string; at: number }
+  /** A routine was made or changed from this conversation: a card that opens it. */
+  | { id: string; kind: "routine"; routineId: string; name: string; when: string; at: number }
   /** The agent published a page, an image or a PDF to look at: a card that opens it. */
   | {
       id: string;
@@ -1525,6 +1563,143 @@ export interface AgentQuota {
   readAt?: number;
 }
 
+/* ---------- Bots: Hermes agents made in MoonAgentic, each its own Hermes profile ---------- */
+
+/** The shapes of a bot's mascot, in the order the sheet shows them. */
+export const BOT_SHAPES = [
+  "rond",
+  "nuage",
+  "carre",
+  "etoile4",
+  "trefle",
+  "galet",
+  "fleur",
+  "goutte",
+  "pilule",
+  "triangle",
+  "maison",
+  "soleil",
+  "hexa",
+] as const;
+export type BotShape = (typeof BOT_SHAPES)[number];
+
+/** A bot's colours, in the order the sheet shows them. */
+export const BOT_COLORS = [
+  "noir",
+  "brun",
+  "rouge",
+  "orange",
+  "ambre",
+  "jaune",
+  "vert",
+  "menthe",
+  "bleu",
+  "violet",
+  "rose",
+  "gris",
+] as const;
+export type BotColor = (typeof BOT_COLORS)[number];
+
+/**
+ * What a bot may use: each a Hermes toolset of its profile (`platform_toolsets.acp`), and
+ * MoonAgentic itself (other bots, artifacts).
+ */
+export const BOT_ACCESSES = [
+  "terminal",
+  "files",
+  "web",
+  "browser",
+  "computer",
+  "moonagentic",
+] as const;
+export type BotAccess = (typeof BOT_ACCESSES)[number];
+
+/** The longest name a bot takes, as the sheet lets it be typed. */
+export const BOT_NAME_MAX = 20;
+/** The longest personality a bot is given. */
+export const BOT_PERSONALITY_MAX = 4000;
+
+/**
+ * A bot: a Hermes agent made in MoonAgentic, run as its own Hermes profile
+ * (`hermes -p <profile> acp`) with its own memory, model and routines. Hermes himself, the
+ * one on Discord, is the main bot: the default profile.
+ */
+export interface Bot {
+  id: string;
+  name: string;
+  shape: BotShape;
+  color: BotColor;
+  /** Its Hermes profile; `default` for Hermes himself. */
+  profile: string;
+  /** Hermes himself: keeps his picture, his name and his look. */
+  main?: true;
+  /** Its conversation: a thread of the Hermes agent, kept out of the lists of threads. */
+  threadId: string;
+  /** What it does and how, in a few sentences: written to its SOUL.md, told each turn. */
+  personality: string;
+  accesses: BotAccess[];
+  pinned?: true;
+  hidden?: true;
+  /** The section of the bots' list it sits in. */
+  section?: string;
+  /** A notification when it finishes or waits for an answer. */
+  notify: boolean;
+  /** The line offered over its composer. */
+  suggestion?: string;
+  /** Its last answer went to the bot that asked for it (« Envoyé à … »). */
+  sent?: true;
+  /** Its Hermes profile is still being made, or could not be. */
+  setup?: { state: "making" | "failed"; error?: string };
+  createdAt: number;
+}
+
+/** A routine of a bot: a Hermes cron job of its profile. */
+export interface BotRoutine {
+  /** Hermes's id of the job. */
+  id: string;
+  name: string;
+  /** The schedule as Hermes keeps it: « 0 7 * * * », « every 2h ». */
+  schedule: string;
+  /** The schedule in words: « Tous les jours à 07:00 ». */
+  when: string;
+  /** What the bot is told each time. */
+  instruction: string;
+  active: boolean;
+  /** When it runs next (ms), while active. */
+  next?: number;
+  /** One run of it: when, and the start of what the bot wrote. */
+  runs: BotRoutineRun[];
+}
+
+export interface BotRoutineRun {
+  at: number;
+  summary: string;
+  failed?: true;
+}
+
+/** A bot to start from: one of the app's, or one the user shared from a bot of theirs. */
+export interface BotTemplate {
+  id: string;
+  name: string;
+  shape: BotShape;
+  color: BotColor;
+  /** One line under its name. */
+  description: string;
+  personality: string;
+  accesses: BotAccess[];
+  routines?: { name: string; schedule: string; instruction: string }[];
+  /** One of the app's own. */
+  builtin?: true;
+}
+
+/** A file a bot wrote in its folder, for its « Bibliothèque ». */
+export interface BotFile {
+  /** Relative to the bot's folder, with `/`. */
+  path: string;
+  size: number;
+  at: number;
+}
+
 export interface Snapshot {
   coordinator: CoordinatorSettings;
   favorites: Favorites;
@@ -1564,6 +1739,8 @@ export interface Snapshot {
   storageError?: string;
   /** The threads' `/` commands, each list once, as `packSnapshot` leaves them. */
   commandLists?: AgentCommand[][];
+  /** The bots, Hermes first; none while Hermes is not installed. */
+  bots?: Bot[];
 }
 
 /** The snapshot as it is sent: each list of `/` commands once, the threads naming theirs. */
@@ -1752,6 +1929,50 @@ export type ServerMessage =
       dismissed?: boolean;
     }
   | { type: "thread"; thread: Thread }
+  /** Every bot, after one changed. */
+  | { type: "bots"; bots: Bot[] }
+  /** Reply to `bot.routines`: a bot's routines as Hermes keeps them; `error` when reading failed. */
+  | {
+      type: "botRoutines";
+      requestId: string;
+      botId: string;
+      routines: BotRoutine[];
+      error?: string;
+    }
+  /** A bot's routines changed: those who show them ask again. */
+  | { type: "botRoutinesChanged"; botId: string }
+  /** Reply to `bot.files`: what the bot wrote in its folder, newest first. */
+  | { type: "botFiles"; requestId: string; botId: string; folder: string; files: BotFile[] }
+  /**
+   * Reply to `bot.readFile`: a text file's text, or an address to open an image, a PDF or a
+   * page; neither for another file, too large or not text.
+   */
+  | {
+      type: "botFile";
+      requestId: string;
+      botId: string;
+      path: string;
+      name: string;
+      size: number;
+      text?: string;
+      url?: string;
+      mime?: string;
+    }
+  /** Reply to `bot.templates`: the app's templates, then the user's. */
+  | { type: "botTemplates"; requestId: string; templates: BotTemplate[] }
+  /** Reply to `bot.settings`: what the bot runs on, read from its Hermes profile. */
+  | {
+      type: "botSettings";
+      requestId: string;
+      botId: string;
+      /** The computer's name. */
+      host: string;
+      /** Its Hermes profile's folder. */
+      home?: string;
+      /** The model its profile sets for its routines. */
+      model?: string;
+      error?: string;
+    }
   /** The thread was deleted, its timeline with it. */
   | { type: "threadRemoved"; threadId: string }
   /** The project was removed from MoonAgentic, with its threads; its folder stays. */
@@ -2668,6 +2889,72 @@ export const ClientMessage = z.discriminatedUnion("type", [
     requestId: id,
     endpoint: z.string().max(2048),
   }),
+  /** Makes a bot, from a template or not; answered with `created` and the bot's id. */
+  z.object({
+    type: z.literal("bot.create"),
+    requestId: id,
+    name: z.string().trim().min(1).max(BOT_NAME_MAX),
+    shape: z.enum(BOT_SHAPES),
+    color: z.enum(BOT_COLORS),
+    template: id.optional(),
+  }),
+  /** Changes a bot; what is not given stays. Hermes keeps his name and his look. */
+  z.object({
+    type: z.literal("bot.update"),
+    requestId: id,
+    botId: id,
+    name: z.string().trim().min(1).max(BOT_NAME_MAX).optional(),
+    shape: z.enum(BOT_SHAPES).optional(),
+    color: z.enum(BOT_COLORS).optional(),
+    personality: z.string().max(BOT_PERSONALITY_MAX).optional(),
+    accesses: z.array(z.enum(BOT_ACCESSES)).max(BOT_ACCESSES.length).optional(),
+    permission: z.enum(["ask", "full"]).optional(),
+    pinned: z.boolean().optional(),
+    hidden: z.boolean().optional(),
+    /** Its section of the list; null takes it out of one. */
+    section: z.string().trim().min(1).max(40).nullable().optional(),
+    notify: z.boolean().optional(),
+    unread: z.boolean().optional(),
+    /** A model as Hermes lists it (`provider:model`): its conversation's and its routines'. */
+    model: z.string().trim().min(1).max(300).optional(),
+  }),
+  /** Deletes a bot, its Hermes profile with its memory and routines; its folder stays. */
+  z.object({ type: z.literal("bot.delete"), requestId: id, botId: id }),
+  /** Makes the bot again where its Hermes profile could not be made. */
+  z.object({ type: z.literal("bot.retry"), requestId: id, botId: id }),
+  /** Asks for a bot's routines; answered with `botRoutines`. */
+  z.object({ type: z.literal("bot.routines"), requestId: id, botId: id }),
+  /** Turns a routine on or off. */
+  z.object({
+    type: z.literal("bot.routineActive"),
+    requestId: id,
+    botId: id,
+    routineId: id,
+    active: z.boolean(),
+  }),
+  /** Deletes a routine. */
+  z.object({ type: z.literal("bot.routineDelete"), requestId: id, botId: id, routineId: id }),
+  /** Runs a routine now, at Hermes's next tick. */
+  z.object({ type: z.literal("bot.routineRun"), requestId: id, botId: id, routineId: id }),
+  /** Asks what a bot wrote in its folder; answered with `botFiles`. */
+  z.object({ type: z.literal("bot.files"), requestId: id, botId: id }),
+  /** Asks what a bot runs on; answered with `botSettings`. */
+  z.object({ type: z.literal("bot.settings"), requestId: id, botId: id }),
+  /** Asks for the templates to make a bot from; answered with `botTemplates`. */
+  z.object({ type: z.literal("bot.templates"), requestId: id }),
+  /** Keeps a bot as a template of the user's (« Partager comme modèle »). */
+  z.object({ type: z.literal("bot.share"), requestId: id, botId: id }),
+  /** Removes one of the user's templates. */
+  z.object({ type: z.literal("bot.templateDelete"), requestId: id, templateId: id }),
+  /** The bots' page opened: Hermes himself is made the first time; answered with `done`. */
+  z.object({ type: z.literal("bots.open"), requestId: id }),
+  /** Reads a file of a bot's folder, by its path in its library; answered with `botFile`. */
+  z.object({
+    type: z.literal("bot.readFile"),
+    requestId: id,
+    botId: id,
+    path: z.string().min(1).max(4096),
+  }),
   /** Asks for Hermes's state; answered with `hermes`. */
   z.object({ type: z.literal("hermes.get") }),
   /** Gives Hermes an access, or a new one in place of the old one. */
@@ -2795,6 +3082,8 @@ export const ClientMessage = z.discriminatedUnion("type", [
     type: z.literal("search"),
     requestId: id,
     query: z.string().trim().min(2).max(200),
+    /** Only in this conversation: a bot's, which the search everywhere leaves out. */
+    threadId: id.optional(),
   }),
   /** Stars or unstars one model, so two devices editing favorites never overwrite each other. */
   z.object({

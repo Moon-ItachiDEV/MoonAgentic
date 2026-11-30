@@ -231,6 +231,15 @@ describe("searching messages", () => {
     expect(found(store, "syst", 1)).toEqual(["a1"]);
   });
 
+  it("looks in one conversation only when asked: a bot's, which the search everywhere leaves out", () => {
+    const store = withThreads();
+    store.putItem("t1", user("u1", "La veille du matin"));
+    store.putItem("t2", agent("a1", "Ta veille est prête"));
+    expect(store.searchItems("veille", 30, [], "t2").map((hit) => hit.itemId)).toEqual(["a1"]);
+    expect(store.searchItems("veille", 30, [], "t1").map((hit) => hit.itemId)).toEqual(["u1"]);
+    expect(found(store, "veille")).toEqual(["a1", "u1"]);
+  });
+
   it("takes every character as itself", () => {
     const store = withThreads();
     store.putItem("t1", user("u1", 'Fiable à 100% : tab[0] vaut a_b, x*y?z et « "oui" ».'));

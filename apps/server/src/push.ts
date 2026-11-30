@@ -13,7 +13,7 @@ import {
   sign,
   type KeyObject,
 } from "node:crypto";
-import { type Notice, noticesFor, type Thread } from "@moonagentic/protocol";
+import { type Bot, type Notice, noticesFor, type Thread } from "@moonagentic/protocol";
 import type { PushSubscriptionRow } from "./store.ts";
 
 /** Where push subscriptions and the server's own keys are kept. */
@@ -190,11 +190,15 @@ export type PushSend = (url: string, init: RequestInit) => Promise<{ status: num
  * while it is open. Each browser decides on arrival whether to show it: not while the app is
  * in front of the user there.
  */
+/** What a device would mute to silence every bot: none does, each bot has its own switch. */
+const BOTS_MUTE_KEY = "bots";
+
 export class Push {
   private readonly storage: PushStorage;
   private readonly send: PushSend;
   private readonly onError: (error: unknown) => void;
   private readonly quiet: (projectId: string) => boolean;
+  private readonly bots: () => readonly Bot[];
   private keys: VapidKeys | undefined;
   /** Each thread as last seen, to tell what changed. */
   private readonly seen = new Map<string, Thread>();
@@ -206,6 +210,8 @@ export class Push {
       onError?: (error: unknown) => void;
       /** A project nothing is said of for now: one locked with /lock. */
       quiet?: (projectId: string) => boolean;
+      /** The user's bots: their conversations notify as each bot's switch says. */
+      bots?: () => readonly Bot[];
     } = {},
   ) {
     this.storage = storage;
@@ -224,6 +230,7 @@ export class Push {
       });
     this.onError = options.onError ?? (() => undefined);
     this.quiet = options.quiet ?? (() => false);
+    this.bots = options.bots ?? (() => []);
   }
 
   publicKey(): string {
@@ -285,7 +292,11 @@ export class Push {
     const was = this.seen.get(thread.id);
     this.seen.set(thread.id, thread);
     if (!was) return;
-    for (const notice of noticesFor([was], [thread])) this.tell(notice, thread.projectId);
+    const bots = thread.bot ? this.bots() : [];
+    for (const notice of noticesFor([was], [thread], bots)) {
+      // A bot's switch is what silences it: the project its conversation is kept in is not.
+      this.tell(notice, thread.projectId, thread.bot ? BOTS_MUTE_KEY : thread.projectId);
+    }
   }
 
   threadRemoved(threadId: string): void {
@@ -298,9 +309,9 @@ export class Push {
   }
 
   /** Sent from wherever things change: a notice that fails is said, and nothing else. */
-  private tell(notice: Notice, projectId: string): void {
+  private tell(notice: Notice, projectId: string, mutedAs = projectId): void {
     if (this.quiet(projectId)) return;
-    this.deliver(notice, projectId).catch((error: unknown) =>
+    this.deliver(notice, mutedAs).catch((error: unknown) =>
       console.error("Notifications :", error instanceof Error ? error.message : error),
     );
   }

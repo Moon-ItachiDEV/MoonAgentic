@@ -1,0 +1,307 @@
+// The bots' pages in the built app, on a computer and on a phone, with a stand-in for Hermes
+// Agent: its profiles are folders, its cron jobs a file, and its `acp` is the demo agent.
+import { type ChildProcess, spawn } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { type Browser, chromium, type Page } from "playwright";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { standIn } from "./stand-in.ts";
+
+const root = fileURLToPath(new URL("..", import.meta.url));
+
+let server: ChildProcess;
+let browser: Browser;
+let url: string;
+let dir: string;
+/** Where the stand-in keeps Hermes's profiles: the default one is this folder itself. */
+let hermesHome: string;
+
+const routeUrl = (routePath: string) => {
+  const parsed = new URL(url);
+  parsed.pathname = routePath;
+  return parsed.href;
+};
+
+/** The PATH without the folders holding a real `hermes` command. */
+function withoutHermes(): string {
+  const names = ["hermes", "hermes.exe", "hermes.cmd", "hermes.bat"];
+  return (process.env.PATH ?? "")
+    .split(path.delimiter)
+    .filter((folder) => !names.some((name) => existsSync(path.join(folder, name))))
+    .join(path.delimiter);
+}
+
+/** Hermes's command line, as much of it as MoonAgentic uses. */
+const fakeHermes = (home: string, demo: string) => `
+import { spawn } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import path from "node:path";
+
+const home = ${JSON.stringify(home)};
+let args = process.argv.slice(2);
+let profile = "default";
+if (args[0] === "-p") {
+  profile = args[1];
+  args = args.slice(2);
+}
+const dir = (p) => (p === "default" ? home : path.join(home, "profiles", p));
+const jobsFile = path.join(dir(profile), "cron", "jobs.json");
+const jobs = () => (existsSync(jobsFile) ? JSON.parse(readFileSync(jobsFile, "utf8")).jobs : []);
+const keep = (list) => {
+  mkdirSync(path.dirname(jobsFile), { recursive: true });
+  writeFileSync(jobsFile, JSON.stringify({ jobs: list }));
+};
+const said = (text, code = 0) => {
+  process.stdout.write(text);
+  process.exitCode = code;
+};
+const [a, b, c] = args;
+if (a === "acp") {
+  const agent = spawn(process.execPath, [${JSON.stringify(demo)}], { stdio: "inherit" });
+  agent.on("exit", (code) => process.exit(code ?? 0));
+} else if (a === "config" && b === "path") said(path.join(dir(profile), "config.yaml") + "\\n");
+else if (a === "config" && b === "set") said("✓ Set\\n");
+else if (a === "config" && b === "get") said(JSON.stringify({ default: "rapide", provider: "demo" }));
+else if (a === "profile" && b === "show") {
+  if (existsSync(dir(c))) said("Profile: " + c + "\\n");
+  else said("", 1);
+} else if (a === "profile" && b === "create") {
+  mkdirSync(dir(c), { recursive: true });
+  said("✓ Created profile " + c + "\\n");
+} else if (a === "profile" && b === "delete") {
+  rmSync(dir(c), { recursive: true, force: true });
+  said("");
+} else if (a === "cron" && b === "create") {
+  const id = "job" + (jobs().length + 1);
+  const name = args[args.indexOf("--name") + 1];
+  const schedule = { kind: "cron", expr: c };
+  keep([...jobs(), { id, name, prompt: args[3], schedule, schedule_display: c, enabled: true }]);
+  said("Created job: " + id + "\\n");
+} else if (a === "cron" && (b === "pause" || b === "resume")) {
+  keep(jobs().map((j) => (j.id === c ? { ...j, enabled: b === "resume" } : j)));
+  said("");
+} else if (a === "cron" && b === "remove") {
+  keep(jobs().filter((j) => j.id !== c));
+  said("");
+} else if (a === "cron" && b === "run") said("");
+else {
+  process.stderr.write("Commande inconnue de la doublure : " + args.join(" ") + "\\n");
+  process.exitCode = 1;
+}
+`;
+
+beforeAll(async () => {
+  if (!existsSync(path.join(root, "apps/web/dist/index.html"))) {
+    throw new Error("Lance d'abord « pnpm build » : ce test utilise l'app construite.");
+  }
+  dir = mkdtempSync(path.join(os.tmpdir(), "moonagentic-bots-e2e-"));
+  const home = path.join(dir, "home");
+  mkdirSync(home);
+  hermesHome = path.join(dir, "hermes");
+  mkdirSync(hermesHome);
+  const bin = path.join(dir, "bin");
+  standIn(bin, "hermes", fakeHermes(hermesHome, path.join(root, "apps/server/src/demo-agent.ts")));
+  server = spawn(
+    process.execPath,
+    ["apps/server/src/bin.ts", "--demo", "--port", "0", "--data-dir", path.join(dir, "data")],
+    {
+      cwd: root,
+      // The stand-in, never the Hermes of the machine running the test.
+      env: {
+        ...process.env,
+        HOME: home,
+        USERPROFILE: home,
+        HERMES_HOME: hermesHome,
+        PATH: [bin, withoutHermes()].join(path.delimiter),
+      },
+      stdio: "pipe",
+    },
+  );
+  url = await new Promise<string>((resolve, reject) => {
+    let out = "";
+    server.stdout?.on("data", (chunk: Buffer) => {
+      out += chunk.toString();
+      const found = /http:\/\/\S+#token=\S+/.exec(out);
+      if (found) resolve(found[0]);
+    });
+    server.stderr?.on("data", (chunk: Buffer) => process.stderr.write(chunk));
+    server.once("exit", (code) => reject(new Error(`Le serveur s'est arrêté (code ${code}).`)));
+  });
+  browser = await chromium.launch();
+});
+
+afterAll(async () => {
+  await browser?.close();
+  if (server && server.exitCode === null) {
+    const exited = new Promise((resolve) => server.once("exit", resolve));
+    server.kill("SIGTERM");
+    await exited;
+  }
+  if (dir) {
+    try {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    } catch {
+      // Windows may briefly keep a handle on a temp directory after process shutdown.
+    }
+  }
+});
+
+/** A page of the app opened with its token, as a paired device does. */
+async function open(viewport: { width: number; height: number }, touch = false): Promise<Page> {
+  const context = await browser.newContext({ viewport, hasTouch: touch, isMobile: touch });
+  const page = await context.newPage();
+  await page.goto(url);
+  await page.locator("h1", { hasText: "Chargement…" }).waitFor({ state: "detached" });
+  return page;
+}
+
+/** The bot's page shown: the others slide away under it. */
+const shown = (page: Page) => page.locator(".bzpg:not(.gh):not(.under)");
+
+describe("Bots", () => {
+  it("makes a bot, talks with it, hides it, opens its pages and deletes it", async () => {
+    const page = await open({ width: 1280, height: 820 });
+    const errors: Error[] = [];
+    page.on("pageerror", (err) => errors.push(err));
+
+    // From the side bar: Hermes is there the first time, pinned, and counted.
+    const entry = page.locator(".drawer .ni", { hasText: "Bots" });
+    await entry.click();
+    await page.waitForURL(/\/bots$/);
+    await shown(page).locator(".bzpin", { hasText: "Hermes" }).waitFor();
+    await expect.poll(() => entry.locator(".cnt").textContent()).toBe("1");
+
+    // A new bot: named, made, and its conversation opened.
+    await page.getByRole("button", { name: "Nouveau bot" }).click();
+    const sheet = page.getByRole("dialog", { name: "Créer un nouveau bot" });
+    await sheet.getByLabel("Nom du bot").fill("Nova");
+    await sheet.getByRole("button", { name: "Créer", exact: true }).click();
+    await page.waitForURL(/\/b\/[^/]+$/);
+    await shown(page).locator(".bzwho", { hasText: "Nova" }).waitFor();
+    await page.getByText("Nova est créé").waitFor();
+    await expect.poll(() => entry.locator(".cnt").textContent()).toBe("2");
+    expect(existsSync(path.join(hermesHome, "profiles", "nova"))).toBe(true);
+
+    // It answers, and what it asks to do waits above its field.
+    const field = shown(page).getByRole("textbox", { name: "Message" });
+    await field.fill("Bonjour Nova");
+    await field.press("Enter");
+    await shown(page).locator(".bzm", { hasText: "Tu m'as demandé" }).waitFor();
+    const card = shown(page).locator(".bzdock .dc");
+    await card.waitFor();
+    await card.getByRole("button", { name: "Refuser" }).click();
+    await shown(page).getByText("D'accord, je ne touche à rien.").waitFor();
+    await shown(page).getByText("Refusé : Modifier src/app.ts").waitFor();
+    await card.waitFor({ state: "detached" });
+
+    // Back on the list: its last words under its name. Hidden from its menu, then shown again.
+    await shown(page).getByRole("button", { name: "Retour" }).click();
+    await page.waitForURL(/\/bots$/);
+    const row = shown(page).locator(".bzrow", { hasText: "Nova" });
+    await row.getByText("D'accord, je ne touche à rien.").waitFor();
+    await row.click({ button: "right" });
+    await page.getByRole("menu", { name: "Actions de Nova" }).getByText("Masquer").click();
+    await row.waitFor({ state: "detached" });
+    await expect.poll(() => entry.locator(".cnt").textContent()).toBe("1");
+    await shown(page)
+      .getByRole("button", { name: /Discussions masquées/ })
+      .click();
+    await page.waitForURL(/\/bots\/masquees$/);
+    await shown(page).getByRole("button", { name: "Ne plus masquer" }).click();
+    await page.waitForURL(/\/bots$/);
+    await shown(page).locator(".bzrow", { hasText: "Nova" }).waitFor();
+
+    // Its profile and its routines, one of which Hermes keeps for it.
+    const cron = path.join(hermesHome, "profiles", "nova", "cron");
+    mkdirSync(cron, { recursive: true });
+    writeFileSync(
+      path.join(cron, "jobs.json"),
+      JSON.stringify({
+        jobs: [
+          {
+            id: "job1",
+            name: "Veille du matin",
+            prompt: "Résume les nouvelles du jour.",
+            schedule: { kind: "cron", expr: "0 7 * * *" },
+            schedule_display: "0 7 * * *",
+            enabled: true,
+          },
+        ],
+      }),
+    );
+    await shown(page).locator(".bzrow", { hasText: "Nova" }).click();
+    await shown(page).getByRole("button", { name: "Actions" }).click();
+    await page.getByRole("menu", { name: "Actions de Nova" }).getByText("Voir le profil").click();
+    await page.waitForURL(/\/profil$/);
+    await shown(page)
+      .getByRole("button", { name: /Routines/ })
+      .click();
+    await page.waitForURL(/\/routines$/);
+    await shown(page).getByText("Veille du matin").click();
+    await page.waitForURL(/\/routines\/job1$/);
+    await shown(page).getByText("Résume les nouvelles du jour.").waitFor();
+    await shown(page).getByRole("button", { name: "Lancer maintenant" }).click();
+    await page.getByText("« Veille du matin » se lance").waitFor();
+
+    // « Back » climbs the pages one by one, as the browser's own does.
+    await page.goBack();
+    await page.waitForURL(/\/routines$/);
+    await shown(page).getByRole("button", { name: "Retour" }).click();
+    await page.waitForURL(/\/profil$/);
+
+    // Deleted from its profile: its Hermes profile goes, the list is shown.
+    await shown(page).getByRole("button", { name: "Actions" }).click();
+    await page.getByRole("menu", { name: "Actions de Nova" }).getByText("Supprimer").click();
+    await page
+      .getByRole("alertdialog", { name: "Supprimer Nova ?" })
+      .getByRole("button", { name: "Supprimer", exact: true })
+      .click();
+    await page.waitForURL(/\/bots$/);
+    await page.getByText("Nova supprimé").waitFor();
+    await shown(page).locator(".bzrow", { hasText: "Nova" }).waitFor({ state: "detached" });
+    await expect.poll(() => existsSync(path.join(hermesHome, "profiles", "nova"))).toBe(false);
+    expect(errors).toEqual([]);
+    await page.context().close();
+  });
+
+  it("on a phone, goes back by a swipe from the edge, and opens a bot's menu by a long press", async () => {
+    const page = await open({ width: 390, height: 844 }, true);
+    const errors: Error[] = [];
+    page.on("pageerror", (err) => errors.push(err));
+    await page.goto(routeUrl("/bots"));
+    const hermes = shown(page).locator(".bzpin", { hasText: "Hermes" });
+    await hermes.waitFor();
+
+    // A long press on Hermes: his menu, with his last words above it.
+    const box = (await hermes.boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.getByRole("menu", { name: "Actions de Hermes" }).waitFor();
+    await page.mouse.up();
+    // The press opened the menu only, not his conversation.
+    expect(page.url()).toMatch(/\/bots$/);
+    // Hermes keeps his name: no « Renommer », no « Masquer ».
+    const menu = page.getByRole("menu", { name: "Actions de Hermes" });
+    expect(await menu.getByText("Renommer").count()).toBe(0);
+    expect(await menu.getByText("Masquer").count()).toBe(0);
+    await page.keyboard.press("Escape");
+    await menu.waitFor({ state: "detached" });
+
+    // His conversation, then back by a swipe from the left edge.
+    await hermes.click();
+    await page.waitForURL(/\/b\/hermes$/);
+    await shown(page).locator(".bzwho", { hasText: "Hermes" }).waitFor();
+    // The list has slid away under it: a swipe waits for that.
+    await page.locator(".bzpg.gh").waitFor({ state: "detached" });
+    await page.mouse.move(6, 420);
+    await page.mouse.down();
+    for (let x = 20; x <= 300; x += 20) await page.mouse.move(x, 422);
+    await page.mouse.up();
+    await page.waitForURL(/\/bots$/);
+    await shown(page).locator(".bzpin", { hasText: "Hermes" }).waitFor();
+    expect(errors).toEqual([]);
+    await page.context().close();
+  });
+});

@@ -234,9 +234,10 @@ export function startNotifications(): void {
     if (!was || !notificationsOn()) return;
     // An answer given in the app takes the notification about it away.
     for (const tag of settledTags(was, state.threads)) void closeNotice(tag);
-    for (const notice of noticesFor(was, state.threads)) {
-      const projectId = state.threads.find((t) => t.id === notice.threadId)?.projectId;
-      if (!projectId || !projectMuted(projectId)) void notify(notice);
+    for (const notice of noticesFor(was, state.threads, state.bots)) {
+      const thread = state.threads.find((t) => t.id === notice.threadId);
+      // A bot says in its profile whether it notifies: its conversation's project is not asked.
+      if (!thread || thread.bot || !projectMuted(thread.projectId)) void notify(notice);
     }
   });
 }

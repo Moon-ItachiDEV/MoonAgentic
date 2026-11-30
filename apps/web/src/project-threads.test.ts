@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   checksLabel,
   groupThreads,
+  listedThreads,
   shortAgo,
   threadLine,
   waitingCount,
@@ -201,5 +202,19 @@ describe("what waits on the user, beside the menu's lines", () => {
       thread("quiet-coord", { kind: "coordinator", status: "idle" }),
     ];
     expect(waitingCount(threads, "p")).toBe(2);
+  });
+});
+
+describe("the threads lists show", () => {
+  it("none of the coordinators, nor the bots' conversations", () => {
+    const all = [
+      thread("t1"),
+      thread("coord", { kind: "coordinator" }),
+      thread("nova", { bot: "b-nova" }),
+    ];
+    expect(listedThreads(all).map((t) => t.id)).toEqual(["t1"]);
+    // Nothing to leave out: the same list, so what is drawn from it is not drawn again.
+    const plain = [thread("t1"), thread("t2")];
+    expect(listedThreads(plain)).toBe(plain);
   });
 });

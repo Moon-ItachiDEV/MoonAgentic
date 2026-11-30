@@ -39,9 +39,36 @@ export type Route =
   | { name: "artifacts" }
   /** The pull requests of the threads, open and merged. */
   | { name: "prs" }
+  /** The bots: their list, or the page of the hidden ones. */
+  | { name: "bots"; hidden?: boolean }
+  /**
+   * A bot's conversation, or its profile, its routines or one of them. `from` says where its
+   * conversation was opened from: the hidden ones, or another bot's conversation
+   * (`bot:<id>`), where « back » leads; kept with the browser's history, not in the address.
+   */
+  | {
+      name: "bot";
+      botId: string;
+      page?: BotPage;
+      routineId?: string;
+      from?: string;
+    }
   | { name: "settings"; section: SettingsSection };
 
-const parse = (pathname: string): Route => {
+export type BotPage = "profile" | "routines" | "routine";
+
+/** What this app keeps with each entry of the browser's history. */
+interface Kept {
+  /** The address of the entry before, for « back » to go to it rather than add one. */
+  prev?: string;
+  from?: string;
+}
+const kept = (): Kept => {
+  const state: unknown = history.state;
+  return state && typeof state === "object" ? (state as Kept) : {};
+};
+
+const parse = (pathname: string, from: unknown = kept().from): Route => {
   const settings = /^\/reglages(?:\/([a-z]+))?$/.exec(pathname);
   if (settings) {
     const section = SETTINGS_SECTIONS.find((s) => s === settings[1]) ?? "general";
@@ -65,45 +92,98 @@ const parse = (pathname: string): Route => {
   } catch {
     // an address no project can have
   }
+  const bot = /^\/b\/([^/]+)(?:\/(profil|routines)(?:\/([^/]+))?)?$/.exec(pathname);
+  try {
+    if (bot?.[1] && !(bot[3] && bot[2] !== "routines")) {
+      const page: BotPage | undefined =
+        bot[2] === "profil" ? "profile" : bot[3] ? "routine" : bot[2] ? "routines" : undefined;
+      return {
+        name: "bot",
+        botId: decodeURIComponent(bot[1]),
+        ...(page ? { page } : {}),
+        ...(bot[3] ? { routineId: decodeURIComponent(bot[3]) } : {}),
+        ...(typeof from === "string" && from ? { from } : {}),
+      };
+    }
+  } catch {
+    // an address no bot can have
+  }
+  if (pathname === "/bots") return { name: "bots" };
+  if (pathname === "/bots/masquees") return { name: "bots", hidden: true };
   if (pathname === "/projets") return { name: "projects" };
   if (pathname === "/artefacts") return { name: "artifacts" };
   if (pathname === "/pull-requests") return { name: "prs" };
   return { name: "home" };
 };
 
+/** The page an address shows; `from` as the browser's history keeps it with that entry. */
+export const routeOfPath = (pathname: string, from?: string): Route =>
+  parse(pathname, from ?? null);
+
 const listeners = new Set<() => void>();
 let current = parse(location.pathname);
 window.addEventListener("popstate", () => {
-  current = parse(location.pathname);
+  current = parse(location.pathname, kept().from);
   for (const l of listeners) l();
 });
 
+/** The address of a bot's page. */
+const botPath = (route: Extract<Route, { name: "bot" }>): string => {
+  const at = `/b/${encodeURIComponent(route.botId)}`;
+  if (route.page === "profile") return `${at}/profil`;
+  if (route.page === "routine" && route.routineId) {
+    return `${at}/routines/${encodeURIComponent(route.routineId)}`;
+  }
+  return route.page ? `${at}/routines` : at;
+};
+
 /** The address of a route. */
-const pathOf = (route: Route): string =>
-  route.name === "thread"
-    ? `/t/${encodeURIComponent(route.threadId)}`
-    : route.name === "project"
-      ? `/p/${encodeURIComponent(route.projectId)}${
-          route.threadId ? `/f/${encodeURIComponent(route.threadId)}` : ""
-        }`
-      : route.name === "settings"
-        ? `/reglages/${route.section}`
-        : route.name === "projects"
-          ? "/projets"
-          : route.name === "artifacts"
-            ? "/artefacts"
-            : route.name === "prs"
-              ? "/pull-requests"
-              : "/";
+export const pathOf = (route: Route): string =>
+  route.name === "bot"
+    ? botPath(route)
+    : route.name === "bots"
+      ? route.hidden
+        ? "/bots/masquees"
+        : "/bots"
+      : route.name === "thread"
+        ? `/t/${encodeURIComponent(route.threadId)}`
+        : route.name === "project"
+          ? `/p/${encodeURIComponent(route.projectId)}${
+              route.threadId ? `/f/${encodeURIComponent(route.threadId)}` : ""
+            }`
+          : route.name === "settings"
+            ? `/reglages/${route.section}`
+            : route.name === "projects"
+              ? "/projets"
+              : route.name === "artifacts"
+                ? "/artefacts"
+                : route.name === "prs"
+                  ? "/pull-requests"
+                  : "/";
 
 export function navigate(route: Route, options: { replace?: boolean } = {}): void {
   const path = pathOf(route);
+  const from = route.name === "bot" && route.from ? { from: route.from } : {};
   if (path !== location.pathname) {
-    if (options.replace) history.replaceState(null, "", path);
-    else history.pushState(null, "", path);
+    if (options.replace) {
+      const { prev } = kept();
+      history.replaceState({ ...(prev ? { prev } : {}), ...from }, "", path);
+    } else history.pushState({ prev: location.pathname, ...from }, "", path);
+  } else if (kept().from !== (route.name === "bot" ? route.from : undefined)) {
+    const { prev } = kept();
+    history.replaceState({ ...(prev ? { prev } : {}), ...from }, "", path);
   }
   current = route;
   for (const l of listeners) l();
+}
+
+/**
+ * Goes back to `parent`: through the browser's history when it is the page just before, so
+ * its own « back » does not come here again; else in place of this page.
+ */
+export function navigateBack(parent: Route): void {
+  if (kept().prev === pathOf(parent) && history.length > 1) history.back();
+  else navigate(parent, { replace: true });
 }
 
 export function useRoute(): Route {
