@@ -269,6 +269,140 @@ describe("Bots", () => {
     await page.context().close();
   });
 
+  it("keeps what is written while a bot waits for an answer, finds its words, and takes a page as a scan", async () => {
+    const page = await open({ width: 1280, height: 820 });
+    const errors: Error[] = [];
+    page.on("pageerror", (err) => errors.push(err));
+    await page.goto(routeUrl("/bots"));
+    await page.getByRole("button", { name: "Nouveau bot" }).click();
+    const sheet = page.getByRole("dialog", { name: "Créer un nouveau bot" });
+    await sheet.getByLabel("Nom du bot").fill("Lumen");
+    await sheet.getByRole("button", { name: "Créer", exact: true }).click();
+    await shown(page).locator(".bzwho", { hasText: "Lumen" }).waitFor();
+    await shown(page).locator(".bzsetup").waitFor({ state: "detached" });
+
+    // It asks before it acts. What is written meanwhile waits for the end of its turn, and
+    // « Arrêter » is there: it used to be refused by the server, and lost.
+    const field = shown(page).getByRole("textbox", { name: "Message" });
+    await field.fill("Range mes notes");
+    await field.press("Enter");
+    const card = shown(page).locator(".bzdock .dc");
+    await card.waitFor();
+    await field.fill("Et préviens-moi ensuite");
+    await field.press("Enter");
+    await shown(page).locator(".bzm.mine.q", { hasText: "Et préviens-moi ensuite" }).waitFor();
+    expect(await field.inputValue()).toBe("");
+    await shown(page).getByRole("button", { name: "Arrêter" }).waitFor();
+    await card.getByRole("button", { name: "Autoriser cette fois" }).click();
+    await shown(page).getByText("C'est fait, la réponse vaut 42.").waitFor();
+    // Its answer given, the message that waited leaves in its turn: the bot reads it.
+    await shown(page).locator(".bzm:not(.mine)", { hasText: "Et préviens-moi ensuite" }).waitFor();
+    await card.getByRole("button", { name: "Refuser" }).click();
+    await shown(page).getByText("D'accord, je ne touche à rien.").waitFor();
+    await card.waitFor({ state: "detached" });
+
+    // Its words are found from three letters, as the server looks for them: two said « rien »
+    // whatever the conversation held.
+    await shown(page).getByRole("button", { name: "Actions" }).click();
+    await page
+      .getByRole("menu", { name: "Actions de Lumen" })
+      .getByText("Rechercher dans la conversation")
+      .click();
+    const find = shown(page).getByRole("searchbox", { name: "Rechercher dans la conversation" });
+    await find.fill("vaut 42");
+    const hits = shown(page).locator(".bzhits");
+    await hits.getByRole("option").first().waitFor();
+    await find.fill("42");
+    await hits.waitFor({ state: "detached" });
+    await find.fill("vaut 42");
+    await hits.getByRole("option").first().click();
+    await shown(page).locator(".bzm.hit", { hasText: "la réponse vaut 42" }).waitFor();
+    await shown(page).getByRole("button", { name: "Fermer la recherche" }).click();
+
+    // « + » as the mockup has it: over the left end of the field, wherever the field is on a
+    // wide screen, once it has finished opening.
+    await shown(page).getByRole("button", { name: "Ajouter" }).click();
+    const entries = await page.locator(".bzadd .bzmi").allInnerTexts();
+    expect(entries.map((text) => text.trim())).toEqual([
+      "Photo ou vidéo",
+      "Prendre une photo",
+      "Scanner",
+      "Choisir un fichier",
+    ]);
+    await expect
+      .poll(
+        async () => {
+          const menu = (await page.locator(".bzadd").boundingBox())!;
+          const box = (await shown(page).locator(".bzcmp").boundingBox())!;
+          return (
+            Math.abs(menu.x - box.x) <= 1 &&
+            Math.abs(menu.y + menu.height - box.y - box.height) <= 1
+          );
+        },
+        { timeout: 5000 },
+      )
+      .toBe(true);
+
+    // The photo of a page, half of it in a shadow, is joined as a scan: named as one, its
+    // paper white all over.
+    const photo = await page.evaluate(() => {
+      const canvas = document.createElement("canvas");
+      canvas.width = 480;
+      canvas.height = 360;
+      const g = canvas.getContext("2d")!;
+      g.fillStyle = "#3a2a1e";
+      g.fillRect(0, 0, 480, 360);
+      const light = g.createLinearGradient(60, 0, 420, 0);
+      light.addColorStop(0, "#f0ebe0");
+      light.addColorStop(1, "#8a8781");
+      g.fillStyle = light;
+      g.fillRect(60, 30, 360, 300);
+      g.fillStyle = "#2e2e2e";
+      for (let y = 60; y < 300; y += 18) g.fillRect(84, y, 312, 3);
+      return canvas.toDataURL("image/png").split(",")[1]!;
+    });
+    const chooser = page.waitForEvent("filechooser");
+    await page.locator(".bzadd .bzmi", { hasText: "Scanner" }).click();
+    await (
+      await chooser
+    ).setFiles({
+      name: "IMG_0042.png",
+      mimeType: "image/png",
+      buffer: Buffer.from(photo, "base64"),
+    });
+    const scan = shown(page).locator(".bzatt span", {
+      hasText: /Scan \d{4}-\d{2}-\d{2} \d{2}h\d{2}\.jpg/,
+    });
+    await scan.waitFor();
+    await shown(page).locator(".bzatt span.busy").waitFor({ state: "detached" });
+    const seen = await scan.locator("img").evaluate(async (img: HTMLImageElement) => {
+      await img.decode();
+      const canvas = document.createElement("canvas");
+      canvas.width = img.naturalWidth;
+      canvas.height = img.naturalHeight;
+      const g = canvas.getContext("2d")!;
+      g.drawImage(img, 0, 0);
+      const luma = (x: number, y: number) => {
+        const [r, green, b] = g.getImageData(x, y, 1, 1).data;
+        return (r! * 77 + green! * 150 + b! * 29) >> 8;
+      };
+      return {
+        size: [canvas.width, canvas.height],
+        lit: luma(70, 45),
+        shadowed: luma(410, 45),
+        writing: luma(240, 61),
+        table: luma(20, 20),
+      };
+    });
+    expect(seen.size).toEqual([480, 360]);
+    expect(seen.lit).toBeGreaterThanOrEqual(236);
+    expect(seen.shadowed).toBeGreaterThanOrEqual(232);
+    expect(seen.writing).toBeLessThan(110);
+    expect(seen.table).toBeLessThan(60);
+    expect(errors).toEqual([]);
+    await page.context().close();
+  });
+
   it("on a phone, goes back by a swipe from the edge, and opens a bot's menu by a long press", async () => {
     const page = await open({ width: 390, height: 844 }, true);
     const errors: Error[] = [];

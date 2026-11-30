@@ -3,6 +3,7 @@
 import type { Bot } from "@moonagentic/protocol";
 import { type CSSProperties, useLayoutEffect, useRef, useState } from "react";
 import { connection, newId } from "../connection.ts";
+import { copyDiagnosticText } from "../diagnostics.ts";
 import { BotMascot } from "./BotMascot.tsx";
 import { askCompose } from "./data.ts";
 import { botById, type BotsEnv, threadOf } from "./env.ts";
@@ -198,9 +199,10 @@ export function BotMenu(props: {
               label: "Copier l'ID",
               icon: "copy",
               run: () => {
-                // Without a secure page the browser lends no clipboard: the ID is said instead.
-                if (!navigator.clipboard) return notify(`ID : ${bot.profile}`);
-                navigator.clipboard.writeText(bot.profile).then(() => notify("ID copié"), failed);
+                // Where the browser lends no clipboard at all, the ID is said instead.
+                void copyDiagnosticText(bot.profile).then((copied) =>
+                  notify(copied ? "ID copié" : `ID : ${bot.profile}`),
+                );
               },
             })}
             {!bot.main &&

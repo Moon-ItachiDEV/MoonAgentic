@@ -1548,11 +1548,12 @@ button.bzpr:active {
   font-weight: 600;
   color: var(--faint);
 }
+/* Posé sur le champ, à son bord gauche : BotChat le place là où le champ se trouve */
 .bzadd {
   position: absolute;
   z-index: 6;
   left: 28px;
-  bottom: calc(var(--sb) + 84px);
+  bottom: calc(var(--sb) + 28px);
   width: 244px;
   transform-origin: 8% 100%;
   animation-name: bzmenu2;
@@ -1576,12 +1577,13 @@ button.bzpr:active {
   }
 }
 
-/* Recherche dans la discussion : le champ prend la place de l'en-tête */
+/* Recherche dans la discussion : le champ prend la place de l'en-tête, large comme la colonne */
 .bzfind {
   display: flex;
   align-items: center;
   gap: 8px;
   width: 100%;
+  max-width: 640px;
   height: 44px;
   border-radius: 22px;
   padding: 0 6px 0 14px;
@@ -1639,7 +1641,7 @@ button.bzpr:active {
   left: 14px;
   right: 14px;
   top: calc(var(--st) + 54px);
-  max-width: 560px;
+  max-width: 640px;
   margin: 0 auto;
   max-height: min(360px, 55%);
   overflow-y: auto;

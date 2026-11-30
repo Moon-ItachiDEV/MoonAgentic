@@ -26,6 +26,7 @@ import { botById, type BotsEnv, threadOf } from "./env.ts";
 import { Bzi, SentIcon } from "./icons.tsx";
 import { calm } from "./motion.ts";
 import { type ChatEntry, chatEntries, firstLine, fold, openedFrom, queuedOf } from "./model.ts";
+import { scanName, scanOf } from "./scan.ts";
 import { tintOf } from "./shapes.ts";
 import { failed, notify } from "./toast.ts";
 import { type BotView, chatFrom } from "./view.ts";
@@ -54,6 +55,12 @@ interface FileDraft {
   stop: AbortController;
 }
 
+/** The photo of a page being made a scan: it waits in the field under the name it will have. */
+interface ScanDraft {
+  key: string;
+  name: string;
+}
+
 const isImage = (file: File) => file.type.startsWith("image/") && file.type !== "image/svg+xml";
 
 function ChatBody(props: {
@@ -68,6 +75,8 @@ function ChatBody(props: {
   const entries = useMemo(() => chatEntries(items ?? []), [items]);
   const queue = queuedOf(thread);
   const running = thread.status === "running";
+  // Its turn is under way, at work or waiting on an answer: what is written waits for its end.
+  const busy = running || thread.status === "waiting";
   const tint = tintOf(bot.color) as CSSProperties;
 
   // Shown: the server sends its timeline, and its answers are read.
@@ -173,7 +182,9 @@ function ChatBody(props: {
     if (find === null) return setHits(null);
     const q = find.trim();
     setHitsShown(true);
-    if (q.length < 2) return setHits(null);
+    // From three letters, as everywhere in the app: the server's index reads groups of three,
+    // and two would be told « rien » whatever the conversation holds.
+    if ([...q].length < 3) return setHits(null);
     let alive = true;
     const timer = setTimeout(() => {
       connection.ask({ type: "search", requestId: newId(), query: q, threadId: thread.id }).then(
@@ -227,10 +238,41 @@ function ChatBody(props: {
   const filesNow = useRef(files);
   filesNow.current = files;
   useEffect(() => () => filesNow.current.forEach((f) => f.stop.abort()), []);
+  const [scans, setScans] = useState<ScanDraft[]>([]);
+  const dropped = useRef(new Set<string>());
+  // The discussion left while a scan is being made: nothing more is joined to it.
+  const closed = useRef(false);
+  useEffect(() => {
+    closed.current = false;
+    return () => {
+      closed.current = true;
+    };
+  }, []);
   const [add, setAdd] = useState(false);
+  // « + » opens from the field, over its left end as on the mockup's phone: wherever the field
+  // is, in the middle of a wide screen or lifted by the keyboard, and it follows it there.
+  const field = useRef<HTMLDivElement>(null);
+  const [addAt, setAddAt] = useState<{ left: number; bottom: number }>();
+  useLayoutEffect(() => {
+    if (!add) return;
+    let frame = 0;
+    const place = () => {
+      const box = field.current?.getBoundingClientRect();
+      const page = field.current?.closest(".bzpg")?.getBoundingClientRect();
+      if (box && page) {
+        const left = Math.round(box.left - page.left);
+        const bottom = Math.round(page.bottom - box.bottom);
+        setAddAt((now) => (now?.left === left && now.bottom === bottom ? now : { left, bottom }));
+      }
+      frame = requestAnimationFrame(place);
+    };
+    place();
+    return () => cancelAnimationFrame(frame);
+  }, [add]);
   const pick = {
     media: useRef<HTMLInputElement>(null),
     photo: useRef<HTMLInputElement>(null),
+    scan: useRef<HTMLInputElement>(null),
     file: useRef<HTMLInputElement>(null),
   };
   useLayoutEffect(() => {
@@ -290,7 +332,27 @@ function ChatBody(props: {
       return now.filter((f) => f.key !== key);
     });
   };
-  const uploading = files.some((f) => !f.sent);
+  /** « Scanner »: the photo of a page joins the message as a scan, its paper evened out. */
+  const scan = async (list: File[]) => {
+    // What is no picture is no page: it goes as a file.
+    take(list.filter((f) => !isImage(f)));
+    for (const photo of list.filter(isImage)) {
+      const at = new Date();
+      const key = newId();
+      setScans((now) => [...now, { key, name: scanName(at) }]);
+      // A photo this browser cannot read goes as it is.
+      const page = await scanOf(photo, at).catch(() => photo);
+      if (closed.current) return;
+      setScans((now) => now.filter((s) => s.key !== key));
+      // Taken out of the field while it was being made.
+      if (!dropped.current.delete(key)) images.add([page]);
+    }
+  };
+  const dropScan = (key: string) => {
+    dropped.current.add(key);
+    setScans((now) => now.filter((s) => s.key !== key));
+  };
+  const uploading = files.some((f) => !f.sent) || scans.length > 0;
 
   const send = (typed: string = value): boolean => {
     const words = typed.trim();
@@ -303,7 +365,7 @@ function ChatBody(props: {
       .join("\n\n");
     const pictures = images.ready;
     if (!text && !pictures.length) return false;
-    if (running) {
+    if (busy) {
       if (pictures.length) {
         notify("Les photos partent à la fin de sa réponse : envoie-les dans un instant.");
         return false;
@@ -360,8 +422,9 @@ function ChatBody(props: {
     navigator.vibrate?.(6);
   };
   const voice = dictationSupported();
-  const full = !!value.trim() || images.drafts.length > 0 || files.length > 0;
-  const goIcon = full || rec ? "up" : running ? "stop" : voice ? "wave" : "up";
+  const joined = images.drafts.length > 0 || files.length > 0 || scans.length > 0;
+  const full = !!value.trim() || joined;
+  const goIcon = full || rec ? "up" : busy ? "stop" : voice ? "wave" : "up";
   const go = () => {
     if (rec) {
       sendAfter.current = true;
@@ -372,7 +435,7 @@ function ChatBody(props: {
       send();
       return;
     }
-    if (running) {
+    if (busy) {
       connection.send({ type: "thread.cancel", threadId: thread.id });
       return;
     }
@@ -432,7 +495,7 @@ function ChatBody(props: {
                 if (e.key === "Enter" && hits?.[0]) jump(hits[0].itemId);
               }}
             />
-            {hits && find.trim().length >= 2 && (
+            {hits && (
               <small>
                 {hits.length} résultat{hits.length > 1 ? "s" : ""}
               </small>
@@ -443,7 +506,7 @@ function ChatBody(props: {
           </label>
         </div>
       )}
-      {find !== null && hitsShown && hits && find.trim().length >= 2 && (
+      {find !== null && hitsShown && hits && (
         <div className="bzhits" role="listbox" aria-label="Résultats">
           {hits.length ? (
             hits.map((h) => (
@@ -570,13 +633,22 @@ function ChatBody(props: {
             <BotMascot bot={bot} live={suggest ? "idle" : undefined} big />
             <span>{suggestion}</span>
           </button>
-          {(images.drafts.length > 0 || files.length > 0) && (
+          {joined && (
             <div className="bzatt">
               {images.drafts.map((d) => (
                 <span key={d.key} className={d.image ? undefined : "busy"}>
                   {d.preview ? <img src={d.preview} alt="" /> : <Bzi n="img" />}
                   <em>{d.name}</em>
                   <button aria-label={`Retirer ${d.name}`} onClick={() => images.remove(d.key)}>
+                    <Bzi n="x" />
+                  </button>
+                </span>
+              ))}
+              {scans.map((s) => (
+                <span key={s.key} className="busy">
+                  <Bzi n="file" />
+                  <em>{s.name}</em>
+                  <button aria-label={`Retirer ${s.name}`} onClick={() => dropScan(s.key)}>
                     <Bzi n="x" />
                   </button>
                 </span>
@@ -592,7 +664,7 @@ function ChatBody(props: {
               ))}
             </div>
           )}
-          <div className={`bzcmp glass${tall ? " tall" : ""}${rec ? " rec" : ""}`}>
+          <div className={`bzcmp glass${tall ? " tall" : ""}${rec ? " rec" : ""}`} ref={field}>
             <button
               className="bzcb"
               aria-label="Ajouter"
@@ -664,11 +736,12 @@ function ChatBody(props: {
       {add && (
         <>
           <div className="bzscrim clear" onClick={() => setAdd(false)} />
-          <div className="bzmenu bzadd" role="menu">
+          <div className="bzmenu bzadd" role="menu" style={addAt}>
             {(
               [
                 ["img", "Photo ou vidéo", pick.media],
                 ["cam", "Prendre une photo", pick.photo],
+                ["file", "Scanner", pick.scan],
                 ["lib", "Choisir un fichier", pick.file],
               ] as const
             ).map(([icon, label, input]) => (
@@ -706,6 +779,17 @@ function ChatBody(props: {
         hidden
         onChange={(e) => {
           take([...(e.target.files ?? [])]);
+          e.target.value = "";
+        }}
+      />
+      <input
+        ref={pick.scan}
+        type="file"
+        accept="image/*"
+        capture="environment"
+        hidden
+        onChange={(e) => {
+          void scan([...(e.target.files ?? [])]);
           e.target.value = "";
         }}
       />

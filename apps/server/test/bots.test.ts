@@ -682,6 +682,59 @@ describe("routines", () => {
     await bots.pollRoutines();
     expect((items.get(bot.threadId) ?? []).filter((i) => i.kind === "agent")).toHaveLength(1);
   });
+
+  it("brings what a routine of a bot just made wrote, before anything looked at its routines", async () => {
+    const { bots, hermes, items } = botsWith();
+    // Hermes himself: what his own routines wrote before he came here is not news.
+    const [main] = bots.ensure();
+    const old = path.join(hermes.homeOf("default"), "cron", "output", "ancien");
+    mkdirSync(old, { recursive: true });
+    writeFileSync(path.join(old, "2026-11-01_08-00-00.md"), runDoc("Vieux résumé."));
+    const before = new Date(Date.now() - 60_000);
+    utimesSync(path.join(old, "2026-11-01_08-00-00.md"), before, before);
+    // A bot made a moment ago, whose routine runs before the first look at the routines.
+    const bot = await madeBot(bots);
+    const routine = await bots.createRoutine(
+      bot.id,
+      { name: "Veille", schedule: "every 30m", instruction: "Fais la veille." },
+      false,
+    );
+    const dir = path.join(hermes.homeOf(bot.profile), "cron", "output", routine.id);
+    mkdirSync(dir, { recursive: true });
+    const soon = new Date(Date.now() + 2_000);
+    writeFileSync(path.join(dir, "2026-11-30_14-00-00.md"), runDoc("Trois nouveautés ce matin."));
+    utimesSync(path.join(dir, "2026-11-30_14-00-00.md"), soon, soon);
+    await bots.pollRoutines();
+    expect((items.get(bot.threadId) ?? []).filter((i) => i.kind === "agent")).toMatchObject([
+      { text: "Trois nouveautés ce matin.", routine: { id: routine.id, name: "Veille" } },
+    ]);
+    expect((items.get(main!.threadId) ?? []).filter((i) => i.kind === "agent")).toEqual([]);
+  });
+
+  it("keeps a bot made while the routines are read: its first run is not lost", async () => {
+    const { bots, hermes, items, settings } = botsWith();
+    const first = await madeBot(bots, "Atlas");
+    // Reading the routines takes a moment (Hermes is asked where each profile is); a bot is made
+    // meanwhile, and what the reading keeps must not forget it.
+    const reading = bots.pollRoutines();
+    const late = await madeBot(bots, "Nova");
+    await reading;
+    const seen = settings.get("botRoutinesSeen") as Record<string, number>;
+    expect(seen[first.id]).toBeGreaterThan(0);
+    expect(seen[late.id]).toBeGreaterThan(0);
+    const routine = await bots.createRoutine(
+      late.id,
+      { name: "Veille", schedule: "every 30m", instruction: "Fais la veille." },
+      false,
+    );
+    const dir = path.join(hermes.homeOf(late.profile), "cron", "output", routine.id);
+    mkdirSync(dir, { recursive: true });
+    const soon = new Date(Date.now() + 2_000);
+    writeFileSync(path.join(dir, "2026-11-30_14-00-00.md"), runDoc("Rien de neuf."));
+    utimesSync(path.join(dir, "2026-11-30_14-00-00.md"), soon, soon);
+    await bots.pollRoutines();
+    expect((items.get(late.threadId) ?? []).filter((i) => i.kind === "agent")).toHaveLength(1);
+  });
 });
 
 describe("bots talking to each other", () => {

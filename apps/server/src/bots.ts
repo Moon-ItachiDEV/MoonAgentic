@@ -644,6 +644,7 @@ export class Bots {
         },
         ...bots,
       ];
+      this.met(MAIN_BOT);
       changed = true;
     }
     for (const [i, bot] of bots.entries()) {
@@ -793,8 +794,19 @@ export class Bots {
       createdAt: Date.now(),
     };
     this.save([...this.saved(), bot]);
+    this.met(id);
     void this.make(bot, input.routines ?? template?.routines ?? []);
     return bot;
+  }
+
+  /**
+   * From now on, what the bot's routines write is news: said as the bot arrives, so a routine
+   * that runs before the next look at the routines is not taken for one of before.
+   */
+  private met(botId: string): void {
+    const seen = this.host.getSetting<Record<string, number>>(SEEN_SETTING, {});
+    if (seen[botId] !== undefined) return;
+    this.host.setSetting(SEEN_SETTING, { ...seen, [botId]: Date.now() });
   }
 
   /** Makes the bot's Hermes profile, its personality and its accesses, then its routines. */
@@ -1148,7 +1160,9 @@ export class Bots {
     this.polling = true;
     try {
       const seen = { ...this.host.getSetting<Record<string, number>>(SEEN_SETTING, {}) };
-      let dirty = false;
+      // What this reading moved on, bot by bot: a bot made or deleted meanwhile keeps its own.
+      const read = new Map<string, number>();
+      const first = new Set<string>();
       for (const bot of this.saved()) {
         if (bot.setup || this.closed) continue;
         let home: string;
@@ -1161,8 +1175,7 @@ export class Bots {
         const since = seen[bot.id];
         if (since === undefined) {
           // Met for the first time: what its routines wrote before is not news.
-          seen[bot.id] = Date.now();
-          dirty = true;
+          first.add(bot.id);
           continue;
         }
         if (!existsSync(out)) continue;
@@ -1213,12 +1226,20 @@ export class Bots {
             });
             this.host.news(bot.threadId, failed ? `${name} : échec` : said);
           }
-          seen[bot.id] = Math.max(seen[bot.id] ?? 0, run.at);
-          dirty = true;
+          read.set(bot.id, Math.max(read.get(bot.id) ?? since, run.at));
         }
         this.changed(bot);
       }
-      if (dirty) this.host.setSetting(SEEN_SETTING, seen);
+      if (read.size || first.size) {
+        const now = { ...this.host.getSetting<Record<string, number>>(SEEN_SETTING, {}) };
+        for (const [id, at] of read) {
+          if (this.get(id)) now[id] = Math.max(now[id] ?? 0, at);
+        }
+        for (const id of first) {
+          if (this.get(id) && now[id] === undefined) now[id] = Date.now();
+        }
+        this.host.setSetting(SEEN_SETTING, now);
+      }
     } catch (error) {
       console.error("Routines des bots :", error instanceof Error ? error.message : error);
     } finally {
