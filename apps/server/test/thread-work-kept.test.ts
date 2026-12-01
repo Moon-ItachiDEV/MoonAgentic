@@ -490,6 +490,66 @@ describe("resolving a thread and stepping back", () => {
     expect(workIn(dir)).toEqual(WORK);
   });
 
+  // Review of PR #281: a repository in a folder the branch ignores, and one already committed
+  // as a link with no submodule declared, went with the folder.
+  it("refuses to resolve a thread whose repository of its own sits in an ignored folder", async () => {
+    const { hub, thread, store } = server();
+    const { id, path: dir } = await thread();
+    writeFileSync(path.join(dir, ".gitignore"), ".env.local\n*.log\nnode_modules/\nlib/\n");
+    const lib = path.join(dir, "lib");
+    mkdirSync(lib);
+    git(lib, "init", "-q", "-b", "main");
+    git(lib, "config", "user.email", "test@example.com");
+    git(lib, "config", "user.name", "Test");
+    writeFileSync(path.join(lib, "lib.js"), "seulement ici\n");
+    git(lib, "add", "-A");
+    git(lib, "commit", "-q", "-m", "lib");
+
+    await expect(hub.setArchived(id, true)).rejects.toThrow(/autre dépôt git \(lib\)/);
+    expect(read(path.join(lib, "lib.js"))).toBe("seulement ici\n");
+    expect(store.getThread(id)?.archived).toBeFalsy();
+  });
+
+  it("refuses to resolve a thread whose repository of its own is committed as a bare link", async () => {
+    const { hub, thread, store } = server();
+    const { id, path: dir } = await thread();
+    const lib = path.join(dir, "lib");
+    mkdirSync(lib);
+    git(lib, "init", "-q", "-b", "main");
+    git(lib, "config", "user.email", "test@example.com");
+    git(lib, "config", "user.name", "Test");
+    writeFileSync(path.join(lib, "lib.js"), "seulement ici\n");
+    git(lib, "add", "-A");
+    git(lib, "commit", "-q", "-m", "lib");
+    // Committed in the thread's branch as a link to that commit: no `.gitmodules`, no remote.
+    git(dir, "add", "lib");
+    git(dir, "commit", "-q", "-m", "lien");
+    expect(git(dir, "ls-tree", "HEAD", "lib")).toMatch(/^160000 commit /);
+
+    await expect(hub.setArchived(id, true)).rejects.toThrow(/autre dépôt git \(lib\)/);
+    expect(read(path.join(lib, "lib.js"))).toBe("seulement ici\n");
+    expect(store.getThread(id)?.archived).toBeFalsy();
+  });
+
+  it("resolves a thread whose submodule is declared, untouched and on its remote", async () => {
+    const { root, hub, thread } = server();
+    const { id, path: dir } = await thread();
+    // The library's own repository, somewhere else: the submodule comes back from it.
+    const origin = path.join(root, "origine-lib");
+    mkdirSync(origin);
+    git(origin, "init", "-q", "-b", "main");
+    git(origin, "config", "user.email", "test@example.com");
+    git(origin, "config", "user.name", "Test");
+    writeFileSync(path.join(origin, "lib.js"), "publié\n");
+    git(origin, "add", "-A");
+    git(origin, "commit", "-q", "-m", "lib");
+    git(dir, "-c", "protocol.file.allow=always", "submodule", "add", "-q", origin, "lib");
+    git(dir, "commit", "-q", "-m", "sous-module");
+
+    await hub.setArchived(id, true);
+    expect(existsSync(dir)).toBe(false);
+  });
+
   it("keeps an orphan folder's ignored files with the rest before it goes", async () => {
     const { root, repo, base } = repository();
     const worktrees = path.join(root, "worktrees");

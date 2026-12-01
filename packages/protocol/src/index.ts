@@ -840,6 +840,8 @@ export interface QueuedMessage {
   from?: "coordinator" | "hermes" | "bot";
   /** The bot that sent it, for `from: "bot"`. */
   fromBot?: string;
+  /** For a bot's mission: its card in the sending bot's conversation (`delegated`). */
+  mission?: string;
   /** When it was written. */
   at: number;
 }
@@ -1147,6 +1149,11 @@ export type Item =
       from?: "coordinator" | "goal" | "pr" | "remarks" | "hermes" | "threads" | "bot";
       /** The bot that wrote it, for `from: "bot"`: « Message de … ». */
       fromBot?: string;
+      /**
+       * For a mission another bot gave: its card in that bot's conversation, which this turn's
+       * answer closes. An answer to a mission has none, and closes nothing.
+       */
+      mission?: string;
       /** A bot's reaction to it, one emoji under the message, as on Discord (`react`). */
       reaction?: string;
       /** Sent by Hermes, and its answer went back to Discord. */

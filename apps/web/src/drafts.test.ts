@@ -182,6 +182,27 @@ describe("a thread's draft", () => {
     ]);
   });
 
+  // Review of PR #282: the small draft of another thread, written, took the big one this page
+  // still held, never written, with it.
+  it("keeps in the page a draft left out to make room for the next one", () => {
+    vi.stubGlobal("localStorage", {
+      getItem: (k: string) => kept.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        if (v.length > 100) throw new DOMException("QuotaExceededError", "QuotaExceededError");
+        kept.set(k, v);
+      },
+      removeItem: (k: string) => void kept.delete(k),
+    });
+    writeDraft("a", "A".repeat(150));
+    expect(readDraft("a")).toHaveLength(150);
+    writeDraft("b", "ok");
+    expect(readDraft("a")).toHaveLength(150);
+    expect(readDraft("b")).toBe("ok");
+    // What the storage took is still there after a reload; the rest was only ever this page's.
+    forgetDraftsInMemory();
+    expect([readDraft("a"), readDraft("b")]).toEqual(["", "ok"]);
+  });
+
   it("ignores what it cannot read", () => {
     kept.set("moonagentic.drafts", '{"a":{"text":3},"b":{"text":"ok","at":1},"c":null}');
     expect(readDraft("a")).toBe("");

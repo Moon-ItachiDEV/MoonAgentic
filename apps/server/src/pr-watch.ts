@@ -88,10 +88,12 @@ const commitOf = (key: string) => key.slice(key.indexOf(":") + 1);
 
 /**
  * What the watch has acted on once `key` is: what it acted on for that same commit, and `key`.
- * Only the last commit's are kept: a new commit is a new case, and the list stays short.
+ * Only the last commit's are kept: a new commit is a new case, and the list stays short. A
+ * watch saved before the list was kept has only its last fix, `handled`.
  */
 export function actedOn(watch: PrWatch, key: string): string[] {
-  const kept = (watch.done ?? []).filter((k) => commitOf(k) === commitOf(key) && k !== key);
+  const before = watch.done ?? (watch.handled ? [watch.handled] : []);
+  const kept = before.filter((k) => commitOf(k) === commitOf(key) && k !== key);
   return [...kept, key];
 }
 

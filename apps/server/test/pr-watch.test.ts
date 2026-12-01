@@ -8,7 +8,7 @@ import { PR_WATCH_TRIES, type PullRequestInfo } from "@moonagentic/protocol";
 import { afterEach, describe, expect, it } from "vitest";
 import { Agents } from "../src/agents.ts";
 import { type Client, Hub } from "../src/hub.ts";
-import { nextFix, oneLine, prFix } from "../src/pr-watch.ts";
+import { actedOn, nextFix, oneLine, prFix } from "../src/pr-watch.ts";
 import type { PullRequests } from "../src/pull-request.ts";
 import { Store } from "../src/store.ts";
 
@@ -73,6 +73,21 @@ describe("what calls for a fix", () => {
     ).toMatchObject({ send: {} });
     expect(nextFix({ ...watch, tries: 2 }, failing())).toMatchObject({ exhausted: {} });
     expect(nextFix({ ...watch, tries: 0, exhausted: true }, failing())).toBeUndefined();
+  });
+
+  // Review of PR #282: a watch saved before `done` existed forgot the failure it had acted on
+  // once a conflict came on the same commit, and sent its agent on it again.
+  it("keeps what a watch saved before its list acted on", () => {
+    const watch = { tries: 1, max: 4, handled: `ci:${HEAD}` };
+    const conflict = prFix({ ...failing(), conflicts: true })!;
+    const after = { ...watch, tries: 2, handled: conflict.key, done: actedOn(watch, conflict.key) };
+    expect(after.done).toEqual([`ci:${HEAD}`, `conflict:${HEAD}`]);
+    // The conflict settled, the same failure is not sent again.
+    expect(nextFix(after, failing())).toBeUndefined();
+    // What it acted on for an older commit is a case of its own, and goes.
+    expect(actedOn({ ...watch, handled: `ci:${"b".repeat(40)}` }, conflict.key)).toEqual([
+      conflict.key,
+    ]);
   });
 
   it("gives the agent GitHub's names as one line each, and its links only when they are GitHub's", () => {
