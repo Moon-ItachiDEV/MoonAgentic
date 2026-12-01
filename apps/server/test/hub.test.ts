@@ -830,16 +830,21 @@ describe("Hub with the demo agent", () => {
     ["permission request", "permission"],
     ["question", "question"],
   ])("no longer waits on the user once « Arrêter » cancels its %s", async (_name, kind) => {
-    const { dir, hub, store, client, projectId } = setup({ forceStopMs: 1_500 });
-    const agent = path.join(dir, "deaf-agent.mjs");
-    // Asks, then neither ends its turn on « Arrêter » nor on the cancelled answer.
+    const { dir, hub, store, client, projectId } = setup({ forceStopMs: 20_000 });
+    const agent = path.join(dir, "slow-agent.mjs");
+    // Asks, then takes a second to end its turn once told to stop. It is not killed: on
+    // Windows a killed agent keeps its folder a while, which then cannot be removed.
     writeFileSync(
       agent,
       `import { createInterface } from "node:readline";
       const send = (msg) => console.log(JSON.stringify({ jsonrpc: "2.0", ...msg }));
+      let prompt = null;
       createInterface({ input: process.stdin }).on("line", (line) => {
         const msg = JSON.parse(line);
-        if (msg.method === "initialize") {
+        if (msg.method === "session/prompt") prompt = msg.id;
+        if (msg.method === "session/cancel") {
+          setTimeout(() => send({ id: prompt, result: { stopReason: "cancelled" } }), 1000);
+        } else if (msg.method === "initialize") {
           send({ id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } });
         } else if (msg.method === "session/new") {
           send({ id: msg.id, result: { sessionId: "s1" } });
@@ -864,7 +869,7 @@ describe("Hub with the demo agent", () => {
       });`,
     );
     const agentId = hub.addCustomAgent({
-      name: "Deaf",
+      name: "Slow",
       command: process.execPath,
       args: [agent],
     });
