@@ -1886,7 +1886,7 @@ html[data-kb] .scr .bfade {
   bottom: max(0px, var(--kb, 0px));
 }
 html[data-kb] .view .end {
-  height: calc(var(--cbh, 120px) + max(0px, var(--kb, 0px)));
+  height: calc(var(--cbh, 120px) + 32px + max(0px, var(--kb, 0px)));
 }
 html[data-kb] .tabbar {
   pointer-events: none;

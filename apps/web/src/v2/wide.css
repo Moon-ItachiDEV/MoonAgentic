@@ -87,9 +87,6 @@
 .scr.wide.tabs .bottom {
   padding-bottom: calc(var(--sb) + 4px);
 }
-.scr.wide.tabs .bfade {
-  height: 150px;
-}
 .scr.wide.tp .tpscrim {
   opacity: 0;
   pointer-events: none;

@@ -542,6 +542,33 @@ const app = acp
       );
       return { stopReason: "end_turn" };
     }
+    // `/confie <titre>`: as a coordinator hands a task over, its answer pointing at the
+    // thread with a link to it, `[titre](fil:id)`, and ending on a line of its own.
+    const handing = ask.match(/(?:^|\n)\/confie (.+)$/);
+    if (handing) {
+      const title = handing[1]!;
+      const said = await callMoonAgentic(sessionId, "open_thread", {
+        task_key: title.toLowerCase().replace(/[^a-z0-9]+/g, "-"),
+        title,
+        brief: `Corrige : ${title}`,
+        kind: "bug",
+      });
+      let id: string | undefined;
+      try {
+        id = (JSON.parse(said) as { opened?: { id?: string } }).opened?.id;
+      } catch {
+        // not the thread: what the tool said is shown as it is
+      }
+      await say(
+        id
+          ? `J'ai confié la tâche à l'agent de démo. Ça se passe dans [${title}](fil:${id}).\n\n` +
+              "Le comportement ne doit pas changer : il vérifiera le rendu avant d'ouvrir la pull request.\n\n" +
+              "S'il a des questions, il les posera dans le fil."
+          : said,
+        "agent_message_chunk",
+      );
+      return { stopReason: "end_turn" };
+    }
     // As Claude Code does in plan mode: it shows its plan and asks to leave the mode to carry
     // it out (ExitPlanMode). Approved, it is back in its usual mode.
     if (/(?:^|\n)\/plan-pret$/.test(ask.trim())) {
