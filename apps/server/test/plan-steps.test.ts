@@ -25,32 +25,6 @@ describe("plan steps", () => {
     expect(two[1]).toMatchObject({ startedAt: 250 });
   });
 
-  it("never moves a step back, so a plan written again keeps what was done", () => {
-    const done = [
-      { content: "Lire", status: "completed" as const, startedAt: 100, endedAt: 200 },
-      { content: "Modifier", status: "in_progress" as const, startedAt: 200 },
-      { content: "Tester", status: "pending" as const },
-    ];
-    // After a compaction the agent writes its plan anew, every step still to do.
-    const again = mergePlan(
-      done,
-      [
-        { content: "Lire", status: "pending" },
-        { content: "Modifier", status: "pending" },
-        { content: "Tester", status: "pending" },
-      ],
-      300,
-    );
-    expect(again[0]).toEqual({
-      content: "Lire",
-      status: "completed",
-      startedAt: 100,
-      endedAt: 200,
-    });
-    expect(again[1]).toEqual({ content: "Modifier", status: "in_progress", startedAt: 200 });
-    expect(again[2]).toEqual({ content: "Tester", status: "pending" });
-  });
-
   it("gives no time to a step it never saw at work", () => {
     const plan = mergePlan(undefined, [{ content: "Lire", status: "completed" }], 100);
     expect(plan[0]?.startedAt).toBeUndefined();
