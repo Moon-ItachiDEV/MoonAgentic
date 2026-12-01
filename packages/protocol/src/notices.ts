@@ -1,6 +1,6 @@
 // What is worth a notification when threads change: pure, so the page and the server (for
 // Web Push) say the same. Easy to test.
-import { type Bot, prReady, type Thread, type ThreadPullRequest } from "./index.ts";
+import { type Bot, type BotColor, prReady, type Thread, type ThreadPullRequest } from "./index.ts";
 
 export interface Notice {
   /** One per thread and kind: a newer one replaces the one still on screen. */
@@ -107,6 +107,68 @@ export function settledTags(before: Thread[], after: Thread[]): string[] {
   });
 }
 
+/*
+ * A notification can carry no picture of the bot: on the iPhone a web app's notification only
+ * shows the app's icon, whatever `icon` says. An emoji in the title is all that can stand for the
+ * bot: its shape when there is one (a round, a square, a heart), else a round of its colour.
+ */
+const ROUND: Record<BotColor, string> = {
+  noir: "⚫",
+  brun: "🟤",
+  rouge: "🔴",
+  orange: "🟠",
+  ambre: "🟠",
+  jaune: "🟡",
+  vert: "🟢",
+  menthe: "🟢",
+  bleu: "🔵",
+  violet: "🟣",
+  // No pink round among the emoji: the pink heart is the nearest.
+  rose: "🩷",
+  gris: "⚪",
+};
+const SQUARE: Record<BotColor, string> = {
+  noir: "⬛",
+  brun: "🟫",
+  rouge: "🟥",
+  orange: "🟧",
+  ambre: "🟧",
+  jaune: "🟨",
+  vert: "🟩",
+  menthe: "🟩",
+  bleu: "🟦",
+  violet: "🟪",
+  rose: "🩷",
+  gris: "⬜",
+};
+const HEART: Record<BotColor, string> = {
+  noir: "🖤",
+  brun: "🤎",
+  rouge: "❤️",
+  orange: "🧡",
+  ambre: "🧡",
+  jaune: "💛",
+  vert: "💚",
+  menthe: "🩵",
+  bleu: "💙",
+  violet: "💜",
+  rose: "🩷",
+  gris: "🩶",
+};
+
+/** The emoji that stands for a bot in a notification: none for Hermes, whose look is his picture. */
+export function botEmoji(bot: Pick<Bot, "shape" | "color" | "main">): string {
+  if (bot.main) return "";
+  const set = bot.shape === "carre" ? SQUARE : bot.shape === "galet" ? HEART : ROUND;
+  return set[bot.color] ?? ROUND.gris;
+}
+
+/** A bot's notification title: its emoji, then its name (« 🟠 Nova »). */
+export function botTitle(bot: Pick<Bot, "name" | "shape" | "color" | "main">): string {
+  const emoji = botEmoji(bot);
+  return emoji ? `${emoji} ${bot.name}` : bot.name;
+}
+
 /**
  * What a bot's conversation is worth a notification for, when its bot asks for them: it waits
  * for the user's answer, or it said something no one has read yet (a turn ended, a routine
@@ -119,14 +181,19 @@ export function botNotices(was: Thread, thread: Thread, bot: Bot | undefined): N
       {
         tag: waitingTag(thread.id),
         threadId: thread.id,
-        title: bot.name,
+        title: botTitle(bot),
         body: "Attend ta réponse",
       },
     ];
   }
   if (thread.unread && thread.summary && (!was.unread || thread.summary !== was.summary)) {
     return [
-      { tag: botDoneTag(thread.id), threadId: thread.id, title: bot.name, body: thread.summary },
+      {
+        tag: botDoneTag(thread.id),
+        threadId: thread.id,
+        title: botTitle(bot),
+        body: thread.summary,
+      },
     ];
   }
   return [];

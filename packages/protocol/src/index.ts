@@ -14,7 +14,9 @@ export {
 import type { AppInfo } from "./app-update.ts";
 export {
   botDoneTag,
+  botEmoji,
   botNotices,
+  botTitle,
   greenToMerge,
   type Notice,
   noticesFor,
