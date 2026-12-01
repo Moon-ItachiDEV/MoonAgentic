@@ -1,3 +1,5 @@
+import { cutAt } from "./text-cut.ts";
+
 // What is typed in a thread and not sent yet: kept for that thread, through another thread
 // opened, a reload, or going back, on this device only. Sending it forgets it.
 
@@ -11,16 +13,18 @@ type Drafts = Record<string, { text: string; at: number }>;
 
 /** Kept here too: a device that keeps nothing (private mode) still has them until a reload. */
 let memory: Drafts = {};
+/**
+ * What this page wrote that the storage refused (full, or taking nothing), by thread; null for
+ * a draft forgotten. It stays this page's draft over what the storage still holds, until a
+ * write goes through or the page is reloaded.
+ */
+const unsaved = new Map<string, { text: string; at: number } | null>();
 
 function load(): Drafts {
+  let read: Drafts = {};
   try {
     const raw = localStorage.getItem(DRAFTS_KEY);
-    if (raw === null) {
-      memory = {};
-      return memory;
-    }
-    const parsed: unknown = JSON.parse(raw);
-    const read: Drafts = {};
+    const parsed: unknown = raw === null ? null : JSON.parse(raw);
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
       for (const [id, draft] of Object.entries(parsed as Record<string, unknown>)) {
         if (!draft || typeof draft !== "object") continue;
@@ -28,35 +32,43 @@ function load(): Drafts {
         if (typeof text === "string" && text && typeof at === "number") read[id] = { text, at };
       }
     }
-    memory = read;
-    return memory;
   } catch {
     // Private mode or unreadable storage: keep using what this tab holds in memory.
     return memory;
   }
+  for (const [id, draft] of unsaved) {
+    if (draft) read[id] = draft;
+    else delete read[id];
+  }
+  memory = read;
+  return memory;
 }
 
-function save(entries: [string, { text: string; at: number }][]): void {
+/** Writes every draft; `changed` is what this write is for, kept in the page if it fails. */
+function save(
+  entries: [string, { text: string; at: number }][],
+  changed: Record<string, { text: string; at: number } | null>,
+): void {
   memory = Object.fromEntries(entries);
-  if (!entries.length) {
-    try {
-      localStorage.setItem(DRAFTS_KEY, "{}");
-    } catch {
-      // private mode
-    }
-    return;
-  }
   // Drop the oldest drafts if storage is nearly full, so the latest one still saves.
-  for (let kept = entries.length; kept >= 1; kept -= 1) {
+  for (let kept = entries.length; kept >= Math.min(1, entries.length); kept -= 1) {
     const slice = Object.fromEntries(entries.slice(0, kept));
     try {
       localStorage.setItem(DRAFTS_KEY, JSON.stringify(slice));
-      memory = slice;
+      // What waited went with it, or was forgotten there. A draft of this page never written,
+      // left out to make room, is still its own and waits on: the storage never had it.
+      const left = new Set(entries.slice(kept).map(([id]) => id));
+      for (const [id, draft] of unsaved) {
+        if (!draft || !left.has(id)) unsaved.delete(id);
+      }
+      memory = { ...slice };
+      for (const [id, draft] of unsaved) if (draft) memory[id] = draft;
       return;
     } catch {
       // Storage is full or private mode: try fewer entries, keeping memory intact if none fits.
     }
   }
+  for (const [id, draft] of Object.entries(changed)) unsaved.set(id, draft);
 }
 
 /** The draft of a thread, or "" when there is none. */
@@ -70,34 +82,43 @@ export function writeDraft(threadId: string, text: string): void {
   if (!text.trim()) {
     if (!(threadId in drafts)) return;
     delete drafts[threadId];
-    return save(Object.entries(drafts).sort((a, b) => b[1].at - a[1].at));
+    return save(
+      Object.entries(drafts).sort((a, b) => b[1].at - a[1].at),
+      { [threadId]: null },
+    );
   }
-  const clipped = text.slice(0, MAX_DRAFT_CHARS);
+  const clipped = text.slice(0, cutAt(text, MAX_DRAFT_CHARS));
   if (drafts[threadId]?.text === clipped) return;
   delete drafts[threadId];
   const others = Object.entries(drafts)
     .sort((a, b) => b[1].at - a[1].at)
     .slice(0, MAX_DRAFTS - 1);
   // Placed first so the draft just typed is never dropped on a same-millisecond tie.
-  save([[threadId, { text: clipped, at: Date.now() }], ...others]);
+  const draft = { text: clipped, at: Date.now() };
+  save([[threadId, draft], ...others], { [threadId]: draft });
 }
 
 /** Forgets the draft of a removed thread (or of several threads when a project is removed). */
 export function forgetDrafts(threadIds: Iterable<string>): void {
   const drafts = { ...load() };
-  let changed = false;
+  const forgotten: Record<string, null> = {};
   for (const id of threadIds) {
     if (id in drafts) {
       delete drafts[id];
-      changed = true;
+      forgotten[id] = null;
     }
   }
-  if (changed) save(Object.entries(drafts).sort((a, b) => b[1].at - a[1].at));
+  if (Object.keys(forgotten).length)
+    save(
+      Object.entries(drafts).sort((a, b) => b[1].at - a[1].at),
+      forgotten,
+    );
 }
 
 /** Forgets every draft kept on this device (when its access was revoked). */
 export function clearAllDrafts(): void {
   memory = {};
+  unsaved.clear();
   try {
     localStorage.removeItem(DRAFTS_KEY);
   } catch {
@@ -108,4 +129,5 @@ export function clearAllDrafts(): void {
 /** For tests: forgets what this page holds, so the next read goes to the storage. */
 export function forgetDraftsInMemory(): void {
   memory = {};
+  unsaved.clear();
 }

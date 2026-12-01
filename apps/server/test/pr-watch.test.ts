@@ -8,7 +8,7 @@ import { PR_WATCH_TRIES, type PullRequestInfo } from "@moonagentic/protocol";
 import { afterEach, describe, expect, it } from "vitest";
 import { Agents } from "../src/agents.ts";
 import { type Client, Hub } from "../src/hub.ts";
-import { nextFix, oneLine, prFix } from "../src/pr-watch.ts";
+import { actedOn, nextFix, oneLine, prFix } from "../src/pr-watch.ts";
 import type { PullRequests } from "../src/pull-request.ts";
 import { Store } from "../src/store.ts";
 
@@ -73,6 +73,21 @@ describe("what calls for a fix", () => {
     ).toMatchObject({ send: {} });
     expect(nextFix({ ...watch, tries: 2 }, failing())).toMatchObject({ exhausted: {} });
     expect(nextFix({ ...watch, tries: 0, exhausted: true }, failing())).toBeUndefined();
+  });
+
+  // Review of PR #282: a watch saved before `done` existed forgot the failure it had acted on
+  // once a conflict came on the same commit, and sent its agent on it again.
+  it("keeps what a watch saved before its list acted on", () => {
+    const watch = { tries: 1, max: 4, handled: `ci:${HEAD}` };
+    const conflict = prFix({ ...failing(), conflicts: true })!;
+    const after = { ...watch, tries: 2, handled: conflict.key, done: actedOn(watch, conflict.key) };
+    expect(after.done).toEqual([`ci:${HEAD}`, `conflict:${HEAD}`]);
+    // The conflict settled, the same failure is not sent again.
+    expect(nextFix(after, failing())).toBeUndefined();
+    // What it acted on for an older commit is a case of its own, and goes.
+    expect(actedOn({ ...watch, handled: `ci:${"b".repeat(40)}` }, conflict.key)).toEqual([
+      conflict.key,
+    ]);
   });
 
   it("gives the agent GitHub's names as one line each, and its links only when they are GitHub's", () => {
@@ -227,6 +242,49 @@ describe("a thread that fixes its pull request", { timeout: 90_000 }, () => {
     // Off: forgotten. On again: counted afresh.
     await hub.handle(client, { type: "thread.watchPr", requestId: "w2", threadId, on: false });
     expect(store.getThread(threadId)?.prWatch).toBeUndefined();
+  });
+
+  it("never acts twice on one failure of one commit, even after another one", async () => {
+    const { hub, store, github, threadId, client, fixes } = await watched();
+    const inner = hub as unknown as {
+      prFixing: Set<string>;
+      busy: Map<string, string>;
+      turns: Map<string, unknown>;
+    };
+    /** Looks at the pull request until the thread is free, then once more: what it sends then. */
+    const lookedAtFree = async () => {
+      await expect
+        .poll(async () => {
+          await hub.pullRequest(threadId);
+          return [inner.prFixing, inner.busy, inner.turns].some((m) => m.has(threadId));
+        }, SLOW)
+        .toBe(false);
+      await hub.pullRequest(threadId);
+      await hub.whenIdle(threadId);
+      return fixes().length;
+    };
+    github.pr = failing();
+    await hub.handle(client, { type: "thread.watchPr", requestId: "w1", threadId, on: true });
+    await expect.poll(() => fixes().length, SLOW).toBe(1);
+    // Then the base moves and GitHub sees a conflict, on the same commit: acted on.
+    github.pr = { ...failing(), conflicts: true };
+    await expect
+      .poll(async () => {
+        await hub.pullRequest(threadId);
+        return fixes().length;
+      }, SLOW)
+      .toBe(2);
+    // GitHub recomputes and no longer knows whether it conflicts: the same CI failure of the
+    // same commit, already acted on.
+    github.pr = { ...failing(), conflicts: null };
+    expect(await lookedAtFree()).toBe(2);
+    // The conflict seen again: already acted on too.
+    github.pr = { ...failing(), conflicts: true };
+    expect(await lookedAtFree()).toBe(2);
+    expect(store.getThread(threadId)?.prWatch).toMatchObject({ tries: 2 });
+    // A new commit is a new case.
+    github.pr = failing("d".repeat(40));
+    expect(await lookedAtFree()).toBe(3);
   });
 
   it("is only for a thread on its own branch", async () => {

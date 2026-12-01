@@ -1,9 +1,13 @@
-import type {
-  ClientMessage,
-  PairedDevice,
-  RemoteAccess,
-  ServerJournal,
-  ServerMessage,
+import {
+  type ClientMessage,
+  MAX_FRAME_BYTES,
+  MAX_MESSAGE_CHARS,
+  type PairedDevice,
+  type RemoteAccess,
+  type ServerJournal,
+  type ServerMessage,
+  TOO_BIG_TO_SEND,
+  tooLongText,
 } from "@moonagentic/protocol";
 import { clearAllDrafts, forgetDrafts } from "./drafts.ts";
 import { nextFrame } from "./frame.ts";
@@ -91,8 +95,16 @@ const KEPT_UNTIL_CONFIRMED = new Set([
   "permission.respond",
   "question.respond",
 ]);
-/** At most this many actions wait to be sent again. */
+/** How many actions the server confirmed are remembered as such. */
 const MAX_UNCONFIRMED = 50;
+/**
+ * At most this many actions wait to be sent again, with a connection that died without a word:
+ * one more is refused and said so, none already done is dropped.
+ */
+const MAX_KEPT = 1000;
+/** Said of an action refused because so many wait already. */
+export const TOO_MANY_WAITING =
+  "Trop d'actions attendent la connexion : celle-ci n'est pas partie. Réessaie une fois reconnecté.";
 /** How long before it expires a ticket for the next connection is no longer used. */
 const SPARE_MARGIN_MS = 5000;
 /** How long a notice stays: long enough to read it, a longer one staying longer. */
@@ -106,6 +118,35 @@ export const LOST_UNKNOWN =
 /** Said when something the user did could not leave. */
 export const NOT_SENT =
   "Pas de connexion : ton action n'est pas partie. Réessaie une fois reconnecté.";
+
+/** The messages whose text is one to an agent, written in a composer. */
+const AGENT_TEXTS: ReadonlySet<ClientMessage["type"]> = new Set([
+  "thread.create",
+  "thread.send",
+  "thread.queue",
+  "thread.queueEdit",
+  "thread.goal",
+]);
+
+/**
+ * Why the server would refuse the message for its text, said before it leaves: the composer
+ * then keeps what was written instead of clearing it for a refusal that comes after.
+ */
+function refusedText(message: ClientMessage, frame = JSON.stringify(message)): string | undefined {
+  if (AGENT_TEXTS.has(message.type) && "text" in message && message.text.length > MAX_MESSAGE_CHARS)
+    return tooLongText(MAX_MESSAGE_CHARS);
+  return tooBigToSend(frame) ? TOO_BIG_TO_SEND : undefined;
+}
+
+/**
+ * Whether the server's WebSocket would refuse the frame, as it leaves, for its size and close
+ * the connection: sent again at each new one, it would cut every one of them for ever.
+ */
+function tooBigToSend(frame: string): boolean {
+  // At most three bytes for each UTF-16 unit: most messages need no counting.
+  if (frame.length * 3 <= MAX_FRAME_BYTES) return false;
+  return new TextEncoder().encode(frame).byteLength > MAX_FRAME_BYTES;
+}
 
 export interface ConnectionOptions {
   askTimeoutMs?: number;
@@ -691,7 +732,7 @@ export class Connection {
       if (!sent) {
         clearTimeout(timer);
         this.pending.delete(message.requestId);
-        reject(new Error(NOT_SENT));
+        reject(new Error(refusedText(message) ?? NOT_SENT));
       }
     });
   }
@@ -830,6 +871,16 @@ export class Connection {
       this.shownBy.delete(message.threadId);
       this.openThreadIds.delete(message.threadId);
     }
+    // The message as it leaves, its `sendId` given: measured as the very string sent.
+    const kept = KEPT_UNTIL_CONFIRMED.has(message.type)
+      ? { ...message, sendId: ("sendId" in message && message.sendId) || newId() }
+      : undefined;
+    const frame = JSON.stringify(kept ?? message);
+    const refused = refusedText(message, frame);
+    if (refused) {
+      this.notify(refused);
+      return false;
+    }
     if (this.socket?.readyState !== WebSocket.OPEN) {
       // Which threads are shown is told again once connected; anything else is an action
       // of the user's that did not leave, and they are told so.
@@ -838,15 +889,17 @@ export class Connection {
       }
       return false;
     }
-    if (KEPT_UNTIL_CONFIRMED.has(message.type)) {
-      const kept = { ...message, sendId: ("sendId" in message && message.sendId) || newId() };
-      this.socket.send(JSON.stringify(kept));
+    if (kept) {
+      if (this.unconfirmed.length >= MAX_KEPT) {
+        this.notify(TOO_MANY_WAITING);
+        return false;
+      }
+      this.socket.send(frame);
       this.unconfirmed.push(kept as ClientMessage & { sendId: string });
-      if (this.unconfirmed.length > MAX_UNCONFIRMED) this.unconfirmed.shift();
       this.confirm(this.socket);
       return true;
     }
-    this.socket.send(JSON.stringify(message));
+    this.socket.send(frame);
     return true;
   }
 
@@ -894,6 +947,8 @@ export class Connection {
             void this.open();
             return;
           }
+          // Refused for good: no request waiting to be asked again will be.
+          this.failPending(LOST_UNKNOWN);
           this.unconfirmed = [];
           this.set({ ...this.state, status: "unauthorized" });
           return;
@@ -1092,6 +1147,7 @@ export class Connection {
         forgetRemoved();
         this.pairError = DEVICE_REMOVED;
       }
+      this.failPending(LOST_UNKNOWN);
       this.unconfirmed = [];
       this.set({ ...this.state, status: "unauthorized" });
     });

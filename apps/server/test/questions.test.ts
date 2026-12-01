@@ -116,7 +116,14 @@ describe("questions an agent asks with a form", () => {
           previews: ["", "send(event)"],
         },
       ],
-      fields: [{ key: "question_0", multi: false, custom: "question_0_custom" }],
+      fields: [
+        {
+          key: "question_0",
+          multi: false,
+          custom: "question_0_custom",
+          values: { Kafka: "Kafka", SQS: "SQS" },
+        },
+      ],
     });
     const two = formQuestions("Please answer the following questions.", {
       properties: {
@@ -155,5 +162,27 @@ describe("questions an agent asks with a form", () => {
         { picks: [], text: "Aucun" },
       ]),
     ).toEqual({ question_0_custom: "Redis", question_1: ["Aucun"] });
+  });
+
+  it("sends back each pick as the agent wrote its value, whatever is shown of it", () => {
+    const long = `${"x".repeat(500)}-a`;
+    const form = formQuestions("Lequel ?", {
+      properties: {
+        question_0: {
+          type: "string",
+          oneOf: [
+            { const: "Oui ", title: "Oui" },
+            { const: long, title: "Long" },
+            { const: `${"x".repeat(500)}-b`, title: "Long aussi" },
+            { const: "__proto__", title: "Spécial" },
+          ],
+        },
+      },
+    })!;
+    // Shown trimmed and cut; the two long ones look alike, so only the first is offered.
+    expect(form.questions[0]?.options).toEqual(["Oui", "x".repeat(500), "__proto__"]);
+    expect(formContent(form, [{ picks: ["Oui"] }])).toEqual({ question_0: "Oui " });
+    expect(formContent(form, [{ picks: ["x".repeat(500)] }])).toEqual({ question_0: long });
+    expect(formContent(form, [{ picks: ["__proto__"] }])).toEqual({ question_0: "__proto__" });
   });
 });

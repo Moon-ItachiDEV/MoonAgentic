@@ -1,6 +1,6 @@
 // The review's « Fichiers » tab: what of a thread's folder it lists and lets the page read.
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -105,6 +105,22 @@ describe("the files of a thread's folder", { timeout: 40_000 }, () => {
     ]) {
       await expect(readWorktreeFile(workspace, file)).rejects.toThrow(/pas dans la copie/);
     }
+  });
+
+  it.skipIf(!canLink)("does not read a file git ignores through a link to it", async () => {
+    const { workspace, dir } = await threadFolder();
+    writeFileSync(path.join(dir, "secret.txt"), "API_KEY=sk-live\n");
+    // As a cloned repository may carry it, or as an agent makes it: `ln -s secret.txt config.js`.
+    symlinkSync("secret.txt", path.join(dir, "config.js"));
+    expect((await worktreeFiles(workspace)).files).toContain("config.js");
+    await expect(readWorktreeFile(workspace, "config.js")).rejects.toThrow(/pas dans la copie/);
+    // A link to a file that is listed itself reads it.
+    symlinkSync("README.md", path.join(dir, "LISEZMOI.md"));
+    await worktreeFiles(workspace);
+    // Its bytes as git wrote them out: CRLF where Git for Windows converts line endings.
+    expect(await readWorktreeFile(workspace, "LISEZMOI.md")).toEqual({
+      text: readFileSync(path.join(dir, "README.md"), "utf8"),
+    });
   });
 
   it.skipIf(!canLink)("does not follow a symbolic link out of the folder", async () => {

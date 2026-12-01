@@ -601,7 +601,11 @@ export class Hermes {
 
   private record(what: string, project?: Project): void {
     const log = [
-      { what, ...(project ? { project: project.name } : {}), at: Date.now() },
+      {
+        what,
+        ...(project ? { project: project.name, projectId: project.id } : {}),
+        at: Date.now(),
+      },
       ...(this.saved().log ?? []),
     ].slice(0, MAX_LOG);
     this.lastSeenSaved = Date.now();
@@ -770,9 +774,11 @@ export class Hermes {
           : { queued_for: thread.title, delivered: "à la fin du tour en cours" };
       }
       case "list_requests": {
+        // The projects every other tool reaches: an archived one is not shown, nor answered.
+        const reached = new Set(open().map((p) => p.id));
         const where = (threadId: string) => {
           const thread = this.host.threads().find((t) => t.id === threadId);
-          return thread && !this.host.closed(thread.projectId)
+          return thread && reached.has(thread.projectId)
             ? {
                 thread_id: thread.id,
                 thread: thread.title,

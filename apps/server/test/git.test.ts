@@ -18,12 +18,15 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { Agents } from "../src/agents.ts";
 import {
   branchName,
+  branchNameFree,
   ensureWorktree,
   githubRepo,
+  matchesCheckpoint,
   parseDiff,
   prTitle,
   removeWorktree,
   restoreCheckpoint,
+  reviewChanges,
   saveCheckpoint,
 } from "../src/git.ts";
 import { Hub } from "../src/hub.ts";
@@ -242,6 +245,34 @@ describe("thread workspaces", () => {
     );
   });
 
+  it("goes back to before a message a screen sent, named by its id", async () => {
+    const { hub, store, projectId } = repository();
+    const threadId = hub.createThread({
+      projectId,
+      agentId: "demo",
+      permissionMode: "full",
+      isolated: true,
+      text: "Un",
+    });
+    await hub.whenIdle(threadId);
+    const dir = store.getThread(threadId)!.workspace!.path;
+    writeFileSync(path.join(dir, "README.md"), "# Demo\npremier tour\n");
+    // As the page sends every message: with an id, kept to send again until the server answers.
+    const phone = { send: () => undefined, deviceId: "2f1c9a4e-8d3b-4c6a-9f0e-1a2b3c4d5e6f" };
+    await hub.handle(phone, { type: "thread.send", threadId, text: "Deux", sendId: "m1_x-Y" });
+    await hub.whenIdle(threadId);
+    const second = store.listItems(threadId).filter((i) => i.kind === "user")[1]!;
+    expect(second).toMatchObject({
+      text: "Deux",
+      checkpoint: expect.stringMatching(/^[0-9a-f]{40}$/),
+    });
+    writeFileSync(path.join(dir, "README.md"), "# Demo\nsecond tour\n");
+    await hub.restore(threadId, second.id);
+    expect(readFileSync(path.join(dir, "README.md"), "utf8").replaceAll("\r\n", "\n")).toBe(
+      "# Demo\npremier tour\n",
+    );
+  });
+
   it("leaves nothing of a turn behind: neither files its own ignore rules hid, nor staged ones", async () => {
     const { repo } = repository();
     const tree = await saveCheckpoint(repo, "refs/moonagentic/test/1");
@@ -437,6 +468,17 @@ describe("git helpers", () => {
       "moon/corrige-l-ecran-reglages-abcdef",
     );
     expect(branchName("???", "abcdef123")).toBe("moon/abcdef");
+    expect(branchName("Corrige", "abcdef123", 6, "moonagentic")).toBe("moonagentic/corrige-abcdef");
+  });
+
+  it("tells which branch names git can make beside the repository's own", () => {
+    const taken = new Set(["main", "moon", "feature/login", "Moon-Old".toLowerCase()]);
+    expect(branchNameFree(taken, "moon/corrige-abcdef")).toBe(false);
+    expect(branchNameFree(taken, "feature")).toBe(false);
+    expect(branchNameFree(taken, "MAIN")).toBe(false);
+    expect(branchNameFree(taken, "moon-old")).toBe(false);
+    expect(branchNameFree(taken, "moonagentic/corrige-abcdef")).toBe(true);
+    expect(branchNameFree(taken, "feature-2/login")).toBe(true);
   });
 
   it("pairs renames and binary files with their counts", () => {
@@ -1175,5 +1217,232 @@ describe("teams", () => {
       phase: "stopped",
       error: expect.stringContaining("arrêt"),
     });
+  });
+});
+
+// Audit of 2026-11-30 (implicit invariants): what a checkpoint, a step back and the review
+// read of a thread's folder is what git itself sees there, and nothing around it.
+describe("what a checkpoint, a step back and the review read", () => {
+  /** A fresh repository, and a thread's worktree of it. */
+  async function worktree(files: Record<string, string> = { "README.md": "x\n", VERSION: "v1\n" }) {
+    const root = mkdtempSync(path.join(os.tmpdir(), "moonagentic-git-"));
+    cleanups.push(() => removeTempDir(root));
+    const repo = path.join(root, "repo");
+    mkdirSync(repo);
+    git(repo, "init", "-q", "-b", "main");
+    git(repo, "config", "user.email", "test@example.com");
+    git(repo, "config", "user.name", "Test");
+    git(repo, "config", "commit.gpgsign", "false");
+    // Files come back with the bytes written here, as on Linux. Git for Windows turns LF into
+    // CRLF as it writes files out; that has its own test below.
+    git(repo, "config", "core.autocrlf", "false");
+    for (const [file, text] of Object.entries(files)) {
+      mkdirSync(path.dirname(path.join(repo, file)), { recursive: true });
+      writeFileSync(path.join(repo, file), text);
+    }
+    git(repo, "add", "-A");
+    git(repo, "commit", "-q", "-m", "init");
+    const base = git(repo, "rev-parse", "HEAD");
+    const dir = path.join(root, "worktrees", "abc");
+    await ensureWorktree(repo, dir, "moon/a-abc", base);
+    return { root, repo, dir, base };
+  }
+
+  /**
+   * `git add VERSION && echo v3 > VERSION` in one go: staged as `staged`, then rewritten at
+   * the same size in the second the index was written. Times are set rather than waited for.
+   */
+  function stageThenEdit(dir: string, file: string, staged: string, edited: string) {
+    // Only the file's time and size tell git whether it changed, as within one second.
+    git(dir, "config", "core.trustctime", "false");
+    const then = new Date(Math.floor(Date.now() / 1000) * 1000 - 100_000);
+    const target = path.join(dir, file);
+    writeFileSync(target, staged);
+    utimesSync(target, then, then);
+    git(dir, "add", "--", file);
+    writeFileSync(target, edited);
+    utimesSync(target, then, then);
+    const index = path.resolve(dir, git(dir, "rev-parse", "--git-path", "index"));
+    utimesSync(index, then, then);
+  }
+
+  it("saves a file rewritten at the same size in the second it was staged", async () => {
+    const { dir } = await worktree();
+    stageThenEdit(dir, "VERSION", "v2\n", "v3\n");
+    const tree = await saveCheckpoint(dir, "refs/moonagentic/t/x");
+    expect(git(dir, "cat-file", "-p", `${tree}:VERSION`)).toBe("v3");
+  });
+
+  it("lists in the review a file put back then rewritten in that same second", async () => {
+    const { dir, base } = await worktree();
+    stageThenEdit(dir, "VERSION", "v1\n", "v9\n");
+    const { files } = await reviewChanges(dir, base);
+    expect(files.map((f) => f.path)).toEqual(["VERSION"]);
+  });
+
+  it("puts such a file back as its checkpoint saved it", async () => {
+    const { dir } = await worktree();
+    const before = await saveCheckpoint(dir, "refs/moonagentic/t/before");
+    stageThenEdit(dir, "VERSION", "v1\n", "v9\n");
+    await restoreCheckpoint(dir, before);
+    expect(readFileSync(path.join(dir, "VERSION"), "utf8")).toBe("v1\n");
+  });
+
+  it("gives back the bytes of a new file where git converts line endings", async () => {
+    // Review of PR #282: a rule of the repository converts too, whatever `core.autocrlf` says.
+    const { repo, dir, base } = await worktree({
+      "README.md": "x\n",
+      ".gitattributes": "*.sh text eol=crlf\n",
+    });
+    // What the installer of Git for Windows sets for every repository of the computer.
+    git(repo, "config", "core.autocrlf", "true");
+    const script = "#!/bin/sh\necho hi\n";
+    writeFileSync(path.join(dir, "run.sh"), script);
+    // Archived, its folder removed, then brought back.
+    const tree = await saveCheckpoint(dir, "refs/moonagentic/t/archive", true);
+    await removeWorktree(repo, dir);
+    await ensureWorktree(repo, dir, "moon/a-abc", base);
+    await restoreCheckpoint(dir, tree);
+    expect(readFileSync(path.join(dir, "run.sh"), "utf8")).toBe(script);
+    expect(await matchesCheckpoint(dir, tree, true)).toBe(true);
+  });
+
+  // Review of PR #282: a new file already staged was saved as git stores it, its CRLF gone.
+  it("gives back the bytes of a new file already staged", async () => {
+    const { repo, dir } = await worktree();
+    git(repo, "config", "core.autocrlf", "true");
+    const text = Buffer.from("a\r\nb\r\n");
+    writeFileSync(path.join(dir, "staged.txt"), text);
+    git(dir, "add", "staged.txt");
+    const tree = await saveCheckpoint(dir, "refs/moonagentic/t/before");
+    rmSync(path.join(dir, "staged.txt"));
+    await restoreCheckpoint(dir, tree);
+    expect(readFileSync(path.join(dir, "staged.txt"))).toEqual(text);
+  });
+
+  it("gives back the bytes of many new files at once, big ones too", async () => {
+    const { repo, dir } = await worktree();
+    git(repo, "config", "core.autocrlf", "true");
+    const files = new Map<string, Buffer>();
+    for (let n = 0; n < 60; n++) {
+      files.set(
+        `notes/${n}.txt`,
+        Buffer.from(n % 2 ? `ligne ${n}\r\nfin\r\n` : `ligne ${n}\nfin\n`),
+      );
+    }
+    // Over many pieces of what git writes: lines of every length, LF only.
+    files.set(
+      "big.txt",
+      Buffer.from(Array.from({ length: 30_000 }, (_, n) => "x".repeat(n % 37)).join("\n")),
+    );
+    files.set("image.bin", Buffer.from([0, 10, 13, 10, 255, 0, 13]));
+    mkdirSync(path.join(dir, "notes"));
+    for (const [file, bytes] of files) writeFileSync(path.join(dir, file), bytes);
+    const tree = await saveCheckpoint(dir, "refs/moonagentic/t/before");
+    rmSync(path.join(dir, "notes"), { recursive: true });
+    rmSync(path.join(dir, "big.txt"));
+    rmSync(path.join(dir, "image.bin"));
+    await restoreCheckpoint(dir, tree);
+    for (const [file, bytes] of files) expect(readFileSync(path.join(dir, file))).toEqual(bytes);
+    expect(await matchesCheckpoint(dir, tree)).toBe(true);
+  });
+
+  // Review of PR #282: `core.autocrlf=false` left a `text` rule of the repository at work.
+  it("gives back the bytes of a new file a rule of the repository would convert", async () => {
+    const { dir } = await worktree({
+      "README.md": "x\n",
+      ".gitattributes": "attr.txt text eol=lf\n",
+    });
+    const text = Buffer.from("a\r\nb\r\n");
+    writeFileSync(path.join(dir, "attr.txt"), text);
+    const tree = await saveCheckpoint(dir, "refs/moonagentic/t/before");
+    rmSync(path.join(dir, "attr.txt"));
+    await restoreCheckpoint(dir, tree);
+    expect(readFileSync(path.join(dir, "attr.txt"))).toEqual(text);
+    expect(await matchesCheckpoint(dir, tree)).toBe(true);
+  });
+
+  it("keeps the edits of the files git is told not to look at", async () => {
+    const { repo, dir, base } = await worktree({
+      "README.md": "x\n",
+      "config.local.json": "defaults\n",
+      "generated.txt": "v1\n",
+    });
+    // The usual ways to keep local edits out of commits without an ignore rule.
+    git(dir, "update-index", "--skip-worktree", "config.local.json");
+    writeFileSync(path.join(dir, "config.local.json"), "my local settings\n");
+    git(dir, "update-index", "--assume-unchanged", "generated.txt");
+    writeFileSync(path.join(dir, "generated.txt"), "v2, by the agent\n");
+    const tree = await saveCheckpoint(dir, "refs/moonagentic/t/archive", true);
+    await removeWorktree(repo, dir);
+    await ensureWorktree(repo, dir, "moon/a-abc", base);
+    await restoreCheckpoint(dir, tree);
+    expect(readFileSync(path.join(dir, "config.local.json"), "utf8")).toBe("my local settings\n");
+    expect(readFileSync(path.join(dir, "generated.txt"), "utf8")).toBe("v2, by the agent\n");
+  });
+
+  // Review of PR #282: a file git was told not to look at, then deleted, came back.
+  it("keeps the deletion of a file git is told not to look at", async () => {
+    const { repo, dir, base } = await worktree({ "README.md": "x\n", "marked.txt": "v1\n" });
+    git(dir, "update-index", "--assume-unchanged", "marked.txt");
+    rmSync(path.join(dir, "marked.txt"));
+    const tree = await saveCheckpoint(dir, "refs/moonagentic/t/archive", true);
+    expect(git(dir, "ls-tree", "--name-only", tree).split("\n")).not.toContain("marked.txt");
+    await removeWorktree(repo, dir);
+    await ensureWorktree(repo, dir, "moon/a-abc", base);
+    await restoreCheckpoint(dir, tree);
+    expect(existsSync(path.join(dir, "marked.txt"))).toBe(false);
+  });
+
+  it("keeps a file a sparse checkout leaves out of the folder", async () => {
+    const { dir } = await worktree({ "README.md": "x\n", "far/away.txt": "v1\n" });
+    // What `git sparse-checkout` does to a file it leaves out: flagged, and not on disk.
+    git(dir, "update-index", "--skip-worktree", "far/away.txt");
+    rmSync(path.join(dir, "far"), { recursive: true });
+    const tree = await saveCheckpoint(dir, "refs/moonagentic/t/before");
+    expect(git(dir, "ls-tree", "-r", "--name-only", tree).split("\n")).toContain("far/away.txt");
+  });
+
+  it("does nothing in a folder that lost its own .git, whatever repository is around it", async () => {
+    // A versioned home: one repository holds the project and MoonAgentic's data folder.
+    const home = mkdtempSync(path.join(os.tmpdir(), "moonagentic-git-"));
+    cleanups.push(() => removeTempDir(home));
+    git(home, "init", "-q", "-b", "main");
+    git(home, "config", "user.email", "test@example.com");
+    git(home, "config", "user.name", "Test");
+    git(home, "config", "commit.gpgsign", "false");
+    writeFileSync(path.join(home, "tracked.txt"), "main\n");
+    writeFileSync(path.join(home, ".gitignore"), "data/\n");
+    git(home, "add", "-A");
+    git(home, "commit", "-q", "-m", "home");
+    const base = git(home, "rev-parse", "HEAD");
+    const dir = path.join(home, "data", "worktrees", "abc");
+    await ensureWorktree(home, dir, "moon/a-abc", base);
+    writeFileSync(path.join(dir, "tracked.txt"), "by the thread\n");
+    const tree = await saveCheckpoint(dir, "refs/moonagentic/t/before");
+    // The user's own work, in their own checkout.
+    writeFileSync(path.join(home, "tracked.txt"), "main, edited and not committed\n");
+    writeFileSync(path.join(home, "notes.txt"), "the user's notes\n");
+    // What an agent's `rm -rf .git` does, or a removal cut short.
+    rmSync(path.join(dir, ".git"));
+    const refused = "n'est plus une copie de travail git à lui";
+    await expect(saveCheckpoint(dir, "refs/moonagentic/t/after")).rejects.toThrow(refused);
+    await expect(reviewChanges(dir, base)).rejects.toThrow(refused);
+    await expect(restoreCheckpoint(dir, tree)).rejects.toThrow(refused);
+    // The user's own checkout is as it was.
+    expect(readFileSync(path.join(home, "tracked.txt"), "utf8")).toBe(
+      "main, edited and not committed\n",
+    );
+    expect(existsSync(path.join(home, "notes.txt"))).toBe(true);
+    expect(git(home, "diff", "--cached", "--name-only")).toBe("");
+  });
+
+  it("keeps the space of an empty line of context, whatever git is set to", async () => {
+    const { repo, dir, base } = await worktree({ "notes.md": "titre\n\nancien\n" });
+    // A repository (or a user) whose git writes empty context lines bare.
+    git(repo, "config", "diff.suppressBlankEmpty", "true");
+    writeFileSync(path.join(dir, "notes.md"), "titre\n\nnouveau\n");
+    const { files } = await reviewChanges(dir, base);
+    expect(files[0]!.patch.split("\n").slice(1, 5)).toEqual([" titre", " ", "-ancien", "+nouveau"]);
   });
 });

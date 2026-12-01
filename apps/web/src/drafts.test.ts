@@ -24,6 +24,16 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("a thread's draft", () => {
+  it("is cut to its limit on a whole character", () => {
+    writeDraft("t1", `${"a".repeat(MAX_DRAFT_CHARS - 1)}😀`);
+    forgetDraftsInMemory();
+    const kept = readDraft("t1");
+    expect(
+      /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(kept),
+    ).toBe(false);
+    expect(kept).toBe("a".repeat(MAX_DRAFT_CHARS - 1));
+  });
+
   it("is kept for that thread alone, through a reload", () => {
     writeDraft("a", "Moitié d'une");
     writeDraft("b", "Autre chose");
@@ -133,6 +143,64 @@ describe("a thread's draft", () => {
     forgetDraftsInMemory();
     writeDraft("a", "Gardé ici");
     expect(readDraft("a")).toBe("Gardé ici");
+  });
+
+  it("stays in the page while the device reads its storage but takes nothing more", () => {
+    let full = false;
+    vi.stubGlobal("localStorage", {
+      getItem: (k: string) => kept.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        if (full) throw new DOMException("QuotaExceededError", "QuotaExceededError");
+        kept.set(k, v);
+      },
+      removeItem: (k: string) => void kept.delete(k),
+    });
+    // Nothing kept yet, and nothing taken: what is typed is still there on coming back.
+    full = true;
+    writeDraft("a", "Écrit avant de changer de fil");
+    expect(readDraft("a")).toBe("Écrit avant de changer de fil");
+    // One kept before the storage filled up: the newer text, not the one it holds.
+    full = false;
+    writeDraft("b", "première version");
+    full = true;
+    writeDraft("b", "seconde version, plus longue");
+    expect(readDraft("b")).toBe("seconde version, plus longue");
+    // Sent (nothing typed any more): gone, though the storage still holds it.
+    writeDraft("b", "");
+    expect(readDraft("b")).toBe("");
+    forgetDrafts(["a"]);
+    expect(readDraft("a")).toBe("");
+    // Once the storage takes it again, what the page held is written with the next draft.
+    writeDraft("c", "Encore en mémoire");
+    full = false;
+    writeDraft("d", "Écrit");
+    forgetDraftsInMemory();
+    expect([readDraft("b"), readDraft("c"), readDraft("d")]).toEqual([
+      "",
+      "Encore en mémoire",
+      "Écrit",
+    ]);
+  });
+
+  // Review of PR #282: the small draft of another thread, written, took the big one this page
+  // still held, never written, with it.
+  it("keeps in the page a draft left out to make room for the next one", () => {
+    vi.stubGlobal("localStorage", {
+      getItem: (k: string) => kept.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        if (v.length > 100) throw new DOMException("QuotaExceededError", "QuotaExceededError");
+        kept.set(k, v);
+      },
+      removeItem: (k: string) => void kept.delete(k),
+    });
+    writeDraft("a", "A".repeat(150));
+    expect(readDraft("a")).toHaveLength(150);
+    writeDraft("b", "ok");
+    expect(readDraft("a")).toHaveLength(150);
+    expect(readDraft("b")).toBe("ok");
+    // What the storage took is still there after a reload; the rest was only ever this page's.
+    forgetDraftsInMemory();
+    expect([readDraft("a"), readDraft("b")]).toEqual(["", "ok"]);
   });
 
   it("ignores what it cannot read", () => {

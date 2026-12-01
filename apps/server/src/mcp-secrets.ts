@@ -14,6 +14,12 @@ import type { McpServerRecord } from "./mcp.ts";
 
 /** Secret values of one MCP server, keyed by environment variable or HTTP header name. */
 export type McpServerSecrets = Record<string, string>;
+
+/**
+ * An empty set of secrets by name. Without a prototype: a variable or a header named
+ * `__proto__`, which the app accepts, is then kept like any other name.
+ */
+const noSecrets = (): McpServerSecrets => Object.create(null) as McpServerSecrets;
 /** All MCP secrets on disk, keyed by server id. */
 type SecretMap = Record<string, McpServerSecrets>;
 
@@ -98,7 +104,7 @@ function parseSecretMap(raw: string): SecretMap {
   const map: SecretMap = {};
   for (const [serverId, entry] of Object.entries(parsed as Record<string, unknown>)) {
     if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
-    const secrets: McpServerSecrets = {};
+    const secrets = noSecrets();
     for (const [name, value] of Object.entries(entry as Record<string, unknown>)) {
       if (typeof value === "string") secrets[name] = value;
     }
@@ -119,6 +125,14 @@ function atomicWritePrivate(file: string, content: string): void {
     rmSync(temp, { force: true });
     throw error;
   }
+}
+
+/** Keeps a vault that could not be read beside it, under a name of its own, for a later look. */
+function setAside(file: string): void {
+  if (!existsSync(file)) return;
+  const aside = `${file}.illisible-${new Date().toISOString().replace(/[:.]/g, "-")}`;
+  renameSync(file, aside);
+  console.error(`Secrets MCP illisibles gardés à part : ${aside}`);
 }
 
 /** In-memory MCP secret store, used with `:memory:` databases in tests. */
@@ -145,10 +159,14 @@ function cachedStore(io: {
   read(): Promise<SecretMap>;
   write(map: SecretMap): Promise<void>;
   clear(): Promise<void>;
+  /** Moves the file that could not be read out of the way, kept beside it, never written over. */
+  setAside(): Promise<void>;
   readErrorMessage: (cause: string) => string;
 }): McpSecretStore {
   let cache: SecretMap = {};
   let loaded = false;
+  // The last read failed: the file may hold secrets the cache does not.
+  let unreadable = false;
   let loading: Promise<void> | undefined;
   let lastError: string | undefined;
   let writes: Promise<void> = Promise.resolve();
@@ -161,6 +179,7 @@ function cachedStore(io: {
         (map) => {
           cache = map;
           lastError = undefined;
+          unreadable = false;
           loaded = true;
         },
         (error: unknown) => {
@@ -168,6 +187,7 @@ function cachedStore(io: {
           lastError = io.readErrorMessage(detail);
           console.error("Secrets MCP illisibles :", error);
           cache = {};
+          unreadable = true;
           loaded = true;
         },
       )
@@ -175,6 +195,20 @@ function cachedStore(io: {
         loading = undefined;
       });
     return loading;
+  };
+
+  /**
+   * Before a write: a vault that could not be read is read again (a helper slow at start, a
+   * file being restored), so that what it holds is written back with the change. Still
+   * unreadable, it is set aside, whole, rather than written over by the cache's nothing.
+   * True when the vault can be written.
+   */
+  const loadForWrite = async (): Promise<boolean> => {
+    await load();
+    if (!unreadable) return true;
+    loaded = false;
+    await load();
+    return !unreadable;
   };
 
   const enqueue = (work: () => Promise<void>): Promise<void> => {
@@ -188,6 +222,7 @@ function cachedStore(io: {
     else await io.write(next);
     cache = next;
     lastError = undefined;
+    unreadable = false;
     loaded = true;
   };
 
@@ -197,7 +232,16 @@ function cachedStore(io: {
     get: (serverId) => ({ ...cache[serverId] }),
     set: (serverId, secrets) =>
       enqueue(async () => {
-        await load();
+        if (!(await loadForWrite())) {
+          // Nothing to keep of it here: no write is needed, and the file stays as it is.
+          if (Object.keys(secrets).length === 0) return;
+          const said = lastError;
+          await io.setAside();
+          await persist({ [serverId]: { ...secrets } });
+          // The other servers' secrets are still not here: that stays said.
+          lastError = said;
+          return;
+        }
         if (Object.keys(secrets).length === 0 && !Object.hasOwn(cache, serverId)) return;
         const next: SecretMap = { ...cache };
         if (Object.keys(secrets).length) next[serverId] = { ...secrets };
@@ -206,7 +250,8 @@ function cachedStore(io: {
       }),
     delete: (serverId) =>
       enqueue(async () => {
-        await load();
+        // Unreadable, the vault keeps that server's entry: it is unused, and nothing is lost.
+        if (!(await loadForWrite())) return;
         if (!Object.hasOwn(cache, serverId)) return;
         const next: SecretMap = { ...cache };
         delete next[serverId];
@@ -226,6 +271,7 @@ export function fileMcpSecretStore(file: string): McpSecretStore {
     read: async () => (existsSync(file) ? parseSecretMap(readFileSync(file, "utf8")) : {}),
     write: async (map) => atomicWritePrivate(file, JSON.stringify(map)),
     clear: async () => rmSync(file, { force: true }),
+    setAside: async () => setAside(file),
     readErrorMessage: (detail) =>
       `Impossible de lire les secrets MCP : ${detail}. Supprime et recrée les serveurs MCP concernés.`,
   });
@@ -267,6 +313,7 @@ export function windowsMcpSecretStore(file: string): McpSecretStore {
       atomicWritePrivate(file, sealed);
     },
     clear: async () => rmSync(file, { force: true }),
+    setAside: async () => setAside(file),
     readErrorMessage: (detail) =>
       `Impossible de déchiffrer les secrets MCP sur ce compte Windows (${detail}). Si le dossier .moonagentic vient d'une autre machine, recrée les serveurs MCP concernés.`,
   });
@@ -287,7 +334,7 @@ export function defaultMcpSecretStore(
 export function extractMcpSecrets(server: McpServerRecord): McpServerSecrets {
   const entries =
     server.transport.type === "stdio" ? server.transport.env : server.transport.headers;
-  const secrets: McpServerSecrets = {};
+  const secrets = noSecrets();
   for (const entry of entries) {
     if (entry.value) secrets[entry.name] = entry.value;
   }

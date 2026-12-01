@@ -3,6 +3,7 @@
 import type {
   AgentInfo,
   AgentQuota,
+  HermesAction,
   HermesStatus,
   PendingQuestion,
   PendingRequest,
@@ -10,6 +11,23 @@ import type {
   QuotaWindow,
   Thread,
 } from "@moonagentic/protocol";
+
+/**
+ * Whether one of Hermes's last actions may be shown while projects are locked: it says the
+ * project's name and often a thread's title. Known by the project's id; an older entry, which
+ * has only the name the project had then, is shown only while it is an open project's name
+ * (renamed since, it might be one locked now).
+ */
+export function hermesActionShown(
+  action: HermesAction,
+  projects: readonly Project[],
+  locked: (projectId: string) => boolean,
+): boolean {
+  if (action.projectId) return !locked(action.projectId);
+  if (!action.project || !projects.some((p) => locked(p.id))) return true;
+  const named = projects.filter((p) => p.name === action.project);
+  return named.length > 0 && named.every((p) => !locked(p.id));
+}
 
 /** Where the widgets read, with a paired device's token. */
 export const WIDGET_PATH = "/api/widget";
@@ -226,8 +244,9 @@ export function widgetData(input: WidgetInput): WidgetData {
 
   const own = (t: Thread) => t.agentId === "hermes";
   // What it did in a project locked since says the project's name and a thread's title.
-  const lockedNames = new Set(input.projects.filter((p) => input.locked(p.id)).map((p) => p.name));
-  const actions = input.hermes.log.filter((a) => !a.project || !lockedNames.has(a.project));
+  const actions = input.hermes.log.filter((a) =>
+    hermesActionShown(a, input.projects, input.locked),
+  );
   const log = actions.slice(0, MAX_LINES);
   const about = (t: Thread, title = t.title) => {
     const since = sinceOf(t);

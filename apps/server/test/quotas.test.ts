@@ -68,6 +68,20 @@ describe("Claude Code's quotas", () => {
     expect(reading.extras).toEqual([{ label: "Crédits en plus", value: "Activés" }]);
   });
 
+  it("keeps a share finite for the largest numbers a service may send, for all three agents", () => {
+    const claude = parseClaudeUsage({ five_hour: { utilization: Number.MAX_VALUE } });
+    const codex = parseCodexLimits({ rateLimits: { primary: { usedPercent: 2e307 } } });
+    const agy = parseAntigravityQuota({
+      groups: [{ displayName: "Gemini", buckets: [{ window: "5h", remainingFraction: -1e307 }] }],
+    });
+    for (const reading of [claude, codex, agy]) {
+      const share = reading.windows[0]?.usedPercent;
+      expect(Number.isFinite(share) && share! >= 0, String(share)).toBe(true);
+    }
+    // As a screen gets it: a number, not `null`.
+    expect(JSON.parse(JSON.stringify(agy.windows[0])).usedPercent).toBeTypeOf("number");
+  });
+
   it("reads Fable and other per-model weekly windows, and names their model", () => {
     const reading = parseClaudeUsage({
       ...usage,

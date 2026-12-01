@@ -1,6 +1,7 @@
 // The whole app locked on this device: its screen is covered until the code is typed, while
 // the agents keep working. The server keeps the code and checks it; this device only
-// remembers that it is locked, so that reloading the page does not open it.
+// remembers that it is locked, so that reloading the page does not open it, and its other
+// windows of the app lock with it.
 import { readPref, writePref } from "./prefs.ts";
 
 const LOCKED = "appLocked";
@@ -38,11 +39,66 @@ export function shouldLock(
   return now - lastActive >= Number(after) * 60_000;
 }
 
-let locked = readPref(LOCKED) === "1";
+/** Keeps the lock when the device's storage takes nothing more (full, or refused). */
+const COOKIE = "moonagentic-locked";
+
+const cookieLocked = (): boolean => {
+  try {
+    return document.cookie.split(/;\s*/).includes(`${COOKIE}=1`);
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * Writes the lock where a reload reads it: the device's storage, and a cookie beside it, so
+ * that a storage that refuses the write does not open the app at the next load.
+ */
+const keep = (value: boolean): void => {
+  writePref(LOCKED, value ? "1" : "0");
+  try {
+    document.cookie = value
+      ? `${COOKIE}=1; path=/; max-age=31536000; SameSite=Strict`
+      : `${COOKIE}=; path=/; max-age=0; SameSite=Strict`;
+  } catch {
+    // No cookies here either: the storage alone keeps it.
+  }
+};
+
+let locked = readPref(LOCKED) === "1" || cookieLocked();
+// Written now, while there is room: locking later only changes it, which a full storage takes.
+if (readPref(LOCKED) === null) writePref(LOCKED, locked ? "1" : "0");
 let after = readLockAfter();
 const listeners = new Set<() => void>();
 const changed = () => {
   for (const listener of listeners) listener();
+};
+
+/** Another window of the app on this device locked it, or opened it: this one follows. */
+const follow = (value: boolean): void => {
+  if (locked === value) return;
+  locked = value;
+  changed();
+};
+let others: BroadcastChannel | undefined;
+if (typeof window !== "undefined") {
+  window.addEventListener("storage", (event: StorageEvent) => {
+    if (event.key === `moonagentic.${LOCKED}`) follow(event.newValue === "1");
+  });
+  // Told also when the storage took nothing, and so said nothing to the other tabs.
+  if (typeof BroadcastChannel === "function") {
+    others = new BroadcastChannel("moonagentic.appLock");
+    others.onmessage = (event: MessageEvent) => {
+      if (event.data === "locked" || event.data === "open") follow(event.data === "locked");
+    };
+  }
+}
+const tell = (value: boolean): void => {
+  try {
+    others?.postMessage(value ? "locked" : "open");
+  } catch {
+    // Closed: the storage event still tells them.
+  }
 };
 
 export const appLock = {
@@ -55,13 +111,15 @@ export const appLock = {
   lock(): void {
     if (locked) return;
     locked = true;
-    writePref(LOCKED, "1");
+    keep(true);
+    tell(true);
     changed();
   },
   unlock(): void {
     if (!locked) return;
     locked = false;
-    writePref(LOCKED, "0");
+    keep(false);
+    tell(false);
     changed();
   },
   setAfter(value: LockAfter): void {

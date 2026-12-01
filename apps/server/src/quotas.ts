@@ -54,7 +54,13 @@ const unreadable = (
   ...(extra?.retryAfterMs !== undefined ? { retryAfterMs: extra.retryAfterMs } : {}),
 });
 
-const clampPercent = (value: number) => Math.max(0, Math.round(value * 10) / 10);
+/** A share used, to a tenth: finite and never below 0, past 100 kept, whatever a service says. */
+const clampPercent = (value: number) => {
+  const tenth = Math.round(value * 10) / 10;
+  if (Number.isFinite(tenth)) return Math.max(0, tenth);
+  // Too large to count in tenths: the number as it is, kept finite.
+  return value > 0 ? Math.min(value, Number.MAX_VALUE) : 0;
+};
 
 const lastNonEmptyLine = (text: string): string => {
   const lines = text

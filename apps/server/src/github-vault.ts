@@ -199,9 +199,12 @@ export function macosVault(run: VaultPipe = pipe): TokenVault {
       );
     },
     clear: async () => {
-      await run("security", ["delete-generic-password", "-s", SERVICE, "-a", ACCOUNT], "").catch(
-        () => {},
-      );
+      try {
+        await run("security", ["delete-generic-password", "-s", SERVICE, "-a", ACCOUNT], "");
+      } catch (error) {
+        // Nothing to delete is done; a locked keychain or a refusal leaves the token: said.
+        if (!isMacosNotFound(error)) throw error;
+      }
     },
   };
 }
@@ -229,7 +232,12 @@ export function linuxVault(secretTool: string, run: VaultPipe = pipe): TokenVaul
       await run(secretTool, ["store", `--label=${SERVICE} GitHub`, ...attrs], token);
     },
     clear: async () => {
-      await run(secretTool, ["clear", ...attrs], "").catch(() => {});
+      try {
+        await run(secretTool, ["clear", ...attrs], "");
+      } catch (error) {
+        // As for a read: only « nothing there » is no error; no D-Bus or a refusal is one.
+        if (!isLinuxNotFound(error)) throw error;
+      }
     },
   };
 }
@@ -280,8 +288,10 @@ export function systemVault(dataDir: string, platform = process.platform): Token
       }
     },
     clear: async () => {
-      await linux.clear();
-      await file.clear();
+      // Both are emptied, whichever refuses; a refusal is then said.
+      const done = await Promise.allSettled([linux.clear(), file.clear()]);
+      const refused = done.find((r) => r.status === "rejected");
+      if (refused) throw refused.reason;
     },
   };
 }

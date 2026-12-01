@@ -84,6 +84,27 @@ describe("supervisor", () => {
     expect(lines.join("\n")).not.toContain("split999999");
   });
 
+  it("writes a line too long to hold by its start only: no half of a secret cut in two", () => {
+    const secret = "S3cr3tVal-abcdefghijklmnopqrstuvwxyz0123";
+    // One line of 70 kB, given in reads of which the first ends in the middle of the secret.
+    const head = `${"x".repeat(65_536 - 30)} password=`;
+    const line = `${head}${secret} ${"y".repeat(4_000)}`;
+    for (let kept = 4; kept <= secret.length - 4; kept += 4) {
+      const lines: string[] = [];
+      const buf = createLineBuffer((l) => lines.push(redact(l)));
+      const cut = head.length + kept;
+      buf.push(Buffer.from(line.slice(0, cut)));
+      buf.push(Buffer.from(`${line.slice(cut)}\nla ligne suivante\n`));
+      buf.flush();
+      expect(lines.join("\n"), `cut after ${kept}`).not.toContain(secret.slice(kept));
+      expect(lines.join("\n"), `cut after ${kept}`).not.toContain(secret.slice(0, kept));
+      // Its start is kept, said cut, and what follows it is written as it comes.
+      expect(lines).toHaveLength(2);
+      expect(lines[0]!.startsWith("xxxx")).toBe(true);
+      expect(lines[1]).toBe("la ligne suivante");
+    }
+  });
+
   it("detects service managers where stdout/stderr must be redacted", () => {
     const piped = () => ["9:99999"];
     expect(shouldRedactOutput({}, piped)).toBe(false);
@@ -418,6 +439,24 @@ describe("daily backups", () => {
     const copy = new Store(path.join(backups, "state-2026-11-22.sqlite"));
     expect(copy.listProjects().map((p) => p.name)).toEqual(["Projet"]);
     copy.close();
+  });
+
+  it("keeps the day's copy after the computer's clock was set back", async () => {
+    const dir = tempDir();
+    const backups = path.join(dir, "backups");
+    const store = { backup: async (file: string) => writeFileSync(file, "copie") };
+    const day = (month: number, d: number) => new Date(2026, month, d, 12).getTime();
+    // A week of copies made while the clock was a month ahead (31 March to 6 April).
+    for (let d = 0; d < 7; d++) await backupNow(store, backups, day(2, 31 + d), 7);
+    // The clock put right: 1 March.
+    const made = await backupNow(store, backups, day(2, 1), 7);
+    expect(made && existsSync(made)).toBe(true);
+    expect(readdirSync(backups)).toHaveLength(7);
+    // Day after day the copies made since replace the ones dated ahead, oldest made first.
+    for (let d = 2; d <= 7; d++) await backupNow(store, backups, day(2, d), 7);
+    expect(readdirSync(backups).sort()).toEqual(
+      Array.from({ length: 7 }, (_, i) => `state-2026-03-0${i + 1}.sqlite`),
+    );
   });
 
   it("leaves no half copy behind when a copy fails, nor one cut short on an earlier day", async () => {

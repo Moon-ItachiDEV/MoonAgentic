@@ -277,6 +277,40 @@ describe("Hermes · outils", () => {
     ]);
   });
 
+  it("ne montre plus les demandes d'un projet archivé, qu'il ne pourrait pas répondre", async () => {
+    const h = await withHermes();
+    await h.hub.handle(h.client, { type: "hermes.connect", requestId: "r1" });
+    await h.hub.handle(h.client, {
+      type: "hermes.set",
+      requestId: "r2",
+      allow: { requests: true },
+    });
+    await h.result("ask_coordinator", { project: "Site vitrine", message: "Bonjour" });
+    const listed = async () =>
+      (
+        (await h.result("list_requests")).result as {
+          permissions: { thread_id: string; request_id: string }[];
+        }
+      ).permissions;
+    const [request] = await listed();
+    expect(request).toMatchObject({ thread_id: h.coordinatorId });
+    // Archived while its coordinator waits on the user: its threads are kept as they are.
+    await h.hub.handle(h.client, {
+      type: "project.setArchived",
+      requestId: "r3",
+      projectId: h.projectId,
+      archived: true,
+    } as never);
+    expect(h.hub.snapshot().requests.map((r) => r.threadId)).toContain(h.coordinatorId);
+    expect(await listed()).toEqual([]);
+    const answer = await h.result("answer_request", {
+      thread_id: request!.thread_id,
+      request_id: request!.request_id,
+      option_id: "allow",
+    });
+    expect(answer.status).toBe(400);
+  });
+
   it("respecte ce que l'utilisateur a coupé dans les réglages", async () => {
     const h = await withHermes();
     await h.hub.handle(h.client, { type: "hermes.connect", requestId: "r1" });

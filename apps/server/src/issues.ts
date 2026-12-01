@@ -70,6 +70,51 @@ export async function listOpenIssues(
   });
 }
 
+/** Pages of open issues read for a duplicate before GitHub's search is asked instead. */
+const MAX_PAGES = 10;
+
+/**
+ * The open issue of that title (case, accents, punctuation aside), however many are open:
+ * every page of the list, pull requests included as GitHub counts them, then its search past
+ * `MAX_PAGES` pages, then the rest of the list when the search gave only part of what it found.
+ */
+async function openIssueTitled(account: Rest, repo: string, title: string) {
+  const key = issueKey(title);
+  /** One page of the list: the issue of that title on it, and whether it was the last. */
+  const onPage = async (page: number) => {
+    const list = await account.rest(
+      "GET",
+      `/repos/${repo}/issues?state=open&per_page=${MAX_ISSUES}&sort=created&direction=desc&page=${page}`,
+    );
+    const raw = Array.isArray(list) ? list : [];
+    const same = raw.flatMap((r) => issueOf(r) ?? []).find((i) => issueKey(i.title) === key);
+    return { same, last: raw.length < MAX_ISSUES };
+  };
+  for (let page = 1; page <= MAX_PAGES; page += 1) {
+    const { same, last } = await onPage(page);
+    // The last page: every open one was read.
+    if (same || last) return same;
+  }
+  const words = key.split(" ").filter(Boolean).join(" ");
+  const q = encodeURIComponent(`repo:${repo} is:issue is:open in:title ${words}`);
+  const searched = record(
+    await account.rest("GET", `/search/issues?q=${q}&per_page=${MAX_ISSUES}`),
+  );
+  const items = Array.isArray(searched?.items) ? searched.items : [];
+  const found = items.flatMap((r) => issueOf(r) ?? []).find((i) => issueKey(i.title) === key);
+  if (found) return found;
+  // Everything it found was given: none has that title.
+  const total = searched?.total_count;
+  if (typeof total === "number" && total <= items.length && searched?.incomplete_results !== true) {
+    return undefined;
+  }
+  // More near titles than one answer holds: the list is read on, to its last page.
+  for (let page = MAX_PAGES + 1; ; page += 1) {
+    const { same, last } = await onPage(page);
+    if (same || last) return same;
+  }
+}
+
 /**
  * Opens an issue, unless one already open has the same title: then that one comes back, so a
  * task that runs every day does not open the same issue every day.
@@ -79,8 +124,7 @@ export async function openIssueWith(
   repo: string,
   input: { title: string; body?: string; labels?: string[] },
 ): Promise<{ issue: IssueInfo; opened: boolean }> {
-  const key = issueKey(input.title);
-  const same = (await listOpenIssues(account, repo)).find((i) => issueKey(i.title) === key);
+  const same = await openIssueTitled(account, repo, input.title);
   if (same) return { issue: same, opened: false };
   const created = issueOf(
     await account.rest("POST", `/repos/${repo}/issues`, {

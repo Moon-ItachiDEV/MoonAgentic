@@ -3,6 +3,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   symlinkSync,
@@ -244,6 +245,24 @@ describe("skills from GitHub", () => {
     expect(readFileSync(path.join(project.base, ".agent/skills/pdf/reference.md"), "utf8")).toBe(
       "ref 2",
     );
+
+    // Two folders of a repository whose skills carry the same name, asked for together: refused
+    // before anything is written, with nothing left beside the skills.
+    writeFileSync(path.join(dir, "skills/docx/SKILL.md"), skillMd("pdf", "Une variante"));
+    const other: SkillPlace = { scope: "project", base: folder() };
+    expect(() =>
+      installFromRepo(other, dir, "skills", ["skills/pdf", "skills/docx"], ["claude"]),
+    ).toThrow(/Deux des skills choisies s'appellent pdf/);
+    expect(existsSync(path.join(other.base, ".claude"))).toBe(false);
+    // A folder of one's name that is not a skill: refused before anything is written too, and
+    // that folder left as it was.
+    mkdirSync(path.join(other.base, ".claude/skills/docx/x"), { recursive: true });
+    writeFileSync(path.join(dir, "skills/docx/SKILL.md"), skillMd("docx", "Word"));
+    expect(() =>
+      installFromRepo(other, dir, "skills", ["skills/pdf", "skills/docx"], ["claude"]),
+    ).toThrow(/Un dossier docx est déjà là/);
+    expect(readdirSync(path.join(other.base, ".claude/skills"))).toEqual(["docx"]);
+    expect(readdirSync(path.join(other.base, ".claude/skills/docx"))).toEqual(["x"]);
 
     const root = folder({ "SKILL.md": "---\ndescription: Une seule\n---\n" });
     expect(skillsIn(root, "impeccable")).toEqual([

@@ -44,11 +44,18 @@ export async function backupNow(
     rmSync(partial, { force: true });
     throw error;
   }
+  const made = path.basename(file);
   const copies = readdirSync(dir)
     .filter((name) => BACKUP_FILE.test(name))
     .sort()
     .reverse();
-  for (const old of copies.slice(keep)) rmSync(path.join(dir, old), { force: true });
+  // Copies dated after today were made while the clock was ahead, so before this one: they
+  // count as older than any copy dated up to today, and the one just made always stays.
+  const newestFirst = [
+    ...copies.filter((name) => name <= made),
+    ...copies.filter((name) => name > made),
+  ];
+  for (const old of newestFirst.slice(keep)) rmSync(path.join(dir, old), { force: true });
   return file;
 }
 

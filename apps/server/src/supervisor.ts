@@ -81,9 +81,13 @@ export function shouldRedactOutput(
   return Boolean(journal && stdStreams().includes(journal));
 }
 
+/** Ends a line too long to be kept whole: what followed it is not written. */
+export const LINE_CUT = "[ligne coupée]";
+
 /**
  * Reassembles pipe chunks into complete lines before redacting or logging, so a secret split
- * across two reads never escapes in clear text.
+ * across two reads never escapes in clear text. A line longer than what is held is written by
+ * its start only: its rest, which may begin with the end of a secret cut in two, is not.
  */
 export function createLineBuffer(onLine: (line: string) => void): {
   push(chunk: Buffer | string): void;
@@ -91,25 +95,30 @@ export function createLineBuffer(onLine: (line: string) => void): {
 } {
   const decoder = new StringDecoder("utf8");
   let pending = "";
+  // In the rest of a line already cut, until its end.
+  let skipping = false;
   const emit = (text: string) => {
     if (!text) return;
     pending += text;
     const parts = pending.split(/\r?\n/);
     pending = parts.pop() ?? "";
-    for (const line of parts) onLine(line);
+    for (const line of parts) {
+      if (skipping) skipping = false;
+      else onLine(line);
+    }
     if (pending.length >= MAX_LINE_BUFFER) {
-      onLine(pending);
+      if (!skipping) onLine(`${pending} ${LINE_CUT}`);
       pending = "";
+      skipping = true;
     }
   };
   return {
     push: (chunk) => emit(typeof chunk === "string" ? chunk : decoder.write(chunk)),
     flush: () => {
       emit(decoder.end());
-      if (pending) {
-        onLine(pending);
-        pending = "";
-      }
+      if (pending && !skipping) onLine(pending);
+      pending = "";
+      skipping = false;
     },
   };
 }

@@ -17,6 +17,19 @@ export const GROUP_LABEL: Record<ThreadGroup, string> = {
 };
 
 /**
+ * Which threads are a team's members, listed behind their lead: those whose lead is among
+ * `threads` and leads no team of its own. A lead gone, or two threads naming each other
+ * (a database damaged), leaves a thread on its own line rather than on none.
+ */
+export function teamMembers(threads: Thread[]): (thread: Thread) => boolean {
+  const byId = new Map(threads.map((t) => [t.id, t]));
+  return (t) => {
+    const lead = t.parentId ? byId.get(t.parentId) : undefined;
+    return !!lead && !lead.parentId;
+  };
+}
+
+/**
  * The project's conversations by group, in the order the page shows them, each with the
  * latest first. A team counts once, as its lead: its members stay behind it.
  */
@@ -24,8 +37,9 @@ export function groupThreads(
   threads: Thread[],
   projectId: string,
 ): { group: ThreadGroup; threads: Thread[] }[] {
+  const member = teamMembers(threads);
   const mine = threads
-    .filter((t) => t.projectId === projectId && !t.parentId && t.kind !== "coordinator")
+    .filter((t) => t.projectId === projectId && !member(t) && t.kind !== "coordinator")
     .sort((a, b) => b.updatedAt - a.updatedAt);
   const members = membersByLead(threads);
   return THREAD_GROUPS.map((group) => ({
@@ -36,9 +50,10 @@ export function groupThreads(
 
 /** Each team's threads, by its lead. */
 export function membersByLead(threads: Thread[]): Map<string, Thread[]> {
+  const member = teamMembers(threads);
   const members = new Map<string, Thread[]>();
   for (const t of threads) {
-    if (!t.parentId) continue;
+    if (!t.parentId || !member(t)) continue;
     const team = members.get(t.parentId);
     if (team) team.push(t);
     else members.set(t.parentId, [t]);

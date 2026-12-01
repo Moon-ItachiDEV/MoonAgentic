@@ -659,6 +659,8 @@ export class Bots {
   private readonly homes = new Map<string, string>();
   /** A bot whose profile is being made. */
   private readonly making = new Map<string, Promise<void>>();
+  /** The profile each bot being made is asking Hermes about, by bot id. */
+  private readonly claims = new Map<string, string>();
   /** A bot being deleted. */
   private readonly removing = new Set<string>();
   /** Turns bots gave each conversation since the user last wrote in it. */
@@ -784,10 +786,22 @@ export class Bots {
 
   /** Where a bot works and keeps what it writes: beside « Discussions », a folder each. */
   folder(bot: Bot): string {
-    const root = path.join(path.dirname(this.host.discussions().folder), "Bots");
-    const folder = path.join(root, bot.main ? "Hermes" : bot.profile);
+    const folder = path.join(this.botsRoot(), bot.main ? "Hermes" : bot.profile);
     mkdirSync(folder, { recursive: true });
     return folder;
+  }
+
+  private botsRoot(): string {
+    return path.join(path.dirname(this.host.discussions().folder), "Bots");
+  }
+
+  /** The folder of a profile holds files: a deleted bot's, kept for the user. */
+  private folderUsed(profile: string): boolean {
+    try {
+      return readdirSync(path.join(this.botsRoot(), profile)).length > 0;
+    } catch {
+      return false;
+    }
   }
 
   /** How a bot's agent starts: its own profile, before the command. */
@@ -978,24 +992,41 @@ export class Bots {
    */
   private async withOwnProfile(bot: Bot): Promise<Bot> {
     if (this.host.getSetting<string[]>(MADE_SETTING, []).includes(bot.profile)) return bot;
-    const taken = new Set(
-      this.saved()
-        .filter((b) => b.id !== bot.id)
-        .map((b) => b.profile),
-    );
+    /** Names someone else has: a profile MoonAgentic did not make, a folder a deleted bot left. */
+    const foreign = new Set<string>();
+    /**
+     * The other bots' profiles, and those they are asking Hermes about, read when asked: a bot
+     * made while Hermes answers may have taken a name since.
+     */
+    const others = () => {
+      const names = new Set(foreign);
+      for (const b of this.saved()) if (b.id !== bot.id) names.add(b.profile);
+      for (const [id, asked] of this.claims) if (id !== bot.id) names.add(asked);
+      return names;
+    };
     let profile = bot.profile;
-    for (let tries = 0; await this.profileExists(profile); tries += 1) {
-      // A Hermes that says yes to every name is not asked for ever.
-      if (tries === MAX_PROFILE_TRIES) {
-        throw new Error("Hermes n'a pas de nom de profil libre pour ce bot.");
+    try {
+      for (let tries = 0; ; tries += 1) {
+        if (others().has(profile)) profile = profileFor(bot.name, others());
+        this.claims.set(bot.id, profile);
+        if (this.folderUsed(profile) || (await this.profileExists(profile))) foreign.add(profile);
+        // Read again once Hermes answered; nothing is awaited from here to the end, so no other
+        // bot can take it meanwhile.
+        else if (!others().has(profile)) break;
+        // A Hermes that says yes to every name is not asked for ever.
+        if (tries === MAX_PROFILE_TRIES) {
+          throw new Error("Hermes n'a pas de nom de profil libre pour ce bot.");
+        }
       }
-      taken.add(profile);
-      profile = profileFor(bot.name, taken);
+      const made = this.host.getSetting<string[]>(MADE_SETTING, []);
+      this.host.setSetting(MADE_SETTING, [...made.filter((p) => p !== profile), profile]);
+      if (profile === bot.profile) return bot;
+      return this.get(bot.id)
+        ? this.change(bot.id, (b) => ({ ...b, profile }))
+        : { ...bot, profile };
+    } finally {
+      this.claims.delete(bot.id);
     }
-    const made = this.host.getSetting<string[]>(MADE_SETTING, []);
-    this.host.setSetting(MADE_SETTING, [...made.filter((p) => p !== profile), profile]);
-    if (profile === bot.profile) return bot;
-    return this.get(bot.id) ? this.change(bot.id, (b) => ({ ...b, profile })) : { ...bot, profile };
   }
 
   private async writeSoul(bot: Bot): Promise<void> {
@@ -1229,15 +1260,16 @@ export class Bots {
     if (!bot) throw new Error("Ce bot n'existe plus.");
     const home = await this.home(bot.profile);
     const before = new Set(readJobs(home).map((j) => j.id));
+    // What comes from outside (the bot's own tool calls, the app's messages) is a value, never
+    // an option of `hermes`: joined to its option by `=`, or after `--`.
     const done = await this.hermes(bot.profile, [
       "cron",
       "create",
+      `--name=${input.name}`,
+      "--deliver=local",
+      "--",
       input.schedule,
       input.instruction,
-      "--name",
-      input.name,
-      "--deliver",
-      "local",
     ]);
     // oxlint-disable-next-line no-control-regex -- the terminal's colours are what is removed
     const plain = done.out.replace(/\x1b\[[0-9;]*m/g, "");
@@ -1265,12 +1297,13 @@ export class Bots {
       throw new Error("Cette routine n'existe plus.");
     }
     const edit: string[] = [];
-    if (input.schedule) edit.push("--schedule", input.schedule);
-    if (input.instruction) edit.push("--prompt", input.instruction);
-    if (input.name) edit.push("--name", input.name);
-    if (edit.length) await this.hermes(bot.profile, ["cron", "edit", routineId, ...edit]);
+    if (input.schedule) edit.push(`--schedule=${input.schedule}`);
+    if (input.instruction) edit.push(`--prompt=${input.instruction}`);
+    if (input.name) edit.push(`--name=${input.name}`);
+    if (edit.length) await this.hermes(bot.profile, ["cron", "edit", ...edit, "--", routineId]);
     if (input.active !== undefined) {
-      await this.hermes(bot.profile, ["cron", input.active ? "resume" : "pause", routineId]);
+      const verb = input.active ? "resume" : "pause";
+      await this.hermes(bot.profile, ["cron", verb, "--", routineId]);
     }
     const job = readJobs(home).find((j) => j.id === routineId);
     if (!job) throw new Error("Cette routine n'existe plus.");
@@ -1284,14 +1317,14 @@ export class Bots {
   async deleteRoutine(botId: string, routineId: string): Promise<void> {
     const bot = this.get(botId);
     if (!bot) throw new Error("Ce bot n'existe plus.");
-    await this.hermes(bot.profile, ["cron", "remove", routineId]);
+    await this.hermes(bot.profile, ["cron", "remove", "--", routineId]);
     this.changed(bot);
   }
 
   async runRoutine(botId: string, routineId: string): Promise<void> {
     const bot = this.get(botId);
     if (!bot) throw new Error("Ce bot n'existe plus.");
-    await this.hermes(bot.profile, ["cron", "run", routineId]);
+    await this.hermes(bot.profile, ["cron", "run", "--", routineId]);
   }
 
   private routineCard(bot: Bot, routine: BotRoutine): void {
@@ -1459,6 +1492,34 @@ export class Bots {
       );
     } catch (error) {
       console.error(`Réponse de ${bot.name} :`, error instanceof Error ? error.message : error);
+    }
+  }
+
+  /**
+   * After a restart, a mission whose turn the stop cut short ends nowhere: its card says it
+   * failed. Missions still in their bot's line run later, and keep theirs; since missions are
+   * answered in the order they came, those are the newest of that bot's cards.
+   */
+  recover(): void {
+    for (const asker of this.saved()) {
+      try {
+        const running = new Map<string, Extract<Item, { kind: "delegated" }>[]>();
+        for (const item of this.host.items(asker.threadId)) {
+          if (item.kind !== "delegated" || item.state !== "running") continue;
+          running.set(item.botId, [...(running.get(item.botId) ?? []), item]);
+        }
+        for (const [botId, cards] of running) {
+          const target = this.get(botId);
+          const line = (target && this.host.thread(target.threadId)?.queue) ?? [];
+          const waiting = line.filter((q) => q.from === "bot" && q.fromBot === asker.id).length;
+          for (const card of cards.slice(0, Math.max(0, cards.length - waiting))) {
+            this.host.putItem(asker.threadId, { ...card, state: "failed" });
+          }
+        }
+      } catch (error) {
+        const why = error instanceof Error ? error.message : String(error);
+        console.error(`Missions de ${asker.name} :`, why);
+      }
     }
   }
 

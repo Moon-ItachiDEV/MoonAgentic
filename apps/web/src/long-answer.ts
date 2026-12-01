@@ -1,3 +1,5 @@
+import { cutAt } from "./text-cut.ts";
+
 /**
  * How much of a long answer is drawn at first. Past it, the rest waits for « Afficher la
  * suite »: a reply of hundreds of kilobytes made a long thread slow to open on a phone
@@ -16,7 +18,7 @@ export function answerHead(
   if (text.length <= most) return { head: text, left: 0 };
   let cut = text.lastIndexOf("\n\n", most);
   if (cut <= 0) cut = text.lastIndexOf("\n", most);
-  if (cut <= 0) cut = most;
+  if (cut <= 0) cut = cutAt(text, most);
   // A block of code around the cut: cut before it, or after it when it opens the answer.
   const block = codeBlocks(text).find(([start, end]) => start < cut && cut < end);
   if (block) cut = text.slice(0, block[0]).trim() ? block[0] : block[1];

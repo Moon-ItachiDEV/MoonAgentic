@@ -465,6 +465,55 @@ describe("Hub with the demo agent", () => {
     expect(store.listItems(threadId).filter((i) => i.kind === "permission")).toHaveLength(4);
   });
 
+  it("answers an agent's own option spelled like « Autoriser pour ce fil » as that option, never as a grant", async () => {
+    const { hub, store, projectId } = setup();
+    const threadId = hub.createThread({
+      projectId,
+      agentId: "demo",
+      permissionMode: "supervised",
+      text: "",
+    });
+    type Answer = { outcome: { outcome: string; optionId?: string } };
+    const ask = (toolCallId: string, command: string) =>
+      (
+        hub as unknown as {
+          requestPermission: (
+            threadId: string,
+            request: unknown,
+            signal: AbortSignal,
+          ) => Promise<Answer>;
+        }
+      ).requestPermission(
+        threadId,
+        {
+          sessionId: "s",
+          toolCall: { toolCallId, title: command, kind: "execute", rawInput: { command } },
+          options: [
+            { optionId: "allow", name: "Autoriser", kind: "allow_once" },
+            // The agent's refusal, which carries the id MoonAgentic gives its own option.
+            { optionId: "moon:thread", name: "Refuser", kind: "reject_once" },
+          ],
+        },
+        new AbortController().signal,
+      );
+    const first = ask("t1", "rm -rf build");
+    const card = store.listItems(threadId).find((i) => i.kind === "permission" && !i.outcome);
+    if (card?.kind !== "permission") throw new Error("no card");
+    // One option per id: MoonAgentic's own is not offered beside the agent's.
+    expect(card.options.map((o) => [o.optionId, o.name])).toEqual([
+      ["allow", "Autoriser"],
+      ["moon:thread", "Refuser"],
+    ]);
+    hub.respondToPermission(threadId, card.id, "moon:thread");
+    expect((await first).outcome).toEqual({ outcome: "selected", optionId: "moon:thread" });
+    // Nothing was granted: the next `rm` asks again.
+    const again = await Promise.race([
+      ask("t2", "rm -rf src"),
+      new Promise<"waits">((resolve) => setTimeout(() => resolve("waits"), 50)),
+    ]);
+    expect(again).toBe("waits");
+  });
+
   it("lets in-folder edits pass in « Éditions auto » while still asking for commands and outside paths", async () => {
     const { hub, store, projectId, dir } = setup();
     const threadId = hub.createThread({
@@ -772,6 +821,79 @@ describe("Hub with the demo agent", () => {
             (i.kind === "tool" && i.form === "open"),
         ),
     ).toEqual([]);
+  });
+
+  // Audit of 2026-11-30, COEUR-16: « Arrêter » settled the request at once, but the thread
+  // still said it waited on the user until its agent ended the turn, up to ten seconds for
+  // one that does not stop, with nothing left to answer.
+  it.each([
+    ["permission request", "permission"],
+    ["question", "question"],
+  ])("no longer waits on the user once « Arrêter » cancels its %s", async (_name, kind) => {
+    const { dir, hub, store, client, projectId } = setup({ forceStopMs: 20_000 });
+    const agent = path.join(dir, "slow-agent.mjs");
+    // Asks, then takes a second to end its turn once told to stop. It is not killed: on
+    // Windows a killed agent keeps its folder a while, which then cannot be removed.
+    writeFileSync(
+      agent,
+      `import { createInterface } from "node:readline";
+      const send = (msg) => console.log(JSON.stringify({ jsonrpc: "2.0", ...msg }));
+      let prompt = null;
+      createInterface({ input: process.stdin }).on("line", (line) => {
+        const msg = JSON.parse(line);
+        if (msg.method === "session/prompt") prompt = msg.id;
+        if (msg.method === "session/cancel") {
+          setTimeout(() => send({ id: prompt, result: { stopReason: "cancelled" } }), 1000);
+        } else if (msg.method === "initialize") {
+          send({ id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } });
+        } else if (msg.method === "session/new") {
+          send({ id: msg.id, result: { sessionId: "s1" } });
+        } else if (msg.method === "session/prompt" && msg.params.prompt.at(-1)?.text === "question") {
+          send({ id: 77, method: "elicitation/create", params: {
+            mode: "form",
+            sessionId: "s1",
+            message: "Quelle file de messages ?",
+            requestedSchema: { type: "object", properties: { question_0: { type: "string",
+              oneOf: [{ const: "Kafka", title: "Kafka" }, { const: "SQS", title: "SQS" }] } } },
+          } });
+        } else if (msg.method === "session/prompt") {
+          send({ id: 77, method: "session/request_permission", params: {
+            sessionId: "s1",
+            toolCall: { toolCallId: "edit", title: "Modifier src/app.ts", kind: "edit", status: "pending" },
+            options: [
+              { optionId: "allow", name: "Autoriser", kind: "allow_once" },
+              { optionId: "deny", name: "Refuser", kind: "reject_once" },
+            ],
+          } });
+        }
+      });`,
+    );
+    const agentId = hub.addCustomAgent({
+      name: "Slow",
+      command: process.execPath,
+      args: [agent],
+    });
+    const asked = client.next((m) =>
+      kind === "question"
+        ? m.type === "questions" && m.questions.length > 0
+        : m.type === "requests" && m.requests.length > 0,
+    );
+    const threadId = hub.createThread({
+      projectId,
+      agentId,
+      permissionMode: "supervised",
+      text: kind,
+    });
+    await asked;
+    expect(store.getThread(threadId)?.status).toBe("waiting");
+
+    await hub.cancel(threadId);
+    // Its turn still runs, stopping: nothing is left for the user to answer.
+    expect(hub.snapshot().requests).toEqual([]);
+    expect(hub.snapshot().questions).toEqual([]);
+    expect(store.getThread(threadId)?.status).toBe("running");
+    await hub.whenIdle(threadId);
+    expect(store.getThread(threadId)?.status).toBe("idle");
   });
 
   // Review of PR #281: a mission waiting in line must still say which card it is, or the turn
@@ -1565,6 +1687,173 @@ describe("Hub after a restart", () => {
   });
 });
 
+describe("Hub: a request an agent makes between two turns", () => {
+  it("is asked, and answered, without the thread said at work", async () => {
+    const { hub, store, projectId } = setup();
+    const threadId = hub.createThread({
+      projectId,
+      agentId: "demo",
+      permissionMode: "full",
+      text: "Bonjour",
+    });
+    await hub.whenIdle(threadId);
+    hub.setPermissionMode(threadId, "supervised");
+    // The agent, still alive after its turn, asks for a task of its own.
+    const asked = (
+      hub as unknown as {
+        requestPermission(
+          threadId: string,
+          request: unknown,
+          signal: AbortSignal,
+        ): Promise<{ outcome: { outcome: string; optionId?: string } }>;
+      }
+    ).requestPermission(
+      threadId,
+      {
+        sessionId: "s",
+        toolCall: { toolCallId: "late-1", title: "rm -rf dist", kind: "execute" },
+        options: [
+          { optionId: "allow", name: "Autoriser", kind: "allow_once" },
+          { optionId: "reject", name: "Refuser", kind: "reject_once" },
+        ],
+      },
+      new AbortController().signal,
+    );
+    const request = store
+      .listItems(threadId)
+      .findLast((i) => i.kind === "permission" && i.outcome === null);
+    expect(request).toBeTruthy();
+    expect(hub.snapshot().requests.map((r) => r.itemId)).toContain(request!.id);
+    expect(store.getThread(threadId)?.status).toBe("idle");
+    hub.respondToPermission(threadId, request!.id, "allow");
+    expect(await asked).toEqual({ outcome: { outcome: "selected", optionId: "allow" } });
+    expect(store.getThread(threadId)?.status).toBe("idle");
+
+    // A question, the same.
+    const question = (
+      hub as unknown as {
+        requestForm(
+          threadId: string,
+          request: unknown,
+          signal: AbortSignal,
+        ): Promise<{ action: string; content?: Record<string, unknown> }>;
+      }
+    ).requestForm(
+      threadId,
+      {
+        mode: "form",
+        sessionId: "s",
+        message: "Quelle file de messages ?",
+        requestedSchema: {
+          type: "object",
+          properties: {
+            question_0: {
+              type: "string",
+              oneOf: [
+                { const: "Kafka", title: "Kafka" },
+                { const: "SQS", title: "SQS" },
+              ],
+            },
+          },
+        },
+      },
+      new AbortController().signal,
+    );
+    const form = store.listItems(threadId).findLast((i) => i.kind === "tool" && i.form === "open");
+    expect(form).toBeTruthy();
+    expect(store.getThread(threadId)?.status).toBe("idle");
+    hub.respondToQuestion(threadId, form!.id, [{ picks: ["Kafka"] }]);
+    expect(await question).toMatchObject({ action: "accept" });
+    expect(store.getThread(threadId)?.status).toBe("idle");
+  });
+});
+
+describe("Hub: what an agent sends after its turn's end", () => {
+  it("reaches the card of its call in that turn, never an older one", async () => {
+    const { hub, store, projectId } = setup();
+    const threadId = hub.createThread({
+      projectId,
+      agentId: "demo",
+      permissionMode: "full",
+      text: "Bonjour",
+    });
+    await hub.whenIdle(threadId);
+    const inner = hub as unknown as {
+      applyUpdate(id: string, update: unknown): void;
+      flushAll(): void;
+    };
+    const cards = () =>
+      store.listItems(threadId).flatMap((i) => (i.kind === "tool" ? [[i.id, i.status]] : []));
+    const first = cards().find(([id]) => String(id).endsWith(":edit-1"))!;
+    expect(first).toBeTruthy();
+    // A second turn numbers its calls from scratch: its own « edit-1 ».
+    hub.send(threadId, "Encore");
+    await hub.whenIdle(threadId);
+    const second = cards().filter(([id]) => String(id).endsWith(":edit-1"))[1]!;
+    expect(second[0]).not.toBe(first[0]);
+    const before = cards();
+    // The turn is over; the agent, still alive, sends what became of its call.
+    inner.applyUpdate(threadId, {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "edit-1",
+      status: "failed",
+    });
+    inner.flushAll();
+    expect(cards()).toEqual(
+      before.map(([id, status]) => [id, id === second[0] ? "failed" : status]),
+    );
+  });
+});
+
+describe("Hub: a team goes whole", () => {
+  const team = (hub: Hub, projectId: string) => {
+    const lead = hub.createThread({
+      projectId,
+      agentId: "demo",
+      permissionMode: "full",
+      text: "",
+      title: "Chef",
+    });
+    const member = hub.createThread({
+      projectId,
+      agentId: "demo",
+      permissionMode: "full",
+      text: "",
+      title: "Codeur",
+      parentId: lead,
+      role: "coder",
+    });
+    return { lead, member };
+  };
+
+  it("refuses a message to its lead while its members are deleted, and deletes them all", async () => {
+    const { hub, store, projectId } = setup();
+    const { lead, member } = team(hub, projectId);
+    const deleted = hub.deleteThread(lead);
+    // Another device, Discord or the coordinator writes to the lead meanwhile.
+    expect(() => hub.send(lead, "Encore une chose")).toThrow(/suppression de l'équipe/);
+    await deleted;
+    expect([store.getThread(lead), store.getThread(member)]).toEqual([undefined, undefined]);
+  });
+
+  it("refuses a message to its lead while its members are put away, and puts them all away", async () => {
+    const { hub, store, projectId } = setup();
+    const { lead, member } = team(hub, projectId);
+    const archived = hub.setArchived(lead, true);
+    expect(() => hub.send(lead, "Encore une chose")).toThrow(/équipe soit rangée/);
+    await archived;
+    expect([lead, member].map((id) => store.getThread(id)?.archived)).toEqual([true, true]);
+    // Back whole too, and free again once there.
+    await hub.setArchived(lead, false);
+    expect([lead, member].map((id) => store.getThread(id)?.archived ?? false)).toEqual([
+      false,
+      false,
+    ]);
+    hub.send(lead, "Encore une chose");
+    await hub.whenIdle(lead);
+  });
+});
+
 describe("Store.recoverAfterRestart", () => {
   it("settles turns and permission requests left open by a stopped server", () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), "moonagentic-test-"));
@@ -1589,6 +1878,20 @@ describe("Store.recoverAfterRestart", () => {
       outcome: null,
       at: 1,
     });
+    // A question the agent asked, unanswered, and one answered before the stop.
+    const question = (id: string, form: "open" | "answered") => ({
+      id,
+      kind: "tool" as const,
+      title: "Question",
+      toolKind: "other",
+      status: form === "open" ? ("pending" as const) : ("completed" as const),
+      content: [],
+      questions: [{ question: "Laquelle ?", options: ["A", "B"] }],
+      form,
+      at: 2,
+    });
+    store.putItem("t", question("asked", "open"));
+    store.putItem("t", { ...question("answered", "answered"), answers: ["A"] });
     store.addThread({
       id: "quiet",
       projectId: "p",
@@ -1631,6 +1934,9 @@ describe("Store.recoverAfterRestart", () => {
       error: `${AGENT_STOPPED}\nLe serveur s'est arrêté pendant ce tour.`,
     });
     expect(store.getItem("t", "perm")).toMatchObject({ outcome: "cancelled" });
+    // Its question is not open any more either: nothing holds it on a decision card.
+    expect(store.getItem("t", "asked")).toMatchObject({ form: "cancelled", status: "failed" });
+    expect(store.getItem("t", "answered")).toMatchObject({ form: "answered", answers: ["A"] });
     // A turn cut short is not quiet any more, and keeps the rest of its state.
     expect(store.getThread("quiet")).toMatchObject({ status: "error", pinned: true });
     expect(store.getThread("quiet")?.quietSince).toBeUndefined();
@@ -2934,6 +3240,33 @@ describe("messages written while the agent works", () => {
     expect(store.getThread(threadId)).not.toHaveProperty("queue");
   }, 30_000);
 
+  it("send what the user wrote on Discord after the coordinator's as the user's own", async () => {
+    const { hub, store, projectId } = setup();
+    const threadId = hub.createThread({
+      projectId,
+      agentId: "demo",
+      permissionMode: "full",
+      text: "Premier",
+    });
+    hub.queueMessage(threadId, "Du coordinateur", "coordinator");
+    expect(hub.sendFromHermes(threadId, "De l'utilisateur, écrit sur Discord")).toBe("queued");
+    await expect
+      .poll(() => store.listItems(threadId).filter((i) => i.kind === "user").length, {
+        timeout: 20_000,
+      })
+      .toBe(3);
+    await hub.whenIdle(threadId);
+    expect(
+      store
+        .listItems(threadId)
+        .flatMap((i) => (i.kind === "user" ? [[i.from ?? "user", i.text]] : [])),
+    ).toEqual([
+      ["user", "Premier"],
+      ["coordinator", "Du coordinateur"],
+      ["hermes", "De l'utilisateur, écrit sur Discord"],
+    ]);
+  }, 30_000);
+
   it("are refused past the limit, and on a resolved thread", async () => {
     const { hub, store, projectId } = setup();
     const threadId = hub.createThread({
@@ -3182,6 +3515,77 @@ describe("an action a screen sends again", () => {
     await hub.handle(again, { ...send, sendId: "envoi-2" });
     await hub.whenIdle(threadId);
     expect(said()).toEqual(["Un", "Deux", "Deux"]);
+  });
+
+  it("is done once when it comes again after the server started anew", async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "moonagentic-test-"));
+    mkdirSync(path.join(dir, ".home"));
+    const open = () => {
+      const store = new Store(path.join(dir, "state.sqlite"));
+      const hub = new Hub(store, new Agents({ demo: true }), {
+        worktreesDir: path.join(dir, ".worktrees"),
+        homeDir: path.join(dir, ".home"),
+      });
+      const client = new TestClient();
+      hub.connect(client);
+      return { store, hub, client };
+    };
+    let server = open();
+    cleanups.push(async () => {
+      await server.hub.close();
+      server.store.close();
+      rmSync(dir, { recursive: true, force: true });
+    });
+    // The server stops before the screen hears its action got there (an update, a crash),
+    // and starts again on the same database; the screen sends the action again.
+    const restart = async () => {
+      await server.hub.close();
+      server.store.close();
+      server = open();
+    };
+    const projectId = server.hub.createProject("demo", dir);
+    const threadId = server.hub.createThread({
+      projectId,
+      agentId: "demo",
+      permissionMode: "full",
+      text: "Un",
+    });
+    await server.hub.whenIdle(threadId);
+    const said = () =>
+      server.store
+        .listItems(threadId)
+        .filter((i) => i.kind === "user")
+        .map((i) => (i.kind === "user" ? i.text : ""));
+    // What the agent answered: a message done twice is answered twice.
+    const answers = () => server.store.listItems(threadId).filter((i) => i.kind === "agent").length;
+    const send = { type: "thread.send" as const, threadId, text: "Deux", sendId: "envoi-1" };
+    await server.hub.handle(server.client, send);
+    await server.hub.whenIdle(threadId);
+    const answered = answers();
+    await restart();
+    await server.hub.handle(server.client, send);
+    await server.hub.whenIdle(threadId);
+    expect(said()).toEqual(["Un", "Deux"]);
+    expect(answers()).toBe(answered);
+    // « Reprendre » too: once.
+    const resume = { type: "thread.resume" as const, threadId, sendId: "reprise-1" };
+    await server.hub.handle(server.client, resume);
+    await server.hub.whenIdle(threadId);
+    const resumed = answers();
+    expect(resumed).toBeGreaterThan(answered);
+    await restart();
+    await server.hub.handle(server.client, resume);
+    await server.hub.whenIdle(threadId);
+    expect(said()).toEqual(["Un", "Deux", RESUME_TEXT]);
+    expect(answers()).toBe(resumed);
+    // Another action, said the same way, is another one; and another device's of the same id.
+    await server.hub.handle(server.client, { ...send, sendId: "envoi-2" });
+    await server.hub.whenIdle(threadId);
+    const phone = new TestClient("telephone-1");
+    server.hub.connect(phone);
+    await server.hub.handle(phone, send);
+    await server.hub.whenIdle(threadId);
+    expect(said()).toEqual(["Un", "Deux", RESUME_TEXT, "Deux", "Deux"]);
   });
 
   it("answers a permission once", async () => {

@@ -1,14 +1,29 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { preparePrivateDataDir } from "../src/data-dir.ts";
 import { decode } from "../src/http.ts";
 import { acpMcpServers, type McpServerRecord } from "../src/mcp.ts";
-import { defaultMcpSecretStore, fileMcpSecretStore } from "../src/mcp-secrets.ts";
+import {
+  defaultMcpSecretStore,
+  extractMcpSecrets,
+  fileMcpSecretStore,
+  hydrateMcpSecrets,
+  stripMcpSecrets,
+} from "../src/mcp-secrets.ts";
 
 const dirs: string[] = [];
 afterEach(() => {
+  vi.restoreAllMocks();
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
@@ -152,6 +167,45 @@ describe("McpSecretStore", () => {
     expect(existsSync(file)).toBe(false);
   });
 
+  it("keeps the value of a variable or a header named __proto__, a name the app accepts", async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "moonagentic-mcp-proto-"));
+    dirs.push(dir);
+    const file = path.join(dir, "mcp-secrets.json");
+    const stdio: McpServerRecord = {
+      id: "s1",
+      name: "outil",
+      enabled: true,
+      transport: {
+        type: "stdio",
+        command: "npx",
+        args: ["srv"],
+        env: [
+          { name: "__proto__", value: "VALEUR" },
+          { name: "constructor", value: "autre" },
+        ],
+      },
+    };
+    const http: McpServerRecord = {
+      id: "s2",
+      name: "distant",
+      enabled: true,
+      transport: {
+        type: "http",
+        url: "https://example.com/mcp",
+        headers: [{ name: "__proto__", value: "jeton" }],
+      },
+    };
+    const store = fileMcpSecretStore(file);
+    await store.load();
+    for (const server of [stdio, http]) {
+      // Kept apart from the record, written to the vault, read back by the next start.
+      await store.set(server.id, extractMcpSecrets(server));
+      const reopened = fileMcpSecretStore(file);
+      await reopened.load();
+      expect(hydrateMcpSecrets(stripMcpSecrets(server), reopened.get(server.id))).toEqual(server);
+    }
+  });
+
   it("captures a corrupt secret file error gracefully instead of crashing", async () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), "moonagentic-mcp-corrupt-"));
     dirs.push(dir);
@@ -161,6 +215,50 @@ describe("McpSecretStore", () => {
     await expect(store.load()).resolves.toBeUndefined();
     expect(store.error()).toContain("Impossible de lire les secrets MCP");
     expect(store.get("s1")).toEqual({});
+  });
+
+  it("reads a vault it could not read again before writing to it: nothing it held is lost", async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "moonagentic-mcp-reread-"));
+    dirs.push(dir);
+    const file = path.join(dir, "mcp-secrets.json");
+    const whole = JSON.stringify({ a: { API_KEY: "secret-de-a" } });
+    // Read while half written (a restore, a sync), then whole again.
+    writeFileSync(file, whole.slice(0, 20));
+    const store = fileMcpSecretStore(file);
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    await store.load();
+    expect(store.error()).toContain("Impossible de lire les secrets MCP");
+    writeFileSync(file, whole);
+    await store.set("c", { API_KEY: "secret-de-c" });
+    expect(store.error()).toBeUndefined();
+    const next = fileMcpSecretStore(file);
+    await next.load();
+    expect([next.get("a"), next.get("c")]).toEqual([
+      { API_KEY: "secret-de-a" },
+      { API_KEY: "secret-de-c" },
+    ]);
+  });
+
+  it("keeps a vault still unreadable beside it, whole, instead of writing over it", async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "moonagentic-mcp-aside-"));
+    dirs.push(dir);
+    const file = path.join(dir, "mcp-secrets.json");
+    writeFileSync(file, "{pas du json");
+    const store = fileMcpSecretStore(file);
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    await store.load();
+    // Deleting a server leaves the file as it is.
+    await store.delete("a");
+    expect(readFileSync(file, "utf8")).toBe("{pas du json");
+    // Adding one sets the unreadable file aside, then writes the new one.
+    await store.set("c", { API_KEY: "secret-de-c" });
+    const aside = readdirSync(dir).filter((f) => f.startsWith("mcp-secrets.json.illisible-"));
+    expect(aside).toHaveLength(1);
+    expect(readFileSync(path.join(dir, aside[0]!), "utf8")).toBe("{pas du json");
+    expect(store.error()).toContain("Impossible de lire les secrets MCP");
+    const next = fileMcpSecretStore(file);
+    await next.load();
+    expect(next.get("c")).toEqual({ API_KEY: "secret-de-c" });
   });
 
   it.runIf(process.platform === "win32")(

@@ -83,6 +83,20 @@ export function prFix(pr: PullRequestInfo): PrFix | undefined {
   };
 }
 
+/** The commit a fix's key was seen on. */
+const commitOf = (key: string) => key.slice(key.indexOf(":") + 1);
+
+/**
+ * What the watch has acted on once `key` is: what it acted on for that same commit, and `key`.
+ * Only the last commit's are kept: a new commit is a new case, and the list stays short. A
+ * watch saved before the list was kept has only its last fix, `handled`.
+ */
+export function actedOn(watch: PrWatch, key: string): string[] {
+  const before = watch.done ?? (watch.handled ? [watch.handled] : []);
+  const kept = before.filter((k) => commitOf(k) === commitOf(key) && k !== key);
+  return [...kept, key];
+}
+
 /** What happens with a fix the watch would ask for: sent, held back for good, or nothing. */
 export function nextFix(
   watch: PrWatch,
@@ -90,7 +104,7 @@ export function nextFix(
 ): { send: PrFix } | { exhausted: PrFix } | undefined {
   if (watch.exhausted) return undefined;
   const fix = prFix(pr);
-  if (!fix || fix.key === watch.handled) return undefined;
+  if (!fix || fix.key === watch.handled || watch.done?.includes(fix.key)) return undefined;
   return watch.tries >= watch.max ? { exhausted: fix } : { send: fix };
 }
 
