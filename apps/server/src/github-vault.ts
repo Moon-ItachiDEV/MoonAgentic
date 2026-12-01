@@ -45,12 +45,17 @@ export class VaultCommandError extends Error {
 export type VaultPipe = (command: string, args: string[], input: string) => Promise<string>;
 
 /** Runs a command with `input` on its standard input: secrets never go on a command line. */
-function pipe(command: string, args: string[], input: string): Promise<string> {
+function pipe(
+  command: string,
+  args: string[],
+  input: string,
+  maxBuffer = 1024 * 1024,
+): Promise<string> {
   return new Promise((resolve, reject) => {
     const child = execFile(
       command,
       args,
-      { timeout: VAULT_TIMEOUT_MS, windowsHide: true, maxBuffer: 1024 * 1024 },
+      { timeout: VAULT_TIMEOUT_MS, windowsHide: true, maxBuffer },
       (error, stdout, stderr) => {
         if (error) {
           const detail = stderr.trim().split("\n")[0] || error.message;
@@ -68,7 +73,7 @@ function pipe(command: string, args: string[], input: string): Promise<string> {
 }
 
 /** Writes a vault file atomically so a crash or reboot mid-write never truncates it. */
-function atomicWritePrivate(file: string, content: string): void {
+export function atomicWritePrivate(file: string, content: string): void {
   mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   const temp = `${file}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
   try {
@@ -97,7 +102,7 @@ export function fileVault(file: string): TokenVault {
 }
 
 /** PowerShell run without profile, with the script passed in a form no shell rereads. */
-function powershell(script: string, input: string): Promise<string> {
+export function powershell(script: string, input: string, maxBuffer?: number): Promise<string> {
   const encoded = Buffer.from(script, "utf16le").toString("base64");
   // By its full path: a `powershell.exe` earlier on PATH would be handed the token.
   const exe = path.join(
@@ -120,10 +125,11 @@ function powershell(script: string, input: string): Promise<string> {
       encoded,
     ],
     input,
+    maxBuffer,
   );
 }
 
-const DPAPI =
+export const DPAPI =
   "Add-Type -AssemblyName System.Security;$e=[Text.Encoding]::UTF8.GetBytes('MoonAgentic');";
 
 /**

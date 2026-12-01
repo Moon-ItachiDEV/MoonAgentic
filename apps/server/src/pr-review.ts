@@ -20,6 +20,7 @@ import {
   type Thread,
 } from "@moonagentic/protocol";
 import { oneLine } from "./pr-watch.ts";
+import { jsonObjects } from "./team.ts";
 
 /** Findings kept per reviewer, and characters per title and detail. */
 const MAX_FINDINGS = 40;
@@ -105,22 +106,6 @@ export const FINDINGS_AGAIN =
 const RESUME_PROMPT =
   'Reprends ta relecture de la pull request là où elle en est et termine-la, avec le bloc ```json {"findings": [...]} ``` à la fin.';
 
-/** The JSON object that starts at `start`, up to its matching brace, strings skipped. */
-function objectAt(text: string, start: number): string | undefined {
-  let depth = 0;
-  let inString = false;
-  for (let i = start; i < text.length; i++) {
-    const c = text[i];
-    if (inString) {
-      if (c === "\\") i++;
-      else if (c === '"') inString = false;
-    } else if (c === '"') inString = true;
-    else if (c === "{") depth++;
-    else if (c === "}" && --depth === 0) return text.slice(start, i + 1);
-  }
-  return undefined;
-}
-
 const str = (value: unknown, max: number) =>
   typeof value === "string" ? value.trim().slice(0, max) : "";
 
@@ -130,21 +115,8 @@ const str = (value: unknown, max: number) =>
  * is an answer: nothing found.
  */
 export function readFindings(reply: string): ReviewFinding[] | undefined {
-  const blocks = [...reply.matchAll(/```(?:json)?[ \t]*\r?\n([\s\S]*?)```/gi)].map(
-    (m) => m[1] ?? "",
-  );
-  const bare = [...reply.matchAll(/\{\s*"findings"\s*:/g)]
-    .map((m) => objectAt(reply, m.index))
-    .filter((raw): raw is string => raw !== undefined);
-  for (const raw of [...blocks.reverse(), ...bare.reverse()]) {
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(raw.trim());
-    } catch {
-      continue;
-    }
-    if (typeof parsed !== "object" || parsed === null || !("findings" in parsed)) continue;
-    const list = (parsed as { findings: unknown }).findings;
+  for (const parsed of jsonObjects(reply, "findings")) {
+    const list = parsed.findings;
     if (!Array.isArray(list)) continue;
     return list.slice(0, MAX_FINDINGS).flatMap((f: unknown): ReviewFinding[] => {
       if (typeof f !== "object" || f === null) return [];
@@ -213,21 +185,8 @@ export const VERDICTS_AGAIN =
 
 /** The verdicts at the end of a reviewer's reply, by point index from 0, or undefined. */
 export function readVerdicts(reply: string, count: number): ReviewVerdict[] | undefined {
-  const blocks = [...reply.matchAll(/```(?:json)?[ \t]*\r?\n([\s\S]*?)```/gi)].map(
-    (m) => m[1] ?? "",
-  );
-  const bare = [...reply.matchAll(/\{\s*"verdicts"\s*:/g)]
-    .map((m) => objectAt(reply, m.index))
-    .filter((raw): raw is string => raw !== undefined);
-  for (const raw of [...blocks.reverse(), ...bare.reverse()]) {
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(raw.trim());
-    } catch {
-      continue;
-    }
-    if (typeof parsed !== "object" || parsed === null || !("verdicts" in parsed)) continue;
-    const list = (parsed as { verdicts: unknown }).verdicts;
+  for (const parsed of jsonObjects(reply, "verdicts")) {
+    const list = parsed.verdicts;
     if (!Array.isArray(list)) continue;
     const seen = new Set<number>();
     return list.flatMap((v: unknown): ReviewVerdict[] => {
@@ -307,21 +266,8 @@ export const RULINGS_AGAIN =
 
 /** The judge's rulings at the end of its reply, on the points given only, or undefined. */
 export function readRulings(reply: string, allowed: readonly number[]): ReviewRuling[] | undefined {
-  const blocks = [...reply.matchAll(/```(?:json)?[ \t]*\r?\n([\s\S]*?)```/gi)].map(
-    (m) => m[1] ?? "",
-  );
-  const bare = [...reply.matchAll(/\{\s*"rulings"\s*:/g)]
-    .map((m) => objectAt(reply, m.index))
-    .filter((raw): raw is string => raw !== undefined);
-  for (const raw of [...blocks.reverse(), ...bare.reverse()]) {
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(raw.trim());
-    } catch {
-      continue;
-    }
-    if (typeof parsed !== "object" || parsed === null || !("rulings" in parsed)) continue;
-    const list = (parsed as { rulings: unknown }).rulings;
+  for (const parsed of jsonObjects(reply, "rulings")) {
+    const list = parsed.rulings;
     if (!Array.isArray(list)) continue;
     const seen = new Set<number>();
     return list.flatMap((v: unknown): ReviewRuling[] => {

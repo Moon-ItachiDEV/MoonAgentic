@@ -1,15 +1,6 @@
-import { execFile } from "node:child_process";
-import { randomBytes } from "node:crypto";
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, readFileSync, renameSync, rmSync } from "node:fs";
 import path from "node:path";
+import { atomicWritePrivate, DPAPI, powershell } from "./github-vault.ts";
 import type { McpServerRecord } from "./mcp.ts";
 
 /** Secret values of one MCP server, keyed by environment variable or HTTP header name. */
@@ -44,52 +35,7 @@ export interface McpSecretStore {
   clear(): Promise<void>;
 }
 
-const VAULT_TIMEOUT_MS = 20_000;
-const DPAPI =
-  "Add-Type -AssemblyName System.Security;$e=[Text.Encoding]::UTF8.GetBytes('MoonAgentic');";
-
-/** Runs a command asynchronously with `input` on stdin so secrets never appear on argv. */
-function pipe(command: string, args: string[], input: string): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const child = execFile(
-      command,
-      args,
-      { timeout: VAULT_TIMEOUT_MS, windowsHide: true, maxBuffer: 4 * 1024 * 1024 },
-      (error, stdout, stderr) => {
-        if (error) reject(new Error(stderr.trim().split("\n")[0] || error.message));
-        else resolve(stdout);
-      },
-    );
-    child.stdin?.on("error", () => undefined);
-    child.stdin?.end(input);
-  });
-}
-
-function powershell(script: string, input: string): Promise<string> {
-  const encoded = Buffer.from(script, "utf16le").toString("base64");
-  // By its full path: a `powershell.exe` earlier on PATH would be handed the secrets.
-  const exe = path.join(
-    process.env.SystemRoot ?? "C:\\Windows",
-    "System32",
-    "WindowsPowerShell",
-    "v1.0",
-    "powershell.exe",
-  );
-  return pipe(
-    exe,
-    [
-      "-NoProfile",
-      "-NonInteractive",
-      "-OutputFormat",
-      "Text",
-      "-ExecutionPolicy",
-      "Bypass",
-      "-EncodedCommand",
-      encoded,
-    ],
-    input,
-  );
-}
+const MAX_SECRETS_BUFFER = 4 * 1024 * 1024;
 
 function parseSecretMap(raw: string): SecretMap {
   let parsed: unknown;
@@ -111,20 +57,6 @@ function parseSecretMap(raw: string): SecretMap {
     if (Object.keys(secrets).length) map[serverId] = secrets;
   }
   return map;
-}
-
-function atomicWritePrivate(file: string, content: string): void {
-  const dir = path.dirname(file);
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const temp = `${file}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
-  try {
-    writeFileSync(temp, content, { mode: 0o600 });
-    if (process.platform !== "win32") chmodSync(temp, 0o600);
-    renameSync(temp, file);
-  } catch (error) {
-    rmSync(temp, { force: true });
-    throw error;
-  }
 }
 
 /** Keeps a vault that could not be read beside it, under a name of its own, for a later look. */
@@ -294,6 +226,7 @@ export function windowsMcpSecretStore(file: string): McpSecretStore {
             "[Console]::Out.Write([Convert]::ToBase64String(" +
             "[Security.Cryptography.ProtectedData]::Unprotect($b,$e,'CurrentUser')))",
           sealed,
+          MAX_SECRETS_BUFFER,
         )
       ).trim();
       if (!rawBase64) return {};
@@ -307,6 +240,7 @@ export function windowsMcpSecretStore(file: string): McpSecretStore {
             "[Console]::Out.Write([Convert]::ToBase64String(" +
             "[Security.Cryptography.ProtectedData]::Protect($b,$e,'CurrentUser')))",
           encoded,
+          MAX_SECRETS_BUFFER,
         )
       ).trim();
       if (!sealed) throw new Error("Windows n'a pas pu chiffrer les secrets MCP.");
@@ -341,53 +275,27 @@ export function extractMcpSecrets(server: McpServerRecord): McpServerSecrets {
   return secrets;
 }
 
+const mapTransportEntries = (
+  server: McpServerRecord,
+  map: (entry: { name: string; value: string }) => { name: string; value: string },
+): McpServerRecord => ({
+  ...server,
+  transport:
+    server.transport.type === "stdio"
+      ? { ...server.transport, env: server.transport.env.map(map) }
+      : { ...server.transport, headers: server.transport.headers.map(map) },
+});
+
 /** Strips secret values from a server record before writing it to `state.sqlite`. */
-export function stripMcpSecrets(server: McpServerRecord): McpServerRecord {
-  if (server.transport.type === "stdio") {
-    return {
-      ...server,
-      transport: {
-        ...server.transport,
-        env: server.transport.env.map(({ name }) => ({ name, value: "" })),
-      },
-    };
-  }
-  return {
-    ...server,
-    transport: {
-      ...server.transport,
-      headers: server.transport.headers.map(({ name }) => ({ name, value: "" })),
-    },
-  };
-}
+export const stripMcpSecrets = (server: McpServerRecord): McpServerRecord =>
+  mapTransportEntries(server, ({ name }) => ({ name, value: "" }));
 
 /** Restores secret values from `secrets` onto a stripped MCP server record. */
-export function hydrateMcpSecrets(
+export const hydrateMcpSecrets = (
   server: McpServerRecord,
   secrets: McpServerSecrets,
-): McpServerRecord {
-  const valueOf = (name: string, fallback: string) =>
-    Object.hasOwn(secrets, name) ? secrets[name]! : fallback;
-  if (server.transport.type === "stdio") {
-    return {
-      ...server,
-      transport: {
-        ...server.transport,
-        env: server.transport.env.map(({ name, value }) => ({
-          name,
-          value: valueOf(name, value),
-        })),
-      },
-    };
-  }
-  return {
-    ...server,
-    transport: {
-      ...server.transport,
-      headers: server.transport.headers.map(({ name, value }) => ({
-        name,
-        value: valueOf(name, value),
-      })),
-    },
-  };
-}
+): McpServerRecord =>
+  mapTransportEntries(server, ({ name, value }) => ({
+    name,
+    value: Object.hasOwn(secrets, name) ? secrets[name]! : value,
+  }));

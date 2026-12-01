@@ -25,7 +25,7 @@ export interface BranchOwner {
 /** How many branches are looked at together: each one costs a few git commands. */
 const AT_ONCE = 8;
 
-async function eachAtMost<T, R>(items: T[], limit: number, work: (item: T) => Promise<R>) {
+export async function eachAtMost<T, R>(items: T[], limit: number, work: (item: T) => Promise<R>) {
   const results: R[] = Array.from({ length: items.length });
   let next = 0;
   const worker = async () => {

@@ -328,6 +328,17 @@ const app = acp
         await update({ sessionUpdate: kind, content: { type: "text", text: word } });
       }
     };
+    const askPermission = async (
+      toolCall: acp.ToolCall,
+      options: acp.PermissionOption[],
+    ): Promise<acp.RequestPermissionResponse> => {
+      await update({ sessionUpdate: "tool_call", status: "pending", ...toolCall });
+      return client.request("session/request_permission", {
+        sessionId,
+        toolCall,
+        options,
+      } satisfies acp.RequestPermissionRequest);
+    };
 
     // As a coordinator woken by what its threads did: a question held in a form, it answers
     // itself in the thread; anything else, it says what it heard.
@@ -539,19 +550,11 @@ const app = acp
         title: "Ready to code?",
         kind: "switch_mode" as const,
       };
-      await update({ sessionUpdate: "tool_call", ...call, status: "pending" });
-      const permission: acp.RequestPermissionResponse = await client.request(
-        "session/request_permission",
-        {
-          sessionId,
-          toolCall: call,
-          options: [
-            { optionId: "acceptEdits", name: "Yes, and auto-accept edits", kind: "allow_always" },
-            { optionId: "default", name: "Yes, and manually approve edits", kind: "allow_once" },
-            { optionId: "plan", name: "No, keep planning", kind: "reject_once" },
-          ],
-        } satisfies acp.RequestPermissionRequest,
-      );
+      const permission = await askPermission(call, [
+        { optionId: "acceptEdits", name: "Yes, and auto-accept edits", kind: "allow_always" },
+        { optionId: "default", name: "Yes, and manually approve edits", kind: "allow_once" },
+        { optionId: "plan", name: "No, keep planning", kind: "reject_once" },
+      ]);
       if (permission.outcome.outcome === "cancelled") return { stopReason: "cancelled" };
       const approved = permission.outcome.optionId !== "plan";
       if (approved) {
@@ -575,18 +578,10 @@ const app = acp
         // A command dressed in that title must still wait for the user.
         kind: agy[1] ? ("execute" as const) : ("other" as const),
       };
-      await update({ sessionUpdate: "tool_call", ...call, status: "pending" });
-      const permission: acp.RequestPermissionResponse = await client.request(
-        "session/request_permission",
-        {
-          sessionId,
-          toolCall: call,
-          options: [
-            { optionId: "allow", name: "Allow", kind: "allow_once" },
-            { optionId: "deny", name: "Deny", kind: "reject_once" },
-          ],
-        } satisfies acp.RequestPermissionRequest,
-      );
+      const permission = await askPermission(call, [
+        { optionId: "allow", name: "Allow", kind: "allow_once" },
+        { optionId: "deny", name: "Deny", kind: "reject_once" },
+      ]);
       if (permission.outcome.outcome === "cancelled") return { stopReason: "cancelled" };
       await update({ sessionUpdate: "tool_call_update", ...call, status: "completed" });
       await say("Liste lue.", "agent_message_chunk");
@@ -724,18 +719,10 @@ const app = acp
         title: "Run mcp_moonagentic_save_memory",
         kind: "other" as const,
       };
-      await update({ sessionUpdate: "tool_call", ...call, status: "pending" });
-      const permission: acp.RequestPermissionResponse = await client.request(
-        "session/request_permission",
-        {
-          sessionId,
-          toolCall: call,
-          options: [
-            { optionId: "allow", name: "Autoriser", kind: "allow_once" },
-            { optionId: "reject", name: "Refuser", kind: "reject_once" },
-          ],
-        } satisfies acp.RequestPermissionRequest,
-      );
+      const permission = await askPermission(call, [
+        { optionId: "allow", name: "Autoriser", kind: "allow_once" },
+        { optionId: "reject", name: "Refuser", kind: "reject_once" },
+      ]);
       if (permission.outcome.outcome === "cancelled") return { stopReason: "cancelled" };
       if (permission.outcome.optionId !== "allow") {
         await update({ sessionUpdate: "tool_call_update", ...call, status: "failed" });
@@ -850,18 +837,10 @@ const app = acp
         kind: "fetch" as const,
         status: "pending" as const,
       };
-      await update({ sessionUpdate: "tool_call", ...call });
-      const odd: acp.RequestPermissionResponse = await client.request(
-        "session/request_permission",
-        {
-          sessionId,
-          toolCall: call,
-          options: [
-            { optionId: "allow", name: `Auto${ZWSP}riser`, kind: "allow_once" },
-            { optionId: "reject", name: `${RLO}resufeR`, kind: "reject_once" },
-          ],
-        } satisfies acp.RequestPermissionRequest,
-      );
+      const odd = await askPermission(call, [
+        { optionId: "allow", name: `Auto${ZWSP}riser`, kind: "allow_once" },
+        { optionId: "reject", name: `${RLO}resufeR`, kind: "reject_once" },
+      ]);
       await update({
         sessionUpdate: "tool_call_update",
         toolCallId: call.toolCallId,
@@ -942,18 +921,10 @@ const app = acp
       ];
       const picked: string[] = [];
       for (const call of calls) {
-        await update({ sessionUpdate: "tool_call", ...call, status: "pending" });
-        const answer: acp.RequestPermissionResponse = await client.request(
-          "session/request_permission",
-          {
-            sessionId,
-            toolCall: call,
-            options: [
-              { optionId: "allow", name: "Allow", kind: "allow_once" },
-              { optionId: "reject", name: "Reject", kind: "reject_once" },
-            ],
-          } satisfies acp.RequestPermissionRequest,
-        );
+        const answer = await askPermission(call, [
+          { optionId: "allow", name: "Allow", kind: "allow_once" },
+          { optionId: "reject", name: "Reject", kind: "reject_once" },
+        ]);
         picked.push(answer.outcome.outcome === "selected" ? answer.outcome.optionId : "rien");
         await update({
           sessionUpdate: "tool_call_update",

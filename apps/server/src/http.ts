@@ -778,6 +778,19 @@ export function createHttpServer(options: {
       }
       return who;
     };
+    const requirePost = (drop = true): boolean => {
+      if (req.method === "POST") return true;
+      if (drop) dropRest(req);
+      res.writeHead(405).end();
+      return false;
+    };
+    const requireJsonPost = (message: string): boolean => {
+      if (!requirePost()) return false;
+      if (/^application\/json\s*(;|$)/i.test(req.headers["content-type"] ?? "")) return true;
+      dropRest(req);
+      json(res, 415, { message });
+      return false;
+    };
     if (req.url === "/api/auth") {
       if (!authGate()) return;
       res.writeHead(204).end();
@@ -802,11 +815,7 @@ export function createHttpServer(options: {
     }
     if (req.url === "/api/ws-ticket") {
       const who = authGate();
-      if (!who) return;
-      if (req.method !== "POST") {
-        res.writeHead(405).end();
-        return;
-      }
+      if (!who || !requirePost(false)) return;
       json(res, 200, { ticket: issueWsTicket(who) });
       return;
     }
@@ -819,10 +828,7 @@ export function createHttpServer(options: {
         res.writeHead(403).end();
         return;
       }
-      if (req.method !== "POST") {
-        res.writeHead(405).end();
-        return;
-      }
+      if (!requirePost(false)) return;
       const limit = coordLimiter.take(remoteIp);
       if (!limit.ok) return tooMany(res, limit.retryAfterSec);
       const authLimit = coordAuthFailures.check(remoteIp);
@@ -882,11 +888,7 @@ export function createHttpServer(options: {
         res.writeHead(403).end();
         return;
       }
-      if (req.method !== "POST") {
-        dropRest(req);
-        res.writeHead(405).end();
-        return;
-      }
+      if (!requirePost()) return;
       const limit = coordLimiter.take(`hermes:${remoteIp}`);
       if (!limit.ok) return tooMany(res, limit.retryAfterSec);
       const authLimit = coordAuthFailures.check(`hermes:${remoteIp}`);
@@ -1006,16 +1008,7 @@ export function createHttpServer(options: {
     }
     if (req.url === "/api/log") {
       const who = authGate();
-      if (!who) return;
-      if (req.method !== "POST") {
-        dropRest(req);
-        res.writeHead(405).end();
-        return;
-      }
-      if (!/^application\/json\s*(;|$)/i.test(req.headers["content-type"] ?? "")) {
-        dropRest(req);
-        return json(res, 415, { message: "Demande de journal attendue en JSON." });
-      }
+      if (!who || !requireJsonPost("Demande de journal attendue en JSON.")) return;
       void readJson(req, MAX_CLIENT_ERROR_BODY)
         .then((body) => {
           if (res.writableEnded) return;
@@ -1044,16 +1037,7 @@ export function createHttpServer(options: {
     }
     if (req.url === "/api/client-error") {
       const who = authGate();
-      if (!who) return;
-      if (req.method !== "POST") {
-        dropRest(req);
-        res.writeHead(405).end();
-        return;
-      }
-      if (!/^application\/json\s*(;|$)/i.test(req.headers["content-type"] ?? "")) {
-        dropRest(req);
-        return json(res, 415, { message: "Rapport d'erreur attendu en JSON." });
-      }
+      if (!who || !requireJsonPost("Rapport d'erreur attendu en JSON.")) return;
       void readJson(req, MAX_CLIENT_ERROR_BODY)
         .then((body) => {
           if (diagnostics && body) {
@@ -1086,17 +1070,9 @@ export function createHttpServer(options: {
         dropRest(req);
         return tooMany(res, authLimit.retryAfterSec);
       }
-      if (req.method !== "POST") {
-        dropRest(req);
-        res.writeHead(405).end();
-        return;
-      }
       // JSON only: another site cannot send it without the browser asking first, which this
       // server never allows, so it cannot try codes from a page open on this computer.
-      if (!/^application\/json\s*(;|$)/i.test(req.headers["content-type"] ?? "")) {
-        dropRest(req);
-        return json(res, 415, { message: "Une demande d'appairage s'envoie en JSON." });
-      }
+      if (!requireJsonPost("Une demande d'appairage s'envoie en JSON.")) return;
       void readJson(req, MAX_PAIR_BODY).then((body) => {
         const code = typeof body?.code === "string" ? body.code : "";
         const name = typeof body?.name === "string" ? body.name : "";
@@ -1192,12 +1168,7 @@ export function createHttpServer(options: {
     const botFiles = BOT_FILES.exec(asked);
     if (botFiles) {
       // A photo, a video or any file sent to a bot: written in its folder, under « Reçus ».
-      if (!authGate()) return;
-      if (req.method !== "POST") {
-        dropRest(req);
-        res.writeHead(405).end();
-        return;
-      }
+      if (!authGate() || !requirePost()) return;
       const tooLarge = `Fichier trop lourd : ${MAX_BOT_FILE_BYTES / 1024 / 1024 / 1024} Go au plus.`;
       if (Number(req.headers["content-length"] ?? 0) > MAX_BOT_FILE_BYTES) {
         json(res, 413, { message: tooLarge });
