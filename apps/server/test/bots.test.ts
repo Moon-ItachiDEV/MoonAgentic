@@ -225,7 +225,13 @@ function fakeHost(root: string, options: { ready?: boolean } = {}) {
   const settings = new Map<string, unknown>();
   const threads = new Map<string, Thread>();
   const items = new Map<string, Item[]>();
-  const sent: { threadId: string; text: string; fromBot: string; context: string }[] = [];
+  const sent: {
+    threadId: string;
+    text: string;
+    fromBot: string;
+    context: string;
+    mission?: string;
+  }[] = [];
   const broadcasts: ServerMessage[] = [];
   const news: { threadId: string; summary: string }[] = [];
   const replies = new Map<string, string>();
@@ -289,7 +295,8 @@ function fakeHost(root: string, options: { ready?: boolean } = {}) {
       else list.push(item);
       items.set(id, list);
     },
-    deliver: (threadId, text, fromBot, context) => sent.push({ threadId, text, fromBot, context }),
+    deliver: (threadId, text, fromBot, context, mission) =>
+      sent.push({ threadId, text, fromBot, context, ...(mission ? { mission } : {}) }),
     lastReply: (id) => replies.get(id) ?? "",
     news: (threadId, summary) => news.push({ threadId, summary }),
   };
@@ -1162,6 +1169,7 @@ describe("bots talking to each other", () => {
         text: "Surveille…",
         from: "bot",
         fromBot: MAIN_BOT,
+        mission: sent.at(-1)!.mission,
         at: 1,
       } as Item,
       { id: "a1", kind: "agent", text: "Trois liens.", at: 2 } as Item,
@@ -1197,6 +1205,7 @@ describe("bots talking to each other", () => {
         text: "Fais la veille.",
         from: "bot",
         fromBot: MAIN_BOT,
+        mission: sent.at(-1)!.mission,
         at: 1,
       } as Item,
       { id: "a1", kind: "agent", text: "Trois liens.", at: 2 } as Item,
@@ -1222,6 +1231,54 @@ describe("bots talking to each other", () => {
     bots.turnEnded(hermes!.threadId, false);
     expect(sent.length).toBe(before);
     expect(items.get(hermes!.threadId)?.find((i) => i.id === "a2")).not.toHaveProperty("sentTo");
+  });
+
+  // Review of PR #281: Hermes's turn on Nova's answer closed the mission Nova had given him
+  // meanwhile, still waiting, and sent his « Merci » back as its result.
+  it("closes only the mission the turn answers, never one given meanwhile", async () => {
+    const { bots, items, sent, replies } = botsWith();
+    const [hermes] = bots.ensure();
+    const nova = await madeBot(bots);
+    await bots.tool(hermes!.threadId, "send_to_bot", { bot: "Nova", message: "Fais la veille." });
+    // Nova's answer reaches Hermes; while he reads it, Nova gives him a mission of her own.
+    items.get(hermes!.threadId)!.push({
+      id: "u1",
+      kind: "user",
+      text: "Trois liens.",
+      from: "bot",
+      fromBot: nova.id,
+      at: 1,
+    } as Item);
+    await bots.tool(nova.threadId, "send_to_bot", { bot: "Hermes", message: "Relis ma note." });
+    const given = items.get(nova.threadId)!.findLast((i) => i.kind === "delegated")!;
+    expect(sent.at(-1)).toMatchObject({ threadId: hermes!.threadId, mission: given.id });
+    const before = sent.length;
+    items.get(hermes!.threadId)!.push({ id: "a1", kind: "agent", text: "Merci.", at: 2 } as Item);
+    replies.set(hermes!.threadId, "Merci.");
+    bots.turnEnded(hermes!.threadId, false);
+    expect(items.get(nova.threadId)!.find((i) => i.id === given.id)).toMatchObject({
+      state: "running",
+    });
+    expect(sent.length).toBe(before);
+    // His turn on that mission, once it starts, closes it.
+    items.get(hermes!.threadId)!.push(
+      {
+        id: "u2",
+        kind: "user",
+        text: "Relis ma note.",
+        from: "bot",
+        fromBot: nova.id,
+        mission: given.id,
+        at: 3,
+      } as Item,
+      { id: "a2", kind: "agent", text: "Relue : deux fautes.", at: 4 } as Item,
+    );
+    replies.set(hermes!.threadId, "Relue : deux fautes.");
+    bots.turnEnded(hermes!.threadId, false);
+    expect(items.get(nova.threadId)!.find((i) => i.id === given.id)).toMatchObject({
+      state: "done",
+    });
+    expect(sent.at(-1)).toMatchObject({ threadId: nova.threadId, text: "Relue : deux fautes." });
   });
 
   it("stops bots that keep talking without the user", async () => {

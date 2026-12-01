@@ -11,6 +11,13 @@ export const MOST_BYTES = 4 * 1024 * 1024;
 /** How many requests are kept for one device at most. */
 export const MOST_KEPT = 1000;
 
+/**
+ * Said of a request asked again whose answer had to go to make room: it was done, and doing it
+ * again could make it twice.
+ */
+export const ANSWER_GONE =
+  "Cette demande a déjà été faite, mais sa réponse n'est plus gardée : vérifie ce qu'elle a donné avant de recommencer.";
+
 /** Whoever the answer is for: a connection of the device. */
 export interface Asker {
   send(message: ServerMessage): void;
@@ -27,6 +34,11 @@ interface Asked {
   at: number;
   /** Its answer weighed too much to be kept: asked again, it is done again. */
   dropped?: boolean;
+  /**
+   * Its answer went to make room for others: asked again, it is not done again (it may have
+   * made something), and the device is told so.
+   */
+  gone?: boolean;
 }
 
 export class RequestMemory {
@@ -52,6 +64,7 @@ export class RequestMemory {
     const known = asked.get(requestId);
     if (known && !known.dropped) {
       if (!known.done) known.waiting.add(asker);
+      else if (known.gone) asker.send({ type: "error", requestId, message: ANSWER_GONE });
       else for (const answer of known.answers) asker.send(answer);
       return false;
     }
@@ -76,8 +89,10 @@ export class RequestMemory {
     if (known.dropped) return;
     known.bytes += JSON.stringify(message).length;
     if (known.bytes > this.mostBytes) {
-      // Only reads answer so much: asked again, it is read again.
+      // Only reads answer so much: asked again, it is read again. What it weighed is let go
+      // with it, and counts against the others' no more.
       known.answers = [];
+      known.bytes = 0;
       known.dropped = true;
     } else known.answers.push(message);
   }
@@ -96,7 +111,10 @@ export class RequestMemory {
       if (bytes <= this.mostBytes && asked.size <= MOST_KEPT) break;
       if (!a.done) continue;
       bytes -= a.bytes;
-      asked.delete(id);
+      // Too many: the oldest is forgotten. Too heavy: its answer goes, but that it was done
+      // stays for as long as it would have, so a page asking again never does it twice.
+      if (asked.size > MOST_KEPT) asked.delete(id);
+      else if (a.bytes) Object.assign(a, { answers: [], bytes: 0, gone: true });
     }
   }
 

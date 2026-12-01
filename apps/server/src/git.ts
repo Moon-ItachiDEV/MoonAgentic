@@ -621,40 +621,88 @@ export function saveCheckpoint(dir: string, ref: string, beforeRemoval = false):
 /**
  * Before a folder goes: another git repository inside it (a clone made by an agent) is kept
  * by its tree as the commit it is at, not as files, and its own history goes with the folder.
- * Only a submodule the branch already records at that commit, with nothing changed in it,
- * comes back from its own remote; any other stops the removal before anything is lost.
+ * Only a submodule the branch declares in its `.gitmodules` and records at that commit, with
+ * nothing changed in it and that commit on one of its remotes, comes back from there; any
+ * other, one in a folder git ignores included, stops the removal before anything is lost.
  */
 async function refuseLostRepositories(dir: string, env: NodeJS.ProcessEnv): Promise<void> {
   const links = (await git(dir, ["ls-files", "--stage", "-z"], env)).split("\0").flatMap((line) => {
     const link = /^160000 ([0-9a-f]+) \d\t(.+)$/s.exec(line);
     return link ? [{ commit: link[1]!, file: link[2]! }] : [];
   });
+  const declared = links.length ? await declaredSubmodules(dir) : new Set<string>();
   const lost: string[] = [];
   for (const link of links) {
     const inside = path.join(dir, link.file);
     // A submodule never checked out holds nothing of its own.
     if (!existsSync(path.join(inside, ".git"))) continue;
-    const recorded = await git(dir, [
-      "--literal-pathspecs",
-      "ls-tree",
-      "-z",
-      "HEAD",
-      "--",
-      link.file,
-    ]).catch(() => "");
+    const recorded = declared.has(link.file)
+      ? await git(dir, ["--literal-pathspecs", "ls-tree", "-z", "HEAD", "--", link.file]).catch(
+          () => "",
+        )
+      : "";
     const untouched =
       recorded.startsWith(`160000 commit ${link.commit}\t`) &&
       (await git(inside, ["status", "--porcelain", "--untracked-files=all"]).then(
         (changes) => changes.trim() === "",
         () => false,
+      )) &&
+      // Its commit is somewhere else than in the folder: on a remote it was fetched from.
+      (await git(inside, [
+        "for-each-ref",
+        "--count=1",
+        "--format=%(refname)",
+        "--contains",
+        link.commit,
+        "refs/remotes/",
+      ]).then(
+        (on) => on.trim() !== "",
+        () => false,
       ));
     if (!untouched) lost.push(link.file);
   }
+  // A repository in a folder git ignores is neither a file of the checkpoint nor a link in it:
+  // git lists it, alone, as a folder of its own among the ignored files. Read as it comes:
+  // `node_modules` alone may list a hundred thousand files.
+  let rest = "";
+  const take = (entry: string) => {
+    if (entry.endsWith("/")) lost.push(entry.slice(0, -1));
+  };
+  await gitStream(
+    dir,
+    ["ls-files", "-z", "--others", "--ignored", "--exclude-standard"],
+    env,
+    (text) => {
+      const entries = (rest + text).split("\0");
+      rest = entries.pop()!;
+      entries.forEach(take);
+    },
+  );
+  if (rest) take(rest);
   if (lost.length) {
     throw new Error(
       `Ce dossier contient un autre dépôt git (${lost.join(", ")}) : ses fichiers et son historique ne peuvent pas être gardés avec le fil. Déplace-le hors du dossier ou supprime-le, puis réessaie. Rien n'a été effacé.`,
     );
   }
+}
+
+/** The paths the branch's own `.gitmodules` declares as submodules: none without one. */
+async function declaredSubmodules(dir: string): Promise<Set<string>> {
+  const listed = await git(dir, [
+    "config",
+    "--blob",
+    "HEAD:.gitmodules",
+    "-z",
+    "--get-regexp",
+    "^submodule\\..*\\.path$",
+  ]).catch(() => "");
+  // `-z`: each entry is its key, a new line, then its value.
+  return new Set(
+    listed
+      .split("\0")
+      .map((entry) => entry.slice(entry.indexOf("\n") + 1))
+      .filter(Boolean),
+  );
 }
 
 /** Whether the folder's files are still, one for one, those `saveCheckpoint` gave as `tree`. */

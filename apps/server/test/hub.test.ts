@@ -774,6 +774,35 @@ describe("Hub with the demo agent", () => {
     ).toEqual([]);
   });
 
+  // Review of PR #281: a mission waiting in line must still say which card it is, or the turn
+  // answering it cannot close that one alone.
+  it("keeps a bot's mission card with its message while it waits in line", async () => {
+    const { hub, store, client, projectId } = setup();
+    const asked = client.next(isPermissionRequest);
+    const threadId = hub.createThread({
+      projectId,
+      agentId: "demo",
+      permissionMode: "supervised",
+      text: "Un",
+    });
+    client.openThreadIds = new Set([threadId]);
+    await asked;
+    hub.queueMessage(threadId, "Relis ma note.", "bot", "nova", "delegated:carte");
+    expect(store.getThread(threadId)?.queue).toEqual([
+      expect.objectContaining({ from: "bot", fromBot: "nova", mission: "delegated:carte" }),
+    ]);
+    // Sent now: the turn under way stops, and the mission goes as the next one.
+    hub.sendQueuedNow(threadId);
+    await expect
+      .poll(() => store.listItems(threadId).findLast((i) => i.kind === "user"), { timeout: 10_000 })
+      .toMatchObject({
+        text: "Relis ma note.",
+        from: "bot",
+        fromBot: "nova",
+        mission: "delegated:carte",
+      });
+  }, 20_000);
+
   it("keeps the same agent session across turns", async () => {
     const { hub, store, projectId } = setup();
     const threadId = hub.createThread({

@@ -619,8 +619,11 @@ export interface BotsHost {
   restartAgent(threadId: string): Promise<void>;
   items(threadId: string): Item[];
   putItem(threadId: string, item: Item): void;
-  /** Sends a bot's message to another bot's conversation, or keeps it for after its turn. */
-  deliver(threadId: string, text: string, fromBot: string, context: string): void;
+  /**
+   * Sends a bot's message to another bot's conversation, or keeps it for after its turn. A
+   * mission carries its card (`mission`), which the turn answering it closes.
+   */
+  deliver(threadId: string, text: string, fromBot: string, context: string, mission?: string): void;
   /** Everything the agent said in the thread's last turn. */
   lastReply(threadId: string): string;
   /** Something came to the conversation: its last line, unread when no one looks. */
@@ -1417,13 +1420,21 @@ export class Bots {
       asked?.kind === "user" && asked.from === "bot" && asked.fromBot
         ? this.get(asked.fromBot)
         : undefined;
-    // The mission this turn answers: the oldest the other bot gave it that is still under
-    // way, since missions are answered in the order they came.
+    // The mission this turn answers: the one its message carried, still under way. Another
+    // given meanwhile waits for a turn of its own, and an answer to a mission closes none.
+    const mission = asked?.kind === "user" ? asked.mission : undefined;
     const card =
-      from &&
-      this.host
-        .items(from.threadId)
-        .find((i) => i.kind === "delegated" && i.botId === bot.id && i.state === "running");
+      from && mission
+        ? this.host
+            .items(from.threadId)
+            .find(
+              (i) =>
+                i.id === mission &&
+                i.kind === "delegated" &&
+                i.botId === bot.id &&
+                i.state === "running",
+            )
+        : undefined;
     const asker = card ? from : undefined;
     if (!asker || card?.kind !== "delegated") {
       if (bot.sent) this.change(bot.id, ({ sent: _sent, ...rest }) => rest);
@@ -1497,8 +1508,9 @@ export class Bots {
             "Trop d'allers-retours entre bots sans l'utilisateur : réponds-lui d'abord.",
           );
         }
+        const card = `delegated:${randomUUID()}`;
         this.host.putItem(threadId, {
-          id: `delegated:${randomUUID()}`,
+          id: card,
           kind: "delegated",
           botId: target.id,
           mission: firstSentence(message).slice(0, 200) || message.slice(0, 200),
@@ -1507,7 +1519,7 @@ export class Bots {
         });
         this.hops.set(target.threadId, hops + 1);
         if (target.sent) this.change(target.id, ({ sent: _sent, ...rest }) => rest);
-        this.host.deliver(target.threadId, message, me.id, fromBotContext(me));
+        this.host.deliver(target.threadId, message, me.id, fromBotContext(me), card);
         return {
           sent: true,
           bot: target.name,
