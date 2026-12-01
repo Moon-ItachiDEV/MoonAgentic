@@ -618,16 +618,6 @@
   font-weight: 700;
   color: var(--fg);
 }
-.bzempty {
-  flex: 1;
-  display: grid;
-  place-items: center;
-  padding-bottom: 40px;
-}
-.bzempty .bl {
-  width: 150px;
-  height: 150px;
-}
 .bzbusy {
   align-self: flex-start;
   padding: 2px 4px;

@@ -432,6 +432,11 @@ describe("Bots", () => {
     await shown(page).locator(".bzwho", { hasText: "Hermes" }).waitFor();
     // The list has slid away under it: a swipe waits for that.
     await page.locator(".bzpg.gh").waitFor({ state: "detached" });
+    // His conversation is empty: only its field, no big mascot in the middle (he had it removed).
+    const chat = shown(page).locator(".bzscroll.chat");
+    await shown(page).getByRole("textbox", { name: "Message" }).waitFor();
+    expect(await chat.locator(".bzm").count()).toBe(0);
+    expect(await chat.locator(".bl").count()).toBe(0);
     await page.mouse.move(6, 420);
     await page.mouse.down();
     for (let x = 20; x <= 300; x += 20) await page.mouse.move(x, 422);

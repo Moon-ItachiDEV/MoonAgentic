@@ -543,11 +543,6 @@ function ChatBody(props: {
               live={running && entry.key === lastBot}
             />
           ))}
-          {!entries.length && !queue.length && !running && items !== undefined && (
-            <div className="bzempty">
-              <BotMascot bot={bot} live="hero" big />
-            </div>
-          )}
           {queue.map((q) => (
             <div key={q.id} className="bzmw">
               <div className="bzm mine q">{q.text}</div>
