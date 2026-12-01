@@ -274,6 +274,9 @@ describe("on a phone", () => {
       .tap();
     // Answered, it leaves the card, and the feed keeps it with the agent's steps.
     await expect.poll(() => card.count()).toBe(0);
+    // Wait for the turn's final reply so the answered permission merges into its final fold
+    // before tapping (otherwise tapping the transient pre-merge fold loses its open state).
+    await page.locator(".feed .item", { hasText: "C'est fait, la réponse vaut 42." }).waitFor();
     await page.locator(".det .fold").last().tap();
     await page.locator(".feed .ask.done").first().waitFor();
     await context.close();

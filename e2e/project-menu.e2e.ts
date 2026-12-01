@@ -304,9 +304,16 @@ describe("the project's menu", () => {
       };
       try {
         (button as HTMLButtonElement).click();
-        // React draws it in a task of its own.
+        // Wait for the lazy chunk and React commit while rAF is held back so the sheet is drawn
+        // in the DOM but still before its first animation frame (not yet risen with `.on`).
+        const deadline = Date.now() + 5_000;
+        let drawn = document.querySelector('.sheet[aria-label="Nouveau projet"]');
+        while (!drawn && Date.now() < deadline) {
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          drawn = document.querySelector('.sheet[aria-label="Nouveau projet"]');
+        }
+        // Flush one task so Sheet's Escape keydown effect has attached after mount.
         await new Promise((resolve) => setTimeout(resolve, 0));
-        const drawn = document.querySelector('.sheet[aria-label="Nouveau projet"]');
         const risen = drawn?.classList.contains("on") ?? false;
         document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
         return { drawn: drawn !== null, risen };
