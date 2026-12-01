@@ -434,28 +434,36 @@ function General(props: {
       coordinator.settings,
     );
 
+  const coordinatorChip = coordinator && (
+    <ModelChip
+      row={!roomy}
+      label="Coordinateur"
+      agents={agents}
+      favorites={favorites}
+      value={{
+        agentId: coordinator.agentId,
+        ...(coordinator.model ? { model: coordinator.model } : {}),
+        ...(coordinatorEffort
+          ? { settings: { [coordinatorEffort.setting.id]: coordinatorEffort.value } }
+          : {}),
+      }}
+      disabled={running}
+      onChange={setCoordinator}
+    />
+  );
+  const quotaResumeToggle = (
+    <Toggle
+      on={!!project.quota?.resume}
+      label="Reprendre les fils quand les quotas sont remis à zéro"
+      onChange={(resume) => connection.send({ type: "project.setQuotaRules", projectId, resume })}
+    />
+  );
+
   const models = roomy ? (
     <>
       <h4>Modèles</h4>
       <Row label="Coordinateur">
-        {coordinator ? (
-          <ModelChip
-            label="Coordinateur"
-            agents={agents}
-            favorites={favorites}
-            value={{
-              agentId: coordinator.agentId,
-              ...(coordinator.model ? { model: coordinator.model } : {}),
-              ...(coordinatorEffort
-                ? { settings: { [coordinatorEffort.setting.id]: coordinatorEffort.value } }
-                : {}),
-            }}
-            disabled={running}
-            onChange={setCoordinator}
-          />
-        ) : (
-          <span className="ppmu">Pas encore lancé</span>
-        )}
+        {coordinatorChip ?? <span className="ppmu">Pas encore lancé</span>}
       </Row>
       <Row label="Fils de discussion">{routeChip("default", "Fils de discussion")}</Row>
       <button
@@ -494,36 +502,14 @@ function General(props: {
         </button>
       </Row>
       <Row label="Reprendre automatiquement les fils quand les quotas sont remis à zéro">
-        <Toggle
-          on={!!project.quota?.resume}
-          label="Reprendre les fils quand les quotas sont remis à zéro"
-          onChange={(resume) =>
-            connection.send({ type: "project.setQuotaRules", projectId, resume })
-          }
-        />
+        {quotaResumeToggle}
       </Row>
     </>
   ) : (
     <>
       <div className="gl2">Modèles</div>
       <div className="ins">
-        {coordinator ? (
-          <ModelChip
-            row
-            label="Coordinateur"
-            agents={agents}
-            favorites={favorites}
-            value={{
-              agentId: coordinator.agentId,
-              ...(coordinator.model ? { model: coordinator.model } : {}),
-              ...(coordinatorEffort
-                ? { settings: { [coordinatorEffort.setting.id]: coordinatorEffort.value } }
-                : {}),
-            }}
-            disabled={running}
-            onChange={setCoordinator}
-          />
-        ) : null}
+        {coordinatorChip}
         {routeChip("default", "Fils de discussion")}
         <button type="button" className="it" onClick={() => setKinds((on) => !on)}>
           <span className="tx">Par type de travail</span>
@@ -542,13 +528,7 @@ function General(props: {
         </button>
         <div className="it ro">
           <span className="tx">Reprendre les fils quand les quotas sont remis à zéro</span>
-          <Toggle
-            on={!!project.quota?.resume}
-            label="Reprendre les fils quand les quotas sont remis à zéro"
-            onChange={(resume) =>
-              connection.send({ type: "project.setQuotaRules", projectId, resume })
-            }
-          />
+          {quotaResumeToggle}
         </div>
       </div>
     </>

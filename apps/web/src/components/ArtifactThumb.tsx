@@ -58,6 +58,26 @@ export function useArtifactUrl(
   return { url, error, load, versions };
 }
 
+/** Becomes true once `ref` enters (or nears) the viewport; stays true thereafter. */
+export function useSeen(ref: React.RefObject<Element | null>): boolean {
+  const [seen, setSeen] = useState(false);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || seen) return;
+    if (typeof IntersectionObserver === "undefined") {
+      setSeen(true);
+      return;
+    }
+    const watch = new IntersectionObserver(
+      (entries) => entries.some((e) => e.isIntersecting) && setSeen(true),
+      { rootMargin: "200px" },
+    );
+    watch.observe(el);
+    return () => watch.disconnect();
+  }, [ref, seen]);
+  return seen;
+}
+
 /** An image's own picture as its thumbnail, asked for once it comes into sight. */
 export function ImageThumb({
   artifact,
@@ -69,17 +89,7 @@ export function ImageThumb({
   version?: number;
 }) {
   const box = useRef<HTMLSpanElement>(null);
-  const [seen, setSeen] = useState(false);
-  useEffect(() => {
-    const el = box.current;
-    if (!el || seen) return;
-    const watch = new IntersectionObserver(
-      (entries) => entries.some((e) => e.isIntersecting) && setSeen(true),
-      { rootMargin: "200px" },
-    );
-    watch.observe(el);
-    return () => watch.disconnect();
-  }, [seen]);
+  const seen = useSeen(box);
   const { url } = useArtifactUrl(artifact, seen, online, version);
   const [broken, setBroken] = useState(false);
   return (

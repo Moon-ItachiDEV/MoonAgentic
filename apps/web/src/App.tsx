@@ -742,6 +742,53 @@ export function App() {
       : []),
   ];
 
+  const renderDecisionCard = (t: Thread, own: boolean) => (
+    <ThreadDecisionCard
+      thread={t}
+      requests={state.requests}
+      questions={state.questions}
+      threads={state.threads}
+      agents={state.agents}
+      own={own}
+      onOpenThread={(id, itemId) => {
+        focusItem(id, itemId);
+        openThread(id);
+      }}
+    />
+  );
+
+  const renderOverview = (project: Project, pane?: { onClose: () => void }) => (
+    <ProjectOverview
+      key={project.id}
+      {...(pane ? { pane } : {})}
+      project={project}
+      threads={state.threads}
+      agents={state.agents}
+      coordinator={coordinator}
+      online={state.status === "open"}
+      settings={state.coordinator}
+      onOpenSettings={() => go({ name: "settings", section: "coordinator" })}
+      onOpenArtifacts={() => go({ name: "artifacts" })}
+      {...projectThreadActions}
+    />
+  );
+
+  const renderRenameConfirm = (className: string, size: number) =>
+    renaming && (
+      <button
+        className={className}
+        aria-label="Valider le nom"
+        // The field keeps its focus: its own blur would save it a second time.
+        onPointerDown={(e) => e.preventDefault()}
+        onClick={() => {
+          const field = document.getElementById("tren") as HTMLInputElement | null;
+          finishRename(true, field?.value ?? renaming.title);
+        }}
+      >
+        <I n="check" s={size} />
+      </button>
+    );
+
   /** What a conversation is written from: its composer, or the way to reopen it once resolved. */
   const composerFor = (t: Thread | undefined, placeholder?: string, label?: string) => (
     <>
@@ -770,21 +817,7 @@ export function App() {
             onClose={() => setLogAsked(null)}
           />
         )}
-      {t && !t.archived && (
-        <ThreadDecisionCard
-          thread={t}
-          requests={state.requests}
-          questions={state.questions}
-          threads={state.threads}
-          agents={state.agents}
-          // A coordinator's page already lists what its project's threads wait for.
-          own={t.kind === "coordinator"}
-          onOpenThread={(id, itemId) => {
-            focusItem(id, itemId);
-            openThread(id);
-          }}
-        />
-      )}
+      {t && !t.archived && renderDecisionCard(t, t.kind === "coordinator")}
       <Composer
         key={t?.id ?? "new"}
         agents={state.agents}
@@ -934,18 +967,7 @@ export function App() {
               sub={thread.team ? "Équipe" : (threadAgent?.name ?? "Agent retiré")}
               onDone={finishRename}
             />
-            <button
-              className="gb press tok"
-              aria-label="Valider le nom"
-              // The field keeps its focus: its own blur would save it a second time.
-              onPointerDown={(e) => e.preventDefault()}
-              onClick={() => {
-                const field = document.getElementById("tren") as HTMLInputElement | null;
-                finishRename(true, field?.value ?? renaming.title);
-              }}
-            >
-              <I n="check" s={18} />
-            </button>
+            {renderRenameConfirm("gb press tok", 18)}
           </>
         ) : (
           <button
@@ -1207,18 +1229,7 @@ export function App() {
             )}
           </div>
           {thread && renaming?.id === thread.id ? (
-            <button
-              className="gb glass press tok"
-              aria-label="Valider le nom"
-              // The field keeps its focus: its own blur would save it a second time.
-              onPointerDown={(e) => e.preventDefault()}
-              onClick={() => {
-                const field = document.getElementById("tren") as HTMLInputElement | null;
-                finishRename(true, field?.value ?? renaming.title);
-              }}
-            >
-              <I n="check" s={20} />
-            </button>
+            renderRenameConfirm("gb glass press tok", 20)
           ) : thread ? (
             <UpdCap>
               {thread.workspace && !thread.archived && !looseThread && (
@@ -1349,20 +1360,7 @@ export function App() {
                 wide={screen.wide}
                 confirm={setConfirm}
                 menu={() => setDrawer(true)}
-                decision={(t) => (
-                  <ThreadDecisionCard
-                    thread={t}
-                    requests={state.requests}
-                    questions={state.questions}
-                    threads={state.threads}
-                    agents={state.agents}
-                    own={false}
-                    onOpenThread={(id, itemId) => {
-                      focusItem(id, itemId);
-                      openThread(id);
-                    }}
-                  />
-                )}
+                decision={(t) => renderDecisionCard(t, false)}
                 openSettings={(section) => {
                   go({ name: "settings", section });
                   settingsFrom.current = routeOf(botView);
@@ -1430,18 +1428,7 @@ export function App() {
               </div>
             </div>
           ) : projectTab === "overview" && !split ? (
-            <ProjectOverview
-              key={routeProject.id}
-              project={routeProject}
-              threads={state.threads}
-              agents={state.agents}
-              coordinator={coordinator}
-              online={state.status === "open"}
-              settings={state.coordinator}
-              onOpenSettings={() => go({ name: "settings", section: "coordinator" })}
-              onOpenArtifacts={() => go({ name: "artifacts" })}
-              {...projectThreadActions}
-            />
+            renderOverview(routeProject)
           ) : coordinator ? (
             <ThreadView
               intro={(() => {
@@ -1708,19 +1695,7 @@ export function App() {
                 </div>
               </div>
             ) : (
-              <ProjectOverview
-                key={routeProject.id}
-                pane={{ onClose: () => setPane({ open: false }) }}
-                project={routeProject}
-                threads={state.threads}
-                agents={state.agents}
-                coordinator={coordinator}
-                online={state.status === "open"}
-                settings={state.coordinator}
-                onOpenSettings={() => go({ name: "settings", section: "coordinator" })}
-                onOpenArtifacts={() => go({ name: "artifacts" })}
-                {...projectThreadActions}
-              />
+              renderOverview(routeProject, { onClose: () => setPane({ open: false }) })
             )}
           </aside>
         )}
@@ -2023,45 +1998,61 @@ function HomeCapsule(props: {
   );
 }
 
-/** The project's name, become a field in the header: Enter or leaving it saves, Esc cancels. */
-function ProjectRename({ project, onDone }: { project: Project; onDone: () => void }) {
+function useRenameField(
+  initial: string,
+  onCommit: (save: boolean, value: string) => void,
+  stopPropagation = false,
+) {
   const field = useRef<HTMLInputElement>(null);
   const done = useRef(false);
   const finish = (save: boolean) => {
     if (done.current) return;
     done.current = true;
-    const clean = (field.current?.value ?? "").replace(/\s+/g, " ").trim();
-    if (save && clean && clean !== project.name) {
-      connection.send({ type: "project.rename", projectId: project.id, name: clean });
-    }
-    onDone();
+    onCommit(save, field.current?.value ?? initial);
   };
   useEffect(() => {
     field.current?.focus();
     field.current?.select();
   }, []);
+  return {
+    finish,
+    inputProps: {
+      ref: field,
+      defaultValue: initial,
+      autoComplete: "off" as const,
+      spellCheck: false,
+      enterKeyHint: "done" as const,
+      onKeyDown: (e: React.KeyboardEvent<HTMLInputElement>) => {
+        const does = renameKey({ key: e.key, isComposing: e.nativeEvent.isComposing });
+        if (!does) return;
+        e.preventDefault();
+        if (stopPropagation) e.stopPropagation();
+        finish(does === "save");
+      },
+      onBlur: () => finish(true),
+    },
+  };
+}
+
+/** The project's name, become a field in the header: Enter or leaving it saves, Esc cancels. */
+function ProjectRename({ project, onDone }: { project: Project; onDone: () => void }) {
+  const { finish, inputProps } = useRenameField(
+    project.name,
+    (save, raw) => {
+      const clean = raw.replace(/\s+/g, " ").trim();
+      if (save && clean && clean !== project.name) {
+        connection.send({ type: "project.rename", projectId: project.id, name: clean });
+      }
+      onDone();
+    },
+    true,
+  );
   return (
     <label className={`phb ren${project.color ? ` pc-${project.color}` : ""}`}>
       <span className="phi">
         <ProjectIcon project={project} size={18} />
       </span>
-      <input
-        ref={field}
-        defaultValue={project.name}
-        aria-label="Nom du projet"
-        maxLength={120}
-        autoComplete="off"
-        spellCheck={false}
-        enterKeyHint="done"
-        onKeyDown={(e) => {
-          const does = renameKey({ key: e.key, isComposing: e.nativeEvent.isComposing });
-          if (!does) return;
-          e.preventDefault();
-          e.stopPropagation();
-          finish(does === "save");
-        }}
-        onBlur={() => finish(true)}
-      />
+      <input {...inputProps} aria-label="Nom du projet" maxLength={120} />
       <button
         type="button"
         className="phok"
@@ -2087,36 +2078,10 @@ function HeaderRename({
   sub: string;
   onDone: (save: boolean, title: string) => void;
 }) {
-  const field = useRef<HTMLInputElement>(null);
-  const done = useRef(false);
-  const finish = (save: boolean) => {
-    if (done.current) return;
-    done.current = true;
-    onDone(save, field.current?.value ?? initial);
-  };
-  useEffect(() => {
-    field.current?.focus();
-    field.current?.select();
-  }, []);
+  const { inputProps } = useRenameField(initial, onDone);
   return (
     <label className="ttl glass ren">
-      <input
-        id="tren"
-        ref={field}
-        defaultValue={initial}
-        aria-label={label}
-        maxLength={200}
-        autoComplete="off"
-        spellCheck={false}
-        enterKeyHint="done"
-        onKeyDown={(e) => {
-          const does = renameKey({ key: e.key, isComposing: e.nativeEvent.isComposing });
-          if (!does) return;
-          e.preventDefault();
-          finish(does === "save");
-        }}
-        onBlur={() => finish(true)}
-      />
+      <input id="tren" {...inputProps} aria-label={label} maxLength={200} />
       <span>{sub}</span>
     </label>
   );

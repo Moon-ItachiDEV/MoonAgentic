@@ -93,7 +93,7 @@ const SECTIONS = GROUPS.flat();
 const THEMES: Record<Theme, string> = { system: "Système", light: "Clair", dark: "Sombre" };
 
 /** One line of a group: what it sets, a word on its state when it has one, then its control. */
-function Row(props: { title: string; text?: ReactNode; children?: ReactNode }) {
+export function Row(props: { title: string; text?: ReactNode; children?: ReactNode }) {
   return (
     <div className="it ro">
       <span className="tx">
@@ -125,7 +125,7 @@ function VersionBadge(props: { app: AppInfo }) {
   );
 }
 
-function Toggle(props: {
+export function Toggle(props: {
   label: string;
   on: boolean;
   disabled?: boolean;
