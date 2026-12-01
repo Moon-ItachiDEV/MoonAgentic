@@ -1,6 +1,6 @@
 import type { Bot, Team, Thread } from "@moonagentic/protocol";
 import { describe, expect, it } from "vitest";
-import { noticesFor, settledTags } from "@moonagentic/protocol";
+import { botTitle, noticesFor, settledTags } from "@moonagentic/protocol";
 
 const thread = (over: Partial<Thread> = {}): Thread => ({
   id: "t1",
@@ -113,9 +113,9 @@ describe("what a bot's conversation is worth a notification for", () => {
   it("tells, in the bot's name, that it waits for an answer or said something new", () => {
     expect(
       noticesFor([chat({ status: "running" })], [chat({ status: "waiting" })], [nova]),
-    ).toEqual([{ tag: "t1:waiting", threadId: "t1", title: "Nova", body: "Attend ta réponse" }]);
+    ).toEqual([{ tag: "t1:waiting", threadId: "t1", title: "🔵 Nova", body: "Attend ta réponse" }]);
     expect(noticesFor([chat({ status: "running" })], [chat({ unread: true })], [nova])).toEqual([
-      { tag: "t1:done", threadId: "t1", title: "Nova", body: "Le prix a baissé" },
+      { tag: "t1:done", threadId: "t1", title: "🔵 Nova", body: "Le prix a baissé" },
     ]);
     // Still unread, nothing new said: told once.
     expect(noticesFor([chat({ unread: true })], [chat({ unread: true })], [nova])).toEqual([]);
@@ -124,6 +124,15 @@ describe("what a bot's conversation is worth a notification for", () => {
     expect(noticesFor([chat({ unread: true })], [later], [nova]).map((n) => n.body)).toEqual([
       "Encore moins cher",
     ]);
+  });
+
+  it("puts the bot's shape and colour before its name, as an emoji, and nothing for Hermes", () => {
+    expect(botTitle({ name: "Nova", shape: "rond", color: "orange" })).toBe("🟠 Nova");
+    expect(botTitle({ name: "Cube", shape: "carre", color: "vert" })).toBe("🟩 Cube");
+    expect(botTitle({ name: "Coeur", shape: "galet", color: "violet" })).toBe("💜 Coeur");
+    // A shape with no emoji of its own: a round of its colour.
+    expect(botTitle({ name: "Pixel", shape: "hexa", color: "vert" })).toBe("🟢 Pixel");
+    expect(botTitle({ name: "Hermes", shape: "rond", color: "noir", main: true })).toBe("Hermes");
   });
 
   it("says nothing for a bot that keeps quiet, nor for one gone", () => {
