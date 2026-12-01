@@ -27,10 +27,7 @@
 .scr.roomy .ttl b {
   max-width: 420px;
 }
-.scr.roomy .phot .grid {
-  grid-template-columns: repeat(6, 1fr);
-  max-height: 264px;
-}
+
 .scr.roomy .agrid {
   grid-template-columns: repeat(3, 1fr);
 }
@@ -47,15 +44,8 @@
   right: auto;
   bottom: auto;
   top: 50%;
-  width: min(540px, calc(100% - 48px));
-  max-height: min(780px, calc(100% - 56px));
-  border-radius: 32px;
-  transform: translate(-50%, -47%) scale(0.97);
   opacity: 0;
   pointer-events: none;
-  transition:
-    transform 420ms var(--spring),
-    opacity 200ms var(--out);
 }
 .scr.roomy .sheet.on {
   transform: translate(-50%, calc(-50% + var(--dy, 0px)));
@@ -64,8 +54,6 @@
 }
 .scr.roomy .sheet.tall {
   top: 50%;
-  width: min(760px, calc(100% - 48px));
-  height: min(780px, calc(100% - 56px));
 }
 .scr.roomy .sheet .grab {
   visibility: hidden;
@@ -93,9 +81,7 @@
 .scr.wide .mtop [data-a="drawer"] {
   visibility: hidden;
 }
-.scr.wide .tabbar,
-.scr.wide #tabpop,
-.scr.wide .tlabel {
+.scr.wide .tabbar {
   display: none;
 }
 .scr.wide.tabs .bottom {
@@ -177,13 +163,7 @@ html[data-dev="desk"] .scr.wide .drawer .dtop {
   padding: 0;
   margin-bottom: 16px;
 }
-.scr.wide #sroot .prof {
-  background: none;
-  box-shadow: none;
-  padding: 8px 10px;
-  border-radius: 14px;
-  margin-bottom: 14px;
-}
+
 .scr.wide #sroot .it {
   border-radius: 12px;
   padding: 0 10px;
@@ -193,13 +173,11 @@ html[data-dev="desk"] .scr.wide .drawer .dtop {
 .scr.wide #sroot .it::after {
   display: none;
 }
-.scr.wide #sroot .it[aria-current="true"],
-.scr.wide #sroot .prof[aria-current="true"] {
+.scr.wide #sroot .it[aria-current="true"] {
   background: var(--hover);
 }
 @media (hover: hover) {
-  .scr.wide #sroot .it:hover,
-  .scr.wide #sroot .prof:hover {
+  .scr.wide #sroot .it:hover {
     background: var(--hover);
   }
 }
@@ -261,15 +239,8 @@ html[data-dev="desk"] .scr.wide .drawer .dtop {
 
 /* Ordinateur : sur l'accueil vide, la phrase d'accueil au centre ; la zone de saisie reste en bas,
    à la hauteur de « Nouvelle discussion » */
-html[data-dev="desk"] .scr.wide[data-s="home"].ph .gstack {
-  position: static;
-  margin: auto 0;
-}
-html[data-dev="desk"] .scr.wide[data-s="home"] .phot .grid {
-  max-height: min(300px, 26vh);
-}
-html[data-dev="desk"] .scr.wide[data-s="home"] .gstack,
-html[data-dev="desk"] .scr.wide[data-s="home"] .greet.priv {
+
+html[data-dev="desk"] .scr.wide[data-s="home"] .gstack {
   margin: 0;
   position: absolute;
   left: 0;

@@ -108,8 +108,7 @@ samp {
 }
 /* A finger held on a thread's line opens its menu, not the phone's own callout. */
 .rc,
-.trow,
-.it.thr {
+.trow {
   -webkit-touch-callout: none;
   user-select: none;
 }
@@ -568,18 +567,7 @@ html[data-dev="touch"] .vxh {
 }
 
 /* A project's conversations: what leads a line, and what it says. */
-.it.thr {
-  gap: 12px;
-}
-.it.thr > .gl,
-.it.thr > .ud,
-.it.thr > .idl,
-.it.thr > svg.ok {
-  flex: none;
-  width: 18px;
-  justify-self: center;
-}
-.it.thr > .ud,
+
 .trow .ld .ud {
   width: 8px;
   height: 8px;
@@ -587,11 +575,9 @@ html[data-dev="touch"] .vxh {
   border-radius: 4px;
   background: var(--warn-dot);
 }
-.it.thr > .ud.err,
 .trow .ld .ud.err {
   background: var(--err);
 }
-.it.thr > .idl,
 .trow .ld .idl {
   width: 6px;
   height: 6px;
@@ -599,24 +585,14 @@ html[data-dev="touch"] .vxh {
   border-radius: 3px;
   background: var(--faint);
 }
-.it.thr svg.ok,
 .trow .ld svg.ok {
   color: var(--ok);
 }
-.it.thr .tx {
-  min-width: 0;
-}
-.it.thr .tx small {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
+
 .it small.acc {
   color: var(--accent);
 }
-.it.thr.unread .tx {
-  font-weight: 600;
-}
+
 .rpan .sbody > div + div {
   margin-top: 0;
 }
@@ -706,22 +682,7 @@ button.ovh {
 .fld > .pj-ico {
   flex: none;
 }
-button.ico-pick {
-  width: 100%;
-  text-align: left;
-}
-.ico-pick .tx {
-  flex: 1;
-  min-width: 0;
-}
-.ico-pick .tx small {
-  display: block;
-  font-size: 13px;
-  color: var(--muted);
-}
-.ico-pick > svg {
-  color: var(--faint);
-}
+
 /* The project icons: a search, then every icon in the project's tint. */
 .ipv {
   display: flex;
@@ -814,19 +775,7 @@ button.ico-pick {
 .it .tx.mer {
   color: var(--err-tx);
 }
-.it.thr .tx {
-  flex: 1;
-  overflow: hidden;
-}
-.it.thr .tx .thn {
-  display: block;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.it.thr > svg:last-child {
-  flex: none;
-}
+
 .trow .chip {
   max-width: 100%;
   min-width: 0;
@@ -1380,31 +1329,12 @@ html[data-dev="desk"] .prk .stp a:hover {
   margin: 0;
   animation: none;
 }
-.apcmd code {
-  font-size: 13px;
-  white-space: pre-wrap;
-  word-break: break-word;
-  user-select: all;
-}
-.apgo {
-  margin-top: 22px;
-}
-.apins .plan {
-  width: 100%;
-  margin-top: 6px;
-}
+
 .gl2 small {
   font-weight: 400;
   color: var(--faint);
 }
-.apins .stp .sp {
-  width: 14px;
-  height: 14px;
-  border-radius: 50%;
-  border: 2px solid var(--track);
-  border-top-color: var(--accent);
-  animation: rot 700ms linear infinite;
-}
+
 .ppill > .gl {
   margin-right: 6px;
 }

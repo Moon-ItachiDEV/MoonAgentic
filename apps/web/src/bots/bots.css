@@ -415,8 +415,7 @@
 }
 .bzscroll.chat,
 .bzdock,
-.bzscroll.bzprof,
-.bzchat {
+.bzscroll.bzprof {
   --bcd: color-mix(in srgb, var(--bc) 76%, #000);
 }
 .bzm {
@@ -2299,7 +2298,6 @@ button.bzra:active,
   }
 }
 /* Une carte de l'agent (artefact) garde sa place dans la discussion */
-.bzchat .acard,
 .bzscroll.chat .acard {
   align-self: flex-start;
   max-width: 88%;
@@ -2435,8 +2433,4 @@ button.bzra:active,
   background: color-mix(in srgb, var(--fg) 8.5%, transparent);
   font: 700 14px var(--sans);
   color: var(--fg);
-}
-.bzrl .bzmk {
-  color: var(--faint);
-  font-style: normal;
 }
