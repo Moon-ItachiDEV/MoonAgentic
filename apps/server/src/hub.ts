@@ -1407,6 +1407,16 @@ export class Hub {
         return { ...message, artifacts: message.artifacts.filter((a) => !locked(a.projectId)) };
       case "searched":
         return { ...message, hits: message.hits.filter((h) => free(h.threadId)) };
+      case "projectSetup":
+        return locked(message.projectId) ? null : message;
+      case "skills":
+        return {
+          ...message,
+          skills: message.skills.filter((s) => !s.projectId || !locked(s.projectId)),
+          ...(message.runs
+            ? { runs: message.runs.filter((r) => !r.projectId || !locked(r.projectId)) }
+            : {}),
+        };
       case "projectBranches":
       case "branchesDeleted":
         return locked(message.projectId) ? null : message;
@@ -1428,6 +1438,20 @@ export class Hub {
             : null
           : message;
     }
+  }
+
+  /** Whether a project is locked right now, for cached request replies in the HTTP layer. */
+  lockedProject(projectId: string): boolean {
+    return this.locks.isLocked(projectId);
+  }
+
+  /**
+   * The projects a client request touches, for `/lock` checks on replayed answers. `lock.*`
+   * actions are excluded: they carry no project data and must not be re-run on reconnect.
+   */
+  requestProjects(message: ClientMessage): string[] {
+    if (message.type.startsWith("lock.")) return [];
+    return this.projectsNamed(message).filter((p): p is string => !!p);
   }
 
   /**
@@ -1493,6 +1517,12 @@ export class Hub {
     }
     if ("runId" in message && typeof message.runId === "string") {
       projects.push(this.skillRuns.projectIdOf(message.runId));
+    }
+    if (message.type === "skills.move" && message.to) {
+      projects.push(message.to);
+    }
+    if (message.type === "mcp.add" && message.server.projectIds) {
+      projects.push(...message.server.projectIds);
     }
     if (message.type === "mcp.tools") {
       const server = this.catalog.mcpServerInfos().find((s) => s.id === message.id);

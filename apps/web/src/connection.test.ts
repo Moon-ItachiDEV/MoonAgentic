@@ -665,6 +665,23 @@ describe("Connection", () => {
     await rejected;
   });
 
+  it("rejects pending requests immediately when the connection becomes unauthorized", async () => {
+    const { conn, socket } = await setupConnection({ askTimeoutMs: 60_000 });
+    socket.open();
+    socket.emitMessage(snapshotOf("run-1"));
+    const promise = conn.ask({ type: "search", requestId: "req-unauth", query: "z" });
+    const rejected = expect(promise).rejects.toThrow(LOST_UNKNOWN);
+    // Token renewed elsewhere: /api/auth rejects the old token (401), no reconnect happens.
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(null, { status: 401 })),
+    );
+    socket.closeNow(4001);
+    await rejected;
+    expect(conn.getState().status).toBe("unauthorized");
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("keeps a text too long for the server from leaving, so the composer still holds it", async () => {
     const { conn, socket } = await setupConnection();
     socket.open();

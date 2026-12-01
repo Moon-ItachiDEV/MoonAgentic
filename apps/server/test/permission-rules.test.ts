@@ -322,6 +322,15 @@ describe("permission rules", () => {
       "git config core.fsmonitor ./x",
       "npx -p typescript tsc",
       "uv --directory x run pytest",
+      "uv run bash -c 'echo ok'",
+      "uv run /bin/sh -c 'ls'",
+      "pnpm exec timeout 60 npm test",
+      "npx sh -c 'ls'",
+      "npx sh@1 -c 'ls'",
+      "poetry run env FOO=1 pytest",
+      "bundle exec sh -c 'ls'",
+      "uv run npx vitest",
+      "npm -w pkg exec bash -c 'ls'",
     ]) {
       expect(grantKeys(run(cmd)), cmd).toBeUndefined();
     }
@@ -329,8 +338,11 @@ describe("permission rules", () => {
     for (const [cmd, key] of [
       ["npx vitest run", "execute:npx vitest"],
       ["npx -y vitest", "execute:npx vitest"],
+      ["npx @playwright/test test", "execute:npx @playwright/test"],
       ["pnpm dlx rimraf .", "execute:pnpm dlx rimraf"],
       ["npm exec eslint .", "execute:npm exec eslint"],
+      ["npm -w pkg exec vitest", "execute:npm exec vitest"],
+      ["npm --workspace pkg run test", "execute:npm run test"],
       ["uv run pytest -q", "execute:uv run pytest"],
       ["uv tool run ruff check", "execute:uv tool run ruff"],
       ["poetry run pytest", "execute:poetry run pytest"],

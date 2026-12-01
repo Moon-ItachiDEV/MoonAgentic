@@ -86,10 +86,11 @@ function localPath(ref: string): string | undefined {
 function ignored(dir: string, rels: string[]): Promise<Set<string>> {
   if (!rels.length) return Promise.resolve(new Set());
   return new Promise((resolve) => {
-    execFile(
+    const child = execFile(
       "git",
       // Not the folder's own `core.fsmonitor`: reading it must not run what it says.
-      [...GIT_QUIET, "check-ignore", "--", ...rels],
+      // `-z --stdin` keeps non-ASCII and special names unquoted so files like `clés.js` still match.
+      [...GIT_QUIET, "check-ignore", "-z", "--stdin"],
       { cwd: dir, timeout: 10_000, windowsHide: true, maxBuffer: 4 * 1024 * 1024 },
       // Exit 1: none ignored; any other failure (no repository): nothing known to leave out.
       (error, stdout) =>
@@ -98,12 +99,14 @@ function ignored(dir: string, rels: string[]): Promise<Set<string>> {
             error && error.code !== 1 && !stdout
               ? []
               : stdout
-                  .split(/\r?\n/)
-                  .map((line) => line.trim().replace(/\\/g, "/"))
+                  .split("\0")
+                  .map((line) => line.replace(/\\/g, "/"))
                   .filter(Boolean),
           ),
         ),
     );
+    child.stdin?.on("error", () => undefined);
+    child.stdin?.end(rels.join("\0"));
   });
 }
 

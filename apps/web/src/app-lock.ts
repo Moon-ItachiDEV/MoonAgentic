@@ -67,7 +67,7 @@ const keep = (value: boolean): void => {
 
 let locked = readPref(LOCKED) === "1" || cookieLocked();
 // Written now, while there is room: locking later only changes it, which a full storage takes.
-if (readPref(LOCKED) === null) writePref(LOCKED, "0");
+if (readPref(LOCKED) === null) writePref(LOCKED, locked ? "1" : "0");
 let after = readLockAfter();
 const listeners = new Set<() => void>();
 const changed = () => {

@@ -739,11 +739,20 @@ function segmentGrantKey(w: string[]): string | undefined {
   if (!prog || UNGRANTABLE_PROGRAMS.has(prog)) return undefined;
   const args = w.slice(1);
   // The program it starts is named first; an option before it may name another (`-p x`,
-  // `-c 'cmd'`), so the call is then asked each time.
+  // `-c 'cmd'`), so the call is then asked each time. If the named target is itself a shell
+  // or command launcher (`uv run bash`, `pnpm exec timeout`), never blanket-grant it either.
   const named = (rest: string[]): string | undefined => {
     const quiet = rest.findIndex((a) => !/^(?:-y|--yes|-q|--quiet)$/.test(a));
     const name = quiet < 0 ? undefined : rest[quiet];
-    return name && !name.startsWith("-") ? name : undefined;
+    if (!name || name.startsWith("-")) return undefined;
+    const base = name.startsWith("@") ? undefined : program(name).replace(/@.*$/, "");
+    if (
+      base &&
+      (UNGRANTABLE_PROGRAMS.has(base) || PACKAGE_RUNNERS.has(base) || RUN_LAUNCHERS.has(base))
+    ) {
+      return undefined;
+    }
+    return name;
   };
   if (PACKAGE_RUNNERS.has(prog)) {
     const name = named(args);
@@ -783,12 +792,20 @@ function segmentGrantKey(w: string[]): string | undefined {
     return `execute:git ${sub}`;
   }
   if (prog === "npm" || prog === "pnpm" || prog === "yarn" || prog === "gh") {
-    // Skip flags (and flags taking a value like `-C dir` / `--filter pkg`) to find the subcommand.
+    // Skip flags (and flags taking a value like `-C dir`, `--filter pkg`, `-w pkg`) to find the subcommand.
     let sub: string | undefined;
     let subIndex = -1;
     for (let i = 0; i < args.length; i++) {
       const a = args[i]!;
-      if (a === "-C" || a === "--dir" || a === "--prefix" || a === "-F" || a === "--filter") {
+      if (
+        a === "-C" ||
+        a === "--dir" ||
+        a === "--prefix" ||
+        a === "-F" ||
+        a === "--filter" ||
+        a === "-w" ||
+        a === "--workspace"
+      ) {
         i++;
       } else if (a.startsWith("-")) {
         continue;

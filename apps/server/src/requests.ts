@@ -25,6 +25,8 @@ interface Asked {
   done: boolean;
   /** When it was done: it is forgotten `KEEP_MS` after. */
   at: number;
+  /** The projects the original request touched: none of its answers is replayed once locked. */
+  projects: readonly string[];
   /** Its answer weighed too much to be kept: asked again, it is done again. */
   dropped?: boolean;
 }
@@ -36,28 +38,54 @@ export class RequestMemory {
   private readonly keepMs: number;
   private readonly mostBytes: number;
   private readonly now: () => number;
+  private readonly isLocked: (projectId: string) => boolean;
 
-  constructor(keepMs = KEEP_MS, mostBytes = MOST_BYTES, now: () => number = Date.now) {
+  constructor(
+    keepMs = KEEP_MS,
+    mostBytes = MOST_BYTES,
+    now: () => number = Date.now,
+    isLocked: (projectId: string) => boolean = () => false,
+  ) {
     this.keepMs = keepMs;
     this.mostBytes = mostBytes;
     this.now = now;
+    this.isLocked = isLocked;
   }
 
   /**
    * Whether to do a request now. Not when this device asked it already: what was answered
-   * goes to `asker` again, or will once the request is done.
+   * goes to `asker` again, or will once the request is done. If a project the original request
+   * touched has been locked since, its cached answer is dropped so the hub checks `/lock`.
    */
-  take(device: string, requestId: string, asker: Asker): boolean {
+  take(device: string, requestId: string, asker: Asker, projects: readonly string[] = []): boolean {
     const asked = this.forget(device);
     const known = asked.get(requestId);
     if (known && !known.dropped) {
-      if (!known.done) known.waiting.add(asker);
-      else for (const answer of known.answers) asker.send(answer);
-      return false;
+      if (known.done && known.projects.some(this.isLocked)) {
+        asked.delete(requestId);
+      } else {
+        if (!known.done) known.waiting.add(asker);
+        else for (const answer of known.answers) asker.send(answer);
+        return false;
+      }
     }
     asked.delete(requestId);
-    asked.set(requestId, { answers: [], bytes: 0, waiting: new Set(), done: false, at: 0 });
+    asked.set(requestId, {
+      answers: [],
+      bytes: 0,
+      waiting: new Set(),
+      done: false,
+      at: 0,
+      projects,
+    });
     return true;
+  }
+
+  /** Forgets every kept request of devices matching `match` (for example, a revoked device). */
+  forgetWhere(match: (device: string) => boolean): void {
+    for (const device of this.byDevice.keys()) {
+      if (match(device)) this.byDevice.delete(device);
+    }
   }
 
   /** A message leaves for the device: an answer to a request at work is kept, and passed on. */

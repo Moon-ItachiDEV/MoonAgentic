@@ -1145,6 +1145,7 @@ export class Connection {
         forgetRemoved();
         this.pairError = DEVICE_REMOVED;
       }
+      this.failPending(LOST_UNKNOWN);
       this.unconfirmed = [];
       this.set({ ...this.state, status: "unauthorized" });
     });

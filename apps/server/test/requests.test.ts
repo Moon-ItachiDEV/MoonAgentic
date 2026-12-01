@@ -65,4 +65,33 @@ describe("the requests a device made", () => {
     memory.done("phone", "big");
     expect(memory.take("phone", "big", asker())).toBe(true);
   });
+
+  it("never replays a cached answer whose project has been locked since", () => {
+    const locked = new Set<string>();
+    const memory = new RequestMemory(KEEP_MS, 1024 * 1024, Date.now, (id) => locked.has(id));
+    memory.take("phone", "r-secret", asker(), ["p-secret"]);
+    memory.answered("phone", { type: "files", requestId: "r-secret", files: ["secret.txt"] });
+    memory.done("phone", "r-secret");
+
+    locked.add("p-secret");
+    const replay = asker();
+    expect(memory.take("phone", "r-secret", replay, ["p-open"])).toBe(true);
+    expect(replay.got).toEqual([]);
+  });
+
+  it("forgets kept requests for devices matched by forgetWhere", () => {
+    const memory = new RequestMemory();
+    memory.take("phone-1", "r1", asker());
+    memory.answered("phone-1", created("r1"));
+    memory.done("phone-1", "r1");
+    memory.take("phone-2", "r1", asker());
+    memory.answered("phone-2", created("r1", "t-2"));
+    memory.done("phone-2", "r1");
+
+    memory.forgetWhere((device) => device === "phone-1");
+    expect(memory.take("phone-1", "r1", asker())).toBe(true);
+    const kept = asker();
+    expect(memory.take("phone-2", "r1", kept)).toBe(false);
+    expect(kept.got).toEqual([created("r1", "t-2")]);
+  });
 });

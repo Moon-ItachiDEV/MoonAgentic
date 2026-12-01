@@ -116,4 +116,42 @@ describe("the lock on this device", () => {
     after.unlock();
     expect((await load(api)).locked()).toBe(false);
   });
+
+  it("keeps other open tabs locked when a new tab loads from the lock cookie with an empty storage", async () => {
+    const { held, api } = storage();
+    const heard: ((event: { key: string; newValue: string | null }) => void)[] = [];
+    const notifyingApi = {
+      ...api,
+      setItem: (k: string, v: string) => {
+        api.setItem(k, v);
+        for (const listener of heard) listener({ key: k, newValue: v });
+      },
+    };
+    const jar = new Map<string, string>();
+    vi.stubGlobal("document", {
+      get cookie() {
+        return [...jar].map(([k, v]) => `${k}=${v}`).join("; ");
+      },
+      set cookie(line: string) {
+        const [pair, ...rest] = line.split(/;\s*/);
+        const [name, value] = pair!.split("=") as [string, string];
+        if (rest.includes("max-age=0")) jar.delete(name);
+        else jar.set(name, value);
+      },
+    });
+    vi.stubGlobal("window", {
+      addEventListener: (type: string, listener: (typeof heard)[number]) => {
+        if (type === "storage") heard.push(listener);
+      },
+    });
+    const first = await load(notifyingApi);
+    first.lock();
+    expect(first.locked()).toBe(true);
+    // Simulate localStorage missing the key while the lock cookie remains set.
+    held.delete("moonagentic.appLocked");
+    const second = await load(notifyingApi);
+    expect(second.locked()).toBe(true);
+    expect(held.get("moonagentic.appLocked")).toBe("1");
+    expect(first.locked()).toBe(true);
+  });
 });
