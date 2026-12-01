@@ -20,6 +20,7 @@ import {
   branchName,
   ensureWorktree,
   githubRepo,
+  matchesCheckpoint,
   parseDiff,
   prTitle,
   removeWorktree,
@@ -1276,7 +1277,11 @@ describe("what a checkpoint, a step back and the review read", () => {
   });
 
   it("gives back the bytes of a new file where git converts line endings", async () => {
-    const { repo, dir, base } = await worktree();
+    // Review of PR #282: a rule of the repository converts too, whatever `core.autocrlf` says.
+    const { repo, dir, base } = await worktree({
+      "README.md": "x\n",
+      ".gitattributes": "*.sh text eol=crlf\n",
+    });
     // What the installer of Git for Windows sets for every repository of the computer.
     git(repo, "config", "core.autocrlf", "true");
     const script = "#!/bin/sh\necho hi\n";
@@ -1287,6 +1292,62 @@ describe("what a checkpoint, a step back and the review read", () => {
     await ensureWorktree(repo, dir, "moon/a-abc", base);
     await restoreCheckpoint(dir, tree);
     expect(readFileSync(path.join(dir, "run.sh"), "utf8")).toBe(script);
+    expect(await matchesCheckpoint(dir, tree, true)).toBe(true);
+  });
+
+  // Review of PR #282: a new file already staged was saved as git stores it, its CRLF gone.
+  it("gives back the bytes of a new file already staged", async () => {
+    const { repo, dir } = await worktree();
+    git(repo, "config", "core.autocrlf", "true");
+    const text = Buffer.from("a\r\nb\r\n");
+    writeFileSync(path.join(dir, "staged.txt"), text);
+    git(dir, "add", "staged.txt");
+    const tree = await saveCheckpoint(dir, "refs/moonagentic/t/before");
+    rmSync(path.join(dir, "staged.txt"));
+    await restoreCheckpoint(dir, tree);
+    expect(readFileSync(path.join(dir, "staged.txt"))).toEqual(text);
+  });
+
+  it("gives back the bytes of many new files at once, big ones too", async () => {
+    const { repo, dir } = await worktree();
+    git(repo, "config", "core.autocrlf", "true");
+    const files = new Map<string, Buffer>();
+    for (let n = 0; n < 60; n++) {
+      files.set(
+        `notes/${n}.txt`,
+        Buffer.from(n % 2 ? `ligne ${n}\r\nfin\r\n` : `ligne ${n}\nfin\n`),
+      );
+    }
+    // Over many pieces of what git writes: lines of every length, LF only.
+    files.set(
+      "big.txt",
+      Buffer.from(Array.from({ length: 30_000 }, (_, n) => "x".repeat(n % 37)).join("\n")),
+    );
+    files.set("image.bin", Buffer.from([0, 10, 13, 10, 255, 0, 13]));
+    mkdirSync(path.join(dir, "notes"));
+    for (const [file, bytes] of files) writeFileSync(path.join(dir, file), bytes);
+    const tree = await saveCheckpoint(dir, "refs/moonagentic/t/before");
+    rmSync(path.join(dir, "notes"), { recursive: true });
+    rmSync(path.join(dir, "big.txt"));
+    rmSync(path.join(dir, "image.bin"));
+    await restoreCheckpoint(dir, tree);
+    for (const [file, bytes] of files) expect(readFileSync(path.join(dir, file))).toEqual(bytes);
+    expect(await matchesCheckpoint(dir, tree)).toBe(true);
+  });
+
+  // Review of PR #282: `core.autocrlf=false` left a `text` rule of the repository at work.
+  it("gives back the bytes of a new file a rule of the repository would convert", async () => {
+    const { dir } = await worktree({
+      "README.md": "x\n",
+      ".gitattributes": "attr.txt text eol=lf\n",
+    });
+    const text = Buffer.from("a\r\nb\r\n");
+    writeFileSync(path.join(dir, "attr.txt"), text);
+    const tree = await saveCheckpoint(dir, "refs/moonagentic/t/before");
+    rmSync(path.join(dir, "attr.txt"));
+    await restoreCheckpoint(dir, tree);
+    expect(readFileSync(path.join(dir, "attr.txt"))).toEqual(text);
+    expect(await matchesCheckpoint(dir, tree)).toBe(true);
   });
 
   it("keeps the edits of the files git is told not to look at", async () => {
@@ -1306,6 +1367,28 @@ describe("what a checkpoint, a step back and the review read", () => {
     await restoreCheckpoint(dir, tree);
     expect(readFileSync(path.join(dir, "config.local.json"), "utf8")).toBe("my local settings\n");
     expect(readFileSync(path.join(dir, "generated.txt"), "utf8")).toBe("v2, by the agent\n");
+  });
+
+  // Review of PR #282: a file git was told not to look at, then deleted, came back.
+  it("keeps the deletion of a file git is told not to look at", async () => {
+    const { repo, dir, base } = await worktree({ "README.md": "x\n", "marked.txt": "v1\n" });
+    git(dir, "update-index", "--assume-unchanged", "marked.txt");
+    rmSync(path.join(dir, "marked.txt"));
+    const tree = await saveCheckpoint(dir, "refs/moonagentic/t/archive", true);
+    expect(git(dir, "ls-tree", "--name-only", tree).split("\n")).not.toContain("marked.txt");
+    await removeWorktree(repo, dir);
+    await ensureWorktree(repo, dir, "moon/a-abc", base);
+    await restoreCheckpoint(dir, tree);
+    expect(existsSync(path.join(dir, "marked.txt"))).toBe(false);
+  });
+
+  it("keeps a file a sparse checkout leaves out of the folder", async () => {
+    const { dir } = await worktree({ "README.md": "x\n", "far/away.txt": "v1\n" });
+    // What `git sparse-checkout` does to a file it leaves out: flagged, and not on disk.
+    git(dir, "update-index", "--skip-worktree", "far/away.txt");
+    rmSync(path.join(dir, "far"), { recursive: true });
+    const tree = await saveCheckpoint(dir, "refs/moonagentic/t/before");
+    expect(git(dir, "ls-tree", "-r", "--name-only", tree).split("\n")).toContain("far/away.txt");
   });
 
   it("does nothing in a folder that lost its own .git, whatever repository is around it", async () => {

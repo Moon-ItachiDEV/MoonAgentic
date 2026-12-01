@@ -53,9 +53,14 @@ function save(
     const slice = Object.fromEntries(entries.slice(0, kept));
     try {
       localStorage.setItem(DRAFTS_KEY, JSON.stringify(slice));
-      memory = slice;
-      // What waited went with it: the storage holds this page's drafts again.
-      unsaved.clear();
+      // What waited went with it, or was forgotten there. A draft of this page never written,
+      // left out to make room, is still its own and waits on: the storage never had it.
+      const left = new Set(entries.slice(kept).map(([id]) => id));
+      for (const [id, draft] of unsaved) {
+        if (!draft || !left.has(id)) unsaved.delete(id);
+      }
+      memory = { ...slice };
+      for (const [id, draft] of unsaved) if (draft) memory[id] = draft;
       return;
     } catch {
       // Storage is full or private mode: try fewer entries, keeping memory intact if none fits.

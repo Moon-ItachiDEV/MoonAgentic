@@ -5,6 +5,7 @@ import {
   lstatSync,
   mkdtempSync,
   readdirSync,
+  readFileSync,
   realpathSync,
   rmdirSync,
   rmSync,
@@ -164,6 +165,97 @@ function gitStream(
         const why = code !== null ? `code ${code}` : `signal ${signal ?? "inconnu"}`;
         settle(new Error(stderr.trim() || `git a échoué (${why}).`));
       } else settle();
+    });
+  });
+}
+
+/**
+ * Hands `take` the bytes of each blob as git stores them, in order, read by one
+ * `git cat-file --batch`: a blob is held once, whole, and never copied piece by piece.
+ */
+function readBlobs(
+  cwd: string,
+  blobs: string[],
+  take: (n: number, bytes: Buffer) => void,
+  timeout = LOCAL_TIMEOUT_MS,
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const child = spawn("git", [...GIT_QUIET, "cat-file", "--batch"], {
+      cwd,
+      env: { ...process.env, ...NO_PROMPT },
+      stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
+    });
+    let failed: Error | undefined;
+    let settled = false;
+    let stderr = "";
+    const settle = (error?: Error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (error) reject(error);
+      else resolve();
+    };
+    const fail = (error: Error) => {
+      failed ??= error;
+      child.kill();
+    };
+    const timer = setTimeout(() => fail(new Error(NO_ANSWER)), timeout);
+    /** What came and is not read yet, and how many bytes it makes. */
+    let parts: Buffer[] = [];
+    let have = 0;
+    /** The size of the blob being read, once its header line is; undefined before. */
+    let size: number | undefined;
+    let n = 0;
+    /** What came, in one piece: copied only when it came in several. */
+    const joined = () => (parts.length === 1 ? parts[0]! : Buffer.concat(parts, have));
+    const keepFrom = (all: Buffer, at: number) => {
+      const rest = all.subarray(at);
+      parts = rest.length ? [rest] : [];
+      have = rest.length;
+    };
+    child.stdout.on("data", (chunk: Buffer) => {
+      if (failed) return;
+      parts.push(chunk);
+      have += chunk.length;
+      try {
+        for (;;) {
+          if (size === undefined) {
+            const all = joined();
+            const end = all.indexOf(10);
+            if (end < 0) return keepFrom(all, 0);
+            // `<hash> blob <size>`, or `<hash> missing`.
+            const head = all.subarray(0, end).toString("utf8").split(" ");
+            if (head[1] !== "blob" || !/^\d+$/.test(head[2] ?? "")) {
+              throw new Error(`git cat-file : ${head.join(" ")}`);
+            }
+            size = Number(head[2]);
+            keepFrom(all, end + 1);
+          }
+          // The blob, then the newline that ends it.
+          if (have < size + 1) return;
+          const all = joined();
+          take(n++, all.subarray(0, size));
+          keepFrom(all, size + 1);
+          size = undefined;
+        }
+      } catch (error) {
+        fail(error instanceof Error ? error : new Error(String(error)));
+      }
+    });
+    child.stderr.setEncoding("utf8");
+    child.stderr.on("data", (text: string) => {
+      if (stderr.length < 64_000) stderr += text;
+    });
+    // Gone before reading all it was asked: the error says why, from `close`.
+    child.stdin.on("error", () => {});
+    child.stdin.end(blobs.map((blob) => `${blob}\n`).join(""));
+    child.on("error", (error) => settle(failed ?? error));
+    child.on("close", (code) => {
+      if (failed) settle(failed);
+      else if (code !== 0) settle(new Error(stderr.trim() || `git cat-file a échoué (${code}).`));
+      else if (n !== blobs.length) settle(new Error("git cat-file n'a pas tout lu."));
+      else settle();
     });
   });
 }
@@ -621,19 +713,36 @@ async function ignoredFiles(dir: string, env: NodeJS.ProcessEnv): Promise<string
 
 /**
  * Takes off, in the scratch index `env` names, the flags that keep `git add` from looking at
- * a file there (`skip-worktree`, `assume-unchanged`): what they hide is the folder's too. A
- * file sparse checkout leaves out is not there, and keeps its flag.
+ * a file there (`skip-worktree`, `assume-unchanged`): what they hide is the folder's too, its
+ * deletion included. A file sparse checkout leaves out is not there, and keeps `skip-worktree`.
  */
 async function unhide(dir: string, env: NodeJS.ProcessEnv): Promise<void> {
-  const hidden = (await git(dir, ["ls-files", "-v", "-z"], env)).split("\0").flatMap((line) => {
+  const skipped: string[] = [];
+  const assumed: string[] = [];
+  for (const line of (await git(dir, ["ls-files", "-v", "-z"], env)).split("\0")) {
     const tag = line[0];
     const file = line.slice(2);
-    if (!file || !tag || (tag !== "S" && tag === tag.toUpperCase())) return [];
-    return existsSync(path.join(dir, file)) ? [file] : [];
-  });
+    if (!file || !tag) continue;
+    // A lowercase tag is `assume-unchanged`; `S` (or `s`) is `skip-worktree`.
+    if (tag !== tag.toUpperCase()) assumed.push(file);
+    if (tag.toUpperCase() === "S" && onDisk(path.join(dir, file))) skipped.push(file);
+  }
   // One flag per command: given both, `update-index` takes off the first only.
-  for (const flag of ["--no-skip-worktree", "--no-assume-unchanged"]) {
-    for (const part of chunks(hidden)) await git(dir, ["update-index", flag, "--", ...part], env);
+  for (const part of chunks(skipped)) {
+    await git(dir, ["update-index", "--no-skip-worktree", "--", ...part], env);
+  }
+  for (const part of chunks(assumed)) {
+    await git(dir, ["update-index", "--no-assume-unchanged", "--", ...part], env);
+  }
+}
+
+/** Whether something is at `file`, a link to nothing included. */
+function onDisk(file: string): boolean {
+  try {
+    lstatSync(file);
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -656,10 +765,86 @@ function chunks(paths: string[], most = 8_000): string[][] {
 }
 
 /**
- * No line ending changed: a file new to the branch is kept as its bytes are, even where git
- * converts them (`core.autocrlf`, which Git for Windows sets), so it comes back as it was.
+ * A line ending git would change on the way in stops no `git add` (`core.safecrlf=true`):
+ * the files new to the branch are kept as their bytes are anyway, see `keepNewFilesAsTheyAre`.
  */
-const AS_THEY_ARE = ["-c", "core.autocrlf=false"];
+const NO_EOL_CHECK = ["-c", "core.safecrlf=false"];
+
+/**
+ * The regular files of the index `env` names that the branch's last commit does not hold:
+ * made since, staged or not. Before a first commit, all of them.
+ */
+async function newFiles(
+  dir: string,
+  env: NodeJS.ProcessEnv,
+): Promise<{ mode: string; blob: string; file: string }[]> {
+  const head = (await git(dir, ["rev-parse", "-q", "--verify", "HEAD^{tree}"]).catch(() => ""))
+    .trim()
+    .split(/\r?\n/)[0];
+  const found: { mode: string; blob: string; file: string }[] = [];
+  if (!head) {
+    for (const line of (await git(dir, ["ls-files", "--stage", "-z"], env)).split("\0")) {
+      const entry = /^(100644|100755) ([0-9a-f]+) 0\t(.+)$/s.exec(line);
+      if (entry) found.push({ mode: entry[1]!, blob: entry[2]!, file: entry[3]! });
+    }
+    return found;
+  }
+  // `:<old mode> <new mode> <old hash> <new hash> A`, then the path.
+  const fields = (
+    await git(dir, ["diff-index", "--cached", "-z", "--no-renames", "--diff-filter=A", head], env)
+  ).split("\0");
+  for (let n = 0; n + 1 < fields.length; n += 2) {
+    const entry = /^:\d+ (100644|100755) [0-9a-f]+ ([0-9a-f]+) A$/.exec(fields[n]!);
+    if (entry) found.push({ mode: entry[1]!, blob: entry[2]!, file: fields[n + 1]! });
+  }
+  return found;
+}
+
+/**
+ * Files new to the branch are kept, in the index `env` names, as their bytes are: nothing git
+ * converts on the way in (`core.autocrlf`, which Git for Windows sets, or a `text`, `eol` or
+ * `filter` rule of the repository) changes them, so they come back as they were.
+ */
+async function keepNewFilesAsTheyAre(dir: string, env: NodeJS.ProcessEnv): Promise<void> {
+  const fresh = await newFiles(dir, env);
+  const raw: string[] = [];
+  for (const part of chunks(fresh.map((f) => f.file))) {
+    const hashed = await git(dir, ["hash-object", "-w", "--no-filters", "--", ...part], env);
+    raw.push(...hashed.split(/\r?\n/).filter(Boolean));
+  }
+  if (raw.length !== fresh.length) throw new Error("git hash-object n'a pas tout lu.");
+  const changed = fresh.flatMap((f, n) =>
+    raw[n] !== f.blob ? [`${f.mode},${raw[n]},${f.file}`] : [],
+  );
+  for (const part of chunks(changed)) {
+    await git(dir, ["update-index", ...part.flatMap((entry) => ["--cacheinfo", entry])], env);
+  }
+}
+
+/**
+ * Writes again, as their bytes were kept, the files new to the branch that `git read-tree -u`
+ * converted as it wrote them out, with the index `env` names.
+ */
+async function writeNewFilesAsTheyAre(dir: string, env: NodeJS.ProcessEnv): Promise<void> {
+  const fresh = await newFiles(dir, env);
+  if (!fresh.length) return;
+  await readBlobs(
+    dir,
+    fresh.map((f) => f.blob),
+    (n, bytes) => {
+      const target = path.join(dir, fresh[n]!.file);
+      let found;
+      try {
+        found = lstatSync(target);
+      } catch {
+        return;
+      }
+      if (!found.isFile()) return;
+      if (found.size === bytes.length && readFileSync(target).equals(bytes)) return;
+      writeFileSync(target, bytes);
+    },
+  );
+}
 
 /**
  * Writes the folder's files, ignored ones aside, as a git tree, with the index `env` names.
@@ -671,25 +856,18 @@ async function filesTree(
   beforeRemoval: boolean,
 ): Promise<string> {
   await unhide(dir, env);
-  const fresh = (await git(dir, ["ls-files", "-z", "--others", "--exclude-standard"], env))
-    .split("\0")
-    .filter(Boolean);
-  if (fresh.length) {
-    await withPathspecFile(fresh, (file) =>
-      git(dir, [...AS_THEY_ARE, "--literal-pathspecs", "add", ...pathspecArgs(file)], env),
-    );
-  }
-  await git(dir, ["add", "-A"], env);
+  await git(dir, [...NO_EOL_CHECK, "add", "-A"], env);
   const ignored = beforeRemoval ? await ignoredFiles(dir, env) : [];
   if (ignored.length) {
     await withPathspecFile(ignored, (file) =>
       git(
         dir,
-        [...AS_THEY_ARE, "--literal-pathspecs", "add", "--force", ...pathspecArgs(file)],
+        [...NO_EOL_CHECK, "--literal-pathspecs", "add", "--force", ...pathspecArgs(file)],
         env,
       ),
     );
   }
+  await keepNewFilesAsTheyAre(dir, env);
   return (await git(dir, ["write-tree"], env)).trim();
 }
 
@@ -830,28 +1008,11 @@ export async function restoreCheckpoint(dir: string, tree: string): Promise<void
   });
   await withScratchIndex(dir, async (env) => {
     await unhide(dir, env);
-    await git(dir, ["add", "-A"], env);
+    await git(dir, [...NO_EOL_CHECK, "add", "-A"], env);
     await git(dir, ["read-tree", "--reset", "-u", tree], env);
-    // Where git turns LF into CRLF as it writes, the files new to the branch, kept as their
-    // bytes were, are written again as they are.
-    const autocrlf = (await git(dir, ["config", "--get", "core.autocrlf"]).catch(() => ""))
-      .trim()
-      .toLowerCase();
-    if (!["true", "yes", "on", "1"].includes(autocrlf)) return;
-    const fresh = (
-      await git(
-        dir,
-        ["diff-index", "--cached", "-z", "--name-only", "--diff-filter=A", "HEAD"],
-        env,
-      )
-    )
-      .split("\0")
-      .filter(Boolean);
-    if (fresh.length) {
-      await withPathspecFile(fresh, (file) =>
-        git(dir, [...AS_THEY_ARE, "--literal-pathspecs", "checkout", ...pathspecArgs(file)], env),
-      );
-    }
+    // What git converted as it wrote the files new to the branch, kept as their bytes were,
+    // is written again as it was.
+    await writeNewFilesAsTheyAre(dir, env);
   });
   // The folder's own staging area goes back to the last commit: what the undone turns had
   // staged would otherwise be in the agent's next commit. No file is touched by this.

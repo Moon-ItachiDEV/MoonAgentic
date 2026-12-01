@@ -116,6 +116,18 @@ describe("issues of a project's repository", () => {
       });
       expect(got).toMatchObject({ opened: false, issue: { number: 7 } });
     }
+    // Review of PR #282: past the 10th page, more near titles than GitHub's search gives at
+    // once, the exact one among the rest; the list is read on.
+    const near = Array.from({ length: 1_000 }, (_, i) => ({
+      number: 5_000 - i,
+      title: `Rapport quotidien ${i}`,
+    }));
+    const same = await openIssueWith(
+      tracker([...near, { number: 3, title: "Rapport quotidien" }]),
+      "o/r",
+      { title: "Rapport quotidien" },
+    );
+    expect(same).toMatchObject({ opened: false, issue: { number: 3 } });
     expect(posted).toEqual([]);
     // Not open at all: opened, once every page was read.
     const opened = await openIssueWith(tracker(newer(250)), "o/r", { title: "Nouveau sujet" });
