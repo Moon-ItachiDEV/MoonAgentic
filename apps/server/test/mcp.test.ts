@@ -13,7 +13,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { preparePrivateDataDir } from "../src/data-dir.ts";
 import { decode } from "../src/http.ts";
 import { acpMcpServers, type McpServerRecord } from "../src/mcp.ts";
-import { defaultMcpSecretStore, fileMcpSecretStore } from "../src/mcp-secrets.ts";
+import {
+  defaultMcpSecretStore,
+  extractMcpSecrets,
+  fileMcpSecretStore,
+  hydrateMcpSecrets,
+  stripMcpSecrets,
+} from "../src/mcp-secrets.ts";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -159,6 +165,45 @@ describe("McpSecretStore", () => {
     expect(reopened.get("s1")).toEqual({ TOKEN: "clé-secrète-€" });
     await reopened.delete("s1");
     expect(existsSync(file)).toBe(false);
+  });
+
+  it("keeps the value of a variable or a header named __proto__, a name the app accepts", async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "moonagentic-mcp-proto-"));
+    dirs.push(dir);
+    const file = path.join(dir, "mcp-secrets.json");
+    const stdio: McpServerRecord = {
+      id: "s1",
+      name: "outil",
+      enabled: true,
+      transport: {
+        type: "stdio",
+        command: "npx",
+        args: ["srv"],
+        env: [
+          { name: "__proto__", value: "VALEUR" },
+          { name: "constructor", value: "autre" },
+        ],
+      },
+    };
+    const http: McpServerRecord = {
+      id: "s2",
+      name: "distant",
+      enabled: true,
+      transport: {
+        type: "http",
+        url: "https://example.com/mcp",
+        headers: [{ name: "__proto__", value: "jeton" }],
+      },
+    };
+    const store = fileMcpSecretStore(file);
+    await store.load();
+    for (const server of [stdio, http]) {
+      // Kept apart from the record, written to the vault, read back by the next start.
+      await store.set(server.id, extractMcpSecrets(server));
+      const reopened = fileMcpSecretStore(file);
+      await reopened.load();
+      expect(hydrateMcpSecrets(stripMcpSecrets(server), reopened.get(server.id))).toEqual(server);
+    }
   });
 
   it("captures a corrupt secret file error gracefully instead of crashing", async () => {

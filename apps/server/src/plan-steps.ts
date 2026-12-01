@@ -2,10 +2,13 @@ import type { PlanEntry } from "@moonagentic/protocol";
 
 type Incoming = Pick<PlanEntry, "content" | "status">;
 
+const ORDER: Record<PlanEntry["status"], number> = { pending: 0, in_progress: 1, completed: 2 };
+
 /**
  * The agent's new plan, keeping what the server saw of the old one: when each step started
  * and ended, and what the agent used on it. A step is the same when its words are, or else
- * when it sits at the same place; times are the server's own, taken as updates come.
+ * when it sits at the same place; times are the server's own, taken as updates come. A step
+ * of the same words never goes back: done stays done, started stays started.
  */
 export function mergePlan(
   before: PlanEntry[] | undefined,
@@ -28,14 +31,19 @@ export function mergePlan(
       used.add(i);
     }
     const old = at >= 0 ? before?.[at] : undefined;
-    const startedAt = old?.startedAt ?? (entry.status === "in_progress" ? now : undefined);
+    // A step only moves forward: a plan written again (after a compaction) that says a step
+    // done is still to do keeps it done, with when it ended. Only a step of the same words:
+    // another plan in its place starts from where it says.
+    const kept = same[i]! >= 0 && old && ORDER[old.status] > ORDER[entry.status];
+    const status = kept ? old.status : entry.status;
+    const startedAt = old?.startedAt ?? (status === "in_progress" ? now : undefined);
     const endedAt =
-      entry.status === "completed"
+      status === "completed"
         ? (old?.endedAt ?? (startedAt !== undefined ? now : undefined))
         : undefined;
     return {
       content: entry.content,
-      status: entry.status,
+      status,
       ...(startedAt !== undefined ? { startedAt } : {}),
       ...(endedAt !== undefined ? { endedAt } : {}),
       ...(old?.tools?.length ? { tools: old.tools } : {}),

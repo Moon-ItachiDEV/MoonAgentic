@@ -1,3 +1,5 @@
+import { cutAt } from "./text-cut.ts";
+
 // What is typed in a thread and not sent yet: kept for that thread, through another thread
 // opened, a reload, or going back, on this device only. Sending it forgets it.
 
@@ -80,7 +82,7 @@ export function writeDraft(threadId: string, text: string): void {
       { [threadId]: null },
     );
   }
-  const clipped = text.slice(0, MAX_DRAFT_CHARS);
+  const clipped = text.slice(0, cutAt(text, MAX_DRAFT_CHARS));
   if (drafts[threadId]?.text === clipped) return;
   delete drafts[threadId];
   const others = Object.entries(drafts)

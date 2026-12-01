@@ -95,6 +95,15 @@ export function parseNotes(body: string): UpdateNote[] {
   return notes;
 }
 
+/** An address as `fetch` resolves it, or undefined when it is none. */
+function resolved(url: string): string | undefined {
+  try {
+    return new URL(url).href;
+  } catch {
+    return undefined;
+  }
+}
+
 /** The release GitHub describes, keeping only files downloaded from its own address. */
 export function readRelease(json: unknown): Release | undefined {
   if (!json || typeof json !== "object") return undefined;
@@ -109,9 +118,11 @@ export function readRelease(json: unknown): Release | undefined {
       : `https://github.com/${REPO}/releases`;
   const assets: Asset[] = [];
   for (const a of Array.isArray(r.assets) ? r.assets : []) {
-    const { name, browser_download_url: url, size } = (a ?? {}) as Record<string, unknown>;
+    const { name, browser_download_url: given, size } = (a ?? {}) as Record<string, unknown>;
     if (typeof name !== "string" || !/^[\w.-]+$/.test(name)) continue;
-    if (typeof url !== "string" || !url.startsWith(DOWNLOADS)) continue;
+    // The address as `fetch` reads it: `..`, `%2e%2e` and `\` may lead out of the downloads.
+    const url = typeof given === "string" ? resolved(given) : undefined;
+    if (!url?.startsWith(DOWNLOADS)) continue;
     if (typeof size !== "number" || size < 0) continue;
     assets.push({ name, url, size });
   }
@@ -371,6 +382,9 @@ export class Updater {
     mkdirSync(dir, { recursive: true });
     const file = path.join(dir, installer.name);
     const base = { ...found, size: installer.size };
+    // The installer ready is that file, but the release now publishes another one in its place
+    // (a build withdrawn and made again): it is not run any more, even if this download fails.
+    const keep = keepReady && this.file !== file;
     // Already downloaded at an earlier look: checked again rather than fetched again.
     if (
       await sha256Of(file).then(
@@ -382,7 +396,7 @@ export class Updater {
       this.clean(installer.name);
       return this.set({ ...base, state: "ready" });
     }
-    if (!keepReady) {
+    if (!keep) {
       this.clean();
       this.set({ ...base, state: "downloading", progress: 0 });
     }
@@ -431,7 +445,7 @@ export class Updater {
           if (!out.write(chunk)) await room();
           if (broken) throw broken;
           const progress = installer.size ? got / installer.size : 0;
-          if (!keepReady && progress - shown >= 0.02) {
+          if (!keep && progress - shown >= 0.02) {
             shown = progress;
             this.set({ ...base, state: "downloading", progress });
           }

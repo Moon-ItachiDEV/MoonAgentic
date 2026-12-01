@@ -2243,6 +2243,14 @@ const seq = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 const text = z.string().min(1).max(200_000);
 /** The most characters the text of a message to an agent may hold. */
 export const MAX_MESSAGE_CHARS = 200_000;
+/**
+ * The largest frame the server's WebSocket takes, in bytes of JSON: it closes the connection
+ * on a larger one. Characters and items are what the schema counts, so a page checks this too.
+ */
+export const MAX_FRAME_BYTES = 1024 * 1024;
+/** What is said of an action whose frame is over `MAX_FRAME_BYTES`, so nothing is sent. */
+export const TOO_BIG_TO_SEND =
+  "Trop gros pour partir : le serveur reçoit 1 Mo au plus à la fois. Rien n'est parti.";
 /** What is said of a text over `max` characters, so the user knows what to cut. */
 export function tooLongText(max: number): string {
   return `Message trop long : ${max.toLocaleString("fr-FR").replace(/\s/g, " ")} caractères au plus.`;

@@ -100,6 +100,27 @@ describe("published artifacts, kept on their own", () => {
     expect(existsSync(path.join(dir, "fil-1"))).toBe(false);
   });
 
+  it("keeps at most the limit of artifacts in a thread, even published all at once", async () => {
+    const kept = new PublishedArtifacts(temp("published-many"));
+    const page = (i: number) => ({
+      threadId: "fil-1",
+      title: `Page ${i}`,
+      kind: "html" as const,
+      ext: ".html",
+      name: `page-${i}.html`,
+      bytes: Buffer.from(`<p>${i}</p>`),
+    });
+    for (let i = 0; i < MAX_ARTIFACTS_PER_THREAD - 3; i++) await kept.publish(page(i));
+    // An agent's tool calls in parallel, near the limit.
+    const results = await Promise.allSettled(
+      Array.from({ length: 10 }, (_, i) => kept.publish(page(1000 + i))),
+    );
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(3);
+    expect((await kept.list("fil-1")).length).toBe(MAX_ARTIFACTS_PER_THREAD);
+    const [refused] = results.filter((r) => r.status === "rejected");
+    expect(String(refused?.reason)).toContain(`déjà ${MAX_ARTIFACTS_PER_THREAD} artefacts`);
+  });
+
   it("names a page's file after its title", () => {
     expect(fileSlug("Maquette de l'accueil — v2")).toBe("maquette-de-l-accueil-v2");
     expect(fileSlug("¿¡!")).toBe("artefact");

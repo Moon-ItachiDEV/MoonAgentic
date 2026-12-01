@@ -3,6 +3,7 @@
 // ones the user picked, each looked at again just before it goes.
 import type { MoonBranch } from "@moonagentic/protocol";
 import {
+  branchRevision,
   checkedOutBranches,
   commitsAhead,
   currentBranch,
@@ -44,7 +45,7 @@ async function eachAtMost<T, R>(items: T[], limit: number, work: (item: T) => Pr
 async function targetsOf(dir: string): Promise<string[]> {
   const branch = await currentBranch(dir);
   if (!branch) return ["HEAD"];
-  return [...new Set([branch, await syncTarget(dir, branch)])];
+  return [...new Set([branchRevision(branch), await syncTarget(dir, branch)])];
 }
 
 const ORDER: Record<MoonBranch["state"], number> = { merged: 0, unmerged: 1, inUse: 2 };

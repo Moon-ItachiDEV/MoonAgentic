@@ -165,9 +165,11 @@ const GIT_READ = new Set([
 /** Safe git global flags accepted before the subcommand. */
 const GIT_SAFE_GLOBAL = new Set(["--no-pager", "-P", "--no-optional-locks", "--literal-pathspecs"]);
 
-/** Redirects that only silence or merge stderr/null output, at a token boundary. */
-const QUIET_REDIRECT =
-  /^(?:2>&1|2?>\s*\/dev\/null|2?>\s*(?:\$[nN][uU][lL]|[nN][uU][lL]))(?=$|[\s;|&])/;
+/**
+ * Redirects that only silence or merge stderr/null output, at a token boundary. `> nul` is not
+ * one: for bash, Git Bash on Windows included, `nul` is a file of the folder it writes.
+ */
+const QUIET_REDIRECT = /^(?:2>&1|2?>\s*\/dev\/null|2?>\s*\$[nN][uU][lL])(?=$|[\s;|&])/;
 
 /** Characters or expansions that can run arbitrary code or hide commands even inside quotes. */
 const ALWAYS_UNSAFE = /[\n\r\0`]|[$][({]/;
@@ -208,7 +210,7 @@ export function commandOf(call: acp.ToolCallUpdate | acp.ToolCall): string | und
     if (raw?.args === undefined) return unwrap(command);
     // { command: "find", args: [".", "-delete"] }: the arguments count as much as the program.
     if (!Array.isArray(raw.args) || !raw.args.every((a) => typeof a === "string")) return undefined;
-    return unwrap([command, ...(raw.args as string[])].join(" "));
+    return unwrap([command, ...(raw.args as string[]).map(shellWord)].join(" "));
   }
   if (Array.isArray(command) && command.every((c) => typeof c === "string")) {
     const parts = command as string[];
@@ -227,12 +229,23 @@ export function commandOf(call: acp.ToolCallUpdate | acp.ToolCall): string | und
       const plain = parts.slice(1, shell).every((p) => SHELL_PLAIN_FLAG.test(p));
       if (shell >= 0 && plain && parts.length === shell + 2) return parts[shell + 1]!.trim();
     }
-    return unwrap(parts.join(" "));
+    return unwrap(parts.map(shellWord).join(" "));
   }
   // A command sent in a shape not known here (`{ argv: [...] }`, a number, arguments without
   // their program) is not one: its title, which may read « git log », says nothing of it.
   if (command !== undefined || raw?.args !== undefined) return undefined;
   return call.title ? unwrap(call.title) : undefined;
+}
+
+/**
+ * One argument of an argv as a shell line writes it, so that the line is read back as that
+ * argv: a lone `'` among the arguments would otherwise close a quote around the ones after.
+ */
+function shellWord(arg: string): string {
+  if (/^[\w@%+=:,./-]+$/.test(arg)) return arg;
+  if (!arg.includes("'")) return `'${arg}'`;
+  if (!/["$`\\!]/.test(arg)) return `"${arg}"`;
+  return `'${arg.replaceAll("'", `'\\''`)}'`;
 }
 
 /**
@@ -295,7 +308,7 @@ function tokenize(command: string): string[][] | undefined {
       continue;
     }
 
-    // Safe quiet redirects (`2>&1`, `2>/dev/null`, `2>$null`, `2>NUL`) at a token boundary.
+    // Safe quiet redirects (`2>&1`, `2>/dev/null`, `2>$null`) at a token boundary.
     if (!inWord && (c === "2" || c === ">")) {
       const quiet = QUIET_REDIRECT.exec(command.slice(i));
       if (quiet) {

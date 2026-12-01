@@ -117,7 +117,9 @@ import {
   deleteBranch,
   worktreeStart,
   freshStart,
+  BRANCH_PREFIXES,
   branchName,
+  branchNameFree,
   canonicalPath,
   dropCheckpoints,
   gitCommonDir,
@@ -137,6 +139,7 @@ import {
   type MergeForecast,
   type ShipResult,
   takeOverBranch,
+  takenBranchNames,
 } from "./git.ts";
 import {
   calledSkills,
@@ -1190,11 +1193,15 @@ export class Hub {
   }
 
   /** The folders of the worktrees folder that a thread holds, archived ones included. */
-  private heldWorktrees(): string[] {
+  private heldWorktrees(): string[] | undefined {
     const real = onceEach(canonicalPath);
+    // Read from the folder column alone: a thread whose other columns are damaged still
+    // holds its folder. One whose folder cannot be read leaves every folder held.
+    const folders = this.store.threadFolders();
+    if (!folders) return undefined;
     const held: string[] = [];
-    for (const thread of this.store.listThreads()) {
-      const name = thread.workspace && this.ourFolder(thread.workspace.path, real);
+    for (const folder of folders) {
+      const name = this.ourFolder(folder, real);
       if (name) held.push(name);
     }
     return held;
@@ -1231,7 +1238,7 @@ export class Hub {
    * the second thread would work in the first one's folder and take it along when deleted.
    */
   private ownWorkspace(title: string, id: string): { branch: string; path: string } {
-    const folders = new Set(this.heldWorktrees().map(folderKey));
+    const folders = new Set((this.heldWorktrees() ?? []).map(folderKey));
     const branches = new Set(this.store.listThreads().map((t) => t.workspace?.branch));
     // The id's own groups, then all of it, which no other thread has.
     const longer = [13, 18, 23, id.length];
@@ -1245,6 +1252,25 @@ export class Hub {
       .find((name) => !branches.has(name));
     if (!folder || !branch) throw new Error("Aucun dossier libre pour ce fil : réessaie.");
     return { branch, path: path.join(this.worktreesDir, folder) };
+  }
+
+  /**
+   * A branch for the thread that its repository can make: no thread holds it, the repository
+   * has no branch of that name (a deleted thread's stays there, with its commits) and none in
+   * its way (a branch `moon` of the user's own leaves no room for `moon/…`).
+   */
+  private async newBranch(repoDir: string, title: string, id: string): Promise<string> {
+    const held = new Set(this.store.listThreads().map((t) => t.workspace?.branch));
+    const taken = await takenBranchNames(repoDir);
+    for (const prefix of BRANCH_PREFIXES) {
+      for (const length of [6, 13, 18, 23, id.length]) {
+        const name = branchName(title, id, length, prefix);
+        if (!held.has(name) && branchNameFree(taken, name)) return name;
+      }
+    }
+    throw new Error(
+      "Les branches « moon » et « moonagentic » de ce dépôt ne laissent pas de place à celle de ce fil : renomme l'une d'elles, puis relance.",
+    );
   }
 
   /**
@@ -1870,7 +1896,13 @@ export class Hub {
         await this.waitInsteadOfFallback(message.threadId);
         return;
       case "thread.quotaCancel":
-        this.requireThread(message.threadId);
+        // For a thread that waits for its quota. One on a fallback model is followed until its
+        // own model is back: forgotten here, it would stay on the fallback for good.
+        if (this.requireThread(message.threadId).quota?.state === "relief") {
+          throw new Error(
+            "Ce fil est sur un modèle de secours : « Attendre » le remet sur le sien.",
+          );
+        }
         this.setThreadQuota(message.threadId, null);
         return;
       case "item.get": {
@@ -3542,8 +3574,13 @@ export class Hub {
     const start = await worktreeStart(project.path);
     // The folder starts at the pull request's last commit; its changes are counted from
     // where it leaves its base, so the review panel shows the pull request.
+    const own = this.ownWorkspace(`revue-pr-${number}`, threadId);
     const workspace: Workspace = {
-      ...this.ownWorkspace(`revue-pr-${number}`, threadId),
+      ...own,
+      // A branch of its own, which `drop` may delete: never one the repository already has.
+      branch: branchNameFree(await takenBranchNames(project.path), own.branch)
+        ? own.branch
+        : await this.newBranch(project.path, `revue-pr-${number}`, threadId),
       base: mergeBase,
       ...(start.subdir ? { subdir: start.subdir } : {}),
     };
@@ -4602,6 +4639,9 @@ export class Hub {
     this.line.leave(threadId);
     this.pool.abortStart(threadId);
     this.settlePermissions(threadId);
+    // Nothing waits on the user any more: the thread says so now, not once the agent has
+    // stopped, which a frozen one only does when it is killed.
+    this.wrote(() => this.leaveWaiting(threadId));
     // Armed first: an agent frozen enough may not even read the request.
     if (turn) this.forceStopAfter(threadId, turn);
     const session = await this.pool.get(threadId)?.catch(() => undefined);
@@ -6892,9 +6932,34 @@ export class Hub {
       // between is finished next time. A branch made before that rule keeps its own start.
       const start = await freshStart(project.path, () => this.mayMoveFolder(project.id));
       if (await branchExists(project.path, workspace.branch)) {
-        start.base = await forkPoint(project.path, workspace.branch);
+        // Found by a thread that never ran, with no folder of its own: another thread's,
+        // deleted since, whose branch stays with its commits. This thread starts on a branch
+        // of its own. One that ran made it itself, before that rule.
+        const stranger =
+          !existsSync(workspace.path) &&
+          !workspace.archivedTree &&
+          !this.store.getSessionId(threadId);
+        if (stranger) {
+          const title = this.store.getThread(threadId)?.title ?? "";
+          workspace = { ...workspace, branch: await this.newBranch(project.path, title, threadId) };
+        } else {
+          start.base = await forkPoint(project.path, workspace.branch);
+        }
       }
       workspace = { ...workspace, ...start };
+      this.updateThread(threadId, { workspace });
+    }
+    if (
+      !workspace.pullRequest &&
+      !existsSync(workspace.path) &&
+      !(await branchExists(project.path, workspace.branch)) &&
+      !branchNameFree(await takenBranchNames(project.path), workspace.branch)
+    ) {
+      // A branch to make that the repository has no room for: a branch `moon` of the user's
+      // own leaves none for `moon/…`. Made under another name, for a thread that failed there
+      // before too.
+      const title = this.store.getThread(threadId)?.title ?? "";
+      workspace = { ...workspace, branch: await this.newBranch(project.path, title, threadId) };
       this.updateThread(threadId, { workspace });
     }
     // A folder two threads were given stays the first one's.
@@ -8030,14 +8095,7 @@ export class Hub {
     return new Promise<PermissionMode | null>((resolve) => {
       const onAbort = () => {
         this.settlePermission(id);
-        if (
-          this.store.getThread(coordinatorId)?.status === "waiting" &&
-          ![...this.pendingPermissions.values()].some((p) => p.threadId === coordinatorId)
-        ) {
-          this.updateThread(coordinatorId, {
-            status: this.turns.has(coordinatorId) ? "running" : "idle",
-          });
-        }
+        this.leaveWaiting(coordinatorId);
       };
       const done = (response: acp.RequestPermissionResponse) => {
         signal?.removeEventListener("abort", onAbort);
@@ -8392,12 +8450,7 @@ export class Hub {
     return new Promise<boolean>((resolve) => {
       const onAbort = () => {
         this.settlePermission(id);
-        if (
-          this.store.getThread(threadId)?.status === "waiting" &&
-          ![...this.pendingPermissions.values()].some((p) => p.threadId === threadId)
-        ) {
-          this.updateThread(threadId, { status: this.turns.has(threadId) ? "running" : "idle" });
-        }
+        this.leaveWaiting(threadId);
       };
       const done = (response: acp.RequestPermissionResponse) => {
         signal?.removeEventListener("abort", onAbort);
@@ -8407,6 +8460,16 @@ export class Hub {
       this.broadcastRequests();
       signal?.addEventListener("abort", onAbort, { once: true });
     });
+  }
+
+  /**
+   * A thread that says it waits on the user with nothing left to answer is back at work, or
+   * idle once no turn of it runs.
+   */
+  private leaveWaiting(threadId: string): void {
+    if (this.store.getThread(threadId)?.status !== "waiting") return;
+    if ([...this.pendingPermissions.values()].some((p) => p.threadId === threadId)) return;
+    this.updateThread(threadId, { status: this.turns.has(threadId) ? "running" : "idle" });
   }
 
   /** Answers every open permission request of the thread with "cancelled", as ACP requires on cancel. */

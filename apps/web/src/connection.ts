@@ -1,10 +1,12 @@
 import {
   type ClientMessage,
+  MAX_FRAME_BYTES,
   MAX_MESSAGE_CHARS,
   type PairedDevice,
   type RemoteAccess,
   type ServerJournal,
   type ServerMessage,
+  TOO_BIG_TO_SEND,
   tooLongText,
 } from "@moonagentic/protocol";
 import { clearAllDrafts, forgetDrafts } from "./drafts.ts";
@@ -93,8 +95,16 @@ const KEPT_UNTIL_CONFIRMED = new Set([
   "permission.respond",
   "question.respond",
 ]);
-/** At most this many actions wait to be sent again. */
+/** How many actions the server confirmed are remembered as such. */
 const MAX_UNCONFIRMED = 50;
+/**
+ * At most this many actions wait to be sent again, with a connection that died without a word:
+ * one more is refused and said so, none already done is dropped.
+ */
+const MAX_KEPT = 1000;
+/** Said of an action refused because so many wait already. */
+export const TOO_MANY_WAITING =
+  "Trop d'actions attendent la connexion : celle-ci n'est pas partie. Réessaie une fois reconnecté.";
 /** How long before it expires a ticket for the next connection is no longer used. */
 const SPARE_MARGIN_MS = 5000;
 /** How long a notice stays: long enough to read it, a longer one staying longer. */
@@ -123,8 +133,23 @@ const AGENT_TEXTS: ReadonlySet<ClientMessage["type"]> = new Set([
  * then keeps what was written instead of clearing it for a refusal that comes after.
  */
 function refusedText(message: ClientMessage): string | undefined {
-  if (!AGENT_TEXTS.has(message.type) || !("text" in message)) return undefined;
-  return message.text.length > MAX_MESSAGE_CHARS ? tooLongText(MAX_MESSAGE_CHARS) : undefined;
+  if (AGENT_TEXTS.has(message.type) && "text" in message && message.text.length > MAX_MESSAGE_CHARS)
+    return tooLongText(MAX_MESSAGE_CHARS);
+  return tooBigToSend(message) ? TOO_BIG_TO_SEND : undefined;
+}
+
+/** Room for the `sendId` an action is given as it leaves. */
+const SEND_ID_ROOM = 64;
+
+/**
+ * Whether the server's WebSocket would refuse the action's frame for its size and close the
+ * connection: sent again at each new one, it would cut every one of them for ever.
+ */
+function tooBigToSend(message: ClientMessage): boolean {
+  const frame = JSON.stringify(message);
+  // At most three bytes for each UTF-16 unit: most messages need no counting.
+  if (frame.length * 3 + SEND_ID_ROOM <= MAX_FRAME_BYTES) return false;
+  return new TextEncoder().encode(frame).byteLength + SEND_ID_ROOM > MAX_FRAME_BYTES;
 }
 
 export interface ConnectionOptions {
@@ -864,10 +889,13 @@ export class Connection {
       return false;
     }
     if (KEPT_UNTIL_CONFIRMED.has(message.type)) {
+      if (this.unconfirmed.length >= MAX_KEPT) {
+        this.notify(TOO_MANY_WAITING);
+        return false;
+      }
       const kept = { ...message, sendId: ("sendId" in message && message.sendId) || newId() };
       this.socket.send(JSON.stringify(kept));
       this.unconfirmed.push(kept as ClientMessage & { sendId: string });
-      if (this.unconfirmed.length > MAX_UNCONFIRMED) this.unconfirmed.shift();
       this.confirm(this.socket);
       return true;
     }

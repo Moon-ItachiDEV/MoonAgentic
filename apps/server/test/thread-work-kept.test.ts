@@ -306,6 +306,55 @@ describe("a folder for each thread", () => {
     expect(store.getThread(a.id)?.workspace?.path).toBe(a.path);
   });
 
+  it("starts a thread on a branch of its own, never on the one a deleted thread left", async () => {
+    const { repo, base, hub, thread } = server();
+    rigged.idStart = "deadbeef";
+    const a = await thread("Même tâche");
+    writeFileSync(path.join(a.path, "fait.txt"), "le travail du premier fil\n");
+    git(a.path, "add", "-A");
+    git(a.path, "commit", "-q", "-m", "travail du premier fil");
+    // Deleted: its branch stays in the repository, with its commit.
+    await hub.deleteThread(a.id);
+    expect(git(repo, "branch", "--list", a.branch)).not.toBe("");
+    // A later thread, same title, whose id starts the same: the same name would be given.
+    const b = await thread("Même tâche");
+    rigged.idStart = undefined;
+    expect(b.branch).not.toBe(a.branch);
+    expect(git(b.path, "branch", "--show-current")).toBe(b.branch);
+    expect(existsSync(path.join(b.path, "fait.txt"))).toBe(false);
+    expect(git(b.path, "rev-parse", "HEAD")).toBe(base);
+    expect((await hub.review(b.id)).files).toEqual([]);
+  });
+
+  it("gives back its own branch to a thread from before branch starts were written down", async () => {
+    const { repo, store, hub, open, thread } = server();
+    const a = await thread("Ancienne tâche");
+    writeFileSync(path.join(a.path, "fait.txt"), "son propre travail\n");
+    git(a.path, "add", "-A");
+    git(a.path, "commit", "-q", "-m", "travail du fil");
+    await hub.close();
+    // As such a thread was left: no start written down, and its folder gone.
+    git(repo, "worktree", "remove", "--force", a.path);
+    const { base: _none, ...before } = store.getThread(a.id)!.workspace!;
+    store.updateThread(a.id, { workspace: before });
+    const again = open();
+    again.send(a.id, "Deux");
+    await again.whenIdle(a.id);
+    expect(store.getThread(a.id)?.workspace?.branch).toBe(a.branch);
+    expect(read(path.join(a.path, "fait.txt"))).toBe("son propre travail\n");
+  });
+
+  it("makes a thread's branch in a repository that has a branch named moon", async () => {
+    const { repo, thread } = server();
+    // A branch of the user's own: git then has no room for `moon/…`.
+    git(repo, "branch", "moon");
+    const a = await thread("Corrige le README");
+    expect(existsSync(a.path)).toBe(true);
+    expect(a.branch.startsWith("moonagentic/")).toBe(true);
+    expect(git(a.path, "branch", "--show-current")).toBe(a.branch);
+    expect(git(repo, "rev-parse", "moon")).toBe(git(repo, "rev-parse", "main"));
+  });
+
   it("leaves to the first thread a folder two were given, whatever is done with the second", async () => {
     const { store, hub, thread } = server();
     const a = await thread("Premier");
@@ -358,6 +407,35 @@ describe("a folder for each thread", () => {
     await again.setArchived(id, false);
     expect(workIn(dir)).toEqual(WORK);
     expect(store.getThread(id)?.workspace?.path).toBe(dir);
+  });
+});
+
+describe("a thread whose row of the database is damaged", () => {
+  it("keeps its folder through a sweep, and every folder when its folder column is damaged", async () => {
+    const { root, store, hub, thread } = server();
+    const { id, path: dir } = await thread();
+    leaveWork(dir);
+    const db = (
+      store as unknown as { db: { prepare(sql: string): { run(...a: unknown[]): void } } }
+    ).db;
+    const held = () =>
+      (hub as unknown as { heldWorktrees(): string[] | undefined }).heldWorktrees();
+    const longAgo = new Date(Date.now() - 3 * 60 * 60_000);
+    utimesSync(dir, longAgo, longAgo);
+    const said = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      // Another column than the folder's cannot be read: the thread still holds its folder.
+      db.prepare("UPDATE threads SET extra = ? WHERE id = ?").run("{abîmé", id);
+      expect(store.listThreads().map((t) => t.id)).not.toContain(id);
+      expect(await sweepWorktrees(path.join(root, "worktrees"), held)).toEqual([]);
+      expect(workIn(dir)).toEqual(WORK);
+      // Its folder column itself cannot be read: no folder is taken for nobody's.
+      db.prepare("UPDATE threads SET workspace = ? WHERE id = ?").run("{abîmé", id);
+      expect(await sweepWorktrees(path.join(root, "worktrees"), held)).toEqual([]);
+      expect(workIn(dir)).toEqual(WORK);
+    } finally {
+      said.mockRestore();
+    }
   });
 });
 

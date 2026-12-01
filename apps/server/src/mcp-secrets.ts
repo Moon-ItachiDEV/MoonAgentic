@@ -14,6 +14,12 @@ import type { McpServerRecord } from "./mcp.ts";
 
 /** Secret values of one MCP server, keyed by environment variable or HTTP header name. */
 export type McpServerSecrets = Record<string, string>;
+
+/**
+ * An empty set of secrets by name. Without a prototype: a variable or a header named
+ * `__proto__`, which the app accepts, is then kept like any other name.
+ */
+const noSecrets = (): McpServerSecrets => Object.create(null) as McpServerSecrets;
 /** All MCP secrets on disk, keyed by server id. */
 type SecretMap = Record<string, McpServerSecrets>;
 
@@ -98,7 +104,7 @@ function parseSecretMap(raw: string): SecretMap {
   const map: SecretMap = {};
   for (const [serverId, entry] of Object.entries(parsed as Record<string, unknown>)) {
     if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
-    const secrets: McpServerSecrets = {};
+    const secrets = noSecrets();
     for (const [name, value] of Object.entries(entry as Record<string, unknown>)) {
       if (typeof value === "string") secrets[name] = value;
     }
@@ -328,7 +334,7 @@ export function defaultMcpSecretStore(
 export function extractMcpSecrets(server: McpServerRecord): McpServerSecrets {
   const entries =
     server.transport.type === "stdio" ? server.transport.env : server.transport.headers;
-  const secrets: McpServerSecrets = {};
+  const secrets = noSecrets();
   for (const entry of entries) {
     if (entry.value) secrets[entry.name] = entry.value;
   }

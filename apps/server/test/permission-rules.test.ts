@@ -66,6 +66,10 @@ describe("permission rules", () => {
       "LD_PRELOAD=/tmp/x.so ls",
       "cat a > b",
       "cat a >/dev/null.txt",
+      // For bash, Git Bash on Windows too, `nul` is a file of the folder.
+      "echo hi > nul",
+      "cat secret >NUL",
+      "git status 2>Nul",
       'echo "x\'" > /tmp/pwned; echo "\'y"',
       'echo "a\\" > /tmp/pwned"',
       "echo $(rm -rf /)",
@@ -209,6 +213,15 @@ describe("permission rules", () => {
       false,
     );
     expect(readOnlyCall(call({ command: ["bash", "-lc", "git log -3"] }))).toBe(true);
+    // An argv is read as the argv it is: a lone quote among its words hides none of the others.
+    const lone = [".", "-name", "'", "-o", "-delete", "-o", "-name", "'"];
+    expect(readOnlyCall(call({ command: "find", args: lone }))).toBe(false);
+    expect(readOnlyCall(call({ command: ["find", ...lone] }))).toBe(false);
+    expect(commandOf(call({ command: "find", args: [".", "-name", "*.ts"] }))).toBe(
+      "find . -name '*.ts'",
+    );
+    expect(readOnlyCall(call({ command: "find", args: [".", "-name", "*.ts"] }))).toBe(true);
+    expect(readOnlyCall(call({ command: ["git", "log", "--grep", "it's fixed"] }))).toBe(true);
     expect(readOnlyCall({ toolCallId: "r", title: "Lire", kind: "read" })).toBe(true);
     expect(readOnlyCall({ toolCallId: "e", title: "Modifier", kind: "edit" })).toBe(false);
   });

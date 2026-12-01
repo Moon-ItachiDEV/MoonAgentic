@@ -1,4 +1,4 @@
-import { MAX_MESSAGE_CHARS } from "@moonagentic/protocol";
+import { MAX_MESSAGE_CHARS, TOO_BIG_TO_SEND } from "@moonagentic/protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { HIDDEN_FRAME_MS } from "./frame.ts";
 import {
@@ -846,6 +846,51 @@ describe("an action sent on a connection that died without a word", () => {
     next.open();
     const again = sentOn(next).find((m) => m.type === "thread.send");
     expect(again).toEqual(sent);
+  });
+
+  it("goes again, every one of them, however many were done before the page noticed", async () => {
+    const { conn, socket } = await setupConnection();
+    socket.open();
+    // 120 actions within the seconds the page takes to see the connection is dead.
+    for (let i = 0; i < 120; i += 1) {
+      expect(conn.send({ type: "thread.send", threadId: "t", text: `m${i}` })).toBe(true);
+    }
+    await vi.advanceTimersByTimeAsync(CONFIRM_MS + 10);
+    const next = FakeWebSocket.instances.at(-1)!;
+    expect(next).not.toBe(socket);
+    next.open();
+    const texts = sentOn(next).flatMap((m) => (m.type === "thread.send" ? [m.text] : []));
+    expect(texts).toEqual(Array.from({ length: 120 }, (_, i) => `m${i}`));
+  });
+
+  it("refuses at once an action too big for the server, rather than cut every connection with it", async () => {
+    const { conn, socket } = await setupConnection();
+    socket.open();
+    // 200 000 characters the schema takes, each written as six bytes of JSON: 1.2 MB.
+    const text = "\u001b".repeat(MAX_MESSAGE_CHARS);
+    expect(conn.send({ type: "thread.send", threadId: "t", text, sendId: "gros" })).toBe(false);
+    expect(conn.getState().notice).toBe(TOO_BIG_TO_SEND);
+    expect(conn.waitsForConfirmation("gros")).toBe(false);
+    expect(socket.sent).toEqual([]);
+    // A commit of files the review never lists that many of, from another client of the protocol.
+    const files = Array.from({ length: 5000 }, (_, i) => `${"d/".repeat(110)}${i}`);
+    await expect(
+      conn.ask({
+        type: "workspace.ship",
+        requestId: "s",
+        threadId: "t",
+        message: "m",
+        pr: false,
+        files,
+      }),
+    ).rejects.toThrow(TOO_BIG_TO_SEND);
+    expect(socket.sent).toEqual([]);
+    // Large, but within what the server reads: it goes.
+    conn.dismissNotice();
+    expect(
+      conn.send({ type: "thread.send", threadId: "t", text: "é".repeat(MAX_MESSAGE_CHARS) }),
+    ).toBe(true);
+    expect(socket.sent.filter((f) => f.includes('"thread.send"'))).toHaveLength(1);
   });
 
   it("does not go again once the server answered after it", async () => {

@@ -98,6 +98,30 @@ describe("dropping one file's changes", { timeout: 40_000 }, () => {
     expect(git(dir, "rev-parse", "HEAD")).toBe(head);
   });
 
+  it.skipIf(process.platform === "win32")(
+    "lists and drops a file whose name holds a tab, under its own name",
+    async () => {
+      const { hub, threadId, dir } = await threadOnBranch();
+      writeFileSync(path.join(dir, "tab\tnom.txt"), "a\n");
+      writeFileSync(path.join(dir, "tab"), "un autre fichier\n");
+      const paths = async () => (await hub.review(threadId)).files.map((f) => f.path).sort();
+      expect(await paths()).toEqual(["tab", "tab\tnom.txt"]);
+      await hub.rejectFile(threadId, "tab\tnom.txt");
+      expect(existsSync(path.join(dir, "tab\tnom.txt"))).toBe(false);
+      expect(existsSync(path.join(dir, "tab"))).toBe(true);
+    },
+  );
+
+  it("sends the files picked when the folder holds a file named HEAD", async () => {
+    const { hub, threadId, dir } = await threadOnBranch();
+    // A fixture, a template of `.git`: a file git could take for the revision.
+    writeFileSync(path.join(dir, "HEAD"), "ref: refs/heads/main\n");
+    writeFileSync(path.join(dir, "nouveau.txt"), "a\n");
+    await hub.ship(threadId, "Seulement le nouveau", false, ["nouveau.txt"]);
+    expect(git(dir, "show", "--name-only", "--format=", "HEAD", "--")).toBe("nouveau.txt");
+    expect(git(dir, "status", "--porcelain")).toBe("?? HEAD");
+  });
+
   it("drops committed changes too, in a commit, so the branch pushed next leaves them out", async () => {
     const { hub, threadId, dir, root, remote, workspace } = await threadOnBranch();
     writeFileSync(path.join(dir, "README.md"), "# Demo\ncommité\n");
@@ -160,6 +184,50 @@ describe("keeping up with the branch it started from", { timeout: 40_000 }, () =
     expect(read(path.join(dir, "README.md"))).toBe("# Demo\nle travail du fil\n");
     // The review shows the thread's own work only, not what came from main.
     expect((await hub.review(threadId)).files.map((f) => f.path)).toEqual(["README.md"]);
+    expect(await hub.forecast(threadId)).toMatchObject({ behind: 0 });
+  });
+
+  it("compares with a branch whose name starts with a dash, as a remote may name it", async () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), "moonagentic-tiret-"));
+    cleanups.push(() => removeTempDir(root));
+    const origin = path.join(root, "origin");
+    mkdirSync(origin);
+    git(origin, "init", "-q", "-b", "main");
+    identity(origin);
+    writeFileSync(path.join(origin, "README.md"), "# Demo\n");
+    git(origin, "add", "-A");
+    git(origin, "commit", "-q", "-m", "init");
+    // A name git takes, that only `git branch` and `git checkout -b` refuse to make.
+    git(origin, "update-ref", "refs/heads/--all", "HEAD");
+    git(origin, "symbolic-ref", "HEAD", "refs/heads/--all");
+    const repo = path.join(root, "repo");
+    git(root, "clone", "-q", origin, repo);
+    identity(repo);
+    expect(git(repo, "branch", "--show-current")).toBe("--all");
+    const store = new Store(path.join(root, "state.sqlite"));
+    const hub = new Hub(store, new Agents({ demo: true }), {
+      worktreesDir: path.join(root, "worktrees"),
+    });
+    cleanups.unshift(async () => {
+      await hub.close();
+      store.close();
+    });
+    const threadId = hub.createThread({
+      projectId: hub.createProject("demo", repo),
+      agentId: "demo",
+      permissionMode: "full",
+      isolated: true,
+      text: "Corrige le README",
+    });
+    await hub.whenIdle(threadId);
+    const dir = store.getThread(threadId)!.workspace!.path;
+    // The user commits on their branch: the thread is one commit behind it.
+    writeFileSync(path.join(repo, "plus.txt"), "plus\n");
+    git(repo, "add", "-A");
+    git(repo, "commit", "-q", "-m", "plus");
+    expect(await hub.forecast(threadId)).toMatchObject({ behind: 1, conflicts: [] });
+    await hub.syncWithBase(threadId);
+    expect(read(path.join(dir, "plus.txt"))).toBe("plus\n");
     expect(await hub.forecast(threadId)).toMatchObject({ behind: 0 });
   });
 

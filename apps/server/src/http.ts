@@ -10,6 +10,7 @@ import { constants as zlibConstants, createBrotliCompress, createGzip } from "no
 import {
   ARTIFACT_LIBRARY_HOSTS,
   ClientMessage,
+  MAX_FRAME_BYTES,
   MAX_IMAGE_BYTES,
   type RemoteAccess,
   type ServerMessage,
@@ -1464,7 +1465,7 @@ export function createHttpServer(options: {
 
   const wss = new WebSocketServer({
     noServer: true,
-    maxPayload: 1024 * 1024,
+    maxPayload: MAX_FRAME_BYTES,
     // Large snapshots, timelines and diffs compress sharply. Which messages are compressed is
     // decided at each send (`WS_COMPRESS_FROM`), not by `threshold` here.
     perMessageDeflate: true,

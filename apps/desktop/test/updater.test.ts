@@ -5,6 +5,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  readFileSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -141,6 +142,20 @@ describe("versions and notes", () => {
     });
     expect(r?.assets).toEqual([{ name: EXE, url: `${DL}/${EXE}`, size: 5 }]);
     expect(r?.page).toBe(`https://github.com/${REPO}/releases`);
+    // Under the downloads as written, elsewhere once read as `fetch` reads it.
+    const downloads = `https://github.com/${REPO}/releases/download/`;
+    for (const url of [
+      `${downloads}../../../../autre/depot/releases/download/v9/${EXE}`,
+      `${downloads}%2e%2e/%2e%2e/%2e%2e/%2e%2e/autre/depot/${EXE}`,
+      `${downloads}..\\..\\..\\..\\autre\\depot\\${EXE}`,
+      `${downloads}v0.1.5/%2E%2E/%2e%2E/../../../autre/depot/${EXE}`,
+    ]) {
+      const elsewhere = readRelease({
+        tag_name: "v0.1.5",
+        assets: [{ name: EXE, browser_download_url: url, size: 1 }],
+      });
+      expect(elsewhere?.assets, url).toEqual([]);
+    }
     expect(readRelease({ tag_name: "v0.1.5", prerelease: true })).toBeUndefined();
     expect(installerOf(r!, "darwin")).toBeUndefined();
   });
@@ -359,6 +374,30 @@ describe("Updater", () => {
     await u.check();
     expect(u.state.state).toBe("ready");
     expect(existsSync(u.installer!)).toBe(true);
+  });
+
+  it("runs no build its release replaced, even when the new one cannot be downloaded yet", async () => {
+    const first = Buffer.from("build A, retiré");
+    const second = Buffer.from("build B, refait");
+    let published = release(first).fetch;
+    const { u } = updater(((url: string) => published(url)) as typeof globalThis.fetch);
+    await u.check();
+    expect(u.state.state).toBe("ready");
+    // 0.1.5 is built again under the same tag: its sums now give B, and its installer cannot
+    // be downloaded at this look.
+    const replaced = release(second).fetch;
+    published = (async (url: string) =>
+      url.endsWith(`/${EXE}`)
+        ? new Response("", { status: 503 })
+        : replaced(url)) as typeof globalThis.fetch;
+    await u.check();
+    expect(u.hold()).toBeUndefined();
+    expect(u.state.state).toBe("failed");
+    // Once it can be downloaded, the new build is the one ready.
+    published = replaced;
+    await u.check();
+    expect(u.state.state).toBe("ready");
+    expect(readFileSync(u.hold()!, "utf8")).toBe("build B, refait");
   });
 
   it("on Windows, waits for the .exe to be attached before announcing a release", async () => {

@@ -185,8 +185,19 @@ export function isGitRepo(dir: string): boolean {
   }
 }
 
+/**
+ * Where threads' branches go: `moon/`, or `moonagentic/` in a repository whose own branch
+ * named `moon` leaves no room for `moon/…` (git keeps each branch as a file named by it).
+ */
+export const BRANCH_PREFIXES = ["moon", "moonagentic"] as const;
+
 /** A branch name a person can read: `moon/<title words>-<short id>`. */
-export function branchName(title: string, id: string, idLength = 6): string {
+export function branchName(
+  title: string,
+  id: string,
+  idLength = 6,
+  prefix: (typeof BRANCH_PREFIXES)[number] = "moon",
+): string {
   const slug = title
     .normalize("NFD")
     .replace(/[̀-ͯ]/g, "")
@@ -195,7 +206,33 @@ export function branchName(title: string, id: string, idLength = 6): string {
     .replace(/^-+|-+$/g, "")
     .slice(0, 40)
     .replace(/-+$/, "");
-  return `moon/${slug ? `${slug}-` : ""}${id.slice(0, idLength)}`;
+  return `${prefix}/${slug ? `${slug}-` : ""}${id.slice(0, idLength)}`;
+}
+
+/** The repository's branch names, in lower case, to tell which new names it can take. */
+export async function takenBranchNames(dir: string): Promise<Set<string>> {
+  const out = await git(dir, ["for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads/"]);
+  return new Set(
+    out
+      .split(/\r?\n/)
+      .filter(Boolean)
+      .map((name) => name.toLowerCase()),
+  );
+}
+
+/**
+ * Whether a branch of that name can be made among `taken`: none has it, and none is in its
+ * way. Git keeps a branch as a file named by it: `moon/x` cannot be made beside a branch
+ * `moon`, nor `moon` beside `moon/x`; on Windows and macOS two names differing by case only
+ * are one file.
+ */
+export function branchNameFree(taken: Set<string>, name: string): boolean {
+  const lower = name.toLowerCase();
+  if (taken.has(lower)) return false;
+  const parts = lower.split("/");
+  for (let i = 1; i < parts.length; i++) if (taken.has(parts.slice(0, i).join("/"))) return false;
+  for (const other of taken) if (other.startsWith(`${lower}/`)) return false;
+  return true;
 }
 
 /**
@@ -972,7 +1009,9 @@ function filesOf(
   }[] = [];
   const fields = numstat.split("\0");
   for (let i = 0; i < fields.length - 1;) {
-    const [added = "-", removed = "-", file = ""] = (fields[i] ?? "").split("\t");
+    // « added<TAB>removed<TAB>path »: the path may hold a TAB of its own.
+    const [, added = "-", removed = "-", file = ""] =
+      /^([^\t]*)\t([^\t]*)\t([\s\S]*)$/.exec(fields[i] ?? "") ?? [];
     i += 1;
     // A rename lists an empty path followed by the old and the new path.
     const from = file ? undefined : (fields[i] ?? "");
@@ -1302,7 +1341,7 @@ async function commitOnly(
     await git(dir, ["--literal-pathspecs", "add", "-A", ...pathspecArgs(list)]);
     // Only these paths go in, whatever else the agent had staged.
     const staged = (
-      await git(dir, ["diff", "--cached", "--name-only", "-z", "--no-renames", "HEAD"])
+      await git(dir, ["diff", "--cached", "--name-only", "-z", "--no-renames", "HEAD", "--"])
     )
       .split("\0")
       .filter((f) => paths.includes(f));
@@ -1428,6 +1467,13 @@ async function openPullRequest(
 }
 
 /** The branch checked out in the folder; empty on a detached HEAD. */
+/**
+ * A branch as git reads it among revisions: by its full ref when its name starts with a dash,
+ * which git would take for an option (`--all`, a remote's default branch).
+ */
+export const branchRevision = (branch: string) =>
+  branch.startsWith("-") ? `refs/heads/${branch}` : branch;
+
 export async function currentBranch(dir: string): Promise<string> {
   return (await git(dir, ["branch", "--show-current"])).trim();
 }
@@ -1635,7 +1681,7 @@ export async function syncWithBranch(dir: string, target: string, message: strin
   // put back as it was before, work included, rather than left half done.
   const unmerged = await unmergedFiles(dir);
   if (unmerged.length) {
-    await git(dir, ["reset", "-q", "--hard", "ORIG_HEAD"]);
+    await git(dir, ["reset", "-q", "--hard", "ORIG_HEAD", "--"]);
     const top = (await git(dir, ["stash", "list", "-1", "--format=%gs"])).trim();
     if (top === "autostash") await git(dir, ["stash", "pop", "-q", "--index"]);
     throw new Error(
@@ -1677,6 +1723,9 @@ export async function syncTarget(
   baseBranch: string,
   fetchTimeout = FETCH_TIMEOUT_MS,
 ): Promise<string> {
+  // A remote may name its default branch with a dash first (`git clone` takes it as it is):
+  // named so, git would read it as an option. Its full ref is used, and only it.
+  if (baseBranch.startsWith("-")) return branchRevision(baseBranch);
   const upstream = await gitCode(dir, [
     "rev-parse",
     "--abbrev-ref",
@@ -1818,14 +1867,17 @@ function fastForward(
   });
 }
 
-/** The repository's own `moon/*` branches: name, commit, and when that commit was made. */
+/**
+ * The repository's own `moon/*` branches, and `moonagentic/*` where a branch `moon` made
+ * threads use that: name, commit, and when that commit was made.
+ */
 export async function moonBranchRefs(
   dir: string,
 ): Promise<{ name: string; commit: string; at: number }[]> {
   const out = await git(dir, [
     "for-each-ref",
     "--format=%(refname)%00%(objectname)%00%(committerdate:unix)",
-    "refs/heads/moon/",
+    ...BRANCH_PREFIXES.map((prefix) => `refs/heads/${prefix}/`),
   ]);
   return out
     .split(/\r?\n/)
@@ -1883,7 +1935,7 @@ export function deleteBranch(dir: string, branch: string): Promise<void> {
  */
 export async function changedPaths(dir: string, base: string): Promise<string[]> {
   const [changed, added] = await Promise.all([
-    git(dir, ["diff", "--name-only", "-z", "--no-renames", "--diff-filter=ACMRT", base]),
+    git(dir, ["diff", "--name-only", "-z", "--no-renames", "--diff-filter=ACMRT", base, "--"]),
     git(dir, ["ls-files", "-z", "--others", "--exclude-standard"]),
   ]);
   return [...new Set([...changed.split("\0"), ...added.split("\0")].filter(Boolean))];

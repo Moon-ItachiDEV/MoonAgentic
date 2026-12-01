@@ -2,6 +2,7 @@ import type { Item } from "@moonagentic/protocol";
 import type { GlyphKind } from "./glyphs.ts";
 import type { FeedBlock } from "./team-feed.ts";
 import { refName } from "./local-files.ts";
+import { cutAt } from "./text-cut.ts";
 
 /**
  * Antigravity's own switches in and out of its plan mode: they change nothing the user
@@ -124,7 +125,7 @@ function fileIn(title: string): string | undefined {
 }
 
 const clip = (text: string, max = 60) =>
-  text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text;
+  text.length > max ? `${text.slice(0, cutAt(text, max - 1)).trimEnd()}…` : text;
 
 /** What the agent is doing, in a few words, from the item it is at. */
 export function activityLabel(item: Item | undefined): string {
