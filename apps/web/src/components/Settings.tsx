@@ -367,8 +367,10 @@ function LockGroup(props: { projects: Project[]; lockPin: boolean }) {
           </Row>
         ))}
         <Row title="Raccourci">
-          <span className="rt">
-            <span className="mono">{mac ? "⌘ ⇧ L" : "Ctrl Maj L"}</span>
+          <span className="rt keys">
+            {(mac ? ["⌘", "⇧", "L"] : ["Ctrl", "Maj", "L"]).map((key) => (
+              <kbd key={key}>{key}</kbd>
+            ))}
           </span>
         </Row>
         {props.lockPin && !pairedDevice && (
@@ -657,6 +659,7 @@ function SectionBody(props: PageProps & GithubProps & { section: SettingsSection
       const open = props.projects.filter((p) => !p.locked && !isDiscussionsProject(p));
       return (
         <>
+          <div className="gl2">Nouveaux fils</div>
           <div className="ins">
             {open.length > 0 ? (
               <ChoiceRow

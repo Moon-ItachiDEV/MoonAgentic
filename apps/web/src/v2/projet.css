@@ -58,6 +58,136 @@
   padding: 32px 0 20px;
 }
 
+/* Lignes d'un même groupe : un filet fin les sépare, aligné sur le texte, et s'efface autour
+   de la ligne pointée ou pressée. */
+.setl .sscroll .ins > .it {
+  position: relative;
+}
+.setl .sscroll .ins > .it + .it::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 12px;
+  right: 12px;
+  height: 0.5px;
+  background: var(--glass-ring);
+  transition: opacity 150ms var(--out);
+  pointer-events: none;
+}
+:root[data-theme="dark"] .setl .sscroll .ins > .it + .it::before {
+  background: rgba(255, 255, 255, 0.07);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .setl .sscroll .ins > .it + .it::before {
+    background: rgba(255, 255, 255, 0.07);
+  }
+}
+.setl .sscroll .ins > .it:has(> .ic) + .it:has(> .ic)::before {
+  left: 48px;
+}
+.setl .sscroll .ins > .it:active + .it::before,
+.setl .sscroll .ins > .it:active::before,
+.setl .sscroll .ins > .fv.drag::before,
+.setl .sscroll .ins > .fv.drag + .it::before,
+.setl .sscroll .ins > .it.col + .it::before,
+.setl .sscroll .ins > .it.col::before {
+  opacity: 0;
+}
+/* Un chemin ou un nom de paquet sans espace se coupe dans sa colonne au lieu de passer sous
+   l'état à droite. */
+.setl .sscroll .ins > .it .tx small {
+  overflow-wrap: anywhere;
+}
+.setl .sscroll .ins > .it > .rt {
+  text-align: right;
+}
+/* La ligne qui porte le choix à trois places est un bloc à elle : un peu d'air au lieu d'un filet */
+.setl .sscroll .it.col {
+  padding-top: 10px;
+  padding-bottom: 12px;
+}
+.setl .sscroll .it.col .tx {
+  padding: 0;
+}
+
+/* Pointeur fin : ce qui s'ouvre réagit au survol, comme la liste à gauche */
+@media (hover: hover) and (pointer: fine) {
+  .setl #ssub .ins > button.it:not(:disabled):hover,
+  .setl #ssub .ins > a.it:hover {
+    background: var(--hover);
+  }
+  .setl #ssub .ins > button.it:not(:disabled):hover + .it::before,
+  .setl #ssub .ins > a.it:hover + .it::before,
+  .setl #ssub .ins > button.it:not(:disabled):hover::before,
+  .setl #ssub .ins > a.it:hover::before {
+    opacity: 0;
+  }
+  .setl #ssub .mini:not(:disabled):hover {
+    background: var(--sunken);
+    color: var(--fg);
+  }
+}
+.setl #ssub .mini {
+  transition:
+    background-color 150ms var(--out),
+    color 150ms var(--out),
+    transform 160ms var(--out);
+}
+.setl #ssub .mini:active:not(:disabled) {
+  transform: scale(0.97);
+}
+.setl #ssub .mini:disabled {
+  opacity: 0.5;
+}
+.setl #ssub .it:disabled {
+  opacity: 0.5;
+}
+
+/* Grand écran clair : la page est presque blanche, les groupes se posent dessus d'un filet */
+.scr.wide .setl #ssub .ins {
+  box-shadow: 0 0 0 0.5px var(--glass-ring);
+}
+
+/* Téléphone : les trois autorisations, l'icône au-dessus du mot, sans couper « Éditions auto » */
+@media (max-width: 520px) {
+  .setl .it.col .seg.three button {
+    flex-direction: column;
+    height: 58px;
+    gap: 4px;
+    padding: 0 4px;
+    font-size: 13px;
+    line-height: 1.15;
+    white-space: nowrap;
+  }
+  /* Deux boutons à côté du titre : ils passent dessous plutôt que de casser le titre */
+  .setl .sscroll .ins > .it.ro:has(> .mini + .mini) {
+    flex-wrap: wrap;
+    column-gap: 8px;
+    padding-bottom: 12px;
+  }
+  .setl .sscroll .ins > .it.ro:has(> .mini + .mini) > .tx {
+    flex-basis: 100%;
+    padding-bottom: 6px;
+  }
+}
+
+/* Raccourci clavier : de vraies touches */
+.setl .rt.keys {
+  gap: 4px;
+}
+.setl .rt.keys kbd {
+  display: inline-grid;
+  place-items: center;
+  min-width: 26px;
+  height: 26px;
+  padding: 0 7px;
+  border-radius: 7px;
+  font: 500 12px var(--sans);
+  color: var(--fg2);
+  background: var(--sunken);
+  box-shadow: inset 0 -1px 0 var(--glass-ring);
+}
+
 /* Pastille de mise à jour au pied des réglages */
 .sver .upbg {
   display: inline-flex;
