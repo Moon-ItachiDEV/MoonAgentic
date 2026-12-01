@@ -7,6 +7,7 @@ import { seenAgo } from "../remote.ts";
 import { type Choice, ChoiceRow } from "../v2/ChoiceRow.tsx";
 import { type Confirmation, ConfirmDialog } from "./ConfirmDialog.tsx";
 import { copyText } from "./RemoteAccess.tsx";
+import { Row, Toggle } from "./Settings.tsx";
 
 const ALLOW: [keyof HermesAllow, string, string?][] = [
   ["coordinators", "Écrire aux coordinateurs"],
@@ -18,37 +19,6 @@ const NOTIFY: [keyof HermesNotify, string][] = [
   ["waiting", "Fil qui t'attend"],
   ["prReady", "PR prête à fusionner"],
 ];
-
-/** A line of the page: what it is, a word on its state, then its control. */
-function Row(props: { title: string; text?: string | undefined; children?: React.ReactNode }) {
-  return (
-    <div className="it ro">
-      <span className="tx">
-        {props.title}
-        {props.text && <small>{props.text}</small>}
-      </span>
-      {props.children}
-    </div>
-  );
-}
-
-function Toggle(props: {
-  label: string;
-  on: boolean;
-  disabled?: boolean;
-  onChange: (on: boolean) => void;
-}) {
-  return (
-    <button
-      className="tog"
-      role="switch"
-      aria-checked={props.on}
-      aria-label={props.label}
-      disabled={props.disabled}
-      onClick={() => props.onChange(!props.on)}
-    />
-  );
-}
 
 /**
  * Réglages › Hermes · Discord: Hermes's access to this MoonAgentic, what it may do, and what

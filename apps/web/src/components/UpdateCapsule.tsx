@@ -64,12 +64,6 @@ function announce(version: string): void {
 /** True once the small moon showed on this page: it rises only the first time. */
 let risen = false;
 
-/** For tests: as on a page just loaded. */
-export function resetCapsule(): void {
-  setBeat("");
-  risen = false;
-}
-
 /** True while the capsule has something to show: not during the install, which covers the page. */
 export const capsuleShown = (app: AppInfo | null | undefined): app is AppInfo =>
   updateShown(app) && !app.update.phase;

@@ -165,10 +165,6 @@ export const ICONS = {
     "0 0 24 24",
     '<path d="m7 7 10 10M17 7 7 17" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>',
   ],
-  eye: [
-    "0 0 24 24",
-    '<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z" fill="none" stroke="currentColor" stroke-width="1.7"/><circle cx="12" cy="12" r="2.8" fill="none" stroke="currentColor" stroke-width="1.7"/>',
-  ],
   wrench: [
     "0 0 24 24",
     '<path d="M14.5 6.5a4 4 0 0 0 5 5l-8.8 8.8a2.1 2.1 0 0 1-3-3L16.5 8.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/><path d="M14.5 6.5 17 4l3 3-2.5 2.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>',
@@ -221,10 +217,6 @@ export const ICONS = {
     "0 0 24 24",
     '<path d="M4 12a8 8 0 1 1 3.5 6.6L4 20l1.2-3.4A8 8 0 0 1 4 12Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>',
   ],
-  sun: [
-    "0 0 24 24",
-    '<circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12 2.5v2M12 19.5v2M4.5 12h-2M21.5 12h-2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>',
-  ],
   dot: [
     "0 0 24 24",
     '<circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="12" cy="12" r="3" fill="currentColor"/>',
@@ -266,14 +258,6 @@ export const ICONS = {
   prMerged: [
     "0 0 16 16",
     '<path fill="currentColor" d="M5.45 5.154A4.25 4.25 0 0 0 9.25 7.5h1.378a2.251 2.251 0 1 1 0 1.5H9.25A5.734 5.734 0 0 1 5 7.123v3.505a2.25 2.25 0 1 1-1.5 0V5.372a2.25 2.25 0 1 1 1.95-.218ZM4.25 13.5a.75.75 0 1 0 0-1.5.75.75 0 0 0 0 1.5Zm8.5-4.5a.75.75 0 1 0 0-1.5.75.75 0 0 0 0 1.5ZM5 3.25a.75.75 0 1 0 0 .005V3.25Z"/>',
-  ],
-  ghost: [
-    "0 0 24 24",
-    '<path fill="currentColor" fill-rule="evenodd" d="M5 10.5a7 7 0 0 1 14 0v8.9q-1.17 1.5-2.33 0t-2.34 0-2.33 0-2.33 0-2.34 0-2.33 0Z M9.5 9.3a1.3 1.3 0 1 0 0 2.6 1.3 1.3 0 0 0 0-2.6Z M14.5 9.3a1.3 1.3 0 1 0 0 2.6 1.3 1.3 0 0 0 0-2.6Z"/>',
-  ],
-  info: [
-    "0 0 24 24",
-    '<path d="M12 10.5V17M12 7v.01" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>',
   ],
   sort: [
     "0 0 24 24",

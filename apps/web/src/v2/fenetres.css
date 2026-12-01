@@ -606,14 +606,3 @@ html[data-dev="touch"] .npd .npft .b2 {
   font-size: 14px;
   background: var(--win-seg);
 }
-.scr.roomy .shd .ok2 {
-  right: 52px;
-  top: 17px;
-  width: 32px;
-  height: 32px;
-  border-radius: 16px;
-}
-.scr.roomy .shd .ok2 svg {
-  width: 16px;
-  height: 16px;
-}

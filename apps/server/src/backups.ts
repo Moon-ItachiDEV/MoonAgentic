@@ -16,6 +16,21 @@ const dayOf = (time: number) => {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 };
 
+/** Writes a backup to a `.tmp` file with owner-only permissions and renames it into place. */
+async function writeAtomicBackup(store: Pick<Store, "backup">, file: string): Promise<void> {
+  const partial = `${file}.tmp`;
+  try {
+    rmSync(partial, { force: true });
+    await store.backup(partial);
+    if (process.platform !== "win32") chmodSync(partial, 0o600);
+    renameSync(partial, file);
+  } catch (error) {
+    // A full disk: what was written of the copy goes, not to fill it further.
+    rmSync(partial, { force: true });
+    throw error;
+  }
+}
+
 /**
  * Makes one copy of the database a day in `dir`, the first as the server starts, and keeps
  * the last `keep`. Only its owner reads it; MCP secrets live apart from the database.
@@ -34,16 +49,7 @@ export async function backupNow(
   if (existsSync(file)) return undefined;
   // Written beside, then renamed: a power cut in the middle never leaves half a copy under
   // the day's name.
-  const partial = `${file}.tmp`;
-  try {
-    await store.backup(partial);
-    if (process.platform !== "win32") chmodSync(partial, 0o600);
-    renameSync(partial, file);
-  } catch (error) {
-    // A full disk: what was written of the copy goes, not to fill it further.
-    rmSync(partial, { force: true });
-    throw error;
-  }
+  await writeAtomicBackup(store, file);
   const made = path.basename(file);
   const copies = readdirSync(dir)
     .filter((name) => BACKUP_FILE.test(name))
@@ -102,16 +108,7 @@ export async function backupBeforeUpdate(
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const safe = version.replace(/[^\w.-]/g, "").slice(0, 40) || "version";
   const file = path.join(dir, `state-avant-${safe}.sqlite`);
-  const partial = `${file}.tmp`;
-  try {
-    rmSync(partial, { force: true });
-    await store.backup(partial);
-    if (process.platform !== "win32") chmodSync(partial, 0o600);
-    renameSync(partial, file);
-  } catch (error) {
-    rmSync(partial, { force: true });
-    throw error;
-  }
+  await writeAtomicBackup(store, file);
   for (const name of readdirSync(dir)) {
     if (BEFORE_UPDATE.test(name) && name !== path.basename(file)) {
       rmSync(path.join(dir, name), { force: true });

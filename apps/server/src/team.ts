@@ -231,7 +231,7 @@ function objectAt(text: string, start: number): string | undefined {
  * The JSON objects with `key` in a reply, last first: from ```json blocks, then bare ones,
  * for an agent that left the fence out, however laid out and whatever it wrote after.
  */
-function jsonObjects(reply: string, key: string): Record<string, unknown>[] {
+export function jsonObjects(reply: string, key: string): Record<string, unknown>[] {
   const blocks = [...reply.matchAll(/```(?:json)?[ \t]*\r?\n([\s\S]*?)```/gi)].map(
     (m) => m[1] ?? "",
   );

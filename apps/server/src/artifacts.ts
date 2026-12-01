@@ -7,6 +7,7 @@ import { existsSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import path from "node:path";
 import type { Artifact, ArtifactKind, Thread, Workspace } from "@moonagentic/protocol";
+import { eachAtMost } from "./branches.ts";
 import { resolveInside } from "./files.ts";
 import { changedPaths } from "./git.ts";
 import { listedWorktreeFile } from "./workspace.ts";
@@ -72,19 +73,6 @@ export const artifactKind = (file: string): ArtifactKind | undefined =>
 
 export const servedType = (file: string): string | undefined =>
   TYPES[path.extname(file).toLowerCase()];
-
-async function eachAtMost<T, R>(items: T[], limit: number, work: (item: T) => Promise<R>) {
-  const results: R[] = Array.from({ length: items.length });
-  let next = 0;
-  const worker = async () => {
-    while (next < items.length) {
-      const i = next++;
-      results[i] = await work(items[i]!);
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
-  return results;
-}
 
 /**
  * The artifacts agents published (`published`), and those of the threads that work on a
@@ -274,34 +262,20 @@ export class ArtifactLinks {
     }
     const type = servedType(file);
     if (!type) return undefined;
+    let real: string | undefined;
     if (link.published) {
       if (!this.shown(link.threadId)) return undefined;
       const { entry, name, assets } = link.published;
       // Its own file under its name; beside it, only what it loaded when it was published.
-      const real = file === name ? entry : assets ? resolveInside(assets, file) : undefined;
+      real = file === name ? entry : assets ? resolveInside(assets, file) : undefined;
       if (!real || !servedType(real)) return undefined;
-      try {
-        const found = await stat(real);
-        return found.isFile() && found.size <= MAX_SERVED_BYTES
-          ? { file: real, type, size: found.size }
-          : undefined;
-      } catch {
-        return undefined;
-      }
-    }
-    if (link.file) {
+    } else if (link.file) {
       // Its own name only, while its thread may be shown.
       if (file !== path.basename(link.file) || !this.shown(link.threadId)) return undefined;
-      try {
-        const found = await stat(link.file);
-        return found.isFile() && found.size <= MAX_SERVED_BYTES
-          ? { file: link.file, type, size: found.size }
-          : undefined;
-      } catch {
-        return undefined;
-      }
+      real = link.file;
+    } else {
+      real = await listedWorktreeFile(this.workspaceOf(link.threadId), file);
     }
-    const real = await listedWorktreeFile(this.workspaceOf(link.threadId), file);
     if (!real) return undefined;
     try {
       const found = await stat(real);

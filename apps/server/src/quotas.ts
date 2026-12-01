@@ -325,14 +325,14 @@ export function parseCodexLimits(limits: unknown, account?: unknown): QuotaReadi
     rateLimits?: Record<string, unknown>;
     rateLimitsByLimitId?: Record<string, Record<string, unknown>>;
   };
-  const snapshot = result.rateLimitsByLimitId?.codex ?? result.rateLimits;
-  if (!snapshot) {
-    return unreadable(
+  const noLimits = () =>
+    unreadable(
       acc === null
         ? "Codex n'est pas connecté : lance « codex login »."
         : "Codex n'a renvoyé aucune limite pour ce compte.",
     );
-  }
+  const snapshot = result.rateLimitsByLimitId?.codex ?? result.rateLimits;
+  if (!snapshot) return noLimits();
   const windows: QuotaWindow[] = [];
   for (const [key, fallback] of [
     ["primary", "Première limite"],
@@ -358,13 +358,7 @@ export function parseCodexLimits(limits: unknown, account?: unknown): QuotaReadi
     extras.push({ label: "Crédits", value: credits.balance });
   const planType = snapshot.planType ?? acc?.planType;
   const plan = typeof planType === "string" ? CODEX_PLANS[planType.toLowerCase()] : undefined;
-  if (!windows.length) {
-    return unreadable(
-      acc === null
-        ? "Codex n'est pas connecté : lance « codex login »."
-        : "Codex n'a renvoyé aucune limite pour ce compte.",
-    );
-  }
+  if (!windows.length) return noLimits();
   return { state: "ok", ...(plan ? { plan } : {}), windows, extras };
 }
 

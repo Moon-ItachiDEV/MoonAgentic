@@ -296,10 +296,6 @@ export const COLORS: [BotColor, string][] = [
   ["gris", "Gris"],
 ];
 
-/** The two eyes: bars, or arcs when it smiles. */
-export const EYES =
-  '<g class="e-bars"><rect x="-.285" y="-.2" width=".17" height=".4" rx=".085"/><rect x=".115" y="-.2" width=".17" height=".4" rx=".085"/></g><g class="e-arcs"><path d="M-.325 .1a.125 .125 0 0 1 .25 0"/><path d="M.075 .1a.125 .125 0 0 1 .25 0"/></g>';
-
 /** How big a mascot is drawn: big (centred, straight eyes), an icon in a grid, a small face. */
 export type MascotSize = "big" | "ic" | "av";
 

@@ -25,7 +25,7 @@ import { Dropdown } from "../v2/Dropdown.tsx";
 import { I } from "../v2/I.tsx";
 import { Sheet } from "../v2/Sheet.tsx";
 import { useExit } from "../v2/use-exit.ts";
-import { ImageThumb, useArtifactUrl } from "./ArtifactThumb.tsx";
+import { ImageThumb, useArtifactUrl, useSeen } from "./ArtifactThumb.tsx";
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -375,23 +375,8 @@ export function InlineHtmlCard({
   onOpen: () => void;
 }) {
   const box = useRef<HTMLDivElement>(null);
-  const [seen, setSeen] = useState(false);
+  const seen = useSeen(box);
   const [collapsed, setCollapsed] = useState(false);
-
-  useEffect(() => {
-    const el = box.current;
-    if (!el || seen) return;
-    if (typeof IntersectionObserver === "undefined") {
-      setSeen(true);
-      return;
-    }
-    const watch = new IntersectionObserver(
-      (entries) => entries.some((e) => e.isIntersecting) && setSeen(true),
-      { rootMargin: "200px" },
-    );
-    watch.observe(el);
-    return () => watch.disconnect();
-  }, [seen]);
 
   const active = inlinePreviewActive(item.artifactKind, seen, collapsed);
   const { url, error, load } = useArtifactUrl(artifact, active, online, item.version);
