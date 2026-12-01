@@ -232,6 +232,8 @@ const WIDGET_QUOTA_WAIT_MS = 2500;
 const RESULT_LIMIT = 400;
 /** A thread's result when its turn ended on a tool, with no words after it. */
 const NO_WORDS_RESULT = "Tour fini sans réponse écrite.";
+/** A call of MoonAgentic's `update_plan`, as Claude Code or Antigravity names it. */
+const PLAN_TOOL = /^(?:run\s+)?mcp_{1,2}moonagentic_{1,2}update_plan\b/i;
 /** How much of a thread's last answer its result keeps whole, to read without leaving. */
 const REPORT_LIMIT = 30_000;
 /** Largest file of a bot's library shown as text, in bytes. */
@@ -989,7 +991,8 @@ export class Hub {
         },
         items: (id) => this.items(id),
         putItem: (id, item) => this.putItem(id, item),
-        deliver: (id, text, fromBot, context) => this.sendFromBot(id, text, fromBot, context),
+        deliver: (id, text, fromBot, context, mission) =>
+          this.sendFromBot(id, text, fromBot, context, mission),
         lastReply: (id) => this.lastReply(id),
         news: (id, summary) => {
           const thread = this.store.getThread(id);
@@ -3748,6 +3751,7 @@ export class Hub {
     text: string,
     from?: "coordinator" | "hermes" | "bot",
     fromBot?: string,
+    mission?: string,
   ): string | undefined {
     const thread = this.requireLiveThread(threadId);
     const queue = thread.queue ?? [];
@@ -3758,6 +3762,7 @@ export class Hub {
         text,
         ...(from ? { from } : {}),
         ...(fromBot ? { fromBot } : {}),
+        ...(mission ? { mission } : {}),
       });
       return undefined;
     }
@@ -3767,7 +3772,14 @@ export class Hub {
     this.updateThread(threadId, {
       queue: [
         ...queue,
-        { id, text, ...(from ? { from } : {}), ...(fromBot ? { fromBot } : {}), at: Date.now() },
+        {
+          id,
+          text,
+          ...(from ? { from } : {}),
+          ...(fromBot ? { fromBot } : {}),
+          ...(mission ? { mission } : {}),
+          at: Date.now(),
+        },
       ],
     });
     return id;
@@ -3776,7 +3788,7 @@ export class Hub {
   /** Sends a message that waited as what it is: the user's own, the coordinator's, a bot's. */
   private sendQueued(
     threadId: string,
-    message: Pick<QueuedMessage, "id" | "text" | "from" | "fromBot"> & { at?: number },
+    message: Pick<QueuedMessage, "id" | "text" | "from" | "fromBot" | "mission"> & { at?: number },
   ): void {
     // Written while the coordinator was still answering, the user's message cannot be their
     // go to the plan it showed at the end of that answer: they had not read it yet. Its turn
@@ -3805,6 +3817,8 @@ export class Hub {
         undefined,
         undefined,
         message.fromBot,
+        undefined,
+        message.mission,
       );
     } else this.sendByUser(threadId, message.text);
   }
@@ -3813,14 +3827,31 @@ export class Hub {
    * A bot's message to another bot's conversation (a mission, or the answer to one): sent at
    * once, or kept for after the turn under way. What its agent is told first waits with it.
    */
-  private sendFromBot(threadId: string, text: string, fromBot: string, context: string): void {
+  private sendFromBot(
+    threadId: string,
+    text: string,
+    fromBot: string,
+    context: string,
+    mission?: string,
+  ): void {
     const thread = this.requireLiveThread(threadId);
     if (this.turns.has(threadId) || thread.queue?.length) {
-      const id = this.queueMessage(threadId, text, "bot", fromBot);
+      const id = this.queueMessage(threadId, text, "bot", fromBot, mission);
       if (id) this.botContexts.set(id, context);
       return;
     }
-    this.send(threadId, text, context, undefined, "bot", undefined, undefined, fromBot);
+    this.send(
+      threadId,
+      text,
+      context,
+      undefined,
+      "bot",
+      undefined,
+      undefined,
+      fromBot,
+      undefined,
+      mission,
+    );
   }
 
   /** The folder a bot's conversation works in, for a bot's thread. */
@@ -4127,6 +4158,8 @@ export class Hub {
     fromBot?: string,
     /** The message's id when a screen named the action, see `doneBefore`. */
     sentId?: string,
+    /** For a bot's mission: its card in the sending bot's conversation. */
+    mission?: string,
   ): void {
     const thread = this.requireLiveThread(threadId);
     if (this.turns.has(threadId)) throw new Error("L'agent travaille encore sur ce fil.");
@@ -4151,6 +4184,7 @@ export class Hub {
       ...(byTeam ? { byTeam: true as const } : {}),
       ...(from ? { from } : {}),
       ...(from === "bot" && fromBot ? { fromBot } : {}),
+      ...(from === "bot" && fromBot && mission ? { mission } : {}),
       at: Date.now(),
     });
     this.updateThread(threadId, {
@@ -4373,8 +4407,10 @@ export class Hub {
     const turn = this.lastTurn(threadId);
     const asked = turn.findLast((i) => i.kind === "user");
     if (asked?.kind !== "user" || asked.from !== "coordinator") return;
-    // Its conclusion: what it said last, after its tools, not how it set out.
-    const last = turn.findLast((i) => i.kind === "agent" || i.kind === "user");
+    // Its conclusion: what it said last, after its tools, not how it set out. Words before its
+    // last tool only said what it was about to do; keeping its plan up to date is no work.
+    const lastTool = turn.findLastIndex((i) => i.kind === "tool" && !PLAN_TOOL.test(i.title));
+    const last = turn.findLast((i, n) => n > lastTool && (i.kind === "agent" || i.kind === "user"));
     // A turn that ends on a tool (a commit, a note) has no words after it: the coordinator,
     // told not to watch its threads, still hears that it is over.
     const summary = (last?.kind === "agent" ? resultLead(last.text) : "") || NO_WORDS_RESULT;

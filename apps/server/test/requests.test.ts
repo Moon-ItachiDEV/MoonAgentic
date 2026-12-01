@@ -1,6 +1,6 @@
 import type { ServerMessage } from "@moonagentic/protocol";
 import { describe, expect, it } from "vitest";
-import { KEEP_MS, RequestMemory } from "../src/requests.ts";
+import { ANSWER_GONE, KEEP_MS, RequestMemory } from "../src/requests.ts";
 
 const created = (requestId: string, id = "t-1"): ServerMessage => ({
   type: "created",
@@ -49,10 +49,32 @@ describe("the requests a device made", () => {
       memory.answered("phone", created(id));
       memory.done("phone", id);
     }
-    expect(memory.take("phone", "r1", asker())).toBe(true);
+    // Its answer is gone, not that it was done: asked again, it is not done twice.
+    const first = asker();
+    expect(memory.take("phone", "r1", first)).toBe(false);
+    expect(first.got).toEqual([{ type: "error", requestId: "r1", message: ANSWER_GONE }]);
     const again = asker();
     expect(memory.take("phone", "r3", again)).toBe(false);
     expect(again.got).toEqual([created("r3")]);
+  });
+
+  // Review of PR #281: a read too heavy to keep still counted, and pushed out the conversation
+  // made just before, which a page asking again then made a second time.
+  it("never does a request twice because a read weighed too much", () => {
+    const memory = new RequestMemory();
+    memory.take("phone", "r1", asker());
+    memory.answered("phone", created("r1"));
+    memory.done("phone", "r1");
+    memory.take("phone", "lecture", asker());
+    memory.answered("phone", {
+      type: "error",
+      requestId: "lecture",
+      message: "x".repeat(5 * 1024 * 1024),
+    });
+    memory.done("phone", "lecture");
+    const again = asker();
+    expect(memory.take("phone", "r1", again)).toBe(false);
+    expect(again.got).toEqual([created("r1")]);
   });
 
   it("does again a read whose answer weighs too much to keep, still passing it on", () => {

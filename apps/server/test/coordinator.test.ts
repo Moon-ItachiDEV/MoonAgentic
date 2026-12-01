@@ -2403,6 +2403,43 @@ describe("a project", () => {
     ).toBe(true);
   }, 90_000);
 
+  // Review of PR #281: words before the tool only announced the work, and were taken for
+  // its conclusion; words after it are, even with the plan kept up to date after them.
+  it.each([
+    [
+      "announced its work before the tool",
+      "[annonce] Lis le README.",
+      "Tour fini sans réponse écrite.",
+    ],
+    [
+      "concluded after the tool, then kept its plan",
+      "[conclus] Lis le README.",
+      "README lu : rien à changer.",
+    ],
+  ])(
+    "hears of a thread that %s with what it said after its last tool",
+    async (_name, brief, summary) => {
+      const { hub, store, agents, coordinatorId, say, tokens, hold } = await coordinated();
+      const silent = fileURLToPath(new URL("./silent-agent.ts", import.meta.url));
+      agents.setCustom([{ id: "muet", name: "Muet", command: process.execPath, args: [silent] }]);
+      await say("/fils");
+      await hold();
+      const { opened } = (await hub.coordinatorCall(tokens[0]!, "open_thread", {
+        task_key: "muet",
+        title: "Lecture",
+        brief,
+        agent: "muet",
+      })) as { opened: { id: string } };
+      await soon(() => store.getThread(opened.id)!.status).toBe("idle");
+      await hub.whenIdle(opened.id);
+      expect(store.listItems(opened.id).map((i) => i.kind)).toContain("agent");
+      await soon(
+        () => store.listItems(coordinatorId).find((i) => i.kind === "result")?.summary,
+      ).toBe(summary);
+    },
+    90_000,
+  );
+
   it("hears of a thread that stopped on an error, with the error", async () => {
     const { store, coordinatorId, say, hub } = await coordinated();
     await say("/ouvre Plante = /plante");
