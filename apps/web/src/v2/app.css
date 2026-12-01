@@ -239,9 +239,11 @@
 .view::-webkit-scrollbar {
   display: none;
 }
+/* The room under the last line: the composer's, then the fade above it, so that the last
+   line, scrolled to the end, is never under the fade. */
 .view .end {
   flex: none;
-  height: var(--cbh, 120px);
+  height: calc(var(--cbh, 120px) + 32px);
 }
 
 /* Bas : composer flottant sur un fondu */
@@ -261,10 +263,10 @@
 .bfade {
   position: absolute;
   inset: auto 0 0;
-  height: 150px;
+  height: calc(var(--cbh, 120px) + 32px);
   z-index: 10;
   pointer-events: none;
-  background: linear-gradient(transparent, var(--bg) 55%);
+  background: linear-gradient(transparent, var(--bg) 32px);
 }
 
 /* Accueil */
@@ -978,9 +980,6 @@
 }
 .scr.tabs .bottom {
   padding-bottom: calc(var(--sb) + 84px);
-}
-.scr.tabs .bfade {
-  height: 220px;
 }
 /* Utilisation */
 .warnx {

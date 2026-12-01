@@ -257,7 +257,8 @@ a.prl:active {
   flex-direction: column;
   overflow: hidden;
   border-radius: 26px;
-  background: var(--side);
+  /* The coordinator's own background: one page, split in two. */
+  background: var(--bg);
   box-shadow: 0 0 0 0.5px var(--glass-ring);
   transition:
     transform 420ms var(--spring),
@@ -274,6 +275,10 @@ a.prl:active {
   padding-left: max(24px, calc((50% - 720px) / 2));
   transition: padding 420ms var(--spring);
 }
+/* Its composer on the same line as the thread's beside it: the panel's margin, then its own. */
+.scr.sp[data-s="project"] .main > .bottom {
+  padding-bottom: 24px;
+}
 .scr.sp[data-s="project"] .main > .mtop {
   padding-right: calc(50% + 6px);
   transition: padding 420ms var(--spring);
@@ -286,6 +291,7 @@ a.prl:active {
 .scr.sp.pclosed[data-s="project"] .main > .bottom {
   padding-right: max(24px, calc((100% - 760px) / 2));
   padding-left: max(24px, calc((100% - 760px) / 2));
+  padding-bottom: calc(var(--sb) + 4px);
 }
 .scr.sp.pclosed[data-s="project"] .main > .mtop {
   padding-right: 14px;
@@ -888,15 +894,19 @@ html:not([data-dev="desk"]) .scr.roomy .dtop .gb:active {
   }
 }
 
-/* Lien du coordinateur vers un fil : il ouvre le fil, à côté sur grand écran */
+/* Lien du coordinateur vers un fil : une pastille teintée qui ressort du texte, comme celle
+   d'une PR ; il ouvre le fil, à côté sur grand écran */
 .md a.thlink {
   color: var(--accent);
-  text-decoration: underline;
-  text-decoration-color: color-mix(in srgb, currentColor 35%, transparent);
-  text-underline-offset: 3px;
+  background: var(--accent-soft);
+  font-weight: 500;
+  text-decoration: none;
   cursor: pointer;
-  border-radius: 4px;
-  transition: text-decoration-color 150ms ease;
+  padding: 1px 8px 1px 6px;
+  border-radius: 999px;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+  transition: background-color 150ms ease;
 }
 .md a.thlink::before {
   content: "";
@@ -911,9 +921,12 @@ html:not([data-dev="desk"]) .scr.roomy .dtop .gb:active {
   mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 7.5a5 5 0 0 1 5-5h1a5 5 0 0 1 0 10H6l-3 2v-3a5 5 0 0 1-.5-4z'/%3E%3C/svg%3E")
     center / contain no-repeat;
 }
+.md a.thlink:hover {
+  text-decoration: none;
+}
 @media (hover: hover) and (pointer: fine) {
   .md a.thlink:hover {
-    text-decoration-color: currentColor;
+    background: color-mix(in srgb, var(--accent) 16%, transparent);
   }
 }
 .fcount {

@@ -826,7 +826,7 @@ button.cqt {
   margin: -4px;
 }
 /* A link that leads nowhere reads as the text around it. */
-.md a:not([href]):not(.md-file) {
+.md a:not([href]):not(.md-file):not(.thlink) {
   color: inherit;
   text-decoration: none;
   cursor: text;
