@@ -96,6 +96,15 @@ describe("threadDigest", () => {
     expect(digest.steps[0]).toEqual({ at: 4, text: "pnpm test" });
     expect(threadDigest(undefined)).toEqual({ tools: [], steps: [] });
   });
+
+  it("shortens a long command without cutting an emoji in two", () => {
+    const digest = threadDigest([tool("execute", `echo ${"a".repeat(83)}😀 et la suite`, 1)]);
+    const text = digest.steps[0]!.text;
+    expect(
+      /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(text),
+    ).toBe(false);
+    expect(text.endsWith("…")).toBe(true);
+  });
 });
 
 describe("teamTree", () => {

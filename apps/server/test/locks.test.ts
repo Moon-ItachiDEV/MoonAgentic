@@ -5,6 +5,7 @@ import path from "node:path";
 import type { AddressInfo } from "node:net";
 import type { ServerMessage } from "@moonagentic/protocol";
 import { afterEach, describe, expect, it } from "vitest";
+import WebSocket from "ws";
 import { Agents } from "../src/agents.ts";
 import { ATTACHMENTS_PATH, createHttpServer } from "../src/http.ts";
 import { type Client, Hub } from "../src/hub.ts";
@@ -1426,6 +1427,123 @@ describe("skill runs of a locked project", () => {
     await hub.handle(client, { type: "skills.list", requestId: "s-after-stop" });
     const secretRun = (client.last("skills").runs ?? []).find((r) => r.runId === "secret-running");
     expect(secretRun?.ended).toBeUndefined();
+  });
+
+  it("refuses skills.move into a locked project", async () => {
+    const { dir, hub, client, secret, open } = setup();
+    const skillDir = path.join(dir, "open", ".claude", "skills", "open-skill");
+    mkdirSync(skillDir, { recursive: true });
+    writeFileSync(path.join(skillDir, "SKILL.md"), "---\nname: open-skill\ndescription: x\n---\n");
+    await lockSecret(hub, client, secret);
+    await expect(
+      hub.handle(client, {
+        type: "skills.move",
+        requestId: "move-into-locked",
+        name: "open-skill",
+        projectId: open,
+        to: secret,
+      }),
+    ).rejects.toThrow(/verrouillé/);
+  });
+
+  it("never replays cached setup, files or skills of a project locked since over WebSocket", async () => {
+    const { dir, store, hub, secret, open } = setup();
+    writeFileSync(path.join(dir, "secret", "AGENTS.md"), "TOP_SECRET_RULE_XYZ\n");
+    writeFileSync(path.join(dir, "secret", "secret-file.txt"), "classified\n");
+    writeFileSync(path.join(dir, "open", "open-file.txt"), "public\n");
+    const secretSkill = path.join(dir, "secret", ".claude", "skills", "secret-skill");
+    mkdirSync(secretSkill, { recursive: true });
+    writeFileSync(
+      path.join(secretSkill, "SKILL.md"),
+      "---\nname: secret-skill\ndescription: secret\n---\n",
+    );
+    store.setProjectMemory(secret, "TOP_SECRET_MEMORY_ABC");
+
+    const server = createHttpServer({ hub, token: "lock-replay-token" });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    cleanups.unshift(async () => {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    });
+    const port = (server.address() as AddressInfo).port;
+    const connect = async () => {
+      const res = await fetch(`http://127.0.0.1:${port}/api/ws-ticket`, {
+        method: "POST",
+        headers: { authorization: "Bearer lock-replay-token" },
+      });
+      const { ticket } = (await res.json()) as { ticket: string };
+      const ws = new WebSocket(`ws://127.0.0.1:${port}/ws?ticket=${ticket}`);
+      cleanups.unshift(() => ws.terminate());
+      await new Promise<void>((resolve, reject) => {
+        ws.once("open", () => resolve());
+        ws.once("error", reject);
+      });
+      await new Promise<void>((resolve) => ws.once("message", () => resolve()));
+      return ws;
+    };
+    const ask = (ws: WebSocket, msg: Record<string, unknown> & { requestId: string }) =>
+      new Promise<ServerMessage>((resolve) => {
+        const onMsg = (raw: WebSocket.RawData) => {
+          const parsed = JSON.parse(raw.toString()) as ServerMessage;
+          if ("requestId" in parsed && parsed.requestId === msg.requestId) {
+            ws.off("message", onMsg);
+            resolve(parsed);
+          }
+        };
+        ws.on("message", onMsg);
+        ws.send(JSON.stringify(msg));
+      });
+
+    const ws1 = await connect();
+    const setupBefore = await ask(ws1, {
+      type: "project.setup",
+      requestId: "req-setup-1",
+      projectId: secret,
+    });
+    expect(setupBefore.type).toBe("projectSetup");
+    expect(JSON.stringify(setupBefore)).toContain("TOP_SECRET_MEMORY_ABC");
+    const filesBefore = await ask(ws1, {
+      type: "files.search",
+      requestId: "req-files-1",
+      projectId: secret,
+      query: "secret-file",
+    });
+    expect(filesBefore).toMatchObject({ type: "files", files: ["secret-file.txt"] });
+    const skillsBefore = await ask(ws1, { type: "skills.list", requestId: "req-skills-1" });
+    expect(skillsBefore.type).toBe("skills");
+    if (skillsBefore.type === "skills") {
+      expect(skillsBefore.skills.map((s) => s.name)).toContain("secret-skill");
+    }
+
+    await ask(ws1, { type: "lock.setPin", requestId: "req-pin", pin: "123456" });
+    await ask(ws1, { type: "lock.project", requestId: "req-lock", projectId: secret });
+
+    const ws2 = await connect();
+    const replaySetup = await ask(ws2, {
+      type: "project.setup",
+      requestId: "req-setup-1",
+      projectId: secret,
+    });
+    expect(replaySetup).toMatchObject({ type: "error", requestId: "req-setup-1" });
+    expect(JSON.stringify(replaySetup)).toMatch(/verrouillé/);
+    expect(JSON.stringify(replaySetup)).not.toContain("TOP_SECRET_MEMORY_ABC");
+    expect(JSON.stringify(replaySetup)).not.toContain("TOP_SECRET_RULE_XYZ");
+
+    // Even replaying the old requestId with an open projectId must never return secret's files.
+    const replayFiles = await ask(ws2, {
+      type: "files.search",
+      requestId: "req-files-1",
+      projectId: open,
+      query: "",
+    });
+    expect(replayFiles).toMatchObject({ type: "files", files: ["open-file.txt"] });
+
+    // Replaying a global skills.list filters out the newly locked project's skills.
+    const replaySkills = await ask(ws2, { type: "skills.list", requestId: "req-skills-1" });
+    expect(replaySkills.type).toBe("skills");
+    if (replaySkills.type === "skills") {
+      expect(replaySkills.skills.map((s) => s.name)).not.toContain("secret-skill");
+    }
   });
 });
 

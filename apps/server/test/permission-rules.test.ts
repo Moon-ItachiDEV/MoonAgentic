@@ -66,6 +66,10 @@ describe("permission rules", () => {
       "LD_PRELOAD=/tmp/x.so ls",
       "cat a > b",
       "cat a >/dev/null.txt",
+      // For bash, Git Bash on Windows too, `nul` is a file of the folder.
+      "echo hi > nul",
+      "cat secret >NUL",
+      "git status 2>Nul",
       'echo "x\'" > /tmp/pwned; echo "\'y"',
       'echo "a\\" > /tmp/pwned"',
       "echo $(rm -rf /)",
@@ -209,6 +213,15 @@ describe("permission rules", () => {
       false,
     );
     expect(readOnlyCall(call({ command: ["bash", "-lc", "git log -3"] }))).toBe(true);
+    // An argv is read as the argv it is: a lone quote among its words hides none of the others.
+    const lone = [".", "-name", "'", "-o", "-delete", "-o", "-name", "'"];
+    expect(readOnlyCall(call({ command: "find", args: lone }))).toBe(false);
+    expect(readOnlyCall(call({ command: ["find", ...lone] }))).toBe(false);
+    expect(commandOf(call({ command: "find", args: [".", "-name", "*.ts"] }))).toBe(
+      "find . -name '*.ts'",
+    );
+    expect(readOnlyCall(call({ command: "find", args: [".", "-name", "*.ts"] }))).toBe(true);
+    expect(readOnlyCall(call({ command: ["git", "log", "--grep", "it's fixed"] }))).toBe(true);
     expect(readOnlyCall({ toolCallId: "r", title: "Lire", kind: "read" })).toBe(true);
     expect(readOnlyCall({ toolCallId: "e", title: "Modifier", kind: "edit" })).toBe(false);
   });
@@ -309,6 +322,15 @@ describe("permission rules", () => {
       "git config core.fsmonitor ./x",
       "npx -p typescript tsc",
       "uv --directory x run pytest",
+      "uv run bash -c 'echo ok'",
+      "uv run /bin/sh -c 'ls'",
+      "pnpm exec timeout 60 npm test",
+      "npx sh -c 'ls'",
+      "npx sh@1 -c 'ls'",
+      "poetry run env FOO=1 pytest",
+      "bundle exec sh -c 'ls'",
+      "uv run npx vitest",
+      "npm -w pkg exec bash -c 'ls'",
     ]) {
       expect(grantKeys(run(cmd)), cmd).toBeUndefined();
     }
@@ -316,8 +338,11 @@ describe("permission rules", () => {
     for (const [cmd, key] of [
       ["npx vitest run", "execute:npx vitest"],
       ["npx -y vitest", "execute:npx vitest"],
+      ["npx @playwright/test test", "execute:npx @playwright/test"],
       ["pnpm dlx rimraf .", "execute:pnpm dlx rimraf"],
       ["npm exec eslint .", "execute:npm exec eslint"],
+      ["npm -w pkg exec vitest", "execute:npm exec vitest"],
+      ["npm --workspace pkg run test", "execute:npm run test"],
       ["uv run pytest -q", "execute:uv run pytest"],
       ["uv tool run ruff check", "execute:uv tool run ruff"],
       ["poetry run pytest", "execute:poetry run pytest"],

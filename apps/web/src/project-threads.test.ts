@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   checksLabel,
   groupThreads,
+  membersByLead,
   listedThreads,
   shortAgo,
   threadLine,
@@ -90,6 +91,21 @@ describe("a project's threads by group", () => {
     ).toContain("lead");
     expect(ids("idle").sort()).toEqual(["draft", "held", "idle"].sort());
     expect(ids("resolved")).toEqual(["done"]);
+  });
+
+  it("lists on the page a thread whose lead is gone, or that names another member as lead", () => {
+    const listed = [
+      thread("a"),
+      thread("orphan", { parentId: "gone" }),
+      thread("x", { parentId: "y" }),
+      thread("y", { parentId: "x" }),
+    ];
+    expect(
+      groupThreads(listed, "p")
+        .flatMap((g) => g.threads.map((t) => t.id))
+        .sort(),
+    ).toEqual(["a", "orphan", "x", "y"]);
+    expect([...membersByLead(listed).keys()]).toEqual([]);
   });
 
   it("keeps at work a thread whose pull request's checks still run, its turn over", () => {

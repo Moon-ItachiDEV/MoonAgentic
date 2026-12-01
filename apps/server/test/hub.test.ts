@@ -823,6 +823,79 @@ describe("Hub with the demo agent", () => {
     ).toEqual([]);
   });
 
+  // Audit of 2026-11-30, COEUR-16: « Arrêter » settled the request at once, but the thread
+  // still said it waited on the user until its agent ended the turn, up to ten seconds for
+  // one that does not stop, with nothing left to answer.
+  it.each([
+    ["permission request", "permission"],
+    ["question", "question"],
+  ])("no longer waits on the user once « Arrêter » cancels its %s", async (_name, kind) => {
+    const { dir, hub, store, client, projectId } = setup({ forceStopMs: 20_000 });
+    const agent = path.join(dir, "slow-agent.mjs");
+    // Asks, then takes a second to end its turn once told to stop. It is not killed: on
+    // Windows a killed agent keeps its folder a while, which then cannot be removed.
+    writeFileSync(
+      agent,
+      `import { createInterface } from "node:readline";
+      const send = (msg) => console.log(JSON.stringify({ jsonrpc: "2.0", ...msg }));
+      let prompt = null;
+      createInterface({ input: process.stdin }).on("line", (line) => {
+        const msg = JSON.parse(line);
+        if (msg.method === "session/prompt") prompt = msg.id;
+        if (msg.method === "session/cancel") {
+          setTimeout(() => send({ id: prompt, result: { stopReason: "cancelled" } }), 1000);
+        } else if (msg.method === "initialize") {
+          send({ id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } });
+        } else if (msg.method === "session/new") {
+          send({ id: msg.id, result: { sessionId: "s1" } });
+        } else if (msg.method === "session/prompt" && msg.params.prompt.at(-1)?.text === "question") {
+          send({ id: 77, method: "elicitation/create", params: {
+            mode: "form",
+            sessionId: "s1",
+            message: "Quelle file de messages ?",
+            requestedSchema: { type: "object", properties: { question_0: { type: "string",
+              oneOf: [{ const: "Kafka", title: "Kafka" }, { const: "SQS", title: "SQS" }] } } },
+          } });
+        } else if (msg.method === "session/prompt") {
+          send({ id: 77, method: "session/request_permission", params: {
+            sessionId: "s1",
+            toolCall: { toolCallId: "edit", title: "Modifier src/app.ts", kind: "edit", status: "pending" },
+            options: [
+              { optionId: "allow", name: "Autoriser", kind: "allow_once" },
+              { optionId: "deny", name: "Refuser", kind: "reject_once" },
+            ],
+          } });
+        }
+      });`,
+    );
+    const agentId = hub.addCustomAgent({
+      name: "Slow",
+      command: process.execPath,
+      args: [agent],
+    });
+    const asked = client.next((m) =>
+      kind === "question"
+        ? m.type === "questions" && m.questions.length > 0
+        : m.type === "requests" && m.requests.length > 0,
+    );
+    const threadId = hub.createThread({
+      projectId,
+      agentId,
+      permissionMode: "supervised",
+      text: kind,
+    });
+    await asked;
+    expect(store.getThread(threadId)?.status).toBe("waiting");
+
+    await hub.cancel(threadId);
+    // Its turn still runs, stopping: nothing is left for the user to answer.
+    expect(hub.snapshot().requests).toEqual([]);
+    expect(hub.snapshot().questions).toEqual([]);
+    expect(store.getThread(threadId)?.status).toBe("running");
+    await hub.whenIdle(threadId);
+    expect(store.getThread(threadId)?.status).toBe("idle");
+  });
+
   // Review of PR #281: a mission waiting in line must still say which card it is, or the turn
   // answering it cannot close that one alone.
   it("keeps a bot's mission card with its message while it waits in line", async () => {

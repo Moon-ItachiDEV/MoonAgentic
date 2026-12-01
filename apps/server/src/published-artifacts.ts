@@ -137,7 +137,9 @@ export class PublishedArtifacts {
     now?: number;
   }): Promise<{ artifact: PublishedArtifact; version: StoredVersion }> {
     const id = input.id ?? randomUUID();
-    const key = `${input.threadId}/${id}`;
+    // New artifacts of a thread one at a time: each counts the folders made before it, or
+    // several published at once all count the same and go past the limit together.
+    const key = input.id ? `${input.threadId}/${id}` : `${input.threadId}/new`;
     const run = (this.writing.get(key) ?? Promise.resolve()).then(() => this.write(id, input));
     // What the next one waits for: this one's end, whatever it was.
     const settled = run.then(

@@ -18,6 +18,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { Agents } from "../src/agents.ts";
 import {
   branchName,
+  branchNameFree,
   ensureWorktree,
   githubRepo,
   matchesCheckpoint,
@@ -467,6 +468,17 @@ describe("git helpers", () => {
       "moon/corrige-l-ecran-reglages-abcdef",
     );
     expect(branchName("???", "abcdef123")).toBe("moon/abcdef");
+    expect(branchName("Corrige", "abcdef123", 6, "moonagentic")).toBe("moonagentic/corrige-abcdef");
+  });
+
+  it("tells which branch names git can make beside the repository's own", () => {
+    const taken = new Set(["main", "moon", "feature/login", "Moon-Old".toLowerCase()]);
+    expect(branchNameFree(taken, "moon/corrige-abcdef")).toBe(false);
+    expect(branchNameFree(taken, "feature")).toBe(false);
+    expect(branchNameFree(taken, "MAIN")).toBe(false);
+    expect(branchNameFree(taken, "moon-old")).toBe(false);
+    expect(branchNameFree(taken, "moonagentic/corrige-abcdef")).toBe(true);
+    expect(branchNameFree(taken, "feature-2/login")).toBe(true);
   });
 
   it("pairs renames and binary files with their counts", () => {

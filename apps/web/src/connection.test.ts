@@ -1,4 +1,4 @@
-import { MAX_MESSAGE_CHARS } from "@moonagentic/protocol";
+import { MAX_FRAME_BYTES, MAX_MESSAGE_CHARS, TOO_BIG_TO_SEND } from "@moonagentic/protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { HIDDEN_FRAME_MS } from "./frame.ts";
 import {
@@ -665,6 +665,56 @@ describe("Connection", () => {
     await rejected;
   });
 
+  it("rejects pending requests immediately when the connection becomes unauthorized", async () => {
+    const { conn, socket } = await setupConnection({ askTimeoutMs: 60_000 });
+    socket.open();
+    socket.emitMessage(snapshotOf("run-1"));
+    const promise = conn.ask({ type: "search", requestId: "req-unauth", query: "z" });
+    const rejected = expect(promise).rejects.toThrow(LOST_UNKNOWN);
+    // Token renewed elsewhere: /api/auth rejects the old token (401), no reconnect happens.
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(null, { status: 401 })),
+    );
+    socket.closeNow(4001);
+    await rejected;
+    expect(conn.getState().status).toBe("unauthorized");
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  // Review of PR #283: refused for good at the reconnection ticket (not at /api/auth), the
+  // request waited out its whole time.
+  it.each([
+    ["/api/auth, after the server closed for a renewed token", 4001, () => true],
+    [
+      "the reconnection ticket, after a connection lost",
+      1006,
+      (input: string) => input === "/api/ws-ticket",
+    ],
+  ])(
+    "rejects pending requests at once when refused for good at %s",
+    async (_name, code, refuses) => {
+      const { conn, socket } = await setupConnection({ askTimeoutMs: 60_000 });
+      socket.open();
+      socket.emitMessage(snapshotOf("run-1"));
+      let why: unknown;
+      void conn.ask({ type: "search", requestId: "q", query: "z" }).catch((error: unknown) => {
+        why = error;
+      });
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (input: string) => new Response(null, { status: refuses(input) ? 401 : 204 })),
+      );
+      socket.closeNow(code);
+      // Long enough for the next try, far from the request's own wait.
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(conn.getState().status).toBe("unauthorized");
+      expect(why).toBeInstanceOf(Error);
+      expect((why as Error).message).toBe(LOST_UNKNOWN);
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
+
   it("keeps a text too long for the server from leaving, so the composer still holds it", async () => {
     const { conn, socket } = await setupConnection();
     socket.open();
@@ -846,6 +896,82 @@ describe("an action sent on a connection that died without a word", () => {
     next.open();
     const again = sentOn(next).find((m) => m.type === "thread.send");
     expect(again).toEqual(sent);
+  });
+
+  it("goes again, every one of them, however many were done before the page noticed", async () => {
+    const { conn, socket } = await setupConnection();
+    socket.open();
+    // 120 actions within the seconds the page takes to see the connection is dead.
+    for (let i = 0; i < 120; i += 1) {
+      expect(conn.send({ type: "thread.send", threadId: "t", text: `m${i}` })).toBe(true);
+    }
+    await vi.advanceTimersByTimeAsync(CONFIRM_MS + 10);
+    const next = FakeWebSocket.instances.at(-1)!;
+    expect(next).not.toBe(socket);
+    next.open();
+    const texts = sentOn(next).flatMap((m) => (m.type === "thread.send" ? [m.text] : []));
+    expect(texts).toEqual(Array.from({ length: 120 }, (_, i) => `m${i}`));
+  });
+
+  // Review of PR #283: room was made for a `sendId` the frame already held, and a frame under
+  // the server's limit was refused.
+  it("measures the frame as it leaves, its sendId in it, to the byte", async () => {
+    const { conn, socket } = await setupConnection();
+    socket.open();
+    /** A text making the frame of `message`, as it leaves, weigh `bytes` bytes. */
+    const sized = (message: { text: string }, bytes: number) => {
+      const room = bytes - JSON.stringify({ ...message, text: "" }).length;
+      // Each control character is written as six bytes of JSON.
+      return "\u001b".repeat(Math.floor(room / 6)) + "x".repeat(room % 6);
+    };
+    const exact = { type: "thread.send" as const, threadId: "t", text: "", sendId: "gros" };
+    exact.text = sized(exact, MAX_FRAME_BYTES);
+    expect(new TextEncoder().encode(JSON.stringify(exact)).byteLength).toBe(MAX_FRAME_BYTES);
+    expect(conn.send(exact)).toBe(true);
+    expect(socket.sent).toContain(JSON.stringify(exact));
+    // One byte more: refused, and nothing leaves.
+    const over = { ...exact, text: `${exact.text}x`, sendId: "trop" };
+    expect(conn.send(over)).toBe(false);
+    expect(conn.getState().notice).toBe(TOO_BIG_TO_SEND);
+    expect(socket.sent.some((f) => f.includes('"trop"'))).toBe(false);
+    // Without a sendId, the one it is given counts: what would fit without it does not go.
+    conn.dismissNotice();
+    const bare = { type: "thread.send" as const, threadId: "t", text: "" };
+    bare.text = sized(bare, MAX_FRAME_BYTES - 10);
+    const before = socket.sent.length;
+    expect(conn.send(bare)).toBe(false);
+    expect(conn.getState().notice).toBe(TOO_BIG_TO_SEND);
+    expect(socket.sent).toHaveLength(before);
+  });
+
+  it("refuses at once an action too big for the server, rather than cut every connection with it", async () => {
+    const { conn, socket } = await setupConnection();
+    socket.open();
+    // 200 000 characters the schema takes, each written as six bytes of JSON: 1.2 MB.
+    const text = "\u001b".repeat(MAX_MESSAGE_CHARS);
+    expect(conn.send({ type: "thread.send", threadId: "t", text, sendId: "gros" })).toBe(false);
+    expect(conn.getState().notice).toBe(TOO_BIG_TO_SEND);
+    expect(conn.waitsForConfirmation("gros")).toBe(false);
+    expect(socket.sent).toEqual([]);
+    // A commit of files the review never lists that many of, from another client of the protocol.
+    const files = Array.from({ length: 5000 }, (_, i) => `${"d/".repeat(110)}${i}`);
+    await expect(
+      conn.ask({
+        type: "workspace.ship",
+        requestId: "s",
+        threadId: "t",
+        message: "m",
+        pr: false,
+        files,
+      }),
+    ).rejects.toThrow(TOO_BIG_TO_SEND);
+    expect(socket.sent).toEqual([]);
+    // Large, but within what the server reads: it goes.
+    conn.dismissNotice();
+    expect(
+      conn.send({ type: "thread.send", threadId: "t", text: "é".repeat(MAX_MESSAGE_CHARS) }),
+    ).toBe(true);
+    expect(socket.sent.filter((f) => f.includes('"thread.send"'))).toHaveLength(1);
   });
 
   it("does not go again once the server answered after it", async () => {

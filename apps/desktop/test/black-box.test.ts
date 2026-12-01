@@ -271,6 +271,35 @@ describe("the black box across a freeze", () => {
     const b = boxAt(dir);
     expect(b.box.open().unexpected).toBeUndefined();
   });
+
+  it("starts on a box that is JSON but not what it writes, edited by hand or by another program", () => {
+    const dir = tempDir();
+    const sample = { ...healthy, at: T0 - 10 * MIN };
+    const kept = JSON.stringify(sample);
+    const head = `"version":"0.1.9","pid":1,"startedAt":${T0 - 3600_000},"bootAt":${T0 - 7200_000},"lastAt":${T0 - 10 * MIN}`;
+    for (const samples of [
+      "[{}]",
+      "[null]",
+      `[{"at":1,"freeMem":1,"totalMem":2,"server":"prêt"}]`,
+      `[{"at":1,"freeMem":1,"totalMem":2,"server":"prêt","net":[],"top":[null]}]`,
+      `[{"at":1,"freeMem":1,"totalMem":2,"server":"prêt","net":[null]}]`,
+      `[7, ${kept}, "x"]`,
+    ]) {
+      writeFileSync(path.join(dir, "boite-noire.json"), `{${head},"samples":${samples}}`);
+      const box = boxAt(dir);
+      const { report } = box.box.open();
+      expect(report.join("\n"), samples).toContain("INATTENDU");
+      // The box goes on: its own file is written again for this run.
+      expect(box.state().version).toBe("0.1.16");
+    }
+    // The measure it wrote itself is still read among the others.
+    writeFileSync(path.join(dir, "boite-noire.json"), `{${head},"samples":[null, ${kept}]}`);
+    expect(boxAt(dir).box.open().report.join("\n")).toContain("serveur prêt");
+    for (const extra of [`"stop":{}`, `"stop":"oui"`, `"updating":{"to":5}`, `"updating":[]`]) {
+      writeFileSync(path.join(dir, "boite-noire.json"), `{${head},"samples":[${kept}],${extra}}`);
+      expect(() => boxAt(dir).box.open(), extra).not.toThrow();
+    }
+  });
 });
 
 describe("what the black box reads", () => {

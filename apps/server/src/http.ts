@@ -10,6 +10,7 @@ import { constants as zlibConstants, createBrotliCompress, createGzip } from "no
 import {
   ARTIFACT_LIBRARY_HOSTS,
   ClientMessage,
+  MAX_FRAME_BYTES,
   MAX_IMAGE_BYTES,
   type RemoteAccess,
   type ServerMessage,
@@ -690,6 +691,13 @@ export function createHttpServer(options: {
     wsTickets.delete(given);
     return found.expiresAt > Date.now() ? found.who : undefined;
   };
+  /** The requests of each device and their answers, for a page that asks again. */
+  const requests = new RequestMemory(
+    undefined,
+    undefined,
+    undefined,
+    (projectId) => hub.lockedProject?.(projectId) ?? false,
+  );
   /** Drops the tickets and closes the connections that `whose` says are no longer let in. */
   const shutOut = (whose: (who: Who) => boolean, code: number, reason: string) => {
     for (const [key, { who }] of wsTickets) if (whose(who)) wsTickets.delete(key);
@@ -699,9 +707,12 @@ export function createHttpServer(options: {
       spares.delete(socket);
       socket.close(code, reason);
     }
-    // The addresses it was given to show artifacts stop too.
+    // The addresses it was given to show artifacts stop too, and its cached request replies go.
     hub.artifactLinks.forget((deviceId) =>
       whose(deviceId ? { owner: false, deviceId } : { owner: true }),
+    );
+    requests.forgetWhere((device) =>
+      whose(device === "owner" ? { owner: true } : { owner: false, deviceId: device }),
     );
   };
   const ofDevice = (id: string) => (who: Who) => !who.owner && who.deviceId === id;
@@ -1464,7 +1475,7 @@ export function createHttpServer(options: {
 
   const wss = new WebSocketServer({
     noServer: true,
-    maxPayload: 1024 * 1024,
+    maxPayload: MAX_FRAME_BYTES,
     // Large snapshots, timelines and diffs compress sharply. Which messages are compressed is
     // decided at each send (`WS_COMPRESS_FROM`), not by `threshold` here.
     perMessageDeflate: true,
@@ -1492,8 +1503,6 @@ export function createHttpServer(options: {
     // else chose could give it away.
     ws.send(JSON.stringify({ type: "ws.ticket", ticket, ttlMs: spareTtlMs }), { compress: false });
   };
-  /** The requests of each device and their answers, for a page that asks again. */
-  const requests = new RequestMemory();
   /**
    * Actions whose order matters to the client (`setArchived` before `send`, or a failure
    * reported before the trailing `ping`'s `pong`): serialized per socket without blocking
@@ -1628,7 +1637,12 @@ export function createHttpServer(options: {
           const message = decoded.message;
           const requestId = "requestId" in message ? message.requestId : undefined;
           // Asked again by a page whose connection died before the answer: answered, not redone.
-          if (requestId && !requests.take(whose, requestId, client)) return;
+          if (
+            requestId &&
+            !requests.take(whose, requestId, client, hub.requestProjects?.(message) ?? [])
+          ) {
+            return;
+          }
           const run = () =>
             hub
               .handle(client, message)

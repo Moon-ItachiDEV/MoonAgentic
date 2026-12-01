@@ -24,6 +24,16 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("a thread's draft", () => {
+  it("is cut to its limit on a whole character", () => {
+    writeDraft("t1", `${"a".repeat(MAX_DRAFT_CHARS - 1)}😀`);
+    forgetDraftsInMemory();
+    const kept = readDraft("t1");
+    expect(
+      /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(kept),
+    ).toBe(false);
+    expect(kept).toBe("a".repeat(MAX_DRAFT_CHARS - 1));
+  });
+
   it("is kept for that thread alone, through a reload", () => {
     writeDraft("a", "Moitié d'une");
     writeDraft("b", "Autre chose");

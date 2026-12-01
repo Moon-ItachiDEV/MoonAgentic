@@ -58,13 +58,14 @@ const key = (name: string) => (process.platform === "win32" ? name.toLowerCase()
 
 /**
  * Removes the folders of `dir` that `held` does not give (names of the folders threads hold,
- * asked again for each folder) and that have not changed for `minAge`. A worktree's files, uncommitted ones included, are kept
+ * asked again for each folder; undefined when that cannot be told, and then none goes) and
+ * that have not changed for `minAge`. A worktree's files, uncommitted ones included, are kept
  * first in its repository under `orphanRef`, so nothing is lost; one that cannot be kept
  * stays where it is. Gives the names removed.
  */
 export async function sweepWorktrees(
   dir: string,
-  held: () => Iterable<string>,
+  held: () => Iterable<string> | undefined,
   now = Date.now(),
   minAge = SWEEP_MIN_AGE_MS,
 ): Promise<string[]> {
@@ -77,7 +78,9 @@ export async function sweepWorktrees(
   const removed: string[] = [];
   for (const entry of entries) {
     if (!entry.isDirectory()) continue;
-    if ([...held()].some((name) => key(name) === key(entry.name))) continue;
+    const names = held();
+    // Undefined: which folders threads hold cannot be told now, so none is free.
+    if (!names || [...names].some((name) => key(name) === key(entry.name))) continue;
     const folder = path.join(dir, entry.name);
     try {
       if (now - (await stat(folder)).mtimeMs < minAge) continue;

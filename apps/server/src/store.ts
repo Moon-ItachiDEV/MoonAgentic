@@ -1051,6 +1051,29 @@ export class Store {
     );
   }
 
+  /**
+   * The folder of every thread that has one, read even where the rest of its row cannot be;
+   * undefined when a row's folder itself cannot be read: no one can tell then which folders
+   * are free.
+   */
+  threadFolders(): string[] | undefined {
+    const rows = this.sql(`SELECT workspace FROM threads WHERE workspace IS NOT NULL`).all() as {
+      workspace: string;
+    }[];
+    const folders: string[] = [];
+    for (const row of rows) {
+      let folder: unknown;
+      try {
+        folder = recordOf<Workspace>(row.workspace).path;
+      } catch {
+        return undefined;
+      }
+      if (typeof folder !== "string") return undefined;
+      folders.push(folder);
+    }
+    return folders;
+  }
+
   getThread(id: string): Thread | undefined {
     const row = this.sql(`SELECT * FROM threads WHERE id = ?`).get(id) as ThreadRow | undefined;
     return row && this.readable(`le fil ${row.id}`, () => toThread(row));

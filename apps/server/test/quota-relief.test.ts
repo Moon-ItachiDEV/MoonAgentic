@@ -424,6 +424,30 @@ describe("a thread whose quota runs out", () => {
     expect(thread.model).toBe("rapide");
   });
 
+  it("stays followed on its fallback when « Annuler » of a waiting thread reaches it", async () => {
+    const { hub, store, client, projectId, spend, rules } = setup();
+    spend("rapide");
+    await rules({
+      fallback: { on: true, back: true, models: [{ agentId: "demo", model: "precis" }] },
+    });
+    const threadId = hub.createThread({
+      projectId,
+      agentId: "demo",
+      permissionMode: "full",
+      model: "rapide",
+      text: "Un",
+    });
+    await settled(hub, store, threadId, () => store.getThread(threadId)?.quota?.state === "relief");
+    // Sent by hand, or by a later screen: the app's own sends it only for a thread that waits.
+    await expect(hub.handle(client, { type: "thread.quotaCancel", threadId })).rejects.toThrow(
+      "modèle de secours",
+    );
+    spend();
+    await hub.quotaTick(Date.now() + 3 * HOUR);
+    const thread = await settled(hub, store, threadId, () => !store.getThread(threadId)?.quota);
+    expect(thread.model).toBe("rapide");
+  });
+
   it("« Attendre » leaves the fallback for its own model, to start again at the reset", async () => {
     const { hub, store, client, projectId, spend, rules } = setup();
     spend("rapide");

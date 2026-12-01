@@ -441,6 +441,24 @@ describe("daily backups", () => {
     copy.close();
   });
 
+  it("keeps the day's copy after the computer's clock was set back", async () => {
+    const dir = tempDir();
+    const backups = path.join(dir, "backups");
+    const store = { backup: async (file: string) => writeFileSync(file, "copie") };
+    const day = (month: number, d: number) => new Date(2026, month, d, 12).getTime();
+    // A week of copies made while the clock was a month ahead (31 March to 6 April).
+    for (let d = 0; d < 7; d++) await backupNow(store, backups, day(2, 31 + d), 7);
+    // The clock put right: 1 March.
+    const made = await backupNow(store, backups, day(2, 1), 7);
+    expect(made && existsSync(made)).toBe(true);
+    expect(readdirSync(backups)).toHaveLength(7);
+    // Day after day the copies made since replace the ones dated ahead, oldest made first.
+    for (let d = 2; d <= 7; d++) await backupNow(store, backups, day(2, d), 7);
+    expect(readdirSync(backups).sort()).toEqual(
+      Array.from({ length: 7 }, (_, i) => `state-2026-03-0${i + 1}.sqlite`),
+    );
+  });
+
   it("leaves no half copy behind when a copy fails, nor one cut short on an earlier day", async () => {
     const dir = tempDir();
     const backups = path.join(dir, "backups");

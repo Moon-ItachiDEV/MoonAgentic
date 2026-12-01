@@ -56,6 +56,19 @@ describe("what a published page keeps beside it", () => {
     expect(assets.map((a) => a.rel)).toEqual(["style.css"]);
   });
 
+  it("keeps no gitignored file whose name holds accents, directly or through a link", async () => {
+    const { dir } = folder({
+      ".gitignore": "clés.js\n",
+      "page.html":
+        '<script src="clés.js"></script><script src="alias.js"></script><link rel="stylesheet" href="style.css">',
+      "style.css": "p { color: red }\n",
+    });
+    writeFileSync(path.join(dir, "clés.js"), "export const secret = 'sk-live';\n");
+    if (canLink) symlinkSync("clés.js", path.join(dir, "alias.js"));
+    const assets = await pageAssets(path.join(dir, "page.html"), dir);
+    expect(assets.map((a) => a.rel)).toEqual(["style.css"]);
+  });
+
   // Its command is a shell script, which Git for Windows runs another way.
   it.skipIf(process.platform === "win32")(
     "runs no command the folder's own git settings name",
