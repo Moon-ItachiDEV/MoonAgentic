@@ -244,6 +244,17 @@ describe("artifacts", { timeout: 40_000 }, () => {
     expect(await real.resolve(issued.ticket, "docs/maquette.html")).toBeUndefined();
   });
 
+  it.skipIf(!canLink)("serves no file git ignores through a link to it", async () => {
+    const { store, dir, threadId } = await threadFolder();
+    writeFileSync(path.join(dir, ".env"), "SECRET=1\n");
+    symlinkSync(".env", path.join(dir, "config.js"));
+    symlinkSync(".env", path.join(dir, "fuite.html"));
+    const links = new ArtifactLinks((id) => store.getThread(id)?.workspace);
+    const { ticket } = links.issue(threadId);
+    expect(await links.resolve(ticket, "fuite.html")).toBeUndefined();
+    expect(await links.resolve(ticket, "config.js")).toBeUndefined();
+  });
+
   it("serves an artifact inside the app's frame only, as a sandbox of its own", async () => {
     const { root, hub, store, dir, threadId } = await threadFolder();
     makeFiles(dir);

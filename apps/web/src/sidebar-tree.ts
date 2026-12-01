@@ -1,5 +1,6 @@
 // How the sidebar groups threads: by project, a team on one line. Pure, so it is easy to test.
 import type { Thread } from "@moonagentic/protocol";
+import { teamMembers } from "./project-threads.ts";
 
 /** What a sidebar line shows: at work, in the server's queue, waiting on the user, failed, or nothing. */
 export type LineStatus = "running" | "queued" | "waiting" | "error" | undefined;
@@ -27,11 +28,10 @@ export function lineStatus(thread: Thread, children: Thread[] = []): LineStatus 
 
 /** The threads listed under their own line: a team's members, under its lead. */
 export function childrenOf(threads: Thread[]): Map<string, Thread[]> {
-  const listed = new Set(threads.map((t) => t.id));
+  const member = teamMembers(threads);
   const children = new Map<string, Thread[]>();
   for (const t of threads) {
-    if (t.parentId && listed.has(t.parentId))
-      children.set(t.parentId, [...(children.get(t.parentId) ?? []), t]);
+    if (t.parentId && member(t)) children.set(t.parentId, [...(children.get(t.parentId) ?? []), t]);
   }
   for (const list of children.values()) list.sort((a, b) => a.createdAt - b.createdAt);
   return children;
@@ -39,10 +39,10 @@ export function childrenOf(threads: Thread[]): Map<string, Thread[]> {
 
 /** The conversations of each project: a team counts once, as its lead. */
 export function conversationsByProject(threads: Thread[]): Map<string, Thread[]> {
-  const listed = new Set(threads.map((t) => t.id));
+  const member = teamMembers(threads);
   const byProject = new Map<string, Thread[]>();
   for (const t of threads) {
-    if (t.parentId && listed.has(t.parentId)) continue;
+    if (member(t)) continue;
     byProject.set(t.projectId, [...(byProject.get(t.projectId) ?? []), t]);
   }
   return byProject;

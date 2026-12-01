@@ -66,6 +66,10 @@ describe("permission rules", () => {
       "LD_PRELOAD=/tmp/x.so ls",
       "cat a > b",
       "cat a >/dev/null.txt",
+      // For bash, Git Bash on Windows too, `nul` is a file of the folder.
+      "echo hi > nul",
+      "cat secret >NUL",
+      "git status 2>Nul",
       'echo "x\'" > /tmp/pwned; echo "\'y"',
       'echo "a\\" > /tmp/pwned"',
       "echo $(rm -rf /)",
@@ -152,6 +156,34 @@ describe("permission rules", () => {
     expect(grantKeys(call({ command: "git", args: ["push"] }))).toEqual(["execute:git push"]);
   });
 
+  it("asks when bash would read a word otherwise than the rules: $ and a backslash before an option", () => {
+    for (const cmd of [
+      // $'…' is a quoting of bash's: `\'` in it is a quote, and `;` then ends the command.
+      String.raw`echo $'\'' ; touch pwned #'`,
+      String.raw`git status $'\'' ; ./sh #'`,
+      String.raw`find . -name victim $'\x2ddelete'`,
+      // An empty expansion joins the halves of an option after the check.
+      "find . -name victim -de$1lete",
+      "sort victim --out$1put=pwned",
+      'git diff "--out$1put=pwned"',
+      // A backslash bash takes away, in an option or before its dash.
+      String.raw`find . -\delete`,
+      String.raw`sed -n 1p victim \-i`,
+      String.raw`sort victim --\output=pwned`,
+      String.raw`rg a --\pre=./sh .`,
+    ]) {
+      expect(readOnlyCommand(cmd), cmd).toBe(false);
+    }
+    for (const cmd of [
+      // In single quotes a dollar or a backslash is only text.
+      "rg -n '\\$x' src",
+      "git log --format='%H $s'",
+      "Get-Content apps\\web\\src\\a.ts",
+    ]) {
+      expect(readOnlyCommand(cmd), cmd).toBe(true);
+    }
+  });
+
   it("finds the command an agent runs, whatever shape it sends", () => {
     const call = (rawInput: unknown, title = "t") => ({
       toolCallId: "x",
@@ -181,6 +213,15 @@ describe("permission rules", () => {
       false,
     );
     expect(readOnlyCall(call({ command: ["bash", "-lc", "git log -3"] }))).toBe(true);
+    // An argv is read as the argv it is: a lone quote among its words hides none of the others.
+    const lone = [".", "-name", "'", "-o", "-delete", "-o", "-name", "'"];
+    expect(readOnlyCall(call({ command: "find", args: lone }))).toBe(false);
+    expect(readOnlyCall(call({ command: ["find", ...lone] }))).toBe(false);
+    expect(commandOf(call({ command: "find", args: [".", "-name", "*.ts"] }))).toBe(
+      "find . -name '*.ts'",
+    );
+    expect(readOnlyCall(call({ command: "find", args: [".", "-name", "*.ts"] }))).toBe(true);
+    expect(readOnlyCall(call({ command: ["git", "log", "--grep", "it's fixed"] }))).toBe(true);
     expect(readOnlyCall({ toolCallId: "r", title: "Lire", kind: "read" })).toBe(true);
     expect(readOnlyCall({ toolCallId: "e", title: "Modifier", kind: "edit" })).toBe(false);
   });
@@ -213,6 +254,106 @@ describe("permission rules", () => {
     expect(grantKeys(run("GIT_PAGER=sh git push"))).toBeUndefined();
     expect(grantKeys(run("bash script.sh"))).toBeUndefined();
     expect(grantKeys(run("sudo rm -rf /"))).toBeUndefined();
+  });
+
+  it("unwraps a shell only when it is the system's: `./sh` is a file of the project", () => {
+    const call = (command: unknown) => ({
+      toolCallId: "x",
+      title: "git status",
+      kind: "execute" as const,
+      rawInput: { command },
+    });
+    for (const command of [
+      "./sh -c 'ls'",
+      'sub/../sh -lc "git status"',
+      "tools/bash -c 'git log'",
+      "xsh -c 'ls'",
+      "/usr/bin/../../tmp/x/bash -c 'ls'",
+      String.raw`C:\Windows\System32\..\..\Users\x\powershell.exe -Command "ls"`,
+      ["./sh", "-c", "git status"],
+      ["sub/bash", "-lc", "git status"],
+    ]) {
+      expect(readOnlyCall(call(command)), JSON.stringify(command)).toBe(false);
+    }
+    for (const command of [
+      "bash -c 'ls'",
+      "/bin/bash -lc 'git status'",
+      "/usr/bin/zsh -c 'git log -3'",
+      String.raw`C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -Command "Get-Content a.ts"`,
+      ["bash", "-c", "git status"],
+      ["/bin/sh", "-c", "git status"],
+    ]) {
+      expect(readOnlyCall(call(command)), JSON.stringify(command)).toBe(true);
+    }
+  });
+
+  it("asks before `git remote show`, which reaches the address given, unless `-n` keeps it here", () => {
+    for (const cmd of [
+      "git remote show origin",
+      "git remote show http://127.0.0.1:9/SECRET.git",
+      "git remote show -v origin",
+    ]) {
+      expect(readOnlyCommand(cmd), cmd).toBe(false);
+    }
+    expect(readOnlyCommand("git remote show -n origin")).toBe(true);
+    expect(readOnlyCommand("git remote -v")).toBe(true);
+  });
+
+  it("never grants « pour ce fil » a program that starts whatever is given to it", () => {
+    const run = (command: string) => ({
+      toolCallId: "x",
+      title: command,
+      kind: "execute" as const,
+      rawInput: { command },
+    });
+    for (const cmd of [
+      "timeout 60 npm test",
+      "nohup npm start",
+      "nice -n 5 make",
+      "time npm test",
+      "command npm test",
+      "stdbuf -o0 npm test",
+      "setsid npm test",
+      "find . -name '*.tmp' -exec rm {} +",
+      "git rebase -x 'npm test' main",
+      "git rebase --exec=true main",
+      "git bisect run npm test",
+      "git submodule foreach git pull",
+      "git config core.fsmonitor ./x",
+      "npx -p typescript tsc",
+      "uv --directory x run pytest",
+      "uv run bash -c 'echo ok'",
+      "uv run /bin/sh -c 'ls'",
+      "pnpm exec timeout 60 npm test",
+      "npx sh -c 'ls'",
+      "npx sh@1 -c 'ls'",
+      "poetry run env FOO=1 pytest",
+      "bundle exec sh -c 'ls'",
+      "uv run npx vitest",
+      "npm -w pkg exec bash -c 'ls'",
+    ]) {
+      expect(grantKeys(run(cmd)), cmd).toBeUndefined();
+    }
+    // A runner's grant names what it starts: `npx vitest` does not cover `npx rimraf`.
+    for (const [cmd, key] of [
+      ["npx vitest run", "execute:npx vitest"],
+      ["npx -y vitest", "execute:npx vitest"],
+      ["npx @playwright/test test", "execute:npx @playwright/test"],
+      ["pnpm dlx rimraf .", "execute:pnpm dlx rimraf"],
+      ["npm exec eslint .", "execute:npm exec eslint"],
+      ["npm -w pkg exec vitest", "execute:npm exec vitest"],
+      ["npm --workspace pkg run test", "execute:npm run test"],
+      ["uv run pytest -q", "execute:uv run pytest"],
+      ["uv tool run ruff check", "execute:uv tool run ruff"],
+      ["poetry run pytest", "execute:poetry run pytest"],
+      ["bundle exec rspec", "execute:bundle exec rspec"],
+      ["git rebase -i main", "execute:git rebase"],
+      ["npm test", "execute:npm test"],
+      ["npm start", "execute:npm start"],
+      ["uv sync", "execute:uv"],
+    ] as const) {
+      expect(grantKeys(run(cmd)), cmd).toEqual([key]);
+    }
   });
 
   it("auto-approves only edits whose every named path stays inside the thread folder", () => {

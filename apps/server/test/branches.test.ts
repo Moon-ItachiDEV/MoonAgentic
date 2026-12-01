@@ -97,6 +97,19 @@ describe("the moon/* branches of a project", { timeout: 40_000 }, () => {
     ]);
   });
 
+  it("lists the moonagentic/* branches threads get in a repository with a branch moon", async () => {
+    const root = tempDir();
+    const repo = newRepo(path.join(root, "repo"));
+    git(repo, "branch", "moon");
+    branchWith(repo, "moonagentic/fait-aaaaaa", "a.txt");
+    git(repo, "merge", "-q", "--no-ff", "-m", "merge a", "moonagentic/fait-aaaaaa");
+    const { branches } = await projectBranches(repo, []);
+    expect(branches.map((b) => [b.name, b.state])).toEqual([["moonagentic/fait-aaaaaa", "merged"]]);
+    const { deleted } = await deleteMergedBranches(repo, [], ["moonagentic/fait-aaaaaa"]);
+    expect(deleted).toEqual(["moonagentic/fait-aaaaaa"]);
+    expect(branchList(repo)).toEqual(["main", "moon"]);
+  });
+
   it("deletes only the branches still merged and unused when it looks again", async () => {
     const root = tempDir();
     const repo = newRepo(path.join(root, "repo"));

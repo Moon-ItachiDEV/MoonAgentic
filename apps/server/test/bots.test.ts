@@ -112,10 +112,28 @@ function fakeHermes(root: string) {
     mkdirSync(path.dirname(jobsFile(profile)), { recursive: true });
     writeFileSync(jobsFile(profile), JSON.stringify({ jobs: list }));
   };
-  const flag = (args: string[], name: string) => {
-    const at = args.indexOf(name);
-    return at >= 0 ? args[at + 1] : undefined;
+  /**
+   * A command's arguments as Hermes's argparse reads them past its two words: `--name value`
+   * or `--name=value`, the rest values, and after `--` values only.
+   */
+  const read = (args: string[]) => {
+    const options = new Map<string, string>();
+    const values: string[] = [];
+    for (let at = 2; at < args.length; at++) {
+      const arg = args[at]!;
+      if (arg === "--") {
+        values.push(...args.slice(at + 1));
+        break;
+      }
+      const joined = /^(--[\w-]+)=([\s\S]*)$/.exec(arg);
+      if (joined) options.set(joined[1]!, joined[2]!);
+      else if (arg.startsWith("-")) options.set(arg, args[++at] ?? "");
+      else values.push(arg);
+    }
+    return { options, values };
   };
+  const flag = (args: string[], name: string) => read(args).options.get(name);
+  const value = (args: string[], at = 0) => read(args).values[at];
   const ok = (out = ""): HermesRun => ({ code: 0, out, err: "" });
   /** A schedule as Hermes keeps it: an interval in minutes, whatever unit it was asked in. */
   const kept = (asked: string) => {
@@ -160,9 +178,9 @@ function fakeHermes(root: string) {
         {
           id,
           name: flag(args, "--name"),
-          prompt: args[3],
-          schedule: kept(args[2]!),
-          schedule_display: kept(args[2]!).display,
+          prompt: value(args, 1),
+          schedule: kept(value(args)!),
+          schedule_display: kept(value(args)!).display,
           enabled: true,
           state: "scheduled",
           next_run_at: "2026-12-01T07:00:00+01:00",
@@ -174,7 +192,7 @@ function fakeHermes(root: string) {
       writeAll(
         profile,
         readAll(profile).map((j) =>
-          j.id === args[2]
+          j.id === value(args)
             ? {
                 ...j,
                 enabled: args[1] === "resume",
@@ -189,7 +207,7 @@ function fakeHermes(root: string) {
       writeAll(
         profile,
         readAll(profile).map((j) =>
-          j.id === args[2]
+          j.id === value(args)
             ? {
                 ...j,
                 ...(flag(args, "--name") ? { name: flag(args, "--name") } : {}),
@@ -209,7 +227,7 @@ function fakeHermes(root: string) {
     if (args[0] === "cron" && args[1] === "remove") {
       writeAll(
         profile,
-        readAll(profile).filter((j) => j.id !== args[2]),
+        readAll(profile).filter((j) => j.id !== value(args)),
       );
       return ok();
     }
@@ -225,7 +243,13 @@ function fakeHost(root: string, options: { ready?: boolean } = {}) {
   const settings = new Map<string, unknown>();
   const threads = new Map<string, Thread>();
   const items = new Map<string, Item[]>();
-  const sent: { threadId: string; text: string; fromBot: string; context: string }[] = [];
+  const sent: {
+    threadId: string;
+    text: string;
+    fromBot: string;
+    context: string;
+    mission?: string;
+  }[] = [];
   const broadcasts: ServerMessage[] = [];
   const news: { threadId: string; summary: string }[] = [];
   const replies = new Map<string, string>();
@@ -289,7 +313,8 @@ function fakeHost(root: string, options: { ready?: boolean } = {}) {
       else list.push(item);
       items.set(id, list);
     },
-    deliver: (threadId, text, fromBot, context) => sent.push({ threadId, text, fromBot, context }),
+    deliver: (threadId, text, fromBot, context, mission) =>
+      sent.push({ threadId, text, fromBot, context, ...(mission ? { mission } : {}) }),
     lastReply: (id) => replies.get(id) ?? "",
     news: (threadId, summary) => news.push({ threadId, summary }),
   };
@@ -729,6 +754,65 @@ describe("making bots", () => {
     expect(hermes.calls).toEqual([]);
   });
 
+  it("gives two bots made while Hermes answers a profile each", async () => {
+    const { bots, hermes } = botsWith();
+    // A profile « nova » MoonAgentic did not make.
+    hermes.profiles.add("nova");
+    const { run } = hermes;
+    const said: string[] = [];
+    let answer = () => {};
+    const answered = new Promise<void>((resolve) => (answer = resolve));
+    let make = () => {};
+    const made = new Promise<void>((resolve) => (make = resolve));
+    hermes.run = async (args) => {
+      const line = args.join(" ");
+      said.push(line);
+      // Hermes takes its time to say « nova » is taken, and to make the second bot's profile.
+      if (line === "profile show nova") await answered;
+      if (line.startsWith("profile create nova-2") && said.filter((l) => l === line).length === 1) {
+        await made;
+      }
+      return run(args);
+    };
+    const first = bots.create({ name: "Nova" });
+    const second = bots.create({ name: "Nova" });
+    expect(bots.get(second.id)).toMatchObject({ name: "Nova 2", profile: "nova-2" });
+    await expect.poll(() => said.some((l) => l.startsWith("profile create nova-2"))).toBe(true);
+    // Hermes answers the first bot while the second one's profile is not there yet.
+    answer();
+    const shows = () => said.filter((l) => l.startsWith("profile show ")).length;
+    // « nova », the second bot's two looks, then the first bot's look at its next name and
+    // at the profile it took.
+    await expect.poll(shows).toBeGreaterThanOrEqual(5);
+    make();
+    await bots.ready(first.threadId);
+    await bots.ready(second.threadId);
+    const a = bots.get(first.id)!;
+    const b = bots.get(second.id)!;
+    expect([a.setup, b.setup]).toEqual([undefined, undefined]);
+    expect(b.profile).toBe("nova-2");
+    expect(a.profile).not.toBe("nova");
+    expect(a.profile).not.toBe(b.profile);
+    expect(bots.folder(a)).not.toBe(bots.folder(b));
+  });
+
+  it("starts a bot made again after its namesake was deleted with an empty library", async () => {
+    const { bots } = botsWith();
+    const old = await madeBot(bots, "Compta");
+    const folder = bots.folder(old);
+    writeFileSync(path.join(folder, "comptes-2026.md"), "privé");
+    const sent = bots.incoming(old.id, "releve-bancaire.pdf");
+    writeFileSync(sent.temp, "%PDF");
+    sent.finish();
+    expect(bots.files(old.id).files).toHaveLength(2);
+    await bots.remove(old.id);
+    const again = await madeBot(bots, "Compta");
+    expect(again.profile).toBe("compta-2");
+    expect(bots.files(again.id).files).toEqual([]);
+    // What the deleted bot kept stays where it was, for the user.
+    expect(readFileSync(path.join(folder, "comptes-2026.md"), "utf8")).toBe("privé");
+  });
+
   it("deletes with it the profile of a bot deleted while it was being made", async () => {
     const { bots, hermes, threads } = botsWith();
     // Hermes takes its time to make the profile.
@@ -933,6 +1017,38 @@ describe("routines", () => {
     await expect(bots.updateRoutine(bot.id, made.id, { active: true })).rejects.toThrow(
       /n'existe plus/,
     );
+  });
+
+  it("gives Hermes what a bot or the app writes as a value, never as one of its options", async () => {
+    const { bots, hermes } = botsWith();
+    const bot = await madeBot(bots);
+    // What the bot's own model writes in its tool calls, and a routine's id as the app's
+    // messages carry it: any text.
+    const outside = ["-h", "--deliver=discord", "--script=/tmp/x.py", "--no-agent", "--all"];
+    hermes.calls.length = 0;
+    const made = await bots.createRoutine(bot.id, {
+      name: "-h",
+      schedule: "0 7 * * *",
+      instruction: "--deliver=discord",
+    });
+    expect(made).toMatchObject({ name: "-h", instruction: "--deliver=discord" });
+    const edited = await bots.updateRoutine(bot.id, made.id, {
+      name: "--no-agent",
+      instruction: "--script=/tmp/x.py",
+    });
+    expect(edited).toMatchObject({ name: "--no-agent", instruction: "--script=/tmp/x.py" });
+    await bots.updateRoutine(bot.id, made.id, { active: false });
+    await bots.runRoutine(bot.id, "-h");
+    await bots.deleteRoutine(bot.id, "--all");
+    const cron = hermes.calls.filter((call) => call.includes("cron"));
+    expect(cron).toHaveLength(5);
+    // Hermes's argparse reads an argument as one of its options unless it comes after `--`;
+    // joined to its option by `=`, a value is not an argument of its own.
+    for (const call of cron) {
+      const end = call.indexOf("--");
+      const before = end >= 0 ? call.slice(0, end) : call;
+      for (const text of outside) expect(before, call.join(" ")).not.toContain(text);
+    }
   });
 
   it("brings what a routine wrote to the conversation, once, and nothing when it chose silence", async () => {
@@ -1162,6 +1278,7 @@ describe("bots talking to each other", () => {
         text: "Surveille…",
         from: "bot",
         fromBot: MAIN_BOT,
+        mission: sent.at(-1)!.mission,
         at: 1,
       } as Item,
       { id: "a1", kind: "agent", text: "Trois liens.", at: 2 } as Item,
@@ -1183,6 +1300,130 @@ describe("bots talking to each other", () => {
     items.get(nova.threadId)!.push({ id: "u2", kind: "user", text: "Merci", at: 3 } as Item);
     bots.turnEnded(nova.threadId, false);
     expect(bots.get(nova.id)?.sent).toBeUndefined();
+  });
+
+  it("sends an answer back once: the bot that gave the mission answers it to no one", async () => {
+    const { bots, items, sent, replies } = botsWith();
+    const [hermes] = bots.ensure();
+    const nova = await madeBot(bots);
+    await bots.tool(hermes!.threadId, "send_to_bot", { bot: "Nova", message: "Fais la veille." });
+    items.get(nova.threadId)!.push(
+      {
+        id: "u1",
+        kind: "user",
+        text: "Fais la veille.",
+        from: "bot",
+        fromBot: MAIN_BOT,
+        mission: sent.at(-1)!.mission,
+        at: 1,
+      } as Item,
+      { id: "a1", kind: "agent", text: "Trois liens.", at: 2 } as Item,
+    );
+    replies.set(nova.threadId, "Trois liens.");
+    bots.turnEnded(nova.threadId, false);
+    expect(sent.at(-1)).toMatchObject({ threadId: hermes!.threadId, fromBot: nova.id });
+    const before = sent.length;
+    // Hermes's turn on that answer: what he says of it is for the user. Sent to Nova, it
+    // would be answered back, and the two would talk for ever.
+    items.get(hermes!.threadId)!.push(
+      {
+        id: "u2",
+        kind: "user",
+        text: "Trois liens.",
+        from: "bot",
+        fromBot: nova.id,
+        at: 3,
+      } as Item,
+      { id: "a2", kind: "agent", text: "Merci Nova, je transmets.", at: 4 } as Item,
+    );
+    replies.set(hermes!.threadId, "Merci Nova, je transmets.");
+    bots.turnEnded(hermes!.threadId, false);
+    expect(sent.length).toBe(before);
+    expect(items.get(hermes!.threadId)?.find((i) => i.id === "a2")).not.toHaveProperty("sentTo");
+  });
+
+  it("says after a restart that a mission the stop cut short failed, and keeps those in line", async () => {
+    const { host, bots, items, threads } = botsWith();
+    const [hermes] = bots.ensure();
+    const nova = await madeBot(bots);
+    const veille = await madeBot(bots, "Veille");
+    await bots.tool(hermes!.threadId, "send_to_bot", { bot: "Nova", message: "Range." });
+    await bots.tool(hermes!.threadId, "send_to_bot", { bot: "Nova", message: "Trie." });
+    await bots.tool(hermes!.threadId, "send_to_bot", { bot: "Veille", message: "Lis." });
+    // The server stopped during Nova's first mission, the second one still in its line;
+    // Veille's turn was cut short too.
+    const t = threads.get(nova.threadId)!;
+    threads.set(nova.threadId, {
+      ...t,
+      status: "error",
+      queue: [{ id: "q", text: "Trie.", from: "bot", fromBot: hermes!.id, at: 2 }],
+    });
+    const cards = () =>
+      items
+        .get(hermes!.threadId)!
+        .flatMap((i) => (i.kind === "delegated" ? [[i.mission, i.state]] : []));
+    expect(cards()).toEqual([
+      ["Range.", "running"],
+      ["Trie.", "running"],
+      ["Lis.", "running"],
+    ]);
+    const again = new Bots(host, { pollMs: 0 });
+    cleanups.push(() => again.close());
+    again.recover();
+    expect(cards()).toEqual([
+      ["Range.", "failed"],
+      ["Trie.", "running"],
+      ["Lis.", "failed"],
+    ]);
+    expect(veille.id).not.toBe(nova.id);
+  });
+
+  // Review of PR #281: Hermes's turn on Nova's answer closed the mission Nova had given him
+  // meanwhile, still waiting, and sent his « Merci » back as its result.
+  it("closes only the mission the turn answers, never one given meanwhile", async () => {
+    const { bots, items, sent, replies } = botsWith();
+    const [hermes] = bots.ensure();
+    const nova = await madeBot(bots);
+    await bots.tool(hermes!.threadId, "send_to_bot", { bot: "Nova", message: "Fais la veille." });
+    // Nova's answer reaches Hermes; while he reads it, Nova gives him a mission of her own.
+    items.get(hermes!.threadId)!.push({
+      id: "u1",
+      kind: "user",
+      text: "Trois liens.",
+      from: "bot",
+      fromBot: nova.id,
+      at: 1,
+    } as Item);
+    await bots.tool(nova.threadId, "send_to_bot", { bot: "Hermes", message: "Relis ma note." });
+    const given = items.get(nova.threadId)!.findLast((i) => i.kind === "delegated")!;
+    expect(sent.at(-1)).toMatchObject({ threadId: hermes!.threadId, mission: given.id });
+    const before = sent.length;
+    items.get(hermes!.threadId)!.push({ id: "a1", kind: "agent", text: "Merci.", at: 2 } as Item);
+    replies.set(hermes!.threadId, "Merci.");
+    bots.turnEnded(hermes!.threadId, false);
+    expect(items.get(nova.threadId)!.find((i) => i.id === given.id)).toMatchObject({
+      state: "running",
+    });
+    expect(sent.length).toBe(before);
+    // His turn on that mission, once it starts, closes it.
+    items.get(hermes!.threadId)!.push(
+      {
+        id: "u2",
+        kind: "user",
+        text: "Relis ma note.",
+        from: "bot",
+        fromBot: nova.id,
+        mission: given.id,
+        at: 3,
+      } as Item,
+      { id: "a2", kind: "agent", text: "Relue : deux fautes.", at: 4 } as Item,
+    );
+    replies.set(hermes!.threadId, "Relue : deux fautes.");
+    bots.turnEnded(hermes!.threadId, false);
+    expect(items.get(nova.threadId)!.find((i) => i.id === given.id)).toMatchObject({
+      state: "done",
+    });
+    expect(sent.at(-1)).toMatchObject({ threadId: nova.threadId, text: "Relue : deux fautes." });
   });
 
   it("stops bots that keep talking without the user", async () => {
@@ -1269,10 +1510,9 @@ describe("what a bot keeps for the user", () => {
  * The app itself, with a `hermes` command that is the demo agent: what `hermes -p <bot> acp`
  * starts answers as an agent would, and calls MoonAgentic's tools when asked (`/outil`).
  */
-async function botsApp() {
-  const root = tempDir();
+async function botsApp(root = tempDir()) {
   const bin = path.join(root, "bin");
-  mkdirSync(bin);
+  mkdirSync(bin, { recursive: true });
   const demo = fileURLToPath(new URL("../src/demo-agent.ts", import.meta.url));
   if (process.platform === "win32") {
     writeFileSync(path.join(bin, "hermes.cmd"), `@"${process.execPath}" "${demo}" %*\r\n`);
@@ -1324,6 +1564,39 @@ const said = (store: Store, threadId: string) =>
     .join("\n");
 
 describe("bots in the app", () => {
+  it("says, once the server started again, that a mission it stopped failed", async () => {
+    const app = await botsApp();
+    await app.hub.handle(app.client, { type: "bots.open", requestId: "r1" });
+    const [hermes] = app.hub.bots.list();
+    await app.hub.handle(app.client, {
+      type: "bot.create",
+      requestId: "r2",
+      name: "Nova",
+      shape: "etoile4",
+      color: "bleu",
+    });
+    const nova = app.hub.bots.list().find((b) => b.name === "Nova")!;
+    await app.hub.bots.ready(nova.threadId);
+    // Hermes gave Nova a mission; the server stops while Nova works on it.
+    app.store.putItem(hermes!.threadId, {
+      id: "delegated:1",
+      kind: "delegated",
+      botId: nova.id,
+      mission: "Range mes dossiers",
+      state: "running",
+      at: 1,
+    });
+    await app.asyncCleanup();
+    const again = await botsApp(app.root);
+    try {
+      expect(
+        again.store.listItems(hermes!.threadId).find((i) => i.id === "delegated:1"),
+      ).toMatchObject({ state: "failed" });
+    } finally {
+      await again.asyncCleanup();
+    }
+  });
+
   it("opens Hermes's conversation, keeps bots out of the threads, and makes a bot", async () => {
     const app = await botsApp();
     try {

@@ -16,6 +16,8 @@ interface Option {
   label: string;
   description: string;
   preview: string;
+  /** What is sent back when it is picked, as the agent wrote it: a form's `const`. */
+  value?: string;
 }
 
 /** A question with what its options say about themselves, kept only when one says something. */
@@ -66,7 +68,8 @@ export function toolQuestions(rawInput: unknown): ToolQuestion[] | undefined {
 /** A form's questions, and the field each one's answer goes back in. */
 export interface FormQuestions {
   questions: ToolQuestion[];
-  fields: { key: string; multi: boolean; custom?: string }[];
+  /** `values`: each option shown, by its words, to the `const` the agent gave it. */
+  fields: { key: string; multi: boolean; custom?: string; values: Record<string, string> }[];
 }
 
 const PREVIEW_META = "_claude/askUserQuestionOption";
@@ -93,10 +96,12 @@ export function formQuestions(message: unknown, schema: unknown): FormQuestions 
       const given = o as Record<string, unknown> | null;
       const meta = (given?._meta as Record<string, { preview?: unknown }> | null)?.[PREVIEW_META];
       return {
-        // The value sent back is the option's `const`: only options named by it can be picked.
+        // Only options named by their `const` can be picked; shown cut and trimmed, they are
+        // sent back as the agent wrote them.
         label: typeof given?.const === "string" ? text(given.const) : "",
         description: text(given?.description),
         preview: typeof meta?.preview === "string" ? meta.preview.slice(0, MAX_PREVIEW) : "",
+        ...(typeof given?.const === "string" ? { value: given.const } : {}),
       };
     });
     // A lone question is carried by the form's message; several each carry their own.
@@ -105,8 +110,16 @@ export function formQuestions(message: unknown, schema: unknown): FormQuestions 
     if (!read) return undefined;
     const custom = `${key}_custom`;
     const free = (properties as Record<string, { type?: unknown } | null>)[custom];
+    // Two options shown alike are one: the first one's value is the one sent back.
+    // Without a prototype: an option may be called « __proto__ ».
+    const values = Object.create(null) as Record<string, string>;
+    for (const o of options) {
+      if (o.value !== undefined && read.options.includes(o.label) && !(o.label in values)) {
+        values[o.label] = o.value;
+      }
+    }
     form.questions.push(read);
-    form.fields.push({ key, multi, ...(free?.type === "string" ? { custom } : {}) });
+    form.fields.push({ key, multi, values, ...(free?.type === "string" ? { custom } : {}) });
   }
   return form.questions.length ? form : undefined;
 }
@@ -119,7 +132,9 @@ export function formContent(
   const content: Record<string, string | string[]> = {};
   form.fields.forEach((field, i) => {
     const allowed = new Set(form.questions[i]?.options);
-    const picks = (answers[i]?.picks ?? []).filter((p) => allowed.has(p));
+    const picks = (answers[i]?.picks ?? [])
+      .filter((p) => allowed.has(p))
+      .map((p) => (Object.hasOwn(field.values, p) ? field.values[p]! : p));
     const own = answers[i]?.text?.trim() ?? "";
     if (field.multi) {
       if (picks.length) content[field.key] = picks;

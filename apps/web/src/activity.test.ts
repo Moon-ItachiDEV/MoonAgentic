@@ -159,6 +159,24 @@ describe("activityLabel", () => {
   });
 });
 
+describe("activityLabel, shortened", () => {
+  it("never ends on half of an emoji", () => {
+    const title = `${"a".repeat(58)}😀 suite du titre`;
+    const label = activityLabel({
+      id: "i",
+      kind: "permission",
+      title,
+      options: [],
+      outcome: null,
+      at: 0,
+    } as unknown as Item);
+    expect(
+      /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(label),
+    ).toBe(false);
+    expect(label.endsWith("…")).toBe(true);
+  });
+});
+
 describe("activityGlyph", () => {
   it("draws what the agent really does", () => {
     expect(activityGlyph(undefined)).toBe("demarre");

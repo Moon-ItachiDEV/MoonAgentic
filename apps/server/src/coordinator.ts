@@ -228,6 +228,11 @@ export interface CoordinatorHost extends Pick<
   outsideProjects(projectId: string): boolean;
   /** Whether a turn is running on the thread. */
   running(threadId: string): boolean;
+  /**
+   * Removes the thread when its coordinator opened it and its brief never went; true when
+   * removed. Throws when the storage refuses to remove such a thread.
+   */
+  dropHalfOpened(threadId: string): boolean;
   /** The turn running on the thread, to tell it from the next one. */
   turnOf(threadId: string): string | undefined;
   /**
@@ -305,6 +310,8 @@ export class Coordinators {
   private readonly bootstraps = new Map<string, BridgeScope>();
   /** Threads each coordinator opened while answering the current message. */
   private readonly openedThisTurn = new Map<string, number>();
+  /** The `start_team` under way for a coordinator's subject (`<coordinator>\n<task_key>`). */
+  private readonly startingTeams = new Map<string, Promise<unknown>>();
   /** Where this server answers a bridge, once it listens. */
   url: string | undefined;
   /** What the threads coordinators opened have done, until their coordinator hears it. */
@@ -373,8 +380,14 @@ export class Coordinators {
       createdAt: now,
       updatedAt: now,
     };
-    this.store.addThread(thread);
+    // The threads of a coordinator whose conversation was deleted are this one's, at once.
+    const adopted = this.store.transaction(() => {
+      this.store.addThread(thread);
+      return this.store.adoptOpened(thread.id);
+    });
     this.host.broadcast({ type: "thread", thread });
+    for (const t of adopted) this.host.broadcast({ type: "thread", thread: t });
+    if (adopted.some((t) => t.held)) this.drainLine(thread.id);
     return thread.id;
   }
 
@@ -382,9 +395,17 @@ export class Coordinators {
   coordinatorContext(threadId: string): string | undefined {
     const thread = this.store.getThread(threadId);
     if (thread?.kind !== "coordinator") return undefined;
+    return coordinatorPrompt(this.store.getProject(thread.projectId)?.name ?? "");
+  }
+
+  /**
+   * A message of the user reached the coordinator: the threads it may open and the times it
+   * may be woken count again from it. Told once the message is sent, never for one refused.
+   */
+  userReached(threadId: string): void {
+    if (this.store.getThread(threadId)?.kind !== "coordinator") return;
     this.openedThisTurn.delete(threadId);
     this.news.userWrote(threadId);
-    return coordinatorPrompt(this.store.getProject(thread.projectId)?.name ?? "");
   }
 
   /**
@@ -424,6 +445,82 @@ export class Coordinators {
   private stillCoordinator(id: string): void {
     if (this.store.getThread(id)?.kind !== "coordinator")
       throw new Error("Cette conversation du coordinateur a été archivée.");
+  }
+
+  /**
+   * `start_team` for a subject no team of the coordinator has: its team, asked how it runs
+   * when it would run in full access. Asked again after each wait: the turn, the subject still
+   * free, and the threads the coordinator may still open for this message.
+   */
+  private async startTeamFor(
+    coordinator: Thread,
+    projectId: string,
+    taskKey: string,
+    task: string,
+    turn: { known: () => Thread | undefined; stillInTurn: () => void; signal?: AbortSignal },
+  ): Promise<Record<string, unknown>> {
+    const { known, stillInTurn, signal } = turn;
+    const limit = () => {
+      const opened = this.openedThisTurn.get(coordinator.id) ?? 0;
+      if (opened >= MAX_OPENED_PER_TURN)
+        throw new Error(
+          `Tu as déjà ouvert ${opened} fils pour ce message : demande à l'utilisateur avant d'en ouvrir d'autres.`,
+        );
+      return opened;
+    };
+    const saved = this.coordinatorSettings().team;
+    // Never set up by hand: the first preset, on the agents at hand, rather than failing.
+    const setup = saved ?? (await this.presetTeam(projectId, coordinator.permissionMode));
+    stillInTurn();
+    if (!setup)
+      throw new Error(
+        "Aucun agent n'est prêt pour former une équipe. Dis-le tout de suite à l'utilisateur, en une phrase, sans réessayer.",
+      );
+    limit();
+    // A supervised coordinator never escalates silently to full access: when the saved team
+    // runs in full access, ask the user once (full, supervised, or cancel). Once the
+    // coordinator itself is in full access, it launches autonomously 24/7.
+    let permissionMode: PermissionMode = setup.permissionMode;
+    if (coordinator.permissionMode !== "full" && setup.permissionMode === "full") {
+      const chosen = await this.host.confirmTeamPermission(coordinator.id, task, signal);
+      if (!chosen) {
+        throw new Error("L'utilisateur a refusé de lancer l'équipe en accès complet.");
+      }
+      permissionMode = chosen;
+      stillInTurn();
+    } else if (coordinator.permissionMode === "supervised" && setup.permissionMode === "edits") {
+      permissionMode = "supervised";
+    }
+    // Nothing is awaited from here: what is read now is what the team starts on.
+    const already = known();
+    if (already) return { already_open: true, opened: this.threadForCoordinator(already) };
+    const opened = limit();
+    const id = this.host.startTeam({
+      ...setup,
+      permissionMode,
+      projectId,
+      task: withOrigin(task, this.askedSince(coordinator.id)),
+      openedBy: coordinator.id,
+      taskKey,
+    });
+    this.openedThisTurn.set(coordinator.id, opened + 1);
+    this.host.putItem(coordinator.id, {
+      id: `opened:${id}`,
+      kind: "opened",
+      threadId: id,
+      title: this.host.requireThread(id).title,
+      at: Date.now(),
+    });
+    return {
+      opened: this.threadForCoordinator(this.host.requireThread(id)),
+      ...(saved
+        ? {}
+        : {
+            team: `Équipe par défaut (« ${
+              teamPresets(this.savedPresets(), this.host.catalog.list())[0]?.label ?? ""
+            } ») : l'utilisateur n'en a pas encore lancé lui-même. Dis-le-lui en une phrase ; il pourra en choisir une autre avec /equipe, ou régler ses équipes dans les Réglages.`,
+          }),
+    };
   }
 
   /** The first preset's team on the agents at hand, their models asked for if need be. */
@@ -1150,9 +1247,15 @@ export class Coordinators {
             "« verifies » doit être l'id d'un fil de ce projet (list_threads) : celui dont les constats sont vérifiés.",
           );
         // A retry, or the same subject asked twice: the thread already open, not a second one.
-        const known = mine().find(
-          (t) => t.openedBy === coordinator.id && t.taskKey === taskKey && !t.archived,
-        );
+        // One whose brief never went (refused as it was opened) goes first: the retry opens it
+        // whole rather than answer « already open » for a thread that has nothing to do.
+        const openOn = (coordinatorId: string) => {
+          const found = mine().find(
+            (t) => t.openedBy === coordinatorId && t.taskKey === taskKey && !t.archived,
+          );
+          return found && this.host.dropHalfOpened(found.id) ? undefined : found;
+        };
+        const known = openOn(coordinator.id);
         if (known) return this.alreadyOpenResult(known, askedEffort);
         // A request about a pull request that one of the project's threads carries (check it,
         // review it, fix its CI) goes to that thread, which knows it, not to a second one.
@@ -1223,9 +1326,7 @@ export class Coordinators {
           }
           this.stillCoordinator(activeCoordinator.id);
           activeCoordinator = this.store.getThread(activeCoordinator.id)!;
-          const knownAfterProbe = mine().find(
-            (t) => t.openedBy === activeCoordinator.id && t.taskKey === taskKey && !t.archived,
-          );
+          const knownAfterProbe = openOn(activeCoordinator.id);
           if (knownAfterProbe) return this.alreadyOpenResult(knownAfterProbe, askedEffort);
         }
         // An effort asked for is the agent's level of that name, or no thread at all.
@@ -1312,9 +1413,7 @@ export class Coordinators {
           }
           this.stillCoordinator(activeCoordinator.id);
           activeCoordinator = this.store.getThread(activeCoordinator.id)!;
-          const knownNow = mine().find(
-            (t) => t.openedBy === activeCoordinator.id && t.taskKey === taskKey && !t.archived,
-          );
+          const knownNow = openOn(activeCoordinator.id);
           if (knownNow) return this.alreadyOpenResult(knownNow, askedEffort);
           const on = this.host.threadOnPullRequest(scope.projectId, pullRequest.branch!);
           const own = on && mine().find((t) => t.id === on.id);
@@ -1389,66 +1488,26 @@ export class Coordinators {
       case "start_team": {
         const taskKey = need("task_key", 80).toLowerCase();
         const task = need("task", 20_000);
-        const known = mine().find(
-          (t) => t.openedBy === coordinator.id && t.taskKey === taskKey && !t.archived,
-        );
-        if (known) return { already_open: true, opened: this.threadForCoordinator(known) };
-        const saved = this.coordinatorSettings().team;
-        // Never set up by hand: the first preset, on the agents at hand, rather than failing.
-        const setup = saved ?? (await this.presetTeam(scope.projectId, coordinator.permissionMode));
-        stillInTurn();
-        if (!setup)
-          throw new Error(
-            "Aucun agent n'est prêt pour former une équipe. Dis-le tout de suite à l'utilisateur, en une phrase, sans réessayer.",
-          );
-        const opened = this.openedThisTurn.get(coordinator.id) ?? 0;
-        if (opened >= MAX_OPENED_PER_TURN)
-          throw new Error(
-            `Tu as déjà ouvert ${opened} fils pour ce message : demande à l'utilisateur avant d'en ouvrir d'autres.`,
-          );
-        // A supervised coordinator never escalates silently to full access: when the saved team
-        // runs in full access, ask the user once (full, supervised, or cancel). Once the
-        // coordinator itself is in full access, it launches autonomously 24/7.
-        let permissionMode: PermissionMode = setup.permissionMode;
-        if (coordinator.permissionMode !== "full" && setup.permissionMode === "full") {
-          const chosen = await this.host.confirmTeamPermission(coordinator.id, task, signal);
-          if (!chosen) {
-            throw new Error("L'utilisateur a refusé de lancer l'équipe en accès complet.");
-          }
-          permissionMode = chosen;
-          stillInTurn();
-        } else if (
-          coordinator.permissionMode === "supervised" &&
-          setup.permissionMode === "edits"
-        ) {
-          permissionMode = "supervised";
+        const known = () =>
+          mine().find((t) => t.openedBy === coordinator.id && t.taskKey === taskKey && !t.archived);
+        // One call at a time for a subject: a second one sent with it (an agent calls its tools
+        // in parallel, or retries one it believes lost) waits for it, and gets its team.
+        const slot = `${coordinator.id}\n${taskKey}`;
+        for (let first = this.startingTeams.get(slot); first; first = this.startingTeams.get(slot))
+          await first.catch(() => undefined);
+        const already = known();
+        if (already) return { already_open: true, opened: this.threadForCoordinator(already) };
+        const starting = this.startTeamFor(coordinator, scope.projectId, taskKey, task, {
+          known,
+          stillInTurn,
+          signal,
+        });
+        this.startingTeams.set(slot, starting);
+        try {
+          return await starting;
+        } finally {
+          if (this.startingTeams.get(slot) === starting) this.startingTeams.delete(slot);
         }
-        const id = this.host.startTeam({
-          ...setup,
-          permissionMode,
-          projectId: scope.projectId,
-          task: withOrigin(task, this.askedSince(coordinator.id)),
-          openedBy: coordinator.id,
-          taskKey,
-        });
-        this.openedThisTurn.set(coordinator.id, opened + 1);
-        this.host.putItem(coordinator.id, {
-          id: `opened:${id}`,
-          kind: "opened",
-          threadId: id,
-          title: this.host.requireThread(id).title,
-          at: Date.now(),
-        });
-        return {
-          opened: this.threadForCoordinator(this.host.requireThread(id)),
-          ...(saved
-            ? {}
-            : {
-                team: `Équipe par défaut (« ${
-                  teamPresets(this.savedPresets(), this.host.catalog.list())[0]?.label ?? ""
-                } ») : l'utilisateur n'en a pas encore lancé lui-même. Dis-le-lui en une phrase ; il pourra en choisir une autre avec /equipe, ou régler ses équipes dans les Réglages.`,
-              }),
-        };
       }
       case "message_thread": {
         const thread = one();

@@ -10,9 +10,11 @@ import { constants as zlibConstants, createBrotliCompress, createGzip } from "no
 import {
   ARTIFACT_LIBRARY_HOSTS,
   ClientMessage,
+  MAX_FRAME_BYTES,
   MAX_IMAGE_BYTES,
   type RemoteAccess,
   type ServerMessage,
+  tooLongText,
 } from "@moonagentic/protocol";
 import { type WebSocket, WebSocketServer } from "ws";
 import { AttachmentRefused } from "./attachments.ts";
@@ -24,6 +26,7 @@ import { Devices } from "./devices.ts";
 import type { DiagnosticsMonitor } from "./diagnostics.ts";
 import { type Client, CoordinatorRefused, HermesRefused, type Hub } from "./hub.ts";
 import { findRemoteAccess } from "./remote.ts";
+import { RequestMemory } from "./requests.ts";
 import { storageTrouble } from "./store.ts";
 
 /** How often each connection is pinged. */
@@ -584,8 +587,7 @@ function tooLong(
     if (issue.code !== "too_big" || issue.origin !== "string" || issue.path.at(-1) !== "text") {
       continue;
     }
-    const most = Number(issue.maximum).toLocaleString("fr-FR").replace(/\s/g, " ");
-    return `Message trop long : ${most} caractères au plus.`;
+    return tooLongText(Number(issue.maximum));
   }
   return undefined;
 }
@@ -689,6 +691,13 @@ export function createHttpServer(options: {
     wsTickets.delete(given);
     return found.expiresAt > Date.now() ? found.who : undefined;
   };
+  /** The requests of each device and their answers, for a page that asks again. */
+  const requests = new RequestMemory(
+    undefined,
+    undefined,
+    undefined,
+    (projectId) => hub.lockedProject?.(projectId) ?? false,
+  );
   /** Drops the tickets and closes the connections that `whose` says are no longer let in. */
   const shutOut = (whose: (who: Who) => boolean, code: number, reason: string) => {
     for (const [key, { who }] of wsTickets) if (whose(who)) wsTickets.delete(key);
@@ -698,9 +707,12 @@ export function createHttpServer(options: {
       spares.delete(socket);
       socket.close(code, reason);
     }
-    // The addresses it was given to show artifacts stop too.
+    // The addresses it was given to show artifacts stop too, and its cached request replies go.
     hub.artifactLinks.forget((deviceId) =>
       whose(deviceId ? { owner: false, deviceId } : { owner: true }),
+    );
+    requests.forgetWhere((device) =>
+      whose(device === "owner" ? { owner: true } : { owner: false, deviceId: device }),
     );
   };
   const ofDevice = (id: string) => (who: Who) => !who.owner && who.deviceId === id;
@@ -1295,9 +1307,9 @@ export function createHttpServer(options: {
       }
       if (parts.length === 2 && req.method === "GET") {
         // A locked project's images stay on this computer, like the rest of its threads.
-        const found = hub.lockedThread(parts[0]!)
-          ? undefined
-          : hub.attachments.find(parts[0]!, parts[1]!);
+        const found = hub.imagesShown(parts[0]!)
+          ? hub.attachments.find(parts[0]!, parts[1]!)
+          : undefined;
         if (!found) {
           res.writeHead(404, { "cache-control": "no-store" }).end();
           return;
@@ -1463,7 +1475,7 @@ export function createHttpServer(options: {
 
   const wss = new WebSocketServer({
     noServer: true,
-    maxPayload: 1024 * 1024,
+    maxPayload: MAX_FRAME_BYTES,
     // Large snapshots, timelines and diffs compress sharply. Which messages are compressed is
     // decided at each send (`WS_COMPRESS_FROM`), not by `threshold` here.
     perMessageDeflate: true,
@@ -1583,7 +1595,10 @@ export function createHttpServer(options: {
         count(open, 1);
         ws.once("close", () => count(open, -1));
         const client: Client = {
-          send: (message: ServerMessage) => sendOrCut(ws, JSON.stringify(message), maxBuffered),
+          send: (message: ServerMessage) => {
+            requests.answered(whose, message);
+            sendOrCut(ws, JSON.stringify(message), maxBuffered);
+          },
           // A ping is written after all that was sent before it, the compressed messages too.
           flushed: () =>
             new Promise<void>((resolve) => {
@@ -1611,20 +1626,36 @@ export function createHttpServer(options: {
         ws.on("error", () => ws.terminate());
         let ordered = Promise.resolve();
         ws.on("message", (data) => {
+          // Shut out (device revoked, token renewed), it is closing: `ws` still hands over what
+          // arrives until the other side answers the close, up to 30 s, and none of it is done.
+          if (!sockets.has(ws)) return;
           const decoded = decode(data.toString());
           if ("error" in decoded) {
             client.send(decoded.error);
             return;
           }
           const message = decoded.message;
+          const requestId = "requestId" in message ? message.requestId : undefined;
+          // Asked again by a page whose connection died before the answer: answered, not redone.
+          if (
+            requestId &&
+            !requests.take(whose, requestId, client, hub.requestProjects?.(message) ?? [])
+          ) {
+            return;
+          }
           const run = () =>
-            hub.handle(client, message).catch((error: unknown) => {
-              client.send({
-                type: "error",
-                ...("requestId" in message ? { requestId: message.requestId } : {}),
-                message: error instanceof Error ? error.message : String(error),
+            hub
+              .handle(client, message)
+              .catch((error: unknown) => {
+                client.send({
+                  type: "error",
+                  ...(requestId ? { requestId } : {}),
+                  message: error instanceof Error ? error.message : String(error),
+                });
+              })
+              .finally(() => {
+                if (requestId) requests.done(whose, requestId);
               });
-            });
           if (ORDERED_ON_SOCKET.has(message.type)) ordered = ordered.then(run);
           else void run();
         });

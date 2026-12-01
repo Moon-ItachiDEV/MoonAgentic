@@ -57,7 +57,7 @@ async function serve(
     storageFailed,
     artifactLinks: links,
     push,
-    lockedThread: (threadId: string) => threadId === "verrouille",
+    imagesShown: (threadId: string) => threadId !== "verrouille",
     connect: (client: Parameters<Hub["connect"]>[0]) => {
       connected += 1;
       return options.connect?.(client) ?? (() => undefined);
@@ -486,6 +486,49 @@ describe("the HTTP server", () => {
     expect((await call("/api/auth", { token: phone })).status).toBe(401);
   });
 
+  it("does nothing a revoked device sends while its connection closes", async () => {
+    const devices = new Devices();
+    const handled: string[] = [];
+    const { origin, ticket } = await serve({
+      devices,
+      handle: async (_client, message) => {
+        handled.push(message.type);
+      },
+    });
+    const call = (url: string, init: { method?: string; token?: string; body?: unknown } = {}) =>
+      fetch(`http://${origin}${url}`, {
+        method: init.method ?? "GET",
+        headers: {
+          ...(init.token ? { authorization: `Bearer ${init.token}` } : {}),
+          "content-type": "application/json",
+        },
+        ...(init.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
+      });
+    const { code } = (await (
+      await call("/api/pair/start", { method: "POST", token: TOKEN })
+    ).json()) as { code: string };
+    const { token: phone, device } = (await (
+      await call("/api/pair", { method: "POST", body: { code, name: "iPhone" } })
+    ).json()) as { token: string; device: { id: string } };
+    const socket = new WebSocket(`ws://${origin}/ws?ticket=${await ticket(phone)}`);
+    await new Promise((resolve) => socket.once("open", resolve));
+    socket.send(JSON.stringify({ type: "ping" }));
+    await expect.poll(() => handled).toEqual(["ping"]);
+    // A client that no longer reads, the close it is asked for included: the server waits
+    // up to 30 s for its answer, and meanwhile still gets what it sends.
+    (socket as unknown as { _socket: { pause(): void } })._socket.pause();
+    const revoked = await call("/api/devices/revoke", {
+      method: "POST",
+      token: TOKEN,
+      body: { id: device.id },
+    });
+    expect(revoked.status).toBe(200);
+    socket.send(JSON.stringify({ type: "ping" }));
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(handled).toEqual(["ping"]);
+    socket.terminate();
+  });
+
   it("takes a pairing only as JSON from its own page, and no token is not a wrong one", async () => {
     const { origin } = await serve({ rateLimit: { maxAuthFailures: 3 } });
     // What another site open in the browser could send without asking first.
@@ -779,6 +822,60 @@ describe("the HTTP server", () => {
     expect(received.map((m) => m.type)).toEqual(["pong"]);
     expect(order).toEqual(["archived:false", "send:ok"]);
     ws.terminate();
+  });
+
+  it("answers a request asked again after its connection died, without doing it twice", async () => {
+    let done!: () => void;
+    const work = new Promise<void>((resolve) => (done = resolve));
+    const handled: string[] = [];
+    const { origin, ticket } = await serve({
+      handle: async (client, message) => {
+        if (message.type !== "search") return;
+        handled.push(message.requestId);
+        if (message.query === "boom") throw new Error("Refusé");
+        if (message.requestId === "req-1") await work;
+        client.send({ type: "searched", requestId: message.requestId, hits: [] });
+      },
+    });
+    const open = async () => {
+      const ws = new WebSocket(`ws://${origin}/ws?ticket=${await ticket()}`);
+      cleanups.unshift(() => ws.terminate());
+      const received: { type: string; requestId?: string; message?: string }[] = [];
+      ws.on("message", (data) => {
+        const msg = JSON.parse(String(data)) as (typeof received)[number];
+        if (msg.requestId) received.push(msg);
+      });
+      await new Promise((resolve) => ws.once("open", resolve));
+      const ask = (requestId: string, query = "lune") =>
+        ws.send(JSON.stringify({ type: "search", requestId, query }));
+      return { ws, received, ask };
+    };
+
+    // Read, then the connection dies while the server works on it.
+    const first = await open();
+    first.ask("req-1");
+    await expect.poll(() => handled).toEqual(["req-1"]);
+    first.ws.terminate();
+    // Asked again on the next one: it waits for the answer, and the work is not done again.
+    const second = await open();
+    second.ask("req-1");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(second.received).toEqual([]);
+    done();
+    await expect
+      .poll(() => second.received)
+      .toEqual([{ type: "searched", requestId: "req-1", hits: [] }]);
+    // Done, it is answered again as it was. A failure too.
+    second.ask("req-1");
+    second.ask("req-2", "boom");
+    second.ask("req-2", "boom");
+    await expect.poll(() => second.received.length).toBe(4);
+    expect(second.received.slice(1)).toEqual([
+      { type: "searched", requestId: "req-1", hits: [] },
+      { type: "error", requestId: "req-2", message: "Refusé" },
+      { type: "error", requestId: "req-2", message: "Refusé" },
+    ]);
+    expect(handled).toEqual(["req-1", "req-2"]);
   });
 
   it("validates sendId characters and accepts sendId on setArchived, cancel, and resume", () => {

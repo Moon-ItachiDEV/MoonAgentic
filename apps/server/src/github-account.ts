@@ -977,7 +977,17 @@ export class GithubAccount {
     this.readError = undefined;
     this.login = undefined;
     this.checkedAt = 0;
-    await this.vault.clear();
+    try {
+      await this.vault.clear();
+    } catch (error) {
+      // Signed out here, but the system's vault still holds the token: the next start would
+      // sign in with it again. The user is told, never « done ».
+      this.log(`déconnecté à la demande, mais coffre non vidé : ${message(error)}`);
+      throw new Error(
+        `Le coffre du système n'a pas effacé le jeton GitHub (${message(error)}) : déverrouille-le puis recommence, sinon la connexion reviendra au prochain démarrage.`,
+        { cause: error },
+      );
+    }
     this.log("déconnecté à la demande, depuis l'app");
   }
 

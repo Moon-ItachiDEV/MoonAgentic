@@ -147,6 +147,32 @@ export function isTailscale(address: string): boolean {
 
 const freeShare = (s: Sample) => (s.totalMem > 0 ? s.freeMem / s.totalMem : 1);
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  !!value && typeof value === "object" && !Array.isArray(value);
+
+const optional = (value: unknown, type: "number" | "boolean") =>
+  value === undefined || typeof value === type;
+
+/** A measure as the box writes it: what `sampleLine` and `warningSigns` read of it is there. */
+function isSample(value: unknown): value is Sample {
+  if (!isRecord(value)) return false;
+  const { at, freeMem, totalMem, cpu, diskFree, net, internet, server, top } = value;
+  return (
+    typeof at === "number" &&
+    typeof freeMem === "number" &&
+    typeof totalMem === "number" &&
+    optional(cpu, "number") &&
+    optional(diskFree, "number") &&
+    optional(internet, "boolean") &&
+    typeof server === "string" &&
+    Array.isArray(net) &&
+    net.every((a) => typeof a === "string") &&
+    (top === undefined ||
+      (Array.isArray(top) &&
+        top.every((p) => isRecord(p) && typeof p.name === "string" && typeof p.mem === "number")))
+  );
+}
+
 /** One measure on one line. */
 export function sampleLine(s: Sample): string {
   const parts = [
@@ -353,7 +379,15 @@ export class BlackBox {
   open(): Opening {
     const at = this.now();
     const bootAt = this.options.bootAt?.() ?? at - os.uptime() * 1000;
-    const opening = explainPrevious(this.read(), { at, bootAt, version: this.options.version });
+    let opening: Opening;
+    try {
+      opening = explainPrevious(this.read(), { at, bootAt, version: this.options.version });
+    } catch {
+      // Whatever the file held, the app starts: this box is what explains a start, never stops it.
+      opening = {
+        report: ["La boîte noire du lancement précédent est illisible : rien à comparer."],
+      };
+    }
     this.log([
       `=== MoonAgentic ${this.options.version} démarre (Windows démarré à ${dateClock(bootAt)}) ===`,
       ...opening.report,
@@ -470,15 +504,27 @@ export class BlackBox {
 
   private read(): BoxState | undefined {
     try {
-      const raw = JSON.parse(readFileSync(this.file, "utf8")) as Partial<BoxState>;
+      const raw = JSON.parse(readFileSync(this.file, "utf8")) as Partial<BoxState> | null;
       if (
+        !raw ||
         typeof raw.version !== "string" ||
         typeof raw.lastAt !== "number" ||
         !Array.isArray(raw.samples)
       ) {
         return undefined;
       }
-      return raw as BoxState;
+      // A file edited by hand or by another program: only what this box writes is read.
+      const { stop, updating, ...rest } = raw as BoxState;
+      return {
+        ...rest,
+        samples: raw.samples.filter(isSample),
+        ...(isRecord(stop) && typeof stop.at === "number" && typeof stop.reason === "string"
+          ? { stop }
+          : {}),
+        ...(isRecord(updating) && typeof updating.at === "number" && typeof updating.to === "string"
+          ? { updating }
+          : {}),
+      };
     } catch {
       return undefined;
     }

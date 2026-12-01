@@ -171,6 +171,49 @@ describe("secrets the review of this PR found", () => {
   });
 });
 
+describe("secrets the audit of the invariants found", () => {
+  const long = "abcdefghij".repeat(500);
+  it.each([
+    ["une valeur de plus de 4 096 caractères", `API_TOKEN=${long}`],
+    ["la même en JSON", `{"password":"${long}"}`],
+    ["la même entre apostrophes", `--secret='${long}' --verbose`],
+  ])("masks the whole value, and a second pass changes nothing: %s", (_label, line) => {
+    const once = redact(line);
+    expect(once).not.toContain("abcdefghij");
+    expect(redact(once)).toBe(once);
+  });
+
+  it.each([
+    ["--token et sa valeur", "vercel deploy --token fauxSecret31", "fauxSecret31"],
+    ["--password et sa valeur", "mysql --user root --password fauxSecret32 base", "fauxSecret32"],
+    [
+      "la commande d'un skill",
+      "Skills : « npx skills add x --api-key fauxSecret33 » lancée dans /projet",
+      "fauxSecret33",
+    ],
+    [
+      "l'adresse d'un artefact",
+      "Failed to load resource: http://192.168.1.20:4317/api/artifacts/fauxTicket34abc/index.html",
+      "fauxTicket34abc",
+    ],
+  ])("%s", (_label, line, secret) => {
+    expect(redact(line)).not.toContain(secret);
+  });
+
+  it("keeps the rest of the line", () => {
+    expect(redact("mysql --user root --password fauxSecret32 base")).toBe(
+      "mysql --user root --password … base",
+    );
+    expect(redact('gh auth login --with-token --hostname "x.com"')).toBe(
+      'gh auth login --with-token --hostname "x.com"',
+    );
+    expect(redact("git push --no-password origin")).toBe("git push --no-password origin");
+    expect(redact("http://h:4317/api/artifacts/fauxTicket35/a/b.html")).toBe(
+      "http://h:4317/api/artifacts/…/a/b.html",
+    );
+  });
+});
+
 describe("a line made to be slow to mask", () => {
   // What a log tail reads at most, and what the line buffer holds.
   const LONG = 256 * 1024;
@@ -182,6 +225,9 @@ describe("a line made to be slow to mask", () => {
     ["des guillemets jamais fermés", 'password="'],
     ["des en-têtes vides", "Authorization: "],
     ["un Bearer sans jeton", "Bearer "],
+    ["une option de secret sans valeur", "--token "],
+    ["des adresses d'artefact", "/api/artifacts/"],
+    ["une valeur jamais finie", 'password="a'],
   ])("is masked at once: %s", (_label, piece) => {
     const line = piece.repeat(Math.ceil(LONG / piece.length));
     const started = performance.now();

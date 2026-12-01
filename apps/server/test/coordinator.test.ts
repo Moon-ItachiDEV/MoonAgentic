@@ -4,6 +4,7 @@ import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { Agents } from "../src/agents.ts";
 import {
@@ -23,6 +24,7 @@ import {
 import { createHttpServer } from "../src/http.ts";
 import { type Client, Hub } from "../src/hub.ts";
 import { Store } from "../src/store.ts";
+import type { ThreadNews } from "../src/thread-news.ts";
 
 const cleanups: (() => void | Promise<void>)[] = [];
 afterEach(async () => {
@@ -53,7 +55,8 @@ async function coordinated(options?: { storageRetryMs?: number; waitNoticeMs?: n
   repoAt(path.join(root, "a"));
   repoAt(path.join(root, "b"));
   const store = new Store(path.join(root, "state.sqlite"));
-  const hub = new Hub(store, new Agents({ demo: true }), {
+  const agents = new Agents({ demo: true });
+  const hub = new Hub(store, agents, {
     worktreesDir: path.join(root, "worktrees"),
     prWatchMs: 0,
     ...(options?.storageRetryMs !== undefined ? { storageRetryMs: options.storageRetryMs } : {}),
@@ -102,7 +105,19 @@ async function coordinated(options?: { storageRetryMs?: number; waitNoticeMs?: n
       headers: { "content-type": "application/json", authorization: `Bearer ${token}`, ...headers },
       body: JSON.stringify(body),
     });
-  return { hub, store, projectId, otherId, coordinatorId, say, post, tokens, hold, release };
+  return {
+    hub,
+    store,
+    agents,
+    projectId,
+    otherId,
+    coordinatorId,
+    say,
+    post,
+    tokens,
+    hold,
+    release,
+  };
 }
 
 describe("a project's coordinator", () => {
@@ -114,6 +129,65 @@ describe("a project's coordinator", () => {
     expect(thread).toMatchObject({ kind: "coordinator", permissionMode: "supervised" });
     // It works in the project's folder: no branch of its own.
     expect(thread.workspace).toBeUndefined();
+  });
+
+  it("stays the only one of its project: one outside projects never moves into it", async () => {
+    const { hub, store, projectId, coordinatorId } = await coordinated();
+    const client: Client = { send: () => undefined };
+    const strayId = hub.openCoordinator(hub.discussionsProject(), "demo");
+    await expect(
+      hub.handle(client, { type: "thread.move", threadId: strayId, projectId }),
+    ).rejects.toThrow("Un coordinateur reste dans son projet.");
+    expect(
+      store
+        .listThreads()
+        .filter((t) => t.projectId === projectId && t.kind === "coordinator")
+        .map((t) => t.id),
+    ).toEqual([coordinatorId]);
+    // A thread it opened moves, and leaves it: it is a thread of the project's own now.
+    await hub.handle(client, {
+      type: "thread.send",
+      threadId: strayId,
+      text: "/ouvre Hors projet",
+    });
+    await hub.whenIdle(strayId);
+    const opened = store.listThreads().find((t) => t.openedBy === strayId)!;
+    await soon(() => store.getSessionId(opened.id)).not.toBeNull();
+    await hub.cancel(opened.id);
+    await hub.whenIdle(opened.id);
+    await hub.handle(client, { type: "thread.move", threadId: opened.id, projectId });
+    const moved = store.getThread(opened.id)!;
+    expect(moved.projectId).toBe(projectId);
+    expect(moved.openedBy).toBeUndefined();
+    expect(moved.taskKey).toBeUndefined();
+  });
+
+  it("gives the threads of a deleted coordinator to the next one, never to no one", async () => {
+    const { hub, store, projectId, coordinatorId, say } = await coordinated();
+    const sent: ServerMessage[] = [];
+    const screen: Client = { send: (m) => void sent.push(m) };
+    hub.connect(screen);
+    await say("/ouvre Export Safari");
+    const opened = store.listThreads().find((t) => t.openedBy === coordinatorId)!;
+    await soon(() => store.getSessionId(opened.id)).not.toBeNull();
+    await hub.cancel(opened.id);
+    await hub.whenIdle(opened.id);
+    await hub.handle(screen, { type: "thread.delete", requestId: "d", threadId: coordinatorId });
+    // Gone with it: the thread names no coordinator, and screens are told.
+    expect(store.getThread(opened.id)!.openedBy).toBeUndefined();
+    expect(sent).toContainEqual({
+      type: "thread",
+      thread: expect.objectContaining({ id: opened.id, taskKey: "export-safari" }),
+    });
+    const next = hub.openCoordinator(projectId, "demo");
+    expect(next).not.toBe(coordinatorId);
+    expect(store.getThread(opened.id)!.openedBy).toBe(next);
+    // Asked for the same subject, the new one finds that thread rather than open a second.
+    await hub.handle(screen, { type: "thread.send", threadId: next, text: "/ouvre Export Safari" });
+    await hub.whenIdle(next);
+    expect(
+      store.listThreads().filter((t) => t.projectId === projectId && t.kind !== "coordinator"),
+    ).toHaveLength(1);
   });
 
   it("opens a thread on its own branch through MoonAgentic's tools, as its agent asks", async () => {
@@ -361,6 +435,134 @@ describe("a project's coordinator", () => {
     const late = await open("sujet-5");
     expect(late.status).toBe(400);
     expect(((await late.json()) as { error: string }).error).toContain("pendant qu'il répond");
+  });
+
+  it("leaves no thread behind when its brief cannot be written, so trying again opens it whole", async () => {
+    const { hub, store, coordinatorId, tokens, post, say, hold } = await coordinated();
+    await say("/fils");
+    await hold();
+    const diskFull = (): Error => {
+      const db = new DatabaseSync(":memory:");
+      try {
+        db.exec("CREATE TABLE t (x TEXT); PRAGMA max_page_count = 2");
+        db.prepare("INSERT INTO t VALUES (?)").run("x".repeat(1_000_000));
+      } catch (error) {
+        return error as Error;
+      } finally {
+        db.close();
+      }
+      throw new Error("Expected disk full error.");
+    };
+    const write = store.putItem.bind(store);
+    const remove = store.deleteThread.bind(store);
+    let briefRefused = 0;
+    let removalRefused = 0;
+    store.putItem = (threadId, item) => {
+      if (briefRefused > 0 && threadId !== coordinatorId && item.kind === "user") {
+        briefRefused -= 1;
+        throw diskFull();
+      }
+      return write(threadId, item);
+    };
+    store.deleteThread = (id) => {
+      if (removalRefused > 0) {
+        removalRefused -= 1;
+        throw diskFull();
+      }
+      return remove(id);
+    };
+    const open = async (key: string) => {
+      const answer = await post(tokens[0]!, {
+        tool: "open_thread",
+        args: { task_key: key, title: key, brief: `Refais ${key}.` },
+      });
+      return { status: answer.status, body: (await answer.json()) as Record<string, unknown> };
+    };
+    const made = (key: string) =>
+      store.listThreads().filter((t) => t.openedBy === coordinatorId && t.taskKey === key);
+    const briefed = (id: string) =>
+      store.listItems(id).some((i) => i.kind === "user" && i.text.startsWith("Refais"));
+    const removed: string[] = [];
+    hub.connect({ send: (m) => void (m.type === "threadRemoved" && removed.push(m.threadId)) });
+
+    // Refused as it is opened: the thread goes again at once.
+    briefRefused = 1;
+    expect((await open("export")).status).toBe(400);
+    expect(made("export")).toEqual([]);
+    expect(removed).toHaveLength(1);
+    const again = await open("export");
+    expect(again.status).toBe(200);
+    expect(again.body.result).not.toHaveProperty("already_open");
+    expect(made("export")).toHaveLength(1);
+    expect(briefed(made("export")[0]!.id)).toBe(true);
+
+    // The removal refused too: the retry takes that empty thread away first, then opens it.
+    briefRefused = 1;
+    removalRefused = 1;
+    expect((await open("import")).status).toBe(400);
+    const left = made("import");
+    expect(left).toHaveLength(1);
+    expect(briefed(left[0]!.id)).toBe(false);
+    const retry = await open("import");
+    expect(retry.status).toBe(200);
+    expect(retry.body.result).not.toHaveProperty("already_open");
+    expect(store.getThread(left[0]!.id)).toBeUndefined();
+    expect(made("import")).toHaveLength(1);
+    expect(briefed(made("import")[0]!.id)).toBe(true);
+    // A thread that did get its brief is « already open » as before.
+    expect((await open("import")).body.result).toMatchObject({ already_open: true });
+  });
+
+  it("starts one team for a subject asked for twice at once", async () => {
+    const { hub, store, coordinatorId, tokens, post, say, hold } = await coordinated();
+    await say("/fils");
+    await hold();
+    const start = async () =>
+      (await (
+        await post(tokens[0]!, {
+          tool: "start_team",
+          args: { task_key: "refonte", task: "Refais tout" },
+        })
+      ).json()) as { result?: { opened: { id: string }; already_open?: boolean } };
+    // An agent that calls its tools in parallel, or retries one it believes lost.
+    const [a, b] = await Promise.all([start(), start()]);
+    const teams = store
+      .listThreads()
+      .filter((t) => t.openedBy === coordinatorId && t.taskKey === "refonte" && !t.archived);
+    for (const t of teams)
+      await hub.handle({ send: () => undefined }, { type: "team.stop", threadId: t.id } as never);
+    expect(teams).toHaveLength(1);
+    expect(a.result?.opened.id).toBe(teams[0]!.id);
+    expect(b.result).toMatchObject({ already_open: true, opened: { id: teams[0]!.id } });
+  });
+
+  it("counts its threads and wakes again only from a message of the user that reaches it", async () => {
+    const { hub, coordinatorId, tokens, post, say, hold } = await coordinated();
+    await say("/fils");
+    await hold();
+    const open = (key: string) =>
+      post(tokens[0]!, { tool: "open_thread", args: { task_key: key, title: "T", brief: "B" } });
+    for (let i = 0; i < 4; i += 1) expect((await open(`sujet-${i}`)).status).toBe(200);
+    // Woken as often as it may be.
+    const news = (hub as unknown as { coordinators: { news: ThreadNews } }).coordinators.news;
+    const wake = () => {
+      news.add({ threadId: "t", line: "x", still: () => true });
+      return news.take(coordinatorId, () => true);
+    };
+    while (wake());
+    // The user writes while it answers, from a second screen: refused, it never reaches it.
+    await expect(
+      hub.handle(
+        { send: () => undefined },
+        {
+          type: "thread.send",
+          threadId: coordinatorId,
+          text: "Et aussi…",
+        },
+      ),
+    ).rejects.toThrow(/travaille encore/);
+    expect((await open("sujet-4")).status).toBe(400);
+    expect(wake()).toBeUndefined();
   });
 
   it("joins every message of the user since the last thread it opened, not only the last", async () => {
@@ -2172,6 +2374,71 @@ describe("a project", () => {
     await hub.whenIdle(coordinatorId);
     expect(store.getThread(coordinatorId)!.summary).toBe("Bien reçu : 1 nouvelle.");
   }, 90_000);
+
+  it("hears of a thread whose turn ended on a tool, without a word after it", async () => {
+    const { hub, store, agents, coordinatorId, say, tokens, hold, release } = await coordinated();
+    const silent = fileURLToPath(new URL("./silent-agent.ts", import.meta.url));
+    agents.setCustom([{ id: "muet", name: "Muet", command: process.execPath, args: [silent] }]);
+    await say("/fils");
+    // It opens threads while it answers the user.
+    await hold();
+    const { opened } = (await hub.coordinatorCall(tokens[0]!, "open_thread", {
+      task_key: "muet",
+      title: "Lecture",
+      brief: "Lis le README.",
+      agent: "muet",
+    })) as { opened: { id: string } };
+    await soon(() => store.getThread(opened.id)!.status).toBe("idle");
+    await hub.whenIdle(opened.id);
+    expect(store.listItems(opened.id).map((i) => i.kind)).toEqual(["user", "tool"]);
+    // Told not to watch its threads, the coordinator still hears that this one is done.
+    await soon(() => store.listItems(coordinatorId).find((i) => i.kind === "result")?.summary).toBe(
+      "Tour fini sans réponse écrite.",
+    );
+    // Its next turn over, it hears it, as it does of any other.
+    await release();
+    await say("/fils");
+    await soon(() =>
+      store.listItems(coordinatorId).some((i) => i.kind === "user" && i.from === "threads"),
+    ).toBe(true);
+  }, 90_000);
+
+  // Review of PR #281: words before the tool only announced the work, and were taken for
+  // its conclusion; words after it are, even with the plan kept up to date after them.
+  it.each([
+    [
+      "announced its work before the tool",
+      "[annonce] Lis le README.",
+      "Tour fini sans réponse écrite.",
+    ],
+    [
+      "concluded after the tool, then kept its plan",
+      "[conclus] Lis le README.",
+      "README lu : rien à changer.",
+    ],
+  ])(
+    "hears of a thread that %s with what it said after its last tool",
+    async (_name, brief, summary) => {
+      const { hub, store, agents, coordinatorId, say, tokens, hold } = await coordinated();
+      const silent = fileURLToPath(new URL("./silent-agent.ts", import.meta.url));
+      agents.setCustom([{ id: "muet", name: "Muet", command: process.execPath, args: [silent] }]);
+      await say("/fils");
+      await hold();
+      const { opened } = (await hub.coordinatorCall(tokens[0]!, "open_thread", {
+        task_key: "muet",
+        title: "Lecture",
+        brief,
+        agent: "muet",
+      })) as { opened: { id: string } };
+      await soon(() => store.getThread(opened.id)!.status).toBe("idle");
+      await hub.whenIdle(opened.id);
+      expect(store.listItems(opened.id).map((i) => i.kind)).toContain("agent");
+      await soon(
+        () => store.listItems(coordinatorId).find((i) => i.kind === "result")?.summary,
+      ).toBe(summary);
+    },
+    90_000,
+  );
 
   it("hears of a thread that stopped on an error, with the error", async () => {
     const { store, coordinatorId, say, hub } = await coordinated();

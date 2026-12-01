@@ -12,6 +12,7 @@ import { activityGlyph, activityLabel } from "./activity.ts";
 import { effortOf } from "./effort.ts";
 import type { GlyphKind } from "./glyphs.ts";
 import { modelNameOf } from "./model-label.ts";
+import { cutAt } from "./text-cut.ts";
 
 /**
  * The team as a tree of agents: the lead, then for each piece its coder with the reviewer
@@ -124,7 +125,7 @@ const toolGroup = (kind: string): ToolGroup =>
             : "other";
 
 const clip = (text: string, max = 90) =>
-  text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text;
+  text.length > max ? `${text.slice(0, cutAt(text, max - 1)).trimEnd()}…` : text;
 const firstLine = (text: string) =>
   text
     .split("\n")

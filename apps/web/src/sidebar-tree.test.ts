@@ -52,6 +52,21 @@ describe("conversationsByProject", () => {
         ?.map((t) => t.id),
     ).toEqual(["c1", "r1"]);
   });
+
+  it("lists threads that name each other as their lead, as a damaged database may hold", () => {
+    const threads = [
+      thread("a", { parentId: "b" }),
+      thread("b", { parentId: "a" }),
+      thread("self", { parentId: "self" }),
+      thread("c"),
+    ];
+    expect(
+      conversationsByProject(threads)
+        .get("p")
+        ?.map((t) => t.id),
+    ).toEqual(["a", "b", "self", "c"]);
+    expect([...childrenOf(threads).keys()]).toEqual([]);
+  });
 });
 
 describe("projectOpen", () => {

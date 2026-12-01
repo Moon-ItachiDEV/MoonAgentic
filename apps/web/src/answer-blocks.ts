@@ -65,9 +65,33 @@ function byBlock(tokens: Token[], options?: MarkedOptions): string[] {
  */
 export function answerBlocks(text: string): string[] {
   cut = [];
-  // `fil:` is no address the cleaner keeps: the link is marked as one of the page's own.
-  marked.parse(text.replace(/\]\(fil:/g, "](#fil:"), { async: false, gfm: true, breaks: true });
-  const blocks = cut;
-  cut = [];
-  return blocks;
+  try {
+    // `fil:` is no address the cleaner keeps: the link is marked as one of the page's own.
+    marked.parse(text.replace(/\]\(fil:/g, "](#fil:"), { async: false, gfm: true, breaks: true });
+    return cut;
+  } catch {
+    // Marked reads a quote in a quote by calling itself: thousands of « > » in a row fill the
+    // stack. Such an answer is shown as the text it is, rather than leave the thread unread.
+    return asText(text);
+  } finally {
+    cut = [];
+  }
+}
+
+const ESCAPED: Record<string, string> = {
+  "&": "&amp;",
+  "<": "&lt;",
+  ">": "&gt;",
+  '"': "&quot;",
+  "'": "&#39;",
+};
+
+/** The answer as plain text, a paragraph for each run of lines, nothing in it read as HTML. */
+function asText(text: string): string[] {
+  return text
+    .split(/\n[ \t]*\n/)
+    .filter((part) => part.trim())
+    .map(
+      (part) => `<p>${part.replace(/[&<>"']/g, (c) => ESCAPED[c]!).replace(/\n/g, "<br>\n")}</p>\n`,
+    );
 }

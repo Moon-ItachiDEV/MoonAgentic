@@ -2,9 +2,12 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import type { AddressInfo } from "node:net";
 import type { ServerMessage } from "@moonagentic/protocol";
 import { afterEach, describe, expect, it } from "vitest";
+import WebSocket from "ws";
 import { Agents } from "../src/agents.ts";
+import { ATTACHMENTS_PATH, createHttpServer } from "../src/http.ts";
 import { type Client, Hub } from "../src/hub.ts";
 import {
   COMPUTER_ACTOR,
@@ -586,6 +589,151 @@ describe("a locked project on the wire", () => {
       pin: "123456",
     });
     expect(hub.createProject("sub", subDir)).toBeTruthy();
+  });
+
+  it("locks with a project every project whose folder holds it or sits in it, and opens them together", async () => {
+    const { dir, hub, client, secret, open } = setup();
+    const locked = () =>
+      hub
+        .snapshot()
+        .projects.filter((p) => p.locked)
+        .map((p) => p.id)
+        .sort();
+    await hub.handle(client, { type: "lock.setPin", requestId: "p", pin: "123456" });
+    // Side by side, the two folders share nothing: `open` stays open.
+    await hub.handle(client, { type: "lock.project", requestId: "l1", projectId: secret });
+    expect(locked()).toEqual([secret]);
+    await hub.handle(client, {
+      type: "lock.unlock",
+      requestId: "u1",
+      projectId: secret,
+      pin: "123456",
+    });
+
+    // A project made of the folder that holds `secret` would list its files: it is locked with it,
+    // and so is `open`, which sits in that folder too.
+    const whole = hub.createProject("tout", dir);
+    await hub.handle(client, { type: "lock.project", requestId: "l2", projectId: secret });
+    expect(locked()).toEqual([secret, whole, open].sort());
+    await expect(
+      hub.handle(client, {
+        type: "files.search",
+        requestId: "f",
+        projectId: whole,
+        query: "secret",
+        limit: 20,
+      }),
+    ).rejects.toThrow(/verrouillé/);
+    await hub.handle(client, {
+      type: "lock.unlock",
+      requestId: "u2",
+      projectId: secret,
+      pin: "123456",
+    });
+    expect(locked()).toEqual([]);
+  });
+
+  it("holds back what a request asked just before the lock would tell of the project", async () => {
+    const { dir, hub, client, secret } = setup();
+    writeFileSync(path.join(dir, "secret", "AGENTS.md"), "# règles SECRET-7f3a\n");
+    writeFileSync(path.join(dir, "secret", "SECRET-7f3a-plan.txt"), "x\n");
+    await hub.handle(client, { type: "lock.setPin", requestId: "pin", pin: "123456" });
+    const phone = new TestClient("phone");
+    hub.connect(phone);
+    // The phone asks; before the server has read the folder, the computer locks the project.
+    const asked = [
+      hub.handle(phone, { type: "project.setup", requestId: "s", projectId: secret }),
+      hub.handle(phone, {
+        type: "files.search",
+        requestId: "f",
+        projectId: secret,
+        query: "plan",
+        limit: 20,
+      }),
+    ];
+    await hub.handle(client, { type: "lock.project", requestId: "lock", projectId: secret });
+    const lockedAt = phone.messages.findLastIndex((m) => m.type === "snapshot");
+    const outcomes = await Promise.allSettled(asked);
+    const after = phone.messages.slice(lockedAt + 1);
+    expect(after.map((m) => m.type)).toEqual([]);
+    expect(JSON.stringify(after)).not.toContain("SECRET-7f3a");
+    // Each request ends, with the lock's words and nothing of the project.
+    expect(outcomes.map((o) => o.status === "rejected" && (o.reason as Error).message)).toEqual([
+      "Ce projet est verrouillé : saisis le code pour l'ouvrir.",
+      "Ce projet est verrouillé : saisis le code pour l'ouvrir.",
+    ]);
+    // Opened again, the same questions are answered.
+    await hub.handle(client, {
+      type: "lock.unlock",
+      requestId: "u",
+      projectId: secret,
+      pin: "123456",
+    });
+    await hub.handle(phone, { type: "project.setup", requestId: "s2", projectId: secret });
+    expect(phone.last("projectSetup").requestId).toBe("s2");
+  });
+
+  it("serves a thread's images only by the thread's exact id: another spelling names no thread", async () => {
+    const { dir, hub, client, secret, thread } = setup();
+    const hidden = thread(secret, "plan secret");
+    await hub.whenIdle(hidden);
+    const server = createHttpServer({ hub, token: "jeton" });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    cleanups.unshift(async () => {
+      server.closeAllConnections();
+      await new Promise((resolve) => server.close(resolve));
+    });
+    const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const png = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+      "base64",
+    );
+    const image = hub.attachments.add(png, "secret.png");
+    await hub.handle(client, {
+      type: "thread.send",
+      threadId: hidden,
+      text: "image",
+      attachments: [image.id],
+    });
+    await hub.whenIdle(hidden);
+    const get = async (threadId: string) => {
+      const reply = await fetch(`${origin}${ATTACHMENTS_PATH}/${threadId}/${image.id}`, {
+        headers: { authorization: "Bearer jeton" },
+      });
+      await reply.arrayBuffer();
+      return reply.status;
+    };
+    // macOS and Windows find a folder by its name in any case; here a link of the other
+    // spelling stands for that.
+    const upper = hidden.toUpperCase();
+    expect(upper).not.toBe(hidden);
+    const folder = path.join(dir, "attachments");
+    if (!existsSync(path.join(folder, upper))) {
+      symlinkSync(path.join(folder, hidden), path.join(folder, upper));
+    }
+    expect(await get(hidden)).toBe(200);
+    expect(await get(upper)).toBe(404);
+    await hub.handle(client, { type: "lock.setPin", requestId: "pin", pin: "123456" });
+    await hub.handle(client, { type: "lock.project", requestId: "lock", projectId: secret });
+    expect(await get(hidden)).toBe(404);
+    expect(await get(upper)).toBe(404);
+  });
+
+  it("leaves Hermes's actions in a locked project out of its status, as it is renamed", async () => {
+    const { hub, client, secret } = setup();
+    await hub.handle(client, { type: "lock.setPin", requestId: "pin", pin: "123456" });
+    await hub.handle(client, { type: "lock.project", requestId: "lock", projectId: secret });
+    const status = hub.hermes.status();
+    const log = [
+      { what: "Message au fil · Offre", project: "secret", projectId: secret, at: 2 },
+      { what: "Message au fil · Prix", project: "nom d'avant", at: 1 },
+      { what: "Message au coordinateur", project: "open", at: 0 },
+    ];
+    const shown = (hub as unknown as { shown: (m: ServerMessage) => ServerMessage | null }).shown({
+      type: "hermes",
+      hermes: { ...status, log },
+    });
+    expect(shown?.type === "hermes" && shown.hermes.log).toEqual([log[2]]);
   });
 
   it("allows unrelated projects and discussionsProject() inside a git-versioned home directory", async () => {
@@ -1279,6 +1427,123 @@ describe("skill runs of a locked project", () => {
     await hub.handle(client, { type: "skills.list", requestId: "s-after-stop" });
     const secretRun = (client.last("skills").runs ?? []).find((r) => r.runId === "secret-running");
     expect(secretRun?.ended).toBeUndefined();
+  });
+
+  it("refuses skills.move into a locked project", async () => {
+    const { dir, hub, client, secret, open } = setup();
+    const skillDir = path.join(dir, "open", ".claude", "skills", "open-skill");
+    mkdirSync(skillDir, { recursive: true });
+    writeFileSync(path.join(skillDir, "SKILL.md"), "---\nname: open-skill\ndescription: x\n---\n");
+    await lockSecret(hub, client, secret);
+    await expect(
+      hub.handle(client, {
+        type: "skills.move",
+        requestId: "move-into-locked",
+        name: "open-skill",
+        projectId: open,
+        to: secret,
+      }),
+    ).rejects.toThrow(/verrouillé/);
+  });
+
+  it("never replays cached setup, files or skills of a project locked since over WebSocket", async () => {
+    const { dir, store, hub, secret, open } = setup();
+    writeFileSync(path.join(dir, "secret", "AGENTS.md"), "TOP_SECRET_RULE_XYZ\n");
+    writeFileSync(path.join(dir, "secret", "secret-file.txt"), "classified\n");
+    writeFileSync(path.join(dir, "open", "open-file.txt"), "public\n");
+    const secretSkill = path.join(dir, "secret", ".claude", "skills", "secret-skill");
+    mkdirSync(secretSkill, { recursive: true });
+    writeFileSync(
+      path.join(secretSkill, "SKILL.md"),
+      "---\nname: secret-skill\ndescription: secret\n---\n",
+    );
+    store.setProjectMemory(secret, "TOP_SECRET_MEMORY_ABC");
+
+    const server = createHttpServer({ hub, token: "lock-replay-token" });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    cleanups.unshift(async () => {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    });
+    const port = (server.address() as AddressInfo).port;
+    const connect = async () => {
+      const res = await fetch(`http://127.0.0.1:${port}/api/ws-ticket`, {
+        method: "POST",
+        headers: { authorization: "Bearer lock-replay-token" },
+      });
+      const { ticket } = (await res.json()) as { ticket: string };
+      const ws = new WebSocket(`ws://127.0.0.1:${port}/ws?ticket=${ticket}`);
+      cleanups.unshift(() => ws.terminate());
+      await new Promise<void>((resolve, reject) => {
+        ws.once("open", () => resolve());
+        ws.once("error", reject);
+      });
+      await new Promise<void>((resolve) => ws.once("message", () => resolve()));
+      return ws;
+    };
+    const ask = (ws: WebSocket, msg: Record<string, unknown> & { requestId: string }) =>
+      new Promise<ServerMessage>((resolve) => {
+        const onMsg = (raw: WebSocket.RawData) => {
+          const parsed = JSON.parse(raw.toString()) as ServerMessage;
+          if ("requestId" in parsed && parsed.requestId === msg.requestId) {
+            ws.off("message", onMsg);
+            resolve(parsed);
+          }
+        };
+        ws.on("message", onMsg);
+        ws.send(JSON.stringify(msg));
+      });
+
+    const ws1 = await connect();
+    const setupBefore = await ask(ws1, {
+      type: "project.setup",
+      requestId: "req-setup-1",
+      projectId: secret,
+    });
+    expect(setupBefore.type).toBe("projectSetup");
+    expect(JSON.stringify(setupBefore)).toContain("TOP_SECRET_MEMORY_ABC");
+    const filesBefore = await ask(ws1, {
+      type: "files.search",
+      requestId: "req-files-1",
+      projectId: secret,
+      query: "secret-file",
+    });
+    expect(filesBefore).toMatchObject({ type: "files", files: ["secret-file.txt"] });
+    const skillsBefore = await ask(ws1, { type: "skills.list", requestId: "req-skills-1" });
+    expect(skillsBefore.type).toBe("skills");
+    if (skillsBefore.type === "skills") {
+      expect(skillsBefore.skills.map((s) => s.name)).toContain("secret-skill");
+    }
+
+    await ask(ws1, { type: "lock.setPin", requestId: "req-pin", pin: "123456" });
+    await ask(ws1, { type: "lock.project", requestId: "req-lock", projectId: secret });
+
+    const ws2 = await connect();
+    const replaySetup = await ask(ws2, {
+      type: "project.setup",
+      requestId: "req-setup-1",
+      projectId: secret,
+    });
+    expect(replaySetup).toMatchObject({ type: "error", requestId: "req-setup-1" });
+    expect(JSON.stringify(replaySetup)).toMatch(/verrouillé/);
+    expect(JSON.stringify(replaySetup)).not.toContain("TOP_SECRET_MEMORY_ABC");
+    expect(JSON.stringify(replaySetup)).not.toContain("TOP_SECRET_RULE_XYZ");
+
+    // Even replaying the old requestId with an open projectId must never return secret's files.
+    const replayFiles = await ask(ws2, {
+      type: "files.search",
+      requestId: "req-files-1",
+      projectId: open,
+      query: "",
+    });
+    expect(replayFiles).toMatchObject({ type: "files", files: ["open-file.txt"] });
+
+    // Replaying a global skills.list filters out the newly locked project's skills.
+    const replaySkills = await ask(ws2, { type: "skills.list", requestId: "req-skills-1" });
+    expect(replaySkills.type).toBe("skills");
+    if (replaySkills.type === "skills") {
+      expect(replaySkills.skills.map((s) => s.name)).not.toContain("secret-skill");
+    }
   });
 });
 

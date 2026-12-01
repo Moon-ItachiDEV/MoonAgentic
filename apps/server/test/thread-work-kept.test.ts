@@ -306,6 +306,55 @@ describe("a folder for each thread", () => {
     expect(store.getThread(a.id)?.workspace?.path).toBe(a.path);
   });
 
+  it("starts a thread on a branch of its own, never on the one a deleted thread left", async () => {
+    const { repo, base, hub, thread } = server();
+    rigged.idStart = "deadbeef";
+    const a = await thread("Même tâche");
+    writeFileSync(path.join(a.path, "fait.txt"), "le travail du premier fil\n");
+    git(a.path, "add", "-A");
+    git(a.path, "commit", "-q", "-m", "travail du premier fil");
+    // Deleted: its branch stays in the repository, with its commit.
+    await hub.deleteThread(a.id);
+    expect(git(repo, "branch", "--list", a.branch)).not.toBe("");
+    // A later thread, same title, whose id starts the same: the same name would be given.
+    const b = await thread("Même tâche");
+    rigged.idStart = undefined;
+    expect(b.branch).not.toBe(a.branch);
+    expect(git(b.path, "branch", "--show-current")).toBe(b.branch);
+    expect(existsSync(path.join(b.path, "fait.txt"))).toBe(false);
+    expect(git(b.path, "rev-parse", "HEAD")).toBe(base);
+    expect((await hub.review(b.id)).files).toEqual([]);
+  });
+
+  it("gives back its own branch to a thread from before branch starts were written down", async () => {
+    const { repo, store, hub, open, thread } = server();
+    const a = await thread("Ancienne tâche");
+    writeFileSync(path.join(a.path, "fait.txt"), "son propre travail\n");
+    git(a.path, "add", "-A");
+    git(a.path, "commit", "-q", "-m", "travail du fil");
+    await hub.close();
+    // As such a thread was left: no start written down, and its folder gone.
+    git(repo, "worktree", "remove", "--force", a.path);
+    const { base: _none, ...before } = store.getThread(a.id)!.workspace!;
+    store.updateThread(a.id, { workspace: before });
+    const again = open();
+    again.send(a.id, "Deux");
+    await again.whenIdle(a.id);
+    expect(store.getThread(a.id)?.workspace?.branch).toBe(a.branch);
+    expect(read(path.join(a.path, "fait.txt"))).toBe("son propre travail\n");
+  });
+
+  it("makes a thread's branch in a repository that has a branch named moon", async () => {
+    const { repo, thread } = server();
+    // A branch of the user's own: git then has no room for `moon/…`.
+    git(repo, "branch", "moon");
+    const a = await thread("Corrige le README");
+    expect(existsSync(a.path)).toBe(true);
+    expect(a.branch.startsWith("moonagentic/")).toBe(true);
+    expect(git(a.path, "branch", "--show-current")).toBe(a.branch);
+    expect(git(repo, "rev-parse", "moon")).toBe(git(repo, "rev-parse", "main"));
+  });
+
   it("leaves to the first thread a folder two were given, whatever is done with the second", async () => {
     const { store, hub, thread } = server();
     const a = await thread("Premier");
@@ -361,6 +410,35 @@ describe("a folder for each thread", () => {
   });
 });
 
+describe("a thread whose row of the database is damaged", () => {
+  it("keeps its folder through a sweep, and every folder when its folder column is damaged", async () => {
+    const { root, store, hub, thread } = server();
+    const { id, path: dir } = await thread();
+    leaveWork(dir);
+    const db = (
+      store as unknown as { db: { prepare(sql: string): { run(...a: unknown[]): void } } }
+    ).db;
+    const held = () =>
+      (hub as unknown as { heldWorktrees(): string[] | undefined }).heldWorktrees();
+    const longAgo = new Date(Date.now() - 3 * 60 * 60_000);
+    utimesSync(dir, longAgo, longAgo);
+    const said = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      // Another column than the folder's cannot be read: the thread still holds its folder.
+      db.prepare("UPDATE threads SET extra = ? WHERE id = ?").run("{abîmé", id);
+      expect(store.listThreads().map((t) => t.id)).not.toContain(id);
+      expect(await sweepWorktrees(path.join(root, "worktrees"), held)).toEqual([]);
+      expect(workIn(dir)).toEqual(WORK);
+      // Its folder column itself cannot be read: no folder is taken for nobody's.
+      db.prepare("UPDATE threads SET workspace = ? WHERE id = ?").run("{abîmé", id);
+      expect(await sweepWorktrees(path.join(root, "worktrees"), held)).toEqual([]);
+      expect(workIn(dir)).toEqual(WORK);
+    } finally {
+      said.mockRestore();
+    }
+  });
+});
+
 describe("resolving a thread and stepping back", () => {
   it("brings back with a resolved thread the files git ignores one by one", async () => {
     const { hub, thread } = server();
@@ -383,6 +461,93 @@ describe("resolving a thread and stepping back", () => {
     // Back as they were: ignored, and in no commit to come.
     const status = git(dir, "status", "--porcelain").split("\n");
     expect(status.map((line) => line.trim()).sort()).toEqual(["?? notes.txt", "M README.md"]);
+  });
+
+  it("refuses to resolve a thread whose folder holds a repository of its own, and removes nothing", async () => {
+    const { hub, thread, store } = server();
+    const { id, path: dir } = await thread();
+    // A library an agent cloned to read or patch: its commits and its work are nowhere else.
+    const lib = path.join(dir, "vendor", "lib");
+    mkdirSync(lib, { recursive: true });
+    git(lib, "init", "-q", "-b", "main");
+    git(lib, "config", "user.email", "test@example.com");
+    git(lib, "config", "user.name", "Test");
+    writeFileSync(path.join(lib, "lib.js"), "dans un commit du dépôt cloné\n");
+    git(lib, "add", "-A");
+    git(lib, "commit", "-q", "-m", "lib");
+    writeFileSync(path.join(lib, "patch.js"), "trois heures de travail\n");
+    leaveWork(dir);
+
+    await expect(hub.setArchived(id, true)).rejects.toThrow(/autre dépôt git \(vendor\/lib\)/);
+    expect(read(path.join(lib, "patch.js"))).toBe("trois heures de travail\n");
+    expect(workIn(dir)).toEqual(WORK);
+    expect(store.getThread(id)?.archived).toBeFalsy();
+    // Moved out of the way, the thread is resolved and comes back with its files.
+    rmSync(lib, { recursive: true, force: true });
+    await hub.setArchived(id, true);
+    expect(existsSync(dir)).toBe(false);
+    await hub.setArchived(id, false);
+    expect(workIn(dir)).toEqual(WORK);
+  });
+
+  // Review of PR #281: a repository in a folder the branch ignores, and one already committed
+  // as a link with no submodule declared, went with the folder.
+  it("refuses to resolve a thread whose repository of its own sits in an ignored folder", async () => {
+    const { hub, thread, store } = server();
+    const { id, path: dir } = await thread();
+    writeFileSync(path.join(dir, ".gitignore"), ".env.local\n*.log\nnode_modules/\nlib/\n");
+    const lib = path.join(dir, "lib");
+    mkdirSync(lib);
+    git(lib, "init", "-q", "-b", "main");
+    git(lib, "config", "user.email", "test@example.com");
+    git(lib, "config", "user.name", "Test");
+    writeFileSync(path.join(lib, "lib.js"), "seulement ici\n");
+    git(lib, "add", "-A");
+    git(lib, "commit", "-q", "-m", "lib");
+
+    await expect(hub.setArchived(id, true)).rejects.toThrow(/autre dépôt git \(lib\)/);
+    expect(read(path.join(lib, "lib.js"))).toBe("seulement ici\n");
+    expect(store.getThread(id)?.archived).toBeFalsy();
+  });
+
+  it("refuses to resolve a thread whose repository of its own is committed as a bare link", async () => {
+    const { hub, thread, store } = server();
+    const { id, path: dir } = await thread();
+    const lib = path.join(dir, "lib");
+    mkdirSync(lib);
+    git(lib, "init", "-q", "-b", "main");
+    git(lib, "config", "user.email", "test@example.com");
+    git(lib, "config", "user.name", "Test");
+    writeFileSync(path.join(lib, "lib.js"), "seulement ici\n");
+    git(lib, "add", "-A");
+    git(lib, "commit", "-q", "-m", "lib");
+    // Committed in the thread's branch as a link to that commit: no `.gitmodules`, no remote.
+    git(dir, "add", "lib");
+    git(dir, "commit", "-q", "-m", "lien");
+    expect(git(dir, "ls-tree", "HEAD", "lib")).toMatch(/^160000 commit /);
+
+    await expect(hub.setArchived(id, true)).rejects.toThrow(/autre dépôt git \(lib\)/);
+    expect(read(path.join(lib, "lib.js"))).toBe("seulement ici\n");
+    expect(store.getThread(id)?.archived).toBeFalsy();
+  });
+
+  it("resolves a thread whose submodule is declared, untouched and on its remote", async () => {
+    const { root, hub, thread } = server();
+    const { id, path: dir } = await thread();
+    // The library's own repository, somewhere else: the submodule comes back from it.
+    const origin = path.join(root, "origine-lib");
+    mkdirSync(origin);
+    git(origin, "init", "-q", "-b", "main");
+    git(origin, "config", "user.email", "test@example.com");
+    git(origin, "config", "user.name", "Test");
+    writeFileSync(path.join(origin, "lib.js"), "publié\n");
+    git(origin, "add", "-A");
+    git(origin, "commit", "-q", "-m", "lib");
+    git(dir, "-c", "protocol.file.allow=always", "submodule", "add", "-q", origin, "lib");
+    git(dir, "commit", "-q", "-m", "sous-module");
+
+    await hub.setArchived(id, true);
+    expect(existsSync(dir)).toBe(false);
   });
 
   it("keeps an orphan folder's ignored files with the rest before it goes", async () => {

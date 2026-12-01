@@ -65,7 +65,11 @@ const READ_PROGRAMS = new Set([
   "findstr",
 ]);
 
-/** Shell wrappers or privilege/exec launchers that are never blanket-granted « pour ce fil ». */
+/**
+ * Shell wrappers, privilege/exec launchers and programs that run the command given after them
+ * (`timeout 60 …`, `nohup …`): never blanket-granted « pour ce fil », or the grant given for
+ * `timeout 60 npm test` would let `timeout 60 rm -rf .` through.
+ */
 const UNGRANTABLE_PROGRAMS = new Set([
   "sh",
   "bash",
@@ -83,7 +87,59 @@ const UNGRANTABLE_PROGRAMS = new Set([
   "sudo",
   "su",
   "doas",
+  "timeout",
+  "gtimeout",
+  "nohup",
+  "nice",
+  "ionice",
+  "time",
+  "command",
+  "builtin",
+  "stdbuf",
+  "setsid",
+  "chrt",
+  "taskset",
+  "watch",
+  "flock",
+  "unbuffer",
+  "chroot",
+  "runuser",
+  "script",
+  "caffeinate",
+  "systemd-run",
+  "start",
+  "start-process",
+  "saps",
+  "invoke-expression",
+  "iex",
+  "invoke-command",
+  "icm",
 ]);
+
+/**
+ * Runners of the package or program named after them: their grant names it too, or the grant
+ * given for `npx vitest` would let `npx rimraf .` through.
+ */
+const PACKAGE_RUNNERS = new Set(["npx", "pnpx", "bunx", "uvx"]);
+
+/** Programs whose `run` (or `exec`) starts the program named next: `uv run pytest`. */
+const RUN_LAUNCHERS = new Set([
+  "uv",
+  "poetry",
+  "pipenv",
+  "pipx",
+  "pdm",
+  "hatch",
+  "rye",
+  "conda",
+  "mamba",
+  "micromamba",
+  "pixi",
+  "bundle",
+]);
+
+/** Git subcommands never granted « pour ce fil »: each one may run any program. */
+const GIT_LAUNCHERS = new Set(["config", "difftool", "mergetool", "filter-branch"]);
 
 /** Git subcommands that only read. */
 const GIT_READ = new Set([
@@ -109,9 +165,11 @@ const GIT_READ = new Set([
 /** Safe git global flags accepted before the subcommand. */
 const GIT_SAFE_GLOBAL = new Set(["--no-pager", "-P", "--no-optional-locks", "--literal-pathspecs"]);
 
-/** Redirects that only silence or merge stderr/null output, at a token boundary. */
-const QUIET_REDIRECT =
-  /^(?:2>&1|2?>\s*\/dev\/null|2?>\s*(?:\$[nN][uU][lL]|[nN][uU][lL]))(?=$|[\s;|&])/;
+/**
+ * Redirects that only silence or merge stderr/null output, at a token boundary. `> nul` is not
+ * one: for bash, Git Bash on Windows included, `nul` is a file of the folder it writes.
+ */
+const QUIET_REDIRECT = /^(?:2>&1|2?>\s*\/dev\/null|2?>\s*\$[nN][uU][lL])(?=$|[\s;|&])/;
 
 /** Characters or expansions that can run arbitrary code or hide commands even inside quotes. */
 const ALWAYS_UNSAFE = /[\n\r\0`]|[$][({]/;
@@ -121,6 +179,18 @@ const SHELL_PLAIN_FLAG = /^-(l|NoProfile|NoLogo|NonInteractive)$/i;
 
 /** Folders whose programs are the system's own, not files of the project. */
 const SYSTEM_PROGRAM = /^\/(?:usr\/(?:local\/)?)?s?bin\/[^\\/]+$/;
+
+/**
+ * A program word that names the system's program: a bare name, found on the PATH, or one in
+ * the system's folders. Given by another path (`./sh`, `sub/../bash`), it is a file of the
+ * project, whatever its name.
+ */
+const systemWord = (word: string | undefined): boolean =>
+  !!word &&
+  (!/[\\/]/.test(word) ||
+    SYSTEM_PROGRAM.test(word) ||
+    (/^[a-z]:[\\/]windows[\\/](?:system32|syswow64)[\\/]/i.test(word) &&
+      !/[\\/]\.\.?(?:[\\/]|$)/.test(word)));
 
 /**
  * True when `arg` is the long option or a shorter spelling of it: GNU programs and git take
@@ -140,12 +210,13 @@ export function commandOf(call: acp.ToolCallUpdate | acp.ToolCall): string | und
     if (raw?.args === undefined) return unwrap(command);
     // { command: "find", args: [".", "-delete"] }: the arguments count as much as the program.
     if (!Array.isArray(raw.args) || !raw.args.every((a) => typeof a === "string")) return undefined;
-    return unwrap([command, ...(raw.args as string[])].join(" "));
+    return unwrap([command, ...(raw.args as string[]).map(shellWord)].join(" "));
   }
   if (Array.isArray(command) && command.every((c) => typeof c === "string")) {
     const parts = command as string[];
-    // ["bash", "-lc", "git diff"]: the shell's script is the command (only when it is the sole arg).
-    const first = program(parts[0]);
+    // ["bash", "-lc", "git diff"]: the shell's script is the command (only when it is the sole
+    // arg, and the shell is the system's: `./sh` is a file of the project).
+    const first = systemWord(parts[0]) ? program(parts[0]) : "";
     if (
       first === "bash" ||
       first === "sh" ||
@@ -158,12 +229,23 @@ export function commandOf(call: acp.ToolCallUpdate | acp.ToolCall): string | und
       const plain = parts.slice(1, shell).every((p) => SHELL_PLAIN_FLAG.test(p));
       if (shell >= 0 && plain && parts.length === shell + 2) return parts[shell + 1]!.trim();
     }
-    return unwrap(parts.join(" "));
+    return unwrap(parts.map(shellWord).join(" "));
   }
   // A command sent in a shape not known here (`{ argv: [...] }`, a number, arguments without
   // their program) is not one: its title, which may read « git log », says nothing of it.
   if (command !== undefined || raw?.args !== undefined) return undefined;
   return call.title ? unwrap(call.title) : undefined;
+}
+
+/**
+ * One argument of an argv as a shell line writes it, so that the line is read back as that
+ * argv: a lone `'` among the arguments would otherwise close a quote around the ones after.
+ */
+function shellWord(arg: string): string {
+  if (/^[\w@%+=:,./-]+$/.test(arg)) return arg;
+  if (!arg.includes("'")) return `'${arg}'`;
+  if (!/["$`\\!]/.test(arg)) return `"${arg}"`;
+  return `'${arg.replaceAll("'", `'\\''`)}'`;
 }
 
 /**
@@ -173,18 +255,27 @@ export function commandOf(call: acp.ToolCallUpdate | acp.ToolCall): string | und
  */
 function unwrap(command: string): string {
   const m =
-    /^\s*(?:\S*[\\/])?(?:ba|z)?sh(?:\.exe)?\s+-l?c\s+(?:'([^']*)'|"([^"\\]*)")\s*$/.exec(command) ??
-    /^\s*(?:\S*[\\/])?(?:powershell|pwsh)(?:\.exe)?\s+(?:-\w+\s+)*?-Command\s+(?:'([^']*)'|"([^"\\]*)")\s*$/i.exec(
+    /^\s*(\S*?)(?:ba|z)?sh(?:\.exe)?\s+-l?c\s+(?:'([^']*)'|"([^"\\]*)")\s*$/.exec(command) ??
+    /^\s*(\S*?)(?:powershell|pwsh)(?:\.exe)?\s+(?:-\w+\s+)*?-Command\s+(?:'([^']*)'|"([^"\\]*)")\s*$/i.exec(
       command,
     );
-  return (m ? (m[1] ?? m[2]!) : command).trim();
+  // The shell given by a path that is not the system's (`./sh -c 'ls'`) is a file of the
+  // project: the command is what it is, a program of the project, and not its script.
+  if (!m || (m[1] && !/[\\/]$/.test(m[1])) || (m[1] && !systemWord(`${m[1]}sh`))) {
+    return command.trim();
+  }
+  return (m[2] ?? m[3]!).trim();
 }
 
 /**
  * Single-pass shell tokenizer and splitter on `&&`, `||`, `;` and `|`.
  * Rejects unclosed quotes, ambiguous `\"` escapes inside double quotes, unsafe shell
  * metacharacters outside quotes (`>`, `<`, `(`, `)`, single `&`, `|&`), and expansions
- * (`$(`, `${`, backticks, newlines) anywhere in the command.
+ * (`$(`, `${`, backticks, newlines) anywhere in the command. A `$` outside single quotes is
+ * refused too: `$'…'` is a quote of bash's that reads `\'` as a quote, and `$1` or `$'\x2d'`
+ * turn into nothing or a dash once the check is done (`-de$1lete` is `-delete` to `find`).
+ * So is a backslash that starts a word or sits in an option: bash drops it, and `-\delete`,
+ * `\-i` or `--\output` reach the program as the option they spell.
  */
 function tokenize(command: string): string[][] | undefined {
   if (!command.trim() || ALWAYS_UNSAFE.test(command)) return undefined;
@@ -207,6 +298,8 @@ function tokenize(command: string): string[][] | undefined {
     if (quote) {
       // `\"` closes a double-quoted string in PowerShell while escaping `"` in bash: reject.
       if (quote === '"' && c === "\\" && command[i + 1] === '"') return undefined;
+      // Bash and PowerShell expand variables inside double quotes.
+      if (quote === '"' && c === "$") return undefined;
       if (c === quote) {
         quote = null;
       } else {
@@ -215,7 +308,7 @@ function tokenize(command: string): string[][] | undefined {
       continue;
     }
 
-    // Safe quiet redirects (`2>&1`, `2>/dev/null`, `2>$null`, `2>NUL`) at a token boundary.
+    // Safe quiet redirects (`2>&1`, `2>/dev/null`, `2>$null`) at a token boundary.
     if (!inWord && (c === "2" || c === ">")) {
       const quiet = QUIET_REDIRECT.exec(command.slice(i));
       if (quiet) {
@@ -223,6 +316,8 @@ function tokenize(command: string): string[][] | undefined {
         continue;
       }
     }
+
+    if (c === "$") return undefined;
 
     if (c === "'" || c === '"') {
       quote = c;
@@ -236,6 +331,7 @@ function tokenize(command: string): string[][] | undefined {
     // `\'` is a plain quote in bash, so what follows is not quoted as it looks here. Only a
     // path's backslash (`src\app.ts`) passes.
     if (c === "\\" && !/[\w.-]/.test(command[i + 1] ?? "")) return undefined;
+    if (c === "\\" && (cur === "" || cur.startsWith("-"))) return undefined;
 
     if (c === "&") {
       if (command[i + 1] !== "&" || command[i + 2] === "&") return undefined;
@@ -452,7 +548,11 @@ function readOnlyGit(args: string[]): boolean {
   if (sub === "remote") {
     if (opts.length === 0) return true;
     if (opts.every((a) => a === "-v" || a === "--verbose")) return true;
-    if (opts[0] === "show") return opts.slice(1).every((a) => a === "-n" || !a.startsWith("-"));
+    // `show` asks the remote, a name or any address given, unless `-n` keeps it here.
+    if (opts[0] === "show") {
+      const rest = opts.slice(1);
+      return rest.includes("-n") && rest.every((a) => a === "-n" || !a.startsWith("-"));
+    }
     if (opts[0] === "get-url")
       return opts.slice(1).every((a) => a === "--all" || a === "--push" || !a.startsWith("-"));
     return false;
@@ -638,17 +738,74 @@ function segmentGrantKey(w: string[]): string | undefined {
   const prog = program(head);
   if (!prog || UNGRANTABLE_PROGRAMS.has(prog)) return undefined;
   const args = w.slice(1);
+  // The program it starts is named first; an option before it may name another (`-p x`,
+  // `-c 'cmd'`), so the call is then asked each time. If the named target is itself a shell
+  // or command launcher (`uv run bash`, `pnpm exec timeout`), never blanket-grant it either.
+  const named = (rest: string[]): string | undefined => {
+    const quiet = rest.findIndex((a) => !/^(?:-y|--yes|-q|--quiet)$/.test(a));
+    const name = quiet < 0 ? undefined : rest[quiet];
+    if (!name || name.startsWith("-")) return undefined;
+    const base = name.startsWith("@") ? undefined : program(name).replace(/@.*$/, "");
+    if (
+      base &&
+      (UNGRANTABLE_PROGRAMS.has(base) || PACKAGE_RUNNERS.has(base) || RUN_LAUNCHERS.has(base))
+    ) {
+      return undefined;
+    }
+    return name;
+  };
+  if (PACKAGE_RUNNERS.has(prog)) {
+    const name = named(args);
+    return name ? `execute:${prog} ${name}` : undefined;
+  }
+  if (RUN_LAUNCHERS.has(prog)) {
+    const at = args.findIndex((a) => a === "run" || a === "exec");
+    if (at < 0) return `execute:${prog}`;
+    // Only `uv run x`, `uv tool run x`, `poetry run x`: with anything before, asked each time.
+    const before = args.slice(0, at);
+    if (before.length > 0 && !(prog === "uv" && before.length === 1 && before[0] === "tool")) {
+      return undefined;
+    }
+    const name = named(args.slice(at + 1));
+    return name ? `execute:${[prog, ...args.slice(0, at + 1), name].join(" ")}` : undefined;
+  }
+  // `-exec`, `-ok`: find runs any program on what it finds.
+  if (prog === "find" && args.some((a) => /^-(?:exec|execdir|ok|okdir)$/.test(a))) {
+    return undefined;
+  }
   if (prog === "git") {
     const parsed = gitSubcommand(args);
-    return parsed ? `execute:git ${parsed.sub}` : undefined;
+    if (!parsed) return undefined;
+    // Subcommands that run a command given to them (`rebase -x`, `bisect run`,
+    // `submodule foreach`): one grant would cover whatever is given next time.
+    const { sub, opts } = parsed;
+    // `config` and the tools change or name what later git commands run.
+    if (
+      GIT_LAUNCHERS.has(sub) ||
+      (sub === "rebase" &&
+        opts.some((a) => /^(?:-[a-wyz]*x.*|--e(?:x(?:ec?)?)?(?:=.*)?)$/.test(a))) ||
+      (sub === "bisect" && opts[0] === "run") ||
+      (sub === "submodule" && opts.includes("foreach"))
+    ) {
+      return undefined;
+    }
+    return `execute:git ${sub}`;
   }
   if (prog === "npm" || prog === "pnpm" || prog === "yarn" || prog === "gh") {
-    // Skip flags (and flags taking a value like `-C dir` / `--filter pkg`) to find the subcommand.
+    // Skip flags (and flags taking a value like `-C dir`, `--filter pkg`, `-w pkg`) to find the subcommand.
     let sub: string | undefined;
     let subIndex = -1;
     for (let i = 0; i < args.length; i++) {
       const a = args[i]!;
-      if (a === "-C" || a === "--dir" || a === "--prefix" || a === "-F" || a === "--filter") {
+      if (
+        a === "-C" ||
+        a === "--dir" ||
+        a === "--prefix" ||
+        a === "-F" ||
+        a === "--filter" ||
+        a === "-w" ||
+        a === "--workspace"
+      ) {
         i++;
       } else if (a.startsWith("-")) {
         continue;
@@ -659,12 +816,17 @@ function segmentGrantKey(w: string[]): string | undefined {
       }
     }
     if (!sub) return `execute:${prog}`;
-    if (
-      (prog === "npm" || prog === "pnpm" || prog === "yarn") &&
-      (sub === "run" || sub === "exec")
-    ) {
+    if ((prog === "npm" || prog === "pnpm" || prog === "yarn") && sub === "run") {
       const script = args.slice(subIndex + 1).find((a) => !a.startsWith("-"));
       return script ? `execute:${prog} ${sub} ${script}` : undefined;
+    }
+    // `exec`, `dlx`, `x` start the package named next, which the grant names too.
+    if (
+      (prog === "npm" || prog === "pnpm" || prog === "yarn") &&
+      (sub === "exec" || sub === "dlx" || sub === "x")
+    ) {
+      const name = named(args.slice(subIndex + 1));
+      return name ? `execute:${prog} ${sub} ${name}` : undefined;
     }
     return `execute:${prog} ${sub}`;
   }

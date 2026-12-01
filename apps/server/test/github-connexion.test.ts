@@ -583,6 +583,56 @@ describe("coffres système : erreur vs absence de jeton", () => {
     await expect(broken.read()).rejects.toThrow(/D-Bus/);
   });
 
+  it("un coffre qui refuse d'effacer le jeton : « Se déconnecter » le dit, jamais « fait »", async () => {
+    // Rien à effacer n'est pas une erreur.
+    await expect(
+      macosVault(async () => {
+        throw new VaultCommandError("could not be found", { code: 44, stderr: "", killed: false });
+      }).clear(),
+    ).resolves.toBeUndefined();
+    await expect(
+      linuxVault("secret-tool", async () => {
+        throw new VaultCommandError("Command failed", { code: 1, stderr: "", killed: false });
+      }).clear(),
+    ).resolves.toBeUndefined();
+    // Un trousseau verrouillé ou injoignable garde le jeton : la déconnexion échoue en le disant.
+    const kept = new Map<string, string>();
+    const vaults = [
+      linuxVault("secret-tool", async (_c, args, input) => {
+        if (args[0] === "store") {
+          kept.set("linux", input);
+          return "";
+        }
+        if (args[0] === "lookup") return kept.get("linux") ?? "";
+        throw new VaultCommandError("Cannot autolaunch D-Bus", {
+          code: 1,
+          stderr: "secret-tool: Cannot autolaunch D-Bus without X11 $DISPLAY",
+          killed: false,
+        });
+      }),
+      macosVault(async (_c, args, input) => {
+        if (args[0] === "-i") {
+          kept.set("mac", input.trim().split(" ").at(-1)!);
+          return "";
+        }
+        if (args[0] === "find-generic-password") return kept.get("mac") ?? "";
+        throw new VaultCommandError("User interaction is not allowed.", {
+          code: 36,
+          stderr: "security: SecKeychainItemDelete: User interaction is not allowed.",
+          killed: false,
+        });
+      }),
+    ];
+    for (const vault of vaults) {
+      await vault.write("gho_16C7e42F292c6912E7710c838347Ae178B4a");
+      const lines: string[] = [];
+      const signedIn = account("http://127.0.0.1:9", vault, lines);
+      expect(await signedIn.currentToken()).toBe("gho_16C7e42F292c6912E7710c838347Ae178B4a");
+      await expect(signedIn.logout(), vault.kind).rejects.toThrow(/n'a pas effacé le jeton GitHub/);
+      expect(lines.join("\n")).toMatch(/coffre non vidé/);
+    }
+  });
+
   it("windowsVault signale un fichier .dpapi vide au lieu de « non connecté »", async () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), "moonagentic-winvault-"));
     cleanup.push(() => rmSync(dir, { recursive: true, force: true }));

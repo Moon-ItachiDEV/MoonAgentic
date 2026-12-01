@@ -23,6 +23,18 @@ describe("the start of a long answer", () => {
 });
 
 // Neon's review of #197.
+describe("the start of a long answer, cut in a line", () => {
+  it("ends on a whole character when an emoji sits across the cut", () => {
+    const text = `${"a".repeat(19_999)}😀${"b".repeat(100)}`;
+    const { head, left } = answerHead(text);
+    expect(head).toBe("a".repeat(19_999));
+    expect(
+      /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(head),
+    ).toBe(false);
+    expect(head.length + left).toBe(text.length);
+  });
+});
+
 describe("the start of a long answer, at its edges", () => {
   it("offers no more when a single block of code was all of it", () => {
     const code = "```ts\n" + "const x = 1;\n".repeat(20) + "```\n";

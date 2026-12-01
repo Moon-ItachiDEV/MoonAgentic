@@ -1,9 +1,13 @@
-import type {
-  ClientMessage,
-  PairedDevice,
-  RemoteAccess,
-  ServerJournal,
-  ServerMessage,
+import {
+  type ClientMessage,
+  MAX_FRAME_BYTES,
+  MAX_MESSAGE_CHARS,
+  type PairedDevice,
+  type RemoteAccess,
+  type ServerJournal,
+  type ServerMessage,
+  TOO_BIG_TO_SEND,
+  tooLongText,
 } from "@moonagentic/protocol";
 import { clearAllDrafts, forgetDrafts } from "./drafts.ts";
 import { nextFrame } from "./frame.ts";
@@ -91,15 +95,58 @@ const KEPT_UNTIL_CONFIRMED = new Set([
   "permission.respond",
   "question.respond",
 ]);
-/** At most this many actions wait to be sent again. */
+/** How many actions the server confirmed are remembered as such. */
 const MAX_UNCONFIRMED = 50;
+/**
+ * At most this many actions wait to be sent again, with a connection that died without a word:
+ * one more is refused and said so, none already done is dropped.
+ */
+const MAX_KEPT = 1000;
+/** Said of an action refused because so many wait already. */
+export const TOO_MANY_WAITING =
+  "Trop d'actions attendent la connexion : celle-ci n'est pas partie. Réessaie une fois reconnecté.";
 /** How long before it expires a ticket for the next connection is no longer used. */
 const SPARE_MARGIN_MS = 5000;
 /** How long a notice stays: long enough to read it, a longer one staying longer. */
 export const noticeMs = (message: string) => Math.min(10_000, 4_000 + 50 * message.length);
+/**
+ * Said of a request whose connection died before the answer, when the server that read it
+ * cannot be asked again: it may be done, and doing it again would make it twice.
+ */
+export const LOST_UNKNOWN =
+  "La connexion a été coupée pendant ta demande : vérifie si elle a abouti avant de recommencer.";
 /** Said when something the user did could not leave. */
 export const NOT_SENT =
   "Pas de connexion : ton action n'est pas partie. Réessaie une fois reconnecté.";
+
+/** The messages whose text is one to an agent, written in a composer. */
+const AGENT_TEXTS: ReadonlySet<ClientMessage["type"]> = new Set([
+  "thread.create",
+  "thread.send",
+  "thread.queue",
+  "thread.queueEdit",
+  "thread.goal",
+]);
+
+/**
+ * Why the server would refuse the message for its text, said before it leaves: the composer
+ * then keeps what was written instead of clearing it for a refusal that comes after.
+ */
+function refusedText(message: ClientMessage, frame = JSON.stringify(message)): string | undefined {
+  if (AGENT_TEXTS.has(message.type) && "text" in message && message.text.length > MAX_MESSAGE_CHARS)
+    return tooLongText(MAX_MESSAGE_CHARS);
+  return tooBigToSend(frame) ? TOO_BIG_TO_SEND : undefined;
+}
+
+/**
+ * Whether the server's WebSocket would refuse the frame, as it leaves, for its size and close
+ * the connection: sent again at each new one, it would cut every one of them for ever.
+ */
+function tooBigToSend(frame: string): boolean {
+  // At most three bytes for each UTF-16 unit: most messages need no counting.
+  if (frame.length * 3 <= MAX_FRAME_BYTES) return false;
+  return new TextEncoder().encode(frame).byteLength > MAX_FRAME_BYTES;
+}
 
 export interface ConnectionOptions {
   askTimeoutMs?: number;
@@ -235,6 +282,11 @@ type Pending = {
   resolve: (reply: ServerMessage) => void;
   reject: (error: Error) => void;
   timer: ReturnType<typeof setTimeout>;
+  message: Request;
+  /** The run of the server it was written to (`Snapshot.epoch`). */
+  epoch: string | undefined;
+  /** Its connection died before the answer: it is asked again on the next one. */
+  again?: boolean;
 };
 type Request = Extract<ClientMessage, { requestId: string }>;
 /** What the server answers to each kind of request. */
@@ -370,6 +422,8 @@ export class Connection {
   private noticeTimer: ReturnType<typeof setTimeout> | undefined;
   /** When each of the last actions was confirmed, by its `sendId`. */
   private readonly confirmedAt = new Map<string, number>();
+  /** The run of the server this page last connected to (`Snapshot.epoch`). */
+  private epoch: string | undefined;
 
   constructor(options: ConnectionOptions = {}) {
     this.askTimeoutMs = options.askTimeoutMs ?? ASK_TIMEOUT_MS;
@@ -650,13 +704,21 @@ export class Connection {
   ): Promise<ReplyTo<T["type"]>> {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
-        if (!this.pending.delete(message.requestId)) return;
-        reject(new Error("Le serveur MoonAgentic n'a pas répondu à temps."));
+        const pending = this.pending.get(message.requestId);
+        if (!pending) return;
+        this.pending.delete(message.requestId);
+        reject(
+          new Error(
+            pending.again ? LOST_UNKNOWN : "Le serveur MoonAgentic n'a pas répondu à temps.",
+          ),
+        );
       }, timeoutMs);
       this.pending.set(message.requestId, {
         resolve: (reply) => resolve(reply as ReplyTo<T["type"]>),
         reject,
         timer,
+        message,
+        epoch: this.epoch,
       });
       let sent = false;
       try {
@@ -670,7 +732,7 @@ export class Connection {
       if (!sent) {
         clearTimeout(timer);
         this.pending.delete(message.requestId);
-        reject(new Error(NOT_SENT));
+        reject(new Error(refusedText(message) ?? NOT_SENT));
       }
     });
   }
@@ -809,6 +871,16 @@ export class Connection {
       this.shownBy.delete(message.threadId);
       this.openThreadIds.delete(message.threadId);
     }
+    // The message as it leaves, its `sendId` given: measured as the very string sent.
+    const kept = KEPT_UNTIL_CONFIRMED.has(message.type)
+      ? { ...message, sendId: ("sendId" in message && message.sendId) || newId() }
+      : undefined;
+    const frame = JSON.stringify(kept ?? message);
+    const refused = refusedText(message, frame);
+    if (refused) {
+      this.notify(refused);
+      return false;
+    }
     if (this.socket?.readyState !== WebSocket.OPEN) {
       // Which threads are shown is told again once connected; anything else is an action
       // of the user's that did not leave, and they are told so.
@@ -817,15 +889,17 @@ export class Connection {
       }
       return false;
     }
-    if (KEPT_UNTIL_CONFIRMED.has(message.type)) {
-      const kept = { ...message, sendId: ("sendId" in message && message.sendId) || newId() };
-      this.socket.send(JSON.stringify(kept));
+    if (kept) {
+      if (this.unconfirmed.length >= MAX_KEPT) {
+        this.notify(TOO_MANY_WAITING);
+        return false;
+      }
+      this.socket.send(frame);
       this.unconfirmed.push(kept as ClientMessage & { sendId: string });
-      if (this.unconfirmed.length > MAX_UNCONFIRMED) this.unconfirmed.shift();
       this.confirm(this.socket);
       return true;
     }
-    this.socket.send(JSON.stringify(message));
+    this.socket.send(frame);
     return true;
   }
 
@@ -873,6 +947,8 @@ export class Connection {
             void this.open();
             return;
           }
+          // Refused for good: no request waiting to be asked again will be.
+          this.failPending(LOST_UNKNOWN);
           this.unconfirmed = [];
           this.set({ ...this.state, status: "unauthorized" });
           return;
@@ -960,6 +1036,7 @@ export class Connection {
       clearTimeout(this.pongTimer);
       this.pongTimer = undefined;
       if (message.type === "pong") this.ponged();
+      if (message.type === "snapshot") this.askAgain(socket, message.snapshot.epoch);
       if (message.type === "ws.ticket") {
         // A little before the server stops taking it.
         this.spare = {
@@ -1006,17 +1083,44 @@ export class Connection {
     }, wait);
   }
 
-  /** The connection is gone: what waited on it fails, and a new one is tried after a wait. */
+  /**
+   * A server's snapshot at a new connection: the requests whose connection died are asked of
+   * it again, with the same id, when it is the run that read them. A server started since
+   * would do them a second time: the user is told to look first.
+   */
+  private askAgain(socket: WebSocket, epoch: string | undefined): void {
+    this.epoch = epoch;
+    for (const [requestId, p] of this.pending) {
+      if (!p.again) continue;
+      if (!epoch || p.epoch !== epoch) {
+        clearTimeout(p.timer);
+        this.pending.delete(requestId);
+        p.reject(new Error(LOST_UNKNOWN));
+        continue;
+      }
+      p.again = false;
+      socket.send(JSON.stringify(p.message));
+    }
+  }
+
+  private failPending(reason: string): void {
+    for (const p of this.pending.values()) {
+      clearTimeout(p.timer);
+      p.reject(new Error(reason));
+    }
+    this.pending.clear();
+  }
+
+  /** The connection is gone: a new one is tried after a wait. */
   private lost(which: WebSocket, wasOpen: boolean, code?: number): void {
     // Once only, whether the heartbeat or the browser noticed first.
     if (this.socket !== which) return;
     this.socket = null;
     this.stopHeartbeat();
-    for (const p of this.pending.values()) {
-      clearTimeout(p.timer);
-      p.reject(new Error("Connexion perdue."));
-    }
-    this.pending.clear();
+    // A request written may have been read and done: it is asked again of the same server,
+    // which answers it without doing it twice. Until then, or its wait over, it waits.
+    for (const p of this.pending.values()) p.again = true;
+    if (code === DEVICE_REVOKED) this.failPending(LOST_UNKNOWN);
     // Access renewed or taken back: the ticket given on this connection went with it.
     if (code === TOKEN_RENEWED || code === DEVICE_REVOKED) this.spare = undefined;
     this.set({ ...this.state, status: "closed" });
@@ -1043,6 +1147,7 @@ export class Connection {
         forgetRemoved();
         this.pairError = DEVICE_REMOVED;
       }
+      this.failPending(LOST_UNKNOWN);
       this.unconfirmed = [];
       this.set({ ...this.state, status: "unauthorized" });
     });

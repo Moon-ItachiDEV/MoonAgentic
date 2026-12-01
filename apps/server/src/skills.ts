@@ -560,6 +560,15 @@ export class RepoCache {
   }
 }
 
+/** A path as the disk spells it (its case, its links), to compare two of them. */
+function onDisk(file: string): string {
+  try {
+    return realpathSync.native(file);
+  } catch {
+    return path.resolve(file);
+  }
+}
+
 /** Installs skills read from a cloned repository into these agents' folders. */
 export function installFromRepo(
   place: SkillPlace,
@@ -577,12 +586,15 @@ export function installFromRepo(
   if (target.length === 0) throw new SkillError("Choisis au moins un agent.");
   const found = skillsIn(repoDir, repoName);
   const existing = new Map(scanSkills(place).map((s) => [s.name.toLowerCase(), s]));
-  const installed: string[] = [];
+  // All of them are checked before anything is written: they are installed together, or none.
+  const asked = new Map<string, { name: string; from: string; already?: Found; dests: string[] }>();
   for (const rel of paths) {
     const skill = found.find((f) => f.path === rel);
     if (!skill) throw new SkillError(`Pas de skill dans ${rel || "la racine du dépôt"}.`);
     const name = options.name ?? skill.name;
-    const from = rel ? path.join(repoDir, ...rel.split("/")) : repoDir;
+    if (asked.has(name.toLowerCase())) {
+      throw new SkillError(`Deux des skills choisies s'appellent ${name} : choisis-en une.`);
+    }
     const already = existing.get(name.toLowerCase());
     if (already && !options.replace) throw new SkillError(`La skill ${name} est déjà installée.`);
     const agentsHere = already
@@ -591,28 +603,54 @@ export function installFromRepo(
     const dests = (agentsHere.length > 0 ? agentsHere : target).map((agent) =>
       installDir(place, agent, name),
     );
-    // Every new copy is made beside where it goes first: the copies in place are replaced
-    // only once all of them are there, so a failed copy leaves the skill as it was.
-    const fresh: { tmp: string; dest: string }[] = [];
-    try {
+    // A folder of that name that is not the skill (no SKILL.md in it) is someone's: it is
+    // neither written over nor taken for the skill.
+    const ours = new Set(already?.copies.map((c) => onDisk(c.dir)));
+    const held = dests.find((dest) => existsSync(dest) && !ours.has(onDisk(dest)));
+    if (held) {
+      throw new SkillError(
+        `Un dossier ${path.basename(held)} est déjà là, sans être une skill : ${held}. Retire-le ou renomme-le d'abord.`,
+      );
+    }
+    asked.set(name.toLowerCase(), {
+      name,
+      from: rel ? path.join(repoDir, ...rel.split("/")) : repoDir,
+      ...(already ? { already } : {}),
+      dests,
+    });
+  }
+  // Every new copy is made beside where it goes first: the copies in place are replaced only
+  // once all of them are there, so a failed copy leaves the skills as they were.
+  const fresh = new Map<string, { tmp: string; dest: string }[]>();
+  try {
+    for (const [key, { from, dests }] of asked) {
+      const copies: { tmp: string; dest: string }[] = [];
+      fresh.set(key, copies);
       for (const dest of dests) {
         // Named with a dot first: no scan takes it for a skill while it is there.
         const tmp = path.join(
           path.dirname(dest),
           `.${path.basename(dest)}.new-${process.pid}-${Date.now()}`,
         );
-        fresh.push({ tmp, dest });
+        copies.push({ tmp, dest });
         copySkill(from, tmp);
       }
-    } catch (error) {
-      for (const f of fresh) rmSync(f.tmp, { recursive: true, force: true });
-      throw error;
     }
-    if (already) for (const copy of already.copies) removeCopy(copy.dir);
-    for (const f of fresh) renameSync(f.tmp, f.dest);
-    installed.push(name);
+    for (const [key, { already }] of asked) {
+      if (already) for (const copy of already.copies) removeCopy(copy.dir);
+      const copies = fresh.get(key)!;
+      while (copies.length) {
+        renameSync(copies[0]!.tmp, copies[0]!.dest);
+        copies.shift();
+      }
+    }
+  } finally {
+    // What was not put in place is not left beside it.
+    for (const copies of fresh.values()) {
+      for (const f of copies) rmSync(f.tmp, { recursive: true, force: true });
+    }
   }
-  return installed;
+  return [...asked.values()].map((a) => a.name);
 }
 
 /**

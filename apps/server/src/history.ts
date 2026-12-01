@@ -25,6 +25,33 @@ export function projectMemoryContext(memory: string): string | undefined {
 }
 
 /**
+ * Who wrote a message of the thread, as the live session tells it: « Utilisateur » for the
+ * user's own words only (written here, or on Discord through Hermes), never for what a
+ * coordinator, another bot, a team or MoonAgentic itself sent.
+ */
+function whoWrote(item: Extract<Item, { kind: "user" }>): string {
+  if (item.byTeam) return "Moteur de l'équipe (MoonAgentic)";
+  switch (item.from) {
+    case undefined:
+      return "Utilisateur";
+    case "hermes":
+      return "Utilisateur (écrit sur Discord)";
+    case "coordinator":
+      return "Coordinateur du projet (pas l'utilisateur lui-même)";
+    case "bot":
+      return "Un autre bot (pas l'utilisateur lui-même)";
+    case "goal":
+      return "MoonAgentic (objectif, relance automatique)";
+    case "pr":
+      return "MoonAgentic (pull request, correction automatique)";
+    case "remarks":
+      return "MoonAgentic (pull request, remarques de relecture)";
+    default:
+      return "MoonAgentic";
+  }
+}
+
+/**
  * The thread's conversation before `itemId`, written for an agent that starts without it:
  * after a hand-off, a step back, or a session it could not resume. When it is too long,
  * the original user request and the most recent part are kept, with a note of how many
@@ -47,8 +74,9 @@ export function historyBefore(
           return [{ isUser: false, text: `MoonAgentic : ${clip(item.text)}` }];
         return [
           {
+            // A message that asked something: the first one is kept when the history is cut.
             isUser: true,
-            text: `Utilisateur : ${clip(item.text)}${(item.images ?? [])
+            text: `${whoWrote(item)} : ${clip(item.text)}${(item.images ?? [])
               .map((image) => ` [image jointe : ${imageFile?.(image.id) ?? image.name}]`)
               .join("")}`,
           },

@@ -334,6 +334,120 @@ describe("a thread whose quota runs out", () => {
     expect(userTexts(store.listItems(threadId))).toEqual(["Un", RESUME_TEXT]);
   });
 
+  it("goes back to its own model after a time in the archive on its fallback", async () => {
+    const { hub, store, client, projectId, spend, rules } = setup();
+    spend("rapide");
+    await rules({
+      fallback: { on: true, back: true, models: [{ agentId: "demo", model: "precis" }] },
+    });
+    const threadId = hub.createThread({
+      projectId,
+      agentId: "demo",
+      permissionMode: "full",
+      model: "rapide",
+      text: "Un",
+    });
+    await settled(hub, store, threadId, () => store.getThread(threadId)?.quota?.state === "relief");
+    await hub.handle(client, { type: "thread.setArchived", threadId, archived: true });
+    // The server looks at its quotas every minute, the archive included.
+    await hub.quotaTick(Date.now() + 60_000);
+    expect(store.getThread(threadId)?.quota?.state).toBe("relief");
+    await hub.handle(client, { type: "thread.setArchived", threadId, archived: false });
+    spend();
+    await hub.quotaTick(Date.now() + 3 * HOUR);
+    const thread = await settled(hub, store, threadId, () => !store.getThread(threadId)?.quota);
+    expect(thread.model).toBe("rapide");
+  });
+
+  it("goes back to its own model when looked at again more than eight days later", async () => {
+    const { hub, store, projectId, spend, rules } = setup();
+    spend("rapide");
+    await rules({
+      fallback: { on: true, back: true, models: [{ agentId: "demo", model: "precis" }] },
+    });
+    const threadId = hub.createThread({
+      projectId,
+      agentId: "demo",
+      permissionMode: "full",
+      model: "rapide",
+      text: "Un",
+    });
+    await settled(hub, store, threadId, () => store.getThread(threadId)?.quota?.state === "relief");
+    // The computer was off nine days: past the time a thread is followed for.
+    await hub.quotaTick(Date.now() + 9 * 24 * HOUR);
+    const thread = await settled(hub, store, threadId, () => !store.getThread(threadId)?.quota);
+    expect(thread.model).toBe("rapide");
+    expect(userTexts(store.listItems(threadId))).toEqual(["Un", RESUME_TEXT]);
+  });
+
+  it("keeps the note of its own model when the server stops as its fallback takes over", async () => {
+    const { dir, hub, store, projectId, spend, rules } = setup();
+    spend("rapide");
+    await rules({
+      fallback: { on: true, back: true, models: [{ agentId: "demo", model: "precis" }] },
+    });
+    // The stop arrives right after the thread was put on the fallback's model.
+    const real = hub.setModel.bind(hub);
+    let closing: Promise<void> | undefined;
+    (hub as unknown as { setModel: typeof hub.setModel }).setModel = async (id, model) => {
+      await real(id, model);
+      if (model === "precis") closing ??= hub.close();
+    };
+    const threadId = hub.createThread({
+      projectId,
+      agentId: "demo",
+      permissionMode: "full",
+      model: "rapide",
+      text: "Un",
+    });
+    await vi.waitFor(() => expect(closing).toBeDefined(), { timeout: 12_000, interval: 20 });
+    await closing;
+    expect(store.getThread(threadId)).toMatchObject({
+      model: "precis",
+      quota: { state: "relief", from: { agentId: "demo", model: "rapide" } },
+    });
+    const again = new Hub(store, new Agents({ demo: true }), {
+      worktreesDir: path.join(dir, ".worktrees"),
+      homeDir: path.join(dir, ".home"),
+      quotaEveryMs: 0,
+      quotaTickMs: 0,
+    });
+    cleanups.unshift(() => again.close());
+    spend();
+    await vi.waitFor(() =>
+      expect((again as unknown as { quotaThreads: Set<string> }).quotaThreads.has(threadId)).toBe(
+        true,
+      ),
+    );
+    await again.quotaTick(Date.now() + 3 * HOUR);
+    const thread = await settled(again, store, threadId, () => !store.getThread(threadId)?.quota);
+    expect(thread.model).toBe("rapide");
+  });
+
+  it("stays followed on its fallback when « Annuler » of a waiting thread reaches it", async () => {
+    const { hub, store, client, projectId, spend, rules } = setup();
+    spend("rapide");
+    await rules({
+      fallback: { on: true, back: true, models: [{ agentId: "demo", model: "precis" }] },
+    });
+    const threadId = hub.createThread({
+      projectId,
+      agentId: "demo",
+      permissionMode: "full",
+      model: "rapide",
+      text: "Un",
+    });
+    await settled(hub, store, threadId, () => store.getThread(threadId)?.quota?.state === "relief");
+    // Sent by hand, or by a later screen: the app's own sends it only for a thread that waits.
+    await expect(hub.handle(client, { type: "thread.quotaCancel", threadId })).rejects.toThrow(
+      "modèle de secours",
+    );
+    spend();
+    await hub.quotaTick(Date.now() + 3 * HOUR);
+    const thread = await settled(hub, store, threadId, () => !store.getThread(threadId)?.quota);
+    expect(thread.model).toBe("rapide");
+  });
+
   it("« Attendre » leaves the fallback for its own model, to start again at the reset", async () => {
     const { hub, store, client, projectId, spend, rules } = setup();
     spend("rapide");
