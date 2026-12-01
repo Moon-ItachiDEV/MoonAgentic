@@ -1786,422 +1786,130 @@ export function FrostMoon({
 
 /* ---------- Styles ---------- */
 
-const darkOverrides = (scope: string) => /* css */ `
-${scope} .ui-fm {
-  --ui-fm-sky-top: #1b2e94;
-  --ui-fm-sky-bottom: #3d63de;
-  --ui-fm-sky-light: rgba(131, 158, 255, 0.45);
-  --ui-fm-ground: rgba(8, 18, 90, 0.52);
-}
-${scope} .ui-fm[data-color="blue"] {
-  --ui-fm-sky-top: #1659c8;
-  --ui-fm-sky-bottom: #2aa6e6;
-  --ui-fm-sky-light: rgba(90, 205, 255, 0.45);
-  --ui-fm-ground: rgba(5, 50, 140, 0.5);
-}
-${scope} .ui-fm[data-color="orange"] {
-  --ui-fm-sky-top: #bf2722;
-  --ui-fm-sky-bottom: #ed701d;
-  --ui-fm-sky-light: rgba(255, 175, 120, 0.42);
-  --ui-fm-ground: rgba(110, 15, 5, 0.5);
-}
-${scope} .ui-fm[data-color="emerald"] {
-  --ui-fm-sky-top: #065f46;
-  --ui-fm-sky-bottom: #10b981;
-  --ui-fm-sky-light: rgba(110, 245, 195, 0.44);
-  --ui-fm-ground: rgba(4, 55, 38, 0.5);
-}
-${scope} .ui-fm[data-color="violet"] {
-  --ui-fm-sky-top: #4c1d95;
-  --ui-fm-sky-bottom: #8b5cf6;
-  --ui-fm-sky-light: rgba(196, 165, 255, 0.45);
-  --ui-fm-ground: rgba(45, 12, 95, 0.52);
-}
-${scope} .ui-fm[data-color="rose"] {
-  --ui-fm-sky-top: #9d174d;
-  --ui-fm-sky-bottom: #ec4899;
-  --ui-fm-sky-light: rgba(255, 170, 215, 0.44);
-  --ui-fm-ground: rgba(85, 10, 42, 0.5);
-}
-${scope} .ui-fm[data-color="gold"] {
-  --ui-fm-sky-top: #92400e;
-  --ui-fm-sky-bottom: #eab308;
-  --ui-fm-sky-light: rgba(254, 230, 138, 0.45);
-  --ui-fm-ground: rgba(85, 38, 5, 0.5);
-}
-${scope} .ui-fm[data-color="crimson"] {
-  --ui-fm-sky-top: #881337;
-  --ui-fm-sky-bottom: #e11d48;
-  --ui-fm-sky-light: rgba(255, 150, 168, 0.44);
-  --ui-fm-ground: rgba(78, 8, 25, 0.52);
-}
-${scope} .ui-fm[data-color="silver"] {
-  --ui-fm-sky-top: #1e293b;
-  --ui-fm-sky-bottom: #475569;
-  --ui-fm-sky-light: rgba(203, 213, 225, 0.42);
-  --ui-fm-ground: rgba(15, 23, 42, 0.55);
-}
-${scope} .ui-fm:not([data-bg]) {
-  --ui-fm-halo: rgba(105, 138, 255, 0.42);
-  --ui-fm-edge: rgba(175, 198, 255, 0.48);
-  --ui-fm-shadow: rgba(85, 115, 255, 0.38);
-}
-${scope} .ui-fm[data-color="blue"]:not([data-bg]) {
-  --ui-fm-halo: rgba(45, 178, 255, 0.42);
-  --ui-fm-edge: rgba(155, 222, 255, 0.48);
-  --ui-fm-shadow: rgba(35, 155, 255, 0.38);
-}
-${scope} .ui-fm[data-color="orange"]:not([data-bg]) {
-  --ui-fm-halo: rgba(255, 118, 65, 0.42);
-  --ui-fm-edge: rgba(255, 190, 155, 0.48);
-  --ui-fm-shadow: rgba(240, 95, 45, 0.38);
-}
-${scope} .ui-fm[data-color="emerald"]:not([data-bg]) {
-  --ui-fm-halo: rgba(52, 211, 153, 0.42);
-  --ui-fm-edge: rgba(167, 243, 208, 0.48);
-  --ui-fm-shadow: rgba(16, 185, 129, 0.38);
-}
-${scope} .ui-fm[data-color="violet"]:not([data-bg]) {
-  --ui-fm-halo: rgba(167, 139, 250, 0.42);
-  --ui-fm-edge: rgba(221, 214, 254, 0.48);
-  --ui-fm-shadow: rgba(139, 92, 246, 0.38);
-}
-${scope} .ui-fm[data-color="rose"]:not([data-bg]) {
-  --ui-fm-halo: rgba(244, 114, 182, 0.42);
-  --ui-fm-edge: rgba(251, 207, 232, 0.48);
-  --ui-fm-shadow: rgba(236, 72, 153, 0.38);
-}
-${scope} .ui-fm[data-color="gold"]:not([data-bg]) {
-  --ui-fm-halo: rgba(251, 191, 36, 0.42);
-  --ui-fm-edge: rgba(254, 240, 138, 0.48);
-  --ui-fm-shadow: rgba(245, 158, 11, 0.38);
-}
-${scope} .ui-fm[data-color="crimson"]:not([data-bg]) {
-  --ui-fm-halo: rgba(251, 113, 133, 0.42);
-  --ui-fm-edge: rgba(254, 205, 211, 0.48);
-  --ui-fm-shadow: rgba(244, 63, 94, 0.38);
-}
-${scope} .ui-fm[data-color="silver"]:not([data-bg]) {
-  --ui-fm-halo: rgba(203, 213, 225, 0.38);
-  --ui-fm-edge: rgba(241, 245, 249, 0.46);
-  --ui-fm-shadow: rgba(148, 163, 184, 0.34);
-}
-`;
+const fmVars = (keys: readonly string[], raw: string) =>
+  raw
+    .split("|")
+    .map((v, i) => `--ui-fm-${keys[i]}:${v}`)
+    .join(";");
+
+const BASE_KEYS =
+  "sky-top|sky-bottom|sky-light|frost-mid|frost|tint|glow-1|glow-2|glow-3|crater|crater-shade|hole-1|hole-2|hole-3|iris-glow|eye-shade|halo|edge|shadow|ground".split(
+    "|",
+  );
+const DARK_KEYS = ["sky-top", "sky-bottom", "sky-light", "ground"] as const;
+const DARK_NOBG_KEYS = ["halo", "edge", "shadow"] as const;
+const GLOW_KEYS = [
+  "frost-mid",
+  "frost",
+  "hole-2",
+  "hole-3",
+  "eye-glint",
+  "eye-shade",
+  "crater-shade",
+] as const;
+
+/** 9 teintes de cristal givré : base, sombre (tuile + hors tuile) et variante glow. */
+const PALETTES: Record<
+  FrostMoonColor,
+  [base: string, dark: string, darkNoBg: string, glow: string]
+> = {
+  moon: [
+    "#2944c4|#5b87f9|rgba(168, 198, 255, 0.55)|#d3dfff|#86a0ff|rgba(52, 84, 230, 0.42)|#3b5bdb|#5576f6|#8ea7ff|rgba(52, 82, 222, 0.22)|rgba(25, 48, 172, 0.3)|#16288f|#3b5bdb|#789aff|#a8c2ff|rgba(8, 16, 85, 0.42)|rgba(72, 106, 248, 0.32)|rgba(58, 85, 214, 0.52)|rgba(35, 62, 185, 0.52)|rgba(16, 34, 130, 0.42)",
+    "#1b2e94|#3d63de|rgba(131, 158, 255, 0.45)|rgba(8, 18, 90, 0.52)",
+    "rgba(105, 138, 255, 0.42)|rgba(175, 198, 255, 0.48)|rgba(85, 115, 255, 0.38)",
+    "#f4f6ff|#eef2ff|#e6ecff|#c7d6ff|#3b5bdb|rgba(35, 62, 185, 0.34)|rgba(35, 62, 185, 0.32)",
+  ],
+  blue: [
+    "#2475ea|#4ac8f5|rgba(110, 225, 255, 0.55)|#c8eeff|#6cd0ff|rgba(16, 142, 238, 0.4)|#06a3ff|#1cb4ff|#64d2ff|rgba(18, 132, 225, 0.21)|rgba(8, 88, 185, 0.28)|#0952a8|#1686ea|#5cd0ff|#9ce6ff|rgba(5, 48, 120, 0.4)|rgba(32, 162, 255, 0.32)|rgba(20, 125, 240, 0.5)|rgba(10, 95, 205, 0.52)|rgba(10, 80, 190, 0.4)",
+    "#1659c8|#2aa6e6|rgba(90, 205, 255, 0.45)|rgba(5, 50, 140, 0.5)",
+    "rgba(45, 178, 255, 0.42)|rgba(155, 222, 255, 0.48)|rgba(35, 155, 255, 0.38)",
+    "#f2fbff|#ecf8ff|#dff5ff|#b8e8ff|#0a8cf0|rgba(15, 120, 215, 0.32)|rgba(15, 120, 215, 0.3)",
+  ],
+  orange: [
+    "#e94135|#fa9842|rgba(255, 205, 150, 0.5)|#ffddc8|#ff9d64|rgba(236, 86, 42, 0.38)|#f24f30|#fa7340|#ffb272|rgba(220, 80, 38, 0.2)|rgba(175, 44, 16, 0.28)|#9e210d|#e04826|#ff9852|#ffc89e|rgba(105, 18, 5, 0.4)|rgba(248, 102, 52, 0.32)|rgba(225, 80, 40, 0.5)|rgba(180, 55, 20, 0.5)|rgba(150, 30, 10, 0.36)",
+    "#bf2722|#ed701d|rgba(255, 175, 120, 0.42)|rgba(110, 15, 5, 0.5)",
+    "rgba(255, 118, 65, 0.42)|rgba(255, 190, 155, 0.48)|rgba(240, 95, 45, 0.38)",
+    "#fff8f4|#fff4ec|#ffede0|#ffd4b8|#eb4d2c|rgba(215, 75, 35, 0.32)|rgba(215, 75, 35, 0.3)",
+  ],
+  emerald: [
+    "#059669|#34d399|rgba(167, 243, 208, 0.52)|#c6f9e4|#5ee3b0|rgba(12, 158, 108, 0.4)|#059669|#10b981|#6ee7b7|rgba(10, 145, 98, 0.21)|rgba(6, 95, 68, 0.28)|#064e3b|#0d9468|#34d399|#99f6d4|rgba(4, 65, 45, 0.4)|rgba(16, 185, 129, 0.32)|rgba(13, 148, 104, 0.5)|rgba(6, 115, 78, 0.5)|rgba(4, 80, 55, 0.4)",
+    "#065f46|#10b981|rgba(110, 245, 195, 0.44)|rgba(4, 55, 38, 0.5)",
+    "rgba(52, 211, 153, 0.42)|rgba(167, 243, 208, 0.48)|rgba(16, 185, 129, 0.38)",
+    "#f0fdf8|#e6f9f1|#d1fae5|#a7f3d0|#059669|rgba(6, 115, 78, 0.32)|rgba(6, 115, 78, 0.3)",
+  ],
+  violet: [
+    "#6d28d9|#a855f7|rgba(221, 214, 254, 0.52)|#e6d6ff|#b48aff|rgba(124, 58, 237, 0.4)|#6d28d9|#8b5cf6|#c4a5ff|rgba(115, 52, 228, 0.21)|rgba(76, 29, 149, 0.28)|#3b0764|#7c3aed|#b78aff|#ddd0ff|rgba(55, 15, 115, 0.42)|rgba(139, 92, 246, 0.32)|rgba(124, 58, 237, 0.5)|rgba(91, 33, 182, 0.5)|rgba(65, 20, 135, 0.42)",
+    "#4c1d95|#8b5cf6|rgba(196, 165, 255, 0.45)|rgba(45, 12, 95, 0.52)",
+    "rgba(167, 139, 250, 0.42)|rgba(221, 214, 254, 0.48)|rgba(139, 92, 246, 0.38)",
+    "#faf5ff|#f3ebff|#ede9fe|#ddd6fe|#7c3aed|rgba(91, 33, 182, 0.32)|rgba(91, 33, 182, 0.3)",
+  ],
+  rose: [
+    "#be185d|#f472b6|rgba(251, 207, 232, 0.52)|#ffd6eb|#fb8cc2|rgba(219, 39, 119, 0.38)|#db2777|#ec4899|#f9a8d4|rgba(205, 35, 110, 0.2)|rgba(145, 22, 78, 0.28)|#831843|#db2777|#f472b6|#fbcfe8|rgba(110, 15, 58, 0.4)|rgba(236, 72, 153, 0.3)|rgba(219, 39, 119, 0.48)|rgba(175, 28, 95, 0.48)|rgba(130, 18, 68, 0.4)",
+    "#9d174d|#ec4899|rgba(255, 170, 215, 0.44)|rgba(85, 10, 42, 0.5)",
+    "rgba(244, 114, 182, 0.42)|rgba(251, 207, 232, 0.48)|rgba(236, 72, 153, 0.38)",
+    "#fff5f9|#fcecf4|#fce7f3|#fbcfe8|#db2777|rgba(175, 28, 95, 0.32)|rgba(175, 28, 95, 0.3)",
+  ],
+  gold: [
+    "#b45309|#facc15|rgba(254, 240, 138, 0.55)|#fef0be|#fbcb52|rgba(217, 130, 10, 0.38)|#d97706|#f59e0b|#fde068|rgba(202, 120, 8, 0.21)|rgba(146, 78, 10, 0.28)|#713f12|#ca7b08|#facc15|#fef08a|rgba(105, 52, 8, 0.4)|rgba(245, 158, 11, 0.32)|rgba(202, 123, 8, 0.5)|rgba(161, 92, 7, 0.48)|rgba(120, 62, 6, 0.4)",
+    "#92400e|#eab308|rgba(254, 230, 138, 0.45)|rgba(85, 38, 5, 0.5)",
+    "rgba(251, 191, 36, 0.42)|rgba(254, 240, 138, 0.48)|rgba(245, 158, 11, 0.38)",
+    "#fffdf2|#fef9df|#fef3c7|#fde68a|#ca7b08|rgba(161, 92, 7, 0.32)|rgba(161, 92, 7, 0.3)",
+  ],
+  crimson: [
+    "#be123c|#fb7185|rgba(254, 205, 211, 0.52)|#ffd4d8|#ff7a88|rgba(220, 38, 62, 0.4)|#dc2638|#f43f5e|#fda4af|rgba(205, 32, 55, 0.21)|rgba(145, 18, 38, 0.28)|#7f1d28|#dc2638|#fb7185|#fecdd3|rgba(105, 12, 24, 0.42)|rgba(244, 63, 94, 0.32)|rgba(220, 38, 56, 0.5)|rgba(175, 24, 45, 0.5)|rgba(130, 15, 32, 0.42)",
+    "#881337|#e11d48|rgba(255, 150, 168, 0.44)|rgba(78, 8, 25, 0.52)",
+    "rgba(251, 113, 133, 0.42)|rgba(254, 205, 211, 0.48)|rgba(244, 63, 94, 0.38)",
+    "#fff5f6|#feecef|#ffe4e6|#fecdd3|#dc2638|rgba(175, 24, 45, 0.32)|rgba(175, 24, 45, 0.3)",
+  ],
+  silver: [
+    "#334155|#64748b|rgba(226, 232, 240, 0.5)|#e6ecf4|#b0bfd4|rgba(71, 85, 105, 0.36)|#475569|#64748b|#cbd5e1|rgba(71, 85, 105, 0.2)|rgba(30, 41, 59, 0.26)|#1e293b|#475569|#94a3b8|#cbd5e1|rgba(15, 23, 42, 0.38)|rgba(100, 116, 139, 0.3)|rgba(71, 85, 105, 0.48)|rgba(51, 65, 85, 0.45)|rgba(30, 41, 59, 0.42)",
+    "#1e293b|#475569|rgba(203, 213, 225, 0.42)|rgba(15, 23, 42, 0.55)",
+    "rgba(203, 213, 225, 0.38)|rgba(241, 245, 249, 0.46)|rgba(148, 163, 184, 0.34)",
+    "#f8fafc|#f1f5f9|#e2e8f0|#cbd5e1|#475569|rgba(51, 65, 85, 0.32)|rgba(51, 65, 85, 0.3)",
+  ],
+};
+
+const colorSel = (c: FrostMoonColor) => (c === "moon" ? ".ui-fm" : `.ui-fm[data-color="${c}"]`);
+const darkOverrides = (scope: string) =>
+  [
+    ...FROST_MOON_COLORS.map(
+      (c) => `${scope} ${colorSel(c)}{${fmVars(DARK_KEYS, PALETTES[c][1])}}`,
+    ),
+    ...FROST_MOON_COLORS.map(
+      (c) => `${scope} ${colorSel(c)}:not([data-bg]){${fmVars(DARK_NOBG_KEYS, PALETTES[c][2])}}`,
+    ),
+  ].join("\n");
+
+const basePaletteCss = FROST_MOON_COLORS.map((c) => {
+  const extra =
+    c === "moon"
+      ? ";--ui-fm-white:#ffffff;--ui-fm-eye-glint:#ffffff;--ui-fm-eye-drop:rgba(255, 255, 255, 0.65)"
+      : "";
+  return `${colorSel(c)}{${fmVars(BASE_KEYS, PALETTES[c][0])}${extra}}`;
+}).join("\n");
+
+const glowPaletteCss = FROST_MOON_COLORS.map((c) => {
+  const sel =
+    c === "moon" ? `.ui-fm[data-look="glow"]` : `.ui-fm[data-look="glow"][data-color="${c}"]`;
+  const extra =
+    c === "moon"
+      ? ";--ui-fm-hole-1:#ffffff;--ui-fm-iris-glow:#ffffff;--ui-fm-crater:rgba(255, 255, 255, 0.24)"
+      : "";
+  return `${sel}{${fmVars(GLOW_KEYS, PALETTES[c][3])}${extra}}`;
+}).join("\n");
 
 const css = /* css */ `
-/* Sans tuile par défaut : 9 teintes de cristal givré (moon, blue, orange, emerald, violet, rose, gold, crimson, silver) */
-.ui-fm {
-  --ui-fm-sky-top: #2944c4;
-  --ui-fm-sky-bottom: #5b87f9;
-  --ui-fm-sky-light: rgba(168, 198, 255, 0.55);
-  --ui-fm-white: #ffffff;
-  --ui-fm-frost-mid: #d3dfff;
-  --ui-fm-frost: #86a0ff;
-  --ui-fm-tint: rgba(52, 84, 230, 0.42);
-  --ui-fm-glow-1: #3b5bdb;
-  --ui-fm-glow-2: #5576f6;
-  --ui-fm-glow-3: #8ea7ff;
-  --ui-fm-crater: rgba(52, 82, 222, 0.22);
-  --ui-fm-crater-shade: rgba(25, 48, 172, 0.3);
-  --ui-fm-hole-1: #16288f;
-  --ui-fm-hole-2: #3b5bdb;
-  --ui-fm-hole-3: #789aff;
-  --ui-fm-iris-glow: #a8c2ff;
-  --ui-fm-eye-glint: #ffffff;
-  --ui-fm-eye-drop: rgba(255, 255, 255, 0.65);
-  --ui-fm-eye-shade: rgba(8, 16, 85, 0.42);
-  --ui-fm-halo: rgba(72, 106, 248, 0.32);
-  --ui-fm-edge: rgba(58, 85, 214, 0.52);
-  --ui-fm-shadow: rgba(35, 62, 185, 0.52);
-  --ui-fm-ground: rgba(16, 34, 130, 0.42);
-}
 :where(.ui-fm) {
-  position: relative;
-  display: grid;
-  place-items: center;
-  width: 100%;
-  aspect-ratio: 1;
-  cursor: pointer;
-  user-select: none;
-  -webkit-tap-highlight-color: transparent;
-  touch-action: manipulation;
+  position: relative; display: grid; place-items: center; width: 100%; aspect-ratio: 1;
+  cursor: pointer; user-select: none; -webkit-tap-highlight-color: transparent; touch-action: manipulation;
 }
-.ui-fm[data-color="blue"] {
-  --ui-fm-sky-top: #2475ea;
-  --ui-fm-sky-bottom: #4ac8f5;
-  --ui-fm-sky-light: rgba(110, 225, 255, 0.55);
-  --ui-fm-frost-mid: #c8eeff;
-  --ui-fm-frost: #6cd0ff;
-  --ui-fm-tint: rgba(16, 142, 238, 0.4);
-  --ui-fm-glow-1: #06a3ff;
-  --ui-fm-glow-2: #1cb4ff;
-  --ui-fm-glow-3: #64d2ff;
-  --ui-fm-crater: rgba(18, 132, 225, 0.21);
-  --ui-fm-crater-shade: rgba(8, 88, 185, 0.28);
-  --ui-fm-hole-1: #0952a8;
-  --ui-fm-hole-2: #1686ea;
-  --ui-fm-hole-3: #5cd0ff;
-  --ui-fm-iris-glow: #9ce6ff;
-  --ui-fm-eye-shade: rgba(5, 48, 120, 0.4);
-  --ui-fm-halo: rgba(32, 162, 255, 0.32);
-  --ui-fm-edge: rgba(20, 125, 240, 0.5);
-  --ui-fm-shadow: rgba(10, 95, 205, 0.52);
-  --ui-fm-ground: rgba(10, 80, 190, 0.4);
-}
-.ui-fm[data-color="orange"] {
-  --ui-fm-sky-top: #e94135;
-  --ui-fm-sky-bottom: #fa9842;
-  --ui-fm-sky-light: rgba(255, 205, 150, 0.5);
-  --ui-fm-frost-mid: #ffddc8;
-  --ui-fm-frost: #ff9d64;
-  --ui-fm-tint: rgba(236, 86, 42, 0.38);
-  --ui-fm-glow-1: #f24f30;
-  --ui-fm-glow-2: #fa7340;
-  --ui-fm-glow-3: #ffb272;
-  --ui-fm-crater: rgba(220, 80, 38, 0.2);
-  --ui-fm-crater-shade: rgba(175, 44, 16, 0.28);
-  --ui-fm-hole-1: #9e210d;
-  --ui-fm-hole-2: #e04826;
-  --ui-fm-hole-3: #ff9852;
-  --ui-fm-iris-glow: #ffc89e;
-  --ui-fm-eye-shade: rgba(105, 18, 5, 0.4);
-  --ui-fm-halo: rgba(248, 102, 52, 0.32);
-  --ui-fm-edge: rgba(225, 80, 40, 0.5);
-  --ui-fm-shadow: rgba(180, 55, 20, 0.5);
-  --ui-fm-ground: rgba(150, 30, 10, 0.36);
-}
-.ui-fm[data-color="emerald"] {
-  --ui-fm-sky-top: #059669;
-  --ui-fm-sky-bottom: #34d399;
-  --ui-fm-sky-light: rgba(167, 243, 208, 0.52);
-  --ui-fm-frost-mid: #c6f9e4;
-  --ui-fm-frost: #5ee3b0;
-  --ui-fm-tint: rgba(12, 158, 108, 0.4);
-  --ui-fm-glow-1: #059669;
-  --ui-fm-glow-2: #10b981;
-  --ui-fm-glow-3: #6ee7b7;
-  --ui-fm-crater: rgba(10, 145, 98, 0.21);
-  --ui-fm-crater-shade: rgba(6, 95, 68, 0.28);
-  --ui-fm-hole-1: #064e3b;
-  --ui-fm-hole-2: #0d9468;
-  --ui-fm-hole-3: #34d399;
-  --ui-fm-iris-glow: #99f6d4;
-  --ui-fm-eye-shade: rgba(4, 65, 45, 0.4);
-  --ui-fm-halo: rgba(16, 185, 129, 0.32);
-  --ui-fm-edge: rgba(13, 148, 104, 0.5);
-  --ui-fm-shadow: rgba(6, 115, 78, 0.5);
-  --ui-fm-ground: rgba(4, 80, 55, 0.4);
-}
-.ui-fm[data-color="violet"] {
-  --ui-fm-sky-top: #6d28d9;
-  --ui-fm-sky-bottom: #a855f7;
-  --ui-fm-sky-light: rgba(221, 214, 254, 0.52);
-  --ui-fm-frost-mid: #e6d6ff;
-  --ui-fm-frost: #b48aff;
-  --ui-fm-tint: rgba(124, 58, 237, 0.4);
-  --ui-fm-glow-1: #6d28d9;
-  --ui-fm-glow-2: #8b5cf6;
-  --ui-fm-glow-3: #c4a5ff;
-  --ui-fm-crater: rgba(115, 52, 228, 0.21);
-  --ui-fm-crater-shade: rgba(76, 29, 149, 0.28);
-  --ui-fm-hole-1: #3b0764;
-  --ui-fm-hole-2: #7c3aed;
-  --ui-fm-hole-3: #b78aff;
-  --ui-fm-iris-glow: #ddd0ff;
-  --ui-fm-eye-shade: rgba(55, 15, 115, 0.42);
-  --ui-fm-halo: rgba(139, 92, 246, 0.32);
-  --ui-fm-edge: rgba(124, 58, 237, 0.5);
-  --ui-fm-shadow: rgba(91, 33, 182, 0.5);
-  --ui-fm-ground: rgba(65, 20, 135, 0.42);
-}
-.ui-fm[data-color="rose"] {
-  --ui-fm-sky-top: #be185d;
-  --ui-fm-sky-bottom: #f472b6;
-  --ui-fm-sky-light: rgba(251, 207, 232, 0.52);
-  --ui-fm-frost-mid: #ffd6eb;
-  --ui-fm-frost: #fb8cc2;
-  --ui-fm-tint: rgba(219, 39, 119, 0.38);
-  --ui-fm-glow-1: #db2777;
-  --ui-fm-glow-2: #ec4899;
-  --ui-fm-glow-3: #f9a8d4;
-  --ui-fm-crater: rgba(205, 35, 110, 0.2);
-  --ui-fm-crater-shade: rgba(145, 22, 78, 0.28);
-  --ui-fm-hole-1: #831843;
-  --ui-fm-hole-2: #db2777;
-  --ui-fm-hole-3: #f472b6;
-  --ui-fm-iris-glow: #fbcfe8;
-  --ui-fm-eye-shade: rgba(110, 15, 58, 0.4);
-  --ui-fm-halo: rgba(236, 72, 153, 0.3);
-  --ui-fm-edge: rgba(219, 39, 119, 0.48);
-  --ui-fm-shadow: rgba(175, 28, 95, 0.48);
-  --ui-fm-ground: rgba(130, 18, 68, 0.4);
-}
-.ui-fm[data-color="gold"] {
-  --ui-fm-sky-top: #b45309;
-  --ui-fm-sky-bottom: #facc15;
-  --ui-fm-sky-light: rgba(254, 240, 138, 0.55);
-  --ui-fm-frost-mid: #fef0be;
-  --ui-fm-frost: #fbcb52;
-  --ui-fm-tint: rgba(217, 130, 10, 0.38);
-  --ui-fm-glow-1: #d97706;
-  --ui-fm-glow-2: #f59e0b;
-  --ui-fm-glow-3: #fde068;
-  --ui-fm-crater: rgba(202, 120, 8, 0.21);
-  --ui-fm-crater-shade: rgba(146, 78, 10, 0.28);
-  --ui-fm-hole-1: #713f12;
-  --ui-fm-hole-2: #ca7b08;
-  --ui-fm-hole-3: #facc15;
-  --ui-fm-iris-glow: #fef08a;
-  --ui-fm-eye-shade: rgba(105, 52, 8, 0.4);
-  --ui-fm-halo: rgba(245, 158, 11, 0.32);
-  --ui-fm-edge: rgba(202, 123, 8, 0.5);
-  --ui-fm-shadow: rgba(161, 92, 7, 0.48);
-  --ui-fm-ground: rgba(120, 62, 6, 0.4);
-}
-.ui-fm[data-color="crimson"] {
-  --ui-fm-sky-top: #be123c;
-  --ui-fm-sky-bottom: #fb7185;
-  --ui-fm-sky-light: rgba(254, 205, 211, 0.52);
-  --ui-fm-frost-mid: #ffd4d8;
-  --ui-fm-frost: #ff7a88;
-  --ui-fm-tint: rgba(220, 38, 62, 0.4);
-  --ui-fm-glow-1: #dc2638;
-  --ui-fm-glow-2: #f43f5e;
-  --ui-fm-glow-3: #fda4af;
-  --ui-fm-crater: rgba(205, 32, 55, 0.21);
-  --ui-fm-crater-shade: rgba(145, 18, 38, 0.28);
-  --ui-fm-hole-1: #7f1d28;
-  --ui-fm-hole-2: #dc2638;
-  --ui-fm-hole-3: #fb7185;
-  --ui-fm-iris-glow: #fecdd3;
-  --ui-fm-eye-shade: rgba(105, 12, 24, 0.42);
-  --ui-fm-halo: rgba(244, 63, 94, 0.32);
-  --ui-fm-edge: rgba(220, 38, 56, 0.5);
-  --ui-fm-shadow: rgba(175, 24, 45, 0.5);
-  --ui-fm-ground: rgba(130, 15, 32, 0.42);
-}
-.ui-fm[data-color="silver"] {
-  --ui-fm-sky-top: #334155;
-  --ui-fm-sky-bottom: #64748b;
-  --ui-fm-sky-light: rgba(226, 232, 240, 0.5);
-  --ui-fm-frost-mid: #e6ecf4;
-  --ui-fm-frost: #b0bfd4;
-  --ui-fm-tint: rgba(71, 85, 105, 0.36);
-  --ui-fm-glow-1: #475569;
-  --ui-fm-glow-2: #64748b;
-  --ui-fm-glow-3: #cbd5e1;
-  --ui-fm-crater: rgba(71, 85, 105, 0.2);
-  --ui-fm-crater-shade: rgba(30, 41, 59, 0.26);
-  --ui-fm-hole-1: #1e293b;
-  --ui-fm-hole-2: #475569;
-  --ui-fm-hole-3: #94a3b8;
-  --ui-fm-iris-glow: #cbd5e1;
-  --ui-fm-eye-shade: rgba(15, 23, 42, 0.38);
-  --ui-fm-halo: rgba(100, 116, 139, 0.3);
-  --ui-fm-edge: rgba(71, 85, 105, 0.48);
-  --ui-fm-shadow: rgba(51, 65, 85, 0.45);
-  --ui-fm-ground: rgba(30, 41, 59, 0.42);
-}
-
-/* Variante "glow" : cœur coloré saturé bordé d'un givre blanc lumineux et yeux blancs givrés */
-.ui-fm[data-look="glow"] {
-  --ui-fm-frost-mid: #f4f6ff;
-  --ui-fm-frost: #eef2ff;
-  --ui-fm-hole-1: #ffffff;
-  --ui-fm-hole-2: #e6ecff;
-  --ui-fm-hole-3: #c7d6ff;
-  --ui-fm-iris-glow: #ffffff;
-  --ui-fm-eye-glint: #3b5bdb;
-  --ui-fm-eye-shade: rgba(35, 62, 185, 0.34);
-  --ui-fm-crater: rgba(255, 255, 255, 0.24);
-  --ui-fm-crater-shade: rgba(35, 62, 185, 0.32);
-}
-.ui-fm[data-look="glow"][data-color="blue"] {
-  --ui-fm-frost-mid: #f2fbff;
-  --ui-fm-frost: #ecf8ff;
-  --ui-fm-hole-2: #dff5ff;
-  --ui-fm-hole-3: #b8e8ff;
-  --ui-fm-eye-glint: #0a8cf0;
-  --ui-fm-eye-shade: rgba(15, 120, 215, 0.32);
-  --ui-fm-crater-shade: rgba(15, 120, 215, 0.3);
-}
-.ui-fm[data-look="glow"][data-color="orange"] {
-  --ui-fm-frost-mid: #fff8f4;
-  --ui-fm-frost: #fff4ec;
-  --ui-fm-hole-2: #ffede0;
-  --ui-fm-hole-3: #ffd4b8;
-  --ui-fm-eye-glint: #eb4d2c;
-  --ui-fm-eye-shade: rgba(215, 75, 35, 0.32);
-  --ui-fm-crater-shade: rgba(215, 75, 35, 0.3);
-}
-.ui-fm[data-look="glow"][data-color="emerald"] {
-  --ui-fm-frost-mid: #f0fdf8;
-  --ui-fm-frost: #e6f9f1;
-  --ui-fm-hole-2: #d1fae5;
-  --ui-fm-hole-3: #a7f3d0;
-  --ui-fm-eye-glint: #059669;
-  --ui-fm-eye-shade: rgba(6, 115, 78, 0.32);
-  --ui-fm-crater-shade: rgba(6, 115, 78, 0.3);
-}
-.ui-fm[data-look="glow"][data-color="violet"] {
-  --ui-fm-frost-mid: #faf5ff;
-  --ui-fm-frost: #f3ebff;
-  --ui-fm-hole-2: #ede9fe;
-  --ui-fm-hole-3: #ddd6fe;
-  --ui-fm-eye-glint: #7c3aed;
-  --ui-fm-eye-shade: rgba(91, 33, 182, 0.32);
-  --ui-fm-crater-shade: rgba(91, 33, 182, 0.3);
-}
-.ui-fm[data-look="glow"][data-color="rose"] {
-  --ui-fm-frost-mid: #fff5f9;
-  --ui-fm-frost: #fcecf4;
-  --ui-fm-hole-2: #fce7f3;
-  --ui-fm-hole-3: #fbcfe8;
-  --ui-fm-eye-glint: #db2777;
-  --ui-fm-eye-shade: rgba(175, 28, 95, 0.32);
-  --ui-fm-crater-shade: rgba(175, 28, 95, 0.3);
-}
-.ui-fm[data-look="glow"][data-color="gold"] {
-  --ui-fm-frost-mid: #fffdf2;
-  --ui-fm-frost: #fef9df;
-  --ui-fm-hole-2: #fef3c7;
-  --ui-fm-hole-3: #fde68a;
-  --ui-fm-eye-glint: #ca7b08;
-  --ui-fm-eye-shade: rgba(161, 92, 7, 0.32);
-  --ui-fm-crater-shade: rgba(161, 92, 7, 0.3);
-}
-.ui-fm[data-look="glow"][data-color="crimson"] {
-  --ui-fm-frost-mid: #fff5f6;
-  --ui-fm-frost: #feecef;
-  --ui-fm-hole-2: #ffe4e6;
-  --ui-fm-hole-3: #fecdd3;
-  --ui-fm-eye-glint: #dc2638;
-  --ui-fm-eye-shade: rgba(175, 24, 45, 0.32);
-  --ui-fm-crater-shade: rgba(175, 24, 45, 0.3);
-}
-.ui-fm[data-look="glow"][data-color="silver"] {
-  --ui-fm-frost-mid: #f8fafc;
-  --ui-fm-frost: #f1f5f9;
-  --ui-fm-hole-2: #e2e8f0;
-  --ui-fm-hole-3: #cbd5e1;
-  --ui-fm-eye-glint: #475569;
-  --ui-fm-eye-shade: rgba(51, 65, 85, 0.32);
-  --ui-fm-crater-shade: rgba(51, 65, 85, 0.3);
-}
-
+${basePaletteCss}
+${glowPaletteCss}
 /* État erreur : yeux rouges incandescents et halo rubis énervé quelle que soit la couleur ou le look */
-.ui-fm[data-state="erreur"],
-.ui-fm[data-look="glow"][data-state="erreur"] {
-  --ui-fm-hole-1: #45050c;
-  --ui-fm-hole-2: #dc2626;
-  --ui-fm-hole-3: #ff5460;
-  --ui-fm-iris-glow: #ff9aa2;
-  --ui-fm-eye-glint: #ffffff;
-  --ui-fm-eye-drop: rgba(255, 64, 78, 0.72);
-  --ui-fm-eye-shade: rgba(69, 5, 12, 0.55);
-  --ui-fm-eye-aura: rgba(239, 35, 60, 0.52);
+.ui-fm[data-state="erreur"], .ui-fm[data-look="glow"][data-state="erreur"] {
+  --ui-fm-hole-1: #45050c; --ui-fm-hole-2: #dc2626; --ui-fm-hole-3: #ff5460; --ui-fm-iris-glow: #ff9aa2;
+  --ui-fm-eye-glint: #ffffff; --ui-fm-eye-drop: rgba(255, 64, 78, 0.72); --ui-fm-eye-shade: rgba(69, 5, 12, 0.55); --ui-fm-eye-aura: rgba(239, 35, 60, 0.52);
 }
-
 .ui-fm svg { display: block; width: 100%; height: 100%; max-width: 320px; max-height: 320px; overflow: visible; }
 .ui-fm__halo { fill: var(--ui-fm-halo); }
 .ui-fm__edge { fill: var(--ui-fm-edge); }
@@ -2214,17 +1922,11 @@ const css = /* css */ `
 .ui-fm__eye-shade { stroke: var(--ui-fm-eye-shade); }
 .ui-fm__iris-glow { fill: var(--ui-fm-iris-glow); }
 .ui-fm__eye-glint { fill: var(--ui-fm-eye-glint); }
-
 /* Tuile optionnelle si background={true} est demandé explicitement */
 .ui-fm[data-bg] {
-  --ui-fm-halo: rgba(255, 255, 255, 0.75);
-  --ui-fm-edge: rgba(255, 255, 255, 0.5);
-  --ui-fm-shadow: var(--ui-fm-ground);
-  background:
-    radial-gradient(60% 55% at 62% 42%, var(--ui-fm-sky-light), transparent 70%),
-    linear-gradient(180deg, var(--ui-fm-sky-top), var(--ui-fm-sky-bottom));
+  --ui-fm-halo: rgba(255, 255, 255, 0.75); --ui-fm-edge: rgba(255, 255, 255, 0.5); --ui-fm-shadow: var(--ui-fm-ground);
+  background: radial-gradient(60% 55% at 62% 42%, var(--ui-fm-sky-light), transparent 70%), linear-gradient(180deg, var(--ui-fm-sky-top), var(--ui-fm-sky-bottom));
 }
-
 ${darkOverrides(':where(.dark, [data-theme="dark"])')}
 @media (prefers-color-scheme: dark) {
   ${darkOverrides(':where(:root:not([data-theme="light"]):not(.light))')}
