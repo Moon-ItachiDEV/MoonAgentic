@@ -10,6 +10,7 @@ import {
   readdirSync,
   renameSync,
   rmSync,
+  statSync,
 } from "node:fs";
 import path from "node:path";
 
@@ -142,6 +143,26 @@ export function sumFor(sums: string, name: string): string | undefined {
     if (m && m[2] === name) return m[1]!.toLowerCase();
   }
   return undefined;
+}
+
+/** Every SHA-256 a listing gives for that name, whatever its case: Windows' volumes ignore it. */
+function sumsForAnyCase(sums: string, name: string): string[] {
+  const wanted = name.toLowerCase();
+  return sums.split(/\r?\n/).flatMap((line) => {
+    const m = /^([0-9a-fA-F]{64})\s+\*?(.+?)\s*$/.exec(line);
+    return m && m[2]!.toLowerCase() === wanted ? [m[1]!.toLowerCase()] : [];
+  });
+}
+
+/** Whether two paths name one file: on a volume that ignores case, two names can. */
+function sameFile(a: string, b: string): boolean {
+  try {
+    const x = statSync(a, { bigint: true });
+    const y = statSync(b, { bigint: true });
+    return x.ino !== 0n && x.ino === y.ino && x.dev === y.dev;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -376,15 +397,16 @@ export class Updater {
     if (!sums) throw new Error(`La version ${release.version} n'a pas d'empreinte publiée.`);
     const sumsRes = await this.ask(sums.url);
     if (!sumsRes.ok) throw new Error(`Empreintes introuvables (${sumsRes.status}).`);
-    const expected = sumFor((await sumsRes.text()).slice(0, 64 * 1024), installer.name);
+    const listing = (await sumsRes.text()).slice(0, 64 * 1024);
+    const expected = sumFor(listing, installer.name);
     if (!expected) throw new Error(`Aucune empreinte pour ${installer.name}.`);
     const { dir } = this.options;
     mkdirSync(dir, { recursive: true });
     const file = path.join(dir, installer.name);
     const base = { ...found, size: installer.size };
-    // The installer ready is that file, but the release now publishes another one in its place
-    // (a build withdrawn and made again): it is not run any more, even if this download fails.
-    const keep = keepReady && this.file !== file;
+    // The installer ready is replaced by what the release publishes now (a build withdrawn and
+    // made again): it is not run any more, even if this download fails.
+    const keep = keepReady && !(await this.replaced(file, listing));
     // Already downloaded at an earlier look: checked again rather than fetched again.
     if (
       await sha256Of(file).then(
@@ -482,6 +504,21 @@ export class Updater {
     this.file = file;
     this.clean(installer.name);
     this.set({ ...base, state: "ready" });
+  }
+
+  /**
+   * Whether the installer ready is replaced by what the release publishes now: `file` itself,
+   * under the same name or another case of it (one file on Windows' volumes), or another
+   * fingerprint the release gives for its name, whatever the case.
+   */
+  private async replaced(file: string, listing: string): Promise<boolean> {
+    const ready = this.file;
+    if (!ready) return false;
+    if (ready === file || sameFile(ready, file)) return true;
+    const published = sumsForAnyCase(listing, path.basename(ready));
+    if (!published.length) return false;
+    const own = await sha256Of(ready).catch(() => undefined);
+    return !own || !published.includes(own);
   }
 
   /** Removes the installers kept, but the one named and the one being started. */

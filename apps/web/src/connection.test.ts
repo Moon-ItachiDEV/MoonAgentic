@@ -1,4 +1,4 @@
-import { MAX_MESSAGE_CHARS, TOO_BIG_TO_SEND } from "@moonagentic/protocol";
+import { MAX_FRAME_BYTES, MAX_MESSAGE_CHARS, TOO_BIG_TO_SEND } from "@moonagentic/protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { HIDDEN_FRAME_MS } from "./frame.ts";
 import {
@@ -682,6 +682,39 @@ describe("Connection", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  // Review of PR #283: refused for good at the reconnection ticket (not at /api/auth), the
+  // request waited out its whole time.
+  it.each([
+    ["/api/auth, after the server closed for a renewed token", 4001, () => true],
+    [
+      "the reconnection ticket, after a connection lost",
+      1006,
+      (input: string) => input === "/api/ws-ticket",
+    ],
+  ])(
+    "rejects pending requests at once when refused for good at %s",
+    async (_name, code, refuses) => {
+      const { conn, socket } = await setupConnection({ askTimeoutMs: 60_000 });
+      socket.open();
+      socket.emitMessage(snapshotOf("run-1"));
+      let why: unknown;
+      void conn.ask({ type: "search", requestId: "q", query: "z" }).catch((error: unknown) => {
+        why = error;
+      });
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (input: string) => new Response(null, { status: refuses(input) ? 401 : 204 })),
+      );
+      socket.closeNow(code);
+      // Long enough for the next try, far from the request's own wait.
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(conn.getState().status).toBe("unauthorized");
+      expect(why).toBeInstanceOf(Error);
+      expect((why as Error).message).toBe(LOST_UNKNOWN);
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
+
   it("keeps a text too long for the server from leaving, so the composer still holds it", async () => {
     const { conn, socket } = await setupConnection();
     socket.open();
@@ -878,6 +911,37 @@ describe("an action sent on a connection that died without a word", () => {
     next.open();
     const texts = sentOn(next).flatMap((m) => (m.type === "thread.send" ? [m.text] : []));
     expect(texts).toEqual(Array.from({ length: 120 }, (_, i) => `m${i}`));
+  });
+
+  // Review of PR #283: room was made for a `sendId` the frame already held, and a frame under
+  // the server's limit was refused.
+  it("measures the frame as it leaves, its sendId in it, to the byte", async () => {
+    const { conn, socket } = await setupConnection();
+    socket.open();
+    /** A text making the frame of `message`, as it leaves, weigh `bytes` bytes. */
+    const sized = (message: { text: string }, bytes: number) => {
+      const room = bytes - JSON.stringify({ ...message, text: "" }).length;
+      // Each control character is written as six bytes of JSON.
+      return "\u001b".repeat(Math.floor(room / 6)) + "x".repeat(room % 6);
+    };
+    const exact = { type: "thread.send" as const, threadId: "t", text: "", sendId: "gros" };
+    exact.text = sized(exact, MAX_FRAME_BYTES);
+    expect(new TextEncoder().encode(JSON.stringify(exact)).byteLength).toBe(MAX_FRAME_BYTES);
+    expect(conn.send(exact)).toBe(true);
+    expect(socket.sent).toContain(JSON.stringify(exact));
+    // One byte more: refused, and nothing leaves.
+    const over = { ...exact, text: `${exact.text}x`, sendId: "trop" };
+    expect(conn.send(over)).toBe(false);
+    expect(conn.getState().notice).toBe(TOO_BIG_TO_SEND);
+    expect(socket.sent.some((f) => f.includes('"trop"'))).toBe(false);
+    // Without a sendId, the one it is given counts: what would fit without it does not go.
+    conn.dismissNotice();
+    const bare = { type: "thread.send" as const, threadId: "t", text: "" };
+    bare.text = sized(bare, MAX_FRAME_BYTES - 10);
+    const before = socket.sent.length;
+    expect(conn.send(bare)).toBe(false);
+    expect(conn.getState().notice).toBe(TOO_BIG_TO_SEND);
+    expect(socket.sent).toHaveLength(before);
   });
 
   it("refuses at once an action too big for the server, rather than cut every connection with it", async () => {

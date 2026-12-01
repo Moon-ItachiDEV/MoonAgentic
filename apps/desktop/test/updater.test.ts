@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   existsSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -398,6 +399,82 @@ describe("Updater", () => {
     await u.check();
     expect(u.state.state).toBe("ready");
     expect(readFileSync(u.hold()!, "utf8")).toBe("build B, refait");
+  });
+
+  // Review of PR #283: on a volume that ignores case (Windows), a build published again under a
+  // name that differs only in case is the same file, and the old one stayed ready.
+  it("runs no build replaced under a name that differs only in case", async () => {
+    const first = Buffer.from("build A, retiré");
+    const second = Buffer.from("build B, refait");
+    let published = release(first).fetch;
+    const { u, dir } = updater(((url: string) => published(url)) as typeof globalThis.fetch);
+    await u.check();
+    expect(u.state.state).toBe("ready");
+    const lower = EXE.toLowerCase();
+    // Two names, one file, as Windows gives them: made here where the volume tells case apart.
+    if (!existsSync(path.join(dir, lower))) linkSync(path.join(dir, EXE), path.join(dir, lower));
+    const sha = createHash("sha256").update(second).digest("hex");
+    const renamed = (async (url: string) => {
+      const u = String(url);
+      if (u.startsWith("https://api.github.com/")) {
+        const json = (await (await release(second).fetch(u)).json()) as {
+          assets: { name: string; browser_download_url: string }[];
+        };
+        for (const a of json.assets) {
+          if (a.name !== EXE) continue;
+          a.name = lower;
+          a.browser_download_url = a.browser_download_url.replace(EXE, lower);
+        }
+        return Response.json(json);
+      }
+      if (u.endsWith("/SHA256SUMS.txt")) return new Response(`${sha}  ${lower}\n`);
+      if (u.endsWith(`/${lower}`)) return new Response(new Uint8Array(second));
+      return new Response("", { status: 404 });
+    }) as typeof globalThis.fetch;
+    // Its installer cannot be downloaded at this look.
+    published = (async (url: string) =>
+      String(url).endsWith(`/${lower}`)
+        ? new Response("", { status: 503 })
+        : renamed(url)) as typeof globalThis.fetch;
+    await u.check();
+    expect(u.hold()).toBeUndefined();
+    expect(u.state.state).toBe("failed");
+    published = renamed;
+    await u.check();
+    expect(u.state.state).toBe("ready");
+    expect(readFileSync(u.hold()!, "utf8")).toBe("build B, refait");
+  });
+
+  // Review of PR #283: the release gives another fingerprint for the very name of the installer
+  // ready, whatever its case: that one is replaced, and is not run.
+  it("runs no installer whose name the release now gives another fingerprint", async () => {
+    const first = Buffer.from("build A, retiré");
+    let published = release(first).fetch;
+    const { u } = updater(((url: string) => published(url)) as typeof globalThis.fetch);
+    await u.check();
+    expect(u.state.state).toBe("ready");
+    const other = "MoonAgentic-0.1.5-bis-windows-x64.exe";
+    const json = (await (await release(first).fetch("https://api.github.com/x")).json()) as {
+      assets: { name: string; browser_download_url: string; size: number }[];
+    };
+    for (const a of json.assets) {
+      if (a.name !== EXE) continue;
+      a.name = other;
+      a.browser_download_url = a.browser_download_url.replace(EXE, other);
+    }
+    published = (async (url: string) => {
+      const u = String(url);
+      if (u.startsWith("https://api.github.com/")) return Response.json(json);
+      if (u.endsWith("/SHA256SUMS.txt")) {
+        return new Response(
+          `${"b".repeat(64)}  ${EXE.toUpperCase()}\n${"c".repeat(64)}  ${other}\n`,
+        );
+      }
+      return new Response("", { status: 503 });
+    }) as typeof globalThis.fetch;
+    await u.check();
+    expect(u.hold()).toBeUndefined();
+    expect(u.state.state).toBe("failed");
   });
 
   it("on Windows, waits for the .exe to be attached before announcing a release", async () => {

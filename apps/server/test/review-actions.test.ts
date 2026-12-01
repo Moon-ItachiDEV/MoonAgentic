@@ -221,6 +221,16 @@ describe("keeping up with the branch it started from", { timeout: 40_000 }, () =
     });
     await hub.whenIdle(threadId);
     const dir = store.getThread(threadId)!.workspace!.path;
+    // Review of PR #283: a commit made on the remote, fetched, was not seen, the branch read
+    // by its local copy only.
+    writeFileSync(path.join(origin, "distant.txt"), "distant\n");
+    git(origin, "add", "-A");
+    git(origin, "commit", "-q", "-m", "distant");
+    git(repo, "fetch", "-q", "origin");
+    expect(await hub.forecast(threadId)).toMatchObject({ behind: 1, conflicts: [] });
+    await hub.syncWithBase(threadId);
+    expect(read(path.join(dir, "distant.txt"))).toBe("distant\n");
+    expect(await hub.forecast(threadId)).toMatchObject({ behind: 0 });
     // The user commits on their branch: the thread is one commit behind it.
     writeFileSync(path.join(repo, "plus.txt"), "plus\n");
     git(repo, "add", "-A");

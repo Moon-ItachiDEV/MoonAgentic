@@ -1933,15 +1933,29 @@ export async function syncTarget(
   fetchTimeout = FETCH_TIMEOUT_MS,
 ): Promise<string> {
   // A remote may name its default branch with a dash first (`git clone` takes it as it is):
-  // named so, git would read it as an option. Its full ref is used, and only it.
-  if (baseBranch.startsWith("-")) return branchRevision(baseBranch);
-  const upstream = await gitCode(dir, [
-    "rev-parse",
-    "--abbrev-ref",
-    "--symbolic-full-name",
-    `${baseBranch}@{upstream}`,
-  ]);
-  let remoteRef = upstream.code === 0 ? upstream.stdout.trim() : "";
+  // named so, git would read it as an option. Such a branch is given to git by its full ref,
+  // and its remote copy found from its own ref, as `<branch>@{upstream}` cannot be.
+  const local = branchRevision(baseBranch);
+  let remoteRef = "";
+  if (baseBranch.startsWith("-")) {
+    const refs = await gitCode(dir, [
+      "for-each-ref",
+      "--format=%(refname) %(upstream:short)",
+      `refs/heads/${baseBranch}`,
+    ]);
+    for (const line of refs.stdout.split(/\r?\n/)) {
+      const [ref = "", upstream = ""] = line.split(" ");
+      if (ref === `refs/heads/${baseBranch}`) remoteRef = upstream.trim();
+    }
+  } else {
+    const upstream = await gitCode(dir, [
+      "rev-parse",
+      "--abbrev-ref",
+      "--symbolic-full-name",
+      `${baseBranch}@{upstream}`,
+    ]);
+    remoteRef = upstream.code === 0 ? upstream.stdout.trim() : "";
+  }
   // A base that has no branch here, as a pull request taken over may target (release/v2):
   // the main remote's copy of it.
   const hasLocal =
@@ -1952,7 +1966,7 @@ export async function syncTarget(
     if (remote) remoteRef = `${remote}/${baseBranch}`;
   }
   const slash = remoteRef.indexOf("/");
-  if (slash <= 0) return baseBranch;
+  if (slash <= 0) return local;
   const remote = remoteRef.slice(0, slash);
   const remoteBranch = remoteRef.slice(slash + 1);
   const key = `${dir}\0${remoteRef}`;
@@ -1989,18 +2003,16 @@ export async function syncTarget(
     clearTimeout(timer);
   }
   if ((await gitCode(dir, ["rev-parse", "-q", "--verify", `${remoteRef}^{commit}`])).code !== 0) {
-    return baseBranch;
+    return local;
   }
   if (!hasLocal) return remoteRef;
   // The remote's copy when it is ahead, unless the local branch has commits it does not.
-  const [local, remoteHead] = await Promise.all(
-    [baseBranch, remoteRef].map(async (ref) =>
-      (await gitCode(dir, ["rev-parse", ref])).stdout.trim(),
-    ),
+  const [localHead, remoteHead] = await Promise.all(
+    [local, remoteRef].map(async (ref) => (await gitCode(dir, ["rev-parse", ref])).stdout.trim()),
   );
-  if (local === remoteHead) return baseBranch;
-  const ahead = await gitCode(dir, ["merge-base", "--is-ancestor", baseBranch, remoteRef]);
-  return ahead.code === 0 ? remoteRef : baseBranch;
+  if (localHead === remoteHead) return local;
+  const ahead = await gitCode(dir, ["merge-base", "--is-ancestor", local, remoteRef]);
+  return ahead.code === 0 ? remoteRef : local;
 }
 
 /**

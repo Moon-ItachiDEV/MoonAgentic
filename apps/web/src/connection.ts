@@ -132,24 +132,20 @@ const AGENT_TEXTS: ReadonlySet<ClientMessage["type"]> = new Set([
  * Why the server would refuse the message for its text, said before it leaves: the composer
  * then keeps what was written instead of clearing it for a refusal that comes after.
  */
-function refusedText(message: ClientMessage): string | undefined {
+function refusedText(message: ClientMessage, frame = JSON.stringify(message)): string | undefined {
   if (AGENT_TEXTS.has(message.type) && "text" in message && message.text.length > MAX_MESSAGE_CHARS)
     return tooLongText(MAX_MESSAGE_CHARS);
-  return tooBigToSend(message) ? TOO_BIG_TO_SEND : undefined;
+  return tooBigToSend(frame) ? TOO_BIG_TO_SEND : undefined;
 }
 
-/** Room for the `sendId` an action is given as it leaves. */
-const SEND_ID_ROOM = 64;
-
 /**
- * Whether the server's WebSocket would refuse the action's frame for its size and close the
- * connection: sent again at each new one, it would cut every one of them for ever.
+ * Whether the server's WebSocket would refuse the frame, as it leaves, for its size and close
+ * the connection: sent again at each new one, it would cut every one of them for ever.
  */
-function tooBigToSend(message: ClientMessage): boolean {
-  const frame = JSON.stringify(message);
+function tooBigToSend(frame: string): boolean {
   // At most three bytes for each UTF-16 unit: most messages need no counting.
-  if (frame.length * 3 + SEND_ID_ROOM <= MAX_FRAME_BYTES) return false;
-  return new TextEncoder().encode(frame).byteLength + SEND_ID_ROOM > MAX_FRAME_BYTES;
+  if (frame.length * 3 <= MAX_FRAME_BYTES) return false;
+  return new TextEncoder().encode(frame).byteLength > MAX_FRAME_BYTES;
 }
 
 export interface ConnectionOptions {
@@ -875,7 +871,12 @@ export class Connection {
       this.shownBy.delete(message.threadId);
       this.openThreadIds.delete(message.threadId);
     }
-    const refused = refusedText(message);
+    // The message as it leaves, its `sendId` given: measured as the very string sent.
+    const kept = KEPT_UNTIL_CONFIRMED.has(message.type)
+      ? { ...message, sendId: ("sendId" in message && message.sendId) || newId() }
+      : undefined;
+    const frame = JSON.stringify(kept ?? message);
+    const refused = refusedText(message, frame);
     if (refused) {
       this.notify(refused);
       return false;
@@ -888,18 +889,17 @@ export class Connection {
       }
       return false;
     }
-    if (KEPT_UNTIL_CONFIRMED.has(message.type)) {
+    if (kept) {
       if (this.unconfirmed.length >= MAX_KEPT) {
         this.notify(TOO_MANY_WAITING);
         return false;
       }
-      const kept = { ...message, sendId: ("sendId" in message && message.sendId) || newId() };
-      this.socket.send(JSON.stringify(kept));
+      this.socket.send(frame);
       this.unconfirmed.push(kept as ClientMessage & { sendId: string });
       this.confirm(this.socket);
       return true;
     }
-    this.socket.send(JSON.stringify(message));
+    this.socket.send(frame);
     return true;
   }
 
@@ -947,6 +947,8 @@ export class Connection {
             void this.open();
             return;
           }
+          // Refused for good: no request waiting to be asked again will be.
+          this.failPending(LOST_UNKNOWN);
           this.unconfirmed = [];
           this.set({ ...this.state, status: "unauthorized" });
           return;
