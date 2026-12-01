@@ -58,8 +58,8 @@ export function parseLenient(text: string): unknown {
   } catch {
     // Comments and trailing commas, outside of strings.
     const stripped = source
-      .replace(/("(?:[^"\\]|\\.)*")|\/\/[^\n]*|\/\*[\s\S]*?\*\//g, (m, str: string) => str ?? "")
-      .replace(/("(?:[^"\\]|\\.)*")|,(\s*[}\]])/g, (m, str: string, end: string) => str ?? end);
+      .replace(/("(?:[^"\\]|\\.)*")|\/\/[^\n]*|\/\*[\s\S]*?\*\//g, (_m, str: string) => str ?? "")
+      .replace(/("(?:[^"\\]|\\.)*")|,(\s*[}\]])/g, (_m, str: string, end: string) => str ?? end);
     try {
       return JSON.parse(stripped);
     } catch {

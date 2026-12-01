@@ -32,25 +32,6 @@ export type FrostMoonColor = (typeof FROST_MOON_COLORS)[number];
 export type FrostMoonLook = "frost" | "glow";
 export type FrostMoonState = GlyphKind | "repos" | "termine" | "erreur";
 
-/** Associe chaque agent de MoonAgentic à sa teinte de lune givrée naturelle */
-export function agentMoonColor(agentId: string | undefined): FrostMoonColor {
-  switch (agentId) {
-    case "claude":
-      return "orange";
-    case "antigravity":
-    case "agy":
-      return "blue";
-    case "hermes":
-      return "emerald";
-    case "cursor":
-      return "violet";
-    case "codex":
-      return "silver";
-    default:
-      return "moon";
-  }
-}
-
 export type FrostMoonProps = {
   /** "crescent" : croissant · "full" : pleine lune · "star" : étoile · "planet" : planète 3D · "chef" : chef couronné */
   phase?: FrostMoonPhase;
@@ -1801,26 +1782,6 @@ export function FrostMoon({
       </svg>
     </div>
   );
-}
-
-/** Variante prête à l'emploi pour afficher directement la pleine lune givrée sans tuile */
-export function FrostFullMoon(props: Omit<FrostMoonProps, "phase">) {
-  return <FrostMoon {...props} phase="full" />;
-}
-
-/** Mascotte étoile givrée prête à l'emploi (partage les 9 teintes et les 15 états d'yeux) */
-export function FrostStar(props: Omit<FrostMoonProps, "phase">) {
-  return <FrostMoon {...props} phase="star" />;
-}
-
-/** Mascotte planète givrée à anneau cristallin 3D incliné et lune satellite en orbite */
-export function FrostPlanet(props: Omit<FrostMoonProps, "phase">) {
-  return <FrostMoon {...props} phase="planet" />;
-}
-
-/** Mascotte Chef / Coordinateur givré coiffé d'une couronne cristalline flottante */
-export function FrostChef(props: Omit<FrostMoonProps, "phase">) {
-  return <FrostMoon {...props} phase="chef" />;
 }
 
 /* ---------- Styles ---------- */

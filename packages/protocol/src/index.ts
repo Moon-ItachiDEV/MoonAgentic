@@ -1273,8 +1273,6 @@ export type Item =
       at: number;
     };
 
-export type ItemKind = Item["kind"];
-
 /** Favorite model ids per agent, shared by every device. */
 export type Favorites = Record<AgentId, string[]>;
 
