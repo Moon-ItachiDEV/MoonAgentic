@@ -1,0 +1,4 @@
+/* Réglages › Notifications : « Ordinateur et téléphone » se lit en entier dans son menu. */
+.scr.roomy .nfp .pf .pfr.wrap .pfsel {
+  width: 198px;
+}

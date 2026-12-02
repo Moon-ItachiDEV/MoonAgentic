@@ -100,97 +100,99 @@ export function NotificationSettings() {
     ? channels[NOTICE_KINDS[0]]
     : undefined;
   return (
-    <PrefPage text="Ce qui te prévient, et où.">
-      <PrefSection title="Cet appareil">
-        <NotificationsRow />
-      </PrefSection>
-      <PrefSection
-        title="Types de notifications"
-        text="Où chacune arrive."
-        action={
-          <ChoiceRow
-            title="Tout mettre sur"
-            value={shared ?? ""}
-            shown={shared ? CHANNEL_LABEL[shared] : "Tout régler"}
-            choices={CHANNELS.map((c) => ({ value: c, label: CHANNEL_LABEL[c] }))}
-            pill={{ muted: true }}
-            onPick={(c) =>
-              save(settings, {
-                channels: Object.fromEntries(
-                  NOTICE_KINDS.map((k) => [k, c as NoticeChannel]),
-                ) as Settings["channels"],
-              })
-            }
-          />
-        }
-      >
-        {NOTICE_KINDS.map((kind) => (
-          <PrefRow
-            key={kind}
-            className="wrap"
-            title={KIND_TEXT[kind].title}
-            text={KIND_TEXT[kind].text}
-          >
+    <div className="nfp">
+      <PrefPage text="Ce qui te prévient, et où.">
+        <PrefSection title="Cet appareil">
+          <NotificationsRow />
+        </PrefSection>
+        <PrefSection
+          title="Types de notifications"
+          text="Où chacune arrive."
+          action={
             <ChoiceRow
-              title={KIND_TEXT[kind].title}
-              value={channels[kind]}
-              shown={CHANNEL_LABEL[channels[kind]]}
+              title="Tout mettre sur"
+              value={shared ?? ""}
+              shown={shared ? CHANNEL_LABEL[shared] : "Tout régler"}
               choices={CHANNELS.map((c) => ({ value: c, label: CHANNEL_LABEL[c] }))}
-              pill={{ muted: channels[kind] === "app" }}
-              onPick={(c) => setChannel(kind, c as NoticeChannel)}
+              pill={{ muted: true }}
+              onPick={(c) =>
+                save(settings, {
+                  channels: Object.fromEntries(
+                    NOTICE_KINDS.map((k) => [k, c as NoticeChannel]),
+                  ) as Settings["channels"],
+                })
+              }
             />
-          </PrefRow>
-        ))}
-      </PrefSection>
-      <PrefSection title="Heures calmes">
-        <PrefRow
-          title="Rien sur le téléphone la nuit"
-          text="Gardées jusqu'au matin, envoyées si elles comptent encore"
+          }
         >
-          <Toggle
-            label="Rien sur le téléphone la nuit"
-            on={quiet.on}
-            onChange={(on) => save(settings, { quiet: { ...quiet, on } })}
-          />
-        </PrefRow>
-        {quiet.on && (
-          <PrefRow title="Horaires" text={`Fuseau ${timeZone}`}>
-            <TimeSelect
-              title="Début des heures calmes"
-              value={quiet.from}
-              onPick={(from) => save(settings, { quiet: { ...quiet, from } })}
-            />
-            <span className="then">à</span>
-            <TimeSelect
-              title="Fin des heures calmes"
-              value={quiet.to}
-              onPick={(to) => save(settings, { quiet: { ...quiet, to } })}
-            />
-          </PrefRow>
-        )}
-      </PrefSection>
-      <PrefSection title="Résumé du jour">
-        <PrefRow
-          title="Résumé sur le téléphone"
-          text="Fils qui t'attendent, PR prêtes, échecs et non-lus"
-        >
-          <Toggle
-            label="Résumé du jour sur le téléphone"
-            on={digest.on}
-            onChange={(on) => save(settings, { digest: { ...digest, on } })}
-          />
-        </PrefRow>
-        {digest.on && (
-          <PrefRow title="Envoyé à" text={`Fuseau ${timeZone}`}>
-            <TimeSelect
-              title="Heure du résumé"
-              value={digest.at}
-              onPick={(at) => save(settings, { digest: { ...digest, at } })}
+          {NOTICE_KINDS.map((kind) => (
+            <PrefRow
+              key={kind}
+              className="wrap"
+              title={KIND_TEXT[kind].title}
+              text={KIND_TEXT[kind].text}
+            >
+              <ChoiceRow
+                title={KIND_TEXT[kind].title}
+                value={channels[kind]}
+                shown={CHANNEL_LABEL[channels[kind]]}
+                choices={CHANNELS.map((c) => ({ value: c, label: CHANNEL_LABEL[c] }))}
+                pill={{ muted: channels[kind] === "app" }}
+                onPick={(c) => setChannel(kind, c as NoticeChannel)}
+              />
+            </PrefRow>
+          ))}
+        </PrefSection>
+        <PrefSection title="Heures calmes">
+          <PrefRow
+            title="Rien sur le téléphone la nuit"
+            text="Gardées jusqu'au matin, envoyées si elles comptent encore"
+          >
+            <Toggle
+              label="Rien sur le téléphone la nuit"
+              on={quiet.on}
+              onChange={(on) => save(settings, { quiet: { ...quiet, on } })}
             />
           </PrefRow>
-        )}
-      </PrefSection>
-    </PrefPage>
+          {quiet.on && (
+            <PrefRow title="Horaires" text={`Fuseau ${timeZone}`}>
+              <TimeSelect
+                title="Début des heures calmes"
+                value={quiet.from}
+                onPick={(from) => save(settings, { quiet: { ...quiet, from } })}
+              />
+              <span className="then">à</span>
+              <TimeSelect
+                title="Fin des heures calmes"
+                value={quiet.to}
+                onPick={(to) => save(settings, { quiet: { ...quiet, to } })}
+              />
+            </PrefRow>
+          )}
+        </PrefSection>
+        <PrefSection title="Résumé du jour">
+          <PrefRow
+            title="Résumé sur le téléphone"
+            text="Fils qui t'attendent, PR prêtes, échecs et non-lus"
+          >
+            <Toggle
+              label="Résumé du jour sur le téléphone"
+              on={digest.on}
+              onChange={(on) => save(settings, { digest: { ...digest, on } })}
+            />
+          </PrefRow>
+          {digest.on && (
+            <PrefRow title="Envoyé à" text={`Fuseau ${timeZone}`}>
+              <TimeSelect
+                title="Heure du résumé"
+                value={digest.at}
+                onPick={(at) => save(settings, { digest: { ...digest, at } })}
+              />
+            </PrefRow>
+          )}
+        </PrefSection>
+      </PrefPage>
+    </div>
   );
 }
 
