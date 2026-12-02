@@ -2,7 +2,6 @@ import type {
   AppInfo,
   Bot,
   Defaults,
-  TeamPreset,
   RoleMascots,
   AgentQuota,
   CoordinatorSettings,
@@ -69,8 +68,6 @@ export interface State {
   pairedDevice: boolean;
   /** The defaults for a new thread kept by the server; null until set on any device. */
   defaults: Defaults | null;
-  /** The teams set up in the settings; null while the suggested ones stand. */
-  teamPresets: TeamPreset[] | null;
   roleMascots: RoleMascots;
   /** Whether artifact pages may load the known libraries and fonts. */
   artifactLibraries: boolean;
@@ -126,7 +123,6 @@ export function reduce(state: State, message: ServerMessage): State {
         pairedDevice: snapshot.pairedDevice ?? false,
         favoriteOrder: snapshot.favoriteOrder ?? [],
         defaults: snapshot.defaults ?? null,
-        teamPresets: snapshot.teamPresets ?? null,
         roleMascots: snapshot.roleMascots ?? {},
         artifactLibraries: snapshot.artifactLibraries ?? true,
         app: snapshot.app ?? null,
@@ -183,8 +179,6 @@ export function reduce(state: State, message: ServerMessage): State {
       return { ...state, app: message.app };
     case "storage":
       return { ...state, storageError: message.error };
-    case "teamPresets":
-      return { ...state, teamPresets: message.presets };
     case "roleMascots":
       return { ...state, roleMascots: message.mascots };
     case "artifactLibraries":
@@ -413,7 +407,6 @@ export const initialState: State = {
   lockPin: false,
   pairedDevice: false,
   defaults: null,
-  teamPresets: null,
   roleMascots: {},
   artifactLibraries: true,
   app: null,

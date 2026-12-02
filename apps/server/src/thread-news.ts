@@ -65,7 +65,7 @@ export function newsLine(news: {
   kind: NewsKind;
   threadId: string;
   title: string;
-  /** Its last words: the thread's answer, or a team's outcome. */
+  /** Its last words: the thread's answer. */
   said?: string;
   /** The questions it asked and that nobody answered yet. */
   questions?: ToolQuestion[];

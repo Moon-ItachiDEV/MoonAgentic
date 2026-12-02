@@ -20,27 +20,21 @@ describe("favoriteSuggestions", () => {
     const names = favoriteSuggestions([claude, agy], {}).map((s) => [s.model, s.roles[0]]);
     expect(names).toEqual([
       ["orchestrator-neon-", "Coordinateur des projets"],
-      ["fable-5-2", "Chef de l'équipe"],
-      ["opus-5-5", "Codeur de l'équipe"],
-      ["gemini-4-neon", "Relecteur de l'équipe"],
-      ["sonnet-5-5", "Tests de l'équipe"],
-      ["haiku-5-5", "Fusion de l'équipe"],
       ["gemini-4-hydrogen", "Discussions hors projet"],
     ]);
   });
 
   it("suggests nothing from an agent whose models are not known, or not ready", () => {
     const unknown = agent("antigravity", undefined);
-    const off = agent("claude", ["Opus 5.5"], { available: false });
+    const off = agent("antigravity", ["Gemini 4 Hydrogen"], { available: false });
     expect(favoriteSuggestions([off, unknown], {})).toEqual([]);
   });
 
   it("leaves out what is already a favorite, and gives one line per model", () => {
-    const onlyOpus = agent("claude", ["Opus 5.5"]);
-    expect(favoriteSuggestions([onlyOpus], { claude: ["opus-5-5"] })).toEqual([]);
-    // Opus alone: the team's coder only, never twice.
-    expect(favoriteSuggestions([onlyOpus], {})).toEqual([
-      { agentId: "claude", model: "opus-5-5", roles: ["Codeur de l'équipe"] },
+    const onlyHydrogen = agent("antigravity", ["Gemini 4 Hydrogen"]);
+    expect(favoriteSuggestions([onlyHydrogen], { antigravity: ["gemini-4-hydrogen"] })).toEqual([]);
+    expect(favoriteSuggestions([onlyHydrogen], {})).toEqual([
+      { agentId: "antigravity", model: "gemini-4-hydrogen", roles: ["Discussions hors projet"] },
     ]);
   });
 });

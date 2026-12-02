@@ -856,7 +856,6 @@ describe("saved values the server did not write itself", () => {
     ["pinnedProjects", { p1: true }, customKept],
     ["lock.projects", { p1: true }, customKept],
     ["defaults", "texte", (seen) => expect(seen.defaults).toBeUndefined()],
-    ["teamPresets", { a: 1 }, (seen) => expect(seen.teamPresets).toBeUndefined()],
     ["customAgents", { a: 1 }, (seen) => expect(seen.agents.map((a) => a.id)).toContain("demo")],
     // What is sound in the same value is kept.
     ["customAgents", [null, 42, {}, custom], customKept],
@@ -885,25 +884,18 @@ describe("saved values the server did not write itself", () => {
     ["coordinator", { routes: null }, (seen) => expect(seen.coordinator).toEqual({ routes: {} })],
     [
       "coordinator",
-      { routes: { default: 42, code: { agentId: "demo" } }, team: {}, parallel: "3" },
+      { routes: { default: 42, code: { agentId: "demo" } }, parallel: "3" },
       (seen) => expect(seen.coordinator).toEqual({ routes: { code: { agentId: "demo" } } }),
     ],
     [
       "coordinator",
       {
         routes: {},
-        team: {
-          lead: { agentId: "demo" },
-          coder: { agentId: "demo" },
-          coders: 0,
-          permissionMode: "bogus",
-        },
         parallel: 99,
         maxTurns: 99,
       },
       (seen) => expect(seen.coordinator).toEqual({ routes: {} }),
     ],
-    ["teamPresets", [null, {}], (seen) => expect(seen.teamPresets).toEqual([])],
   ])("starts and opens a screen with « %s » saved as %j", async (key, value, check) => {
     vi.spyOn(console, "error").mockImplementation(() => undefined);
     const seen = await escaped(async () => {

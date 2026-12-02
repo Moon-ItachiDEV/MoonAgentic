@@ -11,43 +11,21 @@ describe("settings kept by the server", () => {
     expect(ok({ type: "defaults.set", permissionMode: "root" })).toBe(false);
   });
 
-  it("takes teams with known roles, unique ids, and not too many", () => {
-    const team = (id: string) => ({
-      id,
-      label: "Équipe",
-      roles: { lead: { agentId: "claude", model: "opus" }, reviewer: null },
-    });
-    expect(ok({ type: "teamPresets.set", presets: [team("a"), team("b")] })).toBe(true);
-    expect(ok({ type: "teamPresets.set", presets: null })).toBe(true);
-    expect(ok({ type: "teamPresets.set", presets: [team("a"), team("a")] })).toBe(false);
-    expect(ok({ type: "teamPresets.set", presets: [team("a b")] })).toBe(false);
+  it("refuses what the teams of agents sent, since removed", () => {
+    const member = { agentId: "claude" };
+    expect(ok({ type: "teamPresets.set", presets: null })).toBe(false);
     expect(
       ok({
-        type: "teamPresets.set",
-        presets: [{ ...team("a"), roles: { boss: { agentId: "claude" } } }],
+        type: "team.start",
+        requestId: "r",
+        projectId: "p",
+        task: "t",
+        lead: member,
+        coder: member,
+        coders: 1,
+        permissionMode: "full",
       }),
     ).toBe(false);
-    expect(
-      ok({
-        type: "teamPresets.set",
-        presets: Array.from({ length: 13 }, (_, i) => team(`t${i}`)),
-      }),
-    ).toBe(false);
-  });
-});
-
-describe("teams that always have a lead and coders", () => {
-  const team = { id: "a", label: "Équipe", roles: { lead: { agentId: "claude" } } };
-  it("refuses an empty list, and a lead or coders set to nobody", () => {
-    expect(ok({ type: "teamPresets.set", presets: [] })).toBe(false);
-    expect(ok({ type: "teamPresets.set", presets: [{ ...team, roles: { lead: null } }] })).toBe(
-      false,
-    );
-    expect(ok({ type: "teamPresets.set", presets: [{ ...team, roles: { coder: null } }] })).toBe(
-      false,
-    );
-    expect(ok({ type: "teamPresets.set", presets: [{ ...team, roles: { tester: null } }] })).toBe(
-      true,
-    );
+    expect(ok({ type: "team.stop", threadId: "t" })).toBe(false);
   });
 });

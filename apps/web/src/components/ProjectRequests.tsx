@@ -3,7 +3,7 @@ import { useState } from "react";
 import { connection } from "../connection.ts";
 import { permissionChoices } from "../decision.ts";
 
-/** The requests of a project's threads, its teams' members included; never the coordinator's own. */
+/** The requests of a project's threads, its reviewers included; never the coordinator's own. */
 export function projectRequests(
   requests: PendingRequest[],
   threads: Thread[],
@@ -29,9 +29,9 @@ export function ProjectRequests(props: {
   if (!props.requests.length) return null;
   const title = (id: string) => {
     const thread = props.threads.find((t) => t.id === id);
-    // A team's member is known by its team.
-    const lead = thread?.parentId && props.threads.find((t) => t.id === thread.parentId);
-    return (lead || thread)?.title ?? "Fil";
+    // A reviewer is known by its review.
+    const parent = thread?.parentId && props.threads.find((t) => t.id === thread.parentId);
+    return (parent || thread)?.title ?? "Fil";
   };
   return (
     <div className="dcw" role="list" aria-label="Autorisations demandées par les fils du projet">

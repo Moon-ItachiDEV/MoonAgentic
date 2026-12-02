@@ -9,7 +9,6 @@ import {
   type HermesStatus,
   type McpServerInfo,
   type Project,
-  type TeamMember,
   ROUTE_KINDS,
   type RouteKind,
 } from "@moonagentic/protocol";
@@ -54,7 +53,6 @@ import { HermesSettings } from "./HermesSettings.tsx";
 import { Subscriptions } from "./Subscriptions.tsx";
 import { type Choice, ChoiceRow } from "../v2/ChoiceRow.tsx";
 import { useHermesState } from "../hermes.ts";
-import { TeamPresets } from "./TeamPresets.tsx";
 import {
   AgentAddSheet,
   AgentSheet,
@@ -80,7 +78,6 @@ const GROUPS: { id: SettingsSection; label: string; icon: IconName | "half" | "$
   ],
   [
     { id: "coordinator", label: "Coordinateur", icon: "branch" },
-    { id: "teams", label: "Équipes", icon: "users" },
     { id: "mcp", label: "Connexions et MCP", icon: "plug" },
     { id: "skills", label: "Skills", icon: "$" },
   ],
@@ -799,27 +796,7 @@ function SectionBody(props: PageProps & GithubProps & { section: SettingsSection
           </div>
         </>
       );
-    case "coordinator": {
-      const named = (m: TeamMember) => {
-        const agent = props.agents.find((a) => a.id === m.agentId);
-        return modelNameOf(agent?.models, m.model) ?? agent?.name ?? m.agentId;
-      };
-      const team = props.coordinator.team;
-      const roles: [string, string][] = team
-        ? [
-            ["Chef", named(team.lead)],
-            [team.coders > 1 ? `${team.coders} codeurs` : "Codeur", named(team.coder)],
-            ...(team.reviewer ? [["Relecture", named(team.reviewer)] as [string, string]] : []),
-            ...(team.reviewer && team.reviewer2
-              ? [["Relecture 2", named(team.reviewer2)] as [string, string]]
-              : []),
-            ...(team.reviewer && team.judge
-              ? [["Arbitre", named(team.judge)] as [string, string]]
-              : []),
-            ...(team.tester ? [["Tests", named(team.tester)] as [string, string]] : []),
-            ...(team.merger ? [["Fusion", named(team.merger)] as [string, string]] : []),
-          ]
-        : [];
+    case "coordinator":
       return (
         <>
           <div className="ins">
@@ -831,31 +808,12 @@ function SectionBody(props: PageProps & GithubProps & { section: SettingsSection
               route={props.coordinator.routes.default}
             />
           </div>
-          <div className="gl2">Équipe lancée par un coordinateur</div>
-          <div className="ins">
-            {team ? (
-              roles.map(([role, who]) => (
-                <Row key={role} title={role}>
-                  <span className="rt">{who}</span>
-                </Row>
-              ))
-            ) : (
-              <Row title="Aucune">
-                <span className="rt">
-                  <span className="mono">/equipe</span>
-                </span>
-              </Row>
-            )}
-          </div>
         </>
       );
-    }
     case "mcp":
       return <McpPage {...props} />;
     case "skills":
       return <SkillsSettings projects={props.projects} />;
-    case "teams":
-      return <TeamPresets agents={props.agents} projectId={props.projectId} />;
     case "remote":
       return <RemoteAccess hermes={props.hermes} />;
     case "hermes":

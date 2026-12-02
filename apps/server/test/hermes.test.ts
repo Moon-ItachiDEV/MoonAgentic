@@ -501,7 +501,7 @@ describe("Hermes · relecture de Neon", () => {
       id: "sous-fil",
       kind: undefined,
       parentId: "fil-parent",
-      title: "Morceau d'équipe",
+      title: "Relecteur d'une revue",
     } as never);
     const member = await h.result("message_thread", { thread_id: "sous-fil", message: "Salut" });
     expect(member.status).toBe(400);

@@ -11,7 +11,7 @@ export function quotaLevel(usedPercent: number): QuotaLevel {
   return usedPercent >= 100 ? "full" : usedPercent >= WARN_PERCENT ? "warn" : "ok";
 }
 
-export { limitsModel, tightest } from "@moonagentic/protocol";
+export { tightest } from "@moonagentic/protocol";
 
 export function formatPercent(value: number): string {
   return `${Math.min(999, Math.round(value))} %`;

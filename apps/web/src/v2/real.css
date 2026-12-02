@@ -890,20 +890,9 @@ a.stp2 {
 .chips button:disabled {
   opacity: 0.45;
 }
-.pcw.t-live {
-  color: var(--accent);
-  background: var(--accbg);
-}
-.pcw.t-wait {
-  color: var(--warn);
-}
 .pcw.t-err {
   color: var(--err);
   background: var(--errbg);
-}
-.ins.stw {
-  padding: 12px 14px;
-  margin-bottom: 10px;
 }
 
 /* Artefacts */
@@ -973,7 +962,7 @@ a.b2 {
   flex: 1;
 }
 
-/* /equipe: what the real team adds to the mockup's card */
+/* /revue: what the real review adds to the mockup's card */
 .tmr:disabled {
   cursor: default;
 }
@@ -982,27 +971,6 @@ a.b2 {
 }
 .tmc > .pcw {
   margin: 8px 6px 2px;
-}
-.tmpr a.b2 {
-  text-decoration: none;
-}
-.tmpr .b2 + .b2 {
-  margin-left: -2px;
-}
-button.tmc.tmlk {
-  display: block;
-  width: 100%;
-  text-align: left;
-}
-.tmlk .tmh {
-  margin: 0;
-}
-.tmlk .tmo {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 .tmc > * {
   min-width: 0;
@@ -1059,8 +1027,7 @@ button.tmc.tmlk {
   white-space: nowrap;
 }
 
-/* /equipe and /revue: their launch sheets */
-.tmsh .ins.tmrs,
+/* /revue: its launch sheet */
 .rvsh .ins {
   margin-bottom: 14px;
 }
@@ -1068,11 +1035,6 @@ button.tmc.tmlk {
   background: none;
   animation: none;
 }
-.ppill.tmkeep {
-  gap: 6px;
-  margin: -4px 0 14px 4px;
-}
-.tmsh .pcw,
 .rvsh .pcw {
   margin: 0 0 14px;
 }

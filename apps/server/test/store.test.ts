@@ -114,8 +114,92 @@ describe("database schema versions", () => {
   });
 });
 
+describe("what removed features left", () => {
+  it("is forgotten at start, their threads kept as plain ones on their own line and a review's reviewers as they are", () => {
+    const file = path.join(folder(), "state.sqlite");
+    const store = new Store(file);
+    store.addProject({ id: "p", name: "p", path: "/tmp/p", createdAt: 1 });
+    const thread = (id: string, extra: Record<string, unknown>) => {
+      store.addThread({
+        id,
+        projectId: "p",
+        title: id,
+        agentId: "demo",
+        status: "idle",
+        permissionMode: "supervised",
+        createdAt: 1,
+        updatedAt: 1,
+      });
+      // As a version that had teams and goals wrote it.
+      store.db.prepare(`UPDATE threads SET extra = ? WHERE id = ?`).run(JSON.stringify(extra), id);
+    };
+    thread("lead", { role: "lead", team: { phase: "coding", task: "t", tasks: [] }, pinned: true });
+    thread("coder", { parentId: "lead", role: "coder" });
+    thread("only", { role: "merger" });
+    // A team's own reviewer had the same role as a review's: what tells them apart is the
+    // thread above, a review or a team's lead.
+    thread("teamReviewer", { parentId: "lead", role: "reviewer", worksIn: "coder" });
+    thread("review", { prReview: { number: 42, phase: "reviewing" } });
+    thread("reviewer", { parentId: "review", role: "reviewer", worksIn: "review" });
+    thread("orphan", { parentId: "gone", role: "tester" });
+    thread("underDamaged", { parentId: "plain", role: "reviewer" });
+    thread("goal", {
+      goal: { text: "t", state: "active", turns: 1, maxTurns: 10, startedAt: 1 },
+      pinned: true,
+    });
+    thread("onlyGoal", { goal: { text: "t", state: "reached", turns: 2, maxTurns: 10 } });
+    thread("plain", { pinned: true });
+    store.db.prepare(`UPDATE threads SET extra = 'pas du json' WHERE id = 'plain'`).run();
+    store.setSetting("teamPresets", [{ id: "a", label: "A", roles: {} }]);
+    store.setSetting("coordinator", {
+      routes: {},
+      parallel: 2,
+      team: { lead: { agentId: "demo" }, coder: { agentId: "demo" }, coders: 2 },
+    });
+    store.setSetting("roleMascots", {
+      chef: { phase: "chef", color: "gold" },
+      rev: { phase: "star", color: "rose" },
+    });
+
+    store.forgetRemoved();
+    const extra = (id: string) =>
+      (
+        store.db.prepare(`SELECT extra FROM threads WHERE id = ?`).get(id) as {
+          extra: string | null;
+        }
+      ).extra;
+    expect(JSON.parse(extra("lead")!)).toEqual({ pinned: true });
+    // A team's threads leave its lead: on their own line again, no longer taken for a
+    // review's reviewers. Where they worked stays theirs.
+    expect(extra("coder")).toBeNull();
+    expect(JSON.parse(extra("teamReviewer")!)).toEqual({ worksIn: "coder" });
+    expect(extra("orphan")).toBeNull();
+    expect(extra("only")).toBeNull();
+    expect(JSON.parse(extra("goal")!)).toEqual({ pinned: true });
+    expect(extra("onlyGoal")).toBeNull();
+    expect(JSON.parse(extra("reviewer")!)).toEqual({
+      parentId: "review",
+      role: "reviewer",
+      worksIn: "review",
+    });
+    // A damaged row stops nothing, and is left as it was, with the threads under it.
+    expect(extra("plain")).toBe("pas du json");
+    expect(JSON.parse(extra("underDamaged")!)).toEqual({ parentId: "plain", role: "reviewer" });
+    expect(store.hasSetting("teamPresets")).toBe(false);
+    expect(store.getSetting("coordinator", {})).toEqual({ routes: {}, parallel: 2 });
+    expect(store.getSetting("roleMascots", {})).toEqual({ rev: { phase: "star", color: "rose" } });
+
+    // Nothing is left to change at the next start.
+    const before = store.db.prepare(`SELECT total_changes() AS n`).get() as { n: number };
+    store.forgetRemoved();
+    const after = store.db.prepare(`SELECT total_changes() AS n`).get() as { n: number };
+    expect(after.n).toBe(before.n);
+    store.close();
+  });
+});
+
 describe("activity per day", () => {
-  it("counts the user's and the agents' messages by the client's day, team briefs left out", () => {
+  it("counts the user's and the agents' messages by the client's day, MoonAgentic's briefs left out", () => {
     const store = new Store(path.join(folder(), "state.sqlite"));
     store.addProject({ id: "p", name: "p", path: "/tmp/p", createdAt: 1 });
     store.addThread({

@@ -700,7 +700,7 @@ describe.each(WINDOWS)("the phone's keyboard, in a window that $says", ({ shrink
 
   it("moves its text from where it was seen, whatever came above the composer", async () => {
     const { context, page } = await phone();
-    // What the app shows there at times (a warning, a goal, messages waiting) came since the
+    // What the app shows there at times (a warning, messages waiting) came since the
     // composer was last drawn.
     await page.evaluate(() => {
       const band = document.createElement("div");

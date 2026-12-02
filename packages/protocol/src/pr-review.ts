@@ -1,6 +1,6 @@
 // « /revue » : a pull request read by three agents at once, one per model maker, and what
 // they found put together. Types, the default reviewers, and the pure grouping of findings.
-import type { AgentInfo, Favorites, TeamMember } from "./index.ts";
+import type { AgentInfo, Favorites, AgentChoice } from "./index.ts";
 import { isOrchestrator, isOrchestratorModel } from "./orchestrator.ts";
 
 /** How bad a finding is, worst first. */
@@ -19,7 +19,7 @@ export interface ReviewFinding {
 }
 
 /** One reviewer of the pull request: its agent and model, and what it is at. */
-export interface PrReviewer extends TeamMember {
+export interface PrReviewer extends AgentChoice {
   /** Its own thread, once started. */
   threadId?: string;
   /**
@@ -106,7 +106,7 @@ export interface ReviewRuling {
 }
 
 /** Who settles the points the reviewers still disagree on once they have weighed them. */
-export interface PrJudge extends TeamMember {
+export interface PrJudge extends AgentChoice {
   threadId?: string;
   status?: "running" | "done" | "failed" | "stopped";
   reasked?: true;
@@ -199,7 +199,7 @@ export function slotReviewer(
   slot: ReviewSlot,
   agents: AgentInfo[],
   favorites: Favorites,
-): TeamMember | undefined {
+): AgentChoice | undefined {
   const agent = agents.find((a) => a.id === slot.agentId);
   if (!agent?.available || agent.modelsError) return undefined;
   const model =

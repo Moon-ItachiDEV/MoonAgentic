@@ -14,7 +14,7 @@ import { modelNameOf } from "../model-label.ts";
 import { Glyph, I } from "../v2/I.tsx";
 import { Masc } from "../v2/Masc.tsx";
 import type { FrostMoonPhase, FrostMoonState } from "./FrostMoon.tsx";
-import { clock } from "../team-rows.ts";
+import { clock } from "../duration.ts";
 
 const SEVERITY: Record<ReviewSeverity, string> = {
   critical: "Critique",

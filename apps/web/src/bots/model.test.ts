@@ -181,7 +181,7 @@ describe("a bot's conversation", () => {
     expect(entries.map((e) => e.k)).toEqual(["day", "me", "bot", "day", "me"]);
   });
 
-  it("shows another bot's message as its own, and leaves the team's and the steps out", () => {
+  it("shows another bot's message as its own, and leaves MoonAgentic's and the steps out", () => {
     const entries = chatEntries(
       [
         user("u1", at(30, 9), { from: "bot", fromBot: "nova" }),
@@ -268,6 +268,6 @@ describe("a bot's pages say", () => {
     expect(fileSize(512)).toBe("512 o");
     expect(fileSize(12_400)).toBe("12 ko");
     expect(fileSize(3_400_000)).toBe("3,4 Mo");
-    expect(fold("Équipe")).toBe("equipe");
+    expect(fold("Éclair")).toBe("eclair");
   });
 });

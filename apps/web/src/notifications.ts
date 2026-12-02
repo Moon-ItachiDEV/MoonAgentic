@@ -1,5 +1,5 @@
 // Browser notifications, on this device only: asked for in the settings, then shown when a
-// thread starts waiting for the user or a team ends, while MoonAgentic stays open in a tab.
+// thread starts waiting for the user or its pull request is ready, while MoonAgentic stays open in a tab.
 import { type Notice, noticesFor, settledTags, type Thread } from "@moonagentic/protocol";
 import { updateNotice } from "./app-update.ts";
 import { connection } from "./connection.ts";

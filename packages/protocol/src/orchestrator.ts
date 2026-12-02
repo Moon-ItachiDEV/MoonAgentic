@@ -1,6 +1,6 @@
 /**
  * A model made to split work and hand it out (« Orchestrator (Neon) »), by its id or its
- * name. It coordinates; it is never the one to do a thread's, a team role's or a review's work.
+ * name. It coordinates; it is never the one to do a thread's or a review's work.
  */
 export const isOrchestrator = (text: string): boolean => /orchestrat/i.test(text);
 

@@ -5,8 +5,6 @@ import path from "node:path";
 import {
   AGENT_STOPPED,
   agentStopped,
-  GOAL_MORE_TURNS,
-  GOAL_TURNS,
   RESUME_TEXT,
   type Item,
   type ServerMessage,
@@ -192,7 +190,7 @@ describe("Hub with the demo agent", () => {
     expect(store.getThread(threadId)?.status).toBe("idle");
   });
 
-  it("lets a team's reviewer with full access run things, but asks before it changes a file", async () => {
+  it("lets a review's reviewer with full access run things, but asks before it changes a file", async () => {
     const { hub, store, client, projectId } = setup();
     const asked = client.next(isPermissionRequest);
     // The demo agent reads a file, then asks to edit one.
@@ -210,17 +208,22 @@ describe("Hub with the demo agent", () => {
     await hub.whenIdle(threadId);
   });
 
-  it("lets a team's reviewer with full access run only commands that read on its own", async () => {
+  it("lets a review's reviewer with full access run only commands that read on its own", async () => {
     const { hub, store, projectId, dir } = setup();
-    const lead = hub.createThread({ projectId, agentId: "demo", permissionMode: "full", text: "" });
+    const review = hub.createThread({
+      projectId,
+      agentId: "demo",
+      permissionMode: "full",
+      text: "",
+    });
     const reviewer = hub.createThread({
       projectId,
       agentId: "demo",
       permissionMode: "full",
       text: "",
-      parentId: lead,
+      parentId: review,
       role: "reviewer",
-      worksIn: lead,
+      worksIn: review,
     });
     await hub.whenIdle(reviewer);
     /** Whether the user is asked, rather than the hub answering at once. */
@@ -613,20 +616,20 @@ describe("Hub with the demo agent", () => {
     const { hub, client } = setup();
     await hub.handle(client, {
       type: "roleMascots.set",
-      job: "relit",
+      job: "rev",
       look: { phase: "star", color: "rose" },
     });
     expect(client.messages.at(-1)).toEqual({
       type: "roleMascots",
-      mascots: { relit: { phase: "star", color: "rose" } },
+      mascots: { rev: { phase: "star", color: "rose" } },
     });
     const other = new TestClient();
     hub.connect(other);
     const snapshot = other.messages.find((m) => m.type === "snapshot");
     expect(snapshot?.type === "snapshot" && snapshot.snapshot.roleMascots).toEqual({
-      relit: { phase: "star", color: "rose" },
+      rev: { phase: "star", color: "rose" },
     });
-    await hub.handle(client, { type: "roleMascots.set", job: "relit", look: null });
+    await hub.handle(client, { type: "roleMascots.set", job: "rev", look: null });
     expect(client.messages.at(-1)).toEqual({ type: "roleMascots", mascots: {} });
   });
 
@@ -1805,52 +1808,52 @@ describe("Hub: what an agent sends after its turn's end", () => {
   });
 });
 
-describe("Hub: a team goes whole", () => {
-  const team = (hub: Hub, projectId: string) => {
-    const lead = hub.createThread({
+describe("Hub: a review goes whole", () => {
+  const group = (hub: Hub, projectId: string) => {
+    const review = hub.createThread({
       projectId,
       agentId: "demo",
       permissionMode: "full",
       text: "",
-      title: "Chef",
+      title: "Revue",
     });
-    const member = hub.createThread({
+    const reviewer = hub.createThread({
       projectId,
       agentId: "demo",
       permissionMode: "full",
       text: "",
-      title: "Codeur",
-      parentId: lead,
-      role: "coder",
+      title: "Relecteur",
+      parentId: review,
+      role: "reviewer",
     });
-    return { lead, member };
+    return { review, reviewer };
   };
 
-  it("refuses a message to its lead while its members are deleted, and deletes them all", async () => {
+  it("refuses a message to its thread while its reviewers are deleted, and deletes them all", async () => {
     const { hub, store, projectId } = setup();
-    const { lead, member } = team(hub, projectId);
-    const deleted = hub.deleteThread(lead);
-    // Another device, Discord or the coordinator writes to the lead meanwhile.
-    expect(() => hub.send(lead, "Encore une chose")).toThrow(/suppression de l'équipe/);
+    const { review, reviewer } = group(hub, projectId);
+    const deleted = hub.deleteThread(review);
+    // Another device, Discord or the coordinator writes to it meanwhile.
+    expect(() => hub.send(review, "Encore une chose")).toThrow(/suppression de ces fils/);
     await deleted;
-    expect([store.getThread(lead), store.getThread(member)]).toEqual([undefined, undefined]);
+    expect([store.getThread(review), store.getThread(reviewer)]).toEqual([undefined, undefined]);
   });
 
-  it("refuses a message to its lead while its members are put away, and puts them all away", async () => {
+  it("refuses a message to its thread while its reviewers are put away, and puts them all away", async () => {
     const { hub, store, projectId } = setup();
-    const { lead, member } = team(hub, projectId);
-    const archived = hub.setArchived(lead, true);
-    expect(() => hub.send(lead, "Encore une chose")).toThrow(/équipe soit rangée/);
+    const { review, reviewer } = group(hub, projectId);
+    const archived = hub.setArchived(review, true);
+    expect(() => hub.send(review, "Encore une chose")).toThrow(/ces fils soient rangés/);
     await archived;
-    expect([lead, member].map((id) => store.getThread(id)?.archived)).toEqual([true, true]);
+    expect([review, reviewer].map((id) => store.getThread(id)?.archived)).toEqual([true, true]);
     // Back whole too, and free again once there.
-    await hub.setArchived(lead, false);
-    expect([lead, member].map((id) => store.getThread(id)?.archived ?? false)).toEqual([
+    await hub.setArchived(review, false);
+    expect([review, reviewer].map((id) => store.getThread(id)?.archived ?? false)).toEqual([
       false,
       false,
     ]);
-    hub.send(lead, "Encore une chose");
-    await hub.whenIdle(lead);
+    hub.send(review, "Encore une chose");
+    await hub.whenIdle(review);
   });
 });
 
@@ -2174,7 +2177,7 @@ describe("Composer: files, skills, commands, pins and search", () => {
       type: "searched",
       hits: [{ kind: "agent" }, { kind: "user", snippet: "Où est la fonction 100% fiable ?" }],
     });
-    // A team's own message to its agent is not the user's: the search leaves it out.
+    // MoonAgentic's own message to an agent is not the user's: the search leaves it out.
     const briefed = hub.createThread({
       projectId,
       agentId: "demo",
@@ -2727,22 +2730,6 @@ describe("streamed text", () => {
   });
 });
 
-describe("teams outside git", () => {
-  it("refuses a team in a folder that is not a git repository", () => {
-    const { hub, projectId } = setup();
-    expect(() =>
-      hub.startTeam({
-        projectId,
-        task: "Corrige",
-        lead: { agentId: "demo" },
-        coder: { agentId: "demo" },
-        coders: 2,
-        permissionMode: "full",
-      }),
-    ).toThrow("dépôt git");
-  });
-});
-
 describe("quotas on Hub", () => {
   it("starts reading when a client connects and replies done to quotas.refresh", async () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), "moonagentic-test-"));
@@ -3284,171 +3271,6 @@ describe("messages written while the agent works", () => {
     await hub.setArchived(threadId, true);
     expect(() => hub.queueMessage(threadId, "Encore")).toThrow("résolu");
   }, 30_000);
-});
-
-describe("a goal the agent works toward", () => {
-  const said = (store: Store, threadId: string) =>
-    store.listItems(threadId).flatMap((i) => (i.kind === "user" ? [i] : []));
-  const goalOf = (store: Store, threadId: string) => store.getThread(threadId)?.goal;
-  const settled = (store: Store, threadId: string, state: string) =>
-    expect.poll(() => goalOf(store, threadId)?.state, { timeout: 20_000 }).toBe(state);
-
-  it("takes turn after turn until the agent says it is reached", async () => {
-    const { hub, store, client, projectId } = setup();
-    const threadId = hub.createThread({
-      projectId,
-      agentId: "demo",
-      permissionMode: "full",
-      text: "Les tests passent, atteint au tour 3",
-      goal: {},
-    });
-    await settled(store, threadId, "reached");
-    await hub.whenIdle(threadId);
-    const goal = goalOf(store, threadId)!;
-    expect(goal).toMatchObject({ text: "Les tests passent, atteint au tour 3", turns: 3 });
-    expect(goal.maxTurns).toBe(GOAL_TURNS);
-    expect(goal.endedAt).toBeGreaterThanOrEqual(goal.startedAt);
-    // The goal as the user wrote it, then a short line for each turn after, marked as such.
-    expect(said(store, threadId).map((i) => [i.text, i.from])).toEqual([
-      ["Les tests passent, atteint au tour 3", undefined],
-      [`Continue vers l'objectif (tour 2 sur ${GOAL_TURNS}).`, "goal"],
-      [`Continue vers l'objectif (tour 3 sur ${GOAL_TURNS}).`, "goal"],
-    ]);
-    // Nothing follows a goal reached, and it cannot be taken up again.
-    expect(said(store, threadId)).toHaveLength(3);
-    await expect(
-      hub.handle(client, {
-        type: "thread.goalControl",
-        requestId: "r",
-        threadId,
-        action: "resume",
-      }),
-    ).rejects.toThrow("atteint");
-    await hub.handle(client, {
-      type: "thread.goalControl",
-      requestId: "s",
-      threadId,
-      action: "stop",
-    });
-    expect(store.getThread(threadId)).not.toHaveProperty("goal");
-  }, 30_000);
-
-  it("stops at its last turn, gets a few more when taken up again, and says when it is blocked", async () => {
-    const { hub, store, client, projectId } = setup();
-    const threadId = hub.createThread({
-      projectId,
-      agentId: "demo",
-      permissionMode: "full",
-      text: "Premier message",
-    });
-    await hub.whenIdle(threadId);
-    await hub.handle(client, {
-      type: "thread.goal",
-      requestId: "g",
-      threadId,
-      text: "Jamais fini",
-      maxTurns: 2,
-    });
-    await settled(store, threadId, "exhausted");
-    await hub.whenIdle(threadId);
-    expect(goalOf(store, threadId)).toMatchObject({ turns: 2, maxTurns: 2 });
-    expect(said(store, threadId).map((i) => i.text)).toEqual([
-      "Premier message",
-      "Objectif : Jamais fini",
-      "Continue vers l'objectif (tour 2 sur 2).",
-    ]);
-    // Taken up again: a few more turns, then spent once more.
-    await hub.handle(client, {
-      type: "thread.goalControl",
-      requestId: "r",
-      threadId,
-      action: "resume",
-    });
-    await expect
-      .poll(() => goalOf(store, threadId)?.turns, { timeout: 20_000 })
-      .toBe(2 + GOAL_MORE_TURNS);
-    await settled(store, threadId, "exhausted");
-    await hub.whenIdle(threadId);
-
-    // A new goal replaces it; the agent says it cannot go on, and why.
-    await hub.handle(client, {
-      type: "thread.goal",
-      requestId: "g2",
-      threadId,
-      text: "Déployer, impossible sans toi",
-    });
-    await settled(store, threadId, "blocked");
-    await hub.whenIdle(threadId);
-    expect(goalOf(store, threadId)).toMatchObject({
-      turns: 1,
-      reason: "il me faut la clé d'API",
-    });
-  }, 40_000);
-
-  it("waits for the turn under way, pauses with a stop, and goes on after a restart", async () => {
-    const { dir, hub, store, client, projectId } = setup();
-    const threadId = hub.createThread({
-      projectId,
-      agentId: "demo",
-      permissionMode: "supervised",
-      text: "Corrige la réponse",
-    });
-    // The agent asks before it acts: its turn is under way.
-    await expect.poll(() => store.getThread(threadId)?.status, { timeout: 15_000 }).toBe("waiting");
-    await hub.handle(client, {
-      type: "thread.goal",
-      requestId: "g",
-      threadId,
-      text: "Tout est fini, atteint au tour 2",
-    });
-    // Nothing is said while the turn runs.
-    expect(goalOf(store, threadId)).toMatchObject({ state: "active", turns: 0 });
-    // Paused by the user, then the turn stopped: nothing follows.
-    await hub.handle(client, {
-      type: "thread.goalControl",
-      requestId: "p",
-      threadId,
-      action: "pause",
-    });
-    expect(goalOf(store, threadId)).toMatchObject({ state: "paused", reason: "Mis en pause." });
-    await hub.handle(client, {
-      type: "thread.goalControl",
-      requestId: "r",
-      threadId,
-      action: "resume",
-    });
-    await hub.cancel(threadId);
-    await hub.whenIdle(threadId);
-    // Taken up again before the stop: the stop pauses it, and says so.
-    expect(goalOf(store, threadId)).toMatchObject({ state: "paused", reason: "Tour arrêté." });
-    expect(said(store, threadId)).toHaveLength(1);
-
-    // Taken up while the server stops: the next server goes on with it.
-    await hub.handle(client, {
-      type: "thread.setPermissionMode",
-      threadId,
-      permissionMode: "full",
-    });
-    await hub.close();
-    const again = new Store(path.join(dir, "state.sqlite"));
-    again.updateThread(threadId, { goal: { ...goalOf(again, threadId)!, state: "active" } });
-    const restarted = new Hub(again, new Agents({ demo: true }), {
-      worktreesDir: path.join(dir, ".worktrees"),
-      homeDir: path.join(dir, ".home"),
-    });
-    // Closed before the first server's folder is removed: Windows keeps an open database.
-    cleanups.unshift(async () => {
-      await restarted.close();
-      again.close();
-    });
-    await settled(again, threadId, "reached");
-    await restarted.whenIdle(threadId);
-    expect(said(again, threadId).map((i) => i.text)).toEqual([
-      "Corrige la réponse",
-      "Objectif : Tout est fini, atteint au tour 2",
-      `Continue vers l'objectif (tour 2 sur ${GOAL_TURNS}).`,
-    ]);
-  }, 40_000);
 });
 
 describe("project « Discussions »", () => {

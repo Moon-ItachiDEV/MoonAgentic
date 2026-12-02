@@ -316,7 +316,7 @@ export const THREAD_TOOLS: CoordinatorTool[] = [
   UPDATE_PLAN_TOOL,
 ];
 
-/** Tools available to read-only team members (reviewer, tester, merger): they may still show. */
+/** Tools available to a review's reviewers, who only read: they may still show. */
 export const READONLY_THREAD_TOOLS: CoordinatorTool[] = [
   ...PROJECT_READ_TOOLS,
   PUBLISH_ARTIFACT_TOOL,
@@ -516,12 +516,6 @@ export const BOT_TOOL_NAMES = new Set(
   [...BOT_ROUTINE_TOOLS, BOT_REACT_TOOL, ...BOT_TALK_TOOLS, CREATE_BOT_TOOL].map((t) => t.name),
 );
 
-/** Read-only MoonAgentic tool names that never mutate project state. */
-export const READ_ONLY_TOOL_NAMES = new Set([
-  ...PROJECT_READ_TOOLS.map((t) => t.name),
-  "list_agents",
-]);
-
 export const COORDINATOR_TOOLS: CoordinatorTool[] = [
   ...PROJECT_READ_TOOLS,
   {
@@ -596,27 +590,6 @@ export const COORDINATOR_TOOLS: CoordinatorTool[] = [
         },
       },
       required: ["task_key", "title", "brief"],
-    },
-  },
-  {
-    name: "start_team",
-    description:
-      "Lance une équipe d'agents sur une tâche trop grosse pour un seul fil : un chef la découpe, des codeurs travaillent en même temps, puis relecture, tests et fusion. Elle reprend l'équipe que l'utilisateur a réglée la dernière fois, ou une équipe par défaut s'il n'en a jamais réglé. Seulement quand l'utilisateur demande une équipe ou que la tâche a clairement plusieurs morceaux indépendants.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        task_key: {
-          type: "string",
-          description:
-            "Nom stable du sujet, en minuscules avec des tirets. Garde le même si tu réessaies.",
-        },
-        task: {
-          type: "string",
-          description:
-            "La tâche complète pour le chef d'équipe, qui ne voit pas cette conversation.",
-        },
-      },
-      required: ["task_key", "task"],
     },
   },
   {

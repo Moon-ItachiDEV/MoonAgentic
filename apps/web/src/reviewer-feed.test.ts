@@ -1,6 +1,6 @@
 import type { Item, Thread } from "@moonagentic/protocol";
 import { describe, expect, it } from "vitest";
-import { isTeamThread, teamFeed } from "./team-feed.ts";
+import { isReviewerThread, reviewerFeed } from "./reviewer-feed.ts";
 
 const thread = (extra: Partial<Thread> = {}): Thread =>
   ({ id: "t", title: "t", projectId: "p", status: "idle", ...extra }) as Thread;
@@ -31,10 +31,10 @@ const permission = (id: string): Item => ({
   at: 0,
 });
 
-describe("teamFeed", () => {
-  it("folds a member's brief and steps, and keeps its last word cut short", () => {
+describe("reviewerFeed", () => {
+  it("folds a reviewer's brief and steps, and keeps its last word cut short", () => {
     const items = [user("brief", true), agent("a1"), tool("read"), permission("ok?"), agent("a2")];
-    expect(teamFeed(thread({ role: "coder", parentId: "lead" }), items)).toEqual([
+    expect(reviewerFeed(thread({ role: "reviewer", parentId: "review" }), items)).toEqual([
       { kind: "detail", key: "brief", indices: [0, 1, 2] },
       { kind: "item", index: 3 },
       { kind: "item", index: 4, clamp: true },
@@ -49,7 +49,7 @@ describe("teamFeed", () => {
       tool("grep"),
       agent("because"),
     ];
-    expect(teamFeed(thread({ role: "coder", parentId: "lead" }), items)).toEqual([
+    expect(reviewerFeed(thread({ role: "reviewer", parentId: "review" }), items)).toEqual([
       { kind: "detail", key: "brief", indices: [0] },
       { kind: "item", index: 1, clamp: true },
       { kind: "item", index: 2 },
@@ -58,22 +58,15 @@ describe("teamFeed", () => {
     ]);
   });
 
-  it("folds the lead's whole plan turn, which the team card shows", () => {
-    const items = [user("plan prompt", true), tool("ls"), agent("plan + json")];
-    expect(teamFeed(thread({ role: "lead" }), items)).toEqual([
-      { kind: "detail", key: "plan prompt", indices: [0, 1, 2] },
-    ]);
-  });
-
-  it("takes a team thread's first message for the engine's, from before the mark", () => {
+  it("takes a reviewer's first message for the review's, from before the mark", () => {
     const items = [user("old brief"), agent("ok")];
-    expect(teamFeed(thread({ role: "reviewer", parentId: "lead" }), items)[0]).toEqual({
+    expect(reviewerFeed(thread({ role: "reviewer", parentId: "review" }), items)[0]).toEqual({
       kind: "detail",
       key: "old brief",
       indices: [0],
     });
     // The end of a longer thread does not start with the thread's first message.
-    expect(teamFeed(thread({ role: "reviewer", parentId: "lead" }), items, true)[0]).toEqual({
+    expect(reviewerFeed(thread({ role: "reviewer", parentId: "review" }), items, true)[0]).toEqual({
       kind: "item",
       index: 0,
     });
@@ -81,28 +74,32 @@ describe("teamFeed", () => {
 
   it("keeps a question the agent asks in sight", () => {
     const items = [user("brief", true), tool("ask", true)];
-    expect(teamFeed(thread({ role: "coder", parentId: "lead" }), items)).toEqual([
+    expect(reviewerFeed(thread({ role: "reviewer", parentId: "review" }), items)).toEqual([
       { kind: "detail", key: "brief", indices: [0] },
       { kind: "item", index: 1 },
     ]);
   });
 
-  it("is only for a team's threads", () => {
-    expect(isTeamThread(thread())).toBe(false);
-    expect(isTeamThread(thread({ role: "merger", parentId: "lead" }))).toBe(true);
+  it("is only for a review's reviewers", () => {
+    expect(isReviewerThread(thread())).toBe(false);
+    expect(isReviewerThread(thread({ prReview: {} } as Partial<Thread>))).toBe(false);
+    expect(isReviewerThread(thread({ role: "reviewer", parentId: "review" }))).toBe(true);
   });
 });
 
-describe("teamFeed, turn after turn", () => {
-  it("folds the engine's turns that follow each other into one detail", () => {
-    const items = [user("plan", true), agent("p"), user("help", true), agent("h")];
-    expect(teamFeed(thread({ role: "lead" }), items)).toEqual([
-      { kind: "detail", key: "plan", indices: [0, 1, 2, 3] },
+describe("reviewerFeed, turn after turn", () => {
+  it("folds the review's turns that follow each other, keeping each one's last word", () => {
+    const items = [user("brief", true), agent("p"), user("again", true), tool("t"), agent("h")];
+    expect(reviewerFeed(thread({ role: "reviewer", parentId: "review" }), items)).toEqual([
+      { kind: "detail", key: "brief", indices: [0] },
+      { kind: "item", index: 1, clamp: true },
+      { kind: "detail", key: "again", indices: [2, 3] },
+      { kind: "item", index: 4, clamp: true },
     ]);
   });
 });
 
-describe("teamFeed keeps the order things happened in", () => {
+describe("reviewerFeed keeps the order things happened in", () => {
   it("puts the detail between the answers it came between", () => {
     const items = [
       user("brief", true),
@@ -111,7 +108,7 @@ describe("teamFeed keeps the order things happened in", () => {
       tool("read"),
       agent("here"),
     ];
-    expect(teamFeed(thread({ role: "coder", parentId: "lead" }), items)).toEqual([
+    expect(reviewerFeed(thread({ role: "reviewer", parentId: "review" }), items)).toEqual([
       { kind: "detail", key: "brief", indices: [0] },
       { kind: "item", index: 1 },
       { kind: "item", index: 2 },
@@ -122,7 +119,7 @@ describe("teamFeed keeps the order things happened in", () => {
 
   it("puts the steps after a permission below it, where the work goes on", () => {
     const items = [user("brief", true), tool("a"), permission("ok?"), tool("b"), tool("c")];
-    expect(teamFeed(thread({ role: "coder", parentId: "lead" }), items)).toEqual([
+    expect(reviewerFeed(thread({ role: "reviewer", parentId: "review" }), items)).toEqual([
       { kind: "detail", key: "brief", indices: [0, 1] },
       { kind: "item", index: 2 },
       { kind: "detail", key: "b", indices: [3, 4] },

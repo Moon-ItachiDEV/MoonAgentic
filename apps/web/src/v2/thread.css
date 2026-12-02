@@ -683,13 +683,7 @@ details.fold {
   color: var(--fg2);
 }
 
-/* Above the composer: the goal's note, a queued message's origin. */
-.gcard .gnote {
-  margin: 6px 0 0;
-  font-size: 13px;
-  line-height: 1.4;
-  color: var(--muted);
-}
+/* Above the composer: a queued message's origin. */
 button.cqt {
   text-align: left;
 }

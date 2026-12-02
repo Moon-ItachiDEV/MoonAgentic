@@ -1,6 +1,6 @@
 import type { McpServerInfo, Project } from "@moonagentic/protocol";
 import { describe, expect, it } from "vitest";
-import { mcpCount, mcpInProject, mcpScopeLabel, scopeOf } from "./mcp-scope.ts";
+import { mcpInProject, mcpScopeLabel, scopeOf } from "./mcp-scope.ts";
 import { lockedOnly, scopeSwitched } from "./mcp-switch.ts";
 
 const project = (id: string): Project => ({
@@ -24,11 +24,11 @@ describe("who gets an MCP server", () => {
   it("says the projects and the roles in a few words", () => {
     expect(mcpScopeLabel(scopeOf(server("s")), projects)).toBe("Tous les projets");
     expect(mcpScopeLabel(scopeOf(server("s", { allRoles: true })), projects)).toBe(
-      "Tous les projets · toute l'équipe",
+      "Tous les projets · relecteurs compris",
     );
     expect(mcpScopeLabel({ projectIds: ["b"], allRoles: false }, projects)).toBe("Projet b");
     expect(mcpScopeLabel({ projectIds: ["a", "c"], allRoles: true }, projects)).toBe(
-      "Projet a, Projet c · toute l'équipe",
+      "Projet a, Projet c · relecteurs compris",
     );
     expect(mcpScopeLabel({ projectIds: ["a", "b", "c"], allRoles: false }, projects)).toBe(
       "3 projets",
@@ -47,10 +47,12 @@ describe("who gets an MCP server", () => {
       server("coupé", { enabled: false }),
       server("nulle-part", { projectIds: [] }),
     ];
-    expect(mcpCount(servers, "a")).toBe(2);
-    expect(mcpCount(servers, "b")).toBe(1);
+    const reached = (projectId: string | undefined) =>
+      servers.filter((s) => s.enabled && mcpInProject(s, projectId)).length;
+    expect(reached("a")).toBe(2);
+    expect(reached("b")).toBe(1);
     // No project yet: only those for every project.
-    expect(mcpCount(servers, undefined)).toBe(1);
+    expect(reached(undefined)).toBe(1);
     expect(mcpInProject(servers[3]!, "a")).toBe(false);
   });
 });

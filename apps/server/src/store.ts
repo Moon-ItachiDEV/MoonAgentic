@@ -72,13 +72,11 @@ type ThreadExtra = Pick<
   | "taskKey"
   | "held"
   | "queue"
-  | "goal"
   | "prWatch"
   | "quota"
   | "parentId"
   | "role"
   | "worksIn"
-  | "team"
   | "prReview"
   | "plan"
   | "bot"
@@ -112,13 +110,11 @@ const extraOf = (thread: ThreadExtra): string | null => {
     ...(thread.taskKey ? { taskKey: thread.taskKey } : {}),
     ...(thread.held ? { held: thread.held } : {}),
     ...(thread.queue?.length ? { queue: thread.queue } : {}),
-    ...(thread.goal ? { goal: thread.goal } : {}),
     ...(thread.prWatch ? { prWatch: thread.prWatch } : {}),
     ...(thread.quota ? { quota: thread.quota } : {}),
     ...(thread.parentId ? { parentId: thread.parentId } : {}),
     ...(thread.role ? { role: thread.role } : {}),
     ...(thread.worksIn ? { worksIn: thread.worksIn } : {}),
-    ...(thread.team ? { team: thread.team } : {}),
     ...(thread.prReview ? { prReview: thread.prReview } : {}),
     ...(thread.plan?.entries.length ? { plan: thread.plan } : {}),
     ...(thread.bot ? { bot: thread.bot } : {}),
@@ -332,7 +328,7 @@ export const MIGRATIONS: ((db: DatabaseSync) => void)[] = [
   // group is all it keeps (`detail = none`): half the size, and the text itself settles
   // the rest. The index is filled outside this step, a little at a time.
   (db) => {
-    // Only what the user or an agent said; a team's own messages to its agents are left out.
+    // Only what the user or an agent said; MoonAgentic's own messages to its agents are left out.
     const found = `json_extract(NEW.data, '$.kind') IN ('user', 'agent')
       AND json_extract(NEW.data, '$.byTeam') IS NOT 1`;
     // A message written again, as an answer that grows, is only marked: its text is
@@ -929,6 +925,37 @@ export class Store {
     ).run(agentId, JSON.stringify(models));
   }
 
+  /**
+   * Leaves out what removed features kept. The teams of agents (« /equipe »): a lead's team,
+   * the roles of their threads and the lead they were under, the teams saved in the settings and the last one started, the
+   * mascots of their roles. The goals (« /goal »): a thread's goal. Their threads stay as
+   * plain ones, with all they said. Done at each start: past the first, it finds nothing to
+   * change.
+   */
+  forgetRemoved(): void {
+    // A row whose JSON is damaged is left as it is, as in `recoverAfterRestart`.
+    this.db.exec(
+      `UPDATE threads SET extra = NULLIF(json_remove(extra, '$.team', '$.goal'), '{}') WHERE CASE WHEN json_valid(extra) THEN json_extract(extra, '$.team') IS NOT NULL OR json_extract(extra, '$.goal') IS NOT NULL END`,
+    );
+    // A team's threads leave its lead, for their own line: under a thread, the app and the
+    // server take them for a review's reviewers. Only a review keeps threads under it; one
+    // under a damaged row stays there. Where they worked (`worksIn`) stays theirs.
+    this.db.exec(
+      `UPDATE threads SET extra = NULLIF(json_remove(extra, '$.parentId', '$.role'), '{}') WHERE CASE WHEN json_valid(extra) THEN json_extract(extra, '$.parentId') IS NOT NULL AND NOT EXISTS (SELECT 1 FROM threads AS above WHERE above.id = json_extract(threads.extra, '$.parentId') AND CASE WHEN above.extra IS NULL THEN 0 WHEN json_valid(above.extra) THEN json_extract(above.extra, '$.prReview') IS NOT NULL ELSE 1 END) END`,
+    );
+    // A review's reviewers keep theirs.
+    this.db.exec(
+      `UPDATE threads SET extra = NULLIF(json_remove(extra, '$.role'), '{}') WHERE CASE WHEN json_valid(extra) THEN json_extract(extra, '$.role') != 'reviewer' END`,
+    );
+    this.deleteSetting("teamPresets");
+    this.db.exec(
+      `UPDATE settings SET value = json_remove(value, '$.team') WHERE key = 'coordinator' AND CASE WHEN json_valid(value) THEN json_extract(value, '$.team') IS NOT NULL END`,
+    );
+    this.db.exec(
+      `UPDATE settings SET value = json_remove(value, '$.chef', '$.code', '$.relit', '$.tests', '$.fusion') WHERE key = 'roleMascots' AND CASE WHEN json_valid(value) THEN json_type(value) = 'object' AND (json_extract(value, '$.chef') IS NOT NULL OR json_extract(value, '$.code') IS NOT NULL OR json_extract(value, '$.relit') IS NOT NULL OR json_extract(value, '$.tests') IS NOT NULL OR json_extract(value, '$.fusion') IS NOT NULL) END`,
+    );
+  }
+
   /** Work that was in flight when the server stopped cannot resume, so settle it. */
   recoverAfterRestart(): void {
     // A turn the stop cut short says so, as after a clean stop, with « Reprendre » under it:
@@ -1127,7 +1154,6 @@ export class Store {
         | "pinned"
         | "unread"
         | "archived"
-        | "team"
         | "prReview"
         | "summary"
         | "plan"
@@ -1136,8 +1162,6 @@ export class Store {
       held?: string | null;
       /** The messages that wait, whole; an empty list clears them. */
       queue?: Thread["queue"];
-      /** The thread's goal now; null drops it. */
-      goal?: Thread["goal"] | null;
       /** « Corriger tout seul » now; null turns it off. */
       prWatch?: Thread["prWatch"] | null;
       /** What it does about a quota that ran out; null: nothing any more. */
@@ -1152,18 +1176,7 @@ export class Store {
     if (!current) throw new Error(`Unknown thread ${id}`);
     // Only activity moves a thread up the sidebar, not a settings change.
     const active = patch.status !== undefined || patch.title !== undefined;
-    const {
-      pr,
-      held,
-      queue,
-      goal,
-      prWatch,
-      quota,
-      quietSince,
-      inLine,
-      error: _error,
-      ...rest
-    } = patch;
+    const { pr, held, queue, prWatch, quota, quietSince, inLine, error: _error, ...rest } = patch;
     const next: Thread = {
       ...current,
       ...rest,
@@ -1173,8 +1186,6 @@ export class Store {
     else if (held) next.held = held;
     if (queue?.length) next.queue = queue;
     else if (queue) delete next.queue;
-    if (goal === null) delete next.goal;
-    else if (goal) next.goal = goal;
     if (prWatch === null) delete next.prWatch;
     else if (prWatch) next.prWatch = prWatch;
     if (quota === null) delete next.quota;
@@ -1471,8 +1482,9 @@ export class Store {
   }
 
   /**
-   * Messages from the user or an agent that contain `query`, the latest written first. A
-   * team's own messages to its agents are left out: they are long, and not the user's words.
+   * Messages from the user or an agent that contain `query`, the latest written first.
+   * MoonAgentic's own messages to its agents are left out: they are long, and not the user's
+   * words.
    * Projects in `hidden` (locked ones) are excluded before `LIMIT` so they neither leak nor
    * push visible hits out of the result set.
    */
@@ -1540,7 +1552,7 @@ export class Store {
    * Messages from the user or an agent inside one project's top-level threads that match all
    * space-separated terms in `query`: the latest `perThread` of each of the `threads` threads
    * that named them last. A thread that names them often takes no other thread's place.
-   * Coordinator and team sub-threads are excluded, and no other project is ever touched.
+   * Coordinator and review sub-threads are excluded, and no other project is ever touched.
    */
   searchProjectItems(
     projectId: string,
@@ -1614,8 +1626,8 @@ export class Store {
 
   /**
    * Messages from the user or an agent written on each day since `since`, counted by the day
-   * they fall on once shifted by `offsetMs` (the client's time zone). A team's own briefs
-   * are left out, as in search.
+   * they fall on once shifted by `offsetMs` (the client's time zone). MoonAgentic's own
+   * briefs are left out, as in search.
    */
   /** Messages per day since `since`, read from `items_activity_at` (its conditions, word for word). */
   /** The threads of the projects in `hidden` (locked ones) are left out. */

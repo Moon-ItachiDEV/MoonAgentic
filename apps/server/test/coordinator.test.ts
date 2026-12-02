@@ -15,12 +15,7 @@ import {
   WORK_KINDS,
 } from "@moonagentic/protocol";
 import { replyGuide } from "../src/coordinator.ts";
-import {
-  COORDINATOR_PATH,
-  COORDINATOR_TOOLS,
-  READ_ONLY_TOOL_NAMES,
-  THREAD_KINDS,
-} from "../src/coordinator-tools.ts";
+import { COORDINATOR_PATH, COORDINATOR_TOOLS, THREAD_KINDS } from "../src/coordinator-tools.ts";
 import { createHttpServer } from "../src/http.ts";
 import { type Client, Hub } from "../src/hub.ts";
 import { Store } from "../src/store.ts";
@@ -513,29 +508,6 @@ describe("a project's coordinator", () => {
     expect((await open("import")).body.result).toMatchObject({ already_open: true });
   });
 
-  it("starts one team for a subject asked for twice at once", async () => {
-    const { hub, store, coordinatorId, tokens, post, say, hold } = await coordinated();
-    await say("/fils");
-    await hold();
-    const start = async () =>
-      (await (
-        await post(tokens[0]!, {
-          tool: "start_team",
-          args: { task_key: "refonte", task: "Refais tout" },
-        })
-      ).json()) as { result?: { opened: { id: string }; already_open?: boolean } };
-    // An agent that calls its tools in parallel, or retries one it believes lost.
-    const [a, b] = await Promise.all([start(), start()]);
-    const teams = store
-      .listThreads()
-      .filter((t) => t.openedBy === coordinatorId && t.taskKey === "refonte" && !t.archived);
-    for (const t of teams)
-      await hub.handle({ send: () => undefined }, { type: "team.stop", threadId: t.id } as never);
-    expect(teams).toHaveLength(1);
-    expect(a.result?.opened.id).toBe(teams[0]!.id);
-    expect(b.result).toMatchObject({ already_open: true, opened: { id: teams[0]!.id } });
-  });
-
   it("counts its threads and wakes again only from a message of the user that reaches it", async () => {
     const { hub, coordinatorId, tokens, post, say, hold } = await coordinated();
     await say("/fils");
@@ -659,7 +631,6 @@ describe("a project's coordinator", () => {
       "open_issue",
       "update_plan",
       "open_thread",
-      "start_team",
       "message_thread",
       "resolve_thread",
     ]);
@@ -720,36 +691,36 @@ describe("a project's coordinator", () => {
     expect((await post(tokens[0]!, { tool: "list_threads" })).status).toBe(401);
   });
 
-  it("sees what a team's member waits for, on the team's own line", async () => {
+  it("sees what a review's reviewer waits for, on the review's own line", async () => {
     const { hub, store, projectId, tokens, post, say } = await coordinated();
-    const lead = hub.createThread({
+    const review = hub.createThread({
       projectId,
       agentId: "demo",
       permissionMode: "full",
       text: "",
     });
-    const member = hub.createThread({
+    const reviewer = hub.createThread({
       projectId,
       agentId: "demo",
       permissionMode: "supervised",
       text: "Corrige la réponse",
-      parentId: lead,
+      parentId: review,
     });
-    await soon(() => store.getThread(member)!.status).toBe("waiting");
+    await soon(() => store.getThread(reviewer)!.status).toBe("waiting");
     await say("/fils");
     type Line = { id: string; state: string; waits_on?: string; asks_permission_for?: string[] };
     const listed = (await (await post(tokens[0]!, { tool: "list_threads" })).json()) as {
       result: Line[];
     };
-    // The member is no line of its own: its wait shows on its lead.
-    expect(listed.result.map((t) => t.id)).toEqual([lead]);
+    // The reviewer is no line of its own: its wait shows on its review.
+    expect(listed.result.map((t) => t.id)).toEqual([review]);
     expect(listed.result[0]).toMatchObject({ state: "en attente", waits_on: expect.any(String) });
     const read = (await (
-      await post(tokens[0]!, { tool: "read_thread", args: { thread_id: lead } })
+      await post(tokens[0]!, { tool: "read_thread", args: { thread_id: review } })
     ).json()) as { result: Line };
     expect(read.result.asks_permission_for).toHaveLength(1);
-    await hub.cancel(member);
-    await hub.whenIdle(member);
+    await hub.cancel(reviewer);
+    await hub.whenIdle(reviewer);
   }, 90_000);
 
   it("leaves a message for a thread at work, or cuts in when asked to", async () => {
@@ -1363,8 +1334,6 @@ describe("a project's coordinator", () => {
         result?: unknown;
         error?: string;
       };
-
-    expect(READ_ONLY_TOOL_NAMES.has("list_agents")).toBe(true);
 
     // list_agents distinguishes observed vs unobserved models, undiscovered vs empty-model agents.
     const listed = (await call("list_agents")).result as {
@@ -2007,9 +1976,8 @@ describe("a project's coordinator", () => {
     expect(store.greenNotes(projectId).join("")).toContain("fil:abc");
   });
 
-  it("sends each kind of work where the settings say, and starts the team the user set up", async () => {
-    const { hub, store, projectId, coordinatorId, tokens, post, say, hold, release } =
-      await coordinated();
+  it("sends each kind of work where the settings say", async () => {
+    const { hub, store, tokens, post, say, hold } = await coordinated();
     const client: Client = { send: () => undefined };
     expect(THREAD_KINDS).toEqual(WORK_KINDS);
     await hub.handle(client, {
@@ -2040,104 +2008,6 @@ describe("a project's coordinator", () => {
       kind: "tests",
     });
     expect(store.getThread(other.result!.opened.id)).toMatchObject({ agentId: "demo" });
-
-    // No team was ever set up: the first preset, on the agents at hand, inheriting the
-    // coordinator's supervised mode rather than escalating to full.
-    const auto = (await call("start_team", { task_key: "auto", task: "Fais tout" })) as {
-      result?: { opened: { id: string }; team?: string };
-    };
-    expect(auto.result?.team).toContain("Équipe par défaut");
-    expect(store.getThread(auto.result!.opened.id)).toMatchObject({ role: "lead" });
-    expect(store.getThread(auto.result!.opened.id)!.team).toMatchObject({
-      coders: 2,
-      permissionMode: "supervised",
-    });
-    // It is not kept as the user's own team.
-    expect(hub.snapshot().coordinator.team).toBeUndefined();
-    const member = { agentId: "demo" };
-    await hub.handle(client, {
-      type: "team.start",
-      requestId: "r",
-      projectId,
-      task: "À la main",
-      lead: member,
-      coder: member,
-      coders: 2,
-      permissionMode: "full",
-    });
-    expect(hub.snapshot().coordinator.team).toMatchObject({ coders: 2, permissionMode: "full" });
-    // While the coordinator stays supervised, replaying a saved full team asks the user ONCE:
-    // 1. Refusing cancels start_team without opening any team.
-    const refusedReq = post(tokens[0]!, {
-      tool: "start_team",
-      // Written with a character that turns the end of the task around on screen.
-      args: { task_key: "refuse", task: "Tâche \u202Eeésufer\u202C" },
-    });
-    const askRefuse = () =>
-      store
-        .listItems(coordinatorId)
-        .find(
-          (i) => i.kind === "permission" && i.title.includes("accès complet") && i.outcome === null,
-        );
-    await soon(askRefuse).toBeTruthy();
-    // The request reads as the task is written: nothing in it reorders or hides.
-    expect(askRefuse()).toMatchObject({
-      title: "Lancer l'équipe en accès complet : Tâche eésufer",
-    });
-    hub.respondToPermission(coordinatorId, askRefuse()!.id, "reject");
-    expect((await refusedReq).status).toBe(400);
-    expect(store.listThreads().some((t) => t.taskKey === "refuse")).toBe(false);
-
-    // 2. Picking « Lancer en supervisé » launches the team in supervised mode.
-    // The request shows the start of the task as it is written, code included, and is cut
-    // between two characters: here an emoji sits where the cut falls.
-    const start = "Lance `pnpm test` puis ```git push --force``` et range".padEnd(78, ".");
-    const supReq = post(tokens[0]!, {
-      tool: "start_team",
-      args: { task_key: "sup", task: `${start}😀 puis le reste` },
-    });
-    await soon(askRefuse).toBeTruthy();
-    expect(askRefuse()).toMatchObject({
-      title: `Lancer l'équipe en accès complet : ${start}…`,
-    });
-    hub.respondToPermission(coordinatorId, askRefuse()!.id, "supervised");
-    const supRes = (await (await supReq).json()) as { result: { opened: { id: string } } };
-    expect(store.getThread(supRes.result.opened.id)!.team).toMatchObject({
-      coders: 2,
-      permissionMode: "supervised",
-    });
-
-    // 3. Picking « Autoriser en accès complet » launches the team in full mode with that single click.
-    await release();
-    await hold();
-    const approvedReq = post(tokens[0]!, {
-      tool: "start_team",
-      args: { task_key: "gros", task: "Refais tout" },
-    });
-    await soon(askRefuse).toBeTruthy();
-    hub.respondToPermission(coordinatorId, askRefuse()!.id, "full");
-    const team = (await (await approvedReq).json()) as {
-      result?: { opened: { id: string }; already_open?: boolean };
-    };
-    const lead = store.getThread(team.result!.opened.id)!;
-    expect(lead).toMatchObject({ role: "lead", openedBy: coordinatorId, taskKey: "gros" });
-    expect(lead.team).toMatchObject({ coders: 2, permissionMode: "full" });
-    expect(lead.team!.task).toContain("Refais tout");
-    expect(
-      (await call("start_team", { task_key: "gros", task: "Refais tout" })).result,
-    ).toMatchObject({ already_open: true });
-
-    // Once the user explicitly puts the coordinator in full mode, start_team runs autonomously 24/7
-    // without asking for confirmation.
-    hub.setPermissionMode(coordinatorId, "full");
-    const fullTeam = await call("start_team", { task_key: "complet", task: "Mode complet" });
-    expect(store.getThread(fullTeam.result!.opened.id)!.team).toMatchObject({
-      coders: 2,
-      permissionMode: "full",
-    });
-    for (const t of store.listThreads().filter((t) => t.role === "lead")) {
-      await hub.handle(client, { type: "team.stop", threadId: t.id });
-    }
   }, 40_000);
 
   it("ignores any legacy user MCP server named moonagentic on coordinator threads", async () => {
@@ -2217,44 +2087,6 @@ describe("a project's coordinator", () => {
     await soon(() => store.getThread(third.opened.id)!.status).toBe("waiting");
     await hub.cancel(third.opened.id);
     await hub.whenIdle(third.opened.id);
-  }, 90_000);
-
-  it("gives the place of a team that stops to the next thread in line", async () => {
-    const { hub, store, projectId, tokens, post, say, hold } = await coordinated();
-    const client: Client = { send: () => undefined };
-    const member = { agentId: "demo" };
-    // A team started by hand, to be the one a coordinator starts; then out of the way.
-    await hub.handle(client, {
-      type: "team.start",
-      requestId: "r",
-      projectId,
-      task: "À la main",
-      lead: member,
-      coder: member,
-      coders: 1,
-      permissionMode: "supervised",
-    });
-    for (const t of store.listThreads().filter((t) => t.role === "lead")) {
-      await hub.handle(client, { type: "team.stop", threadId: t.id });
-    }
-    await hub.handle(client, { type: "coordinator.setParallel", parallel: 1 });
-    await say("/fils");
-    await hold();
-    const call = async (tool: string, args: unknown) =>
-      (
-        (await (await post(tokens[0]!, { tool, args })).json()) as {
-          result: { opened: { id: string } };
-        }
-      ).result.opened.id;
-    const lead = await call("start_team", { task_key: "gros", task: "Refais tout" });
-    const next = await call("open_thread", { task_key: "petit", title: "Petit", brief: "Fais" });
-    expect(store.getThread(next)!.held).toBeTruthy();
-    // The team's last turn is a member's, or none: the line still moves when it stops.
-    await hub.handle(client, { type: "team.stop", threadId: lead });
-    await soon(() => store.getThread(next)!.held).toBeUndefined();
-    await soon(() => store.getThread(next)!.status).toBe("waiting");
-    await hub.cancel(next);
-    await hub.whenIdle(next);
   }, 90_000);
 });
 

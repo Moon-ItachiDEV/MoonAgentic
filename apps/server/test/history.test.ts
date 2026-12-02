@@ -22,7 +22,7 @@ describe("historyBefore", () => {
     const items: Item[] = [
       user("u1", "Le brief", { from: "coordinator" }),
       user("u2", "Un message de Veille", { from: "bot", fromBot: "veille" }),
-      user("u3", "La consigne de l'équipe", { byTeam: true }),
+      user("u3", "La consigne de la revue", { byTeam: true }),
       user("u4", "Continue l'objectif", { from: "goal" }),
       user("u5", "Corrige la CI", { from: "pr" }),
       user("u6", "Les remarques", { from: "remarks" }),
@@ -38,7 +38,7 @@ describe("historyBefore", () => {
     ]);
     expect(told).toContain("Coordinateur du projet (pas l'utilisateur lui-même) : Le brief");
     expect(told).toContain("Un autre bot (pas l'utilisateur lui-même) : Un message de Veille");
-    expect(told).toContain("Moteur de l'équipe (MoonAgentic) : La consigne de l'équipe");
+    expect(told).toContain("Moteur de MoonAgentic : La consigne de la revue");
     expect(told).toContain("MoonAgentic (objectif, relance automatique) : Continue l'objectif");
     expect(told).toContain("MoonAgentic (pull request, correction automatique) : Corrige la CI");
     expect(told).toContain("MoonAgentic (pull request, remarques de relecture) : Les remarques");

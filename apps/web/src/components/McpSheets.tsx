@@ -7,7 +7,7 @@ import { I } from "../v2/I.tsx";
 import { Sheet } from "../v2/Sheet.tsx";
 import { type Confirmation, ConfirmDialog } from "./ConfirmDialog.tsx";
 
-/** Who gets a server: every project or some of them, and a team's every role or not. */
+/** Who gets a server: every project or some of them, and a review's reviewers too or not. */
 function ScopeRows({
   scope,
   projects,
@@ -80,15 +80,15 @@ function ScopeRows({
         )}
         <div className="it ro">
           <span className="tx">
-            Toute l'équipe
-            <small>Relecteurs, testeurs, fusionneurs</small>
+            Aussi les relecteurs
+            <small>Relecteurs et arbitre d'une revue</small>
           </span>
           <button
             type="button"
             className="tog"
             role="switch"
             aria-checked={scope.allRoles}
-            aria-label="Aussi pour les relecteurs, testeurs et fusionneurs d'une équipe"
+            aria-label="Aussi pour les relecteurs et l'arbitre d'une revue"
             onClick={() => onChange({ ...scope, allRoles: !scope.allRoles })}
           />
         </div>

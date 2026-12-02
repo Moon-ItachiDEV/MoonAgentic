@@ -315,7 +315,7 @@ export function PrCard({ thread }: { thread: Thread }) {
   const live = pr.state === "open" || pr.state === "draft";
   const failed = pr.checks.some((c) => c.state === "failed");
   const canAsk = live && !running && !thread.archived;
-  const canWatch = live && !!workspace?.base && !thread.team && !thread.role && !thread.parentId;
+  const canWatch = live && !!workspace?.base && !thread.role && !thread.parentId;
   const watching = !!thread.prWatch;
   const watchNote = thread.prWatch?.error
     ? `Envoi impossible : ${thread.prWatch.error}`

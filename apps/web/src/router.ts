@@ -8,7 +8,6 @@ export type SettingsSection =
   | "models"
   | "subscriptions"
   | "coordinator"
-  | "teams"
   | "mcp"
   | "skills"
   | "remote"
@@ -21,7 +20,6 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
   "models",
   "subscriptions",
   "coordinator",
-  "teams",
   "mcp",
   "skills",
   "remote",

@@ -72,12 +72,12 @@ describe("prBoard", () => {
     expect([board.red, board.green]).toEqual([0, 1]);
   });
 
-  it("shows a team's pull request once and counts only today's merges", () => {
+  it("shows a pull request two threads follow once and counts only today's merges", () => {
     const now = new Date(2026, 10, 23, 15).getTime();
     const board = prBoard(
       [
-        thread("lead", pr(5)),
-        thread("member", pr(5)),
+        thread("first", pr(5)),
+        thread("second", pr(5)),
         thread("old", pr(3, { state: "merged" }), { updatedAt: now - 2 * 86_400_000 }),
         thread("new", pr(4, { state: "merged" }), { updatedAt: now - 1000 }),
       ],

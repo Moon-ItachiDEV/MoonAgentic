@@ -81,7 +81,7 @@ jobs:
       - run: pnpm build
       - run: pnpm exec playwright install chromium
       # Two files at a time, each with its own server and browser: three at once on the
-      # runner's four cores made a team's turn twice as long as on Linux, past the tests' waits.
+      # runner's four cores made the agents' turns twice as long as on Linux, past the tests' waits.
       - run: pnpm e2e --maxWorkers=2
         env:
           E2E_FAILURES: e2e-failures

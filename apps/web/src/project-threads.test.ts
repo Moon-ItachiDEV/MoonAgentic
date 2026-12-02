@@ -1,9 +1,8 @@
-import type { Team, Thread } from "@moonagentic/protocol";
+import type { Thread } from "@moonagentic/protocol";
 import { describe, expect, it } from "vitest";
 import {
-  checksLabel,
   groupThreads,
-  membersByLead,
+  membersByParent,
   listedThreads,
   shortAgo,
   threadLine,
@@ -20,18 +19,6 @@ const thread = (id: string, patch: Partial<Thread> = {}): Thread => ({
   permissionMode: "supervised",
   createdAt: 1,
   updatedAt: 1,
-  ...patch,
-});
-const team = (patch: Partial<Team>): Team => ({
-  phase: "coding",
-  task: "t",
-  coder: { agentId: "demo" },
-  coders: 2,
-  permissionMode: "full",
-  tasks: [
-    { title: "API", brief: "", status: "done" },
-    { title: "Écran", brief: "", status: "running" },
-  ],
   ...patch,
 });
 const pr = (patch: Partial<NonNullable<Thread["pr"]>> = {}): NonNullable<Thread["pr"]> => ({
@@ -56,9 +43,8 @@ describe("a project's threads by group", () => {
     thread("held", { pr: pr({ blocked: true }) }),
     thread("draft", { pr: pr({ state: "draft" }) }),
     thread("done", { archived: true, pr: pr({ state: "merged" }) }),
-    thread("lead", { role: "lead", team: team({}) }),
-    thread("lead-blocked", { role: "lead", team: team({ phase: "blocked" }) }),
-    thread("coder", { parentId: "lead", role: "coder", status: "waiting" }),
+    thread("review"),
+    thread("reviewer", { parentId: "review", role: "reviewer", status: "waiting" }),
     thread("elsewhere", { projectId: "other", status: "waiting" }),
   ];
   const ids = (group: string) =>
@@ -74,26 +60,29 @@ describe("a project's threads by group", () => {
       "resolved",
     ]);
     expect(ids("waiting").sort()).toEqual(
-      ["asks", "conflict", "failed", "green", "lead", "lead-blocked", "red"].sort(),
+      ["asks", "conflict", "failed", "green", "review", "red"].sort(),
     );
-    expect(waitingCount(threads, "p")).toBe(7);
+    expect(waitingCount(threads, "p")).toBe(6);
   });
 
-  it("counts a team once, as its lead, and lists the latest first", () => {
+  it("counts a review once, with its reviewers behind it, and lists the latest first", () => {
     expect(ids("running")).toEqual(["works-later", "works", "checking"]);
-    // A team whose member asks the user something waits on them, even while it works.
-    expect(ids("waiting")).toContain("lead");
-    const quiet = threads.filter((t) => t.id !== "coder");
+    // A review whose reviewer asks the user something waits on them.
+    expect(ids("waiting")).toContain("review");
+    expect(
+      Object.values(groupThreads(threads, "p")).flatMap((g) => g.threads.map((t) => t.id)),
+    ).not.toContain("reviewer");
+    const quiet = threads.filter((t) => t.id !== "reviewer");
     expect(
       groupThreads(quiet, "p")
-        .find((g) => g.group === "running")!
+        .find((g) => g.group === "idle")!
         .threads.map((t) => t.id),
-    ).toContain("lead");
+    ).toContain("review");
     expect(ids("idle").sort()).toEqual(["draft", "held", "idle"].sort());
     expect(ids("resolved")).toEqual(["done"]);
   });
 
-  it("lists on the page a thread whose lead is gone, or that names another member as lead", () => {
+  it("lists on the page a thread whose parent is gone, or that names another child as parent", () => {
     const listed = [
       thread("a"),
       thread("orphan", { parentId: "gone" }),
@@ -105,7 +94,7 @@ describe("a project's threads by group", () => {
         .flatMap((g) => g.threads.map((t) => t.id))
         .sort(),
     ).toEqual(["a", "orphan", "x", "y"]);
-    expect([...membersByLead(listed).keys()]).toEqual([]);
+    expect([...membersByParent(listed).keys()]).toEqual([]);
   });
 
   it("keeps at work a thread whose pull request's checks still run, its turn over", () => {
@@ -135,38 +124,11 @@ describe("the line under a thread's title", () => {
     expect(threadLine(thread("a", { pr: pr() }))).toBe("PR #7 prête : il ne manque que ton merge.");
     expect(threadLine(thread("a", { pr: pr({ checks: "failed" }) }))).toContain("échoué");
     expect(threadLine(thread("a", { pr: pr({ conflicts: true }) }))).toContain("conflit");
-    expect(
-      threadLine(
-        thread("a", {
-          team: team({
-            phase: "blocked",
-            tasks: [{ title: "Écran", brief: "", status: "blocked" }],
-          }),
-        }),
-      ),
-    ).toBe("Équipe bloquée sur « Écran » : à toi de décider.");
   });
 
-  it("names the member a team waits for, and shows the team's pull request on its lead", () => {
-    const coder = thread("Écran", { parentId: "a", status: "waiting" });
-    expect(threadLine(thread("a", { team: team({}) }), [coder])).toBe(
-      "« Écran » attend ta réponse.",
-    );
-    expect(threadLine(thread("a", { team: team({ phase: "done" }), pr: pr() }))).toBe(
-      "PR #7 prête : il ne manque que ton merge.",
-    );
-  });
-
-  it("says where a team is, from its real pieces", () => {
-    expect(threadLine(thread("a", { team: team({}) }))).toBe(
-      "Équipe au travail : 1/2 morceaux terminé.",
-    );
-    expect(
-      threadLine(thread("a", { summary: "Voici le plan.", team: team({ phase: "done" }) })),
-    ).toBe("Équipe terminée : 2 morceaux fusionnés.");
-    expect(threadLine(thread("a", { team: team({ phase: "planning", tasks: [] }) }))).toBe(
-      "Le chef découpe la tâche.",
-    );
+  it("names the reviewer a review waits for", () => {
+    const reviewer = thread("Relecteur", { parentId: "a", role: "reviewer", status: "waiting" });
+    expect(threadLine(thread("a"), [reviewer])).toBe("« Relecteur » attend ta réponse.");
   });
 
   it("falls back on what the agent last said, and on nothing when nothing is known", () => {
@@ -184,13 +146,6 @@ describe("the line under a thread's title", () => {
 });
 
 describe("small labels", () => {
-  it("names the checks only while the pull request is open", () => {
-    expect(checksLabel(pr())).toBe("vérifications réussies");
-    expect(checksLabel(pr({ checks: "pending" }))).toBe("vérifications en cours");
-    expect(checksLabel(pr({ checks: "none" }))).toBe("");
-    expect(checksLabel(pr({ state: "merged" }))).toBe("");
-  });
-
   it("tells how long ago in few letters", () => {
     expect(shortAgo(0, 30_000)).toBe("maintenant");
     expect(shortAgo(0, 5 * 60_000)).toBe("5 min");

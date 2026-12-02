@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Agents } from "../src/agents.ts";
-import { commitAll, commitIdentity, mergeBranch, WHO_SIGNS } from "../src/git.ts";
+import { commitIdentity, WHO_SIGNS } from "../src/git.ts";
 import { setGithubAccount } from "../src/github-account.ts";
 import { Hub } from "../src/hub.ts";
 import { Store } from "../src/store.ts";
@@ -129,26 +129,6 @@ describe("who signs a commit when git knows no one", () => {
     const { api, account } = await signedIn();
     expect(await commitIdentity(repo, account)).toEqual({});
     expect(api.calls).toEqual([]);
-    setGithubAccount(account);
-    cleanups.push(() => setGithubAccount(undefined));
-    writeFileSync(path.join(repo, "a.txt"), "a\n");
-    expect(await commitAll(repo, "Ajoute a")).toBe(true);
-    expect(signedBy(repo)).toBe("Alex <alex@example.com> | Alex <alex@example.com>");
-  });
-
-  it("signs a team's commits and merges too", async () => {
-    const repo = repository();
-    const { account } = await signedIn();
-    setGithubAccount(account);
-    cleanups.push(() => setGithubAccount(undefined));
-    git(repo, "checkout", "-q", "-b", "piece");
-    writeFileSync(path.join(repo, "a.txt"), "a\n");
-    expect(await commitAll(repo, "Ajoute a")).toBe(true);
-    expect(signedBy(repo)).toBe(`${MOON} | ${MOON}`);
-    git(repo, "checkout", "-q", "main");
-    expect(await mergeBranch(repo, "piece", "Fusion : a")).toEqual([]);
-    expect(git(repo, "log", "-1", "--format=%s")).toBe("Fusion : a");
-    expect(signedBy(repo)).toBe(`${MOON} | ${MOON}`);
   });
 });
 

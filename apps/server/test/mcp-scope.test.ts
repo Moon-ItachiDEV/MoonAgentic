@@ -1,4 +1,4 @@
-// Who gets an MCP server: the threads of its projects, and in a team those who write code.
+// Who gets an MCP server: the threads of its projects, and a review's reviewers when said.
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -29,7 +29,7 @@ describe("mcpServersFor", () => {
     server("projet-a", { projectIds: ["a"] }),
     server("a-et-b", { projectIds: ["a", "b"], allRoles: true }),
     server("nulle-part", { projectIds: [] }),
-    server("toute-l-equipe", { allRoles: true }),
+    server("tous-les-roles", { allRoles: true }),
   ];
 
   it("gives a thread the servers of every project and those of its own", () => {
@@ -37,37 +37,28 @@ describe("mcpServersFor", () => {
       "partout",
       "projet-a",
       "a-et-b",
-      "toute-l-equipe",
+      "tous-les-roles",
     ]);
     expect(names(mcpServersFor(servers, { agentId: "claude", projectId: "b" }))).toEqual([
       "partout",
       "a-et-b",
-      "toute-l-equipe",
+      "tous-les-roles",
     ]);
     expect(names(mcpServersFor(servers, { agentId: "claude", projectId: "c" }))).toEqual([
       "partout",
-      "toute-l-equipe",
+      "tous-les-roles",
     ]);
   });
 
-  it("gives a team's reviewer, tester and merger only the servers said to be for every role", () => {
-    for (const role of ["lead", "coder"] as const) {
-      expect(names(mcpServersFor(servers, { agentId: "claude", projectId: "a", role }))).toEqual([
-        "partout",
-        "projet-a",
-        "a-et-b",
-        "toute-l-equipe",
-      ]);
-    }
-    for (const role of ["reviewer", "tester", "merger"] as const) {
-      expect(names(mcpServersFor(servers, { agentId: "claude", projectId: "a", role }))).toEqual([
-        "a-et-b",
-        "toute-l-equipe",
-      ]);
-      expect(names(mcpServersFor(servers, { agentId: "claude", projectId: "c", role }))).toEqual([
-        "toute-l-equipe",
-      ]);
-    }
+  it("gives a review's reviewer only the servers said to be for every role", () => {
+    const role = "reviewer";
+    expect(names(mcpServersFor(servers, { agentId: "claude", projectId: "a", role }))).toEqual([
+      "a-et-b",
+      "tous-les-roles",
+    ]);
+    expect(names(mcpServersFor(servers, { agentId: "claude", projectId: "c", role }))).toEqual([
+      "tous-les-roles",
+    ]);
   });
 
   it("gives a server only to the agents it is for", () => {
@@ -113,7 +104,7 @@ describe("MCP servers by project", () => {
     const a = hub.createProject("a", path.join(dir, "a"));
     const b = hub.createProject("b", path.join(dir, "b"));
     /** What the demo agent says it was given, in a new thread of that project. */
-    const given = async (projectId: string, role?: "coder" | "reviewer" | "tester" | "merger") => {
+    const given = async (projectId: string, role?: "reviewer") => {
       const threadId = hub.createThread({
         projectId,
         agentId: "demo",
@@ -143,7 +134,7 @@ describe("MCP servers by project", () => {
     return { hub, store, client, messages, a, b, given, stdio };
   }
 
-  it("hands a server to the threads of its projects only, and to a team's checkers when said", async () => {
+  it("hands a server to the threads of its projects only, and to a review's reviewers when said", async () => {
     const { hub, client, messages, a, b, given, stdio } = setup();
     await hub.addMcpServer({ name: "partout", transport: stdio("x") });
     // Added for one project from the start; a project that does not exist is left out.
@@ -160,10 +151,8 @@ describe("MCP servers by project", () => {
 
     expect(await given(a)).toBe("partout, pour-a");
     expect(await given(b)).toBe("partout");
-    expect(await given(a, "coder")).toBe("partout, pour-a");
-    // Those who read, run and merge get none unless a server is for every role.
-    for (const role of ["reviewer", "tester", "merger"] as const)
-      expect(await given(a, role)).toBe("");
+    // A reviewer, who reads what others wrote, gets none unless a server is for every role.
+    expect(await given(a, "reviewer")).toBe("");
 
     await hub.handle(client, {
       type: "mcp.setScope",
@@ -178,12 +167,12 @@ describe("MCP servers by project", () => {
     expect(await given(b)).toBe("partout, pour-a");
     expect(await given(b, "reviewer")).toBe("pour-a");
 
-    // Back to every project, and to those who write code.
+    // Back to every project, and to the threads that write code only.
     await hub.handle(client, { type: "mcp.setScope", id: forA, projectIds: null, allRoles: false });
     const all = hub.snapshot().mcpServers[1]!;
     expect(all).not.toHaveProperty("projectIds");
     expect(all).not.toHaveProperty("allRoles");
-    expect(await given(b, "tester")).toBe("");
+    expect(await given(b, "reviewer")).toBe("");
     expect(JSON.stringify([hub.snapshot(), messages])).not.toContain("s3cret");
   }, 40_000);
 

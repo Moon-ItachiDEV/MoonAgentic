@@ -3901,44 +3901,6 @@
 .prk .stp.c .tm {
   color: var(--accent);
 }
-.tmms {
-  display: grid;
-  gap: 0;
-  margin: 2px 0 0;
-  padding: 4px 4px 0;
-}
-.tmmi {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  min-height: 42px;
-  font-size: 15px;
-  color: var(--fg);
-  animation: evin 260ms var(--out);
-}
-.tmmi .ic {
-  width: 40px;
-  display: grid;
-  place-items: center;
-  color: var(--muted);
-  flex: none;
-}
-.tmmi.ok .ic {
-  color: var(--ok);
-}
-.tmmi .t {
-  flex: 1;
-  min-width: 0;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.tmmi .s {
-  font-size: 13px;
-  color: var(--muted);
-  white-space: nowrap;
-  flex: none;
-}
 .pra {
   display: flex;
   padding-top: 4px;
@@ -4153,9 +4115,6 @@
 .toast.on {
   opacity: 1;
   transform: translate(-50%, 0);
-}
-.rnb {
-  padding: 4px 2px 16px;
 }
 .rni {
   width: 100%;
@@ -4523,58 +4482,7 @@
   box-shadow: none !important;
 }
 
-/* goal bar + context gauge */
-.gcard {
-  display: grid;
-  gap: 6px;
-  padding: 10px 8px 12px 12px;
-  margin-bottom: 2px;
-  border-radius: 22px;
-  background: var(--surface);
-  box-shadow:
-    0 0 0 0.5px var(--glass-ring),
-    0 6px 16px -10px rgba(20, 20, 30, 0.18);
-  animation: up 380ms var(--spring) both;
-}
-.gtop {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-.gic {
-  width: 24px;
-  height: 24px;
-  border-radius: 12px;
-  display: grid;
-  place-items: center;
-  color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 12%, transparent);
-  flex: none;
-}
-.gcard.ok .gic {
-  color: var(--ok);
-  background: var(--okbg);
-}
-.gcard.pause .gic,
-.gcard.fin .gic {
-  color: var(--fg2);
-  background: var(--hover);
-}
-.glab {
-  flex: 1;
-  min-width: 0;
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--fg2);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  font-variant-numeric: tabular-nums;
-}
-.gcard.ok .glab {
-  color: var(--ok-tx);
-}
+/* context gauge */
 .gbt {
   width: 30px;
   height: 30px;
@@ -4594,34 +4502,6 @@
 .gbt.ink {
   background: var(--ink);
   color: var(--on-ink);
-}
-.gtx {
-  margin: 0 4px 0 2px;
-  font-size: 15px;
-  line-height: 1.35;
-  color: var(--fg);
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-}
-.gbar {
-  height: 4px;
-  border-radius: 2px;
-  background: var(--track);
-  overflow: hidden;
-  margin: 2px 4px 0 2px;
-}
-.gbar i {
-  display: block;
-  height: 100%;
-  border-radius: 2px;
-  background: var(--accent);
-  transition: width 600ms var(--spring);
-}
-.gcard.pause .gbar i,
-.gcard.fin .gbar i {
-  background: var(--faint);
 }
 .gz {
   width: 36px;
@@ -5124,7 +5004,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
-/* /equipe */
+/* Role mascots, the sheets around them, and the review card */
 .mjm {
   width: 34px;
   height: 34px;
@@ -5533,48 +5413,6 @@
     animation: none !important;
   }
 }
-.tsl {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  margin: 4px 0 22px;
-  user-select: none;
-  -webkit-user-select: none;
-}
-.tsl .ev {
-  display: inline-block;
-  font-size: 22px;
-  font-weight: 600;
-  letter-spacing: -0.01em;
-  margin-bottom: 12px;
-  transition: color 300ms var(--out);
-}
-.tsl .ev.in {
-  animation: evin 260ms var(--out);
-}
-.tsl .ev.gx {
-  color: var(--gx-ink);
-}
-.tsl .ev.gx.shine {
-  background: linear-gradient(90deg, var(--gx-ink), #e2559f, #a855f7, var(--gx-ink)) 0 0/300% 100%;
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  animation:
-    evin 260ms var(--out),
-    gxtext 1.6s 0.1s ease-out both;
-}
-.tsl .ends {
-  display: flex;
-  justify-content: space-between;
-  width: 100%;
-  padding: 8px 8px 0;
-  font-size: 12px;
-  color: var(--muted);
-}
-.tmrs.tsw .tmm {
-  animation: tmsw 320ms var(--out);
-}
 .tmrow .tx {
   transition: color 240ms var(--out);
 }
@@ -5744,33 +5582,6 @@
 }
 .tmr.idle .ds {
   color: var(--faint);
-}
-.tmr .tm {
-  font-size: 12px;
-  color: var(--faint);
-  font-variant-numeric: tabular-nums;
-  flex: none;
-}
-.tmpr {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 10px 6px 2px;
-}
-.tmpr .nm {
-  flex: 1;
-  min-width: 0;
-  font-size: 14px;
-  font-weight: 500;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.tmpr .b2 {
-  flex: none;
-  height: 40px;
-  padding: 0 16px;
-  border-radius: 20px;
 }
 
 .tmm {

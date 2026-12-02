@@ -2,13 +2,13 @@ import { lazy, Suspense, useSyncExternalStore } from "react";
 import { connection } from "../connection.ts";
 import type { FrostMoonColor, FrostMoonPhase, FrostMoonState } from "../components/FrostMoon.tsx";
 
-// The moons are heavy drawings: they are fetched the first time a team or a review shows.
+// The moons are heavy drawings: they are fetched the first time a review shows.
 const FrostMoon = lazy(() =>
   import("../components/FrostMoon.tsx").then((m) => ({ default: m.FrostMoon })),
 );
 
-/** The work a mascot stands for, in a team or in a review. */
-export type MascJob = "chef" | "code" | "relit" | "tests" | "fusion" | "rev" | "arb";
+/** The work a mascot stands for in a review. */
+export type MascJob = "rev" | "arb";
 
 /** The role's look: the one the user picked in Réglages › Mascottes, else its own. */
 export function useMascLook(job: MascJob): {
@@ -25,11 +25,6 @@ export function useMascLook(job: MascJob): {
 
 /** One moon per kind of work: its shape says the role, its tint tells the roles apart. */
 export const MASC_LOOK: Record<MascJob, { phase: FrostMoonPhase; color: FrostMoonColor }> = {
-  chef: { phase: "chef", color: "gold" },
-  code: { phase: "star", color: "moon" },
-  relit: { phase: "crescent", color: "violet" },
-  tests: { phase: "full", color: "emerald" },
-  fusion: { phase: "planet", color: "blue" },
   rev: { phase: "crescent", color: "moon" },
   arb: { phase: "chef", color: "gold" },
 };

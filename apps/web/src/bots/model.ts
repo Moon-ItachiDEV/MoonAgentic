@@ -1,7 +1,7 @@
 // What the bots' pages show, worked out from the server's state: pure, so it is easy to test.
 import type { Bot, Item, QueuedMessage, Thread } from "@moonagentic/protocol";
 
-/** Without accents nor capitals: « Équipe » and « equipe » are the same name. */
+/** Without accents nor capitals: « Éclair » and « eclair » are the same name. */
 export const fold = (text: string): string =>
   text.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
 

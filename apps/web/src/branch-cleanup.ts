@@ -4,9 +4,6 @@ import type { MoonBranch } from "@moonagentic/protocol";
 export const branches = (n: number) => `${n} ${n > 1 ? "branches" : "branche"}`;
 const commits = (n: number) => `${n} ${n > 1 ? "commits" : "commit"}`;
 
-/** What the branches were compared with: `main`, or `main ou origin/main`. */
-export const targetsLabel = (targets: string[]) => targets.join(" ou ");
-
 /** Why a branch that is listed cannot go, or what it was made for. */
 export function branchNote(branch: MoonBranch): string {
   const thread = branch.thread

@@ -27,7 +27,7 @@ let browser: Browser;
 let url: string;
 let dir: string;
 let project: string;
-/** A git repository, for the team: each coder works on its own branch. */
+/** A git repository, for a project's page and its coordinator. */
 let repo: string;
 
 function write(base: string, files: Record<string, string>) {
@@ -55,11 +55,10 @@ beforeAll(async () => {
     ".moonagentic/commands/deploy.md":
       "---\ndescription: Déploie la branche\n---\nDéploie $ARGUMENTS.\n",
   });
-  repo = path.join(dir, "equipe");
-  write(repo, { "src/app.ts": "export const answer = 41;\n", "README.md": "# Équipe\n" });
+  repo = path.join(dir, "depot");
+  write(repo, { "src/app.ts": "export const answer = 41;\n", "README.md": "# Dépôt\n" });
   const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, stdio: "pipe" });
   git("init", "-q", "-b", "main");
-  // The team commits each piece and merges them, as the user would.
   git("config", "user.email", "e2e@example.com");
   git("config", "user.name", "E2E");
   git("config", "commit.gpgsign", "false");
@@ -67,6 +66,24 @@ beforeAll(async () => {
   git("commit", "-q", "-m", "init");
   const home = path.join(dir, "home");
   mkdirSync(home);
+  // Personal skills, enough of them for the « / » list to scroll on a phone, one with a long
+  // description.
+  write(
+    home,
+    Object.fromEntries(
+      [
+        "traduction",
+        "maquette",
+        "schema-bdd",
+        "migration",
+        "journal-de-bord",
+        "notes-de-version",
+      ].map((name, i) => [
+        `.claude/skills/${name}/SKILL.md`,
+        `---\nname: ${name}\ndescription: ${i === 0 ? "Traduit les textes de l'interface dans chaque langue prise en charge, en gardant le ton et la longueur de chaque phrase" : "Aide"}\n---\nFais-le.\n`,
+      ]),
+    ),
+  );
   // A stand-in for the user's signed-in GitHub CLI: it knows one account and its repositories.
   const bin = path.join(dir, "bin");
   standIn(
@@ -138,37 +155,6 @@ async function supervised(page: Page) {
   await setAccess(page, /Demande d'abord/);
 }
 
-/** The first team's thread, once it is done: a new team is given its task from there. */
-let firstTeam = "";
-const teamThread = async (page: Page) => {
-  const address = new URL(url);
-  address.pathname = firstTeam;
-  await page.goto(address.toString());
-  await page.getByRole("region", { name: "Équipe", exact: true }).waitFor();
-  await expect.poll(() => composer(page).isEnabled()).toBe(true);
-};
-
-/** Who takes a role: the demo agent, not a real one that may be installed here, or no one. */
-const giveRole = async (page: Page, role: string, to: "demo" | "none") => {
-  const dialog = page.getByRole("dialog", { name: "Confier à une équipe" });
-  await dialog.getByRole("button", { name: new RegExp(`^${role} : `) }).click();
-  const sheet = page.getByRole("dialog", { name: role, exact: true });
-  const wanted =
-    to === "none"
-      ? sheet.getByRole("radio", { name: "Personne", exact: true })
-      : sheet.getByRole("group", { name: "Agent de démo", exact: true }).getByRole("radio").first();
-  const all = sheet.getByRole("button", { name: "Tous", exact: true });
-  await expect
-    .poll(async () => {
-      if (await wanted.count()) return true;
-      if (await all.count()) await all.click();
-      return false;
-    })
-    .toBe(true);
-  await wanted.click();
-  await sheet.waitFor({ state: "hidden" });
-};
-
 describe("composer", () => {
   it("offers commands, files and skills, sends them, pins the thread and finds it again", async () => {
     // The port is chosen by the system; the address printed is the one to open.
@@ -183,7 +169,7 @@ describe("composer", () => {
     // Its pill names the agent until its models are read, then the model: its label says both.
     await expect.poll(() => pill(page).getAttribute("aria-label")).toContain("Agent de démo");
 
-    // `/` lists MoonAgentic's ready-made messages and the project's commands.
+    // `/` lists the project's commands.
     await composer(page).fill("/dep");
     await expect.poll(() => options(page).first().textContent()).toContain("/deploy");
     await shot(page, "c1-commandes");
@@ -195,10 +181,6 @@ describe("composer", () => {
     await options(page).first().waitFor();
     await composer(page).press("Enter");
     expect(await composer(page).inputValue()).toBe("/deploy ");
-    await composer(page).fill("");
-    await composer(page).fill("/revi");
-    await composer(page).press("Enter");
-    await expect.poll(() => composer(page).inputValue()).toContain("Relis les changements");
     // `/` opens the commands after a space in the middle of a message too, and the picked one
     // goes in place.
     await composer(page).fill("");
@@ -257,8 +239,9 @@ describe("composer", () => {
       .poll(async () => (await options(page).allTextContents()).join(" | "))
       .toContain("/explique");
     await shot(page, "c4-commandes-agent");
-    await composer(page).fill("/epingler");
-    await composer(page).press("Enter");
+    await page.keyboard.press("Control+k");
+    await page.getByRole("combobox", { name: "Rechercher" }).fill("Épingler cette");
+    await page.getByRole("option", { name: /Épingler cette discussion/ }).click();
     await menu(page).getByText("Épinglés").waitFor();
 
     // Ctrl K finds the message, and opens its thread.
@@ -517,6 +500,29 @@ describe("composer", () => {
       .toBe(0);
     await page.close();
   });
+  it("puts the agent in plan mode from the model menu, without a « /plan »", async () => {
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    await page.goto(url);
+    await pickAgent(page);
+    const pickMode = async (name: string) => {
+      await composer(page).click();
+      await pill(page).click();
+      await allModelsButton(page).click();
+      const all = page.getByRole("dialog", { name: "Tous les modèles" });
+      await all.getByRole("button", { name: /^Mode/ }).click();
+      await all.getByRole("radiogroup", { name: "Mode" }).getByRole("radio", { name }).click();
+      await page.keyboard.press("Escape");
+      await all.waitFor({ state: "hidden" });
+      await composer(page).click();
+    };
+    await pickMode("Plan");
+    // The chip says so, as /plan did.
+    await expect.poll(() => pill(page).textContent()).toContain("Plan");
+    // Back to its usual mode, so the other tests keep it.
+    await pickMode("Agent");
+    await expect.poll(() => pill(page).textContent()).not.toContain("Plan");
+    await page.close();
+  });
   it("lists the user's GitHub repositories to clone, and explains a profile address", async () => {
     const page = await browser.newPage();
     await page.goto(url);
@@ -690,183 +696,12 @@ describe("composer", () => {
     await page.close();
   });
 
-  it("gives a task to a team: the lead splits it, coders do the pieces on their own branches", async () => {
-    const page = await browser.newPage({ viewport: { width: 1280, height: 820 } });
-    await page.goto(url);
-    await addProject(page, repo);
-    await expect.poll(() => composer(page).isEnabled()).toBe(true);
-
-    await composer(page).fill("/equipe Corrige answer et documente-la");
-    await composer(page).press("Enter");
-    const dialog = page.getByRole("dialog", { name: "Confier à une équipe" });
-    await expect
-      .poll(() => dialog.getByLabel("Tâche").inputValue())
-      .toBe("Corrige answer et documente-la");
-    for (const role of ["Chef", "Codeurs", "Relecture", "Tests", "Fusion"])
-      await giveRole(page, role, "demo");
-    await shot(page, "c10-equipe-lancer");
-    // The team opens its pull request at the end unless told not to.
-    const autoShip = dialog.getByRole("switch", { name: "Ouvrir la PR à la fin" });
-    expect(await autoShip.getAttribute("aria-checked")).toBe("true");
-    await autoShip.scrollIntoViewIfNeeded();
-    await shot(page, "c10c-equipe-pr");
-    await dialog.getByRole("button", { name: "Lancer l'équipe" }).click();
-    // Every role is on the list from the start, the model of each said.
-    const card = page.getByRole("region", { name: "Équipe", exact: true });
-    await card.getByRole("button", { name: /^Fusion, / }).waitFor();
-    await dialog.waitFor({ state: "hidden" });
-    await shot(page, "c10b-equipe-depart");
-
-    await card.getByText("Terminée · 6 sur 6").waitFor({ timeout: 30_000 });
-    expect(await card.locator(".tmr").count()).toBe(6);
-    // Under the list, only what is the user's to do. This repository has no remote: the team
-    // says so, and can try again.
-    await card.getByText(/remote/).waitFor();
-    await card.getByRole("button", { name: "Réessayer" }).waitFor();
-    expect(await page.getByText("Découper la tâche").count()).toBe(0);
-    // The lead's internal prompt and plan stay folded: only « Voir le détail » shows.
-    expect(await page.getByText("Tu es le chef d'une équipe").count()).toBe(0);
-    await page.locator(".det .fold").last().click();
-    await page.getByText("Tu es le chef d'une équipe").waitFor();
-    await page.locator(".det .fold").last().click();
-    // Ctrl K leaves the team's own messages out, and opens the detail that holds a hit.
-    await page.keyboard.press("Control+k");
-    const search = page.getByRole("combobox", { name: "Rechercher" });
-    await search.fill("Tu es le chef d'une équipe");
-    await page.getByText("Aucune discussion ne contient « Tu es le chef d'une équipe ».").waitFor();
-    await search.fill("Voici le plan");
-    await page.getByRole("option", { name: /Voici le plan/ }).click();
-    await page.getByText("Voici le plan.").waitFor();
-    expect(await page.locator(".det.open").count()).toBe(1);
-    await page.locator(".det .fold").last().click();
-    // The team is one line in the sidebar: its members are reached from its own list.
-    const side = menu(page);
-    expect(
-      await side.getByRole("button", { name: /^Équipe : Corrige answer et documente-la/ }).count(),
-    ).toBe(1);
-    expect(await side.getByRole("button", { name: /^(Corriger|Documenter) answer/ }).count()).toBe(
-      0,
-    );
-    await shot(page, "c11-equipe");
-    // Each line opens its member's thread, which leads back to the team.
-    await card.getByRole("button", { name: /^Codeur 2, .* : Documenter answer/ }).click();
-    await page.waitForURL(/\/t\//);
-    const back = page.getByRole("button", { name: /Sous-tâche de l'équipe/ });
-    await back.waitFor();
-    await shot(page, "c11b-equipe-codeur");
-    await back.click();
-    await card.getByText("Terminée · 6 sur 6").waitFor();
-    firstTeam = new URL(page.url()).pathname;
-    await page.close();
-  });
-
-  it("sends a piece the reviewer keeps refusing back three times, then to the lead, then to the user", async () => {
-    const page = await browser.newPage({ viewport: { width: 1280, height: 820 } });
-    await teamThread(page);
-    const dialog = page.getByRole("dialog", { name: "Confier à une équipe" });
-    const card = page.getByRole("region", { name: "Équipe", exact: true });
-
-    // A piece the reviewer keeps refusing goes back three times, then to the lead, then to the user.
-    await composer(page).fill("/equipe Corrige answer, à toujours refuser");
-    await composer(page).press("Enter");
-    await dialog.waitFor();
-    for (const role of ["Chef", "Codeurs", "Relecture"]) await giveRole(page, role, "demo");
-    for (const role of ["Tests", "Fusion"]) await giveRole(page, role, "none");
-    await dialog.getByRole("button", { name: "Lancer l'équipe" }).click();
-    await card.getByText(/^T'attend · /).waitFor({ timeout: 60_000 });
-    await shot(page, "c12-equipe-bloquee");
-    const again = card.getByRole("button", { name: "Relancer « Corriger answer »" });
-    await again.click();
-    await card
-      .getByText(/^Au travail · /)
-      .or(card.getByText(/^T'attend · /))
-      .first()
-      .waitFor();
-    await page.close();
-  });
-
-  it("has two reviews weighed by a judge, who drops a remark that does not hold", async () => {
-    const page = await browser.newPage({ viewport: { width: 1280, height: 820 } });
-    await teamThread(page);
-    const dialog = page.getByRole("dialog", { name: "Confier à une équipe" });
-    const card = page.getByRole("region", { name: "Équipe", exact: true });
-
-    // Two reviews at once, and a judge who weighs their remarks: one that does not hold is
-    // dropped, and the piece is done without going back to its coder.
-    await composer(page).fill("/equipe Corrige answer, à arbitrer");
-    await composer(page).press("Enter");
-    await dialog.waitFor();
-    for (const role of ["Chef", "Codeurs", "Relecture", "Relecture 2", "Arbitre"])
-      await giveRole(page, role, "demo");
-    for (const role of ["Tests", "Fusion"]) await giveRole(page, role, "none");
-    await dialog.getByRole("button", { name: "Lancer l'équipe" }).click();
-    await card.getByRole("button", { name: /^Arbitre, / }).waitFor();
-    await card.getByRole("button", { name: /^Relecture 2, / }).waitFor();
-    await card.getByText(/^Terminée · /).waitFor({ timeout: 60_000 });
-    await card.getByRole("button", { name: /^Arbitre, .* : Rien à corriger$/ }).waitFor();
-    await shot(page, "c12b-equipe-arbitre");
-    await page.close();
-  });
-
-  it("shows supervised coders waiting live, takes missions while the team works, and stops it", async () => {
-    const page = await browser.newPage({ viewport: { width: 1280, height: 820 } });
-    await teamThread(page);
-    const dialog = page.getByRole("dialog", { name: "Confier à une équipe" });
-    const card = page.getByRole("region", { name: "Équipe", exact: true });
-
-    // Live: supervised coders wait on the user, and their lines say so as it happens.
-    await composer(page).fill("/equipe Corrige answer");
-    await composer(page).press("Enter");
-    await dialog.waitFor();
-    for (const role of ["Chef", "Codeurs"]) await giveRole(page, role, "demo");
-    for (const role of ["Relecture", "Tests", "Fusion"]) await giveRole(page, role, "none");
-    await dialog.getByRole("radio", { name: "Me demander" }).click();
-    await dialog.getByRole("button", { name: "Lancer l'équipe" }).click();
-    await expect
-      .poll(
-        () => card.getByRole("button", { name: /^Codeur \d, .* : Attend ta réponse$/ }).count(),
-        {
-          timeout: 30_000,
-        },
-      )
-      .toBe(2);
-    await shot(page, "c13-equipe-en-direct");
-    // What is written while the team works is a mission: the lead puts it in its plan.
-    expect(await composer(page).getAttribute("placeholder")).toBe("Ajouter une mission");
-    await composer(page).fill("Ajoute aussi une ligne dans MISSION.md");
-    await composer(page).press("Enter");
-    const missions = card.getByLabel("Missions ajoutées");
-    await missions.getByText("Ajoute aussi une ligne dans MISSION.md").waitFor();
-    await missions.getByText("Au plan · 1 partie").waitFor({ timeout: 30_000 });
-    // While the lead works (a mission it takes its time over), the send button adds a
-    // mission too, rather than putting the text in line for the lead.
-    await composer(page).fill("Relis tout en 5 étapes");
-    await composer(page).press("Enter");
-    await missions.getByText("Le chef la lit").waitFor();
-    await composer(page).fill("Et une autre dans MISSION.md");
-    await page
-      .getByRole("button", { name: /^(Mettre en file|Ajouter la mission)$/ })
-      .first()
-      .click({ timeout: 8_000 });
-    await missions.getByText("Et une autre dans MISSION.md").waitFor({ timeout: 5_000 });
-    await expect
-      .poll(() => missions.getByText(/^Au plan · 1 partie$/).count(), { timeout: 30_000 })
-      .toBe(2);
-    expect(await composer(page).inputValue()).toBe("");
-    await shot(page, "c13b-equipe-mission");
-    // A team at work is stopped from the thread's menu, not by a button under its list.
-    expect(await card.getByRole("button", { name: /Arrêter/ }).count()).toBe(0);
-    await page.getByRole("button", { name: "Actions du fil" }).click();
-    await page.getByRole("menuitem", { name: "Arrêter l'équipe" }).click();
-    await card.getByText(/^Arrêtée · /).waitFor();
-    await page.close();
-  });
-
   it("shows a project's conversations grouped by state, on a page of its own", async () => {
     const page = await browser.newPage({ viewport: { width: 1280, height: 820 } });
     await page.goto(url);
+    await addProject(page, repo, false);
     const side = menu(page);
-    const inSidebar = side.getByRole("button", { name: /^equipe/ });
+    const inSidebar = side.getByRole("button", { name: /^depot/ });
     await inSidebar.click();
     await page.getByText("Coordinateur du projet").waitFor();
     expect(new URL(page.url()).pathname).toMatch(/^\/p\//);
@@ -904,11 +739,7 @@ describe("composer", () => {
     await row.waitFor();
     expect(await row.locator(".s").textContent()).toBe("Attend ta réponse.");
     await page.getByText(/^T'attend · \d+$/).waitFor();
-    // A team counts once, as its lead: its coders stay behind it.
     expect(await page.locator(".trow", { hasText: "Dis bonjour" }).count()).toBe(1);
-    expect(await page.locator(".trow", { hasText: /^(Corriger|Documenter) answer/ }).count()).toBe(
-      0,
-    );
     if (shots) await page.waitForTimeout(300);
     await shot(page, "p1-page-projet");
 
@@ -954,13 +785,13 @@ describe("composer", () => {
       await side.getByRole("button", { name: new RegExp(`^${name}( |$)`) }).waitFor();
       await settings.getByRole("button", { name: "Fermer", exact: true }).click();
     };
-    await rename("equipe bis");
+    await rename("depot bis");
     if (shots) await page.waitForTimeout(300);
     await shot(page, "p3-projet-renomme");
-    await rename("equipe");
+    await rename("depot");
 
     // Pinned from its menu: kept by the server, still so once the page is loaded again.
-    const projectMenu = page.getByRole("button", { name: "Projet equipe" });
+    const projectMenu = page.getByRole("button", { name: "Projet depot" });
     await projectMenu.click();
     await page.getByRole("menuitem", { name: "Épingler" }).click();
     await page.reload();
@@ -1136,18 +967,18 @@ describe("composer", () => {
     await expect.poll(() => onTop("Ajouter", "menu")).toBe(true);
     await shot(page, "c21-menu-ajouter");
 
-    // Where to work is chosen from it: the git repository « equipe ».
+    // Where to work is chosen from it: the git repository « depot ».
     await add.getByRole("menuitem", { name: /^Projet/ }).click();
     const where = whereChoices(page);
     await where
       .getByText(/^Hors projet/)
       .first()
       .waitFor();
-    await where.getByText("equipe", { exact: true }).click();
+    await where.getByText("depot", { exact: true }).click();
     await where.waitFor({ state: "hidden" });
     await composer(page).click();
     await page.getByRole("button", { name: "Ajouter", exact: true }).click();
-    await add.getByRole("menuitem", { name: "Projet equipe" }).waitFor();
+    await add.getByRole("menuitem", { name: "Projet depot" }).waitFor();
     // In a repository, the options say where the agent works: on a branch apart, or in the folder.
     await add.getByRole("menuitem", { name: "Plus" }).click();
     const more = page.getByRole("dialog", { name: "Ajouter", exact: true });

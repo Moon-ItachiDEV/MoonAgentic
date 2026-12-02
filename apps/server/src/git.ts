@@ -35,7 +35,7 @@ const NO_PROMPT = { GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never", GH_PROMP
 const NETWORK_TIMEOUT_MS = 5 * 60_000;
 /**
  * A local git command waiting on a lock, a full disk or a stuck file system gives up too:
- * a thread or a team step waiting on it would otherwise wait for good. Generous, as a first
+ * a thread or a review waiting on it would otherwise wait for good. Generous, as a first
  * `git add -A` in a big repository can take a while.
  */
 export const LOCAL_TIMEOUT_MS = 2 * 60_000;
@@ -1329,14 +1329,6 @@ async function gitSigned(dir: string, args: string[]): Promise<string> {
   }
 }
 
-/** Commits everything that changed in the folder; false when nothing had. */
-export async function commitAll(dir: string, message: string): Promise<boolean> {
-  if (!(await git(dir, ["status", "--porcelain"])).trim()) return false;
-  await git(dir, ["add", "-A"]);
-  await gitSigned(dir, ["commit", "-q", "-m", message]);
-  return true;
-}
-
 /**
  * Whether the folder holds nothing past `commit`: no changed or new file, and its last
  * commit is that one. Then removing it loses nothing that is not on GitHub already.
@@ -1348,42 +1340,6 @@ export async function nothingPast(dir: string, commit: string): Promise<boolean>
   } catch {
     return false;
   }
-}
-
-/** The files a merge left in conflict, while one is under way; undefined when none is. */
-export async function unfinishedMerge(dir: string): Promise<string[] | undefined> {
-  const merging = await git(dir, ["rev-parse", "-q", "--verify", "MERGE_HEAD"]).then(
-    () => true,
-    () => false,
-  );
-  if (!merging) return undefined;
-  return (await git(dir, ["diff", "--name-only", "-z", "--diff-filter=U"]))
-    .split("\0")
-    .filter(Boolean);
-}
-
-/**
- * Merges `branch` into the folder's branch, always as a merge commit so each piece stays
- * visible. Returns the files left in conflict, the merge then still under way; empty when
- * it merged.
- */
-export async function mergeBranch(dir: string, branch: string, message: string): Promise<string[]> {
-  try {
-    await gitSigned(dir, ["merge", "--no-ff", "--no-edit", "-m", message, branch]);
-    return [];
-  } catch (error) {
-    const conflicts = await unfinishedMerge(dir);
-    if (!conflicts?.length) throw error;
-    return conflicts;
-  }
-}
-
-/** Whether `branch` is already part of the folder's branch: merged, not just attempted. */
-export function containsBranch(dir: string, branch: string): Promise<boolean> {
-  return git(dir, ["merge-base", "--is-ancestor", branch, "HEAD"]).then(
-    () => true,
-    () => false,
-  );
 }
 
 /** `owner/name` of the GitHub repository this folder pushes to, when it has one. */

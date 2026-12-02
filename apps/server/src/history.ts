@@ -27,10 +27,10 @@ export function projectMemoryContext(memory: string): string | undefined {
 /**
  * Who wrote a message of the thread, as the live session tells it: « Utilisateur » for the
  * user's own words only (written here, or on Discord through Hermes), never for what a
- * coordinator, another bot, a team or MoonAgentic itself sent.
+ * coordinator, another bot or MoonAgentic itself sent.
  */
 function whoWrote(item: Extract<Item, { kind: "user" }>): string {
-  if (item.byTeam) return "Moteur de l'équipe (MoonAgentic)";
+  if (item.byTeam) return "Moteur de MoonAgentic";
   switch (item.from) {
     case undefined:
       return "Utilisateur";

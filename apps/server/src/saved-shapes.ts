@@ -7,11 +7,7 @@ import {
   MAX_MAX_TURNS,
   MAX_PARALLEL,
   type ModelChoice,
-  PERMISSION_MODES,
-  type PermissionMode,
-  type TeamMember,
-  type TeamPreset,
-  type TeamSetup,
+  type AgentChoice,
 } from "@moonagentic/protocol";
 
 export const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -33,7 +29,7 @@ export const isAgentSetting = (value: unknown): value is AgentSetting =>
   Array.isArray(value.choices) &&
   value.choices.every(isModelChoice);
 
-export const isTeamMember = (value: unknown): value is TeamMember =>
+const isAgentChoice = (value: unknown): value is AgentChoice =>
   isRecord(value) &&
   isText(value.agentId) &&
   isOptionalText(value.model) &&
@@ -41,46 +37,20 @@ export const isTeamMember = (value: unknown): value is TeamMember =>
     (isRecord(value.settings) && Object.values(value.settings).every(isText)));
 
 /** The routes kept for one place, without those that do not read as they should. */
-const routesOf = (saved: unknown): Record<string, TeamMember> =>
+const routesOf = (saved: unknown): Record<string, AgentChoice> =>
   isRecord(saved)
     ? Object.fromEntries(
         Object.entries(saved).flatMap(([kind, member]) =>
-          isTeamMember(member) ? [[kind, member] as const] : [],
+          isAgentChoice(member) ? [[kind, member] as const] : [],
         ),
       )
     : {};
 
 const isMemberOrNone = (value: unknown): boolean =>
-  value === undefined || value === null || isTeamMember(value);
-
-export const isTeamPreset = (value: unknown): value is TeamPreset =>
-  isRecord(value) &&
-  isText(value.id) &&
-  isText(value.label) &&
-  isRecord(value.roles) &&
-  (value.roles.lead === undefined || isTeamMember(value.roles.lead)) &&
-  (value.roles.coder === undefined || isTeamMember(value.roles.coder)) &&
-  isMemberOrNone(value.roles.reviewer) &&
-  isMemberOrNone(value.roles.reviewer2) &&
-  isMemberOrNone(value.roles.judge) &&
-  isMemberOrNone(value.roles.tester) &&
-  isMemberOrNone(value.roles.merger);
+  value === undefined || value === null || isAgentChoice(value);
 
 const isCount = (value: unknown, max: number): value is number =>
   typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= max;
-
-const isTeamSetup = (value: unknown): value is TeamSetup =>
-  isRecord(value) &&
-  isTeamMember(value.lead) &&
-  isTeamMember(value.coder) &&
-  (value.reviewer === undefined || isTeamMember(value.reviewer)) &&
-  (value.reviewer2 === undefined || isTeamMember(value.reviewer2)) &&
-  (value.judge === undefined || isTeamMember(value.judge)) &&
-  (value.tester === undefined || isTeamMember(value.tester)) &&
-  (value.merger === undefined || isTeamMember(value.merger)) &&
-  isCount(value.coders, 4) &&
-  (PERMISSION_MODES as readonly string[]).includes(value.permissionMode as PermissionMode) &&
-  (value.autoShip === undefined || typeof value.autoShip === "boolean");
 
 /** How coordinators route work, without what does not read as it should. */
 export function coordinatorSettingsOf(saved: unknown): CoordinatorSettings {
@@ -96,12 +66,11 @@ export function coordinatorSettingsOf(saved: unknown): CoordinatorSettings {
   return {
     routes,
     ...(Object.keys(projectRoutes).length ? { projectRoutes } : {}),
-    ...(isTeamMember(saved.loose) ? { loose: saved.loose } : {}),
-    ...(isTeamSetup(saved.team) ? { team: saved.team } : {}),
+    ...(isAgentChoice(saved.loose) ? { loose: saved.loose } : {}),
     ...(Array.isArray(saved.review) && saved.review.every(isMemberOrNone)
-      ? { review: saved.review as (TeamMember | null)[] }
+      ? { review: saved.review as (AgentChoice | null)[] }
       : {}),
-    ...(saved.reviewJudge === null || isTeamMember(saved.reviewJudge)
+    ...(saved.reviewJudge === null || isAgentChoice(saved.reviewJudge)
       ? { reviewJudge: saved.reviewJudge }
       : {}),
     ...(isCount(saved.parallel, MAX_PARALLEL) ? { parallel: saved.parallel } : {}),

@@ -16,7 +16,7 @@ import { connection, newId } from "../connection.ts";
 import { coordinatorDefault, findModel, isNeonOrchestrator } from "../default-models.ts";
 import { baseName, type FileDir, fileTree } from "../file-tree.ts";
 import { modelNameOf } from "../model-label.ts";
-import { groupThreads, membersByLead, shortAgo, threadLine } from "../project-threads.ts";
+import { groupThreads, membersByParent, shortAgo, threadLine } from "../project-threads.ts";
 import { parseRouteValue, routeChoices, routeValue } from "../route-choices.ts";
 import { type Choice, ChoiceRow } from "../v2/ChoiceRow.tsx";
 import { Glyph, I } from "../v2/I.tsx";
@@ -237,7 +237,7 @@ export function ProjectOverview(
     };
   }, [projectId, online]);
   const groups = groupThreads(props.threads, projectId);
-  const members = membersByLead(props.threads);
+  const members = membersByParent(props.threads);
   const { bind, menu } = useThreadRowMenu(props.threads, props);
   const total = groups.reduce((n, g) => n + g.threads.length, 0);
 

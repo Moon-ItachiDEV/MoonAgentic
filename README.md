@@ -16,7 +16,7 @@
   <a href="./LICENSE">MIT</a>
 </p>
 
-MoonAgentic pilote les agents de code déjà installés sur ta machine depuis une seule interface rapide. Lance un fil isolé, confie un projet entier à son coordinateur ou déploie une équipe d'agents au bureau, puis suis l'avancement, relis les diffs et valide la suite depuis ton téléphone.
+MoonAgentic pilote les agents de code déjà installés sur ta machine depuis une seule interface rapide. Lance un fil isolé ou confie un projet entier à son coordinateur, puis suis l'avancement, relis les diffs et valide la suite depuis ton téléphone.
 
 Il fonctionne avec Claude Code, Codex, Antigravity, Cursor, Hermes et n'importe quel agent compatible ACP. Si un agent est configuré sur ton ordinateur, MoonAgentic peut le piloter.
 
@@ -26,10 +26,9 @@ Il fonctionne avec Claude Code, Codex, Antigravity, Cursor, Hermes et n'importe 
 - **Tous tes agents au même endroit.** Change de modèle en plein fil, épingle tes favoris, règle le mode ou le niveau de raisonnement, réponds aux cartes interactives (`ask_question`) et passe la main d'un agent à un autre avec relais d'historique.
 - **Page Projet.** Chaque projet a sa vue dédiée (`/p/<id>`) qui regroupe les fils par état réel (**En attente**, **En cours**, **Inactif**, **Résolu**), avec projets épinglés, badges non lus, « Tout marquer comme lu » et mise en sourdine des notifications par projet.
 - **Coordinateur par projet.** Active un coordinateur optionnel relié à MoonAgentic par un pont MCP `stdio` interne limité au loopback (jeton d'amorçage à usage unique, borné à ce projet). Il route chaque fil selon le type de travail (**Par défaut** — qui retient ton dernier choix manuel —, **Question**, **Bug**, **Fonctionnalité**, **Relecture**, **Tests**), met les fils en trop dans une file persistée (**Fils en même temps**, défaut `3`, `1–6`), remonte les résultats sans se réveiller et s'ouvre côte à côte avec n'importe quel fil (`/p/<projet>/f/<fil>`) et un onglet **Contexte**.
-- **Équipes d'agents (`/equipe`).** Un **Chef** découpe la tâche, des **Codeurs** avancent en parallèle sur des branches isolées, **Relecteur** et **Testeur** contrôlent chaque morceau, puis le **Fusionneur** réunit le tout et peut ouvrir la pull request automatiquement. Quatre préréglages prêts à l'emploi (**Équilibrée**, **Économique**, **Qualité max**, **Neon relit et teste**) et un fil d'équipe calme avec frise en direct.
 - **Git intégré, Revue & GitHub.** Worktree et branche isolés par fil (**Branche à part**), checkpoints automatiques avant chaque tour (**Revenir ici**), panneau **Code** (onglets **Modifications** et **Fichiers**, l'arbre du dossier du fil avec recherche et lecture) avec commentaires ancrés par ligne de code et décochage automatique des fichiers sensibles (`.env`, `*.pem`, `*.key`, `.npmrc`…), annulation d'un fichier, état face à `main` (à jour, en retard, conflits prévus) avec **Synchroniser** quand la fusion passe sans conflit ou **Demander à l'agent** sinon, commit/push/PR en un clic. Avec `gh`, clone tes dépôts GitHub depuis l'interface, suis l'état des PR, CI et conflits en direct et merge sans quitter MoonAgentic.
-- **Composer complet.** Commandes `/` (même en milieu de message) + commandes projet dans `.moonagentic/commands/*.md`, mentions `@` de fichiers (respectant `.gitignore`), skills `$` détectés dans le projet et ton dossier utilisateur, dictée vocale (HTTPS ou `localhost`), recherche rapide (`Ctrl K` / `⌘ K`), jauge de contexte, `/compact` et export Markdown. Pendant qu'un agent travaille, écris déjà la suite : tes messages attendent dans une file modifiable au-dessus du composer et partent un par un à la fin de chaque tour (gardés après un redémarrage ; **Envoyer maintenant** arrête le tour et envoie tout de suite ; après un arrêt ou une erreur, rien ne part sans toi). Avec `/goal <objectif>`, l'agent enchaîne les tours jusqu'à l'atteindre (10 tours au plus par défaut, comptés par le serveur) : il dit lui-même quand c'est atteint ou bloqué, et tu mets en pause, reprends ou retires l'objectif depuis le composer.
-- **Serveurs MCP centralisés.** Déclare tes serveurs MCP (`stdio` ou HTTP) une seule fois dans **Réglages → Serveurs MCP** : ils sont transmis aux agents compatibles, pour tous les projets ou seulement ceux que tu choisis, pendant que leurs secrets (variables d'environnement et en-têtes) restent strictement sur ton serveur local. Dans une équipe, les relecteurs, testeurs et fusionneurs ne les reçoivent que si tu le demandes, serveur par serveur.
+- **Composer complet.** Commandes `/` (même en milieu de message) : celles de MoonAgentic (`/revue`, `/lock`, `/log`), de l'agent et du projet dans `.moonagentic/commands/*.md`, mentions `@` de fichiers (respectant `.gitignore`), skills `$` détectés dans le projet et ton dossier utilisateur, dictée vocale (HTTPS ou `localhost`), recherche rapide (`Ctrl K` / `⌘ K`), jauge de contexte, `/compact` et export Markdown. Pendant qu'un agent travaille, écris déjà la suite : tes messages attendent dans une file modifiable au-dessus du composer et partent un par un à la fin de chaque tour (gardés après un redémarrage ; **Envoyer maintenant** arrête le tour et envoie tout de suite ; après un arrêt ou une erreur, rien ne part sans toi).
+- **Serveurs MCP centralisés.** Déclare tes serveurs MCP (`stdio` ou HTTP) une seule fois dans **Réglages → Serveurs MCP** : ils sont transmis aux agents compatibles, pour tous les projets ou seulement ceux que tu choisis, pendant que leurs secrets (variables d'environnement et en-têtes) restent strictement sur ton serveur local. Les relecteurs d'une revue (`/revue`) ne les reçoivent que si tu le demandes, serveur par serveur.
 - **Bureau, téléphone & 24h/24.** Un seul serveur local synchronisé en temps réel (PWA iOS/Android, barre latérale repliable), pastilles dans la barre latérale pour ce qui attend une réponse, accès distant Tailscale ou LAN avec QR code, superviseur auto-relancé, sauvegardes SQLite quotidiennes et reconnexion mobile fiable.
 - **Ouvert et local.** Sous licence MIT, protégé par jeton local, construit sur Node.js et SQLite sans dépendance lourde. Si quelque chose ne te convient pas, forke-le.
 
@@ -66,7 +65,7 @@ Pour passer une option au démarrage, utilise `pnpm start <options>` ou lance di
 node apps/server/src/bin.ts --demo
 ```
 
-Ajoute deux agents simulés hors-ligne pour tester gratuitement le streaming, les coordinateurs, les équipes, les diffs commentés, MCP et le passage de relais.
+Ajoute deux agents simulés hors-ligne pour tester gratuitement le streaming, les coordinateurs, les revues, les diffs commentés, MCP et le passage de relais.
 
 ### Accès depuis un téléphone
 
@@ -117,7 +116,7 @@ Un mini-PC garde tes agents en marche ; ton PC principal et ton téléphone s'y 
 
    Appeler directement `node apps/server/src/bin.ts` évite de garder un processus `pnpm` résident en plus du superviseur. Évite une tâche planifiée `schtasks` : Windows coupe par défaut une tâche active depuis plus de 3 jours. Tailscale, lui, redémarre tout seul avec Windows et se souvient de `serve --bg`. Attention : `shell:startup` demande une session utilisateur ouverte — après un redémarrage Windows Update sans connexion automatique, MoonAgentic attendra ta réouverture de session. Sur un mini-PC Linux sans écran, un service utilisateur `systemd` avec `loginctl enable-linger` tourne sans session ouverte.
 
-Pour être prévenu quand un fil attend ta réponse ou qu'une équipe a fini, active **Réglages → Général → Notifications** sur chaque appareil. Les notifications navigateur demandent HTTPS (`tailscale serve`) et un onglet ou une PWA active : il n'y a pas encore de Web Push en arrière-plan quand le téléphone est verrouillé.
+Pour être prévenu quand un fil attend ta réponse ou que sa pull request est prête, active **Réglages → Général → Notifications** sur chaque appareil. Les notifications navigateur demandent HTTPS (`tailscale serve`) et un onglet ou une PWA active : il n'y a pas encore de Web Push en arrière-plan quand le téléphone est verrouillé.
 
 N'utilise pas `tailscale funnel` : il ouvrirait MoonAgentic à tout Internet. **Réglages → Accès distant** te prévient si c'est le cas.
 
@@ -125,7 +124,7 @@ N'utilise pas `tailscale funnel` : il ouvrirait MoonAgentic à tout Internet. **
 
 - **Superviseur, journaux & sauvegardes.** `pnpm start` (via `bin.ts`) relance automatiquement le serveur s'il plante (backoff exponentiel de `1 s` à `60 s`), écrit des journaux quotidiens rotatifs jeton masqué dans `~/.moonagentic/logs/` (`14` jours gardés) et effectue chaque jour une copie SQLite cohérente (écrite à côté, puis renommée une fois complète) dans `~/.moonagentic/backups/` (`7` jours gardés). Au redémarrage, la file des fils en attente du coordinateur reprend automatiquement. Pour restaurer une copie : arrête MoonAgentic, remplace `~/.moonagentic/state.sqlite` par le fichier de sauvegarde et supprime `state.sqlite-wal` et `state.sqlite-shm` à côté.
 - **Pool d'agents & anti-blocage.** Les agents inactifs passent automatiquement en veille après `10 min` (pool maximal de `8` agents vivants, session reprise au tour suivant). Cliquer **Arrêter** tue de force un agent figé après `10 s`. Un chien de garde signale un agent muet au bout de `10 min` et l'arrête à `30 min` (mis en pause tant qu'il attend ton accord).
-- **Plafond global de tours.** Dans **Réglages → Coordinateur**, **Tours en même temps sur tout le serveur** (défaut `4`, réglable de `1` à `12`) met en file les tours lancés par les coordinateurs et les équipes, sans jamais bloquer tes messages directs (y compris vers le coordinateur) ni compter les tours en attente de permission. Sur un mini-PC de 16 Go de RAM, `2` ou `3` reste le réglage le plus serein.
+- **Plafond global de tours.** Dans **Réglages → Coordinateur**, **Tours en même temps sur tout le serveur** (défaut `4`, réglable de `1` à `12`) met en file les tours lancés par les coordinateurs et les revues, sans jamais bloquer tes messages directs (y compris vers le coordinateur) ni compter les tours en attente de permission. Sur un mini-PC de 16 Go de RAM, `2` ou `3` reste le réglage le plus serein.
 - **Mises à jour sans écran blanc.** Après `git pull && pnpm install && pnpm build` (puis redémarrage si le serveur a changé), `/api/build` et des `404` propres sur les anciens `/assets/` affichent un bandeau **Recharger** sur les onglets déjà ouverts au lieu de casser la page.
 - **Connexion mobile fiable.** Un battement de cœur WebSocket (`20 s` côté client avec délai `8 s`, `30 s` côté serveur) détecte les coupures silencieuses, la reconnexion repart instantanément au réveil de l'écran ou du réseau (`visibilitychange`, `online`, `pageshow`, `focus`), un bandeau **Reconnexion au serveur…** s'affiche en haut de la page et une alerte dans la page signale toute action qui n'a pas pu partir hors-ligne.
 
@@ -148,7 +147,7 @@ Aucun. MoonAgentic est né pour offrir le meilleur poste de pilotage possible su
 
 Tout reste sur ta machine, dans `~/.moonagentic/` (droits réservés à ton utilisateur), avec tes propres comptes et tes propres dépôts :
 
-- `state.sqlite` — base SQLite (WAL) des projets, fils, équipes, réglages et serveurs MCP
+- `state.sqlite` — base SQLite (WAL) des projets, fils, réglages et serveurs MCP
 - `token` — jeton d'accès local (renouvelable depuis **Réglages → Accès distant**)
 - `worktrees/` — worktrees git isolés des fils en cours
 - `logs/` — journaux quotidiens rotatifs, jeton masqué (`14` jours)
@@ -178,7 +177,7 @@ MoonAgentic est fait pour **une seule personne, sur ses propres machines**. Qui 
 
 Les correctifs ciblés et les retours sont les bienvenus. Le dépôt est un monorepo pnpm en trois paquets :
 
-- `packages/protocol` — schémas Zod, types partagés et préréglages d'équipes
+- `packages/protocol` — schémas Zod et types partagés
 - `apps/server` — serveur Node.js en TypeScript natif (`node:http`, `node:sqlite`, `ws`, ACP, superviseur)
 - `apps/web` — interface React 19 + Vite 8 (PWA bureau et téléphone)
 

@@ -10,12 +10,6 @@ export interface Notice {
   body: string;
 }
 
-const TEAM_NOTICE: Partial<Record<NonNullable<Thread["team"]>["phase"], string>> = {
-  done: "Équipe terminée",
-  failed: "Équipe en échec",
-  blocked: "Équipe bloquée : à toi de décider",
-};
-
 /**
  * A pull request that only waits for the user's merge, its checks all run and green: one
  * without any check is not said, nothing having been tested.
@@ -28,8 +22,8 @@ export const prReadyTag = (threadId: string) => `${threadId}:pr`;
 
 /**
  * The notices owed for what changed between two lists of threads: a thread that now waits
- * for the user's answer, a team that finished, failed or is stuck, a pull request whose
- * checks all passed and that only waits for its merge. Only a change counts, so
+ * for the user's answer, a pull request whose checks all passed and that only waits for its
+ * merge. Only a change counts, so
  * a thread seen for the first time says nothing, whatever its state.
  */
 export function noticesFor(
@@ -60,11 +54,6 @@ export function noticesFor(
         title: "Attend ta réponse",
         body: thread.title,
       });
-    }
-    const phase = thread.team?.phase;
-    const title = phase && phase !== was.team?.phase ? TEAM_NOTICE[phase] : undefined;
-    if (title) {
-      notices.push({ tag: `${thread.id}:team`, threadId: thread.id, title, body: thread.title });
     }
     const pr = thread.pr;
     // Said again when new commits made its checks run again and pass.

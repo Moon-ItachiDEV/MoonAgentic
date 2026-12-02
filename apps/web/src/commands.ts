@@ -1,40 +1,17 @@
 // The `/` commands the composer offers, and the `@` / `$` / `/` word being typed.
 // Pure functions, so the priority rule between same-named commands is easy to test.
-import {
-  agentSettingsFor,
-  type AgentCommand,
-  type AgentInfo,
-  planModes,
-  type ProjectCommand,
-  type Skill,
-} from "@moonagentic/protocol";
+import type { AgentCommand, AgentInfo, ProjectCommand, Skill } from "@moonagentic/protocol";
 
 /** Things MoonAgentic does itself rather than send to the agent. */
-export type AppAction =
-  | "plan"
-  | "agent"
-  | "models"
-  | "pin"
-  | "export"
-  | "search"
-  | "connections"
-  | "settings"
-  | "archive"
-  | "delete"
-  | "team"
-  | "review"
-  | "goal"
-  | "lock"
-  | "log";
+export type AppAction = "review" | "lock" | "log";
 
 /**
  * Where a command comes from, in priority order when two share a name: MoonAgentic's own
- * actions, then the project's commands, then the agent's, then the skills (called as `$name`),
- * then MoonAgentic's ready-made messages.
+ * actions, then the project's commands, then the agent's, then the skills (called as `$name`).
  */
-export type CommandSource = "app" | "project" | "agent" | "skill" | "template";
+export type CommandSource = "app" | "project" | "agent" | "skill";
 
-const PRIORITY: CommandSource[] = ["app", "project", "agent", "skill", "template"];
+const PRIORITY: CommandSource[] = ["app", "project", "agent", "skill"];
 
 export interface ComposerCommand {
   name: string;
@@ -44,7 +21,7 @@ export interface ComposerCommand {
   by: string;
   /** What to type after it. */
   hint?: string;
-  /** The message a project command or a ready-made message stands for. */
+  /** The message a project command stands for. */
   template?: string;
   action?: AppAction;
   /** The skill it calls: picked or sent, it is written `$name`. */
@@ -57,53 +34,19 @@ export interface ComposerCommand {
 export const userSkills = <T extends Pick<Skill, "userInvocable">>(skills: T[]): T[] =>
   skills.filter((s) => s.userInvocable !== false);
 
-const TEMPLATES: { name: string; description: string; template: string }[] = [
-  {
-    name: "review",
-    description: "Faire relire les changements de ce fil",
-    template:
-      "Relis les changements faits dans ce fil et signale les problèmes, du plus grave au moins grave. Ne modifie rien.",
-  },
-  {
-    name: "test",
-    description: "Lancer les tests et corriger ce qui échoue",
-    template: "Lance la suite de tests du projet et corrige ce qui échoue.",
-  },
-  {
-    name: "init",
-    description: "Écrire AGENTS.md pour ce dépôt",
-    template:
-      "Analyse le dépôt et rédige un fichier AGENTS.md qui explique aux agents comment y travailler : structure, commandes, conventions.",
-  },
-];
-
-export { planModes };
-
 /** Every command on offer, one per name, the winner of each name keeping who it hides. */
 export function composerCommands(options: {
   agent: AgentInfo | undefined;
-  model?: string | undefined;
   /** The thread's own list, which beats the agent's last known one. */
   agentCommands: AgentCommand[] | undefined;
   projectCommands: ProjectCommand[];
   /** The skills of the folder, offered as `/name` too. */
   skills?: Skill[];
-  inThread: boolean;
 }): ComposerCommand[] {
-  const { agent, model, inThread } = options;
+  const { agent } = options;
   const app: ComposerCommand[] = [];
   const add = (name: string, description: string, action: AppAction) =>
     app.push({ name, description, source: "app", by: "MoonAgentic", action });
-  if (planModes(agentSettingsFor(agent, model))) {
-    add("plan", "Mode plan : l'agent propose avant de modifier", "plan");
-    add("agent", "Revenir au mode habituel de l'agent", "agent");
-  }
-  add("modeles", "Choisir l'agent, le modèle et ses réglages", "models");
-  add(
-    "equipe",
-    "Confier la tâche à une équipe : un chef découpe, des codeurs en parallèle",
-    "team",
-  );
   app.push({
     name: "revue",
     description: "Faire relire une PR par 3 agents à la fois : OpenAI, Anthropic et Google",
@@ -112,18 +55,8 @@ export function composerCommands(options: {
     action: "review",
     hint: "n° de PR",
   });
-  add("goal", "Donner un objectif : l'agent enchaîne les tours jusqu'à l'atteindre", "goal");
-  if (inThread) {
-    add("epingler", "Épingler ou désépingler cette discussion", "pin");
-    add("exporter", "Exporter cette discussion en Markdown", "export");
-    add("resoudre", "Marquer cette discussion résolue et ranger sa copie de travail", "archive");
-    add("supprimer", "Supprimer cette discussion (sa branche reste)", "delete");
-  }
   add("lock", "Verrouiller ce projet par code", "lock");
-  add("chercher", "Chercher dans les fils et les messages (Ctrl K)", "search");
-  add("connexions", "Voir l'état des agents et les serveurs MCP", "connections");
   add("log", "Voir le journal du serveur, à copier pour un agent", "log");
-  add("reglages", "Ouvrir les réglages de MoonAgentic", "settings");
 
   const all: ComposerCommand[] = [
     ...app,
@@ -149,7 +82,6 @@ export function composerCommands(options: {
       by: s.plugin ? `Skill · ${s.plugin}` : "Skill",
       skill: s.name,
     })),
-    ...TEMPLATES.map((t): ComposerCommand => ({ ...t, source: "template", by: "MoonAgentic" })),
   ];
   const byName = new Map<string, ComposerCommand>();
   for (const command of all.sort(

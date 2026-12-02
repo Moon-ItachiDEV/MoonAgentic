@@ -42,8 +42,6 @@ import {
   AGENT_STOPPED,
   DEFAULT_MAX_TURNS,
   packSnapshot,
-  GOAL_MORE_TURNS,
-  GOAL_TURNS,
   inPlanMode,
   MAX_QUEUED_MESSAGES,
   planModes,
@@ -77,11 +75,8 @@ import type {
   ReviewFile,
   ServerMessage,
   Snapshot,
-  Team,
-  TeamMember,
-  TeamSetup,
+  AgentChoice,
   CoordinatorSettings,
-  TeamRole,
   Thread,
   ToolContent,
   Workspace,
@@ -96,18 +91,13 @@ import {
 } from "./github.ts";
 import { type GithubAccount, githubAccount, type LoginResult } from "./github-account.ts";
 import { listOpenIssues, MAX_ISSUES, openIssueWith } from "./issues.ts";
-import { goalContext, goalMessage, goalVerdict } from "./goal.ts";
 import { actedOn, nextFix, remarksMessage } from "./pr-watch.ts";
 import { mergePlan, noteTool } from "./plan-steps.ts";
 import { defaultParent, findClones, usualRoots } from "./local-clones.ts";
 import {
   branchExists,
-  commitAll,
-  containsBranch,
   dropRefs,
-  mergeBranch,
   nothingPast,
-  unfinishedMerge,
   ensureWorktree,
   catchUpBranch,
   fetchPullRequest,
@@ -152,13 +142,12 @@ import {
 } from "./files.ts";
 import { type BranchOwner, deleteMergedBranches, projectBranches } from "./branches.ts";
 import { AgentCatalog, agentCommands } from "./catalog.ts";
-import { Coordinators, TEAM_PRESETS_SETTING } from "./coordinator.ts";
+import { Coordinators } from "./coordinator.ts";
 import { historyBefore, projectMemoryContext } from "./history.ts";
 import { COORDINATOR_TOOLS, THREAD_TOOLS } from "./coordinator-tools.ts";
 import { type News, newsLine, WAIT_NOTICE_MS } from "./thread-news.ts";
 import { localPullRequests, parsePullRequestUrl, type PullRequests } from "./pull-request.ts";
-import { diffText, shipTarget, Teams, teamStatus } from "./team.ts";
-import { PrReviews, REVIEW_DIFF_LIMIT, reviewPrompt, reviewStatus } from "./pr-review.ts";
+import { diffText, PrReviews, reviewPrompt, reviewStatus } from "./pr-review.ts";
 import { mcpServersFor, RESERVED_MCP_NAME } from "./mcp.ts";
 import { probeMcpTools } from "./mcp-probe.ts";
 import { type QuotaReader, Quotas } from "./quotas.ts";
@@ -180,7 +169,6 @@ import {
   resetFromText,
   UNKNOWN_RESET_RETRY_MS,
 } from "./quota-relief.ts";
-import { isTeamPreset } from "./saved-shapes.ts";
 import {
   installFromRepo,
   listSkills,
@@ -344,7 +332,7 @@ const memberOf = (picked: {
   agentId: string;
   model?: string | undefined;
   settings?: Record<string, string> | undefined;
-}): TeamMember => ({
+}): AgentChoice => ({
   agentId: picked.agentId,
   ...(picked.model ? { model: picked.model } : {}),
   ...(picked.settings && Object.keys(picked.settings).length ? { settings: picked.settings } : {}),
@@ -585,14 +573,13 @@ const workFolder = (workspace: Workspace) =>
  */
 export const COORDINATOR_ALLOWED = new Set(["read", "search", "think"]);
 /**
- * What a team's reviewer may do on its own in full access: read-only inspection plus a shell
+ * What a review's reviewer may do on its own in full access: read-only inspection plus a shell
  * command (`execute`) that `readOnlyCall` proves only reads, since agents such as Codex
  * inspect files and git diffs via the shell. Every other command, file edits, deletes, moves,
  * network fetches and unknown (`other`) tools still wait on the user.
  */
 export const REVIEWER_ALLOWED = new Set(["read", "search", "think", "execute"]);
 
-const TEAM_AT_WORK = "Cette équipe travaille encore : arrête-la d'abord.";
 const REVIEW_AT_WORK = "Cette revue est en cours : arrête-la d'abord.";
 
 /** A step back under way, kept until it is done so a stop in the middle is finished later. */
@@ -646,7 +633,7 @@ export class Hub {
   private readonly cancelled = new Set<string>();
   /** Threads whose turn was stopped so that a message that waits goes at once. */
   private readonly sendAfterStop = new Set<string>();
-  /** Turns started by a coordinator, a team or a planned task that wait for a place. */
+  /** Turns started by a coordinator, a review or a planned task that wait for a place. */
   private readonly line = new TurnLine();
   /** Kills the agent of each thread asked to stop, if its turn has not ended in time. */
   private readonly forceStops = new Map<string, NodeJS.Timeout>();
@@ -1043,41 +1030,6 @@ export class Hub {
       active: () => this.clients.size > 0,
     });
     this.quotas.start(options.quotaEveryMs);
-    this.teams = new Teams({
-      thread: (id) => this.store.getThread(id),
-      threads: () => this.store.listThreads(),
-      createThread: (input) => this.createThread({ ...input, byTeam: true }),
-      send: (id, text) => this.send(id, text, undefined, true),
-      cancel: (id) => this.cancel(id),
-      setTeam: (id, team) => {
-        const before = this.store.getThread(id)?.team?.phase;
-        this.updateThread(id, { team });
-        const lead = this.store.getThread(id);
-        if (lead && team && team.phase !== before && !this.closed) this.reportTeam(lead, team);
-        // A team that stops working frees its place: its last turn was a member's, which
-        // no coordinator opened, so the line is looked at from here.
-        if (lead?.openedBy && !this.closed) this.coordinators.drainLine(lead.openedBy);
-      },
-      mergeInto: (intoId, fromId, title) => this.mergeInto(intoId, fromId, title),
-      ship: (id, message, title, body) => this.ship(id, message, true, undefined, title, body),
-      contains: async (intoId, fromId) => {
-        const into = this.store.getThread(intoId)?.workspace;
-        const from = this.store.getThread(fromId)?.workspace;
-        if (!into?.base || !from || !existsSync(into.path)) return false;
-        return containsBranch(into.path, from.branch);
-      },
-      unfinishedMerge: async (id) => {
-        const workspace = this.store.getThread(id)?.workspace;
-        if (!workspace?.base || !existsSync(workspace.path)) return undefined;
-        return unfinishedMerge(workspace.path);
-      },
-      changes: async (id) => {
-        const workspace = this.store.getThread(id)?.workspace;
-        if (!workspace?.base || !existsSync(workspace.path)) return { files: [] };
-        return reviewChanges(workspace.path, workspace.base);
-      },
-      lastReply: (id) => this.lastReply(id),
-    });
     this.reviews = new PrReviews({
       thread: (id) => this.store.getThread(id),
       threads: () => this.store.listThreads(),
@@ -1096,7 +1048,7 @@ export class Hub {
       running: (id) => this.turns.has(id),
       turnOf: (id) => this.turnIds.get(id),
       approvePlan: (id) => this.approvePlan(id),
-      leadContext: (id) => this.leadContext(id),
+      reviewContext: (id) => this.reviewContext(id),
       updateThread: (id, patch) => this.updateThread(id, patch),
       pullRequestToTakeOver: (projectId, ref) => this.pullRequestToTakeOver(projectId, ref),
       threadOnPullRequest: (projectId, branch) => this.threadOnPullRequest(projectId, branch),
@@ -1106,15 +1058,12 @@ export class Hub {
       pendingRequests: () => this.pendingRequests(),
       createThread: (input) => this.createThread(input),
       dropHalfOpened: (id) => this.dropHalfOpened(id),
-      startTeam: (input) => this.startTeam(input),
       send: (...args) => this.send(...args),
       queueMessage: (...args) => this.queueMessage(...args),
       cancel: (id) => this.cancel(id),
       whenIdle: (id) => this.whenIdle(id),
       setArchived: (id, archived) => this.setArchived(id, archived),
       discover: (agentId, projectId) => this.discover(agentId, projectId),
-      confirmTeamPermission: (coordinatorId, task, signal) =>
-        this.confirmTeamPermission(coordinatorId, task, signal),
       confirmMemoryWrite: (threadId, content, replace, signal) =>
         this.confirmMemoryWrite(threadId, content, replace, signal),
       publishArtifact: (threadId, input) => this.publishArtifact(threadId, input),
@@ -1126,6 +1075,7 @@ export class Hub {
       botTool: (threadId, tool, input) => this.bots.tool(threadId, tool, input),
     });
     store.recoverAfterRestart();
+    store.forgetRemoved();
     // The missions between bots those turns were: their cards stop saying they run.
     this.bots.recover();
     // The turns the stop cut short are errors now, said by no broadcast: seen as at work, the
@@ -1133,7 +1083,6 @@ export class Hub {
     this.push.know(store.listThreads());
     // Messages the index does not have yet: all of them, the first time after an update.
     this.indexSearchSoon();
-    this.teams.recover();
     this.reviews.recover();
     this.recovered = this.finishRestores();
     void this.recovered.then(() => {
@@ -1143,10 +1092,6 @@ export class Hub {
       // now, only the end of another turn of their coordinator made them move.
       for (const t of this.store.listThreads()) {
         if (t.kind === "coordinator" && !t.archived) this.coordinators.drainLine(t.id);
-      }
-      // A goal at work when the server stopped goes on where it was, a turn further.
-      for (const t of this.store.listThreads()) {
-        if (t.goal?.state === "active") this.continueGoal(t.id);
       }
       this.sweepSoon();
     });
@@ -1307,8 +1252,6 @@ export class Hub {
   readonly catalog: AgentCatalog;
   /** What each agent's subscription has left. */
   readonly quotas: Quotas;
-  /** Teams of agents, each run from its lead's thread. */
-  readonly teams: Teams;
   /** Reviews of pull requests by several agents, each run from its own thread. */
   readonly reviews: PrReviews;
 
@@ -1334,9 +1277,6 @@ export class Hub {
   snapshot(pairedDevice = false): Snapshot {
     const mcpSecretsError = this.catalog.mcpSecretsError();
     const defaults = this.store.getSetting<Defaults | null>(DEFAULTS, null, "object");
-    const presets = this.store
-      .getSetting<unknown[] | null>(TEAM_PRESETS_SETTING, null, "array")
-      ?.filter(isTeamPreset);
     const bots = this.bots.list();
     return {
       coordinator: this.coordinators.coordinatorSettings(),
@@ -1353,7 +1293,6 @@ export class Hub {
       ...(this.locks.hasPin() ? { lockPin: true } : {}),
       ...(pairedDevice ? { pairedDevice: true } : {}),
       ...(defaults ? { defaults } : {}),
-      ...(presets ? { teamPresets: presets } : {}),
       roleMascots: this.store.getSetting<RoleMascots>(ROLE_MASCOTS, {}, "object"),
       artifactLibraries: this.artifactLibraries(),
       app: this.app.info(),
@@ -1900,16 +1839,8 @@ export class Hub {
         this.sendQueuedNow(message.threadId, message.id);
         client.send({ type: "done", requestId: message.requestId });
         return;
-      case "thread.goal":
-        this.setGoal(message.threadId, message.text, message.maxTurns);
-        client.send({ type: "done", requestId: message.requestId });
-        return;
       case "thread.watchPr":
         this.watchPr(message.threadId, message.on);
-        client.send({ type: "done", requestId: message.requestId });
-        return;
-      case "thread.goalControl":
-        this.controlGoal(message.threadId, message.action);
         client.send({ type: "done", requestId: message.requestId });
         return;
       case "coordinator.open": {
@@ -2030,10 +1961,6 @@ export class Hub {
         this.broadcast({ type: "roleMascots", mascots });
         return;
       }
-      case "teamPresets.set":
-        this.store.setSetting(TEAM_PRESETS_SETTING, message.presets);
-        this.broadcast({ type: "teamPresets", presets: message.presets });
-        return;
       case "project.setDeleteMerged": {
         const project = this.store.getProject(message.projectId);
         if (!project) throw new Error("Ce projet n'existe plus.");
@@ -2578,32 +2505,6 @@ export class Hub {
         // More places: the turns already in line take them now.
         this.admit();
         return;
-      case "team.start": {
-        const id = this.startTeam(message);
-        // Kept as the team a coordinator starts when it is asked for one.
-        this.coordinators.setCoordinatorSettings({
-          ...this.coordinators.coordinatorSettings(),
-          team: {
-            lead: message.lead,
-            coder: message.coder,
-            ...(message.reviewer ? { reviewer: message.reviewer } : {}),
-            ...(message.reviewer2 ? { reviewer2: message.reviewer2 } : {}),
-            ...(message.judge ? { judge: message.judge } : {}),
-            ...(message.tester ? { tester: message.tester } : {}),
-            ...(message.merger ? { merger: message.merger } : {}),
-            coders: message.coders,
-            permissionMode: message.permissionMode,
-            ...(message.autoShip === false ? { autoShip: false } : {}),
-          } as TeamSetup,
-        });
-        watch(client, id);
-        client.send({ type: "created", requestId: message.requestId, id });
-        client.send(this.opening(id));
-        return;
-      }
-      case "team.stop":
-        await this.teams.stop(message.threadId);
-        return;
       case "review.start": {
         const id = this.startPrReview(message);
         this.coordinators.setCoordinatorSettings({
@@ -2632,18 +2533,6 @@ export class Hub {
         return;
       case "review.restart":
         this.restartPrReview(message.threadId);
-        client.send({ type: "done", requestId: message.requestId });
-        return;
-      case "team.ship":
-        await this.teams.ship(message.threadId);
-        client.send({ type: "done", requestId: message.requestId });
-        return;
-      case "team.addMission":
-        this.teams.addMission(message.threadId, message.text);
-        client.send({ type: "done", requestId: message.requestId });
-        return;
-      case "team.retry":
-        await this.teams.retry(message.threadId, message.index);
         client.send({ type: "done", requestId: message.requestId });
         return;
       case "thread.setPinned":
@@ -3252,11 +3141,10 @@ export class Hub {
     /** Otherwise taken from the first line of the text. */
     title?: string | undefined;
     parentId?: string | undefined;
-    role?: TeamRole | undefined;
-    /** Works in that thread's folder: a team's reviewer or tester. */
+    role?: Thread["role"] | undefined;
+    /** Works in that thread's folder: a review's reviewer or judge. */
     worksIn?: string | undefined;
-    team?: Team | undefined;
-    /** The first message is the team engine's, not the user's. */
+    /** The first message is MoonAgentic's engine's, not the user's. */
     byTeam?: boolean | undefined;
     /** The coordinator that opened it. */
     openedBy?: string | undefined;
@@ -3271,8 +3159,6 @@ export class Hub {
     attachments?: string[] | undefined;
     /** The bot whose conversation it is. */
     bot?: string | undefined;
-    /** The text is a goal the agent works toward, over this many turns at most. */
-    goal?: { maxTurns?: number | undefined } | undefined;
     /**
      * An open pull request opened elsewhere, from {@link Hub.pullRequestToTakeOver}: the thread
      * works on its branch, and its commits go to it.
@@ -3283,13 +3169,7 @@ export class Hub {
     if (!project || this.removingProjects.has(project.id)) throw new Error("Projet introuvable.");
     const taken = input.pullRequest;
     if (taken) {
-      if (
-        !taken.branch ||
-        input.worksIn ||
-        input.parentId ||
-        input.team ||
-        !this.withGit(project).git
-      ) {
+      if (!taken.branch || input.worksIn || input.parentId || !this.withGit(project).git) {
         throw new Error("Seul un fil qui travaille sur sa propre branche peut reprendre une PR.");
       }
       this.noThreadOn(input.projectId, taken);
@@ -3330,26 +3210,14 @@ export class Hub {
       ...(input.parentId ? { parentId: input.parentId } : {}),
       ...(input.role ? { role: input.role } : {}),
       ...(input.worksIn ? { worksIn: input.worksIn } : {}),
-      ...(input.team ? { team: input.team } : {}),
       ...(input.bot ? { bot: input.bot } : {}),
-      ...(input.goal && input.text.trim() && !input.openedBy && !input.held
-        ? {
-            goal: {
-              text: input.text.trim(),
-              state: "active" as const,
-              turns: 1,
-              maxTurns: input.goal.maxTurns ?? GOAL_TURNS,
-              startedAt: now,
-            },
-          }
-        : {}),
       createdAt: now,
       updatedAt: now,
     };
     this.store.addThread(thread);
     if (taken?.head) this.takenPrHeads.set(id, taken.head);
     this.broadcast({ type: "thread", thread });
-    // A team's merge thread starts with no message: its branch is filled first.
+    // Nothing to send yet: the thread waits for its first message.
     if ((input.text || input.attachments?.length) && !input.held) {
       try {
         if (input.openedBy)
@@ -3358,7 +3226,7 @@ export class Hub {
           this.send(
             thread.id,
             input.text,
-            thread.goal ? goalContext(thread.goal) : undefined,
+            undefined,
             input.byTeam,
             undefined,
             input.auto,
@@ -3408,7 +3276,6 @@ export class Hub {
     const thread = this.store.getThread(threadId);
     if (
       !thread?.openedBy ||
-      thread.team ||
       thread.held ||
       thread.queue?.length ||
       thread.status !== "idle" ||
@@ -3423,53 +3290,6 @@ export class Hub {
     if (!this.dropUnstarted(threadId))
       throw new StorageRefused(this.storageDown ?? "Base de données");
     return true;
-  }
-
-  /** Starts a team on the task; returns its lead's thread. */
-  startTeam(input: {
-    projectId: string;
-    task: string;
-    lead: TeamMember;
-    coder: TeamMember;
-    reviewer?: TeamMember | undefined;
-    reviewer2?: TeamMember | undefined;
-    judge?: TeamMember | undefined;
-    tester?: TeamMember | undefined;
-    merger?: TeamMember | undefined;
-    coders: number;
-    permissionMode: PermissionMode;
-    autoShip?: boolean | undefined;
-    openedBy?: string | undefined;
-    taskKey?: string | undefined;
-  }): string {
-    const project = this.store.getProject(input.projectId);
-    if (!project) throw new Error("Projet introuvable.");
-    // Coders work at once: each needs its own branch, or they would write over each other.
-    if (!this.withGit(project).git) {
-      throw new Error(
-        "Une équipe a besoin d'un dépôt git : chaque codeur y travaille sur sa branche.",
-      );
-    }
-    // Checked before anything starts, so a missing agent fails the whole team at once.
-    const member = (m: TeamMember): TeamMember => {
-      this.agents.launch(m.agentId);
-      return {
-        agentId: m.agentId,
-        ...(m.model ? { model: m.model } : {}),
-        ...(m.settings && Object.keys(m.settings).length ? { settings: m.settings } : {}),
-      };
-    };
-    return this.teams.start({
-      ...input,
-      lead: member(input.lead),
-      coder: member(input.coder),
-      reviewer: input.reviewer && member(input.reviewer),
-      // A second review and a judge only come with a first review.
-      reviewer2: input.reviewer && input.reviewer2 && member(input.reviewer2),
-      judge: input.reviewer && input.judge && member(input.judge),
-      tester: input.tester && member(input.tester),
-      merger: input.merger && member(input.merger),
-    });
   }
 
   /**
@@ -3651,7 +3471,7 @@ export class Hub {
       url: pr.url,
       base: pr.base,
       head,
-      diff: diffText(changes, REVIEW_DIFF_LIMIT),
+      diff: diffText(changes),
       others: review.reviewers.length - 1,
     });
     this.reviews.start(threadId, prompt);
@@ -3716,14 +3536,12 @@ export class Hub {
   }
 
   /**
-   * For the user writing to a team's lead: the team's real state, given before the message.
-   * The server runs the pieces, so the lead would otherwise know nothing past its plan.
+   * For the user writing to a review's thread: the review's real state, given before the
+   * message. The server runs the reviewers, so the agent would otherwise know nothing of it.
    */
-  private leadContext(threadId: string): string | undefined {
+  private reviewContext(threadId: string): string | undefined {
     const thread = this.store.getThread(threadId);
-    if (thread?.prReview && !thread.parentId) return reviewStatus(thread.prReview);
-    if (thread?.role !== "lead" || !thread.team) return undefined;
-    return teamStatus(thread.team, Date.now(), (id) => this.lastReply(id));
+    return thread?.prReview && !thread.parentId ? reviewStatus(thread.prReview) : undefined;
   }
 
   /** Everything the agent said in the thread's last turn. */
@@ -3761,8 +3579,8 @@ export class Hub {
 
   /**
    * Sends the user's message to the thread's agent; `context` goes before it, unseen.
-   * `byTeam` marks a message the team's engine wrote, which the app keeps out of sight.
-   * A message the user did not write themselves (a team's, a coordinator's, or `auto`)
+   * `byTeam` marks a message MoonAgentic's engine wrote, which the app keeps out of sight.
+   * A message the user did not write themselves (a review's, a coordinator's, or `auto`)
    * waits for a place when the server runs as many turns as it may.
    */
   /** A message the user wrote, sent to the thread as theirs. */
@@ -3776,8 +3594,8 @@ export class Hub {
     // Written to by hand, a thread waiting in line starts now, its brief first.
     const held = this.store.getThread(threadId)?.held;
     this.bots.userSpoke(threadId);
-    const lead = this.leadContext(threadId);
-    const coordinator = lead ?? this.coordinators.coordinatorContext(threadId);
+    const review = this.reviewContext(threadId);
+    const coordinator = review ?? this.coordinators.coordinatorContext(threadId);
     this.send(
       threadId,
       held ? `${held}\n\n${text}` : text,
@@ -3791,7 +3609,7 @@ export class Hub {
     );
     // Only once it is sent: a refusal keeps the brief where it was, and the coordinator's
     // budgets as they were.
-    if (!lead && coordinator) this.coordinators.userReached(threadId);
+    if (!review && coordinator) this.coordinators.userReached(threadId);
     if (held) this.updateThread(threadId, { held: null });
   }
 
@@ -3951,10 +3769,10 @@ export class Hub {
 
   private sendHermesNow(threadId: string, text: string): void {
     const held = this.store.getThread(threadId)?.held;
-    const lead = this.leadContext(threadId);
-    const coordinator = lead ?? this.coordinators.coordinatorContext(threadId);
+    const review = this.reviewContext(threadId);
+    const coordinator = review ?? this.coordinators.coordinatorContext(threadId);
     this.send(threadId, held ? `${held}\n\n${text}` : text, coordinator, undefined, "hermes");
-    if (!lead && coordinator) this.coordinators.userReached(threadId);
+    if (!review && coordinator) this.coordinators.userReached(threadId);
     if (held) this.updateThread(threadId, { held: null });
   }
 
@@ -3981,7 +3799,7 @@ export class Hub {
       this.updateThread(threadId, { prWatch: null });
       return;
     }
-    if (!thread.workspace?.base || thread.team || thread.role || thread.parentId) {
+    if (!thread.workspace?.base || thread.role || thread.parentId) {
       throw new Error("Seul un fil qui travaille sur sa propre branche peut corriger sa PR.");
     }
     // Turned on again, it counts afresh, and may take up what it had given up on.
@@ -4050,117 +3868,6 @@ export class Hub {
   }
 
   /**
-   * Gives the thread a goal, in place of the one it had: its agent works toward it turn after
-   * turn. It starts at once on a free thread, else when the turn under way ends.
-   */
-  setGoal(threadId: string, text: string, maxTurns = GOAL_TURNS): void {
-    const thread = this.requireLiveThread(threadId);
-    if (thread.team || thread.role || thread.kind === "coordinator") {
-      throw new Error(
-        "Un objectif se donne à un fil d'agent, pas à une équipe ni au coordinateur.",
-      );
-    }
-    this.updateThread(threadId, {
-      goal: { text: text.trim(), state: "active", turns: 0, maxTurns, startedAt: Date.now() },
-    });
-    this.continueGoal(threadId);
-  }
-
-  /** Pauses the thread's goal, takes it up again, or drops it. */
-  controlGoal(threadId: string, action: "pause" | "resume" | "stop"): void {
-    const goal = this.requireThread(threadId).goal;
-    if (action === "stop") {
-      if (goal) this.updateThread(threadId, { goal: null });
-      return;
-    }
-    if (!goal) throw new Error("Ce fil n'a pas d'objectif.");
-    if (action === "pause") {
-      // The turn under way goes to its end; nothing follows it.
-      if (goal.state === "active") {
-        this.updateThread(threadId, {
-          goal: { ...goal, state: "paused", reason: "Mis en pause." },
-        });
-      }
-      return;
-    }
-    if (goal.state === "reached") {
-      throw new Error("Cet objectif est atteint : donnes-en un nouveau avec /goal.");
-    }
-    if (goal.state === "active") return;
-    this.requireLiveThread(threadId);
-    const { reason: _reason, endedAt: _ended, ...rest } = goal;
-    // Its turns spent: taken up again, it gets a few more.
-    const spent = goal.turns >= goal.maxTurns;
-    this.updateThread(threadId, {
-      goal: {
-        ...rest,
-        state: "active",
-        maxTurns: spent ? goal.turns + GOAL_MORE_TURNS : goal.maxTurns,
-      },
-    });
-    this.continueGoal(threadId);
-  }
-
-  /**
-   * What the turn that just ended means for the thread's goal: the agent said it is reached
-   * or blocked, or the user stopped the turn, or it failed, or its last turn is spent.
-   */
-  private settleGoal(threadId: string, stopped: boolean, failed: boolean): void {
-    const goal = this.store.getThread(threadId)?.goal;
-    if (!goal || (goal.state !== "active" && goal.state !== "paused")) return;
-    const now = Date.now();
-    // Set while another turn was under way: that turn's answer says nothing of the goal.
-    const verdict = goal.turns > 0 ? goalVerdict(this.lastReply(threadId)) : undefined;
-    const { reason: _reason, ...rest } = goal;
-    if (verdict && "reached" in verdict) {
-      this.updateThread(threadId, { goal: { ...rest, state: "reached", endedAt: now } });
-    } else if (verdict) {
-      this.updateThread(threadId, {
-        goal: { ...rest, state: "blocked", reason: verdict.blocked, endedAt: now },
-      });
-    } else if (goal.state !== "active") {
-      return;
-    } else if (stopped) {
-      this.updateThread(threadId, { goal: { ...rest, state: "paused", reason: "Tour arrêté." } });
-    } else if (failed) {
-      this.updateThread(threadId, {
-        goal: { ...rest, state: "paused", reason: "Le dernier tour a échoué." },
-      });
-    } else if (goal.turns >= goal.maxTurns) {
-      this.updateThread(threadId, { goal: { ...rest, state: "exhausted", endedAt: now } });
-    }
-  }
-
-  /**
-   * Sends the goal's next turn, when the goal is at work and the thread free: the goal itself
-   * the first time, then a short line, with what the agent must know given unseen.
-   */
-  private continueGoal(threadId: string): boolean {
-    const thread = this.store.getThread(threadId);
-    const goal = thread?.goal;
-    if (!thread || !goal || goal.state !== "active" || this.turns.has(threadId)) return false;
-    const pause = (reason: string) => {
-      this.updateThread(threadId, { goal: { ...goal, state: "paused", reason } });
-      return false;
-    };
-    if (thread.archived) return pause("Le fil est résolu.");
-    if (goal.turns >= goal.maxTurns) {
-      this.updateThread(threadId, { goal: { ...goal, state: "exhausted", endedAt: Date.now() } });
-      return false;
-    }
-    const next = { ...goal, turns: goal.turns + 1 };
-    try {
-      if (next.turns === 1) this.send(threadId, `Objectif : ${goal.text}`, goalContext(next));
-      else this.send(threadId, goalMessage(next), goalContext(next), undefined, "goal");
-    } catch (error) {
-      // Busy for a moment, with a step back or a change of setting: the user takes it up.
-      return pause(`Le tour suivant n'a pas pu partir : ${describe(error)}`);
-    }
-    this.updateThread(threadId, { goal: next });
-    return true;
-  }
-
-  /**
    * Sends a message that waits without waiting for the turn's end: the first one, or the one
    * named, which then goes first. A turn under way is stopped, and the message leaves as
    * soon as the agent has stopped.
@@ -4204,7 +3911,7 @@ export class Hub {
     try {
       this.sendQueued(threadId, { ...first, text: taken.map((m) => m.text).join("\n\n") });
     } catch (error) {
-      // Busy for a moment, with a team, a step back or a change of setting.
+      // Busy for a moment, with a step back or a change of setting.
       if (!this.closed) console.error("File de messages :", error);
       return false;
     }
@@ -4217,7 +3924,7 @@ export class Hub {
     text: string,
     context?: string,
     byTeam?: boolean,
-    from?: "coordinator" | "goal" | "pr" | "remarks" | "hermes" | "threads" | "bot",
+    from?: "coordinator" | "pr" | "remarks" | "hermes" | "threads" | "bot",
     auto?: boolean,
     /** The images joined to the message, already sent to the server. */
     attachments?: readonly string[],
@@ -4269,7 +3976,7 @@ export class Hub {
     const turnId = randomUUID();
     this.turnIds.set(threadId, turnId);
     this.lastTurnIds.set(threadId, turnId);
-    // The user's own words, here or on Discord: never a wake, a team's or a goal's next turn.
+    // The user's own words, here or on Discord: never a wake nor a review's turn.
     if (byUser) this.userTurns.add(threadId);
     else this.userTurns.delete(threadId);
     this.cancelled.delete(threadId);
@@ -4325,21 +4032,16 @@ export class Hub {
         const summary = summaryOf(this.lastReply(threadId));
         const now = this.store.getThread(threadId);
         if (summary && now && now.summary !== summary) this.updateThread(threadId, { summary });
-        // Answered with no window on it: unread, until it is opened. A team's members are
-        // read through their lead, and a coordinator on its project's page.
+        // Answered with no window on it: unread, until it is opened. A review's reviewers are
+        // read through its thread, and a coordinator on its project's page.
         const seen = [...this.clients].some((c) => c.openThreadIds?.has(threadId));
         if (summary && now && !seen && !cancelled && !now.parentId && now.kind !== "coordinator") {
           this.updateThread(threadId, { unread: true });
         }
       });
     }
-    // Last, so the team can give the thread its next message. A server stopping leaves
-    // its teams as they are, for the next start to find them cut short.
-    try {
-      if (!this.closed) this.teams.turnEnded(threadId, cancelled);
-    } catch (error) {
-      console.error("Équipe :", error);
-    }
+    // Last, so the review can give the thread its next message. A server stopping leaves
+    // its reviews as they are, for the next start to find them cut short.
     try {
       if (!this.closed) this.reviews.turnEnded(threadId, cancelled);
     } catch (error) {
@@ -4392,9 +4094,6 @@ export class Hub {
     if (this.prFixing.has(threadId) && this.turns.has(threadId)) return;
     const fixing = this.prFixing.delete(threadId);
     this.wrote(() => {
-      // The goal learns what this turn said, unless the turn was the pull request's fix;
-      // it goes on after the messages that wait.
-      if (!this.closed && !fixing) this.settleGoal(threadId, cancelled && !atOnce, failed);
       // A fix of the pull request is pushed before anything else goes on.
       if (fixing && !this.closed && !cancelled && !failed) {
         const pushed = this.pushFix(threadId);
@@ -4443,13 +4142,12 @@ export class Hub {
   }
 
   /**
-   * What follows a turn: the messages that wait, else the goal's next turn, else the next
-   * thread in line behind the same coordinator, which also hears what this one did.
+   * What follows a turn: the messages that wait, else the next thread in line behind the same
+   * coordinator, which also hears what this one did.
    */
   private goOn(threadId: string, cancelled: boolean, failed: boolean, atOnce: boolean): void {
     if (this.closed || this.turns.has(threadId)) return;
     if ((atOnce || !cancelled) && this.sendNextQueued(threadId, failed && !atOnce)) return;
-    if (this.continueGoal(threadId)) return;
     // A place is free: the next thread in line behind the same coordinator starts.
     const thread = this.store.getThread(threadId);
     const openedBy = thread?.openedBy;
@@ -4472,7 +4170,7 @@ export class Hub {
   private async reportResult(threadId: string): Promise<void> {
     const thread = this.store.getThread(threadId);
     if (!thread?.openedBy || thread.archived || thread.status !== "idle") return;
-    if (thread.team || thread.queue?.length) return;
+    if (thread.queue?.length) return;
     if (!this.store.getThread(thread.openedBy)) return;
     const turn = this.lastTurn(threadId);
     const asked = turn.findLast((i) => i.kind === "user");
@@ -4532,7 +4230,7 @@ export class Hub {
    */
   private reportFailure(threadId: string): void {
     const to = this.newsTo(threadId);
-    if (!to || to.thread.status !== "error" || to.thread.team || to.thread.queue?.length) return;
+    if (!to || to.thread.status !== "error" || to.thread.queue?.length) return;
     const error = to.thread.error ?? "";
     this.putItem(to.coordinatorId, {
       id: `result:${threadId}:${to.turn}`,
@@ -4553,8 +4251,8 @@ export class Hub {
 
   /**
    * Who hears of what a thread did: the coordinator that opened it, for a turn it asked for.
-   * What the user asks a thread themselves is theirs to follow, and a team's member is
-   * followed by its lead.
+   * What the user asks a thread themselves is theirs to follow, and a review's reviewer is
+   * followed by its review.
    */
   private newsTo(
     threadId: string,
@@ -4652,45 +4350,6 @@ export class Hub {
     clearTimeout(this.waitNotices.get(threadId));
     this.waitNotices.delete(threadId);
     this.waitNoticed.delete(threadId);
-  }
-
-  /** The same for a team the coordinator started, once it is done or has failed. */
-  private reportTeam(lead: Thread, team: Team): void {
-    if (!lead.openedBy || !this.store.getThread(lead.openedBy)) return;
-    if (team.phase !== "done" && team.phase !== "failed") return;
-    const n = team.tasks.length;
-    const summary =
-      team.phase === "done"
-        ? `Équipe terminée : ${n} morceau${n > 1 ? "x" : ""} fusionné${n > 1 ? "s" : ""}.`
-        : `Équipe en échec${team.error ? ` : ${team.error}` : "."}`;
-    this.putItem(lead.openedBy, {
-      id: `result:${lead.id}:${team.phase}`,
-      kind: "result",
-      threadId: lead.id,
-      title: lead.title,
-      summary,
-      files: [],
-      ...(team.phase === "failed" ? { failed: true } : {}),
-      at: Date.now(),
-    });
-    if (this.store.getThread(lead.openedBy)?.kind !== "coordinator") return;
-    const phase = team.phase;
-    this.tellCoordinator(lead.openedBy, {
-      threadId: lead.id,
-      line:
-        phase === "failed"
-          ? newsLine({
-              kind: "failed",
-              threadId: lead.id,
-              title: lead.title,
-              error: `équipe en échec${team.error ? `, ${team.error}` : ""}`,
-            })
-          : newsLine({ kind: "done", threadId: lead.id, title: lead.title, said: summary }),
-      still: () => {
-        const now = this.store.getThread(lead.id);
-        return !!now && !now.archived && now.team?.phase === phase;
-      },
-    });
   }
 
   /** Resolves once the thread has no turn running. */
@@ -5243,13 +4902,6 @@ export class Hub {
     this.prKept.set(threadId, asked);
     if (info) this.watchTick(threadId, info);
     const pr = info && threadPullRequest(info);
-    // A team's pull request is its merge thread's, or its only coder's: the lead shows it,
-    // and is the one resolved, which puts the whole team away.
-    const parent = thread.parentId ? this.store.getThread(thread.parentId) : undefined;
-    const lead = parent?.team && shipTarget(parent.team) === threadId ? parent : undefined;
-    if (lead && JSON.stringify(pr) !== JSON.stringify(lead.pr)) {
-      this.updateThread(lead.id, { pr: pr ?? null });
-    }
     if (JSON.stringify(pr) === JSON.stringify(thread.pr)) return;
     // Merged since it was last seen open; or merged before it was ever asked about, when
     // MoonAgentic opened it itself.
@@ -5259,15 +4911,13 @@ export class Hub {
     this.updateThread(threadId, { pr: pr ?? null });
     this.noteGreen(thread, pr);
     if (!merged || !info) return;
-    // A member that is not its team's branch is never resolved on its own.
-    if (thread.parentId && !lead) return;
-    const target = lead ?? thread;
-    if (target.archived || thread.archived) return;
-    const atWork = (id: string) => this.turns.has(id) || this.busy.has(id);
-    if (atWork(threadId) || atWork(target.id) || this.groupActive(target.id)) return;
+    // A review's reviewer is never resolved on its own.
+    if (thread.parentId || thread.archived) return;
+    const atWork = this.turns.has(threadId) || this.busy.has(threadId);
+    if (atWork || this.groupActive(threadId)) return;
     const path = thread.workspace?.path;
     if (!path || !existsSync(path) || !(await nothingPast(path, info.head))) return;
-    await this.setArchived(target.id, true).catch((error) =>
+    await this.setArchived(threadId, true).catch((error) =>
       console.error("Résolution après merge :", error),
     );
     if (this.store.getThread(threadId)?.archived)
@@ -5328,7 +4978,7 @@ export class Hub {
     const urls = new Set<string>();
     const waiting = this.store.listThreads().filter((t) => {
       if (t.openedBy !== coordinatorId || !green(t.pr)) return false;
-      // A team's lead shows its merge thread's pull request: it counts once.
+      // A pull request two threads show counts once.
       if (told.has(`${t.id} ${t.pr.url}`) || urls.has(t.pr.url)) return false;
       urls.add(t.pr.url);
       return true;
@@ -5588,34 +5238,33 @@ export class Hub {
         "Le coordinateur ne se résout pas : archive sa conversation dans Paramètres du projet › Avancée.",
       );
     if (archived) this.refuseGroupAtWork(threadId);
-    // A team goes to the archive whole, and comes back whole: never its lead alone.
-    const members = this.teamMembers(threadId);
+    // A review goes to the archive whole, and comes back whole: never its thread alone.
+    const members = this.childThreads(threadId);
     const order = archived ? [...members, threadId] : [threadId, ...members.reverse()];
-    await this.wholeTeam(
+    await this.wholeGroup(
       order,
-      archived ? "Attends que l'équipe soit rangée." : "Attends que l'équipe revienne.",
+      archived ? "Attends que ces fils soient rangés." : "Attends que ces fils reviennent.",
       (id) => this.setOneArchived(id, archived),
     );
   }
 
-  /** Whether the thread runs a team or a review still at work, or is one of its threads. */
+  /** Whether the thread runs a review still at work, or is one of its threads. */
   private groupActive(threadId: string): boolean {
-    return this.teams.isActive(threadId) || this.reviews.isActive(threadId);
+    return this.reviews.isActive(threadId);
   }
 
   private refuseGroupAtWork(threadId: string): void {
-    if (this.teams.isActive(threadId)) throw new Error(TEAM_AT_WORK);
     if (this.reviews.isActive(threadId)) throw new Error(REVIEW_AT_WORK);
   }
 
   /**
-   * The threads of the team this thread leads, those working in a coder's folder first:
-   * they leave it before it goes.
+   * The threads listed behind this one, such as its review's reviewers, those working in
+   * another thread's folder first: they leave it before it goes.
    */
-  private teamMembers(leadId: string): string[] {
+  private childThreads(parentId: string): string[] {
     return this.store
       .listThreads()
-      .filter((t) => t.parentId === leadId)
+      .filter((t) => t.parentId === parentId)
       .sort((a, b) => Number(!a.worksIn) - Number(!b.worksIn))
       .map((t) => t.id);
   }
@@ -5688,35 +5337,35 @@ export class Hub {
    */
   async deleteThread(threadId: string): Promise<void> {
     this.requireThread(threadId);
-    // A team is deleted whole: its members' threads would be left without their lead.
-    const members = this.teamMembers(threadId);
+    // A review is deleted whole: its reviewers' threads would be left without it.
+    const members = this.childThreads(threadId);
     if ([threadId, ...members].some((id) => this.turns.has(id)))
       throw new Error(
         members.length
-          ? "Arrête d'abord les agents de cette équipe."
+          ? "Arrête d'abord les agents de ces fils."
           : "Arrête d'abord l'agent de ce fil.",
       );
     this.refuseGroupAtWork(threadId);
-    await this.wholeTeam(
+    await this.wholeGroup(
       [...members, threadId],
-      "Attends la fin de la suppression de l'équipe.",
+      "Attends la fin de la suppression de ces fils.",
       (id) => this.deleteOneThread(id),
     );
   }
 
   /**
-   * Does `each` to a team's threads one after the other, all of them held from the start: a
-   * message that reaches one meanwhile is refused, and starts no turn that would stop the
-   * others and leave the team half done. A thread alone is left to `each`.
+   * Does `each` to a group of threads one after the other, all of them held from the start:
+   * a message that reaches one meanwhile is refused, and starts no turn that would stop the
+   * others and leave the group half done. A thread alone is left to `each`.
    */
-  private async wholeTeam(
+  private async wholeGroup(
     ids: string[],
     reason: string,
     each: (id: string) => Promise<void>,
   ): Promise<void> {
     if (ids.length > 1) {
       if (ids.some((id) => this.turns.has(id)))
-        throw new Error("Arrête d'abord les agents de cette équipe.");
+        throw new Error("Arrête d'abord les agents de ces fils.");
       const held = ids.find((id) => this.busy.has(id));
       if (held) throw new Error(this.busy.get(held));
       for (const id of ids) this.busy.set(id, reason);
@@ -5805,7 +5454,7 @@ export class Hub {
     this.removingProjects.add(projectId);
     for (const thread of threads) this.busy.set(thread.id, reason);
     const step = (async () => {
-      // A team's reviewers and testers go before the coders whose folder they work in.
+      // A review's reviewers go before the thread whose folder they work in.
       const order = [...threads].sort((a, b) => Number(!a.worksIn) - Number(!b.worksIn));
       // Read once: each thread's removal reading them all again held the server for
       // seconds with a few thousand threads. A thread made meanwhile is in another project.
@@ -5937,12 +5586,12 @@ export class Hub {
    * project's rules say what follows. A fallback with quota left takes over at once and goes
    * on; with none, the thread waits on its own model for the reset, when the project asks;
    * the user's other messages wait meanwhile. True when it took the thread's next step.
-   * Teams and reviews keep their own way of handling a failure.
+   * Reviews keep their own way of handling a failure.
    */
   private onQuotaStop(threadId: string): boolean {
     const thread = this.store.getThread(threadId);
     if (!thread || thread.archived || thread.parentId || thread.role) return false;
-    if (thread.team || thread.prReview) return false;
+    if (thread.prReview) return false;
     const ended = this.asEnded(thread);
     const error = ended.status === "error" ? ended.error : undefined;
     const turn = this.lastTurn(threadId);
@@ -6202,9 +5851,9 @@ export class Hub {
     if (!this.isDiscussions(thread.projectId)) {
       throw new Error("Seule une discussion hors projet se déplace dans un projet.");
     }
-    // A project has one coordinator, which leads its own threads only; a team goes whole.
+    // A project has one coordinator, which leads its own threads only; a review goes whole.
     if (thread.kind === "coordinator") throw new Error("Un coordinateur reste dans son projet.");
-    if (thread.team || thread.parentId) throw new Error("Une équipe reste dans son projet.");
+    if (thread.parentId) throw new Error("Un relecteur reste dans le projet de sa revue.");
     // Its coordinator gives it its brief when a place frees: it leaves that coordinator.
     if (thread.held) throw new Error("Ce fil attend son tour : déplace-le une fois lancé.");
     const from = this.store.getProject(thread.projectId);
@@ -6321,7 +5970,7 @@ export class Hub {
   }
 
   /**
-   * Stops the agents working in the thread's folder, a team's reviewer and tester, before
+   * Stops the agents working in the thread's folder, a review's reviewers, before
    * the folder goes: Windows will not remove a folder a process works in. They keep their
    * session, to pick up if the folder comes back.
    */
@@ -6377,23 +6026,12 @@ export class Hub {
   }
 
   setPermissionMode(threadId: string, permissionMode: PermissionMode): void {
-    const thread = this.requireThread(threadId);
+    this.requireThread(threadId);
     this.updateThread(threadId, { permissionMode });
-    const changed = [threadId];
-    // A team's lead speaks for its team: its agents, and those it starts later, follow.
-    if (thread.role === "lead" && thread.team) {
-      this.teams.setPermissionMode(threadId, permissionMode);
-      for (const member of this.store.listThreads()) {
-        if (member.parentId === threadId && member.permissionMode !== permissionMode) {
-          this.updateThread(member.id, { permissionMode });
-          changed.push(member.id);
-        }
-      }
-    }
     // What already waits is weighed again: a request the new access lets through is answered
     // now, as it would have been had it been asked after the change, instead of being shown
     // to the user again.
-    this.answerWhatNowPasses(changed);
+    this.answerWhatNowPasses([threadId]);
   }
 
   /** Answers the open requests of these threads that their access now lets through. */
@@ -6553,7 +6191,6 @@ export class Hub {
     clearInterval(this.storageTimer);
     this.app.close();
     this.quotas.close();
-    this.teams.close();
     this.reviews.close();
     this.pool.clearTimers();
     for (const timer of this.forceStops.values()) clearTimeout(timer);
@@ -6577,8 +6214,6 @@ export class Hub {
     for (const threadId of new Set([...this.pendingPermissions.values()].map((p) => p.threadId))) {
       this.settlePermissions(threadId);
     }
-    // A review starting reads the changes first; it must not reach the store once closed.
-    await upTo(this.teams.settled());
     // Hermes's setup half done would leave its gateway stopped: its end is waited for.
     await upTo(this.hermes.settled());
     await upTo(this.recovered);
@@ -6837,32 +6472,7 @@ export class Hub {
     }
   }
 
-  /**
-   * Commits what a team's piece left on its branch, then merges that branch onto the team's
-   * merge thread. Returns the files left in conflict.
-   */
-  private async mergeInto(intoId: string, fromId: string, title: string): Promise<string[]> {
-    const into = this.requireLiveThread(intoId);
-    const from = this.requireThread(fromId);
-    const project = this.store.getProject(into.projectId);
-    if (!project) throw new Error("Projet introuvable.");
-    const source = from.workspace;
-    if (!source?.base || !existsSync(source.path)) {
-      throw new Error(`La copie de travail de « ${from.title} » n'est plus là : ramène son fil.`);
-    }
-    // Neither thread takes a message, a step back, a push or an archive meanwhile.
-    const reason = "Attends la fin de la fusion de l'équipe.";
-    return this.exclusive(fromId, reason, () =>
-      this.exclusive(intoId, reason, async () => {
-        await commitAll(source.path, title);
-        await this.prepareWorkspace(intoId, project);
-        const target = this.store.getThread(intoId)!.workspace!;
-        return mergeBranch(target.path, source.branch, `Fusion : ${title}`);
-      }),
-    );
-  }
-
-  /** The folder of the thread a reviewer or a tester works in, while it is there. */
+  /** The folder of the thread a reviewer works in, while it is there. */
   private borrowedFolder(threadId: string): string {
     const owner = this.store.getThread(threadId);
     const workspace = owner?.workspace;
@@ -7984,13 +7594,12 @@ export class Hub {
   }
 
   /**
-   * A coordinator only reads and routes; a team reviewer may also run read-only shell checks
-   * (Codex reads files via execute). For them, what is not in their list waits on the user,
-   * and so does a reviewer's command that does more than read, even in « Accès complet ».
+   * A coordinator only reads and routes; a review's reviewer may also run read-only shell
+   * checks (Codex reads files via execute). For them, what is not in their list waits on the
+   * user, and so does a reviewer's command that does more than read, even in « Accès complet ».
    */
   private readOnlyDenied(thread: Thread, request: acp.RequestPermissionRequest): boolean {
-    const reviewer =
-      thread.role === "reviewer" || thread.role === "reviewer2" || thread.role === "judge";
+    const reviewer = thread.role === "reviewer";
     const allowed =
       thread.kind === "coordinator" ? COORDINATOR_ALLOWED : reviewer ? REVIEWER_ALLOWED : undefined;
     if (!allowed) return false;
@@ -8078,7 +7687,7 @@ export class Hub {
   /**
    * A question the agent asks with a form and holds its turn on (Claude Code's own questions).
    * It waits above the composer like a permission request; a form that is not made of
-   * choices, or asked where nobody answers (a team's member), is declined at once.
+   * choices, or asked where nobody answers (a review's reviewer), is declined at once.
    */
   private requestForm(
     threadId: string,
@@ -8126,56 +7735,6 @@ export class Hub {
       this.pendingPermissions.set(id, { threadId, resolve: () => resolve({ action: "cancel" }) });
       this.broadcastRequests();
       signal.addEventListener("abort", () => this.settlePermission(id), { once: true });
-    });
-  }
-
-  /**
-   * Asks the user once before a supervised coordinator launches a saved full-access team.
-   * Reuses the same permission card and list of requests as agent permissions.
-   */
-  private confirmTeamPermission(
-    coordinatorId: string,
-    task: string,
-    signal?: AbortSignal,
-  ): Promise<PermissionMode | null> {
-    if (signal?.aborted) return Promise.resolve(null);
-    // The task is the coordinator's own words, and this is the request that opens the most:
-    // its start is shown as it is written, signs and code included, and not a summary of it,
-    // which would leave out a block of code.
-    const said = plainLabel(task);
-    const preview = said.length > 80 ? `${labelStart(said, 79).trimEnd()}…` : said;
-    const id = `permission:${randomUUID()}`;
-    this.putItem(coordinatorId, {
-      id,
-      kind: "permission",
-      title: preview
-        ? `Lancer l'équipe en accès complet : ${preview}`
-        : "Lancer l'équipe en accès complet",
-      options: [
-        { optionId: "full", name: "Autoriser en accès complet", kind: "allow_once" },
-        { optionId: "supervised", name: "Lancer en supervisé", kind: "allow_once" },
-        { optionId: "reject", name: "Refuser", kind: "reject_once" },
-      ],
-      outcome: null,
-      at: Date.now(),
-    });
-    this.updateThread(coordinatorId, { status: "waiting" });
-    this.admit();
-    return new Promise<PermissionMode | null>((resolve) => {
-      const onAbort = () => {
-        this.settlePermission(id);
-        this.leaveWaiting(coordinatorId);
-      };
-      const done = (response: acp.RequestPermissionResponse) => {
-        signal?.removeEventListener("abort", onAbort);
-        if (response.outcome.outcome !== "selected") return resolve(null);
-        if (response.outcome.optionId === "full") return resolve("full");
-        if (response.outcome.optionId === "supervised") return resolve("supervised");
-        resolve(null);
-      };
-      this.pendingPermissions.set(id, { threadId: coordinatorId, resolve: done });
-      this.broadcastRequests();
-      signal?.addEventListener("abort", onAbort, { once: true });
     });
   }
 
@@ -8297,7 +7856,6 @@ export class Hub {
       !!thread?.workspace?.base &&
       !thread.prReview &&
       !thread.parentId &&
-      !thread.team &&
       !this.isDiscussions(thread.projectId)
     );
   }
@@ -8314,10 +7872,10 @@ export class Hub {
     signal?: AbortSignal,
   ): Promise<unknown> {
     const thread = this.requireLiveThread(threadId);
-    // A team merges its members' branches and sends one pull request itself, at the end.
-    if (thread.parentId || thread.team) {
+    // A review's reviewer reads a pull request: it has none of its own to open.
+    if (thread.parentId) {
       throw new Error(
-        "L'équipe envoie elle-même sa pull request quand toutes ses parties sont prêtes : n'en ouvre pas une toi-même.",
+        "Tu relis une pull request pour une revue : tu n'as pas de pull request à ouvrir.",
       );
     }
     const workspace = thread.workspace;
@@ -8781,5 +8339,5 @@ export class Hub {
   }
 }
 
-export { CoordinatorRefused, coordinatorPrompt } from "./coordinator.ts";
+export { CoordinatorRefused } from "./coordinator.ts";
 export { HermesRefused } from "./hermes.ts";

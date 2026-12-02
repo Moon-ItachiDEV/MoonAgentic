@@ -761,10 +761,10 @@ export class Hermes {
         may("threads", "écrire dans un fil");
         const thread = threadOf();
         // A coordinator is written to only as « Écrire aux coordinateurs » allows, and a
-        // team's piece only by its lead.
+        // review's reviewer only by its review.
         if (thread.kind === "coordinator") may("coordinators", "écrire aux coordinateurs");
         if (thread.parentId) {
-          throw new Error("Ce fil fait partie d'une équipe : écris à son fil principal.");
+          throw new Error("Ce fil fait partie d'une revue : écris à son fil principal.");
         }
         if (thread.archived) throw new Error("Ce fil est résolu : rouvre-le dans MoonAgentic.");
         const how = this.host.sendFromHermes(thread.id, need("message", 20_000));

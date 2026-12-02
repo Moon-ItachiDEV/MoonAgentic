@@ -14,7 +14,7 @@ import { nextFrame } from "./frame.ts";
 import { deviceName } from "./remote.ts";
 import { initialState, reduce, type State } from "./state.ts";
 
-export type { ConnectionStatus, Review, State } from "./state.ts";
+export type { Review, State } from "./state.ts";
 
 const TOKEN_KEY = "moonagentic.token";
 /** Where a token the address offered waits, in its own tab only, for the server's answer. */
@@ -34,7 +34,6 @@ export const LONG_ASKS_MS: Readonly<Record<string, number>> = {
   "project.clone": 16 * 60_000,
   // A commit, a push the server gives 5 minutes, then the pull request.
   "workspace.ship": 7 * 60_000,
-  "team.ship": 7 * 60_000,
   // GitHub has 2 minutes to merge, and is then asked how the pull request stands.
   "workspace.mergePr": 3 * 60_000,
   // GitHub is asked for the pull request, then for its remarks: 30 s each at most.
@@ -125,7 +124,6 @@ const AGENT_TEXTS: ReadonlySet<ClientMessage["type"]> = new Set([
   "thread.send",
   "thread.queue",
   "thread.queueEdit",
-  "thread.goal",
 ]);
 
 /**
@@ -862,7 +860,7 @@ export class Connection {
       message = this.opening(message.threadId);
     }
     if (message.type === "thread.leave") {
-      // Still shown elsewhere (a conversation and its team's tree): the server keeps sending.
+      // Still shown elsewhere on the page: the server keeps sending.
       const left = (this.shownBy.get(message.threadId) ?? 1) - 1;
       if (left > 0) {
         this.shownBy.set(message.threadId, left);

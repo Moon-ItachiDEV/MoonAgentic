@@ -8,19 +8,8 @@ import type { FrostMoonState } from "./FrostMoon.tsx";
 
 const GROUPS: [string, [MascJob, string][]][] = [
   [
-    "Équipe",
+    "Revue",
     [
-      ["chef", "Chef"],
-      ["code", "Codeurs"],
-      ["relit", "Relecture"],
-      ["tests", "Tests"],
-      ["fusion", "Fusion"],
-    ],
-  ],
-  [
-    "Revue, Relecture 2 et Arbitre",
-    [
-      // Also an /equipe's second review and judge.
       ["rev", "Relecteurs"],
       ["arb", "Arbitre"],
     ],
@@ -198,7 +187,7 @@ function RoleSheetBody({
   );
 }
 
-/** Réglages › Mascottes: the moon of each role of a team and of a review, for every device. */
+/** Réglages › Mascottes: the moon of each role of a review, for every device. */
 export function RoleMascots() {
   const [open, setOpen] = useState<MascJob>();
   const label = GROUPS.flatMap(([, list]) => list).find(([j]) => j === open)?.[1] ?? "";

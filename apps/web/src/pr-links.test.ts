@@ -1,17 +1,17 @@
 import { describe, expect, it } from "vitest";
-import { prAddresses, prLinks, prParts, takePrLinks, withPrLinks } from "./pr-links.ts";
+import { prAddresses, prParts, takePrLinks, withPrLinks } from "./pr-links.ts";
 
 const URL = "https://github.com/Moon-ItachiDEV/MoonAgentic/pull/155";
 
 describe("pull request links", () => {
   it("finds a link and leaves the comma after it out", () => {
-    expect(prLinks(`check ${URL}, merci`)).toEqual([
+    expect(prAddresses(`check ${URL}, merci`)).toEqual([
       { url: URL, owner: "Moon-ItachiDEV", repo: "MoonAgentic", number: 155 },
     ]);
   });
 
   it("keeps a link's tail (files tab) in its address", () => {
-    expect(prLinks(`${URL}/files#diff-1`)[0]?.url).toBe(`${URL}/files#diff-1`);
+    expect(prAddresses(`${URL}/files#diff-1`)[0]?.url).toBe(`${URL}/files#diff-1`);
   });
 
   it("takes links out of the composer text and gives them back in full when sent", () => {
@@ -32,10 +32,6 @@ describe("pull request links", () => {
       { text: "check " },
       { link: { url: URL, owner: "Moon-ItachiDEV", repo: "MoonAgentic", number: 155 } },
     ]);
-  });
-
-  it("counts the same pull request once", () => {
-    expect(prLinks(`${URL} ${URL}/files`)).toHaveLength(1);
   });
 
   it("takes out only the link and the spaces around it, not the indentation of pasted code", () => {
@@ -61,6 +57,6 @@ describe("pull request links", () => {
   });
 
   it("ignores issues and other GitHub pages", () => {
-    expect(prLinks("https://github.com/a/b/issues/3 https://github.com/a/b")).toEqual([]);
+    expect(prAddresses("https://github.com/a/b/issues/3 https://github.com/a/b")).toEqual([]);
   });
 });

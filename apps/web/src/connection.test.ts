@@ -477,7 +477,7 @@ describe("Connection", () => {
       socket.sent.map((m) => JSON.parse(m) as { type: string }).filter((m) => m.type !== "ping");
     const before = sent().length;
 
-    // The conversation, then the team's tree, show the same thread.
+    // Two parts of the page show the same thread.
     conn.send({ type: "thread.open", threadId: "t" });
     conn.send({ type: "thread.open", threadId: "t" });
     conn.send({ type: "thread.leave", threadId: "t" });
@@ -518,7 +518,6 @@ describe("Connection", () => {
     expect(askTimeoutFor("search")).toBe(ASK_TIMEOUT_MS);
     expect(askTimeoutFor("project.clone")).toBeGreaterThan(15 * 60_000);
     expect(askTimeoutFor("workspace.ship")).toBeGreaterThan(5 * 60_000);
-    expect(askTimeoutFor("team.ship")).toBe(askTimeoutFor("workspace.ship"));
     expect(askTimeoutFor("workspace.mergePr")).toBeGreaterThan(2 * 60_000);
     // A longer usual wait is never cut short.
     expect(askTimeoutFor("workspace.mergePr", 10 * 60_000)).toBe(10 * 60_000);

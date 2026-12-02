@@ -1,6 +1,6 @@
 import type { MoonBranch } from "@moonagentic/protocol";
 import { describe, expect, it } from "vitest";
-import { branchNote, deletedLine, targetsLabel } from "./branch-cleanup.ts";
+import { branchNote, deletedLine } from "./branch-cleanup.ts";
 
 const branch = (b: Partial<MoonBranch>): MoonBranch => ({
   name: "moon/x-aaaaaa",
@@ -31,6 +31,5 @@ describe("branch cleanup wording", () => {
     expect(deletedLine(4, 0)).toBe("4 branches supprimées.");
     expect(deletedLine(2, 1)).toBe("2 branches supprimées, 1 branche gardée :");
     expect(deletedLine(0, 2)).toBe("Rien n'a été supprimé, 2 branches gardées :");
-    expect(targetsLabel(["main", "origin/main"])).toBe("main ou origin/main");
   });
 });

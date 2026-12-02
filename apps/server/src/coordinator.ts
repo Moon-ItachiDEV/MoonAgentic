@@ -3,7 +3,6 @@ import { fileURLToPath } from "node:url";
 import {
   agentSettingsFor,
   DEFAULT_PARALLEL,
-  defaultTeam,
   inPlanMode,
   isOrchestratorModel,
   MAX_PROJECT_MEMORY,
@@ -11,8 +10,6 @@ import {
   REPLY_MARK,
   routeFor,
   VERDICT_FENCE,
-  type TeamPreset,
-  teamPresets,
   threadGroup,
   utf8Bytes,
 } from "@moonagentic/protocol";
@@ -22,9 +19,7 @@ import type {
   Item,
   PlanEntry,
   PendingRequest,
-  PermissionMode,
   ServerMessage,
-  TeamSetup,
   Thread,
   WorkKind,
 } from "@moonagentic/protocol";
@@ -50,7 +45,7 @@ import type { McpServerRecord } from "./mcp.ts";
 import { effortLevels, effortOfValues, pickEffort } from "./effort-level.ts";
 import { modelFamily } from "./model-family.ts";
 import { mergePlan } from "./plan-steps.ts";
-import { coordinatorSettingsOf, isTeamPreset } from "./saved-shapes.ts";
+import { coordinatorSettingsOf } from "./saved-shapes.ts";
 import { fold, isRecord, type Store } from "./store.ts";
 import { plainLabel } from "./labels.ts";
 import { MAX_ISSUE_LABELS } from "./issues.ts";
@@ -103,8 +98,6 @@ const withOrigin = (brief: string, asked: string | undefined, kind?: string, ver
 
 /** The user's messages joined to a brief, at most: the latest ones. */
 const ASKED_MESSAGES = 6;
-/** How long a coordinator's default team waits for the agents to give their models. */
-const PRESET_DISCOVERY_MS = 20_000;
 /** Told to a thread's agent before a coordinator's message, so it knows who speaks. */
 const FROM_COORDINATOR =
   "Le message qui suit vient du coordinateur du projet : un agent qui répartit les demandes de l'utilisateur, pas l'utilisateur lui-même. Seule la partie « Message d'origine de l'utilisateur », quand elle est là, est de sa main.";
@@ -112,7 +105,6 @@ const FROM_COORDINATOR =
 /** Tools that change MoonAgentic state: only allowed while the calling thread is answering. */
 const WRITES = new Set([
   "open_thread",
-  "start_team",
   "message_thread",
   "resolve_thread",
   "save_memory",
@@ -162,7 +154,7 @@ const bridgeModeOf = (thread: Thread, outside: boolean): BridgeMode =>
     ? "coordinator"
     : outside
       ? "discussion"
-      : thread.role && thread.role !== "lead" && thread.role !== "coder"
+      : thread.role
         ? "readonly"
         : "thread";
 
@@ -175,12 +167,11 @@ Ce que tu fais :
 - Pour la mémoire durable du projet (partagée entre tous les agents, fils et branches), utilise read_memory et save_memory pour noter les décisions, conventions ou pièges durables.
 - Un bug, une fonctionnalité, une relecture, toute tâche qui demande du travail : tu ne la fais pas toi-même et tu ne modifies aucun fichier. Tu ouvres un fil avec open_thread, avec un titre court et une consigne claire, car l'agent du fil ne voit pas cette conversation. La consigne s'affiche dans le fil sous « Coordinateur » : écris-la en français, en deux à quatre phrases simples (ce qu'il faut faire, où, et ce qui est attendu), sans liste de commandes, sans titres ni notes internes, sans recopier le message de l'utilisateur (MoonAgentic le joint déjà). Donne toujours kind : les réglages de l'utilisateur en déduisent l'agent. Si l'utilisateur demande un agent, un modèle ou un niveau d'effort précis, lis list_agents puis donne agent, model et effort à open_thread : un niveau ou un modèle absent est refusé, dis-le sans en choisir un autre. La réponse donne effort, et effort_applied devient vrai quand l'agent a démarré dessus (list_threads ou read_thread pour le confirmer). Donne aussi steps, le plan du fil en 3 à 6 étapes courtes, verbe en tête : il s'affiche en haut du fil et son agent le tient à jour. Si l'outil répond que le fil est en file, dis-le : il démarrera seul. Pour travailler sur une PR déjà ouverte (y ajouter des commits, corriger ses remarques ou sa CI), donne pull_request à open_thread : le fil part de sa branche et y pousse, sans ouvrir d'autre PR.
 - Un audit, une recherche de bugs ou de failles, une relecture qui doit trouver des problèmes : audit prouvé. 1) Un fil analyseur (kind « question ») liste les constats, chacun avec fichier:ligne et le scénario qui le montre, sans rien corriger. 2) Quand il a fini (son résultat arrive dans cette conversation, et tu agis au message suivant de l'utilisateur), ouvre un fil vérificateur par lot de constats avec verifies = l'id du fil analyseur, kind « tests », sur un modèle d'une autre famille (lis list_agents : Claude Opus ou Sonnet pour vérifier Gemini, Gemini ou GPT pour vérifier Claude). Sa consigne donne seulement les constats (fichier, ligne, scénario annoncé), jamais le raisonnement de l'analyseur. 3) Tu tranches avec read_thread sur ce que les tests montrent : CONFIRMÉ seulement si un test échoue sur le code actuel ; RÉFUTÉ si le test passe ; NON PROUVÉ sinon, jamais compté comme vrai. Si l'analyseur conteste une réfutation, un seul aller-retour avec message_thread, puis tu décides. 4) Ton rapport ne garde que les constats confirmés, du plus grave au moins grave, chacun avec la commande pour rejouer son test, puis le nombre de réfutés et de non prouvés.
-- Une tâche trop grosse pour un seul fil, avec plusieurs morceaux indépendants, ou quand l'utilisateur demande une équipe : start_team.
 - Un sujet qui a déjà son fil : tu le relances avec message_thread plutôt que d'en ouvrir un second. Une demande sur une PR (la vérifier, la relire, corriger sa CI ou ses remarques) va au fil qui la porte : list_threads donne la pull_request de chaque fil. Si son agent travaille, ton message attend la fin de son tour ; mode steer seulement pour une correction urgente, car il coupe le travail en cours.
 - resolve_thread seulement quand l'utilisateur dit que le sujet est clos.
 - Quand un fil que tu as ouvert finit son tour, s'arrête sur une erreur ou attend une réponse, MoonAgentic te prévient par un message à part, qui n'est pas de l'utilisateur : inutile de surveiller les fils ou de demander à l'utilisateur de te prévenir.
 
-Si un outil échoue, dis-le tout de suite à l'utilisateur en une phrase, avec ce qu'il peut faire, au lieu de chercher longtemps un autre chemin. N'entre pas de toi-même en mode plan : tu ne codes pas, tu ouvres des fils. Si l'utilisateur t'a mis en mode plan, n'ouvre ni fil ni équipe : présente les fils que tu ouvrirais (titre, agent, étapes) et attends sa réponse. Si elle valide ton plan (« oui », « go », « ok », ses réponses à tes questions), agis aussitôt dans ce tour-là, sans lui demander de quitter le mode plan ni de renvoyer son accord : le mode plan s'arrête de lui-même. Si elle demande des changements, présente le plan revu et attends encore.
+Si un outil échoue, dis-le tout de suite à l'utilisateur en une phrase, avec ce qu'il peut faire, au lieu de chercher longtemps un autre chemin. N'entre pas de toi-même en mode plan : tu ne codes pas, tu ouvres des fils. Si l'utilisateur t'a mis en mode plan, n'ouvre aucun fil : présente les fils que tu ouvrirais (titre, agent, étapes) et attends sa réponse. Si elle valide ton plan (« oui », « go », « ok », ses réponses à tes questions), agis aussitôt dans ce tour-là, sans lui demander de quitter le mode plan ni de renvoyer son accord : le mode plan s'arrête de lui-même. Si elle demande des changements, présente le plan revu et attends encore.
 
 Après un outil, dis en une phrase ce que tu as fait, en nommant l'agent qui reçoit la mission (agent_name dans la réponse de l'outil), par exemple « J'ai confié la retouche à Gemini 4 Neon. » : l'interface montre déjà le fil ouvert et son état juste en dessous, ne le décris pas. Reste bref : pas de plan, pas de récapitulatif, pas de liste des outils utilisés. Réponds dans la langue de l'utilisateur.
 
@@ -199,13 +190,9 @@ export class CoordinatorRefused extends Error {
 }
 
 /** What coordinators need of the hub that runs the threads. */
-/** Where the teams the user set up in the settings are kept. */
-export const TEAM_PRESETS_SETTING = "teamPresets";
-
 export interface CoordinatorHost extends Pick<
   Hub,
   | "createThread"
-  | "startTeam"
   | "send"
   | "cancel"
   | "whenIdle"
@@ -240,22 +227,13 @@ export interface CoordinatorHost extends Pick<
    * plan mode, which lets it act; it leaves plan mode when the turn ends.
    */
   approvePlan(coordinatorId: string): boolean;
-  /** A team's real state, for a message to its lead. */
-  leadContext(threadId: string): string | undefined;
+  /** A review's real state, for a message to its thread. */
+  reviewContext(threadId: string): string | undefined;
   updateThread(threadId: string, patch: Parameters<Store["updateThread"]>[1]): void;
   items(threadId: string): Item[];
   putItem(threadId: string, item: Item): void;
   requireThread(threadId: string): Thread;
   pendingRequests(): PendingRequest[];
-  /**
-   * Asks the user once before a supervised coordinator launches a saved full-access team.
-   * Resolves to `"full"`, `"supervised"`, or `null` if refused/cancelled.
-   */
-  confirmTeamPermission(
-    coordinatorId: string,
-    task: string,
-    signal?: AbortSignal,
-  ): Promise<PermissionMode | null>;
   /**
    * Asks the user before a thread outside full access writes the project's shared memory,
    * with the same card as an agent's own requests. False when refused or cancelled.
@@ -310,8 +288,6 @@ export class Coordinators {
   private readonly bootstraps = new Map<string, BridgeScope>();
   /** Threads each coordinator opened while answering the current message. */
   private readonly openedThisTurn = new Map<string, number>();
-  /** The `start_team` under way for a coordinator's subject (`<coordinator>\n<task_key>`). */
-  private readonly startingTeams = new Map<string, Promise<unknown>>();
   /** Where this server answers a bridge, once it listens. */
   url: string | undefined;
   /** What the threads coordinators opened have done, until their coordinator hears it. */
@@ -447,104 +423,6 @@ export class Coordinators {
       throw new Error("Cette conversation du coordinateur a été archivée.");
   }
 
-  /**
-   * `start_team` for a subject no team of the coordinator has: its team, asked how it runs
-   * when it would run in full access. Asked again after each wait: the turn, the subject still
-   * free, and the threads the coordinator may still open for this message.
-   */
-  private async startTeamFor(
-    coordinator: Thread,
-    projectId: string,
-    taskKey: string,
-    task: string,
-    turn: { known: () => Thread | undefined; stillInTurn: () => void; signal?: AbortSignal },
-  ): Promise<Record<string, unknown>> {
-    const { known, stillInTurn, signal } = turn;
-    const limit = () => {
-      const opened = this.openedThisTurn.get(coordinator.id) ?? 0;
-      if (opened >= MAX_OPENED_PER_TURN)
-        throw new Error(
-          `Tu as déjà ouvert ${opened} fils pour ce message : demande à l'utilisateur avant d'en ouvrir d'autres.`,
-        );
-      return opened;
-    };
-    const saved = this.coordinatorSettings().team;
-    // Never set up by hand: the first preset, on the agents at hand, rather than failing.
-    const setup = saved ?? (await this.presetTeam(projectId, coordinator.permissionMode));
-    stillInTurn();
-    if (!setup)
-      throw new Error(
-        "Aucun agent n'est prêt pour former une équipe. Dis-le tout de suite à l'utilisateur, en une phrase, sans réessayer.",
-      );
-    limit();
-    // A supervised coordinator never escalates silently to full access: when the saved team
-    // runs in full access, ask the user once (full, supervised, or cancel). Once the
-    // coordinator itself is in full access, it launches autonomously 24/7.
-    let permissionMode: PermissionMode = setup.permissionMode;
-    if (coordinator.permissionMode !== "full" && setup.permissionMode === "full") {
-      const chosen = await this.host.confirmTeamPermission(coordinator.id, task, signal);
-      if (!chosen) {
-        throw new Error("L'utilisateur a refusé de lancer l'équipe en accès complet.");
-      }
-      permissionMode = chosen;
-      stillInTurn();
-    } else if (coordinator.permissionMode === "supervised" && setup.permissionMode === "edits") {
-      permissionMode = "supervised";
-    }
-    // Nothing is awaited from here: what is read now is what the team starts on.
-    const already = known();
-    if (already) return { already_open: true, opened: this.threadForCoordinator(already) };
-    const opened = limit();
-    const id = this.host.startTeam({
-      ...setup,
-      permissionMode,
-      projectId,
-      task: withOrigin(task, this.askedSince(coordinator.id)),
-      openedBy: coordinator.id,
-      taskKey,
-    });
-    this.openedThisTurn.set(coordinator.id, opened + 1);
-    this.host.putItem(coordinator.id, {
-      id: `opened:${id}`,
-      kind: "opened",
-      threadId: id,
-      title: this.host.requireThread(id).title,
-      at: Date.now(),
-    });
-    return {
-      opened: this.threadForCoordinator(this.host.requireThread(id)),
-      ...(saved
-        ? {}
-        : {
-            team: `Équipe par défaut (« ${
-              teamPresets(this.savedPresets(), this.host.catalog.list())[0]?.label ?? ""
-            } ») : l'utilisateur n'en a pas encore lancé lui-même. Dis-le-lui en une phrase ; il pourra en choisir une autre avec /equipe, ou régler ses équipes dans les Réglages.`,
-          }),
-    };
-  }
-
-  /** The first preset's team on the agents at hand, their models asked for if need be. */
-  private async presetTeam(
-    projectId: string,
-    permissionMode: PermissionMode,
-  ): Promise<TeamSetup | undefined> {
-    const unknown = this.host.catalog
-      .list()
-      .filter((a) => a.available && !a.models && !a.modelsError);
-    await Promise.race([
-      Promise.all(unknown.map((a) => this.host.discover(a.id, projectId).catch(() => undefined))),
-      new Promise((resolve) => setTimeout(resolve, PRESET_DISCOVERY_MS)),
-    ]);
-    const members = defaultTeam(this.host.catalog.list(), this.savedPresets());
-    return members && { ...members, coders: 2, permissionMode };
-  }
-
-  /** The teams the user set up in the settings, if ever. */
-  private savedPresets(): TeamPreset[] | undefined {
-    const saved = this.store.getSetting<unknown[] | null>(TEAM_PRESETS_SETTING, null, "array");
-    return saved ? saved.filter(isTeamPreset) : undefined;
-  }
-
   /** Forgets every access given to a coordinator's bridge so far. */
   dropCoordinatorAccess(threadId: string): void {
     for (const held of [this.tokens, this.bootstraps]) {
@@ -556,7 +434,7 @@ export class Coordinators {
    * The MCP server given to a thread's agent. Its environment only holds what the bridge
    * trades, once, for its token: a command the agent runs later finds nothing to use.
    * Regular threads only receive read-only project context + shared memory tools, and what
-   * opens the pull request of their own branch; read-only team roles only receive read tools;
+   * opens the pull request of their own branch; a review's reviewers only receive read tools;
    * only a project's coordinator can orchestrate threads. Each may publish artifacts. A conversation outside any project may only do that: there
    * is no project to share.
    */
@@ -613,27 +491,21 @@ export class Coordinators {
 
   /** A coordinator's words to a thread: marked as its own, and said to be an agent's. */
   sendFromCoordinator(threadId: string, text: string, byTeam?: boolean): void {
-    const lead = this.host.leadContext(threadId);
+    const review = this.host.reviewContext(threadId);
     this.host.send(
       threadId,
       text,
-      lead ? `${FROM_COORDINATOR}\n\n${lead}` : FROM_COORDINATOR,
+      review ? `${FROM_COORDINATOR}\n\n${review}` : FROM_COORDINATOR,
       byTeam,
       "coordinator",
     );
   }
 
-  /** Threads a coordinator opened that are at work now: a turn under way, or a team running. */
+  /** Threads a coordinator opened that are at work now: a turn under way. */
   private atWork(coordinatorId: string): number {
     return this.store
       .listThreads()
-      .filter(
-        (t) =>
-          t.openedBy === coordinatorId &&
-          !t.archived &&
-          (this.host.running(t.id) ||
-            (t.team && ["planning", "coding", "merging"].includes(t.team.phase))),
-      ).length;
+      .filter((t) => t.openedBy === coordinatorId && !t.archived && this.host.running(t.id)).length;
   }
 
   private parallel(): number {
@@ -775,10 +647,9 @@ export class Coordinators {
     all = this.store.listThreads(),
     currentThreadId?: string,
   ) {
-    // A team shows what its members wait for, as the project's page does.
+    // A review shows what its reviewers wait for, as the project's page does.
     const members = all.filter((m) => m.parentId === t.id);
     const asking = [t, ...members].some((m) => m.status === "waiting");
-    const blocked = t.team?.tasks.find((task) => task.status === "blocked");
     return {
       id: t.id,
       title: t.title,
@@ -794,15 +665,6 @@ export class Coordinators {
       ...this.effortShown(t),
       ...(asking ? { waits_on: "une réponse de l'utilisateur" } : {}),
       ...(t.error ? { error: t.error } : {}),
-      ...(t.team
-        ? {
-            team: {
-              phase: t.team.phase,
-              pieces: t.team.tasks.map((task) => `${task.title} : ${task.status}`),
-              ...(blocked?.note ? { blocked_because: blocked.note } : {}),
-            },
-          }
-        : {}),
       ...(t.pr
         ? {
             pull_request: {
@@ -826,7 +688,7 @@ export class Coordinators {
 
   /**
    * One tool call from a thread's or coordinator's bridge. The token fixes both its project
-   * and its role: another project, a team's sub-member, a coordinator, or any tool outside
+   * and its role: another project, a review's reviewer, a coordinator, or any tool outside
    * the thread's role is never reached. A lock changes nothing here: the project's agents
    * keep working behind it, and what they read stays in threads the lock hides.
    */
@@ -1129,7 +991,7 @@ export class Coordinators {
             : Math.max(0, allMessages.length - limit);
         const end = Math.min(allMessages.length, start + limit);
         const messages = allMessages.slice(start, end);
-        const team = new Set([
+        const group = new Set([
           thread.id,
           ...this.store
             .listThreads()
@@ -1138,7 +1000,7 @@ export class Coordinators {
         ]);
         const asks = this.host
           .pendingRequests()
-          .filter((r) => team.has(r.threadId))
+          .filter((r) => group.has(r.threadId))
           .map((r) => r.title);
         return {
           ...this.threadForCoordinator(thread, undefined, scope.threadId),
@@ -1485,30 +1347,6 @@ export class Coordinators {
             : {}),
         };
       }
-      case "start_team": {
-        const taskKey = need("task_key", 80).toLowerCase();
-        const task = need("task", 20_000);
-        const known = () =>
-          mine().find((t) => t.openedBy === coordinator.id && t.taskKey === taskKey && !t.archived);
-        // One call at a time for a subject: a second one sent with it (an agent calls its tools
-        // in parallel, or retries one it believes lost) waits for it, and gets its team.
-        const slot = `${coordinator.id}\n${taskKey}`;
-        for (let first = this.startingTeams.get(slot); first; first = this.startingTeams.get(slot))
-          await first.catch(() => undefined);
-        const already = known();
-        if (already) return { already_open: true, opened: this.threadForCoordinator(already) };
-        const starting = this.startTeamFor(coordinator, scope.projectId, taskKey, task, {
-          known,
-          stillInTurn,
-          signal,
-        });
-        this.startingTeams.set(slot, starting);
-        try {
-          return await starting;
-        } finally {
-          if (this.startingTeams.get(slot) === starting) this.startingTeams.delete(slot);
-        }
-      }
       case "message_thread": {
         const thread = one();
         const text = need("text", 20_000);
@@ -1531,8 +1369,6 @@ export class Coordinators {
           this.host.queueMessage(thread.id, text, "coordinator");
           return { queued_for: thread.title, delivered: "à la fin du tour en cours" };
         }
-        // A team's pieces are run by the server: cutting its lead would leave them adrift.
-        if (thread.team) throw new Error("Une équipe ne se coupe pas : utilise le mode queue.");
         await this.host.cancel(thread.id);
         await this.host.whenIdle(thread.id);
         stillInTurn();

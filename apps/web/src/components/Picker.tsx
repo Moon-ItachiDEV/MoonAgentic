@@ -25,8 +25,6 @@ import { Sheet } from "../v2/Sheet.tsx";
 import { useMouse, useScreen } from "../v2/use-screen.ts";
 import { isPageHidden, onPageVisibility } from "../visibility.ts";
 
-type View = "model" | "all" | "effort" | "options";
-
 /** Height of one wheel line; the wheel shows three, the middle one is the pick. */
 const LINE = 52;
 /** A scroll that rests this long settles on the line in the middle. */
@@ -51,8 +49,6 @@ export function Picker(props: {
   agentsTitle: string;
   /** The current value of each of the agent's settings. */
   settings: Record<string, string>;
-  /** Page to open on, for `/modeles` the wheel. */
-  start?: View;
   onPickAgent: (agentId: string) => void;
   /** A model of the current agent: the sheet closes, unless the wheel only came to rest on it. */
   onPickModel: (model: string, stay?: boolean) => void;
@@ -73,12 +69,12 @@ export function Picker(props: {
   const desk = useMouse();
   const [all, setAll] = useState(false);
   const [sliding, setSliding] = useState(false);
-  // Each opening starts on the page asked for.
+  // Each opening starts on the first page.
   useEffect(() => {
     if (!open) return;
-    setAll(props.start === "all" || props.start === "options");
-    setSliding(props.start === "effort");
-  }, [open, props.start]);
+    setAll(false);
+    setSliding(false);
+  }, [open]);
 
   // Settings missing from an older cache (or before per-model settings existed) are learned the same way.
   const asking = (a: AgentInfo | undefined) =>
@@ -1119,7 +1115,7 @@ function EffortSlide(props: {
  * warp streaks, a light front, two shock waves and a burst of sparks; then it stays calm.
  * Drawn only while the menu shows it, and still when motion is reduced.
  */
-export function Galaxy({ intro: wanted }: { intro: boolean }) {
+function Galaxy({ intro: wanted }: { intro: boolean }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
     const c = canvas.current;
