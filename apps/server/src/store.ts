@@ -927,7 +927,7 @@ export class Store {
 
   /**
    * Leaves out what removed features kept. The teams of agents (« /equipe »): a lead's team,
-   * the roles of their threads, the teams saved in the settings and the last one started, the
+   * the roles of their threads and the lead they were under, the teams saved in the settings and the last one started, the
    * mascots of their roles. The goals (« /goal »): a thread's goal. Their threads stay as
    * plain ones, with all they said. Done at each start: past the first, it finds nothing to
    * change.
@@ -936,6 +936,12 @@ export class Store {
     // A row whose JSON is damaged is left as it is, as in `recoverAfterRestart`.
     this.db.exec(
       `UPDATE threads SET extra = NULLIF(json_remove(extra, '$.team', '$.goal'), '{}') WHERE CASE WHEN json_valid(extra) THEN json_extract(extra, '$.team') IS NOT NULL OR json_extract(extra, '$.goal') IS NOT NULL END`,
+    );
+    // A team's threads leave its lead, for their own line: under a thread, the app and the
+    // server take them for a review's reviewers. Only a review keeps threads under it; one
+    // under a damaged row stays there. Where they worked (`worksIn`) stays theirs.
+    this.db.exec(
+      `UPDATE threads SET extra = NULLIF(json_remove(extra, '$.parentId', '$.role'), '{}') WHERE CASE WHEN json_valid(extra) THEN json_extract(extra, '$.parentId') IS NOT NULL AND NOT EXISTS (SELECT 1 FROM threads AS above WHERE above.id = json_extract(threads.extra, '$.parentId') AND CASE WHEN above.extra IS NULL THEN 0 WHEN json_valid(above.extra) THEN json_extract(above.extra, '$.prReview') IS NOT NULL ELSE 1 END) END`,
     );
     // A review's reviewers keep theirs.
     this.db.exec(
