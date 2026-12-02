@@ -297,7 +297,7 @@ function ActivityDetail(props: {
     <div className="actd">
       <div className="actdh">
         <span className="acti">
-          <I n={iconOf(entry)} s={17} />
+          <I n={iconOf(entry)} s={16} />
         </span>
         <div>
           <h3>{sentence(entry)}</h3>

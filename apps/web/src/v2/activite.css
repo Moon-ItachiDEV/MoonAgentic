@@ -20,9 +20,6 @@
 .actseg {
   display: flex;
   gap: 2px;
-  padding: 3px;
-  border-radius: 12px;
-  background: var(--sunken);
   overflow-x: auto;
   scrollbar-width: none;
   flex: none;
@@ -35,10 +32,10 @@
   flex: none;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  height: 30px;
-  padding: 0 11px;
-  border-radius: 9px;
+  gap: 5px;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 7px;
   font-size: 13px;
   font-weight: 500;
   color: var(--muted);
@@ -47,11 +44,8 @@
     color 160ms var(--out);
 }
 .actseg button[aria-selected="true"] {
-  background: var(--group);
+  background: var(--hover);
   color: var(--fg);
-  box-shadow:
-    0 0 0 0.5px var(--cring-f),
-    0 1px 2px rgba(20, 20, 30, 0.06);
 }
 @media (hover: hover) {
   .actseg button:not([aria-selected="true"]):hover {
@@ -60,23 +54,22 @@
 }
 .actc {
   font-size: 12px;
-  font-weight: 500;
+  font-weight: 400;
   color: var(--faint);
   font-variant-numeric: tabular-nums;
 }
 .actsearch {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   flex: 1;
   min-width: 0;
-  max-width: 280px;
+  max-width: 240px;
   margin-left: auto;
-  height: 36px;
-  padding: 0 12px;
-  border-radius: 10px;
-  background: var(--group);
-  box-shadow: 0 0 0 0.5px var(--cring-f);
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 8px;
+  background: var(--sunken);
   color: var(--faint);
 }
 .actsearch input {
@@ -93,7 +86,7 @@
   color: var(--faint);
 }
 .actsearch:focus-within {
-  box-shadow: 0 0 0 1px var(--accent);
+  box-shadow: 0 0 0 1px var(--cring-f);
 }
 
 /* La liste, et le détail à droite */
@@ -117,7 +110,7 @@
   margin-bottom: 26px;
 }
 .pf .ins > .actrow {
-  min-height: 60px;
+  min-height: 56px;
   gap: 12px;
   padding: 9px 14px 9px 12px;
 }
@@ -136,11 +129,9 @@
   flex: none;
   display: grid;
   place-items: center;
-  width: 28px;
-  height: 28px;
-  border-radius: 8px;
+  width: 22px;
+  height: 22px;
   color: var(--muted);
-  box-shadow: 0 0 0 0.5px var(--cring-f);
 }
 .acts {
   display: block;
@@ -196,15 +187,19 @@
 }
 .actmore {
   display: block;
-  margin: -8px auto 24px;
-  height: 34px;
-  padding: 0 16px;
-  border-radius: 10px;
-  background: var(--group);
-  box-shadow: 0 0 0 0.5px var(--cring-f);
+  margin: -12px auto 24px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 7px;
   font-size: 13px;
   font-weight: 500;
-  color: var(--fg);
+  color: var(--muted);
+}
+@media (hover: hover) {
+  .actmore:hover {
+    background: var(--hover);
+    color: var(--fg);
+  }
 }
 .actmore:disabled {
   color: var(--faint);
@@ -229,9 +224,9 @@
   margin-bottom: 16px;
 }
 .actd .actdh .acti {
-  width: 34px;
-  height: 34px;
-  border-radius: 10px;
+  width: 22px;
+  height: 22px;
+  margin-top: 1px;
 }
 .actd h3 {
   margin: 0;
