@@ -2,7 +2,8 @@
 // threads opened beside it on the right. Both read as one page: the same background, the two
 // composers alike and on one line, the coordinator's last words readable to their end, and a
 // thread it names standing out from the text around it. The built app, the real server, the
-// demo agent as the coordinator.
+// demo agent as the coordinator. On a 2K screen too, where each side keeps its conversation in
+// a column of its own, centred, as wide as a thread's own page.
 import { type ChildProcess, spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
@@ -121,11 +122,15 @@ const box = async (page: Page, selector: string) => {
 };
 
 describe("a project's page split between its coordinator and a thread", () => {
-  for (const scheme of ["light", "dark"] as const) {
-    it(`reads as one page (${scheme})`, async () => {
+  for (const [scheme, width, height] of [
+    ["light", 1440, 900],
+    ["dark", 1440, 900],
+    ["light", 2560, 1388],
+  ] as const) {
+    it(`reads as one page (${scheme}, ${width} px)`, async () => {
       const at = await seeded();
       const context = await browser.newContext({
-        viewport: { width: 1440, height: 900 },
+        viewport: { width, height },
         colorScheme: scheme,
         deviceScaleFactor: shots ? 2 : 1,
       });
@@ -156,7 +161,7 @@ describe("a project's page split between its coordinator and a thread", () => {
       await page.locator(".main > .view").evaluate((v) => v.scrollTo(0, v.scrollHeight));
       await page.waitForTimeout(300);
       await page.mouse.move(700, 450);
-      await shot(page, `ecran-partage-${scheme}`);
+      await shot(page, `ecran-partage-${scheme}-${width}`);
 
       // The thread it names stands out from the words around it.
       const look = await link.evaluate((a) => {
@@ -191,6 +196,39 @@ describe("a project's page split between its coordinator and a thread", () => {
       const line = await page.locator(".main > .view .md").last().boundingBox();
       const fade = await box(page, ".main > .bfade");
       expect.soft(line!.y + line!.height).toBeLessThanOrEqual(fade.y + 1);
+
+      // Each side centres its conversation and its composer: as much room on their left as on
+      // their right, the coordinator's side running from the window's edge to the panel.
+      const columns = await page.evaluate(() => {
+        const rect = (selector: string) =>
+          document.querySelector(selector)!.getBoundingClientRect();
+        const inner = (selector: string) => {
+          const el = document.querySelector(selector)!;
+          const r = el.getBoundingClientRect();
+          const css = getComputedStyle(el);
+          return {
+            left: r.left + parseFloat(css.paddingLeft),
+            right: r.right - parseFloat(css.paddingRight),
+          };
+        };
+        const main = rect(".main");
+        const panel = rect(".rpan");
+        const sides = (col: { left: number; right: number }, from: number, to: number) => ({
+          before: col.left - from,
+          after: to - col.right,
+          width: col.right - col.left,
+        });
+        return {
+          leftText: sides(inner(".main > .view"), main.left, panel.left),
+          leftComposer: sides(rect(".main > .bottom .cmp"), main.left, panel.left),
+          rightText: sides(inner(".rpan .pin > .view"), panel.left, panel.right),
+          rightComposer: sides(rect(".rpan .pbt .cmp"), panel.left, panel.right),
+        };
+      });
+      for (const [name, side] of Object.entries(columns)) {
+        expect.soft(Math.abs(side.before - side.after), name).toBeLessThanOrEqual(2);
+        expect.soft(side.width, name).toBeLessThanOrEqual(780);
+      }
       await context.close();
     }, 90_000);
   }
