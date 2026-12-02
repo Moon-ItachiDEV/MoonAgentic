@@ -12,11 +12,12 @@ import {
   type Project,
 } from "@moonagentic/protocol";
 import { type ReactNode, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { createPortal } from "react-dom";
 import { connection, newId } from "../connection.ts";
 import { navigate } from "../router.ts";
 import { I } from "../v2/I.tsx";
 import { DropMenu, Pop } from "../v2/Pop.tsx";
-import { Sheet } from "../v2/Sheet.tsx";
+import { scrRoot } from "../v2/scr.ts";
 import { useScreen } from "../v2/use-screen.ts";
 import { ProjectIcon } from "./ProjectIcon.tsx";
 import {
@@ -207,22 +208,26 @@ export function MemorySettings(props: { projects: Project[] }) {
                   <span className="memsp" />
                   <I n="down" s={14} />
                 </button>
-                {!folded.has(g.id) &&
-                  g.entries.map((e) => (
-                    <button
-                      key={e.id}
-                      className={`memr${e.id === picked ? " on" : ""}${flash.has(e.id) ? " flash" : ""}`}
-                      aria-current={e.id === picked ? "true" : undefined}
-                      title={e.text}
-                      onClick={() => setPicked(e.id)}
-                    >
-                      <I n={entryIcon(e)} s={15} />
-                      <span className="memt">{e.text}</span>
-                      <span className="mems">{entrySource(e)}</span>
-                      <span className="memu">{e.uses ? `${e.uses}×` : ""}</span>
-                      <span className="memw">{e.lastUsed ? shortWhen(e.lastUsed) : ""}</span>
-                    </button>
-                  ))}
+                <div className="memgb" inert={folded.has(g.id)}>
+                  <div>
+                    {g.entries.map((e) => (
+                      <button
+                        key={e.id}
+                        className={`memr${e.id === picked ? " on" : ""}${flash.has(e.id) ? " flash" : ""}`}
+                        aria-current={e.id === picked ? "true" : undefined}
+                        title={e.text}
+                        onClick={() => setPicked(e.id)}
+                      >
+                        <I n={entryIcon(e)} s={15} />
+                        <span className="memt">{e.text}</span>
+                        <span className="mems">{entrySource(e)}</span>
+                        <span className="memu">{e.uses ? `${e.uses}×` : ""}</span>
+                        <span className="memw">{e.lastUsed ? shortWhen(e.lastUsed) : ""}</span>
+                        {!beside && <I n="right" s={14} />}
+                      </button>
+                    ))}
+                  </div>
+                </div>
               </section>
             ))}
           </div>
@@ -230,15 +235,9 @@ export function MemorySettings(props: { projects: Project[] }) {
         </div>
       )}
       {!beside && (
-        <Sheet
-          open={!!entry && tab === "saved"}
-          onClose={() => setPicked(undefined)}
-          label="Note de la mémoire"
-          grab
-          className="memsheet"
-        >
+        <NotePage open={!!entry && tab === "saved"} onClose={() => setPicked(undefined)}>
           {card}
-        </Sheet>
+        </NotePage>
       )}
       <RememberPop
         anchor={adding}
@@ -252,6 +251,64 @@ export function MemorySettings(props: { projects: Project[] }) {
         }}
       />
     </div>
+  );
+}
+
+/** How long the note's page takes to slide back out. */
+const PAGE_OUT_MS = 420;
+
+/**
+ * A note on a phone or a narrow window: a page of its own pushed over the settings, as their
+ * sections are, with a way back; Escape and « Mémoire » take it back out.
+ */
+function NotePage(props: { open: boolean; onClose: () => void; children: ReactNode }) {
+  const [mounted, setMounted] = useState(props.open);
+  const [shown, setShown] = useState(false);
+  const last = useRef<ReactNode>(null);
+  if (props.open) last.current = props.children;
+  const close = useRef(props.onClose);
+  close.current = props.onClose;
+  useEffect(() => {
+    if (props.open) {
+      setMounted(true);
+      // In once it is on the page, so it slides rather than appears.
+      const frame = requestAnimationFrame(() => requestAnimationFrame(() => setShown(true)));
+      return () => cancelAnimationFrame(frame);
+    }
+    setShown(false);
+    const gone = setTimeout(() => setMounted(false), PAGE_OUT_MS);
+    return () => clearTimeout(gone);
+  }, [props.open]);
+  useEffect(() => {
+    if (!props.open) return;
+    // Before the settings' own Escape, which would close them all.
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented || document.querySelector(".ddm"))
+        return;
+      event.preventDefault();
+      event.stopPropagation();
+      close.current();
+    };
+    window.addEventListener("keydown", escape, true);
+    return () => window.removeEventListener("keydown", escape, true);
+  }, [props.open]);
+  if (!mounted) return null;
+  return createPortal(
+    <div
+      className={`mempage${shown ? " in" : ""}`}
+      role="dialog"
+      aria-modal="true"
+      aria-label="Note de la mémoire"
+    >
+      <div className="shdr">
+        <button className="bk glass press" aria-label="Retour à la mémoire" onClick={props.onClose}>
+          <I n="back" s={20} />
+          <span>Mémoire</span>
+        </button>
+      </div>
+      <div className="mempgs">{props.open ? props.children : last.current}</div>
+    </div>,
+    scrRoot(),
   );
 }
 

@@ -192,6 +192,24 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* Un groupe se replie en glissant : ses lignes restent là, hors d'atteinte. */
+.memgb {
+  display: grid;
+  grid-template-rows: 1fr;
+  transition: grid-template-rows 320ms var(--spring);
+}
+.memgb > div {
+  min-height: 0;
+  overflow: hidden;
+  transition: opacity 220ms var(--out);
+}
+.memgh[aria-expanded="false"] + .memgb {
+  grid-template-rows: 0fr;
+}
+.memgh[aria-expanded="false"] + .memgb > div {
+  opacity: 0;
+}
+
 /* Une note : son icône, son texte, sa source, ses lectures, la dernière */
 .memr {
   position: relative;
@@ -209,6 +227,11 @@
 .memr > svg {
   flex: none;
   color: var(--faint);
+}
+.memr > svg:last-child:not(:first-child) {
+  margin-right: -4px;
+  color: var(--faint);
+  opacity: 0.7;
 }
 .memt {
   flex: 1;
@@ -298,16 +321,13 @@
   top: calc(var(--st, 0px) + 60px);
 }
 .memc {
+  animation: memin 260ms var(--out) both;
   border-radius: 12px;
   background: var(--group);
   box-shadow:
     0 0 0 0.5px var(--cring-f),
     0 1px 3px rgba(20, 20, 30, 0.05);
   overflow: hidden;
-}
-.memsheet .memc {
-  background: none;
-  box-shadow: none;
 }
 .memch {
   display: flex;
@@ -353,9 +373,6 @@
 }
 .memcb {
   padding: 14px 16px 16px;
-}
-.memsheet .memcb {
-  padding: 18px 18px 18px;
 }
 .memct {
   margin: 0 0 14px;
@@ -576,6 +593,67 @@ button.memscope[aria-expanded="true"] {
 .memyes.ok {
   background: var(--ink);
   color: var(--on-ink);
+}
+
+@keyframes memin {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+
+/* Téléphone et fenêtre étroite : la note est une page à elle, poussée sur les réglages */
+.mempage {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: flex;
+  flex-direction: column;
+  background: var(--side);
+  transform: translateX(102%);
+  box-shadow:
+    -0.5px 0 0 var(--glass-ring),
+    -8px 0 24px -14px rgba(20, 20, 30, 0.25);
+  transition: transform 520ms var(--spring);
+}
+.mempage.in {
+  transform: none;
+}
+.scr:has(.mempage.in) #ssub {
+  transform: translateX(-28%);
+  filter: brightness(0.97);
+}
+.mempgs {
+  flex: 1;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: calc(var(--st, 0px) + 60px) 4px calc(var(--sb, 0px) + 24px);
+  scrollbar-width: none;
+}
+.mempage .memc {
+  background: none;
+  box-shadow: none;
+  animation: none;
+}
+.mempage .memct {
+  font-size: 22px;
+  line-height: 1.25;
+  letter-spacing: -0.015em;
+  margin-bottom: 18px;
+}
+.mempage .memused,
+.mempage .memq2 {
+  background: var(--group);
+}
+@media (prefers-reduced-motion: reduce) {
+  .mempage,
+  .memgb,
+  .memgb > div {
+    transition: none;
+  }
+  .memc {
+    animation: none;
+  }
 }
 
 /* À revoir : ce qu'un agent demande à écrire */

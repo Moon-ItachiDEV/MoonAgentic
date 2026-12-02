@@ -1,5 +1,5 @@
 // Réglages › Mémoire in the built app against a real server: the notes by group, a note's card
-// beside the list on a computer and in a sheet on a phone, « Retenir », moving and forgetting
+// beside the list on a computer and on a page of its own on a phone, « Retenir », moving and forgetting
 // a note, and Claude Code's own notes of a project.
 import { type ChildProcess, spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
@@ -168,7 +168,7 @@ describe("Réglages › Mémoire", () => {
     await page.close();
   });
 
-  it("opens a note in a sheet on a phone", async () => {
+  it("opens a note on a page of its own on a phone, and goes back to the list", async () => {
     const page = await browser.newPage({
       viewport: { width: 390, height: 844 },
       hasTouch: true,
@@ -177,9 +177,22 @@ describe("Réglages › Mémoire", () => {
     const region = await openMemory(page);
     expect(await region.locator(".memside").count()).toBe(0);
     await region.getByRole("button", { name: "Jamais de force-push" }).click();
-    const sheet = page.locator(".memsheet");
-    await expect.poll(() => sheet.locator(".memct").textContent()).toBe("Jamais de force-push");
+    const note = page.getByRole("dialog", { name: "Note de la mémoire" });
+    await expect.poll(() => note.locator(".memct").textContent()).toBe("Jamais de force-push");
+    // It slides in over the whole screen.
+    await expect.poll(() => note.evaluate((el) => getComputedStyle(el).transform)).toBe("none");
+    expect(await note.evaluate((el) => el.getBoundingClientRect().width)).toBe(390);
     await shot(page, "memoire-4-telephone");
+    await note.getByRole("button", { name: "Retour à la mémoire" }).click();
+    await expect.poll(() => note.count()).toBe(0);
+    // The settings are still open, on the list.
+    await region.getByRole("button", { name: "Jamais de force-push" }).waitFor();
+    // Escape takes the note back out, not the settings.
+    await region.getByRole("button", { name: "Jamais de force-push" }).click();
+    await expect.poll(() => note.count()).toBe(1);
+    await page.keyboard.press("Escape");
+    await expect.poll(() => note.count()).toBe(0);
+    expect(new URL(page.url()).pathname).toBe("/reglages/memory");
     await page.close();
   });
 });
