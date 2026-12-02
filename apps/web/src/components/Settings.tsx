@@ -1,20 +1,13 @@
 import {
   type AgentInfo,
   type CoordinatorSettings,
-  DEFAULT_MAX_TURNS,
-  DEFAULT_PARALLEL,
-  MAX_MAX_TURNS,
-  MAX_PARALLEL,
   type Favorites,
   type HermesStatus,
   type McpServerInfo,
   type Project,
-  ROUTE_KINDS,
-  type RouteKind,
+  rolePick,
 } from "@moonagentic/protocol";
-import { parseRouteValue, routeChoices, routeValue } from "../route-choices.ts";
 import { modelNameOf } from "../model-label.ts";
-import { KIND_LABEL } from "../project-threads.ts";
 import { type ReactNode, useEffect, useState, useSyncExternalStore } from "react";
 import { connection, newId } from "../connection.ts";
 import {
@@ -47,11 +40,11 @@ import { openUpdateCard, pillOf, updateShown } from "../app-update.ts";
 import type { AppInfo } from "@moonagentic/protocol";
 import { RoleMascots } from "./RoleMascots.tsx";
 import { MascotSettings } from "./MascotSettings.tsx";
-import { ModelFavorites } from "./ModelFavorites.tsx";
+import { Preferences } from "./Preferences.tsx";
 import { RemoteAccess } from "./RemoteAccess.tsx";
 import { HermesSettings } from "./HermesSettings.tsx";
 import { Subscriptions } from "./Subscriptions.tsx";
-import { type Choice, ChoiceRow } from "../v2/ChoiceRow.tsx";
+import { ChoiceRow } from "../v2/ChoiceRow.tsx";
 import { useHermesState } from "../hermes.ts";
 import {
   AgentAddSheet,
@@ -65,7 +58,13 @@ import { McpAddSheet, McpServerSheet } from "./McpSheets.tsx";
 import { SkillsSettings } from "./Skills.tsx";
 
 /** The sections, in the groups the list shows them in. */
-const GROUPS: { id: SettingsSection; label: string; icon: IconName | "half" | "$" }[][] = [
+const GROUPS: {
+  id: SettingsSection;
+  label: string;
+  icon: IconName | "half" | "$";
+  /** Other words a search finds it by. */
+  keywords?: string;
+}[][] = [
   [
     { id: "general", label: "Général", icon: "gear" },
     { id: "appearance", label: "Apparence", icon: "half" },
@@ -73,11 +72,15 @@ const GROUPS: { id: SettingsSection; label: string; icon: IconName | "half" | "$
   ],
   [
     { id: "agents", label: "Agents", icon: "shield" },
-    { id: "models", label: "Modèles", icon: "star" },
+    {
+      id: "preferences",
+      label: "Préférences",
+      icon: "star",
+      keywords: "modèles rôles favoris coordinateur secours",
+    },
     { id: "subscriptions", label: "Abonnements", icon: "gauge" },
   ],
   [
-    { id: "coordinator", label: "Coordinateur", icon: "branch" },
     { id: "mcp", label: "Connexions et MCP", icon: "plug" },
     { id: "skills", label: "Skills", icon: "$" },
   ],
@@ -137,36 +140,6 @@ export function Toggle(props: {
       disabled={props.disabled}
       onClick={() => props.onChange(!props.on)}
     />
-  );
-}
-
-/** A number set with − and +, between its bounds. */
-function Stepper(props: {
-  label: string;
-  value: number;
-  max: number;
-  onChange: (value: number) => void;
-}) {
-  return (
-    <span className="stpr" role="group" aria-label={props.label}>
-      <button
-        aria-label="Moins"
-        disabled={props.value <= 1}
-        onClick={() => props.onChange(props.value - 1)}
-      >
-        −
-      </button>
-      <b key={props.value} className="bump">
-        {props.value}
-      </b>
-      <button
-        aria-label="Plus"
-        disabled={props.value >= props.max}
-        onClick={() => props.onChange(props.value + 1)}
-      >
-        +
-      </button>
-    </span>
   );
 }
 
@@ -469,48 +442,6 @@ function DiagnosticsGroup() {
   );
 }
 
-/** The agent and model one kind of work goes to: its line, and the sheet to change it. */
-function RouteRow(props: {
-  kind: RouteKind;
-  title: string;
-  agents: AgentInfo[];
-  favorites: Favorites;
-  route: { agentId: string; model?: string } | undefined;
-}) {
-  const { kind, route } = props;
-  const [all, setAll] = useState(false);
-  const { groups, favoritesOnly } = routeChoices(props.agents, props.favorites, route, all);
-  const none = kind === "default" ? "Agent du coordinateur" : "Par défaut";
-  const value = route ? routeValue(route.agentId, route.model) : "";
-  const choices: Choice[] = [
-    { value: "", label: none },
-    ...groups.flatMap((g) =>
-      g.options.map((o) => ({ value: o.value, label: o.label, group: g.agent.name })),
-    ),
-  ];
-  return (
-    <ChoiceRow
-      title={props.title}
-      label={`Modèle pour ${KIND_LABEL[kind]}`}
-      value={value}
-      shown={choices.find((c) => c.value === value)?.label ?? none}
-      choices={choices}
-      {...(favoritesOnly || all
-        ? { more: { label: all ? "Favoris" : "Tous", on: all, toggle: () => setAll((on) => !on) } }
-        : {})}
-      onPick={(picked) => {
-        const to = parseRouteValue(picked);
-        connection.send({
-          type: "coordinator.setRoute",
-          kind,
-          ...(to ? { agentId: to.agentId } : {}),
-          ...(to?.model ? { model: to.model } : {}),
-        });
-      }}
-    />
-  );
-}
-
 interface PageProps {
   agents: AgentInfo[];
   favorites: Favorites;
@@ -756,59 +687,13 @@ function SectionBody(props: PageProps & GithubProps & { section: SettingsSection
           <RoleMascots />
         </>
       );
-    case "models":
+    case "preferences":
       return (
-        <>
-          <ModelFavorites agents={props.agents} favorites={props.favorites} />
-          <div className="gl2">Par type de travail</div>
-          <div className="ins">
-            {ROUTE_KINDS.filter((kind) => kind !== "default").map((kind) => (
-              <RouteRow
-                key={kind}
-                kind={kind}
-                title={KIND_LABEL[kind]}
-                agents={props.agents}
-                favorites={props.favorites}
-                route={props.coordinator.routes[kind]}
-              />
-            ))}
-          </div>
-          <div className="gl2">Limites</div>
-          <div className="ins">
-            <Row title="Fils en même temps" text="Par projet">
-              <Stepper
-                label="Fils en même temps"
-                value={props.coordinator.parallel ?? DEFAULT_PARALLEL}
-                max={MAX_PARALLEL}
-                onChange={(parallel) =>
-                  connection.send({ type: "coordinator.setParallel", parallel })
-                }
-              />
-            </Row>
-            <Row title="Tours en même temps" text="Sur tout le serveur">
-              <Stepper
-                label="Tours en même temps sur tout le serveur"
-                value={props.coordinator.maxTurns ?? DEFAULT_MAX_TURNS}
-                max={MAX_MAX_TURNS}
-                onChange={(maxTurns) => connection.send({ type: "server.setMaxTurns", maxTurns })}
-              />
-            </Row>
-          </div>
-        </>
-      );
-    case "coordinator":
-      return (
-        <>
-          <div className="ins">
-            <RouteRow
-              kind="default"
-              title="Modèle des fils ouverts"
-              agents={props.agents}
-              favorites={props.favorites}
-              route={props.coordinator.routes.default}
-            />
-          </div>
-        </>
+        <Preferences
+          agents={props.agents}
+          favorites={props.favorites}
+          coordinator={props.coordinator}
+        />
       );
     case "mcp":
       return <McpPage {...props} />;
@@ -878,17 +763,19 @@ export function SettingsLayer(
   const ready = props.agents.filter((a) => a.available).length;
   const favorites = Object.values(props.favorites).reduce((n, list) => n + list.length, 0);
   const servers = props.mcpServers.filter((s) => s.enabled).length;
-  const main = props.coordinator.routes.default;
+  const orchestrator = rolePick(props.coordinator, "orchestrateur", "main", props.agents).choice;
   const state: Partial<Record<SettingsSection, string>> = {
     appearance: THEMES[theme],
     agents: ready ? `${ready} ${ready > 1 ? "prêts" : "prêt"}` : "",
-    models: favorites ? `${favorites} ${favorites > 1 ? "favoris" : "favori"}` : "",
+    preferences: orchestrator
+      ? (modelNameOf(
+          props.agents.find((a) => a.id === orchestrator.agentId)?.models,
+          orchestrator.model,
+        ) ?? "")
+      : favorites
+        ? `${favorites} ${favorites > 1 ? "favoris" : "favori"}`
+        : "",
     subscriptions: quotas.length ? formatPercent(worst) : "",
-    coordinator: main
-      ? (modelNameOf(props.agents.find((a) => a.id === main.agentId)?.models, main.model) ??
-        props.agents.find((a) => a.id === main.agentId)?.name ??
-        "")
-      : "",
     mcp: servers ? `${servers} ${servers > 1 ? "actifs" : "actif"}` : "",
     hermes: props.hermes ? (props.hermes.connected ? "Connecté" : "Non connecté") : "",
   };

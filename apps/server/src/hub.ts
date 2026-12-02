@@ -48,10 +48,19 @@ import {
   mcpReaches,
   PR_WATCH_TRIES,
   RESUME_TEXT,
+  roleBackup,
+  ROLE_OF_KIND,
   spentUntil,
   threadPullRequest,
 } from "@moonagentic/protocol";
-import type { Artifact, ArtifactKind, ProjectQuotaRules, ThreadQuota } from "@moonagentic/protocol";
+import type {
+  Artifact,
+  ArtifactKind,
+  ProjectQuotaRules,
+  RoleSlot,
+  ThreadQuota,
+  WorkKind,
+} from "@moonagentic/protocol";
 import type {
   CustomAgentInput,
   RoleMascots,
@@ -2470,6 +2479,34 @@ export class Hub {
         );
         return;
       }
+      case "coordinator.setRole": {
+        const settings = this.coordinators.coordinatorSettings();
+        const { [message.role]: was, ...others } = settings.roles ?? {};
+        const kept: Partial<Record<RoleSlot, AgentChoice | null>> = { ...was };
+        delete kept[message.slot];
+        if (message.agentId) {
+          // Refused now rather than at the first thread that would start with it.
+          this.agents.launch(message.agentId);
+          kept[message.slot] = memberOf({ ...message, agentId: message.agentId });
+        } else if (message.none) {
+          kept[message.slot] = null;
+        }
+        const roles = Object.keys(kept).length ? { ...others, [message.role]: kept } : others;
+        // A role's first model replaces the routes per kind set before the roles.
+        const routes = { ...settings.routes };
+        if (message.slot === "main") {
+          for (const [kind, role] of Object.entries(ROLE_OF_KIND)) {
+            if (role === message.role) delete routes[kind as WorkKind];
+          }
+        }
+        const { roles: _was, ...rest } = settings;
+        this.coordinators.setCoordinatorSettings({
+          ...rest,
+          routes,
+          ...(Object.keys(roles).length ? { roles } : {}),
+        });
+        return;
+      }
       case "discussions.setModel": {
         const { loose: _was, ...rest } = this.coordinators.coordinatorSettings();
         const agentId = message.agentId;
@@ -3149,6 +3186,7 @@ export class Hub {
     /** The coordinator that opened it. */
     openedBy?: string | undefined;
     taskKey?: string | undefined;
+    work?: WorkKind | undefined;
     /** Its plan from the start, laid down by its coordinator. */
     plan?: Thread["plan"] | undefined;
     /** Kept in line: the text is given later, once its coordinator has a place free. */
@@ -3205,6 +3243,7 @@ export class Hub {
       ...(taken ? { pr: threadPullRequest(taken) } : {}),
       ...(input.openedBy ? { openedBy: input.openedBy } : {}),
       ...(input.taskKey ? { taskKey: input.taskKey } : {}),
+      ...(input.work ? { work: input.work } : {}),
       ...(input.plan?.entries.length ? { plan: input.plan } : {}),
       ...(input.held && input.text ? { held: input.text } : {}),
       ...(input.parentId ? { parentId: input.parentId } : {}),
@@ -5570,7 +5609,7 @@ export class Hub {
     const thread = this.store.getThread(threadId);
     const relief = thread?.quota?.state === "relief" ? thread.quota : undefined;
     if (!thread || !relief) return;
-    if (this.quotaRules(thread.projectId)?.fallback?.back) {
+    if (relief.byRole || this.quotaRules(thread.projectId)?.fallback?.back) {
       // It went through: the fallbacks that ran out before may be tried again next time.
       if (relief.tried) {
         const { tried: _tried, ...kept } = relief;
@@ -5612,16 +5651,22 @@ export class Hub {
     const ownBack = relief ? relief.back : this.quotaBackAt(spent, said, now);
     // Every fallback that ran out since the thread left its own model: never one twice.
     const tried = relief ? [...(relief.tried ?? []), relief.to] : [];
-    const next = nextFallback(rules, spent, {
+    const options = {
       tried: relief ? [relief.from, ...tried] : [],
-      installed: (agentId) => !!this.catalog.list().find((a) => a.id === agentId && a.available),
-      quota: (agentId) => this.quotas.get(agentId),
-      names: (agentId, model) => this.modelNames(agentId, model),
+      installed: (agentId: string) =>
+        !!this.catalog.list().find((a) => a.id === agentId && a.available),
+      quota: (agentId: string) => this.quotas.get(agentId),
+      names: (agentId: string, model: string) => this.modelNames(agentId, model),
       now,
-    });
+    };
+    // The project's own list first, then the backup of the role the thread works in.
+    const listed = nextFallback(rules, spent, options);
+    const backup = listed ? undefined : this.roleBackupOf(thread, own);
+    const next = listed ?? (backup && nextFallback(backup, spent, options));
     if (next) {
-      const back = rules?.fallback?.back ? ownBack : undefined;
-      this.runQuotaStep(threadId, () => this.takeOver(threadId, own, next, back, tried));
+      const byRole = !listed;
+      const back = byRole || rules?.fallback?.back ? ownBack : undefined;
+      this.runQuotaStep(threadId, () => this.takeOver(threadId, own, next, back, tried, byRole));
       return true;
     }
     if (rules?.resume) {
@@ -5631,6 +5676,26 @@ export class Hub {
     // Nothing to do but say it: a thread left on a spent fallback goes back to its own model.
     if (relief) this.runQuotaStep(threadId, () => this.putBack(threadId, own));
     return false;
+  }
+
+  /**
+   * The backup of the role a thread works in (Réglages › Préférences), as a list of one
+   * fallback that goes back: undefined when its role has none, or it is the thread's own model.
+   */
+  private roleBackupOf(thread: Thread, own: FavoriteRef): ProjectQuotaRules | undefined {
+    const backup = roleBackup(
+      this.coordinators.coordinatorSettings(),
+      { ...thread, agentId: own.agentId, ...(own.model ? { model: own.model } : {}) },
+      this.catalog.list(),
+    );
+    if (!backup) return undefined;
+    return {
+      fallback: {
+        on: true,
+        back: true,
+        models: [{ agentId: backup.agentId, model: backup.model ?? "" }],
+      },
+    };
   }
 
   /** Runs one step of a thread's quota handling, kept for `close` to wait on. */
@@ -5665,6 +5730,7 @@ export class Hub {
     to: FavoriteRef,
     back: number | undefined,
     tried: FavoriteRef[],
+    byRole = false,
   ): Promise<void> {
     await this.putOn(threadId, to);
     // Noted even when the server stops meanwhile (it waits for this step): the note is all
@@ -5676,6 +5742,7 @@ export class Hub {
       since: Date.now(),
       ...(back ? { back } : {}),
       ...(tried.length ? { tried } : {}),
+      ...(byRole ? { byRole: true as const } : {}),
     });
     if (this.closed) return;
     this.send(threadId, RESUME_TEXT, undefined, undefined, undefined, true);
@@ -5775,7 +5842,13 @@ export class Hub {
       if (this.quotaActing.has(threadId) || this.turns.has(threadId) || this.busy.has(threadId)) {
         continue;
       }
-      if (quota.state === "relief" && !this.quotaRules(thread.projectId)?.fallback?.back) continue;
+      if (
+        quota.state === "relief" &&
+        !quota.byRole &&
+        !this.quotaRules(thread.projectId)?.fallback?.back
+      ) {
+        continue;
+      }
       const own: FavoriteRef =
         quota.state === "wait" ? { agentId: quota.agentId, model: quota.model ?? "" } : quota.from;
       const at = quota.state === "wait" ? quota.until : quota.back;

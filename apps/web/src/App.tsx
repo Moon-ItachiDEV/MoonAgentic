@@ -757,7 +757,7 @@ export function App() {
       coordinator={coordinator}
       online={state.status === "open"}
       settings={state.coordinator}
-      onOpenSettings={() => go({ name: "settings", section: "coordinator" })}
+      onOpenSettings={() => go({ name: "settings", section: "preferences" })}
       onOpenArtifacts={() => go({ name: "artifacts" })}
       {...projectThreadActions}
     />

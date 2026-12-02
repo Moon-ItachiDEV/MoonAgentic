@@ -8,6 +8,9 @@ import {
   MAX_PARALLEL,
   type ModelChoice,
   type AgentChoice,
+  ROLE_SLOTS,
+  ROLES,
+  type RoleModels,
 } from "@moonagentic/protocol";
 
 export const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -52,6 +55,23 @@ const isMemberOrNone = (value: unknown): boolean =>
 const isCount = (value: unknown, max: number): value is number =>
   typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= max;
 
+/** The models set for each role, without a role or slot that does not read as it should. */
+const rolesOf = (saved: unknown): Partial<Record<(typeof ROLES)[number], RoleModels>> => {
+  if (!isRecord(saved)) return {};
+  const roles: Partial<Record<(typeof ROLES)[number], RoleModels>> = {};
+  for (const role of ROLES) {
+    const own = saved[role];
+    if (!isRecord(own)) continue;
+    const kept: RoleModels = {};
+    for (const slot of ROLE_SLOTS) {
+      const value = own[slot];
+      if (value === null || isAgentChoice(value)) kept[slot] = value;
+    }
+    if (Object.keys(kept).length) roles[role] = kept;
+  }
+  return roles;
+};
+
 /** How coordinators route work, without what does not read as it should. */
 export function coordinatorSettingsOf(saved: unknown): CoordinatorSettings {
   if (!isRecord(saved)) return { routes: {} };
@@ -63,9 +83,11 @@ export function coordinatorSettingsOf(saved: unknown): CoordinatorSettings {
           .filter(([, own]) => Object.keys(own).length),
       )
     : {};
+  const roles = rolesOf(saved.roles);
   return {
     routes,
     ...(Object.keys(projectRoutes).length ? { projectRoutes } : {}),
+    ...(Object.keys(roles).length ? { roles } : {}),
     ...(isAgentChoice(saved.loose) ? { loose: saved.loose } : {}),
     ...(Array.isArray(saved.review) && saved.review.every(isMemberOrNone)
       ? { review: saved.review as (AgentChoice | null)[] }

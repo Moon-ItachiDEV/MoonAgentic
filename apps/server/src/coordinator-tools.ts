@@ -81,7 +81,14 @@ export const PUBLISH_ARTIFACT_TOOL: CoordinatorTool = {
 };
 
 /** The kinds of work a thread can be opened for; the agent and model follow from it later. */
-export const THREAD_KINDS = ["question", "bug", "fonctionnalite", "relecture", "tests"] as const;
+export const THREAD_KINDS = [
+  "question",
+  "bug",
+  "fonctionnalite",
+  "relecture",
+  "tests",
+  "redaction",
+] as const;
 
 /** How a message reaches a thread whose agent is at work: after its turn, or in place of it. */
 export const MESSAGE_MODES = ["queue", "steer"] as const;
@@ -548,7 +555,8 @@ export const COORDINATOR_TOOLS: CoordinatorTool[] = [
         },
         kind: {
           type: "string",
-          description: "Le type de travail.",
+          description:
+            "Le type de travail, qui choisit le modèle du fil selon les rôles de Réglages › Préférences : question (recherche, analyse), bug et fonctionnalite (builder), relecture (reviewer), tests (tests et ops), redaction (texte, doc, notes).",
           enum: [...THREAD_KINDS],
         },
         steps: {
