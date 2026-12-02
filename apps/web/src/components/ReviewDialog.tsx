@@ -8,11 +8,14 @@ import {
   type AgentChoice,
   type Thread,
 } from "@moonagentic/protocol";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { connection, newId } from "../connection.ts";
+import { modelNameOf } from "../model-label.ts";
 import { I } from "../v2/I.tsx";
+import { Masc } from "../v2/Masc.tsx";
 import { ModelPill } from "../v2/ModelPill.tsx";
 import { Sheet } from "../v2/Sheet.tsx";
+import { SHAPES } from "./ReviewCard.tsx";
 
 /** What was typed after « /revue », as the number the server reads: 113, #113 or its address. */
 export const prRef = (typed: string) => typed.trim().split(/\s+/)[0] ?? "";
@@ -137,6 +140,30 @@ export function ReviewDialog({
     }
   };
 
+  const modelName = (pick: AgentChoice | undefined) => {
+    if (!pick) return "Personne";
+    const agent = agents.find((a) => a.id === pick.agentId);
+    return modelNameOf(agent?.models, pick.model) ?? agent?.name ?? pick.agentId;
+  };
+  // A line per role: its mascot, the model that reads, who runs it, and the pill to change it.
+  const row = (
+    key: string,
+    mascot: ReactNode,
+    pick: AgentChoice | undefined,
+    sub: string,
+    pill: ReactNode,
+  ) => (
+    <div key={key} className={`rvsr${pick ? "" : " off"}`}>
+      <span className="vfm">{mascot}</span>
+      <span className="tx">
+        <b>{modelName(pick)}</b>
+        <small>{sub}</small>
+      </span>
+      <span className="rvsm">{pill}</span>
+    </div>
+  );
+  const withJudge = !!judge && picked.length > 1;
+
   return (
     <Sheet
       open={open}
@@ -146,14 +173,15 @@ export function ReviewDialog({
       className="rvsh"
     >
       <form
-        className="sbody"
+        className="sbody rvs"
         onSubmit={(e) => {
           e.preventDefault();
           void submit();
         }}
       >
-        <div className="gl2">PR</div>
-        <label className="fld">
+        <div className="rvsl">Pull request</div>
+        <label className="rvsin">
+          <I n="pr" s={15} />
           <input
             // Focused when the sheet opens with no pull request yet.
             ref={(el) => {
@@ -168,34 +196,41 @@ export function ReviewDialog({
           />
         </label>
         {known.length > 0 && (
-          <div className="ins" role="radiogroup" aria-label="Pull requests ouvertes">
+          <div className="rvsg" role="radiogroup" aria-label="Pull requests ouvertes">
             {known.map((t) => {
               const on = number === String(t.pr!.number);
               return (
                 <button
                   key={t.id}
                   type="button"
-                  className="it fva"
+                  className={`rvsp press${on ? " on" : ""}`}
                   role="radio"
                   aria-checked={on}
-                  aria-pressed={on}
                   onClick={() => setPr(String(t.pr!.number))}
                 >
-                  <span className="prn mono">#{t.pr!.number}</span>
-                  <span className="tx">{t.title}</span>
-                  <span className="fvc">
-                    <I n="check" s={14} />
-                  </span>
+                  <span className="mono n">#{t.pr!.number}</span>
+                  <span className="t">{t.title}</span>
+                  <span className="d">{t.pr!.state === "draft" ? "Brouillon" : ""}</span>
+                  <i className="rd">{on && <I n="check" s={12} />}</i>
                 </button>
               );
             })}
           </div>
         )}
-        <div className="gl2">Relecteurs</div>
-        <div className="ins">
-          {REVIEW_SLOTS.map((slot, i) => (
-            <div key={slot.vendor} className={`it ro tmrow${reviewers[i] ? "" : " off"}`}>
-              <span className="tx">{slot.label}</span>
+        <div className="rvsl">Relecteurs</div>
+        <div className="rvsg">
+          {REVIEW_SLOTS.map((slot, i) =>
+            row(
+              slot.vendor,
+              <Masc
+                job="rev"
+                state={reviewers[i] ? "repos" : "file"}
+                phase={SHAPES[i % SHAPES.length]!}
+              />,
+              reviewers[i],
+              reviewers[i]
+                ? (agents.find((a) => a.id === reviewers[i]!.agentId)?.name ?? slot.label)
+                : slot.label,
               <ModelPill
                 label={`Relecteur ${slot.label}`}
                 agents={agents}
@@ -209,16 +244,19 @@ export function ReviewDialog({
                     return next;
                   })
                 }
-              />
-            </div>
-          ))}
+              />,
+            ),
+          )}
         </div>
         {picked.length > 1 && (
           <>
-            <div className="gl2">Arbitre</div>
-            <div className="ins">
-              <div className={`it ro tmrow${judge ? "" : " off"}`}>
-                <span className="tx">Désaccords</span>
+            <div className="rvsl">Arbitre</div>
+            <div className="rvsg">
+              {row(
+                "judge",
+                <Masc job="arb" state={judge ? "repos" : "file"} />,
+                judge,
+                "Tranche les désaccords",
                 <ModelPill
                   label="Arbitre"
                   agents={agents}
@@ -226,14 +264,17 @@ export function ReviewDialog({
                   value={judge}
                   none="Personne"
                   onChange={(m) => setJudgeChoice(m ?? null)}
-                />
-              </div>
+                />,
+              )}
             </div>
           </>
         )}
-        <div className="ins">
-          <div className="it ro">
-            <span className="tx">Accès supervisé</span>
+        <div className="rvsg">
+          <div className="rvsr">
+            <span className="tx">
+              <b>Accès supervisé</b>
+              <small>Chaque commande des relecteurs attend ton accord</small>
+            </span>
             <button
               type="button"
               className="tog"
@@ -254,8 +295,12 @@ export function ReviewDialog({
             {error}
           </p>
         )}
-        <div className="mga stk">
-          <button className="b2 ink press" disabled={!ready || busy}>
+        <div className="rvsf">
+          <span>
+            {picked.length} {picked.length > 1 ? "relecteurs" : "relecteur"}
+            {withJudge && " · 1 arbitre"}
+          </span>
+          <button className="rv2go press" disabled={!ready || busy}>
             {busy ? "Lancement…" : "Lancer la revue"}
           </button>
         </div>

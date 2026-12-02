@@ -126,6 +126,12 @@ describe("/revue", () => {
     const shot = async (name: string) => {
       if (shots) await page.screenshot({ path: path.join(shots, `${name}.png`) });
     };
+    // The review's card alone, whole, however long the thread.
+    const cardShot = async (name: string) => {
+      if (!shots) return;
+      await page.waitForTimeout(400);
+      await card.screenshot({ path: path.join(shots, `${name}-carte.png`) });
+    };
     await page.goto(url);
     await addProject(page, repo);
     const composer = page.getByRole("combobox", { name: "Message" });
@@ -167,19 +173,22 @@ describe("/revue", () => {
     await card.waitFor();
     await card.getByText("Donne enfin la bonne réponse").waitFor();
     await shot("r2-en-cours");
+    await cardShot("r2-en-cours");
 
     // Then they weigh each other's points, and the judge settles the one still disputed.
-    await card.getByText(/^Verdict · \d+ points?$/).waitFor({ timeout: 30_000 });
+    const head = card.locator(".vfhd");
+    await head.getByText("Verdict", { exact: true }).waitFor({ timeout: 30_000 });
+    await head.getByText(/^\d+ points? · /).waitFor();
     await card.getByText("1 tranché").waitFor();
     await card.getByText(/\d+ confirmés?/).waitFor();
-    const points = card.locator(".rvf");
-    const ruled = points.filter({ hasText: "Tranché : réel" });
+    const points = card.locator(".vff");
+    const ruled = points.filter({ hasText: "Tranché par" });
     expect(await ruled.getAttribute("aria-label")).toMatch(/^Mineur : /);
     // Lines 1 and 2 of the file changed are one point, seen by all three, worst first.
     const first = points.first();
     expect(await first.getAttribute("aria-label")).toMatch(/^Critique : /);
     expect(await first.locator(".m .mono").textContent()).toBe("src/answer.ts:1");
-    await first.getByText("Critique · vu par 3").waitFor();
+    await first.getByText("3 sur 3").waitFor();
     await first.click();
     await first.getByText(/Gravité discutée/).waitFor();
     await ruled.click();
@@ -188,23 +197,36 @@ describe("/revue", () => {
       .first()
       .waitFor();
     await shot("r4-synthese");
+    await cardShot("r4-synthese");
+
+    // A touch on a reviewer keeps only its points, until the chip lets them all back.
+    const rows = card.locator(".vfrb");
+    await rows.first().click();
+    expect(await rows.first().getAttribute("aria-pressed")).toBe("true");
+    await card.getByRole("button", { name: "Voir tous les points" }).click();
+    expect(await rows.first().getAttribute("aria-pressed")).toBe("false");
 
     // Each reviewer has its own thread, which leads back to the review.
-    await card.locator(".tmrb").first().click();
+    await card
+      .getByRole("button", { name: /^Ouvrir le fil de / })
+      .first()
+      .click();
     await page.waitForURL((u) => u.pathname.startsWith("/t/"));
     await page.getByRole("button", { name: /Relecteur de la « Revue de la PR #42 »/ }).click();
     await card.waitFor();
 
     await page.emulateMedia({ colorScheme: "dark" });
     await shot("r5-synthese-sombre");
+    await cardShot("r5-synthese-sombre");
     await page.emulateMedia({ colorScheme: "light" });
 
     await page.setViewportSize({ width: 390, height: 844 });
     await page.reload();
-    await card.getByText(/^Verdict · /).waitFor();
+    await card.locator(".vfhd").getByText("Verdict", { exact: true }).waitFor();
     const width = await page.evaluate(() => document.documentElement.scrollWidth);
     expect(width).toBeLessThanOrEqual(390);
     await shot("r6-mobile");
+    await cardShot("r6-mobile");
 
     expect(errors).toEqual([]);
     await page.close();

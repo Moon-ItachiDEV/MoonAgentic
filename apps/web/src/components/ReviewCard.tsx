@@ -138,7 +138,7 @@ export function fixMessage(review: PrReview, name: (i: number) => string): strin
 }
 
 /** What a reviewer's mascot shows: the three are told apart by their shape. */
-const SHAPES: FrostMoonPhase[] = ["star", "crescent", "planet"];
+export const SHAPES: FrostMoonPhase[] = ["star", "crescent", "planet"];
 
 /** The line's look and its mascot's eyes, from a reviewer's or the judge's real state. */
 const rowLook = (tone: string, found: boolean): { state: string; face: FrostMoonState } =>
@@ -153,16 +153,70 @@ const rowLook = (tone: string, found: boolean): { state: string; face: FrostMoon
           ? { state: "stop", face: "erreur" }
           : { state: "idle", face: "file" };
 
-function Point({
+/** The small four-square mark of a severity: red critical, amber major, blue minor. */
+const SQ: Record<ReviewSeverity, string> = { critical: "c", major: "w", minor: "i" };
+function Sev({ s, off }: { s: ReviewSeverity; off?: boolean }) {
+  return (
+    <span className={`vq ${off ? "z" : SQ[s]}`} aria-hidden>
+      <b />
+      <b />
+      <b />
+      <b />
+    </span>
+  );
+}
+
+/** How long ago, in a few characters: « à l'instant », « 12 s », « 4 min ». */
+export const ago = (ms: number) => {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  return s < 3 ? "à l'instant" : s < 60 ? `${s} s` : `${Math.floor(s / 60)} min`;
+};
+
+/** A reviewer's progress through the plan it gave, when it gave one. */
+export function planProgress(
+  thread: Thread | undefined,
+): { done: number; total: number; now?: string } | undefined {
+  const entries = thread?.plan?.entries;
+  if (!entries?.length) return undefined;
+  const now = entries.find((e) => e.status === "in_progress")?.content;
+  return {
+    done: entries.filter((e) => e.status === "completed").length,
+    total: entries.length,
+    ...(now ? { now } : {}),
+  };
+}
+
+/** What the reviewers said of a point in the confrontation, in a few words. */
+export function pointStanding(point: ReviewPoint, reviewers: number, judge?: string): string {
+  if (point.ruling)
+    return judge ? `Tranché par ${judge}` : `Tranché : ${point.ruling.real ? "réel" : "écarté"}`;
+  if (point.outcome === "withdrawn") return "Retiré par son auteur";
+  if (point.outcome === "rejected") return "Écarté";
+  const votes = (point.votes ?? []).filter((v) => !point.by.includes(v.by));
+  const against = votes.filter((v) => v.verdict === "disagree").length;
+  const pro = point.by.length + votes.filter((v) => v.verdict === "agree").length;
+  if (against) return `${pro} pour, ${against} contre`;
+  if (point.outcome) return `${pro} sur ${reviewers}`;
+  return `Vu par ${point.by.length}`;
+}
+
+function PointRow({
   point,
   name,
   open,
+  side,
+  live,
   onToggle,
+  onHover,
 }: {
   point: ReviewPoint;
   name: (i: number) => string;
   open: boolean;
+  /** What sits at the end of the line: its age while reading, then what was made of it. */
+  side: string;
+  live?: boolean;
   onToggle: () => void;
+  onHover: (by: number[] | null) => void;
 }) {
   const at = where(point);
   const notes = point.notes.filter((n) => n.detail || n.title !== point.title);
@@ -172,28 +226,32 @@ function Point({
   );
   const off = !stands(point);
   const said = notes.length > 0 || votes.length > 0 || !!point.ruling?.reason || point.divergent;
-  const seen = point.ruling
-    ? `Tranché : ${point.ruling.real ? "réel" : "écarté"}`
-    : off
-      ? "Retiré"
-      : `${SEVERITY[point.severity]} · vu par ${point.by.length}`;
+  const dis = side.includes("contre");
   return (
-    <button
-      type="button"
-      className={`rvf${open ? " on" : ""}${off ? " off" : ""}`}
-      aria-expanded={said ? open : undefined}
-      aria-label={`${SEVERITY[point.severity]} : ${point.title}, vu par ${point.by.map(name).join(", ")}`}
-      onClick={() => said && onToggle()}
-    >
-      <i className={`sv${!off && point.severity !== "minor" ? " b" : ""}`} />
-      <span className="tx">
+    <div className="vfi">
+      <button
+        type="button"
+        className={`vff${open ? " on" : ""}${off ? " off" : ""}${dis ? " dis" : ""}`}
+        aria-expanded={said ? open : undefined}
+        aria-label={`${SEVERITY[point.severity]} : ${point.title}, vu par ${point.by.map(name).join(", ")}`}
+        onClick={() => said && onToggle()}
+        onMouseEnter={() => onHover(point.by)}
+        onMouseLeave={() => onHover(null)}
+      >
+        <Sev s={point.severity} off={off} />
         <span className="t">{point.title}</span>
         <span className="m">
-          {at && <span className="mono">{at}</span>}
-          <span>{seen}</span>
+          <span>{point.by.map(name).join(", ")}</span>
+          {at && (
+            <>
+              <i>·</i>
+              <span className="mono">{at}</span>
+            </>
+          )}
         </span>
+        <span className="vfa">{live ? <span className="shimmer">{side}</span> : side}</span>
         {open && (
-          <span className="w">
+          <span className="vfw">
             {point.divergent && (
               <span className="wl">
                 Gravité discutée :{" "}
@@ -225,14 +283,63 @@ function Point({
             )}
           </span>
         )}
-      </span>
-    </button>
+      </button>
+    </div>
   );
 }
 
+/** Critical and major findings, as the two counts at the end of a line or in the header. */
+function Counts({ list }: { list: { severity: ReviewSeverity }[] | undefined }) {
+  if (!list) return <span className="vfks" aria-hidden />;
+  const c = list.filter((f) => f.severity === "critical").length;
+  const m = list.filter((f) => f.severity === "major").length;
+  return (
+    <span className="vfks">
+      <span className={`vfk${c ? "" : " z"}`} aria-label={plural(c, "critique", "critiques")}>
+        <Sev s="critical" off={!c} />
+        {c}
+      </span>
+      <span className={`vfk${m ? "" : " z"}`} aria-label={plural(m, "majeur", "majeurs")}>
+        <Sev s="major" off={!m} />
+        {m}
+      </span>
+    </span>
+  );
+}
+
+/** The header's totals, from the points found so far. */
+function Totals({ points }: { points: ReviewPoint[] }) {
+  const c = points.filter((p) => p.severity === "critical").length;
+  const m = points.filter((p) => p.severity === "major").length;
+  return (
+    <span className="vftot">
+      <span className={`c${c ? "" : " z"}`}>
+        <i />
+        {plural(c, "critique", "critiques")}
+      </span>
+      <span className={`w${m ? "" : " z"}`}>
+        <i />
+        {plural(m, "majeur", "majeurs")}
+      </span>
+    </span>
+  );
+}
+
+const TITLE: Record<PrReview["phase"], string> = {
+  preparing: "Vérification",
+  reviewing: "Vérification",
+  debating: "Confrontation",
+  judging: "Arbitrage",
+  done: "Verdict",
+  failed: "Revue en échec",
+  stopped: "Revue arrêtée",
+};
+
 /**
- * « /revue » on its own thread, as the mockup draws it: where the review is, each reviewer
- * with its mascot and its real state, then what they found, as soon as one of them is done.
+ * « /revue » on its own thread, as a verification panel: each reviewer by its model with its
+ * real progress (the plan it keeps), what it found once done, and the points as they come;
+ * then the confrontation and the verdict in the same card. Touch a reviewer to see only its
+ * points.
  */
 export function ReviewCard({
   thread,
@@ -251,17 +358,17 @@ export function ReviewCard({
   const [sent, setSent] = useState(false);
   const [openPoint, setOpenPoint] = useState<number | null>(null);
   const [showOff, setShowOff] = useState(false);
+  const [only, setOnly] = useState<number | null>(null);
+  const [hover, setHover] = useState<number[] | null>(null);
   const modelName = (r: { agentId: string; model?: string | undefined }) => {
     const agent = agents.find((a) => a.id === r.agentId);
     return modelNameOf(agent?.models, r.model) ?? "Modèle par défaut";
   };
   const agentName = (id: string) => agents.find((a) => a.id === id)?.name ?? id;
-  // A reviewer goes by its agent's name, or by its model when two share an agent.
+  // A reviewer goes by the model that reads: that is what the user picked.
   const name = (i: number) => {
     const r = review.reviewers[i];
-    if (!r) return "";
-    const shared = review.reviewers.filter((x) => x.agentId === r.agentId).length > 1;
-    return shared ? modelName(r) : agentName(r.agentId);
+    return r ? modelName(r) : "";
   };
   const atWork = reviewAtWork(review);
   // The present moves on, once a second, only while the review runs.
@@ -278,6 +385,7 @@ export function ReviewCard({
   const judge = review.judge;
   const judgeThread = judge?.threadId ? threads.find((t) => t.id === judge.threadId) : undefined;
   const anyDone = review.reviewers.some((r) => r.status === "done");
+  const reading = review.phase === "preparing" || review.phase === "reviewing";
   // The thread whose branch is this pull request, to have the points fixed there.
   const owner = threads.find(
     (t) =>
@@ -291,150 +399,201 @@ export function ReviewCard({
     setError(null);
     work.catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)));
   };
-  // The four steps of a review, and the one it is at.
-  const step = {
-    preparing: 0,
-    reviewing: 0,
-    debating: 1,
-    judging: 2,
-    done: 4,
-    failed: -1,
-    stopped: -1,
-  }[review.phase];
-  const steps = ["Lecture", "Confrontation", "Arbitrage", "Verdict"];
   const confirmed = standing.filter((p) => p.outcome === "confirmed" && !p.ruling).length;
   const ruled = points.filter((p) => p.ruling).length;
   const debated = review.phase !== "debating" && points.some((p) => p.outcome);
   const fixable = !atWork && standing.length > 0 && !!owner;
   // Failed before any reviewer started: the pull request could not be read, say.
   const restartable = review.phase === "failed" && !thread.workspace;
+  const own = (r: PrReviewer) =>
+    r.threadId ? threads.find((t) => t.id === r.threadId) : undefined;
+  const plans = review.reviewers.map((r) => planProgress(own(r)));
+  const doneCount = review.reviewers.filter((r) => r.status === "done").length;
+  // When each point came: the first of its finders done.
+  const came = (p: ReviewPoint) =>
+    Math.min(...p.by.map((i) => review.reviewers[i]?.doneAt ?? review.startedAt));
+  const elapsed = clock((review.endedAt ?? now) - review.startedAt);
+  const withPlan = plans.filter((p): p is NonNullable<typeof p> => !!p);
+  const sub = reading
+    ? withPlan.length === review.reviewers.length && withPlan.length
+      ? `${withPlan.reduce((a, p) => a + p.done, 0)} sur ${withPlan.reduce((a, p) => a + p.total, 0)} étapes`
+      : `${doneCount} sur ${review.reviewers.length} ${review.reviewers.length > 1 ? "relecteurs" : "relecteur"}`
+    : review.phase === "debating"
+      ? `${review.reviewers.filter((r) => r.debate && r.debate !== "running").length} sur ${review.reviewers.filter((r) => r.debate).length} avis`
+      : review.phase === "done" && anyDone
+        ? plural(standing.length, "point", "points")
+        : "";
+  const judgeName = judge ? modelName(judge) : undefined;
+  // The points listed: the latest while reading, the ones weighed after; a reviewer's alone
+  // when one is picked.
+  const mine = (p: ReviewPoint) => only === null || p.by.includes(only);
+  const listed = reading
+    ? [...points]
+        .sort((a, b) => came(b) - came(a))
+        .filter(mine)
+        .slice(0, only === null ? 4 : undefined)
+    : (review.phase === "done" ? standing : points).filter(mine);
+  const lit = (i: number) => hover?.includes(i);
 
   return (
-    <section className="tmc" aria-label={`Revue de la PR #${review.number}`}>
-      <div className="tmh">
-        <span className="ppill">
-          {atWork ? <Glyph /> : review.phase === "done" ? <I n="check" s={13} /> : null}
-          {review.phase === "done" && anyDone
-            ? `Verdict · ${standing.length} ${standing.length > 1 ? "points" : "point"}`
-            : reviewHeadline(review)}
-        </span>
-        {review.title && <span className="tmo">{review.title}</span>}
-        <span className="tmt" role="timer">
-          {clock((review.endedAt ?? now) - review.startedAt)}
-        </span>
-      </div>
-      {step >= 0 && (
-        <div className="rvph" aria-hidden>
-          {steps.map((label, i) => (
-            <span key={label} className={i < step ? "ok" : i === step ? "run" : ""}>
-              {label}
-            </span>
-          ))}
+    <div className="vfwrap">
+      <section
+        className={`vfc${only !== null ? " vfx" : ""}`}
+        aria-label={`Revue de la PR #${review.number}`}
+      >
+        <div className="vfhd">
+          <span className={`vfic${review.phase === "done" ? " ok" : ""}`}>
+            {atWork ? <Glyph /> : review.phase === "done" ? <I n="check" s={15} /> : null}
+          </span>
+          <b>{TITLE[review.phase]}</b>
+          <span className="vfsub" role="timer">
+            {review.phase === "preparing" ? (
+              <span className="shimmer">Récupération de la PR</span>
+            ) : (
+              [sub, elapsed].filter(Boolean).join(" · ")
+            )}
+          </span>
+          <Totals points={review.phase === "done" ? standing : points} />
+          <span className="vfpr">
+            <span className="mono">#{review.number}</span>
+            {review.title && <span className="t">{review.title}</span>}
+          </span>
         </div>
-      )}
-      {review.error && <p className="pcw t-err">{review.error}</p>}
+        {review.error && <p className="pcw t-err vfer">{review.error}</p>}
 
-      <div className="tml">
-        {review.reviewers.map((r, i) => {
-          const own = r.threadId ? threads.find((t) => t.id === r.threadId) : undefined;
-          const state = reviewerState(r, own, review);
-          const look = rowLook(state.tone, !!r.findings?.length);
-          const failed = (r.status === "failed" || r.status === "stopped") && !!own;
-          return (
-            <div key={i} className={`tmr ${look.state}`}>
-              <button
-                type="button"
-                className="tmrb"
-                disabled={!own}
-                aria-label={`${agentName(r.agentId)}, ${modelName(r)} : ${state.text}`}
-                onClick={() => own && onOpenThread(own.id)}
-              >
-                <span className="tmb mb">
-                  <Masc job="rev" state={look.face} phase={SHAPES[i % SHAPES.length]!} />
-                  <i />
-                </span>
-                <span className="tx">
-                  <span className="nm">
-                    {agentName(r.agentId)}
-                    <small>{modelName(r)}</small>
-                  </span>
-                  <small className={`ds${state.tone === "err" ? " mer" : ""}`}>
-                    {state.tone === "work" ? (
-                      <span className="shimmer">{state.text}</span>
-                    ) : (
-                      state.text
-                    )}
-                    {r.error && ` · ${r.error}`}
-                  </small>
-                </span>
-              </button>
-              {failed && (
-                <button
-                  type="button"
-                  className="mini press"
-                  aria-label={`Relancer ${agentName(r.agentId)}`}
-                  onClick={() =>
-                    act(
-                      connection.request({
-                        type: "review.retry",
-                        requestId: newId(),
-                        threadId: thread.id,
-                        index: i,
-                      }),
-                    )
-                  }
-                >
-                  Relancer
-                </button>
-              )}
-            </div>
-          );
-        })}
-        {judge &&
-          (() => {
-            const state = judgeState(judge, review, judgeThread);
-            const look = rowLook(state.tone, false);
+        <div className="vfrs">
+          {review.reviewers.map((r, i) => {
+            const t = own(r);
+            const state = reviewerState(r, t, review);
+            const look = rowLook(state.tone, !!r.findings?.some((f) => f.severity !== "minor"));
+            const plan = plans[i];
+            const failed = (r.status === "failed" || r.status === "stopped") && !!t;
+            const running = state.tone === "work";
+            // What it does now: the step of its plan under way, else its state.
+            const doing =
+              reading && r.status === "running" && plan?.now
+                ? plan.now
+                : r.debate === "running" && state.tone === "work"
+                  ? `Donne son avis sur ${plural(points.length, "point", "points")}`
+                  : r.debate === "done"
+                    ? plural(r.verdicts?.length ?? 0, "avis donné", "avis donnés")
+                    : state.text;
+            const full = r.status === "done" && !(r.debate === "running");
+            const width = full ? 1 : plan ? plan.done / plan.total : 0;
             return (
-              <div className={`tmr ${look.state}`}>
+              <div
+                key={i}
+                className={`vfr ${look.state}${only === i ? " on" : ""}${lit(i) ? " hv" : ""}`}
+              >
                 <button
                   type="button"
-                  className="tmrb"
-                  disabled={!judgeThread}
-                  aria-label={`Arbitre, ${modelName(judge)} : ${state.text}`}
-                  onClick={() => judgeThread && onOpenThread(judgeThread.id)}
+                  className="vfrb"
+                  aria-pressed={only === i}
+                  aria-label={`${modelName(r)} (${agentName(r.agentId)}) : ${doing}. Voir seulement ses points`}
+                  onClick={() => setOnly(only === i ? null : i)}
                 >
-                  <span className="tmb mb">
-                    <Masc job="arb" state={look.face} />
-                    <i />
+                  <span className="vfm">
+                    <Masc job="rev" state={look.face} phase={SHAPES[i % SHAPES.length]!} />
                   </span>
                   <span className="tx">
                     <span className="nm">
-                      Arbitre
-                      <small>{modelName(judge)}</small>
+                      {modelName(r)}
+                      <small>{agentName(r.agentId)}</small>
                     </span>
-                    <small className={`ds${state.tone === "err" ? " mer" : ""}`}>
-                      {state.tone === "work" ? (
-                        <span className="shimmer">{state.text}</span>
-                      ) : (
-                        state.text
-                      )}
-                      {judge.error && ` · ${judge.error}`}
-                    </small>
+                    <span className={`ds${state.tone === "err" ? " mer" : ""}`}>
+                      {running ? <span className="shimmer">{doing}</span> : doing}
+                      {r.error && ` · ${r.error}`}
+                    </span>
                   </span>
+                  <span className={`vfb${running && !plan && !full ? " ind" : ""}`} aria-hidden>
+                    <i style={{ width: `${width * 100}%` }} />
+                  </span>
+                  <span className="vfn">
+                    {plan ? `${full ? plan.total : plan.done}/${plan.total}` : ""}
+                  </span>
+                  <Counts list={r.findings} />
                 </button>
+                {failed ? (
+                  <button
+                    type="button"
+                    className="vfbtn sm press"
+                    aria-label={`Relancer ${modelName(r)}`}
+                    onClick={() =>
+                      act(
+                        connection.request({
+                          type: "review.retry",
+                          requestId: newId(),
+                          threadId: thread.id,
+                          index: i,
+                        }),
+                      )
+                    }
+                  >
+                    Relancer
+                  </button>
+                ) : (
+                  t && (
+                    <button
+                      type="button"
+                      className="vfo press"
+                      aria-label={`Ouvrir le fil de ${modelName(r)}`}
+                      title="Ouvrir son fil"
+                      onClick={() => onOpenThread(t.id)}
+                    >
+                      <I n="ext" s={14} />
+                    </button>
+                  )
+                )}
               </div>
             );
-          })()}
-      </div>
-
-      {anyDone && points.length === 0 && (
-        <div className="rvc">
-          <span>Aucun problème relevé</span>
+          })}
+          {judge &&
+            !reading &&
+            (() => {
+              const state = judgeState(judge, review, judgeThread);
+              const look = rowLook(state.tone, false);
+              const running = state.tone === "work";
+              const full = judge.status === "done";
+              return (
+                <div className={`vfr ${look.state}`}>
+                  <span className="vfrb">
+                    <span className="vfm">
+                      <Masc job="arb" state={look.face} />
+                    </span>
+                    <span className="tx">
+                      <span className="nm">
+                        {modelName(judge)}
+                        <small>Arbitre</small>
+                      </span>
+                      <span className={`ds${state.tone === "err" ? " mer" : ""}`}>
+                        {running ? <span className="shimmer">{state.text}</span> : state.text}
+                        {judge.error && ` · ${judge.error}`}
+                      </span>
+                    </span>
+                    <span className={`vfb${running ? " ind" : ""}`} aria-hidden>
+                      <i style={{ width: full ? "100%" : "0%" }} />
+                    </span>
+                    <span className="vfn" />
+                    <span className="vfks" aria-hidden />
+                  </span>
+                  {judgeThread && (
+                    <button
+                      type="button"
+                      className="vfo press"
+                      aria-label={`Ouvrir le fil de l'arbitre`}
+                      title="Ouvrir son fil"
+                      onClick={() => onOpenThread(judgeThread.id)}
+                    >
+                      <I n="ext" s={14} />
+                    </button>
+                  )}
+                </div>
+              );
+            })()}
         </div>
-      )}
-      {anyDone && points.length > 0 && (
-        <>
-          <div className="rvc">
+
+        {review.phase === "done" && anyDone && points.length > 0 && (
+          <div className="rv2s">
             {debated ? (
               <>
                 <span>
@@ -460,88 +619,106 @@ export function ReviewCard({
               </>
             )}
           </div>
-          <div className="rvl">
-            {standing.map((p) => {
-              const index = points.indexOf(p);
-              return (
-                <Point
-                  key={index}
-                  point={p}
-                  name={name}
-                  open={openPoint === index}
-                  onToggle={() => setOpenPoint(openPoint === index ? null : index)}
-                />
-              );
-            })}
-            {gone.length > 0 && (
-              <button
-                type="button"
-                className="rvw"
-                aria-expanded={showOff}
-                onClick={() => setShowOff(!showOff)}
-              >
-                <I n={showOff ? "down" : "right"} s={14} />
-                {gone.length} {gone.length > 1 ? "retirés" : "retiré"}
-              </button>
-            )}
-            {showOff &&
-              gone.map((p) => {
+        )}
+
+        {(anyDone || reading) && (
+          <div className="vfls">
+            <div className="vflb">
+              <span className="lb">
+                {reading
+                  ? "Derniers points"
+                  : review.phase === "done"
+                    ? "Points retenus"
+                    : "Points en débat"}
+              </span>
+              {only !== null && (
+                <button
+                  type="button"
+                  className="vfchip press"
+                  aria-label="Voir tous les points"
+                  onClick={() => setOnly(null)}
+                >
+                  {name(only)}
+                  <I n="x" s={11} />
+                </button>
+              )}
+            </div>
+            <div className="vfl">
+              {listed.length === 0 && (
+                <div className="vfe">
+                  {anyDone && only === null
+                    ? "Aucun problème relevé"
+                    : review.reviewers[only ?? -1]?.status === "done"
+                      ? "Rien relevé"
+                      : "Rien pour l'instant"}
+                </div>
+              )}
+              {listed.map((p) => {
                 const index = points.indexOf(p);
+                const live = review.phase === "debating" && !p.outcome && !p.votes?.length;
                 return (
-                  <Point
+                  <PointRow
                     key={index}
                     point={p}
                     name={name}
                     open={openPoint === index}
+                    side={
+                      reading
+                        ? ago(now - came(p))
+                        : live
+                          ? "Avis en cours"
+                          : pointStanding(p, doneCount, judgeName)
+                    }
+                    live={live}
                     onToggle={() => setOpenPoint(openPoint === index ? null : index)}
+                    onHover={setHover}
                   />
                 );
               })}
+              {review.phase === "done" && gone.length > 0 && only === null && (
+                <button
+                  type="button"
+                  className="rv2w"
+                  aria-expanded={showOff}
+                  onClick={() => setShowOff(!showOff)}
+                >
+                  <I n={showOff ? "down" : "right"} s={13} />
+                  {gone.length} {gone.length > 1 ? "retirés" : "retiré"}
+                </button>
+              )}
+              {review.phase === "done" &&
+                showOff &&
+                only === null &&
+                gone.map((p) => {
+                  const index = points.indexOf(p);
+                  return (
+                    <PointRow
+                      key={index}
+                      point={p}
+                      name={name}
+                      open={openPoint === index}
+                      side={pointStanding(p, doneCount, judgeName)}
+                      onToggle={() => setOpenPoint(openPoint === index ? null : index)}
+                      onHover={setHover}
+                    />
+                  );
+                })}
+            </div>
           </div>
-        </>
-      )}
+        )}
 
-      {error && <p className="pcw t-err">{error}</p>}
-      {atWork ? (
-        <div className="pra">
-          <button
-            type="button"
-            className="b2 soft press"
-            onClick={() => connection.send({ type: "review.stop", threadId: thread.id })}
-          >
-            Arrêter la revue
-          </button>
-        </div>
-      ) : restartable ? (
-        <div className="pra">
-          <button
-            type="button"
-            className="b2 ink press"
-            onClick={() =>
-              act(
-                connection.request({
-                  type: "review.restart",
-                  requestId: newId(),
-                  threadId: thread.id,
-                }),
-              )
-            }
-          >
-            Relancer la revue
-          </button>
-        </div>
-      ) : (
-        (review.url || fixable) && (
-          <div className={`rva${review.url && fixable ? "" : " one"}`}>
+        {error && <p className="pcw t-err vfer">{error}</p>}
+        {!atWork && !restartable && (review.url || fixable) && (
+          <div className="rv2a">
             {review.url && (
-              <a className="b2 soft press" href={review.url} target="_blank" rel="noreferrer">
+              <a className="vfbtn press" href={review.url} target="_blank" rel="noreferrer">
                 Voir la PR
               </a>
             )}
             {fixable && owner && (
               <button
                 type="button"
-                className="b2 ink press"
+                className="rv2go press"
                 disabled={sent}
                 aria-label={`Faire corriger dans « ${owner.title} »`}
                 onClick={() =>
@@ -562,7 +739,7 @@ export function ReviewCard({
               >
                 {sent ? (
                   <>
-                    <I n="check" s={16} />
+                    <I n="check" s={14} />
                     Envoyé
                   </>
                 ) : (
@@ -571,8 +748,40 @@ export function ReviewCard({
               </button>
             )}
           </div>
+        )}
+      </section>
+      {atWork ? (
+        <div className="vfact">
+          <button
+            type="button"
+            className="vfbtn press"
+            onClick={() => connection.send({ type: "review.stop", threadId: thread.id })}
+          >
+            <I n="stop" s={14} />
+            Arrêter la revue
+          </button>
+        </div>
+      ) : (
+        restartable && (
+          <div className="vfact">
+            <button
+              type="button"
+              className="rv2go press"
+              onClick={() =>
+                act(
+                  connection.request({
+                    type: "review.restart",
+                    requestId: newId(),
+                    threadId: thread.id,
+                  }),
+                )
+              }
+            >
+              Relancer la revue
+            </button>
+          </div>
         )
       )}
-    </section>
+    </div>
   );
 }
