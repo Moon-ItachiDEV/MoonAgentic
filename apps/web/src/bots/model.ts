@@ -50,6 +50,25 @@ export function botList(bots: readonly Bot[], threads: readonly Thread[], query 
   };
 }
 
+/**
+ * How many visible bots have unread messages: hidden bots stay out of the list and out of this
+ * count, and a bot whose conversation is read, archived or missing counts for nothing.
+ */
+export function unreadBotsCount(bots: readonly Bot[], threads: readonly Thread[]): number {
+  const byId = new Map(threads.map((t) => [t.id, t]));
+  let count = 0;
+  for (const bot of bots) {
+    if (bot.hidden) continue;
+    const thread = byId.get(bot.threadId);
+    if (thread?.unread && !thread.archived) count += 1;
+  }
+  return count;
+}
+
+/** Accessible label for the unread bots badge in the sidebar. */
+export const unreadBotsLabel = (count: number): string =>
+  count === 1 ? "1 message non lu" : `${count} messages non lus`;
+
 /** Midnight of the day `back` days before the one of `at`. */
 const dayStart = (at: number, back = 0): number => {
   const d = new Date(at);

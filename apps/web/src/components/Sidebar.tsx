@@ -11,6 +11,7 @@ import { I } from "../v2/I.tsx";
 import { usePullToSearch } from "../v2/pull-search.ts";
 import { useThreadRowMenu } from "../v2/ThreadRowMenu.tsx";
 import { BotsNavIcon } from "../bots/icons.tsx";
+import { unreadBotsLabel } from "../bots/model.ts";
 import { Wordmark } from "./MoonMark.tsx";
 import { ProjectIcon } from "./ProjectIcon.tsx";
 import { fuzzyMatch, type QuickAction } from "../quick-actions.ts";
@@ -21,6 +22,8 @@ const MAX_FOUND = 12;
 export function Sidebar(props: {
   /** All but the messages: the menu shows none, and is not drawn again for them. */
   state: Omit<State, "items" | "held" | "reviews">;
+  /** Visible bots with unread messages. */
+  unreadBots: number;
   activeThreadId: string | undefined;
   /** The project whose page is shown. */
   activeProjectId: string | undefined;
@@ -64,7 +67,6 @@ export function Sidebar(props: {
   const { bind, menu: rowMenu } = useThreadRowMenu(state.threads, props);
 
   const prs = prBoard(state.threads);
-  const shownBots = state.bots.filter((b) => !b.hidden).length;
   const live = state.threads.filter((t) => !t.archived);
   const members = membersOf(live);
   // A review counts once, its reviewers behind it.
@@ -195,7 +197,7 @@ export function Sidebar(props: {
               <I n="plus" s={18} />
             </button>
           </div>
-          {/* The bots made in MoonAgentic, Hermes first: those not hidden are counted. */}
+          {/* The bots made in MoonAgentic: visible ones with unread messages are counted. */}
           <button
             className={`ni press${props.page === "bots" ? " on" : ""}`}
             aria-current={props.page === "bots" ? "page" : undefined}
@@ -204,7 +206,11 @@ export function Sidebar(props: {
             <BotsNavIcon />
             <span>Bots</span>
             <span className="sp" />
-            {shownBots > 0 && <span className="cnt">{shownBots}</span>}
+            {props.unreadBots > 0 && (
+              <span className="cnt w" role="img" aria-label={unreadBotsLabel(props.unreadBots)}>
+                {props.unreadBots}
+              </span>
+            )}
           </button>
           <button
             className={`ni press${props.page === "artifacts" ? " on" : ""}`}

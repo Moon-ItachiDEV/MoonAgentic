@@ -12,6 +12,8 @@ import {
   routinesLine,
   rowTime,
   uniqueName,
+  unreadBotsCount,
+  unreadBotsLabel,
 } from "./model.ts";
 
 const bot = (over: Partial<Bot> & { id: string }): Bot => ({
@@ -93,6 +95,33 @@ describe("the bots' list", () => {
     const fresh = bot({ id: "fresh", createdAt: 25 });
     const list = botList([zephyr, fresh, atlas], threads);
     expect(list.free.map((r) => r.bot.id)).toEqual(["fresh", "zephyr"]);
+  });
+
+  it("counts only visible bots with unread, non-archived conversations", () => {
+    expect(unreadBotsCount(bots, threads)).toBe(0);
+    const withUnread = [
+      thread("t-hermes", 50, { unread: true }),
+      thread("t-zephyr", 10, { unread: true }),
+      thread("t-atlas", 30, { unread: true, archived: true }),
+      thread("t-echo", 20, { unread: false }),
+      thread("t-ombre", 40, { unread: true }),
+    ];
+    // Hermes (pinned) and Zéphyr (free) count; Atlas (archived), Écho (read) and Ombre (hidden) do not.
+    expect(unreadBotsCount(bots, withUnread)).toBe(2);
+    // Unhiding Ombre brings its unread conversation into the badge count.
+    const unhidden = bots.map(({ hidden, ...rest }) =>
+      rest.id === "ombre" ? rest : { ...rest, ...(hidden ? { hidden } : {}) },
+    );
+    expect(unreadBotsCount(unhidden, withUnread)).toBe(3);
+    // Once every visible bot is read, the count drops to 0.
+    expect(
+      unreadBotsCount(
+        bots,
+        withUnread.map((t) => ({ ...t, unread: false })),
+      ),
+    ).toBe(0);
+    expect(unreadBotsLabel(1)).toBe("1 message non lu");
+    expect(unreadBotsLabel(2)).toBe("2 messages non lus");
   });
 });
 

@@ -81,9 +81,10 @@ function ChatBody(props: {
 
   // Shown: the server sends its timeline, and its answers are read.
   useEffect(() => {
+    if (!current) return;
     connection.send({ type: "thread.open", threadId: thread.id });
     return () => void connection.send({ type: "thread.leave", threadId: thread.id });
-  }, [thread.id]);
+  }, [thread.id, current]);
 
   /* ---------- Scroll: at the end, unless the user went up ---------- */
   const scroller = useRef<HTMLDivElement>(null);

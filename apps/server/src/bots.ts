@@ -1166,7 +1166,9 @@ export class Bots {
       return out;
     });
     if (name !== bot.name) this.host.rename(bot.threadId, name);
-    if (input.unread !== undefined) this.host.setUnread(bot.threadId, input.unread);
+    if (input.unread !== undefined && this.host.thread(bot.threadId)) {
+      this.host.setUnread(bot.threadId, input.unread);
+    }
     if (input.permission) {
       this.host.setPermission(bot.threadId, input.permission === "full" ? "full" : "supervised");
     }
