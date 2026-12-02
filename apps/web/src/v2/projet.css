@@ -269,10 +269,17 @@ a.prl:active {
   opacity: 0;
   pointer-events: none;
 }
-.scr.sp[data-s="project"] .main > .view,
+/* Each side keeps its conversation in a centred column, as wide as a thread's own page: the
+   coordinator's from the window's edge to the panel (which starts 6 px past the middle), the
+   thread's inside the panel. The composer a little wider than the text, as on a full page. */
+.scr.sp[data-s="project"] .main > .view {
+  padding-left: max(24px, calc((50% + 6px - 760px) / 2));
+  padding-right: calc(50% - 6px + max(24px, calc((50% + 6px - 760px) / 2)));
+  transition: padding 420ms var(--spring);
+}
 .scr.sp[data-s="project"] .main > .bottom {
-  padding-right: calc(50% + 6px);
-  padding-left: max(24px, calc((50% - 720px) / 2));
+  padding-left: max(24px, calc((50% + 6px - 776px) / 2));
+  padding-right: calc(50% - 6px + max(24px, calc((50% + 6px - 776px) / 2)));
   transition: padding 420ms var(--spring);
 }
 /* Its composer on the same line as the thread's beside it: the panel's margin, then its own. */
@@ -326,7 +333,7 @@ a.prl:active {
   min-height: 0;
   overflow-y: auto;
   scrollbar-width: none;
-  padding: 8px 18px 16px;
+  padding: 8px max(18px, calc(50% - 380px)) 16px;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -394,14 +401,14 @@ a.prl:active {
   inset: auto;
   flex: 1;
   min-height: 0;
-  padding: 14px 20px 16px;
+  padding: 14px max(20px, calc(50% - 380px)) 16px;
 }
 .rpan .pin > .view .end {
   height: 8px;
 }
 .rpan .pbt {
   flex: none;
-  padding: 0 12px 12px;
+  padding: 0 max(12px, calc(50% - 388px)) 12px;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -482,14 +489,6 @@ a.prl:active {
   padding: 0 4px;
   font-size: 15px;
   font-weight: 500;
-}
-.scr.sp[data-s="project"] .main > .bottom .sugm {
-  right: calc(50% + 6px);
-  left: max(24px, calc((50% - 720px) / 2));
-}
-.scr.sp.pclosed[data-s="project"] .main > .bottom .sugm {
-  right: max(24px, calc((100% - 760px) / 2));
-  left: max(24px, calc((100% - 760px) / 2));
 }
 
 /* Onglets : la pastille glisse d'un onglet à l'autre */
