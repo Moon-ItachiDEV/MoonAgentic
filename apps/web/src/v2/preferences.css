@@ -154,3 +154,39 @@
   max-width: none;
   justify-content: space-between;
 }
+
+/*
+ * iPad et ordinateur : des contrôles fins, comme la capture de référence. Un interrupteur
+ * étroit, sombre une fois allumé, et des menus en pastille plus bas. Le téléphone garde
+ * les siens, à la taille du doigt.
+ */
+.scr.roomy .pf .tog {
+  width: 34px;
+  height: 20px;
+  border-radius: 10px;
+}
+.scr.roomy .pf .tog::after {
+  width: 16px;
+  height: 16px;
+  border-radius: 8px;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.16);
+}
+.scr.roomy .pf .tog[aria-checked="true"] {
+  background: var(--fg);
+}
+.scr.roomy .pf .tog[aria-checked="true"]::after {
+  background: var(--group);
+  transform: translateX(14px);
+}
+.scr.roomy .pf .pfsel {
+  height: 30px;
+  gap: 6px;
+  padding: 0 8px 0 10px;
+  border-radius: 8px;
+  font-weight: 450;
+  box-shadow: 0 0 0 0.5px var(--cring-f);
+}
+.scr.roomy .pf .pfsel svg {
+  width: 12px;
+  height: 12px;
+}
