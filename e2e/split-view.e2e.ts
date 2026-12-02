@@ -154,9 +154,13 @@ describe("a project's page split between its coordinator and a thread", () => {
         .getByRole("button", { name: "Autoriser pour ce fil" })
         .filter({ visible: true });
       const done = pane.getByText("C'est fait").first();
-      for (const end = Date.now() + 20_000; !(await done.isVisible()); ) {
+      for (const end = Date.now() + 20_000; !(await done.isVisible());) {
         if (Date.now() > end) throw new Error("Le fil n'a pas fini en 20 s.");
-        if (await allow.count()) await allow.first().click({ timeout: 2_000 }).catch(() => {});
+        if (await allow.count())
+          await allow
+            .first()
+            .click({ timeout: 2_000 })
+            .catch(() => {});
         await page.waitForTimeout(150);
       }
       const hide = page

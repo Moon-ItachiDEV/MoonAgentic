@@ -90,6 +90,20 @@ const GROUPS: {
   ],
 ];
 const SECTIONS = GROUPS.flat();
+/**
+ * The sentence under each section's title, in plain words: what the page is for. A page drawn
+ * with `PrefPage` gives its own.
+ */
+const INTRO: Partial<Record<SettingsSection, string>> = {
+  general: "Comment MoonAgentic démarre ton travail, et ce qu'il fait de ton ordinateur.",
+  appearance: "Clair, sombre, ou comme ton appareil.",
+  mascots: "Les petites lunes qui donnent un visage à tes agents.",
+  agents: "Les assistants de code que MoonAgentic sait faire travailler sur ton ordinateur.",
+  mcp: "Les comptes et les outils que tes agents peuvent utiliser pour toi.",
+  skills: "Des savoir-faire en plus que tes agents peuvent apprendre.",
+  remote: "Ouvre MoonAgentic depuis ton téléphone ou un autre ordinateur, où que tu sois.",
+  hermes: "Hermes répond pour toi sur Discord et te prévient quand quelque chose bouge.",
+};
 const THEMES: Record<Theme, string> = { system: "Système", light: "Clair", dark: "Sombre" };
 
 /** One line of a group: what it sets, a word on its state when it has one, then its control. */
@@ -416,11 +430,20 @@ function DiagnosticsGroup() {
 
   return (
     <>
-      <div className="gl2">Diagnostic</div>
+      <div className="gl2">
+        Diagnostic
+        <small>Quand quelque chose cloche, ce rapport aide à comprendre pourquoi.</small>
+      </div>
       <div className="ins">
         <Row
           title="Rapport de diagnostic"
-          text={error ? <span className="erx">{error}</span> : undefined}
+          text={
+            error ? (
+              <span className="erx">{error}</span>
+            ) : (
+              "Tes clés et tes mots de passe en sont retirés"
+            )
+          }
         >
           <button className="mini press" disabled={busy !== null} onClick={() => void run("copy")}>
             {busy === "copy" ? "Préparation…" : done === "copy" ? "Copié" : "Copier"}
@@ -470,6 +493,10 @@ function AgentsPage({ agents }: { agents: AgentInfo[] }) {
   const agent = agents.find((a) => a.id === opened);
   return (
     <>
+      <div className="gl2">
+        Sur cet ordinateur
+        <small>Touche un agent pour voir s'il est prêt, ou pour le régler.</small>
+      </div>
       <div className="ins">
         {agents.map((a) => (
           <button key={a.id} className="it" onClick={() => setOpened(a.id)}>
@@ -477,7 +504,7 @@ function AgentsPage({ agents }: { agents: AgentInfo[] }) {
               {a.name}
               <small>
                 {!a.available
-                  ? (a.hint ?? "Pas trouvé sur cette machine")
+                  ? (a.hint ?? "Pas trouvé sur cet ordinateur")
                   : (a.check?.version ?? a.command ?? "")}
               </small>
             </span>
@@ -512,7 +539,10 @@ function McpPage(props: PageProps & GithubProps) {
   const { status, checking } = props.github;
   return (
     <>
-      <div className="gl2">Comptes</div>
+      <div className="gl2">
+        Comptes
+        <small>Avec GitHub, tes agents ouvrent des pull requests à ton nom.</small>
+      </div>
       <div className="ins">
         <button className="it" onClick={props.onOpenGithub}>
           <span className="ic">
@@ -525,7 +555,13 @@ function McpPage(props: PageProps & GithubProps) {
           </span>
         </button>
       </div>
-      <div className="gl2">Serveurs MCP</div>
+      <div className="gl2">
+        Serveurs MCP
+        <small>
+          Des outils en plus que tes agents peuvent appeler : un navigateur, une base de données, un
+          service en ligne…
+        </small>
+      </div>
       <div className="ins">
         {props.mcpSecretsError && (
           <div className="it ro">
@@ -589,18 +625,22 @@ function SectionBody(props: PageProps & GithubProps & { section: SettingsSection
             {open.length > 0 ? (
               <ChoiceRow
                 title="Projet par défaut"
+                text="Où va ce que tu écris depuis l'accueil"
                 value={props.projectId ?? ""}
                 shown={open.find((p) => p.id === props.projectId)?.name ?? "Hors projet"}
                 choices={open.map((p) => ({ value: p.id, label: p.name }))}
                 onPick={props.onPickProject}
               />
             ) : (
-              <Row title="Projet par défaut">
+              <Row title="Projet par défaut" text="Où va ce que tu écris depuis l'accueil">
                 <span className="rt">Aucun projet</span>
               </Row>
             )}
             <div className="it ro col">
-              <span className="tx">Autorisations par défaut</span>
+              <span className="tx">
+                Autorisations par défaut
+                <small>Ce qu'un agent peut faire sans te demander, au début de chaque fil</small>
+              </span>
               <div className="seg three" role="radiogroup" aria-label="Autorisations par défaut">
                 <button
                   role="radio"
@@ -633,7 +673,10 @@ function SectionBody(props: PageProps & GithubProps & { section: SettingsSection
                 </button>
               </div>
             </div>
-            <Row title="Branche à part">
+            <Row
+              title="Branche à part"
+              text="Chaque fil travaille sur sa propre copie du code, la tienne reste intacte"
+            >
               <Toggle
                 label="Branche à part"
                 on={isolated}
@@ -894,7 +937,11 @@ export function SettingsLayer(
         </div>
         <div className="sscroll" key={props.section} onScroll={sub.onScroll}>
           <h1 className="lt">{title}</h1>
-          <SectionBody {...props} github={github} onOpenGithub={() => setGithubOpen(true)} />
+          {/* Every section in the « Préférences » style: fine cards, small controls, no blue. */}
+          <div className="pf">
+            {INTRO[props.section] && <p className="pfsub">{INTRO[props.section]}</p>}
+            <SectionBody {...props} github={github} onOpenGithub={() => setGithubOpen(true)} />
+          </div>
           <div style={{ height: 30 }} />
         </div>
       </div>
