@@ -35,6 +35,12 @@ export const ROLE_TEXT: Record<Role, { title: string; text: string }> = {
 /** The values of a role's menu that are not a model: its default, and « Aucun ». */
 const DEFAULT = "";
 const NONE = "none";
+/**
+ * A role's first model left unset on purpose: each new project asks who coordinates it, and
+ * the work of another role goes to the coordinator's own agent.
+ */
+const mainNone = (role: Role) =>
+  role === "orchestrateur" ? "Choisir à chaque projet" : "Agent du coordinateur";
 
 /** A model's name as its agent gives it, else its agent's name. */
 function nameOf(agents: AgentInfo[], choice: AgentChoice): string {
@@ -66,6 +72,9 @@ function RoleSelect(props: {
       label: byDefault ? `Par défaut · ${nameOf(agents, byDefault)}` : "Par défaut",
     },
     ...(slot === "backup" ? [{ value: NONE, label: "Aucun" }] : []),
+    // The orchestrator may be picked for each new project, when its coordinator starts; the
+    // work of another role may go to the coordinator's own agent.
+    ...(slot === "main" ? [{ value: NONE, label: mainNone(role) }] : []),
     ...groups.flatMap((g) =>
       g.options.map((o) => ({ value: o.value, label: o.label, group: g.agent.name })),
     ),
@@ -74,7 +83,9 @@ function RoleSelect(props: {
     set === null ? NONE : current ? routeValue(current.agentId, current.model) : DEFAULT;
   const shown =
     set === null
-      ? "Aucun"
+      ? slot === "main"
+        ? mainNone(role)
+        : "Aucun"
       : pick.choice
         ? nameOf(agents, pick.choice)
         : slot === "backup"

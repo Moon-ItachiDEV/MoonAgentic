@@ -35,14 +35,18 @@ export const isNeonOrchestrator = (text: string) => /orchestrat/i.test(text) && 
 export function autoCoordinator(
   agents: AgentInfo[],
   settings: RoleSettings,
+  /** False once waited long enough for those models: Neon's orchestrator or the user then. */
+  patient = true,
 ): { pick?: ModelPick; waiting: boolean } {
+  // « Choisir à chaque projet »: none starts by itself.
+  if (settings.roles?.orchestrateur?.main === null) return { waiting: false };
   const role = rolePick(settings, "orchestrateur", "main", agents);
   if (role.choice) return { pick: role.choice, waiting: false };
   const hinted = new Set(ROLE_DEFAULTS.orchestrateur.main.map((w) => w.agentId));
   const unknown = agents.some(
     (a) => hinted.has(a.id) && a.available && !a.models && !a.modelsError,
   );
-  if (role.byDefault && unknown) return { waiting: true };
+  if (patient && role.byDefault && unknown) return { waiting: true };
   const neon = findModel(agents, isNeonOrchestrator);
   return neon ? { pick: neon, waiting: false } : { waiting: false };
 }

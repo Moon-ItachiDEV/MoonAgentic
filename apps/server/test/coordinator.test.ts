@@ -811,6 +811,40 @@ describe("a project's coordinator", () => {
     expect(store.getThread(tests.result.opened.id)).toMatchObject({ model: "precis" });
   });
 
+  it("sends each kind of work to its role's model, and notes the kind on the thread", async () => {
+    const { hub, store, tokens, post, say, hold } = await coordinated();
+    const client: Client = { send: () => undefined };
+    // A route set per kind before the roles is replaced by the role's model.
+    await hub.handle(client, {
+      type: "coordinator.setRoute",
+      kind: "relecture",
+      agentId: "demo",
+      model: "rapide",
+    });
+    await hub.handle(client, {
+      type: "coordinator.setRole",
+      role: "reviewer",
+      slot: "main",
+      agentId: "demo-2",
+      model: "precis",
+    });
+    expect(hub.coordinators.coordinatorSettings().routes.relecture).toBeUndefined();
+    await say("/fils");
+    await hold();
+    const call = async (args: unknown) =>
+      (await (await post(tokens[0]!, { tool: "open_thread", args })).json()) as {
+        result: { opened: { id: string } };
+      };
+    const review = await call({ task_key: "r", title: "R", brief: "B", kind: "relecture" });
+    expect(store.getThread(review.result.opened.id)).toMatchObject({
+      agentId: "demo-2",
+      model: "precis",
+      work: "relecture",
+    });
+    const text = await call({ task_key: "w", title: "W", brief: "B", kind: "redaction" });
+    expect(store.getThread(text.result.opened.id)).toMatchObject({ work: "redaction" });
+  });
+
   it("never hands a thread to an orchestrator, even one asked by name or last run", async () => {
     const { hub, store, tokens, post, say, hold, coordinatorId } = await coordinated();
     const logged: string[] = [];
