@@ -63,6 +63,16 @@ describe("composer commands", () => {
       expect(own.some((c) => c.name === gone)).toBe(false);
   });
 
+  it("sends /plan to the agent as typed: MoonAgentic no longer takes it", () => {
+    const plan = { name: "plan", description: "Le mode plan de l'agent" };
+    const offered = composerCommands({ agent, agentCommands: [plan], projectCommands: [] });
+    expect(offered.find((c) => c.name === "plan")).toMatchObject({ source: "agent" });
+    expect(resolveSubmission("/plan", offered)).toEqual({ kind: "send", text: "/plan" });
+    // Not offered by the agent: the text goes as typed all the same.
+    const bare = composerCommands({ agent, agentCommands: [], projectCommands: [] });
+    expect(resolveSubmission("/plan", bare)).toEqual({ kind: "send", text: "/plan" });
+  });
+
   it("matches the start of a name before its middle", () => {
     expect(matchCommands(list(), "lo").map((c) => c.name)).toEqual(["lock", "log", "deploy"]);
     expect(matchCommands(list(), "pl").map((c) => c.name)).toEqual(["deploy", "explique"]);

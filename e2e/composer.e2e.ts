@@ -500,6 +500,29 @@ describe("composer", () => {
       .toBe(0);
     await page.close();
   });
+  it("puts the agent in plan mode from the model menu, without a « /plan »", async () => {
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    await page.goto(url);
+    await pickAgent(page);
+    const pickMode = async (name: string) => {
+      await composer(page).click();
+      await pill(page).click();
+      await allModelsButton(page).click();
+      const all = page.getByRole("dialog", { name: "Tous les modèles" });
+      await all.getByRole("button", { name: /^Mode/ }).click();
+      await all.getByRole("radiogroup", { name: "Mode" }).getByRole("radio", { name }).click();
+      await page.keyboard.press("Escape");
+      await all.waitFor({ state: "hidden" });
+      await composer(page).click();
+    };
+    await pickMode("Plan");
+    // The chip says so, as /plan did.
+    await expect.poll(() => pill(page).textContent()).toContain("Plan");
+    // Back to its usual mode, so the other tests keep it.
+    await pickMode("Agent");
+    await expect.poll(() => pill(page).textContent()).not.toContain("Plan");
+    await page.close();
+  });
   it("lists the user's GitHub repositories to clone, and explains a profile address", async () => {
     const page = await browser.newPage();
     await page.goto(url);
