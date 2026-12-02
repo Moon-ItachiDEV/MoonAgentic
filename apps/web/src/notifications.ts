@@ -1,6 +1,12 @@
 // Browser notifications, on this device only: asked for in the settings, then shown when a
 // thread starts waiting for the user or its pull request is ready, while MoonAgentic stays open in a tab.
-import { type Notice, noticesFor, settledTags, type Thread } from "@moonagentic/protocol";
+import {
+  type Notice,
+  noticesFor,
+  onComputer,
+  settledTags,
+  type Thread,
+} from "@moonagentic/protocol";
 import { updateNotice } from "./app-update.ts";
 import { connection } from "./connection.ts";
 import { desktopShell } from "./desktop.ts";
@@ -175,6 +181,10 @@ function anotherTabInFront(): Promise<boolean> {
  * sidebar's pills tell them there. Of several tabs in the background, one shows it.
  */
 async function notify(notice: Notice): Promise<void> {
+  // Where the user sent this kind: not to the computer, or only in the app.
+  if (notice.kind !== "digest" && !onComputer(connection.getState().notifications, notice.kind)) {
+    return;
+  }
   // The server sends it through Web Push, which shows it even with the app closed.
   // The desktop app has no Web Push: its window, closed or not, shows them itself.
   if (!desktopShell() && readPref("notifications.push") === "true") return;

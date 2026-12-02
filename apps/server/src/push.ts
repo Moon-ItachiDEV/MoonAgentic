@@ -13,7 +13,19 @@ import {
   sign,
   type KeyObject,
 } from "node:crypto";
-import { type Bot, type Notice, noticesFor, type Thread } from "@moonagentic/protocol";
+import {
+  type Bot,
+  digestNotice,
+  localTime,
+  type Notice,
+  noticesFor,
+  type NotificationSettings,
+  onPhone,
+  quietNow,
+  readNotificationSettings,
+  settledTags,
+  type Thread,
+} from "@moonagentic/protocol";
 import type { PushSubscriptionRow } from "./store.ts";
 
 /** Where push subscriptions and the server's own keys are kept. */
@@ -26,6 +38,14 @@ export interface PushStorage {
 }
 
 const VAPID_SETTING = "push.vapid";
+/** Where each kind of notice goes, the quiet hours and the summary of the day. */
+export const NOTIFICATIONS_SETTING = "notifications";
+/** The day the last summary was sent, in the user's time zone: one a day. */
+const DIGEST_DAY_SETTING = "notifications.digestDay";
+/** How often the quiet hours' end and the summary's time are looked for. */
+const TICK_MS = 60_000;
+/** A summary missed at its time (the computer asleep) still goes within this, not later. */
+const DIGEST_LATE_MINUTES = 60;
 /** Browsers that may be reached at once: more is a sign something is wrong. */
 export const MAX_SUBSCRIPTIONS = 50;
 /** How long a push service keeps a message for a phone that is off. */
@@ -190,6 +210,13 @@ export type PushSend = (url: string, init: RequestInit) => Promise<{ status: num
  * while it is open. Each browser decides on arrival whether to show it: not while the app is
  * in front of the user there.
  */
+/** Whether `time` is `at` or up to `late` minutes past it, the same day: « 08:00 » to « 08:59 ». */
+export function dueSince(time: string, at: string, late: number): boolean {
+  const minutes = (t: string) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
+  const past = minutes(time) - minutes(at);
+  return past >= 0 && past < late;
+}
+
 /** What a device would mute to silence every bot: none does, each bot has its own switch. */
 const BOTS_MUTE_KEY = "bots";
 
@@ -199,9 +226,16 @@ export class Push {
   private readonly onError: (error: unknown) => void;
   private readonly quiet: (projectId: string) => boolean;
   private readonly bots: () => readonly Bot[];
+  private readonly now: () => number;
   private keys: VapidKeys | undefined;
   /** Each thread as last seen, to tell what changed. */
   private readonly seen = new Map<string, Thread>();
+  /**
+   * The notices the quiet hours hold, by tag: a newer one about the same thing replaces the
+   * older, and one that no longer holds is dropped. Sent once the quiet hours end.
+   */
+  private readonly held = new Map<string, { notice: Notice; projectId: string; mutedAs: string }>();
+  private readonly timer: NodeJS.Timeout | undefined;
 
   constructor(
     storage: PushStorage,
@@ -212,6 +246,9 @@ export class Push {
       quiet?: (projectId: string) => boolean;
       /** The user's bots: their conversations notify as each bot's switch says. */
       bots?: () => readonly Bot[];
+      now?: () => number;
+      /** How often to look at the clock (`tick`); 0 for none, as tests call it themselves. */
+      tickMs?: number;
     } = {},
   ) {
     this.storage = storage;
@@ -231,6 +268,58 @@ export class Push {
     this.onError = options.onError ?? (() => undefined);
     this.quiet = options.quiet ?? (() => false);
     this.bots = options.bots ?? (() => []);
+    this.now = options.now ?? Date.now;
+    const tickMs = options.tickMs ?? TICK_MS;
+    if (tickMs > 0) {
+      this.timer = setInterval(() => this.tick(), tickMs);
+      this.timer.unref();
+    }
+  }
+
+  stop(): void {
+    clearInterval(this.timer);
+  }
+
+  /** Where each kind of notice goes, the quiet hours and the summary of the day, as kept. */
+  settings(): NotificationSettings {
+    return readNotificationSettings(
+      this.storage.getSetting<unknown>(NOTIFICATIONS_SETTING, undefined),
+    );
+  }
+
+  setSettings(settings: NotificationSettings): void {
+    this.storage.setSetting(NOTIFICATIONS_SETTING, settings);
+    // Nothing held any longer once the night is no longer quiet.
+    this.tick();
+  }
+
+  /** The notices the quiet hours hold now, oldest first. */
+  heldNotices(): Notice[] {
+    return [...this.held.values()].map((h) => h.notice);
+  }
+
+  /**
+   * Looks at the clock: once the quiet hours end, sends what they held and still holds; at the
+   * summary's time, sends it, once a day.
+   */
+  tick(): void {
+    const settings = this.settings();
+    const now = this.now();
+    if (this.held.size && !quietNow(settings, now)) {
+      const held = [...this.held.values()];
+      this.held.clear();
+      for (const h of held) this.tell(h.notice, h.projectId, h.mutedAs);
+    }
+    if (!settings.digest.on) return;
+    const { day, time } = localTime(now, settings.timeZone);
+    if (this.storage.getSetting<string>(DIGEST_DAY_SETTING, "") === day) return;
+    if (!dueSince(time, settings.digest.at, DIGEST_LATE_MINUTES)) return;
+    this.storage.setSetting(DIGEST_DAY_SETTING, day);
+    const notice = digestNotice([...this.seen.values()], this.quiet);
+    if (!notice) return;
+    this.deliver(notice, "").catch((error: unknown) =>
+      console.error("Notifications :", error instanceof Error ? error.message : error),
+    );
   }
 
   publicKey(): string {
@@ -292,6 +381,8 @@ export class Push {
     const was = this.seen.get(thread.id);
     this.seen.set(thread.id, thread);
     if (!was) return;
+    // Answered, read or set right meanwhile: what the night held about it has nothing to say.
+    for (const tag of settledTags([was], [thread])) this.held.delete(tag);
     const bots = thread.bot ? this.bots() : [];
     for (const notice of noticesFor([was], [thread], bots)) {
       // A bot's switch is what silences it: the project its conversation is kept in is not.
@@ -300,7 +391,14 @@ export class Push {
   }
 
   threadRemoved(threadId: string): void {
+    const was = this.seen.get(threadId);
     this.seen.delete(threadId);
+    if (was) for (const tag of settledTags([was], [])) this.held.delete(tag);
+  }
+
+  /** A notice of no thread (a new version ready): sent as the user chose for its kind. */
+  tellApp(notice: Notice): void {
+    this.tell(notice, "");
   }
 
   /** Remembers how things are, so only what changes from now on is sent. */
@@ -308,9 +406,19 @@ export class Push {
     for (const thread of threads) this.seen.set(thread.id, thread);
   }
 
-  /** Sent from wherever things change: a notice that fails is said, and nothing else. */
+  /**
+   * Sent from wherever things change, as the user chose for its kind, or held while the night
+   * is quiet: a notice that fails is said, and nothing else.
+   */
   private tell(notice: Notice, projectId: string, mutedAs = projectId): void {
-    if (this.quiet(projectId)) return;
+    if (projectId && this.quiet(projectId)) return;
+    const settings = this.settings();
+    if (notice.kind !== "digest" && !onPhone(settings, notice.kind)) return;
+    if (quietNow(settings, this.now())) {
+      this.held.delete(notice.tag);
+      this.held.set(notice.tag, { notice, projectId, mutedAs });
+      return;
+    }
     this.deliver(notice, mutedAs).catch((error: unknown) =>
       console.error("Notifications :", error instanceof Error ? error.message : error),
     );

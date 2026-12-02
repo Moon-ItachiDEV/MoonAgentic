@@ -11,10 +11,16 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import type { ServerMessage, Thread } from "@moonagentic/protocol";
+import {
+  DEFAULT_NOTIFICATION_SETTINGS,
+  type NotificationSettings,
+  type ServerMessage,
+  type Thread,
+} from "@moonagentic/protocol";
 import { Agents } from "../src/agents.ts";
 import { Hub } from "../src/hub.ts";
 import {
+  dueSince,
   encryptPayload,
   knownPushService,
   MAX_PAYLOAD,
@@ -289,7 +295,7 @@ describe("web push", () => {
     const push = new Push(s, { send: svc.send });
     push.subscribe({ endpoint: ENDPOINT, ...b, muted: [] }, undefined);
     await push.deliver(
-      { tag: "t:waiting", threadId: "t", title: "a", body: "é".repeat(5000) },
+      { tag: "t:waiting", threadId: "t", title: "a", body: "é".repeat(5000), kind: "waiting" },
       "p",
     );
     const sent = JSON.parse(b.decrypt(svc.sent[0]!.body)) as { body: string };
@@ -312,7 +318,10 @@ describe("web push", () => {
     const svc = service(410);
     const push = new Push(s, { send: svc.send });
     push.subscribe({ endpoint: ENDPOINT, ...browser(), muted: [] }, undefined);
-    await push.deliver({ tag: "t:waiting", threadId: "t", title: "a", body: "b" }, "p");
+    await push.deliver(
+      { tag: "t:waiting", threadId: "t", title: "a", body: "b", kind: "waiting" },
+      "p",
+    );
     expect(s.listPushSubscriptions()).toEqual([]);
   });
 
@@ -439,5 +448,114 @@ describe("web push", () => {
     await hub.handle(phone, { type: "thread.rename", threadId, title: "Veille du matin" });
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(svc.sent).toEqual([]);
+  });
+
+  describe("as the user chose in Réglages › Notifications", () => {
+    const settings = (over: Partial<NotificationSettings>): NotificationSettings => ({
+      ...DEFAULT_NOTIFICATION_SETTINGS,
+      timeZone: "Europe/Paris",
+      ...over,
+    });
+    /** A push with a clock the test moves, and one phone. */
+    function setup(start: number) {
+      const s = store();
+      const svc = service();
+      let now = start;
+      const push = new Push(s, { send: svc.send, now: () => now, tickMs: 0 });
+      const phone = browser();
+      push.subscribe({ endpoint: ENDPOINT, ...phone, muted: [] }, "telephone");
+      const titles = () =>
+        svc.sent.map((m) => (JSON.parse(phone.decrypt(m.body)) as { title: string }).title);
+      return { s, svc, push, titles, at: (t: number) => void (now = t) };
+    }
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 10));
+    // 2026-12-02 at 14:00 and 23:30 in Paris, then 08:05 the next morning.
+    const DAY = Date.UTC(2026, 11, 2, 13, 0);
+    const NIGHT = Date.UTC(2026, 11, 2, 22, 30);
+    const MORNING = Date.UTC(2026, 11, 3, 7, 5);
+
+    it("sends to the phone only the kinds that go there", async () => {
+      const { push, titles } = setup(DAY);
+      push.setSettings(
+        settings({ channels: { ...DEFAULT_NOTIFICATION_SETTINGS.channels, waiting: "computer" } }),
+      );
+      push.know([thread(), thread({ id: "t2" }), thread({ id: "t3" })]);
+      push.threadChanged(thread({ status: "waiting" }));
+      push.threadChanged(thread({ id: "t2", status: "error" }));
+      // Ended well: in the app only, by default.
+      push.threadChanged(thread({ id: "t3", status: "idle" }));
+      await settle();
+      expect(titles()).toEqual(["Fil en échec"]);
+    });
+
+    it("holds the night's notices, drops those answered meanwhile, and sends the rest in the morning", async () => {
+      const { push, titles, at } = setup(NIGHT);
+      push.setSettings(settings({ quiet: { on: true, from: "22:00", to: "08:00" } }));
+      push.know([thread(), thread({ id: "t2" })]);
+      push.threadChanged(thread({ status: "waiting" }));
+      push.threadChanged(thread({ id: "t2", status: "waiting" }));
+      push.threadChanged(thread({ id: "t2", status: "running" }));
+      await settle();
+      expect(titles()).toEqual([]);
+      expect(push.heldNotices().map((n) => n.tag)).toEqual(["t1:waiting"]);
+      push.tick();
+      await settle();
+      expect(titles()).toEqual([]);
+      at(MORNING);
+      push.tick();
+      await settle();
+      expect(titles()).toEqual(["Attend ta réponse"]);
+      expect(push.heldNotices()).toEqual([]);
+    });
+
+    it("sends what was held at once when the quiet hours are turned off", async () => {
+      const { push, titles } = setup(NIGHT);
+      push.setSettings(settings({ quiet: { on: true, from: "22:00", to: "08:00" } }));
+      push.know([thread()]);
+      push.threadChanged(thread({ status: "waiting" }));
+      push.setSettings(settings({ quiet: { on: false, from: "22:00", to: "08:00" } }));
+      await settle();
+      expect(titles()).toEqual(["Attend ta réponse"]);
+    });
+
+    it("sends the summary of the day once, at its time or within the hour after", async () => {
+      const { s, push, svc, at } = setup(Date.UTC(2026, 11, 3, 6, 30));
+      push.setSettings(settings({ digest: { on: true, at: "08:00" } }));
+      push.know([thread({ status: "waiting" }), thread({ id: "t2", status: "error" })]);
+      push.tick();
+      await settle();
+      expect(svc.sent).toEqual([]);
+      at(MORNING);
+      push.tick();
+      push.tick();
+      await settle();
+      expect(svc.sent).toHaveLength(1);
+      expect(s.getSetting("notifications.digestDay", "")).toBe("2026-12-03");
+      expect(dueSince("08:59", "08:00", 60)).toBe(true);
+      expect(dueSince("09:00", "08:00", 60)).toBe(false);
+      expect(dueSince("07:59", "08:00", 60)).toBe(false);
+    });
+
+    it("keeps the choice for every device, and says it to each", async () => {
+      const dir = mkdtempSync(path.join(os.tmpdir(), "moonagentic-push-settings-"));
+      mkdirSync(path.join(dir, ".home"));
+      const s = new Store(path.join(dir, "state.sqlite"));
+      const hub = new Hub(s, new Agents({ demo: true }), {
+        worktreesDir: path.join(dir, ".worktrees"),
+        homeDir: path.join(dir, ".home"),
+      });
+      cleanups.push(async () => {
+        await hub.close();
+        s.close();
+        rmSync(dir, { recursive: true, force: true });
+      });
+      const said: ServerMessage[] = [];
+      const client = { send: (m: ServerMessage) => void said.push(m) };
+      hub.connect(client);
+      const chosen = settings({ digest: { on: true, at: "07:00" } });
+      await hub.handle(client, { type: "notifications.set", settings: chosen });
+      expect(said.at(-1)).toEqual({ type: "notifications", settings: chosen });
+      expect(hub.snapshot().notifications).toEqual(chosen);
+    });
   });
 });

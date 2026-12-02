@@ -10,21 +10,11 @@ import {
 import { modelNameOf } from "../model-label.ts";
 import { type ReactNode, useEffect, useState, useSyncExternalStore } from "react";
 import { connection, newId } from "../connection.ts";
-import {
-  disableNotifications,
-  enableNotifications,
-  notificationPermission,
-  notificationSupport,
-  notificationsOn,
-  showNotice,
-} from "../notifications.ts";
 import { appLock, LOCK_AFTER, type LockAfter } from "../app-lock.ts";
 import { lockSheet, toggleLock } from "../lock.ts";
 import { lockApp } from "./AppLock.tsx";
 import { setDefault, useDefaults } from "../defaults.ts";
 import { copyDiagnosticText, downloadDiagnosticText } from "../diagnostics.ts";
-import { disablePush, enablePush, pushOn, pushReached, pushSupport } from "../push.ts";
-import type { PushSupport } from "../push-device.ts";
 import type { SettingsSection } from "../router.ts";
 import { mcpAgentsLabel, mcpScopeLabel, scopeOf } from "../mcp-scope.ts";
 import { isDiscussionsProject } from "../default-models.ts";
@@ -56,6 +46,7 @@ import {
 } from "./Connections.tsx";
 import { McpAddSheet, McpServerSheet } from "./McpSheets.tsx";
 import { SkillsSettings } from "./Skills.tsx";
+import { NotificationSettings } from "./NotificationSettings.tsx";
 
 /** The sections, in the groups the list shows them in. */
 const GROUPS: {
@@ -67,6 +58,12 @@ const GROUPS: {
 }[][] = [
   [
     { id: "general", label: "Général", icon: "gear" },
+    {
+      id: "notifications",
+      label: "Notifications",
+      icon: "bell",
+      keywords: "push téléphone heures calmes nuit résumé",
+    },
     { id: "appearance", label: "Apparence", icon: "half" },
     { id: "mascots", label: "Mascottes", icon: "moon" },
   ],
@@ -144,125 +141,6 @@ export function Toggle(props: {
 }
 
 const reason = (e: unknown) => (e instanceof Error ? e.message : String(e));
-
-/**
- * Web Push for this device: the same notices, even with MoonAgentic closed. Shown as the
- * server sees it: on only when it really reaches this browser.
- */
-function PushRow() {
-  const support = pushSupport();
-  // The desktop app goes on beside the clock when its window is closed: nothing to set.
-  if (support === "desktop") return null;
-  return <BrowserPushRow support={support} />;
-}
-
-function BrowserPushRow({ support }: { support: Exclude<PushSupport, "desktop"> }) {
-  const [on, setOn] = useState(false);
-  const [busy, setBusy] = useState(pushOn());
-  const [error, setError] = useState<string | null>(null);
-  useEffect(() => {
-    if (!pushOn()) return;
-    let live = true;
-    pushReached().then(
-      (reached) => {
-        if (!live) return;
-        setOn(reached);
-        setBusy(false);
-        if (!reached) setError("Ce navigateur n'est plus abonné");
-      },
-      (e: unknown) => {
-        if (!live) return;
-        setBusy(false);
-        setError(reason(e));
-      },
-    );
-    return () => {
-      live = false;
-    };
-  }, []);
-  const text =
-    support === "unsupported" ? "Ouvre MoonAgentic depuis l'écran d'accueil" : (error ?? undefined);
-  return (
-    <Row title="Même quand l'app est fermée" text={text}>
-      <Toggle
-        label="Recevoir quand l'app est fermée"
-        on={on}
-        disabled={support !== "ok" || busy}
-        onChange={(next) => {
-          setBusy(true);
-          setError(null);
-          (next ? enablePush() : disablePush()).then(
-            () => {
-              setOn(next);
-              setBusy(false);
-            },
-            (e: unknown) => {
-              setBusy(false);
-              setError(reason(e));
-            },
-          );
-        }}
-      />
-    </Row>
-  );
-}
-
-/** Browser notifications for this device: what is shown is what the browser really allows. */
-function NotificationsRow() {
-  const support = notificationSupport();
-  const [on, setOn] = useState(notificationsOn);
-  const [permission, setPermission] = useState(notificationPermission);
-  const [tried, setTried] = useState<"sent" | "refused" | null>(null);
-  const text =
-    support === "insecure"
-      ? "HTTPS requis à cette adresse"
-      : support === "unsupported"
-        ? "Ajoute d'abord MoonAgentic à l'écran d'accueil"
-        : permission === "denied"
-          ? "Bloquées par le navigateur pour ce site"
-          : undefined;
-  return (
-    <>
-      <Row title="Notifications" text={text}>
-        {on && (
-          <button
-            className="mini press"
-            onClick={() =>
-              void showNotice({
-                tag: "essai",
-                threadId: "",
-                title: "MoonAgentic",
-                body: "Les notifications marchent sur cet appareil.",
-              }).then((shown) => setTried(shown ? "sent" : "refused"))
-            }
-          >
-            {tried === "sent" ? "Envoyée" : tried === "refused" ? "Refusée" : "Essayer"}
-          </button>
-        )}
-        <Toggle
-          label="Notifications"
-          on={on}
-          disabled={support !== "ok"}
-          onChange={(next) => {
-            setTried(null);
-            if (!next) {
-              disableNotifications();
-              setOn(false);
-              // None at all: those sent while the app is closed stop too.
-              if (pushOn()) void disablePush().catch(() => undefined);
-              return;
-            }
-            void enableNotifications().then((answer) => {
-              setPermission(answer);
-              setOn(answer === "granted");
-            });
-          }}
-        />
-      </Row>
-      {on && support === "ok" && <PushRow />}
-    </>
-  );
-}
 
 /**
  * Whether agents' pages may load the known libraries and fonts (Tailwind, jsDelivr, Google
@@ -641,10 +519,6 @@ function SectionBody(props: PageProps & GithubProps & { section: SettingsSection
               />
             </Row>
           </div>
-          <div className="gl2">Notifications</div>
-          <div className="ins">
-            <NotificationsRow />
-          </div>
           <div className="gl2">Artefacts</div>
           <div className="ins">
             <LibrariesRow />
@@ -687,6 +561,8 @@ function SectionBody(props: PageProps & GithubProps & { section: SettingsSection
           <RoleMascots />
         </>
       );
+    case "notifications":
+      return <NotificationSettings />;
     case "preferences":
       return (
         <Preferences
