@@ -97,6 +97,7 @@ const github = new GithubAccount({
     ? { apiUrl: process.env.MOONAGENTIC_GITHUB_API_URL }
     : {}),
   onLogin: (result) => hub.githubLoginEnded(result),
+  onSignedOut: (why, byUser) => hub.activity.github({ state: "lost", why, byUser }),
 });
 setGithubAccount(github);
 void github.currentToken();
@@ -140,6 +141,8 @@ const diagnostics = new DiagnosticsMonitor({
   appVersion: readAppVersion(webDir),
 });
 hub.setDiagnostics(diagnostics);
+// A new version since the last start is a line of the history.
+hub.activity.versionSeen(readAppVersion(webDir));
 setSlowGitListener((subcommand, ms) =>
   diagnostics.recordSlow("git", `git lent (${subcommand}, ${ms} ms)`, ms),
 );

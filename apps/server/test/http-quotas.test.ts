@@ -37,6 +37,7 @@ async function serve(onConnect: (client: { send: (m: unknown) => void }) => () =
     artifactLinks: links,
     artifactLibraries: () => true,
     push: { forget: vi.fn() },
+    activity: { device: vi.fn() },
     lockedThread: () => false,
     connect: onConnect,
     handle: async () => undefined,

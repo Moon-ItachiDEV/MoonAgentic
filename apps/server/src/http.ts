@@ -1035,6 +1035,31 @@ export function createHttpServer(options: {
         });
       return;
     }
+    if (req.url === "/api/activity") {
+      const who = authGate();
+      if (!who || !requireJsonPost("Demande d'historique attendue en JSON.")) return;
+      void readJson(req, MAX_CLIENT_ERROR_BODY)
+        .then((body) => {
+          if (res.writableEnded) return;
+          // `{}` for the newest lines, `{ before: { at, id } }` for those before one.
+          const before: unknown = body?.before;
+          const valid =
+            before === undefined ||
+            (typeof before === "object" &&
+              before !== null &&
+              typeof (before as { at?: unknown }).at === "number" &&
+              Number.isFinite((before as { at: number }).at) &&
+              typeof (before as { id?: unknown }).id === "string");
+          if (!body || !valid)
+            return json(res, 400, { message: "Demande d'historique mal formée." });
+          json(res, 200, hub.activityPage(before as { at: number; id: string } | undefined));
+        })
+        .catch((error: unknown) => {
+          hub.storageFailed(error);
+          if (!res.writableEnded) json(res, 500, { message: refusal(error) });
+        });
+      return;
+    }
     if (req.url === "/api/client-error") {
       const who = authGate();
       if (!who || !requireJsonPost("Rapport d'erreur attendu en JSON.")) return;
@@ -1089,6 +1114,7 @@ export function createHttpServer(options: {
             message: "Ce code ne marche pas : il a expiré ou a déjà servi. Demandes-en un nouveau.",
           });
         }
+        hub.activity.device({ state: "paired", id: paired.device.id, name: paired.device.name });
         json(res, 200, paired);
       });
       return;
@@ -1108,9 +1134,11 @@ export function createHttpServer(options: {
         void readJson(req, MAX_PAIR_BODY)
           .then((body) => {
             const id = typeof body?.id === "string" ? body.id : "";
+            const name = devices.list().find((d) => d.id === id)?.name;
             if (!devices.revoke(id))
               return json(res, 404, { message: "Cet appareil n'est plus là." });
             shutOut(ofDevice(id), DEVICE_REVOKED, "device revoked");
+            hub.activity.device({ state: "revoked", id, name: name ?? "Appareil" });
             json(res, 200, { devices: devices.list() });
           })
           .catch((error: unknown) => {

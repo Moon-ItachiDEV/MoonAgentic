@@ -1,0 +1,360 @@
+/*
+ * Réglages › Activité, au style « Préférences » (v2/preferences.css) : les filtres et la
+ * recherche en haut, les lignes par jour dans des cartes blanches au filet fin, le détail de la
+ * ligne choisie à droite quand il y a la place, sinon dans une feuille.
+ */
+.pf.act {
+  max-width: 1120px;
+}
+.scr.wide .spg.sub .sscroll:has(> .act) {
+  padding-inline: max(28px, calc(50% - 560px));
+}
+
+/* Filtres et recherche */
+.actbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: -4px 0 22px;
+}
+.actseg {
+  display: flex;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 12px;
+  background: var(--sunken);
+  overflow-x: auto;
+  scrollbar-width: none;
+  flex: none;
+  max-width: 100%;
+}
+.actseg::-webkit-scrollbar {
+  display: none;
+}
+.actseg button {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 9px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--muted);
+  transition:
+    background-color 160ms var(--out),
+    color 160ms var(--out);
+}
+.actseg button[aria-selected="true"] {
+  background: var(--group);
+  color: var(--fg);
+  box-shadow:
+    0 0 0 0.5px var(--cring-f),
+    0 1px 2px rgba(20, 20, 30, 0.06);
+}
+@media (hover: hover) {
+  .actseg button:not([aria-selected="true"]):hover {
+    color: var(--fg);
+  }
+}
+.actc {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+}
+.actsearch {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  max-width: 280px;
+  margin-left: auto;
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 10px;
+  background: var(--group);
+  box-shadow: 0 0 0 0.5px var(--cring-f);
+  color: var(--faint);
+}
+.actsearch input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: none;
+  font: inherit;
+  font-size: 13px;
+  color: var(--fg);
+}
+.actsearch input::placeholder {
+  color: var(--faint);
+}
+.actsearch:focus-within {
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+/* La liste, et le détail à droite */
+.actcols.side {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 340px;
+  gap: 22px;
+  align-items: start;
+}
+.actday h2 {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0 4px 10px;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--fg);
+  letter-spacing: -0.005em;
+}
+.pf .actday .ins {
+  margin-bottom: 26px;
+}
+.pf .ins > .actrow {
+  min-height: 60px;
+  gap: 12px;
+  padding: 9px 14px 9px 12px;
+}
+.actrow[aria-current="true"] {
+  background: var(--hover);
+}
+.acttime {
+  flex: none;
+  width: 38px;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+}
+.acti {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  color: var(--muted);
+  box-shadow: 0 0 0 0.5px var(--cring-f);
+}
+.acts {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.actrow.undone .acts {
+  color: var(--muted);
+}
+.actrow small {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.actdot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--faint);
+}
+.actdot.seul {
+  background: var(--accent);
+}
+.actdot.toi,
+.actdot.approuve {
+  background: var(--pc-sun);
+}
+.actrow .rt {
+  flex: none;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+}
+.actpill {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: var(--sunken);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+}
+.actnone {
+  margin: 30px 4px;
+  font-size: 14px;
+  color: var(--muted);
+}
+.actmore {
+  display: block;
+  margin: -8px auto 24px;
+  height: 34px;
+  padding: 0 16px;
+  border-radius: 10px;
+  background: var(--group);
+  box-shadow: 0 0 0 0.5px var(--cring-f);
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--fg);
+}
+.actmore:disabled {
+  color: var(--faint);
+}
+
+/* Le détail */
+.actdet {
+  position: sticky;
+  top: 12px;
+  border-radius: 14px;
+  background: var(--group);
+  box-shadow:
+    0 0 0 0.5px var(--cring-f),
+    0 1px 2px rgba(20, 20, 30, 0.04);
+  padding: 18px 16px 6px;
+  min-height: 120px;
+}
+.actd .actdh {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  margin-bottom: 16px;
+}
+.actd .actdh .acti {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+}
+.actd h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--fg);
+  overflow-wrap: anywhere;
+}
+.actd .actdh p {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+.actfacts {
+  margin: 0 0 18px;
+}
+.actfacts > div {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr);
+  gap: 10px;
+  padding: 6px 2px;
+  font-size: 13px;
+}
+.actfacts dt {
+  color: var(--muted);
+}
+.actfacts dd {
+  margin: 0;
+  color: var(--fg);
+  overflow-wrap: anywhere;
+}
+.actlink {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font: inherit;
+  color: var(--fg);
+  text-align: left;
+}
+.actlink svg {
+  flex: none;
+  color: var(--faint);
+}
+@media (hover: hover) {
+  .actlink:hover {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+}
+.actd h4 {
+  margin: 0 2px 8px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--muted);
+}
+.pf .actd .actcard,
+.actsheet .actd .actcard {
+  margin-bottom: 18px;
+  border-radius: 12px;
+  background: var(--group);
+  box-shadow: 0 0 0 0.5px var(--cring-f);
+  padding: 0;
+  overflow: hidden;
+}
+.actd .actcard > * + * {
+  box-shadow: inset 0 0.5px 0 var(--cring);
+}
+.acttext {
+  margin: 0;
+  padding: 11px 12px;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--fg);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.actd .actcard .it {
+  min-height: 42px;
+  padding: 0 12px;
+  gap: 10px;
+  border-radius: 0;
+  font-size: 13px;
+  font-weight: 500;
+}
+.actd .actcard .it svg {
+  flex: none;
+  color: var(--muted);
+}
+.actgo .tx {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@media (hover: hover) {
+  .actd .actgo:hover {
+    background: var(--hover);
+  }
+}
+.actwhy .rt {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+/* Téléphone : la recherche passe sous les filtres, le détail dans une feuille */
+.scr:not(.roomy) .actbar {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+}
+.scr:not(.roomy) .actsearch {
+  max-width: none;
+  margin-left: 0;
+}
+.scr:not(.roomy) .actseg {
+  align-self: flex-start;
+}
+.scr:not(.roomy) .acttime {
+  width: 34px;
+}
+.actsheet .actd {
+  padding: 4px 16px 16px;
+}

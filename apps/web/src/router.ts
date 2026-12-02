@@ -10,7 +10,8 @@ export type SettingsSection =
   | "mcp"
   | "skills"
   | "remote"
-  | "hermes";
+  | "hermes"
+  | "activity";
 export const SETTINGS_SECTIONS: SettingsSection[] = [
   "general",
   "appearance",
@@ -22,6 +23,7 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
   "skills",
   "remote",
   "hermes",
+  "activity",
 ];
 
 export type Route =
