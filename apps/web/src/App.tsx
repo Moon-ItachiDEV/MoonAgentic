@@ -58,6 +58,7 @@ import { startProject } from "./project-pick.ts";
 import { readPref, writePref } from "./prefs.ts";
 import { tightest } from "./quotas.ts";
 import { navigate, navigateBack, type Route, useRoute } from "./router.ts";
+import { unreadBotsCount } from "./bots/model.ts";
 import { routeOf, viewKey, viewOf } from "./bots/view.ts";
 import { useQuotas } from "./use-quotas.ts";
 import { useShellState, useThreadOpenQuestion } from "./use-store.ts";
@@ -331,6 +332,11 @@ export function App() {
   // The side bar shows no reviews: review refreshes do not change what it is given.
   const { reviews: _reviews, ...lists } = state;
   const sideState = useSame({ ...lists, threads: listedThreadsNow });
+  // Visible bots with unread messages: their threads stay out of `listedThreadsNow`.
+  const unreadBots = useMemo(
+    () => unreadBotsCount(state.bots, state.threads),
+    [state.bots, state.threads],
+  );
   // A coordinator lives on its project's page: its own address, reached from a notification
   // or an old link, leads there, and « back » does not come here again.
   const strayProjectId =
@@ -1308,6 +1314,7 @@ export function App() {
       <aside className="drawer" id="drawer" aria-label="Menu" inert={!screen.wide && !drawerOpen}>
         <Sidebar
           state={sideState}
+          unreadBots={unreadBots}
           activeThreadId={thread?.id}
           activeProjectId={route.name === "project" ? route.projectId : undefined}
           page={menuPage}
@@ -1630,7 +1637,9 @@ export function App() {
               project={routeProject}
               open={projectMenu}
               anchor={projectName}
-              unread={state.threads.some((t) => t.projectId === routeProject.id && t.unread)}
+              unread={state.threads.some(
+                (t) => t.projectId === routeProject.id && !t.bot && t.unread,
+              )}
               onClose={() => setProjectMenu(false)}
               onRename={() => setRenamingProject(true)}
               onSettings={() => setProjectSetup(true)}

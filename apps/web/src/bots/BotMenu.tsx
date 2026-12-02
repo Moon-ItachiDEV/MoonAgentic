@@ -76,6 +76,14 @@ export function BotMenu(props: {
   const library = () => env.openSheet({ k: "lib", botId: bot.id });
   const remove = () => askDeleteBot(env, bot, view);
 
+  const unread = !!thread?.unread;
+  const unreadRow: Row = {
+    k: "unread",
+    label: unread ? "Marquer comme lu" : "Marquer comme non lu",
+    icon: "unread",
+    run: () => void update(bot.id, { unread: !unread }),
+  };
+
   if (props.chat) {
     const rows: Row[] = [];
     if (view.v !== "profile") {
@@ -86,6 +94,7 @@ export function BotMenu(props: {
         run: () => env.go({ v: "profile", botId: bot.id, ...fromOf(view) }),
       });
     }
+    rows.push(unreadRow);
     if (!bot.main) rows.push({ k: "ren", label: "Renommer", icon: "ren", run: rename });
     rows.push(
       {
@@ -112,14 +121,8 @@ export function BotMenu(props: {
     );
   }
 
-  const unread = !!thread?.unread;
   const rows: Row[] = [
-    {
-      k: "unread",
-      label: unread ? "Marquer comme lu" : "Marquer comme non lu",
-      icon: "unread",
-      run: () => void update(bot.id, { unread: !unread }),
-    },
+    unreadRow,
     {
       k: "pin",
       label: bot.pinned ? "Désépingler" : "Épingler",

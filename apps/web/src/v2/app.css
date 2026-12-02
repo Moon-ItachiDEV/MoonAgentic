@@ -3586,8 +3586,7 @@
   color: var(--on-ink);
   background: var(--ink);
   box-shadow: none;
-  padding: 0;
-  width: 26px;
+  padding: 0 7px;
   gap: 0;
 }
 .cnt.w::before {

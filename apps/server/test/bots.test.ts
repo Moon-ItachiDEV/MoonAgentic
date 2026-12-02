@@ -1515,7 +1515,10 @@ async function botsApp(root = tempDir()) {
   mkdirSync(bin, { recursive: true });
   const demo = fileURLToPath(new URL("../src/demo-agent.ts", import.meta.url));
   if (process.platform === "win32") {
-    writeFileSync(path.join(bin, "hermes.cmd"), `@"${process.execPath}" "${demo}" %*\r\n`);
+    writeFileSync(
+      path.join(bin, "hermes.cmd"),
+      `@chcp 65001 >nul\r\n@"${process.execPath}" "${demo}" %*\r\n`,
+    );
   } else {
     writeFileSync(
       path.join(bin, "hermes"),
@@ -1633,6 +1636,105 @@ describe("bots in the app", () => {
       await app.asyncCleanup();
     }
   });
+
+  it(
+    "tracks unread state for bot conversations across replies, opening, manual toggle and project markRead",
+    { timeout: 60_000 },
+    async () => {
+      const app = await botsApp();
+      try {
+        await app.hub.handle(app.client, { type: "bots.open", requestId: "r1" });
+        const [hermes] = app.hub.bots.list();
+        expect(app.store.getThread(hermes!.threadId)?.unread).toBeFalsy();
+        await app.hub.handle(app.client, {
+          type: "bot.create",
+          requestId: "r2",
+          name: "Nova",
+          shape: "etoile4",
+          color: "bleu",
+        });
+        const nova = app.hub.bots.list().find((b) => b.name === "Nova")!;
+        await app.hub.bots.ready(nova.threadId);
+        // Newly created bots are read until they say something while no window shows them.
+        expect(app.store.getThread(nova.threadId)?.unread).toBeFalsy();
+
+        // A reply with no window open on the bot marks its conversation unread.
+        await app.hub.handle(app.client, {
+          type: "bot.update",
+          requestId: "r-perm",
+          botId: nova.id,
+          permission: "full",
+        });
+        await app.hub.handle(app.client, {
+          type: "thread.send",
+          threadId: nova.threadId,
+          text: "Dis bonjour",
+        });
+        await app.hub.whenIdle(nova.threadId);
+        expect(app.store.getThread(nova.threadId)?.unread).toBe(true);
+
+        // Marking the « Discussions » project read leaves bots' unread status untouched.
+        const discussionsId = app.store.getThread(nova.threadId)!.projectId;
+        await app.hub.handle(app.client, { type: "project.markRead", projectId: discussionsId });
+        expect(app.store.getThread(nova.threadId)?.unread).toBe(true);
+
+        // Opening the conversation marks it read; replying while open keeps it read.
+        await app.hub.handle(app.client, { type: "thread.open", threadId: nova.threadId });
+        expect(app.store.getThread(nova.threadId)?.unread).toBeFalsy();
+        await app.hub.handle(app.client, {
+          type: "thread.send",
+          threadId: nova.threadId,
+          text: "Encore",
+        });
+        await app.hub.whenIdle(nova.threadId);
+        expect(app.store.getThread(nova.threadId)?.unread).toBeFalsy();
+
+        // Leaving, then manually marking unread and read through bot.update works reliably.
+        await app.hub.handle(app.client, { type: "thread.leave", threadId: nova.threadId });
+        await app.hub.handle(app.client, {
+          type: "bot.update",
+          requestId: "r-u1",
+          botId: nova.id,
+          unread: true,
+        });
+        expect(app.store.getThread(nova.threadId)?.unread).toBe(true);
+        await app.hub.handle(app.client, {
+          type: "bot.update",
+          requestId: "r-u2",
+          botId: nova.id,
+          unread: false,
+        });
+        expect(app.store.getThread(nova.threadId)?.unread).toBeFalsy();
+
+        // Writing in a conversation marked unread clears unread immediately.
+        await app.hub.handle(app.client, {
+          type: "bot.update",
+          requestId: "r-u3",
+          botId: nova.id,
+          unread: true,
+        });
+        expect(app.store.getThread(nova.threadId)?.unread).toBe(true);
+        await app.hub.handle(app.client, { type: "thread.open", threadId: nova.threadId });
+        await app.hub.handle(app.client, {
+          type: "bot.update",
+          requestId: "r-u4",
+          botId: nova.id,
+          unread: true,
+        });
+        expect(app.store.getThread(nova.threadId)?.unread).toBe(true);
+        await app.hub.handle(app.client, {
+          type: "thread.send",
+          threadId: nova.threadId,
+          text: "Je réponds",
+        });
+        expect(app.store.getThread(nova.threadId)?.unread).toBeFalsy();
+        await app.hub.whenIdle(nova.threadId);
+        expect(app.store.getThread(nova.threadId)?.unread).toBeFalsy();
+      } finally {
+        await app.asyncCleanup();
+      }
+    },
+  );
 
   // Two agents to start, and one to stop: as long as the mission below may take on Windows.
   it(
