@@ -167,10 +167,7 @@
 }
 .memgi {
   display: inline-flex;
-  color: var(--pc-violet);
-}
-.memgi.hermes {
-  color: var(--pc-sun);
+  color: var(--muted);
 }
 .memgt {
   min-width: 0;
@@ -213,6 +210,7 @@
 /* Une note : son icône, son texte, sa source, ses lectures, la dernière */
 .memr {
   position: relative;
+  isolation: isolate;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -276,11 +274,12 @@
   position: absolute;
   inset: 0;
   border-radius: inherit;
+  z-index: -1;
   pointer-events: none;
   background: linear-gradient(
     90deg,
-    var(--accent-soft) 0%,
-    color-mix(in srgb, var(--pc-violet) 22%, transparent) 45%,
+    var(--hover) 0%,
+    color-mix(in srgb, var(--hover) 60%, transparent) 45%,
     transparent 70%
   );
   background-size: 220% 100%;
@@ -310,11 +309,12 @@
   position: absolute;
   inset: 0;
   border-radius: inherit;
+  z-index: -1;
   pointer-events: none;
   background: linear-gradient(
     90deg,
-    var(--accent-soft) 0%,
-    color-mix(in srgb, var(--pc-violet) 22%, transparent) 45%,
+    var(--hover) 0%,
+    color-mix(in srgb, var(--hover) 60%, transparent) 45%,
     transparent 70%
   );
   background-size: 220% 100%;
@@ -339,7 +339,7 @@
 @keyframes membump {
   40% {
     transform: scale(1.3);
-    color: var(--accent);
+    color: var(--fg);
   }
 }
 /* À l'ouverture : ce qui a été écrit aujourd'hui s'éclaire, une ligne après l'autre. */
@@ -355,7 +355,7 @@
   height: 5px;
   margin-top: -2.5px;
   border-radius: 50%;
-  background: var(--accent);
+  background: var(--faint);
 }
 .memr.memhi .memnew,
 .memr.memborn .memnew {
@@ -372,7 +372,7 @@
   align-items: center;
   justify-content: flex-end;
   gap: 5px;
-  color: var(--accent);
+  color: var(--fg);
 }
 .memw.memnow::before {
   content: "";
@@ -385,7 +385,7 @@
 }
 @keyframes memlive {
   from {
-    box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 45%, transparent);
+    box-shadow: 0 0 0 0 color-mix(in srgb, currentColor 35%, transparent);
   }
   to {
     box-shadow: 0 0 0 6px transparent;
