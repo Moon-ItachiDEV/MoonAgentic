@@ -96,23 +96,28 @@
   color: var(--faint);
 }
 
-/* Le menu en pastille : la valeur, puis un chevron */
+/* Le menu en pastille : la valeur, puis un chevron ; fin, sans ombre, comme la capture de référence */
 .pfsel {
+  position: relative;
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  height: 34px;
+  gap: 6px;
+  height: 32px;
   max-width: 220px;
-  padding: 0 10px 0 12px;
-  border-radius: 10px;
+  padding: 0 8px 0 10px;
+  border-radius: 8px;
   background: var(--group);
-  box-shadow:
-    0 0 0 0.5px var(--cring-f),
-    0 1px 2px rgba(20, 20, 30, 0.05);
+  box-shadow: 0 0 0 0.5px var(--cring-f);
   font-size: 13px;
-  font-weight: 500;
+  font-weight: 400;
   color: var(--fg);
   transition: background-color 160ms var(--out);
+}
+/* Au doigt, 44 px de haut comme toute cible : la zone de toucher dépasse la pastille */
+.pfsel::after {
+  content: "";
+  position: absolute;
+  inset: -6px 0;
 }
 .pfsel .pfv {
   min-width: 0;
@@ -122,6 +127,8 @@
 }
 .pfsel svg {
   flex: none;
+  width: 12px;
+  height: 12px;
   color: var(--faint);
 }
 .pfsel.dim .pfv {
@@ -132,9 +139,67 @@
     background: var(--hover);
   }
 }
-.pfsel[aria-expanded="true"],
 .pfsel:active {
   background: var(--press);
+}
+
+/* iPad et ordinateur : bascules, compteurs et boutons petits et sobres, comme la référence */
+.scr.roomy .pf .tog {
+  width: 34px;
+  height: 20px;
+  border-radius: 10px;
+}
+.scr.roomy .pf .tog::after {
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 8px;
+  box-shadow:
+    0 1px 2px rgba(0, 0, 0, 0.2),
+    0 0 0 0.5px rgba(0, 0, 0, 0.04);
+}
+.scr.roomy .pf .tog[aria-checked="true"] {
+  background: var(--ink);
+}
+.scr.roomy .pf .tog[aria-checked="true"]::after {
+  transform: translateX(14px);
+  background: var(--on-ink);
+}
+.scr.roomy .pf .stpr {
+  height: 30px;
+  padding: 0;
+  border-radius: 8px;
+  background: var(--group);
+  box-shadow: 0 0 0 0.5px var(--cring-f);
+}
+.scr.roomy .pf .stpr button {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  font-size: 15px;
+  color: var(--muted);
+}
+.scr.roomy .pf .stpr b {
+  font-size: 13px;
+  font-weight: 500;
+}
+.scr.roomy .pf .mini {
+  height: 30px;
+  margin: 0;
+  padding: 0 10px;
+  border-radius: 8px;
+  background: var(--group);
+  box-shadow: 0 0 0 0.5px var(--cring-f);
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--fg);
+}
+@media (hover: hover) {
+  .scr.roomy .pf .mini:hover,
+  .scr.roomy .pf .stpr button:not(:disabled):hover {
+    background: var(--hover);
+  }
 }
 
 /* Téléphone : le contrôle passe sous le titre de la ligne, sur toute la largeur */
@@ -150,7 +215,14 @@
   justify-content: flex-start;
 }
 .scr:not(.roomy) .pf .pfr.wrap .pfsel {
-  flex: 1;
+  flex: 1 1 0;
+  min-width: 0;
   max-width: none;
+  justify-content: space-between;
+}
+
+/* iPad et ordinateur : les pastilles d'une même colonne ont la même largeur */
+.scr.roomy .pf .pfr.wrap .pfsel {
+  width: 172px;
   justify-content: space-between;
 }

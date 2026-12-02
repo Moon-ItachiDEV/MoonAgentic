@@ -415,6 +415,9 @@ function prTone(pr: NonNullable<Thread["pr"]>): string {
   return "open";
 }
 
+/** How long a new project waits for the orchestrator's agent to say its models. */
+const MODELS_WAIT_MS = 6_000;
+
 export function CoordinatorStart(props: {
   project: Project;
   agents: AgentInfo[];
@@ -437,8 +440,15 @@ export function CoordinatorStart(props: {
       : coordinatorDefault(props.agents, props.favorites, settings);
   // The project's composer always speaks to its coordinator: with the orchestrator's model of
   // Réglages › Préférences at hand (Fable, else Neon's orchestrator), it starts by itself.
-  const auto = autoCoordinator(props.agents, settings);
+  // An agent may take long to say its models, or never (signed out): not waited for forever.
+  const [patient, setPatient] = useState(true);
+  const auto = autoCoordinator(props.agents, settings, patient);
   const orchestrator = auto.pick;
+  useEffect(() => {
+    if (!auto.waiting) return;
+    const timer = setTimeout(() => setPatient(false), MODELS_WAIT_MS);
+    return () => clearTimeout(timer);
+  }, [auto.waiting]);
   const started = useRef<string | null>(null);
   const { onStart } = props;
   useEffect(() => {
