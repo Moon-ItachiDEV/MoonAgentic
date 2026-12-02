@@ -246,6 +246,7 @@ span.vfrb {
   transition: opacity 200ms var(--out);
 }
 .vfr:hover .nm small,
+.vfr:focus-within .nm small,
 .vfr.on .nm small {
   opacity: 1;
 }
@@ -781,8 +782,12 @@ span.vfrb {
   background: var(--hover);
   transform: none;
 }
+/* The mascot and the names stay over the pill's hover, which spreads under the whole line;
+   a press goes through them to the pill. */
 .rvsr > .vfm,
 .rvsr > .tx {
+  position: relative;
+  z-index: 1;
   pointer-events: none;
 }
 .rvsr.off b {
@@ -872,4 +877,7 @@ span.vfrb {
   .vff .vfw {
     animation: none;
   }
+}
+.rvs .pcw {
+  margin: 8px 0 0;
 }

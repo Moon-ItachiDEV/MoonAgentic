@@ -167,6 +167,31 @@ describe("/revue", () => {
     await pick("Relecteur Google", "Second agent de démo", /^Démo rapide/);
     await pick("Arbitre", "Agent de démo", /^Démo précis/);
     await shot("r1-dialogue");
+
+    // Hovered, a line still shows its model: the pill's hover spreads under it, not over it.
+    // (Neon's review of #294: a grey block hid the mascot and the names.)
+    const ink = async (name: string) => {
+      const png = await dialog.locator(".rvsr b", { hasText: name }).first().screenshot();
+      return page.evaluate(async (b64) => {
+        const img = new Image();
+        img.src = `data:image/png;base64,${b64}`;
+        await img.decode();
+        const canvas = document.createElement("canvas");
+        canvas.width = img.width;
+        canvas.height = img.height;
+        const draw = canvas.getContext("2d")!;
+        draw.drawImage(img, 0, 0);
+        const data = draw.getImageData(0, 0, img.width, img.height).data;
+        let dark = 0;
+        for (let i = 0; i < data.length; i += 4) {
+          if (data[i]! + data[i + 1]! + data[i + 2]! < 300) dark++;
+        }
+        return dark;
+      }, png.toString("base64"));
+    };
+    await dialog.getByRole("button", { name: /^Relecteur Anthropic : / }).hover();
+    await page.waitForTimeout(400);
+    expect(await ink("Démo précis")).toBeGreaterThan(20);
     await dialog.getByRole("button", { name: "Lancer la revue" }).click();
 
     const card = page.getByRole("region", { name: "Revue de la PR #42" });

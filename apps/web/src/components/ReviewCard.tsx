@@ -169,7 +169,10 @@ function Sev({ s, off }: { s: ReviewSeverity; off?: boolean }) {
 /** How long ago, in a few characters: « à l'instant », « 12 s », « 4 min ». */
 export const ago = (ms: number) => {
   const s = Math.max(0, Math.floor(ms / 1000));
-  return s < 3 ? "à l'instant" : s < 60 ? `${s} s` : `${Math.floor(s / 60)} min`;
+  if (s < 3) return "à l'instant";
+  if (s < 60) return `${s} s`;
+  const m = Math.floor(s / 60);
+  return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h`;
 };
 
 /** A reviewer's progress through the plan it gave, when it gave one. */
@@ -183,6 +186,29 @@ export function planProgress(
     done: entries.filter((e) => e.status === "completed").length,
     total: entries.length,
     ...(now ? { now } : {}),
+  };
+}
+
+/**
+ * The points the card lists, and those taken back that it folds below them: the latest four
+ * while reading, the ones weighed after. With a reviewer picked, its own alone, the ones
+ * taken back too: a finding counted on its line is always to be found.
+ */
+export function shownPoints(
+  review: PrReview,
+  only: number | null,
+  came: (p: ReviewPoint) => number,
+): { listed: ReviewPoint[]; gone: ReviewPoint[] } {
+  const points = review.points ?? [];
+  const mine = (p: ReviewPoint) => only === null || p.by.includes(only);
+  if (review.phase === "preparing" || review.phase === "reviewing") {
+    const latest = [...points].sort((a, b) => came(b) - came(a)).filter(mine);
+    return { listed: only === null ? latest.slice(0, 4) : latest, gone: [] };
+  }
+  if (review.phase !== "done") return { listed: points.filter(mine), gone: [] };
+  return {
+    listed: points.filter((p) => stands(p) && mine(p)),
+    gone: points.filter((p) => !stands(p) && mine(p)),
   };
 }
 
@@ -426,13 +452,7 @@ export function ReviewCard({
   const judgeName = judge ? modelName(judge) : undefined;
   // The points listed: the latest while reading, the ones weighed after; a reviewer's alone
   // when one is picked.
-  const mine = (p: ReviewPoint) => only === null || p.by.includes(only);
-  const listed = reading
-    ? [...points]
-        .sort((a, b) => came(b) - came(a))
-        .filter(mine)
-        .slice(0, only === null ? 4 : undefined)
-    : (review.phase === "done" ? standing : points).filter(mine);
+  const { listed, gone: goneListed } = shownPoints(review, only, came);
   const lit = (i: number) => hover?.includes(i);
 
   return (
@@ -513,7 +533,7 @@ export function ReviewCard({
                   </span>
                   <Counts list={r.findings} />
                 </button>
-                {failed ? (
+                {failed && (
                   <button
                     type="button"
                     className="vfbtn sm press"
@@ -531,18 +551,18 @@ export function ReviewCard({
                   >
                     Relancer
                   </button>
-                ) : (
-                  t && (
-                    <button
-                      type="button"
-                      className="vfo press"
-                      aria-label={`Ouvrir le fil de ${modelName(r)}`}
-                      title="Ouvrir son fil"
-                      onClick={() => onOpenThread(t.id)}
-                    >
-                      <I n="ext" s={14} />
-                    </button>
-                  )
+                )}
+                {/* Its thread stays at hand when it failed: what happened is there. */}
+                {t && (
+                  <button
+                    type="button"
+                    className="vfo press"
+                    aria-label={`Ouvrir le fil de ${modelName(r)}`}
+                    title="Ouvrir son fil"
+                    onClick={() => onOpenThread(t.id)}
+                  >
+                    <I n="ext" s={14} />
+                  </button>
                 )}
               </div>
             );
@@ -646,11 +666,13 @@ export function ReviewCard({
             <div className="vfl">
               {listed.length === 0 && (
                 <div className="vfe">
-                  {anyDone && only === null
-                    ? "Aucun problème relevé"
-                    : review.reviewers[only ?? -1]?.status === "done"
-                      ? "Rien relevé"
-                      : "Rien pour l'instant"}
+                  {goneListed.length
+                    ? "Rien de retenu"
+                    : anyDone && only === null
+                      ? "Aucun problème relevé"
+                      : review.reviewers[only ?? -1]?.status === "done"
+                        ? "Rien relevé"
+                        : "Rien pour l'instant"}
                 </div>
               )}
               {listed.map((p) => {
@@ -675,7 +697,7 @@ export function ReviewCard({
                   />
                 );
               })}
-              {review.phase === "done" && gone.length > 0 && only === null && (
+              {goneListed.length > 0 && (
                 <button
                   type="button"
                   className="rv2w"
@@ -683,13 +705,11 @@ export function ReviewCard({
                   onClick={() => setShowOff(!showOff)}
                 >
                   <I n={showOff ? "down" : "right"} s={13} />
-                  {gone.length} {gone.length > 1 ? "retirés" : "retiré"}
+                  {goneListed.length} {goneListed.length > 1 ? "retirés" : "retiré"}
                 </button>
               )}
-              {review.phase === "done" &&
-                showOff &&
-                only === null &&
-                gone.map((p) => {
+              {showOff &&
+                goneListed.map((p) => {
                   const index = points.indexOf(p);
                   return (
                     <PointRow
