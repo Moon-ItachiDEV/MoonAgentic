@@ -6,14 +6,12 @@
 .pfb {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  height: 32px;
-  padding: 0 12px;
-  border-radius: 9px;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 8px;
   background: var(--group);
-  box-shadow:
-    0 0 0 0.5px var(--cring-f),
-    0 1px 2px rgba(20, 20, 30, 0.05);
+  box-shadow: 0 0 0 0.5px var(--cring-f);
   font-size: 13px;
   font-weight: 500;
   color: var(--fg);
@@ -22,6 +20,8 @@
   transition: background-color 160ms var(--out);
 }
 .pfb svg {
+  width: 14px;
+  height: 14px;
   color: var(--muted);
 }
 .pfb:disabled {
@@ -30,9 +30,7 @@
 }
 .pfb.red {
   color: var(--err-tx);
-  box-shadow:
-    0 0 0 0.5px color-mix(in srgb, var(--err) 45%, transparent),
-    0 1px 2px rgba(20, 20, 30, 0.05);
+  box-shadow: 0 0 0 0.5px color-mix(in srgb, var(--err) 45%, transparent);
 }
 @media (hover: hover) {
   .pfb:not(:disabled):hover {
@@ -46,7 +44,7 @@
   background: var(--press);
 }
 .pfh .pfb {
-  margin-bottom: -2px;
+  margin-bottom: 0;
 }
 
 /* Un appareil : son icône, son nom avec « Cet appareil », puis quand il a été vu */
@@ -114,18 +112,63 @@ img.pvi {
   word-break: break-all;
 }
 
-/* Au doigt, chaque bouton et chaque menu en pastille se touchent sur 44 px de haut sans paraître
-   plus gros */
+/*
+ * Dans une page au style « Préférences », les contrôles restent petits et sobres, comme sur la
+ * capture de référence : menu en pastille de 28 px, bascule de 34 × 20 à l'encre.
+ */
+.pf .pfsel {
+  height: 28px;
+  gap: 6px;
+  padding: 0 8px 0 10px;
+  border-radius: 8px;
+  box-shadow: 0 0 0 0.5px var(--cring-f);
+}
+.pf .pfsel svg {
+  width: 13px;
+  height: 13px;
+}
+.pf .tog {
+  width: 34px;
+  height: 20px;
+  border-radius: 10px;
+}
+.pf .tog::after {
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 8px;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+}
+.pf .tog[aria-checked="true"] {
+  background: var(--ink);
+}
+.pf .tog[aria-checked="true"]::after {
+  transform: translateX(14px);
+  background: var(--on-ink);
+}
+
+/* Au doigt, chaque contrôle se touche sur 44 px sans paraître plus gros */
 .pfb,
 .pfsel {
   position: relative;
 }
 .pfb::after,
-.pfsel::after {
+.pfsel::after,
+.pf .tog::before {
   content: "";
   position: absolute;
-  top: -6px;
-  bottom: -6px;
-  left: 0;
-  right: 0;
+  top: -8px;
+  bottom: -8px;
+  left: -5px;
+  right: -5px;
+}
+
+/* Les pastilles d'état, à la taille des contrôles */
+.pf .pfc .okp,
+.pf .pvp {
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 11px;
+  font-size: 12px;
 }
