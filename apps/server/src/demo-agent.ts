@@ -315,7 +315,7 @@ const app = acp
       texts.length > 1
         ? texts[0]
             ?.match(
-              /^Mémoire partagée du projet[^\n]*:\n\n([\s\S]*?)(?:\n\nTu reprends une conversation|$)/,
+              /^Mémoire (?:partagée du projet|commune)[^\n]*:\n\n([\s\S]*?)(?:\n\nMémoire partagée du projet|\n\nTu reprends une conversation|$)/,
             )?.[1]
             ?.trim()
         : undefined;

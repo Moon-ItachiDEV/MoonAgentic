@@ -1,0 +1,659 @@
+/*
+ * Réglages › Mémoire (components/MemorySettings.tsx), d'après la vidéo de référence : en haut
+ * les onglets, la recherche et « Retenir » ; la liste par groupes, chacun sous une barre grise
+ * arrondie ; une ligne par note (icône de sa source, son texte, sa source, ses lectures, la
+ * dernière) ; la carte de la note ouverte à côté de la liste, ou dans une feuille sur téléphone.
+ */
+
+/* La page prend plus de largeur que les autres réglages : la liste et la carte côte à côte. */
+.scr.wide .spg.sub .sscroll:has(> .mem) {
+  padding-inline: max(24px, calc(50% - 560px));
+}
+.mem {
+  --mem-row: 36px;
+  font-size: 14px;
+}
+.mem.wait {
+  min-height: 200px;
+}
+
+/* En haut : les onglets, la recherche, « Retenir » */
+.memtop {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 14px;
+}
+.memsp {
+  flex: 1;
+}
+.memtabs {
+  display: flex;
+  gap: 2px;
+}
+.memtabs button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 7px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--muted);
+  transition:
+    background-color 160ms var(--out),
+    color 160ms var(--out);
+}
+.memtabs button[aria-selected="true"] {
+  background: var(--card);
+  color: var(--fg);
+}
+@media (hover: hover) {
+  .memtabs button:hover {
+    color: var(--fg);
+  }
+}
+.memn {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+}
+.memb {
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 6px;
+  display: inline-grid;
+  place-items: center;
+  font-size: 11.5px;
+  font-weight: 600;
+  background: var(--warnbg);
+  color: var(--warn);
+  font-variant-numeric: tabular-nums;
+}
+.memq {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: min(220px, 34vw);
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 7px;
+  background: var(--card);
+  color: var(--faint);
+}
+.memq input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: none;
+  font: inherit;
+  font-size: 13px;
+  color: var(--fg);
+}
+.memq input::placeholder {
+  color: var(--faint);
+}
+.memq input::-webkit-search-cancel-button {
+  display: none;
+}
+.memadd {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 9px 0 7px;
+  border-radius: 7px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--fg);
+  transition: background-color 140ms var(--out);
+}
+.memadd > svg {
+  color: var(--muted);
+}
+.memadd[aria-expanded="true"] {
+  background: var(--press);
+}
+@media (hover: hover) {
+  .memadd:hover {
+    background: var(--hover);
+  }
+}
+
+/* La liste et la carte, côte à côte quand une note est ouverte */
+.membody {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
+}
+.mem.two .membody {
+  grid-template-columns: minmax(0, 1fr) 300px;
+}
+.memlist {
+  min-width: 0;
+}
+.memg + .memg {
+  margin-top: 8px;
+}
+.memgh {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 30px;
+  padding: 0 10px 0 12px;
+  margin-bottom: 3px;
+  border-radius: 7px;
+  background: var(--card);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--fg);
+  text-align: left;
+}
+.memgh > svg:last-child {
+  color: var(--faint);
+  transition: transform 220ms var(--out);
+}
+.memgh[aria-expanded="false"] > svg:last-child {
+  transform: rotate(-90deg);
+}
+.memgh .pj-fold {
+  display: inline-flex;
+}
+.memgi {
+  display: inline-flex;
+  color: var(--pc-violet);
+}
+.memgi.hermes {
+  color: var(--pc-sun);
+}
+.memgt {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.memgc {
+  min-width: 18px;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 5px;
+  display: inline-grid;
+  place-items: center;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--muted);
+  box-shadow: 0 0 0 0.5px var(--cring-f);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Une note : son icône, son texte, sa source, ses lectures, la dernière */
+.memr {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: var(--mem-row);
+  padding: 0 10px 0 12px;
+  border-radius: 7px;
+  text-align: left;
+  color: var(--fg);
+  transition: background-color 140ms var(--out);
+}
+.memr > svg {
+  flex: none;
+  color: var(--faint);
+}
+.memt {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13.5px;
+}
+.mems,
+.memu,
+.memw {
+  flex: none;
+  font-size: 12px;
+  color: var(--faint);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.mems {
+  max-width: 110px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.memu {
+  width: 34px;
+}
+.memw {
+  min-width: 44px;
+}
+@media (hover: hover) {
+  .memr:hover {
+    background: var(--hover);
+  }
+}
+.memr.on {
+  background: var(--card);
+}
+/* Une note qu'un agent vient de lire : un reflet passe sur sa ligne, une fois. */
+.memr.flash::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background: linear-gradient(
+    90deg,
+    var(--accent-soft) 0%,
+    color-mix(in srgb, var(--pc-violet) 22%, transparent) 45%,
+    transparent 70%
+  );
+  background-size: 220% 100%;
+  animation: memflash 1300ms var(--out) both;
+}
+@keyframes memflash {
+  0% {
+    background-position: 100% 0;
+    opacity: 0;
+  }
+  20% {
+    opacity: 1;
+  }
+  100% {
+    background-position: -40% 0;
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .memr.flash::before {
+    animation: none;
+  }
+}
+.memnone,
+.memerr {
+  margin: 28px 4px;
+  font-size: 13.5px;
+  color: var(--muted);
+}
+.memerr {
+  margin: 8px 0;
+  color: var(--err-tx);
+}
+
+/* La carte d'une note */
+.memside {
+  position: sticky;
+  top: calc(var(--st, 0px) + 60px);
+}
+.memc {
+  border-radius: 12px;
+  background: var(--group);
+  box-shadow:
+    0 0 0 0.5px var(--cring-f),
+    0 1px 3px rgba(20, 20, 30, 0.05);
+  overflow: hidden;
+}
+.memsheet .memc {
+  background: none;
+  box-shadow: none;
+}
+.memch {
+  display: flex;
+  align-items: center;
+  padding: 8px 8px 0;
+}
+.memtab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  height: 28px;
+  padding: 0 4px 0 9px;
+  border-radius: 7px;
+  box-shadow: 0 0 0 0.5px var(--cring-f);
+  font-size: 12.5px;
+  color: var(--fg);
+}
+.memtab > svg {
+  flex: none;
+  color: var(--faint);
+}
+.memtab > span {
+  min-width: 0;
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.memx {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  color: var(--faint);
+}
+@media (hover: hover) {
+  .memx:hover {
+    background: var(--hover);
+    color: var(--fg);
+  }
+}
+.memcb {
+  padding: 14px 16px 16px;
+}
+.memsheet .memcb {
+  padding: 18px 18px 18px;
+}
+.memct {
+  margin: 0 0 14px;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.35;
+  letter-spacing: -0.01em;
+  overflow-wrap: anywhere;
+}
+.memmeta {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 9px 14px;
+  margin: 0 0 18px;
+  align-items: center;
+  font-size: 13px;
+}
+.memmeta dt {
+  color: var(--faint);
+}
+.memmeta dd {
+  margin: 0;
+  min-width: 0;
+  color: var(--fg);
+}
+.memmeta b {
+  font-weight: 500;
+}
+.memval,
+.memscope {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  vertical-align: middle;
+}
+.memval > svg,
+.memscope > svg {
+  flex: none;
+  color: var(--faint);
+}
+.memscope .pj-fold {
+  display: inline-flex;
+}
+.memv {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+button.memscope {
+  height: 26px;
+  margin: -4px 0 -4px -6px;
+  padding: 0 6px;
+  border-radius: 7px;
+  font-size: 13px;
+  color: var(--fg);
+}
+@media (hover: hover) {
+  button.memscope:hover {
+    background: var(--hover);
+  }
+}
+button.memscope[aria-expanded="true"] {
+  background: var(--press);
+}
+.memdim {
+  color: var(--faint);
+  font-weight: 400;
+}
+.memh {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0 0 8px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--faint);
+}
+.memq2 {
+  margin: 0 0 18px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: var(--card);
+}
+.memq2 blockquote {
+  margin: 0 0 8px;
+  padding-left: 10px;
+  box-shadow: inset 2px 0 0 var(--cring-f);
+  font-size: 13.5px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 8;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.memq2 figcaption {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--faint);
+}
+.memcap {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.memopen {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+  font-size: 12px;
+  color: var(--muted);
+}
+@media (hover: hover) {
+  .memopen:hover {
+    color: var(--fg);
+  }
+}
+.memused {
+  margin: 0 0 16px;
+  border-radius: 9px;
+  box-shadow: 0 0 0 0.5px var(--cring-f);
+  overflow: hidden;
+}
+.memur {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  width: 100%;
+  padding: 8px 10px;
+  text-align: left;
+}
+.memur + .memur {
+  box-shadow: inset 0 0.5px 0 var(--cring);
+}
+.memur > svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--faint);
+}
+@media (hover: hover) {
+  .memur:not(:disabled):hover {
+    background: var(--hover);
+  }
+}
+.memut {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.memut b {
+  font-size: 13px;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.memut small {
+  font-size: 12px;
+  color: var(--faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.memforget {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  margin-left: -6px;
+  padding: 0 8px;
+  border-radius: 7px;
+  font-size: 13px;
+  color: var(--muted);
+}
+@media (hover: hover) {
+  .memforget:hover {
+    background: var(--hover);
+    color: var(--err-tx);
+  }
+}
+.memsure {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+.memsure > span {
+  flex: 1;
+  min-width: 0;
+  color: var(--fg);
+}
+.memno,
+.memyes {
+  flex: none;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 500;
+}
+.memno {
+  background: var(--card);
+  color: var(--fg);
+}
+.memyes {
+  background: var(--err);
+  color: #fff;
+}
+.memyes.ok {
+  background: var(--ink);
+  color: var(--on-ink);
+}
+
+/* À revoir : ce qu'un agent demande à écrire */
+.memrv {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 9px;
+}
+.memrv + .memrv {
+  box-shadow: inset 0 0.5px 0 var(--cring);
+}
+.memrv > svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--faint);
+}
+.memrvt {
+  flex: 1;
+  min-width: 0;
+}
+.memrvt p {
+  margin: 0 0 3px;
+  font-size: 13.5px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.memrvt small {
+  font-size: 12px;
+  color: var(--faint);
+}
+.memrva {
+  display: flex;
+  gap: 6px;
+  flex: none;
+}
+
+/* « Retenir » */
+.mempop .memin {
+  width: 100%;
+  min-height: 78px;
+  padding: 9px 11px;
+  border: 0;
+  border-radius: 9px;
+  background: var(--card);
+  color: var(--fg);
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.45;
+  resize: vertical;
+  outline: 0;
+}
+.mempop .memrow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 10px 0 2px;
+  font-size: 13px;
+}
+.mempop button.memscope {
+  margin: 0;
+}
+.mempop .b2 {
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 7px;
+  font-size: 13px;
+}
+
+/* Téléphone : la source se tait, le texte garde la place */
+.scr:not(.roomy) .mems {
+  display: none;
+}
+.scr:not(.roomy) .memtop {
+  flex-wrap: wrap;
+}
+.scr:not(.roomy) .memq {
+  order: 3;
+  width: 100%;
+}

@@ -1,0 +1,612 @@
+// Réglages › Mémoire: what the agents keep from one conversation to the next, grouped by
+// where it applies (everywhere, each project, Hermes and each bot); a note opens its card
+// beside the list: where it applies, how it was learned, the threads it was given to. « À
+// revoir » holds the notes an agent asks to write and waits on. Everything is read from the
+// server: a note shows no use until an agent was really given it.
+import {
+  MEMORY_GLOBAL,
+  type MemoryEntry,
+  type MemoryGroup,
+  type MemoryOverview,
+  type MemoryReview,
+  type Project,
+} from "@moonagentic/protocol";
+import { type ReactNode, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { connection, newId } from "../connection.ts";
+import { navigate } from "../router.ts";
+import { I } from "../v2/I.tsx";
+import { DropMenu, Pop } from "../v2/Pop.tsx";
+import { Sheet } from "../v2/Sheet.tsx";
+import { useScreen } from "../v2/use-screen.ts";
+import { ProjectIcon } from "./ProjectIcon.tsx";
+import {
+  entryIcon,
+  entrySource,
+  freshlyUsed,
+  learnedText,
+  longWhen,
+  searchGroups,
+  shortWhen,
+} from "../memory-view.ts";
+
+function useMemoryRev(): number {
+  return useSyncExternalStore(connection.subscribe, () => connection.getState().memoryRev);
+}
+
+/** Opens a thread named on the card, closing the settings. */
+const openThread = (threadId: string) => navigate({ name: "thread", threadId });
+
+export function MemorySettings(props: { projects: Project[] }) {
+  const screen = useScreen();
+  // Beside the list when the page has room for both, in a sheet otherwise.
+  const beside = screen.sp;
+  const rev = useMemoryRev();
+  const [memory, setMemory] = useState<MemoryOverview>();
+  const [error, setError] = useState<string>();
+  const [tab, setTab] = useState<"saved" | "review">("saved");
+  const [query, setQuery] = useState("");
+  const [picked, setPicked] = useState<string>();
+  const [folded, setFolded] = useState<Set<string>>(() => new Set());
+  const [flash, setFlash] = useState<Set<string>>(() => new Set());
+  const [adding, setAdding] = useState<HTMLElement | null>(null);
+  const last = useRef<MemoryOverview>(undefined);
+
+  const take = (next: MemoryOverview) => {
+    const fresh = freshlyUsed(last.current, next);
+    last.current = next;
+    setMemory(next);
+    setError(undefined);
+    if (fresh.length) {
+      setFlash(new Set(fresh));
+      setTimeout(() => setFlash(new Set()), 1400);
+    }
+  };
+
+  /** Asks the server, and shows what it answers: the page as it is now. */
+  const ask = async (
+    message:
+      | { type: "memory.list" }
+      | { type: "memory.remember"; scope: string; text: string }
+      | { type: "memory.forget"; entryId: string }
+      | { type: "memory.move"; entryId: string; scope: string },
+  ) => {
+    const reply = await connection.ask({ ...message, requestId: newId() });
+    if (reply.type === "memory") take(reply.memory);
+    return reply;
+  };
+
+  useEffect(() => {
+    let live = true;
+    connection.ask({ type: "memory.list", requestId: newId() }).then(
+      (reply) => {
+        if (live && reply.type === "memory") take(reply.memory);
+      },
+      (e: unknown) => {
+        if (live) setError(e instanceof Error ? e.message : String(e));
+      },
+    );
+    return () => {
+      live = false;
+    };
+    // A note written, read or forgotten anywhere, or a project added, locked or renamed.
+  }, [rev, props.projects]);
+
+  const groups = useMemo(() => searchGroups(memory?.groups ?? [], query), [memory, query]);
+  const all = useMemo(() => (memory?.groups ?? []).flatMap((g) => g.entries), [memory]);
+  const count = all.length;
+  const review = memory?.review ?? [];
+  const entry = all.find((e) => e.id === picked);
+  // With the card beside the list, a note is always open: the first one to begin with.
+  useEffect(() => {
+    if (!beside || !memory || tab !== "saved") return;
+    if (!entry && groups[0]?.entries[0]) setPicked(groups[0].entries[0].id);
+  }, [beside, memory, entry, groups, tab]);
+
+  const projectOf = (id: string) => props.projects.find((p) => p.id === id);
+  const fold = (id: string) =>
+    setFolded((f) => {
+      const next = new Set(f);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+
+  if (error && !memory) return <p className="memnone">{error}</p>;
+  if (!memory) return <div className="mem wait" aria-busy="true" />;
+
+  const card = entry && (
+    <MemoryCard
+      key={entry.id}
+      entry={entry}
+      scopes={memory.scopes}
+      projects={props.projects}
+      onMove={(scope) => {
+        void ask({ type: "memory.move", entryId: entry.id, scope }).then(() =>
+          setPicked(entry.id.replace(/^moon:[^:]+:/, `moon:${scope}:`)),
+        );
+      }}
+      onForget={() =>
+        ask({ type: "memory.forget", entryId: entry.id }).then(() => setPicked(undefined))
+      }
+      onClose={() => setPicked(undefined)}
+      beside={beside}
+    />
+  );
+
+  return (
+    <div className={`mem${beside && entry && tab === "saved" ? " two" : ""}`}>
+      <div className="memtop">
+        <div className="memtabs" role="tablist" aria-label="Mémoire">
+          <button
+            role="tab"
+            aria-selected={tab === "saved"}
+            className="press"
+            onClick={() => setTab("saved")}
+          >
+            Enregistrées
+            {count > 0 && <span className="memn">{count}</span>}
+          </button>
+          <button
+            role="tab"
+            aria-selected={tab === "review"}
+            className="press"
+            onClick={() => setTab("review")}
+          >
+            À revoir
+            {review.length > 0 && <span className="memb">{review.length}</span>}
+          </button>
+        </div>
+        <span className="memsp" />
+        {tab === "saved" && (
+          <label className="memq">
+            <I n="search" s={15} />
+            <input
+              type="search"
+              placeholder="Chercher dans la mémoire"
+              aria-label="Chercher dans la mémoire"
+              autoComplete="off"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape" && query) {
+                  e.preventDefault();
+                  setQuery("");
+                }
+              }}
+            />
+          </label>
+        )}
+        <button
+          className="memadd press"
+          aria-haspopup="dialog"
+          aria-expanded={!!adding}
+          onClick={(e) => setAdding(adding ? null : e.currentTarget)}
+        >
+          <I n="plus" s={15} />
+          Retenir
+        </button>
+      </div>
+      {error && <p className="memerr">{error}</p>}
+      {tab === "review" ? (
+        <ReviewList review={review} />
+      ) : (
+        <div className="membody">
+          <div className="memlist">
+            {!count && <p className="memnone">Les agents n'ont encore rien retenu.</p>}
+            {count > 0 && !groups.length && <p className="memnone">Aucune note ne correspond.</p>}
+            {groups.map((g) => (
+              <section key={g.id} className="memg" aria-label={g.title}>
+                <button
+                  className="memgh"
+                  aria-expanded={!folded.has(g.id)}
+                  onClick={() => fold(g.id)}
+                >
+                  <GroupIcon group={g} project={g.projectId ? projectOf(g.projectId) : undefined} />
+                  <span className="memgt">{g.title}</span>
+                  <span className="memgc">{g.entries.length}</span>
+                  <span className="memsp" />
+                  <I n="down" s={14} />
+                </button>
+                {!folded.has(g.id) &&
+                  g.entries.map((e) => (
+                    <button
+                      key={e.id}
+                      className={`memr${e.id === picked ? " on" : ""}${flash.has(e.id) ? " flash" : ""}`}
+                      aria-current={e.id === picked ? "true" : undefined}
+                      title={e.text}
+                      onClick={() => setPicked(e.id)}
+                    >
+                      <I n={entryIcon(e)} s={15} />
+                      <span className="memt">{e.text}</span>
+                      <span className="mems">{entrySource(e)}</span>
+                      <span className="memu">{e.uses ? `${e.uses}×` : ""}</span>
+                      <span className="memw">{e.lastUsed ? shortWhen(e.lastUsed) : ""}</span>
+                    </button>
+                  ))}
+              </section>
+            ))}
+          </div>
+          {beside && entry && <aside className="memside">{card}</aside>}
+        </div>
+      )}
+      {!beside && (
+        <Sheet
+          open={!!entry && tab === "saved"}
+          onClose={() => setPicked(undefined)}
+          label="Note de la mémoire"
+          grab
+          className="memsheet"
+        >
+          {card}
+        </Sheet>
+      )}
+      <RememberPop
+        anchor={adding}
+        scopes={memory.scopes}
+        projects={props.projects}
+        onClose={() => setAdding(null)}
+        onRemember={async (scope, text) => {
+          await ask({ type: "memory.remember", scope, text });
+          setTab("saved");
+          setQuery("");
+        }}
+      />
+    </div>
+  );
+}
+
+function GroupIcon(props: { group: MemoryGroup; project: Project | undefined }) {
+  if (props.project) return <ProjectIcon project={props.project} size={15} />;
+  return (
+    <span className={`memgi ${props.group.kind}`}>
+      <I n={props.group.kind === "you" ? "person" : "moon"} s={15} />
+    </span>
+  );
+}
+
+/** Where a note applies, with its icon: everywhere, or a project. */
+function ScopeLabel(props: { scope: string; label: string; projects: Project[] }) {
+  const project = props.projects.find((p) => p.id === props.scope);
+  return (
+    <>
+      {props.scope === MEMORY_GLOBAL ? (
+        <I n="globe" s={15} />
+      ) : project ? (
+        <ProjectIcon project={project} size={15} />
+      ) : (
+        <I n="moon" s={15} />
+      )}
+      <span className="memv">{props.label}</span>
+    </>
+  );
+}
+
+/** A note's card: where it applies, how it was learned, the threads it was given to. */
+function MemoryCard(props: {
+  entry: MemoryEntry;
+  scopes: MemoryOverview["scopes"];
+  projects: Project[];
+  beside: boolean;
+  onMove: (scope: string) => void;
+  onForget: () => Promise<unknown>;
+  onClose: () => void;
+}) {
+  const { entry } = props;
+  const [menu, setMenu] = useState<HTMLElement | null>(null);
+  const [sure, setSure] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  const learned = learnedText(entry);
+  const words = entry.learned?.words;
+  const from = entry.learned?.threadId;
+  const excerpt = entry.file ? (entry.body ?? entry.text) : undefined;
+
+  return (
+    <div className="memc">
+      {props.beside && (
+        <div className="memch">
+          <span className="memtab">
+            <I n={entryIcon(entry)} s={14} />
+            <span>{entry.text}</span>
+            <button className="memx press" aria-label="Fermer la note" onClick={props.onClose}>
+              <I n="x" s={13} />
+            </button>
+          </span>
+        </div>
+      )}
+      <div className="memcb">
+        <h3 className="memct">{entry.text}</h3>
+        <dl className="memmeta">
+          <dt>S'applique à</dt>
+          <dd>
+            {entry.move ? (
+              <button
+                className="memscope press"
+                aria-haspopup="menu"
+                aria-expanded={!!menu}
+                onClick={(e) => setMenu(menu ? null : e.currentTarget)}
+              >
+                <ScopeLabel
+                  scope={entry.scope}
+                  label={entry.scopeLabel}
+                  projects={props.projects}
+                />
+                <I n="down" s={13} />
+              </button>
+            ) : (
+              <span className="memscope ro">
+                <ScopeLabel
+                  scope={entry.scope}
+                  label={entry.scopeLabel}
+                  projects={props.projects}
+                />
+              </span>
+            )}
+          </dd>
+          {learned && (
+            <>
+              <dt>Apprise</dt>
+              <dd>
+                <span className="memval">
+                  <I n={entryIcon(entry)} s={14} />
+                  <span className="memv">{learned}</span>
+                </span>
+                {entry.learned?.at && (
+                  <span className="memdim"> · {longWhen(entry.learned.at)}</span>
+                )}
+              </dd>
+            </>
+          )}
+          {!!entry.uses && (
+            <>
+              <dt>Lue</dt>
+              <dd>
+                <b>{entry.uses} fois</b>
+                {entry.lastUsed && (
+                  <span className="memdim"> · dernière {longWhen(entry.lastUsed)}</span>
+                )}
+              </dd>
+            </>
+          )}
+        </dl>
+        {(words || excerpt) && (
+          <>
+            <h4 className="memh">D'où elle vient</h4>
+            <figure className="memq2">
+              <blockquote>{words ? words.text : excerpt}</blockquote>
+              <figcaption>
+                <I
+                  n={words ? (entry.learned?.by === "coordinator" ? "branch" : "bubble") : "file"}
+                  s={13}
+                />
+                <span className="memcap">
+                  {words
+                    ? `Toi${entry.learned?.threadTitle ? `, dans « ${entry.learned.threadTitle} »` : ""} · ${longWhen(words.at)}`
+                    : `${entry.file?.name} · modifié ${longWhen(entry.file?.modifiedAt ?? 0)}`}
+                </span>
+                {words && from && (
+                  <button className="memopen press" onClick={() => openThread(from)}>
+                    Ouvrir
+                    <I n="right" s={12} />
+                  </button>
+                )}
+              </figcaption>
+            </figure>
+          </>
+        )}
+        {!!entry.usedIn?.length && (
+          <>
+            <h4 className="memh">
+              Où elle a servi <span className="memgc">{entry.usedIn.length}</span>
+            </h4>
+            <div className="memused">
+              {entry.usedIn.map((u, i) => (
+                <button
+                  key={`${u.threadId}-${u.at}-${i}`}
+                  className="memur press"
+                  disabled={!u.title}
+                  onClick={() => openThread(u.threadId)}
+                >
+                  <I n="list" s={14} />
+                  <span className="memut">
+                    <b>{u.title || "Fil supprimé"}</b>
+                    <small>
+                      {u.how === "start" ? "Donnée au démarrage du fil" : "Relue par l'agent"} ·{" "}
+                      {longWhen(u.at)}
+                    </small>
+                  </span>
+                </button>
+              ))}
+            </div>
+          </>
+        )}
+        {entry.forget &&
+          (sure ? (
+            <div className="memsure">
+              <span>
+                {entry.source === "moon"
+                  ? "Oublier cette note ?"
+                  : `L'effacer de ${entry.file?.name ?? "son fichier"} ?`}
+              </span>
+              <button className="memno press" disabled={busy} onClick={() => setSure(false)}>
+                Annuler
+              </button>
+              <button
+                className="memyes press"
+                disabled={busy}
+                autoFocus
+                onClick={() => {
+                  setBusy(true);
+                  props.onForget().catch((e: unknown) => {
+                    setBusy(false);
+                    setSure(false);
+                    setError(e instanceof Error ? e.message : String(e));
+                  });
+                }}
+              >
+                Oublier
+              </button>
+            </div>
+          ) : (
+            <button className="memforget press" onClick={() => setSure(true)}>
+              <I n="trash" s={14} />
+              Oublier
+            </button>
+          ))}
+        {error && <p className="memerr">{error}</p>}
+      </div>
+      <DropMenu
+        open={!!menu}
+        anchor={menu}
+        label="S'applique à"
+        value={entry.scope}
+        items={props.scopes.map((s) => ({
+          value: s.id,
+          label: s.label,
+          icon: s.id === MEMORY_GLOBAL ? "globe" : "folder",
+        }))}
+        onPick={(scope) => {
+          if (scope !== entry.scope) props.onMove(scope);
+        }}
+        onClose={() => setMenu(null)}
+      />
+    </div>
+  );
+}
+
+/** The notes agents ask to write in a project's memory, answered here as in their thread. */
+function ReviewList(props: { review: MemoryReview[] }) {
+  if (!props.review.length) return <p className="memnone">Rien à revoir.</p>;
+  const answer = (r: MemoryReview, optionId: "allow" | "reject") =>
+    connection.send({
+      type: "permission.respond",
+      threadId: r.threadId,
+      itemId: r.itemId,
+      optionId,
+    });
+  return (
+    <div className="memlist">
+      {props.review.map((r) => (
+        <div key={r.itemId} className="memrv">
+          <I n="bubble" s={15} />
+          <div className="memrvt">
+            <p>{r.text || "Vider la mémoire du projet"}</p>
+            <small>
+              {r.replace ? "Remplacerait toute la mémoire de " : "Pour "}
+              {r.projectName} · fil « {r.threadTitle} » · {longWhen(r.at)}
+            </small>
+          </div>
+          <div className="memrva">
+            <button className="memno press" onClick={() => answer(r, "reject")}>
+              Refuser
+            </button>
+            <button className="memyes ok press" onClick={() => answer(r, "allow")}>
+              Garder
+            </button>
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** « Retenir »: a note of the user's, for everywhere or one project. */
+function RememberPop(props: {
+  anchor: HTMLElement | null;
+  scopes: MemoryOverview["scopes"];
+  projects: Project[];
+  onClose: () => void;
+  onRemember: (scope: string, text: string) => Promise<void>;
+}) {
+  const [text, setText] = useState("");
+  const [scope, setScope] = useState(MEMORY_GLOBAL);
+  const [menu, setMenu] = useState<HTMLElement | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  const open = !!props.anchor;
+  useEffect(() => {
+    if (!open) return;
+    setText("");
+    setError(undefined);
+  }, [open]);
+  const label = props.scopes.find((s) => s.id === scope)?.label ?? "Partout";
+  const save = () => {
+    if (!text.trim() || busy) return;
+    setBusy(true);
+    props.onRemember(scope, text.trim()).then(
+      () => {
+        setBusy(false);
+        props.onClose();
+      },
+      (e: unknown) => {
+        setBusy(false);
+        setError(e instanceof Error ? e.message : String(e));
+      },
+    );
+  };
+  const body: ReactNode = (
+    <>
+      <textarea
+        className="memin"
+        aria-label="La note"
+        placeholder="Ce que les agents doivent retenir"
+        rows={3}
+        autoFocus
+        maxLength={2000}
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+            e.preventDefault();
+            save();
+          }
+        }}
+      />
+      <div className="memrow">
+        <span className="memdim">S'applique à</span>
+        <button
+          className="memscope press"
+          aria-haspopup="menu"
+          aria-expanded={!!menu}
+          onClick={(e) => setMenu(menu ? null : e.currentTarget)}
+        >
+          <ScopeLabel scope={scope} label={label} projects={props.projects} />
+          <I n="down" s={13} />
+        </button>
+      </div>
+      {error && <p className="memerr">{error}</p>}
+      <div className="cfa">
+        <button className="b2 ink press" disabled={!text.trim() || busy} onClick={save}>
+          Retenir
+        </button>
+        <button className="b2 soft press" onClick={props.onClose}>
+          Annuler
+        </button>
+      </div>
+      <DropMenu
+        open={!!menu}
+        anchor={menu}
+        label="S'applique à"
+        value={scope}
+        items={props.scopes.map((s) => ({
+          value: s.id,
+          label: s.label,
+          icon: s.id === MEMORY_GLOBAL ? "globe" : "folder",
+        }))}
+        onPick={setScope}
+        onClose={() => setMenu(null)}
+      />
+    </>
+  );
+  return (
+    <Pop
+      open={open}
+      anchor={props.anchor}
+      onClose={props.onClose}
+      title="Retenir"
+      className="mempop"
+    >
+      {body}
+    </Pop>
+  );
+}

@@ -209,6 +209,18 @@ export const ICONS = {
     "0 0 24 24",
     '<path d="M4 7h16M4 12h16M4 17h10" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>',
   ],
+  person: [
+    "0 0 24 24",
+    '<circle cx="12" cy="8.5" r="3.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M5 19.5c.9-3.3 3.6-5 7-5s6.1 1.7 7 5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>',
+  ],
+  globe: [
+    "0 0 24 24",
+    '<circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M3.5 12h17M12 3.5c2.3 2.4 3.4 5.2 3.4 8.5s-1.1 6.1-3.4 8.5c-2.3-2.4-3.4-5.2-3.4-8.5s1.1-6.1 3.4-8.5Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>',
+  ],
+  trash: [
+    "0 0 24 24",
+    '<path d="M4.5 7h15M10 4h4M6.5 7l.8 11.2A2 2 0 0 0 9.3 20h5.4a2 2 0 0 0 2-1.8L17.5 7M10 11v5M14 11v5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>',
+  ],
   bubble: [
     "0 0 24 24",
     '<path d="M4 12a8 8 0 1 1 3.5 6.6L4 20l1.2-3.4A8 8 0 0 1 4 12Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>',

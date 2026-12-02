@@ -25,6 +25,9 @@ export interface ProjectMemoryRecord {
 }
 
 const PROJECT_MEMORY_PREFIX = "projectMemory:";
+const GLOBAL_MEMORY = "globalMemory";
+/** What MoonAgentic saw of each note of a shared memory: who wrote it, who it was given to. */
+export const MEMORY_NOTES_PREFIX = "memoryNotes:";
 
 export interface AgentModels {
   models: ModelChoice[];
@@ -858,11 +861,25 @@ export class Store {
 
   /** Shared memory notes for one project, across every agent and git worktree. */
   getProjectMemory(projectId: string): ProjectMemoryRecord {
-    const saved = this.getSetting<ProjectMemoryRecord | null>(
-      `${PROJECT_MEMORY_PREFIX}${projectId}`,
-      null,
-      "object",
-    );
+    return this.readMemory(`${PROJECT_MEMORY_PREFIX}${projectId}`);
+  }
+
+  /** Saves or clears (when empty) the shared memory notes for one project. */
+  setProjectMemory(projectId: string, text: string): ProjectMemoryRecord {
+    return this.writeMemory(`${PROJECT_MEMORY_PREFIX}${projectId}`, text, "du projet");
+  }
+
+  /** Shared memory notes for every project and every conversation, set in Réglages › Mémoire. */
+  getGlobalMemory(): ProjectMemoryRecord {
+    return this.readMemory(GLOBAL_MEMORY);
+  }
+
+  setGlobalMemory(text: string): ProjectMemoryRecord {
+    return this.writeMemory(GLOBAL_MEMORY, text, "commune");
+  }
+
+  private readMemory(key: string): ProjectMemoryRecord {
+    const saved = this.getSetting<ProjectMemoryRecord | null>(key, null, "object");
     return saved && typeof saved.text === "string"
       ? {
           text: saved.text,
@@ -871,16 +888,14 @@ export class Store {
       : { text: "" };
   }
 
-  /** Saves or clears (when empty) the shared memory notes for one project. */
-  setProjectMemory(projectId: string, text: string): ProjectMemoryRecord {
+  private writeMemory(key: string, text: string, which: string): ProjectMemoryRecord {
     const normalized = text.replace(/\r\n/g, "\n").trim();
-    const key = `${PROJECT_MEMORY_PREFIX}${projectId}`;
     if (!normalized) {
       this.deleteSetting(key);
       return { text: "" };
     }
     if (utf8Bytes(normalized) > MAX_PROJECT_MEMORY) {
-      throw new Error(`La mémoire du projet est trop longue (${MAX_PROJECT_MEMORY} octets max).`);
+      throw new Error(`La mémoire ${which} est trop longue (${MAX_PROJECT_MEMORY} octets max).`);
     }
     const record: ProjectMemoryRecord = { text: normalized, updatedAt: Date.now() };
     this.setSetting(key, record);
@@ -1701,6 +1716,7 @@ export class Store {
    */
   deleteProject(id: string): void {
     this.deleteSetting(`${PROJECT_MEMORY_PREFIX}${id}`);
+    this.deleteSetting(`${MEMORY_NOTES_PREFIX}${id}`);
     this.sql(`DELETE FROM projects WHERE id = ?`).run(id);
     this.shrink();
   }

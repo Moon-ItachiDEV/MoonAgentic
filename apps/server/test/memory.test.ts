@@ -1,9 +1,9 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { MAX_PROJECT_MEMORY } from "@moonagentic/protocol";
+import { MAX_PROJECT_MEMORY, MEMORY_GLOBAL, type MemoryOverview } from "@moonagentic/protocol";
 import { afterEach, describe, expect, it } from "vitest";
 import { Agents } from "../src/agents.ts";
 import { COORDINATOR_PATH, READONLY_THREAD_TOOLS, THREAD_TOOLS } from "../src/coordinator-tools.ts";
@@ -658,4 +658,178 @@ describe("project shared memory & cross-thread context", () => {
     expect((await left).status).toBe(400);
     expect(store.getProjectMemory(projectA).text).toBe("- Lancer pnpm test");
   }, 40_000);
+
+  it("shows in Réglages › Mémoire who wrote each note and which threads it was given to", async () => {
+    const { hub, store, client, projectA, projectB, lastReply, lock } = await setup();
+    const ask = async (message: Parameters<Hub["handle"]>[1]) => {
+      let got: unknown;
+      await hub.handle({ send: (m) => (got = m) }, message);
+      return (got as { memory: MemoryOverview }).memory;
+    };
+    const writer = hub.createThread({
+      projectId: projectA,
+      agentId: "demo",
+      permissionMode: "full",
+      text: "/note Toujours lancer pnpm test",
+    });
+    await hub.whenIdle(writer);
+    let view = await ask({ type: "memory.list", requestId: "l1" });
+    const note = view.groups.find((g) => g.projectId === projectA)!.entries[0]!;
+    expect(note).toMatchObject({
+      source: "moon",
+      text: "Toujours lancer pnpm test",
+      learned: {
+        by: "thread",
+        threadId: writer,
+        agent: "Agent de démo",
+        words: { text: "/note Toujours lancer pnpm test" },
+      },
+    });
+    expect(note.uses).toBeUndefined();
+
+    // A note for everywhere, from the page: every fresh session gets it, with the project's.
+    await ask({
+      type: "memory.remember",
+      requestId: "r1",
+      scope: MEMORY_GLOBAL,
+      text: "Répondre en français",
+    });
+    const reader = hub.createThread({
+      projectId: projectA,
+      agentId: "demo",
+      permissionMode: "full",
+      text: "Bonjour",
+    });
+    await hub.whenIdle(reader);
+    expect(lastReply(reader)).toContain("Mémoire reçue : « - Répondre en français »");
+    await hub.handle(client, { type: "thread.send", threadId: reader, text: "/memoire" });
+    await hub.whenIdle(reader);
+    expect(lastReply(reader)).toContain("memory_for_every_project");
+    view = await ask({ type: "memory.list", requestId: "l2" });
+    const used = view.groups.find((g) => g.projectId === projectA)!.entries[0]!;
+    expect(used.uses).toBe(2);
+    expect(used.usedIn?.map((u) => [u.threadId, u.how])).toEqual([
+      [reader, "read"],
+      [reader, "start"],
+    ]);
+    const everywhere = view.groups.find((g) => g.kind === "you")!.entries[0]!;
+    expect(everywhere).toMatchObject({ scope: MEMORY_GLOBAL, learned: { by: "user" }, uses: 2 });
+
+    // Outside any project too, where no project memory goes.
+    const elsewhere = hub.createThread({
+      projectId: hub.discussionsProject(),
+      agentId: "demo",
+      permissionMode: "full",
+      text: "Une recette ?",
+    });
+    await hub.whenIdle(elsewhere);
+    expect(lastReply(elsewhere)).toContain("Mémoire reçue : « - Répondre en français »");
+
+    // Moved to project b, then forgotten.
+    view = await ask({
+      type: "memory.move",
+      requestId: "m1",
+      entryId: note.id,
+      scope: projectB,
+    });
+    expect(store.getProjectMemory(projectA).text).toBe("");
+    const moved = view.groups.find((g) => g.projectId === projectB)!.entries[0]!;
+    expect(moved.learned?.threadId).toBe(writer);
+    await ask({ type: "memory.forget", requestId: "f1", entryId: moved.id });
+    expect(store.getProjectMemory(projectB).text).toBe("");
+
+    // A locked project is not shown, nor can a note go there.
+    store.setProjectMemory(projectB, "- Secret");
+    await lock(projectB);
+    view = await ask({ type: "memory.list", requestId: "l3" });
+    expect(view.groups.some((g) => g.projectId === projectB)).toBe(false);
+    expect(view.scopes.map((s) => s.id)).not.toContain(projectB);
+    await expect(
+      hub.handle(client, {
+        type: "memory.remember",
+        requestId: "r2",
+        scope: projectB,
+        text: "Ailleurs",
+      }),
+    ).rejects.toThrow("introuvable");
+  }, 60_000);
+
+  it("lists under « À revoir » what a supervised thread asks to write, answered from there", async () => {
+    const { hub, store, client, projectA, post, latestToken, memoryAsk } = await setup();
+    const ask = async () => {
+      let got: unknown;
+      await hub.handle({ send: (m) => (got = m) }, { type: "memory.list", requestId: "l" });
+      return (got as { memory: MemoryOverview }).memory;
+    };
+    const threadId = hub.createThread({
+      projectId: projectA,
+      agentId: "demo",
+      permissionMode: "supervised",
+      text: "/fils",
+    });
+    await hub.whenIdle(threadId);
+    const token = latestToken();
+    // Its turn is under way, waiting on the user for something else.
+    await hub.handle(client, { type: "thread.send", threadId, text: "Modifie le fichier" });
+    await soon(() => store.getThread(threadId)!.status).toBe("waiting");
+    cleanups.unshift(async () => {
+      await hub.cancel(threadId);
+      await hub.whenIdle(threadId);
+    });
+    const written = post(token, {
+      tool: "save_memory",
+      args: { content: "- Garder les tests verts" },
+    });
+    const asked = await memoryAsk(threadId);
+    const view = await ask();
+    expect(view.review).toEqual([
+      expect.objectContaining({
+        threadId,
+        itemId: asked.id,
+        projectId: projectA,
+        text: "- Garder les tests verts",
+        replace: false,
+      }),
+    ]);
+    await hub.handle(client, {
+      type: "permission.respond",
+      threadId,
+      itemId: asked.id,
+      optionId: "allow",
+    });
+    expect((await written).status).toBe(200);
+    expect((await ask()).review).toEqual([]);
+    expect(store.getProjectMemory(projectA).text).toBe("- Garder les tests verts");
+  }, 40_000);
+
+  it("shows Claude Code's own notes of a project, and forgets one in its folder", async () => {
+    const { hub, store, projectA } = await setup();
+    const project = store.getProject(projectA)!;
+    // The test's home folder is the hub's: Claude Code's is in it.
+    const root = path.dirname(project.path);
+    const dir = path.join(
+      root,
+      ".claude",
+      "projects",
+      project.path.replace(/[^a-zA-Z0-9]/g, "-"),
+      "memory",
+    );
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(
+      path.join(dir, "tests.md"),
+      "---\ndescription: Relancer seulement les rouges\n---\n",
+    );
+    writeFileSync(path.join(dir, "MEMORY.md"), "- [Tests](tests.md)\n");
+    const ask = async (message: Parameters<Hub["handle"]>[1]) => {
+      let got: unknown;
+      await hub.handle({ send: (m) => (got = m) }, message);
+      return (got as { memory: MemoryOverview }).memory;
+    };
+    const view = await ask({ type: "memory.list", requestId: "l" });
+    const entry = view.groups.find((g) => g.projectId === projectA)!.entries[0]!;
+    expect(entry).toMatchObject({ source: "claude", text: "Relancer seulement les rouges" });
+    await ask({ type: "memory.forget", requestId: "f", entryId: entry.id });
+    expect(readdirSync(dir)).toEqual(["MEMORY.md"]);
+    expect(readFileSync(path.join(dir, "MEMORY.md"), "utf8")).toBe("");
+  });
 });

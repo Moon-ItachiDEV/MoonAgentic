@@ -17,6 +17,7 @@ import { modelNameOf } from "../model-label.ts";
 import { KIND_LABEL } from "../project-threads.ts";
 import { type ReactNode, useEffect, useState, useSyncExternalStore } from "react";
 import { connection, newId } from "../connection.ts";
+import { MemorySettings } from "./MemorySettings.tsx";
 import {
   disableNotifications,
   enableNotifications,
@@ -80,6 +81,7 @@ const GROUPS: { id: SettingsSection; label: string; icon: IconName | "half" | "$
     { id: "coordinator", label: "Coordinateur", icon: "branch" },
     { id: "mcp", label: "Connexions et MCP", icon: "plug" },
     { id: "skills", label: "Skills", icon: "$" },
+    { id: "memory", label: "Mémoire", icon: "book" },
   ],
   [
     { id: "remote", label: "Accès distant", icon: "wifi" },
@@ -814,6 +816,8 @@ function SectionBody(props: PageProps & GithubProps & { section: SettingsSection
       return <McpPage {...props} />;
     case "skills":
       return <SkillsSettings projects={props.projects} />;
+    case "memory":
+      return <MemorySettings projects={props.projects} />;
     case "remote":
       return <RemoteAccess hermes={props.hermes} />;
     case "hermes":

@@ -94,6 +94,8 @@ export interface State {
   bots: Bot[];
   /** Counts each change of a bot's routines, so its pages ask for them again. */
   botRoutinesRev: Record<string, number>;
+  /** Counts each note written, read or forgotten, so Réglages › Mémoire asks again. */
+  memoryRev: number;
 }
 
 /** What a command that installs skills wrote, the last {@link SKILL_LOG_MAX} characters. */
@@ -189,6 +191,8 @@ export function reduce(state: State, message: ServerMessage): State {
       return { ...state, hermes: message.hermes };
     case "requests":
       return { ...state, requests: message.requests };
+    case "memoryChanged":
+      return { ...state, memoryRev: state.memoryRev + 1 };
     case "questions":
       return { ...state, questions: message.questions };
     case "mcpServers":
@@ -339,6 +343,7 @@ export function reduce(state: State, message: ServerMessage): State {
     case "worktreeFile":
     case "projectBranches":
     case "projectSetup":
+    case "memory":
     case "branchesDeleted":
     case "artifacts":
     case "artifactLink":
@@ -419,4 +424,5 @@ export const initialState: State = {
   skillRuns: {},
   bots: [],
   botRoutinesRev: {},
+  memoryRev: 0,
 };

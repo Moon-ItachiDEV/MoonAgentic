@@ -10,6 +10,7 @@ export type SettingsSection =
   | "coordinator"
   | "mcp"
   | "skills"
+  | "memory"
   | "remote"
   | "hermes";
 export const SETTINGS_SECTIONS: SettingsSection[] = [
@@ -22,6 +23,7 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
   "coordinator",
   "mcp",
   "skills",
+  "memory",
   "remote",
   "hermes",
 ];

@@ -6,6 +6,7 @@ import {
   inPlanMode,
   isOrchestratorModel,
   MAX_PROJECT_MEMORY,
+  MEMORY_GLOBAL,
   ORIGIN_MARK,
   REPLY_MARK,
   routeFor,
@@ -234,6 +235,12 @@ export interface CoordinatorHost extends Pick<
   putItem(threadId: string, item: Item): void;
   requireThread(threadId: string): Thread;
   pendingRequests(): PendingRequest[];
+  /** A thread's agent read the shared memories (`read_memory`): their notes count it. */
+  memoryRead(scopes: string[], threadId: string): void;
+  /** A thread's agent wrote the project's shared memory: its new notes are this thread's. */
+  memoryWritten(projectId: string, threadId: string, before: string, after: string): void;
+  /** The notes for every project, set by the user in Réglages › Mémoire. */
+  globalMemory(): string;
   /**
    * Asks the user before a thread outside full access writes the project's shared memory,
    * with the same card as an agent's own requests. False when refused or cancelled.
@@ -1012,14 +1019,22 @@ export class Coordinators {
       }
       case "read_memory": {
         const record = this.store.getProjectMemory(scope.projectId);
+        const everywhere = this.host.globalMemory();
+        this.host.memoryRead(
+          [...(everywhere ? [MEMORY_GLOBAL] : []), ...(record.text ? [scope.projectId] : [])],
+          caller.id,
+        );
+        const common = everywhere ? { memory_for_every_project: everywhere } : {};
         return record.text
           ? {
+              ...common,
               memory: record.text,
               ...(record.updatedAt ? { updated: new Date(record.updatedAt).toISOString() } : {}),
               bytes: utf8Bytes(record.text),
               max_bytes: MAX_PROJECT_MEMORY,
             }
           : {
+              ...common,
               memory: "",
               empty: true,
               bytes: 0,
@@ -1083,7 +1098,9 @@ export class Coordinators {
           }
         }
         // The memory may have changed while the user was deciding.
+        const before = this.store.getProjectMemory(scope.projectId).text;
         const saved = this.store.setProjectMemory(scope.projectId, written());
+        this.host.memoryWritten(scope.projectId, caller.id, before, saved.text);
         return {
           saved: true,
           empty: !saved.text,
