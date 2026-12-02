@@ -1,7 +1,6 @@
 // Where each kind of notice goes, the quiet hours of the night and the summary of the day: one
 // choice, kept by the server, the same on every device. Pure, so the page and the server (for
 // Web Push) read it the same way. Easy to test.
-import { z } from "zod";
 
 /** What a notice is about. */
 export const NOTICE_KINDS = ["waiting", "prReady", "failed", "finished", "bots", "update"] as const;
@@ -16,29 +15,22 @@ export const NOTICE_CHANNELS = ["both", "computer", "phone", "app"] as const;
 export type NoticeChannel = (typeof NOTICE_CHANNELS)[number];
 
 /** A time of the day, « 08:00 ». */
-const clock = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
-/** A time zone the browser named, such as « Europe/Paris ». */
-const timeZone = z
-  .string()
-  .min(1)
-  .max(64)
-  .refine((tz) => zoneOk(tz));
+export const CLOCK = /^([01]\d|2[0-3]):[0-5]\d$/;
 
-export const notificationSettingsSchema = z.object({
-  channels: z.object(
-    Object.fromEntries(NOTICE_KINDS.map((k) => [k, z.enum(NOTICE_CHANNELS)])) as Record<
-      NoticeKind,
-      z.ZodEnum<{ [C in NoticeChannel]: C }>
-    >,
-  ),
+/**
+ * Where each kind of notice goes, the quiet hours and the summary of the day. Its zod schema
+ * (`notificationSettingsSchema`) lives in index.ts, made after `z.config({ jitless: true })`:
+ * made before, zod would try `Function`, which the app's own policy refuses.
+ */
+export interface NotificationSettings {
+  channels: Record<NoticeKind, NoticeChannel>;
   /** Phone notices of the night wait for its end; those that still hold are sent then. */
-  quiet: z.object({ on: z.boolean(), from: clock, to: clock }),
+  quiet: { on: boolean; from: string; to: string };
   /** Once a day, on the phone: what waits for the user. */
-  digest: z.object({ on: z.boolean(), at: clock }),
+  digest: { on: boolean; at: string };
   /** The user's time zone, as their device said when they last changed these. */
-  timeZone,
-});
-export type NotificationSettings = z.infer<typeof notificationSettingsSchema>;
+  timeZone: string;
+}
 
 /** As things were before this choice existed: every notice everywhere, nothing at night held. */
 export const DEFAULT_NOTIFICATION_SETTINGS: NotificationSettings = {
@@ -64,7 +56,7 @@ function ownZone(): string {
   }
 }
 
-function zoneOk(tz: string): boolean {
+export function zoneOk(tz: string): boolean {
   try {
     new Intl.DateTimeFormat("en-GB", { timeZone: tz });
     return true;
@@ -85,14 +77,20 @@ export function readNotificationSettings(value: unknown): NotificationSettings {
       if (NOTICE_CHANNELS.includes(c as NoticeChannel)) channels[kind] = c as NoticeChannel;
     }
   }
-  const quiet = notificationSettingsSchema.shape.quiet.safeParse(v.quiet);
-  const digest = notificationSettingsSchema.shape.digest.safeParse(v.digest);
-  const tz = notificationSettingsSchema.shape.timeZone.safeParse(v.timeZone);
+  const q = v.quiet as Partial<NotificationSettings["quiet"]> | null | undefined;
+  const g = v.digest as Partial<NotificationSettings["digest"]> | null | undefined;
+  const clock = (t: unknown): t is string => typeof t === "string" && CLOCK.test(t);
   return {
     channels,
-    quiet: quiet.success ? quiet.data : d.quiet,
-    digest: digest.success ? digest.data : d.digest,
-    timeZone: tz.success ? tz.data : d.timeZone,
+    quiet:
+      q && typeof q.on === "boolean" && clock(q.from) && clock(q.to)
+        ? { on: q.on, from: q.from, to: q.to }
+        : d.quiet,
+    digest: g && typeof g.on === "boolean" && clock(g.at) ? { on: g.on, at: g.at } : d.digest,
+    timeZone:
+      typeof v.timeZone === "string" && v.timeZone.length <= 64 && zoneOk(v.timeZone)
+        ? v.timeZone
+        : d.timeZone,
   };
 }
 

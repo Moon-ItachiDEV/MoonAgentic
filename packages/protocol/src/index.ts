@@ -36,13 +36,19 @@ export {
   type NoticeChannel,
   type NoticeKind,
   type NotificationSettings,
-  notificationSettingsSchema,
   onComputer,
   onPhone,
   quietNow,
   readNotificationSettings,
 } from "./notification-settings.ts";
-import { type NotificationSettings, notificationSettingsSchema } from "./notification-settings.ts";
+import {
+  CLOCK,
+  NOTICE_CHANNELS,
+  NOTICE_KINDS,
+  type NotificationSettings,
+  zoneOk,
+} from "./notification-settings.ts";
+
 export { isOrchestrator, isOrchestratorModel } from "./orchestrator.ts";
 export {
   findWanted,
@@ -100,6 +106,23 @@ import { reviewAtWork, type PrReview } from "./pr-review.ts";
 // schema is made. The web app's content security policy forbids that, so it is turned off
 // before any schema exists; messages here are small enough not to need it.
 z.config({ jitless: true });
+
+const clockSchema = z.string().regex(CLOCK);
+const channelSchema = z.enum(NOTICE_CHANNELS);
+/** Where each kind of notice goes, the quiet hours and the summary of the day. */
+export const notificationSettingsSchema = z.object({
+  channels: z.object({
+    waiting: channelSchema,
+    prReady: channelSchema,
+    failed: channelSchema,
+    finished: channelSchema,
+    bots: channelSchema,
+    update: channelSchema,
+  } satisfies Record<(typeof NOTICE_KINDS)[number], typeof channelSchema>),
+  quiet: z.object({ on: z.boolean(), from: clockSchema, to: clockSchema }),
+  digest: z.object({ on: z.boolean(), at: clockSchema }),
+  timeZone: z.string().min(1).max(64).refine(zoneOk),
+}) satisfies z.ZodType<NotificationSettings>;
 
 export type AgentId = string;
 
