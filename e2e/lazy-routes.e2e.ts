@@ -121,8 +121,8 @@ describe("lazy-loaded routes", () => {
     await page.getByRole("heading", { name: "Apparence" }).waitFor();
     await settingsNav.getByRole("button", { name: /^Agents/ }).click();
     await page.getByRole("heading", { name: "Agents" }).waitFor();
-    await settingsNav.getByRole("button", { name: /^Modèles/ }).click();
-    await page.getByRole("heading", { name: "Modèles", exact: true }).waitFor();
+    await settingsNav.getByRole("button", { name: /^Préférences/ }).click();
+    await page.getByRole("heading", { name: "Préférences", exact: true }).waitFor();
     await settingsNav.getByRole("button", { name: "Connexions et MCP" }).click();
     await page.getByRole("heading", { name: "Connexions et MCP" }).waitFor();
 

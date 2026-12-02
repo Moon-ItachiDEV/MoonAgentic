@@ -1,3 +1,4 @@
+import { ROLES } from "@moonagentic/protocol";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -101,6 +102,17 @@ const github = new GithubAccount({
 setGithubAccount(github);
 void github.currentToken();
 const demo = !!(values.dev || values.demo);
+// The demo's runs (end-to-end tests, captures) start with no model per role: each project's
+// coordinator is picked by hand and its threads go to its own agent. The roles' defaults would
+// otherwise send them to Claude Code's Fable and Opus wherever it is installed, and the tests
+// stay on the demo agents.
+if (values.demo && store.getSetting<unknown>("coordinator", undefined) === undefined) {
+  const none = { main: null, backup: null };
+  store.setSetting("coordinator", {
+    routes: {},
+    roles: Object.fromEntries(ROLES.map((role) => [role, none])),
+  });
+}
 const worktreesDir = path.join(dataDir, "worktrees");
 // The desktop app's channel goes through the supervisor, which passes its messages on; a
 // supervisor started from a terminal answers none, and the server goes without.
