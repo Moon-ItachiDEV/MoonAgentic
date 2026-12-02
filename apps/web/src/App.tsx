@@ -829,15 +829,10 @@ export function App() {
         mcpServers={state.mcpServers}
         onMcp={openMcp}
         onCreated={(id) => navigate({ name: "thread", threadId: id })}
-        onExport={() => exportThread(t)}
-        onSearch={() => setSearching(true)}
         onConnections={openAgents}
         onLog={() => setLogAsked({ key: t?.id ?? "", at: Date.now(), locked: lockedIds })}
-        onArchive={() => t && setArchived(t.id, true)}
-        onDelete={() => t && askDeleteThread(t)}
         onReview={(pr) => setReviewPr(pr)}
         onLock={lockOne}
-        onSettings={() => go({ name: "settings", section: "general" })}
         onSubscriptions={() => go({ name: "settings", section: "subscriptions" })}
       />
     </>

@@ -631,23 +631,6 @@ export const RESUME_TEXT = "Tu as été interrompu : reprends là où tu t'es ar
 export const agentStopped = (error: string | undefined): boolean =>
   !!error && (error.startsWith(AGENT_STOPPED) || /^ACP connection closed\b/i.test(error));
 
-/** How many turns a goal gets when none is said, and at most. */
-export const GOAL_TURNS = 10;
-export const MAX_GOAL_TURNS = 50;
-/** The turns a goal gets once more when it is taken up again after its last one. */
-export const GOAL_MORE_TURNS = 5;
-
-/**
- * Where a goal stands. `active`: the agent's turns follow one another until it is reached.
- * `paused`: by the user, a stop, a failed turn or a restart; nothing goes until it is taken
- * up again. `reached` and `blocked`: the agent said so. `exhausted`: its turns are spent.
- */
-export type GoalState = "active" | "paused" | "reached" | "blocked" | "exhausted";
-
-/**
- * What the user asked a thread's agent to reach, over as many turns as it takes, up to a
- * number the server keeps. The agent says when it is reached, or blocked.
- */
 /** How many times MoonAgentic sends the agent to fix its pull request by itself, at most. */
 export const PR_WATCH_TRIES = 3;
 
@@ -673,19 +656,6 @@ export interface PrWatch {
   exhausted?: true;
   /** Why the last fix could not be pushed, when it could not. */
   error?: string;
-}
-
-export interface ThreadGoal {
-  text: string;
-  state: GoalState;
-  /** The goal's turns sent so far, the first included. */
-  turns: number;
-  maxTurns: number;
-  /** Why it is paused or blocked, in words for the user. */
-  reason?: string;
-  startedAt: number;
-  /** When it was reached, blocked or spent. */
-  endedAt?: number;
 }
 
 /** How many messages a thread keeps waiting at most. */
@@ -794,8 +764,6 @@ export interface Thread {
    * ended on an error send the user's.
    */
   queue?: QueuedMessage[];
-  /** What the agent works toward turn after turn, set with « /goal ». */
-  goal?: ThreadGoal;
   /** Watches its pull request and has the agent fix it; see `PrWatch`. */
   prWatch?: PrWatch;
   /** What it does about a quota that ran out: waits for it, or goes on with a fallback. */
@@ -995,9 +963,10 @@ export type Item =
       byTeam?: true;
       /**
        * Not typed by the user: written by the project's coordinator, an agent, or sent by
-       * the server to take the thread's goal one turn further, to fix its pull request, or
-       * with the review remarks the user picked on GitHub; or, in a coordinator's
-       * conversation, what the threads it opened have done (`threads`), which wakes it.
+       * the server to fix its pull request, or with the review remarks the user picked on
+       * GitHub; or, in a coordinator's conversation, what the threads it opened have done
+       * (`threads`), which wakes it. `goal`: a turn of a thread's goal (« /goal », since
+       * removed), still in the conversations of that time.
        */
       from?: "coordinator" | "goal" | "pr" | "remarks" | "hermes" | "threads" | "bot";
       /** The bot that wrote it, for `from: "bot"`: « Message de … ». */
@@ -2134,10 +2103,6 @@ export const ClientMessage = z.discriminatedUnion("type", [
       pullRequest: z.string().trim().min(1).max(300).optional(),
       text: messageText,
       attachments,
-      /** The text is a goal: the agent works toward it over this many turns at most. */
-      goal: z
-        .object({ maxTurns: z.number().int().min(1).max(MAX_GOAL_TURNS).optional() })
-        .optional(),
     })
     .refine(saysSomething),
   /**
@@ -2310,30 +2275,12 @@ export const ClientMessage = z.discriminatedUnion("type", [
     threadId: id,
     id: id.optional(),
   }),
-  /**
-   * Gives the thread a goal its agent works toward, turn after turn: at once if the thread
-   * is free, else at the end of its turn. It replaces the one before.
-   */
-  z.object({
-    type: z.literal("thread.goal"),
-    requestId: id,
-    threadId: id,
-    text: messageText.refine((t) => t.trim().length > 0),
-    maxTurns: z.number().int().min(1).max(MAX_GOAL_TURNS).optional(),
-  }),
   /** Turns « Corriger tout seul » on or off for the thread's pull request; see `PrWatch`. */
   z.object({
     type: z.literal("thread.watchPr"),
     requestId: id,
     threadId: id,
     on: z.boolean(),
-  }),
-  /** Pauses the goal, takes it up again, or drops it. */
-  z.object({
-    type: z.literal("thread.goalControl"),
-    requestId: id,
-    threadId: id,
-    action: z.enum(["pause", "resume", "stop"]),
   }),
   /** Puts the files back as they were before this message and forgets what came after. */
   z.object({ type: z.literal("thread.restore"), requestId: id, threadId: id, itemId: id }),

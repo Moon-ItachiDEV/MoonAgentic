@@ -26,7 +26,7 @@ const MAX_FINDINGS = 40;
 const TITLE_LIMIT = 240;
 const DETAIL_LIMIT = 2_000;
 /** Characters of the pull request's changes given to each reviewer; it opens files for more. */
-export const REVIEW_DIFF_LIMIT = 80_000;
+const REVIEW_DIFF_LIMIT = 80_000;
 
 /** The JSON object that starts at `start`, up to its matching brace, strings skipped. */
 function objectAt(text: string, start: number): string | undefined {

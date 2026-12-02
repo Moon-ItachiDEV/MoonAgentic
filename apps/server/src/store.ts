@@ -72,7 +72,6 @@ type ThreadExtra = Pick<
   | "taskKey"
   | "held"
   | "queue"
-  | "goal"
   | "prWatch"
   | "quota"
   | "parentId"
@@ -111,7 +110,6 @@ const extraOf = (thread: ThreadExtra): string | null => {
     ...(thread.taskKey ? { taskKey: thread.taskKey } : {}),
     ...(thread.held ? { held: thread.held } : {}),
     ...(thread.queue?.length ? { queue: thread.queue } : {}),
-    ...(thread.goal ? { goal: thread.goal } : {}),
     ...(thread.prWatch ? { prWatch: thread.prWatch } : {}),
     ...(thread.quota ? { quota: thread.quota } : {}),
     ...(thread.parentId ? { parentId: thread.parentId } : {}),
@@ -928,15 +926,16 @@ export class Store {
   }
 
   /**
-   * Leaves out what the teams of agents (« /equipe », since removed) kept: a lead's team, the
-   * roles of their threads, the teams saved in the settings and the last one started, the
-   * mascots of their roles. Their threads stay as plain ones, with all they said. Done at
-   * each start: past the first, it finds nothing to change.
+   * Leaves out what removed features kept. The teams of agents (« /equipe »): a lead's team,
+   * the roles of their threads, the teams saved in the settings and the last one started, the
+   * mascots of their roles. The goals (« /goal »): a thread's goal. Their threads stay as
+   * plain ones, with all they said. Done at each start: past the first, it finds nothing to
+   * change.
    */
-  forgetTeams(): void {
+  forgetRemoved(): void {
     // A row whose JSON is damaged is left as it is, as in `recoverAfterRestart`.
     this.db.exec(
-      `UPDATE threads SET extra = NULLIF(json_remove(extra, '$.team'), '{}') WHERE CASE WHEN json_valid(extra) THEN json_extract(extra, '$.team') IS NOT NULL END`,
+      `UPDATE threads SET extra = NULLIF(json_remove(extra, '$.team', '$.goal'), '{}') WHERE CASE WHEN json_valid(extra) THEN json_extract(extra, '$.team') IS NOT NULL OR json_extract(extra, '$.goal') IS NOT NULL END`,
     );
     // A review's reviewers keep theirs.
     this.db.exec(
@@ -1157,8 +1156,6 @@ export class Store {
       held?: string | null;
       /** The messages that wait, whole; an empty list clears them. */
       queue?: Thread["queue"];
-      /** The thread's goal now; null drops it. */
-      goal?: Thread["goal"] | null;
       /** « Corriger tout seul » now; null turns it off. */
       prWatch?: Thread["prWatch"] | null;
       /** What it does about a quota that ran out; null: nothing any more. */
@@ -1173,18 +1170,7 @@ export class Store {
     if (!current) throw new Error(`Unknown thread ${id}`);
     // Only activity moves a thread up the sidebar, not a settings change.
     const active = patch.status !== undefined || patch.title !== undefined;
-    const {
-      pr,
-      held,
-      queue,
-      goal,
-      prWatch,
-      quota,
-      quietSince,
-      inLine,
-      error: _error,
-      ...rest
-    } = patch;
+    const { pr, held, queue, prWatch, quota, quietSince, inLine, error: _error, ...rest } = patch;
     const next: Thread = {
       ...current,
       ...rest,
@@ -1194,8 +1180,6 @@ export class Store {
     else if (held) next.held = held;
     if (queue?.length) next.queue = queue;
     else if (queue) delete next.queue;
-    if (goal === null) delete next.goal;
-    else if (goal) next.goal = goal;
     if (prWatch === null) delete next.prWatch;
     else if (prWatch) next.prWatch = prWatch;
     if (quota === null) delete next.quota;

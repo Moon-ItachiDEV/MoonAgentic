@@ -14,7 +14,7 @@ import { nextFrame } from "./frame.ts";
 import { deviceName } from "./remote.ts";
 import { initialState, reduce, type State } from "./state.ts";
 
-export type { ConnectionStatus, Review, State } from "./state.ts";
+export type { Review, State } from "./state.ts";
 
 const TOKEN_KEY = "moonagentic.token";
 /** Where a token the address offered waits, in its own tab only, for the server's answer. */
@@ -124,7 +124,6 @@ const AGENT_TEXTS: ReadonlySet<ClientMessage["type"]> = new Set([
   "thread.send",
   "thread.queue",
   "thread.queueEdit",
-  "thread.goal",
 ]);
 
 /**

@@ -100,18 +100,6 @@ export function threadLine(thread: Thread, members: readonly Thread[] = []): str
   return thread.summary ?? "";
 }
 
-/** What a pull request's checks say, next to its number; nothing once it is closed. */
-export function checksLabel(pr: NonNullable<Thread["pr"]>): string {
-  if (pr.state !== "open" && pr.state !== "draft") return "";
-  return pr.checks === "pending"
-    ? "vérifications en cours"
-    : pr.checks === "passed"
-      ? "vérifications réussies"
-      : pr.checks === "failed"
-        ? "vérifications en échec"
-        : "";
-}
-
 /** How long ago, short enough for the end of a line. */
 export function shortAgo(at: number, now: number): string {
   const minutes = Math.floor((now - at) / 60_000);

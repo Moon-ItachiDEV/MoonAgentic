@@ -4482,58 +4482,7 @@
   box-shadow: none !important;
 }
 
-/* goal bar + context gauge */
-.gcard {
-  display: grid;
-  gap: 6px;
-  padding: 10px 8px 12px 12px;
-  margin-bottom: 2px;
-  border-radius: 22px;
-  background: var(--surface);
-  box-shadow:
-    0 0 0 0.5px var(--glass-ring),
-    0 6px 16px -10px rgba(20, 20, 30, 0.18);
-  animation: up 380ms var(--spring) both;
-}
-.gtop {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-.gic {
-  width: 24px;
-  height: 24px;
-  border-radius: 12px;
-  display: grid;
-  place-items: center;
-  color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 12%, transparent);
-  flex: none;
-}
-.gcard.ok .gic {
-  color: var(--ok);
-  background: var(--okbg);
-}
-.gcard.pause .gic,
-.gcard.fin .gic {
-  color: var(--fg2);
-  background: var(--hover);
-}
-.glab {
-  flex: 1;
-  min-width: 0;
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--fg2);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  font-variant-numeric: tabular-nums;
-}
-.gcard.ok .glab {
-  color: var(--ok-tx);
-}
+/* context gauge */
 .gbt {
   width: 30px;
   height: 30px;
@@ -4553,34 +4502,6 @@
 .gbt.ink {
   background: var(--ink);
   color: var(--on-ink);
-}
-.gtx {
-  margin: 0 4px 0 2px;
-  font-size: 15px;
-  line-height: 1.35;
-  color: var(--fg);
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-}
-.gbar {
-  height: 4px;
-  border-radius: 2px;
-  background: var(--track);
-  overflow: hidden;
-  margin: 2px 4px 0 2px;
-}
-.gbar i {
-  display: block;
-  height: 100%;
-  border-radius: 2px;
-  background: var(--accent);
-  transition: width 600ms var(--spring);
-}
-.gcard.pause .gbar i,
-.gcard.fin .gbar i {
-  background: var(--faint);
 }
 .gz {
   width: 36px;

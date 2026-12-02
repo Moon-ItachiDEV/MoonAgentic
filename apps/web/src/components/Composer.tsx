@@ -24,7 +24,6 @@ import {
   fillTemplate,
   matchCommands,
   mention,
-  planModes,
   removeTrigger,
   replaceTrigger,
   resolveSubmission,
@@ -56,7 +55,6 @@ import { dismissQuotaWarning, useQuotas, useQuotaSeen } from "../use-quotas.ts";
 import { ComposerImages } from "./ComposerImages.tsx";
 import { type ComposerContext, PlusPop, PlusSheet, WhereSheet } from "./ComposerMenus.tsx";
 import type { TrayQuota } from "../composer-tray.ts";
-import { GoalBar } from "./GoalBar.tsx";
 import { MessageQueue } from "./MessageQueue.tsx";
 import { QuotaBar } from "./QuotaBar.tsx";
 import { Picker } from "./Picker.tsx";
@@ -66,19 +64,6 @@ import { useComposerMorph } from "../v2/composer-morph.ts";
 import { useScrFlag } from "../v2/scr.ts";
 import { useScreen } from "../v2/use-screen.ts";
 import { touchScreen } from "../touch.ts";
-
-const NARROW = "(max-width: 860px)";
-const narrowQuery = typeof matchMedia === "function" ? matchMedia(NARROW) : undefined;
-/** True on a phone-sized screen, where the composer's hints would not fit. */
-export function useNarrow(): boolean {
-  return useSyncExternalStore(
-    (listener) => {
-      narrowQuery?.addEventListener("change", listener);
-      return () => narrowQuery?.removeEventListener("change", listener);
-    },
-    () => narrowQuery?.matches ?? false,
-  );
-}
 
 /**
  * Whether Enter sends. On a touch screen it goes to a new line, since the keyboard there has
@@ -121,22 +106,12 @@ export function Composer(props: {
   /** Opens the MCP servers' settings. */
   onMcp?: () => void;
   onCreated: (threadId: string) => void;
-  /** Saves the thread as a Markdown file. */
-  onExport: () => void;
-  /** Opens the quick search. */
-  onSearch: () => void;
   /** Opens the agents' connections. */
   onConnections: () => void;
   /** Shows the server's journal in the chat, for this conversation. */
   onLog: () => void;
-  /** Opens the settings. */
-  onSettings: () => void;
   /** Opens Réglages › Abonnements. */
   onSubscriptions?: () => void;
-  /** Archives the thread. */
-  onArchive: () => void;
-  /** Asks before deleting the thread. */
-  onDelete: () => void;
   /** « /revue » : the pull request typed after it, if any. */
   onReview: (pr: string) => void;
   /** /lock: locks the project with the code. */
@@ -495,11 +470,9 @@ export function Composer(props: {
 
   const commands = composerCommands({
     agent,
-    model,
     agentCommands: thread?.commands,
     projectCommands: known.commands,
     skills: known.skills,
-    inThread: !!thread,
   });
   const rawTrigger = project ? triggerAt(text, caret) : null;
   const trigger = rawTrigger && rawTrigger.start !== dismissed ? rawTrigger : null;
@@ -573,48 +546,8 @@ export function Composer(props: {
   /** Runs one of MoonAgentic's own commands. */
   const runAction = (action: AppAction, rest = "") => {
     switch (action) {
-      case "plan":
-      case "agent": {
-        const modes = planModes(agentSettings);
-        if (!modes || !agent) {
-          connection.notify("Cet agent n'a pas de mode plan.");
-          return;
-        }
-        const value = action === "plan" ? modes.plan : modes.normal;
-        pickSetting(modes.setting.id, value);
-        return;
-      }
-      case "models":
-        setMenu(true);
-        return;
-      case "pin":
-        if (thread)
-          connection.send({
-            type: "thread.setPinned",
-            threadId: thread.id,
-            pinned: !thread.pinned,
-          });
-        return;
-      case "export":
-        props.onExport();
-        return;
-      case "search":
-        props.onSearch();
-        return;
-      case "connections":
-        props.onConnections();
-        return;
       case "log":
         props.onLog();
-        return;
-      case "settings":
-        props.onSettings();
-        return;
-      case "archive":
-        props.onArchive();
-        return;
-      case "delete":
-        props.onDelete();
         return;
       case "review":
         if (!project) {
@@ -632,26 +565,6 @@ export function Composer(props: {
         putText("", 0);
         props.onLock(project);
         return;
-      case "goal": {
-        const goal = rest.trim();
-        // Picked from the list: the goal is written after it.
-        if (!goal) {
-          putText("/goal ", 6);
-          return;
-        }
-        if (!thread) {
-          void submit(undefined, goal);
-          return;
-        }
-        putText("", 0);
-        connection
-          .request({ type: "thread.goal", requestId: newId(), threadId: thread.id, text: goal })
-          .catch((e: unknown) => {
-            connection.notify(e instanceof Error ? e.message : String(e));
-            setText((now) => now || `/goal ${goal}`);
-          });
-        return;
-      }
     }
   };
 
@@ -716,16 +629,13 @@ export function Composer(props: {
     el.style.height = `${el.scrollHeight}px`;
   }, [text]);
 
-  /** Sends what is written; `goal`: a new thread starts with that goal instead. */
-  const submit = async (to?: string, goal?: string) => {
-    const typed = goal ?? withPrLinks(text.trim(), prs);
+  /** Sends what is written; `to`: another agent than the one picked. */
+  const submit = async (to?: string) => {
+    const typed = withPrLinks(text.trim(), prs);
     if ((!typed && !images.drafts.length) || busy) return;
     // MoonAgentic's own commands run here, even while the agent works; the rest of the line
     // stays in the composer.
-    const submission =
-      goal === undefined
-        ? resolveSubmission(typed, commands)
-        : { kind: "send" as const, text: goal };
+    const submission = resolveSubmission(typed, commands);
     if (submission.kind === "action") {
       putText(submission.rest, submission.rest.length);
       setPrs([]);
@@ -782,7 +692,6 @@ export function Composer(props: {
         ...(project?.git ? { isolated } : {}),
         text: value,
         ...attachments,
-        ...(goal === undefined ? {} : { goal: {} }),
       });
       setText("");
       setPrs([]);
@@ -1130,7 +1039,6 @@ export function Composer(props: {
               </button>
             </div>
           )}
-          {thread?.goal && <GoalBar thread={thread} goal={thread.goal} />}
           {thread && <MessageQueue thread={thread} />}
         </div>
       )}

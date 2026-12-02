@@ -890,13 +890,6 @@ a.stp2 {
 .chips button:disabled {
   opacity: 0.45;
 }
-.pcw.t-live {
-  color: var(--accent);
-  background: var(--accbg);
-}
-.pcw.t-wait {
-  color: var(--warn);
-}
 .pcw.t-err {
   color: var(--err);
   background: var(--errbg);

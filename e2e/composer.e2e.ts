@@ -66,6 +66,24 @@ beforeAll(async () => {
   git("commit", "-q", "-m", "init");
   const home = path.join(dir, "home");
   mkdirSync(home);
+  // Personal skills, enough of them for the « / » list to scroll on a phone, one with a long
+  // description.
+  write(
+    home,
+    Object.fromEntries(
+      [
+        "traduction",
+        "maquette",
+        "schema-bdd",
+        "migration",
+        "journal-de-bord",
+        "notes-de-version",
+      ].map((name, i) => [
+        `.claude/skills/${name}/SKILL.md`,
+        `---\nname: ${name}\ndescription: ${i === 0 ? "Traduit les textes de l'interface dans chaque langue prise en charge, en gardant le ton et la longueur de chaque phrase" : "Aide"}\n---\nFais-le.\n`,
+      ]),
+    ),
+  );
   // A stand-in for the user's signed-in GitHub CLI: it knows one account and its repositories.
   const bin = path.join(dir, "bin");
   standIn(
@@ -151,7 +169,7 @@ describe("composer", () => {
     // Its pill names the agent until its models are read, then the model: its label says both.
     await expect.poll(() => pill(page).getAttribute("aria-label")).toContain("Agent de démo");
 
-    // `/` lists MoonAgentic's ready-made messages and the project's commands.
+    // `/` lists the project's commands.
     await composer(page).fill("/dep");
     await expect.poll(() => options(page).first().textContent()).toContain("/deploy");
     await shot(page, "c1-commandes");
@@ -163,10 +181,6 @@ describe("composer", () => {
     await options(page).first().waitFor();
     await composer(page).press("Enter");
     expect(await composer(page).inputValue()).toBe("/deploy ");
-    await composer(page).fill("");
-    await composer(page).fill("/revi");
-    await composer(page).press("Enter");
-    await expect.poll(() => composer(page).inputValue()).toContain("Relis les changements");
     // `/` opens the commands after a space in the middle of a message too, and the picked one
     // goes in place.
     await composer(page).fill("");
@@ -225,8 +239,9 @@ describe("composer", () => {
       .poll(async () => (await options(page).allTextContents()).join(" | "))
       .toContain("/explique");
     await shot(page, "c4-commandes-agent");
-    await composer(page).fill("/epingler");
-    await composer(page).press("Enter");
+    await page.keyboard.press("Control+k");
+    await page.getByRole("combobox", { name: "Rechercher" }).fill("Épingler cette");
+    await page.getByRole("option", { name: /Épingler cette discussion/ }).click();
     await menu(page).getByText("Épinglés").waitFor();
 
     // Ctrl K finds the message, and opens its thread.

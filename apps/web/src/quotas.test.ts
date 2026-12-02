@@ -1,9 +1,8 @@
-import type { AgentInfo, AgentQuota } from "@moonagentic/protocol";
+import { type AgentInfo, type AgentQuota, limitsModel } from "@moonagentic/protocol";
 import { describe, expect, it } from "vitest";
 import {
   formatPercent,
   formatReset,
-  limitsModel,
   parseSeenQuotas,
   quotaLevel,
   quotaWarning,

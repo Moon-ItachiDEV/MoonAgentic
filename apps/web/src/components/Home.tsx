@@ -1,9 +1,6 @@
 import { useState } from "react";
 import { MoonMark } from "./MoonMark.tsx";
 
-/** « Bonsoir » from 18 h until the small hours, « Bonjour » the rest of the day. */
-export const greeting = (hour: number) => (hour >= 18 || hour < 5 ? "Bonsoir" : "Bonjour");
-
 const LINES = {
   night: [
     "On code sous la lune ?",

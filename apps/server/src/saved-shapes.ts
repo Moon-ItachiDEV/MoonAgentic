@@ -29,7 +29,7 @@ export const isAgentSetting = (value: unknown): value is AgentSetting =>
   Array.isArray(value.choices) &&
   value.choices.every(isModelChoice);
 
-export const isAgentChoice = (value: unknown): value is AgentChoice =>
+const isAgentChoice = (value: unknown): value is AgentChoice =>
   isRecord(value) &&
   isText(value.agentId) &&
   isOptionalText(value.model) &&

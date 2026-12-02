@@ -1,6 +1,6 @@
 import type { Artifact, Project, Thread } from "@moonagentic/protocol";
 import { describe, expect, it } from "vitest";
-import { artifactLine, counts, fileName, filtered, folderOf, workingKey } from "./artifacts.ts";
+import { artifactLine, counts, fileName, filtered, workingKey } from "./artifacts.ts";
 
 const artifact = (over: Partial<Artifact> = {}): Artifact => ({
   threadId: "t1",
@@ -14,11 +14,9 @@ const artifact = (over: Partial<Artifact> = {}): Artifact => ({
 });
 
 describe("artifacts", () => {
-  it("splits a path into its name and its folder", () => {
+  it("takes a path's name", () => {
     expect(fileName("maquettes/accueil.html")).toBe("accueil.html");
-    expect(folderOf("maquettes/v2/accueil.html")).toBe("maquettes/v2");
     expect(fileName("logo.png")).toBe("logo.png");
-    expect(folderOf("logo.png")).toBe("");
   });
 
   it("filters and counts by kind", () => {

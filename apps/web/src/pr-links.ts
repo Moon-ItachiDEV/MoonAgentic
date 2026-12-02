@@ -21,20 +21,6 @@ const linkOf = (m: RegExpMatchArray): PrLink => ({
   number: Number(m[3]),
 });
 
-/** The pull request links a text holds, in order, each once. */
-export function prLinks(text: string): PrLink[] {
-  const seen = new Set<string>();
-  const out: PrLink[] = [];
-  for (const m of text.matchAll(PATTERN)) {
-    const link = linkOf(m);
-    const key = prKey(link);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push(link);
-  }
-  return out;
-}
-
 /**
  * Every pull request address a text holds, in order, each address once: two addresses of
  * the same pull request (its files, a remark) say different things, and both are kept.

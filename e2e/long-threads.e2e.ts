@@ -305,8 +305,9 @@ describe("longs fils", () => {
     const composer = page.getByRole("combobox", { name: "Message" });
     await expect.poll(() => composer.isEnabled()).toBe(true);
     const download = page.waitForEvent("download");
-    await composer.fill("/exporter");
-    await composer.press("Enter");
+    await page.keyboard.press("Control+k");
+    await page.getByRole("combobox", { name: "Rechercher" }).fill("Exporter cette");
+    await page.getByRole("option", { name: /Exporter cette discussion/ }).click();
     const file = await (await download).path();
     const markdown = readFileSync(file, "utf8");
     for (const n of [1, 7, 240, 241, TURNS]) expect(markdown).toContain(`Question ${n}`);

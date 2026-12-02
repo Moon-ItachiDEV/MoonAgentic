@@ -1,6 +1,6 @@
 import type { McpServerInfo, Project } from "@moonagentic/protocol";
 import { describe, expect, it } from "vitest";
-import { mcpCount, mcpInProject, mcpScopeLabel, scopeOf } from "./mcp-scope.ts";
+import { mcpInProject, mcpScopeLabel, scopeOf } from "./mcp-scope.ts";
 import { lockedOnly, scopeSwitched } from "./mcp-switch.ts";
 
 const project = (id: string): Project => ({
@@ -47,10 +47,12 @@ describe("who gets an MCP server", () => {
       server("coupé", { enabled: false }),
       server("nulle-part", { projectIds: [] }),
     ];
-    expect(mcpCount(servers, "a")).toBe(2);
-    expect(mcpCount(servers, "b")).toBe(1);
+    const reached = (projectId: string | undefined) =>
+      servers.filter((s) => s.enabled && mcpInProject(s, projectId)).length;
+    expect(reached("a")).toBe(2);
+    expect(reached("b")).toBe(1);
     // No project yet: only those for every project.
-    expect(mcpCount(servers, undefined)).toBe(1);
+    expect(reached(undefined)).toBe(1);
     expect(mcpInProject(servers[3]!, "a")).toBe(false);
   });
 });

@@ -516,12 +516,6 @@ export const BOT_TOOL_NAMES = new Set(
   [...BOT_ROUTINE_TOOLS, BOT_REACT_TOOL, ...BOT_TALK_TOOLS, CREATE_BOT_TOOL].map((t) => t.name),
 );
 
-/** Read-only MoonAgentic tool names that never mutate project state. */
-export const READ_ONLY_TOOL_NAMES = new Set([
-  ...PROJECT_READ_TOOLS.map((t) => t.name),
-  "list_agents",
-]);
-
 export const COORDINATOR_TOOLS: CoordinatorTool[] = [
   ...PROJECT_READ_TOOLS,
   {

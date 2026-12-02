@@ -6,7 +6,6 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   commandOf,
   editInsideFolder,
-  grantKey,
   grantKeys,
   readOnlyCall,
   readOnlyCommand,
@@ -233,14 +232,14 @@ describe("permission rules", () => {
       kind: "execute" as const,
       rawInput: { command },
     });
-    expect(grantKey(run("npm test"))).toBe("execute:npm test");
-    expect(grantKey(run("npm test -- --run"))).toBe("execute:npm test");
-    expect(grantKey(run("npm run lint"))).toBe("execute:npm run lint");
-    expect(grantKey(run("cargo build --release"))).toBe("execute:cargo");
-    expect(grantKey({ toolCallId: "e", title: "Modifier a.ts", kind: "edit" })).toBe("edit");
-    expect(grantKey({ toolCallId: "o", title: "Run thing", kind: "other" }, "mcp__x__y")).toBe(
+    expect(grantKeys(run("npm test"))).toEqual(["execute:npm test"]);
+    expect(grantKeys(run("npm test -- --run"))).toEqual(["execute:npm test"]);
+    expect(grantKeys(run("npm run lint"))).toEqual(["execute:npm run lint"]);
+    expect(grantKeys(run("cargo build --release"))).toEqual(["execute:cargo"]);
+    expect(grantKeys({ toolCallId: "e", title: "Modifier a.ts", kind: "edit" })).toEqual(["edit"]);
+    expect(grantKeys({ toolCallId: "o", title: "Run thing", kind: "other" }, "mcp__x__y")).toEqual([
       "other:mcp__x__y",
-    );
+    ]);
 
     // Leading read-only commands (`cd`) do not become the grant key.
     expect(grantKeys(run("cd apps/web && npm test"))).toEqual(["execute:npm test"]);

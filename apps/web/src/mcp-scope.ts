@@ -26,10 +26,6 @@ export const scopeOf = (server: McpServerInfo): McpScope => ({
 export const mcpInProject = (server: McpServerInfo, projectId: string | undefined): boolean =>
   mcpReaches(server, projectId);
 
-/** The enabled servers a new thread of that project is given. */
-export const mcpCount = (servers: McpServerInfo[], projectId: string | undefined): number =>
-  servers.filter((s) => s.enabled && mcpInProject(s, projectId)).length;
-
 /** In a few words, the projects and the roles a server is for. */
 export function mcpScopeLabel(scope: McpScope, projects: Project[]): string {
   const names = (scope.projectIds ?? []).flatMap(

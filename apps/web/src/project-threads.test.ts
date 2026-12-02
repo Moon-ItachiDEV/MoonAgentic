@@ -1,7 +1,6 @@
 import type { Thread } from "@moonagentic/protocol";
 import { describe, expect, it } from "vitest";
 import {
-  checksLabel,
   groupThreads,
   membersByParent,
   listedThreads,
@@ -147,13 +146,6 @@ describe("the line under a thread's title", () => {
 });
 
 describe("small labels", () => {
-  it("names the checks only while the pull request is open", () => {
-    expect(checksLabel(pr())).toBe("vérifications réussies");
-    expect(checksLabel(pr({ checks: "pending" }))).toBe("vérifications en cours");
-    expect(checksLabel(pr({ checks: "none" }))).toBe("");
-    expect(checksLabel(pr({ state: "merged" }))).toBe("");
-  });
-
   it("tells how long ago in few letters", () => {
     expect(shortAgo(0, 30_000)).toBe("maintenant");
     expect(shortAgo(0, 5 * 60_000)).toBe("5 min");

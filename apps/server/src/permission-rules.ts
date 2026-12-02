@@ -861,15 +861,3 @@ export function grantKeys(
   if (kind === "other") return [`other:${toolName ?? call.title ?? "?"}`];
   return [kind];
 }
-
-/**
- * Single grant key for a simple call, or undefined for compound/unsafe commands.
- * Kept for convenience alongside `grantKeys`.
- */
-export function grantKey(
-  call: acp.ToolCallUpdate | acp.ToolCall,
-  toolName?: string,
-): string | undefined {
-  const keys = grantKeys(call, toolName);
-  return keys?.length === 1 ? keys[0] : undefined;
-}

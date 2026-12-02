@@ -45,11 +45,3 @@ export function conversationsByProject(threads: Thread[]): Map<string, Thread[]>
   }
   return byProject;
 }
-
-/**
- * Whether a project is unfolded: as the user left it, else when it is the only one (the
- * sidebar would look empty otherwise). Opening a thread unfolds its project once.
- */
-export function projectOpen(saved: boolean | undefined, onlyProject: boolean): boolean {
-  return saved ?? onlyProject;
-}

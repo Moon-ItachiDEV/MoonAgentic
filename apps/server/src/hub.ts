@@ -42,8 +42,6 @@ import {
   AGENT_STOPPED,
   DEFAULT_MAX_TURNS,
   packSnapshot,
-  GOAL_MORE_TURNS,
-  GOAL_TURNS,
   inPlanMode,
   MAX_QUEUED_MESSAGES,
   planModes,
@@ -93,7 +91,6 @@ import {
 } from "./github.ts";
 import { type GithubAccount, githubAccount, type LoginResult } from "./github-account.ts";
 import { listOpenIssues, MAX_ISSUES, openIssueWith } from "./issues.ts";
-import { goalContext, goalMessage, goalVerdict } from "./goal.ts";
 import { actedOn, nextFix, remarksMessage } from "./pr-watch.ts";
 import { mergePlan, noteTool } from "./plan-steps.ts";
 import { defaultParent, findClones, usualRoots } from "./local-clones.ts";
@@ -1078,7 +1075,7 @@ export class Hub {
       botTool: (threadId, tool, input) => this.bots.tool(threadId, tool, input),
     });
     store.recoverAfterRestart();
-    store.forgetTeams();
+    store.forgetRemoved();
     // The missions between bots those turns were: their cards stop saying they run.
     this.bots.recover();
     // The turns the stop cut short are errors now, said by no broadcast: seen as at work, the
@@ -1095,10 +1092,6 @@ export class Hub {
       // now, only the end of another turn of their coordinator made them move.
       for (const t of this.store.listThreads()) {
         if (t.kind === "coordinator" && !t.archived) this.coordinators.drainLine(t.id);
-      }
-      // A goal at work when the server stopped goes on where it was, a turn further.
-      for (const t of this.store.listThreads()) {
-        if (t.goal?.state === "active") this.continueGoal(t.id);
       }
       this.sweepSoon();
     });
@@ -1846,16 +1839,8 @@ export class Hub {
         this.sendQueuedNow(message.threadId, message.id);
         client.send({ type: "done", requestId: message.requestId });
         return;
-      case "thread.goal":
-        this.setGoal(message.threadId, message.text, message.maxTurns);
-        client.send({ type: "done", requestId: message.requestId });
-        return;
       case "thread.watchPr":
         this.watchPr(message.threadId, message.on);
-        client.send({ type: "done", requestId: message.requestId });
-        return;
-      case "thread.goalControl":
-        this.controlGoal(message.threadId, message.action);
         client.send({ type: "done", requestId: message.requestId });
         return;
       case "coordinator.open": {
@@ -3174,8 +3159,6 @@ export class Hub {
     attachments?: string[] | undefined;
     /** The bot whose conversation it is. */
     bot?: string | undefined;
-    /** The text is a goal the agent works toward, over this many turns at most. */
-    goal?: { maxTurns?: number | undefined } | undefined;
     /**
      * An open pull request opened elsewhere, from {@link Hub.pullRequestToTakeOver}: the thread
      * works on its branch, and its commits go to it.
@@ -3228,17 +3211,6 @@ export class Hub {
       ...(input.role ? { role: input.role } : {}),
       ...(input.worksIn ? { worksIn: input.worksIn } : {}),
       ...(input.bot ? { bot: input.bot } : {}),
-      ...(input.goal && input.text.trim() && !input.openedBy && !input.held
-        ? {
-            goal: {
-              text: input.text.trim(),
-              state: "active" as const,
-              turns: 1,
-              maxTurns: input.goal.maxTurns ?? GOAL_TURNS,
-              startedAt: now,
-            },
-          }
-        : {}),
       createdAt: now,
       updatedAt: now,
     };
@@ -3254,7 +3226,7 @@ export class Hub {
           this.send(
             thread.id,
             input.text,
-            thread.goal ? goalContext(thread.goal) : undefined,
+            undefined,
             input.byTeam,
             undefined,
             input.auto,
@@ -3896,117 +3868,6 @@ export class Hub {
   }
 
   /**
-   * Gives the thread a goal, in place of the one it had: its agent works toward it turn after
-   * turn. It starts at once on a free thread, else when the turn under way ends.
-   */
-  setGoal(threadId: string, text: string, maxTurns = GOAL_TURNS): void {
-    const thread = this.requireLiveThread(threadId);
-    if (thread.role || thread.kind === "coordinator") {
-      throw new Error(
-        "Un objectif se donne à un fil d'agent, pas à un relecteur ni au coordinateur.",
-      );
-    }
-    this.updateThread(threadId, {
-      goal: { text: text.trim(), state: "active", turns: 0, maxTurns, startedAt: Date.now() },
-    });
-    this.continueGoal(threadId);
-  }
-
-  /** Pauses the thread's goal, takes it up again, or drops it. */
-  controlGoal(threadId: string, action: "pause" | "resume" | "stop"): void {
-    const goal = this.requireThread(threadId).goal;
-    if (action === "stop") {
-      if (goal) this.updateThread(threadId, { goal: null });
-      return;
-    }
-    if (!goal) throw new Error("Ce fil n'a pas d'objectif.");
-    if (action === "pause") {
-      // The turn under way goes to its end; nothing follows it.
-      if (goal.state === "active") {
-        this.updateThread(threadId, {
-          goal: { ...goal, state: "paused", reason: "Mis en pause." },
-        });
-      }
-      return;
-    }
-    if (goal.state === "reached") {
-      throw new Error("Cet objectif est atteint : donnes-en un nouveau avec /goal.");
-    }
-    if (goal.state === "active") return;
-    this.requireLiveThread(threadId);
-    const { reason: _reason, endedAt: _ended, ...rest } = goal;
-    // Its turns spent: taken up again, it gets a few more.
-    const spent = goal.turns >= goal.maxTurns;
-    this.updateThread(threadId, {
-      goal: {
-        ...rest,
-        state: "active",
-        maxTurns: spent ? goal.turns + GOAL_MORE_TURNS : goal.maxTurns,
-      },
-    });
-    this.continueGoal(threadId);
-  }
-
-  /**
-   * What the turn that just ended means for the thread's goal: the agent said it is reached
-   * or blocked, or the user stopped the turn, or it failed, or its last turn is spent.
-   */
-  private settleGoal(threadId: string, stopped: boolean, failed: boolean): void {
-    const goal = this.store.getThread(threadId)?.goal;
-    if (!goal || (goal.state !== "active" && goal.state !== "paused")) return;
-    const now = Date.now();
-    // Set while another turn was under way: that turn's answer says nothing of the goal.
-    const verdict = goal.turns > 0 ? goalVerdict(this.lastReply(threadId)) : undefined;
-    const { reason: _reason, ...rest } = goal;
-    if (verdict && "reached" in verdict) {
-      this.updateThread(threadId, { goal: { ...rest, state: "reached", endedAt: now } });
-    } else if (verdict) {
-      this.updateThread(threadId, {
-        goal: { ...rest, state: "blocked", reason: verdict.blocked, endedAt: now },
-      });
-    } else if (goal.state !== "active") {
-      return;
-    } else if (stopped) {
-      this.updateThread(threadId, { goal: { ...rest, state: "paused", reason: "Tour arrêté." } });
-    } else if (failed) {
-      this.updateThread(threadId, {
-        goal: { ...rest, state: "paused", reason: "Le dernier tour a échoué." },
-      });
-    } else if (goal.turns >= goal.maxTurns) {
-      this.updateThread(threadId, { goal: { ...rest, state: "exhausted", endedAt: now } });
-    }
-  }
-
-  /**
-   * Sends the goal's next turn, when the goal is at work and the thread free: the goal itself
-   * the first time, then a short line, with what the agent must know given unseen.
-   */
-  private continueGoal(threadId: string): boolean {
-    const thread = this.store.getThread(threadId);
-    const goal = thread?.goal;
-    if (!thread || !goal || goal.state !== "active" || this.turns.has(threadId)) return false;
-    const pause = (reason: string) => {
-      this.updateThread(threadId, { goal: { ...goal, state: "paused", reason } });
-      return false;
-    };
-    if (thread.archived) return pause("Le fil est résolu.");
-    if (goal.turns >= goal.maxTurns) {
-      this.updateThread(threadId, { goal: { ...goal, state: "exhausted", endedAt: Date.now() } });
-      return false;
-    }
-    const next = { ...goal, turns: goal.turns + 1 };
-    try {
-      if (next.turns === 1) this.send(threadId, `Objectif : ${goal.text}`, goalContext(next));
-      else this.send(threadId, goalMessage(next), goalContext(next), undefined, "goal");
-    } catch (error) {
-      // Busy for a moment, with a step back or a change of setting: the user takes it up.
-      return pause(`Le tour suivant n'a pas pu partir : ${describe(error)}`);
-    }
-    this.updateThread(threadId, { goal: next });
-    return true;
-  }
-
-  /**
    * Sends a message that waits without waiting for the turn's end: the first one, or the one
    * named, which then goes first. A turn under way is stopped, and the message leaves as
    * soon as the agent has stopped.
@@ -4063,7 +3924,7 @@ export class Hub {
     text: string,
     context?: string,
     byTeam?: boolean,
-    from?: "coordinator" | "goal" | "pr" | "remarks" | "hermes" | "threads" | "bot",
+    from?: "coordinator" | "pr" | "remarks" | "hermes" | "threads" | "bot",
     auto?: boolean,
     /** The images joined to the message, already sent to the server. */
     attachments?: readonly string[],
@@ -4115,7 +3976,7 @@ export class Hub {
     const turnId = randomUUID();
     this.turnIds.set(threadId, turnId);
     this.lastTurnIds.set(threadId, turnId);
-    // The user's own words, here or on Discord: never a wake, a review's or a goal's next turn.
+    // The user's own words, here or on Discord: never a wake nor a review's turn.
     if (byUser) this.userTurns.add(threadId);
     else this.userTurns.delete(threadId);
     this.cancelled.delete(threadId);
@@ -4233,9 +4094,6 @@ export class Hub {
     if (this.prFixing.has(threadId) && this.turns.has(threadId)) return;
     const fixing = this.prFixing.delete(threadId);
     this.wrote(() => {
-      // The goal learns what this turn said, unless the turn was the pull request's fix;
-      // it goes on after the messages that wait.
-      if (!this.closed && !fixing) this.settleGoal(threadId, cancelled && !atOnce, failed);
       // A fix of the pull request is pushed before anything else goes on.
       if (fixing && !this.closed && !cancelled && !failed) {
         const pushed = this.pushFix(threadId);
@@ -4284,13 +4142,12 @@ export class Hub {
   }
 
   /**
-   * What follows a turn: the messages that wait, else the goal's next turn, else the next
-   * thread in line behind the same coordinator, which also hears what this one did.
+   * What follows a turn: the messages that wait, else the next thread in line behind the same
+   * coordinator, which also hears what this one did.
    */
   private goOn(threadId: string, cancelled: boolean, failed: boolean, atOnce: boolean): void {
     if (this.closed || this.turns.has(threadId)) return;
     if ((atOnce || !cancelled) && this.sendNextQueued(threadId, failed && !atOnce)) return;
-    if (this.continueGoal(threadId)) return;
     // A place is free: the next thread in line behind the same coordinator starts.
     const thread = this.store.getThread(threadId);
     const openedBy = thread?.openedBy;
@@ -8482,5 +8339,5 @@ export class Hub {
   }
 }
 
-export { CoordinatorRefused, coordinatorPrompt } from "./coordinator.ts";
+export { CoordinatorRefused } from "./coordinator.ts";
 export { HermesRefused } from "./hermes.ts";

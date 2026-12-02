@@ -114,7 +114,7 @@ describe("database schema versions", () => {
   });
 });
 
-describe("what the teams of agents left", () => {
+describe("what removed features left", () => {
   it("is forgotten at start, their threads kept as plain ones and a review's reviewers as they are", () => {
     const file = path.join(folder(), "state.sqlite");
     const store = new Store(file);
@@ -130,13 +130,18 @@ describe("what the teams of agents left", () => {
         createdAt: 1,
         updatedAt: 1,
       });
-      // As a version that had teams wrote it.
+      // As a version that had teams and goals wrote it.
       store.db.prepare(`UPDATE threads SET extra = ? WHERE id = ?`).run(JSON.stringify(extra), id);
     };
     thread("lead", { role: "lead", team: { phase: "coding", task: "t", tasks: [] }, pinned: true });
     thread("coder", { parentId: "lead", role: "coder" });
     thread("only", { role: "merger" });
     thread("reviewer", { parentId: "review", role: "reviewer", worksIn: "review" });
+    thread("goal", {
+      goal: { text: "t", state: "active", turns: 1, maxTurns: 10, startedAt: 1 },
+      pinned: true,
+    });
+    thread("onlyGoal", { goal: { text: "t", state: "reached", turns: 2, maxTurns: 10 } });
     thread("plain", { pinned: true });
     store.db.prepare(`UPDATE threads SET extra = 'pas du json' WHERE id = 'plain'`).run();
     store.setSetting("teamPresets", [{ id: "a", label: "A", roles: {} }]);
@@ -150,7 +155,7 @@ describe("what the teams of agents left", () => {
       rev: { phase: "star", color: "rose" },
     });
 
-    store.forgetTeams();
+    store.forgetRemoved();
     const extra = (id: string) =>
       (
         store.db.prepare(`SELECT extra FROM threads WHERE id = ?`).get(id) as {
@@ -160,6 +165,8 @@ describe("what the teams of agents left", () => {
     expect(JSON.parse(extra("lead")!)).toEqual({ pinned: true });
     expect(JSON.parse(extra("coder")!)).toEqual({ parentId: "lead" });
     expect(extra("only")).toBeNull();
+    expect(JSON.parse(extra("goal")!)).toEqual({ pinned: true });
+    expect(extra("onlyGoal")).toBeNull();
     expect(JSON.parse(extra("reviewer")!)).toEqual({
       parentId: "review",
       role: "reviewer",
@@ -173,7 +180,7 @@ describe("what the teams of agents left", () => {
 
     // Nothing is left to change at the next start.
     const before = store.db.prepare(`SELECT total_changes() AS n`).get() as { n: number };
-    store.forgetTeams();
+    store.forgetRemoved();
     const after = store.db.prepare(`SELECT total_changes() AS n`).get() as { n: number };
     expect(after.n).toBe(before.n);
     store.close();

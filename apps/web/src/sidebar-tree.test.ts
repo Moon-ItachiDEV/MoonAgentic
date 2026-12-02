@@ -1,6 +1,6 @@
 import type { Thread } from "@moonagentic/protocol";
 import { describe, expect, it } from "vitest";
-import { childrenOf, conversationsByProject, lineStatus, projectOpen } from "./sidebar-tree.ts";
+import { childrenOf, conversationsByProject, lineStatus } from "./sidebar-tree.ts";
 
 let at = 0;
 const thread = (id: string, extra: Partial<Thread> = {}): Thread =>
@@ -54,14 +54,5 @@ describe("conversationsByProject", () => {
         ?.map((t) => t.id),
     ).toEqual(["a", "b", "self", "c"]);
     expect([...childrenOf(threads).keys()]).toEqual([]);
-  });
-});
-
-describe("projectOpen", () => {
-  it("unfolds the only project, and keeps the user's choice", () => {
-    expect(projectOpen(undefined, true)).toBe(true);
-    expect(projectOpen(undefined, false)).toBe(false);
-    expect(projectOpen(false, true)).toBe(false);
-    expect(projectOpen(true, false)).toBe(true);
   });
 });

@@ -15,12 +15,7 @@ import {
   WORK_KINDS,
 } from "@moonagentic/protocol";
 import { replyGuide } from "../src/coordinator.ts";
-import {
-  COORDINATOR_PATH,
-  COORDINATOR_TOOLS,
-  READ_ONLY_TOOL_NAMES,
-  THREAD_KINDS,
-} from "../src/coordinator-tools.ts";
+import { COORDINATOR_PATH, COORDINATOR_TOOLS, THREAD_KINDS } from "../src/coordinator-tools.ts";
 import { createHttpServer } from "../src/http.ts";
 import { type Client, Hub } from "../src/hub.ts";
 import { Store } from "../src/store.ts";
@@ -1339,8 +1334,6 @@ describe("a project's coordinator", () => {
         result?: unknown;
         error?: string;
       };
-
-    expect(READ_ONLY_TOOL_NAMES.has("list_agents")).toBe(true);
 
     // list_agents distinguishes observed vs unobserved models, undiscovered vs empty-model agents.
     const listed = (await call("list_agents")).result as {

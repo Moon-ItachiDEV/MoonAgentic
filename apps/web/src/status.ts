@@ -10,17 +10,3 @@ export function agentStatus(agent: AgentInfo): { tone: "ok" | "warn" | "err" | "
   if (check.signInNeeded) return { tone: "warn", label: "Connexion requise" };
   return { tone: "err", label: "Erreur au démarrage" };
 }
-
-/** What the thread has cost so far, as the agent reports it. */
-export const money = (cost: { amount: number; currency: string }) => {
-  try {
-    return cost.amount.toLocaleString("fr-FR", {
-      style: "currency",
-      currency: cost.currency,
-      maximumFractionDigits: cost.amount < 1 ? 3 : 2,
-    });
-  } catch {
-    // Not a currency code the browser knows.
-    return `${cost.amount.toLocaleString("fr-FR", { maximumFractionDigits: 3 })} ${cost.currency}`;
-  }
-};

@@ -60,21 +60,14 @@ const journal: ServerJournal = {
 };
 
 describe("/log", () => {
-  it("is one of MoonAgentic's commands, in a thread and outside one", () => {
-    for (const inThread of [true, false]) {
-      const commands = composerCommands({
-        agent: undefined,
-        agentCommands: [],
-        projectCommands: [],
-        inThread,
-      });
-      expect(commands.find((c) => c.name === "log")).toMatchObject({ action: "log" });
-      expect(resolveSubmission("/log", commands)).toEqual({
-        kind: "action",
-        action: "log",
-        rest: "",
-      });
-    }
+  it("is one of MoonAgentic's commands", () => {
+    const commands = composerCommands({ agent: undefined, agentCommands: [], projectCommands: [] });
+    expect(commands.find((c) => c.name === "log")).toMatchObject({ action: "log" });
+    expect(resolveSubmission("/log", commands)).toEqual({
+      kind: "action",
+      action: "log",
+      rest: "",
+    });
   });
 
   it("reads as a page: the thread's agent, model, what it runs on, who opened it, the journal", () => {

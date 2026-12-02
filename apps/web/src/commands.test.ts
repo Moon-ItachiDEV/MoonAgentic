@@ -7,7 +7,6 @@ import {
   matchCommands,
   mention,
   messageTokens,
-  planModes,
   removeTrigger,
   replaceTrigger,
   resolveSubmission,
@@ -20,100 +19,66 @@ const agent: AgentInfo = {
   name: "Claude Code",
   short: "CC",
   available: true,
-  settings: [
-    {
-      id: "mode",
-      kind: "mode",
-      current: "default",
-      choices: [
-        { id: "default", name: "Par défaut" },
-        { id: "plan", name: "Plan Mode" },
-      ],
-    },
-  ],
   commands: [{ name: "compact", description: "ancienne liste" }],
 };
 
-const list = (inThread = true) =>
+const list = () =>
   composerCommands({
     agent,
     agentCommands: [
       { name: "init", description: "Crée CLAUDE.md" },
-      { name: "plan", description: "Le plan de l'agent" },
+      { name: "log", description: "Le journal de l'agent" },
       { name: "explique", description: "Explique", hint: "fichier" },
       { name: "deploy", description: "Celle de l'agent" },
     ],
     projectCommands: [{ name: "deploy", description: "Déploie", template: "Déploie $ARGUMENTS" }],
-    inThread,
   });
 
 describe("composer commands", () => {
-  it("lets MoonAgentic's actions win, then the project's, then the agent's, then ready-made ones", () => {
+  it("lets MoonAgentic's actions win, then the project's, then the agent's", () => {
     const commands = list();
     const byName = (name: string) => commands.find((c) => c.name === name);
-    expect(byName("plan")).toMatchObject({ source: "app", hides: ["Claude Code"] });
+    expect(byName("log")).toMatchObject({ source: "app", hides: ["Claude Code"] });
     expect(byName("deploy")).toMatchObject({ source: "project", hides: ["Claude Code"] });
-    expect(byName("init")).toMatchObject({ source: "agent", hides: ["MoonAgentic"] });
-    expect(byName("review")).toMatchObject({ source: "template" });
+    expect(byName("init")).toMatchObject({ source: "agent" });
+    expect(byName("init")?.hides).toBeUndefined();
     expect(byName("explique")).toMatchObject({ by: "Claude Code", hint: "fichier" });
     // The thread's own list replaces the one remembered for the agent.
     expect(byName("compact")).toBeUndefined();
     expect(commands.filter((c) => c.name === "deploy")).toHaveLength(1);
   });
 
-  it("offers thread actions only in a thread, and plan only to agents that have it", () => {
-    expect(list(false).some((c) => c.name === "epingler")).toBe(false);
-    expect(list(true).some((c) => c.name === "epingler")).toBe(true);
-    const noPlan = composerCommands({
-      agent: { ...agent, settings: [] },
-      agentCommands: undefined,
-      projectCommands: [],
-      inThread: false,
-    });
-    expect(noPlan.some((c) => c.name === "plan")).toBe(false);
+  it("offers only /revue, /lock and /log of MoonAgentic's own", () => {
+    const own = composerCommands({ agent, agentCommands: undefined, projectCommands: [] });
+    expect(own.filter((c) => c.source === "app").map((c) => c.name)).toEqual([
+      "revue",
+      "lock",
+      "log",
+    ]);
     // /lock locks the project, from its page as from one of its threads.
-    expect(resolveSubmission("/lock", noPlan)).toEqual({
-      kind: "action",
-      action: "lock",
-      rest: "",
-    });
-    expect(noPlan.some((c) => c.name === "compact")).toBe(true);
-    expect(planModes(agent.settings)).toMatchObject({ plan: "plan", normal: "default" });
-    const perModel = composerCommands({
-      agent: {
-        ...agent,
-        settings: [],
-        modelSettings: { "with-plan": agent.settings!, "no-plan": [] },
-      },
-      model: "with-plan",
-      agentCommands: undefined,
-      projectCommands: [],
-      inThread: false,
-    });
-    expect(perModel.some((c) => c.name === "plan")).toBe(true);
+    expect(resolveSubmission("/lock", own)).toEqual({ kind: "action", action: "lock", rest: "" });
+    // The agent's last known list, when the thread has none of its own.
+    expect(own.some((c) => c.name === "compact")).toBe(true);
+    for (const gone of ["plan", "goal", "modeles", "epingler", "chercher", "reglages", "test"])
+      expect(own.some((c) => c.name === gone)).toBe(false);
   });
 
   it("matches the start of a name before its middle", () => {
-    expect(matchCommands(list(), "ex").map((c) => c.name)).toEqual([
-      "exporter",
-      "explique",
-      "connexions",
-    ]);
-    expect(matchCommands(list(), "pin").map((c) => c.name)).toEqual(["epingler"]);
+    expect(matchCommands(list(), "lo").map((c) => c.name)).toEqual(["lock", "log", "deploy"]);
+    expect(matchCommands(list(), "pl").map((c) => c.name)).toEqual(["deploy", "explique"]);
   });
 
-  it("turns what is sent into an action, a ready-made message, or the text as typed", () => {
+  it("turns what is sent into an action, a project's message, or the text as typed", () => {
     const commands = list();
-    expect(resolveSubmission("/plan corrige le bug", commands)).toEqual({
+    expect(resolveSubmission("/revue 12", commands)).toEqual({
       kind: "action",
-      action: "plan",
-      rest: "corrige le bug",
+      action: "review",
+      rest: "12",
     });
     expect(resolveSubmission("/deploy main", commands)).toEqual({
       kind: "send",
       text: "Déploie main",
     });
-    expect(resolveSubmission("/test", commands).kind).toBe("send");
     expect(resolveSubmission("/init", commands)).toEqual({ kind: "send", text: "/init" });
     expect(resolveSubmission("/inconnue x", commands)).toEqual({
       kind: "send",
@@ -211,7 +176,6 @@ describe("skills in the / menu", () => {
       agentCommands: [{ name: "compact", description: "Résume" }],
       projectCommands: [],
       skills,
-      inThread: true,
     });
 
   it("lists the skills the user may call, after the agent's commands", () => {
@@ -226,8 +190,7 @@ describe("skills in the / menu", () => {
     // The agent runs its own: the same skill, nothing said to be hidden.
     expect(of("compact")).toMatchObject({ source: "agent" });
     expect(of("compact")?.hides).toBeUndefined();
-    // A skill beats a ready-made message of the same name.
-    expect(of("review")).toMatchObject({ source: "skill", hides: ["MoonAgentic"] });
+    expect(of("review")).toMatchObject({ source: "skill" });
   });
 
   it("sends a skill picked as /name as a $name call", () => {

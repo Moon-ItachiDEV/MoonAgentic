@@ -28,9 +28,6 @@ export const artifactName = (artifact: Artifact) => artifact.title ?? fileName(a
 export const artifactKey = (artifact: Artifact) =>
   `${artifact.threadId}:${artifact.id ?? artifact.path}`;
 
-/** The folder it sits in, or nothing at the root. */
-export const folderOf = (file: string) => file.slice(0, Math.max(0, file.lastIndexOf("/")));
-
 export const filtered = (artifacts: Artifact[], filter: ArtifactFilter) =>
   filter === "all" ? artifacts : artifacts.filter((a) => a.kind === filter);
 
