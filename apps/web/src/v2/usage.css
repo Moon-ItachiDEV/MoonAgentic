@@ -1,0 +1,401 @@
+/*
+ * Réglages › Utilisation (components/Usage.tsx), au style « Préférences » : une carte du mois
+ * (total, courbe cumulée, rythme en pointillé, chiffres), les abonnements, la répartition par
+ * projet ou modèle, puis les fils qui ont le plus consommé.
+ */
+
+/* La carte du mois */
+.usg-hero {
+  margin-bottom: 34px;
+  border-radius: 14px;
+  background: var(--group);
+  box-shadow:
+    0 0 0 0.5px var(--cring-f),
+    0 1px 2px rgba(20, 20, 30, 0.04);
+  overflow: hidden;
+}
+.usg-lb {
+  display: block;
+  font-size: 13px;
+  color: var(--muted);
+}
+.usg-hero > .usg-lb {
+  padding: 18px 18px 0;
+}
+.usg-big {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  padding: 6px 18px 0;
+}
+.usg-big b {
+  font-size: 30px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--fg);
+  font-variant-numeric: tabular-nums;
+}
+.usg-big > span:not(.usg-ch) {
+  font-size: 14px;
+  color: var(--faint);
+}
+.usg-pace {
+  margin: 4px 18px 0;
+  font-size: 14px;
+  color: var(--muted);
+}
+
+/* La courbe : le cumul du mois, le rythme jusqu'à la fin en pointillé */
+.usg-chart {
+  position: relative;
+  margin: 18px 18px 0;
+  padding-bottom: 26px;
+}
+.usg-chart svg {
+  display: block;
+  width: 100%;
+  height: 120px;
+  overflow: visible;
+}
+.usg-base {
+  stroke: var(--cring);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+}
+.usg-line {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 2;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+}
+.usg-ahead {
+  fill: none;
+  stroke: var(--accent);
+  stroke-opacity: 0.55;
+  stroke-width: 1.5;
+  stroke-dasharray: 3 4;
+  vector-effect: non-scaling-stroke;
+}
+.usg-dot {
+  position: absolute;
+  width: 8px;
+  height: 8px;
+  margin: -4px 0 0 -4px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
+}
+.usg-ticks {
+  position: absolute;
+  inset: auto 0 0;
+  height: 18px;
+}
+.usg-ticks span {
+  position: absolute;
+  bottom: 0;
+  transform: translateX(-50%);
+  font-size: 12px;
+  color: var(--faint);
+  white-space: nowrap;
+}
+.usg-ticks span:first-child {
+  transform: none;
+}
+.usg-ticks span:last-child {
+  transform: translateX(-100%);
+}
+
+/* Les chiffres sous la courbe */
+.usg-stats {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  margin-top: 14px;
+  box-shadow: inset 0 0.5px 0 var(--cring);
+}
+.usg-stats > div {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 14px 18px 16px;
+  min-width: 0;
+}
+.usg-stats > div + div {
+  box-shadow: inset 0.5px 0 0 var(--cring);
+}
+.usg-stats span {
+  font-size: 13px;
+  color: var(--muted);
+}
+.usg-stats b {
+  font-size: 17px;
+  font-weight: 600;
+  color: var(--fg);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Hausse et baisse sur le mois d'avant */
+.usg-ch {
+  font-size: 13px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.usg-ch.up {
+  color: var(--warn);
+}
+.usg-ch.dn {
+  color: var(--ok-tx);
+}
+
+/* Projets | Modèles */
+.usg-seg {
+  display: inline-flex;
+  flex: none;
+  padding: 2px;
+  border-radius: 10px;
+  background: var(--card);
+}
+.usg-seg button {
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--muted);
+  transition:
+    background-color 160ms var(--out),
+    color 160ms var(--out);
+}
+.usg-seg button[aria-checked="true"] {
+  background: var(--group);
+  color: var(--fg);
+  box-shadow:
+    0 0 0 0.5px var(--cring-f),
+    0 1px 2px rgba(20, 20, 30, 0.06);
+}
+
+/* Une ligne de la répartition : sa pastille, son nom, sa barre, ses chiffres */
+.pf .ins > .usg-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 1.3fr) auto 44px 62px 14px;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+  min-height: 52px;
+  text-align: left;
+}
+.usg-nm {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.usg-sw {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  background: var(--c);
+}
+.usg-bar {
+  height: 5px;
+  border-radius: 3px;
+  background: var(--track);
+  overflow: hidden;
+}
+.usg-bar i {
+  display: block;
+  height: 100%;
+  border-radius: 3px;
+  background: var(--c);
+}
+.usg-v {
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.usg-pc {
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.usg-row .usg-ch {
+  grid-column: 5;
+  text-align: right;
+}
+.usg-go {
+  grid-column: 6;
+  color: var(--faint);
+}
+.pf .ins > .usg-row.on {
+  background: var(--hover);
+}
+.usg-none {
+  justify-content: center;
+  font-size: 14px;
+  font-weight: 400;
+  color: var(--muted);
+}
+
+/* Le détail d'un projet ou d'un modèle */
+.usg-x {
+  flex: none;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--accent);
+}
+@media (hover: hover) {
+  .usg-x:hover {
+    background: var(--accent-soft);
+  }
+}
+.pf .ins.usg-focus {
+  margin-bottom: 12px;
+  padding: 16px 18px 14px;
+}
+.usg-ft {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  margin-bottom: 16px;
+}
+.usg-ft b {
+  font-size: 24px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  font-variant-numeric: tabular-nums;
+}
+.usg-ft > span:not(.usg-ch) {
+  font-size: 14px;
+  color: var(--faint);
+}
+.usg-bars {
+  display: flex;
+  align-items: flex-end;
+  gap: 3px;
+  height: 72px;
+  margin: 10px 0 8px;
+}
+.usg-bars i {
+  flex: 1;
+  min-width: 0;
+  border-radius: 2px 2px 0 0;
+  background: var(--c);
+}
+.usg-bars i.later {
+  height: 0;
+  border-bottom: 1.5px dotted var(--cring-f);
+}
+.usg-lb.sm {
+  font-size: 12px;
+  color: var(--faint);
+}
+
+/* Les fils qui ont le plus consommé */
+.pf .ins > .usg-th {
+  gap: 12px;
+}
+.usg-tv {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+.usg-tv b {
+  font-weight: 500;
+}
+.usg-tv small {
+  font-size: 12px;
+  color: var(--faint);
+}
+@media (hover: hover) {
+  .pf .ins > a.usg-th:hover {
+    background: var(--hover);
+  }
+}
+
+/* Les abonnements : une carte par agent, plus serrées que les sections */
+.usg-quotas .qsec + .qsec {
+  margin-top: 18px;
+}
+.usg-quotas .uhead {
+  padding: 0 4px 8px;
+}
+.usg-quotas .uhead .un b {
+  font-size: 14px;
+}
+.pf .usg-quotas .ins {
+  margin-bottom: 0;
+}
+.pf .usg-quotas .qcard {
+  padding: 0 6px;
+}
+.usg-quotas .qh .l,
+.usg-quotas .qh .p {
+  font-size: 14px;
+}
+.usg-quotas .snone {
+  margin: 0 4px;
+  font-size: 14px;
+  color: var(--muted);
+}
+.pf .usg-quotas + * {
+  margin-top: 0;
+}
+.pfs .usg-quotas {
+  margin-bottom: 34px;
+}
+
+/* Téléphone : la barre passe sous le nom, les chiffres en deux lignes */
+.scr:not(.roomy) .pf .ins > .usg-row {
+  grid-template-columns: minmax(0, 1fr) auto 40px 14px;
+  grid-template-rows: auto auto;
+  row-gap: 8px;
+  column-gap: 10px;
+  padding-top: 12px;
+  padding-bottom: 12px;
+}
+.scr:not(.roomy) .usg-row .usg-bar {
+  grid-row: 2;
+  grid-column: 1 / 4;
+}
+.scr:not(.roomy) .usg-row .usg-ch {
+  grid-row: 2;
+  grid-column: 3 / 5;
+  font-size: 12px;
+}
+.scr:not(.roomy) .usg-row:has(.usg-ch) .usg-bar {
+  grid-column: 1 / 3;
+}
+.scr:not(.roomy) .usg-row .usg-go {
+  grid-column: 4;
+  grid-row: 1;
+}
+.scr:not(.roomy) .usg-stats {
+  grid-template-columns: repeat(2, 1fr);
+}
+.scr:not(.roomy) .usg-stats > div:nth-child(3) {
+  box-shadow: inset 0 0.5px 0 var(--cring);
+}
+.scr:not(.roomy) .usg-stats > div:nth-child(4) {
+  box-shadow:
+    inset 0.5px 0 0 var(--cring),
+    inset 0 0.5px 0 var(--cring);
+}
+
+/* Le détail n'a pas de traits entre ses parties : c'est un seul bloc */
+.pf .ins.usg-focus > * + * {
+  box-shadow: none;
+}

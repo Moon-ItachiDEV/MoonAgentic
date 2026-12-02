@@ -180,8 +180,3 @@ export function QuotaList({ agents, first }: { agents: AgentInfo[]; first?: stri
     </>
   );
 }
-
-/** Réglages › Abonnements. */
-export function Subscriptions({ agents }: { agents: AgentInfo[] }) {
-  return <QuotaList agents={agents} />;
-}

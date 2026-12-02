@@ -11,6 +11,7 @@ import "./v2/fenetres.css";
 import "./v2/parametres.css";
 import "./v2/skills.css";
 import "./v2/preferences.css";
+import "./v2/usage.css";
 import "./v2/maj.css";
 import { watchKeyboard } from "./v2/keyboard.ts";
 import { watchTabs } from "./v2/tab-slide.ts";

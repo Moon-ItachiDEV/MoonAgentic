@@ -162,6 +162,48 @@ interface SessionState {
   options: acp.SessionConfigOption[];
   legacy: LegacyModels | undefined;
   modes: acp.SessionModeState | undefined;
+  /** What the session has cost so far, as its agent last said (in `costCurrency`). */
+  cost?: number;
+  costCurrency?: string;
+}
+
+/** What one turn used, as its agent counted it. */
+export interface TurnUsage {
+  /** Every token of the turn: read, written, cached and reasoned. */
+  total: number;
+  input: number;
+  output: number;
+  /** Read from or written to the prompt cache. */
+  cached: number;
+  /** What the turn cost, when the agent says what its session costs. */
+  cost?: { amount: number; currency: string };
+}
+
+const count = (n: unknown): number =>
+  typeof n === "number" && Number.isFinite(n) && n > 0 ? n : 0;
+
+/**
+ * A turn's use from the agent's answer and what it said the session cost before and after.
+ * `before` undefined: unknown for a continued session (it may count what it cost before it
+ * was continued), nothing for a new one. Undefined when the agent counted nothing.
+ */
+export function turnUsage(
+  usage: acp.Usage | null | undefined,
+  cost: { before: number | undefined; after: number | undefined; currency?: string | undefined },
+  fresh: boolean,
+): TurnUsage | undefined {
+  const base = cost.before ?? (fresh ? 0 : undefined);
+  const spent =
+    cost.after !== undefined && base !== undefined && cost.after >= base && cost.currency
+      ? { amount: cost.after - base, currency: cost.currency }
+      : undefined;
+  if (!usage && !spent) return undefined;
+  const input = count(usage?.inputTokens);
+  const output = count(usage?.outputTokens);
+  const cached = count(usage?.cachedReadTokens) + count(usage?.cachedWriteTokens);
+  const total = Math.max(count(usage?.totalTokens), input + output);
+  if (!total && !spent?.amount) return undefined;
+  return { total, input, output, cached, ...(spent?.amount ? { cost: spent } : {}) };
 }
 
 /**
@@ -493,6 +535,8 @@ export class AgentSession {
   private readonly watchdog: InactivityWatchdog;
   private readonly inactivityMs: number;
   private readonly quietMs: number;
+  /** What the last turn used, as its agent counted it, once it answered. */
+  lastUsage: TurnUsage | undefined;
 
   private constructor(options: {
     sessionId: string;
@@ -696,6 +740,14 @@ export class AgentSession {
         const current =
           update.sessionUpdate === "available_commands_update" ||
           update.sessionUpdate === "usage_update";
+        // The session's cost so far, even replayed: what the next turn adds is counted from it.
+        if (update.sessionUpdate === "usage_update" && update.cost) {
+          const { amount, currency } = update.cost;
+          if (Number.isFinite(amount) && amount >= 0 && currency) {
+            state.cost = amount;
+            state.costCurrency = currency;
+          }
+        }
         if (!replaying || current) handlers.onUpdate(update);
         return;
       }
@@ -963,8 +1015,16 @@ export class AgentSession {
     request.catch(() => undefined);
 
     this.watchdog.start(inactivityMs, this.quietMs, onTimeout);
+    this.lastUsage = undefined;
+    const costBefore = this.state.cost;
     try {
       const response = await Promise.race([request, timeout]);
+      // A continued session's first cost may hold what it cost before: only later ones count.
+      this.lastUsage = turnUsage(
+        response.usage,
+        { before: costBefore, after: this.state.cost, currency: this.state.costCurrency },
+        this.fresh,
+      );
       return response.stopReason;
     } catch (error) {
       if (timedOut) {

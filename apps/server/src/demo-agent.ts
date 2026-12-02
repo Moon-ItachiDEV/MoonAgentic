@@ -968,10 +968,15 @@ const app = acp
       return { stopReason: "end_turn" };
     }
     await usage((used.get(sessionId) ?? 0) + 24_000);
+    // What the turn used, said with its answer as real agents do.
+    const turn = (stopReason: "end_turn" | "cancelled") => ({
+      stopReason,
+      usage: { totalTokens: 24_000, inputTokens: 21_000, outputTokens: 3_000 },
+    });
     // A review's reviewers and judge answer with what MoonAgentic reads.
     const answer = async (text: string) => {
       await say(text, "agent_message_chunk");
-      return { stopReason: "end_turn" as const };
+      return turn("end_turn");
     };
     // A reviewer of « /revue »: findings on the first file changed, a little different from
     // one model to the other, so they are put together as common and single points.
@@ -1041,7 +1046,7 @@ const app = acp
           "je lirais src/app.ts puis je passerais answer à 42. Je ne modifie rien.",
         "agent_message_chunk",
       );
-      return { stopReason: "end_turn" };
+      return turn("end_turn");
     }
 
     await say("Je regarde le projet avant de toucher quoi que ce soit.", "agent_thought_chunk");
@@ -1115,7 +1120,7 @@ const app = acp
       request,
     );
     if (cancelled.has(sessionId) || permission.outcome.outcome === "cancelled") {
-      return { stopReason: "cancelled" };
+      return turn("cancelled");
     }
     const allowed = permission.outcome.optionId === "allow";
     await update({
@@ -1134,7 +1139,7 @@ const app = acp
       allowed ? "C'est fait, la réponse vaut 42." : "D'accord, je ne touche à rien.",
       "agent_message_chunk",
     );
-    return { stopReason: "end_turn" };
+    return turn("end_turn");
   });
 
 const connection = app.connect(

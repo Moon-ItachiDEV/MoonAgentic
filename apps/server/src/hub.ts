@@ -2857,6 +2857,20 @@ export class Hub {
         });
         return;
       }
+      case "usage": {
+        const offsetMs = message.tzOffset * 60_000;
+        const today = Math.floor((Date.now() - offsetMs) / 86_400_000);
+        const since = (today - message.days + 1) * 86_400_000 + offsetMs;
+        const first = this.store.firstUsageAt();
+        client.send({
+          type: "usage",
+          requestId: message.requestId,
+          // Not even what a locked project's threads used.
+          rows: this.store.usageRows(since, offsetMs, this.locks.lockedProjects()),
+          ...(first !== undefined ? { since: first } : {}),
+        });
+        return;
+      }
       case "search":
         client.send({
           type: "searched",
@@ -6402,6 +6416,7 @@ export class Hub {
         ...this.linksFor(session, text),
         ...this.attachments.blocks(thread.id, images, !!session.promptCapabilities.image),
       ]);
+      this.countUsage(thread.id, session);
       if (stopReason === "cancelled") this.cancelled.add(thread.id);
       const error =
         stopReason === "refusal"
@@ -6510,6 +6525,27 @@ export class Hub {
       () => undefined,
     );
     return started;
+  }
+
+  /**
+   * Keeps what the turn that just ended used, as its agent counted it, for Réglages ›
+   * Utilisation. A turn the agent counted nothing for leaves nothing.
+   */
+  private countUsage(threadId: string, session: AgentSession): void {
+    const used = session.lastUsage;
+    const thread = this.store.getThread(threadId);
+    if (!used || !thread) return;
+    // Lost with a database that refuses it: a count, not the user's work.
+    this.wrote(() =>
+      this.store.recordUsage({
+        at: Date.now(),
+        projectId: thread.projectId,
+        threadId,
+        agentId: thread.agentId,
+        model: thread.model ?? session.model?.current,
+        ...used,
+      }),
+    );
   }
 
   /**
