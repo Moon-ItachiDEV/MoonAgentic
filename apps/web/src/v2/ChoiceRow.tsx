@@ -9,6 +9,8 @@ export type Choice = { value: string; label: string; group?: string };
 /** A line that shows a choice and opens the sheet to change it. */
 export function ChoiceRow(props: {
   title: string;
+  /** A short grey line under the title, on a whole line. */
+  text?: string;
   /** What names the choice for a screen reader, when the title alone would not. */
   label?: string;
   value: string;
@@ -57,7 +59,10 @@ export function ChoiceRow(props: {
           aria-label={`${props.label ?? props.title} : ${props.shown}`}
           onClick={() => setOpen(true)}
         >
-          <span className="tx">{props.title}</span>
+          <span className="tx">
+            {props.title}
+            {props.text && <small>{props.text}</small>}
+          </span>
           <span className="rt">
             {props.shown}
             <I n="right" s={15} />

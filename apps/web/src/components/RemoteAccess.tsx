@@ -229,7 +229,14 @@ export function RemoteAccess({ hermes }: { hermes?: HermesStatus | null }) {
       </div>
       {advice && (
         <>
-          <div className="gl2">{address ? "Aller plus loin" : "Pour l'activer"}</div>
+          <div className="gl2">
+            {address ? "Aller plus loin" : "Pour l'activer"}
+            <small>
+              {address
+                ? "Pour l'ouvrir aussi en dehors de chez toi."
+                : "Une seule fois, sur cet ordinateur."}
+            </small>
+          </div>
           <div className="ins">
             <div className="it ro">
               <span className="tx">
@@ -272,11 +279,17 @@ export function RemoteAccess({ hermes }: { hermes?: HermesStatus | null }) {
       )}
       {owner && (
         <>
-          <div className="gl2">Appareils appairés</div>
+          <div className="gl2">
+            Appareils appairés
+            <small>Ceux qui peuvent ouvrir MoonAgentic sans être devant cet ordinateur.</small>
+          </div>
           <div className="ins">
             {devices.length === 0 && !address && (
               <div className="it ro">
-                <span className="tx">Aucun</span>
+                <span className="tx">
+                  Aucun pour l'instant
+                  <small>Ton téléphone se relie en scannant un code, rien à taper.</small>
+                </span>
               </div>
             )}
             {devices.map((d) => (
@@ -297,7 +310,7 @@ export function RemoteAccess({ hermes }: { hermes?: HermesStatus | null }) {
                   onClick={() =>
                     setConfirm({
                       title: `Révoquer « ${d.name} » ?`,
-                      text: "Il devra être appairé à nouveau",
+                      text: "Il ne pourra plus ouvrir MoonAgentic tant que tu ne l'auras pas relié à nouveau.",
                       action: "Révoquer",
                       run: async () => setDevices(await connection.revokeDevice(d.id)),
                     })
@@ -351,7 +364,13 @@ export function RemoteAccess({ hermes }: { hermes?: HermesStatus | null }) {
                 })
               }
             >
-              <span className="tx">Renouveler le jeton de cet ordinateur</span>
+              <span className="tx">
+                Renouveler le jeton de cet ordinateur
+                <small>
+                  Si tu crois que ton lien a circulé : les vieilles fenêtres se déconnectent, tes
+                  appareils restent reliés.
+                </small>
+              </span>
             </button>
           </div>
         </>

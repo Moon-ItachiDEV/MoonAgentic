@@ -751,12 +751,17 @@ export function AppUpdateSettings(props: {
         ? "App de bureau Mac"
         : app.kind === "git"
           ? "Clone lancé avec pnpm start"
-          : "Lancée pour le développement : elle ne se met pas à jour d'ici";
+          : "Lancée pour le développement : les mises à jour se font à la main";
   const failure = lookFailure(app);
   const checked = u.checkedAt ? ` · vérifiée ${seenAgo(u.checkedAt, Date.now())}` : "";
   return (
     <>
-      <div className="gl2">Mises à jour</div>
+      <div className="gl2">
+        Mises à jour
+        <small>
+          MoonAgentic te dit quand une nouvelle version est prête, et s'installe en un geste.
+        </small>
+      </div>
       <div className="ins">
         <Row title="Version" text={failure ?? (app.kind === "other" ? where : undefined)}>
           <span className="rt">
@@ -794,14 +799,20 @@ export function AppUpdateSettings(props: {
         )}
         {app.kind !== "other" && (
           <>
-            <Row title="Chercher les nouvelles versions">
+            <Row
+              title="Chercher les nouvelles versions"
+              text="Régulièrement, et à chaque ouverture de l'app"
+            >
               <Toggle
                 label="Chercher les nouvelles versions"
                 on={app.checks}
                 onChange={(on) => set({ checks: on })}
               />
             </Row>
-            <Row title="Prévenir sur mes appareils">
+            <Row
+              title="Prévenir sur mes appareils"
+              text="Une notification sur ton téléphone quand une version sort"
+            >
               <Toggle
                 label="Prévenir sur mes appareils"
                 on={app.notify}
@@ -813,7 +824,10 @@ export function AppUpdateSettings(props: {
       </div>
       {(app.openAtLogin !== undefined || app.preventSleep !== undefined) && (
         <>
-          <div className="gl2">Démarrage</div>
+          <div className="gl2">
+            Démarrage
+            <small>Pour que tes agents travaillent même quand tu n'es pas là.</small>
+          </div>
           <div className="ins">
             {app.openAtLogin !== undefined && (
               <Row title={app.kind === "mac" ? "Ouvrir à la connexion" : "Lancer avec Windows"}>
@@ -825,7 +839,10 @@ export function AppUpdateSettings(props: {
               </Row>
             )}
             {app.preventSleep !== undefined && (
-              <Row title="Empêcher la veille">
+              <Row
+                title="Empêcher la veille"
+                text="L'ordinateur reste éveillé tant que MoonAgentic est ouvert"
+              >
                 <Toggle
                   label="Empêcher la veille"
                   on={app.preventSleep}

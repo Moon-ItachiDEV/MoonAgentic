@@ -2,7 +2,8 @@
  * Réglages au style « Préférences » (v2/Pref.tsx) : sous le titre, une phrase grise ; des
  * sections faites d'un titre, d'une phrase grise et d'une carte blanche au filet fin ; chaque
  * ligne a son titre, sa description grise et son contrôle à droite (menu en pastille, bascule,
- * bouton). Les titres `.gl2` et les cartes `.ins` déjà dans une page `.pf` prennent ce style.
+ * bouton). Toutes les sections des réglages sont dans une page `.pf` : leurs titres `.gl2`,
+ * leurs cartes `.ins` et leurs contrôles prennent ce style, sans bleu.
  */
 .pf {
   max-width: 760px;
@@ -225,4 +226,121 @@
 .scr.roomy .pf .pfr.wrap .pfsel {
   width: 172px;
   justify-content: space-between;
+}
+
+/* Partout dans les réglages : rien de bleu. Une bascule allumée est à l'encre, une ligne
+   d'action (« Ajouter un agent », « Actualiser »…) a le ton du texte, son icône en gris. */
+.pf .tog[aria-checked="true"] {
+  background: var(--ink);
+}
+.pf .tog[aria-checked="true"]::after {
+  background: var(--on-ink);
+}
+.pf .tog:disabled {
+  opacity: 0.45;
+}
+.pf .it.acc {
+  color: var(--fg);
+}
+.pf .it.acc > svg {
+  color: var(--muted);
+}
+
+/* Le choix en trois (Autorisations par défaut) : un rail gris fin, la case choisie blanche
+   au filet, comme les pastilles */
+.pf .seg {
+  gap: 2px;
+  padding: 2px;
+  margin: 0;
+  border-radius: 9px;
+  background: var(--sunken);
+}
+.pf .seg button {
+  height: 34px;
+  border-radius: 7px;
+  font-size: 13px;
+}
+.pf .seg button[aria-pressed="true"] {
+  background: var(--group);
+  box-shadow:
+    0 0 0 0.5px var(--cring-f),
+    0 1px 2px rgba(20, 20, 30, 0.06);
+}
+.pf .seg button svg {
+  width: 14px;
+  height: 14px;
+}
+.scr.roomy .pf .seg button {
+  height: 30px;
+}
+.pf .ins > .it.col {
+  padding-bottom: 14px;
+}
+
+/* Le thème : une carte comme les autres, l'aperçu choisi cerclé d'encre */
+.pf .thg {
+  padding: 18px 10px 16px;
+  border-radius: 14px;
+  box-shadow:
+    0 0 0 0.5px var(--cring-f),
+    0 1px 2px rgba(20, 20, 30, 0.04);
+  margin-bottom: 34px;
+}
+.pf .thp {
+  font-size: 13px;
+}
+.pf .thp[aria-pressed="true"] .mini-ph {
+  box-shadow: 0 0 0 2px var(--ink);
+  transform: none;
+}
+.pf .thp[aria-pressed="true"] .rad {
+  box-shadow: inset 0 0 0 5px var(--ink);
+}
+.pf .rad {
+  width: 18px;
+  height: 18px;
+  box-shadow: inset 0 0 0 1px var(--faint);
+}
+
+/* Le titre d'une section, puis sa phrase grise, comme `PrefSection` */
+.pf .gl2 {
+  flex-wrap: wrap;
+}
+.pf .gl2 .lk {
+  color: var(--fg);
+}
+.pf .gl2 small {
+  display: block;
+  flex-basis: 100%;
+  margin-top: 3px;
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1.45;
+  color: var(--muted);
+  letter-spacing: 0;
+}
+
+/* Les cartes des skills et d'une installation en cours : le même filet fin que les autres */
+.pf .skcard,
+.pf .sknow,
+.pf .sknb {
+  border-radius: 14px;
+  box-shadow:
+    0 0 0 0.5px var(--cring-f),
+    0 1px 2px rgba(20, 20, 30, 0.04);
+}
+.pf .skg {
+  margin-bottom: 34px;
+}
+.pf .sksb {
+  height: 30px;
+  padding: 0 8px 0 10px;
+  border-radius: 8px;
+  background: var(--group);
+  box-shadow: 0 0 0 0.5px var(--cring-f);
+  color: var(--fg);
+  font-weight: 400;
+}
+.pf .skci .t2-spin {
+  border-top-color: var(--fg);
 }
