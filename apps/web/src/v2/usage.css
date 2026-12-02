@@ -154,14 +154,14 @@
   display: inline-flex;
   flex: none;
   padding: 2px;
-  border-radius: 10px;
+  border-radius: 8px;
   background: var(--card);
 }
 .usg-seg button {
-  height: 28px;
-  padding: 0 11px;
-  border-radius: 8px;
-  font-size: 13px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 6px;
+  font-size: 12px;
   font-weight: 500;
   color: var(--muted);
   transition:
@@ -247,10 +247,10 @@
 /* Le détail d'un projet ou d'un modèle */
 .usg-x {
   flex: none;
-  height: 28px;
-  padding: 0 10px;
-  border-radius: 8px;
-  font-size: 13px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 12px;
   font-weight: 500;
   color: var(--accent);
 }
