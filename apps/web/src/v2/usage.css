@@ -399,3 +399,56 @@
 .pf .ins.usg-focus > * + * {
   box-shadow: none;
 }
+
+/* Un modèle : son nom, puis son agent, ses tours et ce qu'il prend par tour */
+.usg-nt {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.usg-nt,
+.usg-nt small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.usg-nt small {
+  margin-top: 2px;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--muted);
+}
+.pf .ins > .usg-row.two {
+  min-height: 60px;
+}
+.usg-row.two .usg-sw {
+  align-self: flex-start;
+  margin-top: 6px;
+}
+
+/* Dans le détail : ses modèles, ou ses projets, avec leur part */
+.usg-mix {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 16px;
+  margin-bottom: 16px;
+  font-size: 13px;
+}
+.usg-mix .usg-lb {
+  flex-basis: 100%;
+}
+.usg-mix > span:not(.usg-lb) {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--fg);
+}
+.usg-mix em {
+  font-style: normal;
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+}
+.pf .ins > .usg-row.two {
+  grid-template-columns: minmax(0, 2.2fr) minmax(0, 0.8fr) auto 44px 62px 14px;
+}

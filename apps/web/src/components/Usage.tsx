@@ -15,6 +15,7 @@ import {
   monthName,
   monthSpan,
   monthUsage,
+  keyOf,
   type Slice,
   type SliceBy,
   slices,
@@ -139,19 +140,72 @@ function Change({ change }: { change: number | undefined }) {
   return <span className={`usg-ch${change >= 0 ? " up" : " dn"}`}>{changeText(change)}</span>;
 }
 
+/** The month's use by project or by model: a line each, the most first; one opens its detail. */
+function SliceList(props: {
+  by: SliceBy;
+  slices: Slice[];
+  named: (by: SliceBy, key: string, rank: number) => Named;
+  focus: { by: SliceBy; key: string } | undefined;
+  onFocus: (focus: { by: SliceBy; key: string } | undefined) => void;
+  detail?: (slice: Slice) => string;
+  /** Its own title, when the line says more under it. */
+  title?: (slice: Slice) => string;
+  empty: string;
+}) {
+  const { by, slices: groups } = props;
+  return (
+    <div className="ins usg-list">
+      {groups.length === 0 ? (
+        <div className="it ro usg-none">{props.empty}</div>
+      ) : (
+        groups.map((g, rank) => {
+          const { name: named, tint } = props.named(by, g.key, rank);
+          const name = props.title?.(g) ?? named;
+          const on = props.focus?.by === by && props.focus.key === g.key;
+          const detail = props.detail?.(g);
+          return (
+            <button
+              key={g.key}
+              className={`it usg-row${on ? " on" : ""}${detail ? " two" : ""}`}
+              style={{ "--c": tint } as CSSProperties}
+              aria-pressed={on}
+              onClick={() => props.onFocus(on ? undefined : { by, key: g.key })}
+            >
+              <span className="usg-nm">
+                <i className="usg-sw" />
+                <span className="usg-nt">
+                  {name}
+                  {detail && <small>{detail}</small>}
+                </span>
+              </span>
+              <span className="usg-bar" aria-hidden="true">
+                <i style={{ width: `${Math.max(1.5, (g.tokens / groups[0]!.tokens) * 100)}%` }} />
+              </span>
+              <b className="usg-v">{tokensText(g.tokens)}</b>
+              <span className="usg-pc">{Math.round(g.share * 100)} %</span>
+              <Change change={g.change} />
+              <I n="right" s={14} className="usg-go" />
+            </button>
+          );
+        })
+      )}
+    </div>
+  );
+}
+
 /** Réglages › Utilisation. */
 export function Usage({ agents }: { agents: AgentInfo[] }) {
   const span = useMemo(() => monthSpan(), []);
   const loaded = useUsageRows(span);
   const { projects, threads, bots } = useShellState();
-  const [by, setBy] = useState<SliceBy>("projects");
   const [focus, setFocus] = useState<{ by: SliceBy; key: string }>();
   const month = monthName(span.today);
 
   const rows = typeof loaded === "object" ? loaded.rows : [];
   const since = typeof loaded === "object" ? loaded.since : undefined;
   const use = monthUsage(rows, span, since);
-  const groups = slices(rows, span, since, by);
+  const projectSlices = slices(rows, span, since, "projects");
+  const modelSlices = slices(rows, span, since, "models");
 
   const bareName = (key: string) => {
     const [agentId = "", model] = key.split("\u0000");
@@ -165,7 +219,7 @@ export function Usage({ agents }: { agents: AgentInfo[] }) {
     const twin = [...modelKeys].some((k) => k !== key && bareName(k) === name);
     const agentId = key.split("\u0000")[0];
     const agent = agents.find((a) => a.id === agentId)?.name ?? agentId;
-    return twin && agent !== name ? `${name} · ${agent}` : name;
+    return twin && agent !== name ? `${name} (${agent})` : name;
   };
   const named = (by: SliceBy, key: string, rank: number): Named => {
     if (by === "projects") {
@@ -187,11 +241,29 @@ export function Usage({ agents }: { agents: AgentInfo[] }) {
   const projectName = (id: string) => projects.find((p) => p.id === id)?.name ?? "Projet supprimé";
 
   const focusRank = focus
-    ? slices(rows, span, since, focus.by).findIndex((s) => s.key === focus.key)
+    ? (focus.by === "projects" ? projectSlices : modelSlices).findIndex((s) => s.key === focus.key)
     : -1;
   const focusName = focus ? named(focus.by, focus.key, Math.max(0, focusRank)) : undefined;
   const focusUse = focus ? monthUsage(rows, span, since, focus) : undefined;
   const top = topThreads(rows, span, focus);
+  // Within the project or model looked at: its models, or its projects.
+  const mixBy: SliceBy = focus?.by === "projects" ? "models" : "projects";
+  const mix = focus
+    ? slices(
+        rows.filter((r) => keyOf(r, focus.by) === focus.key),
+        span,
+        since,
+        mixBy,
+      )
+    : [];
+  const agentOf = (key: string) => {
+    const agentId = key.split("\u0000")[0] ?? "";
+    return agents.find((a) => a.id === agentId)?.name ?? agentId;
+  };
+  const modelsText = (keys: string[]) =>
+    keys.length > 2
+      ? `${keys.slice(0, 2).map(modelName).join(", ")} +${keys.length - 2}`
+      : keys.map(modelName).join(", ");
   const cost = costText(use.cost);
 
   return (
@@ -238,49 +310,44 @@ export function Usage({ agents }: { agents: AgentInfo[] }) {
           <div className="pfht">
             <h2>Où c'est parti</h2>
           </div>
-          <div className="usg-seg" role="radiogroup" aria-label="Grouper par">
-            {(["projects", "models"] as const).map((b) => (
-              <button key={b} role="radio" aria-checked={by === b} onClick={() => setBy(b)}>
-                {b === "projects" ? "Projets" : "Modèles"}
-              </button>
-            ))}
+        </div>
+        <SliceList
+          by="projects"
+          slices={projectSlices}
+          named={named}
+          focus={focus}
+          onFocus={setFocus}
+          empty={loaded === "loading" ? "Lecture…" : `Aucun tour compté en ${month}`}
+        />
+      </section>
+
+      <section className="pfs" aria-label="Modèles utilisés">
+        <div className="pfh">
+          <div className="pfht">
+            <h2>Modèles utilisés</h2>
           </div>
         </div>
-        <div className="ins usg-list">
-          {groups.length === 0 ? (
-            <div className="it ro usg-none">
-              {loaded === "loading" ? "Lecture…" : `Aucun tour compté en ${month}`}
-            </div>
-          ) : (
-            groups.map((g: Slice, rank) => {
-              const { name, tint } = named(by, g.key, rank);
-              const on = focus?.by === by && focus.key === g.key;
-              return (
-                <button
-                  key={g.key}
-                  className={`it usg-row${on ? " on" : ""}`}
-                  style={{ "--c": tint } as CSSProperties}
-                  aria-pressed={on}
-                  onClick={() => setFocus(on ? undefined : { by, key: g.key })}
-                >
-                  <span className="usg-nm">
-                    <i className="usg-sw" />
-                    {name}
-                  </span>
-                  <span className="usg-bar" aria-hidden="true">
-                    <i
-                      style={{ width: `${Math.max(1.5, (g.tokens / groups[0]!.tokens) * 100)}%` }}
-                    />
-                  </span>
-                  <b className="usg-v">{tokensText(g.tokens)}</b>
-                  <span className="usg-pc">{Math.round(g.share * 100)} %</span>
-                  <Change change={g.change} />
-                  <I n="right" s={14} className="usg-go" />
-                </button>
-              );
-            })
-          )}
-        </div>
+        <SliceList
+          by="models"
+          slices={modelSlices}
+          named={named}
+          focus={focus}
+          onFocus={setFocus}
+          title={(g) => bareName(g.key)}
+          detail={(g) => {
+            const agent = agentOf(g.key);
+            const spent = costText(g.cost);
+            return [
+              agent !== bareName(g.key) ? agent : undefined,
+              `${g.turns.toLocaleString("fr-FR")} tour${g.turns > 1 ? "s" : ""}`,
+              `${tokensText(g.tokens / Math.max(1, g.turns))} par tour`,
+              spent,
+            ]
+              .filter(Boolean)
+              .join(" · ");
+          }}
+          empty={loaded === "loading" ? "Lecture…" : `Aucun tour compté en ${month}`}
+        />
       </section>
 
       <section className="pfs" aria-label="Ce qui a le plus consommé">
@@ -303,6 +370,24 @@ export function Usage({ agents }: { agents: AgentInfo[] }) {
               </span>
               <Change change={focusUse.change} />
             </div>
+            {mix.length > 0 && (
+              <div className="usg-mix">
+                <span className="usg-lb">{mixBy === "models" ? "Modèles" : "Projets"}</span>
+                {mix.map((m, rank) => {
+                  const known = (mixBy === "models" ? modelSlices : projectSlices).findIndex(
+                    (x) => x.key === m.key,
+                  );
+                  const { name, tint } = named(mixBy, m.key, known < 0 ? rank : known);
+                  return (
+                    <span key={m.key} style={{ "--c": tint } as CSSProperties}>
+                      <i className="usg-sw" />
+                      {name}
+                      <em>{Math.round(m.share * 100)} %</em>
+                    </span>
+                  );
+                })}
+              </div>
+            )}
             <span className="usg-lb">Jour par jour</span>
             <DayBars use={focusUse} span={span} tint={focusName.tint} />
             <span className="usg-lb sm">
@@ -325,6 +410,7 @@ export function Usage({ agents }: { agents: AgentInfo[] }) {
                     {threadName(t.threadId)}
                     <small>
                       {t.turns} tour{t.turns > 1 ? "s" : ""} · {projectName(t.projectId)}
+                      {t.models.length > 0 && ` · ${modelsText(t.models)}`}
                     </small>
                   </span>
                   <span className="usg-tv">

@@ -55,7 +55,8 @@ export type SliceBy = "projects" | "models";
 export const modelKey = (row: Pick<UsageRow, "agentId" | "model">): string =>
   `${row.agentId}\u0000${row.model ?? ""}`;
 
-const keyOf = (row: UsageRow, by: SliceBy) => (by === "projects" ? row.projectId : modelKey(row));
+export const keyOf = (row: UsageRow, by: SliceBy) =>
+  by === "projects" ? row.projectId : modelKey(row);
 
 const addCost = (into: Record<string, number>, cost: UsageRow["cost"]) => {
   for (const [currency, amount] of Object.entries(cost ?? {})) {
@@ -171,6 +172,8 @@ export interface ThreadUse {
   tokens: number;
   turns: number;
   cost: Record<string, number>;
+  /** The models it ran on (`modelKey`), the one it used most first. */
+  models: string[];
 }
 
 /** The threads that used the most this month, within one project or model when given. */
@@ -180,7 +183,7 @@ export function topThreads(
   only?: { by: SliceBy; key: string },
   count = 5,
 ): ThreadUse[] {
-  const threads = new Map<string, ThreadUse>();
+  const threads = new Map<string, Omit<ThreadUse, "models"> & { byModel: Map<string, number> }>();
   for (const row of rows) {
     if (row.day < span.start || row.day > span.today) continue;
     if (only && keyOf(row, only.by) !== only.key) continue;
@@ -190,15 +193,22 @@ export function topThreads(
       tokens: 0,
       turns: 0,
       cost: {},
+      byModel: new Map<string, number>(),
     };
     use.tokens += row.tokens;
     use.turns += row.turns;
     addCost(use.cost, row.cost);
+    const model = modelKey(row);
+    use.byModel.set(model, (use.byModel.get(model) ?? 0) + row.tokens);
     threads.set(row.threadId, use);
   }
   return [...threads.values()]
     .sort((a, b) => b.tokens - a.tokens || b.turns - a.turns)
-    .slice(0, count);
+    .slice(0, count)
+    .map(({ byModel, ...use }) => ({
+      ...use,
+      models: [...byModel].sort((a, b) => b[1] - a[1]).map(([key]) => key),
+    }));
 }
 
 const decimal = (n: number) =>

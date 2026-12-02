@@ -94,10 +94,16 @@ describe("Réglages › Utilisation", () => {
     const where = page.getByRole("region", { name: "Où c'est parti" });
     const project = where.getByRole("button", { name: /Atelier/ });
     await expect.poll(() => project.textContent()).toContain("100 %");
-    await where.getByRole("radio", { name: "Modèles" }).click();
-    await expect.poll(() => where.locator(".usg-row").count()).toBe(1);
+    // Each model, with its agent, its turns and what a turn takes.
+    const models = page.getByRole("region", { name: "Modèles utilisés" });
+    await expect.poll(() => models.locator(".usg-row").count()).toBe(1);
+    expect(await models.locator(".usg-row").textContent()).toMatch(
+      /Démo précis.*Agent de démo · 2 tours · 24 k par tour/,
+    );
     const most = page.getByRole("region", { name: "Ce qui a le plus consommé" });
-    await expect.poll(() => most.locator(".usg-th").first().textContent()).toContain("2 tours");
+    await expect
+      .poll(() => most.locator(".usg-th").first().textContent())
+      .toContain("2 tours · Atelier · Démo précis");
     if (shots) {
       await page.setViewportSize({ width: 1280, height: 1500 });
       await page.waitForTimeout(400);
@@ -119,9 +125,9 @@ describe("Réglages › Utilisation", () => {
     }
 
     // A project's detail: its days, and only its threads.
-    await where.getByRole("radio", { name: "Projets" }).click();
     await project.click();
     await most.locator(".usg-bars").waitFor();
+    expect(await most.locator(".usg-mix").textContent()).toBe("ModèlesDémo précis100 %");
     expect(await most.locator("h2").textContent()).toBe("Atelier");
     await page.getByRole("button", { name: "Tout voir" }).click();
     await expect.poll(() => most.locator("h2").textContent()).toBe("Ce qui a le plus consommé");

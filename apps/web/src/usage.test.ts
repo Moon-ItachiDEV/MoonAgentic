@@ -112,6 +112,11 @@ describe("where it went", () => {
       ["b", 50, {}],
       ["a", 20, { USD: 0.75 }],
     ]);
+    const mixed = [
+      row(span.start, { threadId: "m", model: "fable", tokens: 10 }),
+      row(span.today, { threadId: "m", model: "opus", tokens: 30 }),
+    ];
+    expect(topThreads(mixed, span)[0]!.models).toEqual(["claude\u0000opus", "claude\u0000fable"]);
   });
 });
 
