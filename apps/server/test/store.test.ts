@@ -114,8 +114,74 @@ describe("database schema versions", () => {
   });
 });
 
+describe("what the teams of agents left", () => {
+  it("is forgotten at start, their threads kept as plain ones and a review's reviewers as they are", () => {
+    const file = path.join(folder(), "state.sqlite");
+    const store = new Store(file);
+    store.addProject({ id: "p", name: "p", path: "/tmp/p", createdAt: 1 });
+    const thread = (id: string, extra: Record<string, unknown>) => {
+      store.addThread({
+        id,
+        projectId: "p",
+        title: id,
+        agentId: "demo",
+        status: "idle",
+        permissionMode: "supervised",
+        createdAt: 1,
+        updatedAt: 1,
+      });
+      // As a version that had teams wrote it.
+      store.db.prepare(`UPDATE threads SET extra = ? WHERE id = ?`).run(JSON.stringify(extra), id);
+    };
+    thread("lead", { role: "lead", team: { phase: "coding", task: "t", tasks: [] }, pinned: true });
+    thread("coder", { parentId: "lead", role: "coder" });
+    thread("only", { role: "merger" });
+    thread("reviewer", { parentId: "review", role: "reviewer", worksIn: "review" });
+    thread("plain", { pinned: true });
+    store.db.prepare(`UPDATE threads SET extra = 'pas du json' WHERE id = 'plain'`).run();
+    store.setSetting("teamPresets", [{ id: "a", label: "A", roles: {} }]);
+    store.setSetting("coordinator", {
+      routes: {},
+      parallel: 2,
+      team: { lead: { agentId: "demo" }, coder: { agentId: "demo" }, coders: 2 },
+    });
+    store.setSetting("roleMascots", {
+      chef: { phase: "chef", color: "gold" },
+      rev: { phase: "star", color: "rose" },
+    });
+
+    store.forgetTeams();
+    const extra = (id: string) =>
+      (
+        store.db.prepare(`SELECT extra FROM threads WHERE id = ?`).get(id) as {
+          extra: string | null;
+        }
+      ).extra;
+    expect(JSON.parse(extra("lead")!)).toEqual({ pinned: true });
+    expect(JSON.parse(extra("coder")!)).toEqual({ parentId: "lead" });
+    expect(extra("only")).toBeNull();
+    expect(JSON.parse(extra("reviewer")!)).toEqual({
+      parentId: "review",
+      role: "reviewer",
+      worksIn: "review",
+    });
+    // A damaged row stops nothing, and is left as it was.
+    expect(extra("plain")).toBe("pas du json");
+    expect(store.hasSetting("teamPresets")).toBe(false);
+    expect(store.getSetting("coordinator", {})).toEqual({ routes: {}, parallel: 2 });
+    expect(store.getSetting("roleMascots", {})).toEqual({ rev: { phase: "star", color: "rose" } });
+
+    // Nothing is left to change at the next start.
+    const before = store.db.prepare(`SELECT total_changes() AS n`).get() as { n: number };
+    store.forgetTeams();
+    const after = store.db.prepare(`SELECT total_changes() AS n`).get() as { n: number };
+    expect(after.n).toBe(before.n);
+    store.close();
+  });
+});
+
 describe("activity per day", () => {
-  it("counts the user's and the agents' messages by the client's day, team briefs left out", () => {
+  it("counts the user's and the agents' messages by the client's day, MoonAgentic's briefs left out", () => {
     const store = new Store(path.join(folder(), "state.sqlite"));
     store.addProject({ id: "p", name: "p", path: "/tmp/p", createdAt: 1 });
     store.addThread({

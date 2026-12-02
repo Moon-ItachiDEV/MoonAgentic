@@ -24,11 +24,11 @@ describe("who gets an MCP server", () => {
   it("says the projects and the roles in a few words", () => {
     expect(mcpScopeLabel(scopeOf(server("s")), projects)).toBe("Tous les projets");
     expect(mcpScopeLabel(scopeOf(server("s", { allRoles: true })), projects)).toBe(
-      "Tous les projets · toute l'équipe",
+      "Tous les projets · relecteurs compris",
     );
     expect(mcpScopeLabel({ projectIds: ["b"], allRoles: false }, projects)).toBe("Projet b");
     expect(mcpScopeLabel({ projectIds: ["a", "c"], allRoles: true }, projects)).toBe(
-      "Projet a, Projet c · toute l'équipe",
+      "Projet a, Projet c · relecteurs compris",
     );
     expect(mcpScopeLabel({ projectIds: ["a", "b", "c"], allRoles: false }, projects)).toBe(
       "3 projets",

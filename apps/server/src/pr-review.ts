@@ -13,14 +13,13 @@ import {
   synthesize,
   verdictOf,
   type ReviewPoint,
+  type ReviewFile,
   type ReviewVerdict,
-  type TeamMember,
-  type TeamRole,
+  type AgentChoice,
   type PermissionMode,
   type Thread,
 } from "@moonagentic/protocol";
 import { oneLine } from "./pr-watch.ts";
-import { jsonObjects } from "./team.ts";
 
 /** Findings kept per reviewer, and characters per title and detail. */
 const MAX_FINDINGS = 40;
@@ -28,6 +27,65 @@ const TITLE_LIMIT = 240;
 const DETAIL_LIMIT = 2_000;
 /** Characters of the pull request's changes given to each reviewer; it opens files for more. */
 export const REVIEW_DIFF_LIMIT = 80_000;
+
+/** The JSON object that starts at `start`, up to its matching brace, strings skipped. */
+function objectAt(text: string, start: number): string | undefined {
+  let depth = 0;
+  let inString = false;
+  for (let i = start; i < text.length; i++) {
+    const c = text[i];
+    if (inString) {
+      if (c === "\\") i++;
+      else if (c === '"') inString = false;
+    } else if (c === '"') inString = true;
+    else if (c === "{") depth++;
+    else if (c === "}" && --depth === 0) return text.slice(start, i + 1);
+  }
+  return undefined;
+}
+
+/**
+ * The JSON objects with `key` in a reply, last first: from ```json blocks, then bare ones,
+ * for an agent that left the fence out, however laid out and whatever it wrote after.
+ */
+export function jsonObjects(reply: string, key: string): Record<string, unknown>[] {
+  const blocks = [...reply.matchAll(/```(?:json)?[ \t]*\r?\n([\s\S]*?)```/gi)].map(
+    (m) => m[1] ?? "",
+  );
+  const bare = [...reply.matchAll(new RegExp(`\\{\\s*"${key}"\\s*:`, "g"))]
+    .map((m) => objectAt(reply, m.index))
+    .filter((raw): raw is string => raw !== undefined);
+  return [...blocks.reverse(), ...bare.reverse()].flatMap((raw) => {
+    try {
+      const parsed: unknown = JSON.parse(raw.trim());
+      return typeof parsed === "object" && parsed !== null && key in parsed
+        ? [parsed as Record<string, unknown>]
+        : [];
+    } catch {
+      return [];
+    }
+  });
+}
+
+/** The changes as one unified diff, cut down to what a reviewer can read at once. */
+export function diffText(
+  changes: { files: ReviewFile[]; omitted?: number },
+  limit = REVIEW_DIFF_LIMIT,
+): string {
+  let text = "";
+  for (const file of changes.files) {
+    const name = file.from ? `${file.from} → ${file.path}` : file.path;
+    const head = `--- ${name} (${file.status}, +${file.added ?? "?"} -${file.removed ?? "?"})\n`;
+    const body = file.patch ? file.patch.replace(/\n?$/, "\n") : "";
+    if (file.truncated || text.length + head.length + body.length > limit) {
+      text += `${head}(diff coupé : ouvre le fichier)\n`;
+      continue;
+    }
+    text += head + body;
+  }
+  if (changes.omitted) text += `(${changes.omitted} autres fichiers changés, non montrés)\n`;
+  return text.trimEnd();
+}
 
 /** What the reviews need from the hub. */
 export interface PrReviewHost {
@@ -42,7 +100,7 @@ export interface PrReviewHost {
     text: string;
     title: string;
     parentId: string;
-    role: TeamRole;
+    role: "reviewer";
     worksIn: string;
   }): string;
   send(threadId: string, text: string): void;
@@ -142,7 +200,7 @@ export function readFindings(reply: string): ReviewFinding[] | undefined {
 }
 
 const SEVERITY_WORD = { critical: "critique", major: "majeur", minor: "mineur" } as const;
-const maker = (r: TeamMember) => MAKER[r.agentId] ?? r.agentId;
+const maker = (r: AgentChoice) => MAKER[r.agentId] ?? r.agentId;
 
 /**
  * What a reviewer is told for the confrontation: every point of the synthesis, who found
@@ -333,7 +391,7 @@ const ending = (review: PrReview): PrReview["phase"] =>
       : "stopped";
 
 /** A reviewer's name as threads show it: the maker, then the agent. */
-export const reviewerTitle = (number: number, member: TeamMember) =>
+export const reviewerTitle = (number: number, member: AgentChoice) =>
   `PR #${number} · relecteur ${MAKER[member.agentId] ?? member.agentId}`;
 
 /**

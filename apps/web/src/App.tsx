@@ -43,7 +43,6 @@ import { steady, useSame } from "./steady.tsx";
 import { coordinatorOf, listedThreads, waitingCount } from "./project-threads.ts";
 import { Sidebar as PlainSidebar } from "./components/Sidebar.tsx";
 import { TabBar, type TabPop, TabPopover } from "./components/TabBar.tsx";
-import { teamActive } from "./team-rows.ts";
 import { PlanChip, PlanPill } from "./components/ThreadPlan.tsx";
 import { ThreadView } from "./components/ThreadView.tsx";
 import { DecisionCard } from "./components/DecisionCard.tsx";
@@ -99,7 +98,6 @@ const SettingsLayer = lazy(() =>
 const loadBots = () => import("./bots/BotsView.tsx");
 const BotsView = lazy(() => loadBots().then((m) => ({ default: m.BotsView })));
 // Opened now and then too: loaded the first time, then kept for their closing animation.
-const TeamDialog = onDemand(() => import("./components/TeamDialog.tsx").then((m) => m.TeamDialog));
 const ReviewDialog = onDemand(() =>
   import("./components/ReviewDialog.tsx").then((m) => m.ReviewDialog),
 );
@@ -239,16 +237,12 @@ export function App() {
   /** The search, in place of the menu. */
   const [searching, setSearching] = useState(false);
   const [confirm, setConfirm] = useState<Confirmation | null>(null);
-  const [teamTask, setTeamTask] = useState<string | null>(null);
   // « /revue » : the pull request typed after it, while its dialog is open.
   const [reviewPr, setReviewPr] = useState<string | null>(null);
   /** « /log » shown above a conversation's composer: which one, when, and under which locks. */
   const [logAsked, setLogAsked] = useState<{ key: string; at: number; locked: string } | null>(
     null,
   );
-  // Loaded the first time they open, then left in place, so they can slide away when closed.
-  const teamOnce = useRef(false);
-  if (teamTask !== null) teamOnce.current = true;
   /** « Lancer la revue » is loaded the first time it is asked for, then kept for its closing. */
   const reviewOnce = useRef(false);
   if (reviewPr !== null) reviewOnce.current = true;
@@ -585,12 +579,16 @@ export function App() {
     sendRename(connection, was.id, clean, was.loose);
   };
   const askDeleteThread = (t: Thread) => {
-    // A team goes whole: its lead's thread takes the members' with it.
+    // A review goes whole: its thread takes its reviewers' with it.
     const members = state.threads.filter((m) => m.parentId === t.id).length;
     setConfirm({
-      title: members ? "Supprimer cette équipe ?" : "Supprimer cette discussion ?",
+      title: members
+        ? t.prReview
+          ? "Supprimer cette revue ?"
+          : "Supprimer ces fils ?"
+        : "Supprimer cette discussion ?",
       text: members
-        ? `« ${t.title} » et les ${members} fils de son équipe seront supprimés, avec leurs copies de travail. Leurs branches restent dans le dépôt, avec leurs commits.`
+        ? `« ${t.title} » et les ${members} fils qui en dépendent seront supprimés, avec leurs copies de travail. Leurs branches restent dans le dépôt, avec leurs commits.`
         : t.workspace
           ? `« ${t.title} » et sa copie de travail seront supprimées. Sa branche ${t.workspace.branch} reste dans le dépôt, avec ses commits.`
           : `« ${t.title} » sera supprimée, avec tous ses messages.`,
@@ -665,20 +663,6 @@ export function App() {
                 icon: "folder" as const,
                 keep: true,
                 run: () => turnMenuPage("move"),
-              },
-            ]
-          : []),
-        // A team at work is stopped from here only, never by a button in its way.
-        ...(thread.team && teamActive(thread.team)
-          ? [
-              {
-                label: "Arrêter l'équipe",
-                icon: "stop" as const,
-                danger: true,
-                sep: true,
-                run: () => {
-                  connection.send({ type: "team.stop", threadId: thread.id });
-                },
               },
             ]
           : []),
@@ -845,7 +829,6 @@ export function App() {
         onLog={() => setLogAsked({ key: t?.id ?? "", at: Date.now(), locked: lockedIds })}
         onArchive={() => t && setArchived(t.id, true)}
         onDelete={() => t && askDeleteThread(t)}
-        onTeam={(task) => setTeamTask(task)}
         onReview={(pr) => setReviewPr(pr)}
         onLock={lockOne}
         onSettings={() => go({ name: "settings", section: "general" })}
@@ -964,7 +947,7 @@ export function App() {
               key={thread.id}
               initial={renaming.title}
               label={renaming.loose ? "Nom de la discussion" : "Nom du fil"}
-              sub={thread.team ? "Équipe" : (threadAgent?.name ?? "Agent retiré")}
+              sub={threadAgent?.name ?? "Agent retiré"}
               onDone={finishRename}
             />
             {renderRenameConfirm("gb press tok", 18)}
@@ -979,7 +962,7 @@ export function App() {
             onClick={openThreadMenuWide}
           >
             <span className="phi">
-              <I n={looseThread ? "bubble" : thread.team ? "users" : "branch"} s={16} />
+              <I n={looseThread ? "bubble" : "branch"} s={16} />
             </span>
             <span className="pht">{thread.title}</span>
             {thread.pinned && (
@@ -987,11 +970,7 @@ export function App() {
                 <I n="star" s={12} />
               </i>
             )}
-            {!looseThread && (
-              <span className="phs">
-                {thread.team ? "Équipe" : (threadAgent?.name ?? "Agent retiré")}
-              </span>
-            )}
+            {!looseThread && <span className="phs">{threadAgent?.name ?? "Agent retiré"}</span>}
             <span className="phc">
               <I n="down" s={13} />
             </span>
@@ -1184,7 +1163,7 @@ export function App() {
                 key={thread.id}
                 initial={renaming.title}
                 label={renaming.loose ? "Nom de la discussion" : "Nom du fil"}
-                sub={thread.team ? "Équipe" : (threadAgent?.name ?? "Agent retiré")}
+                sub={threadAgent?.name ?? "Agent retiré"}
                 onDone={finishRename}
               />
             ) : thread && threadPlan ? (
@@ -1223,7 +1202,7 @@ export function App() {
                     )}
                     {thread.title}
                   </b>
-                  <span>{thread.team ? "Équipe" : (threadAgent?.name ?? "Agent retiré")}</span>
+                  <span>{threadAgent?.name ?? "Agent retiré"}</span>
                 </div>
               )
             )}
@@ -1798,27 +1777,6 @@ export function App() {
             />
           </Suspense>
         </ErrorBoundary>
-      )}
-      {teamOnce.current && (
-        <LazyOverlay
-          open={teamTask !== null && !!project}
-          retry={TeamDialog.retry}
-          resetKey={`team:${teamTask !== null ? 1 : 0}`}
-          onClose={() => setTeamTask(null)}
-        >
-          <TeamDialog
-            open={teamTask !== null && !!project}
-            project={project}
-            agents={state.agents}
-            favorites={state.favorites}
-            task={teamTask ?? ""}
-            onClose={() => setTeamTask(null)}
-            onStarted={(id) => {
-              setTeamTask(null);
-              navigate({ name: "thread", threadId: id });
-            }}
-          />
-        </LazyOverlay>
       )}
       {reviewOnce.current && (
         <LazyOverlay

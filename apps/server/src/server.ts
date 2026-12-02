@@ -56,7 +56,7 @@ if (!lock) {
 }
 const LOOPBACK = new Set(["127.0.0.1", "::1", "localhost"]);
 const port = Number(values.port);
-// Checked before anything starts too, so a taken port costs nothing: no agent or team is
+// Checked before anything starts too, so a taken port costs nothing: no agent or review is
 // started then stopped at each new try of the supervisor.
 if (!(await portFree(port, values.host))) {
   console.error(

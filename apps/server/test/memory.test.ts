@@ -228,10 +228,10 @@ describe("project shared memory & cross-thread context", () => {
     expect(((await crossProject.json()) as { error: string }).error).toContain("n'existe pas");
 
     // 3. Coordinator-only write tools are strictly refused server-side.
-    for (const tool of ["open_thread", "start_team", "message_thread", "resolve_thread"]) {
+    for (const tool of ["open_thread", "message_thread", "resolve_thread"]) {
       const denied = await post(tokenA, {
         tool,
-        args: { thread_id: pastA, task_key: "k", title: "T", brief: "B", task: "T", text: "x" },
+        args: { thread_id: pastA, task_key: "k", title: "T", brief: "B", text: "x" },
       });
       expect(denied.status).toBe(400);
       expect(((await denied.json()) as { error: string }).error).toContain("coordinateur");
@@ -246,13 +246,12 @@ describe("project shared memory & cross-thread context", () => {
     expect(((await lateSave.json()) as { error: string }).error).toContain("réponse en cours");
   }, 40_000);
 
-  it("restricts read-only team roles to read-only bridge tools and rejects save_memory", async () => {
+  it("restricts a review's reviewers to read-only bridge tools and rejects save_memory", async () => {
     const { hub, projectA, post, lastReply, latestToken } = await setup();
-    const lead = hub.createThread({
+    const review = hub.createThread({
       projectId: projectA,
       agentId: "demo",
       permissionMode: "full",
-      role: "lead",
       text: "",
     });
     const reviewer = hub.createThread({
@@ -260,7 +259,7 @@ describe("project shared memory & cross-thread context", () => {
       agentId: "demo",
       permissionMode: "full",
       role: "reviewer",
-      parentId: lead,
+      parentId: review,
       text: "/mcp-outils",
     });
     await hub.whenIdle(reviewer);
@@ -476,7 +475,7 @@ describe("project shared memory & cross-thread context", () => {
     const { hub, store, client, projectA, lastReply, lock, unlock } = await setup();
     store.setProjectMemory(projectA, "- Toujours lancer pnpm test");
     await lock(projectA);
-    // As a scheduled task, a team's member or a thread waiting in line starts: no window asks.
+    // As a scheduled task, a review's reviewer or a thread waiting in line starts: no window asks.
     const id = hub.createThread({
       projectId: projectA,
       agentId: "demo",

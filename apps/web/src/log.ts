@@ -80,7 +80,7 @@ export function logMarkdown(options: {
     const agent = agents.find((a) => a.id === t.agentId);
     const effort = effortOf(agent, t.model, t.settings);
     const by = t.openedBy ? threads.find((x) => x.id === t.openedBy) : undefined;
-    const lead = t.parentId ? threads.find((x) => x.id === t.parentId) : undefined;
+    const parent = t.parentId ? threads.find((x) => x.id === t.parentId) : undefined;
     lines.push(
       t.kind === "coordinator" ? "## Coordinateur" : "## Ce fil",
       "",
@@ -101,7 +101,7 @@ export function logMarkdown(options: {
           : `- Ouvert par le coordinateur \`${t.openedBy}\``,
       );
     }
-    if (lead) lines.push(`- Chef d'équipe \`${lead.id}\` : ${agentLine(lead, agents)}`);
+    if (parent) lines.push(`- Fil parent \`${parent.id}\` : ${agentLine(parent, agents)}`);
     if (t.role) lines.push(`- Rôle : ${t.role}`);
     if (t.error) lines.push(`- Dernière erreur : ${t.error.split(/\r\n?|\n/)[0]}`);
     lines.push("", "## Le serveur sur ce fil", "");

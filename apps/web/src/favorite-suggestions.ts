@@ -11,17 +11,11 @@ export interface FavoriteSuggestion {
 
 /**
  * Who the app picks by default, in the order the wheel would show them: the project
- * coordinator (`coordinatorDefault`), the « Équilibrée » team (`team-presets.ts`), then the
- * conversations started outside any project (`looseDefault`).
+ * coordinator (`coordinatorDefault`), then the conversations started outside any project
+ * (`looseDefault`).
  */
 const PICKS: { role: string; test: (text: string) => boolean }[] = [
   { role: "Coordinateur des projets", test: isNeonOrchestrator },
-  { role: "Chef de l'équipe", test: (t) => /fable/i.test(t) },
-  { role: "Codeur de l'équipe", test: (t) => /opus/i.test(t) },
-  // Gemini 4 Neon itself, not the orchestrator named after it.
-  { role: "Relecteur de l'équipe", test: (t) => /neon/i.test(t) && !/orchestrat/i.test(t) },
-  { role: "Tests de l'équipe", test: (t) => /sonnet/i.test(t) },
-  { role: "Fusion de l'équipe", test: (t) => /haiku/i.test(t) },
   { role: "Discussions hors projet", test: (t) => /hydrogen/i.test(t) },
 ];
 

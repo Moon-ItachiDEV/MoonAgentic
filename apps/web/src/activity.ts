@@ -1,8 +1,12 @@
 import type { Item } from "@moonagentic/protocol";
 import type { GlyphKind } from "./glyphs.ts";
-import type { FeedBlock } from "./team-feed.ts";
 import { refName } from "./local-files.ts";
 import { cutAt } from "./text-cut.ts";
+
+/** What a thread shows: some items as they are, the rest folded into a detail. */
+export type FeedBlock =
+  | { kind: "item"; index: number; clamp?: true }
+  | { kind: "detail"; key: string; indices: number[] };
 
 /**
  * Antigravity's own switches in and out of its plan mode: they change nothing the user

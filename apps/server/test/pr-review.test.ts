@@ -23,7 +23,9 @@ import { localPullRequests, type PullRequests } from "../src/pull-request.ts";
 import { fakeGithubApi, graphqlPull, signedInAccount } from "./fake-github-api.ts";
 import {
   debatePrompt,
+  diffText,
   fresh,
+  jsonObjects,
   readFindings,
   readRulings,
   readVerdicts,
@@ -36,6 +38,41 @@ import { Store } from "../src/store.ts";
 const cleanups: (() => void | Promise<void>)[] = [];
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0)) await cleanup();
+});
+
+describe("what is read in a reviewer's reply, and what it is given to read", () => {
+  it("reads the JSON objects with a key, the last one first, fenced or not, however laid out", () => {
+    const first = (reply: string) => jsonObjects(reply, "findings")[0]?.findings;
+    expect(
+      first(
+        'Un exemple :\n```json\n{"findings": [1]}\n```\nLes miens :\n```json\n{"findings": [2]}\n```',
+      ),
+    ).toEqual([2]);
+    expect(first('```JSON\n{"findings": [3]}\n```')).toEqual([3]);
+    // Without its fence, on several lines, with text after it, braces and quotes inside.
+    expect(first('Voici :\n{\n  "findings" : ["a \\"b\\" {c}"]\n}\nBon courage !')).toEqual([
+      'a "b" {c}',
+    ]);
+    expect(first("Rien à signaler.")).toBeUndefined();
+    expect(first('```json\n{"findings": [\n```')).toBeUndefined();
+    expect(first('```json\n{"autre": 1}\n```')).toBeUndefined();
+  });
+
+  it("shows each file's changes, and cuts what is too long to read at once", () => {
+    const file = (path: string, patch: string) =>
+      ({ path, status: "modified", added: 1, removed: 1, patch }) as const;
+    const text = diffText(
+      {
+        files: [file("a.ts", "@@ -1 +1 @@\n-a\n+b"), file("big.ts", "x".repeat(70_000))],
+        omitted: 2,
+      },
+      60_000,
+    );
+    expect(text).toContain("--- a.ts (modified, +1 -1)\n@@ -1 +1 @@\n-a\n+b\n");
+    expect(text).toContain("--- big.ts (modified, +1 -1)\n(diff coupé : ouvre le fichier)");
+    expect(text).toContain("2 autres fichiers");
+    expect(text.length).toBeLessThan(1_000);
+  });
 });
 
 describe("reading a reviewer's findings", () => {

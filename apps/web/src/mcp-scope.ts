@@ -7,8 +7,8 @@ import {
 } from "@moonagentic/protocol";
 
 /**
- * Who gets a server: which projects (`null` for all of them, but those left out), and a team's
- * every role or not.
+ * Who gets a server: which projects (`null` for all of them, but those left out), and the
+ * reviewers of a review too or not.
  */
 export interface McpScope {
   projectIds: string[] | null;
@@ -45,7 +45,7 @@ export function mcpScopeLabel(scope: McpScope, projects: Project[]): string {
       : names.length <= 2
         ? names.join(", ")
         : `${names.length} projets`;
-  return scope.allRoles ? `${where} · toute l'équipe` : where;
+  return scope.allRoles ? `${where} · relecteurs compris` : where;
 }
 
 /** In a few words, the agents a server is for, when it is not for every one. */

@@ -137,8 +137,6 @@ export function Composer(props: {
   onArchive: () => void;
   /** Asks before deleting the thread. */
   onDelete: () => void;
-  /** Opens the team launcher on the project, with the task typed so far. */
-  onTeam: (task: string) => void;
   /** « /revue » : the pull request typed after it, if any. */
   onReview: (pr: string) => void;
   /** /lock: locks the project with the code. */
@@ -269,10 +267,6 @@ export function Composer(props: {
       ? modeSetting.choices.find((c) => c.id === settings[modeSetting.id])?.name
       : undefined;
   const running = thread?.status === "running" || thread?.status === "waiting";
-  // On a team's own thread, what is written while it works is a mission for its lead.
-  const missions =
-    thread?.role === "lead" &&
-    (thread.team?.phase === "planning" || thread.team?.phase === "coding");
   // Nearly out on its subscription: said over the composer, with an agent that has room.
   const quotas = useQuotas();
   const quotaSeen = useQuotaSeen();
@@ -622,14 +616,6 @@ export function Composer(props: {
       case "delete":
         props.onDelete();
         return;
-      case "team":
-        if (!project) {
-          connection.notify("Choisis d'abord un projet.");
-          return;
-        }
-        props.onTeam(rest);
-        putText("", 0);
-        return;
       case "review":
         if (!project) {
           connection.notify("Choisis d'abord un projet.");
@@ -701,12 +687,7 @@ export function Composer(props: {
       return;
     }
     const rest = text.slice(trigger.end).trim();
-    if (command.action === "team" && !rest) {
-      // The team's task is written here first, where the keyboard already is: sending the line
-      // then opens the team's sheet with it.
-      const next = `/${command.name} `;
-      putText(next, next.length);
-    } else if (command.action) {
+    if (command.action) {
       putText(rest, rest.length);
       runAction(command.action, rest);
     } else if (command.template && !(command.template.includes("$ARGUMENTS") && !rest)) {
@@ -749,28 +730,6 @@ export function Composer(props: {
       putText(submission.rest, submission.rest.length);
       setPrs([]);
       runAction(submission.action, submission.rest);
-      return;
-    }
-    if (thread && missions) {
-      if (images.drafts.length) {
-        connection.notify("Une mission part sans image : décris-la en mots.");
-        return;
-      }
-      setBusy(true);
-      try {
-        await connection.request({
-          type: "team.addMission",
-          requestId: newId(),
-          threadId: thread.id,
-          text: submission.text,
-        });
-        setText("");
-        setPrs([]);
-      } catch (e) {
-        connection.notify(e instanceof Error ? e.message : String(e));
-      } finally {
-        setBusy(false);
-      }
       return;
     }
     // While the agent works, what is written waits for the end of its turn.
@@ -922,15 +881,13 @@ export function Composer(props: {
       ? props.placeholder
       : thread?.archived
         ? "Écrire pour rouvrir le fil"
-        : missions
-          ? "Ajouter une mission"
-          : thread && running
-            ? "Ajouter une consigne"
-            : thread
-              ? `Répondre à ${speaker}`
-              : `Demander à ${(modelName ?? agent?.name ?? "tes agents")
-                  .replace(/^Gemini \d+(\.\d+)? /, "")
-                  .replace(/\s*\([^)]*\)$/, "")}`;
+        : thread && running
+          ? "Ajouter une consigne"
+          : thread
+            ? `Répondre à ${speaker}`
+            : `Demander à ${(modelName ?? agent?.name ?? "tes agents")
+                .replace(/^Gemini \d+(\.\d+)? /, "")
+                .replace(/\s*\([^)]*\)$/, "")}`;
 
   // On a phone the composer is one line until it is used, as in the mockup.
   const hasImages = images.drafts.length > 0;
@@ -1077,15 +1034,10 @@ export function Composer(props: {
         {hasText && (
           <button
             className="cb go"
-            // On a team's lead, what is written is a mission, as with Entrée.
-            aria-label={missions ? "Ajouter la mission" : "Mettre en file"}
-            title={
-              missions
-                ? "Ajouter la mission (Entrée)"
-                : "Mettre en file : part dès que l'agent a fini (Entrée)"
-            }
+            aria-label="Mettre en file"
+            title="Mettre en file : part dès que l'agent a fini (Entrée)"
             disabled={busy}
-            onClick={() => (missions ? void submit() : enqueue())}
+            onClick={() => enqueue()}
           >
             <I n="up" s={19} />
           </button>

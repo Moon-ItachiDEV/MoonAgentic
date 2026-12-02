@@ -1049,24 +1049,6 @@ describe("what the server keeps for every device", () => {
       isolated: false,
     });
   });
-
-  it("keeps the user's teams, and goes back to the suggested ones on null", async () => {
-    const { hub, client } = setup();
-    const other = new TestClient();
-    hub.connect(other);
-    const presets = [
-      { id: "mine", label: "La mienne", roles: { lead: { agentId: "demo" }, reviewer: null } },
-    ];
-    await hub.handle(client, { type: "teamPresets.set", presets });
-    expect(other.last("teamPresets").presets).toEqual(presets);
-    const later = new TestClient();
-    hub.connect(later);
-    expect(later.last("snapshot").snapshot.teamPresets).toEqual(presets);
-    await hub.handle(client, { type: "teamPresets.set", presets: null });
-    expect(other.last("teamPresets").presets).toBeNull();
-    hub.connect(later);
-    expect(later.last("snapshot").snapshot.teamPresets).toBeUndefined();
-  });
 });
 
 describe("a project's settings", () => {

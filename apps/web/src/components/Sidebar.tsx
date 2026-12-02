@@ -67,7 +67,7 @@ export function Sidebar(props: {
   const shownBots = state.bots.filter((b) => !b.hidden).length;
   const live = state.threads.filter((t) => !t.archived);
   const members = membersOf(live);
-  // A team counts once, as its lead.
+  // A review counts once, its reviewers behind it.
   const lines = [...conversationsByProject(live).values()]
     .flat()
     .sort((a, b) => b.updatedAt - a.updatedAt);
@@ -83,7 +83,7 @@ export function Sidebar(props: {
   // here: « Récents » keeps the others.
   const inCodeProject = new Set(codeProjects.map((p) => p.id));
   const recent = shown.filter((t) => !t.pinned && !(t.workspace && inCodeProject.has(t.projectId)));
-  // A resolved team counts once too; those of a project are listed on its page.
+  // A resolved review counts once too; those of a project are listed on its page.
   const resolvedLeads = new Set(state.threads.filter((t) => t.archived).map((t) => t.id));
   const resolved = state.threads
     .filter(

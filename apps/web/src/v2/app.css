@@ -3902,44 +3902,6 @@
 .prk .stp.c .tm {
   color: var(--accent);
 }
-.tmms {
-  display: grid;
-  gap: 0;
-  margin: 2px 0 0;
-  padding: 4px 4px 0;
-}
-.tmmi {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  min-height: 42px;
-  font-size: 15px;
-  color: var(--fg);
-  animation: evin 260ms var(--out);
-}
-.tmmi .ic {
-  width: 40px;
-  display: grid;
-  place-items: center;
-  color: var(--muted);
-  flex: none;
-}
-.tmmi.ok .ic {
-  color: var(--ok);
-}
-.tmmi .t {
-  flex: 1;
-  min-width: 0;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.tmmi .s {
-  font-size: 13px;
-  color: var(--muted);
-  white-space: nowrap;
-  flex: none;
-}
 .pra {
   display: flex;
   padding-top: 4px;
@@ -4154,9 +4116,6 @@
 .toast.on {
   opacity: 1;
   transform: translate(-50%, 0);
-}
-.rnb {
-  padding: 4px 2px 16px;
 }
 .rni {
   width: 100%;
@@ -5125,7 +5084,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
-/* /equipe */
+/* Role mascots, the sheets around them, and the review card */
 .mjm {
   width: 34px;
   height: 34px;
@@ -5534,48 +5493,6 @@
     animation: none !important;
   }
 }
-.tsl {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  margin: 4px 0 22px;
-  user-select: none;
-  -webkit-user-select: none;
-}
-.tsl .ev {
-  display: inline-block;
-  font-size: 22px;
-  font-weight: 600;
-  letter-spacing: -0.01em;
-  margin-bottom: 12px;
-  transition: color 300ms var(--out);
-}
-.tsl .ev.in {
-  animation: evin 260ms var(--out);
-}
-.tsl .ev.gx {
-  color: var(--gx-ink);
-}
-.tsl .ev.gx.shine {
-  background: linear-gradient(90deg, var(--gx-ink), #e2559f, #a855f7, var(--gx-ink)) 0 0/300% 100%;
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  animation:
-    evin 260ms var(--out),
-    gxtext 1.6s 0.1s ease-out both;
-}
-.tsl .ends {
-  display: flex;
-  justify-content: space-between;
-  width: 100%;
-  padding: 8px 8px 0;
-  font-size: 12px;
-  color: var(--muted);
-}
-.tmrs.tsw .tmm {
-  animation: tmsw 320ms var(--out);
-}
 .tmrow .tx {
   transition: color 240ms var(--out);
 }
@@ -5745,33 +5662,6 @@
 }
 .tmr.idle .ds {
   color: var(--faint);
-}
-.tmr .tm {
-  font-size: 12px;
-  color: var(--faint);
-  font-variant-numeric: tabular-nums;
-  flex: none;
-}
-.tmpr {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 10px 6px 2px;
-}
-.tmpr .nm {
-  flex: 1;
-  min-width: 0;
-  font-size: 14px;
-  font-weight: 500;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.tmpr .b2 {
-  flex: none;
-  height: 40px;
-  padding: 0 16px;
-  border-radius: 20px;
 }
 
 .tmm {

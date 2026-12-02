@@ -78,7 +78,6 @@ type ThreadExtra = Pick<
   | "parentId"
   | "role"
   | "worksIn"
-  | "team"
   | "prReview"
   | "plan"
   | "bot"
@@ -118,7 +117,6 @@ const extraOf = (thread: ThreadExtra): string | null => {
     ...(thread.parentId ? { parentId: thread.parentId } : {}),
     ...(thread.role ? { role: thread.role } : {}),
     ...(thread.worksIn ? { worksIn: thread.worksIn } : {}),
-    ...(thread.team ? { team: thread.team } : {}),
     ...(thread.prReview ? { prReview: thread.prReview } : {}),
     ...(thread.plan?.entries.length ? { plan: thread.plan } : {}),
     ...(thread.bot ? { bot: thread.bot } : {}),
@@ -332,7 +330,7 @@ export const MIGRATIONS: ((db: DatabaseSync) => void)[] = [
   // group is all it keeps (`detail = none`): half the size, and the text itself settles
   // the rest. The index is filled outside this step, a little at a time.
   (db) => {
-    // Only what the user or an agent said; a team's own messages to its agents are left out.
+    // Only what the user or an agent said; MoonAgentic's own messages to its agents are left out.
     const found = `json_extract(NEW.data, '$.kind') IN ('user', 'agent')
       AND json_extract(NEW.data, '$.byTeam') IS NOT 1`;
     // A message written again, as an answer that grows, is only marked: its text is
@@ -929,6 +927,30 @@ export class Store {
     ).run(agentId, JSON.stringify(models));
   }
 
+  /**
+   * Leaves out what the teams of agents (« /equipe », since removed) kept: a lead's team, the
+   * roles of their threads, the teams saved in the settings and the last one started, the
+   * mascots of their roles. Their threads stay as plain ones, with all they said. Done at
+   * each start: past the first, it finds nothing to change.
+   */
+  forgetTeams(): void {
+    // A row whose JSON is damaged is left as it is, as in `recoverAfterRestart`.
+    this.db.exec(
+      `UPDATE threads SET extra = NULLIF(json_remove(extra, '$.team'), '{}') WHERE CASE WHEN json_valid(extra) THEN json_extract(extra, '$.team') IS NOT NULL END`,
+    );
+    // A review's reviewers keep theirs.
+    this.db.exec(
+      `UPDATE threads SET extra = NULLIF(json_remove(extra, '$.role'), '{}') WHERE CASE WHEN json_valid(extra) THEN json_extract(extra, '$.role') != 'reviewer' END`,
+    );
+    this.deleteSetting("teamPresets");
+    this.db.exec(
+      `UPDATE settings SET value = json_remove(value, '$.team') WHERE key = 'coordinator' AND CASE WHEN json_valid(value) THEN json_extract(value, '$.team') IS NOT NULL END`,
+    );
+    this.db.exec(
+      `UPDATE settings SET value = json_remove(value, '$.chef', '$.code', '$.relit', '$.tests', '$.fusion') WHERE key = 'roleMascots' AND CASE WHEN json_valid(value) THEN json_type(value) = 'object' AND (json_extract(value, '$.chef') IS NOT NULL OR json_extract(value, '$.code') IS NOT NULL OR json_extract(value, '$.relit') IS NOT NULL OR json_extract(value, '$.tests') IS NOT NULL OR json_extract(value, '$.fusion') IS NOT NULL) END`,
+    );
+  }
+
   /** Work that was in flight when the server stopped cannot resume, so settle it. */
   recoverAfterRestart(): void {
     // A turn the stop cut short says so, as after a clean stop, with « Reprendre » under it:
@@ -1127,7 +1149,6 @@ export class Store {
         | "pinned"
         | "unread"
         | "archived"
-        | "team"
         | "prReview"
         | "summary"
         | "plan"
@@ -1471,8 +1492,9 @@ export class Store {
   }
 
   /**
-   * Messages from the user or an agent that contain `query`, the latest written first. A
-   * team's own messages to its agents are left out: they are long, and not the user's words.
+   * Messages from the user or an agent that contain `query`, the latest written first.
+   * MoonAgentic's own messages to its agents are left out: they are long, and not the user's
+   * words.
    * Projects in `hidden` (locked ones) are excluded before `LIMIT` so they neither leak nor
    * push visible hits out of the result set.
    */
@@ -1540,7 +1562,7 @@ export class Store {
    * Messages from the user or an agent inside one project's top-level threads that match all
    * space-separated terms in `query`: the latest `perThread` of each of the `threads` threads
    * that named them last. A thread that names them often takes no other thread's place.
-   * Coordinator and team sub-threads are excluded, and no other project is ever touched.
+   * Coordinator and review sub-threads are excluded, and no other project is ever touched.
    */
   searchProjectItems(
     projectId: string,
@@ -1614,8 +1636,8 @@ export class Store {
 
   /**
    * Messages from the user or an agent written on each day since `since`, counted by the day
-   * they fall on once shifted by `offsetMs` (the client's time zone). A team's own briefs
-   * are left out, as in search.
+   * they fall on once shifted by `offsetMs` (the client's time zone). MoonAgentic's own
+   * briefs are left out, as in search.
    */
   /** Messages per day since `since`, read from `items_activity_at` (its conditions, word for word). */
   /** The threads of the projects in `hidden` (locked ones) are left out. */

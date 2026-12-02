@@ -6,8 +6,8 @@ export const RECENT = 5;
 
 /**
  * The first few recent threads, and beyond them those that must stay in sight: open, at
- * work or waiting on the user, themselves or through one of their team (a pinned member
- * counts too). `foldable` is how many « Voir plus » would add.
+ * work or waiting on the user, themselves or through one of the threads listed behind them
+ * (a pinned one counts too). `foldable` is how many « Voir plus » would add.
  */
 export function recentAlwaysShown(
   recent: Thread[],

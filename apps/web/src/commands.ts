@@ -21,7 +21,6 @@ export type AppAction =
   | "settings"
   | "archive"
   | "delete"
-  | "team"
   | "review"
   | "goal"
   | "lock"
@@ -99,11 +98,6 @@ export function composerCommands(options: {
     add("agent", "Revenir au mode habituel de l'agent", "agent");
   }
   add("modeles", "Choisir l'agent, le modèle et ses réglages", "models");
-  add(
-    "equipe",
-    "Confier la tâche à une équipe : un chef découpe, des codeurs en parallèle",
-    "team",
-  );
   app.push({
     name: "revue",
     description: "Faire relire une PR par 3 agents à la fois : OpenAI, Anthropic et Google",

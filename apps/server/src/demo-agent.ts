@@ -1,6 +1,6 @@
 // A small, free ACP agent for development and tests. It streams text, runs a fake tool,
 // asks permission before a fake edit, and shares a plan, like a real coding agent would.
-import { execFileSync, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import os from "node:os";
@@ -985,27 +985,11 @@ const app = acp
       return { stopReason: "end_turn" };
     }
     await usage((used.get(sessionId) ?? 0) + 24_000);
-    if (ask.startsWith("Je n'ai pas trouvé ton plan")) {
-      await say("Toujours pas de plan.", "agent_message_chunk");
-      return { stopReason: "end_turn" };
-    }
-    // A team's reviewer and tester answer with the verdict MoonAgentic reads.
+    // A review's reviewers and judge answer with what MoonAgentic reads.
     const answer = async (text: string) => {
       await say(text, "agent_message_chunk");
       return { stopReason: "end_turn" as const };
     };
-    if (ask.startsWith("Tu relis le travail d'un codeur")) {
-      if (ask.includes("toujours refuser") || ask.includes("à arbitrer")) {
-        return answer("Il manque une vérification de answer.\n\nVERDICT : À CORRIGER");
-      }
-      if (ask.includes("sans verdict")) return answer("Ça me paraît correct.");
-      return answer("Le travail est fait, sans oubli.\n\nVERDICT : OK");
-    }
-    if (ask.startsWith("Je n'ai pas trouvé ton verdict")) return answer("**VERDICT : OK**");
-    // A team's judge weighs the reviews: the remark does not hold.
-    if (ask.startsWith("Tu arbitres les relectures")) {
-      return answer("La vérification demandée existe déjà : rien à corriger.\n\nVERDICT : OK");
-    }
     // A reviewer of « /revue »: findings on the first file changed, a little different from
     // one model to the other, so they are put together as common and single points.
     if (ask.startsWith("Tu relis la pull request #")) {
@@ -1067,57 +1051,6 @@ const app = acp
     }
     if (ask.startsWith("Je n'ai pas trouvé ton bloc de constats")) {
       return answer('```json\n{"findings": []}\n```');
-    }
-    // A team's merger cannot settle a conflict, but checks the pieces together.
-    // It gives up on a conflict as an agent might: it aborts the merge.
-    if (ask.startsWith("Tu fusionnes le travail d'une équipe")) {
-      const cwd = cwds.get(sessionId);
-      if (cwd) execFileSync("git", ["merge", "--abort"], { cwd, stdio: "ignore" });
-      return answer("Je ne sais pas régler ce conflit : j'ai annulé la fusion.");
-    }
-    if (ask.startsWith("Toutes les sous-tâches de l'équipe sont fusionnées")) {
-      return answer("Les tests passent avec toutes les sous-tâches.\n\nVERDICT : OK");
-    }
-    if (ask.startsWith("Tu testes le travail d'un codeur")) {
-      return answer("J'ai lancé les tests : tout passe.\n\nVERDICT : OK");
-    }
-    // As a lead whose piece is stuck, it rewrites the brief.
-    if (ask.startsWith("La sous-tâche « ") && ask.includes("bloque après")) {
-      return answer(
-        'Nouvelle consigne :\n\n```json\n{"brief": "Passe answer à 42, et rien d\'autre."}\n```',
-      );
-    }
-    // As a team lead given a mission on the way, it adds one piece to its plan.
-    if (ask.startsWith("L'utilisateur ajoute une mission")) {
-      const plan = {
-        tasks: [{ title: "Mission ajoutée", brief: "Ajoute une ligne dans MISSION.md." }],
-      };
-      return answer("Je l'ajoute au plan.\n\n```json\n" + JSON.stringify(plan) + "\n```");
-    }
-    // As a team lead, it splits the work into two pieces, the way MoonAgentic asks.
-    if (ask.includes("tu es le chef d'une équipe") || ask.includes("Tu es le chef d'une équipe")) {
-      if (ask.includes("sans plan")) {
-        await say("Je préfère ne pas faire de plan.", "agent_message_chunk");
-        return { stopReason: "end_turn" };
-      }
-      // Two pieces writing the same file, for a team whose branches conflict.
-      const clash = ask.includes("en conflit");
-      const plan = {
-        tasks: clash
-          ? [
-              { title: "Écrire A", brief: "Écris « A » dans conflit.txt." },
-              { title: "Écrire B", brief: "Écris « B » dans conflit.txt." },
-            ]
-          : [
-              { title: "Corriger answer", brief: "Passe answer à 42 dans src/app.ts." },
-              { title: "Documenter answer", brief: "Ajoute une ligne sur answer dans le README." },
-            ],
-      };
-      await say(
-        "Voici le plan.\n\n```json\n" + JSON.stringify(plan) + "\n```",
-        "agent_message_chunk",
-      );
-      return { stopReason: "end_turn" };
     }
     if (modes.get(sessionId) === "plan") {
       await say(
@@ -1202,15 +1135,6 @@ const app = acp
       return { stopReason: "cancelled" };
     }
     const allowed = permission.outcome.optionId === "allow";
-    // As a team's coder, it does its piece for real, so the team has branches to merge.
-    const piece = ask.match(/^Ta sous-tâche : (.+)$/m)?.[1];
-    const cwd = cwds.get(sessionId);
-    if (allowed && piece && cwd) {
-      const wanted = ask.match(/^Écris « (.+?) » dans ([\w.-]+?)\.?$/m);
-      const file = wanted?.[2] ?? `equipe/${piece.toLowerCase().replace(/[^a-z0-9]+/g, "-")}.md`;
-      mkdirSync(path.dirname(path.join(cwd, file)), { recursive: true });
-      writeFileSync(path.join(cwd, file), `${wanted?.[1] ?? `# ${piece}`}\n`);
-    }
     await update({
       sessionUpdate: "tool_call_update",
       toolCallId: "edit-1",

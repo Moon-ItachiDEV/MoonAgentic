@@ -35,14 +35,6 @@ export {
 } from "./quota.ts";
 import { MAX_FALLBACK_MODELS, type ProjectQuotaRules, type ThreadQuota } from "./quota.ts";
 export {
-  defaultTeam,
-  pickMember,
-  presetMembers,
-  suggestedPresets,
-  TEAM_ROLES,
-  teamPresets,
-} from "./team-presets.ts";
-export {
   applyRulings,
   applyVotes,
   REVIEW_JUDGE,
@@ -406,8 +398,8 @@ export interface McpServerInfo {
   /** For every project (no `projectIds`), these ones left out. */
   exceptProjectIds?: string[];
   /**
-   * Given to a team's reviewers, testers and mergers too. Left out, only the agents that
-   * write the code get it: a thread's own agent, a coordinator, a team's lead and coders.
+   * Given to a review's reviewers too. Left out, only the agents that write the code get it:
+   * a thread's own agent and a coordinator.
    */
   allRoles?: boolean;
   /** The agents whose threads get it: every agent when left out, none when empty. */
@@ -455,7 +447,7 @@ export interface Project {
   autoPull?: false;
   /**
    * Put on hold from its settings: its running turns were stopped, and what its agents would
-   * start on their own (a coordinator's threads, a team) waits until it goes on.
+   * start on their own (a coordinator's threads, a planned task) waits until it goes on.
    * What the user writes still goes.
    */
   paused?: true;
@@ -575,140 +567,12 @@ export type ThreadStatus = "idle" | "running" | "waiting" | "error";
 export const PERMISSION_MODES = ["supervised", "edits", "full"] as const;
 export type PermissionMode = (typeof PERMISSION_MODES)[number];
 
-/** `reviewer2`: a second review of each piece, beside the first; `judge`: weighs the reviews. */
-export type TeamRole = "lead" | "coder" | "reviewer" | "reviewer2" | "judge" | "tester" | "merger";
-
-/** What one lane of a team's timeline is doing: the lead's, a piece's, or the merge's. */
-export type TeamLanePhase =
-  TeamTask["status"] | "planning" | "idle" | "merging" | "solving" | "checking";
-
-/** A change in one lane of the team, when it happened: the timeline is drawn from them. */
-export interface TeamEvent {
-  at: number;
-  /** -1 for the lead, -2 for the merge, else the piece's index. */
-  lane: number;
-  phase: TeamLanePhase;
-}
-
-/** One agent and model of a team, by role. */
-export interface TeamMember {
+/** One agent and model, for a kind of work or a role in a review. */
+export interface AgentChoice {
   agentId: AgentId;
   model?: string;
   /** The agent's settings it starts with, such as its reasoning effort. */
   settings?: Record<string, string>;
-}
-
-/**
- * Where a team is: `merging` while its pieces are merged onto one branch, `blocked` once
- * nothing runs and a piece or the merge waits on the user.
- */
-export type TeamPhase =
-  "planning" | "coding" | "merging" | "blocked" | "done" | "failed" | "stopped";
-
-/** A piece of the team's work, given by the lead to one coder. */
-export interface TeamTask {
-  title: string;
-  brief: string;
-  /**
-   * `running` while its coder works, `reviewing` and `testing` while the reviewer and the
-   * tester check it, `lead` while the lead rewrites its brief, `blocked` once it is the
-   * user's turn.
-   */
-  status:
-    | "waiting"
-    | "running"
-    | "reviewing"
-    | "testing"
-    | "judging"
-    | "lead"
-    | "blocked"
-    | "done"
-    | "failed"
-    | "stopped";
-  /** The coder's own thread, once it has started. */
-  threadId?: string;
-  reviewThreadId?: string;
-  /** The second reviewer's and the judge's threads, for a team that has them. */
-  review2ThreadId?: string;
-  judgeThreadId?: string;
-  testThreadId?: string;
-  /** The verdicts of this round of reviews, kept until every reviewer has given its own. */
-  verdicts?: { reviewer?: "ok" | "fix"; reviewer2?: "ok" | "fix" };
-  /** True once the second reviewer was asked again for the verdict it left out. */
-  reasked2?: boolean;
-  /** Corrections sent back to the coder so far. */
-  tries?: number;
-  /** True once the lead has rewritten the brief, which it does once. */
-  leadHelped?: boolean;
-  /** True once the reviewer or tester was asked again for the verdict it left out. */
-  reasked?: boolean;
-  /** The last remarks of the reviewer or the tester, or why the piece is blocked. */
-  note?: string;
-  /** True once its branch is merged onto the team's. */
-  merged?: boolean;
-}
-
-/**
- * A mission the user adds while the team works: the lead reads it, then puts it in its plan
- * as new pieces (`added` of them; none when the plan already covers it).
- */
-export interface TeamMission {
-  text: string;
-  at: number;
-  status: "waiting" | "reading" | "planned" | "failed" | "stopped";
-  added?: number;
-  /** Why it could not be put in the plan. */
-  note?: string;
-}
-
-/** What a team, run from its lead's thread, is doing. The server keeps it. */
-export interface Team {
-  phase: TeamPhase;
-  /** The task as the user gave it. */
-  task: string;
-  coder: TeamMember;
-  /** Reads each piece's changes before it counts as done. */
-  reviewer?: TeamMember;
-  /** Reads them too, at the same time, for a second view. */
-  reviewer2?: TeamMember;
-  /** Weighs the reviews and says what is really to be corrected. */
-  judge?: TeamMember;
-  /** Runs the tests, and writes the missing ones, on each piece's branch. */
-  tester?: TeamMember;
-  /** Settles merge conflicts, then checks the pieces work together. */
-  merger?: TeamMember;
-  /** The thread whose branch gets every piece, once they are all done. */
-  mergeThreadId?: string;
-  /**
-   * Once done, the team pushes its branch and opens its pull request by itself: `url` is
-   * the pull request, or the page to open one when the user's `gh` could not.
-   */
-  shipped?: { url?: string; opened: boolean; note?: string };
-  /** Why the branch could not be pushed or its pull request opened. */
-  shipError?: string;
-  /** The branch is being pushed and the pull request opened, right now. */
-  shipping?: true;
-  /** Set to false at the start when the user opens the pull request themselves. */
-  autoShip?: boolean;
-  /** What the merger is at: the piece whose conflicts it settles, or -1 for the last check. */
-  mergeStep?: number;
-  /** True once the merger was asked again for the verdict its last check left out. */
-  mergeReasked?: boolean;
-  /** Every change of each lane, oldest first, as it really happened. */
-  timeline?: TeamEvent[];
-  /** Coders working at once. */
-  coders: number;
-  permissionMode: PermissionMode;
-  tasks: TeamTask[];
-  /** Times the lead was asked again for a plan it could not be read from. */
-  planTries?: number;
-  /** The piece whose brief the lead is rewriting, one at a time. */
-  leadTask?: number;
-  /** Missions the user added while the team works, oldest first. */
-  missions?: TeamMission[];
-  /** The mission the lead is reading, one at a time, after the briefs it rewrites. */
-  leadMission?: number;
-  error?: string;
 }
 
 /** An agent's turn with no sign of progress for this long is said to be quiet. */
@@ -728,8 +592,8 @@ export const AGENT_STOPPED = "L'agent s'est arrêté avant la fin de sa réponse
  */
 export const ORIGIN_MARK =
   "\n\n---\nMessage d'origine de l'utilisateur, transmis tel quel par MoonAgentic :\n\n";
-/** The roles of a team (chef, coders, review, tests, merge) and of a review (reviewers, judge). */
-export const ROLE_JOBS = ["chef", "code", "relit", "tests", "fusion", "rev", "arb"] as const;
+/** The roles of a review: its reviewers and its judge. */
+export const ROLE_JOBS = ["rev", "arb"] as const;
 export type RoleJob = (typeof ROLE_JOBS)[number];
 /** The shapes a role's mascot takes. */
 export const ROLE_PHASES = ["crescent", "full", "star", "planet", "chef"] as const;
@@ -936,14 +800,12 @@ export interface Thread {
   prWatch?: PrWatch;
   /** What it does about a quota that ran out: waits for it, or goes on with a fallback. */
   quota?: ThreadQuota;
-  /** The team lead's thread, for a coder's thread. */
+  /** The review's thread, for one of its reviewers' or its judge's. */
   parentId?: string;
-  /** The thread's part in a team. */
-  role?: TeamRole;
-  /** Works in that thread's folder rather than its own: a team's reviewer or tester. */
+  /** The thread's part in a review. */
+  role?: "reviewer";
+  /** Works in that thread's folder rather than its own: a review's reviewer or judge. */
   worksIn?: string;
-  /** The team this thread leads. */
-  team?: Team;
   /** The review of a pull request by several agents this thread runs, set with « /revue ». */
   prReview?: PrReview;
   /** The steps its work goes through, shown at its top; see `ThreadPlan`. */
@@ -1011,41 +873,27 @@ export function threadPullRequest(pr: PullRequestInfo): ThreadPullRequest {
 export const THREAD_GROUPS = ["waiting", "running", "idle", "resolved"] as const;
 export type ThreadGroup = (typeof THREAD_GROUPS)[number];
 
-/** Phases of a team in which one of its agents works, or is about to. */
-const TEAM_AT_WORK: readonly TeamPhase[] = ["planning", "coding", "merging"];
-
 /**
- * The group of a thread, worked out from what is really going on: its agent, the team it
- * leads, its pull request. `waiting` means the next step is the user's: an answer, an
+ * The group of a thread, worked out from what is really going on: its agent, the review it
+ * runs, its pull request. `waiting` means the next step is the user's: an answer, an
  * error to look at, a pull request to merge or whose checks failed. `members` are the
- * threads of the team it leads: the lead's own pull request is its team's, kept on it by
- * the server.
+ * threads listed behind it, such as its review's reviewers.
  */
 export function threadGroup(thread: Thread, members: readonly Thread[] = []): ThreadGroup {
   if (thread.archived) return "resolved";
-  // A team's member that asks the user something makes the whole team wait on them.
-  if (
-    thread.status === "waiting" ||
-    thread.team?.phase === "blocked" ||
-    members.some((m) => m.status === "waiting" && !m.archived)
-  )
+  // A reviewer that asks the user something makes the whole review wait on them.
+  if (thread.status === "waiting" || members.some((m) => m.status === "waiting" && !m.archived))
     return "waiting";
   // One waiting in line behind its coordinator starts by itself: it stays in sight with the
   // threads at work, not folded away with the idle ones.
   if (
     thread.status === "running" ||
     !!thread.held ||
-    (thread.team && TEAM_AT_WORK.includes(thread.team.phase)) ||
     reviewAtWork(thread.prReview) ||
     checksAtWork(thread.pr)
   )
     return "running";
-  if (
-    thread.status === "error" ||
-    thread.team?.phase === "failed" ||
-    thread.prReview?.phase === "failed"
-  )
-    return "waiting";
+  if (thread.status === "error" || thread.prReview?.phase === "failed") return "waiting";
   const pr = thread.pr;
   if (pr?.state === "open" && (pr.checks === "failed" || pr.conflicts || prReady(pr)))
     return "waiting";
@@ -1140,7 +988,10 @@ export type Item =
       text: string;
       /** The images sent with the message: read at `/api/attachments/<thread>/<id>`. */
       images?: ImageRef[];
-      /** Written by the team's engine, not by the user: a member's brief, a fix, a check. */
+      /**
+       * Written by MoonAgentic's engine, not by the user: a reviewer's brief, a request for
+       * the verdict it left out. Its name is older than the reviews.
+       */
       byTeam?: true;
       /**
        * Not typed by the user: written by the project's coordinator, an agent, or sent by
@@ -1237,7 +1088,7 @@ export type Item =
       files: string[];
       /** How many more it changed. */
       moreFiles?: number;
-      /** True when what ended is a failure, such as a team that could not finish. */
+      /** True when what ended is a failure, such as a review that could not finish. */
       failed?: boolean;
       at: number;
     }
@@ -1458,40 +1309,24 @@ export const DEFAULT_PARALLEL = 3;
 export const MAX_PARALLEL = 6;
 /**
  * Turns the whole server runs at once unless the settings say otherwise, and at most. Past
- * it, what a coordinator, a team or a planned task starts waits in line; what the user sends
+ * it, what a coordinator, a review or a planned task starts waits in line; what the user sends
  * themselves always goes.
  */
 export const DEFAULT_MAX_TURNS = 4;
 export const MAX_MAX_TURNS = 12;
 
-/** A team as the user last set one up: what a coordinator starts when asked for a team. */
-export interface TeamSetup {
-  lead: TeamMember;
-  coder: TeamMember;
-  reviewer?: TeamMember;
-  reviewer2?: TeamMember;
-  judge?: TeamMember;
-  tester?: TeamMember;
-  merger?: TeamMember;
-  coders: number;
-  permissionMode: PermissionMode;
-  autoShip?: boolean;
-}
-
-/** How coordinators route work: an agent and model for each kind, and the team to start. */
+/** How coordinators route work: an agent and model for each kind. */
 export interface CoordinatorSettings {
   /** A kind left out goes to the coordinator's own agent. */
   /** Per kind of work; `default` for every kind left unset, before the coordinator's own. */
-  routes: Partial<Record<RouteKind, TeamMember>>;
-  /** Kept from the last team the user started by hand. */
-  team?: TeamSetup;
+  routes: Partial<Record<RouteKind, AgentChoice>>;
   /**
    * Kept from the last « /revue » the user started: one per maker, in the order of
    * `REVIEW_SLOTS`, `null` for a maker the user left out.
    */
-  review?: (TeamMember | null)[];
+  review?: (AgentChoice | null)[];
   /** And its judge; `null` when the user chose none. */
-  reviewJudge?: TeamMember | null;
+  reviewJudge?: AgentChoice | null;
   /** Threads a coordinator runs at once, the others waiting in line; 3 when left out. */
   parallel?: number;
   /** Turns the whole server runs at once, coordinators or not; 4 when left out. */
@@ -1500,9 +1335,9 @@ export interface CoordinatorSettings {
    * A project's own routes, by its id: each kind set there goes before the general ones, and
    * its `default` before every general route.
    */
-  projectRoutes?: Record<string, Partial<Record<RouteKind, TeamMember>>>;
+  projectRoutes?: Record<string, Partial<Record<RouteKind, AgentChoice>>>;
   /** What a conversation outside any project (« Nouvelle discussion ») starts with. */
-  loose?: TeamMember;
+  loose?: AgentChoice;
 }
 
 /**
@@ -1513,7 +1348,7 @@ export function routeFor(
   settings: Pick<CoordinatorSettings, "routes" | "projectRoutes">,
   projectId: string | undefined,
   kind: WorkKind | undefined,
-): TeamMember | undefined {
+): AgentChoice | undefined {
   const own = projectId ? settings.projectRoutes?.[projectId] : undefined;
   return (
     (kind ? own?.[kind] : undefined) ??
@@ -1556,7 +1391,7 @@ export interface QuotaWindow {
 export interface ActivityDay {
   /** Days since 1 January 1970, in the asking device's time zone. */
   day: number;
-  /** Messages written that day by the user or an agent (a team's own briefs left out). */
+  /** Messages written that day by the user or an agent (MoonAgentic's own briefs left out). */
   count: number;
 }
 
@@ -1735,9 +1570,7 @@ export interface Snapshot {
   pairedDevice?: boolean;
   /** The user's default choices for a new thread, once set on any device. */
   defaults?: Defaults;
-  /** The teams the user set up in the settings; none until edited once. */
-  teamPresets?: TeamPreset[];
-  /** The mascot of each role of a team or a review the user changed; the others keep theirs. */
+  /** The mascot of each role of a review the user changed; the others keep theirs. */
   roleMascots?: RoleMascots;
   /**
    * Whether artifact pages may load the few known libraries and fonts from the internet
@@ -1806,26 +1639,6 @@ export interface Defaults {
   /** In a git project, each new thread works on its own branch. */
   isolated: boolean;
 }
-
-/**
- * A team under a name, as the user set it up: who takes each role. A role left out is taken
- * by the first agent ready (lead and coders) or by nobody; `null` means nobody on purpose.
- */
-export interface TeamPreset {
-  id: string;
-  label: string;
-  roles: {
-    lead?: TeamMember;
-    coder?: TeamMember;
-    reviewer?: TeamMember | null;
-    reviewer2?: TeamMember | null;
-    judge?: TeamMember | null;
-    tester?: TeamMember | null;
-    merger?: TeamMember | null;
-  };
-}
-/** At most this many saved teams. */
-export const MAX_TEAM_PRESETS = 12;
 
 /**
  * Where a screen is in a thread's timeline: the number of the first item it holds, and the
@@ -1928,7 +1741,6 @@ export type ServerMessage =
   | { type: "app"; app: AppInfo }
   /** The database refuses writes (see `Snapshot.storageError`), or takes them again (`null`). */
   | { type: "storage"; error: string | null }
-  | { type: "teamPresets"; presets: TeamPreset[] | null }
   | { type: "roleMascots"; mascots: RoleMascots }
   | { type: "artifactLibraries"; on: boolean }
   | { type: "projectSetup"; requestId: string; projectId: string; setup: ProjectSetup }
@@ -2194,15 +2006,6 @@ const id = z.string().min(1).max(200);
  * server got it, a connection having died under it: the server does it once.
  */
 const sendId = z.string().regex(/^[\w-]{1,64}$/);
-/** Who takes a role in a team: an agent, on one of its models or its own default. */
-/** An agent's settings a role starts with, such as its reasoning effort. */
-const memberSettings = z
-  .record(id, id)
-  .refine((r) => Object.keys(r).length <= 20)
-  .optional();
-const teamMember = z
-  .object({ agentId: id, model: id.optional(), settings: memberSettings })
-  .strict();
 /** How many bytes a text takes in UTF-8. */
 export function utf8Bytes(text: string): number {
   let bytes = 0;
@@ -2247,7 +2050,6 @@ const setupLine = z
   .regex(/^[^\r\n]*$/, "Une seule ligne.");
 /** An item's number in its timeline, or a count of changes. */
 const seq = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
-const text = z.string().min(1).max(200_000);
 /** The most characters the text of a message to an agent may hold. */
 export const MAX_MESSAGE_CHARS = 200_000;
 /**
@@ -2295,7 +2097,7 @@ export const McpServerInput = z.object({
   ]),
   /** The projects whose threads get it: every project when left out. */
   projectIds: z.array(id).max(500).optional(),
-  /** Given to a team's reviewers, testers and mergers too. */
+  /** Given to a review's reviewers too. */
   allRoles: z.boolean().optional(),
   /** The agents whose threads get it: every agent when left out. */
   agentIds: z.array(id).max(100).optional(),
@@ -2555,26 +2357,6 @@ export const ClientMessage = z.discriminatedUnion("type", [
   }),
   /** Takes a conversation started outside any project into a project. */
   z.object({ type: z.literal("thread.move"), threadId: id, projectId: id }),
-  /** Gives a task to a team: a lead splits it, coders do the pieces at once, each on a branch. */
-  z.object({
-    type: z.literal("team.start"),
-    requestId: id,
-    projectId: id,
-    task: text,
-    lead: z.object({ agentId: id, model: id.optional(), settings: memberSettings }),
-    coder: z.object({ agentId: id, model: id.optional(), settings: memberSettings }),
-    reviewer: z.object({ agentId: id, model: id.optional(), settings: memberSettings }).optional(),
-    reviewer2: z.object({ agentId: id, model: id.optional(), settings: memberSettings }).optional(),
-    judge: z.object({ agentId: id, model: id.optional(), settings: memberSettings }).optional(),
-    tester: z.object({ agentId: id, model: id.optional(), settings: memberSettings }).optional(),
-    merger: z.object({ agentId: id, model: id.optional(), settings: memberSettings }).optional(),
-    coders: z.number().int().min(1).max(4),
-    permissionMode: z.enum(PERMISSION_MODES),
-    /** Opens the pull request by itself once done; true when left out. */
-    autoShip: z.boolean().optional(),
-  }),
-  /** Stops the team, its lead and every coder at work. */
-  z.object({ type: z.literal("team.stop"), threadId: id }),
   /**
    * Has a pull request of the project's GitHub repository read by several agents at once,
    * each on its own thread, and their findings put together. `pr` is its number or address.
@@ -2609,29 +2391,6 @@ export const ClientMessage = z.discriminatedUnion("type", [
     threadId: id,
     index: z.number().int().min(0).max(2),
   }),
-  /**
-   * Starts a piece that is blocked, failed or stopped again, its tries counted from zero;
-   * without a piece, the merge that stopped.
-   */
-  /** Pushes the finished team's branch and opens its pull request, once more. */
-  z.object({
-    type: z.literal("team.ship"),
-    requestId: id,
-    threadId: id,
-  }),
-  /** A mission added while the team works: its lead puts it in the plan. */
-  z.object({
-    type: z.literal("team.addMission"),
-    requestId: id,
-    threadId: id,
-    text: z.string().trim().min(1).max(20_000),
-  }),
-  z.object({
-    type: z.literal("team.retry"),
-    requestId: id,
-    threadId: id,
-    index: z.number().int().min(0).max(63).optional(),
-  }),
   z.object({
     type: z.literal("thread.setArchived"),
     threadId: id,
@@ -2654,38 +2413,11 @@ export const ClientMessage = z.discriminatedUnion("type", [
     permissionMode: z.enum(PERMISSION_MODES).optional(),
     isolated: z.boolean().optional(),
   }),
-  /** One role's mascot in teams and reviews, for every device; null puts back its own. */
+  /** One role's mascot in reviews, for every device; null puts back its own. */
   z.object({
     type: z.literal("roleMascots.set"),
     job: z.enum(ROLE_JOBS),
     look: z.object({ phase: z.enum(ROLE_PHASES), color: z.enum(ROLE_COLORS) }).nullable(),
-  }),
-  /** Keeps these teams, in this order; null goes back to the suggested ones. */
-  z.object({
-    type: z.literal("teamPresets.set"),
-    presets: z
-      .array(
-        z.object({
-          id: z.string().regex(/^[\w-]{1,40}$/),
-          label: z.string().trim().min(1).max(40),
-          roles: z
-            .object({
-              // Never nobody: left out, they fall back on the first agent ready.
-              lead: teamMember.optional(),
-              coder: teamMember.optional(),
-              reviewer: teamMember.nullable().optional(),
-              reviewer2: teamMember.nullable().optional(),
-              judge: teamMember.nullable().optional(),
-              tester: teamMember.nullable().optional(),
-              merger: teamMember.nullable().optional(),
-            })
-            .strict(),
-        }),
-      )
-      .min(1)
-      .max(MAX_TEAM_PRESETS)
-      .refine((list) => new Set(list.map((p) => p.id)).size === list.length, "Ids en double.")
-      .nullable(),
   }),
   /** Its icon and tint in MoonAgentic; null puts back the folder, or the usual tint. */
   z.object({

@@ -52,9 +52,7 @@ import { Markdown } from "./Markdown.tsx";
 import { MessageImages } from "./MessageImages.tsx";
 import { PrCard } from "./PrCard.tsx";
 import { ReviewCard } from "./ReviewCard.tsx";
-import { TeamPanel } from "./TeamPanel.tsx";
-import { withoutTeamJson } from "../team-json.ts";
-import { isTeamThread, teamFeed } from "../team-feed.ts";
+import { isReviewerThread, reviewerFeed } from "../reviewer-feed.ts";
 import {
   activityFeed,
   activityGlyph,
@@ -95,7 +93,7 @@ interface ThreadViewProps {
   /** Optional override for tests; otherwise subscribed directly by thread id. */
   held?: Held | undefined;
   agents: AgentInfo[];
-  /** Every thread, for a team's progress and a coder's lead. */
+  /** Every thread, for a review's progress and a reviewer's review. */
   threads: Thread[];
   onOpenThread: (id: string) => void;
 }
@@ -131,13 +129,7 @@ function Conversation({
   const pillPlan = useScreen().roomy || loose ? undefined : thread.plan?.item;
   const items = itemsProp ?? timeline.items;
   const held = heldProp ?? timeline.held;
-  const lead = thread.parentId ? threads.find((t) => t.id === thread.parentId) : undefined;
-  // The team's timeline, on the lead's thread and on each of its team's threads.
-  const strip = thread.team
-    ? { lead: thread, team: thread.team }
-    : lead?.team
-      ? { lead, team: lead.team }
-      : undefined;
+  const parent = thread.parentId ? threads.find((t) => t.id === thread.parentId) : undefined;
   const view = useRef<HTMLDivElement>(null);
   const feed = useRef<HTMLDivElement>(null);
   const pinned = useRef(true);
@@ -183,11 +175,11 @@ function Conversation({
   const earlier = (items && held?.earlier) || 0;
   const [paging, setPaging] = useState<{ threadId: string; state: "busy" | "failed" }>();
   const pagingState = paging?.threadId === thread.id ? paging.state : undefined;
-  const team = isTeamThread(thread);
+  const reviewer = isReviewerThread(thread);
   const hasEarlier = earlier > 0;
   const blocks = useMemo(
-    () => (items ? (team ? teamFeed(thread, items, hasEarlier) : activityFeed(items)) : []),
-    [items, team, thread, hasEarlier],
+    () => (items ? (reviewer ? reviewerFeed(thread, items, hasEarlier) : activityFeed(items)) : []),
+    [items, reviewer, thread, hasEarlier],
   );
   // While the thread is drawn from its end, the first block drawn: those before it are not
   // drawn yet. Named, not counted, so a page that comes above leaves what is drawn as it is.
@@ -307,7 +299,7 @@ function Conversation({
   // A message picked in the quick search is shown once the timeline is here.
   const [focusTick, setFocusTick] = useState(0);
   useEffect(() => onFocusRequest(() => setFocusTick((n) => n + 1)), []);
-  // A message folded in a team's detail opens it first, then is shown on the next pass.
+  // A message folded in a reviewer's detail opens it first, then is shown on the next pass.
   const [reveal, setReveal] = useState<string>();
   const revealing = useRef<string>(undefined);
   // A message from before what is held is fetched first, with all that follows it.
@@ -472,17 +464,6 @@ function Conversation({
     >
       <div className={`feed${working ? " working" : ""}`} ref={feed}>
         {intro}
-        {strip && (
-          <TeamPanel
-            key={strip.lead.id}
-            lead={strip.lead}
-            team={strip.team}
-            threads={threads}
-            agents={agents}
-            onOpenThread={onOpenThread}
-            own={strip.lead.id === thread.id}
-          />
-        )}
         {thread.prReview && (
           <ReviewCard
             thread={thread}
@@ -492,13 +473,13 @@ function Conversation({
             onOpenThread={onOpenThread}
           />
         )}
-        {lead && (
-          <button className="hook up" onClick={() => onOpenThread(lead.id)}>
+        {parent && (
+          <button className="hook up" onClick={() => onOpenThread(parent.id)}>
             <I n="back" s={16} className="hk" />
             <span className="t">
-              {lead.prReview
-                ? `Relecteur de la « ${lead.title} »`
-                : `Sous-tâche de l'équipe « ${lead.title.replace(/^Équipe : /, "")} »`}
+              {parent.prReview
+                ? `Relecteur de la « ${parent.title} »`
+                : `Sous-tâche de « ${parent.title} »`}
             </span>
           </button>
         )}
@@ -558,7 +539,7 @@ function Conversation({
               </Fragment>
             );
           }
-          if (!team) return renderItem(block.index);
+          if (!reviewer) return renderItem(block.index);
           // An answer gets its agent's name unless the block just above is one too:
           // what is folded away does not count.
           const above = blocks[b - 1];
@@ -567,8 +548,8 @@ function Conversation({
             !(above?.kind === "item" && items![above.index]?.kind === "agent");
           return renderItem(block.index, block.clamp, showBy);
         })}
-        {/* Its branch's pull request, as it is now: a team shows its own in its card. */}
-        {thread.workspace?.base && !thread.team && <PrCard key={thread.id} thread={thread} />}
+        {/* Its branch's pull request, as it is now. */}
+        {thread.workspace?.base && <PrCard key={thread.id} thread={thread} />}
         {/* The live line of the stretch at work says what the agent does: no second line. */}
         {thread.status === "running" && thread.inLine && (
           <div className="live" role="status">
@@ -841,17 +822,12 @@ const FeedItem = memo(function FeedItem({
         <div className="a">
           {showBy && <Who agent={agent} thread={thread} />}
           {thread.kind === "coordinator" && <ThreadCount text={item.text} />}
-          {/* The team card shows the plan; its raw JSON is for the server only. */}
           {clamp ? (
             <Clamp>
               <Answer text={item.text} live={live} threadId={thread.id} />
             </Clamp>
           ) : (
-            <Answer
-              text={thread.role === "lead" ? withoutTeamJson(item.text) : item.text}
-              live={live}
-              threadId={thread.id}
-            />
+            <Answer text={item.text} live={live} threadId={thread.id} />
           )}
         </div>
       );

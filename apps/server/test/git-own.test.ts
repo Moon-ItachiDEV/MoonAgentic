@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { listFiles } from "../src/files.ts";
-import { commitAll, isGitRepo, reviewChanges, saveCheckpoint } from "../src/git.ts";
+import { git as serverGit, isGitRepo, reviewChanges, saveCheckpoint } from "../src/git.ts";
 import { gitQuietEnv } from "../src/git-own.ts";
 
 const cleanups: (() => void)[] = [];
@@ -71,7 +71,8 @@ describe("a project's own git settings", () => {
     // The review shows the file's own lines, not what a converter would say of them.
     expect(files.find((f) => f.path === "notes.txt")?.patch).toContain("+après");
     await saveCheckpoint(dir, "refs/moonagentic/test");
-    expect(await commitAll(dir, "suite")).toBe(true);
+    await serverGit(dir, ["add", "-A"]);
+    await serverGit(dir, ["commit", "-q", "-m", "suite"]);
     expect(readFileSync(path.join(dir, "notes.txt"), "utf8")).toBe("après\n");
 
     expect(fsmonitor.ran()).toBe(false);

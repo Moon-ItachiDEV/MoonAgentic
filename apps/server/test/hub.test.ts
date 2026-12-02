@@ -192,7 +192,7 @@ describe("Hub with the demo agent", () => {
     expect(store.getThread(threadId)?.status).toBe("idle");
   });
 
-  it("lets a team's reviewer with full access run things, but asks before it changes a file", async () => {
+  it("lets a review's reviewer with full access run things, but asks before it changes a file", async () => {
     const { hub, store, client, projectId } = setup();
     const asked = client.next(isPermissionRequest);
     // The demo agent reads a file, then asks to edit one.
@@ -210,17 +210,22 @@ describe("Hub with the demo agent", () => {
     await hub.whenIdle(threadId);
   });
 
-  it("lets a team's reviewer with full access run only commands that read on its own", async () => {
+  it("lets a review's reviewer with full access run only commands that read on its own", async () => {
     const { hub, store, projectId, dir } = setup();
-    const lead = hub.createThread({ projectId, agentId: "demo", permissionMode: "full", text: "" });
+    const review = hub.createThread({
+      projectId,
+      agentId: "demo",
+      permissionMode: "full",
+      text: "",
+    });
     const reviewer = hub.createThread({
       projectId,
       agentId: "demo",
       permissionMode: "full",
       text: "",
-      parentId: lead,
+      parentId: review,
       role: "reviewer",
-      worksIn: lead,
+      worksIn: review,
     });
     await hub.whenIdle(reviewer);
     /** Whether the user is asked, rather than the hub answering at once. */
@@ -613,20 +618,20 @@ describe("Hub with the demo agent", () => {
     const { hub, client } = setup();
     await hub.handle(client, {
       type: "roleMascots.set",
-      job: "relit",
+      job: "rev",
       look: { phase: "star", color: "rose" },
     });
     expect(client.messages.at(-1)).toEqual({
       type: "roleMascots",
-      mascots: { relit: { phase: "star", color: "rose" } },
+      mascots: { rev: { phase: "star", color: "rose" } },
     });
     const other = new TestClient();
     hub.connect(other);
     const snapshot = other.messages.find((m) => m.type === "snapshot");
     expect(snapshot?.type === "snapshot" && snapshot.snapshot.roleMascots).toEqual({
-      relit: { phase: "star", color: "rose" },
+      rev: { phase: "star", color: "rose" },
     });
-    await hub.handle(client, { type: "roleMascots.set", job: "relit", look: null });
+    await hub.handle(client, { type: "roleMascots.set", job: "rev", look: null });
     expect(client.messages.at(-1)).toEqual({ type: "roleMascots", mascots: {} });
   });
 
@@ -1805,52 +1810,52 @@ describe("Hub: what an agent sends after its turn's end", () => {
   });
 });
 
-describe("Hub: a team goes whole", () => {
-  const team = (hub: Hub, projectId: string) => {
-    const lead = hub.createThread({
+describe("Hub: a review goes whole", () => {
+  const group = (hub: Hub, projectId: string) => {
+    const review = hub.createThread({
       projectId,
       agentId: "demo",
       permissionMode: "full",
       text: "",
-      title: "Chef",
+      title: "Revue",
     });
-    const member = hub.createThread({
+    const reviewer = hub.createThread({
       projectId,
       agentId: "demo",
       permissionMode: "full",
       text: "",
-      title: "Codeur",
-      parentId: lead,
-      role: "coder",
+      title: "Relecteur",
+      parentId: review,
+      role: "reviewer",
     });
-    return { lead, member };
+    return { review, reviewer };
   };
 
-  it("refuses a message to its lead while its members are deleted, and deletes them all", async () => {
+  it("refuses a message to its thread while its reviewers are deleted, and deletes them all", async () => {
     const { hub, store, projectId } = setup();
-    const { lead, member } = team(hub, projectId);
-    const deleted = hub.deleteThread(lead);
-    // Another device, Discord or the coordinator writes to the lead meanwhile.
-    expect(() => hub.send(lead, "Encore une chose")).toThrow(/suppression de l'équipe/);
+    const { review, reviewer } = group(hub, projectId);
+    const deleted = hub.deleteThread(review);
+    // Another device, Discord or the coordinator writes to it meanwhile.
+    expect(() => hub.send(review, "Encore une chose")).toThrow(/suppression de ces fils/);
     await deleted;
-    expect([store.getThread(lead), store.getThread(member)]).toEqual([undefined, undefined]);
+    expect([store.getThread(review), store.getThread(reviewer)]).toEqual([undefined, undefined]);
   });
 
-  it("refuses a message to its lead while its members are put away, and puts them all away", async () => {
+  it("refuses a message to its thread while its reviewers are put away, and puts them all away", async () => {
     const { hub, store, projectId } = setup();
-    const { lead, member } = team(hub, projectId);
-    const archived = hub.setArchived(lead, true);
-    expect(() => hub.send(lead, "Encore une chose")).toThrow(/équipe soit rangée/);
+    const { review, reviewer } = group(hub, projectId);
+    const archived = hub.setArchived(review, true);
+    expect(() => hub.send(review, "Encore une chose")).toThrow(/ces fils soient rangés/);
     await archived;
-    expect([lead, member].map((id) => store.getThread(id)?.archived)).toEqual([true, true]);
+    expect([review, reviewer].map((id) => store.getThread(id)?.archived)).toEqual([true, true]);
     // Back whole too, and free again once there.
-    await hub.setArchived(lead, false);
-    expect([lead, member].map((id) => store.getThread(id)?.archived ?? false)).toEqual([
+    await hub.setArchived(review, false);
+    expect([review, reviewer].map((id) => store.getThread(id)?.archived ?? false)).toEqual([
       false,
       false,
     ]);
-    hub.send(lead, "Encore une chose");
-    await hub.whenIdle(lead);
+    hub.send(review, "Encore une chose");
+    await hub.whenIdle(review);
   });
 });
 
@@ -2174,7 +2179,7 @@ describe("Composer: files, skills, commands, pins and search", () => {
       type: "searched",
       hits: [{ kind: "agent" }, { kind: "user", snippet: "Où est la fonction 100% fiable ?" }],
     });
-    // A team's own message to its agent is not the user's: the search leaves it out.
+    // MoonAgentic's own message to an agent is not the user's: the search leaves it out.
     const briefed = hub.createThread({
       projectId,
       agentId: "demo",
@@ -2724,22 +2729,6 @@ describe("streamed text", () => {
       .flatMap((i) => (i.kind === "agent" ? [i.text] : []))
       .join("");
     expect(said).toContain("42");
-  });
-});
-
-describe("teams outside git", () => {
-  it("refuses a team in a folder that is not a git repository", () => {
-    const { hub, projectId } = setup();
-    expect(() =>
-      hub.startTeam({
-        projectId,
-        task: "Corrige",
-        lead: { agentId: "demo" },
-        coder: { agentId: "demo" },
-        coders: 2,
-        permissionMode: "full",
-      }),
-    ).toThrow("dépôt git");
   });
 });
 

@@ -21,17 +21,21 @@ describe("recentAlwaysShown", () => {
     expect(foldable).toBe(2);
   });
 
-  it("keeps an idle lead whose team is open, at work, waiting or pinned", () => {
+  it("keeps an idle review whose reviewer is open, at work, waiting or pinned", () => {
     for (const child of [
       thread("c", { status: "running" }),
       thread("c", { status: "waiting" }),
       thread("c", { pinned: true }),
       thread("c"),
     ]) {
-      const lead = thread("lead");
+      const review = thread("review");
       const active = child.status === "idle" && !child.pinned ? "c" : undefined;
-      const { always } = recentAlwaysShown([...seven, lead], new Map([["lead", [child]]]), active);
-      expect(ids(always)).toContain("lead");
+      const { always } = recentAlwaysShown(
+        [...seven, review],
+        new Map([["review", [child]]]),
+        active,
+      );
+      expect(ids(always)).toContain("review");
     }
   });
 

@@ -5,7 +5,7 @@ import {
   type AgentInfo,
   type Favorites,
   type Project,
-  type TeamMember,
+  type AgentChoice,
   type Thread,
 } from "@moonagentic/protocol";
 import { useEffect, useRef, useState } from "react";
@@ -41,9 +41,9 @@ export function ReviewDialog({
   /** The threads, for the open pull requests of the project: one tap picks one. */
   threads: Thread[];
   /** The menus of the last review started, one per maker, kept by the server. */
-  saved: (TeamMember | null)[] | undefined;
+  saved: (AgentChoice | null)[] | undefined;
   /** Its judge; `null` when the user chose none. */
-  savedJudge: TeamMember | null | undefined;
+  savedJudge: AgentChoice | null | undefined;
   pr: string;
   onClose: () => void;
   onStarted: (threadId: string) => void;
@@ -51,11 +51,11 @@ export function ReviewDialog({
   const [pr, setPr] = useState(prRef(initialPr));
   // Until the user picks, a slot follows its default as the agents' models arrive; `null`
   // once the user said nobody.
-  const [choices, setChoices] = useState<(TeamMember | null | undefined)[]>([]);
+  const [choices, setChoices] = useState<(AgentChoice | null | undefined)[]>([]);
   const [supervised, setSupervised] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [judgeChoice, setJudgeChoice] = useState<TeamMember | null | undefined>(undefined);
+  const [judgeChoice, setJudgeChoice] = useState<AgentChoice | null | undefined>(undefined);
 
   // Each opening starts from the pull request given and from the reviewers as kept.
   useEffect(() => {
@@ -68,7 +68,7 @@ export function ReviewDialog({
     setError(null);
   }, [open, initialPr]);
 
-  const reviewer = (i: number): TeamMember | undefined => {
+  const reviewer = (i: number): AgentChoice | undefined => {
     const chosen = choices[i];
     if (chosen !== undefined) return chosen ?? undefined;
     // Kept one per maker; an older list, only of those picked, says nothing of which slot.
@@ -78,7 +78,7 @@ export function ReviewDialog({
     return slotReviewer(REVIEW_SLOTS[i]!, agents, favorites);
   };
   const reviewers = REVIEW_SLOTS.map((_, i) => reviewer(i));
-  const judge: TeamMember | undefined =
+  const judge: AgentChoice | undefined =
     judgeChoice !== undefined
       ? (judgeChoice ?? undefined)
       : savedJudge === null
@@ -86,7 +86,7 @@ export function ReviewDialog({
         : savedJudge && agents.some((a) => a.id === savedJudge.agentId && a.available)
           ? savedJudge
           : slotReviewer(REVIEW_JUDGE, agents, favorites);
-  const picked = reviewers.filter((r): r is TeamMember => !!r);
+  const picked = reviewers.filter((r): r is AgentChoice => !!r);
   const valid = /^#?\d{1,9}$/.test(pr) || /^https:\/\/github\.com\/[^\s]+\/pull\/\d+/.test(pr);
   const noGit = !!project && !project.git;
   // The project's pull requests still open, newest first: what a review is most often for.

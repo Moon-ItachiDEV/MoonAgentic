@@ -144,7 +144,7 @@ describe("serveurs MCP par projet", () => {
     expect(inBeta.servers).toBe("Serveurs MCP");
     expect(inBeta.answer).not.toContain("Serveurs MCP reçus");
 
-    // Changed in its sheet: for every project, and for a team's every role.
+    // Changed in its sheet: for every project, and for a review's reviewers too.
     list = await openServers(page);
     await row.click();
     const sheet = page.getByRole("dialog", { name: "fichiers" });
@@ -155,10 +155,10 @@ describe("serveurs MCP par projet", () => {
     expect(await pressed("Beta")).toBe("false");
     await shot(page, "s1-pour-qui");
     await sheet.getByRole("button", { name: "Tous les projets", exact: true }).click();
-    await sheet.getByRole("switch", { name: /relecteurs, testeurs et fusionneurs/ }).click();
+    await sheet.getByRole("switch", { name: /relecteurs et l'arbitre d'une revue/ }).click();
     await expect
       .poll(() => row.locator("small").textContent())
-      .toBe("Tous les projets · toute l'équipe");
+      .toBe("Tous les projets · relecteurs compris");
     await sheet.getByRole("button", { name: "Fermer", exact: true }).click();
     await closeSettings(page);
     const again = await ask(page, "Beta", "Trois");
@@ -170,7 +170,7 @@ describe("serveurs MCP par projet", () => {
     list = await openServers(page);
     await expect
       .poll(() => row.locator("small").textContent())
-      .toBe("Tous les projets · toute l'équipe");
+      .toBe("Tous les projets · relecteurs compris");
     await page.close();
   });
 

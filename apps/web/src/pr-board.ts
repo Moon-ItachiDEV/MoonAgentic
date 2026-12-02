@@ -78,7 +78,7 @@ export function prBoard(
       // An archived thread is out of the list: its agent is not asked to fix anything.
       !t.archived,
   );
-  // A team's pull request is shown on its lead: the member that opened it is not listed twice.
+  // A pull request two threads follow (one took it over) is listed once.
   const seen = new Set<string>();
   const unique = open.filter((t) => {
     if (seen.has(t.pr!.url)) return false;

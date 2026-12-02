@@ -297,11 +297,11 @@ describe("a pull request opened by the thread's own agent", () => {
     const direct = await thread({ isolated: false });
     await say(direct, "/pr Depuis le dossier du projet");
     expect(lastReply(direct)).toContain("sans branche à lui");
-    // A team's member leaves the pull request to its team.
-    const lead = await thread();
-    const member = await thread({ parentId: lead, role: "coder" });
-    await say(member, "/pr Ma partie");
-    expect(lastReply(member)).toContain("L'équipe envoie elle-même sa pull request");
+    // A review's reviewer reads a pull request: it has none of its own to open.
+    const review = await thread();
+    const reviewer = await thread({ parentId: review });
+    await say(reviewer, "/pr Ma relecture");
+    expect(lastReply(reviewer)).toContain("tu n'as pas de pull request à ouvrir");
     expect(opened()).toHaveLength(0);
     expect(git(bare, "branch", "--list")).toBe("");
   });

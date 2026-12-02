@@ -37,15 +37,15 @@ export function mcpInfo(server: McpServerRecord): McpServerInfo {
 }
 
 /**
- * The servers a thread's agent is given: those of its project, and, for a team's reviewer,
- * tester or merger, only those said to be for every role. They read, run and merge what
- * others wrote: a server and its secrets go to them when the user says so.
+ * The servers a thread's agent is given: those of its project, and, for a review's reviewer,
+ * only those said to be for every role. It reads what others wrote: a server and its secrets
+ * go to it when the user says so.
  */
 export function mcpServersFor(
   servers: McpServerRecord[],
   thread: Pick<Thread, "projectId" | "role" | "agentId">,
 ): McpServerRecord[] {
-  const checks = !!thread.role && thread.role !== "lead" && thread.role !== "coder";
+  const checks = !!thread.role;
   return servers.filter(
     (s) =>
       mcpReaches(s, thread.projectId) &&
