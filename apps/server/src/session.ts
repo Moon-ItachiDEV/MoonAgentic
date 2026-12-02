@@ -179,6 +179,18 @@ export interface TurnUsage {
   cost?: { amount: number; currency: string };
 }
 
+/**
+ * The tokens a turn used, as ACP's draft `PromptResponse.usage` gives them: Claude Code and Codex
+ * send it, the stable SDK does not type it yet. Read as unknown, each count checked.
+ */
+interface AgentUsage {
+  totalTokens?: unknown;
+  inputTokens?: unknown;
+  outputTokens?: unknown;
+  cachedReadTokens?: unknown;
+  cachedWriteTokens?: unknown;
+}
+
 const count = (n: unknown): number =>
   typeof n === "number" && Number.isFinite(n) && n > 0 ? n : 0;
 
@@ -188,7 +200,7 @@ const count = (n: unknown): number =>
  * was continued), nothing for a new one. Undefined when the agent counted nothing.
  */
 export function turnUsage(
-  usage: acp.Usage | null | undefined,
+  usage: AgentUsage | null | undefined,
   cost: { before: number | undefined; after: number | undefined; currency?: string | undefined },
   fresh: boolean,
 ): TurnUsage | undefined {
@@ -1021,7 +1033,7 @@ export class AgentSession {
       const response = await Promise.race([request, timeout]);
       // A continued session's first cost may hold what it cost before: only later ones count.
       this.lastUsage = turnUsage(
-        response.usage,
+        (response as { usage?: AgentUsage | null }).usage,
         { before: costBefore, after: this.state.cost, currency: this.state.costCurrency },
         this.fresh,
       );
