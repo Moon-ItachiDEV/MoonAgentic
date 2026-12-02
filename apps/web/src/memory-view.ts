@@ -96,3 +96,35 @@ export function freshlyUsed(before: MemoryOverview | undefined, after: MemoryOve
     g.entries.filter((e) => (e.uses ?? 0) > (uses.get(e.id) ?? 0)).map((e) => e.id),
   );
 }
+
+/** When the note itself was last written: by MoonAgentic, or its file on disk. */
+export function writtenAt(entry: MemoryEntry): number | undefined {
+  return entry.learned?.at ?? entry.file?.modifiedAt;
+}
+
+/** The last thing that happened to a note, written or given to an agent: the end of its line. */
+export function lastActivity(entry: MemoryEntry): number | undefined {
+  const times = [writtenAt(entry), entry.lastUsed].filter((t): t is number => t !== undefined);
+  return times.length ? Math.max(...times) : undefined;
+}
+
+/** Written since midnight, where the page is read. */
+export function writtenToday(entry: MemoryEntry, now = Date.now()): boolean {
+  const at = writtenAt(entry);
+  if (at === undefined) return false;
+  const midnight = new Date(now);
+  midnight.setHours(0, 0, 0, 0);
+  return at >= midnight.getTime();
+}
+
+/** The notes that appeared or changed words since the page last read them: their line comes in. */
+export function freshlyWritten(
+  before: MemoryOverview | undefined,
+  after: MemoryOverview,
+): string[] {
+  if (!before) return [];
+  const texts = new Map(before.groups.flatMap((g) => g.entries.map((e) => [e.id, e.text])));
+  return after.groups.flatMap((g) =>
+    g.entries.filter((e) => texts.get(e.id) !== e.text).map((e) => e.id),
+  );
+}

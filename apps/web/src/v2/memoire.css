@@ -299,8 +299,106 @@
     opacity: 0;
   }
 }
+/* En direct : une note écrite à l'instant entre dans son groupe, le reflet passe dessus. */
+.memr.memborn {
+  overflow: clip;
+  animation: memborn 560ms var(--spring) both;
+}
+.memr.memborn::before,
+.memr.memhi::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background: linear-gradient(
+    90deg,
+    var(--accent-soft) 0%,
+    color-mix(in srgb, var(--pc-violet) 22%, transparent) 45%,
+    transparent 70%
+  );
+  background-size: 220% 100%;
+}
+.memr.memborn::before {
+  animation: memflash 1800ms 200ms var(--out) both;
+}
+@keyframes memborn {
+  from {
+    min-height: 0;
+    max-height: 0;
+    opacity: 0;
+    transform: translateX(-10px);
+  }
+  to {
+    max-height: 64px;
+  }
+}
+.memgc.memup {
+  animation: membump 420ms var(--spring);
+}
+@keyframes membump {
+  40% {
+    transform: scale(1.3);
+    color: var(--accent);
+  }
+}
+/* À l'ouverture : ce qui a été écrit aujourd'hui s'éclaire, une ligne après l'autre. */
+.memr.memhi::before {
+  animation: memflash 1300ms calc(300ms + var(--i, 0) * 80ms) var(--out) both;
+}
+/* Écrite aujourd'hui : un point, jusqu'à minuit. */
+.memnew {
+  position: absolute;
+  left: 3px;
+  top: 50%;
+  width: 5px;
+  height: 5px;
+  margin-top: -2.5px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.memr.memhi .memnew,
+.memr.memborn .memnew {
+  animation: memdot 480ms calc(300ms + var(--i, 0) * 80ms) var(--spring) both;
+}
+@keyframes memdot {
+  from {
+    transform: scale(0);
+  }
+}
+/* « maintenant » : un point qui respire, tant que ça vient de se passer. */
+.memw.memnow {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 5px;
+  color: var(--accent);
+}
+.memw.memnow::before {
+  content: "";
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  animation: memlive 1600ms var(--out) infinite;
+}
+@keyframes memlive {
+  from {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 45%, transparent);
+  }
+  to {
+    box-shadow: 0 0 0 6px transparent;
+  }
+}
 @media (prefers-reduced-motion: reduce) {
-  .memr.flash::before {
+  .memr.flash::before,
+  .memr.memborn,
+  .memr.memborn::before,
+  .memr.memhi::before,
+  .memnew,
+  .memgc.memup,
+  .memw.memnow::before {
     animation: none;
   }
 }

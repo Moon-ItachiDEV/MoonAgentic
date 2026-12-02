@@ -1,6 +1,15 @@
 import type { MemoryEntry, MemoryGroup, MemoryOverview } from "@moonagentic/protocol";
 import { describe, expect, it } from "vitest";
-import { entryIcon, entrySource, freshlyUsed, searchGroups, shortWhen } from "./memory-view.ts";
+import {
+  entryIcon,
+  entrySource,
+  freshlyUsed,
+  freshlyWritten,
+  lastActivity,
+  searchGroups,
+  shortWhen,
+  writtenToday,
+} from "./memory-view.ts";
 import { initialState, reduce } from "./state.ts";
 
 const entry = (id: string, text: string, extra: Partial<MemoryEntry> = {}): MemoryEntry => ({
@@ -76,5 +85,39 @@ describe("Réglages › Mémoire", () => {
     expect(shortWhen(now - 5 * 60_000, now)).toBe("5 min");
     expect(shortWhen(now - 3 * 3600_000, now)).toBe("3 h");
     expect(shortWhen(now - 2 * 24 * 3600_000, now)).toBe("2 j");
+  });
+
+  it("brings in live the notes written or reworded since the last read, not those only read", () => {
+    const before = view([group("a", [entry("1", "Un"), entry("2", "Deux")])]);
+    const after = view([
+      group("a", [
+        entry("1", "Un", { uses: 4 }),
+        entry("2", "Deux, mieux dit"),
+        entry("3", "Trois"),
+      ]),
+    ]);
+    expect(freshlyWritten(undefined, after)).toEqual([]);
+    expect(freshlyWritten(before, after)).toEqual(["2", "3"]);
+  });
+
+  it("marks what was written since midnight, and ends a line with the last thing that happened", () => {
+    const noon = new Date(2026, 11, 2, 12).getTime();
+    const morning = new Date(2026, 11, 2, 8).getTime();
+    const yesterday = new Date(2026, 11, 1, 23, 50).getTime();
+    expect(writtenToday(entry("1", "x", { learned: { by: "user", at: morning } }), noon)).toBe(
+      true,
+    );
+    expect(writtenToday(entry("1", "x", { learned: { by: "user", at: yesterday } }), noon)).toBe(
+      false,
+    );
+    const file = { name: "a.md", path: "/a.md", modifiedAt: morning };
+    expect(writtenToday(entry("1", "x", { file }), noon)).toBe(true);
+    // A note older than the page says no time: it is not « today ».
+    expect(writtenToday(entry("1", "x"), noon)).toBe(false);
+    expect(lastActivity(entry("1", "x", { file, lastUsed: yesterday }))).toBe(morning);
+    expect(
+      lastActivity(entry("1", "x", { learned: { by: "user", at: yesterday }, lastUsed: noon })),
+    ).toBe(noon);
+    expect(lastActivity(entry("1", "x"))).toBeUndefined();
   });
 });

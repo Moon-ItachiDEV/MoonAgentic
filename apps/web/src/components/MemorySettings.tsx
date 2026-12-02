@@ -11,7 +11,15 @@ import {
   type MemoryReview,
   type Project,
 } from "@moonagentic/protocol";
-import { type ReactNode, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import {
+  type CSSProperties,
+  type ReactNode,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { createPortal } from "react-dom";
 import { connection, newId } from "../connection.ts";
 import { navigate } from "../router.ts";
@@ -24,10 +32,13 @@ import {
   entryIcon,
   entrySource,
   freshlyUsed,
+  freshlyWritten,
+  lastActivity,
   learnedText,
   longWhen,
   searchGroups,
   shortWhen,
+  writtenToday,
 } from "../memory-view.ts";
 
 function useMemoryRev(): number {
@@ -49,19 +60,53 @@ export function MemorySettings(props: { projects: Project[] }) {
   const [picked, setPicked] = useState<string>();
   const [folded, setFolded] = useState<Set<string>>(() => new Set());
   const [flash, setFlash] = useState<Set<string>>(() => new Set());
+  const [born, setBorn] = useState<Set<string>>(() => new Set());
+  const [greet, setGreet] = useState<string[]>([]);
+  const [now, setNow] = useState(Date.now);
   const [adding, setAdding] = useState<HTMLElement | null>(null);
   const last = useRef<MemoryOverview>(undefined);
 
+  /** Shows the ids in a set for a while, without taking out those a later read put there. */
+  const pulse = (set: typeof setFlash, ids: string[], ms: number) => {
+    if (!ids.length) return;
+    set((s) => new Set([...s, ...ids]));
+    setTimeout(
+      () =>
+        set((s) => {
+          const left = new Set(s);
+          for (const id of ids) left.delete(id);
+          return left;
+        }),
+      ms,
+    );
+  };
+
   const take = (next: MemoryOverview) => {
-    const fresh = freshlyUsed(last.current, next);
+    const before = last.current;
+    const written = freshlyWritten(before, next);
+    const used = freshlyUsed(before, next).filter((id) => !written.includes(id));
     last.current = next;
     setMemory(next);
     setError(undefined);
-    if (fresh.length) {
-      setFlash(new Set(fresh));
-      setTimeout(() => setFlash(new Set()), 1400);
+    setNow(Date.now());
+    // Live: a note written now comes into its group, one given to an agent now flashes.
+    pulse(setBorn, written, 2400);
+    pulse(setFlash, used, 1400);
+    // Opening the page: what was written today flashes once, one line after the other.
+    if (!before) {
+      const today = next.groups.flatMap((g) => g.entries.filter((e) => writtenToday(e)));
+      if (today.length) {
+        setGreet(today.map((e) => e.id));
+        setTimeout(() => setGreet([]), 2600 + today.length * 80);
+      }
     }
   };
+
+  // « maintenant » becomes « 1 min », and the day's dots go out at midnight.
+  useEffect(() => {
+    const tick = setInterval(() => setNow(Date.now()), 20_000);
+    return () => clearInterval(tick);
+  }, []);
 
   /** Asks the server, and shows what it answers: the page as it is now. */
   const ask = async (
@@ -204,28 +249,53 @@ export function MemorySettings(props: { projects: Project[] }) {
                 >
                   <GroupIcon group={g} project={g.projectId ? projectOf(g.projectId) : undefined} />
                   <span className="memgt">{g.title}</span>
-                  <span className="memgc">{g.entries.length}</span>
+                  <span className={`memgc${g.entries.some((e) => born.has(e.id)) ? " memup" : ""}`}>
+                    {g.entries.length}
+                  </span>
                   <span className="memsp" />
                   <I n="down" s={14} />
                 </button>
                 <div className="memgb" inert={folded.has(g.id)}>
                   <div>
-                    {g.entries.map((e) => (
-                      <button
-                        key={e.id}
-                        className={`memr${e.id === picked ? " on" : ""}${flash.has(e.id) ? " flash" : ""}`}
-                        aria-current={e.id === picked ? "true" : undefined}
-                        title={e.text}
-                        onClick={() => setPicked(e.id)}
-                      >
-                        <I n={entryIcon(e)} s={15} />
-                        <span className="memt">{e.text}</span>
-                        <span className="mems">{entrySource(e)}</span>
-                        <span className="memu">{e.uses ? `${e.uses}×` : ""}</span>
-                        <span className="memw">{e.lastUsed ? shortWhen(e.lastUsed) : ""}</span>
-                        {!beside && <I n="right" s={14} />}
-                      </button>
-                    ))}
+                    {g.entries.map((e) => {
+                      const at = lastActivity(e);
+                      const when = at === undefined ? "" : shortWhen(at, now);
+                      const order = greet.indexOf(e.id);
+                      const today = writtenToday(e, now);
+                      return (
+                        <button
+                          key={e.id}
+                          className={[
+                            "memr",
+                            e.id === picked && "on",
+                            flash.has(e.id) && "flash",
+                            born.has(e.id) && "memborn",
+                            order >= 0 && "memhi",
+                          ]
+                            .filter(Boolean)
+                            .join(" ")}
+                          style={
+                            order >= 0
+                              ? ({ "--i": Math.min(order, 8) } as CSSProperties)
+                              : undefined
+                          }
+                          aria-current={e.id === picked ? "true" : undefined}
+                          aria-description={today ? "Écrite aujourd'hui" : undefined}
+                          title={e.text}
+                          onClick={() => setPicked(e.id)}
+                        >
+                          {today && <span className="memnew" aria-hidden="true" />}
+                          <I n={entryIcon(e)} s={15} />
+                          <span className="memt">{e.text}</span>
+                          <span className="mems">{entrySource(e)}</span>
+                          <span className="memu">{e.uses ? `${e.uses}×` : ""}</span>
+                          <span className={`memw${when === "maintenant" ? " memnow" : ""}`}>
+                            {when}
+                          </span>
+                          {!beside && <I n="right" s={14} />}
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
               </section>
