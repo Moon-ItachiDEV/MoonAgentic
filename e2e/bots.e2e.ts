@@ -166,14 +166,14 @@ describe("Bots", () => {
     const errors: Error[] = [];
     page.on("pageerror", (err) => errors.push(err));
 
-    // From the side bar: Hermes is there the first time, pinned, and counted.
+    // From the side bar: Hermes is there the first time, pinned, with no unread badge.
     const entry = page.locator(".drawer .ni", { hasText: "Bots" });
     await entry.click();
     await page.waitForURL(/\/bots$/);
     await shown(page).locator(".bzpin", { hasText: "Hermes" }).waitFor();
-    await expect.poll(() => entry.locator(".cnt").textContent()).toBe("1");
+    expect(await entry.locator(".cnt").count()).toBe(0);
 
-    // A new bot: named, made, and its conversation opened.
+    // A new bot: named, made, and its conversation opened; creating it adds no unread badge.
     await page.getByRole("button", { name: "Nouveau bot" }).click();
     const sheet = page.getByRole("dialog", { name: "Créer un nouveau bot" });
     await sheet.getByLabel("Nom du bot").fill("Nova");
@@ -181,7 +181,7 @@ describe("Bots", () => {
     await page.waitForURL(/\/b\/[^/]+$/);
     await shown(page).locator(".bzwho", { hasText: "Nova" }).waitFor();
     await page.getByText("Nova est créé").waitFor();
-    await expect.poll(() => entry.locator(".cnt").textContent()).toBe("2");
+    expect(await entry.locator(".cnt").count()).toBe(0);
     // Its Hermes profile is made behind its conversation, « se prépare sur le PC » meanwhile:
     // slower than the page on a Windows runner.
     await shown(page).locator(".bzsetup").waitFor({ state: "detached" });
@@ -199,22 +199,51 @@ describe("Bots", () => {
     await shown(page).getByText("Refusé : Modifier src/app.ts").waitFor();
     await card.waitFor({ state: "detached" });
 
-    // Back on the list: its last words under its name. Hidden from its menu, then shown again.
+    // Back on the list: its last words under its name. Marking unread updates the sidebar badge;
+    // hiding an unread bot removes it from the badge until unhidden, and opening reads it.
     await shown(page).getByRole("button", { name: "Retour" }).click();
     await page.waitForURL(/\/bots$/);
     const row = shown(page).locator(".bzrow", { hasText: "Nova" });
     await row.getByText("D'accord, je ne touche à rien.").waitFor();
+    expect(await entry.locator(".cnt").count()).toBe(0);
+    await row.click({ button: "right" });
+    await page
+      .getByRole("menu", { name: "Actions de Nova" })
+      .getByText("Marquer comme non lu")
+      .click();
+    await row.locator(".bzdot").waitFor();
+    await expect.poll(() => entry.locator(".cnt.w").textContent()).toBe("1");
+    expect(await entry.locator(".cnt.w").getAttribute("aria-label")).toBe("1 message non lu");
     await row.click({ button: "right" });
     await page.getByRole("menu", { name: "Actions de Nova" }).getByText("Masquer").click();
     await row.waitFor({ state: "detached" });
-    await expect.poll(() => entry.locator(".cnt").textContent()).toBe("1");
+    await expect.poll(() => entry.locator(".cnt").count()).toBe(0);
     await shown(page)
       .getByRole("button", { name: /Discussions masquées/ })
       .click();
     await page.waitForURL(/\/bots\/masquees$/);
+    await shown(page).locator(".bzhb", { hasText: "Nova" }).locator(".bzdot").waitFor();
     await shown(page).getByRole("button", { name: "Ne plus masquer" }).click();
     await page.waitForURL(/\/bots$/);
     await shown(page).locator(".bzrow", { hasText: "Nova" }).waitFor();
+    await expect.poll(() => entry.locator(".cnt.w").textContent()).toBe("1");
+    // A pinned bot marked unread shows its dot too and increments the badge.
+    const hermesPin = shown(page).locator(".bzpin", { hasText: "Hermes" });
+    await hermesPin.click({ button: "right" });
+    await page
+      .getByRole("menu", { name: "Actions de Hermes" })
+      .getByText("Marquer comme non lu")
+      .click();
+    await hermesPin.locator(".bzdot").waitFor();
+    await expect.poll(() => entry.locator(".cnt.w").textContent()).toBe("2");
+    expect(await entry.locator(".cnt.w").getAttribute("aria-label")).toBe("2 messages non lus");
+    await hermesPin.click({ button: "right" });
+    await page
+      .getByRole("menu", { name: "Actions de Hermes" })
+      .getByText("Marquer comme lu")
+      .click();
+    await hermesPin.locator(".bzdot").waitFor({ state: "detached" });
+    await expect.poll(() => entry.locator(".cnt.w").textContent()).toBe("1");
 
     // Its profile and its routines, one of which Hermes keeps for it.
     const cron = path.join(hermesHome, "profiles", "nova", "cron");
@@ -235,6 +264,7 @@ describe("Bots", () => {
       }),
     );
     await shown(page).locator(".bzrow", { hasText: "Nova" }).click();
+    await expect.poll(() => entry.locator(".cnt").count()).toBe(0);
     await shown(page).getByRole("button", { name: "Actions" }).click();
     await page.getByRole("menu", { name: "Actions de Nova" }).getByText("Voir le profil").click();
     await page.waitForURL(/\/profil$/);

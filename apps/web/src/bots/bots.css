@@ -244,8 +244,14 @@
   width: 72px;
   height: 72px;
 }
-.bzpin > span:last-child {
+.bzpin .bzpn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   max-width: 110px;
+}
+.bzpin .bzpn > span {
+  min-width: 0;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;

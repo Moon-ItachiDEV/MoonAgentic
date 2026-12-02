@@ -35,7 +35,7 @@ function Row({ row, onOpen }: { row: BotRow; onOpen: () => void }) {
       <span className="bzrt">
         <span className="bzrn">
           <b>{bot.name}</b>
-          {thread?.unread && <i className="bzdot" aria-label="Non lu" />}
+          {thread?.unread && <i className="bzdot" role="img" aria-label="Non lu" />}
           <time>{rowTime(thread?.updatedAt ?? bot.createdAt)}</time>
         </span>
         <span className="bzrl">
@@ -101,7 +101,7 @@ export function BotsHome(props: { env: BotsEnv; query: string; onQuery: (q: stri
           <div className="bzcol">
             {list.pins.length > 0 && (
               <div className={`bzpins n${Math.min(list.pins.length, 3)}`}>
-                {list.pins.map(({ bot }) => (
+                {list.pins.map(({ bot, thread }) => (
                   <button
                     key={bot.id}
                     className="bzpin press"
@@ -109,7 +109,10 @@ export function BotsHome(props: { env: BotsEnv; query: string; onQuery: (q: stri
                     onClick={() => open(bot)}
                   >
                     <BotMascot bot={bot} live="idle" />
-                    <span>{bot.name}</span>
+                    <span className="bzpn">
+                      {thread?.unread && <i className="bzdot" role="img" aria-label="Non lu" />}
+                      <span>{bot.name}</span>
+                    </span>
                   </button>
                 ))}
               </div>
@@ -197,7 +200,7 @@ export function BotHidden(props: { env: BotsEnv; current: boolean }) {
       </div>
       <div className="bzscroll hidl">
         <div className="bzcol">
-          {hidden.map(({ bot }) => (
+          {hidden.map(({ bot, thread }) => (
             <div key={bot.id} className="bzhr">
               <button
                 className="bzhb"
@@ -206,6 +209,7 @@ export function BotHidden(props: { env: BotsEnv; current: boolean }) {
               >
                 <BotMascot bot={bot} />
                 <b>{bot.name}</b>
+                {thread?.unread && <i className="bzdot" role="img" aria-label="Non lu" />}
               </button>
               <button
                 className="bzun press"

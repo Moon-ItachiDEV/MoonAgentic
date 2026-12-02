@@ -1840,7 +1840,7 @@ export class Hub {
         return;
       case "project.markRead":
         for (const t of this.store.listThreads()) {
-          if (t.projectId === message.projectId && t.unread) {
+          if (t.projectId === message.projectId && !t.bot && t.unread) {
             this.updateThread(t.id, { unread: false });
           }
         }
@@ -4254,9 +4254,12 @@ export class Hub {
       ...(from === "bot" && fromBot && mission ? { mission } : {}),
       at: Date.now(),
     });
+    const byUser = !byTeam && !auto && (!from || from === "hermes");
     this.updateThread(threadId, {
       status: "running",
       error: null,
+      // Writing in the conversation reads it too.
+      ...(byUser && thread.unread ? { unread: false } : {}),
       // A turn on its way: nothing waits for the quota any more.
       ...(thread.quota?.state === "wait" ? { quota: null } : {}),
     });
@@ -4267,7 +4270,7 @@ export class Hub {
     this.turnIds.set(threadId, turnId);
     this.lastTurnIds.set(threadId, turnId);
     // The user's own words, here or on Discord: never a wake, a team's or a goal's next turn.
-    if (!byTeam && !auto && (!from || from === "hermes")) this.userTurns.add(threadId);
+    if (byUser) this.userTurns.add(threadId);
     else this.userTurns.delete(threadId);
     this.cancelled.delete(threadId);
     this.pool.clearIdle(threadId);
