@@ -11,22 +11,9 @@ import {
 } from "@moonagentic/protocol";
 import { modelNameOf } from "../model-label.ts";
 import { type ReactNode, useEffect, useState, useSyncExternalStore } from "react";
-import { connection, newId } from "../connection.ts";
-import {
-  disableNotifications,
-  enableNotifications,
-  notificationPermission,
-  notificationSupport,
-  notificationsOn,
-  showNotice,
-} from "../notifications.ts";
-import { appLock, LOCK_AFTER, type LockAfter } from "../app-lock.ts";
-import { lockSheet, toggleLock } from "../lock.ts";
-import { lockApp } from "./AppLock.tsx";
+import { connection } from "../connection.ts";
 import { setDefault, useDefaults } from "../defaults.ts";
 import { copyDiagnosticText, downloadDiagnosticText } from "../diagnostics.ts";
-import { disablePush, enablePush, pushOn, pushReached, pushSupport } from "../push.ts";
-import type { PushSupport } from "../push-device.ts";
 import type { SettingsSection } from "../router.ts";
 import { mcpAgentsLabel, mcpScopeLabel, scopeOf } from "../mcp-scope.ts";
 import { isDiscussionsProject } from "../default-models.ts";
@@ -36,7 +23,6 @@ import { useQuotas } from "../use-quotas.ts";
 import { readTheme, setTheme, subscribeTheme, type Theme } from "../theme.ts";
 import { I } from "../v2/I.tsx";
 import type { IconName } from "../v2/sprite.ts";
-import { Sheet } from "../v2/Sheet.tsx";
 import { AppUpdateSettings, useApp } from "./AppUpdate.tsx";
 import { openUpdateCard, pillOf, updateShown } from "../app-update.ts";
 import type { AppInfo } from "@moonagentic/protocol";
@@ -59,6 +45,8 @@ import {
 } from "./Connections.tsx";
 import { McpAddSheet, McpServerSheet } from "./McpSheets.tsx";
 import { SkillsSettings } from "./Skills.tsx";
+import { NotificationSettings } from "./NotificationSettings.tsx";
+import { Privacy } from "./Privacy.tsx";
 
 /** The sections, in the groups the list shows them in. */
 const GROUPS: {
@@ -70,8 +58,20 @@ const GROUPS: {
 }[][] = [
   [
     { id: "general", label: "Général", icon: "gear" },
+    {
+      id: "notifications",
+      label: "Notifications",
+      icon: "bell",
+      keywords: "push téléphone heures calmes nuit résumé",
+    },
     { id: "appearance", label: "Apparence", icon: "half" },
     { id: "mascots", label: "Mascottes", icon: "moon" },
+    {
+      id: "privacy",
+      label: "Confidentialité",
+      icon: "lock",
+      keywords: "verrouillage lock code appareils révoquer export données jeton bibliothèques",
+    },
   ],
   [
     { id: "agents", label: "Agents", icon: "shield" },
@@ -170,239 +170,6 @@ export function Toggle(props: {
 }
 
 const reason = (e: unknown) => (e instanceof Error ? e.message : String(e));
-
-/**
- * Web Push for this device: the same notices, even with MoonAgentic closed. Shown as the
- * server sees it: on only when it really reaches this browser.
- */
-function PushRow() {
-  const support = pushSupport();
-  // The desktop app goes on beside the clock when its window is closed: nothing to set.
-  if (support === "desktop") return null;
-  return <BrowserPushRow support={support} />;
-}
-
-function BrowserPushRow({ support }: { support: Exclude<PushSupport, "desktop"> }) {
-  const [on, setOn] = useState(false);
-  const [busy, setBusy] = useState(pushOn());
-  const [error, setError] = useState<string | null>(null);
-  useEffect(() => {
-    if (!pushOn()) return;
-    let live = true;
-    pushReached().then(
-      (reached) => {
-        if (!live) return;
-        setOn(reached);
-        setBusy(false);
-        if (!reached) setError("Ce navigateur n'est plus abonné");
-      },
-      (e: unknown) => {
-        if (!live) return;
-        setBusy(false);
-        setError(reason(e));
-      },
-    );
-    return () => {
-      live = false;
-    };
-  }, []);
-  const text =
-    support === "unsupported" ? "Ouvre MoonAgentic depuis l'écran d'accueil" : (error ?? undefined);
-  return (
-    <Row title="Même quand l'app est fermée" text={text}>
-      <Toggle
-        label="Recevoir quand l'app est fermée"
-        on={on}
-        disabled={support !== "ok" || busy}
-        onChange={(next) => {
-          setBusy(true);
-          setError(null);
-          (next ? enablePush() : disablePush()).then(
-            () => {
-              setOn(next);
-              setBusy(false);
-            },
-            (e: unknown) => {
-              setBusy(false);
-              setError(reason(e));
-            },
-          );
-        }}
-      />
-    </Row>
-  );
-}
-
-/** Browser notifications for this device: what is shown is what the browser really allows. */
-function NotificationsRow() {
-  const support = notificationSupport();
-  const [on, setOn] = useState(notificationsOn);
-  const [permission, setPermission] = useState(notificationPermission);
-  const [tried, setTried] = useState<"sent" | "refused" | null>(null);
-  const text =
-    support === "insecure"
-      ? "HTTPS requis à cette adresse"
-      : support === "unsupported"
-        ? "Ajoute d'abord MoonAgentic à l'écran d'accueil"
-        : permission === "denied"
-          ? "Bloquées par le navigateur pour ce site"
-          : undefined;
-  return (
-    <>
-      <Row title="Notifications" text={text}>
-        {on && (
-          <button
-            className="mini press"
-            onClick={() =>
-              void showNotice({
-                tag: "essai",
-                threadId: "",
-                title: "MoonAgentic",
-                body: "Les notifications marchent sur cet appareil.",
-              }).then((shown) => setTried(shown ? "sent" : "refused"))
-            }
-          >
-            {tried === "sent" ? "Envoyée" : tried === "refused" ? "Refusée" : "Essayer"}
-          </button>
-        )}
-        <Toggle
-          label="Notifications"
-          on={on}
-          disabled={support !== "ok"}
-          onChange={(next) => {
-            setTried(null);
-            if (!next) {
-              disableNotifications();
-              setOn(false);
-              // None at all: those sent while the app is closed stop too.
-              if (pushOn()) void disablePush().catch(() => undefined);
-              return;
-            }
-            void enableNotifications().then((answer) => {
-              setPermission(answer);
-              setOn(answer === "granted");
-            });
-          }}
-        />
-      </Row>
-      {on && support === "ok" && <PushRow />}
-    </>
-  );
-}
-
-/**
- * Whether agents' pages may load the known libraries and fonts (Tailwind, jsDelivr, Google
- * Fonts…), for every device: a mockup made with them shows as it was meant.
- */
-function LibrariesRow() {
-  const on = useSyncExternalStore(
-    connection.subscribe,
-    () => connection.getState().artifactLibraries,
-  );
-  return (
-    <Row title="Bibliothèques en ligne">
-      <Toggle
-        label="Bibliothèques en ligne"
-        on={on}
-        onChange={(next) => connection.send({ type: "artifacts.setLibraries", on: next })}
-      />
-    </Row>
-  );
-}
-
-/**
- * /lock: the code, kept on the computer, and the projects it hides. Locking or opening one
- * here does it for every device.
- */
-function LockGroup(props: { projects: Project[]; lockPin: boolean }) {
-  const mac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
-  const pairedDevice = useSyncExternalStore(
-    connection.subscribe,
-    () => connection.getState().pairedDevice,
-  );
-  const [confirmReset, setConfirmReset] = useState(false);
-  const after = useSyncExternalStore(appLock.subscribe, appLock.after);
-  const projects = props.projects.filter((p) => !isDiscussionsProject(p));
-  return (
-    <>
-      <div className="gl2">Verrouillage</div>
-      <div className="ins">
-        <Row title="Verrouiller l'app">
-          <button className="mini press" onClick={() => lockApp(props.lockPin)}>
-            Verrouiller
-          </button>
-        </Row>
-        <ChoiceRow
-          title="Verrouiller après"
-          value={after}
-          shown={LOCK_AFTER.find((o) => o.value === after)?.label ?? "Jamais"}
-          choices={LOCK_AFTER.map((o) => ({ value: o.value, label: o.label }))}
-          onPick={(value) => appLock.setAfter(value as LockAfter)}
-        />
-        <Row
-          title="Code à 6 chiffres"
-          text={pairedDevice ? "Se crée et se change sur l'ordinateur" : undefined}
-        >
-          {props.lockPin && <span className="okp">Défini</span>}
-          {!pairedDevice && (
-            <button
-              className="mini press"
-              onClick={() => lockSheet.open(props.lockPin ? { kind: "change" } : { kind: "set" })}
-            >
-              {props.lockPin ? "Changer le code" : "Définir le code"}
-            </button>
-          )}
-        </Row>
-        {projects.map((p) => (
-          <Row key={p.id} title={p.name}>
-            <Toggle
-              label={p.locked ? `Déverrouiller ${p.name}` : `Verrouiller ${p.name}`}
-              on={!!p.locked}
-              onChange={() => toggleLock(p, props.lockPin)}
-            />
-          </Row>
-        ))}
-        <Row title="Raccourci">
-          <span className="rt">
-            <span className="mono">{mac ? "⌘ ⇧ L" : "Ctrl Maj L"}</span>
-          </span>
-        </Row>
-        {props.lockPin && !pairedDevice && (
-          <button className="it dng" onClick={() => setConfirmReset(true)}>
-            <span className="tx">Réinitialiser le code</span>
-          </button>
-        )}
-      </div>
-      <Sheet
-        open={confirmReset}
-        onClose={() => setConfirmReset(false)}
-        label="Réinitialiser le code de verrouillage ?"
-      >
-        <div className="cfw">
-          <div className="grab" />
-          <h3>Réinitialiser le code ?</h3>
-          <span className="ppill">Tous les projets verrouillés redeviennent visibles</span>
-          <div className="cfa">
-            <button
-              className="b2 red press"
-              onClick={() => {
-                setConfirmReset(false);
-                void connection
-                  .request({ type: "lock.reset", requestId: newId() })
-                  .catch((e: unknown) => connection.notify(reason(e)));
-              }}
-            >
-              Réinitialiser
-            </button>
-            <button className="b2 soft press" onClick={() => setConfirmReset(false)}>
-              Annuler
-            </button>
-          </div>
-        </div>
-      </Sheet>
-    </>
-  );
-}
 
 /** One-click redacted crash & multi-agent performance report export in Réglages › Général. */
 function DiagnosticsGroup() {
@@ -744,16 +511,7 @@ function SectionBody(props: PageProps & GithubProps & { section: SettingsSection
               />
             </Row>
           </div>
-          <div className="gl2">Notifications</div>
-          <div className="ins">
-            <NotificationsRow />
-          </div>
-          <div className="gl2">Artefacts</div>
-          <div className="ins">
-            <LibrariesRow />
-          </div>
           <AppUpdateSettings row={Row} toggle={Toggle} />
-          <LockGroup projects={props.projects} lockPin={props.lockPin} />
           <DiagnosticsGroup />
         </>
       );
@@ -790,6 +548,8 @@ function SectionBody(props: PageProps & GithubProps & { section: SettingsSection
           <RoleMascots />
         </>
       );
+    case "notifications":
+      return <NotificationSettings />;
     case "preferences":
       return (
         <Preferences
@@ -798,6 +558,8 @@ function SectionBody(props: PageProps & GithubProps & { section: SettingsSection
           coordinator={props.coordinator}
         />
       );
+    case "privacy":
+      return <Privacy projects={props.projects} lockPin={props.lockPin} hermes={props.hermes} />;
     case "mcp":
       return <McpPage {...props} />;
     case "skills":

@@ -189,6 +189,18 @@ export const ICONS = {
     "0 0 24 24",
     '<path d="M4 17a8 8 0 1 1 16 0" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><path d="m12 17 4-5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>',
   ],
+  laptop: [
+    "0 0 24 24",
+    '<g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><rect x="4.5" y="5" width="15" height="10.5" rx="1.8"/><path d="M2.5 18.5h19" stroke-linecap="round"/></g>',
+  ],
+  phone: [
+    "0 0 24 24",
+    '<g fill="none" stroke="currentColor" stroke-width="1.7"><rect x="7" y="3" width="10" height="18" rx="2.6"/><path d="M11 18h2" stroke-linecap="round"/></g>',
+  ],
+  tablet: [
+    "0 0 24 24",
+    '<g fill="none" stroke="currentColor" stroke-width="1.7"><rect x="4.5" y="3" width="15" height="18" rx="2.6"/><path d="M11 18h2" stroke-linecap="round"/></g>',
+  ],
   wifi: [
     "0 0 24 24",
     '<path d="M3 9.5a13 13 0 0 1 18 0M6 13a8.5 8.5 0 0 1 12 0M9 16.5a4 4 0 0 1 6 0" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><circle cx="12" cy="19.5" r="1" fill="currentColor"/>',

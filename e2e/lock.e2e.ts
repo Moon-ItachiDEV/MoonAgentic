@@ -133,8 +133,8 @@ describe("/lock", () => {
     // Left alone, the notice that says so goes by itself instead of following every page.
     await notice.getByText("secret verrouillé").waitFor();
     await expect.poll(() => notice.count(), { timeout: 12_000 }).toBe(0);
-    // Réglages show it among the locked ones.
-    await page.goto(new URL("/reglages/general", url).toString());
+    // Réglages › Confidentialité show it among the locked ones.
+    await page.goto(new URL("/reglages/privacy", url).toString());
     await page.getByRole("button", { name: "Changer le code" }).waitFor();
     const locked = page.getByRole("switch", { name: "Déverrouiller secret" });
     expect(await locked.getAttribute("aria-checked")).toBe("true");

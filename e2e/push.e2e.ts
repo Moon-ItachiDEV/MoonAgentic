@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { type Browser, chromium, type Page } from "playwright";
+import { openNotificationSettings } from "./ui.ts";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
@@ -114,7 +115,7 @@ describe("web push", () => {
     const errors: Error[] = [];
     page.on("pageerror", (err) => errors.push(err));
     await page.goto(url);
-    await page.getByRole("button", { name: "Réglages" }).first().click();
+    await openNotificationSettings(page);
     const push = page.getByRole("switch", { name: "Recevoir quand l'app est fermée" });
     // Only once notifications are on.
     await page.getByRole("switch", { name: "Notifications", exact: true }).waitFor();
@@ -175,7 +176,7 @@ describe("web push", () => {
       .poll(() => worker.evaluate(() => (self as unknown as { __shown: number }).__shown))
       .toBe(1);
     const again = await context.newPage();
-    await again.goto(new URL("/reglages", url).href);
+    await again.goto(new URL("/reglages/notifications", url).href);
     await expect
       .poll(() => shown(again))
       .toEqual([{ title: "Attend ta réponse", body: "Corrige la réponse", tag: "t1:waiting" }]);

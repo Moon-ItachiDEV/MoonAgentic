@@ -82,3 +82,12 @@ export const cloneButton = (scope: Page | Locator) =>
  * or a computer. Its lines are found by their text.
  */
 export const whereChoices = (page: Page) => page.locator('[aria-label="Où travailler"]');
+
+/** Opens Réglages › Notifications, where this device's notifications are turned on. */
+export async function openNotificationSettings(page: Page) {
+  await page.getByRole("button", { name: "Réglages" }).first().click();
+  await page
+    .getByRole("navigation", { name: "Réglages" })
+    .getByRole("button", { name: /^Notifications/ })
+    .click();
+}

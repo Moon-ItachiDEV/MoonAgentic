@@ -117,6 +117,7 @@ export function updateNotice(
   return {
     tag: "app-update",
     threadId: "",
+    kind: "update",
     title: app.kind === "git" ? "Nouvelle version sur main" : `Mise à jour ${version} prête`,
     body:
       app.kind === "windows"
