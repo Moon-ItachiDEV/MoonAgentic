@@ -1,7 +1,7 @@
 // Réglages › Utilisation: what the agents' turns used this month, as each agent counted it,
 // where it went, the threads that used the most, and what each subscription has left.
 import type { AgentInfo, UsageRow } from "@moonagentic/protocol";
-import { type CSSProperties, useEffect, useMemo, useState } from "react";
+import { type CSSProperties, useEffect, useMemo, useRef, useState } from "react";
 import { connection, newId } from "../connection.ts";
 import { modelNameOf } from "../model-label.ts";
 import {
@@ -26,7 +26,7 @@ import { navigate, pathOf } from "../router.ts";
 import { useShellState } from "../use-store.ts";
 import { I } from "../v2/I.tsx";
 import { PrefPage } from "../v2/Pref.tsx";
-import { QuotaList } from "./Subscriptions.tsx";
+import { SubscriptionCards } from "./Subscriptions.tsx";
 
 /** The tints groups take when they have none of their own, in order. */
 const TINTS = ["moon", "violet", "mint", "sun", "coral", "sky", "rose", "slate"] as const;
@@ -80,8 +80,8 @@ function MonthChart({ use, span }: { use: MonthUsage; span: MonthSpan }) {
       <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" aria-hidden="true">
         <defs>
           <linearGradient id="usg-fill" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0" stopColor="var(--accent)" stopOpacity="0.16" />
-            <stop offset="1" stopColor="var(--accent)" stopOpacity="0" />
+            <stop offset="0" stopColor="var(--fg)" stopOpacity="0.16" />
+            <stop offset="1" stopColor="var(--fg)" stopOpacity="0" />
           </linearGradient>
         </defs>
         <line className="usg-base" x1="0" x2={W} y1={H - 0.5} y2={H - 0.5} />
@@ -120,7 +120,7 @@ function DayBars({ use, span, tint }: { use: MonthUsage; span: MonthSpan; tint: 
       {Array.from({ length: days }, (_, i) => {
         const v = use.daily[i];
         return v === undefined ? (
-          <i key={i} className="later" />
+          <i key={i} className="usg-later" />
         ) : (
           <i key={i} style={{ height: v ? `${Math.max(4, (v / top) * 100)}%` : 0 }} />
         );
@@ -198,7 +198,16 @@ export function Usage({ agents }: { agents: AgentInfo[] }) {
   const span = useMemo(() => monthSpan(), []);
   const loaded = useUsageRows(span);
   const { projects, threads, bots } = useShellState();
+  const [by, setBy] = useState<SliceBy>("projects");
   const [focus, setFocus] = useState<{ by: SliceBy; key: string }>();
+  // A model picked from the bar at the top: its detail is brought into view once drawn.
+  const reveal = useRef(false);
+  const focusRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!reveal.current || !focus) return;
+    reveal.current = false;
+    focusRef.current?.scrollIntoView({ block: "center", behavior: "smooth" });
+  }, [focus]);
   const month = monthName(span.today);
 
   const rows = typeof loaded === "object" ? loaded.rows : [];
@@ -266,8 +275,41 @@ export function Usage({ agents }: { agents: AgentInfo[] }) {
       : keys.map(modelName).join(", ");
   const cost = costText(use.cost);
 
+  const modelDetail = (g: Slice) => {
+    const agent = agentOf(g.key);
+    const spent = costText(g.cost);
+    return [
+      agent !== bareName(g.key) ? agent : undefined,
+      `${g.turns.toLocaleString("fr-FR")} tour${g.turns > 1 ? "s" : ""}`,
+      spent,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+  };
+  const tintOf = (of: SliceBy, key: string, rank: number) => {
+    const known = (of === "models" ? modelSlices : projectSlices).findIndex((x) => x.key === key);
+    return named(of, key, known < 0 ? rank : known);
+  };
+  /** What an agent used this month, for its subscription card. */
+  const agentMonth = (agentId: string) => {
+    const mine = modelSlices.filter((g) => g.key.split("\u0000")[0] === agentId);
+    const tokens = mine.reduce((sum, g) => sum + g.tokens, 0);
+    if (!tokens) return undefined;
+    const spent: Record<string, number> = {};
+    for (const g of mine) {
+      for (const [currency, amount] of Object.entries(g.cost)) {
+        spent[currency] = (spent[currency] ?? 0) + amount;
+      }
+    }
+    return {
+      tokens: tokensText(tokens),
+      cost: costText(spent),
+      models: mine.map((g) => bareName(g.key)),
+    };
+  };
+
   return (
-    <PrefPage text={`Ce que tes agents ont consommé en ${month}, compté par chacun d'eux.`}>
+    <PrefPage text={`Ce que tes agents ont dépensé en ${month}, d'après leurs propres comptes.`}>
       <section className="usg-hero" aria-label={`Tokens en ${month}`}>
         <span className="usg-lb">Tokens en {month}</span>
         <div className="usg-big">
@@ -282,7 +324,7 @@ export function Usage({ agents }: { agents: AgentInfo[] }) {
               ? `À ce rythme, ${tokensText(use.forecast)} d'ici le ${dayText(span.end)}`
               : since === undefined || use.from > span.start
                 ? `Compté depuis le ${dayText(use.from)}`
-                : " "}
+                : " "}
         </p>
         <MonthChart use={use} span={span} />
         <div className="usg-stats">
@@ -300,9 +342,41 @@ export function Usage({ agents }: { agents: AgentInfo[] }) {
           </div>
           <div>
             <span>Modèles</span>
-            <b>{new Set(rows.filter((r) => r.day >= span.start).map(modelKey)).size}</b>
+            <b>{modelSlices.length}</b>
           </div>
         </div>
+        {modelSlices.length > 0 && (
+          <div className="usg-mx" aria-label="Par modèle">
+            <div className="usg-mxb">
+              {modelSlices.map((g, rank) => (
+                <i
+                  key={g.key}
+                  style={{
+                    width: `${g.share * 100}%`,
+                    background: named("models", g.key, rank).tint,
+                  }}
+                />
+              ))}
+            </div>
+            <div className="usg-mxl">
+              {modelSlices.map((g, rank) => (
+                <button
+                  key={g.key}
+                  className="usg-mxk"
+                  onClick={() => {
+                    reveal.current = true;
+                    setBy("models");
+                    setFocus({ by: "models", key: g.key });
+                  }}
+                >
+                  <i style={{ background: named("models", g.key, rank).tint }} />
+                  {modelName(g.key)}
+                  <b>{Math.round(g.share * 100)} %</b>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
       </section>
 
       <section className="pfs" aria-label="Où c'est parti">
@@ -310,42 +384,31 @@ export function Usage({ agents }: { agents: AgentInfo[] }) {
           <div className="pfht">
             <h2>Où c'est parti</h2>
           </div>
-        </div>
-        <SliceList
-          by="projects"
-          slices={projectSlices}
-          named={named}
-          focus={focus}
-          onFocus={setFocus}
-          empty={loaded === "loading" ? "Lecture…" : `Aucun tour compté en ${month}`}
-        />
-      </section>
-
-      <section className="pfs" aria-label="Modèles utilisés">
-        <div className="pfh">
-          <div className="pfht">
-            <h2>Modèles utilisés</h2>
+          <div className="usg-seg" role="radiogroup" aria-label="Grouper par">
+            {(["projects", "models"] as const).map((b) => (
+              <button
+                key={b}
+                role="radio"
+                aria-checked={by === b}
+                onClick={() => {
+                  setBy(b);
+                  setFocus(undefined);
+                }}
+              >
+                {b === "projects" ? "Projets" : "Modèles"}
+              </button>
+            ))}
           </div>
         </div>
         <SliceList
-          by="models"
-          slices={modelSlices}
+          by={by}
+          slices={by === "projects" ? projectSlices : modelSlices}
           named={named}
           focus={focus}
           onFocus={setFocus}
-          title={(g) => bareName(g.key)}
-          detail={(g) => {
-            const agent = agentOf(g.key);
-            const spent = costText(g.cost);
-            return [
-              agent !== bareName(g.key) ? agent : undefined,
-              `${g.turns.toLocaleString("fr-FR")} tour${g.turns > 1 ? "s" : ""}`,
-              `${tokensText(g.tokens / Math.max(1, g.turns))} par tour`,
-              spent,
-            ]
-              .filter(Boolean)
-              .join(" · ");
-          }}
+          {...(by === "models"
+            ? { title: (g: Slice) => bareName(g.key), detail: modelDetail }
+            : {})}
           empty={loaded === "loading" ? "Lecture…" : `Aucun tour compté en ${month}`}
         />
       </section>
@@ -362,7 +425,7 @@ export function Usage({ agents }: { agents: AgentInfo[] }) {
           )}
         </div>
         {focus && focusUse && focusName && (
-          <div className="ins usg-focus">
+          <div className="ins usg-focus" ref={focusRef}>
             <div className="usg-ft">
               <b>{tokensText(focusUse.tokens)}</b>
               <span>
@@ -370,29 +433,36 @@ export function Usage({ agents }: { agents: AgentInfo[] }) {
               </span>
               <Change change={focusUse.change} />
             </div>
-            {mix.length > 0 && (
-              <div className="usg-mix">
-                <span className="usg-lb">{mixBy === "models" ? "Modèles" : "Projets"}</span>
-                {mix.map((m, rank) => {
-                  const known = (mixBy === "models" ? modelSlices : projectSlices).findIndex(
-                    (x) => x.key === m.key,
-                  );
-                  const { name, tint } = named(mixBy, m.key, known < 0 ? rank : known);
-                  return (
-                    <span key={m.key} style={{ "--c": tint } as CSSProperties}>
-                      <i className="usg-sw" />
-                      {name}
-                      <em>{Math.round(m.share * 100)} %</em>
-                    </span>
-                  );
-                })}
-              </div>
-            )}
             <span className="usg-lb">Jour par jour</span>
             <DayBars use={focusUse} span={span} tint={focusName.tint} />
             <span className="usg-lb sm">
               {dayText(span.start)} – {dayText(span.today)}
             </span>
+            {mix.length > 0 && (
+              <>
+                <span className="usg-lb usg-spl">
+                  {mixBy === "models" ? "Modèles utilisés" : "Projets"}
+                </span>
+                <div className="usg-split">
+                  {mix.map((m, rank) => {
+                    const { name, tint } = tintOf(mixBy, m.key, rank);
+                    return (
+                      <div key={m.key} className="usg-sr" style={{ "--c": tint } as CSSProperties}>
+                        <span className="usg-sn">
+                          <i />
+                          {name}
+                        </span>
+                        <span className="usg-sb" aria-hidden="true">
+                          <i style={{ width: `${(m.tokens / mix[0]!.tokens) * 100}%` }} />
+                        </span>
+                        <b>{tokensText(m.tokens)}</b>
+                        <span>{Math.round(m.share * 100)} %</span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </>
+            )}
           </div>
         )}
         <div className="ins">
@@ -440,16 +510,7 @@ export function Usage({ agents }: { agents: AgentInfo[] }) {
           )}
         </div>
       </section>
-      <section className="pfs" aria-label="Abonnements">
-        <div className="pfh">
-          <div className="pfht">
-            <h2>Abonnements</h2>
-          </div>
-        </div>
-        <div className="usg-quotas">
-          <QuotaList agents={agents} />
-        </div>
-      </section>
+      <SubscriptionCards agents={agents} month={agentMonth} />
     </PrefPage>
   );
 }

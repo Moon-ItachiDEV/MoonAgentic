@@ -1,7 +1,7 @@
 /*
  * Réglages › Utilisation (components/Usage.tsx), au style « Préférences » : une carte du mois
- * (total, courbe cumulée, rythme en pointillé, chiffres), les abonnements, la répartition par
- * projet ou modèle, puis les fils qui ont le plus consommé.
+ * (total, courbe cumulée à l'encre, rythme en pointillé, chiffres, part de chaque modèle), la
+ * répartition par projet ou modèle, les fils qui ont le plus consommé, puis les abonnements.
  */
 
 /* La carte du mois */
@@ -65,15 +65,14 @@
 }
 .usg-line {
   fill: none;
-  stroke: var(--accent);
+  stroke: var(--fg);
   stroke-width: 2;
   stroke-linejoin: round;
   vector-effect: non-scaling-stroke;
 }
 .usg-ahead {
   fill: none;
-  stroke: var(--accent);
-  stroke-opacity: 0.55;
+  stroke: color-mix(in srgb, var(--fg) 45%, transparent);
   stroke-width: 1.5;
   stroke-dasharray: 3 4;
   vector-effect: non-scaling-stroke;
@@ -84,8 +83,8 @@
   height: 8px;
   margin: -4px 0 0 -4px;
   border-radius: 50%;
-  background: var(--accent);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
+  background: var(--fg);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--fg) 14%, transparent);
 }
 .usg-ticks {
   position: absolute;
@@ -252,11 +251,11 @@
   border-radius: 6px;
   font-size: 12px;
   font-weight: 500;
-  color: var(--accent);
+  color: var(--fg2);
 }
 @media (hover: hover) {
   .usg-x:hover {
-    background: var(--accent-soft);
+    background: var(--hover);
   }
 }
 .pf .ins.usg-focus {
@@ -293,7 +292,7 @@
   border-radius: 2px 2px 0 0;
   background: var(--c);
 }
-.usg-bars i.later {
+.usg-bars i.usg-later {
   height: 0;
   border-bottom: 1.5px dotted var(--cring-f);
 }
@@ -324,38 +323,6 @@
   .pf .ins > a.usg-th:hover {
     background: var(--hover);
   }
-}
-
-/* Les abonnements : une carte par agent, plus serrées que les sections */
-.usg-quotas .qsec + .qsec {
-  margin-top: 18px;
-}
-.usg-quotas .uhead {
-  padding: 0 4px 8px;
-}
-.usg-quotas .uhead .un b {
-  font-size: 14px;
-}
-.pf .usg-quotas .ins {
-  margin-bottom: 0;
-}
-.pf .usg-quotas .qcard {
-  padding: 0 6px;
-}
-.usg-quotas .qh .l,
-.usg-quotas .qh .p {
-  font-size: 14px;
-}
-.usg-quotas .snone {
-  margin: 0 4px;
-  font-size: 14px;
-  color: var(--muted);
-}
-.pf .usg-quotas + * {
-  margin-top: 0;
-}
-.pfs .usg-quotas {
-  margin-bottom: 34px;
 }
 
 /* Téléphone : la barre passe sous le nom, les chiffres en deux lignes */
@@ -426,29 +393,281 @@
   margin-top: 6px;
 }
 
-/* Dans le détail : ses modèles, ou ses projets, avec leur part */
-.usg-mix {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 16px;
-  margin-bottom: 16px;
-  font-size: 13px;
-}
-.usg-mix .usg-lb {
-  flex-basis: 100%;
-}
-.usg-mix > span:not(.usg-lb) {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  color: var(--fg);
-}
-.usg-mix em {
-  font-style: normal;
-  color: var(--faint);
-  font-variant-numeric: tabular-nums;
-}
 .pf .ins > .usg-row.two {
   grid-template-columns: minmax(0, 2.2fr) minmax(0, 0.8fr) auto 44px 62px 14px;
+}
+
+/* Sous les chiffres : la part de chaque modèle, une barre et sa légende (touche = son détail) */
+.usg-mx {
+  padding: 14px 18px 16px;
+  box-shadow: inset 0 0.5px 0 var(--cring);
+}
+.usg-mxb {
+  display: flex;
+  gap: 2px;
+  height: 6px;
+  border-radius: 3px;
+  overflow: hidden;
+}
+.usg-mxb i {
+  display: block;
+  height: 100%;
+}
+.usg-mxl {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin-top: 10px;
+}
+.usg-mxk {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.usg-mxk i {
+  width: 7px;
+  height: 7px;
+  border-radius: 2px;
+}
+.usg-mxk b {
+  font-weight: 500;
+  color: var(--fg);
+  font-variant-numeric: tabular-nums;
+}
+@media (hover: hover) {
+  .usg-mxk:hover {
+    color: var(--fg);
+  }
+}
+
+/* Dans le détail : ses modèles, ou ses projets, chacun avec sa barre et sa part */
+.usg-lb.usg-spl {
+  margin-top: 16px;
+}
+.usg-split {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.usg-sr {
+  display: grid;
+  grid-template-columns: minmax(0, 180px) minmax(0, 1fr) 64px 40px;
+  align-items: center;
+  gap: 12px;
+  height: 28px;
+  font-size: 13px;
+}
+.usg-sn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.usg-sn i {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 2px;
+  background: var(--c);
+}
+.usg-sb {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--hover);
+}
+.usg-sb i {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--c);
+}
+.usg-sr b {
+  font-weight: 500;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.usg-sr > span:last-child {
+  color: var(--muted);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.scr:not(.roomy) .usg-sr {
+  grid-template-columns: minmax(0, 1fr) 56px 36px;
+}
+.scr:not(.roomy) .usg-sb {
+  display: none;
+}
+
+/* Abonnements : « Actualiser », petit bouton blanc au filet fin */
+.usg-rf {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 8px;
+  background: var(--group);
+  box-shadow: 0 0 0 0.5px var(--cring-f);
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--fg);
+  white-space: nowrap;
+  transition: background-color 160ms var(--out);
+}
+.usg-rf svg {
+  width: 14px;
+  height: 14px;
+  color: var(--muted);
+}
+.usg-rf:disabled {
+  color: var(--muted);
+}
+@media (hover: hover) {
+  .usg-rf:not(:disabled):hover {
+    background: var(--hover);
+  }
+}
+
+/* Une carte par agent : la fenêtre la plus serrée en tête, barres fines, ce mois en pied */
+.usg-subs {
+  display: grid;
+  align-items: start;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.scr.wide .usg-subs {
+  grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+}
+.pf .ins.usg-sub {
+  margin: 0;
+  padding: 14px 16px 12px;
+}
+.pf .ins.usg-sub > * + * {
+  box-shadow: none;
+}
+.usg-sub.ld {
+  opacity: 0.55;
+  transition: opacity 200ms;
+}
+.usg-subh {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin-bottom: 6px;
+}
+.usg-subn {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.usg-subn b {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--fg);
+}
+.usg-subn small {
+  font-size: 13px;
+  color: var(--muted);
+}
+.usg-subm {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--fg2);
+  font-variant-numeric: tabular-nums;
+}
+.usg-subm.warn {
+  color: var(--warn);
+}
+.usg-subm.full {
+  color: var(--err-tx);
+}
+.usg-q {
+  padding: 9px 0 2px;
+}
+.usg-qh {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 14px;
+  color: var(--fg2);
+}
+.usg-ql {
+  flex: 1;
+  min-width: 0;
+}
+.usg-ql em {
+  margin-left: 6px;
+  font-style: normal;
+  color: var(--muted);
+}
+.usg-qh b {
+  font-weight: 500;
+  color: var(--fg2);
+  font-variant-numeric: tabular-nums;
+}
+.usg-q.warn .usg-qh b {
+  color: var(--warn);
+}
+.usg-q.full .usg-qh b {
+  color: var(--err-tx);
+}
+.usg-qb {
+  display: block;
+  height: 4px;
+  margin: 7px 0 5px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--fg) 9%, transparent);
+  overflow: hidden;
+}
+.usg-qb i {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--fg) 55%, transparent);
+  transition: width 500ms cubic-bezier(0.2, 0.9, 0.3, 1);
+}
+.usg-q.warn .usg-qb i {
+  /* L'ambre des anneaux d'usage (Ring.tsx) */
+  background: #d4901c;
+}
+.usg-q.full .usg-qb i {
+  background: var(--err);
+}
+.usg-q small,
+.usg-subnote {
+  display: block;
+  font-size: 12px;
+  color: var(--muted);
+}
+.usg-subnote {
+  margin-top: 8px;
+}
+.pf .ins.usg-sub > .usg-subu {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  margin-top: 12px;
+  padding-top: 10px;
+  box-shadow: inset 0 0.5px 0 var(--cring);
+  font-size: 13px;
+  color: var(--muted);
+}
+.usg-subu b {
+  font-weight: 500;
+  color: var(--fg2);
+  font-variant-numeric: tabular-nums;
+}
+.usg-subum {
+  flex-basis: 100%;
 }

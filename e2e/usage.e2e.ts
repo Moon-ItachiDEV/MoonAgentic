@@ -94,12 +94,15 @@ describe("Réglages › Utilisation", () => {
     const where = page.getByRole("region", { name: "Où c'est parti" });
     const project = where.getByRole("button", { name: /Atelier/ });
     await expect.poll(() => project.textContent()).toContain("100 %");
-    // Each model, with its agent, its turns and what a turn takes.
-    const models = page.getByRole("region", { name: "Modèles utilisés" });
-    await expect.poll(() => models.locator(".usg-row").count()).toBe(1);
-    expect(await models.locator(".usg-row").textContent()).toMatch(
-      /Démo précis.*Agent de démo · 2 tours · 24 k par tour/,
+    // The month's share of each model, under the figures.
+    expect(await hero.locator(".usg-mxk").allTextContents()).toEqual(["Démo précis100 %"]);
+    // Each model, with its agent and its turns.
+    await where.getByRole("radio", { name: "Modèles" }).click();
+    await expect.poll(() => where.locator(".usg-row").count()).toBe(1);
+    expect(await where.locator(".usg-row").textContent()).toMatch(
+      /Démo précis.*Agent de démo · 2 tours.*48 k.*100 %/,
     );
+    await where.getByRole("radio", { name: "Projets" }).click();
     const most = page.getByRole("region", { name: "Ce qui a le plus consommé" });
     await expect
       .poll(() => most.locator(".usg-th").first().textContent())
@@ -127,10 +130,18 @@ describe("Réglages › Utilisation", () => {
     // A project's detail: its days, and only its threads.
     await project.click();
     await most.locator(".usg-bars").waitFor();
-    expect(await most.locator(".usg-mix").textContent()).toBe("ModèlesDémo précis100 %");
+    expect(await most.locator(".usg-sr").allTextContents()).toEqual(["Démo précis48 k100 %"]);
+    expect(await most.locator(".usg-spl").textContent()).toBe("Modèles utilisés");
+    if (shots) await most.screenshot({ path: path.join(shots, "utilisation-projet.png") });
     expect(await most.locator("h2").textContent()).toBe("Atelier");
     await page.getByRole("button", { name: "Tout voir" }).click();
     await expect.poll(() => most.locator("h2").textContent()).toBe("Ce qui a le plus consommé");
+
+    // A model picked from the bar at the top opens its detail, with its projects.
+    await hero.locator(".usg-mxk").click();
+    await expect.poll(() => most.locator("h2").textContent()).toBe("Démo précis");
+    expect(await most.locator(".usg-sr").allTextContents()).toEqual(["Atelier48 k100 %"]);
+    await page.getByRole("button", { name: "Tout voir" }).click();
 
     // The thread's line opens it.
     await most.locator("a.usg-th").first().click();
