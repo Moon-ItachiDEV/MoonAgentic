@@ -13,7 +13,21 @@ import {
   sign,
   type KeyObject,
 } from "node:crypto";
-import { type Bot, type Notice, noticesFor, type Thread } from "@moonagentic/protocol";
+import {
+  type Bot,
+  digestNotice,
+  finishedTag,
+  localTime,
+  type Notice,
+  noticesFor,
+  type NotificationSettings,
+  onComputer,
+  onPhone,
+  quietNow,
+  readNotificationSettings,
+  settledTags,
+  type Thread,
+} from "@moonagentic/protocol";
 import type { PushSubscriptionRow } from "./store.ts";
 
 /** Where push subscriptions and the server's own keys are kept. */
@@ -26,6 +40,14 @@ export interface PushStorage {
 }
 
 const VAPID_SETTING = "push.vapid";
+/** Where each kind of notice goes, the quiet hours and the summary of the day. */
+export const NOTIFICATIONS_SETTING = "notifications";
+/** The day the last summary was sent, in the user's time zone: one a day. */
+const DIGEST_DAY_SETTING = "notifications.digestDay";
+/** How often the quiet hours' end and the summary's time are looked for. */
+const TICK_MS = 60_000;
+/** A summary missed at its time (the computer asleep) still goes within this, not later. */
+const DIGEST_LATE_MINUTES = 60;
 /** Browsers that may be reached at once: more is a sign something is wrong. */
 export const MAX_SUBSCRIPTIONS = 50;
 /** How long a push service keeps a message for a phone that is off. */
@@ -190,6 +212,34 @@ export type PushSend = (url: string, init: RequestInit) => Promise<{ status: num
  * while it is open. Each browser decides on arrival whether to show it: not while the app is
  * in front of the user there.
  */
+/** Whether `time` is `at` or up to `late` minutes past it, the same day: « 08:00 » to « 08:59 ». */
+export function dueSince(time: string, at: string, late: number): boolean {
+  const minutes = (t: string) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
+  const past = minutes(time) - minutes(at);
+  return past >= 0 && past < late;
+}
+
+/** Also catches a scheduled wall-clock hour skipped by a DST spring-forward jump. */
+function digestDue(
+  now: number,
+  timeZone: string,
+  at: string,
+  late: number,
+): {
+  day: string;
+  due: boolean;
+} {
+  const current = localTime(now, timeZone);
+  if (dueSince(current.time, at, late)) return { day: current.day, due: true };
+  const earlier = localTime(now - late * 60_000, timeZone);
+  const minutes = (t: string) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
+  const crossed =
+    earlier.day === current.day &&
+    minutes(earlier.time) < minutes(at) &&
+    minutes(current.time) >= minutes(at);
+  return { day: current.day, due: crossed };
+}
+
 /** What a device would mute to silence every bot: none does, each bot has its own switch. */
 const BOTS_MUTE_KEY = "bots";
 
@@ -198,10 +248,19 @@ export class Push {
   private readonly send: PushSend;
   private readonly onError: (error: unknown) => void;
   private readonly quiet: (projectId: string) => boolean;
+  private readonly archived: (projectId: string) => boolean;
+  private readonly cancelled: (threadId: string) => boolean;
   private readonly bots: () => readonly Bot[];
+  private readonly now: () => number;
   private keys: VapidKeys | undefined;
   /** Each thread as last seen, to tell what changed. */
   private readonly seen = new Map<string, Thread>();
+  /**
+   * The notices the quiet hours hold for paired devices, by tag: a newer one about the same
+   * thing replaces the older, and one that no longer holds is dropped. Sent once quiet hours end.
+   */
+  private readonly held = new Map<string, { notice: Notice; projectId: string; mutedAs: string }>();
+  private readonly timer: NodeJS.Timeout | undefined;
 
   constructor(
     storage: PushStorage,
@@ -210,8 +269,15 @@ export class Push {
       onError?: (error: unknown) => void;
       /** A project nothing is said of for now: one locked with /lock. */
       quiet?: (projectId: string) => boolean;
+      /** A project archived by the user: excluded from the daily digest. */
+      archived?: (projectId: string) => boolean;
+      /** Whether a thread's current turn was cancelled: suppresses « Fil terminé ». */
+      cancelled?: (threadId: string) => boolean;
       /** The user's bots: their conversations notify as each bot's switch says. */
       bots?: () => readonly Bot[];
+      now?: () => number;
+      /** How often to look at the clock (`tick`); 0 for none, as tests call it themselves. */
+      tickMs?: number;
     } = {},
   ) {
     this.storage = storage;
@@ -230,7 +296,110 @@ export class Push {
       });
     this.onError = options.onError ?? (() => undefined);
     this.quiet = options.quiet ?? (() => false);
+    this.archived = options.archived ?? (() => false);
+    this.cancelled = options.cancelled ?? (() => false);
     this.bots = options.bots ?? (() => []);
+    this.now = options.now ?? Date.now;
+    const tickMs = options.tickMs ?? TICK_MS;
+    if (tickMs > 0) {
+      this.timer = setInterval(() => {
+        try {
+          this.tick();
+        } catch (error) {
+          console.error("Notifications :", error instanceof Error ? error.message : error);
+        }
+      }, tickMs);
+      this.timer.unref();
+    }
+  }
+
+  stop(): void {
+    clearInterval(this.timer);
+  }
+
+  /** Where each kind of notice goes, the quiet hours and the summary of the day, as kept. */
+  settings(): NotificationSettings {
+    return readNotificationSettings(
+      this.storage.getSetting<unknown>(NOTIFICATIONS_SETTING, undefined),
+    );
+  }
+
+  setSettings(settings: NotificationSettings): void {
+    this.storage.setSetting(NOTIFICATIONS_SETTING, settings);
+    // Nothing held any longer once the night is no longer quiet (do not trigger the daily
+    // digest synchronously here, or enabling it between 08:00 and 08:59 fires before the user
+    // picks another hour).
+    this.flushHeld(settings, this.now());
+  }
+
+  /** The notices the quiet hours hold now, oldest first. */
+  heldNotices(): Notice[] {
+    return [...this.held.values()].map((h) => h.notice);
+  }
+
+  /** Revalidates and delivers held phone notices once quiet hours are over. */
+  private flushHeld(settings: NotificationSettings, now: number): void {
+    if (!this.held.size || quietNow(settings, now)) return;
+    const held = [...this.held.values()];
+    this.held.clear();
+    for (const h of held) {
+      let projectId = h.projectId;
+      let mutedAs = h.mutedAs;
+      if (h.notice.threadId) {
+        const current = this.seen.get(h.notice.threadId);
+        if (!current || current.archived) continue;
+        if (h.notice.kind === "waiting" && current.status !== "waiting") continue;
+        if (h.notice.kind === "failed" && current.status !== "error") continue;
+        if (h.notice.kind === "finished" && current.status !== "idle") continue;
+        if (current.bot && !this.bots().find((b) => b.id === current.bot)?.notify) continue;
+        projectId = current.projectId;
+        mutedAs = current.bot ? BOTS_MUTE_KEY : current.projectId;
+      }
+      if (projectId && this.quiet(projectId)) continue;
+      if (h.notice.kind !== "digest" && !onPhone(settings, h.notice.kind)) continue;
+      this.deliver(h.notice, mutedAs, (s) => !!s.deviceId).catch((error: unknown) =>
+        console.error("Notifications :", error instanceof Error ? error.message : error),
+      );
+    }
+  }
+
+  /**
+   * Looks at the clock: once the quiet hours end, sends what they held and still holds; at the
+   * summary's time, sends it to paired devices, once a day.
+   */
+  tick(): void {
+    const settings = this.settings();
+    const now = this.now();
+    this.flushHeld(settings, now);
+    if (!settings.digest.on || quietNow(settings, now)) return;
+    const { day, due } = digestDue(now, settings.timeZone, settings.digest.at, DIGEST_LATE_MINUTES);
+    if (!due) return;
+    if (this.storage.getSetting<string>(DIGEST_DAY_SETTING, "") === day) return;
+    const phones = this.storage.listPushSubscriptions().filter((s) => !!s.deviceId);
+    if (!phones.length) return;
+    const threads = [...this.seen.values()];
+    const perPhone = phones
+      .map((sub) => ({
+        sub,
+        notice: digestNotice(
+          threads,
+          (projectId) =>
+            this.quiet(projectId) || this.archived(projectId) || sub.muted.includes(projectId),
+        ),
+      }))
+      .filter((entry): entry is { sub: PushSubscriptionRow; notice: Notice } => !!entry.notice);
+    if (!perPhone.length) return;
+    try {
+      this.storage.setSetting(DIGEST_DAY_SETTING, day);
+    } catch (error) {
+      console.error("Notifications :", error instanceof Error ? error.message : error);
+      return;
+    }
+    for (const { sub, notice } of perPhone) {
+      this.deliver(notice, "", (s) => s.endpoint === sub.endpoint).catch((error: unknown) =>
+        console.error("Notifications :", error instanceof Error ? error.message : error),
+      );
+    }
   }
 
   publicKey(): string {
@@ -292,15 +461,32 @@ export class Push {
     const was = this.seen.get(thread.id);
     this.seen.set(thread.id, thread);
     if (!was) return;
+    // Answered, read or set right meanwhile: what the night held about it has nothing to say.
+    for (const tag of settledTags([was], [thread])) this.held.delete(tag);
+    // Even if `unread` was never set (background tab, coordinator, tool-only turn), restarting or
+    // archiving the thread invalidates any held « Fil terminé » notice.
+    if (thread.archived || thread.status !== "idle") this.held.delete(finishedTag(thread.id));
     const bots = thread.bot ? this.bots() : [];
     for (const notice of noticesFor([was], [thread], bots)) {
+      if (notice.kind === "finished" && this.cancelled(thread.id)) continue;
       // A bot's switch is what silences it: the project its conversation is kept in is not.
       this.tell(notice, thread.projectId, thread.bot ? BOTS_MUTE_KEY : thread.projectId);
     }
   }
 
   threadRemoved(threadId: string): void {
+    const was = this.seen.get(threadId);
     this.seen.delete(threadId);
+    if (was) for (const tag of settledTags([was], [])) this.held.delete(tag);
+    // Drop any held notices for a deleted thread (even if `unread` was false when held).
+    for (const [tag, entry] of this.held) {
+      if (entry.notice.threadId === threadId) this.held.delete(tag);
+    }
+  }
+
+  /** A notice of no thread (a new version ready): sent as the user chose for its kind. */
+  tellApp(notice: Notice): void {
+    this.tell(notice, "");
   }
 
   /** Remembers how things are, so only what changes from now on is sent. */
@@ -308,17 +494,40 @@ export class Push {
     for (const thread of threads) this.seen.set(thread.id, thread);
   }
 
-  /** Sent from wherever things change: a notice that fails is said, and nothing else. */
+  /**
+   * Sent from wherever things change, as the user chose for its kind: computer browsers
+   * (`!deviceId`) follow `onComputer`, paired devices (`!!deviceId`) follow `onPhone` and the
+   * quiet hours of the night.
+   */
   private tell(notice: Notice, projectId: string, mutedAs = projectId): void {
-    if (this.quiet(projectId)) return;
-    this.deliver(notice, mutedAs).catch((error: unknown) =>
-      console.error("Notifications :", error instanceof Error ? error.message : error),
-    );
+    if (projectId && this.quiet(projectId)) return;
+    const settings = this.settings();
+    if (notice.kind !== "digest" && onComputer(settings, notice.kind)) {
+      this.deliver(notice, mutedAs, (s) => !s.deviceId).catch((error: unknown) =>
+        console.error("Notifications :", error instanceof Error ? error.message : error),
+      );
+    }
+    if (notice.kind === "digest" || onPhone(settings, notice.kind)) {
+      if (notice.kind !== "digest" && quietNow(settings, this.now())) {
+        this.held.delete(notice.tag);
+        this.held.set(notice.tag, { notice, projectId, mutedAs });
+        return;
+      }
+      this.deliver(notice, mutedAs, (s) => !!s.deviceId).catch((error: unknown) =>
+        console.error("Notifications :", error instanceof Error ? error.message : error),
+      );
+    }
   }
 
   /** Sends one notice to every browser that asked, but those quiet about its project. */
-  async deliver(notice: Notice, projectId: string): Promise<void> {
-    const subs = this.storage.listPushSubscriptions().filter((s) => !s.muted.includes(projectId));
+  async deliver(
+    notice: Notice,
+    projectId: string,
+    match: (sub: PushSubscriptionRow) => boolean = () => true,
+  ): Promise<void> {
+    const subs = this.storage
+      .listPushSubscriptions()
+      .filter((s) => match(s) && !s.muted.includes(projectId));
     if (!subs.length) return;
     this.keys ??= vapidKeys(this.storage);
     const message: PushMessage = {

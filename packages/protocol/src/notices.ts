@@ -1,6 +1,7 @@
 // What is worth a notification when threads change: pure, so the page and the server (for
 // Web Push) say the same. Easy to test.
 import { type Bot, type BotColor, prReady, type Thread, type ThreadPullRequest } from "./index.ts";
+import type { NoticeKind } from "./notification-settings.ts";
 
 export interface Notice {
   /** One per thread and kind: a newer one replaces the one still on screen. */
@@ -8,6 +9,11 @@ export interface Notice {
   threadId: string;
   title: string;
   body: string;
+  /**
+   * What it is about: the user chooses where each kind goes (`NotificationSettings`). The
+   * summary of the day goes to the phone alone.
+   */
+  kind: NoticeKind | "digest";
 }
 
 /**
@@ -23,7 +29,7 @@ export const prReadyTag = (threadId: string) => `${threadId}:pr`;
 /**
  * The notices owed for what changed between two lists of threads: a thread that now waits
  * for the user's answer, a pull request whose checks all passed and that only waits for its
- * merge. Only a change counts, so
+ * merge, a turn that ended on an error, or one that ended well. Only a change counts, so
  * a thread seen for the first time says nothing, whatever its state.
  */
 export function noticesFor(
@@ -53,6 +59,27 @@ export function noticesFor(
         threadId: thread.id,
         title: "Attend ta réponse",
         body: thread.title,
+        kind: "waiting",
+      });
+    }
+    if (thread.status === "error" && was.status !== "error" && !thread.parentId) {
+      notices.push({
+        tag: failedTag(thread.id),
+        threadId: thread.id,
+        title: "Fil en échec",
+        body: thread.error ? `${thread.title} · ${thread.error}` : thread.title,
+        kind: "failed",
+      });
+    }
+    // A turn that ended well: from at work to idle, not one stopped while it waited. A review's
+    // reviewers say nothing: the review's own thread does.
+    if (thread.status === "idle" && was.status === "running" && !thread.parentId) {
+      notices.push({
+        tag: finishedTag(thread.id),
+        threadId: thread.id,
+        title: "Fil terminé",
+        body: thread.title,
+        kind: "finished",
       });
     }
     const pr = thread.pr;
@@ -63,6 +90,7 @@ export function noticesFor(
         threadId: thread.id,
         title: `PR #${pr.number} prête à fusionner`,
         body: thread.title,
+        kind: "prReady",
       });
     }
   }
@@ -74,6 +102,12 @@ export const waitingTag = (threadId: string) => `${threadId}:waiting`;
 
 /** The tag of the notice that says a bot finished. */
 export const botDoneTag = (threadId: string) => `${threadId}:done`;
+
+/** The tag of the notice that says a thread's turn ended on an error. */
+export const failedTag = (threadId: string) => `${threadId}:failed`;
+
+/** The tag of the notice that says a thread's turn ended well. */
+export const finishedTag = (threadId: string) => `${threadId}:finished`;
 
 /**
  * The notices that no longer hold: a thread that was waiting has been answered, archived or
@@ -92,6 +126,15 @@ export function settledTags(before: Thread[], after: Thread[]): string[] {
       ...(greenToMerge(was.pr) && (gone || !greenToMerge(thread.pr)) ? [prReadyTag(was.id)] : []),
       // A bot's words read in the app: the notice that it finished has been seen.
       ...(was.bot && was.unread && (gone || !thread.unread) ? [botDoneTag(was.id)] : []),
+      // At work again, or set right: the failure is behind.
+      ...(was.status === "error" && (gone || thread.status !== "error") ? [failedTag(was.id)] : []),
+      // Its answer read, at work again, or gone: the end of that turn has been seen.
+      ...(!was.bot &&
+      was.status === "idle" &&
+      was.unread &&
+      (gone || !thread.unread || thread.status !== "idle")
+        ? [finishedTag(was.id)]
+        : []),
     ];
   });
 }
@@ -172,6 +215,7 @@ export function botNotices(was: Thread, thread: Thread, bot: Bot | undefined): N
         threadId: thread.id,
         title: botTitle(bot),
         body: "Attend ta réponse",
+        kind: "bots",
       },
     ];
   }
@@ -182,8 +226,38 @@ export function botNotices(was: Thread, thread: Thread, bot: Bot | undefined): N
         threadId: thread.id,
         title: botTitle(bot),
         body: thread.summary,
+        kind: "bots",
       },
     ];
   }
   return [];
+}
+
+/**
+ * The summary of the day: what waits for the user now, among the threads they see (no archived
+ * one, no bot's, none of a project kept `hidden`). Nothing when nothing waits.
+ */
+export function digestNotice(
+  threads: readonly Thread[],
+  hidden: (projectId: string) => boolean = () => false,
+): Notice | undefined {
+  const seen = threads.filter((t) => !t.archived && !t.bot && !t.parentId && !hidden(t.projectId));
+  const waiting = seen.filter((t) => t.status === "waiting").length;
+  const ready = seen.filter((t) => greenToMerge(t.pr)).length;
+  const failed = seen.filter((t) => t.status === "error").length;
+  const unread = seen.filter((t) => t.unread).length;
+  const parts = [
+    waiting && `${waiting} ${waiting > 1 ? "fils t'attendent" : "fil t'attend"}`,
+    ready && `${ready} PR ${ready > 1 ? "prêtes" : "prête"} à fusionner`,
+    failed && `${failed} en échec`,
+    unread && `${unread} non ${unread > 1 ? "lus" : "lu"}`,
+  ].filter((p): p is string => !!p);
+  if (!parts.length) return undefined;
+  return {
+    tag: "digest",
+    threadId: "",
+    title: "Résumé du jour",
+    body: parts.join(" · "),
+    kind: "digest",
+  };
 }
