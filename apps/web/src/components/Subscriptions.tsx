@@ -250,7 +250,7 @@ export function SubscriptionCards(props: {
           <h2>Abonnements</h2>
         </div>
         {canRefresh && (
-          <button className="usg-rf press" disabled={asking} onClick={reread}>
+          <button className="pfb press" disabled={asking} onClick={reread}>
             <I n="refresh" s={15} />
             {asking ? "Lecture…" : "Actualiser"}
           </button>

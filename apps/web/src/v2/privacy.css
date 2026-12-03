@@ -1,0 +1,128 @@
+/*
+ * Réglages › Confidentialité (components/Privacy.tsx), au style « Préférences » : petits
+ * boutons blancs au filet fin, appareils avec leur icône dans un carré discret, pastilles
+ * d'état des adresses (vert chiffré, ambre non chiffré, rouge public).
+ */
+.pfb {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 8px;
+  background: var(--group);
+  box-shadow: 0 0 0 0.5px var(--cring-f);
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--fg);
+  white-space: nowrap;
+  flex: none;
+  transition: background-color 160ms var(--out);
+}
+/* Au doigt, chaque bouton se touche sur 44 px sans paraître plus gros */
+.pfb::after {
+  content: "";
+  position: absolute;
+  top: -7px;
+  bottom: -7px;
+  left: 0;
+  right: 0;
+}
+.pfb svg {
+  width: 14px;
+  height: 14px;
+  color: var(--muted);
+}
+.pfb:disabled {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.pfb.red {
+  color: var(--err-tx);
+  box-shadow: 0 0 0 0.5px color-mix(in srgb, var(--err) 45%, transparent);
+}
+@media (hover: hover) {
+  .pfb:not(:disabled):hover {
+    background: var(--hover);
+  }
+  .pfb.red:not(:disabled):hover {
+    background: var(--errbg);
+  }
+}
+.pfb:not(:disabled):active {
+  background: var(--press);
+}
+
+/* Un appareil : son icône, son nom avec « Cet appareil », puis quand il a été vu */
+.pf .pvd {
+  gap: 12px;
+}
+.pvi {
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  display: grid;
+  place-items: center;
+  flex: none;
+  color: var(--muted);
+  box-shadow: inset 0 0 0 0.5px var(--cring-f);
+}
+img.pvi {
+  object-fit: cover;
+  box-shadow: none;
+}
+.pvn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.pvn .okp {
+  height: 20px;
+  padding: 0 7px;
+  font-size: 12px;
+}
+.pvn .okp::before {
+  display: none;
+}
+
+/* L'état d'une adresse quand il n'est pas « chiffré » */
+.pvp {
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 13px;
+  font-weight: 500;
+}
+.pvp::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 3px;
+  background: currentColor;
+}
+.pvp.warn {
+  color: var(--warn);
+  background: var(--warnbg);
+}
+.pvp.err {
+  color: var(--err-tx);
+  background: var(--errbg);
+}
+.pf .it.pfr .tx .mono {
+  font: 400 12px var(--mono);
+  word-break: break-all;
+}
+
+/* Les pastilles d'état, à la taille des contrôles */
+.pf .pfc .okp,
+.pf .pvp {
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 11px;
+  font-size: 12px;
+}

@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { type Browser, chromium, type Page } from "playwright";
-import { addProject, pickAgent } from "./ui.ts";
+import { addProject, openNotificationSettings, pickAgent } from "./ui.ts";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
@@ -138,7 +138,7 @@ describe("browser notifications", () => {
     await pickDemoAgent(page);
 
     // Off until asked for; the browser's refusal is said, and leaves them off.
-    await page.getByRole("button", { name: "Réglages" }).first().click();
+    await openNotificationSettings(page);
     const toggle = page.getByRole("switch", { name: "Notifications" });
     await toggle.waitFor();
     expect(await toggle.getAttribute("aria-checked")).toBe("false");
@@ -162,7 +162,7 @@ describe("browser notifications", () => {
     await composer.fill("Corrige la réponse");
     await composer.press("Enter");
     await page.waitForURL(/\/t\//);
-    await page.getByRole("button", { name: "Réglages" }).first().click();
+    await openNotificationSettings(page);
     await toggle.waitFor();
     await page.goBack();
     const allow = page.getByRole("button", { name: "Autoriser cette fois" });
@@ -203,7 +203,7 @@ describe("browser notifications", () => {
     await other.close();
 
     // Turned off, nothing more is shown; the choice is kept on this device.
-    await page.getByRole("button", { name: "Réglages" }).first().click();
+    await openNotificationSettings(page);
     await toggle.click();
     await expect.poll(() => toggle.getAttribute("aria-checked")).toBe("false");
     await page.reload();

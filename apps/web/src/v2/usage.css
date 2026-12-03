@@ -508,37 +508,6 @@
   display: none;
 }
 
-/* Abonnements : « Actualiser », petit bouton blanc au filet fin */
-.usg-rf {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  gap: 5px;
-  height: 30px;
-  padding: 0 10px;
-  border-radius: 8px;
-  background: var(--group);
-  box-shadow: 0 0 0 0.5px var(--cring-f);
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--fg);
-  white-space: nowrap;
-  transition: background-color 160ms var(--out);
-}
-.usg-rf svg {
-  width: 14px;
-  height: 14px;
-  color: var(--muted);
-}
-.usg-rf:disabled {
-  color: var(--muted);
-}
-@media (hover: hover) {
-  .usg-rf:not(:disabled):hover {
-    background: var(--hover);
-  }
-}
-
 /* Une carte par agent : la fenêtre la plus serrée en tête, barres fines, ce mois en pied */
 .usg-subs {
   display: grid;

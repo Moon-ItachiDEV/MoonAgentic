@@ -2,9 +2,11 @@ import { useSyncExternalStore } from "react";
 
 export type SettingsSection =
   | "general"
+  | "notifications"
   | "appearance"
   | "agents"
   | "mascots"
+  | "privacy"
   | "preferences"
   | "subscriptions"
   | "mcp"
@@ -13,9 +15,11 @@ export type SettingsSection =
   | "hermes";
 export const SETTINGS_SECTIONS: SettingsSection[] = [
   "general",
+  "notifications",
   "appearance",
   "agents",
   "mascots",
+  "privacy",
   "preferences",
   "subscriptions",
   "mcp",
