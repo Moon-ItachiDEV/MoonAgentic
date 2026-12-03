@@ -399,6 +399,27 @@ export function App() {
   useEffect(() => {
     if (lockedIds) setLogAsked(null);
   }, [lockedIds]);
+  /** Threads currently being resolved (`true`) or reopened (`false`), until server confirms or refuses. */
+  const [archiving, setArchiving] = useState<Record<string, boolean>>({});
+  const lastNotice = useRef<string | null>(state.notice);
+  useEffect(() => {
+    const noticeChanged = state.notice !== lastNotice.current;
+    lastNotice.current = state.notice;
+    setArchiving((cur) => {
+      const entries = Object.entries(cur);
+      if (!entries.length) return cur;
+      if (state.status === "unauthorized" || (noticeChanged && state.notice)) return {};
+      const byId = new Map(state.threads.map((t) => [t.id, t]));
+      let changed = false;
+      const next: Record<string, boolean> = {};
+      for (const [id, target] of entries) {
+        const t = byId.get(id);
+        if (!t || Boolean(t.archived) === target) changed = true;
+        else next[id] = target;
+      }
+      return changed ? next : cur;
+    });
+  }, [state.threads, state.notice, state.status]);
   // Every hook is above: an early return before one of them breaks the page when the state changes.
   // Before any early return, as every hook. Leaving the thread drops a rename left open there, unsaved.
   const routeThreadId = route.name === "thread" ? route.threadId : undefined;
@@ -564,27 +585,6 @@ export function App() {
         connection.notify(error instanceof Error ? error.message : String(error)),
       );
   };
-  /** Threads currently being resolved (`true`) or reopened (`false`), until server confirms or refuses. */
-  const [archiving, setArchiving] = useState<Record<string, boolean>>({});
-  const lastNotice = useRef<string | null>(state.notice);
-  useEffect(() => {
-    const noticeChanged = state.notice !== lastNotice.current;
-    lastNotice.current = state.notice;
-    setArchiving((cur) => {
-      const entries = Object.entries(cur);
-      if (!entries.length) return cur;
-      if (state.status === "unauthorized" || (noticeChanged && state.notice)) return {};
-      const byId = new Map(state.threads.map((t) => [t.id, t]));
-      let changed = false;
-      const next: Record<string, boolean> = {};
-      for (const [id, target] of entries) {
-        const t = byId.get(id);
-        if (!t || Boolean(t.archived) === target) changed = true;
-        else next[id] = target;
-      }
-      return changed ? next : cur;
-    });
-  }, [state.threads, state.notice, state.status]);
   const setArchived = (id: string, archived: boolean) => {
     if (archiving[id] === archived) return;
     if (!connection.send({ type: "thread.setArchived", threadId: id, archived })) return;

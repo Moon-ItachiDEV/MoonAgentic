@@ -610,8 +610,13 @@ export async function worktreeRepo(worktree: string): Promise<string | undefined
 /** Prefix of temporary sibling folders renamed aside before background deletion. */
 export const REMOVING_PREFIX = ".removing-";
 
-/** Grace window to let small deletions settle or fast permission errors surface synchronously. */
-const DEFER_DELETE_GRACE_MS = 50;
+/**
+ * Grace window to let small deletions settle or permission errors surface synchronously before
+ * deferring a heavy `rm` (e.g. `node_modules`) to the background. On Windows `rename` itself
+ * rejects locked folders upfront; on POSIX `rename` succeeds even with read-only subdirectories,
+ * so we give `rm` a wider window to surface `EACCES` reliably even under heavy CI load.
+ */
+const DEFER_DELETE_GRACE_MS = process.platform === "win32" ? 50 : 300;
 
 export interface RemoveWorktreeOptions {
   /**
