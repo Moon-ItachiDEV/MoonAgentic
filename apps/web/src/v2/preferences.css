@@ -5,7 +5,7 @@
  * bouton). Toutes les sections des réglages sont dans une page `.pf` : leurs titres `.gl2`,
  * leurs cartes `.ins` et leurs contrôles prennent ce style, sans bleu.
  */
-.pf {
+:where(.setl) .pf {
   max-width: 760px;
   margin: 0 auto;
   padding-bottom: 12px;

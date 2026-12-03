@@ -9,12 +9,14 @@ import {
   ORIGIN_MARK,
   REPLY_MARK,
   ROLE_OF_KIND,
+  rolePick,
   routeFor,
   VERDICT_FENCE,
   threadGroup,
   utf8Bytes,
 } from "@moonagentic/protocol";
 import type {
+  AgentInfo,
   PullRequestInfo,
   CoordinatorSettings,
   Item,
@@ -1323,7 +1325,7 @@ export class Coordinators {
             agentFrom: asked
               ? "demandé par le coordinateur"
               : route
-                ? routeOrigin(routing, scope.projectId, kind)
+                ? routeOrigin(routing, scope.projectId, kind, this.host.catalog.list())
                 : "agent du coordinateur",
             askedModel,
             picked,
@@ -1398,6 +1400,7 @@ function routeOrigin(
   settings: Pick<CoordinatorSettings, "routes" | "projectRoutes" | "roles">,
   projectId: string | undefined,
   kind: string | undefined,
+  agents: readonly AgentInfo[] = [],
 ): string {
   const own = projectId ? settings.projectRoutes?.[projectId] : undefined;
   const k = kind as WorkKind | undefined;
@@ -1405,12 +1408,14 @@ function routeOrigin(
   if (own?.default) return "réglage du projet « Par défaut »";
   if (k) {
     const role = ROLE_OF_KIND[k];
-    const set = settings.roles?.[role]?.main;
-    if (set || (set === undefined && settings.routes[k]))
-      return `Réglages › Préférences, rôle « ${role} »`;
-    if (set === undefined) return `rôle « ${role} » par défaut`;
+    const pick = rolePick(settings, role, "main", agents);
+    if (pick.choice) {
+      return pick.byDefault
+        ? `rôle « ${role} » par défaut`
+        : `Réglages › Préférences, rôle « ${role} »`;
+    }
   }
-  return "Réglages › Coordinateur « Par défaut »";
+  return "Réglages › Préférences « Par défaut »";
 }
 
 /**

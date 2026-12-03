@@ -172,7 +172,6 @@ export function RemoteAccess({ hermes }: { hermes?: HermesStatus | null }) {
 
   const address = access?.addresses.find((a) => a.url === picked) ?? access?.addresses[0];
   const link = address && pairing ? pairLink(address, pairing.code) : null;
-  const about = address ? addressText(address) : null;
   const advice = access ? remoteAdvice(access) : null;
 
   const copy = (text: string) => void copyText(text).then((ok) => setCopied(ok ? "ok" : "failed"));
@@ -189,18 +188,39 @@ export function RemoteAccess({ hermes }: { hermes?: HermesStatus | null }) {
           </div>
         ) : address && where ? (
           access.addresses.length > 1 ? (
-            <ChoiceRow
-              title="Adresse"
-              text={where.text}
-              label="Adresse distante"
-              value={address.url}
-              shown={address.url.replace(/^https?:\/\//, "")}
-              choices={access.addresses.map((a) => ({
-                value: a.url,
-                label: `${addressText(a).label} · ${a.url.replace(/^https?:\/\//, "")}`,
-              }))}
-              onPick={setPicked}
-            />
+            <>
+              <ChoiceRow
+                title="Adresse"
+                text={where.text}
+                label="Adresse distante"
+                value={address.url}
+                shown={address.url.replace(/^https?:\/\//, "")}
+                choices={access.addresses.map((a) => ({
+                  value: a.url,
+                  label: `${addressText(a).label} · ${a.url.replace(/^https?:\/\//, "")}`,
+                }))}
+                onPick={setPicked}
+              />
+              <div className="it ro">
+                <span className="tx">
+                  <small className={where.warn ? "erx" : undefined}>
+                    {address.url.replace(/^https?:\/\//, "")}
+                  </small>
+                </span>
+                <button
+                  className="mini press pfadd"
+                  aria-label="Copier l'adresse"
+                  onClick={() => copy(address.url)}
+                >
+                  <I n="copies" s={14} />
+                  {copied === "ok" && !pairing
+                    ? "Copiée"
+                    : copied === "failed" && !pairing
+                      ? "Impossible"
+                      : "Copier"}
+                </button>
+              </div>
+            </>
           ) : (
             <div className="it ro">
               <span className="tx">

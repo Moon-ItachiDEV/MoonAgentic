@@ -93,7 +93,7 @@ function RoleSelect(props: {
         ? nameOf(agents, pick.choice)
         : slot === "backup"
           ? "Aucun"
-          : "Agent du coordinateur";
+          : mainNone(role);
   return (
     <ChoiceRow
       title={title}
