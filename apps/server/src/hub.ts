@@ -1442,6 +1442,18 @@ export class Hub {
         const scopes = message.memory.scopes.filter((s) => s.id === MEMORY_GLOBAL || !locked(s.id));
         return { ...message, memory: { groups, review, scopes } };
       }
+      case "usage": {
+        const hidden = this.locks.lockedProjects();
+        if (!hidden.length) return message;
+        const rows = message.rows.filter((r) => !locked(r.projectId) && free(r.threadId));
+        const first = this.store.firstUsageAt(hidden);
+        return {
+          type: "usage",
+          requestId: message.requestId,
+          rows,
+          ...(first !== undefined ? { since: first } : {}),
+        };
+      }
       default:
         // Whatever names a thread: its timeline, its review, its files, its pull request.
         return "threadId" in message && typeof message.threadId === "string"
@@ -2960,6 +2972,23 @@ export class Hub {
           // Not even how much a locked project's threads were written in.
           days: this.store.activityDays(since, offsetMs, this.locks.lockedProjects()),
           firstAt: this.store.firstThreadAt(this.locks.lockedProjects()),
+        });
+        return;
+      }
+      case "usage": {
+        const offsetMs = message.tzOffset * 60_000;
+        const today = Math.floor((Date.now() - offsetMs) / 86_400_000);
+        // Pad by 1 day when bucketing with an IANA time zone so DST fall-back / midnight skew
+        // never drops turns on the first day of the previous month.
+        const since = (today - message.days + (message.timeZone ? 0 : 1)) * 86_400_000 + offsetMs;
+        const hidden = this.locks.lockedProjects();
+        const first = this.store.firstUsageAt(hidden);
+        client.send({
+          type: "usage",
+          requestId: message.requestId,
+          // Not even what a locked project's threads used.
+          rows: this.store.usageRows(since, offsetMs, hidden, message.timeZone),
+          ...(first !== undefined ? { since: first } : {}),
         });
         return;
       }
@@ -6528,6 +6557,7 @@ export class Hub {
         ...this.linksFor(session, text),
         ...this.attachments.blocks(thread.id, images, !!session.promptCapabilities.image),
       ]);
+      this.countUsage(thread.id, session);
       if (stopReason === "cancelled") this.cancelled.add(thread.id);
       const error =
         stopReason === "refusal"
@@ -6636,6 +6666,27 @@ export class Hub {
       () => undefined,
     );
     return started;
+  }
+
+  /**
+   * Keeps what the turn that just ended used, as its agent counted it, for Réglages ›
+   * Utilisation. A turn the agent counted nothing for leaves nothing.
+   */
+  private countUsage(threadId: string, session: AgentSession): void {
+    const used = session.lastUsage;
+    const thread = this.store.getThread(threadId);
+    if (!used || !thread) return;
+    // Lost with a database that refuses it: a count, not the user's work.
+    this.wrote(() =>
+      this.store.recordUsage({
+        at: Date.now(),
+        projectId: thread.projectId,
+        threadId,
+        agentId: thread.agentId,
+        model: thread.model ?? session.model?.current,
+        ...used,
+      }),
+    );
   }
 
   /**
