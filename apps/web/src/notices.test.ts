@@ -220,6 +220,13 @@ describe("the summary of the day", () => {
       kind: "digest",
     });
     expect(digestNotice([thread({ status: "idle" })])).toBeUndefined();
+    expect(digestNotice([thread({ parentId: "p", status: "error" })])).toBeUndefined();
+    expect(
+      noticesFor(
+        [thread({ id: "r1", parentId: "p", status: "running" })],
+        [thread({ id: "r1", parentId: "p", status: "error", error: "boom" })],
+      ),
+    ).toEqual([]);
   });
 });
 

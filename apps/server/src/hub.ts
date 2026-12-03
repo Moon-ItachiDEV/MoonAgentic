@@ -890,6 +890,9 @@ export class Hub {
       onError: (error) => console.error("Notifications push :", error),
       // A locked project's thread titles stay on this computer.
       quiet: (projectId) => this.locks.isLocked(projectId),
+      archived: (projectId) =>
+        this.store.getSetting<string[]>(ARCHIVED_PROJECTS, []).includes(projectId),
+      cancelled: (threadId) => this.cancelled.has(threadId),
     });
     this.push.know(store.listThreads());
     this.hermes = new Hermes(

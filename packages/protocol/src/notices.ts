@@ -62,7 +62,7 @@ export function noticesFor(
         kind: "waiting",
       });
     }
-    if (thread.status === "error" && was.status !== "error") {
+    if (thread.status === "error" && was.status !== "error" && !thread.parentId) {
       notices.push({
         tag: failedTag(thread.id),
         threadId: thread.id,
@@ -241,7 +241,7 @@ export function digestNotice(
   threads: readonly Thread[],
   hidden: (projectId: string) => boolean = () => false,
 ): Notice | undefined {
-  const seen = threads.filter((t) => !t.archived && !t.bot && !hidden(t.projectId));
+  const seen = threads.filter((t) => !t.archived && !t.bot && !t.parentId && !hidden(t.projectId));
   const waiting = seen.filter((t) => t.status === "waiting").length;
   const ready = seen.filter((t) => greenToMerge(t.pr)).length;
   const failed = seen.filter((t) => t.status === "error").length;

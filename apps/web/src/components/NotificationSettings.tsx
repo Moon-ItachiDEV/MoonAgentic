@@ -7,7 +7,7 @@ import {
   type NoticeKind,
   type NotificationSettings as Settings,
 } from "@moonagentic/protocol";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { connection } from "../connection.ts";
 import {
   disableNotifications,
@@ -64,15 +64,6 @@ function deviceZone(): string | undefined {
   }
 }
 
-/** Sends a change, in this device's time zone. */
-function save(settings: Settings, change: Partial<Settings>): void {
-  const timeZone = deviceZone();
-  connection.send({
-    type: "notifications.set",
-    settings: { ...settings, ...change, ...(timeZone ? { timeZone } : {}) },
-  });
-}
-
 /** A time of the day in a pastille menu. */
 function TimeSelect(props: { title: string; value: string; onPick: (time: string) => void }) {
   return (
@@ -88,17 +79,37 @@ function TimeSelect(props: { title: string; value: string; onPick: (time: string
 }
 
 export function NotificationSettings() {
-  const settings = useSyncExternalStore(
+  const serverSettings = useSyncExternalStore(
     connection.subscribe,
     () => connection.getState().notifications,
   );
+  // Keep latest locally sent settings until the server replies so rapid edits never overwrite each other.
+  const latest = useRef(serverSettings);
+  const [optimistic, setOptimistic] = useState<Settings | null>(null);
+  useEffect(() => {
+    latest.current = serverSettings;
+    setOptimistic(null);
+  }, [serverSettings]);
+  const settings = optimistic ?? serverSettings;
+  const save = (change: Partial<Settings>) => {
+    const timeZone = deviceZone();
+    const next: Settings = {
+      ...latest.current,
+      ...change,
+      ...(timeZone ? { timeZone } : {}),
+    };
+    latest.current = next;
+    setOptimistic(next);
+    connection.send({ type: "notifications.set", settings: next });
+  };
   const { channels, quiet, digest, timeZone } = settings;
   const setChannel = (kind: NoticeKind, channel: NoticeChannel) =>
-    save(settings, { channels: { ...channels, [kind]: channel } });
+    save({ channels: { ...latest.current.channels, [kind]: channel } });
   // The menu over the list says the channel they share, when they all share one.
   const shared = NOTICE_KINDS.every((k) => channels[k] === channels[NOTICE_KINDS[0]])
     ? channels[NOTICE_KINDS[0]]
     : undefined;
+  const quietSame = quiet.from === quiet.to;
   return (
     <div className="nfp">
       <PrefPage text="Ce qui mérite de te déranger, et où.">
@@ -116,7 +127,7 @@ export function NotificationSettings() {
               choices={CHANNELS.map((c) => ({ value: c, label: CHANNEL_LABEL[c] }))}
               pill={{ muted: true }}
               onPick={(c) =>
-                save(settings, {
+                save({
                   channels: Object.fromEntries(
                     NOTICE_KINDS.map((k) => [k, c as NoticeChannel]),
                   ) as Settings["channels"],
@@ -151,21 +162,25 @@ export function NotificationSettings() {
             <Toggle
               label="Rien sur le téléphone la nuit"
               on={quiet.on}
-              onChange={(on) => save(settings, { quiet: { ...quiet, on } })}
+              onChange={(on) => save({ quiet: { ...latest.current.quiet, on } })}
             />
           </PrefRow>
           {quiet.on && (
-            <PrefRow title="Horaires" text={`Fuseau ${timeZone}`}>
+            <PrefRow
+              className="wrap"
+              title="Horaires"
+              text={quietSame ? "Choisis deux heures différentes" : `Fuseau ${timeZone}`}
+            >
               <TimeSelect
                 title="Début des heures calmes"
                 value={quiet.from}
-                onPick={(from) => save(settings, { quiet: { ...quiet, from } })}
+                onPick={(from) => save({ quiet: { ...latest.current.quiet, from } })}
               />
               <span className="then">à</span>
               <TimeSelect
                 title="Fin des heures calmes"
                 value={quiet.to}
-                onPick={(to) => save(settings, { quiet: { ...quiet, to } })}
+                onPick={(to) => save({ quiet: { ...latest.current.quiet, to } })}
               />
             </PrefRow>
           )}
@@ -178,7 +193,7 @@ export function NotificationSettings() {
             <Toggle
               label="Résumé du jour sur le téléphone"
               on={digest.on}
-              onChange={(on) => save(settings, { digest: { ...digest, on } })}
+              onChange={(on) => save({ digest: { ...latest.current.digest, on } })}
             />
           </PrefRow>
           {digest.on && (
@@ -186,7 +201,7 @@ export function NotificationSettings() {
               <TimeSelect
                 title="Heure du résumé"
                 value={digest.at}
-                onPick={(at) => save(settings, { digest: { ...digest, at } })}
+                onPick={(at) => save({ digest: { ...latest.current.digest, at } })}
               />
             </PrefRow>
           )}
