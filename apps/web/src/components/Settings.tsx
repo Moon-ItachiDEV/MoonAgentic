@@ -33,7 +33,7 @@ import { PrefSection } from "../v2/Pref.tsx";
 import { RemoteAccess } from "./RemoteAccess.tsx";
 import { HermesSettings } from "./HermesSettings.tsx";
 import { ActivityPage } from "./ActivityPage.tsx";
-import { Subscriptions } from "./Subscriptions.tsx";
+import { Usage } from "./Usage.tsx";
 import { ChoiceRow } from "../v2/ChoiceRow.tsx";
 import { useHermesState } from "../hermes.ts";
 import {
@@ -81,7 +81,12 @@ const GROUPS: {
       icon: "star",
       keywords: "modèles rôles favoris coordinateur secours",
     },
-    { id: "subscriptions", label: "Abonnements", icon: "gauge" },
+    {
+      id: "subscriptions",
+      label: "Utilisation",
+      icon: "chart",
+      keywords: "abonnements limites quotas tokens consommation coût",
+    },
   ],
   [
     { id: "mcp", label: "Connexions et MCP", icon: "plug" },
@@ -571,7 +576,7 @@ function SectionBody(props: PageProps & GithubProps & { section: SettingsSection
     case "activity":
       return <ActivityPage agents={props.agents} projects={props.projects} />;
     case "subscriptions":
-      return <Subscriptions agents={props.agents} />;
+      return <Usage agents={props.agents} />;
   }
 }
 

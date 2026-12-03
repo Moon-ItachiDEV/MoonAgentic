@@ -15,6 +15,7 @@ import {
   type Project,
   type SearchHit,
   type Thread,
+  type UsageRow,
   type ThreadStatus,
   type Workspace,
 } from "@moonagentic/protocol";
@@ -416,7 +417,27 @@ export const MIGRATIONS: ((db: DatabaseSync) => void)[] = [
       DROP TABLE IF EXISTS schedules;
     `);
   },
-  // 9. The history of what happened (Réglages › Activité): one line per fact, as it happened.
+  // 9. What each agent turn used, as its agent counted it (Réglages › Utilisation). Kept
+  // when its thread or project goes: what was used was used.
+  (db) => {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS turn_usage (
+        at INTEGER NOT NULL,
+        project_id TEXT NOT NULL,
+        thread_id TEXT NOT NULL,
+        agent_id TEXT NOT NULL,
+        model TEXT,
+        tokens INTEGER NOT NULL,
+        input INTEGER NOT NULL,
+        output INTEGER NOT NULL,
+        cached INTEGER NOT NULL,
+        cost REAL,
+        currency TEXT
+      );
+      CREATE INDEX IF NOT EXISTS turn_usage_at ON turn_usage(at);
+    `);
+  },
+  // 10. The history of what happened (Réglages › Activité): one line per fact, as it happened.
   (db) => {
     db.exec(`
       CREATE TABLE IF NOT EXISTS activity (
@@ -1725,6 +1746,174 @@ export class Store {
          ORDER BY day`,
     ).all(offsetMs, since, ...hidden) as { day: number; count: number }[];
     return rows.map((row) => ({ day: Number(row.day), count: Number(row.count) }));
+  }
+
+  /** Keeps what one agent turn used. */
+  recordUsage(turn: {
+    at: number;
+    projectId: string;
+    threadId: string;
+    agentId: string;
+    model?: string | undefined;
+    total: number;
+    input: number;
+    output: number;
+    cached: number;
+    cost?: { amount: number; currency: string } | undefined;
+  }): void {
+    this.sql(
+      `INSERT INTO turn_usage
+         (at, project_id, thread_id, agent_id, model, tokens, input, output, cached, cost, currency)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      turn.at,
+      turn.projectId,
+      turn.threadId,
+      turn.agentId,
+      turn.model ?? null,
+      Math.round(turn.total),
+      Math.round(turn.input),
+      Math.round(turn.output),
+      Math.round(turn.cached),
+      turn.cost?.amount ?? null,
+      turn.cost?.currency ?? null,
+    );
+  }
+
+  /**
+   * What the turns used since `since`, by day (in `timeZone` when valid, else shifted by
+   * `offsetMs`), project, thread, agent and model. Locked projects and threads moved into them
+   * are left out.
+   */
+  usageRows(since: number, offsetMs: number, hidden: string[] = [], timeZone?: string): UsageRow[] {
+    let dayFormatter: Intl.DateTimeFormat | undefined;
+    if (timeZone) {
+      try {
+        dayFormatter = new Intl.DateTimeFormat("en-CA", {
+          timeZone,
+          year: "numeric",
+          month: "2-digit",
+          day: "2-digit",
+        });
+      } catch {
+        dayFormatter = undefined;
+      }
+    }
+    const lockFilter = hidden.length
+      ? ` AND project_id NOT IN (${hidden.map(() => "?").join(", ")})
+          AND thread_id NOT IN (SELECT id FROM threads WHERE project_id IN (${hidden.map(() => "?").join(", ")}))`
+      : "";
+    const lockArgs = hidden.length ? [...hidden, ...hidden] : [];
+    const merged = new Map<string, UsageRow>();
+    const accumulate = (
+      day: number,
+      r: {
+        project_id: string;
+        thread_id: string;
+        agent_id: string;
+        model: string | null;
+        currency: string | null;
+        turns: number;
+        tokens: number;
+        input: number;
+        output: number;
+        cached: number;
+        cost: number | null;
+      },
+    ) => {
+      const key = `${day}\0${r.project_id}\0${r.thread_id}\0${r.agent_id}\0${r.model ?? ""}`;
+      const row = merged.get(key) ?? {
+        day,
+        projectId: r.project_id,
+        threadId: r.thread_id,
+        agentId: r.agent_id,
+        ...(r.model ? { model: r.model } : {}),
+        turns: 0,
+        tokens: 0,
+        input: 0,
+        output: 0,
+        cached: 0,
+      };
+      row.turns += Number(r.turns);
+      row.tokens += Number(r.tokens);
+      row.input += Number(r.input);
+      row.output += Number(r.output);
+      row.cached += Number(r.cached);
+      if (r.currency && r.cost !== null) {
+        const prev = row.cost && Object.hasOwn(row.cost, r.currency) ? row.cost[r.currency]! : 0;
+        const cost = Object.assign(Object.create(null) as Record<string, number>, row.cost);
+        cost[r.currency] = prev + Number(r.cost);
+        row.cost = { ...cost };
+      }
+      merged.set(key, row);
+    };
+    if (dayFormatter) {
+      const raw = this.sql(
+        `SELECT at, project_id, thread_id, agent_id, model, currency,
+                tokens, input, output, cached, cost
+           FROM turn_usage
+           WHERE at >= ?${lockFilter}
+           ORDER BY at`,
+      ).all(since, ...lockArgs) as {
+        at: number;
+        project_id: string;
+        thread_id: string;
+        agent_id: string;
+        model: string | null;
+        currency: string | null;
+        tokens: number;
+        input: number;
+        output: number;
+        cached: number;
+        cost: number | null;
+      }[];
+      for (const r of raw) {
+        const [y, m, d] = dayFormatter
+          .format(new Date(Number(r.at)))
+          .split("-")
+          .map(Number);
+        const day = Math.floor(Date.UTC(y!, m! - 1, d!) / 86_400_000);
+        accumulate(day, { ...r, turns: 1 });
+      }
+      return [...merged.values()].sort((a, b) => a.day - b.day);
+    }
+    const rows = this.sql(
+      `SELECT CAST(FLOOR((at - ?) / 86400000.0) AS INTEGER) AS day, project_id, thread_id, agent_id,
+              model, currency, COUNT(*) AS turns, SUM(tokens) AS tokens, SUM(input) AS input,
+              SUM(output) AS output, SUM(cached) AS cached, SUM(cost) AS cost
+         FROM turn_usage
+         WHERE at >= ?${lockFilter}
+         GROUP BY day, project_id, thread_id, agent_id, model, currency
+         ORDER BY day`,
+    ).all(offsetMs, since, ...lockArgs) as {
+      day: number;
+      project_id: string;
+      thread_id: string;
+      agent_id: string;
+      model: string | null;
+      currency: string | null;
+      turns: number;
+      tokens: number;
+      input: number;
+      output: number;
+      cached: number;
+      cost: number | null;
+    }[];
+    for (const r of rows) accumulate(Number(r.day), r);
+    return [...merged.values()];
+  }
+
+  /** When the first turn was counted, leaving locked projects (and threads moved into them) out. */
+  firstUsageAt(hidden: string[] = []): number | undefined {
+    const row = this.sql(
+      `SELECT MIN(at) AS first FROM turn_usage${
+        hidden.length
+          ? ` WHERE project_id NOT IN (${hidden.map(() => "?").join(", ")})
+              AND thread_id NOT IN (SELECT id FROM threads WHERE project_id IN (${hidden.map(() => "?").join(", ")}))`
+          : ""
+      }`,
+    ).get(...(hidden.length ? [...hidden, ...hidden] : [])) as { first: number | null } | undefined;
+    return row?.first ?? undefined;
   }
 
   /** When the first thread still kept was started, if any. */

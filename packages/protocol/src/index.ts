@@ -1444,6 +1444,28 @@ export interface QuotaWindow {
  * to follow. When `state` is `ok`, `note` may still explain that a newer refresh failed
  * temporarily and the previous figures were kept.
  */
+/**
+ * What the turns of one thread used on one day, on one agent and model, as the agents
+ * counted it (Réglages › Utilisation).
+ */
+export interface UsageRow {
+  /** Days since 1 January 1970, in the asking device's time zone. */
+  day: number;
+  projectId: string;
+  threadId: string;
+  agentId: AgentId;
+  model?: string;
+  turns: number;
+  /** Every token: read, written, cached and reasoned. */
+  tokens: number;
+  input: number;
+  output: number;
+  /** Read from or written to the prompt cache. */
+  cached: number;
+  /** What those turns cost, by currency, for the agents that say so (Claude Code: USD). */
+  cost?: Record<string, number>;
+}
+
 /** One day of the home page's activity map. */
 export interface ActivityDay {
   /** Days since 1 January 1970, in the asking device's time zone. */
@@ -2008,6 +2030,11 @@ export type ServerMessage =
       days: ActivityDay[];
       firstAt?: number;
     }
+  /**
+   * What the agents' turns used each day since the day asked for (Réglages › Utilisation).
+   * `since`: when the first turn was counted, so days before it read « not counted yet ».
+   */
+  | { type: "usage"; requestId: string; rows: UsageRow[]; since?: number }
   /** An item whole, with what its copy in the timeline left out. */
   | { type: "fullItem"; requestId: string; threadId: string; item: Item }
   | {
@@ -2895,6 +2922,16 @@ export const ClientMessage = z.discriminatedUnion("type", [
     requestId: id,
     /** The device's `Date#getTimezoneOffset()`, in minutes, so days end at its midnight. */
     tzOffset: z.number().int().min(-900).max(900),
+    days: z.number().int().min(1).max(400),
+  }),
+  /** What the agents' turns used each day over the last `days` days (Réglages › Utilisation). */
+  z.object({
+    type: z.literal("usage"),
+    requestId: id,
+    /** The device's `Date#getTimezoneOffset()`, in minutes, so days end at its midnight. */
+    tzOffset: z.number().int().min(-900).max(900),
+    /** Optional IANA time zone so DST transitions keep historical turns on their true local day. */
+    timeZone: z.string().min(1).max(100).optional(),
     days: z.number().int().min(1).max(400),
   }),
   /** Finds messages containing the text, in every thread. */
