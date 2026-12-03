@@ -154,10 +154,10 @@ export function Preferences(props: {
 }) {
   const { agents, favorites, coordinator } = props;
   return (
-    <PrefPage text="Les modèles de chaque rôle et la façon dont le travail se répartit.">
+    <PrefPage text="Qui fait quoi dans tes projets, et combien de choses avancent en même temps.">
       <PrefSection
         title="Modèles par rôle"
-        text="Le secours prend le relais quand le quota du premier est épuisé ou son abonnement fini."
+        text="Si le premier n'a plus de quota ou plus d'abonnement, le second prend le relais tout seul."
       >
         {ROLES.map((role) => (
           <PrefRow

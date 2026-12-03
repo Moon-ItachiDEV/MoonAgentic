@@ -195,7 +195,10 @@ export function RoleMascots() {
     <>
       {GROUPS.map(([group, list]) => (
         <div key={group}>
-          <div className="gl2">{group}</div>
+          <div className="gl2">
+            {group}
+            <small>Celles qui relisent une pull request quand tu lances /revue.</small>
+          </div>
           <div className="ins">
             {list.map(([job, name]) => (
               <RoleRow key={job} job={job} label={name} onOpen={() => setOpen(job)} />
