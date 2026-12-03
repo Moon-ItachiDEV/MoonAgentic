@@ -149,9 +149,20 @@ describe("a project's page split between its coordinator and a thread", () => {
       await pane.getByText(`Corrige : ${TITLE}`).first().waitFor();
       // What the demo adds around the composers is put away: the thread's question answered,
       // its agent's quota notices hidden.
-      const allow = pane.getByRole("button", { name: "Autoriser pour ce fil" });
-      if (await allow.count()) await allow.first().click();
-      await pane.getByText("C'est fait").first().waitFor({ timeout: 20_000 });
+      // The demo agent may ask before or after the pane shows: answer it whenever it comes.
+      const allow = page
+        .getByRole("button", { name: "Autoriser pour ce fil" })
+        .filter({ visible: true });
+      const done = pane.getByText("C'est fait").first();
+      for (const end = Date.now() + 20_000; !(await done.isVisible());) {
+        if (Date.now() > end) throw new Error("Le fil n'a pas fini en 20 s.");
+        if (await allow.count())
+          await allow
+            .first()
+            .click({ timeout: 2_000 })
+            .catch(() => {});
+        await page.waitForTimeout(150);
+      }
       const hide = page
         .getByRole("button", { name: "Masquer cet avertissement" })
         .filter({ visible: true });

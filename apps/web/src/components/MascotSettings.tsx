@@ -32,7 +32,10 @@ export function MascotSettings({ agents: all }: { agents: AgentInfo[] }) {
 
   return (
     <>
-      <div className="gl2">Agents</div>
+      <div className="gl2">
+        Agents
+        <small>La lune qui s'anime à côté de chaque agent pendant qu'il travaille.</small>
+      </div>
       <div className="ins">
         {agents.map((a) => (
           <button key={a.id} className="it mjr" onClick={() => setPicked(a.id)}>
