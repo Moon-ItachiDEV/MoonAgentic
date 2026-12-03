@@ -17,6 +17,9 @@ export {
   botEmoji,
   botNotices,
   botTitle,
+  digestNotice,
+  failedTag,
+  finishedTag,
   greenToMerge,
   type Notice,
   noticesFor,
@@ -24,6 +27,28 @@ export {
   settledTags,
   waitingTag,
 } from "./notices.ts";
+export {
+  DEFAULT_NOTIFICATION_SETTINGS,
+  inQuietHours,
+  localTime,
+  NOTICE_CHANNELS,
+  NOTICE_KINDS,
+  type NoticeChannel,
+  type NoticeKind,
+  type NotificationSettings,
+  onComputer,
+  onPhone,
+  quietNow,
+  readNotificationSettings,
+} from "./notification-settings.ts";
+import {
+  CLOCK,
+  NOTICE_CHANNELS,
+  NOTICE_KINDS,
+  type NotificationSettings,
+  zoneOk,
+} from "./notification-settings.ts";
+
 export { isOrchestrator, isOrchestratorModel } from "./orchestrator.ts";
 export {
   findWanted,
@@ -81,6 +106,23 @@ import { reviewAtWork, type PrReview } from "./pr-review.ts";
 // schema is made. The web app's content security policy forbids that, so it is turned off
 // before any schema exists; messages here are small enough not to need it.
 z.config({ jitless: true });
+
+const clockSchema = z.string().regex(CLOCK);
+const channelSchema = z.enum(NOTICE_CHANNELS);
+/** Where each kind of notice goes, the quiet hours and the summary of the day. */
+export const notificationSettingsSchema = z.object({
+  channels: z.object({
+    waiting: channelSchema,
+    prReady: channelSchema,
+    failed: channelSchema,
+    finished: channelSchema,
+    bots: channelSchema,
+    update: channelSchema,
+  } satisfies Record<(typeof NOTICE_KINDS)[number], typeof channelSchema>),
+  quiet: z.object({ on: z.boolean(), from: clockSchema, to: clockSchema }),
+  digest: z.object({ on: z.boolean(), at: clockSchema }),
+  timeZone: z.string().min(1).max(64).refine(zoneOk),
+}) satisfies z.ZodType<NotificationSettings>;
 
 export type AgentId = string;
 
@@ -1583,6 +1625,8 @@ export interface Snapshot {
    * (`ARTIFACT_LIBRARY_HOSTS`); on unless turned off.
    */
   artifactLibraries?: boolean;
+  /** Where each kind of notice goes, the quiet hours and the summary of the day. */
+  notifications?: NotificationSettings;
   /** This MoonAgentic's version and what it knows of a newer one. */
   app?: AppInfo;
   /**
@@ -1749,6 +1793,7 @@ export type ServerMessage =
   | { type: "storage"; error: string | null }
   | { type: "roleMascots"; mascots: RoleMascots }
   | { type: "artifactLibraries"; on: boolean }
+  | { type: "notifications"; settings: NotificationSettings }
   | { type: "projectSetup"; requestId: string; projectId: string; setup: ProjectSetup }
   /** The skills installed for every project and for each project, after a change too. */
   | { type: "skills"; requestId: string; skills: InstalledSkill[]; runs?: SkillRunInfo[] }
@@ -2789,6 +2834,8 @@ export const ClientMessage = z.discriminatedUnion("type", [
   }),
   /** Whether pages may load the few known libraries and fonts from the internet. */
   z.object({ type: z.literal("artifacts.setLibraries"), on: z.boolean() }),
+  /** Where each kind of notice goes, the quiet hours and the summary of the day. */
+  z.object({ type: z.literal("notifications.set"), settings: notificationSettingsSchema }),
   /**
    * Asks for an address to see a file an answer of this thread names, as the agent wrote it
    * (a path of the computer, `file:///…`, or relative to the thread's folder); see `fileLink`.

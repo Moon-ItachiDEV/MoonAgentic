@@ -890,6 +890,9 @@ export class Hub {
       onError: (error) => console.error("Notifications push :", error),
       // A locked project's thread titles stay on this computer.
       quiet: (projectId) => this.locks.isLocked(projectId),
+      archived: (projectId) =>
+        this.store.getSetting<string[]>(ARCHIVED_PROJECTS, []).includes(projectId),
+      cancelled: (threadId) => this.cancelled.has(threadId),
     });
     this.push.know(store.listThreads());
     this.hermes = new Hermes(
@@ -1019,11 +1022,7 @@ export class Hub {
       },
       // Said of no project: a locked one keeps its secrets.
       notify: (title, body) => {
-        this.push
-          .deliver({ tag: "app-update", threadId: "", title, body }, "")
-          .catch((error: unknown) =>
-            console.error("Notifications :", error instanceof Error ? error.message : error),
-          );
+        this.push.tellApp({ tag: "app-update", threadId: "", title, body, kind: "update" });
       },
       ...(options.shell ? { shell: options.shell } : {}),
       ...(options.appGit ? { git: options.appGit } : {}),
@@ -1304,6 +1303,7 @@ export class Hub {
       ...(defaults ? { defaults } : {}),
       roleMascots: this.store.getSetting<RoleMascots>(ROLE_MASCOTS, {}, "object"),
       artifactLibraries: this.artifactLibraries(),
+      notifications: this.push.settings(),
       app: this.app.info(),
       ...(this.storageDown ? { storageError: this.storageNotice()! } : {}),
       ...(bots.length ? { bots } : {}),
@@ -2338,6 +2338,10 @@ export class Hub {
       case "artifacts.setLibraries":
         this.store.setSetting(ARTIFACT_LIBRARIES, message.on);
         this.broadcast({ type: "artifactLibraries", on: message.on });
+        return;
+      case "notifications.set":
+        this.push.setSettings(message.settings);
+        this.broadcast({ type: "notifications", settings: this.push.settings() });
         return;
       case "artifacts.open": {
         if (message.artifactId) {
@@ -6257,6 +6261,7 @@ export class Hub {
     const upTo = (work: Promise<unknown>) => within(work, deadline - Date.now());
     clearTimeout(this.indexTimer);
     clearInterval(this.prTimer);
+    this.push.stop();
     const skillRunsGone = this.skillRuns.stopAll();
     this.skillRepos.clear();
     this.hermes.close();

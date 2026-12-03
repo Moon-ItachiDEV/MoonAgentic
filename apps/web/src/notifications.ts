@@ -1,6 +1,13 @@
 // Browser notifications, on this device only: asked for in the settings, then shown when a
 // thread starts waiting for the user or its pull request is ready, while MoonAgentic stays open in a tab.
-import { type Notice, noticesFor, settledTags, type Thread } from "@moonagentic/protocol";
+import {
+  type Notice,
+  noticesFor,
+  onComputer,
+  onPhone,
+  settledTags,
+  type Thread,
+} from "@moonagentic/protocol";
 import { updateNotice } from "./app-update.ts";
 import { connection } from "./connection.ts";
 import { desktopShell } from "./desktop.ts";
@@ -170,11 +177,21 @@ function anotherTabInFront(): Promise<boolean> {
   });
 }
 
+function wantedHere(notice: Notice): boolean {
+  if (notice.kind === "digest") return true;
+  const state = connection.getState();
+  return state.pairedDevice
+    ? onPhone(state.notifications, notice.kind)
+    : onComputer(state.notifications, notice.kind);
+}
+
 /**
  * Shows a notice unless the user already sees MoonAgentic, in this tab or another: the
  * sidebar's pills tell them there. Of several tabs in the background, one shows it.
  */
 async function notify(notice: Notice): Promise<void> {
+  // Where the user sent this kind: not to this device, or only in the app.
+  if (!wantedHere(notice)) return;
   // The server sends it through Web Push, which shows it even with the app closed.
   // The desktop app has no Web Push: its window, closed or not, shows them itself.
   if (!desktopShell() && readPref("notifications.push") === "true") return;
@@ -224,7 +241,7 @@ export function startNotifications(): void {
     const state = connection.getState();
     // A newer version of MoonAgentic, once per version on this device.
     const update = state.ready ? updateNotice(state.app, readPref("update.told")) : undefined;
-    if (update && notificationsOn()) {
+    if (update && notificationsOn() && wantedHere(update)) {
       writePref("update.told", state.app!.update.version!);
       void notify(update);
     }
