@@ -135,7 +135,7 @@ export class ActivityLog {
     if (was === null) return;
     this.add({
       kind: "release",
-      by: "toi",
+      by: "seul",
       title: `Mise à jour vers v${version}`,
       text: `Version précédente : v${was}`,
     });

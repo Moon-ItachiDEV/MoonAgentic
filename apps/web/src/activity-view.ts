@@ -47,7 +47,7 @@ export function iconOf(entry: ActivityEntry): IconName {
     run: "play",
     pr: entry.title.includes("fusionnée") ? "merge" : "pr",
     permission: "shield",
-    release: "dl",
+    release: "refresh",
     github: "gh",
     device: "wifi",
   };

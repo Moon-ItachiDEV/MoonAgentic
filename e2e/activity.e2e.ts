@@ -123,11 +123,16 @@ describe("Réglages › Activité", () => {
       await page.screenshot({ path: path.join(shots, "activite-telephone.png") });
     }
     await today.getByText(/^Tour terminé – /).click();
-    const sheet = page.locator(".actsheet.on, .sheet.on.actsheet");
-    await sheet.getByText("Durée").waitFor();
+    // A page of its own, pushed over the list as the settings' pages are, not a sheet.
+    const pushed = page.locator(".actpage.in");
+    await pushed.getByText("Durée").waitFor();
+    expect(await page.locator(".sheet.on").count()).toBe(0);
     if (shots) {
       await page.waitForTimeout(800);
       await page.screenshot({ path: path.join(shots, "activite-telephone-detail.png") });
     }
+    await pushed.getByRole("button", { name: "Retour : Activité" }).click();
+    await expect.poll(() => page.locator(".actpage").count()).toBe(0);
+    await today.getByText(/^Tour terminé – /).waitFor();
   });
 });

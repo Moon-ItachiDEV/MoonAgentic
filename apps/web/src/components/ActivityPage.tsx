@@ -1,5 +1,14 @@
 import type { ActivityEntry, AgentInfo, Project } from "@moonagentic/protocol";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { createPortal } from "react-dom";
 import {
   ACCESS_LABEL,
   ACTIVITY_FILTERS,
@@ -21,7 +30,7 @@ import { modelNameOf } from "../model-label.ts";
 import { navigate } from "../router.ts";
 import { useShellState } from "../use-store.ts";
 import { I } from "../v2/I.tsx";
-import { Sheet } from "../v2/Sheet.tsx";
+import { useExit } from "../v2/use-exit.ts";
 
 /** Wide enough for the detail beside the list; narrower, it opens as a sheet. */
 const SIDE_BY_SIDE = 820;
@@ -40,7 +49,7 @@ function merged(known: ActivityEntry[], page: ActivityEntry[]): ActivityEntry[] 
 /**
  * Réglages › Activité: what happened in MoonAgentic, by day, as the server wrote it down.
  * A filter for who did it, a search, and the detail of the line picked: beside the list when
- * there is room, in a sheet otherwise.
+ * there is room, otherwise in a page of its own pushed over it, as the settings' pages are.
  */
 export function ActivityPage(props: { agents: AgentInfo[]; projects: Project[] }) {
   const { historyRev, threads } = useShellState();
@@ -94,7 +103,7 @@ export function ActivityPage(props: { agents: AgentInfo[]; projects: Project[] }
     };
   }, [historyRev]);
 
-  // A line picked beside the list does not open as a sheet once the page narrows.
+  // A line picked beside the list does not open as a page of its own once the page narrows.
   useEffect(() => {
     if (!side) setPicked(undefined);
   }, [side]);
@@ -137,18 +146,22 @@ export function ActivityPage(props: { agents: AgentInfo[]; projects: Project[] }
   // Beside the list, a line is always open: the one picked, else the newest shown.
   const current = shown.find((e) => e.id === picked) ?? (side ? shown[0] : undefined) ?? undefined;
 
-  const detail = current && (
+  // The page of a line stays drawn while it leaves.
+  const lastPage = useRef<ActivityEntry>(undefined);
+  if (!side && current) lastPage.current = current;
+  const detailOf = (entry: ActivityEntry) => (
     <ActivityDetail
-      entry={current}
+      entry={entry}
       now={now}
       agents={props.agents}
-      projectName={projectName(current.projectId)}
-      threadOpen={!!threads.find((t) => t.id === current.threadId)}
+      projectName={projectName(entry.projectId)}
+      threadOpen={!!threads.find((t) => t.id === entry.threadId)}
     />
   );
+  const paged = lastPage.current;
 
   return (
-    <div className="pf act" ref={root}>
+    <div className="act" ref={root}>
       <div className="actbar">
         <div className="actseg" role="tablist" aria-label="Filtrer">
           {ACTIVITY_FILTERS.map((f) => (
@@ -219,19 +232,95 @@ export function ActivityPage(props: { agents: AgentInfo[]; projects: Project[] }
             </button>
           )}
         </div>
-        {side && <aside className="actdet">{detail}</aside>}
+        {side && <aside className="actdet">{current && detailOf(current)}</aside>}
       </div>
-      {!side && (
-        <Sheet
+      {!side && paged && (
+        <PushedPage
           open={!!picked && !!current}
-          onClose={() => setPicked(undefined)}
-          title="Activité"
-          className="actsheet"
+          back="Activité"
+          title={sentence(paged)}
+          onBack={() => setPicked(undefined)}
         >
-          {detail ?? <div />}
-        </Sheet>
+          <div className="actpaged">{detailOf(paged)}</div>
+        </PushedPage>
       )}
     </div>
+  );
+}
+
+/** How long a pushed page takes to come and go: the settings' own spring. */
+const PUSH_MS = 540;
+
+/**
+ * On a phone, a line's detail as a page of its own, pushed from the right over the list as
+ * every settings page is, the list stepping back behind it; « Activité » or Escape go back.
+ */
+function PushedPage(props: {
+  open: boolean;
+  back: string;
+  title: string;
+  onBack: () => void;
+  children: ReactNode;
+}) {
+  const { mounted } = useExit(props.open, PUSH_MS + 20);
+  const [shown, setShown] = useState(false);
+  const [scrolled, setScrolled] = useState(false);
+  const onBack = useRef(props.onBack);
+  useLayoutEffect(() => {
+    onBack.current = props.onBack;
+  });
+  // Drawn once out of sight, then it comes in.
+  useEffect(() => {
+    if (!props.open) return setShown(false);
+    let second = 0;
+    const first = requestAnimationFrame(() => {
+      second = requestAnimationFrame(() => setShown(true));
+    });
+    return () => {
+      cancelAnimationFrame(first);
+      cancelAnimationFrame(second);
+    };
+  }, [props.open]);
+  // Escape goes back to the list, before the settings hear it.
+  useEffect(() => {
+    if (!props.open) return;
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      event.preventDefault();
+      event.stopPropagation();
+      onBack.current();
+    };
+    window.addEventListener("keydown", escape, true);
+    return () => window.removeEventListener("keydown", escape, true);
+  }, [props.open]);
+  const host = document.getElementById("setl");
+  if (!mounted || !host) return null;
+  return createPortal(
+    <div
+      className={`spg sub actpage${shown ? " in" : ""}${scrolled ? " sc" : ""}`}
+      role="region"
+      aria-label={props.title}
+      inert={!props.open}
+    >
+      <div className="shdr">
+        <button
+          type="button"
+          className="bk glass press"
+          aria-label={`Retour : ${props.back}`}
+          onClick={props.onBack}
+        >
+          <I n="back" s={20} />
+          <span>{props.back}</span>
+        </button>
+        <b className="stitle">{props.title}</b>
+        <span className="sph" />
+      </div>
+      <div className="sscroll" onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 34)}>
+        {props.children}
+        <div style={{ height: 40 }} />
+      </div>
+    </div>,
+    host,
   );
 }
 
