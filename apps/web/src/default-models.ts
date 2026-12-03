@@ -41,12 +41,17 @@ export function autoCoordinator(
   // « Choisir à chaque projet »: none starts by itself.
   if (settings.roles?.orchestrateur?.main === null) return { waiting: false };
   const role = rolePick(settings, "orchestrateur", "main", agents);
-  if (role.choice) return { pick: role.choice, waiting: false };
+  if (role.choice && agents.some((a) => a.id === role.choice!.agentId && a.available)) {
+    return { pick: role.choice, waiting: false };
+  }
   const hinted = new Set(ROLE_DEFAULTS.orchestrateur.main.map((w) => w.agentId));
   const unknown = agents.some(
     (a) => hinted.has(a.id) && a.available && !a.models && !a.modelsError,
   );
   if (patient && role.byDefault && unknown) return { waiting: true };
+  // If the user explicitly picked an unavailable agent, let them pick another instead of
+  // silently starting Neon's orchestrator behind their back.
+  if (!role.byDefault) return { waiting: false };
   const neon = findModel(agents, isNeonOrchestrator);
   return neon ? { pick: neon, waiting: false } : { waiting: false };
 }

@@ -388,7 +388,7 @@ function General(props: {
   const own = settings.projectRoutes?.[projectId] ?? {};
   const fallback = project.quota?.fallback ?? NO_FALLBACK;
   const general = (kind: RouteKind) =>
-    routeFor({ routes: settings.routes }, undefined, kind === "default" ? undefined : kind);
+    routeFor(settings, undefined, kind === "default" ? undefined : kind, agents);
   const coordinatorName = coordinator
     ? (routeName(agents, coordinator) ?? "Coordinateur")
     : undefined;

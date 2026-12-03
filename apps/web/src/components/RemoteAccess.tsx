@@ -1,4 +1,9 @@
-import type { RemoteAccess as Access, HermesStatus, PairedDevice } from "@moonagentic/protocol";
+import type {
+  RemoteAccess as Access,
+  HermesStatus,
+  PairedDevice,
+  RemoteAddress as RemoteAddressInfo,
+} from "@moonagentic/protocol";
 import { navigate } from "../router.ts";
 import { HERMES_AVATAR } from "../hermes.ts";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -14,6 +19,7 @@ import {
   shownCode,
 } from "../remote.ts";
 import { ChoiceRow } from "../v2/ChoiceRow.tsx";
+import { PrefSection } from "../v2/Pref.tsx";
 import { Glyph, I } from "../v2/I.tsx";
 import { Sheet } from "../v2/Sheet.tsx";
 import { type Confirmation, ConfirmDialog } from "./ConfirmDialog.tsx";
@@ -63,6 +69,19 @@ function QrCode({ text }: { text: string }) {
       <path d={path} fill="currentColor" />
     </svg>
   );
+}
+
+/** Seen this recently, a device counts as online. */
+const ONLINE_MS = 5 * 60_000;
+
+/** How an address reaches this computer, in a few plain words. */
+function addressWords(address: RemoteAddressInfo): { text: string; warn?: true } {
+  if (address.public) return { text: "Ouverte à tout Internet par Funnel", warn: true };
+  if (address.kind === "tailscale-https") {
+    return { text: "Passe par Tailscale, chiffrée de bout en bout" };
+  }
+  if (address.kind === "tailscale") return { text: "Passe par Tailscale, sans HTTPS" };
+  return { text: "Réseau local, sans chiffrement", warn: true };
 }
 
 /**
@@ -153,72 +172,97 @@ export function RemoteAccess({ hermes }: { hermes?: HermesStatus | null }) {
 
   const address = access?.addresses.find((a) => a.url === picked) ?? access?.addresses[0];
   const link = address && pairing ? pairLink(address, pairing.code) : null;
-  const about = address ? addressText(address) : null;
   const advice = access ? remoteAdvice(access) : null;
 
   const copy = (text: string) => void copyText(text).then((ok) => setCopied(ok ? "ok" : "failed"));
   const canShare = typeof navigator.share === "function";
 
+  const where = address ? addressWords(address) : null;
+  const seenAt = Date.now();
   return (
     <>
-      <div className="ins">
+      <PrefSection title="Adresse">
         {!access ? (
           <div className="it ro">
-            <span className="tx">Adresse</span>
-            <span className="rt">{error ?? "Recherche…"}</span>
+            <span className="tx">{error ?? "Recherche…"}</span>
           </div>
-        ) : address && about ? (
+        ) : address && where ? (
           access.addresses.length > 1 ? (
-            <ChoiceRow
-              title="Adresse"
-              label="Adresse distante"
-              value={address.url}
-              shown={address.url.replace(/^https?:\/\//, "")}
-              choices={access.addresses.map((a) => ({
-                value: a.url,
-                label: `${addressText(a).label} · ${a.url.replace(/^https?:\/\//, "")}`,
-              }))}
-              onPick={setPicked}
-            />
+            <>
+              <ChoiceRow
+                title="Adresse"
+                text={where.text}
+                label="Adresse distante"
+                value={address.url}
+                shown={address.url.replace(/^https?:\/\//, "")}
+                choices={access.addresses.map((a) => ({
+                  value: a.url,
+                  label: `${addressText(a).label} · ${a.url.replace(/^https?:\/\//, "")}`,
+                }))}
+                onPick={setPicked}
+              />
+              <div className="it ro">
+                <span className="tx">
+                  <small className={where.warn ? "erx" : undefined}>
+                    {address.url.replace(/^https?:\/\//, "")}
+                  </small>
+                </span>
+                <button
+                  className="mini press pfadd"
+                  aria-label="Copier l'adresse"
+                  onClick={() => copy(address.url)}
+                >
+                  <I n="copies" s={14} />
+                  {copied === "ok" && !pairing
+                    ? "Copiée"
+                    : copied === "failed" && !pairing
+                      ? "Impossible"
+                      : "Copier"}
+                </button>
+              </div>
+            </>
           ) : (
             <div className="it ro">
               <span className="tx">
-                Adresse
-                <small>{about.label}</small>
-              </span>
-              <span className="rt">
                 <span className="mono">{address.url.replace(/^https?:\/\//, "")}</span>
+                <small className={where.warn ? "erx" : undefined}>{where.text}</small>
               </span>
+              <button
+                className="mini press pfadd"
+                aria-label="Copier l'adresse"
+                onClick={() => copy(address.url)}
+              >
+                <I n="copies" s={14} />
+                {copied === "ok" && !pairing
+                  ? "Copiée"
+                  : copied === "failed" && !pairing
+                    ? "Impossible"
+                    : "Copier"}
+              </button>
             </div>
           )
         ) : (
           <div className="it ro">
-            <span className="tx">Adresse</span>
-            <span className="rt">Aucune</span>
-          </div>
-        )}
-        {address && about && (
-          <div className="it ro">
-            <span className="tx">{address.public ? "Ouvert à tout Internet" : about.label}</span>
-            <span className={about.tone === "ok" ? "okp" : "rt mer"}>
-              {about.tone === "ok" ? "Chiffré" : address.public ? "Funnel" : "Sans chiffrement"}
-            </span>
-          </div>
-        )}
-        {address && (
-          <button className="it acc" onClick={() => copy(address.url)}>
             <span className="tx">
-              {copied === "ok" && !pairing
-                ? "Copié"
-                : copied === "failed" && !pairing
-                  ? "Copie impossible"
-                  : "Copier l'adresse"}
+              <span>Aucune</span>
+              <small>MoonAgentic n'est joignable que depuis cet ordinateur pour l'instant</small>
             </span>
-          </button>
+          </div>
         )}
-        <button className="it acc" disabled={loading} onClick={load}>
-          <span className="tx">{loading ? "Recherche…" : "Actualiser"}</span>
-        </button>
+        {access && (!address || advice) && (
+          <div className="it ro">
+            <span className="tx">
+              <small>
+                {address
+                  ? "Une meilleure adresse est possible"
+                  : "Une fois prête, elle s'affiche ici"}
+              </small>
+            </span>
+            <button className="mini press" disabled={loading} onClick={load}>
+              {loading ? "Recherche…" : "Actualiser"}
+            </button>
+          </div>
+        )}
         {access && error && (
           <div className="it ro">
             <span className="tx">
@@ -226,35 +270,25 @@ export function RemoteAccess({ hermes }: { hermes?: HermesStatus | null }) {
             </span>
           </div>
         )}
-      </div>
+      </PrefSection>
       {advice && (
-        <>
-          <div className="gl2">
-            {address ? "Aller plus loin" : "Pour l'activer"}
-            <small>
-              {address
-                ? "Pour l'ouvrir aussi en dehors de chez toi."
-                : "Une seule fois, sur cet ordinateur."}
-            </small>
+        <PrefSection title={address ? "Aller plus loin" : "Pour l'activer"}>
+          <div className="it ro">
+            <span className="tx">
+              <small>{advice.text}</small>
+            </span>
           </div>
-          <div className="ins">
-            <div className="it ro">
-              <span className="tx">
-                <small>{advice.text}</small>
-              </span>
-            </div>
-            {advice.command && (
-              <button
-                className="it"
-                aria-label={`Copier la commande ${advice.command}`}
-                onClick={() => copy(advice.command!)}
-              >
-                <span className="tx mono">{advice.command}</span>
-                <I n="copies" s={16} />
-              </button>
-            )}
-          </div>
-        </>
+          {advice.command && (
+            <button
+              className="it"
+              aria-label={`Copier la commande ${advice.command}`}
+              onClick={() => copy(advice.command!)}
+            >
+              <span className="tx mono">{advice.command}</span>
+              <I n="copies" s={16} />
+            </button>
+          )}
+        </PrefSection>
       )}
       {devicesError && devices === undefined && (
         <div className="ins">
@@ -279,12 +313,22 @@ export function RemoteAccess({ hermes }: { hermes?: HermesStatus | null }) {
       )}
       {owner && (
         <>
-          <div className="gl2">
-            Appareils appairés
-            <small>Ceux qui peuvent ouvrir MoonAgentic sans être devant cet ordinateur.</small>
-          </div>
-          <div className="ins">
-            {devices.length === 0 && !address && (
+          <PrefSection
+            title="Appareils appairés"
+            action={
+              address ? (
+                <button
+                  className="mini press pfadd"
+                  aria-label="Appairer un appareil"
+                  onClick={startPairing}
+                >
+                  <I n="plus" s={14} />
+                  Appairer
+                </button>
+              ) : undefined
+            }
+          >
+            {devices.length === 0 && (
               <div className="it ro">
                 <span className="tx">
                   Aucun pour l'instant
@@ -292,34 +336,45 @@ export function RemoteAccess({ hermes }: { hermes?: HermesStatus | null }) {
                 </span>
               </div>
             )}
-            {devices.map((d) => (
-              <div key={d.id} className="it ro">
-                <span className="tx">
-                  {d.name}
-                  <small>
-                    {new Date(d.createdAt).toLocaleDateString("fr-FR", {
-                      day: "numeric",
-                      month: "long",
-                    })}
-                    {d.lastSeen ? ` · vu ${seenAgo(d.lastSeen, Date.now())}` : ""}
-                  </small>
-                </span>
+            {devices.map((d) => {
+              const online = !!d.lastSeen && seenAt - d.lastSeen < ONLINE_MS;
+              return (
                 <button
-                  className="mini"
+                  key={d.id}
+                  className="it"
                   aria-label={`Révoquer ${d.name}`}
                   onClick={() =>
                     setConfirm({
                       title: `Révoquer « ${d.name} » ?`,
-                      text: "Il ne pourra plus ouvrir MoonAgentic tant que tu ne l'auras pas relié à nouveau.",
+                      text: "Il devra être appairé à nouveau",
                       action: "Révoquer",
                       run: async () => setDevices(await connection.revokeDevice(d.id)),
                     })
                   }
                 >
-                  Révoquer
+                  <span className="tx">
+                    {d.name}
+                    <small>
+                      Appairé le{" "}
+                      {new Date(d.createdAt).toLocaleDateString("fr-FR", {
+                        day: "numeric",
+                        month: "long",
+                      })}
+                    </small>
+                  </span>
+                  <span className="rt">
+                    {online ? (
+                      <span className="dvon">En ligne</span>
+                    ) : d.lastSeen ? (
+                      `Vu ${seenAgo(d.lastSeen, seenAt)}`
+                    ) : (
+                      "Pas encore venu"
+                    )}
+                    <I n="right" s={15} />
+                  </span>
                 </button>
-              </div>
-            ))}
+              );
+            })}
             {hermes?.connected && (
               <button
                 className="it"
@@ -330,18 +385,12 @@ export function RemoteAccess({ hermes }: { hermes?: HermesStatus | null }) {
                   Hermes
                   <small>
                     Discord
-                    {hermes.lastSeen ? ` · vu ${seenAgo(hermes.lastSeen, Date.now())}` : ""}
+                    {hermes.lastSeen ? ` · vu ${seenAgo(hermes.lastSeen, seenAt)}` : ""}
                   </small>
                 </span>
                 <span className="rt">
                   <I n="right" s={15} />
                 </span>
-              </button>
-            )}
-            {address && (
-              <button className="it acc" onClick={startPairing}>
-                <I n="plus" s={18} />
-                <span className="tx">Appairer un appareil</span>
               </button>
             )}
             {pairError && (
@@ -351,7 +400,7 @@ export function RemoteAccess({ hermes }: { hermes?: HermesStatus | null }) {
                 </span>
               </div>
             )}
-          </div>
+          </PrefSection>
           <div className="ins">
             <button
               className="it dng"

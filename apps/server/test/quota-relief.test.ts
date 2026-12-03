@@ -319,6 +319,62 @@ describe("a thread whose quota runs out", () => {
     expect(thread.agentId).toBe("demo-2");
   });
 
+  it("matches the thread's own model (not a spent project fallback) when looking up its role backup", async () => {
+    const { hub, store, client, projectId, spend, rules } = setup();
+    // Reviewer's main model is demo/rapide with backup demo-2/precis.
+    await hub.handle(client, {
+      type: "coordinator.setRole",
+      role: "reviewer",
+      slot: "main",
+      agentId: "demo",
+      model: "rapide",
+    });
+    await hub.handle(client, {
+      type: "coordinator.setRole",
+      role: "reviewer",
+      slot: "backup",
+      agentId: "demo-2",
+      model: "precis",
+    });
+    // Both default (no explicit model) and project fallback demo/rapide run out of quota.
+    await rules({
+      fallback: { on: true, back: false, models: [{ agentId: "demo", model: "rapide" }] },
+    });
+    spend("rapide");
+    // Thread's current model is demo/rapide (from a project fallback), while its own model was "".
+    const threadId = hub.createThread({
+      projectId,
+      agentId: "demo",
+      permissionMode: "full",
+      text: "Un",
+    });
+    await settled(hub, store, threadId, () => store.getThread(threadId)?.status === "idle");
+    store.updateThread(threadId, {
+      model: "rapide",
+      quota: {
+        state: "relief",
+        from: { agentId: "demo", model: "" },
+        to: { agentId: "demo", model: "rapide" },
+        since: Date.now(),
+      },
+    });
+    const roleBackupOf = (
+      hub as unknown as {
+        roleBackupOf: (
+          t: ReturnType<typeof store.getThread>,
+          own: { agentId: string; model: string },
+        ) => unknown;
+      }
+    ).roleBackupOf.bind(hub);
+    const t = store.getThread(threadId);
+    // With own.model === "", thread.model ("rapide") must not trigger reviewer's backup.
+    expect(roleBackupOf(t, { agentId: "demo", model: "" })).toBeUndefined();
+    // With own.model === "rapide", reviewer's backup IS returned.
+    expect(roleBackupOf(t, { agentId: "demo", model: "rapide" })).toMatchObject({
+      fallback: { models: [{ agentId: "demo-2", model: "precis" }] },
+    });
+  });
+
   it("hands the thread to another agent when the fallback is that agent's", async () => {
     const { hub, store, projectId, spend, rules } = setup();
     spend("rapide");
