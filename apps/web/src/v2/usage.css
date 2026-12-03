@@ -52,6 +52,9 @@
   margin: 18px 18px 0;
   padding-bottom: 26px;
 }
+.usg-plot {
+  position: relative;
+}
 .usg-chart svg {
   display: block;
   width: 100%;
@@ -236,7 +239,7 @@
 .pf .ins > .usg-row.on {
   background: var(--hover);
 }
-.usg-none {
+.pf .ins > .it.usg-none {
   justify-content: center;
   font-size: 14px;
   font-weight: 400;
@@ -315,7 +318,7 @@
 .usg-tv b {
   font-weight: 500;
 }
-.usg-tv small {
+.pf .it .usg-tv small {
   font-size: 12px;
   color: var(--faint);
 }
@@ -379,7 +382,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.usg-nt small {
+.pf .it .usg-nt small {
   margin-top: 2px;
   font-size: 12px;
   font-weight: 400;

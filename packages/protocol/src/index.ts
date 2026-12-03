@@ -2865,6 +2865,8 @@ export const ClientMessage = z.discriminatedUnion("type", [
     requestId: id,
     /** The device's `Date#getTimezoneOffset()`, in minutes, so days end at its midnight. */
     tzOffset: z.number().int().min(-900).max(900),
+    /** Optional IANA time zone so DST transitions keep historical turns on their true local day. */
+    timeZone: z.string().min(1).max(100).optional(),
     days: z.number().int().min(1).max(400),
   }),
   /** Finds messages containing the text, in every thread. */

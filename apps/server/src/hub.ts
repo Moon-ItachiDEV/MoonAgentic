@@ -1381,6 +1381,18 @@ export class Hub {
         const log = message.hermes.log.filter((a) => hermesActionShown(a, projects, locked));
         return { ...message, hermes: { ...message.hermes, log } };
       }
+      case "usage": {
+        const hidden = this.locks.lockedProjects();
+        if (!hidden.length) return message;
+        const rows = message.rows.filter((r) => !locked(r.projectId) && free(r.threadId));
+        const first = this.store.firstUsageAt(hidden);
+        return {
+          type: "usage",
+          requestId: message.requestId,
+          rows,
+          ...(first !== undefined ? { since: first } : {}),
+        };
+      }
       default:
         // Whatever names a thread: its timeline, its review, its files, its pull request.
         return "threadId" in message && typeof message.threadId === "string"
@@ -2860,13 +2872,16 @@ export class Hub {
       case "usage": {
         const offsetMs = message.tzOffset * 60_000;
         const today = Math.floor((Date.now() - offsetMs) / 86_400_000);
-        const since = (today - message.days + 1) * 86_400_000 + offsetMs;
-        const first = this.store.firstUsageAt();
+        // Pad by 1 day when bucketing with an IANA time zone so DST fall-back / midnight skew
+        // never drops turns on the first day of the previous month.
+        const since = (today - message.days + (message.timeZone ? 0 : 1)) * 86_400_000 + offsetMs;
+        const hidden = this.locks.lockedProjects();
+        const first = this.store.firstUsageAt(hidden);
         client.send({
           type: "usage",
           requestId: message.requestId,
           // Not even what a locked project's threads used.
-          rows: this.store.usageRows(since, offsetMs, this.locks.lockedProjects()),
+          rows: this.store.usageRows(since, offsetMs, hidden, message.timeZone),
           ...(first !== undefined ? { since: first } : {}),
         });
         return;

@@ -201,10 +201,16 @@ const count = (n: unknown): number =>
  */
 export function turnUsage(
   usage: AgentUsage | null | undefined,
-  cost: { before: number | undefined; after: number | undefined; currency?: string | undefined },
+  cost: {
+    before: number | undefined;
+    after: number | undefined;
+    currency?: string | undefined;
+    currencyBefore?: string | undefined;
+  },
   fresh: boolean,
 ): TurnUsage | undefined {
-  const base = cost.before ?? (fresh ? 0 : undefined);
+  const sameCurrency = !cost.currencyBefore || cost.currencyBefore === cost.currency;
+  const base = sameCurrency ? (cost.before ?? (fresh ? 0 : undefined)) : undefined;
   const spent =
     cost.after !== undefined && base !== undefined && cost.after >= base && cost.currency
       ? { amount: cost.after - base, currency: cost.currency }
@@ -755,9 +761,14 @@ export class AgentSession {
         // The session's cost so far, even replayed: what the next turn adds is counted from it.
         if (update.sessionUpdate === "usage_update" && update.cost) {
           const { amount, currency } = update.cost;
-          if (Number.isFinite(amount) && amount >= 0 && currency) {
+          if (
+            Number.isFinite(amount) &&
+            amount >= 0 &&
+            typeof currency === "string" &&
+            currency.trim().length > 0
+          ) {
             state.cost = amount;
-            state.costCurrency = currency;
+            state.costCurrency = currency.trim();
           }
         }
         if (!replaying || current) handlers.onUpdate(update);
@@ -932,6 +943,8 @@ export class AgentSession {
             refusal = undefined;
           } catch (error) {
             sessionId = null;
+            state.cost = undefined;
+            state.costCurrency = undefined;
             unlessSignIn(error);
           } finally {
             replaying = false;
@@ -1029,12 +1042,18 @@ export class AgentSession {
     this.watchdog.start(inactivityMs, this.quietMs, onTimeout);
     this.lastUsage = undefined;
     const costBefore = this.state.cost;
+    const currencyBefore = this.state.costCurrency;
     try {
       const response = await Promise.race([request, timeout]);
       // A continued session's first cost may hold what it cost before: only later ones count.
       this.lastUsage = turnUsage(
         (response as { usage?: AgentUsage | null }).usage,
-        { before: costBefore, after: this.state.cost, currency: this.state.costCurrency },
+        {
+          before: costBefore,
+          after: this.state.cost,
+          currency: this.state.costCurrency,
+          currencyBefore,
+        },
         this.fresh,
       );
       return response.stopReason;

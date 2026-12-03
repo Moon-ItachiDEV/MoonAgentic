@@ -60,7 +60,7 @@ export const keyOf = (row: UsageRow, by: SliceBy) =>
 
 const addCost = (into: Record<string, number>, cost: UsageRow["cost"]) => {
   for (const [currency, amount] of Object.entries(cost ?? {})) {
-    into[currency] = (into[currency] ?? 0) + amount;
+    into[currency] = (Object.hasOwn(into, currency) ? into[currency]! : 0) + amount;
   }
 };
 
@@ -115,7 +115,9 @@ export function monthUsage(
   const from = since === undefined ? span.today : Math.max(span.start, localDay(since));
   const counted = span.today - from + 1;
   const forecast =
-    counted >= 3 && tokens > 0 ? Math.round((tokens / counted) * (span.end - from + 1)) : undefined;
+    counted >= 3 && tokens > 0 && span.today < span.end
+      ? Math.round((tokens / counted) * (span.end - from + 1))
+      : undefined;
   return {
     tokens,
     turns,
@@ -216,9 +218,9 @@ const decimal = (n: number) =>
 
 /** Tokens as « 950 », « 8,1 k », « 812 k », « 48,2 M », « 1,2 Md ». */
 export function tokensText(n: number): string {
-  if (n < 1000) return String(Math.round(n));
-  if (n < 1e6) return `${decimal(n / 1e3)} k`;
-  if (n < 1e9) return `${decimal(n / 1e6)} M`;
+  if (n < 999.5) return String(Math.round(n));
+  if (n < 999_500) return `${decimal(n / 1e3)} k`;
+  if (n < 999_500_000) return `${decimal(n / 1e6)} M`;
   return `${decimal(n / 1e9)} Md`;
 }
 

@@ -55,6 +55,16 @@ describe("what one turn used", () => {
     expect(turnUsage(undefined, { before: undefined, after: undefined }, true)).toBeUndefined();
   });
 
+  it("ignores cost delta when the currency switches mid-session", () => {
+    const used = turnUsage(
+      tokens,
+      { before: 1, after: 2, currencyBefore: "USD", currency: "EUR" },
+      true,
+    );
+    expect(used?.total).toBe(1200);
+    expect(used?.cost).toBeUndefined();
+  });
+
   it("makes the total at least what was read and written", () => {
     const used = turnUsage(
       { totalTokens: 0, inputTokens: 30, outputTokens: 12 },
@@ -104,14 +114,85 @@ describe("the turns kept", () => {
     expect(s.firstUsageAt()).toBe(at - DAY);
   });
 
-  it("cuts days at the device's midnight, and leaves locked projects out", () => {
+  it("cuts days at the device's midnight, and leaves locked projects and moved threads out", () => {
     const s = store();
-    const base = { threadId: "t", agentId: "a", total: 1, input: 1, output: 0, cached: 0 };
+    s.addProject({ id: "open", name: "Open", path: "/tmp/open", createdAt: 1 });
+    s.addProject({ id: "secret", name: "Secret", path: "/tmp/secret", createdAt: 1 });
+    s.addThread({
+      id: "moved",
+      projectId: "open",
+      title: "Moved",
+      agentId: "a",
+      status: "idle",
+      permissionMode: "supervised",
+      createdAt: 1,
+      updatedAt: 1,
+    });
+    const base = { agentId: "a", total: 10, input: 10, output: 0, cached: 0 };
     // 23:30 UTC on 1 December is already 2 December in Paris (UTC+1, tzOffset -60).
-    s.recordUsage({ ...base, at: Date.UTC(2026, 11, 1, 23, 30), projectId: "open" });
-    s.recordUsage({ ...base, at, projectId: "locked" });
-    const paris = s.usageRows(0, -60 * 60_000, ["locked"]);
-    expect(paris.map((r) => [r.projectId, r.day])).toEqual([["open", day]]);
-    expect(s.usageRows(0, 0).find((r) => r.projectId === "open")?.day).toBe(day - 1);
+    s.recordUsage({
+      ...base,
+      at: Date.UTC(2026, 11, 1, 23, 30),
+      projectId: "open",
+      threadId: "t-open",
+    });
+    // Recorded in open before the thread moved into secret.
+    s.recordUsage({
+      ...base,
+      at: at - 5 * DAY,
+      projectId: "open",
+      threadId: "moved",
+    });
+    s.moveThread("moved", "secret");
+    // Recorded in secret on the same day after move.
+    s.recordUsage({ ...base, at, projectId: "secret", threadId: "moved" });
+    const paris = s.usageRows(0, -60 * 60_000, ["secret"]);
+    expect(paris.map((r) => [r.projectId, r.threadId, r.day])).toEqual([["open", "t-open", day]]);
+    expect(s.firstUsageAt(["secret"])).toBe(Date.UTC(2026, 11, 1, 23, 30));
+    expect(s.usageRows(0, 0).find((r) => r.threadId === "t-open")?.day).toBe(day - 1);
+  });
+
+  it("keeps same-day turns of a moved thread separated by project when unlocked", () => {
+    const s = store();
+    const base = {
+      threadId: "t1",
+      agentId: "a",
+      model: "opus",
+      total: 50,
+      input: 50,
+      output: 0,
+      cached: 0,
+    };
+    s.recordUsage({ ...base, at, projectId: "p1" });
+    s.recordUsage({ ...base, at: at + 1000, projectId: "p2" });
+    const rows = s.usageRows(0, 0);
+    expect(rows.map((r) => [r.projectId, r.tokens]).sort()).toEqual([
+      ["p1", 50],
+      ["p2", 50],
+    ]);
+  });
+
+  it("buckets historical turns across DST changes when given an IANA time zone", () => {
+    const s = store();
+    const base = {
+      projectId: "p1",
+      threadId: "t1",
+      agentId: "a",
+      total: 10,
+      input: 10,
+      output: 0,
+      cached: 0,
+    };
+    // Europe/Paris is UTC+2 in summer (22:30 UTC on 15 Oct is 00:30 local on 16 Oct),
+    // and UTC+1 in winter (22:30 UTC on 15 Nov is 23:30 local on 15 Nov).
+    const summer = Date.UTC(2026, 9, 15, 22, 30);
+    const winter = Date.UTC(2026, 10, 15, 22, 30);
+    s.recordUsage({ ...base, at: summer });
+    s.recordUsage({ ...base, at: winter });
+    const rows = s.usageRows(0, -60 * 60_000, [], "Europe/Paris");
+    expect(rows.map((r) => r.day)).toEqual([
+      Math.floor(Date.UTC(2026, 9, 16) / DAY),
+      Math.floor(Date.UTC(2026, 10, 15) / DAY),
+    ]);
   });
 });

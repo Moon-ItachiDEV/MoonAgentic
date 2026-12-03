@@ -11,7 +11,6 @@ import {
   dayText,
   type MonthSpan,
   type MonthUsage,
-  modelKey,
   monthName,
   monthSpan,
   monthUsage,
@@ -33,17 +32,32 @@ const TINTS = ["moon", "violet", "mint", "sun", "coral", "sky", "rose", "slate"]
 
 type Loaded = { rows: UsageRow[]; since?: number | undefined };
 
-/** The rows of this month and the one before, asked again when the page comes back. */
-function useUsageRows(span: MonthSpan): Loaded | "loading" | "failed" {
+function clientTimeZone(): string | undefined {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The rows of this month and the one before, asked again when the connection opens or locks change. */
+function useUsageRows(
+  span: MonthSpan,
+  open: boolean,
+  lockedKey: string,
+): Loaded | "loading" | "failed" {
   const [loaded, setLoaded] = useState<Loaded | "loading" | "failed">("loading");
   const days = daysAsked(span);
   useEffect(() => {
+    if (!open) return;
     let live = true;
+    const timeZone = clientTimeZone();
     connection
       .ask({
         type: "usage",
         requestId: newId(),
         tzOffset: new Date().getTimezoneOffset(),
+        ...(timeZone ? { timeZone } : {}),
         days,
       })
       .then((reply) => live && setLoaded({ rows: reply.rows, since: reply.since }))
@@ -51,12 +65,20 @@ function useUsageRows(span: MonthSpan): Loaded | "loading" | "failed" {
     return () => {
       live = false;
     };
-  }, [days]);
+  }, [days, open, lockedKey]);
   return loaded;
 }
 
 /** The month's tokens added up day by day, the pace ahead dashed, as the card at the top. */
-function MonthChart({ use, span }: { use: MonthUsage; span: MonthSpan }) {
+function MonthChart({
+  use,
+  span,
+  loading,
+}: {
+  use: MonthUsage;
+  span: MonthSpan;
+  loading: boolean;
+}) {
   const W = 600;
   const H = 120;
   const days = span.end - span.start + 1;
@@ -74,32 +96,36 @@ function MonthChart({ use, span }: { use: MonthUsage; span: MonthSpan }) {
   const area = last
     ? `${line.join(" ")} L${last[0].toFixed(1)} ${H} L${points[0]![0].toFixed(1)} ${H} Z`
     : "";
-  const ticks = [0, 7, 14, 22, days - 1].filter((t, i, all) => t < days && all.indexOf(t) === i);
+  const ticks = Array.from({ length: 5 }, (_, k) => Math.round(((days - 1) * k) / 4)).filter(
+    (t, i, all) => t < days && all.indexOf(t) === i,
+  );
   return (
     <div className="usg-chart">
-      <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" aria-hidden="true">
-        <defs>
-          <linearGradient id="usg-fill" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0" stopColor="var(--fg)" stopOpacity="0.16" />
-            <stop offset="1" stopColor="var(--fg)" stopOpacity="0" />
-          </linearGradient>
-        </defs>
-        <line className="usg-base" x1="0" x2={W} y1={H - 0.5} y2={H - 0.5} />
-        {area && <path d={area} fill="url(#usg-fill)" />}
-        {line.length > 1 && <path className="usg-line" d={line.join(" ")} />}
-        {last && use.forecast !== undefined && span.today < span.end && (
-          <path
-            className="usg-ahead"
-            d={`M${last[0].toFixed(1)} ${last[1].toFixed(1)} L${W} ${y(use.forecast).toFixed(1)}`}
+      <div className="usg-plot">
+        <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" aria-hidden="true">
+          <defs>
+            <linearGradient id="usg-fill" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0" stopColor="var(--fg)" stopOpacity="0.16" />
+              <stop offset="1" stopColor="var(--fg)" stopOpacity="0" />
+            </linearGradient>
+          </defs>
+          <line className="usg-base" x1="0" x2={W} y1={H - 0.5} y2={H - 0.5} />
+          {area && <path d={area} fill="url(#usg-fill)" />}
+          {line.length > 1 && <path className="usg-line" d={line.join(" ")} />}
+          {last && use.forecast !== undefined && span.today < span.end && (
+            <path
+              className="usg-ahead"
+              d={`M${last[0].toFixed(1)} ${last[1].toFixed(1)} L${W} ${y(use.forecast).toFixed(1)}`}
+            />
+          )}
+        </svg>
+        {!loading && last && (
+          <i
+            className="usg-dot"
+            style={{ left: `${(last[0] / W) * 100}%`, top: `${(last[1] / H) * 100}%` }}
           />
         )}
-      </svg>
-      {last && (
-        <i
-          className="usg-dot"
-          style={{ left: `${(last[0] / W) * 100}%`, top: `${(last[1] / H) * 100}%` }}
-        />
-      )}
+      </div>
       <div className="usg-ticks">
         {ticks.map((t) => (
           <span key={t} style={{ left: `${(x(t) / W) * 100}%` }}>
@@ -137,7 +163,8 @@ interface Named {
 
 function Change({ change }: { change: number | undefined }) {
   if (change === undefined) return null;
-  return <span className={`usg-ch${change >= 0 ? " up" : " dn"}`}>{changeText(change)}</span>;
+  const pct = Math.round(change * 100);
+  return <span className={`usg-ch${pct >= 0 ? " up" : " dn"}`}>{changeText(change)}</span>;
 }
 
 /** The month's use by project or by model: a line each, the most first; one opens its detail. */
@@ -153,6 +180,7 @@ function SliceList(props: {
   empty: string;
 }) {
   const { by, slices: groups } = props;
+  const maxTokens = groups[0]?.tokens ?? 0;
   return (
     <div className="ins usg-list">
       {groups.length === 0 ? (
@@ -163,6 +191,7 @@ function SliceList(props: {
           const name = props.title?.(g) ?? named;
           const on = props.focus?.by === by && props.focus.key === g.key;
           const detail = props.detail?.(g);
+          const barWidth = maxTokens > 0 ? Math.max(1.5, (g.tokens / maxTokens) * 100) : 0;
           return (
             <button
               key={g.key}
@@ -179,7 +208,7 @@ function SliceList(props: {
                 </span>
               </span>
               <span className="usg-bar" aria-hidden="true">
-                <i style={{ width: `${Math.max(1.5, (g.tokens / groups[0]!.tokens) * 100)}%` }} />
+                <i style={{ width: `${barWidth}%` }} />
               </span>
               <b className="usg-v">{tokensText(g.tokens)}</b>
               <span className="usg-pc">{Math.round(g.share * 100)} %</span>
@@ -196,10 +225,24 @@ function SliceList(props: {
 /** Réglages › Utilisation. */
 export function Usage({ agents }: { agents: AgentInfo[] }) {
   const span = useMemo(() => monthSpan(), []);
-  const loaded = useUsageRows(span);
-  const { projects, threads, bots } = useShellState();
+  const { status, projects, threads, bots } = useShellState();
+  const lockedIds = useMemo(
+    () =>
+      projects
+        .filter((p) => p.locked)
+        .map((p) => p.id)
+        .sort(),
+    [projects],
+  );
+  const lockedKey = lockedIds.join(",");
+  const lockedSet = useMemo(() => new Set(lockedIds), [lockedIds]);
+  const loaded = useUsageRows(span, status === "open", lockedKey);
   const [by, setBy] = useState<SliceBy>("projects");
   const [focus, setFocus] = useState<{ by: SliceBy; key: string }>();
+  // Drop focus immediately if the focused project becomes locked.
+  useEffect(() => {
+    if (focus?.by === "projects" && lockedSet.has(focus.key)) setFocus(undefined);
+  }, [focus, lockedSet]);
   // A model picked from the bar at the top: its detail is brought into view once drawn.
   const reveal = useRef(false);
   const focusRef = useRef<HTMLDivElement>(null);
@@ -210,7 +253,11 @@ export function Usage({ agents }: { agents: AgentInfo[] }) {
   }, [focus]);
   const month = monthName(span.today);
 
-  const rows = typeof loaded === "object" ? loaded.rows : [];
+  const rows = useMemo(
+    () =>
+      typeof loaded === "object" ? loaded.rows.filter((r) => !lockedSet.has(r.projectId)) : [],
+    [loaded, lockedSet],
+  );
   const since = typeof loaded === "object" ? loaded.since : undefined;
   const use = monthUsage(rows, span, since);
   const projectSlices = slices(rows, span, since, "projects");
@@ -222,7 +269,7 @@ export function Usage({ agents }: { agents: AgentInfo[] }) {
     return modelNameOf(agent?.models, model || undefined) ?? agent?.name ?? agentId;
   };
   // Two agents may offer a model of the same name: each then says whose it is.
-  const modelKeys = new Set(rows.map(modelKey));
+  const modelKeys = new Set(modelSlices.map((s) => s.key));
   const modelName = (key: string) => {
     const name = bareName(key);
     const twin = [...modelKeys].some((k) => k !== key && bareName(k) === name);
@@ -294,17 +341,21 @@ export function Usage({ agents }: { agents: AgentInfo[] }) {
   const agentMonth = (agentId: string) => {
     const mine = modelSlices.filter((g) => g.key.split("\u0000")[0] === agentId);
     const tokens = mine.reduce((sum, g) => sum + g.tokens, 0);
-    if (!tokens) return undefined;
     const spent: Record<string, number> = {};
     for (const g of mine) {
       for (const [currency, amount] of Object.entries(g.cost)) {
-        spent[currency] = (spent[currency] ?? 0) + amount;
+        spent[currency] = (Object.hasOwn(spent, currency) ? spent[currency]! : 0) + amount;
       }
     }
+    const spentText = costText(spent);
+    if (!tokens && !spentText) return undefined;
+    const agentName = agents.find((a) => a.id === agentId)?.name ?? agentId;
     return {
-      tokens: tokensText(tokens),
-      cost: costText(spent),
-      models: mine.map((g) => bareName(g.key)),
+      ...(tokens > 0 ? { tokens: tokensText(tokens) } : {}),
+      cost: spentText,
+      models: mine
+        .filter((g) => g.key.split("\u0000")[1] || bareName(g.key) !== agentName)
+        .map((g) => bareName(g.key)),
     };
   };
 
@@ -318,15 +369,17 @@ export function Usage({ agents }: { agents: AgentInfo[] }) {
           <Change change={use.change} />
         </div>
         <p className="usg-pace">
-          {loaded === "failed"
-            ? "Lecture impossible pour l'instant."
-            : use.forecast !== undefined
-              ? `À ce rythme, ${tokensText(use.forecast)} d'ici le ${dayText(span.end)}`
-              : since === undefined || use.from > span.start
-                ? `Compté depuis le ${dayText(use.from)}`
-                : " "}
+          {loaded === "loading"
+            ? " "
+            : loaded === "failed"
+              ? "Lecture impossible pour l'instant."
+              : use.forecast !== undefined
+                ? `À ce rythme, ${tokensText(use.forecast)} d'ici le ${dayText(span.end)}`
+                : since === undefined || use.from > span.start
+                  ? `Compté depuis le ${dayText(use.from)}`
+                  : " "}
         </p>
-        <MonthChart use={use} span={span} />
+        <MonthChart use={use} span={span} loading={loaded === "loading"} />
         <div className="usg-stats">
           <div>
             <span>Tours</span>
@@ -347,17 +400,19 @@ export function Usage({ agents }: { agents: AgentInfo[] }) {
         </div>
         {modelSlices.length > 0 && (
           <div className="usg-mx" aria-label="Par modèle">
-            <div className="usg-mxb">
-              {modelSlices.map((g, rank) => (
-                <i
-                  key={g.key}
-                  style={{
-                    width: `${g.share * 100}%`,
-                    background: named("models", g.key, rank).tint,
-                  }}
-                />
-              ))}
-            </div>
+            {use.tokens > 0 && (
+              <div className="usg-mxb">
+                {modelSlices.map((g, rank) => (
+                  <i
+                    key={g.key}
+                    style={{
+                      width: `${g.share * 100}%`,
+                      background: named("models", g.key, rank).tint,
+                    }}
+                  />
+                ))}
+              </div>
+            )}
             <div className="usg-mxl">
               {modelSlices.map((g, rank) => (
                 <button
@@ -446,6 +501,8 @@ export function Usage({ agents }: { agents: AgentInfo[] }) {
                 <div className="usg-split">
                   {mix.map((m, rank) => {
                     const { name, tint } = tintOf(mixBy, m.key, rank);
+                    const mixMax = mix[0]?.tokens ?? 0;
+                    const barWidth = mixMax > 0 ? (m.tokens / mixMax) * 100 : 0;
                     return (
                       <div key={m.key} className="usg-sr" style={{ "--c": tint } as CSSProperties}>
                         <span className="usg-sn">
@@ -453,7 +510,7 @@ export function Usage({ agents }: { agents: AgentInfo[] }) {
                           {name}
                         </span>
                         <span className="usg-sb" aria-hidden="true">
-                          <i style={{ width: `${(m.tokens / mix[0]!.tokens) * 100}%` }} />
+                          <i style={{ width: `${barWidth}%` }} />
                         </span>
                         <b>{tokensText(m.tokens)}</b>
                         <span>{Math.round(m.share * 100)} %</span>

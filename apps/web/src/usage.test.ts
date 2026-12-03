@@ -74,6 +74,13 @@ describe("the month's use", () => {
     expect(use.forecast).toBeUndefined();
   });
 
+  it("omits the forecast on the last day of the month", () => {
+    const lastDay = new Date(2026, 11, 31, 12).getTime();
+    const endSpan = monthSpan(lastDay);
+    const use = monthUsage([row(endSpan.start), row(endSpan.today)], endSpan, before);
+    expect(use.forecast).toBeUndefined();
+  });
+
   it("keeps to one project or model when asked", () => {
     const rows = [row(span.start), row(span.start, { projectId: "p2", tokens: 5000 })];
     expect(monthUsage(rows, span, before, { by: "projects", key: "p2" }).tokens).toBe(5000);
@@ -123,9 +130,12 @@ describe("where it went", () => {
 describe("how figures read", () => {
   it("writes tokens, costs and changes in French", () => {
     expect(tokensText(950)).toBe("950");
+    expect(tokensText(999.6)).toBe("1 k");
     expect(tokensText(8_140)).toBe("8,1 k");
     expect(tokensText(812_400)).toBe("812 k");
+    expect(tokensText(999_500)).toBe("1 M");
     expect(tokensText(48_210_000)).toBe("48,2 M");
+    expect(tokensText(999_500_000)).toBe("1 Md");
     expect(costText({ USD: 12.4 })).toMatch(/^12,40\s\$$/);
     expect(costText({})).toBeUndefined();
     expect(changeText(0.234)).toBe("↑23 %");

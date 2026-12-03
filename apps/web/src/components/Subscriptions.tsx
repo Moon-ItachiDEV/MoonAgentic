@@ -183,7 +183,7 @@ export function QuotaList({ agents, first }: { agents: AgentInfo[]; first?: stri
 
 /** What an agent used this month, under its card in Réglages › Utilisation. */
 export interface AgentMonth {
-  tokens: string;
+  tokens?: string | undefined;
   cost?: string | undefined;
   models: string[];
 }
@@ -301,7 +301,7 @@ export function SubscriptionCards(props: {
                 {month && (
                   <div className="usg-subu">
                     <span>Ce mois</span>
-                    <b>{month.tokens}</b>
+                    {month.tokens && <b>{month.tokens}</b>}
                     {month.cost && <b>{month.cost}</b>}
                     {month.models.length > 0 && (
                       <span className="usg-subum">{month.models.join(" · ")}</span>
