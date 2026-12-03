@@ -1,11 +1,17 @@
 // Réglages › Confidentialité: what /lock hides, the devices that can open MoonAgentic, the
 // addresses it answers at, what the agents' pages may load from the internet, and the
 // discussions taken out of it. Every line is what the server or this device says right now.
-import type { HermesStatus, PairedDevice, Project, RemoteAccess } from "@moonagentic/protocol";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import {
+  type HermesStatus,
+  MAX_PAGE_ITEMS,
+  type PairedDevice,
+  type Project,
+  type RemoteAccess,
+} from "@moonagentic/protocol";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { appLock, LOCK_AFTER, type LockAfter } from "../app-lock.ts";
 import { connection, newId } from "../connection.ts";
-import { archiveName, downloadZip, exportArchive } from "../data-export.ts";
+import { archiveName, downloadZip, exportArchiveParts, ExportCancelled } from "../data-export.ts";
 import { isDiscussionsProject } from "../default-models.ts";
 import { HERMES_AVATAR } from "../hermes.ts";
 import { lockSheet, toggleLock } from "../lock.ts";
@@ -15,18 +21,23 @@ import { navigate } from "../router.ts";
 import { ChoiceRow } from "../v2/ChoiceRow.tsx";
 import { I } from "../v2/I.tsx";
 import { PrefPage, PrefRow, PrefSection } from "../v2/Pref.tsx";
-import { MAX_PAGE_ITEMS } from "@moonagentic/protocol";
 import { lockApp } from "./AppLock.tsx";
 import { type Confirmation, ConfirmDialog } from "./ConfirmDialog.tsx";
 import { Toggle } from "./Settings.tsx";
 
 const reason = (e: unknown) => (e instanceof Error ? e.message : String(e));
+const userAgent = () => (typeof navigator !== "undefined" ? navigator.userAgent : "");
 
 /** /lock: locking this device now or after a while, the code, and the projects it hides. */
-function Locking(props: { projects: Project[]; lockPin: boolean; pairedDevice: boolean }) {
+function Locking(props: {
+  projects: Project[];
+  lockPin: boolean;
+  owner: boolean;
+  pairedDevice: boolean;
+}) {
   const mac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
   // A phone or a tablet has no keyboard shortcut to show.
-  const touch = isHandheld(deviceName(navigator.userAgent));
+  const touch = isHandheld(deviceName(userAgent()));
   const after = useSyncExternalStore(appLock.subscribe, appLock.after);
   const projects = props.projects.filter((p) => !isDiscussionsProject(p));
   return (
@@ -59,7 +70,7 @@ function Locking(props: { projects: Project[]; lockPin: boolean; pairedDevice: b
           }
         >
           {props.lockPin && <span className="okp">Défini</span>}
-          {!props.pairedDevice && (
+          {props.owner && (
             <button
               className="pfb press"
               aria-label={props.lockPin ? "Changer le code" : "Définir le code"}
@@ -93,21 +104,68 @@ function Locking(props: { projects: Project[]; lockPin: boolean; pairedDevice: b
 /** The device this page is open on, then the paired ones and Hermes. */
 function Devices(props: {
   hermes: HermesStatus | null;
+  ready: boolean;
   pairedDevice: boolean;
   confirm: (confirm: Confirmation) => void;
 }) {
   // `null` on a paired device, which cannot see or change the others.
   const [devices, setDevices] = useState<PairedDevice[] | null | undefined>(undefined);
   const [error, setError] = useState<string | null>(null);
-  const now = Date.now();
+  const mounted = useRef(true);
   useEffect(() => {
-    connection.devices().then(setDevices, (e: unknown) => setError(reason(e)));
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
   }, []);
-  const here = deviceName(navigator.userAgent);
-  const revokeAll = async (list: PairedDevice[]) => {
-    let left: PairedDevice[] = list;
-    for (const device of list) left = await connection.revokeDevice(device.id);
-    setDevices(left);
+  const load = useCallback(() => {
+    if (!props.ready) return;
+    if (props.pairedDevice) {
+      setDevices(null);
+      setError(null);
+      return;
+    }
+    setError(null);
+    connection.devices().then(
+      (list) => {
+        if (mounted.current) setDevices(list);
+      },
+      (e: unknown) => {
+        if (mounted.current) setError(reason(e));
+      },
+    );
+  }, [props.ready, props.pairedDevice]);
+  useEffect(load, [load]);
+  const now = Date.now();
+  const here = deviceName(userAgent());
+  const revokeAll = async () => {
+    // Re-read the live list so retrying after a partial failure never hits already-revoked IDs.
+    const current = await connection.devices();
+    if (!current) {
+      if (mounted.current) setDevices(null);
+      return;
+    }
+    let left: PairedDevice[] = current;
+    let firstError: unknown;
+    for (const device of current) {
+      try {
+        left = await connection.revokeDevice(device.id);
+        if (mounted.current) setDevices(left);
+      } catch (e) {
+        // Already revoked from another tab/device: refresh and continue with the rest.
+        if (reason(e).includes("n'est plus là")) {
+          const fresh = await connection.devices().catch(() => undefined);
+          if (fresh) {
+            left = fresh;
+            if (mounted.current) setDevices(left);
+          }
+          continue;
+        }
+        firstError ??= e;
+      }
+    }
+    if (mounted.current) setDevices(left);
+    if (firstError) throw firstError;
   };
   return (
     <PrefSection
@@ -122,7 +180,7 @@ function Devices(props: {
                 title: `Révoquer les ${devices.length} appareils ?`,
                 text: "Ils devront être appairés à nouveau",
                 action: "Tout révoquer",
-                run: () => revokeAll(devices),
+                run: revokeAll,
               })
             }
           >
@@ -140,11 +198,17 @@ function Devices(props: {
             {here}
             <span className="okp">Cet appareil</span>
           </span>
-          <small>{props.pairedDevice ? "Appairé" : "Avec le jeton de l'ordinateur"}</small>
+          {props.ready && (
+            <small>{props.pairedDevice ? "Appairé" : "Avec le jeton de l'ordinateur"}</small>
+          )}
         </span>
       </div>
       {error && devices === undefined && (
-        <PrefRow title="Appareils appairés" text={<span className="mer">{error}</span>} />
+        <PrefRow title="Appareils appairés" text={<span className="mer">{error}</span>}>
+          <button className="pfb press" onClick={load}>
+            Réessayer
+          </button>
+        </PrefRow>
       )}
       {devices?.map((d) => (
         <div key={d.id} className="it ro pfr pvd">
@@ -198,9 +262,25 @@ function Devices(props: {
 function Exposure() {
   const [access, setAccess] = useState<RemoteAccess | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const mounted = useRef(true);
   useEffect(() => {
-    connection.remoteAccess().then(setAccess, (e: unknown) => setError(reason(e)));
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
   }, []);
+  const load = useCallback(() => {
+    setError(null);
+    connection.remoteAccess().then(
+      (found) => {
+        if (mounted.current) setAccess(found);
+      },
+      (e: unknown) => {
+        if (mounted.current) setError(reason(e));
+      },
+    );
+  }, []);
+  useEffect(load, [load]);
   const open = () => navigate({ name: "settings", section: "remote" }, { replace: true });
   return (
     <PrefSection
@@ -213,17 +293,31 @@ function Exposure() {
       }
     >
       {!access && !error && <PrefRow title="Recherche des adresses…" />}
-      {error && <PrefRow title="Adresses" text={<span className="mer">{error}</span>} />}
-      {access && !access.addresses.length && (
+      {error && (
+        <PrefRow title="Adresses" text={<span className="mer">{error}</span>}>
+          <button className="pfb press" onClick={load}>
+            Réessayer
+          </button>
+        </PrefRow>
+      )}
+      {access && !access.addresses.length && !access.exposed && (
         <PrefRow title="Cet ordinateur seulement" text={`127.0.0.1:${access.port}`}>
           <span className="okp">Fermé</span>
         </PrefRow>
       )}
-      {access?.addresses.map((address) => {
+      {access && !access.addresses.length && access.exposed && (
+        <PrefRow
+          title="Ouvert sur le réseau"
+          text={`Écoute sur le port ${access.port} dès qu'un réseau est connecté`}
+        >
+          <span className="pvp warn">Ouvert</span>
+        </PrefRow>
+      )}
+      {access?.addresses.map((address, i) => {
         const line = addressLine(address);
         return (
           <PrefRow
-            key={address.url}
+            key={`${address.kind}:${address.url}:${i}`}
             title={line.title}
             text={<span className="mono">{address.url}</span>}
           >
@@ -239,13 +333,31 @@ function Exposure() {
 function ExportRow() {
   const threads = useSyncExternalStore(connection.subscribe, () => connection.getState().threads);
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
+  const running = useRef(false);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const run = async () => {
+    if (running.current || appLock.locked()) return;
+    running.current = true;
     const state = connection.getState();
+    const shouldStop = () => !mounted.current || appLock.locked();
+    const isAllowed = (thread: { id: string; projectId: string }) => {
+      const live = connection.getState();
+      if (live.projects.some((p) => p.id === thread.projectId && p.locked)) return false;
+      return live.threads.some((t) => t.id === thread.id);
+    };
     try {
-      const data = await exportArchive({
+      const parts = await exportArchiveParts({
         threads: state.threads,
         projects: state.projects,
         agents: state.agents,
+        shouldStop,
+        isAllowed,
         page: async (threadId, before) => {
           const page = await connection.ask({
             type: "thread.page",
@@ -257,13 +369,16 @@ function ExportRow() {
           });
           return { items: page.items, first: page.first, earlier: page.earlier };
         },
-        onProgress: (done, total) => setProgress({ done, total }),
+        onProgress: (done, total) => {
+          if (mounted.current) setProgress({ done, total });
+        },
       });
-      downloadZip(archiveName(), data);
+      if (!shouldStop()) downloadZip(archiveName(), parts);
     } catch (e) {
-      connection.notify(reason(e));
+      if (!(e instanceof ExportCancelled)) connection.notify(reason(e));
     } finally {
-      setProgress(null);
+      running.current = false;
+      if (mounted.current) setProgress(null);
     }
   };
   const count = threads.length;
@@ -276,12 +391,7 @@ function ExportRow() {
           : "Aucun fil"
       }
     >
-      <button
-        className="pfb press"
-        disabled={!!progress || !count}
-        aria-live="polite"
-        onClick={() => void run()}
-      >
+      <button className="pfb press" disabled={!!progress || !count} onClick={() => void run()}>
         <I n="dl" s={15} />
         {progress ? `${progress.done} / ${progress.total}` : "Exporter"}
       </button>
@@ -312,15 +422,27 @@ export function Privacy(props: {
   hermes: HermesStatus | null;
 }) {
   const [confirm, setConfirm] = useState<Confirmation | null>(null);
+  const ready = useSyncExternalStore(connection.subscribe, () => connection.getState().ready);
   const pairedDevice = useSyncExternalStore(
     connection.subscribe,
     () => connection.getState().pairedDevice,
   );
+  const owner = ready && !pairedDevice;
   return (
     <PrefPage text="Ce qui reste caché, qui peut entrer, et ce qui quitte ton ordinateur.">
-      <Locking projects={props.projects} lockPin={props.lockPin} pairedDevice={pairedDevice} />
-      <Devices hermes={props.hermes} pairedDevice={pairedDevice} confirm={setConfirm} />
-      {!pairedDevice && <Exposure />}
+      <Locking
+        projects={props.projects}
+        lockPin={props.lockPin}
+        owner={owner}
+        pairedDevice={pairedDevice}
+      />
+      <Devices
+        hermes={props.hermes}
+        ready={ready}
+        pairedDevice={pairedDevice}
+        confirm={setConfirm}
+      />
+      {owner && <Exposure />}
       <PrefSection
         title="Pages des agents"
         text="Ce qu'une page créée par un agent a le droit de charger sur Internet."
@@ -329,7 +451,7 @@ export function Privacy(props: {
       </PrefSection>
       <PrefSection title="Données">
         <ExportRow />
-        {!pairedDevice && (
+        {owner && (
           <PrefRow
             title="Renouveler le jeton"
             text="Les autres fenêtres de l'ordinateur devront se reconnecter"
@@ -349,7 +471,7 @@ export function Privacy(props: {
             </button>
           </PrefRow>
         )}
-        {props.lockPin && !pairedDevice && (
+        {props.lockPin && owner && (
           <PrefRow
             title="Réinitialiser le code"
             text="Tes projets verrouillés redeviennent visibles"

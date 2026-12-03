@@ -13,9 +13,9 @@ export function addressLine(address: RemoteAddress): {
   pill: string;
 } {
   if (address.public) return { title: "Tailscale Funnel", tone: "err", pill: "Public" };
-  if (address.kind === "tailscale-https")
+  if (address.kind === "tailscale-https" || address.kind === "tailscale") {
     return { title: "Tailscale", tone: "ok", pill: "Chiffré" };
-  if (address.kind === "tailscale") return { title: "Tailscale", tone: "ok", pill: "Chiffré" };
+  }
   return { title: "Réseau local", tone: "warn", pill: "Non chiffré" };
 }
 

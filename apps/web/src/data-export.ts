@@ -30,27 +30,52 @@ export function crc32(bytes: Uint8Array): number {
 
 /** The date and time as a ZIP writes them, in local time, to two seconds. */
 function dosTime(date: Date): { time: number; day: number } {
-  const year = Math.max(1980, date.getFullYear());
+  const year = Math.min(2107, Math.max(1980, date.getFullYear()));
   return {
     time: (date.getHours() << 11) | (date.getMinutes() << 5) | (date.getSeconds() >> 1),
     day: ((year - 1980) << 9) | ((date.getMonth() + 1) << 5) | date.getDate(),
   };
 }
 
+const MAX_UINT16 = 0xffff;
+const MAX_UINT32 = 0xffffffff;
+
+/** Checks that a ZIP entry path stays strictly relative inside the archive folder. */
+function checkZipPath(path: string): void {
+  if (!path || path.startsWith("/") || path.includes("\\")) {
+    throw new Error(`Chemin d'archive invalide : ${path}`);
+  }
+  for (const part of path.split("/")) {
+    if (!part || part === "." || part === "..") {
+      throw new Error(`Chemin d'archive invalide : ${path}`);
+    }
+  }
+}
+
 /**
- * A ZIP of the files, stored as they are: Markdown is small, and any system opens it without
- * a library. Names are UTF-8 (flag 11), so accents and emoji in titles come out right.
+ * The binary chunks of a stored ZIP (no extra full-archive copy before `new Blob(parts)`).
+ * Names are UTF-8 (flag 11), so accents and emoji in titles come out right.
  */
-export function zip(files: ZipFile[], date: Date = new Date()): Uint8Array {
+export function zipParts(files: ZipFile[], date: Date = new Date()): Uint8Array[] {
+  if (files.length > MAX_UINT16) {
+    throw new Error("Trop de fichiers pour une seule archive ZIP.");
+  }
   const encoder = new TextEncoder();
   const { time, day } = dosTime(date);
   const locals: Uint8Array[] = [];
   const centrals: Uint8Array[] = [];
   let offset = 0;
   for (const file of files) {
+    checkZipPath(file.path);
     const name = encoder.encode(file.path);
+    if (name.length > MAX_UINT16) {
+      throw new Error("Nom de fichier trop long pour une archive ZIP.");
+    }
     const crc = crc32(file.data);
     const size = file.data.length;
+    if (size > MAX_UINT32 || offset > MAX_UINT32) {
+      throw new Error("L'archive dépasse la taille maximale du format ZIP.");
+    }
     const local = new Uint8Array(30 + name.length);
     const l = new DataView(local.buffer);
     l.setUint32(0, 0x04034b50, true);
@@ -85,6 +110,9 @@ export function zip(files: ZipFile[], date: Date = new Date()): Uint8Array {
     offset += local.length + size;
   }
   const centralSize = centrals.reduce((n, part) => n + part.length, 0);
+  if (offset > MAX_UINT32 || centralSize > MAX_UINT32) {
+    throw new Error("L'archive dépasse la taille maximale du format ZIP.");
+  }
   const end = new Uint8Array(22);
   const e = new DataView(end.buffer);
   e.setUint32(0, 0x06054b50, true);
@@ -92,14 +120,27 @@ export function zip(files: ZipFile[], date: Date = new Date()): Uint8Array {
   e.setUint16(10, files.length, true);
   e.setUint32(12, centralSize, true);
   e.setUint32(16, offset, true);
-  const out = new Uint8Array(offset + centralSize + end.length);
+  return [...locals, ...centrals, end];
+}
+
+/**
+ * A ZIP of the files, stored as they are: Markdown is small, and any system opens it without
+ * a library. Names are UTF-8 (flag 11), so accents and emoji in titles come out right.
+ */
+export function zip(files: ZipFile[], date: Date = new Date()): Uint8Array {
+  const parts = zipParts(files, date);
+  const total = parts.reduce((n, part) => n + part.length, 0);
+  const out = new Uint8Array(total);
   let at = 0;
-  for (const part of [...locals, ...centrals, end]) {
+  for (const part of parts) {
     out.set(part, at);
     at += part.length;
   }
   return out;
 }
+
+/** Windows reserves these device names (with or without extension) in any folder. */
+const WINDOWS_RESERVED = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
 
 /** A folder name made from a project's name: what no system refuses in a path. */
 function folderName(name: string): string {
@@ -107,11 +148,18 @@ function folderName(name: string): string {
     .replace(/[\\/:*?"<>|]/g, " ")
     .replace(/\p{Cc}/gu, " ")
     .replace(/\s+/g, " ")
-    .trim()
-    .replace(/^\.+/, "")
+    .replace(/^[\s.]+|[\s.]+$/g, "")
     .slice(0, 60)
-    .trim();
-  return clean || "Projet";
+    .replace(/^[\s.]+|[\s.]+$/g, "");
+  if (!clean || clean === "." || clean === "..") return "Projet";
+  return WINDOWS_RESERVED.test(clean) ? `${clean}-projet` : clean;
+}
+
+/** Keeps a Markdown filename stem valid on Windows (no reserved device names or trailing dots). */
+function safeStem(stem: string): string {
+  const clean = stem.replace(/^[\s.]+|[\s.]+$/g, "");
+  if (!clean || clean === "." || clean === "..") return "discussion";
+  return WINDOWS_RESERVED.test(clean) ? `${clean}-fil` : clean;
 }
 
 /**
@@ -121,7 +169,8 @@ function folderName(name: string): string {
  */
 export function exportPaths(threads: Thread[], projects: Project[]): Map<string, string> {
   const folders = new Map<string, string>();
-  const takenFolders = new Set<string>();
+  // Reserve the top-level index name so a project named « fils.json » cannot collide with it.
+  const takenFolders = new Set<string>(["fils.json"]);
   const folderOf = (projectId: string) => {
     let folder = folders.get(projectId);
     if (folder) return folder;
@@ -136,9 +185,9 @@ export function exportPaths(threads: Thread[], projects: Project[]): Map<string,
   const taken = new Set<string>();
   for (const thread of threads) {
     const folder = folderOf(thread.projectId);
-    const file = thread.kind === "coordinator" ? "coordinateur.md" : exportFileName(thread.title);
-    const stem = file.slice(0, -3);
-    let path = `${folder}/${file}`;
+    const raw = thread.kind === "coordinator" ? "coordinateur.md" : exportFileName(thread.title);
+    const stem = safeStem(raw.slice(0, -3));
+    let path = `${folder}/${stem}.md`;
     for (let n = 2; taken.has(path.toLowerCase()); n++) path = `${folder}/${stem}-${n}.md`;
     taken.add(path.toLowerCase());
     paths.set(thread.id, path);
@@ -162,44 +211,96 @@ export async function threadItems(
   return wholeThread((before) => page(threadId, before), end.items, end.first, end.earlier);
 }
 
-/**
- * The archive of every thread given: one Markdown file each, and « fils.json » listing them
- * with their project, agent and where their file is. Threads are read one after the other,
- * not to hold the server for the others.
- */
-export async function exportArchive(options: {
+/** Options shared by `exportArchive` and `exportArchiveParts`. */
+export interface ExportArchiveOptions {
   threads: Thread[];
   projects: Project[];
   agents: AgentInfo[];
   page: (threadId: string, before: number) => Promise<Page>;
   onProgress?: (done: number, total: number) => void;
+  /** Called before/after each thread: return true to abort (e.g. app locked or view unmounted). */
+  shouldStop?: () => boolean;
+  /** Called before fetching and before finalizing: threads returning false are omitted (e.g. locked mid-export). */
+  isAllowed?: (thread: Thread) => boolean;
   date?: Date;
-}): Promise<Uint8Array> {
-  const { threads, projects, agents } = options;
+}
+
+/** Thrown when an export is cancelled (e.g. app locked or user left the page). */
+export class ExportCancelled extends Error {
+  constructor() {
+    super("Export annulé.");
+    this.name = "ExportCancelled";
+  }
+}
+
+async function buildArchiveFiles(options: ExportArchiveOptions): Promise<ZipFile[]> {
+  const { threads, projects, agents, shouldStop, isAllowed } = options;
   const encoder = new TextEncoder();
   const paths = exportPaths(threads, projects);
-  const files: ZipFile[] = [];
-  const listed: Record<string, unknown>[] = [];
+  const kept: { thread: Thread; file: ZipFile; meta: Record<string, unknown> }[] = [];
   options.onProgress?.(0, threads.length);
   for (const [i, thread] of threads.entries()) {
-    const items = await threadItems(options.page, thread.id);
+    if (shouldStop?.()) throw new ExportCancelled();
+    if (isAllowed && !isAllowed(thread)) {
+      options.onProgress?.(i + 1, threads.length);
+      continue;
+    }
+    let items: Item[];
+    try {
+      items = await threadItems(options.page, thread.id);
+    } catch (error) {
+      if (shouldStop?.()) throw new ExportCancelled();
+      // Skip a thread that vanished or was locked while the export ran.
+      if (isAllowed && !isAllowed(thread)) {
+        options.onProgress?.(i + 1, threads.length);
+        continue;
+      }
+      throw error;
+    }
+    if (shouldStop?.()) throw new ExportCancelled();
+    if (isAllowed && !isAllowed(thread)) {
+      options.onProgress?.(i + 1, threads.length);
+      continue;
+    }
     const path = paths.get(thread.id)!;
-    files.push({ path, data: encoder.encode(threadMarkdown(thread, items, agents)) });
-    listed.push({
-      id: thread.id,
-      title: thread.title,
-      project: projects.find((p) => p.id === thread.projectId)?.name ?? null,
-      agent: agents.find((a) => a.id === thread.agentId)?.name ?? thread.agentId,
-      ...(thread.model ? { model: thread.model } : {}),
-      ...(thread.kind ? { kind: thread.kind } : {}),
-      ...(thread.archived ? { archived: true } : {}),
-      messages: items.filter((item) => item.kind === "user" || item.kind === "agent").length,
-      file: path,
+    kept.push({
+      thread,
+      file: { path, data: encoder.encode(threadMarkdown(thread, items, agents)) },
+      meta: {
+        id: thread.id,
+        title: thread.title,
+        project: projects.find((p) => p.id === thread.projectId)?.name ?? null,
+        agent: agents.find((a) => a.id === thread.agentId)?.name ?? thread.agentId,
+        ...(thread.model ? { model: thread.model } : {}),
+        ...(thread.kind ? { kind: thread.kind } : {}),
+        ...(thread.archived ? { archived: true } : {}),
+        messages: items.filter((item) => item.kind === "user" || item.kind === "agent").length,
+        file: path,
+      },
     });
     options.onProgress?.(i + 1, threads.length);
   }
+  if (shouldStop?.()) throw new ExportCancelled();
+  // Re-check right before finalizing so a project locked mid-export never slips into the ZIP.
+  const final = isAllowed ? kept.filter((entry) => isAllowed(entry.thread)) : kept;
+  const files = final.map((entry) => entry.file);
+  const listed = final.map((entry) => entry.meta);
   files.push({ path: "fils.json", data: encoder.encode(`${JSON.stringify(listed, null, 2)}\n`) });
-  return zip(files, options.date);
+  return files;
+}
+
+/**
+ * The archive of every thread given: one Markdown file each, and « fils.json » listing them
+ * with their project, agent and where their file is. Threads are read one after the other,
+ * not to hold the server for the others.
+ */
+export async function exportArchive(options: ExportArchiveOptions): Promise<Uint8Array> {
+  return zip(await buildArchiveFiles(options), options.date);
+}
+
+/** Same as `exportArchive`, returning ZIP chunks for `new Blob(parts)` without an extra full copy. */
+export async function exportArchiveParts(options: ExportArchiveOptions): Promise<Uint8Array[]> {
+  return zipParts(await buildArchiveFiles(options), options.date);
 }
 
 /** The archive's name: the app's and the day's. */
@@ -209,13 +310,15 @@ export function archiveName(date: Date = new Date()): string {
 }
 
 /** Hands the browser the archive to save. */
-export function downloadZip(fileName: string, data: Uint8Array): void {
-  const url = URL.createObjectURL(new Blob([data as BlobPart], { type: "application/zip" }));
+export function downloadZip(fileName: string, data: Uint8Array | Uint8Array[]): void {
+  const parts = Array.isArray(data) ? data : [data];
+  const url = URL.createObjectURL(new Blob(parts as BlobPart[], { type: "application/zip" }));
   const link = document.createElement("a");
   link.href = url;
   link.download = fileName;
   document.body.append(link);
   link.click();
   link.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  // iOS Safari asks the user to confirm before starting the download: keep the URL alive long enough.
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }

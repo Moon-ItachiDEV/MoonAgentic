@@ -4,6 +4,7 @@
  * d'état des adresses (vert chiffré, ambre non chiffré, rouge public).
  */
 .pfb {
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -18,6 +19,15 @@
   white-space: nowrap;
   flex: none;
   transition: background-color 160ms var(--out);
+}
+/* Au doigt, chaque bouton se touche sur 44 px sans paraître plus gros */
+.pfb::after {
+  content: "";
+  position: absolute;
+  top: -7px;
+  bottom: -7px;
+  left: 0;
+  right: 0;
 }
 .pfb svg {
   width: 14px;
@@ -42,9 +52,6 @@
 }
 .pfb:not(:disabled):active {
   background: var(--press);
-}
-.pfh .pfb {
-  margin-bottom: 0;
 }
 
 /* Un appareil : son icône, son nom avec « Cet appareil », puis quand il a été vu */
@@ -106,23 +113,9 @@ img.pvi {
   color: var(--err-tx);
   background: var(--errbg);
 }
-.pf .pfr .mono {
-  font-family: var(--mono);
-  font-size: 12px;
+.pf .it.pfr .tx .mono {
+  font: 400 12px var(--mono);
   word-break: break-all;
-}
-
-/* Au doigt, chaque bouton se touche sur 44 px sans paraître plus gros */
-.pfb {
-  position: relative;
-}
-.pfb::after {
-  content: "";
-  position: absolute;
-  top: -7px;
-  bottom: -7px;
-  left: 0;
-  right: 0;
 }
 
 /* Les pastilles d'état, à la taille des contrôles */

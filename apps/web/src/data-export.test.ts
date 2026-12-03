@@ -1,6 +1,14 @@
 import type { AgentInfo, Item, Project, Thread } from "@moonagentic/protocol";
 import { describe, expect, it } from "vitest";
-import { archiveName, crc32, exportArchive, exportPaths, type Page, zip } from "./data-export.ts";
+import {
+  archiveName,
+  crc32,
+  exportArchive,
+  ExportCancelled,
+  exportPaths,
+  type Page,
+  zip,
+} from "./data-export.ts";
 
 const thread = (id: string, title: string, projectId = "p", extra: Partial<Thread> = {}) =>
   ({
@@ -89,6 +97,39 @@ describe("data export", () => {
     expect(paths.get("1")).toBe("a b c/x.md");
   });
 
+  it("blocks Zip Slip, dot folders, fils.json collisions, trailing dots, and Windows device names", () => {
+    const paths = exportPaths(
+      [
+        thread("1", "x", "p1"),
+        thread("2", "x", "p2"),
+        thread("3", "x", "p3"),
+        thread("4", "x", "p4"),
+        thread("5", "x", "p5"),
+        thread("6", "CON", "p6"),
+        thread("7", "Aux", "p7"),
+      ],
+      [
+        project("p1", ". .."),
+        project("p2", ".. .."),
+        project("p3", ". .env"),
+        project("p4", "fils.json"),
+        project("p5", `${"a".repeat(59)}.js`),
+        project("p6", "CON"),
+        project("p7", "NUL."),
+      ],
+    );
+    expect(paths.get("1")).toBe("Projet/x.md");
+    expect(paths.get("2")).toBe("Projet 2/x.md");
+    expect(paths.get("3")).toBe("env/x.md");
+    expect(paths.get("4")).toBe("fils.json 2/x.md");
+    expect(paths.get("5")?.startsWith(`${"a".repeat(59)}/`)).toBe(true);
+    expect(paths.get("6")).toBe("CON-projet/con-fil.md");
+    expect(paths.get("7")).toBe("NUL-projet/aux-fil.md");
+    expect(() => zip([{ path: "../escape.md", data: new Uint8Array() }])).toThrow();
+    expect(() => zip([{ path: "/abs.md", data: new Uint8Array() }])).toThrow();
+    expect(() => zip([{ path: "a\\b.md", data: new Uint8Array() }])).toThrow();
+  });
+
   it("reads all of each thread, page after page, and lists them in fils.json", async () => {
     const all: Item[] = Array.from({ length: 5 }, (_, n) => ({
       id: `i${n}`,
@@ -132,6 +173,39 @@ describe("data export", () => {
       },
     ]);
     expect(progress).toEqual(["0/1", "1/1"]);
+  });
+
+  it("aborts when locked mid-export and drops threads of projects locked mid-export", async () => {
+    const locked = new Set<string>();
+    const page = async (threadId: string): Promise<Page> => {
+      // Simulate project p1 being locked while p2 is fetched.
+      if (threadId === "t2") locked.add("p1");
+      return { items: [], first: 0, earlier: 0 };
+    };
+    const data = await exportArchive({
+      threads: [thread("t1", "Secret", "p1"), thread("t2", "Public", "p2")],
+      projects: [project("p1", "Secret"), project("p2", "Public")],
+      agents,
+      page,
+      isAllowed: (t) => !locked.has(t.projectId),
+    });
+    const files = unzip(data);
+    expect(files.map((f) => f.path)).toEqual(["Public/public.md", "fils.json"]);
+    expect(JSON.parse(files[1]!.text).map((entry: { id: string }) => entry.id)).toEqual(["t2"]);
+
+    let appLocked = false;
+    await expect(
+      exportArchive({
+        threads: [thread("t1", "One", "p1")],
+        projects: [project("p1", "P1")],
+        agents,
+        page: async () => {
+          appLocked = true;
+          return { items: [], first: 0, earlier: 0 };
+        },
+        shouldStop: () => appLocked,
+      }),
+    ).rejects.toBeInstanceOf(ExportCancelled);
   });
 
   it("names the archive after the day", () => {
