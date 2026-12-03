@@ -28,6 +28,7 @@ import {
   saveSkill,
 } from "./project-setup.ts";
 import { Push, type PushSend } from "./push.ts";
+import { ActivityLog } from "./activity-log.ts";
 import { Hermes, type WebhookSend } from "./hermes.ts";
 import { HermesCli, type HermesRunner, hermesRunner } from "./hermes-cli.ts";
 import { Bots, MAIN_BOT } from "./bots.ts";
@@ -55,6 +56,7 @@ import {
   threadPullRequest,
 } from "@moonagentic/protocol";
 import type {
+  ActivityPage,
   Artifact,
   ArtifactKind,
   MemoryEntry,
@@ -719,6 +721,8 @@ export class Hub {
   readonly published: PublishedArtifacts;
   /** The notifications sent to phones while MoonAgentic is closed. */
   readonly push: Push;
+  /** The history of what happened, for Réglages › Activité. */
+  readonly activity: ActivityLog;
   /** Hermes Agent, driven from Discord. */
   readonly hermes: Hermes;
   /** The bots: Hermes agents made in MoonAgentic, each its own Hermes profile. */
@@ -1114,6 +1118,16 @@ export class Hub {
     // The turns the stop cut short are errors now, said by no broadcast: seen as at work, the
     // next change of their thread would tell the phone of an error at each restart.
     this.push.know(store.listThreads());
+    this.activity = new ActivityLog(store, {
+      // Only a word: each window asks for the lines it may see; locked entries stay silent.
+      onAdded: (entry) => {
+        if (entry.projectId && this.locks.isLocked(entry.projectId)) return;
+        if (entry.threadId && this.lockedThread(entry.threadId)) return;
+        this.broadcast({ type: "history" });
+      },
+      cancelled: (threadId) => this.cancelled.has(threadId) || this.closed,
+    });
+    this.activity.start(store.listThreads(), store.listDevices());
     // Messages the index does not have yet: all of them, the first time after an update.
     this.indexSearchSoon();
     this.reviews.recover();
@@ -1947,6 +1961,7 @@ export class Hub {
         return;
       }
       case "thread.cancel":
+        this.activity.stoppedByUser(message.threadId);
         await this.cancel(message.threadId);
         return;
       case "thread.resume":
@@ -1999,7 +2014,12 @@ export class Hub {
         await this.setSetting(message.threadId, message.settingId, message.value);
         return;
       case "thread.setArchived":
-        await this.setArchived(message.threadId, message.archived);
+        this.activity.archivedBy(message.threadId, "toi");
+        try {
+          await this.setArchived(message.threadId, message.archived);
+        } finally {
+          this.activity.clearArchiver(message.threadId);
+        }
         // Resolved after its pull request was merged: its branch has no more use.
         if (message.archived) await this.deleteMergedBranch(message.threadId);
         return;
@@ -4765,6 +4785,12 @@ export class Hub {
       sent,
       byItsAgent,
     ).then((result) => {
+      if (result.prOpened && !workspace.prOpened && result.url)
+        this.activity.pullRequestOpened(
+          this.store.getThread(threadId) ?? thread,
+          result.url,
+          byItsAgent,
+        );
       // Its pull request shows on the lists at once, without waiting for the next round.
       if ((result.prOpened || workspace.pullRequest) && !this.closed) {
         const asked = this.pullRequest(threadId).catch(() => undefined);
@@ -5259,11 +5285,17 @@ export class Hub {
     if (pr.head !== head)
       throw new Error("La branche a reçu de nouveaux commits : relis l'état avant de merger.");
     if (pr.conflicts) throw new Error("Cette pull request a des conflits avec sa branche de base.");
-    await on.github.merge(on.repo, number, head);
-    const asked = ++this.prAsked;
-    const after = await on.github.find(on.repo, String(number));
-    await this.notePullRequest(threadId, after, asked);
-    return after;
+    this.activity.hint(threadId, "toi", "merge");
+    try {
+      await on.github.merge(on.repo, number, head);
+      const asked = ++this.prAsked;
+      const after = await on.github.find(on.repo, String(number));
+      await this.notePullRequest(threadId, after, asked);
+      return after;
+    } catch (error) {
+      this.activity.clearHint(threadId, "merge");
+      throw error;
+    }
   }
 
   /** The pull request at this github.com address, for a link that shows its state. */
@@ -6253,7 +6285,7 @@ export class Hub {
       const optionId = this.passesOnItsOwn(thread, pending.asked.request, pending.asked.folder);
       // An agent's option spelled like « Autoriser pour ce fil » must not grant anything.
       if (optionId && optionId !== THREAD_GRANT_OPTION)
-        this.respondToPermission(pending.threadId, itemId, optionId);
+        this.respondToPermission(pending.threadId, itemId, optionId, undefined, true);
     }
   }
 
@@ -6261,7 +6293,14 @@ export class Hub {
    * Answers a permission request. `followUp`, the user's own words with a refusal, goes
    * to the agent as their next message as soon as the turn that asked is over.
    */
-  respondToPermission(threadId: string, itemId: string, optionId: string, followUp?: string): void {
+  respondToPermission(
+    threadId: string,
+    itemId: string,
+    optionId: string,
+    followUp?: string,
+    /** Answered by MoonAgentic, the thread's new access letting it through: not by the user. */
+    auto = false,
+  ): void {
     const pending = this.pendingPermissions.get(itemId);
     const item = this.itemOf(threadId, itemId);
     if (!pending || pending.threadId !== threadId || item?.kind !== "permission") {
@@ -6269,6 +6308,12 @@ export class Hub {
     }
     if (!item.options.some((o) => o.optionId === optionId)) throw new Error("Choix inconnu.");
     this.pendingPermissions.delete(itemId);
+    this.activity.permission(
+      this.store.getThread(threadId),
+      item,
+      item.options.find((o) => o.optionId === optionId),
+      auto,
+    );
     if (optionId === THREAD_GRANT_OPTION && pending.grant) {
       const grants = this.threadGrants.get(threadId) ?? new Set<string>();
       grants.add(pending.grant.key);
@@ -8147,16 +8192,23 @@ export class Hub {
         signal,
       );
       if (!agreed) throw new Error("L'utilisateur a refusé d'envoyer la branche sur GitHub.");
+      if (!workspace.prOpened) this.activity.hint(threadId, "approuve", "open");
     }
-    const result = await this.ship(
-      threadId,
-      input.message?.trim() || title,
-      true,
-      undefined,
-      title,
-      input.body,
-      true,
-    );
+    let result: Awaited<ReturnType<Hub["ship"]>>;
+    try {
+      result = await this.ship(
+        threadId,
+        input.message?.trim() || title,
+        true,
+        undefined,
+        title,
+        input.body,
+        true,
+      );
+    } catch (error) {
+      this.activity.clearHint(threadId, "open");
+      throw error;
+    }
     const sent = {
       branch: workspace.branch,
       pushed: true,
@@ -8649,8 +8701,21 @@ export class Hub {
     return { ids: [...new Set(ids)], ...(running ? { running } : {}) };
   }
 
+  /**
+   * A page of the history (Réglages › Activité): nothing of a locked project, nor of a
+   * thread now in one.
+   */
+  activityPage(before?: { at: number; id: string }): ActivityPage {
+    return this.activity.list({
+      ...(before ? { before } : {}),
+      hidden: this.locks.lockedProjects(),
+      projectOf: (threadId) => this.store.projectOfThread(threadId),
+    });
+  }
+
   /** Tells every client how a sign-in to GitHub started from MoonAgentic ended. */
   githubLoginEnded(result: LoginResult): void {
+    if (result.state === "done") this.activity.github({ state: "signedIn", login: result.login });
     this.broadcast({ type: "githubLogin", ...result });
   }
 
@@ -8683,10 +8748,12 @@ export class Hub {
   private broadcast(message: ServerMessage): void {
     if (message.type === "thread") {
       this.push.threadChanged(message.thread);
+      this.activity?.threadChanged(message.thread);
       this.hermes.threadChanged(message.thread);
       this.threadClock.threadChanged(message.thread);
     } else if (message.type === "threadRemoved") {
       this.push.threadRemoved(message.threadId);
+      this.activity?.threadRemoved(message.threadId);
       this.hermes.threadRemoved(message.threadId);
       this.threadClock.threadRemoved(message.threadId);
     }

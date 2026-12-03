@@ -4,6 +4,7 @@ import {
   MAX_MESSAGE_CHARS,
   type PairedDevice,
   type RemoteAccess,
+  type ActivityPage,
   type ServerJournal,
   type ServerMessage,
   TOO_BIG_TO_SEND,
@@ -806,6 +807,11 @@ export class Connection {
   /** Fetches a redacted crash & performance diagnostic report from the server. */
   diagnostics(): Promise<{ text: string; generatedAt: number }> {
     return this.api<{ text: string; generatedAt: number }>("/api/diagnostics", "GET");
+  }
+
+  /** A page of the history (Réglages › Activité), newest first, before `before` when given. */
+  activity(before?: { at: number; id: string }): Promise<ActivityPage> {
+    return this.api<ActivityPage>("/api/activity", "POST", before ? { before } : {});
   }
 
   /** What « /log » shows of the server's journal: about `threadId`, then its latest lines. */

@@ -3,6 +3,15 @@ import { z } from "zod";
 export type { PairedDevice, RemoteAccess, RemoteAddress } from "./remote.ts";
 export type { ServerJournal } from "./journal.ts";
 export {
+  ACTIVITY_BY,
+  ACTIVITY_KINDS,
+  ACTIVITY_PAGE,
+  type ActivityBy,
+  type ActivityEntry,
+  type ActivityKind,
+  type ActivityPage,
+} from "./activity.ts";
+export {
   type AppInfo,
   type AppKind,
   type AppUpdate,
@@ -1812,6 +1821,8 @@ export type ServerMessage =
   | { type: "agents"; agents: AgentInfo[] }
   | { type: "favorites"; favorites: Favorites; order?: FavoriteRef[] }
   | { type: "coordinatorSettings"; settings: CoordinatorSettings }
+  /** A line was added to the history (Réglages › Activité): open pages ask for it again. */
+  | { type: "history" }
   /** Hermes's state, after it changed or when asked with `hermes.get`. */
   | { type: "hermes"; hermes: HermesStatus }
   /** Every permission request still waiting, after one is added or answered. */

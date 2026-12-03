@@ -52,7 +52,11 @@ async function serve(
   const links = new ArtifactLinks(() => undefined);
   const push = { forget: vi.fn() };
   const storageFailed = vi.fn();
+  const activity = { device: vi.fn() };
+  const activityPage = vi.fn(() => ({ entries: [], more: false }));
   const hub = {
+    activity,
+    activityPage,
     attachments: images,
     storageFailed,
     artifactLinks: links,
@@ -114,6 +118,8 @@ async function serve(
     links,
     push,
     storageFailed,
+    activity,
+    activityPage,
   };
 }
 
@@ -397,7 +403,7 @@ describe("the HTTP server", () => {
 
   it("pairs a device with a one-time code: its own token works, the computer's stays", async () => {
     const devices = new Devices();
-    const { origin, ticket, links, push } = await serve({ devices });
+    const { origin, ticket, links, push, activity } = await serve({ devices });
     const call = (url: string, init: { method?: string; token?: string; body?: unknown } = {}) =>
       fetch(`http://${origin}${url}`, {
         method: init.method ?? "GET",
@@ -484,6 +490,35 @@ describe("the HTTP server", () => {
     expect(revokedWhose("autre")).toBe(false);
     expect(await socketStatus(`ws://${origin}/ws?ticket=${pending}`)).toBe(401);
     expect((await call("/api/auth", { token: phone })).status).toBe(401);
+    // Both are lines of the history, under the name the phone gave.
+    expect(activity.device.mock.calls.map(([e]) => [e.state, e.name])).toEqual([
+      ["paired", "iPhone"],
+      ["revoked", "iPhone"],
+    ]);
+  });
+
+  it("gives the history a page at a time, and refuses a page asked in a wrong shape", async () => {
+    const { origin, activityPage } = await serve();
+    const call = (url: string, init: { method?: string; token?: string; body?: unknown } = {}) =>
+      fetch(`http://${origin}${url}`, {
+        method: init.method ?? "GET",
+        headers: {
+          ...(init.token ? { authorization: `Bearer ${init.token}` } : {}),
+          "content-type": "application/json",
+        },
+        ...(init.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
+      });
+    const first = await call("/api/activity", { method: "POST", token: TOKEN, body: {} });
+    expect(first.status).toBe(200);
+    expect(await first.json()).toEqual({ entries: [], more: false });
+    const before = { at: 5, id: "x" };
+    await call("/api/activity", { method: "POST", token: TOKEN, body: { before } });
+    expect(activityPage.mock.calls).toEqual([[undefined], [before]]);
+    for (const body of [{ before: { at: "5", id: "x" } }, { before: { at: 5 } }, { before: 3 }]) {
+      const refused = await call("/api/activity", { method: "POST", token: TOKEN, body });
+      expect(refused.status).toBe(400);
+    }
+    expect((await call("/api/activity", { method: "POST", body: {} })).status).toBe(401);
   });
 
   it("does nothing a revoked device sends while its connection closes", async () => {

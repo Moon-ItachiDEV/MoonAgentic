@@ -13,7 +13,8 @@ export type SettingsSection =
   | "skills"
   | "memory"
   | "remote"
-  | "hermes";
+  | "hermes"
+  | "activity";
 export const SETTINGS_SECTIONS: SettingsSection[] = [
   "general",
   "notifications",
@@ -28,6 +29,7 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
   "memory",
   "remote",
   "hermes",
+  "activity",
 ];
 
 export type Route =

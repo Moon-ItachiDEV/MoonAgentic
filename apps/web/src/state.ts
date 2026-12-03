@@ -99,6 +99,8 @@ export interface State {
   botRoutinesRev: Record<string, number>;
   /** Counts each note written, read or forgotten, so Réglages › Mémoire asks again. */
   memoryRev: number;
+  /** Counts the lines added to the history, so Réglages › Activité asks for it again. */
+  historyRev: number;
 }
 
 /** What a command that installs skills wrote, the last {@link SKILL_LOG_MAX} characters. */
@@ -308,6 +310,8 @@ export function reduce(state: State, message: ServerMessage): State {
         },
       };
     }
+    case "history":
+      return { ...state, historyRev: state.historyRev + 1 };
     case "githubLogin": {
       const { type: _type, ...result } = message;
       return { ...state, githubLogin: { seq: (state.githubLogin?.seq ?? 0) + 1, ...result } };
@@ -433,4 +437,5 @@ export const initialState: State = {
   bots: [],
   botRoutinesRev: {},
   memoryRev: 0,
+  historyRev: 0,
 };
