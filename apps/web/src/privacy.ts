@@ -14,7 +14,7 @@ export function addressLine(address: RemoteAddress): {
 } {
   if (address.public) return { title: "Tailscale Funnel", tone: "err", pill: "Public" };
   if (address.kind === "tailscale-https")
-    return { title: "Tailscale HTTPS", tone: "ok", pill: "Chiffré" };
+    return { title: "Tailscale", tone: "ok", pill: "Chiffré" };
   if (address.kind === "tailscale") return { title: "Tailscale", tone: "ok", pill: "Chiffré" };
   return { title: "Réseau local", tone: "warn", pill: "Non chiffré" };
 }
@@ -26,4 +26,10 @@ export function deviceLine(device: PairedDevice, now: number): string {
     month: "long",
   });
   return `Appairé le ${day}${device.lastSeen ? ` · vu ${seenAgo(device.lastSeen, now)}` : ""}`;
+}
+
+/** The icon a device is drawn with: a tablet, a phone, else a computer. */
+export function deviceIcon(name: string): "tablet" | "phone" | "laptop" {
+  if (/iPad|Tablette/i.test(name)) return "tablet";
+  return isHandheld(name) ? "phone" : "laptop";
 }

@@ -9,7 +9,7 @@ import { archiveName, downloadZip, exportArchive } from "../data-export.ts";
 import { isDiscussionsProject } from "../default-models.ts";
 import { HERMES_AVATAR } from "../hermes.ts";
 import { lockSheet, toggleLock } from "../lock.ts";
-import { addressLine, deviceLine, isHandheld } from "../privacy.ts";
+import { addressLine, deviceIcon, deviceLine, isHandheld } from "../privacy.ts";
 import { deviceName, seenAgo } from "../remote.ts";
 import { navigate } from "../router.ts";
 import { ChoiceRow } from "../v2/ChoiceRow.tsx";
@@ -31,14 +31,14 @@ function Locking(props: { projects: Project[]; lockPin: boolean; pairedDevice: b
   const projects = props.projects.filter((p) => !isDiscussionsProject(p));
   return (
     <>
-      <PrefSection title="Verrouillage" text="Le code est gardé par l'ordinateur.">
+      <PrefSection title="Verrouillage" text="Ton code se crée et se garde sur l'ordinateur.">
         <PrefRow title="Verrouiller l'app" text={touch ? undefined : mac ? "⌘ ⇧ L" : "Ctrl Maj L"}>
           <button className="pfb press" onClick={() => lockApp(props.lockPin)}>
             <I n="lock" s={15} />
             Verrouiller
           </button>
         </PrefRow>
-        <PrefRow title="Verrouiller après" text="Sans activité sur cet appareil">
+        <PrefRow title="Verrouiller après" text="Quand tu ne touches plus à cet appareil">
           <ChoiceRow
             title="Verrouiller après"
             value={after}
@@ -73,7 +73,7 @@ function Locking(props: { projects: Project[]; lockPin: boolean; pairedDevice: b
       {projects.length > 0 && (
         <PrefSection
           title="Projets verrouillés"
-          text="Cachés sur tous les appareils jusqu'au code ; leurs agents continuent."
+          text="Invisibles partout tant que le code n'est pas tapé. Leurs agents, eux, continuent."
         >
           {projects.map((p) => (
             <PrefRow key={p.id} title={p.name}>
@@ -112,7 +112,7 @@ function Devices(props: {
   return (
     <PrefSection
       title="Appareils connectés"
-      text="Ceux qui peuvent ouvrir MoonAgentic. Révoque ceux que tu ne reconnais pas."
+      text="Ceux qui peuvent ouvrir MoonAgentic. Un appareil que tu ne reconnais pas ? Révoque-le."
       action={
         devices && devices.length > 1 ? (
           <button
@@ -133,7 +133,7 @@ function Devices(props: {
     >
       <div className="it ro pfr pvd">
         <span className="pvi">
-          <I n={isHandheld(here) ? "phone" : "laptop"} s={17} />
+          <I n={deviceIcon(here)} s={17} />
         </span>
         <span className="tx">
           <span className="pvn">
@@ -149,7 +149,7 @@ function Devices(props: {
       {devices?.map((d) => (
         <div key={d.id} className="it ro pfr pvd">
           <span className="pvi">
-            <I n={isHandheld(d.name) ? "phone" : "laptop"} s={17} />
+            <I n={deviceIcon(d.name)} s={17} />
           </span>
           <span className="tx">
             {d.name}
@@ -205,7 +205,7 @@ function Exposure() {
   return (
     <PrefSection
       title="Accès à distance"
-      text="Les adresses où MoonAgentic répond en ce moment."
+      text="Là où MoonAgentic répond en ce moment."
       action={
         <button className="pfb press" onClick={open}>
           Accès distant
@@ -317,11 +317,14 @@ export function Privacy(props: {
     () => connection.getState().pairedDevice,
   );
   return (
-    <PrefPage text="Ce qui est caché, qui peut entrer, et ce qui sort de l'ordinateur.">
+    <PrefPage text="Ce qui reste caché, qui peut entrer, et ce qui quitte ton ordinateur.">
       <Locking projects={props.projects} lockPin={props.lockPin} pairedDevice={pairedDevice} />
       <Devices hermes={props.hermes} pairedDevice={pairedDevice} confirm={setConfirm} />
       {!pairedDevice && <Exposure />}
-      <PrefSection title="Pages des agents" text="Ce qu'un artefact peut charger d'Internet.">
+      <PrefSection
+        title="Pages des agents"
+        text="Ce qu'une page créée par un agent a le droit de charger sur Internet."
+      >
         <LibrariesRow />
       </PrefSection>
       <PrefSection title="Données">
@@ -329,7 +332,7 @@ export function Privacy(props: {
         {!pairedDevice && (
           <PrefRow
             title="Renouveler le jeton"
-            text="Les autres fenêtres de l'ordinateur sont déconnectées"
+            text="Les autres fenêtres de l'ordinateur devront se reconnecter"
           >
             <button
               className="pfb red press"
@@ -349,14 +352,14 @@ export function Privacy(props: {
         {props.lockPin && !pairedDevice && (
           <PrefRow
             title="Réinitialiser le code"
-            text="Tous les projets verrouillés redeviennent visibles"
+            text="Tes projets verrouillés redeviennent visibles"
           >
             <button
               className="pfb red press"
               onClick={() =>
                 setConfirm({
                   title: "Réinitialiser le code ?",
-                  text: "Tous les projets verrouillés redeviennent visibles",
+                  text: "Tes projets verrouillés redeviennent visibles",
                   action: "Réinitialiser",
                   run: async () => {
                     await connection.request({ type: "lock.reset", requestId: newId() });
