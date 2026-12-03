@@ -5687,9 +5687,10 @@ export class Hub {
    * fallback that goes back: undefined when its role has none, or it is the thread's own model.
    */
   private roleBackupOf(thread: Thread, own: FavoriteRef): ProjectQuotaRules | undefined {
+    const { model: _current, ...rest } = thread;
     const backup = roleBackup(
       this.coordinators.coordinatorSettings(),
-      { ...thread, agentId: own.agentId, ...(own.model ? { model: own.model } : {}) },
+      { ...rest, agentId: own.agentId, ...(own.model ? { model: own.model } : {}) },
       this.catalog.list(),
     );
     if (!backup) return undefined;
@@ -5748,6 +5749,7 @@ export class Hub {
       ...(tried.length ? { tried } : {}),
       ...(byRole ? { byRole: true as const } : {}),
     });
+    if (byRole && !back) this.quotaRetryAt.set(threadId, Date.now() + UNKNOWN_RESET_RETRY_MS);
     if (this.closed) return;
     this.send(threadId, RESUME_TEXT, undefined, undefined, undefined, true);
   }

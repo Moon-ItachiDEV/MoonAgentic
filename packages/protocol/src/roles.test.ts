@@ -73,6 +73,23 @@ describe("the models of each role", () => {
     // Without the agents' models, the general default as before.
     const general = { agentId: "claude" };
     expect(routeFor({ routes: { default: general } }, "p", "tests", [])).toBe(general);
+    // Explicit « Agent du coordinateur » (null) does not fall back to the legacy general default.
+    expect(
+      routeFor(
+        { routes: { default: general }, roles: { tests: { main: null } } },
+        "p",
+        "tests",
+        AGENTS,
+      ),
+    ).toBeUndefined();
+    expect(
+      routeFor(
+        { routes: { default: general }, roles: { builder: { main: null } } },
+        "p",
+        undefined,
+        AGENTS,
+      ),
+    ).toBeUndefined();
   });
 
   it("give a thread the backup of the role it works in", () => {
