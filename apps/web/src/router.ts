@@ -6,6 +6,7 @@ export type SettingsSection =
   | "appearance"
   | "agents"
   | "mascots"
+  | "privacy"
   | "preferences"
   | "subscriptions"
   | "mcp"
@@ -18,6 +19,7 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
   "appearance",
   "agents",
   "mascots",
+  "privacy",
   "preferences",
   "subscriptions",
   "mcp",

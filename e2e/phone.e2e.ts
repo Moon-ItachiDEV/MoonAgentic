@@ -254,6 +254,9 @@ describe("on a phone", () => {
     await page.goto(new URL("/reglages/general", url).href);
     await page.getByRole("switch").first().waitFor();
     expect(await smallTargets(page)).toEqual([]);
+    await page.goto(new URL("/reglages/privacy", url).href);
+    await page.getByRole("button", { name: "Verrouiller", exact: true }).waitFor();
+    expect(await smallTargets(page)).toEqual([]);
     await page.goto(new URL(projectPage, url).href);
     await page.locator(".plabel").waitFor();
     expect(await smallTargets(page)).toEqual([]);
