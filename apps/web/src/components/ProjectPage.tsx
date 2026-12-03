@@ -10,10 +10,10 @@ import {
   type Thread,
   type ThreadGroup,
 } from "@moonagentic/protocol";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { artifactKey, artifactName } from "../artifacts.ts";
 import { connection, newId } from "../connection.ts";
-import { coordinatorDefault, findModel, isNeonOrchestrator } from "../default-models.ts";
+import { autoCoordinator, coordinatorDefault } from "../default-models.ts";
 import { baseName, type FileDir, fileTree } from "../file-tree.ts";
 import { modelNameOf } from "../model-label.ts";
 import { groupThreads, membersByParent, shortAgo, threadLine } from "../project-threads.ts";
@@ -392,7 +392,7 @@ export function ProjectOverview(
 }
 
 /**
- * A project without a coordinator yet. With Antigravity's Neon orchestrator at hand it starts
+ * A project without a coordinator yet. With the orchestrator's model at hand it starts
  * by itself; otherwise the user picks who coordinates, among their favorite models.
  */
 /** The pull request's state in a few words, as a thread's row tells it. */
@@ -415,6 +415,9 @@ function prTone(pr: NonNullable<Thread["pr"]>): string {
   return "open";
 }
 
+/** How long a new project waits for the orchestrator's agent to say its models. */
+const MODELS_WAIT_MS = 6_000;
+
 export function CoordinatorStart(props: {
   project: Project;
   agents: AgentInfo[];
@@ -424,16 +427,28 @@ export function CoordinatorStart(props: {
   onOpenConnections: () => void;
 }) {
   const ready = props.agents.filter((a) => a.available);
+  const settings = useSyncExternalStore(
+    connection.subscribe,
+    () => connection.getState().coordinator,
+  );
   const [pick, setPick] = useState<ModelPick>();
   const [all, setAll] = useState(false);
   const [error, setError] = useState<string>();
   const picked =
     pick && ready.some((a) => a.id === pick.agentId)
       ? pick
-      : coordinatorDefault(props.agents, props.favorites);
-  // The project's composer always speaks to its coordinator: with the Neon orchestrator at
-  // hand, the coordinator starts by itself.
-  const orchestrator = findModel(props.agents, isNeonOrchestrator);
+      : coordinatorDefault(props.agents, props.favorites, settings);
+  // The project's composer always speaks to its coordinator: with the orchestrator's model of
+  // Réglages › Préférences at hand (Fable, else Neon's orchestrator), it starts by itself.
+  // An agent may take long to say its models, or never (signed out): not waited for forever.
+  const [patient, setPatient] = useState(true);
+  const auto = autoCoordinator(props.agents, settings, patient);
+  const orchestrator = auto.pick;
+  useEffect(() => {
+    if (!auto.waiting) return;
+    const timer = setTimeout(() => setPatient(false), MODELS_WAIT_MS);
+    return () => clearTimeout(timer);
+  }, [auto.waiting]);
   const started = useRef<string | null>(null);
   const { onStart } = props;
   useEffect(() => {
@@ -444,14 +459,19 @@ export function CoordinatorStart(props: {
       setError(e instanceof Error ? e.message : String(e)),
     );
   }, [onStart, props.ready, orchestrator, pick, props.project.id]);
-  // Antigravity's models are only known once asked: asked once, while there is no coordinator.
-  const discovered = useRef<string | null>(null);
+  // Claude's and Antigravity's models are only known once asked: asked once each, while there
+  // is no coordinator, to find the orchestrator's model.
+  const discovered = useRef(new Set<string>());
   useEffect(() => {
-    if (!props.ready || discovered.current === props.project.id) return;
-    const agy = props.agents.find((a) => a.id === "antigravity");
-    if (!agy?.available || agy.models || agy.modelsError) return;
-    discovered.current = props.project.id;
-    connection.send({ type: "agent.discover", agentId: agy.id, projectId: props.project.id });
+    if (!props.ready) return;
+    for (const agent of props.agents) {
+      if (agent.id !== "claude" && agent.id !== "antigravity") continue;
+      if (!agent.available || agent.models || agent.modelsError) continue;
+      const key = `${props.project.id}:${agent.id}`;
+      if (discovered.current.has(key)) continue;
+      discovered.current.add(key);
+      connection.send({ type: "agent.discover", agentId: agent.id, projectId: props.project.id });
+    }
   }, [props.ready, props.agents, props.project.id]);
 
   const { groups, favoritesOnly } = routeChoices(props.agents, props.favorites, picked, all);
@@ -462,7 +482,7 @@ export function CoordinatorStart(props: {
   return (
     <div className="view" id="view">
       <div className="empty cst">
-        {props.ready && !orchestrator && (
+        {props.ready && !orchestrator && !auto.waiting && (
           <>
             <span className="ei">
               <I n="branch" s={24} />

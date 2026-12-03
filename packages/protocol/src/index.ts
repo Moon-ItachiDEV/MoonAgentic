@@ -17,6 +17,9 @@ export {
   botEmoji,
   botNotices,
   botTitle,
+  digestNotice,
+  failedTag,
+  finishedTag,
   greenToMerge,
   type Notice,
   noticesFor,
@@ -24,6 +27,28 @@ export {
   settledTags,
   waitingTag,
 } from "./notices.ts";
+export {
+  DEFAULT_NOTIFICATION_SETTINGS,
+  inQuietHours,
+  localTime,
+  NOTICE_CHANNELS,
+  NOTICE_KINDS,
+  type NoticeChannel,
+  type NoticeKind,
+  type NotificationSettings,
+  onComputer,
+  onPhone,
+  quietNow,
+  readNotificationSettings,
+} from "./notification-settings.ts";
+import {
+  CLOCK,
+  NOTICE_CHANNELS,
+  NOTICE_KINDS,
+  type NotificationSettings,
+  zoneOk,
+} from "./notification-settings.ts";
+
 export { isOrchestrator, isOrchestratorModel } from "./orchestrator.ts";
 export { MEMORY_GLOBAL } from "./memory.ts";
 export type {
@@ -36,6 +61,22 @@ export type {
   MemoryWriter,
 } from "./memory.ts";
 import type { MemoryOverview } from "./memory.ts";
+export {
+  findWanted,
+  ROLE_DEFAULTS,
+  ROLE_OF_KIND,
+  ROLE_SLOTS,
+  ROLES,
+  roleBackup,
+  roleOfThread,
+  rolePick,
+  type Role,
+  type RoleModels,
+  type RolePick,
+  type RoleSettings,
+  type RoleSlot,
+} from "./roles.ts";
+import { ROLE_OF_KIND, ROLE_SLOTS, ROLES, rolePick, type RoleModels } from "./roles.ts";
 export {
   limitsModel,
   MAX_FALLBACK_MODELS,
@@ -76,6 +117,23 @@ import { reviewAtWork, type PrReview } from "./pr-review.ts";
 // schema is made. The web app's content security policy forbids that, so it is turned off
 // before any schema exists; messages here are small enough not to need it.
 z.config({ jitless: true });
+
+const clockSchema = z.string().regex(CLOCK);
+const channelSchema = z.enum(NOTICE_CHANNELS);
+/** Where each kind of notice goes, the quiet hours and the summary of the day. */
+export const notificationSettingsSchema = z.object({
+  channels: z.object({
+    waiting: channelSchema,
+    prReady: channelSchema,
+    failed: channelSchema,
+    finished: channelSchema,
+    bots: channelSchema,
+    update: channelSchema,
+  } satisfies Record<(typeof NOTICE_KINDS)[number], typeof channelSchema>),
+  quiet: z.object({ on: z.boolean(), from: clockSchema, to: clockSchema }),
+  digest: z.object({ on: z.boolean(), at: clockSchema }),
+  timeZone: z.string().min(1).max(64).refine(zoneOk),
+}) satisfies z.ZodType<NotificationSettings>;
 
 export type AgentId = string;
 
@@ -742,6 +800,8 @@ export interface Thread {
    * project. It answers, or opens a thread for the work. Kept out of lists of threads.
    */
   kind?: "coordinator";
+  /** The kind of work its coordinator opened it for: its role's backup takes over on a quota. */
+  work?: WorkKind;
   /**
    * The bot whose conversation this is (see `Bot`): kept out of the lists of threads and
    * projects, shown on the bots' page only.
@@ -1280,7 +1340,14 @@ export interface GithubDeviceCode {
 }
 
 /** The kinds of work a coordinator opens a thread for. */
-export const WORK_KINDS = ["question", "bug", "fonctionnalite", "relecture", "tests"] as const;
+export const WORK_KINDS = [
+  "question",
+  "bug",
+  "fonctionnalite",
+  "relecture",
+  "tests",
+  "redaction",
+] as const;
 export type WorkKind = (typeof WORK_KINDS)[number];
 /** What a route is set for: a kind of work, or all those with no route of their own. */
 export const ROUTE_KINDS = ["default", ...WORK_KINDS] as const;
@@ -1309,6 +1376,11 @@ export interface CoordinatorSettings {
   review?: (AgentChoice | null)[];
   /** And its judge; `null` when the user chose none. */
   reviewJudge?: AgentChoice | null;
+  /**
+   * The model of each role and its backup, set in Réglages › Préférences. A role left out
+   * follows `ROLE_DEFAULTS`; the role of a kind of work goes before the general routes.
+   */
+  roles?: Partial<Record<(typeof ROLES)[number], RoleModels>>;
   /** Threads a coordinator runs at once, the others waiting in line; 3 when left out. */
   parallel?: number;
   /** Turns the whole server runs at once, coordinators or not; 4 when left out. */
@@ -1324,20 +1396,27 @@ export interface CoordinatorSettings {
 
 /**
  * Where a coordinator of `projectId` sends a kind of work: the project's route for that kind,
- * else the project's default, else the general route for that kind, else the general default.
+ * else the project's default, else the first model of that kind's role (Réglages ›
+ * Préférences, or its default once `agents` say which models there are), else the general
+ * default. Without a kind, the project's default, else the general one, else the builder's.
  */
 export function routeFor(
-  settings: Pick<CoordinatorSettings, "routes" | "projectRoutes">,
+  settings: Pick<CoordinatorSettings, "routes" | "projectRoutes" | "roles">,
   projectId: string | undefined,
   kind: WorkKind | undefined,
+  agents: readonly AgentInfo[] = [],
 ): AgentChoice | undefined {
   const own = projectId ? settings.projectRoutes?.[projectId] : undefined;
-  return (
-    (kind ? own?.[kind] : undefined) ??
-    own?.default ??
-    (kind ? settings.routes[kind] : undefined) ??
-    settings.routes.default
-  );
+  const role = (k: WorkKind) => rolePick(settings, ROLE_OF_KIND[k], "main", agents).choice;
+  if (!kind) {
+    if (own?.default) return own.default;
+    if (settings.roles?.builder?.main === null) return undefined;
+    return settings.routes.default ?? role("fonctionnalite");
+  }
+  if (own?.[kind] ?? own?.default) return own?.[kind] ?? own?.default;
+  // « Agent du coordinateur » chosen on purpose: do not fall through to the legacy general default.
+  if (settings.roles?.[ROLE_OF_KIND[kind]]?.main === null) return undefined;
+  return role(kind) ?? settings.routes.default;
 }
 
 /** One window of an agent's subscription, as the agent's own service reports it. */
@@ -1559,6 +1638,8 @@ export interface Snapshot {
    * (`ARTIFACT_LIBRARY_HOSTS`); on unless turned off.
    */
   artifactLibraries?: boolean;
+  /** Where each kind of notice goes, the quiet hours and the summary of the day. */
+  notifications?: NotificationSettings;
   /** This MoonAgentic's version and what it knows of a newer one. */
   app?: AppInfo;
   /**
@@ -1725,6 +1806,7 @@ export type ServerMessage =
   | { type: "storage"; error: string | null }
   | { type: "roleMascots"; mascots: RoleMascots }
   | { type: "artifactLibraries"; on: boolean }
+  | { type: "notifications"; settings: NotificationSettings }
   | { type: "projectSetup"; requestId: string; projectId: string; setup: ProjectSetup }
   /** Réglages › Mémoire: every note the agents keep, and those waiting on the user. */
   | { type: "memory"; requestId: string; memory: MemoryOverview }
@@ -2148,6 +2230,18 @@ export const ClientMessage = z.discriminatedUnion("type", [
       .optional(),
     /** Only for this project's coordinator. */
     projectId: id.optional(),
+  }),
+  /**
+   * A role's model or its backup (Réglages › Préférences): an agent and model, `none` for
+   * « Aucun », or neither to follow the default again.
+   */
+  z.object({
+    type: z.literal("coordinator.setRole"),
+    role: z.enum(ROLES),
+    slot: z.enum(ROLE_SLOTS),
+    agentId: id.optional(),
+    model: id.optional(),
+    none: z.literal(true).optional(),
   }),
   /** What a conversation outside any project starts with; without an agent, the usual one. */
   z.object({
@@ -2779,6 +2873,8 @@ export const ClientMessage = z.discriminatedUnion("type", [
   }),
   /** Whether pages may load the few known libraries and fonts from the internet. */
   z.object({ type: z.literal("artifacts.setLibraries"), on: z.boolean() }),
+  /** Where each kind of notice goes, the quiet hours and the summary of the day. */
+  z.object({ type: z.literal("notifications.set"), settings: notificationSettingsSchema }),
   /**
    * Asks for an address to see a file an answer of this thread names, as the agent wrote it
    * (a path of the computer, `file:///…`, or relative to the thread's folder); see `fileLink`.

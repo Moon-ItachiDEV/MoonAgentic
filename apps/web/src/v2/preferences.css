@@ -1,0 +1,474 @@
+/*
+ * Réglages au style « Préférences » (v2/Pref.tsx) : sous le titre, une phrase grise ; des
+ * sections faites d'un titre, d'une phrase grise et d'une carte blanche au filet fin ; chaque
+ * ligne a son titre, sa description grise et son contrôle à droite (menu en pastille, bascule,
+ * bouton). Toutes les sections des réglages sont dans une page `.pf` : leurs titres `.gl2`,
+ * leurs cartes `.ins` et leurs contrôles prennent ce style, sans bleu.
+ */
+:where(.setl) .pf {
+  max-width: 760px;
+  margin: 0 auto;
+  padding-bottom: 12px;
+}
+.pfsub {
+  margin: -8px 4px 30px;
+  font-size: 14px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+/* Titre de section, sa phrase, et une action à droite */
+.pfh {
+  display: flex;
+  align-items: flex-end;
+  gap: 12px;
+  margin: 0 4px 12px;
+}
+.pfht {
+  flex: 1;
+  min-width: 0;
+}
+.pfh h2,
+.pf .gl2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--fg);
+  letter-spacing: -0.005em;
+}
+.pfh p {
+  margin: 3px 0 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+.pf .gl2 {
+  padding: 0 4px 12px;
+}
+
+/* La carte : blanche, coins doux, un filet presque invisible, des lignes séparées d'un trait */
+.pf .ins {
+  padding: 0;
+  border-radius: 14px;
+  background: var(--group);
+  box-shadow:
+    0 0 0 0.5px var(--cring-f),
+    0 1px 2px rgba(20, 20, 30, 0.04);
+  margin-bottom: 34px;
+  overflow: hidden;
+}
+.pf .ins > .it {
+  min-height: 58px;
+  padding: 10px 16px;
+  border-radius: 0;
+  font-size: 14px;
+  font-weight: 500;
+}
+.pf .ins > * + * {
+  box-shadow: inset 0 0.5px 0 var(--cring);
+}
+.pf .it small {
+  margin-top: 2px;
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1.4;
+  color: var(--muted);
+}
+.pf .it .rt {
+  font-size: 13px;
+}
+@media (hover: hover) {
+  .pf .ins > button.it:hover {
+    background: var(--hover);
+  }
+}
+
+/* Le contrôle d'une ligne, à droite */
+.pfc {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex: none;
+}
+.pfc .then {
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--faint);
+}
+
+/* Le menu en pastille : la valeur, puis un chevron ; fin, sans ombre, comme la capture de référence */
+.pfsel {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  max-width: 220px;
+  padding: 0 8px 0 10px;
+  border-radius: 8px;
+  background: var(--group);
+  box-shadow: 0 0 0 0.5px var(--cring-f);
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--fg);
+  transition: background-color 160ms var(--out);
+}
+/* Au doigt, 44 px de haut comme toute cible : la zone de toucher dépasse la pastille */
+.pfsel::after {
+  content: "";
+  position: absolute;
+  inset: -6px 0;
+}
+.pfsel .pfv {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pfsel svg {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  color: var(--faint);
+}
+.pfsel.dim .pfv {
+  color: var(--muted);
+}
+@media (hover: hover) {
+  .pfsel:hover {
+    background: var(--hover);
+  }
+}
+.pfsel:active {
+  background: var(--press);
+}
+
+/* iPad et ordinateur : bascules, compteurs et boutons petits et sobres, comme la référence */
+.scr.roomy .pf .tog {
+  width: 34px;
+  height: 20px;
+  border-radius: 10px;
+}
+.scr.roomy .pf .tog::after {
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 8px;
+  box-shadow:
+    0 1px 2px rgba(0, 0, 0, 0.2),
+    0 0 0 0.5px rgba(0, 0, 0, 0.04);
+}
+.scr.roomy .pf .tog[aria-checked="true"] {
+  background: var(--ink);
+}
+.scr.roomy .pf .tog[aria-checked="true"]::after {
+  transform: translateX(14px);
+  background: var(--on-ink);
+}
+.scr.roomy .pf .stpr {
+  height: 30px;
+  padding: 0;
+  border-radius: 8px;
+  background: var(--group);
+  box-shadow: 0 0 0 0.5px var(--cring-f);
+}
+.scr.roomy .pf .stpr button {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  font-size: 15px;
+  color: var(--muted);
+}
+.scr.roomy .pf .stpr b {
+  font-size: 13px;
+  font-weight: 500;
+}
+.scr.roomy .pf .mini {
+  height: 30px;
+  margin: 0;
+  padding: 0 10px;
+  border-radius: 8px;
+  background: var(--group);
+  box-shadow: 0 0 0 0.5px var(--cring-f);
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--fg);
+}
+@media (hover: hover) {
+  .scr.roomy .pf .mini:hover,
+  .scr.roomy .pf .stpr button:not(:disabled):hover {
+    background: var(--hover);
+  }
+}
+
+/* Téléphone : le contrôle passe sous le titre de la ligne, sur toute la largeur */
+.scr:not(.roomy) .pf .pfr.wrap {
+  flex-wrap: wrap;
+  row-gap: 10px;
+}
+.scr:not(.roomy) .pf .pfr.wrap .tx {
+  flex-basis: 100%;
+}
+.scr:not(.roomy) .pf .pfr.wrap .pfc {
+  flex: 1;
+  justify-content: flex-start;
+}
+.scr:not(.roomy) .pf .pfr.wrap .pfsel {
+  flex: 1 1 0;
+  min-width: 0;
+  max-width: none;
+  justify-content: space-between;
+}
+
+/* iPad et ordinateur : les pastilles d'une même colonne ont la même largeur */
+.scr.roomy .pf .pfr.wrap .pfsel {
+  width: 172px;
+  justify-content: space-between;
+}
+
+/* Partout dans les réglages : rien de bleu. Une bascule allumée est à l'encre, une ligne
+   d'action (« Ajouter un agent », « Actualiser »…) a le ton du texte, son icône en gris. */
+.pf .tog[aria-checked="true"] {
+  background: var(--ink);
+}
+.pf .tog[aria-checked="true"]::after {
+  background: var(--on-ink);
+}
+.pf .tog:disabled {
+  opacity: 0.45;
+}
+.pf .it.acc {
+  color: var(--fg);
+}
+.pf .it.acc > svg {
+  color: var(--muted);
+}
+
+/* Le choix en trois (Autorisations par défaut) : un rail gris fin, la case choisie blanche
+   au filet, comme les pastilles */
+.pf .seg {
+  gap: 2px;
+  padding: 2px;
+  margin: 0;
+  border-radius: 9px;
+  background: var(--sunken);
+}
+.pf .seg button {
+  height: 34px;
+  border-radius: 7px;
+  font-size: 13px;
+}
+.pf .seg button[aria-pressed="true"] {
+  background: var(--group);
+  box-shadow:
+    0 0 0 0.5px var(--cring-f),
+    0 1px 2px rgba(20, 20, 30, 0.06);
+}
+.pf .seg button svg {
+  width: 14px;
+  height: 14px;
+}
+.scr.roomy .pf .seg button {
+  height: 30px;
+}
+.pf .ins > .it.col {
+  padding-bottom: 14px;
+}
+
+/* Le thème : une carte comme les autres, l'aperçu choisi cerclé d'encre */
+.pf .thg {
+  padding: 18px 10px 16px;
+  border-radius: 14px;
+  box-shadow:
+    0 0 0 0.5px var(--cring-f),
+    0 1px 2px rgba(20, 20, 30, 0.04);
+  margin-bottom: 34px;
+}
+.pf .thp {
+  font-size: 13px;
+}
+.pf .thp[aria-pressed="true"] .mini-ph {
+  box-shadow: 0 0 0 2px var(--ink);
+  transform: none;
+}
+.pf .thp[aria-pressed="true"] .rad {
+  box-shadow: inset 0 0 0 5px var(--ink);
+}
+.pf .rad {
+  width: 18px;
+  height: 18px;
+  box-shadow: inset 0 0 0 1px var(--faint);
+}
+
+/* Le titre d'une section, puis sa phrase grise, comme `PrefSection` */
+.pf .gl2 {
+  flex-wrap: wrap;
+}
+.pf .gl2 .lk {
+  color: var(--fg);
+}
+.pf .gl2 small {
+  display: block;
+  flex-basis: 100%;
+  margin-top: 3px;
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1.45;
+  color: var(--muted);
+  letter-spacing: 0;
+}
+
+/* Les cartes des skills et d'une installation en cours : le même filet fin que les autres */
+.pf .skcard,
+.pf .sknow,
+.pf .sknb {
+  border-radius: 14px;
+  box-shadow:
+    0 0 0 0.5px var(--cring-f),
+    0 1px 2px rgba(20, 20, 30, 0.04);
+}
+.pf .skg {
+  margin-bottom: 34px;
+}
+.pf .sksb {
+  height: 30px;
+  padding: 0 8px 0 10px;
+  border-radius: 8px;
+  background: var(--group);
+  box-shadow: 0 0 0 0.5px var(--cring-f);
+  color: var(--fg);
+  font-weight: 400;
+}
+.pf .skci .t2-spin {
+  border-top-color: var(--fg);
+}
+
+/* La liste des réglages, comme la maquette : le compte en carte sous la recherche, puis les
+   sections en cartes blanches au filet fin, sur téléphone comme sur ordinateur */
+#sroot .prof {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 12px 14px;
+  margin-bottom: 12px;
+  border-radius: 14px;
+  background: var(--group);
+  box-shadow:
+    0 0 0 0.5px var(--cring-f),
+    0 1px 2px rgba(20, 20, 30, 0.04);
+  text-align: left;
+  color: var(--fg);
+}
+#sroot .prof .me.sm {
+  width: 40px;
+  height: 40px;
+  flex: none;
+  font-size: 16px;
+}
+#sroot .prof .tx {
+  flex: 1;
+  min-width: 0;
+}
+#sroot .prof b {
+  display: block;
+  font-size: 15px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#sroot .prof small {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 2px;
+  font-size: 13px;
+  color: var(--muted);
+}
+#sroot .prof > svg {
+  color: var(--faint);
+}
+#sroot .ins.sg,
+.scr.wide #sroot .ins.sg {
+  padding: 4px;
+  margin-bottom: 12px;
+  border-radius: 14px;
+  background: var(--group);
+  box-shadow:
+    0 0 0 0.5px var(--cring-f),
+    0 1px 2px rgba(20, 20, 30, 0.04);
+}
+.scr.wide #sroot .it {
+  border-radius: 10px;
+  min-height: 39px;
+}
+.scr.wide #sroot .ssearch {
+  height: 38px;
+  margin-bottom: 12px;
+  border-radius: 10px;
+}
+.scr.wide #sroot .ssearch input {
+  font-size: 15px;
+}
+.scr.wide #sroot .lt {
+  margin-top: 6px;
+}
+
+/* Le bouton d'une section ou d'une ligne (« + Ajouter », « Copier ») : une petite pastille */
+.pf .mini.pfadd {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  margin: 0;
+  padding: 0 10px 0 8px;
+  border-radius: 8px;
+  background: var(--group);
+  box-shadow: 0 0 0 0.5px var(--cring-f);
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--fg);
+}
+.pf .mini.pfadd svg {
+  color: var(--muted);
+}
+@media (hover: hover) {
+  .pf .mini.pfadd:hover {
+    background: var(--hover);
+  }
+}
+.pfh .mini.pfadd {
+  align-self: flex-end;
+}
+
+/* Un état à droite d'une ligne : un point vert « Actif », gris « Arrêté » */
+.pf .dvon::before {
+  background: var(--ok);
+}
+.pf .mof.dot {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.pf .mof.dot::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 4px;
+  background: var(--faint);
+}
+.pf .it .tx .mono {
+  font: 400 14px var(--mono);
+}
+
+/* Téléphone : le choix en trois tient sur une ligne, sans ses icônes */
+.scr:not(.roomy) .pf .seg button svg {
+  display: none;
+}
+.scr:not(.roomy) .pf .seg button {
+  white-space: nowrap;
+  padding: 0 4px;
+}

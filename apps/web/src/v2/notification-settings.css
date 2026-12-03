@@ -1,0 +1,15 @@
+/* Réglages › Notifications : chaque menu prend la largeur de ce qu'il dit, comme la maquette ;
+   « Ordinateur et téléphone » se lit en entier. */
+.scr.roomy .nfp .pfr.wrap .pfsel {
+  width: auto;
+  max-width: none;
+}
+.nfp .pfr .tx small {
+  overflow-wrap: anywhere;
+}
+.scr:not(.roomy) .nfp .pfh {
+  flex-wrap: wrap;
+}
+.scr:not(.roomy) .nfp .pfh .pfsel {
+  flex: none;
+}

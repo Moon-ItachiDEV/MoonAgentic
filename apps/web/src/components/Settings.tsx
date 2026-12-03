@@ -1,38 +1,20 @@
 import {
   type AgentInfo,
   type CoordinatorSettings,
-  DEFAULT_MAX_TURNS,
-  DEFAULT_PARALLEL,
-  MAX_MAX_TURNS,
-  MAX_PARALLEL,
   type Favorites,
   type HermesStatus,
   type McpServerInfo,
   type Project,
-  ROUTE_KINDS,
-  type RouteKind,
+  ROLE_SLOTS,
+  ROLES,
+  rolePick,
 } from "@moonagentic/protocol";
-import { parseRouteValue, routeChoices, routeValue } from "../route-choices.ts";
 import { modelNameOf } from "../model-label.ts";
-import { KIND_LABEL } from "../project-threads.ts";
 import { type ReactNode, useEffect, useState, useSyncExternalStore } from "react";
-import { connection, newId } from "../connection.ts";
+import { connection } from "../connection.ts";
 import { MemorySettings } from "./MemorySettings.tsx";
-import {
-  disableNotifications,
-  enableNotifications,
-  notificationPermission,
-  notificationSupport,
-  notificationsOn,
-  showNotice,
-} from "../notifications.ts";
-import { appLock, LOCK_AFTER, type LockAfter } from "../app-lock.ts";
-import { lockSheet, toggleLock } from "../lock.ts";
-import { lockApp } from "./AppLock.tsx";
 import { setDefault, useDefaults } from "../defaults.ts";
 import { copyDiagnosticText, downloadDiagnosticText } from "../diagnostics.ts";
-import { disablePush, enablePush, pushOn, pushReached, pushSupport } from "../push.ts";
-import type { PushSupport } from "../push-device.ts";
 import type { SettingsSection } from "../router.ts";
 import { mcpAgentsLabel, mcpScopeLabel, scopeOf } from "../mcp-scope.ts";
 import { isDiscussionsProject } from "../default-models.ts";
@@ -42,43 +24,66 @@ import { useQuotas } from "../use-quotas.ts";
 import { readTheme, setTheme, subscribeTheme, type Theme } from "../theme.ts";
 import { I } from "../v2/I.tsx";
 import type { IconName } from "../v2/sprite.ts";
-import { Sheet } from "../v2/Sheet.tsx";
 import { AppUpdateSettings, useApp } from "./AppUpdate.tsx";
 import { openUpdateCard, pillOf, updateShown } from "../app-update.ts";
 import type { AppInfo } from "@moonagentic/protocol";
 import { RoleMascots } from "./RoleMascots.tsx";
 import { MascotSettings } from "./MascotSettings.tsx";
-import { ModelFavorites } from "./ModelFavorites.tsx";
+import { Preferences } from "./Preferences.tsx";
+import { PrefSection } from "../v2/Pref.tsx";
 import { RemoteAccess } from "./RemoteAccess.tsx";
 import { HermesSettings } from "./HermesSettings.tsx";
 import { Subscriptions } from "./Subscriptions.tsx";
-import { type Choice, ChoiceRow } from "../v2/ChoiceRow.tsx";
+import { ChoiceRow } from "../v2/ChoiceRow.tsx";
 import { useHermesState } from "../hermes.ts";
 import {
   AgentAddSheet,
   AgentSheet,
-  AgentState,
   GithubSheet,
   useAgentChecks,
   useGithubStatus,
 } from "./Connections.tsx";
 import { McpAddSheet, McpServerSheet } from "./McpSheets.tsx";
 import { SkillsSettings } from "./Skills.tsx";
+import { NotificationSettings } from "./NotificationSettings.tsx";
+import { Privacy } from "./Privacy.tsx";
 
 /** The sections, in the groups the list shows them in. */
-const GROUPS: { id: SettingsSection; label: string; icon: IconName | "half" | "$" }[][] = [
+const GROUPS: {
+  id: SettingsSection;
+  label: string;
+  icon: IconName | "half" | "$";
+  /** Other words a search finds it by. */
+  keywords?: string;
+}[][] = [
   [
     { id: "general", label: "Général", icon: "gear" },
+    {
+      id: "notifications",
+      label: "Notifications",
+      icon: "bell",
+      keywords: "push téléphone heures calmes nuit résumé",
+    },
     { id: "appearance", label: "Apparence", icon: "half" },
     { id: "mascots", label: "Mascottes", icon: "moon" },
+    {
+      id: "privacy",
+      label: "Confidentialité",
+      icon: "lock",
+      keywords: "verrouillage lock code appareils révoquer export données jeton bibliothèques",
+    },
   ],
   [
     { id: "agents", label: "Agents", icon: "shield" },
-    { id: "models", label: "Modèles", icon: "star" },
+    {
+      id: "preferences",
+      label: "Préférences",
+      icon: "star",
+      keywords: "modèles rôles favoris coordinateur secours",
+    },
     { id: "subscriptions", label: "Abonnements", icon: "gauge" },
   ],
   [
-    { id: "coordinator", label: "Coordinateur", icon: "branch" },
     { id: "mcp", label: "Connexions et MCP", icon: "plug" },
     { id: "skills", label: "Skills", icon: "$" },
     { id: "memory", label: "Mémoire", icon: "book" },
@@ -89,6 +94,20 @@ const GROUPS: { id: SettingsSection; label: string; icon: IconName | "half" | "$
   ],
 ];
 const SECTIONS = GROUPS.flat();
+/**
+ * The sentence under each section's title, in plain words: what the page is for. A page drawn
+ * with `PrefPage` gives its own.
+ */
+const INTRO: Partial<Record<SettingsSection, string>> = {
+  general: "Comment MoonAgentic démarre ton travail, et ce qu'il fait de ton ordinateur.",
+  appearance: "Clair, sombre, ou comme ton appareil.",
+  mascots: "Les petites lunes qui donnent un visage à tes agents.",
+  agents: "Les agents que MoonAgentic sait lancer sur ton ordinateur.",
+  mcp: "Ce à quoi tes agents ont accès en plus : ton GitHub, un navigateur, ta maison…",
+  skills: "Des savoir-faire en plus que tes agents peuvent apprendre.",
+  remote: "Pour retrouver tes fils depuis ton téléphone, où que tu sois.",
+  hermes: "Hermes répond pour toi sur Discord et te prévient quand quelque chose bouge.",
+};
 const THEMES: Record<Theme, string> = { system: "Système", light: "Clair", dark: "Sombre" };
 
 /** One line of a group: what it sets, a word on its state when it has one, then its control. */
@@ -142,270 +161,7 @@ export function Toggle(props: {
   );
 }
 
-/** A number set with − and +, between its bounds. */
-function Stepper(props: {
-  label: string;
-  value: number;
-  max: number;
-  onChange: (value: number) => void;
-}) {
-  return (
-    <span className="stpr" role="group" aria-label={props.label}>
-      <button
-        aria-label="Moins"
-        disabled={props.value <= 1}
-        onClick={() => props.onChange(props.value - 1)}
-      >
-        −
-      </button>
-      <b key={props.value} className="bump">
-        {props.value}
-      </b>
-      <button
-        aria-label="Plus"
-        disabled={props.value >= props.max}
-        onClick={() => props.onChange(props.value + 1)}
-      >
-        +
-      </button>
-    </span>
-  );
-}
-
 const reason = (e: unknown) => (e instanceof Error ? e.message : String(e));
-
-/**
- * Web Push for this device: the same notices, even with MoonAgentic closed. Shown as the
- * server sees it: on only when it really reaches this browser.
- */
-function PushRow() {
-  const support = pushSupport();
-  // The desktop app goes on beside the clock when its window is closed: nothing to set.
-  if (support === "desktop") return null;
-  return <BrowserPushRow support={support} />;
-}
-
-function BrowserPushRow({ support }: { support: Exclude<PushSupport, "desktop"> }) {
-  const [on, setOn] = useState(false);
-  const [busy, setBusy] = useState(pushOn());
-  const [error, setError] = useState<string | null>(null);
-  useEffect(() => {
-    if (!pushOn()) return;
-    let live = true;
-    pushReached().then(
-      (reached) => {
-        if (!live) return;
-        setOn(reached);
-        setBusy(false);
-        if (!reached) setError("Ce navigateur n'est plus abonné");
-      },
-      (e: unknown) => {
-        if (!live) return;
-        setBusy(false);
-        setError(reason(e));
-      },
-    );
-    return () => {
-      live = false;
-    };
-  }, []);
-  const text =
-    support === "unsupported" ? "Ouvre MoonAgentic depuis l'écran d'accueil" : (error ?? undefined);
-  return (
-    <Row title="Même quand l'app est fermée" text={text}>
-      <Toggle
-        label="Recevoir quand l'app est fermée"
-        on={on}
-        disabled={support !== "ok" || busy}
-        onChange={(next) => {
-          setBusy(true);
-          setError(null);
-          (next ? enablePush() : disablePush()).then(
-            () => {
-              setOn(next);
-              setBusy(false);
-            },
-            (e: unknown) => {
-              setBusy(false);
-              setError(reason(e));
-            },
-          );
-        }}
-      />
-    </Row>
-  );
-}
-
-/** Browser notifications for this device: what is shown is what the browser really allows. */
-function NotificationsRow() {
-  const support = notificationSupport();
-  const [on, setOn] = useState(notificationsOn);
-  const [permission, setPermission] = useState(notificationPermission);
-  const [tried, setTried] = useState<"sent" | "refused" | null>(null);
-  const text =
-    support === "insecure"
-      ? "HTTPS requis à cette adresse"
-      : support === "unsupported"
-        ? "Ajoute d'abord MoonAgentic à l'écran d'accueil"
-        : permission === "denied"
-          ? "Bloquées par le navigateur pour ce site"
-          : undefined;
-  return (
-    <>
-      <Row title="Notifications" text={text}>
-        {on && (
-          <button
-            className="mini press"
-            onClick={() =>
-              void showNotice({
-                tag: "essai",
-                threadId: "",
-                title: "MoonAgentic",
-                body: "Les notifications marchent sur cet appareil.",
-              }).then((shown) => setTried(shown ? "sent" : "refused"))
-            }
-          >
-            {tried === "sent" ? "Envoyée" : tried === "refused" ? "Refusée" : "Essayer"}
-          </button>
-        )}
-        <Toggle
-          label="Notifications"
-          on={on}
-          disabled={support !== "ok"}
-          onChange={(next) => {
-            setTried(null);
-            if (!next) {
-              disableNotifications();
-              setOn(false);
-              // None at all: those sent while the app is closed stop too.
-              if (pushOn()) void disablePush().catch(() => undefined);
-              return;
-            }
-            void enableNotifications().then((answer) => {
-              setPermission(answer);
-              setOn(answer === "granted");
-            });
-          }}
-        />
-      </Row>
-      {on && support === "ok" && <PushRow />}
-    </>
-  );
-}
-
-/**
- * Whether agents' pages may load the known libraries and fonts (Tailwind, jsDelivr, Google
- * Fonts…), for every device: a mockup made with them shows as it was meant.
- */
-function LibrariesRow() {
-  const on = useSyncExternalStore(
-    connection.subscribe,
-    () => connection.getState().artifactLibraries,
-  );
-  return (
-    <Row title="Bibliothèques en ligne">
-      <Toggle
-        label="Bibliothèques en ligne"
-        on={on}
-        onChange={(next) => connection.send({ type: "artifacts.setLibraries", on: next })}
-      />
-    </Row>
-  );
-}
-
-/**
- * /lock: the code, kept on the computer, and the projects it hides. Locking or opening one
- * here does it for every device.
- */
-function LockGroup(props: { projects: Project[]; lockPin: boolean }) {
-  const mac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
-  const pairedDevice = useSyncExternalStore(
-    connection.subscribe,
-    () => connection.getState().pairedDevice,
-  );
-  const [confirmReset, setConfirmReset] = useState(false);
-  const after = useSyncExternalStore(appLock.subscribe, appLock.after);
-  const projects = props.projects.filter((p) => !isDiscussionsProject(p));
-  return (
-    <>
-      <div className="gl2">Verrouillage</div>
-      <div className="ins">
-        <Row title="Verrouiller l'app">
-          <button className="mini press" onClick={() => lockApp(props.lockPin)}>
-            Verrouiller
-          </button>
-        </Row>
-        <ChoiceRow
-          title="Verrouiller après"
-          value={after}
-          shown={LOCK_AFTER.find((o) => o.value === after)?.label ?? "Jamais"}
-          choices={LOCK_AFTER.map((o) => ({ value: o.value, label: o.label }))}
-          onPick={(value) => appLock.setAfter(value as LockAfter)}
-        />
-        <Row
-          title="Code à 6 chiffres"
-          text={pairedDevice ? "Se crée et se change sur l'ordinateur" : undefined}
-        >
-          {props.lockPin && <span className="okp">Défini</span>}
-          {!pairedDevice && (
-            <button
-              className="mini press"
-              onClick={() => lockSheet.open(props.lockPin ? { kind: "change" } : { kind: "set" })}
-            >
-              {props.lockPin ? "Changer le code" : "Définir le code"}
-            </button>
-          )}
-        </Row>
-        {projects.map((p) => (
-          <Row key={p.id} title={p.name}>
-            <Toggle
-              label={p.locked ? `Déverrouiller ${p.name}` : `Verrouiller ${p.name}`}
-              on={!!p.locked}
-              onChange={() => toggleLock(p, props.lockPin)}
-            />
-          </Row>
-        ))}
-        <Row title="Raccourci">
-          <span className="rt">
-            <span className="mono">{mac ? "⌘ ⇧ L" : "Ctrl Maj L"}</span>
-          </span>
-        </Row>
-        {props.lockPin && !pairedDevice && (
-          <button className="it dng" onClick={() => setConfirmReset(true)}>
-            <span className="tx">Réinitialiser le code</span>
-          </button>
-        )}
-      </div>
-      <Sheet
-        open={confirmReset}
-        onClose={() => setConfirmReset(false)}
-        label="Réinitialiser le code de verrouillage ?"
-      >
-        <div className="cfw">
-          <div className="grab" />
-          <h3>Réinitialiser le code ?</h3>
-          <span className="ppill">Tous les projets verrouillés redeviennent visibles</span>
-          <div className="cfa">
-            <button
-              className="b2 red press"
-              onClick={() => {
-                setConfirmReset(false);
-                void connection
-                  .request({ type: "lock.reset", requestId: newId() })
-                  .catch((e: unknown) => connection.notify(reason(e)));
-              }}
-            >
-              Réinitialiser
-            </button>
-            <button className="b2 soft press" onClick={() => setConfirmReset(false)}>
-              Annuler
-            </button>
-          </div>
-        </div>
-      </Sheet>
-    </>
-  );
-}
 
 /** One-click redacted crash & multi-agent performance report export in Réglages › Général. */
 function DiagnosticsGroup() {
@@ -445,11 +201,20 @@ function DiagnosticsGroup() {
 
   return (
     <>
-      <div className="gl2">Diagnostic</div>
+      <div className="gl2">
+        Diagnostic
+        <small>Quand quelque chose cloche, ce rapport aide à comprendre pourquoi.</small>
+      </div>
       <div className="ins">
         <Row
           title="Rapport de diagnostic"
-          text={error ? <span className="erx">{error}</span> : undefined}
+          text={
+            error ? (
+              <span className="erx">{error}</span>
+            ) : (
+              "Tes clés et tes mots de passe en sont retirés"
+            )
+          }
         >
           <button className="mini press" disabled={busy !== null} onClick={() => void run("copy")}>
             {busy === "copy" ? "Préparation…" : done === "copy" ? "Copié" : "Copier"}
@@ -468,48 +233,6 @@ function DiagnosticsGroup() {
         </Row>
       </div>
     </>
-  );
-}
-
-/** The agent and model one kind of work goes to: its line, and the sheet to change it. */
-function RouteRow(props: {
-  kind: RouteKind;
-  title: string;
-  agents: AgentInfo[];
-  favorites: Favorites;
-  route: { agentId: string; model?: string } | undefined;
-}) {
-  const { kind, route } = props;
-  const [all, setAll] = useState(false);
-  const { groups, favoritesOnly } = routeChoices(props.agents, props.favorites, route, all);
-  const none = kind === "default" ? "Agent du coordinateur" : "Par défaut";
-  const value = route ? routeValue(route.agentId, route.model) : "";
-  const choices: Choice[] = [
-    { value: "", label: none },
-    ...groups.flatMap((g) =>
-      g.options.map((o) => ({ value: o.value, label: o.label, group: g.agent.name })),
-    ),
-  ];
-  return (
-    <ChoiceRow
-      title={props.title}
-      label={`Modèle pour ${KIND_LABEL[kind]}`}
-      value={value}
-      shown={choices.find((c) => c.value === value)?.label ?? none}
-      choices={choices}
-      {...(favoritesOnly || all
-        ? { more: { label: all ? "Favoris" : "Tous", on: all, toggle: () => setAll((on) => !on) } }
-        : {})}
-      onPick={(picked) => {
-        const to = parseRouteValue(picked);
-        connection.send({
-          type: "coordinator.setRoute",
-          kind,
-          ...(to ? { agentId: to.agentId } : {}),
-          ...(to?.model ? { model: to.model } : {}),
-        });
-      }}
-    />
   );
 }
 
@@ -533,31 +256,76 @@ interface GithubProps {
   onOpenGithub: () => void;
 }
 
-/** « Agents »: each one with its state; a line opens it, the last adds one. */
-function AgentsPage({ agents }: { agents: AgentInfo[] }) {
+/** An agent's state in a sentence, under its name. */
+function agentSentence(agent: AgentInfo, checking: boolean): { text: string; error?: true } {
+  if (checking) return { text: "Vérification…" };
+  if (!agent.available) return { text: agent.hint ?? "Pas trouvé sur cet ordinateur" };
+  const check = agent.check;
+  if (!check) return { text: "Installé, pas encore vérifié" };
+  if (check.ok) return { text: "Prêt" };
+  if (check.signInNeeded)
+    return { text: "Connexion requise : lance-le une fois pour te connecter" };
+  return { text: check.error ?? "Erreur au démarrage", error: true };
+}
+
+/**
+ * The models each agent plays a role with (Réglages › Préférences), as the user reads them:
+ * « Neon, Hydrogen, Carbon » when they share the start of their names.
+ */
+function roleModels(agents: AgentInfo[], settings: CoordinatorSettings): Map<string, string> {
+  const names = new Map<string, string[]>();
+  for (const role of ROLES) {
+    for (const slot of ROLE_SLOTS) {
+      const choice = rolePick(settings, role, slot, agents).choice;
+      if (!choice) continue;
+      const agent = agents.find((a) => a.id === choice.agentId);
+      const name = modelNameOf(agent?.models, choice.model) ?? choice.model;
+      if (!name) continue;
+      const list = names.get(choice.agentId) ?? [];
+      if (!list.includes(name)) list.push(name);
+      names.set(choice.agentId, list);
+    }
+  }
+  const shown = new Map<string, string>();
+  for (const [id, list] of names) {
+    const words = list.map((n) => n.split(" "));
+    let same = 0;
+    while (
+      list.length > 1 &&
+      words.every((w) => w.length > same + 1 && w[same] === words[0]![same])
+    ) {
+      same++;
+    }
+    shown.set(id, words.map((w) => w.slice(same).join(" ")).join(", "));
+  }
+  return shown;
+}
+
+/** « Agents »: each one with its state and the models it plays a role with; a line opens it. */
+function AgentsPage({ agents, settings }: { agents: AgentInfo[]; settings: CoordinatorSettings }) {
   const [opened, setOpened] = useState<string>();
   const [adding, setAdding] = useState(false);
   const checks = useAgentChecks();
   const agent = agents.find((a) => a.id === opened);
+  const models = roleModels(agents, settings);
   return (
     <>
       <div className="ins">
-        {agents.map((a) => (
-          <button key={a.id} className="it" onClick={() => setOpened(a.id)}>
-            <span className="tx">
-              {a.name}
-              <small>
-                {!a.available
-                  ? (a.hint ?? "Pas trouvé sur cette machine")
-                  : (a.check?.version ?? a.command ?? "")}
-              </small>
-            </span>
-            <span className="rt">
-              <AgentState agent={a} checking={checks.checking(a)} />
-              <I n="right" s={15} />
-            </span>
-          </button>
-        ))}
+        {agents.map((a) => {
+          const said = agentSentence(a, checks.checking(a));
+          return (
+            <button key={a.id} className="it" onClick={() => setOpened(a.id)}>
+              <span className="tx">
+                {a.name}
+                <small className={said.error ? "erx" : undefined}>{said.text}</small>
+              </span>
+              <span className="rt">
+                {a.available ? models.get(a.id) : undefined}
+                <I n="right" s={15} />
+              </span>
+            </button>
+          );
+        })}
       </div>
       <div className="ins">
         <button className="it acc" onClick={() => setAdding(true)}>
@@ -583,8 +351,7 @@ function McpPage(props: PageProps & GithubProps) {
   const { status, checking } = props.github;
   return (
     <>
-      <div className="gl2">Comptes</div>
-      <div className="ins">
+      <PrefSection title="Comptes">
         <button className="it" onClick={props.onOpenGithub}>
           <span className="ic">
             <I n="gh" s={18} />
@@ -595,9 +362,20 @@ function McpPage(props: PageProps & GithubProps) {
             <I n="right" s={15} />
           </span>
         </button>
-      </div>
-      <div className="gl2">Serveurs MCP</div>
-      <div className="ins">
+      </PrefSection>
+      <PrefSection
+        title="Serveurs MCP"
+        action={
+          <button
+            className="mini press pfadd"
+            aria-label="Ajouter un serveur"
+            onClick={() => setAdding(true)}
+          >
+            <I n="plus" s={14} />
+            Ajouter
+          </button>
+        }
+      >
         {props.mcpSecretsError && (
           <div className="it ro">
             <span className="tx">
@@ -618,17 +396,23 @@ function McpPage(props: PageProps & GithubProps) {
               {s.enabled ? (
                 <span className="dvon">Actif</span>
               ) : (
-                <span className="mof">Arrêté</span>
+                <span className="mof dot">Arrêté</span>
               )}
               <I n="right" s={15} />
             </span>
           </button>
         ))}
-        <button className="it acc" onClick={() => setAdding(true)}>
-          <I n="plus" s={18} />
-          <span className="tx">Ajouter un serveur</span>
-        </button>
-      </div>
+        {!props.mcpServers.length && !props.mcpSecretsError && (
+          <div className="it ro">
+            <span className="tx">
+              Aucun pour l'instant
+              <small>
+                Un serveur MCP donne un outil de plus à tes agents, comme un navigateur.
+              </small>
+            </span>
+          </div>
+        )}
+      </PrefSection>
       <McpServerSheet
         server={props.mcpServers.find((s) => s.id === opened)}
         projects={props.projects}
@@ -660,18 +444,22 @@ function SectionBody(props: PageProps & GithubProps & { section: SettingsSection
             {open.length > 0 ? (
               <ChoiceRow
                 title="Projet par défaut"
+                text="Où va ce que tu écris depuis l'accueil"
                 value={props.projectId ?? ""}
                 shown={open.find((p) => p.id === props.projectId)?.name ?? "Hors projet"}
                 choices={open.map((p) => ({ value: p.id, label: p.name }))}
                 onPick={props.onPickProject}
               />
             ) : (
-              <Row title="Projet par défaut">
+              <Row title="Projet par défaut" text="Où va ce que tu écris depuis l'accueil">
                 <span className="rt">Aucun projet</span>
               </Row>
             )}
             <div className="it ro col">
-              <span className="tx">Autorisations par défaut</span>
+              <span className="tx">
+                Autorisations par défaut
+                <small>Ce qu'un agent peut faire sans te demander, au début de chaque fil</small>
+              </span>
               <div className="seg three" role="radiogroup" aria-label="Autorisations par défaut">
                 <button
                   role="radio"
@@ -704,7 +492,10 @@ function SectionBody(props: PageProps & GithubProps & { section: SettingsSection
                 </button>
               </div>
             </div>
-            <Row title="Branche à part">
+            <Row
+              title="Branche à part"
+              text="Chaque fil travaille sur sa propre copie du code, la tienne reste intacte"
+            >
               <Toggle
                 label="Branche à part"
                 on={isolated}
@@ -712,16 +503,7 @@ function SectionBody(props: PageProps & GithubProps & { section: SettingsSection
               />
             </Row>
           </div>
-          <div className="gl2">Notifications</div>
-          <div className="ins">
-            <NotificationsRow />
-          </div>
-          <div className="gl2">Artefacts</div>
-          <div className="ins">
-            <LibrariesRow />
-          </div>
           <AppUpdateSettings row={Row} toggle={Toggle} />
-          <LockGroup projects={props.projects} lockPin={props.lockPin} />
           <DiagnosticsGroup />
         </>
       );
@@ -750,7 +532,7 @@ function SectionBody(props: PageProps & GithubProps & { section: SettingsSection
         </div>
       );
     case "agents":
-      return <AgentsPage agents={props.agents} />;
+      return <AgentsPage agents={props.agents} settings={props.coordinator} />;
     case "mascots":
       return (
         <>
@@ -758,60 +540,18 @@ function SectionBody(props: PageProps & GithubProps & { section: SettingsSection
           <RoleMascots />
         </>
       );
-    case "models":
+    case "notifications":
+      return <NotificationSettings />;
+    case "preferences":
       return (
-        <>
-          <ModelFavorites agents={props.agents} favorites={props.favorites} />
-          <div className="gl2">Par type de travail</div>
-          <div className="ins">
-            {ROUTE_KINDS.filter((kind) => kind !== "default").map((kind) => (
-              <RouteRow
-                key={kind}
-                kind={kind}
-                title={KIND_LABEL[kind]}
-                agents={props.agents}
-                favorites={props.favorites}
-                route={props.coordinator.routes[kind]}
-              />
-            ))}
-          </div>
-          <div className="gl2">Limites</div>
-          <div className="ins">
-            <Row title="Fils en même temps" text="Par projet">
-              <Stepper
-                label="Fils en même temps"
-                value={props.coordinator.parallel ?? DEFAULT_PARALLEL}
-                max={MAX_PARALLEL}
-                onChange={(parallel) =>
-                  connection.send({ type: "coordinator.setParallel", parallel })
-                }
-              />
-            </Row>
-            <Row title="Tours en même temps" text="Sur tout le serveur">
-              <Stepper
-                label="Tours en même temps sur tout le serveur"
-                value={props.coordinator.maxTurns ?? DEFAULT_MAX_TURNS}
-                max={MAX_MAX_TURNS}
-                onChange={(maxTurns) => connection.send({ type: "server.setMaxTurns", maxTurns })}
-              />
-            </Row>
-          </div>
-        </>
+        <Preferences
+          agents={props.agents}
+          favorites={props.favorites}
+          coordinator={props.coordinator}
+        />
       );
-    case "coordinator":
-      return (
-        <>
-          <div className="ins">
-            <RouteRow
-              kind="default"
-              title="Modèle des fils ouverts"
-              agents={props.agents}
-              favorites={props.favorites}
-              route={props.coordinator.routes.default}
-            />
-          </div>
-        </>
-      );
+    case "privacy":
+      return <Privacy projects={props.projects} lockPin={props.lockPin} hermes={props.hermes} />;
     case "mcp":
       return <McpPage {...props} />;
     case "skills":
@@ -882,17 +622,19 @@ export function SettingsLayer(
   const ready = props.agents.filter((a) => a.available).length;
   const favorites = Object.values(props.favorites).reduce((n, list) => n + list.length, 0);
   const servers = props.mcpServers.filter((s) => s.enabled).length;
-  const main = props.coordinator.routes.default;
+  const orchestrator = rolePick(props.coordinator, "orchestrateur", "main", props.agents).choice;
   const state: Partial<Record<SettingsSection, string>> = {
     appearance: THEMES[theme],
     agents: ready ? `${ready} ${ready > 1 ? "prêts" : "prêt"}` : "",
-    models: favorites ? `${favorites} ${favorites > 1 ? "favoris" : "favori"}` : "",
+    preferences: orchestrator
+      ? (modelNameOf(
+          props.agents.find((a) => a.id === orchestrator.agentId)?.models,
+          orchestrator.model,
+        ) ?? "")
+      : favorites
+        ? `${favorites} ${favorites > 1 ? "favoris" : "favori"}`
+        : "",
     subscriptions: quotas.length ? formatPercent(worst) : "",
-    coordinator: main
-      ? (modelNameOf(props.agents.find((a) => a.id === main.agentId)?.models, main.model) ??
-        props.agents.find((a) => a.id === main.agentId)?.name ??
-        "")
-      : "",
     mcp: servers ? `${servers} ${servers > 1 ? "actifs" : "actif"}` : "",
     hermes: props.hermes ? (props.hermes.connected ? "Connecté" : "Non connecté") : "",
   };
@@ -905,7 +647,7 @@ export function SettingsLayer(
   };
 
   const search = (
-    <label className={`ssearch${props.wide ? " hs" : ""}`}>
+    <label className="ssearch">
       <I n="search" s={17} />
       <input
         type="search"
@@ -941,15 +683,31 @@ export function SettingsLayer(
             aria-label="Fermer les réglages"
             onClick={props.onClose}
           >
-            <I n="back" s={19} />
+            <I n={props.wide ? "x" : "back"} s={19} />
           </button>
-          {props.wide && search}
           <b className="stitle">Réglages</b>
           <span className="sph" />
         </div>
         <div className="sscroll" onScroll={root.onScroll}>
           <h1 className="lt">Réglages</h1>
-          {!props.wide && search}
+          {search}
+          <button className="prof press" onClick={() => setGithubOpen(true)}>
+            <span className="me sm" aria-hidden="true">
+              {github.status?.login ? github.status.login[0]!.toUpperCase() : <I n="gh" s={20} />}
+            </span>
+            <span className="tx">
+              <b>{github.status?.login ?? "GitHub"}</b>
+              <small>
+                <I n="gh" s={13} />
+                {github.status?.login
+                  ? "Ton compte GitHub"
+                  : github.checking
+                    ? "Recherche…"
+                    : "Pas connecté, touche pour te connecter"}
+              </small>
+            </span>
+            <I n="right" s={15} />
+          </button>
           {GROUPS.map((group) => {
             const rows = group.filter((s) => shown.has(s.id));
             if (!rows.length) return null;
@@ -1011,7 +769,11 @@ export function SettingsLayer(
         </div>
         <div className="sscroll" key={props.section} onScroll={sub.onScroll}>
           <h1 className="lt">{title}</h1>
-          <SectionBody {...props} github={github} onOpenGithub={() => setGithubOpen(true)} />
+          {/* Every section in the « Préférences » style: fine cards, small controls, no blue. */}
+          <div className="pf">
+            {INTRO[props.section] && <p className="pfsub">{INTRO[props.section]}</p>}
+            <SectionBody {...props} github={github} onOpenGithub={() => setGithubOpen(true)} />
+          </div>
           <div style={{ height: 30 }} />
         </div>
       </div>

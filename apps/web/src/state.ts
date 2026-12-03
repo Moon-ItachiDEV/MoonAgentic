@@ -1,4 +1,5 @@
 import type {
+  NotificationSettings,
   AppInfo,
   Bot,
   Defaults,
@@ -21,7 +22,7 @@ import type {
   Thread,
   TimelineMark,
 } from "@moonagentic/protocol";
-import { unpackSnapshot } from "@moonagentic/protocol";
+import { DEFAULT_NOTIFICATION_SETTINGS, unpackSnapshot } from "@moonagentic/protocol";
 
 export type ConnectionStatus = "connecting" | "open" | "closed" | "unauthorized";
 
@@ -71,6 +72,8 @@ export interface State {
   roleMascots: RoleMascots;
   /** Whether artifact pages may load the known libraries and fonts. */
   artifactLibraries: boolean;
+  /** Where each kind of notice goes, the quiet hours and the summary of the day. */
+  notifications: NotificationSettings;
   /** MoonAgentic's own version and what it knows of a newer one. */
   app: AppInfo | null;
   /** Why the server saves nothing right now (a full disk, a held database); null otherwise. */
@@ -127,6 +130,7 @@ export function reduce(state: State, message: ServerMessage): State {
         defaults: snapshot.defaults ?? null,
         roleMascots: snapshot.roleMascots ?? {},
         artifactLibraries: snapshot.artifactLibraries ?? true,
+        notifications: snapshot.notifications ?? DEFAULT_NOTIFICATION_SETTINGS,
         app: snapshot.app ?? null,
         storageError: snapshot.storageError ?? null,
         mcpSecretsError: snapshot.mcpSecretsError ?? null,
@@ -185,6 +189,8 @@ export function reduce(state: State, message: ServerMessage): State {
       return { ...state, roleMascots: message.mascots };
     case "artifactLibraries":
       return { ...state, artifactLibraries: message.on };
+    case "notifications":
+      return { ...state, notifications: message.settings };
     case "coordinatorSettings":
       return { ...state, coordinator: message.settings };
     case "hermes":
@@ -414,6 +420,7 @@ export const initialState: State = {
   defaults: null,
   roleMascots: {},
   artifactLibraries: true,
+  notifications: DEFAULT_NOTIFICATION_SETTINGS,
   app: null,
   storageError: null,
   items: {},

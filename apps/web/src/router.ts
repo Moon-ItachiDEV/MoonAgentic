@@ -2,12 +2,13 @@ import { useSyncExternalStore } from "react";
 
 export type SettingsSection =
   | "general"
+  | "notifications"
   | "appearance"
   | "agents"
   | "mascots"
-  | "models"
+  | "privacy"
+  | "preferences"
   | "subscriptions"
-  | "coordinator"
   | "mcp"
   | "skills"
   | "memory"
@@ -15,12 +16,13 @@ export type SettingsSection =
   | "hermes";
 export const SETTINGS_SECTIONS: SettingsSection[] = [
   "general",
+  "notifications",
   "appearance",
   "agents",
   "mascots",
-  "models",
+  "privacy",
+  "preferences",
   "subscriptions",
-  "coordinator",
   "mcp",
   "skills",
   "memory",
@@ -71,7 +73,10 @@ const kept = (): Kept => {
 const parse = (pathname: string, from: unknown = kept().from): Route => {
   const settings = /^\/reglages(?:\/([a-z]+))?$/.exec(pathname);
   if (settings) {
-    const section = SETTINGS_SECTIONS.find((s) => s === settings[1]) ?? "general";
+    // « Modèles » and « Coordinateur » were merged into « Préférences »: their old links lead there.
+    const asked =
+      settings[1] === "models" || settings[1] === "coordinator" ? "preferences" : settings[1];
+    const section = SETTINGS_SECTIONS.find((s) => s === asked) ?? "general";
     return { name: "settings", section };
   }
   const match = /^\/t\/([^/]+)$/.exec(pathname);

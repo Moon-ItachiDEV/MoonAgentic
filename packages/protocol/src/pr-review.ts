@@ -30,6 +30,8 @@ export interface PrReviewer extends AgentChoice {
   /** True once it was asked again for the findings block it left out. */
   reasked?: true;
   findings?: ReviewFinding[];
+  /** When its findings were read (ms): the age of what it found, on the review's card. */
+  doneAt?: number;
   error?: string;
   /**
    * Its part in the confrontation, once every reviewer is done: it reads the points of the

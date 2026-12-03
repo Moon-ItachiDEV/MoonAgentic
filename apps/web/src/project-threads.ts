@@ -133,4 +133,5 @@ export const KIND_LABEL: Record<RouteKind, string> = {
   fonctionnalite: "Fonctionnalité",
   relecture: "Relecture",
   tests: "Tests",
+  redaction: "Rédaction",
 };
