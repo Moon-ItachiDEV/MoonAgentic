@@ -24,12 +24,15 @@ import { ModelFavorites } from "./ModelFavorites.tsx";
 
 /** Each role as the user reads it, with what it does. */
 export const ROLE_TEXT: Record<Role, { title: string; text: string }> = {
-  orchestrateur: { title: "Orchestrateur", text: "Coordonne chaque projet et répartit le travail" },
-  builder: { title: "Builder", text: "Bugs et fonctionnalités" },
-  reviewer: { title: "Reviewer", text: "Relectures, d'une autre famille que le builder" },
-  recherche: { title: "Recherche", text: "Questions et analyses" },
-  tests: { title: "Tests et ops", text: "Tests, CI et mises en route" },
-  redaction: { title: "Rédaction", text: "Textes, docs et notes" },
+  orchestrateur: { title: "Orchestrateur", text: "Tient chaque projet et distribue le travail" },
+  builder: { title: "Builder", text: "Corrige les bugs et construit le reste" },
+  reviewer: {
+    title: "Reviewer",
+    text: "Relit le travail, avec un autre regard que celui du builder",
+  },
+  recherche: { title: "Recherche", text: "Cherche, compare, répond à tes questions" },
+  tests: { title: "Tests et ops", text: "Lance les tests et surveille la CI" },
+  redaction: { title: "Rédaction", text: "Écrit les docs, les notes et les textes" },
 };
 
 /** The values of a role's menu that are not a model: its default, and « Aucun ». */
@@ -90,7 +93,7 @@ function RoleSelect(props: {
         ? nameOf(agents, pick.choice)
         : slot === "backup"
           ? "Aucun"
-          : "Agent du coordinateur";
+          : mainNone(role);
   return (
     <ChoiceRow
       title={title}
@@ -154,10 +157,10 @@ export function Preferences(props: {
 }) {
   const { agents, favorites, coordinator } = props;
   return (
-    <PrefPage text="Qui fait quoi dans tes projets, et combien de choses avancent en même temps.">
+    <PrefPage text="Qui fait quoi chez tes agents, et qui prend le relais quand l'un d'eux est à bout.">
       <PrefSection
         title="Modèles par rôle"
-        text="Si le premier n'a plus de quota ou plus d'abonnement, le second prend le relais tout seul."
+        text="Si le premier n'a plus de quota, le secours continue le travail, sans que tu aies à t'en occuper."
       >
         {ROLES.map((role) => (
           <PrefRow
@@ -185,8 +188,11 @@ export function Preferences(props: {
         ))}
       </PrefSection>
       <ModelFavorites agents={agents} favorites={favorites} />
-      <PrefSection title="Travail en parallèle">
-        <PrefRow title="Fils en même temps" text="Par projet, les autres attendent leur tour">
+      <PrefSection title="Combien à la fois">
+        <PrefRow
+          title="Fils en même temps"
+          text="Par projet. Les suivants attendent sagement leur tour"
+        >
           <Stepper
             label="Fils en même temps"
             value={coordinator.parallel ?? DEFAULT_PARALLEL}
@@ -194,7 +200,7 @@ export function Preferences(props: {
             onChange={(parallel) => connection.send({ type: "coordinator.setParallel", parallel })}
           />
         </PrefRow>
-        <PrefRow title="Tours en même temps" text="Sur tout le serveur, coordinateurs compris">
+        <PrefRow title="Tours en même temps" text="Pour tout MoonAgentic, coordinateurs compris">
           <Stepper
             label="Tours en même temps sur tout le serveur"
             value={coordinator.maxTurns ?? DEFAULT_MAX_TURNS}

@@ -1,6 +1,7 @@
 import type { AgentInfo } from "@moonagentic/protocol";
 import { describe, expect, it } from "vitest";
 import {
+  autoCoordinator,
   coordinatorDefault,
   findModel,
   isDiscussionsProject,
@@ -36,6 +37,32 @@ describe("default models", () => {
       agentId: "claude",
       model: "opus",
     });
+  });
+
+  it("auto-starts on the orchestrator role, waits for Claude models, and skips unavailable picks", () => {
+    const withFable = agent("claude", { models: [{ id: "fable-5-2", name: "Fable 5.2" }] });
+    expect(autoCoordinator([withFable, agy], {})).toEqual({
+      pick: { agentId: "claude", model: "fable-5-2" },
+      waiting: false,
+    });
+    // « Choisir à chaque projet » never auto-starts.
+    expect(autoCoordinator([withFable, agy], { roles: { orchestrateur: { main: null } } })).toEqual(
+      { waiting: false },
+    );
+    // Waits while Claude's models are still unknown, then falls back to Neon once patient=false.
+    const undiscovered = agent("claude");
+    expect(autoCoordinator([undiscovered, agy], {}, true)).toEqual({ waiting: true });
+    expect(autoCoordinator([undiscovered, agy], {}, false)).toEqual({
+      pick: { agentId: "antigravity", model: "orch-neon" },
+      waiting: false,
+    });
+    // An explicitly saved orchestrator on an unavailable agent does not auto-start into an error.
+    const gone = agent("codex", { available: false });
+    expect(
+      autoCoordinator([gone, agy], {
+        roles: { orchestrateur: { main: { agentId: "codex", model: "astra" } } },
+      }),
+    ).toEqual({ waiting: false });
   });
 
   it("starts a conversation outside a project on Hydrogen", () => {

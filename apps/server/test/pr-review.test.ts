@@ -251,6 +251,8 @@ describe("the reviewer's brief", () => {
     expect(text).not.toContain("evil.example");
     expect(text).toContain("2 autres relecteurs");
     expect(text).toContain('{"findings": [');
+    // Its plan is the progress the review's card shows.
+    expect(text).toContain("update_plan");
   });
 
   it("puts the diff in a fence the diff cannot close", () => {
@@ -572,6 +574,8 @@ describe("a review of a pull request", { timeout: 40_000 }, () => {
     await expect.poll(() => review().phase, { timeout: 30_000 }).toBe("done");
     // Asked again, it gave an empty list: nothing found.
     expect(review().reviewers[0]).toMatchObject({ status: "done", findings: [] });
+    // When it was done: the age of what it found, on the card.
+    expect(review().reviewers[0]!.doneAt).toEqual(expect.any(Number));
     const asked = store
       .listItems(review().reviewers[0]!.threadId!)
       .filter((i) => i.kind === "user" && i.text.startsWith("Je n'ai pas trouvé ton bloc"));
