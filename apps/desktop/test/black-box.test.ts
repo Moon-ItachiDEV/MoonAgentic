@@ -1,7 +1,7 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   BlackBox,
   type BoxState,
@@ -588,5 +588,24 @@ describe("Neon's review of #204", () => {
     expect(warningSigns(late).join(" ; ")).toContain(
       `mémoire presque pleine (2 % libre à ${clockText(T0 + 47 * MIN)})`,
     );
+  });
+
+  it("defers the first telemetry tick when run() is given a startup delay and cancels cleanly on close()", async () => {
+    vi.useFakeTimers();
+    try {
+      const dir = tempDir();
+      const a = boxAt(dir, "0.1.16");
+      a.box.open();
+      a.box.run(60_000, 5_000);
+      await vi.advanceTimersByTimeAsync(4_900);
+      expect(a.state().samples).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(a.state().samples).toHaveLength(1);
+      a.box.close();
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(a.state().samples).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -399,6 +399,27 @@ export function App() {
   useEffect(() => {
     if (lockedIds) setLogAsked(null);
   }, [lockedIds]);
+  /** Threads currently being resolved (`true`) or reopened (`false`), until server confirms or refuses. */
+  const [archiving, setArchiving] = useState<Record<string, boolean>>({});
+  const lastNotice = useRef<string | null>(state.notice);
+  useEffect(() => {
+    const noticeChanged = state.notice !== lastNotice.current;
+    lastNotice.current = state.notice;
+    setArchiving((cur) => {
+      const entries = Object.entries(cur);
+      if (!entries.length) return cur;
+      if (state.status === "unauthorized" || (noticeChanged && state.notice)) return {};
+      const byId = new Map(state.threads.map((t) => [t.id, t]));
+      let changed = false;
+      const next: Record<string, boolean> = {};
+      for (const [id, target] of entries) {
+        const t = byId.get(id);
+        if (!t || Boolean(t.archived) === target) changed = true;
+        else next[id] = target;
+      }
+      return changed ? next : cur;
+    });
+  }, [state.threads, state.notice, state.status]);
   // Every hook is above: an early return before one of them breaks the page when the state changes.
   // Before any early return, as every hook. Leaving the thread drops a rename left open there, unsaved.
   const routeThreadId = route.name === "thread" ? route.threadId : undefined;
@@ -564,8 +585,11 @@ export function App() {
         connection.notify(error instanceof Error ? error.message : String(error)),
       );
   };
-  const setArchived = (id: string, archived: boolean) =>
-    connection.send({ type: "thread.setArchived", threadId: id, archived });
+  const setArchived = (id: string, archived: boolean) => {
+    if (archiving[id] === archived) return;
+    if (!connection.send({ type: "thread.setArchived", threadId: id, archived })) return;
+    setArchiving((cur) => ({ ...cur, [id]: archived }));
+  };
   // The title in the thread's header becomes the field: from elsewhere, the thread opens first.
   const renameThread = (t: Thread) => {
     if (route.name !== "thread" || route.threadId !== t.id) go({ name: "thread", threadId: t.id });
@@ -756,6 +780,7 @@ export function App() {
       agents={state.agents}
       coordinator={coordinator}
       online={state.status === "open"}
+      archiving={archiving}
       settings={state.coordinator}
       onOpenSettings={() => go({ name: "settings", section: "preferences" })}
       onOpenArtifacts={() => go({ name: "artifacts" })}
@@ -782,6 +807,17 @@ export function App() {
   /** What a conversation is written from: its composer, or the way to reopen it once resolved. */
   const composerFor = (t: Thread | undefined, placeholder?: string, label?: string) => (
     <>
+      {t && !t.archived && archiving[t.id] === true && (
+        <div className="res busy" role="status">
+          <span className="ok">
+            <I n="check" s={13} />
+          </span>
+          <span className="tx">
+            <b>Résolution en cours…</b>
+            <small>Sauvegarde des fichiers et rangement du fil.</small>
+          </span>
+        </div>
+      )}
       {t?.archived && (
         <div className="res" role="status">
           <span className="ok">
@@ -789,10 +825,19 @@ export function App() {
           </span>
           <span className="tx">
             <b>Ce fil est résolu</b>
-            <small>Envoie un message pour le rouvrir.</small>
+            <small>
+              {archiving[t.id] === false
+                ? "Restauration de la copie de travail…"
+                : "Envoie un message pour le rouvrir."}
+            </small>
           </span>
-          <button className="reopen press" onClick={() => setArchived(t.id, false)}>
-            Rouvrir
+          <button
+            className="reopen press"
+            disabled={archiving[t.id] === false}
+            aria-busy={archiving[t.id] === false || undefined}
+            onClick={() => setArchived(t.id, false)}
+          >
+            {archiving[t.id] === false ? "Réouverture…" : "Rouvrir"}
           </button>
         </div>
       )}
@@ -1288,6 +1333,7 @@ export function App() {
       <aside className="drawer" id="drawer" aria-label="Menu" inert={!screen.wide && !drawerOpen}>
         <Sidebar
           state={sideState}
+          archiving={archiving}
           unreadBots={unreadBots}
           activeThreadId={thread?.id}
           activeProjectId={route.name === "project" ? route.projectId : undefined}

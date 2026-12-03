@@ -225,18 +225,21 @@ const git = (dir: string, args: string[]) =>
 
 /** Which of the setup files git sees as changed and not committed, relative to `dir`. */
 export async function uncommitted(dir: string): Promise<string[]> {
-  const prefix = (await git(dir, ["rev-parse", "--show-prefix"])).trim();
-  const out = await git(dir, [
-    "status",
-    "--porcelain=v1",
-    "-z",
-    "--untracked-files=all",
-    "--",
-    RULES_FILE,
-    CLAUDE_FILE,
-    COMMANDS_DIR,
-    ...PROJECT_SKILL_ROOTS,
+  const [prefixOut, out] = await Promise.all([
+    git(dir, ["rev-parse", "--show-prefix"]),
+    git(dir, [
+      "status",
+      "--porcelain=v1",
+      "-z",
+      "--untracked-files=all",
+      "--",
+      RULES_FILE,
+      CLAUDE_FILE,
+      COMMANDS_DIR,
+      ...PROJECT_SKILL_ROOTS,
+    ]),
   ]);
+  const prefix = prefixOut.trim();
   const files = new Set<string>();
   const entries = out.split("\0");
   for (let i = 0; i < entries.length; i += 1) {

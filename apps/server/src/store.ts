@@ -253,6 +253,14 @@ export function snippet(text: string, query: string): string {
 }
 
 /**
+ * Predicate selecting open permission prompts and open question forms safely even when a row's
+ * JSON is damaged. Shared between migration 11's partial index and `recoverAfterRestart()` so
+ * SQLite uses `items_open_prompts` instead of scanning the whole `items` table on every start.
+ */
+const OPEN_PROMPTS_WHERE =
+  "CASE WHEN json_valid(data) THEN (json_extract(data, '$.kind') = 'permission' AND json_extract(data, '$.outcome') IS NULL) OR (json_extract(data, '$.kind') = 'tool' AND json_extract(data, '$.form') = 'open') END";
+
+/**
  * The schema's history, one step per version, kept in `PRAGMA user_version`. A step is
  * only ever added at the end: a database is brought up to date by the steps it has not run.
  */
@@ -452,6 +460,15 @@ export const MIGRATIONS: ((db: DatabaseSync) => void)[] = [
       );
       CREATE INDEX IF NOT EXISTS activity_at ON activity (at DESC, id DESC);
       CREATE INDEX IF NOT EXISTS activity_thread ON activity (thread_id);
+    `);
+  },
+  // 11. Partial index for open permission prompts and question forms so startup recovery
+  // does not scan the entire items history on every restart.
+  (db) => {
+    db.exec(`
+      CREATE INDEX IF NOT EXISTS items_open_prompts
+        ON items(thread_id)
+        WHERE ${OPEN_PROMPTS_WHERE};
     `);
   },
 ];
@@ -1080,7 +1097,7 @@ export class Store {
       `UPDATE threads SET extra = NULLIF(json_remove(extra, '$.quietSince', '$.inLine'), '{}') WHERE CASE WHEN json_valid(extra) THEN json_extract(extra, '$.quietSince') IS NOT NULL OR json_extract(extra, '$.inLine') IS NOT NULL END`,
     );
     const pending = this.sql(
-      `SELECT thread_id, data FROM items WHERE CASE WHEN json_valid(data) THEN json_extract(data, '$.kind') = 'permission' OR (json_extract(data, '$.kind') = 'tool' AND json_extract(data, '$.form') = 'open') END`,
+      `SELECT thread_id, data FROM items WHERE ${OPEN_PROMPTS_WHERE}`,
     ).all() as { thread_id: string; data: string }[];
     for (const row of pending) {
       const item = this.readItem(row.data);

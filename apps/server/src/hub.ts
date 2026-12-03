@@ -128,6 +128,7 @@ import {
   gitCommonDir,
   gitRootCommonDir,
   isGitRepo,
+  isGitRepoAsync,
   isRepoDefaultBranch,
   isSameOrInside,
   pathsOverlap,
@@ -153,7 +154,7 @@ import {
   promptLinks,
   searchFiles,
 } from "./files.ts";
-import { type BranchOwner, deleteMergedBranches, projectBranches } from "./branches.ts";
+import { type BranchOwner, deleteMergedBranches, eachAtMost, projectBranches } from "./branches.ts";
 import { AgentCatalog, agentCommands } from "./catalog.ts";
 import { Coordinators } from "./coordinator.ts";
 import { globalMemoryContext, historyBefore, projectMemoryContext } from "./history.ts";
@@ -778,6 +779,8 @@ export class Hub {
   private readonly removingProjects = new Set<string>();
   /** Threads whose items are being deleted in batches: exports/pages fail instead of returning a half-deleted timeline. */
   private readonly deletingThreads = new Set<string>();
+  /** Temporary `.removing-*` worktree folders currently being deleted in the background. */
+  private readonly deletingWorktrees = new Set<string>();
   /** The text each thread's agent is streaming, ahead of what is written down. */
   /** Names this run of the server: a screen's mark from another run means nothing here. */
   private readonly epoch = randomUUID();
@@ -908,13 +911,17 @@ export class Hub {
         this.store.getSetting<string[]>(ARCHIVED_PROJECTS, []).includes(projectId),
       cancelled: (threadId) => this.cancelled.has(threadId),
     });
-    this.push.know(store.listThreads());
+    const initialThreads = store.listThreads();
+    this.push.know(initialThreads);
     this.hermes = new Hermes(
       {
         getSetting: (key, fallback) => store.getSetting(key, fallback),
         setSetting: (key, value) => store.setSetting(key, value),
         // As the app sees them: archived, a git repository.
-        projects: () => store.listProjects().map((p) => this.withGit(p)),
+        projects: () => {
+          const settings = this.projectSettings();
+          return store.listProjects().map((p) => this.withGit(p, settings));
+        },
         threads: () => store.listThreads(),
         thread: (id) => store.getThread(id),
         items: (id) => this.items(id),
@@ -953,7 +960,7 @@ export class Hub {
       options.webhookSend,
       options.hermesGatewayMs,
     );
-    this.hermes.know(store.listThreads());
+    this.hermes.know(initialThreads);
     this.memory = new MemoryBook(store, (info) => {
       if (info?.threadId && this.lockedThread(info.threadId)) return;
       if (
@@ -1032,7 +1039,7 @@ export class Hub {
       },
       { pollMs: options.botsPollMs ?? 60_000 },
     );
-    this.threadClock.know(store.listThreads());
+    this.threadClock.know(initialThreads);
     const backupsDir =
       options.backupsDir ?? path.join(path.dirname(options.worktreesDir), "backups");
     this.app = new AppUpdates({
@@ -1117,7 +1124,8 @@ export class Hub {
     this.bots.recover();
     // The turns the stop cut short are errors now, said by no broadcast: seen as at work, the
     // next change of their thread would tell the phone of an error at each restart.
-    this.push.know(store.listThreads());
+    const recoveredThreads = store.listThreads();
+    this.push.know(recoveredThreads);
     this.activity = new ActivityLog(store, {
       // Only a word: each window asks for the lines it may see; locked entries stay silent.
       onAdded: (entry) => {
@@ -1127,7 +1135,10 @@ export class Hub {
       },
       cancelled: (threadId) => this.cancelled.has(threadId) || this.closed,
     });
-    this.activity.start(store.listThreads(), store.listDevices());
+    this.activity.start(recoveredThreads, store.listDevices());
+    // Probe each project's git repository asynchronously in parallel while the server starts
+    // listening, so the first client snapshot does not block the event loop with sync git spawns.
+    this.warmGitProjects();
     // Messages the index does not have yet: all of them, the first time after an update.
     this.indexSearchSoon();
     this.reviews.recover();
@@ -1199,7 +1210,18 @@ export class Hub {
       const name = this.ourFolder(folder, real);
       if (name) held.push(name);
     }
+    for (const trashName of this.deletingWorktrees) held.push(trashName);
     return held;
+  }
+
+  /** Tracks a background worktree deletion so sweeps skip it and shutdown awaits it cleanly. */
+  private deferWorktreeDelete(trashName: string, done: Promise<void>): void {
+    this.deletingWorktrees.add(trashName);
+    const step = done.finally(() => {
+      this.deletingWorktrees.delete(trashName);
+      this.steps.delete(step);
+    });
+    this.steps.add(step);
   }
 
   /**
@@ -1325,6 +1347,7 @@ export class Hub {
     const mcpSecretsError = this.catalog.mcpSecretsError();
     const defaults = this.store.getSetting<Defaults | null>(DEFAULTS, null, "object");
     const bots = this.bots.list();
+    const projectSettings = this.projectSettings();
     return {
       coordinator: this.coordinators.coordinatorSettings(),
       favorites: this.catalog.favorites(),
@@ -1334,7 +1357,7 @@ export class Hub {
       mcpServers: this.catalog.mcpServerInfos(),
       ...(mcpSecretsError ? { mcpSecretsError } : {}),
       agents: this.catalog.list(),
-      projects: this.store.listProjects().map((p) => this.withGit(p)),
+      projects: this.store.listProjects().map((p) => this.withGit(p, projectSettings)),
       threads: this.store.listThreads().map((t) => this.asEnded(t)),
       quotas: this.quotas.list(),
       ...(this.locks.hasPin() ? { lockPin: true } : {}),
@@ -1896,13 +1919,15 @@ export class Hub {
         return;
       case "thread.open":
         watch(client, message.threadId);
+        // Send the timeline immediately before persisting the unread flag so switching threads
+        // renders as fast as possible.
+        client.send(
+          this.changesSince(message.threadId, message.since) ?? this.opening(message.threadId),
+        );
         // Opened: read. A refused note of it does not keep the thread from opening.
         if (this.store.getThread(message.threadId)?.unread) {
           this.wrote(() => this.updateThread(message.threadId, { unread: false }));
         }
-        client.send(
-          this.changesSince(message.threadId, message.since) ?? this.opening(message.threadId),
-        );
         return;
       case "thread.page": {
         const thread = this.requireThread(message.threadId);
@@ -5503,13 +5528,14 @@ export class Hub {
         }
         return;
       }
-      await this.releaseFolder(threadId);
+      const places = this.store.listThreadPlaces();
+      await this.releaseFolder(threadId, places);
       await this.forgetSession(threadId);
       const workspace = this.store.getThread(threadId)?.workspace;
       if (
         workspace?.base &&
         project &&
-        this.ownFolder(threadId, workspace.path) &&
+        this.ownFolder(threadId, workspace.path, places) &&
         existsSync(workspace.path)
       ) {
         // Written down before the folder goes: a stop in between loses nothing. The files
@@ -5520,7 +5546,9 @@ export class Hub {
           (await saveCheckpoint(workspace.path, archiveRef(threadId), true));
         this.updateThread(threadId, { workspace: { ...workspace, archivedTree: kept } });
         try {
-          await removeWorktree(project.path, workspace.path);
+          await removeWorktree(project.path, workspace.path, {
+            deferDelete: (trashName, done) => this.deferWorktreeDelete(trashName, done),
+          });
         } catch (error) {
           // The folder stays in use (Windows): the thread stays out of the archive, its files
           // as they are if none went. Otherwise they are those of the checkpoint from now
@@ -5602,8 +5630,11 @@ export class Hub {
         const project = this.store.getProject(thread.projectId);
         const workspace = thread.workspace;
         if (workspace && project) {
-          if (this.ownFolder(threadId, workspace.path, threads))
-            await removeWorktree(project.path, workspace.path);
+          if (this.ownFolder(threadId, workspace.path, threads)) {
+            await removeWorktree(project.path, workspace.path, {
+              deferDelete: (trashName, done) => this.deferWorktreeDelete(trashName, done),
+            });
+          }
           await dropRefs(project.path, `refs/moonagentic/${threadId}/`).catch(() => undefined);
         }
         // Drop pending drafts and held writes before yielding across deletion batches so
@@ -6998,20 +7029,58 @@ export class Hub {
     );
   }
 
-  private withGit(project: Project): Project {
+  /** Pre-populates `gitProjects` asynchronously in parallel so cold snapshots don't block. */
+  private warmGitProjects(): void {
+    const projects = this.store.listProjects();
+    if (!projects.length) return;
+    const step = eachAtMost(projects, 8, async (project) => {
+      if (this.closed || this.gitProjects.has(project.id)) return;
+      const git = await isGitRepoAsync(project.path);
+      if (!this.closed && !this.gitProjects.has(project.id)) {
+        this.gitProjects.set(project.id, git);
+      }
+    }).catch(() => undefined);
+    this.steps.add(step);
+    void step.finally(() => this.steps.delete(step));
+  }
+
+  /** Reads all per-project settings once so `snapshot()` avoids 7 SQLite reads per project. */
+  private projectSettings() {
+    return {
+      pinned: new Set(this.store.getSetting<string[]>(PINNED_PROJECTS, [])),
+      looks: this.store.getSetting<Record<string, ProjectLook>>(PROJECT_LOOKS, {}),
+      quotas: this.store.getSetting<Record<string, ProjectQuotaRules>>(PROJECT_QUOTA, {}),
+      keepMerged: new Set(this.store.getSetting<string[]>(KEEP_MERGED_BRANCHES, [])),
+      archived: new Set(this.store.getSetting<string[]>(ARCHIVED_PROJECTS, [])),
+      paused: new Set(this.store.getSetting<string[]>(PAUSED_PROJECTS, [])),
+      noAutoPull: new Set(this.store.getSetting<string[]>(NO_AUTO_PULL, [])),
+    };
+  }
+
+  private withGit(project: Project, settings?: ReturnType<Hub["projectSettings"]>): Project {
     let git = this.gitProjects.get(project.id);
     if (git === undefined) {
       git = isGitRepo(project.path);
       this.gitProjects.set(project.id, git);
     }
-    const pinned = this.store.getSetting<string[]>(PINNED_PROJECTS, []).includes(project.id);
+    const pinned = settings
+      ? settings.pinned.has(project.id)
+      : this.store.getSetting<string[]>(PINNED_PROJECTS, []).includes(project.id);
     const locked = this.locks.isLocked(project.id);
-    const look = this.store.getSetting<Record<string, ProjectLook>>(PROJECT_LOOKS, {})[project.id];
-    const quota = this.quotaRules(project.id);
-    const keep = this.store.getSetting<string[]>(KEEP_MERGED_BRANCHES, []).includes(project.id);
-    const archived = this.store.getSetting<string[]>(ARCHIVED_PROJECTS, []).includes(project.id);
-    const paused = this.paused(project.id);
-    const manual = !this.autoPull(project.id);
+    const look = (
+      settings
+        ? settings.looks
+        : this.store.getSetting<Record<string, ProjectLook>>(PROJECT_LOOKS, {})
+    )[project.id];
+    const quota = settings ? settings.quotas[project.id] : this.quotaRules(project.id);
+    const keep = settings
+      ? settings.keepMerged.has(project.id)
+      : this.store.getSetting<string[]>(KEEP_MERGED_BRANCHES, []).includes(project.id);
+    const archived = settings
+      ? settings.archived.has(project.id)
+      : this.store.getSetting<string[]>(ARCHIVED_PROJECTS, []).includes(project.id);
+    const paused = settings ? settings.paused.has(project.id) : this.paused(project.id);
+    const manual = settings ? settings.noAutoPull.has(project.id) : !this.autoPull(project.id);
     return git || pinned || locked || look || quota || keep || archived || paused || manual
       ? {
           ...project,

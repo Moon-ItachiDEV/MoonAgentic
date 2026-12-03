@@ -79,59 +79,80 @@ const key = (p: string) => (process.platform === "win32" ? p.toLowerCase() : p);
  * projects' own folders, each once. Hidden folders and the usual heavy ones are skipped, and
  * the walk stops after a few thousand folders, so it stays quick on a big disk.
  */
+/** Concurrent filesystem probes while scanning for local git clones. */
+const SCAN_CONCURRENCY = 16;
+
 export async function findClones(
   roots: { dir: string; depth: number }[],
   projects: { id: string; path: string }[],
 ): Promise<LocalClone[]> {
   const found = new Map<string, LocalClone>();
-  for (const p of projects) {
-    const clone = await cloneAt(p.path);
+  const projectClones = await Promise.all(
+    projects.map(async (p) => ({ p, clone: await cloneAt(p.path) })),
+  );
+  for (const { p, clone } of projectClones) {
     found.set(key(path.resolve(p.path)), {
       ...(clone ?? { path: p.path, name: path.basename(p.path) }),
       projectId: p.id,
     });
   }
-  let visited = 0;
-  const walk = async (dir: string, depth: number) => {
-    if (visited++ > MAX_FOLDERS) return;
-    const k = key(path.resolve(dir));
-    if (!found.has(k)) {
-      const clone = await cloneAt(dir);
-      if (clone) {
-        found.set(k, clone);
-        return; // a repository's own folders are its business
+  const visitedPaths = new Set<string>(found.keys());
+  const queue: { dir: string; depth: number }[] = [];
+  const seenRoots = new Set<string>();
+  const rootEntries = await Promise.all(
+    roots.map(async (root) => {
+      const k = key(path.resolve(root.dir));
+      if (seenRoots.has(k)) return [];
+      seenRoots.add(k);
+      if (!(await isDir(root.dir))) return [];
+      try {
+        const entries = await readdir(root.dir, { withFileTypes: true });
+        return entries
+          .filter((entry) => entry.isDirectory() && !skipped(entry.name))
+          .map((entry) => ({ dir: path.join(root.dir, entry.name), depth: root.depth - 1 }));
+      } catch {
+        return [];
       }
-    } else return;
-    if (depth <= 0) return;
-    let entries: import("node:fs").Dirent[];
-    try {
-      entries = await readdir(dir, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    for (const entry of entries) {
-      if (!entry.isDirectory() || skipped(entry.name)) continue;
-      await walk(path.join(dir, entry.name), depth - 1);
-    }
-  };
-  const seen = new Set<string>();
-  for (const root of roots) {
-    const k = key(path.resolve(root.dir));
-    if (seen.has(k)) continue;
-    seen.add(k);
-    if (!(await isDir(root.dir))) continue;
-    // The root itself is a container, never a project to offer.
-    let entries: import("node:fs").Dirent[];
-    try {
-      entries = await readdir(root.dir, { withFileTypes: true });
-    } catch {
-      continue;
-    }
-    for (const entry of entries) {
-      if (!entry.isDirectory() || skipped(entry.name)) continue;
-      await walk(path.join(root.dir, entry.name), root.depth - 1);
-    }
-  }
+    }),
+  );
+  for (const batch of rootEntries) queue.push(...batch);
+
+  let visited = 0;
+  let head = 0;
+  let active = 0;
+  await new Promise<void>((resolve) => {
+    const pump = () => {
+      while (active < SCAN_CONCURRENCY && head < queue.length && visited < MAX_FOLDERS) {
+        const item = queue[head++]!;
+        const k = key(path.resolve(item.dir));
+        if (visitedPaths.has(k)) continue;
+        visitedPaths.add(k);
+        visited += 1;
+        active += 1;
+        void (async () => {
+          try {
+            const clone = await cloneAt(item.dir);
+            if (clone) {
+              found.set(k, clone);
+              return; // a repository's own folders are its business
+            }
+            if (item.depth <= 0) return;
+            const entries = await readdir(item.dir, { withFileTypes: true }).catch(() => []);
+            for (const entry of entries) {
+              if (entry.isDirectory() && !skipped(entry.name)) {
+                queue.push({ dir: path.join(item.dir, entry.name), depth: item.depth - 1 });
+              }
+            }
+          } finally {
+            active -= 1;
+            pump();
+          }
+        })();
+      }
+      if (active === 0) resolve();
+    };
+    pump();
+  });
   return [...found.values()];
 }
 

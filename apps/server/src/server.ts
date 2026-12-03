@@ -142,6 +142,7 @@ const hub = opening(
       ...(appGit ? { appGit } : {}),
     }),
 );
+const appVersion = readAppVersion(webDir);
 const diagnostics = new DiagnosticsMonitor({
   dataDir,
   logDir: path.join(dataDir, "logs"),
@@ -150,16 +151,14 @@ const diagnostics = new DiagnosticsMonitor({
   getRunningTurns: () => hub.runningTurnCount,
   getStartingAgents: () => hub.startingAgentCount,
   hasLockedProjects: () => hub.hasLockedProjects(),
-  appVersion: readAppVersion(webDir),
+  appVersion,
 });
 hub.setDiagnostics(diagnostics);
 // A new version since the last start is a line of the history.
-hub.activity.versionSeen(readAppVersion(webDir));
+hub.activity.versionSeen(appVersion);
 setSlowGitListener((subcommand, ms) =>
   diagnostics.recordSlow("git", `git lent (${subcommand}, ${ms} ms)`, ms),
 );
-// Images joined to a message that was never sent, left from an earlier run.
-hub.attachments.sweep();
 const server = createHttpServer({
   hub,
   token,
@@ -177,6 +176,8 @@ server.listen(port, values.host, () => {
   const uiPort = values.dev ? 5173 : typeof address === "object" && address ? address.port : port;
   const host = values.host === "0.0.0.0" ? "localhost" : values.host;
   console.log(`MoonAgentic est prêt : http://${host}:${uiPort}/#token=${token}`);
+  // Images joined to a message that was never sent, left from an earlier run.
+  setImmediate(() => hub.attachments.sweep());
   // Once listening, check Hermes's MCP entry and gateway right away instead of waiting 5 min.
   void hub.hermes.watchGateway();
   // Its supervisor hears from it while it answers: a server stuck in a loop, or stopped,

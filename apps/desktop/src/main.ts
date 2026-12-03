@@ -220,14 +220,14 @@ function start(): void {
   app.setAppUserModelId(APP_ID);
   // On macOS, adopt the terminal's PATH first so the server and its agents inherit it.
   adoptLoginShellPath();
-  // Start the server immediately so it boots in parallel with the tray and window.
+  // Start the server and open the window immediately so startup doesn't wait on tray or probes.
   server.start();
-  openBlackBox();
-  applySleepSetting();
-  createTray();
   const openedAtLogin =
     process.argv.includes(HIDDEN_ARG) || app.getLoginItemSettings().wasOpenedAtLogin;
   createWindow(!openedAtLogin);
+  openBlackBox();
+  applySleepSetting();
+  createTray();
 }
 
 /**
@@ -244,7 +244,9 @@ function openBlackBox(): void {
       void windowsEvents(from, to, focus).then((lines) => blackBox.append(lines));
     }
   }
-  blackBox.run();
+  // Defer the first system/network telemetry sample slightly so it does not compete with
+  // initial window creation and server boot.
+  blackBox.run(undefined, 5_000);
   powerMonitor.on("suspend", () => blackBox.note("L'ordinateur se met en veille.", true));
   powerMonitor.on("resume", () => blackBox.note("L'ordinateur sort de veille."));
   powerMonitor.on("lock-screen", () => blackBox.note("Session verrouillée."));

@@ -1383,13 +1383,15 @@ export function createHttpServer(options: {
     if (encoding) headers["content-encoding"] = encoding;
 
     let cacheKey: string | undefined;
-    if (immutable && encoding) {
+    if (encoding) {
       const stat = statSync(file, { throwIfNoEntry: false });
       if (!stat?.isFile()) {
         res.writeHead(404, { "cache-control": "no-store" }).end();
         return;
       }
       if (stat.size <= MAX_COMPRESSED_ASSET_BYTES) {
+        // Keyed by path, mtime, size and encoding so even non-immutable files (`index.html`,
+        // `/boot.js`) are compressed once per build while still sending `no-store`/`no-cache`.
         cacheKey = `${file}\0${stat.mtimeMs}:${stat.size}\0${encoding}`;
         const cached = compressedAssets.get(cacheKey);
         if (cached) {

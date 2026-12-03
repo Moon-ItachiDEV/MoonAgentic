@@ -29,6 +29,12 @@ export default defineConfig({
           groups: [
             { name: "react", test: /[\\/]node_modules[\\/](react|react-dom|scheduler)[\\/]/ },
             { name: "vendor", test: /[\\/]node_modules[\\/]/ },
+            // Keep shared startup utilities together so initial page loads do not issue
+            // a dozen tiny HTTP/1.1 modulepreload requests while keeping lazy screens separate.
+            {
+              name: "shared",
+              test: /[\\/]apps[\\/]web[\\/]src[\\/](?:(?:app-update|connection|diagnostics|duration|file-tree|frame|hermes|model-label|prefs|route-choices|state|use-store|visibility)\.tsx?|v2[\\/](?:I|Sheet|scr)\.tsx?)$/,
+            },
           ],
         },
       },

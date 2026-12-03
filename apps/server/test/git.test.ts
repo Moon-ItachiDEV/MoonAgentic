@@ -21,6 +21,8 @@ import {
   branchNameFree,
   ensureWorktree,
   githubRepo,
+  isGitRepo,
+  isGitRepoAsync,
   matchesCheckpoint,
   parseDiff,
   prTitle,
@@ -982,5 +984,37 @@ describe("what a checkpoint, a step back and the review read", () => {
     writeFileSync(path.join(dir, "notes.md"), "titre\n\nnouveau\n");
     const { files } = await reviewChanges(dir, base);
     expect(files[0]!.patch.split("\n").slice(1, 5)).toEqual([" titre", " ", "-ancien", "+nouveau"]);
+  });
+
+  it("detects nested git repositories deeply inside ignored directories and resolves async git repo checks", async () => {
+    const { repo, dir } = await worktree({
+      "README.md": "x\n",
+      ".gitignore": "node_modules/\n",
+    });
+    const plain = mkdtempSync(path.join(os.tmpdir(), "moonagentic-plain-"));
+    cleanups.push(() => removeTempDir(plain));
+    expect(isGitRepo(repo)).toBe(true);
+    expect(await isGitRepoAsync(repo)).toBe(true);
+    expect(isGitRepo(plain)).toBe(false);
+    expect(await isGitRepoAsync(plain)).toBe(false);
+
+    const nested = path.join(dir, "node_modules", "scope", "cloned");
+    mkdirSync(nested, { recursive: true });
+    git(nested, "init", "-q", "-b", "main");
+    writeFileSync(path.join(nested, "index.js"), "export default 1;\n");
+    await expect(saveCheckpoint(dir, "refs/moonagentic/t/archive", true)).rejects.toThrow(
+      /autre dépôt git \(node_modules\/scope\/cloned\)/,
+    );
+  });
+
+  it("removes a worktree cleanly with deferDelete and prunes git metadata immediately", async () => {
+    const { repo, dir } = await worktree();
+    const deferred: Promise<void>[] = [];
+    await removeWorktree(repo, dir, {
+      deferDelete: (_trashName, done) => void deferred.push(done),
+    });
+    expect(existsSync(dir)).toBe(false);
+    expect(git(repo, "worktree", "list")).not.toContain(path.basename(dir));
+    await Promise.all(deferred);
   });
 });

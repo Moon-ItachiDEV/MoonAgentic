@@ -21,7 +21,7 @@ const MAX_LINKS = 500;
 export const MAX_ARTIFACTS = 300;
 /** Threads looked at, the most recently active first: each costs two git commands. */
 const MAX_THREADS = 60;
-const AT_ONCE = 4;
+const AT_ONCE = 8;
 /** A bigger file is not served. */
 export const MAX_SERVED_BYTES = 50 * 1024 * 1024;
 

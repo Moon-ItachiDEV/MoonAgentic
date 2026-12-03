@@ -186,11 +186,25 @@ function Conversation({
   const blockKey = (block: (typeof blocks)[number] | undefined) =>
     !block ? "" : block.kind === "detail" ? block.key : (items?.[block.index]?.id ?? "");
   const [drawing, setDrawing] = useState<{ threadId: string; from: string }>();
-  let from = drawing?.threadId === thread.id ? drawing.from : undefined;
-  if (items && from === undefined) {
-    from = blockKey(blocks[Math.max(0, blocks.length - FIRST_DRAWN)]);
-    setDrawing({ threadId: thread.id, from });
-  }
+  const initialDrawing = useRef<{ threadId: string; from: string }>(undefined);
+  const computedInitialFrom = items
+    ? blockKey(blocks[Math.max(0, blocks.length - FIRST_DRAWN)])
+    : undefined;
+  const from =
+    drawing?.threadId === thread.id
+      ? drawing.from
+      : initialDrawing.current?.threadId === thread.id
+        ? initialDrawing.current.from
+        : computedInitialFrom;
+  useLayoutEffect(() => {
+    if (
+      items &&
+      computedInitialFrom !== undefined &&
+      initialDrawing.current?.threadId !== thread.id
+    ) {
+      initialDrawing.current = { threadId: thread.id, from: computedInitialFrom };
+    }
+  }, [items, computedInitialFrom, thread.id]);
   const undrawn = Math.max(0, from ? blocks.findIndex((b) => blockKey(b) === from) : 0);
   const drawAbove = (count: number) =>
     setDrawing({ threadId: thread.id, from: blockKey(blocks[Math.max(0, undrawn - count)]) });

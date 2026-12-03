@@ -7,6 +7,7 @@ import {
   shortAgo,
   threadLine,
   waitingCount,
+  waitingCountsByProject,
   pinnedFirst,
 } from "./project-threads.ts";
 
@@ -171,8 +172,21 @@ describe("what waits on the user, beside the menu's lines", () => {
       thread("coord", { kind: "coordinator", status: "waiting" }),
       thread("other-coord", { kind: "coordinator", status: "waiting", projectId: "q" }),
       thread("quiet-coord", { kind: "coordinator", status: "idle" }),
+      thread("archived-coord", { kind: "coordinator", status: "waiting", archived: true }),
+      thread("review", { projectId: "q" }),
+      thread("reviewer", {
+        projectId: "q",
+        parentId: "review",
+        role: "reviewer",
+        status: "waiting",
+      }),
     ];
     expect(waitingCount(threads, "p")).toBe(2);
+    expect(waitingCount(threads, "q")).toBe(2);
+    const counts = waitingCountsByProject(threads);
+    expect(counts.get("p")).toBe(2);
+    expect(counts.get("q")).toBe(2);
+    expect(counts.get("missing")).toBeUndefined();
   });
 });
 

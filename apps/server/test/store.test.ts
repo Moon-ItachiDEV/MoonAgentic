@@ -428,4 +428,52 @@ describe("searching messages", () => {
     expect(store.searchItems("a\0b")).toEqual([]);
     expect(store.searchProjectItems("p", "a\0b")).toEqual([]);
   });
+
+  it("uses the items_open_prompts partial index during restart recovery even with damaged rows", () => {
+    const store = withThreads();
+    store.putItem("t1", user("u1", "Bonjour"));
+    store.putItem("t1", {
+      id: "p1",
+      kind: "permission",
+      title: "Run",
+      options: [],
+      outcome: null,
+      at: 2,
+    });
+    store.putItem("t1", {
+      id: "q1",
+      kind: "tool",
+      title: "Question",
+      toolKind: "other",
+      status: "pending",
+      content: [],
+      questions: [{ question: "Choix ?", options: ["A"] }],
+      form: "open",
+      at: 3,
+    });
+    store.putItem("t1", {
+      id: "p-done",
+      kind: "permission",
+      title: "Already allowed",
+      options: [],
+      outcome: "allowed",
+      at: 4,
+    });
+    // A valid JSON array (not an item object) exercises the index predicate & reader guard.
+    store.db
+      .prepare(`INSERT INTO items (thread_id, id, seq, data) VALUES ('t1', 'odd', 99, '[1, 2]')`)
+      .run();
+
+    const plan = store.db
+      .prepare(
+        `EXPLAIN QUERY PLAN SELECT thread_id, data FROM items WHERE CASE WHEN json_valid(data) THEN (json_extract(data, '$.kind') = 'permission' AND json_extract(data, '$.outcome') IS NULL) OR (json_extract(data, '$.kind') = 'tool' AND json_extract(data, '$.form') = 'open') END`,
+      )
+      .all() as { detail: string }[];
+    expect(plan.some((row) => row.detail.includes("items_open_prompts"))).toBe(true);
+
+    store.recoverAfterRestart();
+    expect(store.getItem("t1", "p1")).toMatchObject({ outcome: "cancelled" });
+    expect(store.getItem("t1", "p-done")).toMatchObject({ outcome: "allowed" });
+    expect(store.getItem("t1", "q1")).toMatchObject({ form: "cancelled", status: "failed" });
+  });
 });
