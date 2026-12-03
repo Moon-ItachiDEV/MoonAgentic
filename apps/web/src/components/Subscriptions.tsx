@@ -63,8 +63,8 @@ function WindowRow({ w, now }: { w: QuotaWindow; now: number }) {
   );
 }
 
-/** Asks the server to read an agent's limits again; `busy` holds while it does. */
-function useReread(agentId: string): [boolean, () => void] {
+/** Asks the server to read an agent's limits again, or every agent's; `busy` holds while it does. */
+function useReread(agentId?: string): [boolean, () => void] {
   const [busy, setBusy] = useState(false);
   const mounted = useRef(true);
   useEffect(() => {
@@ -77,7 +77,7 @@ function useReread(agentId: string): [boolean, () => void] {
     if (busy) return;
     setBusy(true);
     connection
-      .ask({ type: "quotas.refresh", requestId: newId(), agentId })
+      .ask({ type: "quotas.refresh", requestId: newId(), ...(agentId ? { agentId } : {}) })
       .catch(() => undefined)
       .finally(() => {
         if (mounted.current) setBusy(false);
@@ -181,7 +181,165 @@ export function QuotaList({ agents, first }: { agents: AgentInfo[]; first?: stri
   );
 }
 
-/** Réglages › Abonnements. */
-export function Subscriptions({ agents }: { agents: AgentInfo[] }) {
-  return <QuotaList agents={agents} />;
+/** What an agent used this month, under its card in Réglages › Utilisation. */
+export interface AgentMonth {
+  tokens?: string | undefined;
+  cost?: string | undefined;
+  models: string[];
+}
+
+/** One window of a subscription card: its name, the share used, a thin bar, when it frees. */
+function SubWindow({ w, now }: { w: QuotaWindow; now: number }) {
+  const level = quotaLevel(w.usedPercent);
+  const [name, ...rest] = w.label.split(", ");
+  return (
+    <div className={`usg-q ${level}`}>
+      <div className="usg-qh">
+        <span className="usg-ql">
+          {name}
+          {rest.length > 0 && <em>{rest.join(", ")}</em>}
+        </span>
+        <b>{level === "full" ? "Atteinte" : formatPercent(w.usedPercent)}</b>
+      </div>
+      <span
+        className="usg-qb"
+        role="meter"
+        aria-label={w.label}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={Math.min(100, Math.round(w.usedPercent))}
+        aria-valuetext={formatPercent(w.usedPercent)}
+      >
+        <i style={{ width: `${Math.min(100, Math.max(w.usedPercent, 1.5))}%` }} />
+      </span>
+      {w.resetsAt !== undefined && (
+        <small>
+          {level === "full" ? "Revient " : "Se libère "}
+          {formatReset(w.resetsAt, now)}
+        </small>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Réglages › Utilisation › Abonnements: a card per agent whose limits could be read, the tightest
+ * window first, with what the agent used this month; the others in a list saying why they have
+ * none. « Actualiser » reads them all again.
+ */
+export function SubscriptionCards(props: {
+  agents: AgentInfo[];
+  month: (agentId: string) => AgentMonth | undefined;
+}) {
+  const quotas = useQuotas();
+  const now = useMinute();
+  const [asking, reread] = useReread();
+  const shown = quotas.flatMap((q) => {
+    const agent = props.agents.find((a) => a.id === q.agentId);
+    return agent ? [{ agent, quota: q }] : [];
+  });
+  const carded = shown.filter(
+    ({ quota }) => quota.state === "loading" || (quota.state === "ok" && quota.windows.length > 0),
+  );
+  const listed = shown.filter((s) => !carded.includes(s));
+  const canRefresh = shown.some(({ quota }) => !quota.fixed && quota.state !== "none");
+  return (
+    <section className="pfs" aria-label="Abonnements">
+      <div className="pfh">
+        <div className="pfht">
+          <h2>Abonnements</h2>
+        </div>
+        {canRefresh && (
+          <button className="pfb press" disabled={asking} onClick={reread}>
+            <I n="refresh" s={15} />
+            {asking ? "Lecture…" : "Actualiser"}
+          </button>
+        )}
+      </div>
+      {shown.length === 0 && <p className="snone">Aucune limite lisible</p>}
+      {carded.length > 0 && (
+        <div className="usg-subs">
+          {carded.map(({ agent, quota }) => {
+            const loading = quota.state === "loading" || asking;
+            const windows = [...quota.windows].sort((a, b) => b.usedPercent - a.usedPercent);
+            const worst = windows[0]?.usedPercent;
+            const read = loading
+              ? "Lecture…"
+              : quota.readAt !== undefined
+                ? readAgo(quota.readAt, now)
+                : undefined;
+            const month = props.month(agent.id);
+            return (
+              <section
+                key={agent.id}
+                className={`ins usg-sub${loading ? " ld" : ""}`}
+                aria-label={agent.name}
+              >
+                <div className="usg-subh">
+                  <span className="usg-subn">
+                    <b>{agent.name}</b>
+                    <small>{[quota.plan, read].filter(Boolean).join(" · ")}</small>
+                  </span>
+                  {worst !== undefined && (
+                    <span className={`usg-subm ${quotaLevel(worst)}`}>{formatPercent(worst)}</span>
+                  )}
+                </div>
+                {windows.map((w) => (
+                  <SubWindow key={w.label} w={w} now={now} />
+                ))}
+                {quota.extras.map((x) => (
+                  <div key={x.label} className="usg-q">
+                    <div className="usg-qh">
+                      <span className="usg-ql">{x.label}</span>
+                      <b>{x.value}</b>
+                    </div>
+                  </div>
+                ))}
+                {quota.note && (
+                  <small className="usg-subnote">Chiffres précédents · {quota.note}</small>
+                )}
+                {month && (
+                  <div className="usg-subu">
+                    <span>Ce mois</span>
+                    {month.tokens && <b>{month.tokens}</b>}
+                    {month.cost && <b>{month.cost}</b>}
+                    {month.models.length > 0 && (
+                      <span className="usg-subum">{month.models.join(" · ")}</span>
+                    )}
+                  </div>
+                )}
+              </section>
+            );
+          })}
+        </div>
+      )}
+      {listed.length > 0 && (
+        <div className="ins">
+          {listed.map(({ agent, quota }) => {
+            const why =
+              quota.note ??
+              (quota.state === "none" ? "Sans abonnement" : "Ne donne pas ses limites");
+            return quota.link ? (
+              <a key={agent.id} className="it" href={quota.link} target="_blank" rel="noreferrer">
+                <span className="tx">
+                  {agent.name}
+                  <small>
+                    {why} · Voir sur {linkHost(quota.link)}
+                  </small>
+                </span>
+                <I n="ext" s={15} />
+              </a>
+            ) : (
+              <div key={agent.id} className="it ro">
+                <span className="tx">
+                  {agent.name}
+                  <small>{why}</small>
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </section>
+  );
 }

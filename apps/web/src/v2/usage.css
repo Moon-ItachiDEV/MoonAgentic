@@ -1,0 +1,645 @@
+/*
+ * Réglages › Utilisation (components/Usage.tsx), au style « Préférences » : une carte du mois
+ * (total, courbe cumulée à l'encre, rythme en pointillé, chiffres, part de chaque modèle), la
+ * répartition par projet ou modèle, les fils qui ont le plus consommé, puis les abonnements.
+ */
+
+/* La carte du mois */
+.usg-hero {
+  margin-bottom: 34px;
+  border-radius: 14px;
+  background: var(--group);
+  box-shadow:
+    0 0 0 0.5px var(--cring-f),
+    0 1px 2px rgba(20, 20, 30, 0.04);
+  overflow: hidden;
+}
+.usg-lb {
+  display: block;
+  font-size: 13px;
+  color: var(--muted);
+}
+.usg-hero > .usg-lb {
+  padding: 18px 18px 0;
+}
+.usg-big {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  padding: 6px 18px 0;
+}
+.usg-big b {
+  font-size: 30px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--fg);
+  font-variant-numeric: tabular-nums;
+}
+.usg-big > span:not(.usg-ch) {
+  font-size: 14px;
+  color: var(--faint);
+}
+.usg-pace {
+  margin: 4px 18px 0;
+  font-size: 14px;
+  color: var(--muted);
+}
+
+/* La courbe : le cumul du mois, le rythme jusqu'à la fin en pointillé */
+.usg-chart {
+  position: relative;
+  margin: 18px 18px 0;
+  padding-bottom: 26px;
+}
+.usg-plot {
+  position: relative;
+}
+.usg-chart svg {
+  display: block;
+  width: 100%;
+  height: 120px;
+  overflow: visible;
+}
+.usg-base {
+  stroke: var(--cring);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+}
+.usg-line {
+  fill: none;
+  stroke: var(--fg);
+  stroke-width: 2;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+}
+.usg-ahead {
+  fill: none;
+  stroke: color-mix(in srgb, var(--fg) 45%, transparent);
+  stroke-width: 1.5;
+  stroke-dasharray: 3 4;
+  vector-effect: non-scaling-stroke;
+}
+.usg-dot {
+  position: absolute;
+  width: 8px;
+  height: 8px;
+  margin: -4px 0 0 -4px;
+  border-radius: 50%;
+  background: var(--fg);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--fg) 14%, transparent);
+}
+.usg-ticks {
+  position: absolute;
+  inset: auto 0 0;
+  height: 18px;
+}
+.usg-ticks span {
+  position: absolute;
+  bottom: 0;
+  transform: translateX(-50%);
+  font-size: 12px;
+  color: var(--faint);
+  white-space: nowrap;
+}
+.usg-ticks span:first-child {
+  transform: none;
+}
+.usg-ticks span:last-child {
+  transform: translateX(-100%);
+}
+
+/* Les chiffres sous la courbe */
+.usg-stats {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  margin-top: 14px;
+  box-shadow: inset 0 0.5px 0 var(--cring);
+}
+.usg-stats > div {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 14px 18px 16px;
+  min-width: 0;
+}
+.usg-stats > div + div {
+  box-shadow: inset 0.5px 0 0 var(--cring);
+}
+.usg-stats span {
+  font-size: 13px;
+  color: var(--muted);
+}
+.usg-stats b {
+  font-size: 17px;
+  font-weight: 600;
+  color: var(--fg);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Hausse et baisse sur le mois d'avant */
+.usg-ch {
+  font-size: 13px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.usg-ch.up {
+  color: var(--warn);
+}
+.usg-ch.dn {
+  color: var(--ok-tx);
+}
+
+/* Projets | Modèles */
+.usg-seg {
+  display: inline-flex;
+  flex: none;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--card);
+}
+.usg-seg button {
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+  transition:
+    background-color 160ms var(--out),
+    color 160ms var(--out);
+}
+.usg-seg button[aria-checked="true"] {
+  background: var(--group);
+  color: var(--fg);
+  box-shadow:
+    0 0 0 0.5px var(--cring-f),
+    0 1px 2px rgba(20, 20, 30, 0.06);
+}
+
+/* Une ligne de la répartition : sa pastille, son nom, sa barre, ses chiffres */
+.pf .ins > .usg-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 1.3fr) auto 44px 62px 14px;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+  min-height: 52px;
+  text-align: left;
+}
+.usg-nm {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.usg-sw {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  background: var(--c);
+}
+.usg-bar {
+  height: 5px;
+  border-radius: 3px;
+  background: var(--track);
+  overflow: hidden;
+}
+.usg-bar i {
+  display: block;
+  height: 100%;
+  border-radius: 3px;
+  background: var(--c);
+}
+.usg-v {
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.usg-pc {
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.usg-row .usg-ch {
+  grid-column: 5;
+  text-align: right;
+}
+.usg-go {
+  grid-column: 6;
+  color: var(--faint);
+}
+.pf .ins > .usg-row.on {
+  background: var(--hover);
+}
+.pf .ins > .it.usg-none {
+  justify-content: center;
+  font-size: 14px;
+  font-weight: 400;
+  color: var(--muted);
+}
+
+/* Le détail d'un projet ou d'un modèle */
+.usg-x {
+  flex: none;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--fg2);
+}
+@media (hover: hover) {
+  .usg-x:hover {
+    background: var(--hover);
+  }
+}
+.pf .ins.usg-focus {
+  margin-bottom: 12px;
+  padding: 16px 18px 14px;
+}
+.usg-ft {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  margin-bottom: 16px;
+}
+.usg-ft b {
+  font-size: 24px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  font-variant-numeric: tabular-nums;
+}
+.usg-ft > span:not(.usg-ch) {
+  font-size: 14px;
+  color: var(--faint);
+}
+.usg-bars {
+  display: flex;
+  align-items: flex-end;
+  gap: 3px;
+  height: 72px;
+  margin: 10px 0 8px;
+}
+.usg-bars i {
+  flex: 1;
+  min-width: 0;
+  border-radius: 2px 2px 0 0;
+  background: var(--c);
+}
+.usg-bars i.usg-later {
+  height: 0;
+  border-bottom: 1.5px dotted var(--cring-f);
+}
+.usg-lb.sm {
+  font-size: 12px;
+  color: var(--faint);
+}
+
+/* Les fils qui ont le plus consommé */
+.pf .ins > .usg-th {
+  gap: 12px;
+}
+.usg-tv {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+.usg-tv b {
+  font-weight: 500;
+}
+.pf .it .usg-tv small {
+  font-size: 12px;
+  color: var(--faint);
+}
+@media (hover: hover) {
+  .pf .ins > a.usg-th:hover {
+    background: var(--hover);
+  }
+}
+
+/* Téléphone : la barre passe sous le nom, les chiffres en deux lignes */
+.scr:not(.roomy) .pf .ins > .usg-row {
+  grid-template-columns: minmax(0, 1fr) auto 40px 14px;
+  grid-template-rows: auto auto;
+  row-gap: 8px;
+  column-gap: 10px;
+  padding-top: 12px;
+  padding-bottom: 12px;
+}
+.scr:not(.roomy) .usg-row .usg-bar {
+  grid-row: 2;
+  grid-column: 1 / 4;
+}
+.scr:not(.roomy) .usg-row .usg-ch {
+  grid-row: 2;
+  grid-column: 3 / 5;
+  font-size: 12px;
+}
+.scr:not(.roomy) .usg-row:has(.usg-ch) .usg-bar {
+  grid-column: 1 / 3;
+}
+.scr:not(.roomy) .usg-row .usg-go {
+  grid-column: 4;
+  grid-row: 1;
+}
+.scr:not(.roomy) .usg-stats {
+  grid-template-columns: repeat(2, 1fr);
+}
+.scr:not(.roomy) .usg-stats > div:nth-child(3) {
+  box-shadow: inset 0 0.5px 0 var(--cring);
+}
+.scr:not(.roomy) .usg-stats > div:nth-child(4) {
+  box-shadow:
+    inset 0.5px 0 0 var(--cring),
+    inset 0 0.5px 0 var(--cring);
+}
+
+/* Le détail n'a pas de traits entre ses parties : c'est un seul bloc */
+.pf .ins.usg-focus > * + * {
+  box-shadow: none;
+}
+
+/* Un modèle : son nom, puis son agent, ses tours et ce qu'il prend par tour */
+.usg-nt {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.usg-nt,
+.usg-nt small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pf .it .usg-nt small {
+  margin-top: 2px;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--muted);
+}
+.pf .ins > .usg-row.two {
+  min-height: 60px;
+}
+.usg-row.two .usg-sw {
+  align-self: flex-start;
+  margin-top: 6px;
+}
+
+.pf .ins > .usg-row.two {
+  grid-template-columns: minmax(0, 2.2fr) minmax(0, 0.8fr) auto 44px 62px 14px;
+}
+
+/* Sous les chiffres : la part de chaque modèle, une barre et sa légende (touche = son détail) */
+.usg-mx {
+  padding: 14px 18px 16px;
+  box-shadow: inset 0 0.5px 0 var(--cring);
+}
+.usg-mxb {
+  display: flex;
+  gap: 2px;
+  height: 6px;
+  border-radius: 3px;
+  overflow: hidden;
+}
+.usg-mxb i {
+  display: block;
+  height: 100%;
+}
+.usg-mxl {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin-top: 10px;
+}
+.usg-mxk {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.usg-mxk i {
+  width: 7px;
+  height: 7px;
+  border-radius: 2px;
+}
+.usg-mxk b {
+  font-weight: 500;
+  color: var(--fg);
+  font-variant-numeric: tabular-nums;
+}
+@media (hover: hover) {
+  .usg-mxk:hover {
+    color: var(--fg);
+  }
+}
+
+/* Dans le détail : ses modèles, ou ses projets, chacun avec sa barre et sa part */
+.usg-lb.usg-spl {
+  margin-top: 16px;
+}
+.usg-split {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.usg-sr {
+  display: grid;
+  grid-template-columns: minmax(0, 180px) minmax(0, 1fr) 64px 40px;
+  align-items: center;
+  gap: 12px;
+  height: 28px;
+  font-size: 13px;
+}
+.usg-sn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.usg-sn i {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 2px;
+  background: var(--c);
+}
+.usg-sb {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--hover);
+}
+.usg-sb i {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--c);
+}
+.usg-sr b {
+  font-weight: 500;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.usg-sr > span:last-child {
+  color: var(--muted);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.scr:not(.roomy) .usg-sr {
+  grid-template-columns: minmax(0, 1fr) 56px 36px;
+}
+.scr:not(.roomy) .usg-sb {
+  display: none;
+}
+
+/* Une carte par agent : la fenêtre la plus serrée en tête, barres fines, ce mois en pied */
+.usg-subs {
+  display: grid;
+  align-items: start;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.scr.wide .usg-subs {
+  grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+}
+.pf .ins.usg-sub {
+  margin: 0;
+  padding: 14px 16px 12px;
+}
+.pf .ins.usg-sub > * + * {
+  box-shadow: none;
+}
+.usg-sub.ld {
+  opacity: 0.55;
+  transition: opacity 200ms;
+}
+.usg-subh {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin-bottom: 6px;
+}
+.usg-subn {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.usg-subn b {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--fg);
+}
+.usg-subn small {
+  font-size: 13px;
+  color: var(--muted);
+}
+.usg-subm {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--fg2);
+  font-variant-numeric: tabular-nums;
+}
+.usg-subm.warn {
+  color: var(--warn);
+}
+.usg-subm.full {
+  color: var(--err-tx);
+}
+.usg-q {
+  padding: 9px 0 2px;
+}
+.usg-qh {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 14px;
+  color: var(--fg2);
+}
+.usg-ql {
+  flex: 1;
+  min-width: 0;
+}
+.usg-ql em {
+  margin-left: 6px;
+  font-style: normal;
+  color: var(--muted);
+}
+.usg-qh b {
+  font-weight: 500;
+  color: var(--fg2);
+  font-variant-numeric: tabular-nums;
+}
+.usg-q.warn .usg-qh b {
+  color: var(--warn);
+}
+.usg-q.full .usg-qh b {
+  color: var(--err-tx);
+}
+.usg-qb {
+  display: block;
+  height: 4px;
+  margin: 7px 0 5px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--fg) 9%, transparent);
+  overflow: hidden;
+}
+.usg-qb i {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--fg) 55%, transparent);
+  transition: width 500ms cubic-bezier(0.2, 0.9, 0.3, 1);
+}
+.usg-q.warn .usg-qb i {
+  /* L'ambre des anneaux d'usage (Ring.tsx) */
+  background: #d4901c;
+}
+.usg-q.full .usg-qb i {
+  background: var(--err);
+}
+.usg-q small,
+.usg-subnote {
+  display: block;
+  font-size: 12px;
+  color: var(--muted);
+}
+.usg-subnote {
+  margin-top: 8px;
+}
+.pf .ins.usg-sub > .usg-subu {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  margin-top: 12px;
+  padding-top: 10px;
+  box-shadow: inset 0 0.5px 0 var(--cring);
+  font-size: 13px;
+  color: var(--muted);
+}
+.usg-subu b {
+  font-weight: 500;
+  color: var(--fg2);
+  font-variant-numeric: tabular-nums;
+}
+.usg-subum {
+  flex-basis: 100%;
+}

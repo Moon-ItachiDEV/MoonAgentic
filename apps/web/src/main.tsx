@@ -13,6 +13,7 @@ import "./v2/skills.css";
 import "./v2/preferences.css";
 import "./v2/notification-settings.css";
 import "./v2/privacy.css";
+import "./v2/usage.css";
 import "./v2/maj.css";
 import "./v2/verif.css";
 import { watchKeyboard } from "./v2/keyboard.ts";

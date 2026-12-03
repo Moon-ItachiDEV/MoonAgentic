@@ -296,70 +296,75 @@ type ReplyTo<T extends Request["type"]> = T extends "files.search"
       ? Extract<ServerMessage, { type: "searched" }>
       : T extends "activity"
         ? Extract<ServerMessage, { type: "activity" }>
-        : T extends "item.get"
-          ? Extract<ServerMessage, { type: "fullItem" }>
-          : T extends "thread.page"
-            ? Extract<ServerMessage, { type: "page" }>
-            : T extends "github.status"
-              ? Extract<ServerMessage, { type: "github" }>
-              : T extends "github.repos"
-                ? Extract<ServerMessage, { type: "githubRepos" }>
-                : T extends "github.login"
-                  ? Extract<ServerMessage, { type: "githubDevice" }>
-                  : T extends "local.clones"
-                    ? Extract<ServerMessage, { type: "localClones" }>
-                    : T extends "workspace.pr" | "workspace.mergePr" | "github.pr"
-                      ? Extract<ServerMessage, { type: "pullRequest" }>
-                      : T extends "workspace.prRemarks" | "workspace.settleRemark"
-                        ? Extract<ServerMessage, { type: "prRemarks" }>
-                        : T extends "workspace.forecast"
-                          ? Extract<ServerMessage, { type: "forecast" }>
-                          : T extends "workspace.files"
-                            ? Extract<ServerMessage, { type: "worktreeFiles" }>
-                            : T extends "workspace.readFile"
-                              ? Extract<ServerMessage, { type: "worktreeFile" }>
-                              : T extends "project.branches"
-                                ? Extract<ServerMessage, { type: "projectBranches" }>
-                                : T extends
-                                      | "project.setup"
-                                      | "project.saveRules"
-                                      | "project.saveMemory"
-                                      | "project.linkClaude"
-                                      | "project.saveCommand"
-                                      | "project.removeCommand"
-                                      | "project.saveSkill"
-                                      | "project.removeSkill"
-                                  ? Extract<ServerMessage, { type: "projectSetup" }>
-                                  : T extends "project.deleteBranches"
-                                    ? Extract<ServerMessage, { type: "branchesDeleted" }>
-                                    : T extends "artifacts.list"
-                                      ? Extract<ServerMessage, { type: "artifacts" }>
-                                      : T extends "artifacts.open"
-                                        ? Extract<ServerMessage, { type: "artifactLink" }>
-                                        : T extends "file.open"
-                                          ? Extract<ServerMessage, { type: "fileLink" }>
-                                          : T extends "push.state"
-                                            ? Extract<ServerMessage, { type: "pushState" }>
-                                            : T extends "mcp.tools"
-                                              ? Extract<ServerMessage, { type: "mcpTools" }>
-                                              : T extends
-                                                    | "skills.list"
-                                                    | "skills.install"
-                                                    | "skills.setAgents"
-                                                    | "skills.move"
-                                                    | "skills.update"
-                                                    | "skills.checkUpdates"
-                                                    | "skills.remove"
-                                                    | "skills.setUsage"
-                                                ? Extract<ServerMessage, { type: "skills" }>
-                                                : T extends "skills.find"
-                                                  ? Extract<ServerMessage, { type: "skillsFound" }>
-                                                  : T extends "skills.preview"
+        : T extends "usage"
+          ? Extract<ServerMessage, { type: "usage" }>
+          : T extends "item.get"
+            ? Extract<ServerMessage, { type: "fullItem" }>
+            : T extends "thread.page"
+              ? Extract<ServerMessage, { type: "page" }>
+              : T extends "github.status"
+                ? Extract<ServerMessage, { type: "github" }>
+                : T extends "github.repos"
+                  ? Extract<ServerMessage, { type: "githubRepos" }>
+                  : T extends "github.login"
+                    ? Extract<ServerMessage, { type: "githubDevice" }>
+                    : T extends "local.clones"
+                      ? Extract<ServerMessage, { type: "localClones" }>
+                      : T extends "workspace.pr" | "workspace.mergePr" | "github.pr"
+                        ? Extract<ServerMessage, { type: "pullRequest" }>
+                        : T extends "workspace.prRemarks" | "workspace.settleRemark"
+                          ? Extract<ServerMessage, { type: "prRemarks" }>
+                          : T extends "workspace.forecast"
+                            ? Extract<ServerMessage, { type: "forecast" }>
+                            : T extends "workspace.files"
+                              ? Extract<ServerMessage, { type: "worktreeFiles" }>
+                              : T extends "workspace.readFile"
+                                ? Extract<ServerMessage, { type: "worktreeFile" }>
+                                : T extends "project.branches"
+                                  ? Extract<ServerMessage, { type: "projectBranches" }>
+                                  : T extends
+                                        | "project.setup"
+                                        | "project.saveRules"
+                                        | "project.saveMemory"
+                                        | "project.linkClaude"
+                                        | "project.saveCommand"
+                                        | "project.removeCommand"
+                                        | "project.saveSkill"
+                                        | "project.removeSkill"
+                                    ? Extract<ServerMessage, { type: "projectSetup" }>
+                                    : T extends "project.deleteBranches"
+                                      ? Extract<ServerMessage, { type: "branchesDeleted" }>
+                                      : T extends "artifacts.list"
+                                        ? Extract<ServerMessage, { type: "artifacts" }>
+                                        : T extends "artifacts.open"
+                                          ? Extract<ServerMessage, { type: "artifactLink" }>
+                                          : T extends "file.open"
+                                            ? Extract<ServerMessage, { type: "fileLink" }>
+                                            : T extends "push.state"
+                                              ? Extract<ServerMessage, { type: "pushState" }>
+                                              : T extends "mcp.tools"
+                                                ? Extract<ServerMessage, { type: "mcpTools" }>
+                                                : T extends
+                                                      | "skills.list"
+                                                      | "skills.install"
+                                                      | "skills.setAgents"
+                                                      | "skills.move"
+                                                      | "skills.update"
+                                                      | "skills.checkUpdates"
+                                                      | "skills.remove"
+                                                      | "skills.setUsage"
+                                                  ? Extract<ServerMessage, { type: "skills" }>
+                                                  : T extends "skills.find"
                                                     ? Extract<
                                                         ServerMessage,
-                                                        { type: "skillCommand" }
+                                                        { type: "skillsFound" }
                                                       >
-                                                    : BotReplyTo<T>;
+                                                    : T extends "skills.preview"
+                                                      ? Extract<
+                                                          ServerMessage,
+                                                          { type: "skillCommand" }
+                                                        >
+                                                      : BotReplyTo<T>;
 
 /** What the server answers to the bots' requests. */
 type BotReplyTo<T extends Request["type"]> = T extends "bot.routines"
