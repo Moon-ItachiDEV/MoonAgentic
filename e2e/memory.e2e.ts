@@ -193,22 +193,41 @@ describe("Réglages › Mémoire", () => {
     await page.keyboard.press("Escape");
     await expect.poll(() => note.count()).toBe(0);
     expect(new URL(page.url()).pathname).toBe("/reglages/memory");
+
+    // « Retenir » is a page too, not a bubble.
+    await region.getByRole("button", { name: "Retenir" }).click();
+    const remember = page.getByRole("dialog", { name: "Retenir" });
+    await expect.poll(() => remember.evaluate((el) => getComputedStyle(el).transform)).toBe("none");
+    expect(await remember.evaluate((el) => el.getBoundingClientRect().width)).toBe(390);
+    await remember.getByRole("textbox", { name: "La note" }).waitFor();
+    await shot(page, "memoire-6-retenir-telephone");
+    await remember.getByRole("button", { name: "Annuler" }).click();
+    await expect.poll(() => remember.count()).toBe(0);
     await page.close();
   });
 
   it("lights up what was written today on opening, and brings in live a note written now", async () => {
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
     const region = await openMemory(page);
-    // Written earlier today, by the first test: a dot, and a flash on opening.
+    // Written earlier today, by the first test: a dot that says when, and a glow on opening.
     const today = region.getByRole("button", { name: "Répondre en français" });
-    await expect.poll(() => today.getAttribute("class")).toContain("memhi");
-    expect(await today.locator(".memnew").count()).toBe(1);
+    await expect.poll(() => today.getAttribute("class")).toContain("today");
+    expect(await region.locator(".mem").getAttribute("class")).toContain("memanim");
+    expect(await today.locator(".memdot").getAttribute("aria-label")).toMatch(
+      /^Ajoutée à (\d\d:\d\d|l'instant)$/,
+    );
     // Notes older than the page say no time, so no dot.
     expect(
-      await region.getByRole("button", { name: "Jamais de force-push" }).locator(".memnew").count(),
+      await region.getByRole("button", { name: "Jamais de force-push" }).locator(".memdot").count(),
     ).toBe(0);
+    // Opened once, its dot goes out, and stays out on the next visit.
+    await today.click();
+    await expect.poll(() => today.locator(".memdot").count()).toBe(0);
+    await page.reload();
+    await region.getByRole("button", { name: "Jamais de force-push" }).waitFor();
+    expect(await today.locator(".memdot").count()).toBe(0);
 
-    // Written from another screen: it comes into its group here, with « maintenant » live.
+    // Written from another screen: it comes into its group here, with its dot.
     const other = await browser.newPage({ viewport: { width: 1440, height: 900 } });
     const there = await openMemory(other);
     await there.getByRole("button", { name: "Retenir" }).click();
@@ -217,7 +236,8 @@ describe("Réglages › Mémoire", () => {
     await pop.getByRole("button", { name: "Retenir" }).click();
     const born = region.getByRole("button", { name: "Tutoyer dans les réponses" });
     await expect.poll(() => born.getAttribute("class")).toContain("memborn");
-    expect(await born.locator(".memw.memnow").textContent()).toBe("maintenant");
+    expect(await born.locator(".memdot").getAttribute("aria-label")).toBe("Ajoutée à l'instant");
+    await expect.poll(() => region.locator(".memn").getAttribute("class")).toContain("memup");
     await shot(page, "memoire-5-en-direct");
     await expect.poll(() => born.getAttribute("class"), { timeout: 5000 }).not.toContain("memborn");
     await other.close();

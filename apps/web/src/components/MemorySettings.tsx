@@ -11,15 +11,7 @@ import {
   type MemoryReview,
   type Project,
 } from "@moonagentic/protocol";
-import {
-  type CSSProperties,
-  type ReactNode,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  useSyncExternalStore,
-} from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { connection, newId } from "../connection.ts";
 import { navigate } from "../router.ts";
@@ -33,11 +25,12 @@ import {
   entrySource,
   freshlyUsed,
   freshlyWritten,
-  lastActivity,
   learnedText,
   longWhen,
   searchGroups,
   shortWhen,
+  todayLabel,
+  writtenAt,
   writtenToday,
 } from "../memory-view.ts";
 
@@ -61,7 +54,8 @@ export function MemorySettings(props: { projects: Project[] }) {
   const [folded, setFolded] = useState<Set<string>>(() => new Set());
   const [flash, setFlash] = useState<Set<string>>(() => new Set());
   const [born, setBorn] = useState<Set<string>>(() => new Set());
-  const [greet, setGreet] = useState<string[]>([]);
+  const [opening, setOpening] = useState(false);
+  const [read, setRead] = useState(readNotes);
   const [now, setNow] = useState(Date.now);
   const [adding, setAdding] = useState<HTMLElement | null>(null);
   const last = useRef<MemoryOverview>(undefined);
@@ -92,15 +86,27 @@ export function MemorySettings(props: { projects: Project[] }) {
     // Live: a note written now comes into its group, one given to an agent now flashes.
     pulse(setBorn, written, 2400);
     pulse(setFlash, used, 1400);
-    // Opening the page: what was written today flashes once, one line after the other.
+    // Opening the page: what was written today lights up once.
     if (!before) {
-      const today = next.groups.flatMap((g) => g.entries.filter((e) => writtenToday(e)));
-      if (today.length) {
-        setGreet(today.map((e) => e.id));
-        setTimeout(() => setGreet([]), 2600 + today.length * 80);
-      }
+      setOpening(true);
+      setTimeout(() => setOpening(false), 1800);
     }
   };
+
+  /** A note opened by hand: its dot of the day goes out, here and the next time. */
+  const pick = (e: MemoryEntry) => {
+    setPicked(e.id);
+    const key = readKey(e);
+    if (key && !read.has(key)) setRead(keepRead(read, key));
+  };
+
+  // The line that just came in is brought into view, if the list is long.
+  useEffect(() => {
+    if (born.size)
+      document
+        .querySelector(".memr.memborn")
+        ?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }, [born]);
 
   // « maintenant » becomes « 1 min », and the day's dots go out at midnight.
   useEffect(() => {
@@ -180,7 +186,9 @@ export function MemorySettings(props: { projects: Project[] }) {
   );
 
   return (
-    <div className={`mem${beside && entry && tab === "saved" ? " two" : ""}`}>
+    <div
+      className={`mem${beside && entry && tab === "saved" ? " two" : ""}${opening ? " memanim" : ""}`}
+    >
       <div className="memtop">
         <div className="memtabs" role="tablist" aria-label="Mémoire">
           <button
@@ -190,7 +198,7 @@ export function MemorySettings(props: { projects: Project[] }) {
             onClick={() => setTab("saved")}
           >
             Enregistrées
-            {count > 0 && <span className="memn">{count}</span>}
+            {count > 0 && <span className={`memn${born.size ? " memup" : ""}`}>{count}</span>}
           </button>
           <button
             role="tab"
@@ -258,10 +266,9 @@ export function MemorySettings(props: { projects: Project[] }) {
                 <div className="memgb" inert={folded.has(g.id)}>
                   <div>
                     {g.entries.map((e) => {
-                      const at = lastActivity(e);
-                      const when = at === undefined ? "" : shortWhen(at, now);
-                      const order = greet.indexOf(e.id);
-                      const today = writtenToday(e, now);
+                      const key = readKey(e);
+                      const today = writtenToday(e, now) && !!key && !read.has(key);
+                      const day = today ? todayLabel(e, now) : undefined;
                       return (
                         <button
                           key={e.id}
@@ -270,27 +277,21 @@ export function MemorySettings(props: { projects: Project[] }) {
                             e.id === picked && "on",
                             flash.has(e.id) && "flash",
                             born.has(e.id) && "memborn",
-                            order >= 0 && "memhi",
+                            today && "today",
                           ]
                             .filter(Boolean)
                             .join(" ")}
-                          style={
-                            order >= 0
-                              ? ({ "--i": Math.min(order, 8) } as CSSProperties)
-                              : undefined
-                          }
                           aria-current={e.id === picked ? "true" : undefined}
-                          aria-description={today ? "Écrite aujourd'hui" : undefined}
-                          title={e.text}
-                          onClick={() => setPicked(e.id)}
+                          title={day ? `${e.text} · ${day}` : e.text}
+                          onClick={() => pick(e)}
                         >
-                          {today && <span className="memnew" aria-hidden="true" />}
                           <I n={entryIcon(e)} s={15} />
                           <span className="memt">{e.text}</span>
+                          {day && <i className="memdot" role="img" aria-label={day} />}
                           <span className="mems">{entrySource(e)}</span>
                           <span className="memu">{e.uses ? `${e.uses}×` : ""}</span>
-                          <span className={`memw${when === "maintenant" ? " memnow" : ""}`}>
-                            {when}
+                          <span className="memw">
+                            {e.lastUsed ? shortWhen(e.lastUsed, now) : ""}
                           </span>
                           {!beside && <I n="right" s={14} />}
                         </button>
@@ -305,12 +306,17 @@ export function MemorySettings(props: { projects: Project[] }) {
         </div>
       )}
       {!beside && (
-        <NotePage open={!!entry && tab === "saved"} onClose={() => setPicked(undefined)}>
+        <NotePage
+          open={!!entry && tab === "saved"}
+          label="Note de la mémoire"
+          onClose={() => setPicked(undefined)}
+        >
           {card}
         </NotePage>
       )}
       <RememberPop
         anchor={adding}
+        page={!beside}
         scopes={memory.scopes}
         projects={props.projects}
         onClose={() => setAdding(null)}
@@ -331,7 +337,12 @@ const PAGE_OUT_MS = 420;
  * A note on a phone or a narrow window: a page of its own pushed over the settings, as their
  * sections are, with a way back; Escape and « Mémoire » take it back out.
  */
-function NotePage(props: { open: boolean; onClose: () => void; children: ReactNode }) {
+function NotePage(props: {
+  open: boolean;
+  label: string;
+  onClose: () => void;
+  children: ReactNode;
+}) {
   const [mounted, setMounted] = useState(props.open);
   const [shown, setShown] = useState(false);
   const last = useRef<ReactNode>(null);
@@ -368,7 +379,7 @@ function NotePage(props: { open: boolean; onClose: () => void; children: ReactNo
       className={`mempage${shown ? " in" : ""}`}
       role="dialog"
       aria-modal="true"
-      aria-label="Note de la mémoire"
+      aria-label={props.label}
     >
       <div className="shdr">
         <button className="bk glass press" aria-label="Retour à la mémoire" onClick={props.onClose}>
@@ -603,7 +614,7 @@ function MemoryCard(props: {
 
 /** The notes agents ask to write in a project's memory, answered here as in their thread. */
 function ReviewList(props: { review: MemoryReview[] }) {
-  if (!props.review.length) return <p className="memnone">Rien à revoir.</p>;
+  if (!props.review.length) return <p className="memnone">Tout est à jour, rien à revoir.</p>;
   const answer = (r: MemoryReview, optionId: "allow" | "reject") =>
     connection.send({
       type: "permission.respond",
@@ -640,6 +651,8 @@ function ReviewList(props: { review: MemoryReview[] }) {
 /** « Retenir »: a note of the user's, for everywhere or one project. */
 function RememberPop(props: {
   anchor: HTMLElement | null;
+  /** On a phone: a page of its own, as a note is. */
+  page: boolean;
   scopes: MemoryOverview["scopes"];
   projects: Project[];
   onClose: () => void;
@@ -725,6 +738,14 @@ function RememberPop(props: {
       />
     </>
   );
+  if (props.page) {
+    return (
+      <NotePage open={open} label="Retenir" onClose={props.onClose}>
+        <h1 className="lt">Retenir</h1>
+        <div className="mempop rgfull">{body}</div>
+      </NotePage>
+    );
+  }
   return (
     <Pop
       open={open}
@@ -736,4 +757,33 @@ function RememberPop(props: {
       {body}
     </Pop>
   );
+}
+
+/** Where the notes opened by hand are kept, in this browser: their dot of the day stays out. */
+const READ_KEY = "moonagentic.memoire.lues";
+
+/** A note as it was written: opened once, the same note rewritten later gets its dot back. */
+function readKey(entry: MemoryEntry): string | undefined {
+  const at = writtenAt(entry);
+  return at === undefined ? undefined : `${entry.id}@${at}`;
+}
+
+function readNotes(): Set<string> {
+  try {
+    const kept: unknown = JSON.parse(localStorage.getItem(READ_KEY) ?? "[]");
+    return new Set(Array.isArray(kept) ? kept.filter((k) => typeof k === "string") : []);
+  } catch {
+    return new Set();
+  }
+}
+
+/** Adds a note to those read, keeping only the last hundred. */
+function keepRead(read: Set<string>, key: string): Set<string> {
+  const next = new Set([...read, key].slice(-100));
+  try {
+    localStorage.setItem(READ_KEY, JSON.stringify([...next]));
+  } catch {
+    // A private window: the dot comes back next time, nothing else changes.
+  }
+  return next;
 }

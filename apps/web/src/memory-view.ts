@@ -102,12 +102,6 @@ export function writtenAt(entry: MemoryEntry): number | undefined {
   return entry.learned?.at ?? entry.file?.modifiedAt;
 }
 
-/** The last thing that happened to a note, written or given to an agent: the end of its line. */
-export function lastActivity(entry: MemoryEntry): number | undefined {
-  const times = [writtenAt(entry), entry.lastUsed].filter((t): t is number => t !== undefined);
-  return times.length ? Math.max(...times) : undefined;
-}
-
 /** Written since midnight, where the page is read. */
 export function writtenToday(entry: MemoryEntry, now = Date.now()): boolean {
   const at = writtenAt(entry);
@@ -115,6 +109,15 @@ export function writtenToday(entry: MemoryEntry, now = Date.now()): boolean {
   const midnight = new Date(now);
   midnight.setHours(0, 0, 0, 0);
   return at >= midnight.getTime();
+}
+
+/** « Ajoutée à 11:40 », « Modifiée à 14:02 » (a file), « Ajoutée à l'instant »: the dot of the day. */
+export function todayLabel(entry: MemoryEntry, now = Date.now()): string {
+  const at = writtenAt(entry) ?? now;
+  const verb = entry.file ? "Modifiée" : "Ajoutée";
+  if (now - at < 60_000) return `${verb} à l'instant`;
+  const d = new Date(at);
+  return `${verb} à ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 
 /** The notes that appeared or changed words since the page last read them: their line comes in. */

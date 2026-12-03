@@ -5,9 +5,9 @@ import {
   entrySource,
   freshlyUsed,
   freshlyWritten,
-  lastActivity,
   searchGroups,
   shortWhen,
+  todayLabel,
   writtenToday,
 } from "./memory-view.ts";
 import { initialState, reduce } from "./state.ts";
@@ -100,7 +100,7 @@ describe("Réglages › Mémoire", () => {
     expect(freshlyWritten(before, after)).toEqual(["2", "3"]);
   });
 
-  it("marks what was written since midnight, and ends a line with the last thing that happened", () => {
+  it("marks what was written since midnight, and says when on its dot", () => {
     const noon = new Date(2026, 11, 2, 12).getTime();
     const morning = new Date(2026, 11, 2, 8).getTime();
     const yesterday = new Date(2026, 11, 1, 23, 50).getTime();
@@ -114,10 +114,9 @@ describe("Réglages › Mémoire", () => {
     expect(writtenToday(entry("1", "x", { file }), noon)).toBe(true);
     // A note older than the page says no time: it is not « today ».
     expect(writtenToday(entry("1", "x"), noon)).toBe(false);
-    expect(lastActivity(entry("1", "x", { file, lastUsed: yesterday }))).toBe(morning);
-    expect(
-      lastActivity(entry("1", "x", { learned: { by: "user", at: yesterday }, lastUsed: noon })),
-    ).toBe(noon);
-    expect(lastActivity(entry("1", "x"))).toBeUndefined();
+    expect(todayLabel(entry("1", "x", { file }), noon)).toBe("Modifiée à 08:00");
+    expect(todayLabel(entry("1", "x", { learned: { by: "user", at: noon - 20_000 } }), noon)).toBe(
+      "Ajoutée à l'instant",
+    );
   });
 });
