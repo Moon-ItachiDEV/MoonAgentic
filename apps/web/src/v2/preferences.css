@@ -2,7 +2,8 @@
  * Réglages au style « Préférences » (v2/Pref.tsx) : sous le titre, une phrase grise ; des
  * sections faites d'un titre, d'une phrase grise et d'une carte blanche au filet fin ; chaque
  * ligne a son titre, sa description grise et son contrôle à droite (menu en pastille, bascule,
- * bouton). Les titres `.gl2` et les cartes `.ins` déjà dans une page `.pf` prennent ce style.
+ * bouton). Toutes les sections des réglages sont dans une page `.pf` : leurs titres `.gl2`,
+ * leurs cartes `.ins` et leurs contrôles prennent ce style, sans bleu.
  */
 .pf {
   max-width: 760px;
@@ -96,23 +97,28 @@
   color: var(--faint);
 }
 
-/* Le menu en pastille : la valeur, puis un chevron */
+/* Le menu en pastille : la valeur, puis un chevron ; fin, sans ombre, comme la capture de référence */
 .pfsel {
+  position: relative;
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  height: 34px;
+  gap: 6px;
+  height: 32px;
   max-width: 220px;
-  padding: 0 10px 0 12px;
-  border-radius: 10px;
+  padding: 0 8px 0 10px;
+  border-radius: 8px;
   background: var(--group);
-  box-shadow:
-    0 0 0 0.5px var(--cring-f),
-    0 1px 2px rgba(20, 20, 30, 0.05);
+  box-shadow: 0 0 0 0.5px var(--cring-f);
   font-size: 13px;
-  font-weight: 500;
+  font-weight: 400;
   color: var(--fg);
   transition: background-color 160ms var(--out);
+}
+/* Au doigt, 44 px de haut comme toute cible : la zone de toucher dépasse la pastille */
+.pfsel::after {
+  content: "";
+  position: absolute;
+  inset: -6px 0;
 }
 .pfsel .pfv {
   min-width: 0;
@@ -122,6 +128,8 @@
 }
 .pfsel svg {
   flex: none;
+  width: 12px;
+  height: 12px;
   color: var(--faint);
 }
 .pfsel.dim .pfv {
@@ -132,9 +140,67 @@
     background: var(--hover);
   }
 }
-.pfsel[aria-expanded="true"],
 .pfsel:active {
   background: var(--press);
+}
+
+/* iPad et ordinateur : bascules, compteurs et boutons petits et sobres, comme la référence */
+.scr.roomy .pf .tog {
+  width: 34px;
+  height: 20px;
+  border-radius: 10px;
+}
+.scr.roomy .pf .tog::after {
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 8px;
+  box-shadow:
+    0 1px 2px rgba(0, 0, 0, 0.2),
+    0 0 0 0.5px rgba(0, 0, 0, 0.04);
+}
+.scr.roomy .pf .tog[aria-checked="true"] {
+  background: var(--ink);
+}
+.scr.roomy .pf .tog[aria-checked="true"]::after {
+  transform: translateX(14px);
+  background: var(--on-ink);
+}
+.scr.roomy .pf .stpr {
+  height: 30px;
+  padding: 0;
+  border-radius: 8px;
+  background: var(--group);
+  box-shadow: 0 0 0 0.5px var(--cring-f);
+}
+.scr.roomy .pf .stpr button {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  font-size: 15px;
+  color: var(--muted);
+}
+.scr.roomy .pf .stpr b {
+  font-size: 13px;
+  font-weight: 500;
+}
+.scr.roomy .pf .mini {
+  height: 30px;
+  margin: 0;
+  padding: 0 10px;
+  border-radius: 8px;
+  background: var(--group);
+  box-shadow: 0 0 0 0.5px var(--cring-f);
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--fg);
+}
+@media (hover: hover) {
+  .scr.roomy .pf .mini:hover,
+  .scr.roomy .pf .stpr button:not(:disabled):hover {
+    background: var(--hover);
+  }
 }
 
 /* Téléphone : le contrôle passe sous le titre de la ligne, sur toute la largeur */
@@ -150,7 +216,131 @@
   justify-content: flex-start;
 }
 .scr:not(.roomy) .pf .pfr.wrap .pfsel {
-  flex: 1;
+  flex: 1 1 0;
+  min-width: 0;
   max-width: none;
   justify-content: space-between;
+}
+
+/* iPad et ordinateur : les pastilles d'une même colonne ont la même largeur */
+.scr.roomy .pf .pfr.wrap .pfsel {
+  width: 172px;
+  justify-content: space-between;
+}
+
+/* Partout dans les réglages : rien de bleu. Une bascule allumée est à l'encre, une ligne
+   d'action (« Ajouter un agent », « Actualiser »…) a le ton du texte, son icône en gris. */
+.pf .tog[aria-checked="true"] {
+  background: var(--ink);
+}
+.pf .tog[aria-checked="true"]::after {
+  background: var(--on-ink);
+}
+.pf .tog:disabled {
+  opacity: 0.45;
+}
+.pf .it.acc {
+  color: var(--fg);
+}
+.pf .it.acc > svg {
+  color: var(--muted);
+}
+
+/* Le choix en trois (Autorisations par défaut) : un rail gris fin, la case choisie blanche
+   au filet, comme les pastilles */
+.pf .seg {
+  gap: 2px;
+  padding: 2px;
+  margin: 0;
+  border-radius: 9px;
+  background: var(--sunken);
+}
+.pf .seg button {
+  height: 34px;
+  border-radius: 7px;
+  font-size: 13px;
+}
+.pf .seg button[aria-pressed="true"] {
+  background: var(--group);
+  box-shadow:
+    0 0 0 0.5px var(--cring-f),
+    0 1px 2px rgba(20, 20, 30, 0.06);
+}
+.pf .seg button svg {
+  width: 14px;
+  height: 14px;
+}
+.scr.roomy .pf .seg button {
+  height: 30px;
+}
+.pf .ins > .it.col {
+  padding-bottom: 14px;
+}
+
+/* Le thème : une carte comme les autres, l'aperçu choisi cerclé d'encre */
+.pf .thg {
+  padding: 18px 10px 16px;
+  border-radius: 14px;
+  box-shadow:
+    0 0 0 0.5px var(--cring-f),
+    0 1px 2px rgba(20, 20, 30, 0.04);
+  margin-bottom: 34px;
+}
+.pf .thp {
+  font-size: 13px;
+}
+.pf .thp[aria-pressed="true"] .mini-ph {
+  box-shadow: 0 0 0 2px var(--ink);
+  transform: none;
+}
+.pf .thp[aria-pressed="true"] .rad {
+  box-shadow: inset 0 0 0 5px var(--ink);
+}
+.pf .rad {
+  width: 18px;
+  height: 18px;
+  box-shadow: inset 0 0 0 1px var(--faint);
+}
+
+/* Le titre d'une section, puis sa phrase grise, comme `PrefSection` */
+.pf .gl2 {
+  flex-wrap: wrap;
+}
+.pf .gl2 .lk {
+  color: var(--fg);
+}
+.pf .gl2 small {
+  display: block;
+  flex-basis: 100%;
+  margin-top: 3px;
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1.45;
+  color: var(--muted);
+  letter-spacing: 0;
+}
+
+/* Les cartes des skills et d'une installation en cours : le même filet fin que les autres */
+.pf .skcard,
+.pf .sknow,
+.pf .sknb {
+  border-radius: 14px;
+  box-shadow:
+    0 0 0 0.5px var(--cring-f),
+    0 1px 2px rgba(20, 20, 30, 0.04);
+}
+.pf .skg {
+  margin-bottom: 34px;
+}
+.pf .sksb {
+  height: 30px;
+  padding: 0 8px 0 10px;
+  border-radius: 8px;
+  background: var(--group);
+  box-shadow: 0 0 0 0.5px var(--cring-f);
+  color: var(--fg);
+  font-weight: 400;
+}
+.pf .skci .t2-spin {
+  border-top-color: var(--fg);
 }

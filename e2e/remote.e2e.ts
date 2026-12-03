@@ -107,7 +107,7 @@ describe("Réglages → Accès distant", () => {
     await page.getByRole("heading", { name: "Accès distant" }).waitFor();
     await page.getByText("Aucune", { exact: true }).waitFor();
     await page.getByText(`tailscale serve --bg ${opened.port}`).waitFor();
-    await page.getByText("Aucun", { exact: true }).waitFor();
+    await page.getByText("Aucun pour l'instant").waitFor();
     expect(await page.getByRole("button", { name: "Appairer un appareil" }).count()).toBe(0);
     // The computer's own token is never shown on the page any more.
     expect(await page.content()).not.toContain(token);
