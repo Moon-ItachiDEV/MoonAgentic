@@ -12,6 +12,7 @@ import {
 import { modelNameOf } from "../model-label.ts";
 import { type ReactNode, useEffect, useState, useSyncExternalStore } from "react";
 import { connection } from "../connection.ts";
+import { MemorySettings } from "./MemorySettings.tsx";
 import { setDefault, useDefaults } from "../defaults.ts";
 import { copyDiagnosticText, downloadDiagnosticText } from "../diagnostics.ts";
 import type { SettingsSection } from "../router.ts";
@@ -91,6 +92,7 @@ const GROUPS: {
   [
     { id: "mcp", label: "Connexions et MCP", icon: "plug" },
     { id: "skills", label: "Skills", icon: "$" },
+    { id: "memory", label: "Mémoire", icon: "book" },
   ],
   [
     { id: "remote", label: "Accès distant", icon: "wifi" },
@@ -569,6 +571,8 @@ function SectionBody(props: PageProps & GithubProps & { section: SettingsSection
       return <McpPage {...props} />;
     case "skills":
       return <SkillsSettings projects={props.projects} />;
+    case "memory":
+      return <MemorySettings projects={props.projects} />;
     case "remote":
       return <RemoteAccess hermes={props.hermes} />;
     case "hermes":

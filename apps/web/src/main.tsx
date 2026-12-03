@@ -10,6 +10,7 @@ import "./v2/projet.css";
 import "./v2/fenetres.css";
 import "./v2/parametres.css";
 import "./v2/skills.css";
+import "./v2/memoire.css";
 import "./v2/preferences.css";
 import "./v2/activite.css";
 import "./v2/notification-settings.css";

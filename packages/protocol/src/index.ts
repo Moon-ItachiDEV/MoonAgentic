@@ -59,6 +59,17 @@ import {
 } from "./notification-settings.ts";
 
 export { isOrchestrator, isOrchestratorModel } from "./orchestrator.ts";
+export { MEMORY_GLOBAL } from "./memory.ts";
+export type {
+  MemoryEntry,
+  MemoryGroup,
+  MemoryOverview,
+  MemoryReview,
+  MemorySource,
+  MemoryUse,
+  MemoryWriter,
+} from "./memory.ts";
+import type { MemoryOverview } from "./memory.ts";
 export {
   findWanted,
   ROLE_DEFAULTS,
@@ -540,6 +551,8 @@ export const MAX_FILE_RESULTS = 5000;
 export const MAX_SETUP_FILE = 256 * 1024;
 /** At most this many bytes for a project's shared memory notes (injected on fresh sessions). */
 export const MAX_PROJECT_MEMORY = 16 * 1024;
+/** At most this many characters for one note added from Réglages › Mémoire. */
+export const MAX_MEMORY_NOTE = 2000;
 
 /** A skill kept in the project, with its text, for its settings. */
 export interface ProjectSkill {
@@ -1828,6 +1841,10 @@ export type ServerMessage =
   | { type: "artifactLibraries"; on: boolean }
   | { type: "notifications"; settings: NotificationSettings }
   | { type: "projectSetup"; requestId: string; projectId: string; setup: ProjectSetup }
+  /** Réglages › Mémoire: every note the agents keep, and those waiting on the user. */
+  | { type: "memory"; requestId: string; memory: MemoryOverview }
+  /** A note was written, read by an agent, or forgotten: the page asks again. */
+  | { type: "memoryChanged" }
   /** The skills installed for every project and for each project, after a change too. */
   | { type: "skills"; requestId: string; skills: InstalledSkill[]; runs?: SkillRunInfo[] }
   /** The skills a repository holds, read from a shallow clone of it. */
@@ -2652,6 +2669,28 @@ export const ClientMessage = z.discriminatedUnion("type", [
     requestId: id,
     projectId: id,
     text: memoryText,
+  }),
+  /** Réglages › Mémoire: answered with `memory`, as the next four. */
+  z.object({ type: z.literal("memory.list"), requestId: id }),
+  /** Adds a note to MoonAgentic's shared memory: `global` (every project) or a project. */
+  z.object({
+    type: z.literal("memory.remember"),
+    requestId: id,
+    scope: id,
+    text: z.string().trim().min(1).max(MAX_MEMORY_NOTE),
+  }),
+  /** Forgets one note, where it is kept. */
+  z.object({
+    type: z.literal("memory.forget"),
+    requestId: id,
+    entryId: z.string().min(1).max(400),
+  }),
+  /** Moves a note of MoonAgentic's shared memory to another scope. */
+  z.object({
+    type: z.literal("memory.move"),
+    requestId: id,
+    entryId: z.string().min(1).max(400),
+    scope: id,
   }),
   /** Has Claude Code read `AGENTS.md` too: `CLAUDE.md` imports it, made if need be. */
   z.object({ type: z.literal("project.linkClaude"), requestId: id, projectId: id }),

@@ -25,6 +25,19 @@ export function projectMemoryContext(memory: string): string | undefined {
 }
 
 /**
+ * Formats the notes for every project, set by the user in Réglages › Mémoire, for injection
+ * at the start of a fresh session, in a project or outside any.
+ */
+export function globalMemoryContext(memory: string): string | undefined {
+  const trimmed = memory.trim();
+  if (!trimmed) return undefined;
+  return [
+    "Mémoire commune (notes durables de l'utilisateur, valables dans tous ses projets et conversations dans MoonAgentic) :",
+    trimmed,
+  ].join("\n\n");
+}
+
+/**
  * Who wrote a message of the thread, as the live session tells it: « Utilisateur » for the
  * user's own words only (written here, or on Discord through Hermes), never for what a
  * coordinator, another bot or MoonAgentic itself sent.

@@ -11,6 +11,7 @@ export type SettingsSection =
   | "subscriptions"
   | "mcp"
   | "skills"
+  | "memory"
   | "remote"
   | "hermes"
   | "activity";
@@ -25,6 +26,7 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
   "subscriptions",
   "mcp",
   "skills",
+  "memory",
   "remote",
   "hermes",
   "activity",

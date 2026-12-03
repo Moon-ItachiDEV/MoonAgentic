@@ -333,39 +333,45 @@ type ReplyTo<T extends Request["type"]> = T extends "files.search"
                                         | "project.saveSkill"
                                         | "project.removeSkill"
                                     ? Extract<ServerMessage, { type: "projectSetup" }>
-                                    : T extends "project.deleteBranches"
-                                      ? Extract<ServerMessage, { type: "branchesDeleted" }>
-                                      : T extends "artifacts.list"
-                                        ? Extract<ServerMessage, { type: "artifacts" }>
-                                        : T extends "artifacts.open"
-                                          ? Extract<ServerMessage, { type: "artifactLink" }>
-                                          : T extends "file.open"
-                                            ? Extract<ServerMessage, { type: "fileLink" }>
-                                            : T extends "push.state"
-                                              ? Extract<ServerMessage, { type: "pushState" }>
-                                              : T extends "mcp.tools"
-                                                ? Extract<ServerMessage, { type: "mcpTools" }>
-                                                : T extends
-                                                      | "skills.list"
-                                                      | "skills.install"
-                                                      | "skills.setAgents"
-                                                      | "skills.move"
-                                                      | "skills.update"
-                                                      | "skills.checkUpdates"
-                                                      | "skills.remove"
-                                                      | "skills.setUsage"
-                                                  ? Extract<ServerMessage, { type: "skills" }>
-                                                  : T extends "skills.find"
-                                                    ? Extract<
-                                                        ServerMessage,
-                                                        { type: "skillsFound" }
-                                                      >
-                                                    : T extends "skills.preview"
+                                    : T extends
+                                          | "memory.list"
+                                          | "memory.remember"
+                                          | "memory.forget"
+                                          | "memory.move"
+                                      ? Extract<ServerMessage, { type: "memory" }>
+                                      : T extends "project.deleteBranches"
+                                        ? Extract<ServerMessage, { type: "branchesDeleted" }>
+                                        : T extends "artifacts.list"
+                                          ? Extract<ServerMessage, { type: "artifacts" }>
+                                          : T extends "artifacts.open"
+                                            ? Extract<ServerMessage, { type: "artifactLink" }>
+                                            : T extends "file.open"
+                                              ? Extract<ServerMessage, { type: "fileLink" }>
+                                              : T extends "push.state"
+                                                ? Extract<ServerMessage, { type: "pushState" }>
+                                                : T extends "mcp.tools"
+                                                  ? Extract<ServerMessage, { type: "mcpTools" }>
+                                                  : T extends
+                                                        | "skills.list"
+                                                        | "skills.install"
+                                                        | "skills.setAgents"
+                                                        | "skills.move"
+                                                        | "skills.update"
+                                                        | "skills.checkUpdates"
+                                                        | "skills.remove"
+                                                        | "skills.setUsage"
+                                                    ? Extract<ServerMessage, { type: "skills" }>
+                                                    : T extends "skills.find"
                                                       ? Extract<
                                                           ServerMessage,
-                                                          { type: "skillCommand" }
+                                                          { type: "skillsFound" }
                                                         >
-                                                      : BotReplyTo<T>;
+                                                      : T extends "skills.preview"
+                                                        ? Extract<
+                                                            ServerMessage,
+                                                            { type: "skillCommand" }
+                                                          >
+                                                        : BotReplyTo<T>;
 
 /** What the server answers to the bots' requests. */
 type BotReplyTo<T extends Request["type"]> = T extends "bot.routines"
