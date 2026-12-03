@@ -66,6 +66,22 @@ function startServer(port: string): Promise<string> {
   });
 }
 
+/**
+ * The server again on the same data. On Windows the supervisor stops at once while the server
+ * it ran closes its agents first, holding the data folder a moment longer: until it lets go,
+ * a new one says MoonAgentic already runs there (code 3) and is started again.
+ */
+async function startAgain(port: string): Promise<string> {
+  for (let tries = 0; ; tries++) {
+    try {
+      return await startServer(port);
+    } catch (error) {
+      if (tries >= 40 || !String(error).includes("(code 3)")) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+  }
+}
+
 async function stopServer() {
   if (server && server.exitCode === null) {
     const exited = new Promise((resolve) => server.once("exit", resolve));
@@ -175,7 +191,7 @@ describe("generated image", () => {
 
     // Started again: the addresses it gave are gone with it.
     await stopServer();
-    await startServer(new URL(url).port);
+    await startAgain(new URL(url).port);
     expect(await page.evaluate((src) => fetch(src!).then((r) => r.status), before)).toBe(404);
 
     // The thread shown again asks for a new address once the app is connected again.
