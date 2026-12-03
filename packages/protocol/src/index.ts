@@ -1362,8 +1362,15 @@ export function routeFor(
 ): AgentChoice | undefined {
   const own = projectId ? settings.projectRoutes?.[projectId] : undefined;
   const role = (k: WorkKind) => rolePick(settings, ROLE_OF_KIND[k], "main", agents).choice;
-  if (!kind) return own?.default ?? settings.routes.default ?? role("fonctionnalite");
-  return own?.[kind] ?? own?.default ?? role(kind) ?? settings.routes.default;
+  if (!kind) {
+    if (own?.default) return own.default;
+    if (settings.roles?.builder?.main === null) return undefined;
+    return settings.routes.default ?? role("fonctionnalite");
+  }
+  if (own?.[kind] ?? own?.default) return own?.[kind] ?? own?.default;
+  // « Agent du coordinateur » chosen on purpose: do not fall through to the legacy general default.
+  if (settings.roles?.[ROLE_OF_KIND[kind]]?.main === null) return undefined;
+  return role(kind) ?? settings.routes.default;
 }
 
 /** One window of an agent's subscription, as the agent's own service reports it. */
