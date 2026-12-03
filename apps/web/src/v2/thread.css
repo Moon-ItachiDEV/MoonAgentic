@@ -220,6 +220,69 @@ html[data-dev="touch"] .uact {
   font-weight: 500;
   color: var(--muted);
 }
+/* A figure keeps its unit beside it, and its column reads down the right edge, digit under
+   digit. Which cells hold figures is set once the answer is cleaned (md-table.ts). */
+.md table [data-num] {
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+/* On a phone, a table of three columns or more is a list: each row a block, its first cell
+   the title, its figures side by side under their column's name, its text below in full. */
+@media (max-width: 640px) {
+  .md table[data-cols]:not([data-cols="1"], [data-cols="2"]) {
+    display: block;
+    overflow: visible;
+    font-size: 15px;
+  }
+  .md table[data-cols]:not([data-cols="1"], [data-cols="2"]) thead {
+    display: none;
+  }
+  .md table[data-cols]:not([data-cols="1"], [data-cols="2"]) tbody {
+    display: block;
+  }
+  .md table[data-cols]:not([data-cols="1"], [data-cols="2"]) tr {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(84px, 1fr));
+    gap: 10px 16px;
+    padding: 14px 0;
+    box-shadow: inset 0 -0.5px 0 var(--track);
+  }
+  .md table[data-cols]:not([data-cols="1"], [data-cols="2"]) tr:first-child {
+    padding-top: 4px;
+  }
+  .md table[data-cols]:not([data-cols="1"], [data-cols="2"]) tr:last-child {
+    box-shadow: none;
+  }
+  .md table[data-cols]:not([data-cols="1"], [data-cols="2"]) td {
+    display: block;
+    min-width: 0;
+    padding: 0;
+    box-shadow: none;
+    text-align: left;
+    line-height: 1.4;
+  }
+  .md table[data-cols]:not([data-cols="1"], [data-cols="2"]) td:first-child {
+    grid-column: 1 / -1;
+    font-weight: 500;
+    color: var(--fg);
+  }
+  .md table[data-cols]:not([data-cols="1"], [data-cols="2"]) td:not(:first-child, [data-num]) {
+    grid-column: 1 / -1;
+  }
+  .md table[data-cols]:not([data-cols="1"], [data-cols="2"]) td:not(:first-child)::before {
+    content: attr(data-label);
+    display: block;
+    margin-bottom: 2px;
+    font-size: 12px;
+    font-weight: 400;
+    color: var(--muted);
+  }
+  .md table[data-cols]:not([data-cols="1"], [data-cols="2"]) td[data-num] {
+    font-size: 16px;
+    color: var(--fg);
+  }
+}
 .a .md img {
   max-width: min(100%, 280px);
   border-radius: 20px;

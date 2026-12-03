@@ -12,6 +12,7 @@ import {
 } from "react";
 import { answerBlocks } from "../answer-blocks.ts";
 import { fileLink, forgetFileLink, knownLink, markedRef, refName } from "../local-files.ts";
+import { shapeTable } from "../md-table.ts";
 import { prStates } from "../pr-states.ts";
 import { pullRequestUrl } from "../pull-request.ts";
 import { FileViewer } from "./FileViewer.tsx";
@@ -153,6 +154,8 @@ function draw(root: HTMLElement, was: Part[], blocks: string[]): { parts: Part[]
     for (let node = end ? end.nextSibling : root.firstChild; node; node = node.nextSibling) {
       nodes.push(node);
     }
+    // Its tables, read on a phone too: what each cell is, which columns hold figures.
+    for (const table of within<HTMLTableElement>(nodes, "table")) shapeTable(table);
     const prs = within<HTMLElement>(nodes, PR_LINK).map((link) => link.dataset.pr ?? "");
     parts.push({ html, nodes, prs });
   }

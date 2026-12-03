@@ -230,7 +230,7 @@ describe("on a phone", () => {
     await context.close();
   });
 
-  it("keeps every word of a table whole, the narrow columns too", async () => {
+  it("reads a table as a list, every word whole", async () => {
     await seeded();
     // As a thread's report measures before and after: short figures in the last columns,
     // beside a long first one.
@@ -284,6 +284,20 @@ describe("on a phone", () => {
       return out;
     });
     expect(cut).toEqual([]);
+    // On the phone, a list: each row a block, its figures under their column's name.
+    expect(await answer.locator("td[data-num]").count()).toBe(12);
+    expect(
+      await answer
+        .locator("tr")
+        .last()
+        .evaluate((tr) => getComputedStyle(tr).display),
+    ).toBe("grid");
+    expect(
+      await answer
+        .locator("td[data-num]")
+        .first()
+        .evaluate((td) => getComputedStyle(td, "::before").content),
+    ).toBe('"Avant"');
     await context.close();
     // Its request goes with it: the other tests count the ones left waiting.
     await desk.getByRole("button", { name: "Arrêter", exact: true }).click();
