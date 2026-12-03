@@ -30,7 +30,7 @@ import {
 import { Push, type PushSend } from "./push.ts";
 import { Hermes, type WebhookSend } from "./hermes.ts";
 import { HermesCli, type HermesRunner, hermesRunner } from "./hermes-cli.ts";
-import { Bots } from "./bots.ts";
+import { Bots, MAIN_BOT } from "./bots.ts";
 import { hermesActionShown, ThreadClock, type WidgetData, widgetData } from "./widget.ts";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
@@ -52,7 +52,13 @@ import {
   spentUntil,
   threadPullRequest,
 } from "@moonagentic/protocol";
-import type { Artifact, ArtifactKind, ProjectQuotaRules, ThreadQuota } from "@moonagentic/protocol";
+import type {
+  Artifact,
+  ArtifactKind,
+  MemoryEntry,
+  ProjectQuotaRules,
+  ThreadQuota,
+} from "@moonagentic/protocol";
 import type {
   CustomAgentInput,
   RoleMascots,
@@ -937,7 +943,16 @@ export class Hub {
       options.hermesGatewayMs,
     );
     this.hermes.know(store.listThreads());
-    this.memory = new MemoryBook(store, () => this.broadcast({ type: "memoryChanged" }));
+    this.memory = new MemoryBook(store, (info) => {
+      if (info?.threadId && this.lockedThread(info.threadId)) return;
+      if (
+        info?.scopes?.length &&
+        info.scopes.every((s) => s !== MEMORY_GLOBAL && this.locks.isLocked(s))
+      ) {
+        return;
+      }
+      this.broadcast({ type: "memoryChanged" });
+    });
     this.bots = new Bots(
       {
         getSetting: (key, fallback) => store.getSetting(key, fallback),
@@ -1074,7 +1089,8 @@ export class Hub {
       whenIdle: (id) => this.whenIdle(id),
       setArchived: (id, archived) => this.setArchived(id, archived),
       discover: (agentId, projectId) => this.discover(agentId, projectId),
-      memoryRead: (scopes, threadId) => this.memory.read(scopes, threadId, "read"),
+      memoryRead: (scopes, threadId) =>
+        this.wrote(() => this.memory.read(scopes, threadId, "read")),
       memoryWritten: (projectId, threadId, before, after) =>
         this.memory.written(projectId, before, after, this.memoryAuthor(threadId)),
       globalMemory: () => this.memory.text(MEMORY_GLOBAL),
@@ -1386,6 +1402,42 @@ export class Hub {
         const log = message.hermes.log.filter((a) => hermesActionShown(a, projects, locked));
         return { ...message, hermes: { ...message.hermes, log } };
       }
+      case "memory": {
+        const scrubEntry = (e: MemoryEntry): MemoryEntry => {
+          const { usedIn: origUsed, lastUsed: origLast, learned: origLearned, ...rest } = e;
+          const visibleUsed = origUsed?.filter((u) => free(u.threadId));
+          const lastUsed = origUsed?.length ? visibleUsed?.[0]?.at : origLast;
+          const hiddenOrigin = !!origLearned?.threadId && !free(origLearned.threadId);
+          const learned =
+            origLearned && hiddenOrigin
+              ? {
+                  by: origLearned.by,
+                  ...(origLearned.at !== undefined ? { at: origLearned.at } : {}),
+                  ...(origLearned.agent !== undefined ? { agent: origLearned.agent } : {}),
+                }
+              : origLearned;
+          return {
+            ...rest,
+            ...(learned ? { learned } : {}),
+            ...(lastUsed !== undefined ? { lastUsed } : {}),
+            ...(visibleUsed?.length ? { usedIn: visibleUsed } : {}),
+          };
+        };
+        const groups = message.memory.groups
+          .filter((g) => !g.projectId || !locked(g.projectId))
+          .map((g) => ({
+            ...g,
+            entries: g.entries
+              .filter((e) => e.scope === MEMORY_GLOBAL || !locked(e.scope))
+              .map(scrubEntry),
+          }))
+          .filter((g) => g.entries.length > 0);
+        const review = message.memory.review.filter(
+          (r) => !locked(r.projectId) && free(r.threadId),
+        );
+        const scopes = message.memory.scopes.filter((s) => s.id === MEMORY_GLOBAL || !locked(s.id));
+        return { ...message, memory: { groups, review, scopes } };
+      }
       default:
         // Whatever names a thread: its timeline, its review, its files, its pull request.
         return "threadId" in message && typeof message.threadId === "string"
@@ -1483,6 +1535,20 @@ export class Hub {
     if (message.type === "mcp.tools") {
       const server = this.catalog.mcpServerInfos().find((s) => s.id === message.id);
       projects.push(...(server?.projectIds ?? []));
+    }
+    if (message.type === "memory.remember" && message.scope !== MEMORY_GLOBAL) {
+      projects.push(message.scope);
+    }
+    if (message.type === "memory.move") {
+      if (message.scope !== MEMORY_GLOBAL) projects.push(message.scope);
+      const [source, from] = message.entryId.split(":");
+      if (source === "moon" && from && from !== MEMORY_GLOBAL) projects.push(from);
+    }
+    if (message.type === "memory.forget") {
+      const [source, target] = message.entryId.split(":");
+      if ((source === "moon" || source === "claude") && target && target !== MEMORY_GLOBAL) {
+        projects.push(target);
+      }
     }
     return projects;
   }
@@ -6345,7 +6411,9 @@ export class Hub {
         ]
           .filter(Boolean)
           .join("\n\n") || undefined;
-      if (memoryScopes.length) this.memory.read(memoryScopes, thread.id, "start");
+      if (memoryScopes.length) {
+        this.wrote(() => this.memory.read(memoryScopes, thread.id, "start"));
+      }
       const history =
         !continuing && session.fresh
           ? historyBefore(
@@ -8087,11 +8155,12 @@ export class Hub {
    * bots once Hermes is there, and Claude Code's folder.
    */
   private memoryContext(): MemoryContext {
+    const archived = new Set(this.store.getSetting<string[]>(ARCHIVED_PROJECTS, []));
     const projects = this.store
       .listProjects()
       .filter(
         (p) =>
-          !p.archived &&
+          !archived.has(p.id) &&
           !this.locks.isLocked(p.id) &&
           !this.removingProjects.has(p.id) &&
           !this.isDiscussions(p.id),
@@ -8126,9 +8195,20 @@ export class Hub {
             home: () => this.bots.home(b.profile),
           }))
       : [];
+    // Include Hermes's default profile even before the user ever opens the Bots page.
+    if (hermesThere && !hermes.some((h) => h.main)) {
+      hermes.unshift({
+        profile: "default",
+        name: "Hermes",
+        botId: MAIN_BOT,
+        main: true,
+        home: () => this.bots.home("default"),
+      });
+    }
     return {
       projects,
       threadTitle: (id) => this.store.getThread(id)?.title,
+      threadHidden: (id) => this.lockedThread(id),
       review,
       hermes,
       claudeHome: process.env.CLAUDE_CONFIG_DIR?.trim() || path.join(this.homeDir, ".claude"),
@@ -8187,11 +8267,13 @@ export class Hub {
         // Shown whole in Réglages › Mémoire, under « À revoir ».
         asked = itemId;
         this.memoryAsks.set(itemId, { threadId, text: flat, replace, at: Date.now() });
-        this.broadcast({ type: "memoryChanged" });
+        if (!this.lockedThread(threadId)) this.broadcast({ type: "memoryChanged" });
       },
     );
     return answer.finally(() => {
-      if (asked && this.memoryAsks.delete(asked)) this.broadcast({ type: "memoryChanged" });
+      if (asked && this.memoryAsks.delete(asked) && !this.lockedThread(threadId)) {
+        this.broadcast({ type: "memoryChanged" });
+      }
     });
   }
 

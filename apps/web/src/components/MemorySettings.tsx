@@ -11,10 +11,11 @@ import {
   type MemoryReview,
   type Project,
 } from "@moonagentic/protocol";
-import { type ReactNode, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { connection, newId } from "../connection.ts";
 import { navigate } from "../router.ts";
+import { useShellState } from "../use-store.ts";
 import { I } from "../v2/I.tsx";
 import { DropMenu, Pop } from "../v2/Pop.tsx";
 import { scrRoot } from "../v2/scr.ts";
@@ -34,10 +35,6 @@ import {
   writtenToday,
 } from "../memory-view.ts";
 
-function useMemoryRev(): number {
-  return useSyncExternalStore(connection.subscribe, () => connection.getState().memoryRev);
-}
-
 /** Opens a thread named on the card, closing the settings. */
 const openThread = (threadId: string) => navigate({ name: "thread", threadId });
 
@@ -45,12 +42,13 @@ export function MemorySettings(props: { projects: Project[] }) {
   const screen = useScreen();
   // Beside the list when the page has room for both, in a sheet otherwise.
   const beside = screen.sp;
-  const rev = useMemoryRev();
+  const { memoryRev: rev, status } = useShellState();
   const [memory, setMemory] = useState<MemoryOverview>();
   const [error, setError] = useState<string>();
   const [tab, setTab] = useState<"saved" | "review">("saved");
   const [query, setQuery] = useState("");
-  const [picked, setPicked] = useState<string>();
+  // `undefined`: not yet picked (auto-selects first beside the list); `null`: closed by user.
+  const [picked, setPicked] = useState<string | null>();
   const [folded, setFolded] = useState<Set<string>>(() => new Set());
   const [flash, setFlash] = useState<Set<string>>(() => new Set());
   const [born, setBorn] = useState<Set<string>>(() => new Set());
@@ -59,12 +57,33 @@ export function MemorySettings(props: { projects: Project[] }) {
   const [now, setNow] = useState(Date.now);
   const [adding, setAdding] = useState<HTMLElement | null>(null);
   const last = useRef<MemoryOverview>(undefined);
+  const mounted = useRef(true);
+  const reqSeq = useRef(0);
+  const appliedSeq = useRef(0);
+  const timers = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      for (const t of timers.current) clearTimeout(t);
+      timers.current.clear();
+    };
+  }, []);
+
+  const schedule = (fn: () => void, ms: number) => {
+    const timer = setTimeout(() => {
+      timers.current.delete(timer);
+      if (mounted.current) fn();
+    }, ms);
+    timers.current.add(timer);
+  };
 
   /** Shows the ids in a set for a while, without taking out those a later read put there. */
   const pulse = (set: typeof setFlash, ids: string[], ms: number) => {
     if (!ids.length) return;
     set((s) => new Set([...s, ...ids]));
-    setTimeout(
+    schedule(
       () =>
         set((s) => {
           const left = new Set(s);
@@ -89,7 +108,7 @@ export function MemorySettings(props: { projects: Project[] }) {
     // Opening the page: what was written today lights up once.
     if (!before) {
       setOpening(true);
-      setTimeout(() => setOpening(false), 1800);
+      schedule(() => setOpening(false), 1800);
     }
   };
 
@@ -122,37 +141,49 @@ export function MemorySettings(props: { projects: Project[] }) {
       | { type: "memory.forget"; entryId: string }
       | { type: "memory.move"; entryId: string; scope: string },
   ) => {
+    const seq = ++reqSeq.current;
     const reply = await connection.ask({ ...message, requestId: newId() });
-    if (reply.type === "memory") take(reply.memory);
+    if (mounted.current && seq >= appliedSeq.current && reply.type === "memory") {
+      appliedSeq.current = seq;
+      take(reply.memory);
+    }
     return reply;
   };
 
+  const open = status === "open";
   useEffect(() => {
+    if (!open) return;
     let live = true;
+    const seq = ++reqSeq.current;
     connection.ask({ type: "memory.list", requestId: newId() }).then(
       (reply) => {
-        if (live && reply.type === "memory") take(reply.memory);
+        if (live && mounted.current && seq >= appliedSeq.current && reply.type === "memory") {
+          appliedSeq.current = seq;
+          take(reply.memory);
+        }
       },
       (e: unknown) => {
-        if (live) setError(e instanceof Error ? e.message : String(e));
+        if (live && mounted.current && seq >= appliedSeq.current) {
+          setError(e instanceof Error ? e.message : String(e));
+        }
       },
     );
     return () => {
       live = false;
     };
     // A note written, read or forgotten anywhere, or a project added, locked or renamed.
-  }, [rev, props.projects]);
+  }, [rev, props.projects, open]);
 
   const groups = useMemo(() => searchGroups(memory?.groups ?? [], query), [memory, query]);
   const all = useMemo(() => (memory?.groups ?? []).flatMap((g) => g.entries), [memory]);
   const count = all.length;
   const review = memory?.review ?? [];
-  const entry = all.find((e) => e.id === picked);
-  // With the card beside the list, a note is always open: the first one to begin with.
+  const entry = picked ? all.find((e) => e.id === picked) : undefined;
+  // With the card beside the list, open the first note unless the user closed the card.
   useEffect(() => {
-    if (!beside || !memory || tab !== "saved") return;
+    if (!beside || !memory || tab !== "saved" || picked === null) return;
     if (!entry && groups[0]?.entries[0]) setPicked(groups[0].entries[0].id);
-  }, [beside, memory, entry, groups, tab]);
+  }, [beside, memory, entry, groups, tab, picked]);
 
   const projectOf = (id: string) => props.projects.find((p) => p.id === id);
   const fold = (id: string) =>
@@ -173,14 +204,19 @@ export function MemorySettings(props: { projects: Project[] }) {
       scopes={memory.scopes}
       projects={props.projects}
       onMove={(scope) => {
-        void ask({ type: "memory.move", entryId: entry.id, scope }).then(() =>
-          setPicked(entry.id.replace(/^moon:[^:]+:/, `moon:${scope}:`)),
-        );
+        const fromId = entry.id;
+        const nextId = fromId.replace(/^moon:[^:]+:/, `moon:${scope}:`);
+        return ask({ type: "memory.move", entryId: fromId, scope }).then(() => {
+          if (mounted.current) setPicked((cur) => (cur === fromId ? nextId : cur));
+        });
       }}
-      onForget={() =>
-        ask({ type: "memory.forget", entryId: entry.id }).then(() => setPicked(undefined))
-      }
-      onClose={() => setPicked(undefined)}
+      onForget={() => {
+        const fromId = entry.id;
+        return ask({ type: "memory.forget", entryId: fromId }).then(() => {
+          if (mounted.current) setPicked((cur) => (cur === fromId ? undefined : cur));
+        });
+      }}
+      onClose={() => setPicked(null)}
       beside={beside}
     />
   );
@@ -309,7 +345,7 @@ export function MemorySettings(props: { projects: Project[] }) {
         <NotePage
           open={!!entry && tab === "saved"}
           label="Note de la mémoire"
-          onClose={() => setPicked(undefined)}
+          onClose={() => setPicked(null)}
         >
           {card}
         </NotePage>
@@ -353,8 +389,14 @@ function NotePage(props: {
     if (props.open) {
       setMounted(true);
       // In once it is on the page, so it slides rather than appears.
-      const frame = requestAnimationFrame(() => requestAnimationFrame(() => setShown(true)));
-      return () => cancelAnimationFrame(frame);
+      let second = 0;
+      const first = requestAnimationFrame(() => {
+        second = requestAnimationFrame(() => setShown(true));
+      });
+      return () => {
+        cancelAnimationFrame(first);
+        cancelAnimationFrame(second);
+      };
     }
     setShown(false);
     const gone = setTimeout(() => setMounted(false), PAGE_OUT_MS);
@@ -364,14 +406,19 @@ function NotePage(props: {
     if (!props.open) return;
     // Before the settings' own Escape, which would close them all.
     const escape = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented || document.querySelector(".ddm"))
+      if (
+        event.key !== "Escape" ||
+        event.defaultPrevented ||
+        document.querySelector(".lockl.on, .sheet.on, .sheet:not([inert]), .ddm")
+      ) {
         return;
+      }
       event.preventDefault();
       event.stopPropagation();
       close.current();
     };
-    window.addEventListener("keydown", escape, true);
-    return () => window.removeEventListener("keydown", escape, true);
+    document.addEventListener("keydown", escape, true);
+    return () => document.removeEventListener("keydown", escape, true);
   }, [props.open]);
   if (!mounted) return null;
   return createPortal(
@@ -425,7 +472,7 @@ function MemoryCard(props: {
   scopes: MemoryOverview["scopes"];
   projects: Project[];
   beside: boolean;
-  onMove: (scope: string) => void;
+  onMove: (scope: string) => Promise<unknown>;
   onForget: () => Promise<unknown>;
   onClose: () => void;
 }) {
@@ -434,6 +481,13 @@ function MemoryCard(props: {
   const [sure, setSure] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const learned = learnedText(entry);
   const words = entry.learned?.words;
   const from = entry.learned?.threadId;
@@ -460,6 +514,7 @@ function MemoryCard(props: {
             {entry.move ? (
               <button
                 className="memscope press"
+                disabled={busy}
                 aria-haspopup="menu"
                 aria-expanded={!!menu}
                 onClick={(e) => setMenu(menu ? null : e.currentTarget)}
@@ -522,7 +577,7 @@ function MemoryCard(props: {
                     ? `Toi${entry.learned?.threadTitle ? `, dans « ${entry.learned.threadTitle} »` : ""} · ${longWhen(words.at)}`
                     : `${entry.file?.name} · modifié ${longWhen(entry.file?.modifiedAt ?? 0)}`}
                 </span>
-                {words && from && (
+                {words && from && entry.learned?.threadTitle && (
                   <button className="memopen press" onClick={() => openThread(from)}>
                     Ouvrir
                     <I n="right" s={12} />
@@ -575,7 +630,9 @@ function MemoryCard(props: {
                 autoFocus
                 onClick={() => {
                   setBusy(true);
+                  setError(undefined);
                   props.onForget().catch((e: unknown) => {
+                    if (!mounted.current) return;
                     setBusy(false);
                     setSure(false);
                     setError(e instanceof Error ? e.message : String(e));
@@ -586,7 +643,7 @@ function MemoryCard(props: {
               </button>
             </div>
           ) : (
-            <button className="memforget press" onClick={() => setSure(true)}>
+            <button className="memforget press" disabled={busy} onClick={() => setSure(true)}>
               <I n="trash" s={14} />
               Oublier
             </button>
@@ -604,7 +661,17 @@ function MemoryCard(props: {
           icon: s.id === MEMORY_GLOBAL ? "globe" : "folder",
         }))}
         onPick={(scope) => {
-          if (scope !== entry.scope) props.onMove(scope);
+          if (scope === entry.scope || busy) return;
+          setBusy(true);
+          setError(undefined);
+          props
+            .onMove(scope)
+            .catch((e: unknown) => {
+              if (mounted.current) setError(e instanceof Error ? e.message : String(e));
+            })
+            .finally(() => {
+              if (mounted.current) setBusy(false);
+            });
         }}
         onClose={() => setMenu(null)}
       />
@@ -664,16 +731,20 @@ function RememberPop(props: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const open = !!props.anchor;
+  const validScope = props.scopes.some((s) => s.id === scope) ? scope : MEMORY_GLOBAL;
   useEffect(() => {
     if (!open) return;
     setText("");
     setError(undefined);
   }, [open]);
-  const label = props.scopes.find((s) => s.id === scope)?.label ?? "Partout";
+  useEffect(() => {
+    if (!props.scopes.some((s) => s.id === scope)) setScope(MEMORY_GLOBAL);
+  }, [props.scopes, scope]);
+  const label = props.scopes.find((s) => s.id === validScope)?.label ?? "Partout";
   const save = () => {
     if (!text.trim() || busy) return;
     setBusy(true);
-    props.onRemember(scope, text.trim()).then(
+    props.onRemember(validScope, text.trim()).then(
       () => {
         setBusy(false);
         props.onClose();
@@ -710,7 +781,7 @@ function RememberPop(props: {
           aria-expanded={!!menu}
           onClick={(e) => setMenu(menu ? null : e.currentTarget)}
         >
-          <ScopeLabel scope={scope} label={label} projects={props.projects} />
+          <ScopeLabel scope={validScope} label={label} projects={props.projects} />
           <I n="down" s={13} />
         </button>
       </div>
@@ -727,7 +798,7 @@ function RememberPop(props: {
         open={!!menu}
         anchor={menu}
         label="S'applique à"
-        value={scope}
+        value={validScope}
         items={props.scopes.map((s) => ({
           value: s.id,
           label: s.label,

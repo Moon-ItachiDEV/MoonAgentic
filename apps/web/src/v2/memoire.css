@@ -6,7 +6,10 @@
  */
 
 /* La page prend plus de largeur que les autres réglages : la liste et la carte côte à côte. */
-.scr.wide .spg.sub .sscroll:has(> .mem) {
+.pf:has(> .mem) {
+  max-width: none;
+}
+.scr.wide .spg.sub .sscroll:has(.mem) {
   padding-inline: max(24px, calc(50% - 560px));
 }
 .mem {

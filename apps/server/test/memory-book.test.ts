@@ -151,11 +151,13 @@ describe("MemoryBook", () => {
   });
 
   it("moves a note to another scope with its author and its uses", async () => {
-    const { book, ctx } = setup();
+    const { book, ctx, changes } = setup();
     book.remember("p1", "Heures à l'heure de Paris");
     book.read(["p1"], "t1", "read");
     const id = (await book.overview(ctx())).groups[0]!.entries[0]!.id;
+    const changesBefore = changes();
     book.moveEntry(id, MEMORY_GLOBAL, ctx());
+    expect(changes() - changesBefore).toBe(1);
     expect(book.text("p1")).toBe("");
     expect(book.text(MEMORY_GLOBAL)).toBe("- Heures à l'heure de Paris");
     const view = await book.overview(ctx());
@@ -170,6 +172,25 @@ describe("MemoryBook", () => {
     expect(() => book.moveEntry("claude:p1:x.md", MEMORY_GLOBAL, ctx())).toThrow(
       "Seule la mémoire",
     );
+  });
+
+  it("scrubs hidden threads and origin words from global notes when threadHidden matches", async () => {
+    const { store, book, ctx } = setup();
+    store.setGlobalMemory("- Note globale");
+    book.written(MEMORY_GLOBAL, "", "- Note globale", {
+      by: "thread",
+      threadId: "t1",
+      agent: "Claude Code",
+      words: { text: "secret words", at: 10 },
+    });
+    book.read([MEMORY_GLOBAL], "t1", "start");
+    const hiddenView = await book.overview(ctx({ threadHidden: (id) => id === "t1" }));
+    const entry = hiddenView.groups[0]!.entries[0]!;
+    expect(entry.learned?.threadId).toBeUndefined();
+    expect(entry.learned?.threadTitle).toBeUndefined();
+    expect(entry.learned?.words).toBeUndefined();
+    expect(entry.usedIn).toBeUndefined();
+    expect(entry.lastUsed).toBeUndefined();
   });
 
   it("leaves a note where it was when the other memory is too full to take it", () => {
@@ -217,8 +238,11 @@ describe("Claude Code's notes", () => {
     await book.forgetEntry(role.id, ctx());
     expect(existsSync(path.join(dir, "user_role.md"))).toBe(false);
     expect(readFileSync(path.join(dir, "MEMORY.md"), "utf8")).toBe("- [Tests](sans-tete.md)\n");
+    expect(() => forgetClaudeNote(dir, "user_role.md")).toThrow("n'y est plus");
     expect(() => forgetClaudeNote(dir, "../state.sqlite")).toThrow("introuvable");
     expect(() => forgetClaudeNote(dir, "MEMORY.md")).toThrow("introuvable");
+    expect(() => forgetClaudeNote(dir, "memory.md")).toThrow("introuvable");
+    expect(() => forgetClaudeNote(dir, "a:b.md")).toThrow("introuvable");
   });
 
   it("finds a long folder's by the start Claude Code keeps of its name", () => {
@@ -240,11 +264,15 @@ describe("Hermes's notes", () => {
     const home = path.join(root, "hermes");
     mkdirSync(path.join(home, "memories"), { recursive: true });
     const user = path.join(home, "memories", "USER.md");
-    writeFileSync(user, "﻿S'appelle Breezy\r\n§\r\nParle français\n§\nS'appelle Breezy");
+    writeFileSync(
+      user,
+      "﻿S'appelle Breezy\r\n§\r\nParle français\n§\nS'appelle Breezy\n§\nParle  français",
+    );
     writeFileSync(path.join(home, "memories", "MEMORY.md"), "Le mini-PC tourne sous Windows");
     expect(hermesEntries(readFileSync(user, "utf8"))).toEqual([
       "S'appelle Breezy",
       "Parle français",
+      "Parle  français",
     ]);
     const hermes = [
       { profile: "default", name: "Hermes", botId: "b0", main: true, home: async () => home },
@@ -259,6 +287,7 @@ describe("Hermes's notes", () => {
       },
     ];
     const view = await book.overview(ctx({ hermes }));
+    // Whitespace-equivalent entries are deduplicated to avoid duplicate ids.
     expect(view.groups.map((g) => [g.id, g.entries.map((e) => e.text)])).toEqual([
       ["you", ["S'appelle Breezy", "Parle français"]],
       ["hermes:default", ["Le mini-PC tourne sous Windows"]],
@@ -268,5 +297,8 @@ describe("Hermes's notes", () => {
     await book.forgetEntry(speaks.id, ctx({ hermes }));
     expect(readFileSync(user, "utf8")).toBe("S'appelle Breezy");
     expect(() => forgetHermesEntry(user, keyOf("Parle français"))).toThrow("n'y est plus");
+    expect(() => forgetHermesEntry(path.join(home, "memories", "MISSING.md"), "abc")).toThrow(
+      "n'y est plus",
+    );
   });
 });

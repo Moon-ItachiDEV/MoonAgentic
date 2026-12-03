@@ -738,12 +738,21 @@ describe("project shared memory & cross-thread context", () => {
     await ask({ type: "memory.forget", requestId: "f1", entryId: moved.id });
     expect(store.getProjectMemory(projectB).text).toBe("");
 
-    // A locked project is not shown, nor can a note go there.
+    // A locked project is not shown, nor can a note go there, and global notes scrub its threads.
     store.setProjectMemory(projectB, "- Secret");
+    const secretThread = hub.createThread({
+      projectId: projectB,
+      agentId: "demo",
+      permissionMode: "full",
+      text: "Secret question",
+    });
+    await hub.whenIdle(secretThread);
     await lock(projectB);
     view = await ask({ type: "memory.list", requestId: "l3" });
     expect(view.groups.some((g) => g.projectId === projectB)).toBe(false);
     expect(view.scopes.map((s) => s.id)).not.toContain(projectB);
+    const globalAfterLock = view.groups.find((g) => g.kind === "you")!.entries[0]!;
+    expect(globalAfterLock.usedIn?.some((u) => u.threadId === secretThread)).toBe(false);
     await expect(
       hub.handle(client, {
         type: "memory.remember",
@@ -751,7 +760,32 @@ describe("project shared memory & cross-thread context", () => {
         scope: projectB,
         text: "Ailleurs",
       }),
-    ).rejects.toThrow("introuvable");
+    ).rejects.toThrow(/verrouillé/);
+    await expect(
+      hub.handle(client, {
+        type: "memory.forget",
+        requestId: "f-locked",
+        entryId: `moon:${projectB}:deadbeef`,
+      }),
+    ).rejects.toThrow(/verrouillé/);
+    await expect(
+      hub.handle(client, {
+        type: "memory.move",
+        requestId: "m-locked",
+        entryId: everywhere.id,
+        scope: projectB,
+      }),
+    ).rejects.toThrow(/verrouillé/);
+
+    // An archived project (via ARCHIVED_PROJECTS setting) is hidden from memory scopes and groups.
+    await hub.handle(client, {
+      type: "project.setArchived",
+      projectId: projectA,
+      archived: true,
+    });
+    view = await ask({ type: "memory.list", requestId: "l4" });
+    expect(view.groups.some((g) => g.projectId === projectA)).toBe(false);
+    expect(view.scopes.map((s) => s.id)).not.toContain(projectA);
   }, 60_000);
 
   it("lists under « À revoir » what a supervised thread asks to write, answered from there", async () => {

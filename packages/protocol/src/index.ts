@@ -2548,9 +2548,18 @@ export const ClientMessage = z.discriminatedUnion("type", [
     text: z.string().trim().min(1).max(MAX_MEMORY_NOTE),
   }),
   /** Forgets one note, where it is kept. */
-  z.object({ type: z.literal("memory.forget"), requestId: id, entryId: id }),
+  z.object({
+    type: z.literal("memory.forget"),
+    requestId: id,
+    entryId: z.string().min(1).max(400),
+  }),
   /** Moves a note of MoonAgentic's shared memory to another scope. */
-  z.object({ type: z.literal("memory.move"), requestId: id, entryId: id, scope: id }),
+  z.object({
+    type: z.literal("memory.move"),
+    requestId: id,
+    entryId: z.string().min(1).max(400),
+    scope: id,
+  }),
   /** Has Claude Code read `AGENTS.md` too: `CLAUDE.md` imports it, made if need be. */
   z.object({ type: z.literal("project.linkClaude"), requestId: id, projectId: id }),
   /** Writes a `/` command, `.moonagentic/commands/<name>.md`; `previous`: its old name. */

@@ -16,7 +16,6 @@ import {
   readFileSync,
   readdirSync,
   renameSync,
-  statSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -163,7 +162,10 @@ export interface ClaudeNote {
 export function readClaudeNotes(dir: string): ClaudeNote[] {
   let names: string[];
   try {
-    names = readdirSync(dir).filter((n) => n.toLowerCase().endsWith(".md") && n !== "MEMORY.md");
+    names = readdirSync(dir).filter(
+      (n) =>
+        n.toLowerCase().endsWith(".md") && n.toLowerCase() !== "memory.md" && !n.startsWith("."),
+    );
   } catch {
     return [];
   }
@@ -208,15 +210,39 @@ export function readClaudeNotes(dir: string): ClaudeNote[] {
 
 /** Forgets one of Claude Code's notes: its file, and the lines of its index that point to it. */
 export function forgetClaudeNote(dir: string, name: string): void {
-  if (!/^[^/\\]+\.md$/i.test(name) || name === "MEMORY.md" || name.startsWith(".")) {
+  if (
+    !/^[^/\\:]+\.md$/i.test(name) ||
+    /[\p{Cc}]/u.test(name) ||
+    path.basename(name) !== name ||
+    name.toLowerCase() === "memory.md" ||
+    name.startsWith(".")
+  ) {
     throw new Error("Note introuvable.");
   }
   const file = path.join(dir, name);
-  if (!lstatSync(file).isFile()) throw new Error("Note introuvable.");
-  unlinkSync(file);
+  let stat: ReturnType<typeof lstatSync>;
+  try {
+    stat = lstatSync(file);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === "ENOENT") {
+      throw new Error("Cette note n'y est plus.");
+    }
+    throw error;
+  }
+  if (!stat.isFile()) throw new Error("Note introuvable.");
+  try {
+    unlinkSync(file);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === "ENOENT") {
+      throw new Error("Cette note n'y est plus.");
+    }
+    throw error;
+  }
   const index = path.join(dir, "MEMORY.md");
   let text: string;
   try {
+    const indexStat = lstatSync(index);
+    if (!indexStat.isFile() || indexStat.size > MAX_NOTE_FILE) return;
     text = readFileSync(index, "utf8");
   } catch {
     return;
@@ -240,7 +266,18 @@ export function hermesEntries(text: string): string[] {
 
 /** Forgets one entry of one of Hermes's memory files; the others are written as Hermes does. */
 export function forgetHermesEntry(file: string, key: string): void {
-  const entries = hermesEntries(readFileSync(file, "utf8"));
+  let text: string;
+  try {
+    const stat = lstatSync(file);
+    if (!stat.isFile() || stat.size > MAX_NOTE_FILE) throw new Error("Note introuvable.");
+    text = readFileSync(file, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === "ENOENT") {
+      throw new Error("Cette note n'y est plus.");
+    }
+    throw error;
+  }
+  const entries = hermesEntries(text);
   const kept = entries.filter((e) => keyOf(e.replace(/\s+/g, " ")) !== key);
   if (kept.length === entries.length) throw new Error("Cette note n'y est plus.");
   writeWhole(file, kept.join(HERMES_DELIMITER));
@@ -248,8 +285,14 @@ export function forgetHermesEntry(file: string, key: string): void {
 
 /** Writes a file at once: who reads it never sees half of it. */
 function writeWhole(file: string, text: string): void {
+  let mode: number | undefined;
+  try {
+    mode = lstatSync(file).mode & 0o777;
+  } catch {
+    // New file: default permissions.
+  }
   const temp = path.join(path.dirname(file), `.${path.basename(file)}.${randomUUID()}.tmp`);
-  writeFileSync(temp, text);
+  writeFileSync(temp, text, mode !== undefined ? { mode } : undefined);
   try {
     renameSync(temp, file);
   } catch (error) {
@@ -276,16 +319,24 @@ export interface MemoryContext {
   /** The projects shown: not locked, not put away, not Discussions. */
   projects: Project[];
   threadTitle: (threadId: string) => string | undefined;
+  /** True when a thread belongs to a locked project and must not appear in global notes. */
+  threadHidden?: (threadId: string) => boolean;
   review: MemoryReview[];
   hermes: HermesProfile[];
   claudeHome: string;
 }
 
+/** What changed in memory, so callers can suppress notifications for locked scopes/threads. */
+export interface MemoryChange {
+  scopes?: string[];
+  threadId?: string;
+}
+
 export class MemoryBook {
   private readonly store: Store;
-  private readonly changed: () => void;
+  private readonly changed: (info?: MemoryChange) => void;
 
-  constructor(store: Store, changed: () => void) {
+  constructor(store: Store, changed: (info?: MemoryChange) => void) {
     this.store = store;
     this.changed = changed;
   }
@@ -317,6 +368,11 @@ export class MemoryBook {
    * them stays without an author.
    */
   written(scope: string, before: string, after: string, author?: MemoryAuthor): void {
+    this.syncNotes(scope, before, after, author);
+    this.changed({ scopes: [scope], ...(author?.threadId ? { threadId: author.threadId } : {}) });
+  }
+
+  private syncNotes(scope: string, before: string, after: string, author?: MemoryAuthor): void {
     const notes = this.notes(scope);
     const had = new Set(memoryBlocks(before).map((b) => b.key));
     const now = Date.now();
@@ -336,13 +392,12 @@ export class MemoryBook {
             });
     }
     this.saveNotes(scope, kept);
-    this.changed();
   }
 
   /** The notes of these memories were given to a thread's agent: at its start, or on asking. */
   read(scopes: string[], threadId: string, how: "start" | "read"): void {
     const now = Date.now();
-    let any = false;
+    const touched: string[] = [];
     for (const scope of scopes) {
       const blocks = memoryBlocks(this.text(scope));
       if (!blocks.length) continue;
@@ -354,9 +409,9 @@ export class MemoryBook {
         note.used = [{ thread: threadId, at: now, how }, ...(note.used ?? [])].slice(0, KEPT_USES);
       }
       this.saveNotes(scope, notes);
-      any = true;
+      touched.push(scope);
     }
-    if (any) this.changed();
+    if (touched.length) this.changed({ scopes: touched, threadId });
   }
 
   /** Adds the user's note at the end of a shared memory. */
@@ -374,12 +429,17 @@ export class MemoryBook {
 
   /** Takes a note out of a shared memory. */
   forget(scope: string, key: string): void {
+    this.removeNote(scope, key);
+    this.changed({ scopes: [scope] });
+  }
+
+  private removeNote(scope: string, key: string): void {
     const before = this.text(scope);
     if (!memoryBlocks(before).some((b) => b.key === key))
       throw new Error("Cette note n'y est plus.");
     const after = withoutNote(before, key);
     this.write(scope, after);
-    this.written(scope, before, after);
+    this.syncNotes(scope, before, after);
   }
 
   /** Moves a note to another shared memory, with what MoonAgentic saw of it. */
@@ -399,19 +459,24 @@ export class MemoryBook {
       notes[key] = { ...note, ...notes[key] };
       this.saveNotes(to, notes);
     }
-    this.written(to, before, after);
-    this.forget(from, key);
+    this.syncNotes(to, before, after);
+    this.removeNote(from, key);
+    this.changed({ scopes: [from, to] });
   }
 
   /** The notes of one shared memory, as the page shows them. */
   private moonEntries(scope: string, label: string, ctx: MemoryContext): MemoryEntry[] {
     const notes = this.notes(scope);
     const seen = new Set<string>();
+    const hidden = (threadId: string) => !!ctx.threadHidden?.(threadId);
     return memoryBlocks(this.text(scope)).flatMap((block): MemoryEntry[] => {
       if (seen.has(block.key)) return [];
       seen.add(block.key);
       const note = notes[block.key] ?? {};
       const title = (id: string) => ctx.threadTitle(id) ?? "";
+      const hiddenOrigin = !!note.thread && hidden(note.thread);
+      const visibleUsed = (note.used ?? []).filter((u) => !hidden(u.thread));
+      const lastUsed = note.used?.length ? visibleUsed[0]?.at : note.last;
       return [
         {
           id: `moon:${scope}:${block.key}`,
@@ -424,19 +489,19 @@ export class MemoryBook {
                 learned: {
                   by: note.by,
                   ...(note.at ? { at: note.at } : {}),
-                  ...(note.thread
+                  ...(note.thread && !hiddenOrigin
                     ? { threadId: note.thread, threadTitle: title(note.thread) }
                     : {}),
                   ...(note.agent ? { agent: note.agent } : {}),
-                  ...(note.words ? { words: note.words } : {}),
+                  ...(note.words && !hiddenOrigin ? { words: note.words } : {}),
                 },
               }
             : {}),
           ...(note.uses ? { uses: note.uses } : {}),
-          ...(note.last ? { lastUsed: note.last } : {}),
-          ...(note.used?.length
+          ...(lastUsed ? { lastUsed } : {}),
+          ...(visibleUsed.length
             ? {
-                usedIn: note.used.map((u) => ({
+                usedIn: visibleUsed.map((u) => ({
                   threadId: u.thread,
                   title: title(u.thread),
                   at: u.at,
@@ -500,15 +565,21 @@ export class MemoryBook {
         let text: string;
         let modifiedAt: number;
         try {
-          modifiedAt = statSync(file).mtimeMs;
+          const stat = lstatSync(file);
+          if (!stat.isFile() || stat.size > MAX_NOTE_FILE) continue;
+          modifiedAt = stat.mtimeMs;
           text = readFileSync(file, "utf8");
         } catch {
           continue;
         }
+        const seenKeys = new Set<string>();
         for (const entry of hermesEntries(text)) {
           const line = entry.replace(/\s+/g, " ");
+          const key = keyOf(line);
+          if (seenKeys.has(key)) continue;
+          seenKeys.add(key);
           const shown: MemoryEntry = {
-            id: `hermes:${bot.profile}:${target}:${keyOf(line)}`,
+            id: `hermes:${bot.profile}:${target}:${key}`,
             source: "hermes",
             text: line,
             ...(entry.includes("\n") ? { body: entry } : {}),
@@ -562,7 +633,7 @@ export class MemoryBook {
       const dir = project && claudeMemoryDir(ctx.claudeHome, project.path);
       if (!dir) throw new Error("Note introuvable.");
       forgetClaudeNote(dir, name.join(":"));
-      this.changed();
+      this.changed({ scopes: [project.id] });
       return;
     }
     if (source === "hermes") {
