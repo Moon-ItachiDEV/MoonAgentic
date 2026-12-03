@@ -32,6 +32,7 @@ import { Preferences } from "./Preferences.tsx";
 import { PrefSection } from "../v2/Pref.tsx";
 import { RemoteAccess } from "./RemoteAccess.tsx";
 import { HermesSettings } from "./HermesSettings.tsx";
+import { ActivityPage } from "./ActivityPage.tsx";
 import { Usage } from "./Usage.tsx";
 import { ChoiceRow } from "../v2/ChoiceRow.tsx";
 import { useHermesState } from "../hermes.ts";
@@ -94,6 +95,15 @@ const GROUPS: {
   [
     { id: "remote", label: "Accès distant", icon: "wifi" },
     { id: "hermes", label: "Hermes · Discord", icon: "tbubble" },
+  ],
+  [
+    {
+      id: "activity",
+      label: "Activité",
+      icon: "clock",
+      keywords:
+        "historique journal fils tours pull requests autorisations appareils versions github",
+    },
   ],
 ];
 const SECTIONS = GROUPS.flat();
@@ -563,6 +573,8 @@ function SectionBody(props: PageProps & GithubProps & { section: SettingsSection
       return <RemoteAccess hermes={props.hermes} />;
     case "hermes":
       return <HermesSettings hermes={props.hermes} />;
+    case "activity":
+      return <ActivityPage agents={props.agents} projects={props.projects} />;
     case "subscriptions":
       return <Usage agents={props.agents} />;
   }

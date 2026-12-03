@@ -174,6 +174,8 @@ export interface GithubAccountOptions {
   apiUrl?: string;
   /** Told when a sign-in started here ends, however it ends. */
   onLogin?: (result: LoginResult) => void;
+  /** Told when the sign-in is gone: the user signed out, or GitHub no longer takes it. */
+  onSignedOut?: (why: string, byUser: boolean) => void;
   /**
    * Where the sign-in's story is told, never its token: the server's journal by default, so
    * « Copier le diagnostic » and « /log » say when and why it was lost.
@@ -261,6 +263,7 @@ export class GithubAccount {
   private flow: Flow | undefined;
   /** A sign-in being started, so two devices asking at once share it. */
   private starting: Promise<GithubDeviceCode> | undefined;
+  private readonly onSignedOut: GithubAccountOptions["onSignedOut"];
 
   constructor(options: GithubAccountOptions) {
     this.vault = options.vault;
@@ -268,6 +271,7 @@ export class GithubAccount {
     this.webUrl = (options.webUrl ?? "https://github.com").replace(/\/+$/, "");
     this.apiUrl = (options.apiUrl ?? "https://api.github.com").replace(/\/+$/, "");
     this.onLogin = options.onLogin ?? (() => {});
+    this.onSignedOut = options.onSignedOut;
     this.log = options.log ?? ((line) => console.log(`[github] ${line}`));
     this.confirmRefusalMs = options.confirmRefusalMs ?? CONFIRM_REFUSAL_MS;
     this.now = options.now ?? Date.now;
@@ -712,6 +716,7 @@ export class GithubAccount {
     } catch (clearError) {
       this.log(`connexion oubliée : ${why} (coffre non vidé : ${message(clearError)})`);
     }
+    this.onSignedOut?.(why, false);
   }
 
   private async fetchUser(token: string): Promise<{ login: string }> {
@@ -989,6 +994,7 @@ export class GithubAccount {
       );
     }
     this.log("déconnecté à la demande, depuis l'app");
+    this.onSignedOut?.("déconnecté depuis l'app", true);
   }
 
   /**

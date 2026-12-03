@@ -97,6 +97,8 @@ export interface State {
   bots: Bot[];
   /** Counts each change of a bot's routines, so its pages ask for them again. */
   botRoutinesRev: Record<string, number>;
+  /** Counts the lines added to the history, so Réglages › Activité asks for it again. */
+  historyRev: number;
 }
 
 /** What a command that installs skills wrote, the last {@link SKILL_LOG_MAX} characters. */
@@ -304,6 +306,8 @@ export function reduce(state: State, message: ServerMessage): State {
         },
       };
     }
+    case "history":
+      return { ...state, historyRev: state.historyRev + 1 };
     case "githubLogin": {
       const { type: _type, ...result } = message;
       return { ...state, githubLogin: { seq: (state.githubLogin?.seq ?? 0) + 1, ...result } };
@@ -427,4 +431,5 @@ export const initialState: State = {
   skillRuns: {},
   bots: [],
   botRoutinesRev: {},
+  historyRev: 0,
 };

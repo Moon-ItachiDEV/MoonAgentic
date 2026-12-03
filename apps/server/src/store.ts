@@ -3,6 +3,7 @@ import path from "node:path";
 import { Checkpoints } from "./checkpoints.ts";
 import { backup, DatabaseSync, type StatementSync } from "node:sqlite";
 import {
+  type ActivityEntry,
   AGENT_STOPPED,
   MAX_PROJECT_MEMORY,
   utf8Bytes,
@@ -436,6 +437,20 @@ export const MIGRATIONS: ((db: DatabaseSync) => void)[] = [
       CREATE INDEX IF NOT EXISTS turn_usage_at ON turn_usage(at);
     `);
   },
+  // 10. The history of what happened (Réglages › Activité): one line per fact, as it happened.
+  (db) => {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS activity (
+        id TEXT PRIMARY KEY,
+        at INTEGER NOT NULL,
+        project_id TEXT,
+        thread_id TEXT,
+        data TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS activity_at ON activity (at DESC, id DESC);
+      CREATE INDEX IF NOT EXISTS activity_thread ON activity (thread_id);
+    `);
+  },
 ];
 
 /** How many messages the search's index takes in one write. */
@@ -754,6 +769,63 @@ export class Store {
 
   touchDevice(id: string, at: number): void {
     this.sql(`UPDATE devices SET last_seen = ? WHERE id = ?`).run(at, id);
+  }
+
+  /** Writes a line of the history; returns false when already written under its id. */
+  addActivity(entry: ActivityEntry): boolean {
+    const res = this.sql(
+      `INSERT OR IGNORE INTO activity (id, at, project_id, thread_id, data) VALUES (?, ?, ?, ?, ?)`,
+    ).run(
+      entry.id,
+      entry.at,
+      entry.projectId ?? null,
+      entry.threadId ?? null,
+      JSON.stringify(entry),
+    );
+    return Number(res.changes) > 0;
+  }
+
+  /**
+   * Lines of the history, newest first: those before `before` (its time and id) when given,
+   * and none of the projects in `hidden`.
+   */
+  listActivity(options: {
+    limit: number;
+    before?: { at: number; id: string };
+    hidden?: readonly string[];
+  }): ActivityEntry[] {
+    const hidden = options.hidden ?? [];
+    const where: string[] = [];
+    const args: (string | number)[] = [];
+    if (options.before) {
+      where.push(`(at, id) < (?, ?)`);
+      args.push(options.before.at, options.before.id);
+    }
+    if (hidden.length) {
+      where.push(`(project_id IS NULL OR project_id NOT IN (${hidden.map(() => "?").join(", ")}))`);
+      args.push(...hidden);
+    }
+    const rows = this.db
+      .prepare(
+        `SELECT data FROM activity ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
+         ORDER BY at DESC, id DESC LIMIT ?`,
+      )
+      .all(...args, options.limit) as { data: string }[];
+    return rows.flatMap((r) => {
+      try {
+        return [JSON.parse(r.data) as ActivityEntry];
+      } catch {
+        return [];
+      }
+    });
+  }
+
+  /** Forgets the lines older than `before`, and past the `keep` newest. */
+  pruneActivity(before: number, keep: number): void {
+    this.sql(`DELETE FROM activity WHERE at < ?`).run(before);
+    this.sql(
+      `DELETE FROM activity WHERE id IN (SELECT id FROM activity ORDER BY at DESC, id DESC LIMIT -1 OFFSET ?)`,
+    ).run(keep);
   }
 
   /** True when there was such a device. Where Web Push reached it goes with it. */
@@ -1297,6 +1369,9 @@ export class Store {
         extraOf(kept),
         id,
       );
+      this.sql(
+        `UPDATE activity SET project_id = ?, data = json_set(data, '$.projectId', ?) WHERE thread_id = ?`,
+      ).run(projectId, projectId, id);
       return this.getThread(id)!;
     });
   }
