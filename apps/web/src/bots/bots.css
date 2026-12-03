@@ -484,6 +484,18 @@
 .bzm .md code {
   font-weight: 500;
 }
+/* Un tableau défile plutôt que de couper ses mots : sinon une colonne courte tombe à une lettre par ligne. */
+.bzm .md table {
+  display: block;
+  overflow-x: auto;
+  border-collapse: collapse;
+}
+.bzm .md th,
+.bzm .md td {
+  padding: 4px 12px 4px 0;
+  text-align: left;
+  overflow-wrap: normal;
+}
 /* Mes messages prennent la couleur du bot ; le bot répond en neutre */
 .bzm.mine {
   align-self: flex-end;

@@ -230,6 +230,69 @@ describe("on a phone", () => {
     await context.close();
   });
 
+  it("keeps every word of a table whole, the narrow columns too", async () => {
+    await seeded();
+    // As a thread's report measures before and after: short figures in the last columns,
+    // beside a long first one.
+    const rows = [
+      ["Reprise après redémarrage (50 000 messages)", "66,2 ms", "0,3 ms", "220×"],
+      ["Premier `snapshot()` (12 projets Git, après préchauffage)", "508,9 ms", "11,1 ms", "45,8×"],
+      ["Chargement web froid jusqu'à l'UI prête (Playwright)", "351,6 ms", "287,7 ms", "-18 %"],
+      [
+        "Sauvegarde avant suppression sur MoonAgentic (~70 000 fichiers ignorés)",
+        "~1 800 ms",
+        "71,6 ms",
+        "25×",
+      ],
+    ];
+    const table = [
+      "| Opération mesurée | Avant | Après | Gain |",
+      "| --- | --- | --- | --- |",
+      ...rows.map((r) => `| ${r.join(" | ")} |`),
+    ].join("\n");
+    // Asked from a computer in a thread of its own: the demo agent writes it back, then waits
+    // on a permission, its answer still the last thing said.
+    const desk = await browser.newPage({ viewport: { width: 1280, height: 820 } });
+    await desk.goto(url);
+    await directThread(desk);
+    await pickAgent(desk);
+    await setAccess(desk, /Demande d'abord/);
+    await say(desk, `Mesures\n\n${table}\n\nFin`);
+    await desk.locator(".dc").waitFor();
+    const asked = new URL(desk.url()).pathname;
+    const { context, page } = await phone();
+    await go(page, asked);
+    const answer = page.locator(".a .md table", { hasText: "287,7" }).last();
+    await answer.waitFor();
+    await answer.scrollIntoViewIfNeeded();
+    await shot(page, "tableau-telephone");
+    // A word the browser cuts in two lies on more than one line.
+    const cut = await answer.evaluate((t) => {
+      const out: string[] = [];
+      for (const cell of t.querySelectorAll("th, td")) {
+        const walk = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
+        for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+          for (const m of n.textContent!.matchAll(/\S+/g)) {
+            const range = document.createRange();
+            range.setStart(n, m.index);
+            range.setEnd(n, m.index + m[0].length);
+            const lines = new Set([...range.getClientRects()].map((r) => Math.round(r.top)));
+            if (lines.size > 1) out.push(m[0]);
+          }
+        }
+      }
+      return out;
+    });
+    expect(cut).toEqual([]);
+    await context.close();
+    // Its request goes with it: the other tests count the ones left waiting.
+    await desk.getByRole("button", { name: "Arrêter", exact: true }).click();
+    await expect
+      .poll(() => desk.getByRole("button", { name: "Arrêter", exact: true }).count())
+      .toBe(0);
+    await desk.close();
+  });
+
   it("says the quota in a few words, whole (N29)", async () => {
     await seeded();
     const { context, page } = await phone();
