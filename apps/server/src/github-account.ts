@@ -713,10 +713,10 @@ export class GithubAccount {
     try {
       await this.vault.clear();
       this.log(`connexion effacée : ${why}`);
-      this.onSignedOut?.(why, false);
     } catch (clearError) {
       this.log(`connexion oubliée : ${why} (coffre non vidé : ${message(clearError)})`);
     }
+    this.onSignedOut?.(why, false);
   }
 
   private async fetchUser(token: string): Promise<{ login: string }> {

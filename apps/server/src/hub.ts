@@ -1095,8 +1095,13 @@ export class Hub {
     // next change of their thread would tell the phone of an error at each restart.
     this.push.know(store.listThreads());
     this.activity = new ActivityLog(store, {
-      // Only a word: each window asks for the lines it may see.
-      onAdded: () => this.broadcast({ type: "history" }),
+      // Only a word: each window asks for the lines it may see; locked entries stay silent.
+      onAdded: (entry) => {
+        if (entry.projectId && this.locks.isLocked(entry.projectId)) return;
+        if (entry.threadId && this.lockedThread(entry.threadId)) return;
+        this.broadcast({ type: "history" });
+      },
+      cancelled: (threadId) => this.cancelled.has(threadId) || this.closed,
     });
     this.activity.start(store.listThreads(), store.listDevices());
     // Messages the index does not have yet: all of them, the first time after an update.
@@ -1923,7 +1928,11 @@ export class Hub {
         return;
       case "thread.setArchived":
         this.activity.archivedBy(message.threadId, "toi");
-        await this.setArchived(message.threadId, message.archived);
+        try {
+          await this.setArchived(message.threadId, message.archived);
+        } finally {
+          this.activity.clearArchiver(message.threadId);
+        }
         // Resolved after its pull request was merged: its branch has no more use.
         if (message.archived) await this.deleteMergedBranch(message.threadId);
         return;
@@ -5141,12 +5150,17 @@ export class Hub {
     if (pr.head !== head)
       throw new Error("La branche a reçu de nouveaux commits : relis l'état avant de merger.");
     if (pr.conflicts) throw new Error("Cette pull request a des conflits avec sa branche de base.");
-    this.activity.hint(threadId, "toi");
-    await on.github.merge(on.repo, number, head);
-    const asked = ++this.prAsked;
-    const after = await on.github.find(on.repo, String(number));
-    await this.notePullRequest(threadId, after, asked);
-    return after;
+    this.activity.hint(threadId, "toi", "merge");
+    try {
+      await on.github.merge(on.repo, number, head);
+      const asked = ++this.prAsked;
+      const after = await on.github.find(on.repo, String(number));
+      await this.notePullRequest(threadId, after, asked);
+      return after;
+    } catch (error) {
+      this.activity.clearHint(threadId, "merge");
+      throw error;
+    }
   }
 
   /** The pull request at this github.com address, for a link that shows its state. */
@@ -8001,17 +8015,23 @@ export class Hub {
         signal,
       );
       if (!agreed) throw new Error("L'utilisateur a refusé d'envoyer la branche sur GitHub.");
-      this.activity.hint(threadId, "approuve");
+      if (!workspace.prOpened) this.activity.hint(threadId, "approuve", "open");
     }
-    const result = await this.ship(
-      threadId,
-      input.message?.trim() || title,
-      true,
-      undefined,
-      title,
-      input.body,
-      true,
-    );
+    let result: Awaited<ReturnType<Hub["ship"]>>;
+    try {
+      result = await this.ship(
+        threadId,
+        input.message?.trim() || title,
+        true,
+        undefined,
+        title,
+        input.body,
+        true,
+      );
+    } catch (error) {
+      this.activity.clearHint(threadId, "open");
+      throw error;
+    }
     const sent = {
       branch: workspace.branch,
       pushed: true,
@@ -8404,13 +8424,9 @@ export class Hub {
    * thread now in one.
    */
   activityPage(before?: { at: number; id: string }): ActivityPage {
-    const hidden = this.store
-      .listProjects()
-      .filter((p) => this.locks.isLocked(p.id))
-      .map((p) => p.id);
     return this.activity.list({
       ...(before ? { before } : {}),
-      hidden,
+      hidden: this.locks.lockedProjects(),
       projectOf: (threadId) => this.store.projectOfThread(threadId),
     });
   }

@@ -419,13 +419,15 @@ export const MIGRATIONS: ((db: DatabaseSync) => void)[] = [
   // 9. The history of what happened (Réglages › Activité): one line per fact, as it happened.
   (db) => {
     db.exec(`
-      CREATE TABLE activity (
+      CREATE TABLE IF NOT EXISTS activity (
         id TEXT PRIMARY KEY,
         at INTEGER NOT NULL,
         project_id TEXT,
+        thread_id TEXT,
         data TEXT NOT NULL
       );
-      CREATE INDEX activity_at ON activity (at DESC, id DESC);
+      CREATE INDEX IF NOT EXISTS activity_at ON activity (at DESC, id DESC);
+      CREATE INDEX IF NOT EXISTS activity_thread ON activity (thread_id);
     `);
   },
 ];
@@ -748,14 +750,18 @@ export class Store {
     this.sql(`UPDATE devices SET last_seen = ? WHERE id = ?`).run(at, id);
   }
 
-  /** Writes a line of the history; one already written under its id stays as it was. */
-  addActivity(entry: ActivityEntry): void {
-    this.sql(`INSERT OR IGNORE INTO activity (id, at, project_id, data) VALUES (?, ?, ?, ?)`).run(
+  /** Writes a line of the history; returns false when already written under its id. */
+  addActivity(entry: ActivityEntry): boolean {
+    const res = this.sql(
+      `INSERT OR IGNORE INTO activity (id, at, project_id, thread_id, data) VALUES (?, ?, ?, ?, ?)`,
+    ).run(
       entry.id,
       entry.at,
       entry.projectId ?? null,
+      entry.threadId ?? null,
       JSON.stringify(entry),
     );
+    return Number(res.changes) > 0;
   }
 
   /**
@@ -771,8 +777,8 @@ export class Store {
     const where: string[] = [];
     const args: (string | number)[] = [];
     if (options.before) {
-      where.push(`(at < ? OR (at = ? AND id < ?))`);
-      args.push(options.before.at, options.before.at, options.before.id);
+      where.push(`(at, id) < (?, ?)`);
+      args.push(options.before.at, options.before.id);
     }
     if (hidden.length) {
       where.push(`(project_id IS NULL OR project_id NOT IN (${hidden.map(() => "?").join(", ")}))`);
@@ -1342,6 +1348,9 @@ export class Store {
         extraOf(kept),
         id,
       );
+      this.sql(
+        `UPDATE activity SET project_id = ?, data = json_set(data, '$.projectId', ?) WHERE thread_id = ?`,
+      ).run(projectId, projectId, id);
       return this.getThread(id)!;
     });
   }

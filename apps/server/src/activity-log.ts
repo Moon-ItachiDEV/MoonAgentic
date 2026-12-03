@@ -15,7 +15,7 @@ import { redact } from "./redact.ts";
 
 /** What the history keeps its lines in: the database, or memory in tests. */
 export interface ActivityStorage {
-  addActivity(entry: ActivityEntry): void;
+  addActivity(entry: ActivityEntry): boolean;
   listActivity(options: {
     limit: number;
     before?: { at: number; id: string };
@@ -24,6 +24,7 @@ export interface ActivityStorage {
   pruneActivity(before: number, keep: number): void;
   getSetting<T>(key: string, fallback: T): T;
   setSetting(key: string, value: unknown): void;
+  transaction?<T>(fn: () => T): T;
 }
 
 /** Lines older than this are forgotten. */
@@ -36,6 +37,8 @@ const PRUNE_EVERY_MS = 60 * 60_000;
 const HINT_MS = 5 * 60_000;
 /** The longest a command allowed is told, in a line. */
 const TEXT_CHARS = 600;
+
+export type PrHintAction = "open" | "merge";
 
 /**
  * Whether a thread's life is told in the history: the work threads, not a project's
@@ -69,6 +72,8 @@ const fromThread = (thread: Thread) => ({
 export interface ActivityOptions {
   /** Told of each line written, so open pages ask again. */
   onAdded?: (entry: ActivityEntry) => void;
+  /** Whether a turn ending right now was cancelled (preempted, shutdown, or agent cancel). */
+  cancelled?: (threadId: string) => boolean;
   onError?: (error: unknown) => void;
   now?: () => number;
 }
@@ -80,7 +85,7 @@ export class ActivityLog {
   private readonly turnStart = new Map<string, number>();
   /** Turns the user stopped: their end is that line, not a second one. */
   private readonly stopped = new Set<string>();
-  /** Who asked for what comes next on a thread's pull request. */
+  /** Who asked for what comes next on a thread's pull request, scoped by action. */
   private readonly hints = new Map<string, { by: ActivityBy; until: number }>();
   private prunedAt = 0;
   /** The time of the last line written: each new one comes after it, in order. */
@@ -108,21 +113,29 @@ export class ActivityLog {
         this.turnStart.set(thread.id, now);
     }
     if (this.storage.getSetting("activityFilled", false)) return;
+    const run = (fn: () => void) =>
+      this.storage.transaction ? this.storage.transaction(fn) : fn();
     this.safely(() => {
-      for (const thread of threads) {
-        if (!toldOf(thread)) continue;
-        this.storage.addActivity(this.openedLine(thread));
-      }
-      for (const device of devices) {
-        this.storage.addActivity({
-          id: `paired:${device.id}`,
-          at: device.createdAt,
-          kind: "device",
-          by: "toi",
-          title: `Appareil associé : ${device.name}`,
-        });
-      }
-      this.storage.setSetting("activityFilled", true);
+      run(() => {
+        for (const thread of threads) {
+          if (!toldOf(thread)) continue;
+          this.storage.addActivity(this.openedLine(thread));
+          this.lastAt = Math.max(this.lastAt, thread.createdAt);
+        }
+        for (const device of devices) {
+          this.storage.addActivity({
+            id: `paired:${device.id}`,
+            at: device.createdAt,
+            kind: "device",
+            by: "toi",
+            title: `Appareil associé : ${device.name}`,
+          });
+          this.lastAt = Math.max(this.lastAt, device.createdAt);
+        }
+        this.storage.setSetting("activityFilled", true);
+        this.storage.pruneActivity(now - KEEP_MS, KEEP_LINES);
+      });
+      this.prunedAt = now;
     });
   }
 
@@ -142,13 +155,23 @@ export class ActivityLog {
   }
 
   /** Who asked for what comes next on the thread's pull request: opening it, merging it. */
-  hint(threadId: string, by: ActivityBy): void {
-    this.hints.set(threadId, { by, until: this.now() + HINT_MS });
+  hint(threadId: string, by: ActivityBy, action: PrHintAction = "open"): void {
+    this.hints.set(`${threadId}:${action}`, { by, until: this.now() + HINT_MS });
   }
 
-  private takeHint(threadId: string): ActivityBy | undefined {
-    const hint = this.hints.get(threadId);
-    this.hints.delete(threadId);
+  clearHint(threadId: string, action: PrHintAction): void {
+    this.hints.delete(`${threadId}:${action}`);
+  }
+
+  private hasHint(threadId: string, action: PrHintAction): boolean {
+    const hint = this.hints.get(`${threadId}:${action}`);
+    return !!hint && hint.until >= this.now();
+  }
+
+  private takeHint(threadId: string, action: PrHintAction): ActivityBy | undefined {
+    const key = `${threadId}:${action}`;
+    const hint = this.hints.get(key);
+    this.hints.delete(key);
     return hint && hint.until >= this.now() ? hint.by : undefined;
   }
 
@@ -156,9 +179,11 @@ export class ActivityLog {
   threadChanged(thread: Thread): void {
     const was = this.seen.get(thread.id);
     this.seen.set(thread.id, thread);
-    if (!toldOf(thread)) return;
+    if (!toldOf(thread) || (was && !toldOf(was))) return;
     if (!was) {
-      this.write(this.openedLine(thread));
+      const line = this.openedLine(thread);
+      this.lastAt = Math.max(this.lastAt, line.at);
+      this.write(line);
       if (thread.status === "running") this.turnStart.set(thread.id, this.now());
       return;
     }
@@ -185,7 +210,8 @@ export class ActivityLog {
     this.seen.delete(threadId);
     this.turnStart.delete(threadId);
     this.stopped.delete(threadId);
-    this.hints.delete(threadId);
+    this.hints.delete(`${threadId}:open`);
+    this.hints.delete(`${threadId}:merge`);
     this.archivers.delete(threadId);
   }
 
@@ -193,6 +219,9 @@ export class ActivityLog {
   private readonly archivers = new Map<string, ActivityBy>();
   archivedBy(threadId: string, by: ActivityBy): void {
     this.archivers.set(threadId, by);
+  }
+  clearArchiver(threadId: string): void {
+    this.archivers.delete(threadId);
   }
   private takeArchiver(threadId: string): ActivityBy {
     const by = this.archivers.get(threadId) ?? "seul";
@@ -205,6 +234,7 @@ export class ActivityLog {
     const thread = this.seen.get(threadId);
     if (!thread || !toldOf(thread)) return;
     if (thread.status !== "running" && thread.status !== "waiting") return;
+    if (this.stopped.has(threadId)) return;
     this.stopped.add(threadId);
     const since = this.turnStart.get(threadId);
     this.add({
@@ -227,7 +257,7 @@ export class ActivityLog {
     option: PermissionOption | undefined,
     auto: boolean,
   ): void {
-    if (!thread || !option) return;
+    if (!thread || !toldOf(thread) || !option) return;
     const allowed = option.kind === "allow_once" || option.kind === "allow_always";
     this.add({
       kind: "permission",
@@ -242,8 +272,9 @@ export class ActivityLog {
 
   /** A pull request opened by MoonAgentic for the thread: by the user, or by its agent. */
   pullRequestOpened(thread: Thread, url: string, byItsAgent: boolean): void {
+    if (!toldOf(thread)) return;
     const number = prNumber(url);
-    const hint = this.takeHint(thread.id);
+    const hint = this.takeHint(thread.id, "open");
     this.add({
       id: `pr-open:${thread.id}:${number ?? url}`,
       kind: "pr",
@@ -296,18 +327,28 @@ export class ActivityLog {
     projectOf: (threadId: string) => string | undefined;
   }): ActivityPage {
     const hidden = new Set(options.hidden);
-    const lines = this.storage.listActivity({
-      limit: ACTIVITY_PAGE + 1,
-      ...(options.before ? { before: options.before } : {}),
-      hidden: options.hidden,
-    });
-    const more = lines.length > ACTIVITY_PAGE;
-    const entries = lines.slice(0, ACTIVITY_PAGE).filter((entry) => {
-      if (!entry.threadId || !hidden.size) return true;
-      const now = options.projectOf(entry.threadId);
-      return !now || !hidden.has(now);
-    });
-    return { entries, more };
+    const entries: ActivityEntry[] = [];
+    let cursor = options.before;
+    for (;;) {
+      const batch = this.storage.listActivity({
+        limit: ACTIVITY_PAGE + 1,
+        ...(cursor ? { before: cursor } : {}),
+        hidden: options.hidden,
+      });
+      if (!batch.length) break;
+      for (const entry of batch) {
+        if (entry.threadId && hidden.size) {
+          const now = options.projectOf(entry.threadId);
+          if (now && hidden.has(now)) continue;
+        }
+        if (entries.length === ACTIVITY_PAGE) return { entries, more: true };
+        entries.push(entry);
+      }
+      if (batch.length <= ACTIVITY_PAGE) break;
+      const last = batch.at(-1)!;
+      cursor = { at: last.at, id: last.id };
+    }
+    return { entries, more: false };
   }
 
   /** The start and end of an agent's turn. */
@@ -321,6 +362,7 @@ export class ActivityLog {
     const since = this.turnStart.get(thread.id);
     this.turnStart.delete(thread.id);
     if (this.stopped.delete(thread.id)) return;
+    if (this.options.cancelled?.(thread.id)) return;
     const ms = since ? { ms: this.now() - since } : {};
     if (thread.status === "error" || thread.error) {
       this.add({
@@ -343,27 +385,32 @@ export class ActivityLog {
     if (!pr) return;
     // One the thread took over was opened before it, by someone else.
     const takenOver = thread.workspace?.pullRequest === pr.number;
-    if (!was.pr || was.pr.number !== pr.number) {
-      if (!takenOver && pr.state !== "merged" && pr.state !== "closed") {
-        // Opened from MoonAgentic, its line is already there: this one is then left aside.
-        this.add({
-          id: `pr-open:${thread.id}:${pr.number}`,
-          kind: "pr",
-          by: "seul",
-          title: `PR #${pr.number} ouverte`,
-          url: pr.url,
-          access: thread.permissionMode,
-          ...fromThread(thread),
-        });
+    const samePr = was.pr?.number === pr.number;
+    if (!samePr) {
+      if (pr.state !== "merged" && pr.state !== "closed") {
+        if (!takenOver) {
+          // Opened from MoonAgentic, its line is already there: this one is then left aside.
+          this.add({
+            id: `pr-open:${thread.id}:${pr.number}`,
+            kind: "pr",
+            by: "seul",
+            title: `PR #${pr.number} ouverte`,
+            url: pr.url,
+            access: thread.permissionMode,
+            ...fromThread(thread),
+          });
+        }
+        return;
       }
-      return;
+      // Do not log a historical merge/close of a PR taken over unless MoonAgentic just merged it.
+      if (takenOver && !this.hasHint(thread.id, "merge")) return;
     }
-    const before = was.pr.state;
+    const before = samePr ? was.pr!.state : undefined;
     if (pr.state === "merged" && before !== "merged") {
       this.add({
         id: `pr-merged:${thread.id}:${pr.number}`,
         kind: "pr",
-        by: this.takeHint(thread.id) ?? "github",
+        by: this.takeHint(thread.id, "merge") ?? "github",
         title: `PR #${pr.number} fusionnée`,
         url: pr.url,
         ...fromThread(thread),
@@ -402,7 +449,7 @@ export class ActivityLog {
   /** Writes a line; the history never stops what it tells of. */
   private write(entry: ActivityEntry): void {
     this.safely(() => {
-      this.storage.addActivity(entry);
+      if (!this.storage.addActivity(entry)) return;
       const now = this.now();
       if (now - this.prunedAt > PRUNE_EVERY_MS) {
         this.prunedAt = now;

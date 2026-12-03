@@ -30,9 +30,11 @@ import { modelNameOf } from "../model-label.ts";
 import { navigate } from "../router.ts";
 import { useShellState } from "../use-store.ts";
 import { I } from "../v2/I.tsx";
+import { Sheet } from "../v2/Sheet.tsx";
 import { useExit } from "../v2/use-exit.ts";
+import { useScreen } from "../v2/use-screen.ts";
 
-/** Wide enough for the detail beside the list; narrower, it opens as a sheet. */
+/** Wide enough for the detail beside the list; narrower, it opens as a sheet or pushed page. */
 const SIDE_BY_SIDE = 820;
 
 /** Newest first, as the server orders them: by time, then by id. */
@@ -49,10 +51,11 @@ function merged(known: ActivityEntry[], page: ActivityEntry[]): ActivityEntry[] 
 /**
  * Réglages › Activité: what happened in MoonAgentic, by day, as the server wrote it down.
  * A filter for who did it, a search, and the detail of the line picked: beside the list when
- * there is room, otherwise in a page of its own pushed over it, as the settings' pages are.
+ * there is room, in a sheet on narrow desktop windows, or pushed over the list on phones.
  */
 export function ActivityPage(props: { agents: AgentInfo[]; projects: Project[] }) {
-  const { historyRev, threads } = useShellState();
+  const { historyRev, status, threads } = useShellState();
+  const { wide } = useScreen();
   const [entries, setEntries] = useState<ActivityEntry[]>([]);
   const [more, setMore] = useState(false);
   const [loaded, setLoaded] = useState(false);
@@ -66,6 +69,28 @@ export function ActivityPage(props: { agents: AgentInfo[]; projects: Project[] }
   const [side, setSide] = useState(false);
   // Older pages asked for: a new line only asks the newest page again, on top of them.
   const older = useRef(false);
+  // Incremented when lock state changes so stale in-flight pagination responses are ignored.
+  const reqGen = useRef(0);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  const lockedIds = useMemo(
+    () =>
+      props.projects
+        .filter((p) => p.locked)
+        .map((p) => p.id)
+        .sort(),
+    [props.projects],
+  );
+  const lockedKey = lockedIds.join(",");
+  const lockedSet = useMemo(() => new Set(lockedIds), [lockedIds]);
+  // The page of a line stays drawn while it leaves.
+  const lastPage = useRef<ActivityEntry>(undefined);
 
   useLayoutEffect(() => {
     const el = root.current;
@@ -77,33 +102,46 @@ export function ActivityPage(props: { agents: AgentInfo[]; projects: Project[] }
     return () => observer.disconnect();
   }, []);
 
-  // The newest page, at once and after each new line.
+  // Immediately drop any cached locked entries and reset pagination when lock state changes.
+  const prevLockedKey = useRef(lockedKey);
   useEffect(() => {
+    if (prevLockedKey.current === lockedKey) return;
+    prevLockedKey.current = lockedKey;
+    reqGen.current += 1;
+    older.current = false;
+    lastPage.current = undefined;
+    setLoadingOlder(false);
+    setEntries((known) => known.filter((e) => !e.projectId || !lockedSet.has(e.projectId)));
+    setPicked(undefined);
+  }, [lockedKey, lockedSet]);
+
+  // The newest page, at once, after each new line, and whenever locks or connection change.
+  const open = status === "open";
+  useEffect(() => {
+    if (!open) return;
     let live = true;
-    connection
-      .whenOpen()
-      .then(() => connection.activity())
-      .then(
-        (page) => {
-          if (!live) return;
-          setEntries((known) => (older.current ? merged(known, page.entries) : page.entries));
-          if (!older.current) setMore(page.more);
-          setLoaded(true);
-          setError(undefined);
-          setNow(Date.now());
-        },
-        (e: unknown) => {
-          if (!live) return;
-          setLoaded(true);
-          setError(e instanceof Error ? e.message : String(e));
-        },
-      );
+    const gen = reqGen.current;
+    connection.activity().then(
+      (page) => {
+        if (!live || gen !== reqGen.current) return;
+        setEntries((known) => (older.current ? merged(known, page.entries) : page.entries));
+        if (!older.current) setMore(page.more);
+        setLoaded(true);
+        setError(undefined);
+        setNow(Date.now());
+      },
+      (e: unknown) => {
+        if (!live || gen !== reqGen.current) return;
+        setLoaded(true);
+        setError(e instanceof Error ? e.message : String(e));
+      },
+    );
     return () => {
       live = false;
     };
-  }, [historyRev]);
+  }, [historyRev, lockedKey, open]);
 
-  // A line picked beside the list does not open as a page of its own once the page narrows.
+  // A line picked beside the list does not open as a page/sheet once the layout narrows.
   useEffect(() => {
     if (!side) setPicked(undefined);
   }, [side]);
@@ -117,15 +155,18 @@ export function ActivityPage(props: { agents: AgentInfo[]; projects: Project[] }
   const loadOlder = useCallback(() => {
     const last = entries.at(-1);
     if (!last || loadingOlder) return;
+    const gen = reqGen.current;
     setLoadingOlder(true);
     connection.activity({ at: last.at, id: last.id }).then(
       (page) => {
+        if (!mounted.current || gen !== reqGen.current) return;
         older.current = true;
         setEntries((known) => merged(known, page.entries));
         setMore(page.more);
         setLoadingOlder(false);
       },
       (e: unknown) => {
+        if (!mounted.current || gen !== reqGen.current) return;
         setLoadingOlder(false);
         connection.notify(e instanceof Error ? e.message : String(e));
       },
@@ -136,9 +177,13 @@ export function ActivityPage(props: { agents: AgentInfo[]; projects: Project[] }
     (id: string | undefined) => props.projects.find((p) => p.id === id)?.name,
     [props.projects],
   );
+  const visible = useMemo(
+    () => entries.filter((e) => !e.projectId || !lockedSet.has(e.projectId)),
+    [entries, lockedSet],
+  );
   const searched = useMemo(
-    () => entries.filter((e) => matches(e, query, projectName(e.projectId))),
-    [entries, query, projectName],
+    () => visible.filter((e) => matches(e, query, projectName(e.projectId))),
+    [visible, query, projectName],
   );
   const n = useMemo(() => counts(searched), [searched]);
   const shown = useMemo(() => searched.filter((e) => keeps(filter, e)), [searched, filter]);
@@ -146,9 +191,10 @@ export function ActivityPage(props: { agents: AgentInfo[]; projects: Project[] }
   // Beside the list, a line is always open: the one picked, else the newest shown.
   const current = shown.find((e) => e.id === picked) ?? (side ? shown[0] : undefined) ?? undefined;
 
-  // The page of a line stays drawn while it leaves.
-  const lastPage = useRef<ActivityEntry>(undefined);
   if (!side && current) lastPage.current = current;
+  else if (lastPage.current?.projectId && lockedSet.has(lastPage.current.projectId)) {
+    lastPage.current = undefined;
+  }
   const detailOf = (entry: ActivityEntry) => (
     <ActivityDetail
       entry={entry}
@@ -199,11 +245,11 @@ export function ActivityPage(props: { agents: AgentInfo[]; projects: Project[] }
         <div className="actlist">
           {!loaded ? (
             <p className="actnone">Chargement…</p>
-          ) : error && !entries.length ? (
+          ) : error && !visible.length ? (
             <p className="actnone">{error}</p>
           ) : !days.length ? (
             <p className="actnone">
-              {entries.length ? "Rien ne correspond." : "Rien pour l'instant."}
+              {visible.length ? "Rien ne correspond." : "Rien pour l'instant."}
             </p>
           ) : (
             days.map((day) => (
@@ -232,11 +278,17 @@ export function ActivityPage(props: { agents: AgentInfo[]; projects: Project[] }
             </button>
           )}
         </div>
-        {side && <aside className="actdet">{current && detailOf(current)}</aside>}
+        {side && current && <aside className="actdet">{detailOf(current)}</aside>}
       </div>
-      {!side && paged && (
+      {!side && wide && paged && (
+        <Sheet open={!!picked && !!current} title="Activité" onClose={() => setPicked(undefined)}>
+          <div className="sbody actpaged">{detailOf(paged)}</div>
+        </Sheet>
+      )}
+      {!side && !wide && paged && (
         <PushedPage
           open={!!picked && !!current}
+          entryId={paged.id}
           back="Activité"
           title={sentence(paged)}
           onBack={() => setPicked(undefined)}
@@ -257,6 +309,7 @@ const PUSH_MS = 540;
  */
 function PushedPage(props: {
   open: boolean;
+  entryId: string;
   back: string;
   title: string;
   onBack: () => void;
@@ -269,6 +322,9 @@ function PushedPage(props: {
   useLayoutEffect(() => {
     onBack.current = props.onBack;
   });
+  useEffect(() => {
+    setScrolled(false);
+  }, [props.open, props.entryId]);
   // Drawn once out of sight, then it comes in.
   useEffect(() => {
     if (!props.open) return setShown(false);
@@ -281,17 +337,18 @@ function PushedPage(props: {
       cancelAnimationFrame(second);
     };
   }, [props.open]);
-  // Escape goes back to the list, before the settings hear it.
+  // Escape goes back to the list, before the settings hear it, unless a lock or sheet sits above.
   useEffect(() => {
     if (!props.open) return;
     const escape = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (document.querySelector(".lockl.on, .sheet.on, .sheet:not([inert])")) return;
       event.preventDefault();
       event.stopPropagation();
       onBack.current();
     };
-    window.addEventListener("keydown", escape, true);
-    return () => window.removeEventListener("keydown", escape, true);
+    document.addEventListener("keydown", escape, true);
+    return () => document.removeEventListener("keydown", escape, true);
   }, [props.open]);
   const host = document.getElementById("setl");
   if (!mounted || !host) return null;

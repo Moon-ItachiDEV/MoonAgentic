@@ -104,22 +104,47 @@ describe("activity history", () => {
     });
     log.start([thread()], []);
     // Opened by its agent after the user allowed it: one line, not a second when GitHub says so.
-    log.hint("t1", "approuve");
+    log.hint("t1", "approuve", "open");
     log.pullRequestOpened(thread(), "https://github.com/o/r/pull/7", true);
     log.threadChanged(thread({ pr: pr("open") }));
-    log.hint("t1", "toi");
+    log.hint("t1", "toi", "merge");
     log.threadChanged(thread({ pr: pr("merged") }));
     // Opened outside MoonAgentic, closed on GitHub.
     log.threadChanged(thread({ pr: pr("open", 8) }));
     log.threadChanged(thread({ pr: pr("closed", 8) }));
+    // First seen already merged (e.g. merged before poll or after restart).
+    log.threadChanged(thread({ pr: pr("merged", 9) }));
 
     expect(lines().map((e) => [e.title, e.by, e.undone ?? false])).toEqual([
+      ["PR #9 fusionnée", "github", false],
       ["PR #8 fermée sans fusion", "github", true],
       ["PR #8 ouverte", "seul", false],
       ["PR #7 fusionnée", "toi", false],
       ["PR #7 ouverte", "approuve", false],
       ["Fil ouvert", "toi", false],
     ]);
+  });
+
+  it("ignores non-work threads on permissions, PR opening, and coordinator handover, and deduplicates stop", () => {
+    const { log, lines } = memoryLog();
+    const coord = thread({ id: "c1", kind: "coordinator" });
+    log.start([thread(), coord], []);
+    // Coordinator handover clears kind and archives: must not log « Fil résolu ».
+    log.threadChanged({ ...coord, kind: undefined, archived: true });
+    log.permission(
+      coord,
+      { id: "p", kind: "permission", title: "cmd", options: [], outcome: null, at: 1 },
+      { optionId: "allow", name: "Autoriser", kind: "allow_once" },
+      false,
+    );
+    log.pullRequestOpened(coord, "https://github.com/o/r/pull/12", true);
+    // Double stop writes only one « Tour arrêté ».
+    log.threadChanged(thread({ status: "running" }));
+    log.stoppedByUser("t1");
+    log.stoppedByUser("t1");
+    log.threadChanged(thread({ status: "idle" }));
+
+    expect(lines().map((e) => e.title)).toEqual(["Tour arrêté", "Fil ouvert"]);
   });
 
   it("says nothing of a pull request the thread took over", () => {
@@ -147,7 +172,7 @@ describe("activity history", () => {
     });
   });
 
-  it("leaves out locked projects, and a thread moved into one since", () => {
+  it("leaves out locked projects, including moved threads even after deletion", () => {
     const { log, lines, store } = memoryLog();
     const dir = mkdtempSync(path.join(os.tmpdir(), "moonagentic-activity-"));
     cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
@@ -165,6 +190,34 @@ describe("activity history", () => {
     ]);
     store.moveThread("t1", "p2");
     expect(lines(["p2"]).map((e) => e.threadId ?? e.title)).toEqual(["Connecté à GitHub : moon"]);
+    // Deleting the moved thread still keeps its historical lines hidden while p2 is locked.
+    store.deleteThread("t1");
+    expect(lines(["p2"]).map((e) => e.threadId ?? e.title)).toEqual(["Connecté à GitHub : moon"]);
+  });
+
+  it("pages past hidden moved-thread rows without returning an empty stalled page", () => {
+    const { log, store } = memoryLog();
+    log.start([], []);
+    // Write 1 older visible entry, then 70 entries for thread t-hidden under p1 (not p2 in DB),
+    // while projectOf reports t-hidden moved into locked p2.
+    log.github({ state: "signedIn", login: "moon" });
+    for (let i = 0; i < 70; i++) {
+      store.addActivity({
+        id: `m:${i}`,
+        at: 20_000 + i,
+        kind: "run",
+        by: "seul",
+        title: `Tour ${i}`,
+        projectId: "p1",
+        threadId: "t-hidden",
+      });
+    }
+    const page = log.list({
+      hidden: ["p2"],
+      projectOf: (id) => (id === "t-hidden" ? "p2" : undefined),
+    });
+    expect(page.entries.map((e) => e.title)).toEqual(["Connecté à GitHub : moon"]);
+    expect(page.more).toBe(false);
   });
 
   it("pages from newest to oldest without losing a line of the same time", () => {
@@ -246,6 +299,11 @@ describe("activity history in the hub", () => {
     hub.locks.setPin("123456");
     hub.locks.lock(projectId);
     expect(hub.activityPage().entries).toEqual([]);
+
+    // Activity written for a locked project must not broadcast a history ping.
+    const beforePings = client.messages.filter((m) => m.type === "history").length;
+    await hub.setArchived(threadId, true);
+    expect(client.messages.filter((m) => m.type === "history").length).toBe(beforePings);
   });
 });
 
