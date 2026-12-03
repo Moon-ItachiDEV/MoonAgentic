@@ -344,3 +344,131 @@
 .pf .skci .t2-spin {
   border-top-color: var(--fg);
 }
+
+/* La liste des réglages, comme la maquette : le compte en carte sous la recherche, puis les
+   sections en cartes blanches au filet fin, sur téléphone comme sur ordinateur */
+#sroot .prof {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 12px 14px;
+  margin-bottom: 12px;
+  border-radius: 14px;
+  background: var(--group);
+  box-shadow:
+    0 0 0 0.5px var(--cring-f),
+    0 1px 2px rgba(20, 20, 30, 0.04);
+  text-align: left;
+  color: var(--fg);
+}
+#sroot .prof .me.sm {
+  width: 40px;
+  height: 40px;
+  flex: none;
+  font-size: 16px;
+}
+#sroot .prof .tx {
+  flex: 1;
+  min-width: 0;
+}
+#sroot .prof b {
+  display: block;
+  font-size: 15px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#sroot .prof small {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 2px;
+  font-size: 13px;
+  color: var(--muted);
+}
+#sroot .prof > svg {
+  color: var(--faint);
+}
+#sroot .ins.sg,
+.scr.wide #sroot .ins.sg {
+  padding: 4px;
+  margin-bottom: 12px;
+  border-radius: 14px;
+  background: var(--group);
+  box-shadow:
+    0 0 0 0.5px var(--cring-f),
+    0 1px 2px rgba(20, 20, 30, 0.04);
+}
+.scr.wide #sroot .it {
+  border-radius: 10px;
+  min-height: 39px;
+}
+.scr.wide #sroot .ssearch {
+  height: 38px;
+  margin-bottom: 12px;
+  border-radius: 10px;
+}
+.scr.wide #sroot .ssearch input {
+  font-size: 15px;
+}
+.scr.wide #sroot .lt {
+  margin-top: 6px;
+}
+
+/* Le bouton d'une section ou d'une ligne (« + Ajouter », « Copier ») : une petite pastille */
+.pf .mini.pfadd {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  margin: 0;
+  padding: 0 10px 0 8px;
+  border-radius: 8px;
+  background: var(--group);
+  box-shadow: 0 0 0 0.5px var(--cring-f);
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--fg);
+}
+.pf .mini.pfadd svg {
+  color: var(--muted);
+}
+@media (hover: hover) {
+  .pf .mini.pfadd:hover {
+    background: var(--hover);
+  }
+}
+.pfh .mini.pfadd {
+  align-self: flex-end;
+}
+
+/* Un état à droite d'une ligne : un point vert « Actif », gris « Arrêté » */
+.pf .dvon::before {
+  background: var(--ok);
+}
+.pf .mof.dot {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.pf .mof.dot::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 4px;
+  background: var(--faint);
+}
+.pf .it .tx .mono {
+  font: 400 14px var(--mono);
+}
+
+/* Téléphone : le choix en trois tient sur une ligne, sans ses icônes */
+.scr:not(.roomy) .pf .seg button svg {
+  display: none;
+}
+.scr:not(.roomy) .pf .seg button {
+  white-space: nowrap;
+  padding: 0 4px;
+}

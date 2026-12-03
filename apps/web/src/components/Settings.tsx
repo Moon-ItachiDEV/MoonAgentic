@@ -5,6 +5,8 @@ import {
   type HermesStatus,
   type McpServerInfo,
   type Project,
+  ROLE_SLOTS,
+  ROLES,
   rolePick,
 } from "@moonagentic/protocol";
 import { modelNameOf } from "../model-label.ts";
@@ -41,6 +43,7 @@ import type { AppInfo } from "@moonagentic/protocol";
 import { RoleMascots } from "./RoleMascots.tsx";
 import { MascotSettings } from "./MascotSettings.tsx";
 import { Preferences } from "./Preferences.tsx";
+import { PrefSection } from "../v2/Pref.tsx";
 import { RemoteAccess } from "./RemoteAccess.tsx";
 import { HermesSettings } from "./HermesSettings.tsx";
 import { Subscriptions } from "./Subscriptions.tsx";
@@ -49,7 +52,6 @@ import { useHermesState } from "../hermes.ts";
 import {
   AgentAddSheet,
   AgentSheet,
-  AgentState,
   GithubSheet,
   useAgentChecks,
   useGithubStatus,
@@ -98,10 +100,10 @@ const INTRO: Partial<Record<SettingsSection, string>> = {
   general: "Comment MoonAgentic démarre ton travail, et ce qu'il fait de ton ordinateur.",
   appearance: "Clair, sombre, ou comme ton appareil.",
   mascots: "Les petites lunes qui donnent un visage à tes agents.",
-  agents: "Les assistants de code que MoonAgentic sait faire travailler sur ton ordinateur.",
-  mcp: "Les comptes et les outils que tes agents peuvent utiliser pour toi.",
+  agents: "Les agents que MoonAgentic sait lancer sur ton ordinateur.",
+  mcp: "Ce à quoi tes agents ont accès en plus : ton GitHub, un navigateur, ta maison…",
   skills: "Des savoir-faire en plus que tes agents peuvent apprendre.",
-  remote: "Ouvre MoonAgentic depuis ton téléphone ou un autre ordinateur, où que tu sois.",
+  remote: "Pour retrouver tes fils depuis ton téléphone, où que tu sois.",
   hermes: "Hermes répond pour toi sur Discord et te prévient quand quelque chose bouge.",
 };
 const THEMES: Record<Theme, string> = { system: "Système", light: "Clair", dark: "Sombre" };
@@ -485,35 +487,76 @@ interface GithubProps {
   onOpenGithub: () => void;
 }
 
-/** « Agents »: each one with its state; a line opens it, the last adds one. */
-function AgentsPage({ agents }: { agents: AgentInfo[] }) {
+/** An agent's state in a sentence, under its name. */
+function agentSentence(agent: AgentInfo, checking: boolean): { text: string; error?: true } {
+  if (checking) return { text: "Vérification…" };
+  if (!agent.available) return { text: agent.hint ?? "Pas trouvé sur cet ordinateur" };
+  const check = agent.check;
+  if (!check) return { text: "Installé, pas encore vérifié" };
+  if (check.ok) return { text: "Prêt" };
+  if (check.signInNeeded)
+    return { text: "Connexion requise : lance-le une fois pour te connecter" };
+  return { text: check.error ?? "Erreur au démarrage", error: true };
+}
+
+/**
+ * The models each agent plays a role with (Réglages › Préférences), as the user reads them:
+ * « Neon, Hydrogen, Carbon » when they share the start of their names.
+ */
+function roleModels(agents: AgentInfo[], settings: CoordinatorSettings): Map<string, string> {
+  const names = new Map<string, string[]>();
+  for (const role of ROLES) {
+    for (const slot of ROLE_SLOTS) {
+      const choice = rolePick(settings, role, slot, agents).choice;
+      if (!choice) continue;
+      const agent = agents.find((a) => a.id === choice.agentId);
+      const name = modelNameOf(agent?.models, choice.model) ?? choice.model;
+      if (!name) continue;
+      const list = names.get(choice.agentId) ?? [];
+      if (!list.includes(name)) list.push(name);
+      names.set(choice.agentId, list);
+    }
+  }
+  const shown = new Map<string, string>();
+  for (const [id, list] of names) {
+    const words = list.map((n) => n.split(" "));
+    let same = 0;
+    while (
+      list.length > 1 &&
+      words.every((w) => w.length > same + 1 && w[same] === words[0]![same])
+    ) {
+      same++;
+    }
+    shown.set(id, words.map((w) => w.slice(same).join(" ")).join(", "));
+  }
+  return shown;
+}
+
+/** « Agents »: each one with its state and the models it plays a role with; a line opens it. */
+function AgentsPage({ agents, settings }: { agents: AgentInfo[]; settings: CoordinatorSettings }) {
   const [opened, setOpened] = useState<string>();
   const [adding, setAdding] = useState(false);
   const checks = useAgentChecks();
   const agent = agents.find((a) => a.id === opened);
+  const models = roleModels(agents, settings);
   return (
     <>
-      <div className="gl2">
-        Sur cet ordinateur
-        <small>Touche un agent pour voir s'il est prêt, ou pour le régler.</small>
-      </div>
       <div className="ins">
-        {agents.map((a) => (
-          <button key={a.id} className="it" onClick={() => setOpened(a.id)}>
-            <span className="tx">
-              {a.name}
-              <small>
-                {!a.available
-                  ? (a.hint ?? "Pas trouvé sur cet ordinateur")
-                  : (a.check?.version ?? a.command ?? "")}
-              </small>
-            </span>
-            <span className="rt">
-              <AgentState agent={a} checking={checks.checking(a)} />
-              <I n="right" s={15} />
-            </span>
-          </button>
-        ))}
+        {agents.map((a) => {
+          const said = agentSentence(a, checks.checking(a));
+          return (
+            <button key={a.id} className="it" onClick={() => setOpened(a.id)}>
+              <span className="tx">
+                {a.name}
+                <small className={said.error ? "erx" : undefined}>{said.text}</small>
+              </span>
+              <span className="rt">
+                {a.available ? models.get(a.id) : undefined}
+                <I n="right" s={15} />
+              </span>
+            </button>
+          );
+        })}
       </div>
       <div className="ins">
         <button className="it acc" onClick={() => setAdding(true)}>
@@ -539,11 +582,7 @@ function McpPage(props: PageProps & GithubProps) {
   const { status, checking } = props.github;
   return (
     <>
-      <div className="gl2">
-        Comptes
-        <small>Avec GitHub, tes agents ouvrent des pull requests à ton nom.</small>
-      </div>
-      <div className="ins">
+      <PrefSection title="Comptes">
         <button className="it" onClick={props.onOpenGithub}>
           <span className="ic">
             <I n="gh" s={18} />
@@ -554,15 +593,20 @@ function McpPage(props: PageProps & GithubProps) {
             <I n="right" s={15} />
           </span>
         </button>
-      </div>
-      <div className="gl2">
-        Serveurs MCP
-        <small>
-          Des outils en plus que tes agents peuvent appeler : un navigateur, une base de données, un
-          service en ligne…
-        </small>
-      </div>
-      <div className="ins">
+      </PrefSection>
+      <PrefSection
+        title="Serveurs MCP"
+        action={
+          <button
+            className="mini press pfadd"
+            aria-label="Ajouter un serveur"
+            onClick={() => setAdding(true)}
+          >
+            <I n="plus" s={14} />
+            Ajouter
+          </button>
+        }
+      >
         {props.mcpSecretsError && (
           <div className="it ro">
             <span className="tx">
@@ -583,17 +627,23 @@ function McpPage(props: PageProps & GithubProps) {
               {s.enabled ? (
                 <span className="dvon">Actif</span>
               ) : (
-                <span className="mof">Arrêté</span>
+                <span className="mof dot">Arrêté</span>
               )}
               <I n="right" s={15} />
             </span>
           </button>
         ))}
-        <button className="it acc" onClick={() => setAdding(true)}>
-          <I n="plus" s={18} />
-          <span className="tx">Ajouter un serveur</span>
-        </button>
-      </div>
+        {!props.mcpServers.length && !props.mcpSecretsError && (
+          <div className="it ro">
+            <span className="tx">
+              Aucun pour l'instant
+              <small>
+                Un serveur MCP donne un outil de plus à tes agents, comme un navigateur.
+              </small>
+            </span>
+          </div>
+        )}
+      </PrefSection>
       <McpServerSheet
         server={props.mcpServers.find((s) => s.id === opened)}
         projects={props.projects}
@@ -722,7 +772,7 @@ function SectionBody(props: PageProps & GithubProps & { section: SettingsSection
         </div>
       );
     case "agents":
-      return <AgentsPage agents={props.agents} />;
+      return <AgentsPage agents={props.agents} settings={props.coordinator} />;
     case "mascots":
       return (
         <>
@@ -831,7 +881,7 @@ export function SettingsLayer(
   };
 
   const search = (
-    <label className={`ssearch${props.wide ? " hs" : ""}`}>
+    <label className="ssearch">
       <I n="search" s={17} />
       <input
         type="search"
@@ -867,15 +917,31 @@ export function SettingsLayer(
             aria-label="Fermer les réglages"
             onClick={props.onClose}
           >
-            <I n="back" s={19} />
+            <I n={props.wide ? "x" : "back"} s={19} />
           </button>
-          {props.wide && search}
           <b className="stitle">Réglages</b>
           <span className="sph" />
         </div>
         <div className="sscroll" onScroll={root.onScroll}>
           <h1 className="lt">Réglages</h1>
-          {!props.wide && search}
+          {search}
+          <button className="prof press" onClick={() => setGithubOpen(true)}>
+            <span className="me sm" aria-hidden="true">
+              {github.status?.login ? github.status.login[0]!.toUpperCase() : <I n="gh" s={20} />}
+            </span>
+            <span className="tx">
+              <b>{github.status?.login ?? "GitHub"}</b>
+              <small>
+                <I n="gh" s={13} />
+                {github.status?.login
+                  ? "Ton compte GitHub"
+                  : github.checking
+                    ? "Recherche…"
+                    : "Pas connecté, touche pour te connecter"}
+              </small>
+            </span>
+            <I n="right" s={15} />
+          </button>
           {GROUPS.map((group) => {
             const rows = group.filter((s) => shown.has(s.id));
             if (!rows.length) return null;
