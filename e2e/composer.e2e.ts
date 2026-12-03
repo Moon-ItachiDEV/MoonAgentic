@@ -914,20 +914,21 @@ describe("composer", () => {
     if (shots) await page.waitForTimeout(400);
     await shot(page, "p4-mobile");
 
-    // In the settings, each kind of work is sent to an agent and a model in one pick; the
-    // server keeps the choice.
+    // In the preferences, each role gets a model and a backup in one pick each; the server
+    // keeps the choice. The old address of « Modèles » leads there.
     await page.setViewportSize({ width: 1280, height: 820 });
     await page.goto(new URL("/reglages/models", url).href);
-    const bug = page.getByRole("button", { name: /^Modèle pour Bug : / });
-    await bug.click();
-    const kinds = page.getByRole("dialog", { name: "Bug", exact: true });
-    const precise = kinds
+    await page.getByRole("heading", { name: "Préférences", exact: true }).waitFor();
+    const builder = page.getByRole("button", { name: /^Modèle · Builder : / });
+    await builder.click();
+    const picker = page.getByRole("dialog", { name: "Builder", exact: true });
+    const precise = picker
       .getByRole("group", { name: "Agent de démo", exact: true })
       .getByRole("radio", { name: /^Démo précis/ });
     await expect
       .poll(async () => {
         if (await precise.count()) return true;
-        const all = kinds.getByRole("button", { name: "Tous", exact: true });
+        const all = picker.getByRole("button", { name: "Tous", exact: true });
         if (await all.count()) await all.click();
         return false;
       })
@@ -935,11 +936,14 @@ describe("composer", () => {
     await precise.click();
     await page.reload();
     await expect
-      .poll(() => bug.getAttribute("aria-label"))
-      .toMatch(/^Modèle pour Bug : Démo précis/);
+      .poll(() => builder.getAttribute("aria-label"))
+      .toMatch(/^Modèle · Builder : Démo précis/);
+    // The demo agents offer none of the backups by default: « Aucun » until one is picked.
     expect(
-      await page.getByRole("button", { name: /^Modèle pour Tests : / }).getAttribute("aria-label"),
-    ).toBe("Modèle pour Tests : Par défaut");
+      await page
+        .getByRole("button", { name: /^Secours · Tests et ops : / })
+        .getAttribute("aria-label"),
+    ).toBe("Secours · Tests et ops : Aucun");
     await shot(page, "p8-reglages-modeles");
     await page.close();
   });

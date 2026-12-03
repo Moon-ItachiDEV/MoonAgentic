@@ -10,14 +10,22 @@ import { copyText } from "./RemoteAccess.tsx";
 import { Row, Toggle } from "./Settings.tsx";
 
 const ALLOW: [keyof HermesAllow, string, string?][] = [
-  ["coordinators", "Écrire aux coordinateurs"],
-  ["threads", "Écrire dans un fil"],
-  ["requests", "Répondre aux demandes des agents"],
+  [
+    "coordinators",
+    "Écrire aux coordinateurs",
+    "Il peut confier une demande à un projet, comme si tu l'écrivais",
+  ],
+  ["threads", "Écrire dans un fil", "Il peut ajouter un mot à un travail déjà en cours"],
+  [
+    "requests",
+    "Répondre aux demandes des agents",
+    "Il peut dire oui ou non à ta place quand un agent demande la permission",
+  ],
 ];
-const NOTIFY: [keyof HermesNotify, string][] = [
-  ["done", "Fil terminé"],
-  ["waiting", "Fil qui t'attend"],
-  ["prReady", "PR prête à fusionner"],
+const NOTIFY: [keyof HermesNotify, string, string][] = [
+  ["done", "Fil terminé", "Dès qu'un travail est fini"],
+  ["waiting", "Fil qui t'attend", "Quand un agent a besoin de ta réponse pour continuer"],
+  ["prReady", "PR prête à fusionner", "Quand une pull request est verte et n'attend plus que toi"],
 ];
 
 /**
@@ -106,7 +114,7 @@ export function HermesSettings({ hermes }: { hermes: HermesStatus | null }) {
               <small>
                 {hermes.lastSeen
                   ? `Dernier appel ${seenAgo(hermes.lastSeen, now)}`
-                  : "Pas encore appelé"}
+                  : "Il ne t'a pas encore écrit"}
               </small>
             )}
           </span>
@@ -176,7 +184,10 @@ export function HermesSettings({ hermes }: { hermes: HermesStatus | null }) {
       </div>
       {error && <p className="erx">{error}</p>}
 
-      <div className="gl2">Modèle</div>
+      <div className="gl2">
+        Modèle
+        <small>Celui avec lequel Hermes réfléchit et te répond.</small>
+      </div>
       <div className="ins">
         {changing ? (
           <Row title="Modèle par défaut" text="Changement et relance de Hermes en cours">
@@ -219,7 +230,10 @@ export function HermesSettings({ hermes }: { hermes: HermesStatus | null }) {
         )}
       </div>
 
-      <div className="gl2">Hermes peut</div>
+      <div className="gl2">
+        Hermes peut
+        <small>Ce qu'il a le droit de faire ici quand tu lui écris sur Discord.</small>
+      </div>
       <div className="ins">
         {ALLOW.map(([key, label, text]) => (
           <Row key={key} title={label} text={text}>
@@ -233,7 +247,10 @@ export function HermesSettings({ hermes }: { hermes: HermesStatus | null }) {
         ))}
       </div>
 
-      <div className="gl2">Prévenir sur Discord</div>
+      <div className="gl2">
+        Prévenir sur Discord
+        <small>MoonAgentic poste lui-même un message dans ton salon, même sans Hermes.</small>
+      </div>
       <div className="ins">
         {hermes.webhook ? (
           <>
@@ -285,8 +302,8 @@ export function HermesSettings({ hermes }: { hermes: HermesStatus | null }) {
             )}
           </>
         )}
-        {NOTIFY.map(([key, label]) => (
-          <Row key={key} title={label}>
+        {NOTIFY.map(([key, label, text]) => (
+          <Row key={key} title={label} text={text}>
             <Toggle
               label={label}
               on={hermes.notify[key]}
@@ -299,7 +316,10 @@ export function HermesSettings({ hermes }: { hermes: HermesStatus | null }) {
 
       {hermes.log.length > 0 && (
         <>
-          <div className="gl2">Dernières actions</div>
+          <div className="gl2">
+            Dernières actions
+            <small>Ce que Hermes a fait pour toi ces derniers temps.</small>
+          </div>
           <div className="ins">
             {hermes.log.slice(0, 8).map((a) => (
               <Row key={`${a.at}-${a.what}`} title={a.what} text={a.project}>
@@ -327,7 +347,7 @@ export function HermesSettings({ hermes }: { hermes: HermesStatus | null }) {
               onClick={() =>
                 setConfirm({
                   title: "Couper l'accès de Hermes ?",
-                  text: "Rétablissable ici",
+                  text: "Il ne pourra plus rien faire ici. Tu pourras le reconnecter quand tu veux.",
                   action: "Couper",
                   run: async () =>
                     void (await connection.request({ type: "hermes.cut", requestId: newId() })),

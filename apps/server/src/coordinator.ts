@@ -8,12 +8,15 @@ import {
   MAX_PROJECT_MEMORY,
   ORIGIN_MARK,
   REPLY_MARK,
+  ROLE_OF_KIND,
+  rolePick,
   routeFor,
   VERDICT_FENCE,
   threadGroup,
   utf8Bytes,
 } from "@moonagentic/protocol";
 import type {
+  AgentInfo,
   PullRequestInfo,
   CoordinatorSettings,
   Item,
@@ -1145,7 +1148,12 @@ export class Coordinators {
         // Asked by name, else where the settings send this kind of work, else where they
         // send any work, else its own agent.
         const routing = this.coordinatorSettings();
-        const route = routeFor(routing, scope.projectId, kind as WorkKind | undefined);
+        const route = routeFor(
+          routing,
+          scope.projectId,
+          kind as WorkKind | undefined,
+          this.host.catalog.list(),
+        );
         const asked = str("agent", 200);
         const agentId = asked ?? route?.agentId ?? activeCoordinator.agentId;
         // Validate the agent before reading its models or effort so unknown or uninstalled
@@ -1299,6 +1307,7 @@ export class Coordinators {
           text: withOrigin(brief, this.askedSince(activeCoordinator.id), kind, !!checked),
           openedBy: activeCoordinator.id,
           taskKey,
+          ...(kind ? { work: kind as WorkKind } : {}),
           // Its plan is there before its agent starts: the agent keeps it from then on.
           ...(steps.length
             ? { plan: { entries: mergePlan(undefined, steps, Date.now()), from: "tool" as const } }
@@ -1316,7 +1325,7 @@ export class Coordinators {
             agentFrom: asked
               ? "demandé par le coordinateur"
               : route
-                ? routeOrigin(routing, scope.projectId, kind)
+                ? routeOrigin(routing, scope.projectId, kind, this.host.catalog.list())
                 : "agent du coordinateur",
             askedModel,
             picked,
@@ -1388,16 +1397,25 @@ export class Coordinators {
 
 /** Where a thread's agent came from in the settings, as `routeFor` found it. */
 function routeOrigin(
-  settings: Pick<CoordinatorSettings, "routes" | "projectRoutes">,
+  settings: Pick<CoordinatorSettings, "routes" | "projectRoutes" | "roles">,
   projectId: string | undefined,
   kind: string | undefined,
+  agents: readonly AgentInfo[] = [],
 ): string {
   const own = projectId ? settings.projectRoutes?.[projectId] : undefined;
   const k = kind as WorkKind | undefined;
   if (k && own?.[k]) return `réglage du projet pour « ${kind} »`;
   if (own?.default) return "réglage du projet « Par défaut »";
-  if (k && settings.routes[k]) return `Réglages › Coordinateur pour « ${kind} »`;
-  return "Réglages › Coordinateur « Par défaut »";
+  if (k) {
+    const role = ROLE_OF_KIND[k];
+    const pick = rolePick(settings, role, "main", agents);
+    if (pick.choice) {
+      return pick.byDefault
+        ? `rôle « ${role} » par défaut`
+        : `Réglages › Préférences, rôle « ${role} »`;
+    }
+  }
+  return "Réglages › Préférences « Par défaut »";
 }
 
 /**

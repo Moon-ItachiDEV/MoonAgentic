@@ -220,6 +220,161 @@ describe("a thread whose quota runs out", () => {
     expect(userTexts(store.listItems(threadId))).toEqual(["Un", RESUME_TEXT]);
   });
 
+  it("goes on with its role's backup, then back to its own model once its quota is reset", async () => {
+    const { hub, store, client, projectId, spend } = setup();
+    spend("rapide");
+    // Réglages › Préférences: the builder runs on « rapide », then « precis ».
+    await hub.handle(client, {
+      type: "coordinator.setRole",
+      role: "builder",
+      slot: "main",
+      agentId: "demo",
+      model: "rapide",
+    });
+    await hub.handle(client, {
+      type: "coordinator.setRole",
+      role: "builder",
+      slot: "backup",
+      agentId: "demo",
+      model: "precis",
+    });
+    const threadId = hub.createThread({
+      projectId,
+      agentId: "demo",
+      permissionMode: "full",
+      model: "rapide",
+      work: "bug",
+      text: "Un",
+    });
+
+    const thread = await settled(hub, store, threadId, () =>
+      replies(store.listItems(threadId)).some((t) => t.includes("(modèle precis)")),
+    );
+    expect(thread.model).toBe("precis");
+    expect(thread.quota).toMatchObject({
+      state: "relief",
+      from: { agentId: "demo", model: "rapide" },
+      to: { agentId: "demo", model: "precis" },
+      byRole: true,
+    });
+    spend();
+    await hub.quotaTick(Date.now() + 3 * HOUR);
+    const back = await settled(hub, store, threadId, () => !store.getThread(threadId)?.quota);
+    expect(back.model).toBe("rapide");
+    expect(userTexts(store.listItems(threadId))).toEqual(["Un", RESUME_TEXT]);
+  });
+
+  it("takes the project's own fallback before its role's backup, and none for « Aucun »", async () => {
+    const { hub, store, client, projectId, spend, rules } = setup();
+    spend("rapide");
+    await hub.handle(client, {
+      type: "coordinator.setRole",
+      role: "reviewer",
+      slot: "main",
+      agentId: "demo",
+      model: "rapide",
+    });
+    await hub.handle(client, {
+      type: "coordinator.setRole",
+      role: "reviewer",
+      slot: "backup",
+      none: true,
+    });
+    const threadId = hub.createThread({
+      projectId,
+      agentId: "demo",
+      permissionMode: "full",
+      model: "rapide",
+      work: "relecture",
+      text: "Un",
+    });
+    const stopped = await settled(hub, store, threadId, () => {
+      const t = store.getThread(threadId);
+      return t?.status === "error" || t?.status === "idle";
+    });
+    expect(stopped.quota).toBeUndefined();
+    expect(stopped.model).toBe("rapide");
+
+    await rules({
+      fallback: { on: true, back: false, models: [{ agentId: "demo-2", model: "precis" }] },
+    });
+    await hub.handle(client, {
+      type: "coordinator.setRole",
+      role: "reviewer",
+      slot: "backup",
+      agentId: "demo",
+      model: "precis",
+    });
+    const second = hub.createThread({
+      projectId,
+      agentId: "demo",
+      permissionMode: "full",
+      model: "rapide",
+      work: "relecture",
+      text: "Deux",
+    });
+    const thread = await settled(hub, store, second, () =>
+      replies(store.listItems(second)).some((t) => t.includes("(modèle precis)")),
+    );
+    expect(thread.agentId).toBe("demo-2");
+  });
+
+  it("matches the thread's own model (not a spent project fallback) when looking up its role backup", async () => {
+    const { hub, store, client, projectId, spend, rules } = setup();
+    // Reviewer's main model is demo/rapide with backup demo-2/precis.
+    await hub.handle(client, {
+      type: "coordinator.setRole",
+      role: "reviewer",
+      slot: "main",
+      agentId: "demo",
+      model: "rapide",
+    });
+    await hub.handle(client, {
+      type: "coordinator.setRole",
+      role: "reviewer",
+      slot: "backup",
+      agentId: "demo-2",
+      model: "precis",
+    });
+    // Both default (no explicit model) and project fallback demo/rapide run out of quota.
+    await rules({
+      fallback: { on: true, back: false, models: [{ agentId: "demo", model: "rapide" }] },
+    });
+    spend("rapide");
+    // Thread's current model is demo/rapide (from a project fallback), while its own model was "".
+    const threadId = hub.createThread({
+      projectId,
+      agentId: "demo",
+      permissionMode: "full",
+      text: "Un",
+    });
+    await settled(hub, store, threadId, () => store.getThread(threadId)?.status === "idle");
+    store.updateThread(threadId, {
+      model: "rapide",
+      quota: {
+        state: "relief",
+        from: { agentId: "demo", model: "" },
+        to: { agentId: "demo", model: "rapide" },
+        since: Date.now(),
+      },
+    });
+    const roleBackupOf = (
+      hub as unknown as {
+        roleBackupOf: (
+          t: ReturnType<typeof store.getThread>,
+          own: { agentId: string; model: string },
+        ) => unknown;
+      }
+    ).roleBackupOf.bind(hub);
+    const t = store.getThread(threadId);
+    // With own.model === "", thread.model ("rapide") must not trigger reviewer's backup.
+    expect(roleBackupOf(t, { agentId: "demo", model: "" })).toBeUndefined();
+    // With own.model === "rapide", reviewer's backup IS returned.
+    expect(roleBackupOf(t, { agentId: "demo", model: "rapide" })).toMatchObject({
+      fallback: { models: [{ agentId: "demo-2", model: "precis" }] },
+    });
+  });
+
   it("hands the thread to another agent when the fallback is that agent's", async () => {
     const { hub, store, projectId, spend, rules } = setup();
     spend("rapide");

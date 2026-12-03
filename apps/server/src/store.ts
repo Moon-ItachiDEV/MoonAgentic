@@ -70,6 +70,7 @@ type ThreadExtra = Pick<
   | "kind"
   | "openedBy"
   | "taskKey"
+  | "work"
   | "held"
   | "queue"
   | "prWatch"
@@ -108,6 +109,7 @@ const extraOf = (thread: ThreadExtra): string | null => {
     ...(thread.kind ? { kind: thread.kind } : {}),
     ...(thread.openedBy ? { openedBy: thread.openedBy } : {}),
     ...(thread.taskKey ? { taskKey: thread.taskKey } : {}),
+    ...(thread.work ? { work: thread.work } : {}),
     ...(thread.held ? { held: thread.held } : {}),
     ...(thread.queue?.length ? { queue: thread.queue } : {}),
     ...(thread.prWatch ? { prWatch: thread.prWatch } : {}),

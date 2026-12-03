@@ -33,6 +33,8 @@ export type ThreadQuota =
       back?: number;
       /** The fallbacks that already ran out for this thread, before `to`: never tried again. */
       tried?: FavoriteRef[];
+      /** `to` is its role's backup (Réglages › Préférences): it goes back once `from` can run. */
+      byRole?: true;
     };
 
 /** Lowercase words of a model's id or name: « claude-fable-5-2 » gives « claude fable 5 2 ». */

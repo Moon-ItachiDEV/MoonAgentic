@@ -1,4 +1,10 @@
-import type { AgentInfo, Favorites } from "@moonagentic/protocol";
+import {
+  type AgentInfo,
+  type Favorites,
+  ROLE_DEFAULTS,
+  rolePick,
+  type RoleSettings,
+} from "@moonagentic/protocol";
 import { firstPick, type ModelPick } from "./model-pick.ts";
 
 /**
@@ -21,13 +27,44 @@ export function findModel(
 export const isNeonOrchestrator = (text: string) => /orchestrat/i.test(text) && /neon/i.test(text);
 
 /**
- * A project's coordinator by default: Antigravity's « Orchestrator (Neon) », made to split the
- * work and hand it out; else the first favorite, as before.
+ * Who coordinates a new project by itself: the orchestrator's model of Réglages › Préférences
+ * (Fable 5.2 by default), else Antigravity's « Orchestrator (Neon) ». Undefined while an agent
+ * that may offer the role's default has not said its models yet, so the coordinator does not
+ * start on another one meanwhile; undefined too when none is at hand.
+ */
+export function autoCoordinator(
+  agents: AgentInfo[],
+  settings: RoleSettings,
+  /** False once waited long enough for those models: Neon's orchestrator or the user then. */
+  patient = true,
+): { pick?: ModelPick; waiting: boolean } {
+  // « Choisir à chaque projet »: none starts by itself.
+  if (settings.roles?.orchestrateur?.main === null) return { waiting: false };
+  const role = rolePick(settings, "orchestrateur", "main", agents);
+  if (role.choice && agents.some((a) => a.id === role.choice!.agentId && a.available)) {
+    return { pick: role.choice, waiting: false };
+  }
+  const hinted = new Set(ROLE_DEFAULTS.orchestrateur.main.map((w) => w.agentId));
+  const unknown = agents.some(
+    (a) => hinted.has(a.id) && a.available && !a.models && !a.modelsError,
+  );
+  if (patient && role.byDefault && unknown) return { waiting: true };
+  // If the user explicitly picked an unavailable agent, let them pick another instead of
+  // silently starting Neon's orchestrator behind their back.
+  if (!role.byDefault) return { waiting: false };
+  const neon = findModel(agents, isNeonOrchestrator);
+  return neon ? { pick: neon, waiting: false } : { waiting: false };
+}
+
+/**
+ * A project's coordinator by default, when the user picks it: the orchestrator's model, else
+ * Antigravity's « Orchestrator (Neon) », else the first favorite, as before.
  */
 export const coordinatorDefault = (
   agents: AgentInfo[],
   favorites: Favorites,
-): ModelPick | undefined => findModel(agents, isNeonOrchestrator) ?? firstPick(agents, favorites);
+  settings: RoleSettings = {},
+): ModelPick | undefined => autoCoordinator(agents, settings).pick ?? firstPick(agents, favorites);
 
 /**
  * A conversation started outside any project is mostly a question or a web search: Gemini 4

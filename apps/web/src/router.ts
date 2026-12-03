@@ -5,9 +5,8 @@ export type SettingsSection =
   | "appearance"
   | "agents"
   | "mascots"
-  | "models"
+  | "preferences"
   | "subscriptions"
-  | "coordinator"
   | "mcp"
   | "skills"
   | "remote"
@@ -17,9 +16,8 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
   "appearance",
   "agents",
   "mascots",
-  "models",
+  "preferences",
   "subscriptions",
-  "coordinator",
   "mcp",
   "skills",
   "remote",
@@ -69,7 +67,10 @@ const kept = (): Kept => {
 const parse = (pathname: string, from: unknown = kept().from): Route => {
   const settings = /^\/reglages(?:\/([a-z]+))?$/.exec(pathname);
   if (settings) {
-    const section = SETTINGS_SECTIONS.find((s) => s === settings[1]) ?? "general";
+    // « Modèles » and « Coordinateur » were merged into « Préférences »: their old links lead there.
+    const asked =
+      settings[1] === "models" || settings[1] === "coordinator" ? "preferences" : settings[1];
+    const section = SETTINGS_SECTIONS.find((s) => s === asked) ?? "general";
     return { name: "settings", section };
   }
   const match = /^\/t\/([^/]+)$/.exec(pathname);
