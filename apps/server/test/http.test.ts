@@ -1438,4 +1438,60 @@ describe("compression HTTP et WebSocket", () => {
     expect(await stopAfter(false)).toEqual([]);
     expect((await stopAfter(true))[0]).toEqual(big);
   });
+
+  it("caches compressed index.html with no-store preserved and invalidates when rebuilt on disk", async () => {
+    const { origin, webDir } = await serve();
+    const indexFile = path.join(webDir, "index.html");
+    const v1 = `<!doctype html><title>v1</title>${"a".repeat(512)}`;
+    writeFileSync(indexFile, v1);
+
+    const rawGet = () =>
+      new Promise<{
+        status: number;
+        headers: Record<string, string | string[] | undefined>;
+        body: Buffer;
+      }>((resolve, reject) => {
+        const req = request(
+          `http://${origin}/`,
+          { headers: { "accept-encoding": "br" } },
+          (res) => {
+            const chunks: Buffer[] = [];
+            res.on("data", (chunk: Buffer) => chunks.push(chunk));
+            res.on("end", () =>
+              resolve({
+                status: res.statusCode ?? 0,
+                headers: res.headers,
+                body: Buffer.concat(chunks),
+              }),
+            );
+          },
+        );
+        req.on("error", reject);
+        req.end();
+      });
+
+    const first = await rawGet();
+    expect(first.status).toBe(200);
+    expect(first.headers["cache-control"]).toBe("no-store");
+    expect(first.headers["content-encoding"]).toBe("br");
+    expect(brotliDecompressSync(first.body).toString("utf8")).toBe(v1);
+
+    // Second request hits the in-memory compressed cache (includes content-length).
+    const second = await rawGet();
+    expect(second.status).toBe(200);
+    expect(second.headers["cache-control"]).toBe("no-store");
+    expect(second.headers["content-encoding"]).toBe("br");
+    expect(Number(second.headers["content-length"])).toBe(second.body.byteLength);
+    expect(brotliDecompressSync(second.body).toString("utf8")).toBe(v1);
+
+    // Rebuilding index.html on disk invalidates the cached compressed response immediately.
+    const v2 = `<!doctype html><title>v2</title>${"b".repeat(600)}`;
+    writeFileSync(indexFile, v2);
+    const later = new Date(Date.now() + 2_000);
+    utimesSync(indexFile, later, later);
+    const third = await rawGet();
+    expect(third.status).toBe(200);
+    expect(third.headers["cache-control"]).toBe("no-store");
+    expect(brotliDecompressSync(third.body).toString("utf8")).toBe(v2);
+  });
 });

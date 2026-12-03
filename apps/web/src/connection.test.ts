@@ -1407,3 +1407,62 @@ describe("confirmation timer and stale socket guards", () => {
     expect(Object.keys(JSON.parse(kept.get("moonagentic.drafts")!) as object)).toEqual(["t3"]);
   });
 });
+
+describe("initial page load ticket fetch stability", () => {
+  it("does not abort an in-flight /api/ws-ticket on initial pageshow or immediate focus, but wakes on bfcache pageshow or online", async () => {
+    vi.useFakeTimers();
+    FakeWebSocket.instances = [];
+    type Listener = (event?: unknown) => void;
+    const windowListeners = new Map<string, Listener[]>();
+    vi.stubGlobal("window", {
+      addEventListener: (type: string, listener: Listener) => {
+        const list = windowListeners.get(type) ?? [];
+        list.push(listener);
+        windowListeners.set(type, list);
+      },
+    });
+    vi.stubGlobal("document", { addEventListener: () => undefined, visibilityState: "visible" });
+    vi.stubGlobal("location", { href: "http://127.0.0.1:4747/" });
+    vi.stubGlobal("localStorage", { getItem: () => "secret-token", setItem: () => undefined });
+    vi.stubGlobal("history", { state: null, replaceState: () => undefined });
+
+    let ticketCalls = 0;
+    let aborted = 0;
+    let resolveTicket: ((res: Response) => void) | undefined;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: string, init?: { signal?: AbortSignal }) => {
+        if (input !== "/api/ws-ticket") return Promise.resolve(new Response(null, { status: 204 }));
+        ticketCalls += 1;
+        return new Promise<Response>((resolve, reject) => {
+          resolveTicket = resolve;
+          init?.signal?.addEventListener("abort", () => {
+            aborted += 1;
+            reject(new Error("aborted"));
+          });
+        });
+      }),
+    );
+    vi.stubGlobal("WebSocket", FakeWebSocket);
+
+    const conn = new Connection({ pingMs: 0 });
+    expect(ticketCalls).toBe(1);
+
+    // Normal initial load fires pageshow (persisted=false) and focus right away: must not abort.
+    for (const fn of windowListeners.get("pageshow") ?? []) fn({ persisted: false });
+    for (const fn of windowListeners.get("focus") ?? []) fn();
+    expect(aborted).toBe(0);
+    expect(ticketCalls).toBe(1);
+
+    // Explicit network recovery (online) or bfcache restore (persisted=true) wakes immediately.
+    for (const fn of windowListeners.get("pageshow") ?? []) fn({ persisted: true });
+    expect(aborted).toBe(1);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(ticketCalls).toBe(2);
+
+    resolveTicket!(new Response(JSON.stringify({ ticket: "ok" }), { status: 200 }));
+    await vi.advanceTimersByTimeAsync(0);
+    FakeWebSocket.instances.at(-1)!.open();
+    expect(conn.getState().status).toBe("open");
+  });
+});

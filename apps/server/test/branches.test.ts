@@ -238,6 +238,34 @@ describe("cleaning a project's branches from the page", { timeout: 40_000 }, () 
     expect(readFileSync(path.join(archived.path, "brouillon.txt"), "utf8")).toMatch(/pas commité/);
   });
 
+  it("deletes a requested branch matching mergedHeads without touching unrelated moon/* branches, and keeps one that moved ahead", async () => {
+    const repo = newRepo(path.join(tempDir(), "repo"));
+    git(repo, "branch", "moon/unrelated-111111");
+    git(repo, "checkout", "-q", "-b", "moon/merged-gh-222222");
+    writeFileSync(path.join(repo, "gh.txt"), "squash merged\n");
+    git(repo, "add", "-A");
+    git(repo, "commit", "-q", "-m", "gh work");
+    const mergedSha = git(repo, "rev-parse", "HEAD").trim();
+    git(repo, "checkout", "-q", "-b", "moon/moved-gh-333333");
+    writeFileSync(path.join(repo, "more.txt"), "extra commit\n");
+    git(repo, "add", "-A");
+    git(repo, "commit", "-q", "-m", "after merge");
+    git(repo, "checkout", "-q", "main");
+
+    const result = await deleteMergedBranches(
+      repo,
+      [],
+      ["moon/merged-gh-222222", "moon/moved-gh-333333"],
+      { "moon/merged-gh-222222": mergedSha, "moon/moved-gh-333333": mergedSha },
+    );
+    expect(result.deleted).toEqual(["moon/merged-gh-222222"]);
+    expect(result.kept).toEqual([
+      { name: "moon/moved-gh-333333", reason: "Elle a du travail qui n'est pas fusionné." },
+    ]);
+    expect(branchList(repo)).toContain("moon/unrelated-111111");
+    expect(branchList(repo)).not.toContain("moon/merged-gh-222222");
+  });
+
   it("refuses a project that is not a git repository", async () => {
     const root = tempDir();
     const store = new Store(path.join(root, "state.sqlite"));

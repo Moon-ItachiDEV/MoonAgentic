@@ -417,6 +417,8 @@ export class Connection {
   private attempt = 0;
   /** Calls off the ticket being asked for: the device came back, a new ask goes at once. */
   private ticketAbort: AbortController | undefined;
+  /** When the current `/api/ws-ticket` request started, so initial focus never aborts it. */
+  private ticketStartedAt = 0;
   /** The ticket for the next connection, given by the server on this one. */
   private spare: { ticket: string; until: number } | undefined;
   /**
@@ -465,12 +467,17 @@ export class Connection {
     // A phone's screen coming back on, or its network: the connection is checked at once
     // rather than at the next ping, and a wait before a new try is cut short.
     if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
-      const wake = () => this.wake();
-      window.addEventListener("online", wake);
-      window.addEventListener("pageshow", wake);
-      window.addEventListener("focus", wake);
+      window.addEventListener("online", () => this.wake(true));
+      // `pageshow` fires on every initial page load with `persisted === false`; only a page
+      // restored from bfcache needs an immediate wake.
+      window.addEventListener("pageshow", (event) => {
+        if ((event as { persisted?: boolean } | undefined)?.persisted) this.wake(true);
+      });
+      // Initial window focus / visibility events fire while the first `/api/ws-ticket` is in
+      // flight: do not abort a fresh ticket fetch that just started.
+      window.addEventListener("focus", () => this.wake(false));
       document.addEventListener("visibilitychange", () => {
-        if (document.visibilityState === "visible") wake();
+        if (document.visibilityState === "visible") this.wake(false);
       });
       // Another tab renewed the token: this one goes on with it rather than ask to pair.
       window.addEventListener("storage", (event) => {
@@ -546,7 +553,7 @@ export class Connection {
   }
 
   /** Checks the connection now: pinged if it looks open, opened again at once if it waits. */
-  wake(): void {
+  wake(forceTicketRetry = true): void {
     if (this.state.status === "unauthorized") return;
     if (this.socket?.readyState === WebSocket.OPEN) {
       // A ping already on its way gets the shorter wait too.
@@ -558,7 +565,10 @@ export class Connection {
       this.retryTimer = undefined;
       this.retry = 0;
       void this.open();
-    } else if (this.ticketAbort) {
+    } else if (
+      this.ticketAbort &&
+      (forceTicketRetry || Date.now() - this.ticketStartedAt >= 1_500)
+    ) {
       // A ticket asked for on the network that was there before: asked again at once.
       this.hurry = true;
       this.ticketAbort.abort();
@@ -928,6 +938,7 @@ export class Connection {
       // A ticket asked for on a dead network may wait minutes: it is asked again before that.
       const abort = new AbortController();
       this.ticketAbort = abort;
+      this.ticketStartedAt = Date.now();
       // The browser sends it on a connection it keeps open, which may have died with the
       // network: the next try takes another one, and the wait was already long enough.
       const giveUp = setTimeout(() => {

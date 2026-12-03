@@ -66,14 +66,30 @@ export function membersByParent(threads: Thread[]): Map<string, Thread[]> {
  * when it asks something: the project's line is where the user learns it.
  */
 export const waitingCount = (threads: Thread[], projectId: string): number =>
-  (groupThreads(threads, projectId).find((g) => g.group === "waiting")?.threads.length ?? 0) +
-  threads.filter(
-    (t) =>
-      t.projectId === projectId &&
-      t.kind === "coordinator" &&
-      !t.archived &&
-      t.status === "waiting",
-  ).length;
+  waitingCountsByProject(threads).get(projectId) ?? 0;
+
+/**
+ * Waiting conversation count per project computed in a single O(T) pass instead of rebuilding
+ * thread maps for each project in the sidebar.
+ */
+export function waitingCountsByProject(threads: Thread[]): Map<string, number> {
+  const member = childThreads(threads);
+  const members = membersByParent(threads);
+  const counts = new Map<string, number>();
+  for (const t of threads) {
+    if (t.kind === "coordinator") {
+      if (!t.archived && t.status === "waiting") {
+        counts.set(t.projectId, (counts.get(t.projectId) ?? 0) + 1);
+      }
+      continue;
+    }
+    if (member(t)) continue;
+    if (threadGroup(t, members.get(t.id)) === "waiting") {
+      counts.set(t.projectId, (counts.get(t.projectId) ?? 0) + 1);
+    }
+  }
+  return counts;
+}
 
 /**
  * The line under a thread's title: why it waits on the user when it does (itself, or one of

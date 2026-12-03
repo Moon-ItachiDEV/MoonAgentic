@@ -680,6 +680,19 @@
     0 2px 6px -2px rgba(0, 0, 0, 0.12);
   flex: none;
 }
+.reopen:disabled {
+  opacity: 0.6;
+  cursor: progress;
+}
+.res.busy .ok {
+  opacity: 0.55;
+}
+.rc.busy,
+.trow.busy {
+  opacity: 0.55;
+  pointer-events: none;
+  transition: opacity 120ms ease;
+}
 /* Accueil « nouvelle discussion » */
 .gstack {
   margin: auto 0;

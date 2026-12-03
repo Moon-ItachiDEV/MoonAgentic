@@ -90,8 +90,9 @@ export async function projectBranches(
 }
 
 /**
- * Deletes the branches named, each only when the listing made now still has it merged and
- * unused: the page's list may be minutes old, and a name it sends is never trusted alone.
+ * Deletes the branches named, each only when still merged and unused: the page's list may be
+ * minutes old, and a name it sends is never trusted alone. Inspects only the requested branches
+ * and skips remote sync / merge-base checks when `mergedHeads` already matches the branch commit.
  */
 export async function deleteMergedBranches(
   dir: string,
@@ -103,35 +104,70 @@ export async function deleteMergedBranches(
    */
   mergedHeads: Record<string, string> = {},
 ): Promise<{ deleted: string[]; kept: { name: string; reason: string }[] }> {
-  const [{ branches }, refs] = await Promise.all([
-    projectBranches(dir, owners),
-    Object.keys(mergedHeads).length ? moonBranchRefs(dir) : Promise.resolve([]),
-  ]);
-  const mergedOnGithub = (name: string) =>
-    !!mergedHeads[name] && refs.some((r) => r.name === name && r.commit === mergedHeads[name]);
+  const uniqueNames = [...new Set(names)];
+  if (!uniqueNames.length) return { deleted: [], kept: [] };
+  const [refs, checkedOut] = await Promise.all([moonBranchRefs(dir), checkedOutBranches(dir)]);
+  const lockedBranches = new Set(owners.filter((o) => o.locked).map((o) => o.branch));
+  const refByName = new Map(refs.map((r) => [r.name, r]));
+  const ownerByBranch = new Map<string, BranchOwner>();
+  for (const owner of owners) {
+    const existing = ownerByBranch.get(owner.branch);
+    // Prefer a live (unarchived) owner when multiple threads reference the same branch name.
+    if (!existing || (existing.archived && !owner.archived)) {
+      ownerByBranch.set(owner.branch, owner);
+    }
+  }
+
   const deleted: string[] = [];
   const kept: { name: string; reason: string }[] = [];
-  for (const name of new Set(names)) {
-    const branch = branches.find((b) => b.name === name);
-    if (!branch) {
+  const toCheckMerge: string[] = [];
+  const readyToDelete: string[] = [];
+
+  for (const name of uniqueNames) {
+    const ref = refByName.get(name);
+    if (!ref || lockedBranches.has(name)) {
       kept.push({ name, reason: "Cette branche n'existe plus." });
-    } else if (branch.state === "inUse") {
+      continue;
+    }
+    const owner = ownerByBranch.get(name);
+    const inUse = checkedOut.has(name) || (!!owner && !owner.archived);
+    if (inUse) {
       kept.push({
         name,
         reason:
-          branch.thread && !branch.thread.archived
+          owner && !owner.archived
             ? "Un fil travaille encore dessus."
             : "Elle est ouverte dans un dossier de travail.",
       });
-    } else if (branch.state === "unmerged" && !mergedOnGithub(name)) {
-      kept.push({ name, reason: "Elle a du travail qui n'est pas fusionné." });
+      continue;
+    }
+    if (mergedHeads[name] && ref.commit === mergedHeads[name]) {
+      readyToDelete.push(name);
     } else {
-      try {
-        await deleteBranch(dir, name);
-        deleted.push(name);
-      } catch (error) {
-        kept.push({ name, reason: error instanceof Error ? error.message : String(error) });
+      toCheckMerge.push(name);
+    }
+  }
+
+  if (toCheckMerge.length) {
+    const targets = await targetsOf(dir);
+    const checked = await eachAtMost(toCheckMerge, AT_ONCE, async (name) => {
+      for (const target of targets) {
+        if (await mergedInto(dir, name, target)) return { name, merged: true };
       }
+      return { name, merged: false };
+    });
+    for (const item of checked) {
+      if (item.merged) readyToDelete.push(item.name);
+      else kept.push({ name: item.name, reason: "Elle a du travail qui n'est pas fusionné." });
+    }
+  }
+
+  for (const name of readyToDelete) {
+    try {
+      await deleteBranch(dir, name);
+      deleted.push(name);
+    } catch (error) {
+      kept.push({ name, reason: error instanceof Error ? error.message : String(error) });
     }
   }
   return { deleted, kept };

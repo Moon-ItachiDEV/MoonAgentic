@@ -1,10 +1,10 @@
 import type { Project, SearchHit, Thread } from "@moonagentic/protocol";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { connection, newId, type State } from "../connection.ts";
 import { isDiscussionsProject } from "../default-models.ts";
 import { prBoard } from "../pr-board.ts";
 import { readPref, writePref } from "../prefs.ts";
-import { pinnedFirst, waitingCount } from "../project-threads.ts";
+import { pinnedFirst, waitingCountsByProject } from "../project-threads.ts";
 import { RECENT } from "../recent.ts";
 import { childrenOf as membersOf, conversationsByProject, lineStatus } from "../sidebar-tree.ts";
 import { I } from "../v2/I.tsx";
@@ -22,6 +22,8 @@ const MAX_FOUND = 12;
 export function Sidebar(props: {
   /** All but the messages: the menu shows none, and is not drawn again for them. */
   state: Omit<State, "items" | "held" | "reviews">;
+  /** Threads currently being archived or reopened, for immediate row feedback. */
+  archiving?: Readonly<Record<string, boolean>>;
   /** Visible bots with unread messages. */
   unreadBots: number;
   activeThreadId: string | undefined;
@@ -66,36 +68,43 @@ export function Sidebar(props: {
   // The menu of a line: a right click, or a finger held on it.
   const { bind, menu: rowMenu } = useThreadRowMenu(state.threads, props);
 
-  const prs = prBoard(state.threads);
-  const live = state.threads.filter((t) => !t.archived);
-  const members = membersOf(live);
-  // A review counts once, its reviewers behind it.
-  const lines = [...conversationsByProject(live).values()]
-    .flat()
-    .sort((a, b) => b.updatedAt - a.updatedAt);
-  const discussions = state.projects.find(isDiscussionsProject);
-  const allCode = state.projects.filter((p) => p.id !== discussions?.id);
-  // An archived project is folded away under « Archivés », its threads out of the lists.
-  const codeProjects = allCode.filter((p) => !p.archived);
-  const archived = allCode.filter((p) => p.archived);
-  const locked = new Set(state.projects.filter((p) => p.locked || p.archived).map((p) => p.id));
-  const shown = lines.filter((t) => !locked.has(t.projectId));
-  const pinned = shown.filter((t) => t.pinned);
-  // A project's conversations with a branch of their own are on its page (« Fils »), not
-  // here: « Récents » keeps the others.
-  const inCodeProject = new Set(codeProjects.map((p) => p.id));
-  const recent = shown.filter((t) => !t.pinned && !(t.workspace && inCodeProject.has(t.projectId)));
-  // A resolved review counts once too; those of a project are listed on its page.
-  const resolvedLeads = new Set(state.threads.filter((t) => t.archived).map((t) => t.id));
-  const resolved = state.threads
-    .filter(
-      (t) =>
-        t.archived &&
-        !(t.parentId && resolvedLeads.has(t.parentId)) &&
-        (!codeProjects.some((p) => p.id === t.projectId) || !t.workspace) &&
-        !locked.has(t.projectId),
-    )
-    .sort((a, b) => b.updatedAt - a.updatedAt);
+  const prs = useMemo(() => prBoard(state.threads), [state.threads]);
+  const derived = useMemo(() => {
+    const live = state.threads.filter((t) => !t.archived);
+    const members = membersOf(live);
+    const waitingByProject = waitingCountsByProject(live);
+    // A review counts once, its reviewers behind it.
+    const lines = [...conversationsByProject(live).values()]
+      .flat()
+      .sort((a, b) => b.updatedAt - a.updatedAt);
+    const discussions = state.projects.find(isDiscussionsProject);
+    const allCode = state.projects.filter((p) => p.id !== discussions?.id);
+    // An archived project is folded away under « Archivés », its threads out of the lists.
+    const codeProjects = pinnedFirst(allCode.filter((p) => !p.archived));
+    const archived = allCode.filter((p) => p.archived);
+    const locked = new Set(state.projects.filter((p) => p.locked || p.archived).map((p) => p.id));
+    const shown = lines.filter((t) => !locked.has(t.projectId));
+    const pinned = shown.filter((t) => t.pinned);
+    // A project's conversations with a branch of their own are on its page (« Fils »), not
+    // here: « Récents » keeps the others.
+    const inCodeProject = new Set(codeProjects.map((p) => p.id));
+    const recent = shown.filter(
+      (t) => !t.pinned && !(t.workspace && inCodeProject.has(t.projectId)),
+    );
+    // A resolved review counts once too; those of a project are listed on its page.
+    const resolvedLeads = new Set(state.threads.filter((t) => t.archived).map((t) => t.id));
+    const resolved = state.threads
+      .filter(
+        (t) =>
+          t.archived &&
+          !(t.parentId && resolvedLeads.has(t.parentId)) &&
+          (!inCodeProject.has(t.projectId) || !t.workspace) &&
+          !locked.has(t.projectId),
+      )
+      .sort((a, b) => b.updatedAt - a.updatedAt);
+    return { members, waitingByProject, codeProjects, archived, pinned, recent, resolved };
+  }, [state.threads, state.projects]);
+  const { members, waitingByProject, codeProjects, archived, pinned, recent, resolved } = derived;
 
   const cut = (key: string, list: Thread[]) => {
     const all = unfolded.has(key);
@@ -103,21 +112,25 @@ export function Sidebar(props: {
     const head = list.filter((t, i) => i < RECENT || t.id === props.activeThreadId);
     return { rows: all ? list : head, more: list.length - head.length, all };
   };
-  const row = (t: Thread) => (
-    <button
-      key={t.id}
-      className={`rc${t.id === props.activeThreadId ? " on" : ""}${t.unread ? " unread" : ""}`}
-      aria-current={t.id === props.activeThreadId ? "page" : undefined}
-      onClick={() => props.onOpenThread(t.id)}
-      {...bind(t)}
-    >
-      <span className="nm">{t.title}</span>
-      {lineStatus(t, members.get(t.id)) === "waiting" && (
-        <i className="ud" role="img" aria-label="Attend ta réponse" />
-      )}
-      {t.unread && <i className="nr" role="img" aria-label="Non lu" />}
-    </button>
-  );
+  const row = (t: Thread) => {
+    const busy = !!props.archiving && Object.hasOwn(props.archiving, t.id);
+    return (
+      <button
+        key={t.id}
+        className={`rc${t.id === props.activeThreadId ? " on" : ""}${t.unread ? " unread" : ""}${busy ? " busy" : ""}`}
+        aria-current={t.id === props.activeThreadId ? "page" : undefined}
+        aria-busy={busy || undefined}
+        onClick={() => props.onOpenThread(t.id)}
+        {...bind(t)}
+      >
+        <span className="nm">{t.title}</span>
+        {lineStatus(t, members.get(t.id)) === "waiting" && (
+          <i className="ud" role="img" aria-label="Attend ta réponse" />
+        )}
+        {t.unread && <i className="nr" role="img" aria-label="Non lu" />}
+      </button>
+    );
+  };
   const more = (key: string, n: number, all: boolean) =>
     (n > 0 || all) && (
       <button className="rc more" aria-expanded={all} onClick={() => toggle(key)}>
@@ -253,12 +266,12 @@ export function Sidebar(props: {
         </button>
         <div className={`coll${projectsOpen ? "" : " shut"}`}>
           <div>
-            {pinnedFirst(codeProjects).map((p) => (
+            {codeProjects.map((p) => (
               <ProjectRow
                 key={p.id}
                 project={p}
                 on={p.id === props.activeProjectId}
-                waiting={p.locked ? 0 : waitingCount(live, p.id)}
+                waiting={p.locked ? 0 : (waitingByProject.get(p.id) ?? 0)}
                 shut={!projectsOpen}
                 onPick={() => props.onPickProject(p.id)}
               />

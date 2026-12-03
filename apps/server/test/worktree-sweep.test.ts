@@ -109,4 +109,21 @@ describe("worktree sweep", () => {
     expect(found).toBe(path.resolve(found!));
     expect(samePath(found!, repo)).toBe(true);
   });
+
+  it("removes leftover .removing-* folders immediately unless currently held", async () => {
+    const { repo, worktrees } = setup();
+    const stale = path.join(worktrees, ".removing-old11111-deadbeef");
+    const active = path.join(worktrees, ".removing-cur22222-cafebabe");
+    mkdirSync(path.join(stale, "node_modules"), { recursive: true });
+    mkdirSync(active, { recursive: true });
+    writeFileSync(path.join(stale, "node_modules", "a.js"), "1\n");
+    writeFileSync(path.join(active, "a.js"), "2\n");
+
+    // Even at current time (< SWEEP_MIN_AGE_MS), stale .removing-* goes without creating orphan refs.
+    const removed = await sweepWorktrees(worktrees, () => [".removing-cur22222-cafebabe"]);
+    expect(removed).toEqual([".removing-old11111-deadbeef"]);
+    expect(existsSync(stale)).toBe(false);
+    expect(existsSync(active)).toBe(true);
+    expect(git(repo, "for-each-ref", "refs/moonagentic/orphans/")).toBe("");
+  });
 });

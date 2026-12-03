@@ -93,8 +93,12 @@ function nativeAcp(
   };
 }
 
+const adapterCache = new Map<string, AgentLaunch>();
+
 /** Runs an ACP adapter published on npm with this Node, from its package's entry file. */
 function nodeAdapter(pkg: string): AgentLaunch {
+  const cached = adapterCache.get(pkg);
+  if (cached) return cached;
   const manifest = require.resolve(`${pkg}/package.json`);
   const main = path.join(path.dirname(manifest), "dist/index.js");
   let version = "";
@@ -103,7 +107,13 @@ function nodeAdapter(pkg: string): AgentLaunch {
   } catch {
     // shown without its version
   }
-  return { command: process.execPath, args: [main], label: `${pkg} ${version}`.trim() };
+  const launch: AgentLaunch = {
+    command: process.execPath,
+    args: [main],
+    label: `${pkg} ${version}`.trim(),
+  };
+  adapterCache.set(pkg, launch);
+  return launch;
 }
 
 /**
@@ -222,9 +232,13 @@ const demoAgents = [
   demoAgent("demo-2", "Second agent de démo", "D2"),
 ];
 
+/** How long `Agents.list()` caches PATH resolution before re-probing the filesystem. */
+const AGENTS_LIST_CACHE_MS = 15_000;
+
 export class Agents {
   private readonly builtIn: AgentDefinition[];
   private all: AgentDefinition[];
+  private cachedList?: { at: number; pathEnv: string; list: AgentInfo[] };
 
   constructor(options: { demo: boolean }) {
     this.builtIn = options.demo ? [...definitions, ...demoAgents] : definitions;
@@ -234,10 +248,33 @@ export class Agents {
   /** Replaces the agents the user added. */
   setCustom(agents: CustomAgent[]): void {
     this.all = [...this.builtIn, ...agents.map(customDefinition)];
+    this.cachedList = undefined;
+  }
+
+  /** Drops the cached PATH probe so newly installed or removed CLIs are seen at once. */
+  invalidateCache(): void {
+    this.cachedList = undefined;
+  }
+
+  has(id: string): boolean {
+    return this.all.some((a) => a.id === id);
+  }
+
+  name(id: string): string | undefined {
+    return this.all.find((a) => a.id === id)?.name;
   }
 
   list(): AgentInfo[] {
-    return this.all.map((agent) => {
+    const now = Date.now();
+    const pathEnv = process.env.PATH ?? "";
+    if (
+      this.cachedList &&
+      this.cachedList.pathEnv === pathEnv &&
+      now - this.cachedList.at < AGENTS_LIST_CACHE_MS
+    ) {
+      return this.cachedList.list;
+    }
+    const list = this.all.map((agent) => {
       const launch = agent.resolve();
       if ("hint" in launch) {
         return {
@@ -260,6 +297,8 @@ export class Agents {
         ...(agent.custom ? { custom: true } : {}),
       };
     });
+    this.cachedList = { at: now, pathEnv, list };
+    return list;
   }
 
   preferredModel(id: string): RegExp | undefined {

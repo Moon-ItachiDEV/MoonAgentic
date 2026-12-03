@@ -360,6 +360,7 @@ export class BlackBox {
   private busyRun = 0;
   private topAt = 0;
   private timer: NodeJS.Timeout | undefined;
+  private startTimer: NodeJS.Timeout | undefined;
   private ticking = false;
 
   constructor(options: BlackBoxOptions) {
@@ -405,8 +406,16 @@ export class BlackBox {
   }
 
   /** Takes a measure every minute until `close`. */
-  run(every = SAMPLE_EVERY_MS): void {
-    void this.tick();
+  run(every = SAMPLE_EVERY_MS, firstDelayMs = 0): void {
+    if (firstDelayMs > 0) {
+      this.startTimer = setTimeout(() => {
+        this.startTimer = undefined;
+        void this.tick();
+      }, firstDelayMs);
+      this.startTimer.unref?.();
+    } else {
+      void this.tick();
+    }
     this.timer = setInterval(() => void this.tick(), every);
     this.timer.unref?.();
   }
@@ -493,6 +502,8 @@ export class BlackBox {
   }
 
   close(): void {
+    if (this.startTimer) clearTimeout(this.startTimer);
+    this.startTimer = undefined;
     if (this.timer) clearInterval(this.timer);
     this.timer = undefined;
   }

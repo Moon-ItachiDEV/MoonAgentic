@@ -111,17 +111,18 @@ export class AgentCatalog {
     agents.setCustom(this.customAgents());
   }
 
-  readonly name = (agentId: string) =>
-    this.agents.list().find((a) => a.id === agentId)?.name ?? agentId;
+  readonly name = (agentId: string) => this.agents.name(agentId) ?? agentId;
 
   list(): AgentInfo[] {
     const commands = this.store.getSetting<Record<string, AgentCommand[]>>("agentCommands", {});
     const checks = this.store.getSetting<Record<string, AgentCheck>>("agentChecks", {});
+    const mascots = this.store.getSetting<Record<string, Mascot | null>>("mascots", {});
+    const custom = this.customAgents();
     return this.agents.list().map((base) => {
       const listed = Object.hasOwn(commands, base.id) ? commands[base.id] : undefined;
       const check = Object.hasOwn(checks, base.id) ? checks[base.id] : undefined;
-      const allowed = this.mascotAllowed(base.id);
-      const mascot = allowed ? this.mascotOf(base.id) : undefined;
+      const allowed = this.mascotAllowed(base.id, custom);
+      const mascot = allowed ? this.mascotOf(base.id, mascots) : undefined;
       const agent = {
         ...base,
         ...(listed?.length ? { commands: listed } : {}),
@@ -132,7 +133,7 @@ export class AgentCatalog {
       const known = this.store.getAgentModels(agent.id);
       const modelsError = this.discoveryErrors.get(agent.id);
       if (!known) return modelsError ? { ...agent, modelsError } : agent;
-      const defaultModel = this.defaultModel(agent.id);
+      const defaultModel = this.defaultModelFrom(agent.id, known);
       return {
         ...agent,
         models: known.models,
@@ -155,7 +156,13 @@ export class AgentCatalog {
    */
   defaultModel(agentId: string): string | undefined {
     const known = this.store.getAgentModels(agentId);
-    if (!known) return undefined;
+    return known ? this.defaultModelFrom(agentId, known) : undefined;
+  }
+
+  private defaultModelFrom(
+    agentId: string,
+    known: NonNullable<ReturnType<Store["getAgentModels"]>>,
+  ): string | undefined {
     const workers = known.models.filter((m) => !isOrchestrator(m.id) && !isOrchestrator(m.name));
     const preferred = this.agents.preferredModel(agentId);
     const match = preferred && workers.find((m) => preferred.test(m.name) || preferred.test(m.id));
@@ -301,6 +308,7 @@ export class AgentCatalog {
   discover(agentId: string, cwd?: string): Promise<void> {
     const running = this.discoveries.get(agentId);
     if (running) return running.done;
+    this.agents.invalidateCache();
     if (this.discoveryErrors.delete(agentId)) this.broadcastAgents();
     let launch;
     try {
@@ -520,8 +528,10 @@ export class AgentCatalog {
   }
 
   /** The agent's moon: the one the user picked, none if they chose none, else its default. */
-  private mascotOf(agentId: string): Mascot | undefined {
-    const picked = this.store.getSetting<Record<string, Mascot | null>>("mascots", {});
+  private mascotOf(
+    agentId: string,
+    picked = this.store.getSetting<Record<string, Mascot | null>>("mascots", {}),
+  ): Mascot | undefined {
     if (Object.hasOwn(picked, agentId)) return picked[agentId] ?? undefined;
     return Object.hasOwn(DEFAULT_MASCOTS, agentId) ? DEFAULT_MASCOTS[agentId] : undefined;
   }
@@ -530,19 +540,18 @@ export class AgentCatalog {
    * Only Hermes has a moon, and the Hermes bots the user added (an agent of their own whose
    * command is `hermes`, a profile for instance): the other agents keep their logo.
    */
-  private mascotAllowed(agentId: string): boolean {
+  private mascotAllowed(agentId: string, custom = this.customAgents()): boolean {
     if (agentId === "hermes") return true;
-    const custom = this.customAgents().find((a) => a.id === agentId);
+    const found = custom.find((a) => a.id === agentId);
     return (
-      !!custom &&
-      /^hermes(?:\.(?:exe|cmd|bat|ps1))?$/i.test(custom.command.trim().split(/[\\/]/).pop() ?? "")
+      !!found &&
+      /^hermes(?:\.(?:exe|cmd|bat|ps1))?$/i.test(found.command.trim().split(/[\\/]/).pop() ?? "")
     );
   }
 
   /** Gives the agent its moon, or none (`null`), on every device. */
   setMascot(agentId: string, mascot: Mascot | null): void {
-    if (!this.agents.list().some((a) => a.id === agentId))
-      throw new Error(`Agent inconnu : ${agentId}`);
+    if (!this.agents.has(agentId)) throw new Error(`Agent inconnu : ${agentId}`);
     if (!this.mascotAllowed(agentId))
       throw new Error("Seuls Hermes et tes bots Hermes ont une mascotte.");
     const picked = this.store.getSetting<Record<string, Mascot | null>>("mascots", {});
@@ -555,8 +564,7 @@ export class AgentCatalog {
   }
 
   toggleFavorite(agentId: string, model: string, starred: boolean): void {
-    if (!this.agents.list().some((a) => a.id === agentId))
-      throw new Error(`Agent inconnu : ${agentId}`);
+    if (!this.agents.has(agentId)) throw new Error(`Agent inconnu : ${agentId}`);
     const favorites = this.favorites();
     const current = Object.hasOwn(favorites, agentId) ? (favorites[agentId] ?? []) : [];
     const next = current.filter((m) => m !== model);

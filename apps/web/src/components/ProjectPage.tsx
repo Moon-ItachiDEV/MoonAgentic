@@ -207,6 +207,8 @@ export function ProjectOverview(
     settings: CoordinatorSettings | undefined;
     /** Its artifacts are asked once the connection is open: an ask before then fails at once. */
     online: boolean;
+    /** Threads currently being archived or reopened, for immediate row feedback. */
+    archiving?: Readonly<Record<string, boolean>>;
     onOpenSettings: () => void;
     onOpenArtifacts: () => void;
     /** Shown in the right panel of a split page, beside the coordinator, with a way to close it. */
@@ -222,7 +224,7 @@ export function ProjectOverview(
   useEffect(() => {
     if (!online) return;
     let live = true;
-    connection.ask({ type: "artifacts.list", requestId: newId() }).then(
+    connection.ask({ type: "artifacts.list", requestId: newId(), projectId }).then(
       (reply) =>
         live &&
         setArtifacts(
@@ -236,19 +238,33 @@ export function ProjectOverview(
       live = false;
     };
   }, [projectId, online]);
-  const groups = groupThreads(props.threads, projectId);
-  const members = membersByParent(props.threads);
+  const groups = useMemo(() => groupThreads(props.threads, projectId), [props.threads, projectId]);
+  const members = useMemo(() => membersByParent(props.threads), [props.threads]);
+  const artifactsByThread = useMemo(() => {
+    const map = new Map<string, Artifact[]>();
+    for (const a of artifacts) {
+      const list = map.get(a.threadId);
+      if (list) {
+        if (list.length < 3) list.push(a);
+      } else {
+        map.set(a.threadId, [a]);
+      }
+    }
+    return map;
+  }, [artifacts]);
   const { bind, menu } = useThreadRowMenu(props.threads, props);
   const total = groups.reduce((n, g) => n + g.threads.length, 0);
 
   const row = (group: ThreadGroup, t: Thread) => {
     const line = threadLine(t, members.get(t.id));
-    const used = artifacts.filter((a) => a.threadId === t.id).slice(0, 3);
+    const used = artifactsByThread.get(t.id) ?? [];
+    const busy = !!props.archiving && Object.hasOwn(props.archiving, t.id);
     return (
       <div key={t.id} className="trw">
         <button
-          className={`trow${t.unread ? " unread" : ""}`}
+          className={`trow${t.unread ? " unread" : ""}${busy ? " busy" : ""}`}
           data-group={group}
+          aria-busy={busy || undefined}
           onClick={() => props.onOpenThread(t.id)}
           {...bind(t)}
         >

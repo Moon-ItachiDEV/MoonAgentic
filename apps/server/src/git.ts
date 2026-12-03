@@ -1,4 +1,5 @@
 import { execFile, execFileSync, spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import {
   copyFileSync,
   existsSync,
@@ -13,7 +14,7 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
-import { rm } from "node:fs/promises";
+import { readdir, rename, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { ReviewFile } from "@moonagentic/protocol";
@@ -261,10 +262,26 @@ function readBlobs(
 }
 
 /**
+ * Quick filesystem pre-check: walks up from `dir` looking for a `.git` entry. When `GIT_DIR` is
+ * not forced in the environment, a folder with no `.git` ancestor cannot be inside a git work tree,
+ * saving a `git` subprocess spawn for non-git projects (such as Discussions).
+ */
+function hasDotGitAncestor(dir: string): boolean {
+  let current = path.resolve(dir);
+  for (;;) {
+    if (existsSync(path.join(current, ".git"))) return true;
+    const parent = path.dirname(current);
+    if (parent === current) return false;
+    current = parent;
+  }
+}
+
+/**
  * True when the folder sits inside a git work tree with at least one commit, which a
  * thread's branch starts from (and git is installed).
  */
 export function isGitRepo(dir: string): boolean {
+  if (!process.env.GIT_DIR && !hasDotGitAncestor(dir)) return false;
   try {
     const out = execFileSync(
       "git",
@@ -272,6 +289,22 @@ export function isGitRepo(dir: string): boolean {
       { cwd: dir, stdio: ["ignore", "pipe", "ignore"], timeout: 10_000, windowsHide: true },
     );
     return out.toString().startsWith("true");
+  } catch {
+    return false;
+  }
+}
+
+/** Async counterpart of {@link isGitRepo} used to warm project git state without blocking startup. */
+export async function isGitRepoAsync(dir: string): Promise<boolean> {
+  if (!process.env.GIT_DIR && !hasDotGitAncestor(dir)) return false;
+  try {
+    const out = await git(
+      dir,
+      ["rev-parse", "--is-inside-work-tree", "--verify", "--quiet", "HEAD"],
+      undefined,
+      10_000,
+    );
+    return out.startsWith("true");
   } catch {
     return false;
   }
@@ -334,12 +367,14 @@ export function branchNameFree(taken: Set<string>, name: string): boolean {
 export async function worktreeStart(
   projectDir: string,
 ): Promise<{ base: string; baseBranch?: string; subdir?: string }> {
-  const base = (await git(projectDir, ["rev-parse", "HEAD"])).trim();
-  const head = (await git(projectDir, ["rev-parse", "--abbrev-ref", "HEAD"])).trim();
-  const subdir = (await git(projectDir, ["rev-parse", "--show-prefix"])).trim().replace(/\/$/, "");
+  const [base = "", head = "", rawPrefix = ""] = (
+    await git(projectDir, ["rev-parse", "HEAD", "--abbrev-ref", "HEAD", "--show-prefix"])
+  ).split(/\r?\n/);
+  const subdir = rawPrefix.trim().replace(/\/$/, "");
+  const cleanHead = head.trim();
   return {
-    base,
-    ...(head && head !== "HEAD" ? { baseBranch: head } : {}),
+    base: base.trim(),
+    ...(cleanHead && cleanHead !== "HEAD" ? { baseBranch: cleanHead } : {}),
     ...(subdir ? { subdir } : {}),
   };
 }
@@ -572,28 +607,137 @@ export async function worktreeRepo(worktree: string): Promise<string | undefined
   }
 }
 
-/** Removes the worktree's folder; its branch and commits stay in the repository. */
-export function removeWorktree(repoDir: string, worktree: string): Promise<void> {
-  return oneAtATime(repoDir, () => dropWorktree(repoDir, worktree));
+/** Prefix of temporary sibling folders renamed aside before background deletion. */
+export const REMOVING_PREFIX = ".removing-";
+
+/** Grace window to let small deletions settle or fast permission errors surface synchronously. */
+const DEFER_DELETE_GRACE_MS = 50;
+
+export interface RemoveWorktreeOptions {
+  /**
+   * When provided, once the worktree has been atomically renamed out of the way and pruned
+   * from git, a large background `rm` (e.g. `node_modules`) is handed to this callback so the
+   * caller can return immediately while tracking completion for shutdown / sweep safety.
+   */
+  deferDelete?: (trashName: string, done: Promise<void>) => void;
 }
 
-async function dropWorktree(repoDir: string, worktree: string): Promise<void> {
-  if (existsSync(worktree)) {
-    await git(repoDir, ["worktree", "remove", "--force", worktree]).catch(() => undefined);
+/** Removes the worktree's folder; its branch and commits stay in the repository. */
+export function removeWorktree(
+  repoDir: string,
+  worktree: string,
+  options?: RemoveWorktreeOptions,
+): Promise<void> {
+  return oneAtATime(repoDir, () => dropWorktree(repoDir, worktree, options));
+}
+
+function removeError(worktree: string, error: unknown): Error {
+  return new Error(
+    `Impossible de supprimer la copie de travail ${worktree} : ${error instanceof Error ? error.message : String(error)}. Ferme ce qui l'utilise puis réessaie.`,
+  );
+}
+
+async function dropWorktree(
+  repoDir: string,
+  worktree: string,
+  options?: RemoveWorktreeOptions,
+): Promise<void> {
+  if (!existsSync(worktree)) {
+    await git(repoDir, ["worktree", "prune"]).catch(() => undefined);
+    return;
   }
-  // Git can fail, or the project's folder be gone: the folder goes anyway, and if even that
-  // fails (a file held open on Windows), the caller hears it rather than leaving it behind.
-  if (existsSync(worktree)) {
-    try {
-      // Not in one go: a folder of 50 000 files held the server for seconds.
-      await rm(worktree, { recursive: true, force: true, maxRetries: 3 });
-    } catch (error) {
-      throw new Error(
-        `Impossible de supprimer la copie de travail ${worktree} : ${error instanceof Error ? error.message : String(error)}. Ferme ce qui l'utilise puis réessaie.`,
-      );
+  const trashName = `${REMOVING_PREFIX}${path.basename(worktree)}-${randomUUID().slice(0, 8)}`;
+  const trashPath = path.join(path.dirname(worktree), trashName);
+  let renamed = false;
+  try {
+    await rename(worktree, trashPath);
+    renamed = true;
+  } catch (error) {
+    if (!existsSync(worktree)) {
+      await git(repoDir, ["worktree", "prune"]).catch(() => undefined);
+      return;
+    }
+    const code = (error as NodeJS.ErrnoException | null)?.code;
+    // On Windows, EPERM/EBUSY on directory rename means a process holds a handle inside it:
+    // fail immediately without half-deleting files in place.
+    if (process.platform === "win32" && (code === "EPERM" || code === "EBUSY")) {
+      throw removeError(worktree, error);
     }
   }
-  await git(repoDir, ["worktree", "prune"]).catch(() => undefined);
+  if (!renamed) {
+    // Fallback when rename is unavailable (e.g. unwritable parent directory or cross-device):
+    // remove in place and prune git metadata.
+    await git(repoDir, ["worktree", "remove", "--force", worktree]).catch(() => undefined);
+    if (existsSync(worktree)) {
+      try {
+        await rm(worktree, { recursive: true, force: true, maxRetries: 3 });
+      } catch (error) {
+        throw removeError(worktree, error);
+      }
+    }
+    await git(repoDir, ["worktree", "prune"]).catch(() => undefined);
+    return;
+  }
+
+  // Folder is already atomically moved aside: prune git worktree metadata and delete files
+  // concurrently instead of letting `git worktree remove` walk 50 000+ node_modules files.
+  const startedAt = Date.now();
+  const pruneDone = git(repoDir, ["worktree", "prune"]).catch(() => undefined);
+  let rmSettled = false;
+  let rmError: unknown;
+  const rmDone = rm(trashPath, { recursive: true, force: true, maxRetries: 3 }).then(
+    () => {
+      rmSettled = true;
+    },
+    (error) => {
+      rmSettled = true;
+      rmError = error;
+    },
+  );
+
+  await pruneDone;
+  if (!options?.deferDelete) {
+    await rmDone;
+    if (rmError !== undefined) {
+      await rename(trashPath, worktree).catch(() => undefined);
+      throw removeError(worktree, rmError);
+    }
+    return;
+  }
+
+  if (!rmSettled) {
+    const remaining = Math.max(0, DEFER_DELETE_GRACE_MS - (Date.now() - startedAt));
+    if (remaining > 0) {
+      let timer: ReturnType<typeof setTimeout>;
+      await Promise.race([
+        rmDone,
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, remaining);
+          timer.unref?.();
+        }),
+      ]);
+      clearTimeout(timer!);
+    }
+  }
+
+  if (rmSettled) {
+    if (rmError !== undefined) {
+      // Surface permission / lock failures cleanly (leaving any partial remainder back at
+      // `worktree` so the caller's checkpoint recovery sees it as incomplete).
+      await rename(trashPath, worktree).catch(() => undefined);
+      throw removeError(worktree, rmError);
+    }
+    return;
+  }
+
+  options.deferDelete(
+    trashName,
+    rmDone.then(() => {
+      if (rmError !== undefined) {
+        console.error(`Suppression différée incomplète de ${trashPath} :`, rmError);
+      }
+    }),
+  );
 }
 
 /** Deletes every ref under `prefix`, such as a thread's checkpoints. */
@@ -714,28 +858,41 @@ const MAX_KEPT_IGNORED_BYTES = 50 * 1024 * 1024;
  */
 export const MAX_KEPT_IGNORED_TOTAL = 100 * 1024 * 1024;
 
+/** Concurrent `readdir` calls while scanning ignored folders for nested git repositories. */
+const NESTED_REPO_SCAN_CONCURRENCY = 32;
+
 /**
  * The files an ignore rule names one by one (`.env.local`, `*.log`): local settings, keys,
- * what no command makes again. A folder ignored whole (`node_modules/`, `dist/`) is left
- * out: git does not look inside it, and it is what an install or a build brings back.
+ * what no command makes again. Also returns the collapsed ignored directories (`node_modules/`,
+ * `dist/`, `lib/`) so nested git repository checks can scan only those directories without
+ * asking git to enumerate every file inside `node_modules`.
  */
-async function ignoredFiles(dir: string, env: NodeJS.ProcessEnv): Promise<string[]> {
+async function ignoredEntries(
+  dir: string,
+  env: NodeJS.ProcessEnv,
+): Promise<{ files: string[]; dirs: string[] }> {
   const listed = await git(
     dir,
     ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"],
     env,
   );
-  const files = listed.split("\0").flatMap((entry) => {
-    if (!entry || entry.endsWith("/")) return [];
+  const rawDirs: string[] = [];
+  const files: { entry: string; size: number }[] = [];
+  for (const entry of listed.split("\0")) {
+    if (!entry) continue;
+    if (entry.endsWith("/")) {
+      rawDirs.push(entry);
+      continue;
+    }
     try {
       const found = lstatSync(path.join(dir, entry));
-      return (found.isFile() || found.isSymbolicLink()) && found.size <= MAX_KEPT_IGNORED_BYTES
-        ? [{ entry, size: found.size }]
-        : [];
+      if ((found.isFile() || found.isSymbolicLink()) && found.size <= MAX_KEPT_IGNORED_BYTES) {
+        files.push({ entry, size: found.size });
+      }
     } catch {
-      return [];
+      // gone since listing
     }
-  });
+  }
   // The same files always give the same choice: a checkpoint is compared with the folder.
   files.sort((a, b) => a.size - b.size || (a.entry < b.entry ? -1 : a.entry > b.entry ? 1 : 0));
   const kept: string[] = [];
@@ -745,7 +902,58 @@ async function ignoredFiles(dir: string, env: NodeJS.ProcessEnv): Promise<string
     total += size;
     kept.push(entry);
   }
-  return kept;
+  // Deduplicate nested ignored prefixes (`vendor/` already covers `vendor/lib/`).
+  rawDirs.sort();
+  const dirs: string[] = [];
+  let prev = "";
+  for (const d of rawDirs) {
+    if (prev && d.startsWith(prev)) continue;
+    dirs.push(d);
+    prev = d;
+  }
+  return { files: kept, dirs };
+}
+
+/**
+ * Walks collapsed ignored directories looking for nested `.git` entries (files or directories).
+ * Skips symlinks and junctions (`dirent.isDirectory()` is false for them) and stops descending
+ * into a folder once a nested `.git` is found.
+ */
+async function findNestedRepositories(dir: string, ignoredDirs: string[]): Promise<string[]> {
+  if (!ignoredDirs.length) return [];
+  const queue = ignoredDirs.map((d) => d.slice(0, -1));
+  const found: string[] = [];
+  let head = 0;
+  let active = 0;
+  await new Promise<void>((resolve) => {
+    const pump = () => {
+      while (active < NESTED_REPO_SCAN_CONCURRENCY && head < queue.length) {
+        const rel = queue[head++]!;
+        active += 1;
+        void (async () => {
+          try {
+            const entries = await readdir(path.join(dir, rel), { withFileTypes: true });
+            if (entries.some((e) => e.name === ".git")) {
+              found.push(rel);
+              return;
+            }
+            for (const entry of entries) {
+              if (entry.isDirectory()) queue.push(`${rel}/${entry.name}`);
+            }
+          } catch {
+            // unreadable or vanished
+          } finally {
+            active -= 1;
+            pump();
+          }
+        })();
+      }
+      if (active === 0) resolve();
+    };
+    pump();
+  });
+  found.sort();
+  return found;
 }
 
 /**
@@ -814,10 +1022,13 @@ const NO_EOL_CHECK = ["-c", "core.safecrlf=false"];
 async function newFiles(
   dir: string,
   env: NodeJS.ProcessEnv,
+  headTree?: Promise<string>,
 ): Promise<{ mode: string; blob: string; file: string }[]> {
-  const head = (await git(dir, ["rev-parse", "-q", "--verify", "HEAD^{tree}"]).catch(() => ""))
-    .trim()
-    .split(/\r?\n/)[0];
+  const head = headTree
+    ? await headTree
+    : (await git(dir, ["rev-parse", "-q", "--verify", "HEAD^{tree}"]).catch(() => ""))
+        .trim()
+        .split(/\r?\n/)[0];
   const found: { mode: string; blob: string; file: string }[] = [];
   if (!head) {
     for (const line of (await git(dir, ["ls-files", "--stage", "-z"], env)).split("\0")) {
@@ -842,8 +1053,12 @@ async function newFiles(
  * converts on the way in (`core.autocrlf`, which Git for Windows sets, or a `text`, `eol` or
  * `filter` rule of the repository) changes them, so they come back as they were.
  */
-async function keepNewFilesAsTheyAre(dir: string, env: NodeJS.ProcessEnv): Promise<void> {
-  const fresh = await newFiles(dir, env);
+async function keepNewFilesAsTheyAre(
+  dir: string,
+  env: NodeJS.ProcessEnv,
+  fresh: { mode: string; blob: string; file: string }[],
+): Promise<void> {
+  if (!fresh.length) return;
   const raw: string[] = [];
   for (const part of chunks(fresh.map((f) => f.file))) {
     const hashed = await git(dir, ["hash-object", "-w", "--no-filters", "--", ...part], env);
@@ -885,18 +1100,29 @@ async function writeNewFilesAsTheyAre(dir: string, env: NodeJS.ProcessEnv): Prom
 
 /**
  * Writes the folder's files, ignored ones aside, as a git tree, with the index `env` names.
- * `beforeRemoval` adds the files ignored one by one.
+ * `beforeRemoval` adds the files ignored one by one; `checkRepos` also refuses nested git
+ * repositories before returning so nothing is lost when the folder goes.
  */
 async function filesTree(
   dir: string,
   env: NodeJS.ProcessEnv,
   beforeRemoval: boolean,
+  checkRepos = false,
 ): Promise<string> {
+  const headTree = git(dir, ["rev-parse", "-q", "--verify", "HEAD^{tree}"]).then(
+    (out) => out.trim().split(/\r?\n/)[0] ?? "",
+    () => "",
+  );
   await unhide(dir, env);
   await git(dir, [...NO_EOL_CHECK, "add", "-A"], env);
-  const ignored = beforeRemoval ? await ignoredFiles(dir, env) : [];
-  if (ignored.length) {
-    await withPathspecFile(ignored, (file) =>
+  const ignored = beforeRemoval ? await ignoredEntries(dir, env) : undefined;
+  // Walk ignored directories (e.g. node_modules) in parallel with the remaining git commands.
+  const nestedIgnored =
+    checkRepos && ignored?.dirs.length
+      ? findNestedRepositories(dir, ignored.dirs)
+      : Promise.resolve<string[]>([]);
+  if (ignored?.files.length) {
+    await withPathspecFile(ignored.files, (file) =>
       git(
         dir,
         [...NO_EOL_CHECK, "--literal-pathspecs", "add", "--force", ...pathspecArgs(file)],
@@ -904,8 +1130,26 @@ async function filesTree(
       ),
     );
   }
-  await keepNewFilesAsTheyAre(dir, env);
-  return (await git(dir, ["write-tree"], env)).trim();
+  const [fresh, links] = await Promise.all([
+    newFiles(dir, env, headTree),
+    checkRepos ? stagedGitlinks(dir, env) : Promise.resolve<{ commit: string; file: string }[]>([]),
+  ]);
+  const lostLinks = checkRepos ? unkeptSubmodules(dir, links) : Promise.resolve<string[]>([]);
+  await keepNewFilesAsTheyAre(dir, env, fresh);
+  const [tree, lostFromLinks, lostFromIgnored] = await Promise.all([
+    git(dir, ["write-tree"], env).then((out) => out.trim()),
+    lostLinks,
+    nestedIgnored,
+  ]);
+  if (checkRepos) {
+    const lost = [...lostFromLinks, ...lostFromIgnored];
+    if (lost.length) {
+      throw new Error(
+        `Ce dossier contient un autre dépôt git (${lost.join(", ")}) : ses fichiers et son historique ne peuvent pas être gardés avec le fil. Déplace-le hors du dossier ou supprime-le, puis réessaie. Rien n'a été effacé.`,
+      );
+    }
+  }
+  return tree;
 }
 
 /**
@@ -915,26 +1159,33 @@ async function filesTree(
  */
 export function saveCheckpoint(dir: string, ref: string, beforeRemoval = false): Promise<string> {
   return withScratchIndex(dir, async (env) => {
-    const tree = await filesTree(dir, env, beforeRemoval);
-    if (beforeRemoval) await refuseLostRepositories(dir, env);
+    const tree = await filesTree(dir, env, beforeRemoval, beforeRemoval);
     await git(dir, ["update-ref", ref, tree]);
     return tree;
   });
 }
 
-/**
- * Before a folder goes: another git repository inside it (a clone made by an agent) is kept
- * by its tree as the commit it is at, not as files, and its own history goes with the folder.
- * Only a submodule the branch declares in its `.gitmodules` and records at that commit, with
- * nothing changed in it and that commit on one of its remotes, comes back from there; any
- * other, one in a folder git ignores included, stops the removal before anything is lost.
- */
-async function refuseLostRepositories(dir: string, env: NodeJS.ProcessEnv): Promise<void> {
-  const links = (await git(dir, ["ls-files", "--stage", "-z"], env)).split("\0").flatMap((line) => {
+/** Staged gitlink entries (`160000`) in the scratch index. */
+async function stagedGitlinks(
+  dir: string,
+  env: NodeJS.ProcessEnv,
+): Promise<{ commit: string; file: string }[]> {
+  return (await git(dir, ["ls-files", "--stage", "-z"], env)).split("\0").flatMap((line) => {
     const link = /^160000 ([0-9a-f]+) \d\t(.+)$/s.exec(line);
     return link ? [{ commit: link[1]!, file: link[2]! }] : [];
   });
-  const declared = links.length ? await declaredSubmodules(dir) : new Set<string>();
+}
+
+/**
+ * Gitlinks that are NOT declared, untouched submodules whose commit exists on a remote:
+ * another git repository inside the worktree whose commits would go with the folder.
+ */
+async function unkeptSubmodules(
+  dir: string,
+  links: { commit: string; file: string }[],
+): Promise<string[]> {
+  if (!links.length) return [];
+  const declared = await declaredSubmodules(dir);
   const lost: string[] = [];
   for (const link of links) {
     const inside = path.join(dir, link.file);
@@ -965,29 +1216,7 @@ async function refuseLostRepositories(dir: string, env: NodeJS.ProcessEnv): Prom
       ));
     if (!untouched) lost.push(link.file);
   }
-  // A repository in a folder git ignores is neither a file of the checkpoint nor a link in it:
-  // git lists it, alone, as a folder of its own among the ignored files. Read as it comes:
-  // `node_modules` alone may list a hundred thousand files.
-  let rest = "";
-  const take = (entry: string) => {
-    if (entry.endsWith("/")) lost.push(entry.slice(0, -1));
-  };
-  await gitStream(
-    dir,
-    ["ls-files", "-z", "--others", "--ignored", "--exclude-standard"],
-    env,
-    (text) => {
-      const entries = (rest + text).split("\0");
-      rest = entries.pop()!;
-      entries.forEach(take);
-    },
-  );
-  if (rest) take(rest);
-  if (lost.length) {
-    throw new Error(
-      `Ce dossier contient un autre dépôt git (${lost.join(", ")}) : ses fichiers et son historique ne peuvent pas être gardés avec le fil. Déplace-le hors du dossier ou supprime-le, puis réessaie. Rien n'a été effacé.`,
-    );
-  }
+  return lost;
 }
 
 /** The paths the branch's own `.gitmodules` declares as submodules: none without one. */

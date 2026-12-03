@@ -4,7 +4,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { readdir, rm, stat } from "node:fs/promises";
 import path from "node:path";
-import { git, removeWorktree, saveCheckpoint, worktreeRepo } from "./git.ts";
+import { git, REMOVING_PREFIX, removeWorktree, saveCheckpoint, worktreeRepo } from "./git.ts";
 
 /**
  * A folder this recent is left alone: a thread may be making it right now, before it is
@@ -83,6 +83,13 @@ export async function sweepWorktrees(
     if (!names || [...names].some((name) => key(name) === key(entry.name))) continue;
     const folder = path.join(dir, entry.name);
     try {
+      // Leftover sibling folder from an interrupted deferred deletion (already archived or
+      // deleted): remove directly without waiting `minAge` or saving an orphan checkpoint.
+      if (entry.name.startsWith(REMOVING_PREFIX)) {
+        await rm(folder, { recursive: true, force: true, maxRetries: 3 });
+        removed.push(entry.name);
+        continue;
+      }
       if (now - (await stat(folder)).mtimeMs < minAge) continue;
       const repo = await worktreeRepo(folder);
       if (repo) {
