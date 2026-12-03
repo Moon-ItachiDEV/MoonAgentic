@@ -27,11 +27,11 @@ const reason = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /** Each kind of notice as the user reads it, with what sets it off. */
 export const KIND_TEXT: Record<NoticeKind, { title: string; text: string }> = {
-  waiting: { title: "Attend ta réponse", text: "Une question ou une autorisation d'un agent" },
-  prReady: { title: "PR prête à fusionner", text: "Vérifications vertes, seule la fusion manque" },
-  failed: { title: "Fil en échec", text: "Un tour s'est arrêté sur une erreur" },
-  finished: { title: "Fil terminé", text: "Un agent a fini son tour" },
-  bots: { title: "Bots", text: "Ceux qui notifient, comme le dit leur profil" },
+  waiting: { title: "Attend ta réponse", text: "Un agent a une question ou attend ton feu vert" },
+  prReady: { title: "PR prête à fusionner", text: "Tout est vert, il ne manque que ton clic" },
+  failed: { title: "Fil en échec", text: "Un agent est tombé sur un os" },
+  finished: { title: "Fil terminé", text: "Un agent a fini ce que tu lui as demandé" },
+  bots: { title: "Bots", text: "Quand un bot a quelque chose à te dire" },
   update: { title: "Mise à jour", text: "Une nouvelle version de MoonAgentic est prête" },
 };
 
@@ -101,13 +101,13 @@ export function NotificationSettings() {
     : undefined;
   return (
     <div className="nfp">
-      <PrefPage text="Ce qui te prévient, et où.">
+      <PrefPage text="Ce qui mérite de te déranger, et où.">
         <PrefSection title="Cet appareil">
           <NotificationsRow />
         </PrefSection>
         <PrefSection
           title="Types de notifications"
-          text="Où chacune arrive."
+          text="Choisis où chacune vient te trouver."
           action={
             <ChoiceRow
               title="Tout mettre sur"
@@ -137,7 +137,7 @@ export function NotificationSettings() {
                 value={channels[kind]}
                 shown={CHANNEL_LABEL[channels[kind]]}
                 choices={CHANNELS.map((c) => ({ value: c, label: CHANNEL_LABEL[c] }))}
-                pill={{ muted: channels[kind] === "app" }}
+                pill={{}}
                 onPick={(c) => setChannel(kind, c as NoticeChannel)}
               />
             </PrefRow>
@@ -146,7 +146,7 @@ export function NotificationSettings() {
         <PrefSection title="Heures calmes">
           <PrefRow
             title="Rien sur le téléphone la nuit"
-            text="Gardées jusqu'au matin, envoyées si elles comptent encore"
+            text="On les garde jusqu'au matin, et on t'envoie seulement celles qui comptent encore"
           >
             <Toggle
               label="Rien sur le téléphone la nuit"
@@ -173,7 +173,7 @@ export function NotificationSettings() {
         <PrefSection title="Résumé du jour">
           <PrefRow
             title="Résumé sur le téléphone"
-            text="Fils qui t'attendent, PR prêtes, échecs et non-lus"
+            text="Ce qui t'attend, les PR prêtes et ce qui a raté, en un seul message"
           >
             <Toggle
               label="Résumé du jour sur le téléphone"
