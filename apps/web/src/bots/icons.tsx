@@ -185,11 +185,11 @@ export function SentIcon() {
 }
 
 /** The bots in the side bar: a round face with its two eyes. */
-export function BotsNavIcon() {
+export function BotsNavIcon({ s = 22 }: { s?: number }) {
   return (
     <svg
-      width="22"
-      height="22"
+      width={s}
+      height={s}
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"

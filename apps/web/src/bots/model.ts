@@ -50,6 +50,26 @@ export function botList(bots: readonly Bot[], threads: readonly Thread[], query 
   };
 }
 
+/** What a line of the list says under the bot's name. */
+export function rowLine(row: BotRow): { text: string; quiet?: boolean } {
+  const { bot, thread } = row;
+  if (bot.setup?.state === "making") return { text: "Se prépare sur le PC…", quiet: true };
+  if (bot.setup?.state === "failed") return { text: "Pas prêt", quiet: true };
+  if (thread?.status === "running") return { text: "Au travail…", quiet: true };
+  if (thread?.status === "waiting") return { text: "T'attend", quiet: true };
+  return { text: thread?.summary ?? "" };
+}
+
+/**
+ * The few bots the phone's « Bots » tab shows above it: the pinned ones in the list's order,
+ * then the others by their last activity, sections mixed in. Hidden bots stay out.
+ */
+export function tabBots(bots: readonly Bot[], threads: readonly Thread[], shown = 4): BotRow[] {
+  const list = botList(bots, threads);
+  const others = [...list.free, ...list.sections.flatMap((s) => s.rows)].sort(latestFirst);
+  return [...list.pins, ...others].slice(0, shown);
+}
+
 /**
  * How many visible bots have unread messages: hidden bots stay out of the list and out of this
  * count, and a bot whose conversation is read, archived or missing counts for nothing.

@@ -476,4 +476,32 @@ describe("Bots", () => {
     expect(errors).toEqual([]);
     await page.context().close();
   });
+
+  it("on a phone, the « Bots » tab lists the bots above it and opens one, or all of them", async () => {
+    const page = await open({ width: 390, height: 844 }, true);
+    const errors: Error[] = [];
+    page.on("pageerror", (err) => errors.push(err));
+    await page.goto(routeUrl("/"));
+    const tabs = page.getByRole("navigation", { name: "Sections" });
+    // Four tabs, Bots between Projets and Artefacts.
+    expect(await tabs.getByRole("button").allInnerTexts()).toEqual([
+      "Nouveau",
+      "Projets",
+      "Bots",
+      "Artefacts",
+    ]);
+    await tabs.getByRole("button", { name: "Bots" }).tap();
+    const list = page.getByRole("menu", { name: "Bots" });
+    await list.getByRole("menuitem", { name: /^Hermes/ }).tap();
+    await page.waitForURL(/\/b\/hermes$/);
+    await shown(page).locator(".bzwho", { hasText: "Hermes" }).waitFor();
+
+    await page.goto(routeUrl("/"));
+    await tabs.getByRole("button", { name: "Bots" }).tap();
+    await list.getByRole("menuitem", { name: "Tous les bots" }).tap();
+    await page.waitForURL(/\/bots$/);
+    await shown(page).locator(".bzpin", { hasText: "Hermes" }).waitFor();
+    expect(errors).toEqual([]);
+    await page.context().close();
+  });
 });
