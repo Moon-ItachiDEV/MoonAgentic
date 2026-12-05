@@ -1,22 +1,34 @@
 import type { Artifact, Project } from "@moonagentic/protocol";
-import { useEffect, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
 import { artifactKey, artifactName, KIND_LABEL } from "../artifacts.ts";
+import { BotsNavIcon } from "../bots/icons.tsx";
+import { unreadBotsLabel } from "../bots/model.ts";
 import { connection, newId } from "../connection.ts";
+import { onDemand } from "../on-demand.tsx";
 import { tabProjects } from "../project-pick.ts";
 import { waitingCount } from "../project-threads.ts";
 import { seenAgo } from "../remote.ts";
 import type { State } from "../state.ts";
 import { I } from "../v2/I.tsx";
 import { useKeyboardOpen } from "../v2/keyboard.ts";
+import { ErrorBoundary } from "./ErrorBoundary.tsx";
 import { ProjectIcon } from "./ProjectIcon.tsx";
 
-export type TabPop = "projects" | "artifacts" | null;
-const POS = { projects: 1, artifacts: 2 } as const;
+export type TabPop = "projects" | "bots" | "artifacts" | null;
+const POS = { projects: 1, bots: 2, artifacts: 3 } as const;
+const LABEL = { projects: "Projets", bots: "Bots", artifacts: "Artefacts" } as const;
 const SHOWN = 4;
+
+// The bots' list comes with their mascots and styles: fetched once the tabs are in sight, and
+// retried on the next tap if the chunk could not be fetched once.
+const loadBotsList = () => import("../bots/BotsTabList.tsx").then((m) => m.default);
+const BotsTabList = onDemand(loadBotsList);
 
 /** The phone's tabs on the home page: « Nouveau », then three lists that open above their tab. */
 export function TabBar(props: {
   state: Pick<State, "threads" | "requests" | "projects">;
+  /** Visible bots with unread messages: a dot on « Bots ». */
+  unreadBots: number;
   pop: TabPop;
   onPop: (pop: TabPop) => void;
 }) {
@@ -24,18 +36,28 @@ export function TabBar(props: {
   // With the phone's keyboard up the tabs step aside (v2/keyboard.ts): they take no touch.
   const keyboard = useKeyboardOpen();
   const waiting = props.state.requests.length > 0;
-  const tab = (id: Exclude<TabPop, null>, icon: "stack" | "copies", label: string) => (
+  const { unreadBots } = props;
+  useEffect(() => {
+    void loadBotsList().catch(() => undefined);
+  }, []);
+  const tab = (id: Exclude<TabPop, null>, icon: React.ReactNode) => (
     <button
       className={pop === id ? "on pop" : undefined}
       aria-expanded={pop === id}
       aria-haspopup="menu"
-      onClick={() => props.onPop(pop === id ? null : id)}
+      onClick={() => {
+        if (id === "bots" && pop !== "bots") BotsTabList.retry();
+        props.onPop(pop === id ? null : id);
+      }}
     >
       <span className="bd">
-        <I n={icon} s={24} />
+        {icon}
         {id === "projects" && waiting && <i role="img" aria-label="Un agent attend ta réponse" />}
+        {id === "bots" && unreadBots > 0 && (
+          <i role="img" aria-label={unreadBotsLabel(unreadBots)} />
+        )}
       </span>
-      {label}
+      {LABEL[id]}
     </button>
   );
   return (
@@ -50,8 +72,9 @@ export function TabBar(props: {
         </span>
         Nouveau
       </button>
-      {tab("projects", "stack", "Projets")}
-      {tab("artifacts", "copies", "Artefacts")}
+      {tab("projects", <I n="stack" s={24} />)}
+      {tab("bots", <BotsNavIcon s={24} />)}
+      {tab("artifacts", <I n="copies" s={24} />)}
     </nav>
   );
 }
@@ -59,9 +82,14 @@ export function TabBar(props: {
 /** What a tab lists, above it. */
 export function TabPopover(props: {
   state: Pick<State, "threads" | "requests" | "projects" | "status">;
+  /** The bots and every thread, theirs included: the lists' threads leave the bots' out. */
+  bots: State["bots"];
+  allThreads: State["threads"];
   pop: Exclude<TabPop, null>;
   onPickProject: (id: string) => void;
   onNewProject: () => void;
+  onOpenBot: (id: string) => void;
+  onOpenBots: () => void;
   onOpenArtifacts: () => void;
 }) {
   const { state, pop } = props;
@@ -69,9 +97,10 @@ export function TabPopover(props: {
   const live = state.threads.filter((t) => !t.archived);
   return (
     <div
+      key={pop}
       className="tpop"
       role="menu"
-      aria-label={pop === "projects" ? "Projets" : "Artefacts"}
+      aria-label={LABEL[pop]}
       style={{ "--tp": POS[pop] } as React.CSSProperties}
     >
       {pop === "projects" && (
@@ -97,6 +126,23 @@ export function TabPopover(props: {
           <button className="pi2 add" role="menuitem" onClick={props.onNewProject}>
             <I n="plus" s={19} />
             <span className="nm">Nouveau projet</span>
+          </button>
+        </>
+      )}
+      {pop === "bots" && (
+        <>
+          <ErrorBoundary fallback={() => null}>
+            <Suspense fallback={null}>
+              <BotsTabList
+                bots={props.bots}
+                threads={props.allThreads}
+                onOpenBot={props.onOpenBot}
+              />
+            </Suspense>
+          </ErrorBoundary>
+          <button className="pi2 add" role="menuitem" onClick={props.onOpenBots}>
+            <BotsNavIcon s={19} />
+            <span className="nm">Tous les bots</span>
           </button>
         </>
       )}

@@ -2442,3 +2442,22 @@ button.bzra:active,
   font: 700 14px var(--sans);
   color: var(--fg);
 }
+
+/* The phone's « Bots » tab: its list above it, a small mascot before each name. */
+.tpop .pi2.tbb {
+  min-height: 56px;
+}
+.tpop .pi2.tbb .bl {
+  width: 30px;
+  height: 30px;
+  margin: 0 -2px;
+  transition: transform 260ms var(--spring);
+}
+@media (hover: hover) {
+  .tpop .pi2.tbb:hover .bl {
+    transform: translateX(2px);
+  }
+}
+.tpop .pi2.tbb small.bzwk {
+  color: var(--faint);
+}

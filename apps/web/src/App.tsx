@@ -354,7 +354,7 @@ export function App() {
     () => viewOf(route) ?? (strayBotId ? { v: "chat" as const, botId: strayBotId } : undefined),
     [route, strayBotId],
   );
-  const menuInSight = screen.wide || drawer;
+  const menuInSight = screen.wide || drawer || tabPop === "bots";
   useEffect(() => {
     if (menuInSight && state.ready) void loadBots().catch(() => undefined);
   }, [menuInSight, state.ready]);
@@ -1547,6 +1547,8 @@ export function App() {
         {route.name === "home" && tabPop && !screen.wide && (
           <TabPopover
             state={listed}
+            bots={state.bots}
+            allThreads={state.threads}
             pop={tabPop}
             onPickProject={(id) => {
               pickProject(id);
@@ -1556,6 +1558,8 @@ export function App() {
               setTabPop(null);
               setCreatingProject(true);
             }}
+            onOpenBot={(botId) => go({ name: "bot", botId })}
+            onOpenBots={() => go({ name: "bots" })}
             onOpenArtifacts={() => go({ name: "artifacts" })}
           />
         )}
@@ -1669,7 +1673,7 @@ export function App() {
           </Suspense>
         )}
         {route.name === "home" && !screen.wide && (
-          <TabBar state={listed} pop={tabPop} onPop={setTabPop} />
+          <TabBar state={listed} unreadBots={unreadBots} pop={tabPop} onPop={setTabPop} />
         )}
         {split && routeProject && (
           <aside

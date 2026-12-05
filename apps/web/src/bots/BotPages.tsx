@@ -9,22 +9,12 @@ import { fromOf, shareBot } from "./BotMenu.tsx";
 import { askCompose, dropRoutine, setRoutineActive, useRoutines } from "./data.ts";
 import { botById, type BotsEnv, hermesAgent, threadOf } from "./env.ts";
 import { BackIcon, Bzi, GalleryIcon, HelpIcon, SearchIcon, SentIcon } from "./icons.tsx";
-import { type BotRow, botList, nextRun, routinesLine, rowTime } from "./model.ts";
+import { type BotRow, botList, nextRun, routinesLine, rowLine, rowTime } from "./model.ts";
 import { tintOf } from "./shapes.ts";
 import { failed, notify } from "./toast.ts";
 import type { BotView } from "./view.ts";
 
 const tint = (bot: Bot) => tintOf(bot.color) as CSSProperties;
-
-/** What a line of the list says under the bot's name. */
-function rowLine(row: BotRow): { text: string; quiet?: boolean } {
-  const { bot, thread } = row;
-  if (bot.setup?.state === "making") return { text: "Se prépare sur le PC…", quiet: true };
-  if (bot.setup?.state === "failed") return { text: "Pas prêt", quiet: true };
-  if (thread?.status === "running") return { text: "Au travail…", quiet: true };
-  if (thread?.status === "waiting") return { text: "T'attend", quiet: true };
-  return { text: thread?.summary ?? "" };
-}
 
 function Row({ row, onOpen }: { row: BotRow; onOpen: () => void }) {
   const { bot, thread } = row;

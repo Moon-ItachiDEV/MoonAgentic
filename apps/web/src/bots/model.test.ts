@@ -10,7 +10,9 @@ import {
   nextRun,
   openedFrom,
   routinesLine,
+  rowLine,
   rowTime,
+  tabBots,
   uniqueName,
   unreadBotsCount,
   unreadBotsLabel,
@@ -122,6 +124,49 @@ describe("the bots' list", () => {
     ).toBe(0);
     expect(unreadBotsLabel(1)).toBe("1 message non lu");
     expect(unreadBotsLabel(2)).toBe("2 messages non lus");
+  });
+
+  it("shows above the phone's « Bots » tab the pinned ones, then the latest active, hidden left out", () => {
+    // Pinned first (Hermes, Nova), then by activity whatever the section: Atlas 30, Écho 20, Zéphyr 10.
+    expect(tabBots(bots, threads).map((r) => r.bot.id)).toEqual([
+      "hermes",
+      "nova",
+      "atlas",
+      "echo",
+    ]);
+    expect(tabBots(bots, threads, 1).map((r) => r.bot.id)).toEqual(["hermes"]);
+    expect(tabBots(bots, threads, 6).map((r) => r.bot.id)).toEqual([
+      "hermes",
+      "nova",
+      "atlas",
+      "echo",
+      "zephyr",
+    ]);
+    expect(tabBots([], threads)).toEqual([]);
+  });
+
+  it("says under a bot's name what it is doing, or its last message", () => {
+    const row = (over: Partial<Thread>, botOver: Partial<Bot> = {}) => ({
+      bot: { ...zephyr, ...botOver },
+      thread: thread("t-zephyr", 10, over),
+    });
+    expect(rowLine(row({ summary: "Veille rangée" }))).toEqual({ text: "Veille rangée" });
+    expect(rowLine(row({ status: "running", summary: "Ancien" }))).toEqual({
+      text: "Au travail…",
+      quiet: true,
+    });
+    expect(rowLine(row({ status: "waiting", summary: "Ancien" }))).toEqual({
+      text: "T'attend",
+      quiet: true,
+    });
+    expect(rowLine(row({ status: "running" }, { setup: { state: "making" } }))).toEqual({
+      text: "Se prépare sur le PC…",
+      quiet: true,
+    });
+    expect(
+      rowLine(row({ status: "waiting" }, { setup: { state: "failed", error: "boom" } })),
+    ).toEqual({ text: "Pas prêt", quiet: true });
+    expect(rowLine({ bot: zephyr, thread: undefined })).toEqual({ text: "" });
   });
 });
 
