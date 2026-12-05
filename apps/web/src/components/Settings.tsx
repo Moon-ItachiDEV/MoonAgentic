@@ -334,8 +334,12 @@ function AgentsPage({ agents, settings }: { agents: AgentInfo[]; settings: Coord
                 {a.name}
                 <small className={said.error ? "erx" : undefined}>{said.text}</small>
               </span>
-              <span className="rt">
-                {a.available ? models.get(a.id) : undefined}
+              <span className="rt agm">
+                {a.available && models.get(a.id) && (
+                  <span className="agmv" title={models.get(a.id)}>
+                    {models.get(a.id)}
+                  </span>
+                )}
                 <I n="right" s={15} />
               </span>
             </button>
