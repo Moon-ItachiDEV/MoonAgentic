@@ -1,9 +1,8 @@
-// What the phone's « Bots » tab lists above it: a few bots, then « Tous les bots ». Fetched on
-// its own with the bots' styles, so the home page does not carry the mascots.
+// The bots shown above the phone's « Bots » tab. Fetched on its own with the bots' styles, so
+// the home page does not carry the mascots.
 import type { Bot, Thread } from "@moonagentic/protocol";
 import { useMemo } from "react";
 import { BotMascot } from "./BotMascot.tsx";
-import { BotsNavIcon } from "./icons.tsx";
 import { rowLine, tabBots } from "./model.ts";
 import "./bots.css";
 
@@ -11,13 +10,12 @@ export default function BotsTabList(props: {
   bots: readonly Bot[];
   threads: readonly Thread[];
   onOpenBot: (id: string) => void;
-  onOpenBots: () => void;
 }) {
   const rows = useMemo(() => tabBots(props.bots, props.threads), [props.bots, props.threads]);
   return (
     <>
       {rows.map((row) => {
-        const line = rowLine(row).text;
+        const line = rowLine(row);
         return (
           <button
             key={row.bot.id}
@@ -28,7 +26,7 @@ export default function BotsTabList(props: {
             <BotMascot bot={row.bot} />
             <span className="nm">
               {row.bot.name}
-              {line && <small>{line}</small>}
+              {line.text && <small className={line.quiet ? "bzwk" : undefined}>{line.text}</small>}
             </span>
             {row.thread?.unread && !row.thread.archived && (
               <span className="cur" role="img" aria-label="Non lu" />
@@ -36,10 +34,6 @@ export default function BotsTabList(props: {
           </button>
         );
       })}
-      <button className="pi2 add" role="menuitem" onClick={props.onOpenBots}>
-        <BotsNavIcon s={19} />
-        <span className="nm">Tous les bots</span>
-      </button>
     </>
   );
 }

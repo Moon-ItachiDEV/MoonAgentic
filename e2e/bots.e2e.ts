@@ -497,7 +497,27 @@ describe("Bots", () => {
     await shown(page).locator(".bzwho", { hasText: "Hermes" }).waitFor();
 
     await page.goto(routeUrl("/"));
+    await tabs.getByRole("button", { name: "Projets" }).tap();
+    await page.getByRole("menu", { name: "Projets" }).waitFor();
     await tabs.getByRole("button", { name: "Bots" }).tap();
+    await list.getByRole("menuitem", { name: "Tous les bots" }).tap();
+    await page.waitForURL(/\/bots$/);
+    await shown(page).locator(".bzpin", { hasText: "Hermes" }).waitFor();
+    expect(errors).toEqual([]);
+    await page.context().close();
+  });
+
+  it("on a phone, keeps « Tous les bots » working even when the bots list chunk cannot be fetched", async () => {
+    const page = await open({ width: 390, height: 844 }, true);
+    const errors: Error[] = [];
+    page.on("pageerror", (err) => errors.push(err));
+    await page.route(/\/assets\/BotsTabList-[^/]+\.js/, (route) =>
+      route.fulfill({ status: 404, headers: { "cache-control": "no-store" }, body: "" }),
+    );
+    await page.goto(routeUrl("/"));
+    const tabs = page.getByRole("navigation", { name: "Sections" });
+    await tabs.getByRole("button", { name: "Bots" }).tap();
+    const list = page.getByRole("menu", { name: "Bots" });
     await list.getByRole("menuitem", { name: "Tous les bots" }).tap();
     await page.waitForURL(/\/bots$/);
     await shown(page).locator(".bzpin", { hasText: "Hermes" }).waitFor();

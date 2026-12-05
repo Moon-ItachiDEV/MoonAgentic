@@ -800,9 +800,11 @@
   align-items: center;
   justify-content: center;
   gap: 4px;
+  min-width: 0;
   height: 58px;
   font-size: 14px;
   font-weight: 500;
+  white-space: nowrap;
   color: var(--muted);
   transition: transform 160ms var(--out);
 }

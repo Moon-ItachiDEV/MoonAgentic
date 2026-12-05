@@ -1,15 +1,17 @@
 import type { Artifact, Project } from "@moonagentic/protocol";
-import { lazy, Suspense, useEffect, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
 import { artifactKey, artifactName, KIND_LABEL } from "../artifacts.ts";
 import { BotsNavIcon } from "../bots/icons.tsx";
 import { unreadBotsLabel } from "../bots/model.ts";
 import { connection, newId } from "../connection.ts";
+import { onDemand } from "../on-demand.tsx";
 import { tabProjects } from "../project-pick.ts";
 import { waitingCount } from "../project-threads.ts";
 import { seenAgo } from "../remote.ts";
 import type { State } from "../state.ts";
 import { I } from "../v2/I.tsx";
 import { useKeyboardOpen } from "../v2/keyboard.ts";
+import { ErrorBoundary } from "./ErrorBoundary.tsx";
 import { ProjectIcon } from "./ProjectIcon.tsx";
 
 export type TabPop = "projects" | "bots" | "artifacts" | null;
@@ -17,9 +19,10 @@ const POS = { projects: 1, bots: 2, artifacts: 3 } as const;
 const LABEL = { projects: "Projets", bots: "Bots", artifacts: "Artefacts" } as const;
 const SHOWN = 4;
 
-// The bots' list comes with their mascots and styles: fetched once the tabs are in sight.
-const loadBotsList = () => import("../bots/BotsTabList.tsx");
-const BotsTabList = lazy(loadBotsList);
+// The bots' list comes with their mascots and styles: fetched once the tabs are in sight, and
+// retried on the next tap if the chunk could not be fetched once.
+const loadBotsList = () => import("../bots/BotsTabList.tsx").then((m) => m.default);
+const BotsTabList = onDemand(loadBotsList);
 
 /** The phone's tabs on the home page: « Nouveau », then three lists that open above their tab. */
 export function TabBar(props: {
@@ -42,7 +45,10 @@ export function TabBar(props: {
       className={pop === id ? "on pop" : undefined}
       aria-expanded={pop === id}
       aria-haspopup="menu"
-      onClick={() => props.onPop(pop === id ? null : id)}
+      onClick={() => {
+        if (id === "bots" && pop !== "bots") BotsTabList.retry();
+        props.onPop(pop === id ? null : id);
+      }}
     >
       <span className="bd">
         {icon}
@@ -91,6 +97,7 @@ export function TabPopover(props: {
   const live = state.threads.filter((t) => !t.archived);
   return (
     <div
+      key={pop}
       className="tpop"
       role="menu"
       aria-label={LABEL[pop]}
@@ -123,14 +130,21 @@ export function TabPopover(props: {
         </>
       )}
       {pop === "bots" && (
-        <Suspense fallback={null}>
-          <BotsTabList
-            bots={props.bots}
-            threads={props.allThreads}
-            onOpenBot={props.onOpenBot}
-            onOpenBots={props.onOpenBots}
-          />
-        </Suspense>
+        <>
+          <ErrorBoundary fallback={() => null}>
+            <Suspense fallback={null}>
+              <BotsTabList
+                bots={props.bots}
+                threads={props.allThreads}
+                onOpenBot={props.onOpenBot}
+              />
+            </Suspense>
+          </ErrorBoundary>
+          <button className="pi2 add" role="menuitem" onClick={props.onOpenBots}>
+            <BotsNavIcon s={19} />
+            <span className="nm">Tous les bots</span>
+          </button>
+        </>
       )}
       {pop === "artifacts" && (
         <RecentArtifacts online={state.status === "open"} onOpenArtifacts={props.onOpenArtifacts} />

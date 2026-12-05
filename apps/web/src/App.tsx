@@ -354,7 +354,7 @@ export function App() {
     () => viewOf(route) ?? (strayBotId ? { v: "chat" as const, botId: strayBotId } : undefined),
     [route, strayBotId],
   );
-  const menuInSight = screen.wide || drawer;
+  const menuInSight = screen.wide || drawer || tabPop === "bots";
   useEffect(() => {
     if (menuInSight && state.ready) void loadBots().catch(() => undefined);
   }, [menuInSight, state.ready]);

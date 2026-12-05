@@ -2451,4 +2451,13 @@ button.bzra:active,
   width: 30px;
   height: 30px;
   margin: 0 -2px;
+  transition: transform 260ms var(--spring);
+}
+@media (hover: hover) {
+  .tpop .pi2.tbb:hover .bl {
+    transform: translateX(2px);
+  }
+}
+.tpop .pi2.tbb small.bzwk {
+  color: var(--faint);
 }

@@ -134,6 +134,7 @@ describe("the bots' list", () => {
       "atlas",
       "echo",
     ]);
+    expect(tabBots(bots, threads, 1).map((r) => r.bot.id)).toEqual(["hermes"]);
     expect(tabBots(bots, threads, 6).map((r) => r.bot.id)).toEqual([
       "hermes",
       "nova",
@@ -145,9 +146,26 @@ describe("the bots' list", () => {
   });
 
   it("says under a bot's name what it is doing, or its last message", () => {
-    const row = (over: Partial<Thread>) => ({ bot: zephyr, thread: thread("t-zephyr", 10, over) });
+    const row = (over: Partial<Thread>, botOver: Partial<Bot> = {}) => ({
+      bot: { ...zephyr, ...botOver },
+      thread: thread("t-zephyr", 10, over),
+    });
     expect(rowLine(row({ summary: "Veille rangée" }))).toEqual({ text: "Veille rangée" });
-    expect(rowLine(row({ status: "running" }))).toEqual({ text: "Au travail…", quiet: true });
+    expect(rowLine(row({ status: "running", summary: "Ancien" }))).toEqual({
+      text: "Au travail…",
+      quiet: true,
+    });
+    expect(rowLine(row({ status: "waiting", summary: "Ancien" }))).toEqual({
+      text: "T'attend",
+      quiet: true,
+    });
+    expect(rowLine(row({ status: "running" }, { setup: { state: "making" } }))).toEqual({
+      text: "Se prépare sur le PC…",
+      quiet: true,
+    });
+    expect(
+      rowLine(row({ status: "waiting" }, { setup: { state: "failed", error: "boom" } })),
+    ).toEqual({ text: "Pas prêt", quiet: true });
     expect(rowLine({ bot: zephyr, thread: undefined })).toEqual({ text: "" });
   });
 });
