@@ -3,7 +3,7 @@
 // addresses that serve the files of one thread's folder alone. A page's scripts run in a
 // sandbox of its own, with nothing of the app's and no way to reach the network.
 import { randomBytes } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import path from "node:path";
 import type { Artifact, ArtifactKind, Thread, Workspace } from "@moonagentic/protocol";
@@ -13,6 +13,26 @@ import { changedPaths } from "./git.ts";
 import { listedWorktreeFile } from "./workspace.ts";
 
 export const ARTIFACTS_PATH = "/api/artifacts";
+/**
+ * One spelling of a file's real path, which the list compares with. On Windows the real path
+ * `fs/promises` gives (kept with a published artifact) writes out a short folder name such as
+ * `RUNNER~1` that `resolveInside`'s keeps: the same file would not be the same path. The
+ * system's own answer gives both the same spelling.
+ */
+export function listedPath(file: string): string {
+  let real = file;
+  try {
+    real = realpathSync.native(file);
+  } catch {
+    try {
+      real = realpathSync(file);
+    } catch {
+      real = path.resolve(file);
+    }
+  }
+  return process.platform === "win32" ? real.toLowerCase() : real;
+}
+
 /** How long an address given to show an artifact works. */
 export const ARTIFACT_LINK_TTL_MS = 10 * 60_000;
 /** Addresses kept at once: the oldest stops working when more are asked for. */
@@ -85,6 +105,11 @@ export async function findArtifacts(
   published: Artifact[] = [],
   /** The real paths of the files those were published from, not listed a second time. */
   publishedFrom: ReadonlySet<string> = new Set(),
+  /**
+   * The real paths of the files the user deleted from the list, with when: one written again
+   * since is listed anew.
+   */
+  hidden: Readonly<Record<string, number>> = {},
 ): Promise<{ artifacts: Artifact[]; capped: boolean }> {
   const looked = threads
     .filter((t) => !t.archived && t.kind !== "coordinator" && t.workspace?.base)
@@ -99,11 +124,15 @@ export async function findArtifacts(
       const kind = artifactKind(file);
       // A link leading out of the folder is not an artifact of this thread.
       const real = kind && resolveInside(ws.path, file);
-      if (!kind || !real || publishedFrom.has(real)) continue;
+      if (!kind || !real) continue;
+      const key = listedPath(real);
+      if (publishedFrom.has(key)) continue;
       try {
         const found = await stat(real);
         if (!found.isFile()) continue;
         const { size, mtimeMs } = found;
+        const gone = hidden[key];
+        if (gone !== undefined && mtimeMs <= gone) continue;
         shown.push({
           threadId: thread.id,
           threadTitle: thread.title,
@@ -175,8 +204,23 @@ export class ArtifactLinks {
     this.shown = shown;
   }
 
-  /** A new address for the files of this thread's folder, given to that device. */
+  /**
+   * An address for the files of this thread's folder, given to that device. One given before
+   * with more than half its time left is given again: thumbnails ask anew when scrolling back.
+   */
   issue(threadId: string, deviceId?: string): { ticket: string; expiresAt: number } {
+    const now = this.now();
+    for (const [ticket, link] of this.links) {
+      if (
+        !link.file &&
+        !link.published &&
+        link.threadId === threadId &&
+        link.deviceId === deviceId &&
+        link.expiresAt - now > ARTIFACT_LINK_TTL_MS / 2
+      ) {
+        return { ticket, expiresAt: link.expiresAt };
+      }
+    }
     return this.add({ threadId, ...(deviceId ? { deviceId } : {}) });
   }
 
@@ -204,12 +248,29 @@ export class ArtifactLinks {
     return this.add({ threadId, file, ...(deviceId ? { deviceId } : {}) });
   }
 
-  /** An address for one version of an artifact this thread published, given to that device. */
+  /**
+   * An address for one version of an artifact this thread published, given to that device.
+   * One given before for the same version, with more than half its time left, is given again.
+   */
   issuePublished(
     threadId: string,
     published: PublishedEntry,
     deviceId?: string,
   ): { ticket: string; expiresAt: number } {
+    const now = this.now();
+    for (const [ticket, link] of this.links) {
+      if (
+        link.published &&
+        link.threadId === threadId &&
+        link.deviceId === deviceId &&
+        link.published.entry === published.entry &&
+        link.published.name === published.name &&
+        link.published.assets === published.assets &&
+        link.expiresAt - now > ARTIFACT_LINK_TTL_MS / 2
+      ) {
+        return { ticket, expiresAt: link.expiresAt };
+      }
+    }
     return this.add({ threadId, published, ...(deviceId ? { deviceId } : {}) });
   }
 

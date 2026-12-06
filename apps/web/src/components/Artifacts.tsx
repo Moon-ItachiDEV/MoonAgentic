@@ -6,26 +6,35 @@ import type {
   Project,
   Thread,
 } from "@moonagentic/protocol";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { type CSSProperties, useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   type ArtifactFilter,
   artifactKey,
   artifactLine,
   artifactName,
+  byProject,
   counts,
+  deleteItems,
+  deleteQuestion,
   FILTERS,
   filtered,
   KIND_LABEL,
+  pickedLabel,
   workingKey,
 } from "../artifacts.ts";
 import { connection, newId } from "../connection.ts";
+import { isDiscussionsProject } from "../default-models.ts";
 import { shortAgo } from "../project-threads.ts";
 import { seenAgo } from "../remote.ts";
 import { Dropdown } from "../v2/Dropdown.tsx";
 import { I } from "../v2/I.tsx";
 import { Sheet } from "../v2/Sheet.tsx";
+import "../v2/artefacts.css";
+import { scrRoot } from "../v2/scr.ts";
 import { useExit } from "../v2/use-exit.ts";
-import { ImageThumb, useArtifactUrl, useSeen } from "./ArtifactThumb.tsx";
+import { ArtifactPreview, useArtifactUrl, useSeen } from "./ArtifactThumb.tsx";
+import { type Confirmation, ConfirmDialog } from "./ConfirmDialog.tsx";
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -102,12 +111,15 @@ function Preview({
   artifact,
   online,
   onOpenThread,
+  onDelete,
   version: first,
 }: {
   artifact: Artifact;
   online: boolean;
   /** Not given in the thread itself, which is already open. */
   onOpenThread?: ((id: string) => void) | undefined;
+  /** Given in « Artefacts » only. */
+  onDelete?: ((artifact: Artifact) => void) | undefined;
   /** The version shown first; the latest when none. */
   version?: number | undefined;
 }) {
@@ -168,6 +180,17 @@ function Preview({
             Nouvel onglet
           </a>
         )}
+        {onDelete && (
+          <button
+            className="b2 soft dng press"
+            aria-label={`Supprimer ${name}`}
+            disabled={!online}
+            onClick={() => onDelete(artifact)}
+          >
+            <I n="trash" s={16} />
+            Supprimer
+          </button>
+        )}
         {onOpenThread && (
           <button className="b2 ink press" onClick={() => onOpenThread(artifact.threadId)}>
             Ouvrir le fil
@@ -178,16 +201,157 @@ function Preview({
   );
 }
 
+/** Held this long without moving, a finger opens a card's menu. */
+const HOLD_MS = 480;
+
+/**
+ * A card's menu, opened by a right click, a long press or its « ⋯ »: select it, or delete it.
+ * `bind(artifact)` gives the card what it needs; `menu` is drawn once, anywhere.
+ */
+function useCardMenu(actions: {
+  /** In selection already, a long press picks the card instead. */
+  selecting: boolean;
+  online: boolean;
+  onPick: (artifact: Artifact) => void;
+  onSelect: (artifact: Artifact) => void;
+  onDelete: (artifact: Artifact) => void;
+}) {
+  const [at, setAt] = useState<{ artifact: Artifact; x: number; y: number } | null>(null);
+  const ref = useRef<HTMLDivElement>(null);
+  const hold = useRef<{ timer: ReturnType<typeof setTimeout>; x: number; y: number } | null>(null);
+  /** A long press did its part: the click that ends it must not open the card. */
+  const held = useRef(false);
+  const open = !!at;
+
+  const drop = useCallback(() => {
+    if (hold.current) clearTimeout(hold.current.timer);
+    hold.current = null;
+  }, []);
+
+  useEffect(() => drop, [drop]);
+
+  useEffect(() => {
+    if (!open) return;
+    const away = (event: PointerEvent) => {
+      if (!ref.current?.contains(event.target as Element)) setAt(null);
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      setAt(null);
+    };
+    const moved = () => setAt(null);
+    // After this press ends: the press that opened the menu must not close it.
+    const timer = setTimeout(() => document.addEventListener("pointerdown", away));
+    document.addEventListener("keydown", escape);
+    window.addEventListener("resize", moved);
+    window.addEventListener("scroll", moved, true);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener("pointerdown", away);
+      document.removeEventListener("keydown", escape);
+      window.removeEventListener("resize", moved);
+      window.removeEventListener("scroll", moved, true);
+    };
+  }, [open]);
+
+  const show = (artifact: Artifact, x: number, y: number) =>
+    actions.selecting ? actions.onPick(artifact) : setAt({ artifact, x, y });
+  const bind = (artifact: Artifact) => ({
+    onContextMenu: (event: React.MouseEvent) => {
+      event.preventDefault();
+      show(artifact, event.clientX, event.clientY);
+    },
+    onPointerDown: (event: React.PointerEvent) => {
+      held.current = false;
+      if (event.pointerType === "mouse") return;
+      const { clientX: x, clientY: y } = event;
+      drop();
+      hold.current = {
+        x,
+        y,
+        timer: setTimeout(() => {
+          held.current = true;
+          show(artifact, x, y);
+          navigator.vibrate?.(8);
+        }, HOLD_MS),
+      };
+    },
+    onPointerMove: (event: React.PointerEvent) => {
+      const start = hold.current;
+      if (start && Math.hypot(event.clientX - start.x, event.clientY - start.y) > 8) drop();
+    },
+    onPointerUp: drop,
+    onPointerCancel: drop,
+    onClickCapture: (event: React.MouseEvent) => {
+      if (!held.current) return;
+      held.current = false;
+      event.preventDefault();
+      event.stopPropagation();
+    },
+  });
+  /** The « ⋯ » of a card: the menu opens under it. */
+  const more = (artifact: Artifact, button: HTMLElement) => {
+    const box = button.getBoundingClientRect();
+    setAt({ artifact, x: box.right - 236, y: box.bottom + 6 });
+  };
+  const act = (run: (artifact: Artifact) => void) => () => {
+    if (!at || !actions.online) return;
+    setAt(null);
+    run(at.artifact);
+  };
+
+  const menu =
+    at &&
+    createPortal(
+      <div
+        ref={ref}
+        className="pmenu still rowm"
+        role="menu"
+        aria-label={`Actions de ${artifactName(at.artifact)}`}
+        style={{ "--x": `${at.x}px`, "--y": `${at.y}px` } as CSSProperties}
+      >
+        <button
+          className="pi2"
+          role="menuitem"
+          disabled={!actions.online}
+          onClick={act(actions.onSelect)}
+        >
+          <I n="okc" s={20} />
+          <span className="nm">Sélectionner</span>
+        </button>
+        <div className="psep" />
+        <button
+          className="pi2 dng"
+          role="menuitem"
+          disabled={!actions.online}
+          onClick={act(actions.onDelete)}
+        >
+          <I n="trash" s={20} />
+          <span className="nm">Supprimer…</span>
+        </button>
+      </div>,
+      scrRoot(),
+    );
+
+  return { bind, more, menu, openFor: at ? artifactKey(at.artifact) : null };
+}
+
 /**
  * « Artefacts »: the pages, images and PDFs the agents made in their threads' own branches,
- * found again each time a turn ends, to look at as they are.
+ * found again each time a turn ends, to look at as they are: one project's on its own page,
+ * every project's on the general one, a section each. One can be deleted from its menu, or
+ * several at once once selected.
  */
 export function Artifacts({
+  projectId,
   threads,
   projects,
   online,
   onOpenThread,
 }: {
+  /** Only this project's; every project's, by section, when none. */
+  projectId?: string | undefined;
   threads: Thread[];
   projects: Project[];
   /** Asked only once the connection is open: an ask before then fails at once. */
@@ -200,26 +364,31 @@ export function Artifacts({
   const [filter, setFilter] = useState<ArtifactFilter>("all");
   const [open, setOpen] = useState<Artifact | null>(null);
   const [now, setNow] = useState(() => Date.now());
+  /** Set while cards are being selected: the keys of those picked. */
+  const [picked, setPicked] = useState<ReadonlySet<string> | null>(null);
+  const [confirm, setConfirm] = useState<Confirmation | null>(null);
   const asked = useRef(0);
   const load = useCallback(() => {
     const seq = ++asked.current;
     setError(null);
     setLoading(true);
-    connection.ask({ type: "artifacts.list", requestId: newId() }).then(
-      (reply) => {
-        if (seq !== asked.current) return;
-        setList({ artifacts: reply.artifacts, capped: reply.capped });
-        setError(null);
-        setLoading(false);
-        setNow(Date.now());
-      },
-      (e: unknown) => {
-        if (seq !== asked.current) return;
-        setError(message(e));
-        setLoading(false);
-      },
-    );
-  }, []);
+    connection
+      .ask({ type: "artifacts.list", requestId: newId(), ...(projectId ? { projectId } : {}) })
+      .then(
+        (reply) => {
+          if (seq !== asked.current) return;
+          setList({ artifacts: reply.artifacts, capped: reply.capped });
+          setError(null);
+          setLoading(false);
+          setNow(Date.now());
+        },
+        (e: unknown) => {
+          if (seq !== asked.current) return;
+          setError(message(e));
+          setLoading(false);
+        },
+      );
+  }, [projectId]);
   // Asked again whenever a turn starts or ends: what the agent wrote is then on disk.
   const working = workingKey(threads);
   useEffect(() => {
@@ -237,27 +406,157 @@ export function Artifacts({
   // A kind none is left of since the last look: back to all of them.
   const active: ArtifactFilter = filter !== "all" && n[filter] === 0 ? "all" : filter;
   const shown = filtered(all, active);
+  const selecting = picked !== null;
+  // Only what is still listed, and shown: a filter changed hides nothing that would then go.
+  const chosen = shown.filter((a) => picked?.has(artifactKey(a)));
+  const everything = selecting && shown.length > 0 && chosen.length === shown.length;
+
+  useEffect(() => {
+    if (all.length === 0) setPicked(null);
+  }, [all.length]);
+
+  const pick = (a: Artifact) =>
+    setPicked((p) => {
+      const next = new Set(p);
+      if (!next.delete(artifactKey(a))) next.add(artifactKey(a));
+      return next;
+    });
+  const askDelete = (gone: Artifact[]) => {
+    if (!gone.length) return;
+    setConfirm({
+      ...deleteQuestion(gone),
+      action: "Supprimer",
+      // The box stays open, and says why, until the server has really deleted them.
+      run: async () => {
+        const reply = await connection.ask({
+          type: "artifacts.delete",
+          requestId: newId(),
+          items: deleteItems(gone),
+          ...(projectId ? { projectId } : {}),
+        });
+        // A list asked for before is older than this one.
+        asked.current += 1;
+        setList({ artifacts: reply.artifacts, capped: reply.capped });
+        setLoading(false);
+        setNow(Date.now());
+        setPicked(null);
+        const keys = new Set(gone.map(artifactKey));
+        setOpen((o) => (o && keys.has(artifactKey(o)) ? null : o));
+      },
+    });
+  };
+  const cards = useCardMenu({
+    selecting,
+    online,
+    onPick: pick,
+    onSelect: (a) => setPicked(new Set([artifactKey(a)])),
+    onDelete: (a) => askDelete([a]),
+  });
+  // Escape leaves the selection, as « Annuler » does.
+  useEffect(() => {
+    if (!selecting || confirm) return;
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      event.preventDefault();
+      setPicked(null);
+    };
+    document.addEventListener("keydown", escape);
+    return () => document.removeEventListener("keydown", escape);
+  }, [selecting, confirm]);
+
+  const grid = (items: Artifact[]) => (
+    <div className={`agrid${selecting ? " sel" : ""}`}>
+      {items.map((a) => {
+        const key = artifactKey(a);
+        const on = !!picked?.has(key);
+        const name = artifactName(a);
+        return (
+          <div key={key} className="acw">
+            <button
+              className="acard press"
+              title={artifactLine(a, projects, now)}
+              aria-pressed={selecting ? on : undefined}
+              onClick={() => (selecting ? pick(a) : setOpen(a))}
+              {...cards.bind(a)}
+            >
+              <ArtifactPreview artifact={a} online={online} />
+              <span className="af">
+                <b>{name}</b>
+                <small>{shortAgo(a.mtime, now)}</small>
+              </span>
+              {selecting && (
+                <span className="apick" aria-hidden="true">
+                  <I n="check" s={14} />
+                </span>
+              )}
+            </button>
+            {!selecting && (
+              <button
+                className="amore"
+                aria-label={`Actions de ${name}`}
+                aria-haspopup="menu"
+                aria-expanded={cards.openFor === key}
+                onClick={(e) => cards.more(a, e.currentTarget)}
+              >
+                <I n="dots" s={16} />
+              </button>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+
   return (
     <div className="view" id="view" role="region" aria-label="Artefacts">
-      {all.length > 0 && (
-        <div className="chips" role="group" aria-label="Filtrer par type">
-          {FILTERS.map((f) => (
+      {all.length > 0 &&
+        (selecting ? (
+          <div className="chips asel" role="toolbar" aria-label="Sélection">
+            <button onClick={() => setPicked(null)}>Annuler</button>
+            <span className="asn" aria-live="polite">
+              {pickedLabel(chosen.length)}
+            </span>
+            <span className="sp" />
             <button
-              key={f.id}
-              aria-pressed={active === f.id}
-              disabled={f.id !== "all" && n[f.id] === 0}
-              onClick={() => setFilter(f.id)}
+              onClick={() => setPicked(everything ? new Set() : new Set(shown.map(artifactKey)))}
             >
-              {f.label}
-              <i>{n[f.id]}</i>
+              {everything ? "Aucun" : "Tout"}
             </button>
-          ))}
-          <span className="sp" />
-          <button aria-label="Actualiser la liste" disabled={loading || !online} onClick={load}>
-            <I n="refresh" s={15} />
-          </button>
-        </div>
-      )}
+            <button
+              className="dng"
+              aria-label="Supprimer"
+              disabled={!chosen.length || !online}
+              onClick={() => askDelete(chosen)}
+            >
+              <I n="trash" s={15} />
+              <span>Supprimer</span>
+            </button>
+          </div>
+        ) : (
+          <div className="chips" role="group" aria-label="Filtrer par type">
+            {FILTERS.map((f) => (
+              <button
+                key={f.id}
+                aria-pressed={active === f.id}
+                disabled={f.id !== "all" && n[f.id] === 0}
+                onClick={() => setFilter(f.id)}
+              >
+                {f.label}
+                <i>{n[f.id]}</i>
+              </button>
+            ))}
+            <span className="sp" />
+            {/* Kept in sight on a phone, the filters passing under them. */}
+            <span className="aacts">
+              <button disabled={!online} onClick={() => setPicked(new Set())}>
+                Sélectionner
+              </button>
+              <button aria-label="Actualiser la liste" disabled={loading || !online} onClick={load}>
+                <I n="refresh" s={15} />
+              </button>
+            </span>
+          </div>
+        ))}
       {error && (
         <div className="empty2" role="alert">
           <span className="eic e">
@@ -277,44 +576,34 @@ export function Artifacts({
           <b>Aucun artefact</b>
         </div>
       )}
-      {shown.length > 0 && (
-        <div className="agrid">
-          {shown.map((a) => {
-            const project = projects.find((p) => p.id === a.projectId);
-            return (
-              <button
-                key={artifactKey(a)}
-                className="acard press"
-                title={artifactLine(a, projects, now)}
-                onClick={() => setOpen(a)}
-              >
-                {a.kind === "image" ? (
-                  <ImageThumb artifact={a} online={online} />
-                ) : (
-                  <span className="thumb ic">
-                    <I n={a.kind === "html" ? "code" : "file"} s={26} />
-                  </span>
-                )}
-                <b>{artifactName(a)}</b>
-                <small>
-                  {project && (
-                    <i className={`pdot${project.color ? ` pc-${project.color}` : ""}`} />
+      {shown.length > 0 &&
+        (projectId
+          ? grid(shown)
+          : byProject(shown, projects).map((section) => (
+              <section key={section.projectId} className="asec" aria-label={section.name}>
+                <h3 className="ash">
+                  {section.project && !isDiscussionsProject(section.project) && (
+                    <i
+                      className={`pdot${section.project.color ? ` pc-${section.project.color}` : ""}`}
+                    />
                   )}
-                  {KIND_LABEL[a.kind]} · {shortAgo(a.mtime, now)}
-                </small>
-              </button>
-            );
-          })}
-        </div>
-      )}
+                  {section.name}
+                  <span className="gcn">{section.artifacts.length}</span>
+                </h3>
+                {grid(section.artifacts)}
+              </section>
+            )))}
       {list?.capped && <span className="ppill">{all.length} plus récents</span>}
       <div className="end" style={{ height: 40 }} />
+      {cards.menu}
       <ArtifactSheet
         artifact={open}
         online={online}
         onClose={() => setOpen(null)}
         onOpenThread={onOpenThread}
+        onDelete={(a) => askDelete([a])}
       />
+      {confirm && <ConfirmDialog confirm={confirm} onClose={() => setConfirm(null)} />}
     </div>
   );
 }
@@ -325,6 +614,7 @@ export function ArtifactSheet(props: {
   online: boolean;
   onClose: () => void;
   onOpenThread?: (id: string) => void;
+  onDelete?: (artifact: Artifact) => void;
   version?: number;
 }) {
   const { artifact } = props;
@@ -342,6 +632,7 @@ export function ArtifactSheet(props: {
           artifact={artifact}
           online={props.online}
           onOpenThread={props.onOpenThread}
+          onDelete={props.onDelete}
           version={props.version}
         />
       )}

@@ -39,8 +39,11 @@ export type Route =
   | { name: "thread"; threadId: string }
   /** Every project of the user's, and where a new one starts. */
   | { name: "projects" }
-  /** The pages, images and PDFs the agents made in their threads' branches. */
-  | { name: "artifacts" }
+  /**
+   * The pages, images and PDFs the agents made: one project's alone, or, with none given,
+   * every project's, grouped by section.
+   */
+  | { name: "artifacts"; projectId?: string }
   /** The pull requests of the threads, open and merged. */
   | { name: "prs" }
   /** The bots: their list, or the page of the hidden ones. */
@@ -86,6 +89,12 @@ const parse = (pathname: string, from: unknown = kept().from): Route => {
     if (match?.[1]) return { name: "thread", threadId: decodeURIComponent(match[1]) };
   } catch {
     // an address no thread can have
+  }
+  const arts = /^\/p\/([^/]+)\/artefacts$/.exec(pathname);
+  try {
+    if (arts?.[1]) return { name: "artifacts", projectId: decodeURIComponent(arts[1]) };
+  } catch {
+    // an address no project can have
   }
   const project = /^\/p\/([^/]+)(?:\/f\/([^/]+))?$/.exec(pathname);
   try {
@@ -163,7 +172,9 @@ export const pathOf = (route: Route): string =>
             : route.name === "projects"
               ? "/projets"
               : route.name === "artifacts"
-                ? "/artefacts"
+                ? route.projectId
+                  ? `/p/${encodeURIComponent(route.projectId)}/artefacts`
+                  : "/artefacts"
                 : route.name === "prs"
                   ? "/pull-requests"
                   : "/";

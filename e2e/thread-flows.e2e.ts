@@ -146,6 +146,93 @@ describe("thread flows", () => {
         }),
       60_000,
     );
+
+    it(
+      "deletes one from its menu, and several at once once selected",
+      () =>
+        withPage(env, undefined, async (page, errors) => {
+          await composerOf(page).waitFor();
+          await ui.pickAgent(page);
+          for (const t of ["Plan A", "Plan B", "Plan C", "Plan D"]) {
+            await say(page, `/publie ${t}`);
+            await byBtn(page, `Ouvrir l'artefact ${t}`).waitFor();
+          }
+          await byBtn(ui.byNav(page, "Pages"), "Artefacts", true).click();
+          const list = byRegion(page, "Artefacts");
+          const cardOf = (t: string) => byBtn(list, new RegExp(`^${t}`));
+          await cardOf("Plan C").waitFor();
+          await snap(page, "suppression-liste", 0);
+
+          // One alone, from its « ⋯ ».
+          await cardOf("Plan A").hover();
+          await byBtn(list, "Actions de Plan A").click();
+          await ui.byItem(ui.byMenu(page, "Actions de Plan A"), "Supprimer…").waitFor();
+          await snap(page, "suppression-menu", 0);
+          await ui.byItem(page, "Supprimer…").click();
+          const ask = page.getByRole("alertdialog");
+          await byHeading(ask, "Supprimer cet artefact ?").waitFor();
+          await snap(page, "suppression-confirmation", 300);
+          await byBtn(ask, "Supprimer", true).click();
+          await gone(cardOf("Plan A"));
+
+          // From its preview.
+          await cardOf("Plan D").click();
+          const sheet = byDlg(page, "Plan D");
+          await byBtn(sheet, "Supprimer Plan D").click();
+          await snap(page, "suppression-apercu", 300);
+          await byBtn(page.getByRole("alertdialog"), "Supprimer", true).click();
+          await gone(sheet);
+          await gone(cardOf("Plan D"));
+
+          // Several at once.
+          await byBtn(list, "Sélectionner", true).click();
+          await cardOf("Plan B").click();
+          await cardOf("Plan C").click();
+          await page.getByText("2 sélectionnés").waitFor();
+          expect(await cardOf("Plan B").getAttribute("aria-pressed")).toBe("true");
+          await snap(page, "suppression-selection", 300);
+          await byBtn(page.getByRole("toolbar", { name: "Sélection" }), "Supprimer", true).click();
+          await byHeading(page.getByRole("alertdialog"), "Supprimer 2 artefacts ?").waitFor();
+          await byBtn(page.getByRole("alertdialog"), "Supprimer", true).click();
+          await gone(cardOf("Plan C"));
+          await gone(cardOf("Plan B"));
+          await gone(page.getByRole("toolbar", { name: "Sélection" }));
+          await cardOf(TITLE).waitFor();
+          expect(errors).toEqual([]);
+        }),
+      90_000,
+    );
+
+    it(
+      "deletes one from the phone with a long press",
+      () =>
+        withPage(env, { ...ui.PHONE, path: "/p/projet-inconnu/artefacts" }, async (page) => {
+          const list = byRegion(page, "Artefacts");
+          // An unknown project URL never falls back to listing other projects' artifacts.
+          await page.getByText("Aucun artefact").waitFor({ timeout: 15_000 });
+          await byBtn(page, "Retour", true).click();
+          const card = byBtn(list, new RegExp(`^${TITLE}`));
+          await card.waitFor({ timeout: 15_000 });
+          expect(await ui.scrollWidth(page)).toBeLessThanOrEqual(390);
+          await snap(page, "suppression-telephone-liste", 0);
+          const box = (await card.boundingBox())!;
+          const at = { clientX: box.x + box.width / 2, clientY: box.y + 40, pointerType: "touch" };
+          await card.dispatchEvent("pointerdown", at);
+          await ui.byMenu(page, `Actions de ${TITLE}`).waitFor();
+          await card.dispatchEvent("pointerup", at);
+          await snap(page, "suppression-telephone-menu", 300);
+          await ui.byItem(page, "Sélectionner").click();
+          await page.getByText("1 sélectionné").waitFor();
+          await snap(page, "suppression-telephone-selection", 300);
+          await byBtn(page.getByRole("toolbar", { name: "Sélection" }), "Supprimer", true).click();
+          await byHeading(page.getByRole("alertdialog"), "Supprimer cet artefact ?").waitFor();
+          await snap(page, "suppression-telephone-confirmation", 400);
+          await byBtn(page.getByRole("alertdialog"), "Supprimer", true).click();
+          await gone(card);
+          await page.getByText("Aucun artefact").waitFor();
+        }),
+      60_000,
+    );
   });
 
   describe("message queue", () => {

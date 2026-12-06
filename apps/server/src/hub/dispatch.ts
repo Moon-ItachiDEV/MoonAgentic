@@ -309,6 +309,7 @@ const ROUTES: Record<ClientMessage["type"], "projects" | "threads" | "integratio
   "push.subscribe": "integrations",
   "push.unsubscribe": "integrations",
   "artifacts.list": "projects",
+  "artifacts.delete": "projects",
   "artifacts.setLibraries": "projects",
   "notifications.set": "integrations",
   "artifacts.open": "projects",

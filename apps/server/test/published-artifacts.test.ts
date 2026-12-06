@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { MAX_ARTIFACT_VERSIONS, type ServerMessage } from "@moonagentic/protocol";
@@ -252,6 +252,113 @@ describe("publish_artifact via Hub and HTTP", () => {
     await hub.deleteThread(tid);
     expect(existsSync(path.join(root, "artifacts", tid))).toBe(false);
   }, 90_000);
+
+  it("deletes one or several artifacts: a published one with its versions, a branch file only from the list", async () => {
+    const { root, store, hub, reply, say, lastReply } = await setup();
+    const repo = path.join(root, "depot-sup");
+    initGitRepo(repo, { "README.md": "# Démo\n" });
+    const projectId = hub.createProject("depot-sup", repo);
+    const tid = hub.createThread({
+      projectId,
+      agentId: "demo",
+      permissionMode: "full",
+      isolated: true,
+      text: "Fais des pages",
+    });
+    await hub.whenIdle(tid);
+    const dir = store.getThread(tid)!.workspace!.path;
+    writeFiles(dir, {
+      "maquette.html": "<p>maquette</p>",
+      "page.html": "<p>page</p>",
+      "autre.html": "<p>autre</p>",
+    });
+    await say(tid, "/publie Maquette = maquette.html");
+    const { artifact_id } = JSON.parse(lastReply(tid)) as { artifact_id: string };
+    const list = async () =>
+      (await reply({ type: "artifacts.list", requestId: "l" }, "artifacts")).artifacts.map(
+        (a) => a.title ?? a.path,
+      );
+    expect((await list()).sort()).toEqual(["Maquette", "autre.html", "page.html"]);
+
+    // Nothing goes while one of them is in a locked project.
+    const silent: Client = { send: () => undefined };
+    await hub.handle(silent, { type: "lock.setPin", requestId: "pin", pin: "123456" });
+    await hub.handle(silent, { type: "lock.project", requestId: "k", projectId });
+    const both = [
+      { threadId: tid, path: "maquette.html", artifactId: artifact_id },
+      { threadId: tid, path: "page.html" },
+    ];
+    await expect(
+      hub.handle(silent, { type: "artifacts.delete", requestId: "d0", items: both }),
+    ).rejects.toThrow("verrouillé");
+    await hub.handle(silent, {
+      type: "lock.unlock",
+      requestId: "u",
+      projectId,
+      pin: "123456",
+    });
+    expect((await list()).sort()).toEqual(["Maquette", "autre.html", "page.html"]);
+
+    // Several at once: the reply is the list left. A thread deleted since is passed over.
+    const left = await reply(
+      {
+        type: "artifacts.delete",
+        requestId: "d1",
+        items: [...both, { threadId: "fil-parti", path: "x.html", artifactId: "parti" }],
+      },
+      "artifacts",
+    );
+    expect(left.artifacts.map((a) => a.path)).toEqual(["autre.html"]);
+    expect(existsSync(path.join(root, "artifacts", tid, artifact_id))).toBe(false);
+    // The agent's own files stay in its branch: the published one's source is not listed again.
+    expect(readFileSync(path.join(dir, "page.html"), "utf8")).toBe("<p>page</p>");
+    expect(existsSync(path.join(dir, "maquette.html"))).toBe(true);
+    // Its card in the thread now says it is gone.
+    await expect(
+      hub.handle(silent, {
+        type: "artifacts.open",
+        requestId: "o",
+        threadId: tid,
+        path: "x",
+        artifactId: artifact_id,
+      }),
+    ).rejects.toThrow("n'existe plus");
+
+    // Written again by the agent, a branch file is a new artifact.
+    const later = new Date(Date.now() + 60_000);
+    writeFileSync(path.join(dir, "page.html"), "<p>page 2</p>");
+    utimesSync(path.join(dir, "page.html"), later, later);
+    expect((await list()).sort()).toEqual(["autre.html", "page.html"]);
+
+    // Concurrent deletions of distinct branch files keep both hidden (no lost update).
+    writeFiles(dir, { "concurrent-a.html": "<p>a</p>", "concurrent-b.html": "<p>b</p>" });
+    expect((await list()).sort()).toEqual([
+      "autre.html",
+      "concurrent-a.html",
+      "concurrent-b.html",
+      "page.html",
+    ]);
+    await Promise.all([
+      hub.handle(silent, {
+        type: "artifacts.delete",
+        requestId: "dc1",
+        items: [{ threadId: tid, path: "concurrent-a.html" }],
+      }),
+      hub.handle(silent, {
+        type: "artifacts.delete",
+        requestId: "dc2",
+        items: [{ threadId: tid, path: "concurrent-b.html" }],
+      }),
+    ]);
+    expect((await list()).sort()).toEqual(["autre.html", "page.html"]);
+
+    // One alone, then none left.
+    await reply(
+      { type: "artifacts.delete", requestId: "d2", items: [{ threadId: tid, path: "page.html" }] },
+      "artifacts",
+    );
+    expect(await list()).toEqual(["autre.html"]);
+  }, 60_000);
 
   it("publishes project files with frozen referenced assets only, blocks escapes/ignored/siblings, and respects /lock", async () => {
     const ctx = await setup();

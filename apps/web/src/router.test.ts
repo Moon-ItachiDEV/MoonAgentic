@@ -71,3 +71,18 @@ describe("the bots' addresses", () => {
     ]);
   });
 });
+
+describe("the artifacts' addresses", () => {
+  it("gives every project's artifacts their own page, apart from the general one", () => {
+    const cases: [Route, string][] = [
+      [{ name: "artifacts" }, "/artefacts"],
+      [{ name: "artifacts", projectId: "p 1" }, "/p/p%201/artefacts"],
+    ];
+    for (const [route, path] of cases) {
+      expect(r.pathOf(route)).toBe(path);
+      expect(r.routeOfPath(path)).toEqual(route);
+    }
+    // A project's page itself is still its page.
+    expect(r.routeOfPath("/p/p1")).toEqual({ name: "project", projectId: "p1" });
+  });
+});

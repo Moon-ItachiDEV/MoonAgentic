@@ -839,6 +839,26 @@ export const ClientMessage = z.discriminatedUnion("type", [
     artifactId: id.optional(),
     version: z.number().int().min(1).optional(),
   }),
+  /**
+   * Deletes artifacts from the list, answered with the list as it is then (of one project
+   * when given). A published one goes with every version; a file of a thread's branch stays
+   * in that branch, left out of the list until it is written again.
+   */
+  z.object({
+    type: z.literal("artifacts.delete"),
+    requestId: id,
+    projectId: id.optional(),
+    items: z
+      .array(
+        z.object({
+          threadId: id,
+          path: z.string().min(1).max(4096),
+          artifactId: id.optional(),
+        }),
+      )
+      .min(1)
+      .max(300),
+  }),
   /** Whether pages may load the few known libraries and fonts from the internet. */
   z.object({ type: z.literal("artifacts.setLibraries"), on: z.boolean() }),
   /** Where each kind of notice goes, the quiet hours and the summary of the day. */

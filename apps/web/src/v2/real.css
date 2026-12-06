@@ -895,21 +895,11 @@ a.stp2 {
   background: var(--errbg);
 }
 
-/* Artefacts */
-.acard .thumb.ic {
-  display: grid;
-  place-items: center;
-  color: var(--faint);
+.b2.dng {
+  color: var(--err-tx);
 }
-.acard .thumb.img {
-  padding: 0;
-}
-.acard .thumb.img img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  display: block;
-}
+
+/* Artefacts (preview sheet; card & selection styles live in lazy artefacts.css) */
 .artv {
   display: flex;
   flex-direction: column;

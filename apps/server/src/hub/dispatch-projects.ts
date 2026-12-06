@@ -1,10 +1,11 @@
 // ClientMessage handlers for projects, workspaces, git/GitHub, local files, and artifacts.
+import { stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import type { ClientMessage, ProjectQuotaRules } from "@moonagentic/protocol";
-import { artifactUrl, findArtifacts } from "../artifacts.ts";
+import type { Artifact, ClientMessage, ProjectQuotaRules } from "@moonagentic/protocol";
+import { artifactUrl, findArtifacts, listedPath } from "../artifacts.ts";
 import { deleteMergedBranches, projectBranches } from "../branches.ts";
-import { listFiles, searchFiles } from "../files.ts";
+import { listFiles, resolveInside, searchFiles } from "../files.ts";
 import { samePath } from "../git.ts";
 import { cloneGithubRepo, githubRepos, githubStatus, parseGithubRepo } from "../github.ts";
 import { githubAccount } from "../github-account.ts";
@@ -25,7 +26,9 @@ import type { DispatchHost } from "./dispatch.ts";
 import {
   ARCHIVED_PROJECTS,
   ARTIFACT_LIBRARIES,
+  HIDDEN_ARTIFACTS,
   KEEP_MERGED_BRANCHES,
+  MAX_HIDDEN_ARTIFACTS,
   memberOf,
   NO_AUTO_PULL,
   PINNED_PROJECTS,
@@ -72,6 +75,7 @@ export type ProjectClientMessage = Extract<
       | "project.saveSkill"
       | "project.removeSkill"
       | "artifacts.list"
+      | "artifacts.delete"
       | "artifacts.setLibraries"
       | "artifacts.open"
       | "file.open"
@@ -388,23 +392,21 @@ export async function handleProjectMessage(
       });
       return;
     }
-    case "artifacts.list": {
-      // A locked project's folders are not even looked at, nor counted in the cap.
-      const threads = host.store
-        .listThreads()
-        .filter(
-          (t) =>
-            !host.locks.isLocked(t.projectId) &&
-            (!message.projectId || t.projectId === message.projectId),
-        );
-      const { artifacts, from } = await host.publishedOf(threads);
+    case "artifacts.list":
       client.send({
         type: "artifacts",
         requestId: message.requestId,
-        ...(await findArtifacts(threads, artifacts, from)),
+        ...(await listArtifacts(host, message.projectId)),
       });
       return;
-    }
+    case "artifacts.delete":
+      await deleteArtifacts(host, message.items);
+      client.send({
+        type: "artifacts",
+        requestId: message.requestId,
+        ...(await listArtifacts(host, message.projectId)),
+      });
+      return;
     case "artifacts.setLibraries":
       host.store.setSetting(ARTIFACT_LIBRARIES, message.on);
       host.broadcast({ type: "artifactLibraries", on: message.on });
@@ -599,5 +601,79 @@ export async function handleProjectMessage(
       });
       return;
     }
+  }
+}
+
+/** The artifacts of every thread, or of one project's, a locked project's left out. */
+async function listArtifacts(
+  host: DispatchHost,
+  projectId?: string,
+): Promise<{ artifacts: Artifact[]; capped: boolean }> {
+  // A locked project's folders are not even looked at, nor counted in the cap.
+  const threads = host.store
+    .listThreads()
+    .filter((t) => !host.locks.isLocked(t.projectId) && (!projectId || t.projectId === projectId));
+  const { artifacts, from } = await host.publishedOf(threads);
+  return findArtifacts(threads, artifacts, from, hiddenArtifacts(host));
+}
+
+/** The files of threads' branches deleted from the list, with when; see `findArtifacts`. */
+function hiddenArtifacts(host: DispatchHost): Record<string, number> {
+  return host.store.recordSetting(
+    HIDDEN_ARTIFACTS,
+    (v): v is number => typeof v === "number" && Number.isFinite(v),
+  );
+}
+
+/**
+ * Deletes artifacts the user picked: a published one with every version, and the file it was
+ * published from left out of the list as well, or it would come back as a file of the branch;
+ * a file of a branch is only left out of the list, the agent's work stays as it is. Nothing is
+ * deleted when one of them is in a locked project.
+ */
+async function deleteArtifacts(
+  host: DispatchHost,
+  items: { threadId: string; path: string; artifactId?: string | undefined }[],
+): Promise<void> {
+  const picked = items.flatMap((item) => {
+    // A deleted thread took its artifacts with it.
+    const thread = host.store.getThread(item.threadId);
+    return thread ? [{ item, thread }] : [];
+  });
+  if (picked.some(({ thread }) => host.locks.isLocked(thread.projectId))) {
+    throw new Error("Ce projet est verrouillé.");
+  }
+  const newlyHidden = new Map<string, number>();
+  const now = Date.now();
+  const hide = async (file: string) => {
+    const mtime = await stat(file).then(
+      (s) => s.mtimeMs,
+      () => 0,
+    );
+    const key = listedPath(file);
+    const until = Math.max(now, Math.ceil(mtime));
+    newlyHidden.set(key, Math.max(newlyHidden.get(key) ?? 0, until));
+  };
+  for (const { item, thread } of picked) {
+    if (item.artifactId) {
+      const gone = await host.published.remove(thread.id, item.artifactId);
+      for (const v of gone?.versions ?? []) if (v.from) await hide(v.from);
+      continue;
+    }
+    const folder = thread.workspace?.path;
+    const real = folder && resolveInside(folder, item.path);
+    if (real) await hide(real);
+  }
+  if (newlyHidden.size > 0) {
+    // Re-read after the awaits so concurrent deletions do not overwrite each other's hidden files.
+    const hidden = hiddenArtifacts(host);
+    for (const [key, until] of newlyHidden) {
+      hidden[key] = Math.max(hidden[key] ?? 0, until);
+    }
+    // The newest kept: one deleted long ago and never written again is not missed.
+    const kept = Object.entries(hidden)
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, MAX_HIDDEN_ARTIFACTS);
+    host.store.setSetting(HIDDEN_ARTIFACTS, Object.fromEntries(kept));
   }
 }

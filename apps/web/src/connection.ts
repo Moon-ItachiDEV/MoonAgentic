@@ -55,6 +55,7 @@ export const LONG_ASKS_MS: Readonly<Record<string, number>> = {
   "project.branches": 2 * 60_000,
   // Each thread with its own branch is asked what changed there.
   "artifacts.list": 2 * 60_000,
+  "artifacts.delete": 2 * 60_000,
   "project.deleteBranches": 3 * 60_000,
   // A repository of skills is cloned (5 minutes at most), then read or copied.
   "skills.find": 6 * 60_000,
@@ -346,7 +347,7 @@ type ReplyTo<T extends Request["type"]> = T extends "files.search"
                                       ? Extract<ServerMessage, { type: "memory" }>
                                       : T extends "project.deleteBranches"
                                         ? Extract<ServerMessage, { type: "branchesDeleted" }>
-                                        : T extends "artifacts.list"
+                                        : T extends "artifacts.list" | "artifacts.delete"
                                           ? Extract<ServerMessage, { type: "artifacts" }>
                                           : T extends "artifacts.open"
                                             ? Extract<ServerMessage, { type: "artifactLink" }>

@@ -799,7 +799,7 @@ export function App() {
         archiving={archiving}
         settings={state.coordinator}
         onOpenSettings={() => go({ name: "settings", section: "preferences" })}
-        onOpenArtifacts={() => go({ name: "artifacts" })}
+        onOpenArtifacts={() => go({ name: "artifacts", projectId: project.id })}
         {...projectThreadActions}
       />
     </Suspense>
@@ -955,11 +955,16 @@ export function App() {
     ? "bots"
     : route.name === "projects"
       ? "projects"
-      : route.name === "artifacts"
+      : route.name === "artifacts" && !route.projectId
         ? "artifacts"
         : route.name === "prs"
           ? "prs"
           : undefined;
+  /** The project whose own artifacts are shown, when it is one of the user's. */
+  const artifactsProject =
+    route.name === "artifacts" && route.projectId
+      ? state.projects.find((p) => p.id === route.projectId && !isDiscussionsProject(p))
+      : undefined;
   const pageTitle =
     route.name === "projects"
       ? "Projets"
@@ -1082,6 +1087,29 @@ export function App() {
           onUsage={() => setUsageOpen(true)}
           onLock={() => lockApp(state.lockPin)}
         />
+      </>
+    ) : route.name === "artifacts" && route.projectId ? (
+      <>
+        <button
+          className="gb glass press"
+          aria-label="Retour"
+          onClick={() =>
+            navigateBack(
+              artifactsProject
+                ? { name: "project", projectId: artifactsProject.id }
+                : { name: "artifacts" },
+            )
+          }
+        >
+          <I n="back" />
+        </button>
+        <div className="ctr">
+          <div className="ttl glass">
+            <b>Artefacts</b>
+            {artifactsProject && <span>{artifactsProject.name}</span>}
+          </div>
+        </div>
+        <TopRight />
       </>
     ) : route.name === "project" && projectTab === "overview" && routeProject && !split ? (
       <>
@@ -1353,7 +1381,9 @@ export function App() {
           archiving={archiving}
           unreadBots={unreadBots}
           activeThreadId={thread?.id}
-          activeProjectId={route.name === "project" ? route.projectId : undefined}
+          activeProjectId={
+            route.name === "project" || route.name === "artifacts" ? route.projectId : undefined
+          }
           page={menuPage}
           searching={searching}
           onSearching={setSearching}
@@ -1533,9 +1563,10 @@ export function App() {
             onNewProject={() => setCreatingProject(true)}
           />
         ) : route.name === "artifacts" ? (
-          <ErrorBoundary key="artifacts">
+          <ErrorBoundary key={`artifacts:${route.projectId ?? ""}`}>
             <Suspense fallback={<div className="view" />}>
               <Artifacts
+                projectId={route.projectId}
                 threads={state.threads}
                 projects={state.projects}
                 online={state.status === "open"}

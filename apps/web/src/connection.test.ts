@@ -357,6 +357,7 @@ describe("Connection requests, epochs, limits, and timelines", () => {
     expect(C.askTimeoutFor("project.clone")).toBeGreaterThan(15 * 60_000);
     expect(C.askTimeoutFor("workspace.ship")).toBeGreaterThan(5 * 60_000);
     expect(C.askTimeoutFor("workspace.mergePr")).toBeGreaterThan(2 * 60_000);
+    expect(C.askTimeoutFor("artifacts.delete")).toBe(C.askTimeoutFor("artifacts.list"));
     expect(C.askTimeoutFor("workspace.mergePr", 10 * 60_000)).toBe(10 * 60_000);
 
     const { conn, socket } = await openConn();

@@ -1,9 +1,10 @@
 // What shows an artifact from where it is kept: the short-lived address it is asked for, and
 // an image's own picture as its thumbnail. Small, for the thread's cards in the main chunk.
 import type { Artifact, ArtifactVersion } from "@moonagentic/protocol";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { connection, newId } from "../connection.ts";
 import { I } from "../v2/I.tsx";
+import { isPageHidden, onPageVisibility } from "../visibility.ts";
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -78,6 +79,29 @@ export function useSeen(ref: React.RefObject<Element | null>): boolean {
   return seen;
 }
 
+/** True while `ref` intersects (or nears) the viewport, false again once scrolled away. */
+function useInView(ref: React.RefObject<Element | null>): boolean {
+  const [inView, setInView] = useState(false);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    if (typeof IntersectionObserver === "undefined") {
+      setInView(true);
+      return;
+    }
+    const watch = new IntersectionObserver(
+      (entries) => {
+        const last = entries[entries.length - 1];
+        if (last) setInView(last.isIntersecting);
+      },
+      { rootMargin: "120px" },
+    );
+    watch.observe(el);
+    return () => watch.disconnect();
+  }, [ref]);
+  return inView;
+}
+
 /** An image's own picture as its thumbnail, asked for once it comes into sight. */
 export function ImageThumb({
   artifact,
@@ -99,6 +123,91 @@ export function ImageThumb({
       ) : (
         <I n="image" s={26} />
       )}
+    </span>
+  );
+}
+
+/** The width a page is laid out at in its thumbnail, as on a computer, then scaled down. */
+export const THUMB_PAGE_WIDTH = 1280;
+
+/**
+ * A page's own top, drawn small: loaded in the same strict sandbox as its full view while the
+ * card is in sight and the window is visible, laid out at a computer's width and scaled to the
+ * card. Unmounted once scrolled away or hidden so off-screen pages hold no RAM or timers.
+ */
+function PageThumb({
+  artifact,
+  online,
+  version,
+}: {
+  artifact: Artifact;
+  online: boolean;
+  version?: number | undefined;
+}) {
+  const box = useRef<HTMLSpanElement>(null);
+  const inView = useInView(box);
+  const pageVisible = useSyncExternalStore(onPageVisibility, () => !isPageHidden());
+  const active = inView && pageVisible;
+  const { url } = useArtifactUrl(artifact, active, online, version);
+  const [scale, setScale] = useState(0);
+  const [shown, setShown] = useState(false);
+  useEffect(() => {
+    setShown(false);
+  }, [url, active]);
+  useEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    const fit = () => setScale(el.clientWidth / THUMB_PAGE_WIDTH);
+    fit();
+    if (typeof ResizeObserver === "undefined") return;
+    const sizes = new ResizeObserver(fit);
+    sizes.observe(el);
+    return () => sizes.disconnect();
+  }, []);
+  return (
+    <span
+      ref={box}
+      className={`thumb pg${shown && active ? " on" : ""}`}
+      style={scale ? ({ "--k": scale } as React.CSSProperties) : undefined}
+    >
+      <I n="code" s={22} />
+      {active && url && scale > 0 && (
+        <iframe
+          key={url}
+          src={url}
+          title=""
+          aria-hidden="true"
+          tabIndex={-1}
+          sandbox="allow-scripts"
+          referrerPolicy="no-referrer"
+          loading="lazy"
+          scrolling="no"
+          onLoad={() => setShown(true)}
+        />
+      )}
+    </span>
+  );
+}
+
+/** What a card shows of an artifact: a page's top, an image, or a PDF's mark. */
+export function ArtifactPreview({
+  artifact,
+  online,
+  version,
+}: {
+  artifact: Artifact;
+  online: boolean;
+  version?: number | undefined;
+}) {
+  if (artifact.kind === "image") {
+    return <ImageThumb artifact={artifact} online={online} {...(version ? { version } : {})} />;
+  }
+  if (artifact.kind === "html") {
+    return <PageThumb artifact={artifact} online={online} version={version} />;
+  }
+  return (
+    <span className="thumb ic">
+      <I n="file" s={24} />
     </span>
   );
 }

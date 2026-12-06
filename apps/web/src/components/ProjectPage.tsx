@@ -13,6 +13,8 @@ import {
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { artifactKey, artifactName } from "../artifacts.ts";
 import { connection, newId } from "../connection.ts";
+import "../v2/artefacts.css";
+import { ArtifactPreview } from "./ArtifactThumb.tsx";
 import { autoCoordinator, coordinatorDefault } from "../default-models.ts";
 import { baseName, type FileDir, fileTree } from "../file-tree.ts";
 import { modelNameOf } from "../model-label.ts";
@@ -322,15 +324,17 @@ export function ProjectOverview(
             </button>
             <div className="carou">
               {artifacts.slice(0, 12).map((a) => (
-                <button key={artifactKey(a)} className="art" onClick={props.onOpenArtifacts}>
-                  <span className="thumb ic">
-                    <I
-                      n={a.kind === "image" ? "image" : a.kind === "html" ? "code" : "file"}
-                      s={26}
-                    />
+                <button
+                  key={artifactKey(a)}
+                  className="art acard press"
+                  aria-label={artifactName(a)}
+                  onClick={props.onOpenArtifacts}
+                >
+                  <ArtifactPreview artifact={a} online={online} />
+                  <span className="af">
+                    <b>{artifactName(a)}</b>
+                    <small>{shortAgo(a.mtime, now)}</small>
                   </span>
-                  <b>{artifactName(a)}</b>
-                  <small>{shortAgo(a.mtime, now)}</small>
                 </button>
               ))}
             </div>
