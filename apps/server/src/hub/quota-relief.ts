@@ -1,0 +1,446 @@
+// Automatic quota-limit handling: fallback model takeover, waiting for reset, and periodic return.
+import {
+  RESUME_TEXT,
+  roleBackup,
+  spentUntil,
+  type FavoriteRef,
+  type Item,
+  type ProjectQuotaRules,
+  type Thread,
+  type ThreadQuota,
+} from "@moonagentic/protocol";
+import type { AgentCatalog } from "../catalog.ts";
+import type { Coordinators } from "../coordinator.ts";
+import {
+  GIVE_UP_AFTER_MS,
+  nextFallback,
+  quotaStopped,
+  RESET_MARGIN_MS,
+  resetFromText,
+  UNKNOWN_RESET_RETRY_MS,
+} from "../quota-relief.ts";
+import type { Quotas } from "../quotas.ts";
+import type { Store } from "../store.ts";
+
+export interface QuotaReliefHost {
+  readonly store: Store;
+  readonly catalog: AgentCatalog;
+  readonly quotas: Quotas;
+  readonly coordinators: Coordinators;
+  readonly turns: Map<string, Promise<void>>;
+  readonly busy: Map<string, string>;
+  readonly steps: Set<Promise<unknown>>;
+  readonly isClosed: () => boolean;
+  quotaRules(projectId: string): ProjectQuotaRules | undefined;
+  updateThread(threadId: string, patch: Parameters<Store["updateThread"]>[1]): void;
+  wrote(write: () => void): boolean;
+  asEnded(thread: Thread): Thread;
+  lastTurn(threadId: string): Item[];
+  requireLiveThread(threadId: string): Thread;
+  switchAgent(threadId: string, agentId: string): Promise<void>;
+  setModel(threadId: string, model: string): Promise<void>;
+  send(
+    threadId: string,
+    text: string,
+    images?: undefined,
+    sentId?: undefined,
+    from?: undefined,
+    auto?: boolean,
+  ): void;
+  cancel(threadId: string): Promise<void>;
+  resume(threadId: string): void;
+  storageFailed(error: unknown): boolean;
+}
+
+/**
+ * Coordinates automatic model fallback and quota-reset resumption across threads
+ * without keeping quota-relief state or timers inline inside `Hub`.
+ */
+export class QuotaRelief {
+  private readonly host: QuotaReliefHost;
+  readonly threads = new Set<string>();
+  readonly retryAt = new Map<string, number>();
+  private readonly acting = new Set<string>();
+  private timer: NodeJS.Timeout | undefined;
+
+  constructor(host: QuotaReliefHost) {
+    this.host = host;
+  }
+
+  /** Starts periodic quota checks and indexes threads already waiting or on fallback. */
+  start(everyMs: number): void {
+    const later = Date.now() + UNKNOWN_RESET_RETRY_MS;
+    for (const thread of this.host.store.listThreads()) {
+      if (!thread.quota) continue;
+      this.threads.add(thread.id);
+      // With no time given, it is tried again later, not on each restart.
+      const at = thread.quota.state === "wait" ? thread.quota.until : thread.quota.back;
+      if (at === undefined) this.retryAt.set(thread.id, later);
+    }
+    if (everyMs <= 0) return;
+    this.timer = setInterval(() => void this.tick(), everyMs);
+    this.timer.unref();
+    void this.tick();
+  }
+
+  stop(): void {
+    clearInterval(this.timer);
+    this.timer = undefined;
+  }
+
+  /** Removes per-thread quota tracking state when a thread is deleted. */
+  forget(threadId: string): void {
+    this.threads.delete(threadId);
+    this.retryAt.delete(threadId);
+  }
+
+  /** Clears the unknown-reset backoff when the user sends a message manually. */
+  clearRetry(threadId: string): void {
+    this.retryAt.delete(threadId);
+  }
+
+  /** Transfers quota tracking when an archived coordinator is replaced by a fresh thread. */
+  move(oldId: string, nextId: string, hasQuota: boolean): void {
+    this.threads.delete(oldId);
+    const retryAt = this.retryAt.get(oldId);
+    this.retryAt.delete(oldId);
+    if (hasQuota) {
+      this.threads.add(nextId);
+      if (retryAt !== undefined) this.retryAt.set(nextId, retryAt);
+    }
+  }
+
+  /** The words a model goes by, for the quota windows: its id and the name its agent gives. */
+  modelNames(agentId: string, model: string): (string | undefined)[] {
+    const name = this.host.store.getAgentModels(agentId)?.models.find((c) => c.id === model)?.name;
+    return [model, name];
+  }
+
+  /** When the figures, or else the agent's own words, say this model's quota is back. */
+  private quotaBackAt(ref: FavoriteRef, said: string, now = Date.now()): number | undefined {
+    const left = spentUntil(
+      this.host.quotas.get(ref.agentId),
+      this.modelNames(ref.agentId, ref.model),
+      now,
+    );
+    return (left && left.until) || resetFromText(said, now);
+  }
+
+  setThreadQuota(threadId: string, quota: ThreadQuota | null): void {
+    if (!this.host.store.getThread(threadId)) return;
+    this.host.updateThread(threadId, { quota });
+    if (quota) this.threads.add(threadId);
+    else {
+      this.threads.delete(threadId);
+      this.retryAt.delete(threadId);
+    }
+  }
+
+  /** The user picked a model or an agent themselves: the thread is no longer on a fallback. */
+  dropRelief(threadId: string): void {
+    if (this.host.store.getThread(threadId)?.quota?.state === "relief") {
+      this.setThreadQuota(threadId, null);
+    }
+  }
+
+  /** After a turn that went through on a fallback that does not go back: just its model now. */
+  settleRelief(threadId: string): void {
+    const thread = this.host.store.getThread(threadId);
+    const relief = thread?.quota?.state === "relief" ? thread.quota : undefined;
+    if (!thread || !relief) return;
+    if (relief.byRole || this.host.quotaRules(thread.projectId)?.fallback?.back) {
+      // It went through: the fallbacks that ran out before may be tried again next time.
+      if (relief.tried) {
+        const { tried: _tried, ...kept } = relief;
+        this.host.wrote(() => this.setThreadQuota(threadId, kept));
+      }
+      return;
+    }
+    this.host.wrote(() => this.setThreadQuota(threadId, null));
+  }
+
+  /**
+   * Called as a turn ends, before anything else goes on: when its quota stopped it, the
+   * project's rules say what follows. A fallback with quota left takes over at once and goes
+   * on; with none, the thread waits on its own model for the reset, when the project asks;
+   * the user's other messages wait meanwhile. True when it took the thread's next step.
+   * Reviews keep their own way of handling a failure.
+   */
+  onQuotaStop(threadId: string): boolean {
+    const thread = this.host.store.getThread(threadId);
+    if (!thread || thread.archived || thread.parentId || thread.role) return false;
+    if (thread.prReview) return false;
+    const ended = this.host.asEnded(thread);
+    const error = ended.status === "error" ? ended.error : undefined;
+    const turn = this.host.lastTurn(threadId);
+    const answer = turn.some((i) => i.kind === "tool")
+      ? undefined
+      : turn
+          .flatMap((i) => (i.kind === "agent" ? [i.text] : []))
+          .join("\n")
+          .trim();
+    if (!quotaStopped(error, answer)) return false;
+    const rules = this.host.quotaRules(thread.projectId);
+    const said = [error, answer].filter(Boolean).join("\n");
+    const now = Date.now();
+    const spent: FavoriteRef = { agentId: thread.agentId, model: thread.model ?? "" };
+    const relief = thread.quota?.state === "relief" ? thread.quota : undefined;
+    // On a fallback, its own model is the one to come back to.
+    const own = relief?.from ?? spent;
+    const ownBack = relief ? relief.back : this.quotaBackAt(spent, said, now);
+    // Every fallback that ran out since the thread left its own model: never one twice.
+    const tried = relief ? [...(relief.tried ?? []), relief.to] : [];
+    const options = {
+      tried: relief ? [relief.from, ...tried] : [],
+      installed: (agentId: string) =>
+        !!this.host.catalog.list().find((a) => a.id === agentId && a.available),
+      quota: (agentId: string) => this.host.quotas.get(agentId),
+      names: (agentId: string, model: string) => this.modelNames(agentId, model),
+      now,
+    };
+    // The project's own list first, then the backup of the role the thread works in.
+    const listed = nextFallback(rules, spent, options);
+    const backup = listed ? undefined : this.roleBackupOf(thread, own);
+    const next = listed ?? (backup && nextFallback(backup, spent, options));
+    if (next) {
+      const byRole = !listed;
+      const back = byRole || rules?.fallback?.back ? ownBack : undefined;
+      this.runStep(threadId, () => this.takeOver(threadId, own, next, back, tried, byRole));
+      return true;
+    }
+    if (rules?.resume) {
+      this.runStep(threadId, () => this.waitForQuota(threadId, own, ownBack));
+      return true;
+    }
+    // Nothing to do but say it: a thread left on a spent fallback goes back to its own model.
+    if (relief) this.runStep(threadId, () => this.putBack(threadId, own));
+    return false;
+  }
+
+  /**
+   * The backup of the role a thread works in (Réglages › Préférences), as a list of one
+   * fallback that goes back: undefined when its role has none, or it is the thread's own model.
+   */
+  roleBackupOf(thread: Thread, own: FavoriteRef): ProjectQuotaRules | undefined {
+    const { model: _current, ...rest } = thread;
+    const backup = roleBackup(
+      this.host.coordinators.coordinatorSettings(),
+      { ...rest, agentId: own.agentId, ...(own.model ? { model: own.model } : {}) },
+      this.host.catalog.list(),
+    );
+    if (!backup) return undefined;
+    return {
+      fallback: {
+        on: true,
+        back: true,
+        models: [{ agentId: backup.agentId, model: backup.model ?? "" }],
+      },
+    };
+  }
+
+  /** Runs one step of a thread's quota handling, kept for `close` to wait on. */
+  private runStep(threadId: string, work: () => Promise<void>): void {
+    if (this.acting.has(threadId)) return;
+    this.acting.add(threadId);
+    const step = work()
+      .catch((error: unknown) => {
+        if (!this.host.isClosed() && !this.host.storageFailed(error))
+          console.error("Quota :", error);
+      })
+      .finally(() => this.acting.delete(threadId));
+    this.host.steps.add(step);
+    void step.finally(() => this.host.steps.delete(step));
+  }
+
+  /** Puts the thread on a model, changing agent when it is another one's. */
+  private async putOn(threadId: string, ref: FavoriteRef): Promise<void> {
+    const thread = this.host.requireLiveThread(threadId);
+    if (thread.agentId !== ref.agentId) {
+      await this.host.switchAgent(threadId, ref.agentId);
+      // The new agent starts on it: its models may not be known before its first start.
+      if (ref.model) this.host.updateThread(threadId, { model: ref.model });
+    } else if (ref.model && thread.model !== ref.model) {
+      await this.host.setModel(threadId, ref.model);
+    }
+  }
+
+  /** The fallback takes over, and the agent goes on where the quota stopped it. */
+  private async takeOver(
+    threadId: string,
+    own: FavoriteRef,
+    to: FavoriteRef,
+    back: number | undefined,
+    tried: FavoriteRef[],
+    byRole = false,
+  ): Promise<void> {
+    await this.putOn(threadId, to);
+    // Noted even when the server stops meanwhile (it waits for this step): the note is all
+    // that remembers the thread's own model, and the next start brings it back to it.
+    this.setThreadQuota(threadId, {
+      state: "relief",
+      from: own,
+      to,
+      since: Date.now(),
+      ...(back ? { back } : {}),
+      ...(tried.length ? { tried } : {}),
+      ...(byRole ? { byRole: true as const } : {}),
+    });
+    if (byRole && !back) this.retryAt.set(threadId, Date.now() + UNKNOWN_RESET_RETRY_MS);
+    if (this.host.isClosed()) return;
+    this.host.send(threadId, RESUME_TEXT, undefined, undefined, undefined, true);
+  }
+
+  /** The thread waits on its own model for its quota, to start again by itself. */
+  private async waitForQuota(
+    threadId: string,
+    own: FavoriteRef,
+    until: number | undefined,
+  ): Promise<void> {
+    await this.putOn(threadId, own);
+    if (this.host.isClosed()) return;
+    this.setThreadQuota(threadId, {
+      state: "wait",
+      agentId: own.agentId,
+      ...(own.model ? { model: own.model } : {}),
+      since: Date.now(),
+      ...(until ? { until } : {}),
+    });
+    if (!until) this.retryAt.set(threadId, Date.now() + UNKNOWN_RESET_RETRY_MS);
+  }
+
+  /** Back on its own model, with nothing more to do about the quota. */
+  private async putBack(threadId: string, own: FavoriteRef): Promise<void> {
+    await this.putOn(threadId, own);
+    this.setThreadQuota(threadId, null);
+  }
+
+  /**
+   * « Attendre »: the thread leaves its fallback, its turn there stopped, and waits on its own
+   * model for its quota, to start again by itself.
+   */
+  async waitInsteadOfFallback(threadId: string): Promise<void> {
+    const thread = this.host.requireLiveThread(threadId);
+    const relief = thread.quota?.state === "relief" ? thread.quota : undefined;
+    if (!relief) throw new Error("Ce fil n'est pas sur un modèle de secours.");
+    if (this.acting.has(threadId)) throw new Error("Attends la fin du changement de modèle.");
+    // Held while its turn stops: no tick puts it back meanwhile.
+    this.acting.add(threadId);
+    try {
+      const turn = this.host.turns.get(threadId);
+      if (turn) {
+        await this.host.cancel(threadId);
+        await turn.catch(() => undefined);
+      }
+      // Something else may have moved it meanwhile: a message, a model picked, a removal.
+      const now = this.host.store.getThread(threadId);
+      if (
+        !now ||
+        now.archived ||
+        now.quota?.state !== "relief" ||
+        this.host.turns.has(threadId) ||
+        this.host.busy.has(threadId)
+      ) {
+        return;
+      }
+      await this.waitForQuota(threadId, relief.from, relief.back);
+    } finally {
+      this.acting.delete(threadId);
+    }
+  }
+
+  /**
+   * Looks at each thread that waits on a quota or runs on a fallback that goes back: once its
+   * own model has quota again, the waiting one starts again and the other goes back to it.
+   * The figures, when readable, have the last word on whether the quota is back.
+   */
+  async tick(now = Date.now()): Promise<void> {
+    for (const threadId of Array.from(this.threads)) {
+      if (this.host.isClosed()) return;
+      const thread = this.host.store.getThread(threadId);
+      const quota = thread?.quota;
+      if (!thread || !quota || thread.archived) {
+        // Archived on its fallback, it keeps the note of its own model: taken out of the
+        // archive, it goes back to it as any other.
+        if (thread?.archived && quota?.state === "relief") continue;
+        if (thread?.quota) this.setThreadQuota(threadId, null);
+        else this.threads.delete(threadId);
+        continue;
+      }
+      if (
+        this.acting.has(threadId) ||
+        this.host.turns.has(threadId) ||
+        this.host.busy.has(threadId)
+      ) {
+        continue;
+      }
+      if (
+        quota.state === "relief" &&
+        !quota.byRole &&
+        !this.host.quotaRules(thread.projectId)?.fallback?.back
+      ) {
+        continue;
+      }
+      const own: FavoriteRef =
+        quota.state === "wait" ? { agentId: quota.agentId, model: quota.model ?? "" } : quota.from;
+      const at = quota.state === "wait" ? quota.until : quota.back;
+      const due = at !== undefined ? at + RESET_MARGIN_MS : this.retryAt.get(threadId);
+      if (due !== undefined && now < due) continue;
+      if (now - quota.since > GIVE_UP_AFTER_MS) {
+        // Waiting, it is on its own model already; on a fallback, it goes back to it, or
+        // nothing would remember that model any more.
+        if (quota.state === "wait") this.setThreadQuota(threadId, null);
+        else this.runStep(threadId, () => this.putBack(threadId, own));
+        continue;
+      }
+      // The figures may say it is not back yet, and when it will be. The thread is held
+      // meanwhile, and looked at again after: the user may have moved it in between.
+      this.acting.add(threadId);
+      try {
+        await this.host.quotas.refresh(own.agentId, RESET_MARGIN_MS).catch(() => undefined);
+      } finally {
+        this.acting.delete(threadId);
+      }
+      if (this.host.isClosed()) return;
+      const after = this.host.store.getThread(threadId);
+      if (
+        !after ||
+        after.archived ||
+        JSON.stringify(after.quota) !== JSON.stringify(quota) ||
+        this.host.turns.has(threadId) ||
+        this.host.busy.has(threadId)
+      ) {
+        continue;
+      }
+      const left = spentUntil(
+        this.host.quotas.get(own.agentId),
+        this.modelNames(own.agentId, own.model),
+        now,
+      );
+      if (left) {
+        if (left.until && left.until !== at) {
+          this.setThreadQuota(
+            threadId,
+            quota.state === "wait"
+              ? { ...quota, until: left.until }
+              : { ...quota, back: left.until },
+          );
+        } else if (!left.until) {
+          this.retryAt.set(threadId, now + UNKNOWN_RESET_RETRY_MS);
+        }
+        continue;
+      }
+      // Unknown figures and no time given: tried now, and again later if it stops again.
+      if (at === undefined) this.retryAt.set(threadId, now + UNKNOWN_RESET_RETRY_MS);
+      if (quota.state === "wait") {
+        this.setThreadQuota(threadId, null);
+        try {
+          this.host.resume(threadId);
+        } catch (error) {
+          if (!this.host.storageFailed(error)) console.error("Reprise après le quota :", error);
+        }
+      } else {
+        this.runStep(threadId, () => this.putBack(threadId, own));
+      }
+    }
+  }
+}
