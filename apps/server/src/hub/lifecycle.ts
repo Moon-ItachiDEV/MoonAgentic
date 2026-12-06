@@ -281,6 +281,7 @@ export class HubLifecycle {
         this.host.dropLog(threadId);
         this.host.permissions.clearGrants(threadId);
         this.host.lastTurnIds.delete(threadId);
+        this.host.prService.forgetGreenTold(threadId);
         this.host.quotaRelief.forget(threadId);
         this.host.coordinators.forget(threadId);
         this.host.forgetWait(threadId);

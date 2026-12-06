@@ -459,13 +459,13 @@ export class Hub {
     this.prService = new HubPullRequests({
       store: this.store,
       activity: () => this.activity,
-      attachments: this.attachments,
       locks: this.locks,
       clients: this.clients,
       turns: this.turns,
       busy: this.busy,
       steps: this.steps,
       removingProjects: this.removingProjects,
+      deletingThreads: this.deletingThreads,
       unarchiving: this.unarchiving,
       prIdleWatchMs: this.prIdleWatchMs,
       remoteCacheMs: this.remoteCacheMs,
@@ -792,8 +792,8 @@ export class Hub {
       requireLiveThread: (threadId) => this.requireLiveThread(threadId),
       switchAgent: (threadId, agentId) => this.switchAgent(threadId, agentId),
       setModel: (threadId, model) => this.setModel(threadId, model),
-      send: (threadId, msg, images, sentId, from, auto) =>
-        this.send(threadId, msg, images, sentId, from, auto),
+      send: (threadId, msg, context, byTeam, from, auto) =>
+        this.send(threadId, msg, context, byTeam, from, auto),
       cancel: (threadId) => this.cancel(threadId),
       resume: (threadId) => this.resume(threadId),
       storageFailed: (error) => this.storageFailed(error),
@@ -1343,12 +1343,8 @@ export class Hub {
       respondToQuestion: (threadId, itemId, answers) =>
         this.respondToQuestion(threadId, itemId, answers),
       discover: (agentId, projectId) => this.discover(agentId, projectId),
-      addCustomAgent: (input) => this.addCustomAgent(input),
-      removeCustomAgent: (agentId) => this.removeCustomAgent(agentId),
-      addMcpServer: (input) => this.addMcpServer(input),
       setMascot: (agentId, mascot) => this.setMascot(agentId, mascot),
       reorderFavorites: (order) => this.reorderFavorites(order),
-      toggleFavorite: (agentId, model, starred) => this.toggleFavorite(agentId, model, starred),
       indexSearchSoon: () => this.indexSearchSoon(),
       folderOf: (projectId, threadId) => this.folderOf(projectId, threadId),
       gitProjectPath: (projectId) => this.gitProjectPath(projectId),
@@ -1368,7 +1364,6 @@ export class Hub {
       requireThread: (threadId) => this.requireThread(threadId),
       itemOf: (threadId, itemId) => this.itemOf(threadId, itemId),
       updateThread: (threadId, patch) => this.updateThread(threadId, patch),
-      activityPage: (before) => this.activityPage(before),
       localClones: () => this.localClones(),
     };
   }

@@ -42,8 +42,8 @@ export interface QuotaReliefHost {
   send(
     threadId: string,
     text: string,
-    images?: undefined,
-    sentId?: undefined,
+    context?: undefined,
+    byTeam?: undefined,
     from?: undefined,
     auto?: boolean,
   ): void;

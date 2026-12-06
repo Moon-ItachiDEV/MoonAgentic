@@ -13,7 +13,6 @@ import {
   type Thread,
 } from "@moonagentic/protocol";
 import type { ActivityLog } from "../activity-log.ts";
-import type { Attachments } from "../attachments.ts";
 import { type BranchOwner, deleteMergedBranches } from "../branches.ts";
 import {
   gitCommonDir,
@@ -48,13 +47,13 @@ import {
 export interface HubPullRequestsHost {
   readonly store: Store;
   readonly activity: () => ActivityLog;
-  readonly attachments: Attachments;
   readonly locks: ProjectLocks;
   readonly clients: Set<Client>;
   readonly turns: Map<string, Promise<void>>;
   readonly busy: Map<string, string>;
   readonly steps: Set<Promise<unknown>>;
   readonly removingProjects: Set<string>;
+  readonly deletingThreads: Set<string>;
   readonly unarchiving: Set<string>;
   readonly prIdleWatchMs: number;
   readonly remoteCacheMs: number;
@@ -169,6 +168,9 @@ export class HubPullRequests {
   forgetThread(threadId: string): void {
     this.prKept.delete(threadId);
     this.takenPrHeads.delete(threadId);
+  }
+
+  forgetGreenTold(threadId: string): void {
     this.greenTold.delete(threadId);
   }
 
@@ -727,7 +729,12 @@ export class HubPullRequests {
    */
   private noteGreen(thread: Thread, pr: Thread["pr"] | undefined) {
     const coordinatorId = thread.openedBy;
-    if (!coordinatorId || !this.host.store.getThread(coordinatorId)) return;
+    if (
+      !coordinatorId ||
+      this.host.deletingThreads.has(coordinatorId) ||
+      !this.host.store.getThread(coordinatorId)
+    )
+      return;
     const green = (p: Thread["pr"] | undefined): p is NonNullable<Thread["pr"]> =>
       !!p && (p.state === "open" || p.state === "draft") && p.checks === "passed" && !p.conflicts;
     if (!green(pr)) return;

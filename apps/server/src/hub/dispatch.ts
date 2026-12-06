@@ -1,15 +1,12 @@
 // Exhaustive WebSocket ClientMessage router delegating to focused domain dispatchers.
 import type {
-  ActivityPage,
   AgentChoice,
   Artifact,
   ClientMessage,
-  CustomAgentInput,
   FavoriteRef,
   InstalledSkill,
   Item,
   Mascot,
-  McpServerInput,
   PermissionMode,
   Project,
   ProjectQuotaRules,
@@ -113,8 +110,8 @@ export interface DispatchHost {
     projectId: string;
     pr: string;
     reviewers: AgentChoice[];
-    judge?: AgentChoice;
-    asked?: string;
+    judge?: AgentChoice | undefined;
+    supervised?: boolean | undefined;
   }): string;
   restartPrReview(threadId: string): void;
   openCoordinator(projectId: string, agentId: string, model?: string): string;
@@ -182,12 +179,8 @@ export interface DispatchHost {
   respondToPermission(threadId: string, itemId: string, optionId: string, followUp?: string): void;
   respondToQuestion(threadId: string, itemId: string, answers: QuestionAnswer[]): void;
   discover(agentId: string, projectId?: string): Promise<void>;
-  addCustomAgent(input: CustomAgentInput): string;
-  removeCustomAgent(agentId: string): void;
-  addMcpServer(input: McpServerInput): Promise<string>;
   setMascot(agentId: string, mascot: Mascot | null): void;
   reorderFavorites(order: FavoriteRef[]): void;
-  toggleFavorite(agentId: string, model: string, starred: boolean): void;
   indexSearchSoon(): void;
   folderOf(projectId: string, threadId?: string): string;
   gitProjectPath(projectId: string): string;
@@ -210,12 +203,10 @@ export interface DispatchHost {
   requireThread(threadId: string): Thread;
   itemOf(threadId: string, itemId: string): Item | undefined;
   updateThread(threadId: string, patch: Parameters<Store["updateThread"]>[1]): void;
-  activityPage(before?: { at: number; id: string }): ActivityPage;
   localClones(): Promise<{
     parent: string;
     clones: { name: string; path: string; repo?: string; projectId?: string }[];
   }>;
-  setProjectRoute?(projectId: string, kind: WorkKind, pick: AgentChoice | null): void;
 }
 
 const ROUTES: Record<ClientMessage["type"], "projects" | "threads" | "integrations"> = {
