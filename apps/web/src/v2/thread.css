@@ -178,6 +178,43 @@ html[data-dev="touch"] .uact {
   border-radius: 7px;
   background: var(--card);
 }
+/* The highlighter: a pen stroke behind a word or two, not a box. Uneven ends like a chisel
+   tip, ink a little denser where the stroke starts, a slight overhang that keeps the space
+   between words. The text keeps its colour. */
+.md mark.hl {
+  --c: var(--hl-info);
+  color: inherit;
+  background: linear-gradient(
+    100deg,
+    var(--c),
+    color-mix(in srgb, var(--c) 78%, transparent) 70%,
+    color-mix(in srgb, var(--c) 92%, transparent)
+  );
+  border-radius: 0.45em 0.2em 0.5em 0.25em;
+  padding: 0.05em 0.2em;
+  margin: 0 0.02em;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+.md mark.hl-ok {
+  --c: var(--hl-ok);
+}
+.md mark.hl-warn {
+  --c: var(--hl-warn);
+}
+.md mark.hl-crit {
+  --c: var(--hl-crit);
+}
+.md mark.hl-short {
+  white-space: nowrap;
+}
+@media (forced-colors: active) {
+  .md mark.hl {
+    background: Mark;
+    color: MarkText;
+    forced-color-adjust: none;
+  }
+}
 .a .md pre {
   padding: 12px 14px;
   border-radius: 16px;

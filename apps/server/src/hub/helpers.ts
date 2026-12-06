@@ -115,6 +115,13 @@ export const ARTIFACT_HINT =
   "Pour montrer à l'utilisateur quelque chose à regarder (maquette, design, page, schéma, image, PDF), publie-le avec l'outil publish_artifact de MoonAgentic : il l'ouvre d'un geste sur son téléphone, son iPad ou son ordinateur. Une relecture de PR, un verdict ou un compte rendu n'est pas un artefact : écris-le dans ta réponse.";
 
 /**
+ * What every agent is told when it starts: how to highlight a word or two of its answer, that
+ * the app draws as a soft colour stroke behind them. Rare, so that each one is seen.
+ */
+export const HIGHLIGHT_HINT =
+  "Pour qu'un point important se voie d'un coup d'œil, tu peux surligner un ou deux mots de ta réponse, jamais une phrase : ==mots== à noter, ==+mots== réussi ou prêt (une PR prête à fusionner), ==!mots== à surveiller, ==!!mots== erreur ou point critique. Rarement : au plus un par paragraphe et trois par réponse, aucun quand rien ne ressort, jamais dans un titre, un lien ou du code. Les mots surlignés disent eux-mêmes ce qui se passe (« échoue parfois », « prête à fusionner »).";
+
+/**
  * What the agent of a thread with a branch of its own is told when it starts: its work reaches
  * GitHub through MoonAgentic's own sign-in, so it never needs `gh` nor sends the user to do it.
  */
@@ -302,6 +309,10 @@ export const SUMMARY_LIMIT = 160;
 export function summaryOf(reply: string, limit = SUMMARY_LIMIT): string {
   const flat = reply
     .replace(/```[\s\S]*?(```|$)/g, " ")
+    .replace(
+      /`[^`\n]*`|(?<![\p{L}\p{N}_=])==(?:!!|!|\+)?(?=[^\s=!+])([^\n]*?[^\s=])==(?![\p{L}\p{N}_=])/gu,
+      (match, inner: string | undefined) => (inner !== undefined ? inner : match),
+    )
     .replace(/[*`#>]+/g, "")
     .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
     .replace(/\s+/g, " ")
