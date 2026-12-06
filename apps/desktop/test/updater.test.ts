@@ -1,99 +1,79 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import {
-  existsSync,
-  linkSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
+import * as fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-  INCOMPLETE_RETRY_MS,
-  INCOMPLETE_RETRY_STEPS,
-  installerArgs,
-  installerOf,
-  installerSpawn,
-  isNewer,
-  parseNotes,
-  readRelease,
-  REPO,
-  type ShellUpdate,
-  sumFor,
-  Updater,
-} from "../src/updater.ts";
+import * as U from "../src/updater.ts";
+import { Updater, type ShellUpdate } from "../src/updater.ts";
 
 const dirs: string[] = [];
 const updaters: Updater[] = [];
 afterEach(() => {
   vi.useRealTimers();
   for (const u of updaters.splice(0)) u.close();
-  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+  for (const d of dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true, maxRetries: 5 });
 });
 
-const DL = `https://github.com/${REPO}/releases/download/v0.1.5`;
+const DL = `https://github.com/${U.REPO}/releases/download/v0.1.5`;
 const EXE = "MoonAgentic-0.1.5-windows-x64.exe";
-const NOTES = [
-  "## What's Changed",
-  `* Disque et gels by @Moon-ItachiDEV in https://github.com/${REPO}/pull/130`,
-  `* Notifications natives sur Windows by @someone in https://github.com/${REPO}/pull/131`,
-  "",
-  `**Full Changelog**: https://github.com/${REPO}/compare/v0.1.4...v0.1.5`,
-].join("\n");
+const NOTES =
+  `## What's Changed\n* Disque et gels by @Moon-ItachiDEV in https://github.com/${U.REPO}/pull/130\n` +
+  `* Notifications natives sur Windows by @someone in https://github.com/${U.REPO}/pull/131\n\n` +
+  `**Full Changelog**: https://github.com/${U.REPO}/compare/v0.1.4...v0.1.5`;
+const sha256 = (b: Buffer) => createHash("sha256").update(b).digest("hex");
+type FetchFn = (url: string | URL, init?: RequestInit) => Promise<Response>;
+const asFetch = (fn: FetchFn) => fn as typeof globalThis.fetch;
 
-function release(
-  installer: Buffer,
-  opts: { sums?: string | null; tag?: string; withExe?: boolean } = {},
-) {
+interface RelOpts {
+  sums?: string | null;
+  tag?: string;
+  withExe?: boolean;
+  exeName?: string;
+  exeStatus?: number;
+}
+function release(installer: Buffer, opts: RelOpts = {}) {
   const tag = opts.tag ?? "v0.1.5";
   const ver = tag.replace(/^v/, "");
-  const dl = `https://github.com/${REPO}/releases/download/${tag}`;
-  const exe = `MoonAgentic-${ver}-windows-x64.exe`;
-  const sha = createHash("sha256").update(installer).digest("hex");
-  const sums = opts.sums === undefined ? `${sha}  ${exe}\n${"a".repeat(64)}  x.dmg\n` : opts.sums;
+  const dl = `https://github.com/${U.REPO}/releases/download/${tag}`;
+  const exe = opts.exeName ?? `MoonAgentic-${ver}-windows-x64.exe`;
+  const sums =
+    opts.sums === undefined
+      ? `${sha256(installer)}  ${exe}\n${"a".repeat(64)}  x.dmg\n`
+      : opts.sums;
+  const asset = (name: string, size = 10) => ({
+    name,
+    browser_download_url: `${dl}/${name}`,
+    size,
+  });
   const json = {
     tag_name: tag,
-    html_url: `https://github.com/${REPO}/releases/tag/${tag}`,
+    html_url: `https://github.com/${U.REPO}/releases/tag/${tag}`,
     body: NOTES,
     assets: [
-      ...(opts.withExe === false
-        ? []
-        : [{ name: exe, browser_download_url: `${dl}/${exe}`, size: installer.length }]),
-      {
-        name: `MoonAgentic-${ver}-mac-arm64.dmg`,
-        browser_download_url: `${dl}/MoonAgentic-${ver}-mac-arm64.dmg`,
-        size: 10,
-      },
-      ...(sums === null
-        ? []
-        : [{ name: "SHA256SUMS.txt", browser_download_url: `${dl}/SHA256SUMS.txt`, size: 10 }]),
+      ...(opts.withExe === false ? [] : [asset(exe, installer.length)]),
+      asset(`MoonAgentic-${ver}-mac-arm64.dmg`),
+      ...(sums === null ? [] : [asset("SHA256SUMS.txt")]),
     ],
   };
   const asked: string[] = [];
-  const fetch = (async (url: string | URL) => {
+  const fetch = asFetch(async (url) => {
     const u = String(url);
     asked.push(u);
     if (u.startsWith("https://api.github.com/")) return Response.json(json);
     if (u.endsWith("/SHA256SUMS.txt"))
       return new Response(sums ?? "", { status: sums ? 200 : 404 });
-    if (u.endsWith(`/${exe}`)) return new Response(new Uint8Array(installer));
+    if (u.endsWith(`/${exe}`))
+      return opts.exeStatus
+        ? new Response("", { status: opts.exeStatus })
+        : new Response(new Uint8Array(installer));
     return new Response("", { status: 404 });
-  }) as typeof globalThis.fetch;
+  });
   return { fetch, asked };
 }
 
-function updater(
-  fetch: typeof globalThis.fetch,
-  platform: NodeJS.Platform = "win32",
-  incompleteRetryMs = 0,
-) {
-  const dir = mkdtempSync(path.join(os.tmpdir(), "moonagentic-updates-"));
+function updater(fetch: typeof globalThis.fetch, platform: NodeJS.Platform = "win32", retryMs = 0) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "moonagentic-updates-"));
   dirs.push(dir);
   const states: ShellUpdate[] = [];
   const u = new Updater({
@@ -102,37 +82,49 @@ function updater(
     dir,
     fetch,
     now: () => 1_000,
-    incompleteRetryMs,
+    incompleteRetryMs: retryMs,
     onState: (s) => states.push(s),
   });
   updaters.push(u);
   return { u, dir, states };
 }
-
-/** Lets a look started by a retry end: what it reads and writes is real, whatever the clock. */
-async function settled(u: Updater): Promise<void> {
+const retryUpdater = (fn: FetchFn, ms = U.INCOMPLETE_RETRY_MS) =>
+  updater(asFetch(fn), "win32", ms).u;
+const useFakeClock = () => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+async function advanceRetry(u: Updater, ms: number): Promise<void> {
+  await vi.advanceTimersByTimeAsync(ms);
   await (u as unknown as { running?: Promise<void> }).running;
   await new Promise((r) => setImmediate(r));
 }
 
-describe("versions and notes", () => {
-  it("compares versions number by number", () => {
-    expect(isNewer("v0.1.5", "0.1.4")).toBe(true);
-    expect(isNewer("0.1.10", "0.1.9")).toBe(true);
-    expect(isNewer("0.1.4", "0.1.4")).toBe(false);
-    expect(isNewer("0.1.3", "0.1.4")).toBe(false);
-    expect(isNewer("nightly", "0.1.4")).toBe(false);
-  });
-
-  it("reads the pull requests GitHub lists in a release's notes", () => {
-    expect(parseNotes(NOTES)).toEqual([
+describe("versions, notes, and installer launch", () => {
+  it("compares versions, parses notes, checks sums/releases, and builds Windows spawn options", () => {
+    const cmp: [string, string, boolean][] = [
+      ["v0.1.5", "0.1.4", true],
+      ["0.1.10", "0.1.9", true],
+      ["0.1.4", "0.1.4", false],
+      ["0.1.3", "0.1.4", false],
+      ["nightly", "0.1.4", false],
+    ];
+    for (const [a, b, exp] of cmp) expect(U.isNewer(a, b)).toBe(exp);
+    expect(U.parseNotes(NOTES)).toEqual([
       { title: "Disque et gels", number: 130 },
       { title: "Notifications natives sur Windows", number: 131 },
     ]);
-  });
-
-  it("keeps only files downloaded from the repository's own releases", () => {
-    const r = readRelease({
+    const sha = "AB".repeat(32);
+    expect(U.sumFor(`${sha}  ${EXE}\n`, EXE)).toBe(sha.toLowerCase());
+    expect(U.sumFor(`${sha} *${EXE}\n`, EXE)).toBe(sha.toLowerCase());
+    expect(U.sumFor(`${sha}  other.exe\n`, EXE)).toBeUndefined();
+    const instDir = "C:\\Users\\moi\\AppData\\Local\\Programs\\MoonAgentic";
+    expect(U.installerArgs(instDir)).toEqual(["--updated", "/S", "--force-run", `/D=${instDir}`]);
+    const run = U.installerSpawn("C:\\Users\\Prénom Nom\\setup.exe", "C:\\Programs\\MoonAgentic");
+    expect(run.options).toMatchObject({
+      argv0: '"C:\\Users\\Prénom Nom\\setup.exe"',
+      windowsVerbatimArguments: true,
+      detached: true,
+    });
+    expect(run.args.at(-1)).toBe("/D=C:\\Programs\\MoonAgentic");
+    const r = U.readRelease({
       tag_name: "v0.1.5",
       html_url: "https://evil.example/",
       assets: [
@@ -142,92 +134,56 @@ describe("versions and notes", () => {
       ],
     });
     expect(r?.assets).toEqual([{ name: EXE, url: `${DL}/${EXE}`, size: 5 }]);
-    expect(r?.page).toBe(`https://github.com/${REPO}/releases`);
-    // Under the downloads as written, elsewhere once read as `fetch` reads it.
-    const downloads = `https://github.com/${REPO}/releases/download/`;
-    for (const url of [
-      `${downloads}../../../../autre/depot/releases/download/v9/${EXE}`,
-      `${downloads}%2e%2e/%2e%2e/%2e%2e/%2e%2e/autre/depot/${EXE}`,
-      `${downloads}..\\..\\..\\..\\autre\\depot\\${EXE}`,
-      `${downloads}v0.1.5/%2E%2E/%2e%2E/../../../autre/depot/${EXE}`,
-    ]) {
-      const elsewhere = readRelease({
+    expect(r?.page).toBe(`https://github.com/${U.REPO}/releases`);
+    const dl = `https://github.com/${U.REPO}/releases/download/`;
+    const badUrls = [
+      `${dl}../../../../autre/depot/releases/download/v9/${EXE}`,
+      `${dl}%2e%2e/%2e%2e/%2e%2e/%2e%2e/autre/depot/${EXE}`,
+      `${dl}..\\..\\..\\..\\autre\\depot\\${EXE}`,
+      `${dl}v0.1.5/%2E%2E/%2e%2E/../../../autre/depot/${EXE}`,
+    ];
+    for (const url of badUrls) {
+      const rel = U.readRelease({
         tag_name: "v0.1.5",
         assets: [{ name: EXE, browser_download_url: url, size: 1 }],
       });
-      expect(elsewhere?.assets, url).toEqual([]);
+      expect(rel?.assets, url).toEqual([]);
     }
-    expect(readRelease({ tag_name: "v0.1.5", prerelease: true })).toBeUndefined();
-    expect(installerOf(r!, "darwin")).toBeUndefined();
+    expect(U.readRelease({ tag_name: "v0.1.5", prerelease: true })).toBeUndefined();
+    expect(U.installerOf(r!, "darwin")).toBeUndefined();
   });
 
-  it("finds a file's SHA-256 in a sha256sum listing", () => {
-    const sha = "AB".repeat(32);
-    expect(sumFor(`${sha}  ${EXE}\n`, EXE)).toBe(sha.toLowerCase());
-    expect(sumFor(`${sha} *${EXE}\n`, EXE)).toBe(sha.toLowerCase());
-    expect(sumFor(`${sha}  other.exe\n`, EXE)).toBeUndefined();
-  });
-
-  it("starts the installer silent, in the app's folder, then the app again", () => {
-    expect(installerArgs("C:\\Users\\moi\\AppData\\Local\\Programs\\MoonAgentic")).toEqual([
-      "--updated",
-      "/S",
-      "--force-run",
-      "/D=C:\\Users\\moi\\AppData\\Local\\Programs\\MoonAgentic",
+  it.runIf(process.platform === "win32")("leaves /D= unquoted with space or accent", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "moonagentic-args-"));
+    dirs.push(dir);
+    const script = path.join(dir, "args.js");
+    fs.writeFileSync(script, "process.stdout.write(JSON.stringify(process.argv.slice(2)))");
+    const argsOf = (installDir: string) => {
+      const { argv0, windowsVerbatimArguments } = U.installerSpawn(
+        process.execPath,
+        installDir,
+      ).options;
+      const args = [script, ...U.installerArgs(installDir)];
+      const out = spawnSync(process.execPath, args, {
+        argv0,
+        windowsVerbatimArguments,
+        encoding: "utf8",
+      });
+      return JSON.parse(out.stdout) as string[];
+    };
+    const accent = "C:\\Users\\BreezyHomeCinéma\\AppData\\Local\\Programs\\MoonAgentic";
+    expect(argsOf(accent)).toEqual(["--updated", "/S", "--force-run", `/D=${accent}`]);
+    expect(argsOf("C:\\Users\\Prénom Nom\\MoonAgentic").slice(3)).toEqual([
+      "/D=C:\\Users\\Prénom",
+      "Nom\\MoonAgentic",
     ]);
   });
 });
 
-describe("starting the installer on Windows", () => {
-  it("writes the command line as is, the installer's own path between quotes", () => {
-    const run = installerSpawn("C:\\Users\\Prénom Nom\\setup.exe", "C:\\Programs\\MoonAgentic");
-    expect(run.options).toMatchObject({
-      argv0: '"C:\\Users\\Prénom Nom\\setup.exe"',
-      windowsVerbatimArguments: true,
-      detached: true,
-    });
-    expect(run.args.at(-1)).toBe("/D=C:\\Programs\\MoonAgentic");
-  });
-
-  // What the installer really receives: a program that reads its command line says it.
-  it.runIf(process.platform === "win32")(
-    "leaves /D= without quotes, with a space or an accent in the folder",
-    () => {
-      const dir = mkdtempSync(path.join(os.tmpdir(), "moonagentic-args-"));
-      dirs.push(dir);
-      const script = path.join(dir, "args.js");
-      writeFileSync(script, "process.stdout.write(JSON.stringify(process.argv.slice(2)))");
-      const argsOf = (installDir: string) => {
-        const { options } = installerSpawn(process.execPath, installDir);
-        const out = spawnSync(process.execPath, [script, ...installerArgs(installDir)], {
-          argv0: options.argv0,
-          windowsVerbatimArguments: options.windowsVerbatimArguments,
-          encoding: "utf8",
-        });
-        return JSON.parse(out.stdout) as string[];
-      };
-      // The mini-PC's folder: an accent, no space. One argument, as it is.
-      expect(argsOf("C:\\Users\\BreezyHomeCinéma\\AppData\\Local\\Programs\\MoonAgentic")).toEqual([
-        "--updated",
-        "/S",
-        "--force-run",
-        "/D=C:\\Users\\BreezyHomeCinéma\\AppData\\Local\\Programs\\MoonAgentic",
-      ]);
-      // With a space, no quote is added: NSIS reads /D= to the end of the line, and Node,
-      // which splits on spaces, sees two pieces.
-      expect(argsOf("C:\\Users\\Prénom Nom\\MoonAgentic").slice(3)).toEqual([
-        "/D=C:\\Users\\Prénom",
-        "Nom\\MoonAgentic",
-      ]);
-    },
-  );
-});
-
 describe("Updater", () => {
-  it("downloads a newer installer, checks its fingerprint, and holds it ready", async () => {
+  it("downloads and verifies installer, rejects bad SHA-256, reuses kept file, and survives offline", async () => {
     const installer = Buffer.from("installeur ".repeat(5000));
-    const { fetch } = release(installer);
-    const { u, dir, states } = updater(fetch);
+    const { u, dir, states } = updater(release(installer).fetch);
     await u.check();
     expect(u.state).toMatchObject({
       state: "ready",
@@ -236,434 +192,218 @@ describe("Updater", () => {
       notes: [{ title: "Disque et gels", number: 130 }, expect.anything()],
     });
     expect(states.map((s) => s.state)).toContain("downloading");
-    expect(u.installer).toBe(path.join(dir, EXE));
-    expect(readdirSync(dir)).toEqual([EXE]);
-  });
+    expect([u.installer, fs.readdirSync(dir)]).toEqual([path.join(dir, EXE), [EXE]]);
 
-  it("refuses an installer whose fingerprint does not match, and keeps nothing of it", async () => {
-    const { fetch } = release(Buffer.from("vrai"), { sums: `${"0".repeat(64)}  ${EXE}\n` });
-    const { u, dir } = updater(fetch);
-    await u.check();
-    expect(u.state.state).toBe("failed");
-    expect(u.state.error).toMatch(/empreinte/);
-    expect(u.installer).toBeUndefined();
-    expect(readdirSync(dir)).toEqual([]);
+    const badRel = release(Buffer.from("vrai"), { sums: `${"0".repeat(64)}  ${EXE}\n` });
+    const bad = updater(badRel.fetch);
+    await bad.u.check();
+    expect(bad.u.state).toMatchObject({
+      state: "failed",
+      error: expect.stringMatching(/empreinte/),
+    });
+    expect([bad.u.installer, fs.readdirSync(bad.dir)]).toEqual([undefined, []]);
+
+    const keptBuf = Buffer.from("déjà là");
+    const { fetch, asked } = release(keptBuf);
+    let offline = false;
+    const reuseFetch = asFetch((url) =>
+      offline ? Promise.reject(new Error("hors ligne")) : fetch(url),
+    );
+    const reuse = updater(reuseFetch);
+    fs.writeFileSync(path.join(reuse.dir, EXE), keptBuf);
+    fs.writeFileSync(path.join(reuse.dir, "MoonAgentic-0.1.3-windows-x64.exe"), "vieux");
+    await reuse.u.check();
+    expect([reuse.u.state.state, asked.some((a) => a.endsWith(".exe"))]).toEqual(["ready", false]);
+    expect(fs.readdirSync(reuse.dir)).toEqual([EXE]);
+    offline = true;
+    await reuse.u.check();
+    expect([reuse.u.state.state, fs.existsSync(reuse.u.installer!)]).toEqual(["ready", true]);
   });
 
   it.runIf(process.platform !== "win32")(
-    "fails the look, without an exception nobody hears, when the installer cannot be written (N36)",
+    "fails cleanly when installer cannot be written (N36)",
     async () => {
-      const installer = Buffer.alloc(200_000, 7);
-      const { fetch } = release(installer);
-      const { u, dir } = updater(fetch);
-      // A folder where the download goes, as a file held by an antivirus would refuse it.
-      mkdirSync(path.join(dir, `${EXE}.part`));
+      const { u, dir } = updater(release(Buffer.alloc(200_000, 7)).fetch);
+      fs.mkdirSync(path.join(dir, `${EXE}.part`));
       const heard: unknown[] = [];
-      const hear = (error: unknown) => heard.push(error);
+      const hear = (e: unknown) => heard.push(e);
       process.on("uncaughtException", hear);
       try {
-        const ended = await Promise.race([
+        const race = [
           u.check().then(() => "ended"),
-          new Promise((resolve) => setTimeout(() => resolve("still running"), 5_000)),
-        ]);
-        expect(ended).toBe("ended");
+          new Promise((r) => setTimeout(() => r("still running"), 5_000)),
+        ];
+        expect(await Promise.race(race)).toBe("ended");
       } finally {
         process.off("uncaughtException", hear);
       }
-      expect(heard).toEqual([]);
+      expect([heard, u.installer]).toEqual([[], undefined]);
       expect(u.state).toMatchObject({
         state: "failed",
         error: expect.stringMatching(/Écriture de l'installeur impossible/),
       });
-      expect(u.installer).toBeUndefined();
     },
   );
 
-  it.runIf(process.platform === "linux" && existsSync("/dev/full"))(
-    "fails the look when the disk is full mid-download (N36)",
-    async () => {
-      const installer = Buffer.alloc(2_000_000, 7);
-      const { fetch } = release(installer);
-      let dir = "";
-      // Once the download starts, each write to its file finds the disk full.
-      const full = (async (url: string | URL, init?: RequestInit) => {
+  it.runIf(process.platform === "linux" && fs.existsSync("/dev/full")).each([
+    ["mid-download (N36)", 2_000_000, /ENOSPC/, false],
+    ["at the last write (N36)", 2_000, /Écriture de l'installeur impossible : ENOSPC/, true],
+  ])("fails when disk is full %s", async (_label, bytes, errRe, emptyDir) => {
+    const { fetch } = release(Buffer.alloc(bytes, 7));
+    let dir = "";
+    const made = updater(
+      asFetch(async (url, init) => {
         if (String(url).endsWith(`/${EXE}`))
-          symlinkSync("/dev/full", path.join(dir, `${EXE}.part`));
+          fs.symlinkSync("/dev/full", path.join(dir, `${EXE}.part`));
         return fetch(url, init);
-      }) as typeof globalThis.fetch;
-      const made = updater(full);
-      const u = made.u;
-      dir = made.dir;
-      await u.check();
-      expect(u.state).toMatchObject({ state: "failed", error: expect.stringMatching(/ENOSPC/) });
-      expect(existsSync(path.join(dir, EXE))).toBe(false);
-    },
-  );
+      }),
+    );
+    dir = made.dir;
+    await made.u.check();
+    expect(made.u.state).toMatchObject({ state: "failed", error: expect.stringMatching(errRe) });
+    if (emptyDir) expect(fs.readdirSync(dir)).toEqual([]);
+    else expect(fs.existsSync(path.join(dir, EXE))).toBe(false);
+  });
 
-  it.runIf(process.platform === "linux" && existsSync("/dev/full"))(
-    "says the installer could not be written when the disk is found full at the last write (N36)",
-    async () => {
-      // Small enough to be held until the file is ended: no write failed before that.
-      const installer = Buffer.alloc(2_000, 7);
-      const { fetch } = release(installer);
-      let dir = "";
-      const full = (async (url: string | URL, init?: RequestInit) => {
-        if (String(url).endsWith(`/${EXE}`))
-          symlinkSync("/dev/full", path.join(dir, `${EXE}.part`));
-        return fetch(url, init);
-      }) as typeof globalThis.fetch;
-      const made = updater(full);
-      const u = made.u;
-      dir = made.dir;
-      await u.check();
-      expect(u.state).toMatchObject({
-        state: "failed",
-        error: expect.stringMatching(/Écriture de l'installeur impossible : ENOSPC/),
-      });
-      expect(readdirSync(dir)).toEqual([]);
-    },
-  );
-
-  it("downloads nothing from a release without SHA256SUMS.txt", async () => {
-    const { fetch, asked } = release(Buffer.from("x"), { sums: null });
-    const { u } = updater(fetch);
+  const tagUrl = `https://github.com/${U.REPO}/releases/tag/v0.1.5`;
+  it.each<[string, RelOpts, NodeJS.Platform, Record<string, unknown>, boolean]>([
+    ["no sums", { sums: null }, "win32", { state: "failed", version: "0.1.5" }, false],
+    ["macOS", {}, "darwin", { state: "available", version: "0.1.5", url: tagUrl }, true],
+    ["not newer", { tag: "v0.1.4" }, "win32", { state: "none", checkedAt: 1_000 }, false],
+    [
+      "missing .exe",
+      { withExe: false, sums: null },
+      "win32",
+      { state: "none", checkedAt: 1_000 },
+      true,
+    ],
+  ])("handles %s", async (_label, opts, platform, expectedState, singleFetch) => {
+    const { fetch, asked } = release(Buffer.from("x"), opts);
+    const { u } = updater(fetch, platform);
     await u.check();
-    expect(u.state).toMatchObject({ state: "failed", version: "0.1.5" });
+    expect(u.state).toMatchObject(expectedState);
     expect(asked.some((a) => a.endsWith(".exe"))).toBe(false);
+    if (singleFetch) expect(asked).toHaveLength(1);
+    if (opts.withExe === false) expect(u.installer).toBeUndefined();
   });
 
-  it("on a Mac, only says where to download the newer version", async () => {
-    const { fetch, asked } = release(Buffer.from("x"));
-    const { u } = updater(fetch, "darwin");
-    await u.check();
-    expect(u.state).toMatchObject({
-      state: "available",
-      version: "0.1.5",
-      url: `https://github.com/${REPO}/releases/tag/v0.1.5`,
-    });
-    expect(asked).toHaveLength(1);
-  });
-
-  it("says nothing when the latest release is not newer", async () => {
-    const { fetch } = release(Buffer.from("x"), { tag: "v0.1.4" });
-    const { u } = updater(fetch);
-    await u.check();
-    expect(u.state).toEqual({ state: "none", checkedAt: 1_000 });
-  });
-
-  it("does not download again an installer kept from an earlier look", async () => {
-    const installer = Buffer.from("déjà là");
-    const { fetch, asked } = release(installer);
-    const { u, dir } = updater(fetch);
-    writeFileSync(path.join(dir, EXE), installer);
-    writeFileSync(path.join(dir, "MoonAgentic-0.1.3-windows-x64.exe"), "vieux");
+  // Review of PR #283: replaced build (same name, case variant, or changed sums for ready name).
+  it.each([
+    ["same name", EXE, false],
+    ["case-only variant", EXE.toLowerCase(), true],
+  ])("runs no build replaced under %s", async (_label, nextName, aliasCase) => {
+    const [first, second] = [Buffer.from("build A, retiré"), Buffer.from("build B, refait")];
+    let pub = release(first).fetch;
+    const { u, dir } = updater(asFetch((url) => pub(url)));
     await u.check();
     expect(u.state.state).toBe("ready");
-    expect(asked.some((a) => a.endsWith(".exe"))).toBe(false);
-    expect(readdirSync(dir)).toEqual([EXE]);
+    if (aliasCase && !fs.existsSync(path.join(dir, nextName)))
+      fs.linkSync(path.join(dir, EXE), path.join(dir, nextName));
+    pub = release(second, { exeName: nextName, exeStatus: 503 }).fetch;
+    await u.check();
+    expect([u.hold(), u.state.state]).toEqual([undefined, "failed"]);
+    pub = release(second, { exeName: nextName }).fetch;
+    await u.check();
+    expect([u.state.state, fs.readFileSync(u.hold()!, "utf8")]).toEqual([
+      "ready",
+      "build B, refait",
+    ]);
   });
 
-  it("keeps a version ready when a later look fails", async () => {
-    const installer = Buffer.from("prêt");
-    const { fetch } = release(installer);
-    let offline = false;
-    const { u } = updater(((url: string) =>
-      offline ? Promise.reject(new Error("hors ligne")) : fetch(url)) as typeof globalThis.fetch);
-    await u.check();
-    expect(u.state.state).toBe("ready");
-    offline = true;
-    await u.check();
-    expect(u.state.state).toBe("ready");
-    expect(existsSync(u.installer!)).toBe(true);
-  });
-
-  it("runs no build its release replaced, even when the new one cannot be downloaded yet", async () => {
+  it("drops a ready build on changed sums, and keeps an older ready build across incomplete/held upgrades", async () => {
     const first = Buffer.from("build A, retiré");
-    const second = Buffer.from("build B, refait");
-    let published = release(first).fetch;
-    const { u } = updater(((url: string) => published(url)) as typeof globalThis.fetch);
-    await u.check();
-    expect(u.state.state).toBe("ready");
-    // 0.1.5 is built again under the same tag: its sums now give B, and its installer cannot
-    // be downloaded at this look.
-    const replaced = release(second).fetch;
-    published = (async (url: string) =>
-      url.endsWith(`/${EXE}`)
-        ? new Response("", { status: 503 })
-        : replaced(url)) as typeof globalThis.fetch;
-    await u.check();
-    expect(u.hold()).toBeUndefined();
-    expect(u.state.state).toBe("failed");
-    // Once it can be downloaded, the new build is the one ready.
-    published = replaced;
-    await u.check();
-    expect(u.state.state).toBe("ready");
-    expect(readFileSync(u.hold()!, "utf8")).toBe("build B, refait");
-  });
-
-  // Review of PR #283: on a volume that ignores case (Windows), a build published again under a
-  // name that differs only in case is the same file, and the old one stayed ready.
-  it("runs no build replaced under a name that differs only in case", async () => {
-    const first = Buffer.from("build A, retiré");
-    const second = Buffer.from("build B, refait");
-    let published = release(first).fetch;
-    const { u, dir } = updater(((url: string) => published(url)) as typeof globalThis.fetch);
-    await u.check();
-    expect(u.state.state).toBe("ready");
-    const lower = EXE.toLowerCase();
-    // Two names, one file, as Windows gives them: made here where the volume tells case apart.
-    if (!existsSync(path.join(dir, lower))) linkSync(path.join(dir, EXE), path.join(dir, lower));
-    const sha = createHash("sha256").update(second).digest("hex");
-    const renamed = (async (url: string) => {
-      const u = String(url);
-      if (u.startsWith("https://api.github.com/")) {
-        const json = (await (await release(second).fetch(u)).json()) as {
-          assets: { name: string; browser_download_url: string }[];
-        };
-        for (const a of json.assets) {
-          if (a.name !== EXE) continue;
-          a.name = lower;
-          a.browser_download_url = a.browser_download_url.replace(EXE, lower);
-        }
-        return Response.json(json);
-      }
-      if (u.endsWith("/SHA256SUMS.txt")) return new Response(`${sha}  ${lower}\n`);
-      if (u.endsWith(`/${lower}`)) return new Response(new Uint8Array(second));
-      return new Response("", { status: 404 });
-    }) as typeof globalThis.fetch;
-    // Its installer cannot be downloaded at this look.
-    published = (async (url: string) =>
-      String(url).endsWith(`/${lower}`)
-        ? new Response("", { status: 503 })
-        : renamed(url)) as typeof globalThis.fetch;
-    await u.check();
-    expect(u.hold()).toBeUndefined();
-    expect(u.state.state).toBe("failed");
-    published = renamed;
-    await u.check();
-    expect(u.state.state).toBe("ready");
-    expect(readFileSync(u.hold()!, "utf8")).toBe("build B, refait");
-  });
-
-  // Review of PR #283: the release gives another fingerprint for the very name of the installer
-  // ready, whatever its case: that one is replaced, and is not run.
-  it("runs no installer whose name the release now gives another fingerprint", async () => {
-    const first = Buffer.from("build A, retiré");
-    let published = release(first).fetch;
-    const { u } = updater(((url: string) => published(url)) as typeof globalThis.fetch);
-    await u.check();
-    expect(u.state.state).toBe("ready");
+    let pub = release(first).fetch;
+    const dropped = updater(asFetch((url) => pub(url))).u;
+    await dropped.check();
+    expect(dropped.state.state).toBe("ready");
     const other = "MoonAgentic-0.1.5-bis-windows-x64.exe";
-    const json = (await (await release(first).fetch("https://api.github.com/x")).json()) as {
-      assets: { name: string; browser_download_url: string; size: number }[];
+    const sums = `${"b".repeat(64)}  ${EXE.toUpperCase()}\n${"c".repeat(64)}  ${other}\n`;
+    pub = release(first, { exeName: other, exeStatus: 503, sums }).fetch;
+    await dropped.check();
+    expect([dropped.hold(), dropped.state.state]).toEqual([undefined, "failed"]);
+
+    const v6Buf = Buffer.from("installeur-0.1.6");
+    const badSums = `${"0".repeat(64)}  MoonAgentic-0.1.6-windows-x64.exe\n`;
+    const stages = {
+      v5: release(Buffer.from("installeur-0.1.5"), { tag: "v0.1.5" }),
+      noExe: release(v6Buf, { tag: "v0.1.6", withExe: false, sums: null }),
+      noSums: release(v6Buf, { tag: "v0.1.6", sums: null }),
+      badHash: release(v6Buf, { tag: "v0.1.6", sums: badSums }),
+      v6: release(v6Buf, { tag: "v0.1.6" }),
     };
-    for (const a of json.assets) {
-      if (a.name !== EXE) continue;
-      a.name = other;
-      a.browser_download_url = a.browser_download_url.replace(EXE, other);
-    }
-    published = (async (url: string) => {
-      const u = String(url);
-      if (u.startsWith("https://api.github.com/")) return Response.json(json);
-      if (u.endsWith("/SHA256SUMS.txt")) {
-        return new Response(
-          `${"b".repeat(64)}  ${EXE.toUpperCase()}\n${"c".repeat(64)}  ${other}\n`,
-        );
-      }
-      return new Response("", { status: 503 });
-    }) as typeof globalThis.fetch;
-    await u.check();
+    let stage: keyof typeof stages = "v5";
+    const { u, dir } = updater(asFetch((url) => stages[stage].fetch(url)));
     expect(u.hold()).toBeUndefined();
-    expect(u.state.state).toBe("failed");
-  });
-
-  it("on Windows, waits for the .exe to be attached before announcing a release", async () => {
-    const { fetch, asked } = release(Buffer.from("x"), { withExe: false, sums: null });
-    const { u } = updater(fetch, "win32");
-    await u.check();
-    expect(u.state).toEqual({ state: "none", checkedAt: 1_000 });
-    expect(u.installer).toBeUndefined();
-    expect(asked).toHaveLength(1);
-  });
-
-  it("on Windows, keeps an already-ready installer when a newer release has no .exe yet", async () => {
-    const installer = Buffer.from("prêt");
-    const readyRelease = release(installer, { tag: "v0.1.5" });
-    const pendingRelease = release(Buffer.from("x"), { tag: "v0.1.6", withExe: false, sums: null });
-    let pending = false;
-    const { u } = updater(((url: string | URL) =>
-      pending ? pendingRelease.fetch(url) : readyRelease.fetch(url)) as typeof globalThis.fetch);
-    await u.check();
-    expect(u.state).toMatchObject({ state: "ready", version: "0.1.5" });
-    pending = true;
-    await u.check();
-    expect(u.state).toMatchObject({ state: "ready", version: "0.1.5" });
-    expect(existsSync(u.installer!)).toBe(true);
-  });
-
-  it("keeps an already-ready installer usable if a newer release has .exe before SHA256SUMS.txt or fails mid-download", async () => {
-    const v5 = Buffer.from("installeur-0.1.5");
-    const v6 = Buffer.from("installeur-0.1.6");
-    const r5 = release(v5, { tag: "v0.1.5" });
-    const r6NoSums = release(v6, { tag: "v0.1.6", sums: null });
-    const r6BadHash = release(v6, {
-      tag: "v0.1.6",
-      sums: `${"0".repeat(64)}  MoonAgentic-0.1.6-windows-x64.exe\n`,
-    });
-    const r6Complete = release(v6, { tag: "v0.1.6" });
-    let stage: "v5" | "noSums" | "badHash" | "v6" = "v5";
-    const { u, dir } = updater(((url: string | URL) => {
-      if (stage === "v5") return r5.fetch(url);
-      if (stage === "noSums") return r6NoSums.fetch(url);
-      if (stage === "badHash") return r6BadHash.fetch(url);
-      return r6Complete.fetch(url);
-    }) as typeof globalThis.fetch);
-
     await u.check();
     expect(u.state).toMatchObject({ state: "ready", version: "0.1.5" });
     const v5File = u.installer!;
-    expect(existsSync(v5File)).toBe(true);
-
-    // Parallel upload race: .exe visible before SHA256SUMS.txt -> 0.1.5 stays ready and on disk.
-    stage = "noSums";
-    await u.check();
-    expect(u.state).toMatchObject({ state: "ready", version: "0.1.5" });
-    expect(u.installer).toBe(v5File);
-    expect(existsSync(v5File)).toBe(true);
-
-    // Failed download of 0.1.6 -> 0.1.5 still stays ready and on disk.
-    stage = "badHash";
-    await u.check();
-    expect(u.state).toMatchObject({ state: "ready", version: "0.1.5" });
-    expect(u.installer).toBe(v5File);
-    expect(existsSync(v5File)).toBe(true);
-
-    // Once 0.1.6 is complete, it swaps in cleanly and removes 0.1.5.
+    for (const next of ["noExe", "noSums", "badHash"] as const) {
+      stage = next;
+      await u.check();
+      expect(u.state).toMatchObject({ state: "ready", version: "0.1.5" });
+      expect([u.installer, fs.existsSync(v5File)]).toEqual([v5File, true]);
+    }
+    expect(u.hold()).toBe(path.join(dir, EXE));
     stage = "v6";
     await u.check();
     expect(u.state).toMatchObject({ state: "ready", version: "0.1.6" });
-    expect(readdirSync(dir)).toEqual(["MoonAgentic-0.1.6-windows-x64.exe"]);
-  });
-
-  it("retries shortly when a Windows release is still missing its .exe and picks it up once uploaded", async () => {
-    const installer = Buffer.from("installeur-0.1.6");
-    const incomplete = release(installer, { tag: "v0.1.6", withExe: false, sums: null });
-    const complete = release(installer, { tag: "v0.1.6" });
-    let calls = 0;
-    const { u } = updater(
-      ((url: string | URL) => {
-        if (String(url).startsWith("https://api.github.com/")) calls += 1;
-        return calls >= 2 ? complete.fetch(url) : incomplete.fetch(url);
-      }) as typeof globalThis.fetch,
-      "win32",
-      25,
-    );
-
-    await u.check();
-    expect(u.state).toEqual({ state: "none", checkedAt: 1_000 });
-    await expect.poll(() => u.state.state, { timeout: 1_000 }).toBe("ready");
-    expect(u.state.version).toBe("0.1.6");
-    expect(calls).toBe(2);
-  });
-
-  it("spreads the quick retries over an hour, then leaves it to the next look", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
-    const incomplete = release(Buffer.from("x"), { tag: "v0.1.6", withExe: false, sums: null });
-    const start = Date.now();
-    const looks: number[] = [];
-    const { u } = updater(
-      ((url: string | URL) => {
-        looks.push((Date.now() - start) / 60_000);
-        return incomplete.fetch(url);
-      }) as typeof globalThis.fetch,
-      "win32",
-      INCOMPLETE_RETRY_MS,
-    );
-
-    await u.check();
-    for (let minute = 0; minute < 3 * 60; minute++) {
-      await vi.advanceTimersByTimeAsync(60_000);
-      await settled(u);
-    }
-    // Every 3 minutes while CI usually builds, then further apart: a Mac runner that waits its
-    // turn holds the Windows installer back for longer than 18 minutes.
-    expect(looks).toEqual([0, 3, 6, 9, 12, 15, 18, 24, 30, 39, 48, 63]);
-    expect(looks).toHaveLength(INCOMPLETE_RETRY_STEPS.length + 1);
-  });
-
-  it("goes on with the quick retries after one that could not reach GitHub", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
-    const installer = Buffer.from("installeur-0.1.6");
-    const incomplete = release(installer, { tag: "v0.1.6", withExe: false, sums: null });
-    const complete = release(installer, { tag: "v0.1.6" });
-    let stage: "incomplete" | "offline" | "complete" = "incomplete";
-    const { u } = updater(
-      ((url: string | URL) => {
-        if (stage === "offline") return Promise.reject(new Error("hors ligne"));
-        return stage === "complete" ? complete.fetch(url) : incomplete.fetch(url);
-      }) as typeof globalThis.fetch,
-      "win32",
-      INCOMPLETE_RETRY_MS,
-    );
-
-    await u.check();
-    expect(u.state.state).toBe("none");
-    stage = "offline";
-    await vi.advanceTimersByTimeAsync(INCOMPLETE_RETRY_MS);
-    await settled(u);
-    expect(u.state).toMatchObject({ state: "failed", error: "hors ligne" });
-    // The installer is attached meanwhile: found at the next quick retry, not six hours later.
-    stage = "complete";
-    await vi.advanceTimersByTimeAsync(INCOMPLETE_RETRY_MS);
-    await settled(u);
-    expect(u.state).toMatchObject({ state: "ready", version: "0.1.6" });
-  });
-
-  it("retries shortly when the .exe is there before SHA256SUMS.txt", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
-    const installer = Buffer.from("installeur-0.1.6");
-    const noSums = release(installer, { tag: "v0.1.6", sums: null });
-    const complete = release(installer, { tag: "v0.1.6" });
-    let uploaded = false;
-    const { u } = updater(
-      ((url: string | URL) =>
-        uploaded ? complete.fetch(url) : noSums.fetch(url)) as typeof globalThis.fetch,
-      "win32",
-      INCOMPLETE_RETRY_MS,
-    );
-
-    await u.check();
-    expect(u.state).toMatchObject({ state: "failed", version: "0.1.6" });
-    expect(noSums.asked.some((a) => a.endsWith(".exe"))).toBe(false);
-    uploaded = true;
-    await vi.advanceTimersByTimeAsync(INCOMPLETE_RETRY_MS);
-    await settled(u);
-    expect(u.state).toMatchObject({ state: "ready", version: "0.1.6" });
-  });
-
-  it("leaves the installer being started on disk when a newer one is swapped in", async () => {
-    const r5 = release(Buffer.from("installeur-0.1.5"), { tag: "v0.1.5" });
-    const r6 = release(Buffer.from("installeur-0.1.6"), { tag: "v0.1.6" });
-    let latest = r5;
-    const { u, dir } = updater(((url: string | URL) =>
-      latest.fetch(url)) as typeof globalThis.fetch);
-    expect(u.hold()).toBeUndefined();
-    await u.check();
-    expect(u.state).toMatchObject({ state: "ready", version: "0.1.5" });
-
-    // The user asks to install 0.1.5: the app takes its installer, then stops the server. A
-    // look ends meanwhile with 0.1.6 downloaded.
-    const started = u.hold()!;
-    expect(started).toBe(path.join(dir, "MoonAgentic-0.1.5-windows-x64.exe"));
-    latest = r6;
-    await u.check();
-    expect(u.state).toMatchObject({ state: "ready", version: "0.1.6" });
-    expect(existsSync(started)).toBe(true);
-
-    // It could not start after all: nothing holds it any more, the next look removes it.
+    expect(fs.existsSync(v5File)).toBe(true);
     u.fail("L'installeur n'a pas pu démarrer.");
     await u.check();
     expect(u.state).toMatchObject({ state: "ready", version: "0.1.6" });
-    expect(readdirSync(dir)).toEqual(["MoonAgentic-0.1.6-windows-x64.exe"]);
+    expect(fs.readdirSync(dir)).toEqual(["MoonAgentic-0.1.6-windows-x64.exe"]);
+  });
+
+  it("retries incomplete Windows releases with backoff, surviving offline and missing-sums races", async () => {
+    const v6 = Buffer.from("installeur-0.1.6");
+    const incomplete = release(v6, { tag: "v0.1.6", withExe: false, sums: null });
+    const complete = release(v6, { tag: "v0.1.6" });
+    let calls = 0;
+    const fast = retryUpdater((url) => {
+      if (String(url).startsWith("https://api.github.com/")) calls += 1;
+      return (calls >= 2 ? complete : incomplete).fetch(url);
+    }, 25);
+    await fast.check();
+    expect(fast.state).toEqual({ state: "none", checkedAt: 1_000 });
+    await expect.poll(() => fast.state.state, { timeout: 1_000 }).toBe("ready");
+    expect([fast.state.version, calls]).toEqual(["0.1.6", 2]);
+
+    useFakeClock();
+    const start = Date.now();
+    const looks: number[] = [];
+    const look = (u: string | URL) => (
+      looks.push((Date.now() - start) / 60_000),
+      incomplete.fetch(u)
+    );
+    const schedule = retryUpdater(look);
+    await schedule.check();
+    for (let m = 0; m < 180; m++) await advanceRetry(schedule, 60_000);
+    expect(looks).toEqual([0, 3, 6, 9, 12, 15, 18, 24, 30, 39, 48, 63]);
+    expect(looks).toHaveLength(U.INCOMPLETE_RETRY_STEPS.length + 1);
+
+    let stage: "incomplete" | "offline" | "complete" = "incomplete";
+    const netFn: FetchFn = (u) =>
+      stage === "offline"
+        ? Promise.reject(new Error("hors ligne"))
+        : (stage === "complete" ? complete : incomplete).fetch(u);
+    const net = retryUpdater(netFn);
+    await net.check();
+    expect(net.state.state).toBe("none");
+    stage = "offline";
+    await advanceRetry(net, U.INCOMPLETE_RETRY_MS);
+    expect(net.state).toMatchObject({ state: "failed", error: "hors ligne" });
+    stage = "complete";
+    await advanceRetry(net, U.INCOMPLETE_RETRY_MS);
+    expect(net.state).toMatchObject({ state: "ready", version: "0.1.6" });
+
+    const noSums = release(v6, { tag: "v0.1.6", sums: null });
+    let uploaded = false;
+    const sumsRace = retryUpdater((u) => (uploaded ? complete : noSums).fetch(u));
+    await sumsRace.check();
+    expect(sumsRace.state).toMatchObject({ state: "failed", version: "0.1.6" });
+    expect(noSums.asked.some((x) => x.endsWith(".exe"))).toBe(false);
+    uploaded = true;
+    await advanceRetry(sumsRace, U.INCOMPLETE_RETRY_MS);
+    expect(sumsRace.state).toMatchObject({ state: "ready", version: "0.1.6" });
   });
 });

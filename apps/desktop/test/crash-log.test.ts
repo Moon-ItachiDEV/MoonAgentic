@@ -5,73 +5,57 @@ import { afterEach, describe, expect, it } from "vitest";
 import { DesktopCrashLog, formatDesktopError, redactDesktopLine } from "../src/crash-log.ts";
 
 const dirs: string[] = [];
-afterEach(() => {
-  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
-});
-
-function tempDir(): string {
+afterEach(() => dirs.splice(0).forEach((d) => rmSync(d, { recursive: true, force: true })));
+const tempDir = () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), "moonagentic-desktop-log-"));
-  dirs.push(dir);
-  return dir;
-}
+  return (dirs.push(dir), dir);
+};
 
 describe("DesktopCrashLog", () => {
-  it("writes redacted timestamped lines to desktop-YYYY-MM-DD.log", () => {
-    const dir = tempDir();
-    const log = new DesktopCrashLog(dir);
+  it("writes redacted lines, caps daily size, prunes old files, and formats errors", () => {
+    const log = new DesktopCrashLog(tempDir());
     const day = new Date("2026-04-15T09:05:06");
     log.write("[main] crash token=abc123 Bearer mysecret12345678 ghp_abcdef123456", day);
-    const content = readFileSync(log.file(day), "utf8");
-    expect(content).toContain("09:05:06 [main] crash token=… Bearer … ghp_…");
-    expect(content).not.toContain("abc123");
-    expect(content).not.toContain("mysecret12345678");
-    expect(content).not.toContain("ghp_abcdef123456");
-  });
+    const out = readFileSync(log.file(day), "utf8");
+    expect(out).toContain("09:05:06 [main] crash token=… Bearer … ghp_…");
+    for (const s of ["abc123", "mysecret12345678", "ghp_abcdef123456"])
+      expect(out).not.toContain(s);
 
-  it("caps daily log size and prunes old files", () => {
     const dir = tempDir();
     writeFileSync(path.join(dir, "desktop-2026-04-01.log"), "old-1\n");
     writeFileSync(path.join(dir, "desktop-2026-04-02.log"), "old-2\n");
-    const log = new DesktopCrashLog(dir, 2, 120);
-    const day = new Date("2026-04-15T10:00:00");
-    log.write("premiere ligne", day);
-    log.write("x".repeat(200), day);
-    log.write("ligne ignoree apres plafond", day);
-
-    const content = readFileSync(log.file(day), "utf8");
-    expect(content).toContain("premiere ligne");
-    expect(content).toContain("Journal bureau plein pour aujourd'hui");
-    expect(content).not.toContain("ligne ignoree apres plafond");
+    const capped = new DesktopCrashLog(dir, 2, 120);
+    const day2 = new Date("2026-04-15T10:00:00");
+    for (const line of ["premiere ligne", "x".repeat(200), "ligne ignoree apres plafond"])
+      capped.write(line, day2);
+    const out2 = readFileSync(capped.file(day2), "utf8");
+    expect(out2).toContain("premiere ligne");
+    expect(out2).toContain("Journal bureau plein pour aujourd'hui");
+    expect(out2).not.toContain("ligne ignoree apres plafond");
     expect(readdirSync(dir).sort()).toEqual(["desktop-2026-04-02.log", "desktop-2026-04-15.log"]);
-  });
-
-  it("formats errors and redacts API keys", () => {
     expect(formatDesktopError(new Error("boom"))).toContain("boom");
     expect(formatDesktopError("plain text")).toBe("plain text");
     expect(redactDesktopLine("key sk-ant-1234567890abcdef")).toBe("key sk-ant-…");
   });
-});
 
-describe("the desktop's own masking", () => {
-  it("is the server's, word for word", () => {
+  it("shares the server's redaction rules word for word and masks secrets in desktop logs", () => {
     const here = readFileSync(new URL("../src/redact.ts", import.meta.url), "utf8");
     const server = readFileSync(new URL("../../server/src/redact.ts", import.meta.url), "utf8");
     expect(here).toBe(server);
-  });
-
-  it("keeps what the server masks out of the desktop log", () => {
-    const dir = tempDir();
-    const log = new DesktopCrashLog(dir);
-    const lines = [
-      "connexion refusée password=fauxSecret01",
-      "OPENAI_API_KEY=fauxSecret02",
-      "fatal: https://moi:fauxSecret03@git.example.com/x.git",
-      "Authorization: Basic dXNlcjpmYXV4U2VjcmV0MDQ=",
-      '{"api_key": "fauxSecret05"}',
-    ];
-    log.write(lines.join("\n"));
+    const log = new DesktopCrashLog(tempDir());
+    const sample =
+      "connexion refusée password=fauxSecret01\nOPENAI_API_KEY=fauxSecret02\n" +
+      "fatal: https://moi:fauxSecret03@git.example.com/x.git\n" +
+      'Authorization: Basic dXNlcjpmYXV4U2VjcmV0MDQ=\n{"api_key": "fauxSecret05"}';
+    log.write(sample);
     const content = readFileSync(log.file(), "utf8");
-    for (const n of ["01", "02", "03", "05"]) expect(content).not.toContain(`fauxSecret${n}`);
-    expect(content).not.toContain("dXNlcjpmYXV4U2VjcmV0MDQ");
+    const secrets = [
+      "fauxSecret01",
+      "fauxSecret02",
+      "fauxSecret03",
+      "fauxSecret05",
+      "dXNlcjpmYXV4U2VjcmV0MDQ",
+    ];
+    for (const s of secrets) expect(content).not.toContain(s);
   });
 });

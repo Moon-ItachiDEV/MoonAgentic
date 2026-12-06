@@ -5,9 +5,8 @@ import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { Agents } from "../src/agents.ts";
 import { freshStart } from "../src/git.ts";
-import { Hub } from "../src/hub.ts";
+import { type Client, Hub } from "../src/hub.ts";
 import { Store } from "../src/store.ts";
-import type { Client } from "../src/hub.ts";
 import { git, gitIdentity, initGitRepoWithRemote, readNormalized, useCleanup } from "./helpers.ts";
 
 const cleanup = useCleanup();
@@ -27,7 +26,7 @@ function mergedElsewhere() {
   git(other, "add", "-A");
   git(other, "commit", "-q", "-m", "Merge pull request #1");
   git(other, "push", "-q", "origin", "main");
-  return { root, repo, old, merged: git(other, "rev-parse", "HEAD") };
+  return { root, repo, other, old, merged: git(other, "rev-parse", "HEAD") };
 }
 
 /** Configures a hanging `uploadpack` that records its PID so cleanup terminates it immediately. */
@@ -57,7 +56,6 @@ setInterval(() => {}, 60_000);
   return pidFile;
 }
 
-/** A hub on that folder, closed after the test. */
 function hubOn(root: string, repo: string) {
   const store = new Store(":memory:");
   const hub = new Hub(store, new Agents({ demo: true }), {
@@ -72,201 +70,190 @@ function hubOn(root: string, repo: string) {
 
 const client: Client = { send: () => undefined };
 
-// Many git commands each: Windows runners are slow at them.
 describe("where a new thread starts", { timeout: 40_000 }, () => {
-  it("starts from GitHub's copy and brings the project's folder up to it", async () => {
-    const { root, repo, merged } = mergedElsewhere();
-    const { hub, store, projectId } = hubOn(root, repo);
-    const threadId = hub.createThread({
-      projectId,
-      agentId: "demo",
-      permissionMode: "full",
-      isolated: true,
-      text: "Bonjour",
-    });
-    await hub.whenIdle(threadId);
-    const workspace = store.getThread(threadId)!.workspace!;
-    expect(workspace.base).toBe(merged);
-    expect(workspace.baseBranch).toBe("main");
-    expect(readNormalized(path.join(workspace.path, "fusion.md"))).toBe("fusionnée sur GitHub\n");
-    // The folder was only behind: it moved forward, as a `git pull --ff-only` would.
-    expect(git(repo, "rev-parse", "HEAD")).toBe(merged);
-    expect(existsSync(path.join(repo, "fusion.md"))).toBe(true);
-  });
-
-  it("leaves a folder with changes as it is, and still starts from GitHub's copy", async () => {
+  it.each([
+    {
+      label: "leaves a dirty folder untouched while starting from GitHub's copy",
+      prepare: (repo: string) => writeFileSync(path.join(repo, "notes.md"), "notes\nen cours\n"),
+      pull: true as boolean | (() => boolean),
+      expectMerged: true,
+      checkAfter: (repo: string) =>
+        expect(readNormalized(path.join(repo, "notes.md"))).toBe("notes\nen cours\n"),
+    },
+    {
+      label: "leaves a folder with an untracked file untouched",
+      prepare: (repo: string) =>
+        writeFileSync(path.join(repo, "brouillon.md"), "pas encore ajouté\n"),
+      pull: true as boolean | (() => boolean),
+      expectMerged: true,
+    },
+    {
+      label: "does not move the folder when asked not to",
+      prepare: () => undefined,
+      pull: false as boolean | (() => boolean),
+      expectMerged: true,
+    },
+    {
+      label: "never moves another branch tracking origin/main",
+      prepare: (repo: string) =>
+        git(repo, "checkout", "-q", "-b", "ma-branche", "--track", "origin/main"),
+      pull: true as boolean | (() => boolean),
+      expectMerged: false,
+      checkAfter: (repo: string) =>
+        expect(git(repo, "branch", "--show-current")).toBe("ma-branche"),
+    },
+  ])("$label", async ({ prepare, pull, expectMerged, checkAfter }) => {
     const { repo, old, merged } = mergedElsewhere();
-    writeFileSync(path.join(repo, "notes.md"), "notes\nen cours\n");
-    expect(await freshStart(repo, true)).toMatchObject({ base: merged, baseBranch: "main" });
+    prepare(repo);
+    const res = await freshStart(repo, pull);
+    if (expectMerged) expect(res).toMatchObject({ base: merged, baseBranch: "main" });
     expect(git(repo, "rev-parse", "HEAD")).toBe(old);
-    expect(readNormalized(path.join(repo, "notes.md"))).toBe("notes\nen cours\n");
+    checkAfter?.(repo);
   });
 
-  it("does not move the folder when asked not to", async () => {
+  it("handles local commits, remote-less branches, non-default tracked branches, predicate pull, and concurrency", async () => {
+    // Concurrent freshStart calls return the same fresh base; predicate runs after fetch.
     const { repo, old, merged } = mergedElsewhere();
-    expect(await freshStart(repo, false)).toMatchObject({ base: merged });
+    let seen = "";
+    const [a, b, c] = await Promise.all([
+      freshStart(repo, false),
+      freshStart(repo, false),
+      freshStart(repo, () => {
+        seen = git(repo, "rev-parse", "origin/main");
+        return false;
+      }),
+    ]);
+    expect([a.base, b.base, c.base, seen]).toEqual([merged, merged, merged, merged]);
     expect(git(repo, "rev-parse", "HEAD")).toBe(old);
-  });
 
-  it("keeps the folder's own commits: it starts from them, nothing moves", async () => {
-    const { repo } = mergedElsewhere();
+    // Local commit ahead of remote: starts from local commit without moving HEAD.
     writeFileSync(path.join(repo, "local.md"), "à moi\n");
     git(repo, "add", "-A");
     git(repo, "commit", "-q", "-m", "local");
     const mine = git(repo, "rev-parse", "HEAD");
     expect(await freshStart(repo, true)).toMatchObject({ base: mine, baseBranch: "main" });
     expect(git(repo, "rev-parse", "HEAD")).toBe(mine);
-  });
 
-  it("starts from the folder when its branch has no remote", async () => {
-    const { repo } = mergedElsewhere();
+    // Branch without remote: starts from local HEAD.
     git(repo, "checkout", "-q", "-b", "seule");
-    const here = git(repo, "rev-parse", "HEAD");
-    expect(await freshStart(repo, true)).toEqual({ base: here, baseBranch: "seule" });
+    expect(await freshStart(repo, true)).toEqual({ base: mine, baseBranch: "seule" });
+
+    // Non-default tracked branch: starts from remote branch without moving local HEAD.
+    const next = mergedElsewhere();
+    git(next.repo, "checkout", "-q", "-b", "travail");
+    git(next.repo, "push", "-q", "-u", "origin", "travail");
+    const localHead = git(next.repo, "rev-parse", "HEAD");
+    git(next.other, "fetch", "-q", "origin");
+    git(next.other, "checkout", "-q", "-b", "travail", "origin/travail");
+    writeFileSync(path.join(next.other, "travail.md"), "poussé ailleurs\n");
+    git(next.other, "add", "-A");
+    git(next.other, "commit", "-q", "-m", "ailleurs");
+    git(next.other, "push", "-q", "origin", "travail");
+    const ahead = git(next.other, "rev-parse", "HEAD");
+    expect(await freshStart(next.repo, true)).toMatchObject({ base: ahead, baseBranch: "travail" });
+    expect(git(next.repo, "rev-parse", "HEAD")).toBe(localHead);
   });
 
-  it("leaves a folder with an untracked file as it is", async () => {
-    const { repo, old, merged } = mergedElsewhere();
-    writeFileSync(path.join(repo, "brouillon.md"), "pas encore ajouté\n");
-    expect(await freshStart(repo, true)).toMatchObject({ base: merged });
-    expect(git(repo, "rev-parse", "HEAD")).toBe(old);
-  });
+  it("fast-forwards the project folder for isolated and in-folder threads, unless autoPull is off or a turn works in it", async () => {
+    // 1. Isolated thread pulls default branch & starts from merged base.
+    const iso = mergedElsewhere();
+    const h1 = hubOn(iso.root, iso.repo);
+    const t1 = h1.hub.createThread({
+      projectId: h1.projectId,
+      agentId: "demo",
+      permissionMode: "full",
+      isolated: true,
+      text: "Bonjour",
+    });
+    await h1.hub.whenIdle(t1);
+    const ws = h1.store.getThread(t1)!.workspace!;
+    expect(ws).toMatchObject({ base: iso.merged, baseBranch: "main" });
+    expect(readNormalized(path.join(ws.path, "fusion.md"))).toBe("fusionnée sur GitHub\n");
+    expect(git(iso.repo, "rev-parse", "HEAD")).toBe(iso.merged);
+    expect(existsSync(path.join(iso.repo, "fusion.md"))).toBe(true);
 
-  it("only moves the default branch, never another one", async () => {
-    const { root, repo } = mergedElsewhere();
-    git(repo, "checkout", "-q", "-b", "travail");
-    git(repo, "push", "-q", "-u", "origin", "travail");
-    const mine = git(repo, "rev-parse", "HEAD");
-    const other = path.join(root, "autre");
-    git(other, "fetch", "-q", "origin");
-    git(other, "checkout", "-q", "-b", "travail", "origin/travail");
-    writeFileSync(path.join(other, "travail.md"), "poussé ailleurs\n");
-    git(other, "add", "-A");
-    git(other, "commit", "-q", "-m", "ailleurs");
-    git(other, "push", "-q", "origin", "travail");
-    const ahead = git(other, "rev-parse", "HEAD");
-    // The thread still starts from the remote's copy of the branch it was on.
-    expect(await freshStart(repo, true)).toMatchObject({ base: ahead, baseBranch: "travail" });
-    expect(git(repo, "rev-parse", "HEAD")).toBe(mine);
-  });
+    // 2. Non-isolated thread also pulls default branch before its turn.
+    const direct = mergedElsewhere();
+    const h2 = hubOn(direct.root, direct.repo);
+    const t2 = h2.hub.createThread({
+      projectId: h2.projectId,
+      agentId: "demo",
+      permissionMode: "full",
+      isolated: false,
+      text: "Bonjour",
+    });
+    await h2.hub.whenIdle(t2);
+    expect(git(direct.repo, "rev-parse", "HEAD")).toBe(direct.merged);
 
-  it("gives up on a remote that does not answer within a few seconds", async () => {
-    const { root, repo, old } = mergedElsewhere();
-    // A remote that hangs: the fetch is cut short and the folder's own copy is used.
-    setHangingRemote(root, repo);
-    const startedAt = Date.now();
-    expect(await freshStart(repo, true, 300)).toMatchObject({ base: old });
-    // Cut at the start's own limit: neither hanging forever nor failing at once.
-    expect(Date.now() - startedAt).toBeGreaterThanOrEqual(250);
-    expect(Date.now() - startedAt).toBeLessThan(3_000);
-    expect(git(repo, "rev-parse", "HEAD")).toBe(old);
-  });
+    // 3. autoPull=false and active in-folder turns prevent pulling the folder, while isolated threads still start fresh.
+    const busy = mergedElsewhere();
+    const h3 = hubOn(busy.root, busy.repo);
+    await h3.hub.handle(client, {
+      type: "project.setAutoPull",
+      projectId: h3.projectId,
+      on: false,
+    });
+    expect(h3.hub.snapshot().projects.find((p) => p.id === h3.projectId)?.autoPull).toBe(false);
+    const t3 = h3.hub.createThread({
+      projectId: h3.projectId,
+      agentId: "demo",
+      permissionMode: "full",
+      isolated: true,
+      text: "Bonjour",
+    });
+    await h3.hub.whenIdle(t3);
+    expect(h3.store.getThread(t3)!.workspace!.base).toBe(busy.merged);
+    expect(git(busy.repo, "rev-parse", "HEAD")).toBe(busy.old);
 
-  it("does not move the folder under a turn that works in it", async () => {
-    const { root, repo, old, merged } = mergedElsewhere();
-    const { hub, store, projectId } = hubOn(root, repo);
-    // Its own turn would bring the folder up first: off while it starts.
-    await hub.handle(client, { type: "project.setAutoPull", projectId, on: false });
-    // A thread right in the folder, its turn held on a permission.
-    const inFolder = hub.createThread({
-      projectId,
+    const inFolder = h3.hub.createThread({
+      projectId: h3.projectId,
       agentId: "demo",
       permissionMode: "supervised",
       isolated: false,
       text: "Modifie le README",
     });
-    await vi.waitFor(() => expect(store.getThread(inFolder)?.status).toBe("waiting"), {
+    await vi.waitFor(() => expect(h3.store.getThread(inFolder)?.status).toBe("waiting"), {
       timeout: 15_000,
     });
-    await hub.handle(client, { type: "project.setAutoPull", projectId, on: true });
-    const threadId = hub.createThread({
-      projectId,
+    await h3.hub.handle(client, { type: "project.setAutoPull", projectId: h3.projectId, on: true });
+    expect(h3.hub.snapshot().projects.find((p) => p.id === h3.projectId)?.autoPull).toBeUndefined();
+    const t4 = h3.hub.createThread({
+      projectId: h3.projectId,
       agentId: "demo",
       permissionMode: "full",
       isolated: true,
       text: "Bonjour",
     });
-    await hub.whenIdle(threadId);
-    expect(store.getThread(threadId)!.workspace!.base).toBe(merged);
+    await h3.hub.whenIdle(t4);
+    expect(h3.store.getThread(t4)!.workspace!.base).toBe(busy.merged);
+    expect(git(busy.repo, "rev-parse", "HEAD")).toBe(busy.old);
+    await h3.hub.cancel(inFolder);
+  });
+
+  it("times out a hanging remote and cancels an in-flight turn waiting on it immediately", async () => {
+    const { root, repo, old } = mergedElsewhere();
+    setHangingRemote(root, repo);
+    const t0 = Date.now();
+    expect(await freshStart(repo, true, 300)).toMatchObject({ base: old });
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(250);
+    expect(Date.now() - t0).toBeLessThan(3_000);
     expect(git(repo, "rev-parse", "HEAD")).toBe(old);
-    await hub.cancel(inFolder);
-  });
 
-  it("gives two threads started at once the same fresh copy", async () => {
-    const { repo, merged } = mergedElsewhere();
-    const [a, b] = await Promise.all([freshStart(repo, false), freshStart(repo, false)]);
-    expect(a.base).toBe(merged);
-    expect(b.base).toBe(merged);
-  });
-
-  it("brings the folder up before a turn of a thread that works right in it", async () => {
-    const { root, repo, merged } = mergedElsewhere();
-    const { hub, projectId } = hubOn(root, repo);
-    const threadId = hub.createThread({
-      projectId,
+    const hang = mergedElsewhere();
+    const cancelPid = setHangingRemote(hang.root, hang.repo);
+    const h = hubOn(hang.root, hang.repo);
+    const t1 = Date.now();
+    const tid = h.hub.createThread({
+      projectId: h.projectId,
       agentId: "demo",
       permissionMode: "full",
       isolated: false,
       text: "Bonjour",
     });
-    await hub.whenIdle(threadId);
-    expect(git(repo, "rev-parse", "HEAD")).toBe(merged);
-  });
-
-  it("leaves the folder alone when the project says so, threads still start fresh", async () => {
-    const { root, repo, old, merged } = mergedElsewhere();
-    const { hub, store, projectId } = hubOn(root, repo);
-    await hub.handle(client, { type: "project.setAutoPull", projectId, on: false });
-    expect(hub.snapshot().projects.find((p) => p.id === projectId)?.autoPull).toBe(false);
-    const threadId = hub.createThread({
-      projectId,
-      agentId: "demo",
-      permissionMode: "full",
-      isolated: true,
-      text: "Bonjour",
-    });
-    await hub.whenIdle(threadId);
-    expect(store.getThread(threadId)!.workspace!.base).toBe(merged);
-    expect(git(repo, "rev-parse", "HEAD")).toBe(old);
-    await hub.handle(client, { type: "project.setAutoPull", projectId, on: true });
-    expect(hub.snapshot().projects.find((p) => p.id === projectId)?.autoPull).toBeUndefined();
-  });
-
-  it("never moves another branch that follows the remote's default one", async () => {
-    const { repo, old } = mergedElsewhere();
-    git(repo, "checkout", "-q", "-b", "ma-branche", "--track", "origin/main");
-    await freshStart(repo, true);
-    expect(git(repo, "branch", "--show-current")).toBe("ma-branche");
-    expect(git(repo, "rev-parse", "HEAD")).toBe(old);
-  });
-
-  it("asks whether the folder may move only once the remote answered", async () => {
-    const { repo, old, merged } = mergedElsewhere();
-    let seen = "";
-    await freshStart(repo, () => {
-      seen = git(repo, "rev-parse", "origin/main");
-      return false;
-    });
-    expect(seen).toBe(merged);
-    expect(git(repo, "rev-parse", "HEAD")).toBe(old);
-  });
-
-  it("stops a turn at once while the remote does not answer", async () => {
-    const { root, repo } = mergedElsewhere();
-    const pidFile = setHangingRemote(root, repo);
-    const { hub, store, projectId } = hubOn(root, repo);
-    const startedAt = Date.now();
-    const threadId = hub.createThread({
-      projectId,
-      agentId: "demo",
-      permissionMode: "full",
-      isolated: false,
-      text: "Bonjour",
-    });
-    await expect.poll(() => existsSync(pidFile), { timeout: 10_000, interval: 20 }).toBe(true);
-    await hub.cancel(threadId);
-    await hub.whenIdle(threadId);
-    expect(Date.now() - startedAt).toBeLessThan(5_000);
-    expect(store.getThread(threadId)).toMatchObject({ status: "idle" });
+    await expect.poll(() => existsSync(cancelPid), { timeout: 10_000, interval: 20 }).toBe(true);
+    await h.hub.cancel(tid);
+    await h.hub.whenIdle(tid);
+    expect(Date.now() - t1).toBeLessThan(5_000);
+    expect(h.store.getThread(tid)).toMatchObject({ status: "idle" });
   });
 });

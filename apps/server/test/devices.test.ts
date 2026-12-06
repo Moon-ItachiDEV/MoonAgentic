@@ -1,8 +1,6 @@
 // Pairing a phone: a one-time code from the computer, a token of its own, revocable.
-import { mkdtempSync, rmSync } from "node:fs";
-import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import {
   Devices,
   MAX_DEVICES,
@@ -11,11 +9,9 @@ import {
   PAIR_CODE_TTL_MS,
 } from "../src/devices.ts";
 import { Store } from "../src/store.ts";
+import { useCleanup } from "./helpers.ts";
 
-const cleanups: (() => void)[] = [];
-afterEach(() => {
-  for (const cleanup of cleanups.splice(0)) cleanup();
-});
+const cleanup = useCleanup();
 
 describe("paired devices", () => {
   it("pairs once with a code, as typed, and knows the device by its token", () => {
@@ -30,7 +26,6 @@ describe("paired devices", () => {
     expect(paired.device.name).toBe("iPhone · Safari");
     expect(paired.token.length).toBeGreaterThanOrEqual(40);
     expect(devices.authenticate(paired.token)).toBe(paired.device.id);
-    // A code works once.
     expect(devices.pair(code, "Autre")).toBeUndefined();
     expect(devices.authenticate("pas-un-jeton")).toBeUndefined();
     expect(devices.authenticate(null)).toBeUndefined();
@@ -45,7 +40,6 @@ describe("paired devices", () => {
     expect(devices.pair(late, "Tard")).toBeUndefined();
 
     const codes = Array.from({ length: 6 }, () => devices.startPairing().code);
-    // The first of six no longer works: five are shown at most.
     expect(devices.pair(codes[0]!, "Vieux")).toBeUndefined();
     expect(devices.pair(codes[5]!, "Neuf")).toBeDefined();
   });
@@ -61,20 +55,13 @@ describe("paired devices", () => {
   });
 
   it("keeps devices in the database, never their tokens", () => {
-    const dir = mkdtempSync(path.join(os.tmpdir(), "moonagentic-devices-"));
-    const file = path.join(dir, "state.sqlite");
+    const file = path.join(cleanup.dir("moonagentic-devices-"), "state.sqlite");
     let store = new Store(file);
-    cleanups.push(() => {
-      store.close();
-      rmSync(dir, { recursive: true, force: true });
-    });
-    const paired = new Devices(store).pair(new Devices(store).startPairing().code, "x");
-    // A code belongs to the Devices that showed it.
-    expect(paired).toBeUndefined();
+    cleanup.add(() => store.close());
+    expect(new Devices(store).pair(new Devices(store).startPairing().code, "x")).toBeUndefined();
     const devices = new Devices(store);
     const { token, device } = devices.pair(devices.startPairing().code, "Tablette")!;
-    const rows = store.db.prepare(`SELECT * FROM devices`).all() as Record<string, unknown>[];
-    expect(JSON.stringify(rows)).not.toContain(token);
+    expect(JSON.stringify(store.db.prepare(`SELECT * FROM devices`).all())).not.toContain(token);
     store.close();
 
     store = new Store(file);

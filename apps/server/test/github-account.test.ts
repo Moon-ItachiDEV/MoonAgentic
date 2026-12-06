@@ -1,35 +1,24 @@
 import { execFileSync } from "node:child_process";
 import { createServer, type IncomingMessage, type Server } from "node:http";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import type { AddressInfo } from "node:net";
-import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { GithubAccount, type LoginResult } from "../src/github-account.ts";
 import { fileVault, systemVault, type TokenVault } from "../src/github-vault.ts";
 import { defaultParent, findClones, originUrl } from "../src/local-clones.ts";
+import { useCleanup, writeFiles } from "./helpers.ts";
 
-const cleanup: (() => void)[] = [];
-afterEach(() => {
-  for (const undo of cleanup.splice(0)) undo();
-});
-function tmp() {
-  const dir = mkdtempSync(path.join(os.tmpdir(), "moonagentic-gha-"));
-  cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
-  return dir;
-}
+const cleanup = useCleanup();
+const tmp = () => cleanup.dir("moonagentic-gha-");
 
 function memoryVault(start?: string): TokenVault & { value?: string } {
   const vault = {
     kind: "file" as const,
     value: start,
     read: async () => vault.value,
-    write: async (t: string) => {
-      vault.value = t;
-    },
-    clear: async () => {
-      vault.value = undefined;
-    },
+    write: async (t: string) => void (vault.value = t),
+    clear: async () => void (vault.value = undefined),
   };
   return vault;
 }
@@ -40,13 +29,12 @@ async function body(req: IncomingMessage): Promise<Record<string, string>> {
   return text ? (JSON.parse(text) as Record<string, string>) : {};
 }
 
-/** A stand-in for github.com and api.github.com: answers `pending` until told to say yes. */
-async function fakeGithub(options: { answers?: Record<string, unknown>[] } = {}) {
-  const answers = [...(options.answers ?? [])];
+/** Stand-in for github.com and api.github.com: answers `pending` until told to say yes. */
+async function fakeGithub(answers: Record<string, unknown>[] = []) {
+  const queue = [...answers];
   const seen: { path: string; auth?: string; body: Record<string, string> }[] = [];
   const server: Server = createServer(async (req, res) => {
-    const b = await body(req);
-    seen.push({ path: req.url ?? "", auth: req.headers.authorization, body: b });
+    seen.push({ path: req.url ?? "", auth: req.headers.authorization, body: await body(req) });
     res.setHeader("content-type", "application/json");
     if (req.url === "/login/device/code") {
       res.end(
@@ -59,7 +47,7 @@ async function fakeGithub(options: { answers?: Record<string, unknown>[] } = {})
         }),
       );
     } else if (req.url === "/login/oauth/access_token") {
-      res.end(JSON.stringify(answers.shift() ?? { error: "authorization_pending" }));
+      res.end(JSON.stringify(queue.shift() ?? { error: "authorization_pending" }));
     } else if (req.url === "/user") {
       if (req.headers.authorization !== "Bearer gho_good") {
         res.statusCode = 401;
@@ -78,13 +66,12 @@ async function fakeGithub(options: { answers?: Record<string, unknown>[] } = {})
     }
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
-  cleanup.push(() => server.close());
-  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  return { url, seen };
+  cleanup.add(() => server.close());
+  return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, seen };
 }
 
-function account(url: string, vault: TokenVault, onLogin?: (r: LoginResult) => void) {
-  return new GithubAccount({
+const account = (url: string, vault: TokenVault, onLogin?: (r: LoginResult) => void) =>
+  new GithubAccount({
     vault,
     webUrl: url,
     apiUrl: url,
@@ -92,13 +79,10 @@ function account(url: string, vault: TokenVault, onLogin?: (r: LoginResult) => v
     confirmRefusalMs: 0,
     log: () => {},
   });
-}
 
 describe("GithubAccount", () => {
-  it("signs in with a code, keeps the token in the vault and reads the account", async () => {
-    const gh = await fakeGithub({
-      answers: [{ error: "authorization_pending" }, { access_token: "gho_good" }],
-    });
+  it("completes device login, deduplicates concurrent starts, handles refusal and cancellation", async () => {
+    const gh = await fakeGithub([{ error: "authorization_pending" }, { access_token: "gho_good" }]);
     const vault = memoryVault();
     const ended = new Promise<LoginResult>((resolve) => {
       void account(gh.url, vault, resolve)
@@ -110,59 +94,43 @@ describe("GithubAccount", () => {
     });
     expect(await ended).toEqual({ state: "done", login: "moon" });
     expect(vault.value).toBe("gho_good");
-    const start = gh.seen.find((s) => s.path === "/login/device/code");
-    expect(start?.body.scope).toMatch(/repo/);
-  });
+    expect(gh.seen.find((s) => s.path === "/login/device/code")?.body.scope).toMatch(/repo/);
 
-  it("gives the same code to a second device asking while it waits", async () => {
-    const gh = await fakeGithub();
-    const a = account(gh.url, memoryVault());
-    const first = await a.startLogin();
-    expect(await a.startLogin()).toEqual(first);
-    expect(gh.seen.filter((s) => s.path === "/login/device/code")).toHaveLength(1);
-    a.cancelLogin();
-  });
-
-  it("says when the user refuses on GitHub, and keeps nothing", async () => {
-    const gh = await fakeGithub({ answers: [{ error: "access_denied" }] });
-    const vault = memoryVault();
-    const result = await new Promise<LoginResult>((resolve) => {
-      void account(gh.url, vault, resolve).startLogin();
-    });
-    expect(result).toEqual({ state: "failed", error: "Connexion refusée sur GitHub." });
-    expect(vault.value).toBeUndefined();
-  });
-
-  it("stops asking GitHub once cancelled", async () => {
-    const gh = await fakeGithub();
+    // Second start while waiting shares the same code; cancelling stops polling.
+    const ghWait = await fakeGithub();
     const results: LoginResult[] = [];
-    const a = account(gh.url, memoryVault(), (r) => results.push(r));
-    await a.startLogin();
-    a.cancelLogin();
-    const asked = gh.seen.length;
+    const waiting = account(ghWait.url, memoryVault(), (r) => results.push(r));
+    const first = await waiting.startLogin();
+    expect(await waiting.startLogin()).toEqual(first);
+    expect(ghWait.seen.filter((s) => s.path === "/login/device/code")).toHaveLength(1);
+    waiting.cancelLogin();
+    const asked = ghWait.seen.length;
     await new Promise((r) => setTimeout(r, 80));
     expect(results).toEqual([{ state: "cancelled" }]);
-    expect(gh.seen.length).toBeLessThanOrEqual(asked + 1);
+    expect(ghWait.seen.length).toBeLessThanOrEqual(asked + 1);
+
+    // Refusal keeps nothing in the vault.
+    const ghRefuse = await fakeGithub([{ error: "access_denied" }]);
+    const empty = memoryVault();
+    const refused = await new Promise<LoginResult>((resolve) => {
+      void account(ghRefuse.url, empty, resolve).startLogin();
+    });
+    expect(refused).toEqual({ state: "failed", error: "Connexion refusée sur GitHub." });
+    expect(empty.value).toBeUndefined();
   });
 
-  it("lists the repositories with the token, never anything else", async () => {
+  it("lists repos with the token, forgets revoked tokens, and scopes git credentials to github.com", async () => {
     const gh = await fakeGithub();
-    const repos = await account(gh.url, memoryVault("gho_good")).repos();
-    expect(repos).toEqual([
+    expect(await account(gh.url, memoryVault("gho_good")).repos()).toEqual([
       { fullName: "moon/app", private: true, description: "Appli" },
       { fullName: "moon/site", private: false },
     ]);
     expect(gh.seen.every((s) => s.auth === "Bearer gho_good")).toBe(true);
-  });
 
-  it("forgets a token GitHub no longer accepts", async () => {
-    const gh = await fakeGithub();
-    const vault = memoryVault("gho_revoked");
-    await expect(account(gh.url, vault).account()).rejects.toThrow(/plus valable/);
-    expect(vault.value).toBeUndefined();
-  });
+    const revoked = memoryVault("gho_revoked");
+    await expect(account(gh.url, revoked).account()).rejects.toThrow(/plus valable/);
+    expect(revoked.value).toBeUndefined();
 
-  it("lends the token to git through the environment, never its command line", async () => {
     const a = account("http://x", memoryVault("gho_good"));
     expect(a.gitEnv()).toEqual({});
     await a.currentToken();
@@ -172,7 +140,7 @@ describe("GithubAccount", () => {
       JSON.stringify(Object.entries(env).filter(([k]) => k !== "MOONAGENTIC_GITHUB_TOKEN")),
     ).not.toContain("gho_good");
     expect(a.ghEnv()).toEqual({ GH_TOKEN: "gho_good" });
-    // git really asks MoonAgentic's helper for github.com, and the user's own for other hosts.
+
     const home = tmp();
     const gitEnv = {
       ...process.env,
@@ -201,17 +169,14 @@ describe("GithubAccount", () => {
   });
 });
 
-describe("vaults", () => {
-  it("keeps the token in a file only its owner reads", async () => {
+describe("vaults and local clones", () => {
+  it("stores tokens owner-only in fileVault", async () => {
     const file = path.join(tmp(), "github-token");
     const vault = fileVault(file);
     expect(await vault.read()).toBeUndefined();
     await vault.write("gho_x");
     expect(await vault.read()).toBe("gho_x");
-    if (process.platform !== "win32") {
-      const { statSync } = await import("node:fs");
-      expect(statSync(file).mode & 0o777).toBe(0o600);
-    }
+    if (process.platform !== "win32") expect(statSync(file).mode & 0o777).toBe(0o600);
     await vault.clear();
     expect(await vault.read()).toBeUndefined();
   });
@@ -221,16 +186,15 @@ describe("vaults", () => {
     const vault = systemVault(dir);
     expect(vault.kind).toBe("windows");
     await vault.write("gho_windows_123");
-    const sealed = readFileSync(path.join(dir, "github-token.dpapi"), "utf8");
-    expect(sealed).not.toContain("gho_windows_123");
+    expect(readFileSync(path.join(dir, "github-token.dpapi"), "utf8")).not.toContain(
+      "gho_windows_123",
+    );
     expect(await vault.read()).toBe("gho_windows_123");
     await vault.clear();
     expect(await vault.read()).toBeUndefined();
   });
-});
 
-describe("local clones", () => {
-  it("reads the origin remote of a git config", () => {
+  it("parses originUrl, scans local clones, and picks defaultParent", async () => {
     const config = [
       "[core]",
       "\tbare = false",
@@ -242,25 +206,17 @@ describe("local clones", () => {
     ].join("\r\n");
     expect(originUrl(config)).toBe("git@github.com:moon/app.git");
     expect(originUrl("[core]\n")).toBeUndefined();
-  });
 
-  it("finds clones under the home folder and the projects' folders", async () => {
     const home = tmp();
-    const clone = (dir: string, url?: string) => {
-      mkdirSync(path.join(dir, ".git"), { recursive: true });
-      writeFileSync(
-        path.join(dir, ".git", "config"),
-        url ? `[remote "origin"]\n\turl = ${url}\n` : "[core]\n",
-      );
-    };
-    clone(
-      path.join(home, "Downloads", "ADE", "MoonAgentic"),
-      "https://github.com/Moon/MoonAgentic",
-    );
-    clone(path.join(home, "Projets", "site"), "https://github.com/moon/site.git");
-    clone(path.join(home, "Projets", "notes"));
-    clone(path.join(home, "node_modules", "hidden"), "https://github.com/x/y");
-    clone(path.join(home, "Projets", "site", "vendor", "inner"), "https://github.com/x/inner");
+    writeFiles(home, {
+      "Downloads/ADE/MoonAgentic/.git/config":
+        '[remote "origin"]\n\turl = https://github.com/Moon/MoonAgentic\n',
+      "Projets/site/.git/config": '[remote "origin"]\n\turl = https://github.com/moon/site.git\n',
+      "Projets/notes/.git/config": "[core]\n",
+      "node_modules/hidden/.git/config": '[remote "origin"]\n\turl = https://github.com/x/y\n',
+      "Projets/site/vendor/inner/.git/config":
+        '[remote "origin"]\n\turl = https://github.com/x/inner\n',
+    });
     const project = { id: "p1", path: path.join(home, "Downloads", "ADE", "MoonAgentic") };
     const found = await findClones(
       [
@@ -276,19 +232,17 @@ describe("local clones", () => {
     expect(byName.hidden).toBeUndefined();
     expect(byName.inner).toBeUndefined();
     expect(found.filter((c) => c.name === "MoonAgentic")).toHaveLength(1);
-  });
 
-  it("puts new projects next to the last one, or in a Projets folder", () => {
-    const home = path.resolve("/home/moon");
-    expect(defaultParent([], home)).toBe(path.join(home, "Projets"));
+    const root = path.resolve("/home/moon");
+    expect(defaultParent([], root)).toBe(path.join(root, "Projets"));
     expect(
       defaultParent(
         [
-          { path: path.join(home, "a", "old"), createdAt: 1 },
-          { path: path.join(home, "b", "new"), createdAt: 2 },
+          { path: path.join(root, "a", "old"), createdAt: 1 },
+          { path: path.join(root, "b", "new"), createdAt: 2 },
         ],
-        home,
+        root,
       ),
-    ).toBe(path.join(home, "b"));
+    ).toBe(path.join(root, "b"));
   });
 });

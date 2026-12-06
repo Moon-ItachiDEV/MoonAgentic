@@ -67,10 +67,17 @@ export function writeFiles(base: string, files: Record<string, string>): void {
 function copyDirSync(src: string, dst: string): void {
   mkdirSync(dst, { recursive: true });
   for (const entry of readdirSync(src, { withFileTypes: true })) {
+    if (entry.name.endsWith(".lock")) continue;
     const from = path.join(src, entry.name);
     const to = path.join(dst, entry.name);
     if (entry.isDirectory()) copyDirSync(from, to);
-    else copyFileSync(from, to);
+    else {
+      try {
+        copyFileSync(from, to);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+      }
+    }
   }
 }
 
@@ -100,9 +107,11 @@ function getRepoTemplate(files: Record<string, string>): string {
   const dir = mkdtempSync(path.join(os.tmpdir(), "moonagentic-tpl-repo-"));
   git(dir, "init", "-q", "-b", "main");
   gitIdentity(dir);
+  git(dir, "config", "maintenance.auto", "false");
+  git(dir, "config", "gc.auto", "0");
   writeFiles(dir, files);
   git(dir, "add", "-A");
-  git(dir, "commit", "-q", "-m", "init");
+  git(dir, "-c", "maintenance.auto=false", "-c", "gc.auto=0", "commit", "-q", "-m", "init");
   templateCache.set(key, dir);
   return dir;
 }
@@ -129,6 +138,8 @@ function getRemoteTemplate(files: Record<string, string>): { root: string; bareP
   const repo = path.join(root, "repo");
   const bare = path.join(root, "remote.git");
   git(root, "init", "-q", "--bare", "-b", "main", bare);
+  git(bare, "config", "maintenance.auto", "false");
+  git(bare, "config", "gc.auto", "0");
   copyDirSync(getRepoTemplate(files), repo);
   git(repo, "remote", "add", "origin", bare);
   git(repo, "push", "-q", "-u", "origin", "main");
@@ -381,4 +392,46 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
 `,
   );
   return { script, setCfg };
+}
+
+export interface HubEnvOptions {
+  cleanup: ReturnType<typeof useCleanup>;
+  prefix?: string;
+  disk?: boolean;
+  git?: boolean;
+  gitFiles?: Record<string, string>;
+  projectName?: string;
+  hubOptions?: Partial<HubOptions>;
+}
+
+/** Creates an isolated `Hub` + `Store` (`:memory:` by default) + `TestClient` + project. */
+export function createHubEnv(options: HubEnvOptions) {
+  const {
+    cleanup,
+    prefix = "moonagentic-test-",
+    disk = false,
+    git: withGit = false,
+    gitFiles,
+    projectName = "demo",
+  } = options;
+  const dir = cleanup.dir(prefix);
+  const homeDir = path.join(dir, ".home");
+  mkdirSync(homeDir);
+  const projectPath = withGit ? path.join(dir, "repo") : dir;
+  if (withGit) initGitRepo(projectPath, gitFiles);
+  const store = new Store(disk ? path.join(dir, "state.sqlite") : ":memory:");
+  const hub = new Hub(store, new Agents({ demo: true }), {
+    worktreesDir: path.join(dir, ".worktrees"),
+    homeDir,
+    prWatchMs: 0,
+    ...options.hubOptions,
+  });
+  const client = new TestClient();
+  hub.connect(client);
+  const projectId = hub.createProject(projectName, projectPath);
+  cleanup.first(async () => {
+    await hub.close();
+    store.close();
+  });
+  return { dir, homeDir, projectPath, store, hub, client, projectId };
 }

@@ -1,17 +1,14 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import os from "node:os";
+import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { agentSettingsFor, type AgentSetting } from "@moonagentic/protocol";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { Agents } from "../src/agents.ts";
 import { AgentCatalog } from "../src/catalog.ts";
 import type { ModelOption } from "../src/session.ts";
 import { Store } from "../src/store.ts";
+import { useCleanup } from "./helpers.ts";
 
-const cleanups: (() => void | Promise<void>)[] = [];
-afterEach(async () => {
-  for (const cleanup of cleanups.splice(0)) await cleanup();
-});
+const cleanup = useCleanup();
 
 const modeSetting = (current = "default"): AgentSetting => ({
   id: "mode",
@@ -31,17 +28,70 @@ const effortSetting = (current = "medium", choices = ["low", "medium", "high"]):
 });
 
 function setupCatalog() {
-  const dir = mkdtempSync(path.join(os.tmpdir(), "moonagentic-catalog-"));
+  const dir = cleanup.dir("moonagentic-catalog-");
   const store = new Store(path.join(dir, "state.sqlite"));
   const agents = new Agents({ demo: true });
   const catalog = new AgentCatalog(store, agents, () => undefined, dir);
-  cleanups.push(async () => {
+  cleanup.first(async () => {
     await catalog.close();
     store.close();
-    rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
   });
   return { dir, store, agents, catalog };
 }
+
+/** Writes a lightweight NDJSON ACP mock agent with per-model configOptions. */
+function writeMockAgent(
+  dir: string,
+  file: string,
+  spec: {
+    info: { name: string; version: string };
+    initial: string;
+    models: { value: string; name: string }[];
+    perModel: Record<string, unknown[]>;
+    startsFile?: string;
+  },
+) {
+  const script = path.join(dir, file);
+  writeFileSync(
+    script,
+    `import { appendFileSync } from "node:fs";
+import readline from "node:readline";
+const spec = ${JSON.stringify(spec)};
+if (spec.startsFile) appendFileSync(spec.startsFile, "start\\n");
+let model = spec.initial;
+const opts = () => [
+  { id: "model", name: "Model", category: "model", type: "select", currentValue: model, options: spec.models },
+  ...(spec.perModel[model] ?? []),
+];
+const send = (msg) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...msg }) + "\\n");
+readline.createInterface({ input: process.stdin }).on("line", (line) => {
+  if (!line.trim()) return;
+  const { id, method, params } = JSON.parse(line);
+  if (method === "initialize") send({ id, result: { protocolVersion: 1, agentCapabilities: {}, agentInfo: spec.info } });
+  else if (method === "session/new") send({ id, result: { sessionId: "s1", configOptions: opts() } });
+  else if (method === "session/set_config_option") {
+    if (params.configId === "model") model = params.value;
+    send({ id, result: { configOptions: opts() } });
+  }
+});`,
+  );
+  return script;
+}
+
+const sel = (
+  id: string,
+  name: string,
+  category: string,
+  currentValue: string,
+  values: string[],
+) => ({
+  id,
+  name,
+  category,
+  type: "select",
+  currentValue,
+  options: values.map((value) => ({ value, name: value[0]!.toUpperCase() + value.slice(1) })),
+});
 
 describe("agentSettingsFor", () => {
   it("returns model-specific settings when observed, even when a model omits effort", () => {
@@ -49,14 +99,10 @@ describe("agentSettingsFor", () => {
     const effort = effortSetting();
     const agent = {
       settings: [mode, effort],
-      modelSettings: {
-        "gemini-4-neon": [mode, effort],
-        "gemini-4-hydrogen": [mode],
-      },
+      modelSettings: { "gemini-4-neon": [mode, effort], "gemini-4-hydrogen": [mode] },
     };
     expect(agentSettingsFor(agent, "gemini-4-neon")).toEqual([mode, effort]);
     expect(agentSettingsFor(agent, "gemini-4-hydrogen")).toEqual([mode]);
-    // An unobserved model falls back to the agent's general settings.
     expect(agentSettingsFor(agent, "claude-opus-thinking")).toEqual([mode, effort]);
     expect(agentSettingsFor(agent, undefined)).toEqual([mode, effort]);
     expect(agentSettingsFor(undefined, "gemini-4-neon")).toEqual([]);
@@ -75,10 +121,7 @@ describe("AgentCatalog per-model settings", () => {
         { id: "claude-opus-thinking", name: "Claude Opus (Thinking)" },
       ],
     });
-
-    // Fresh session on Neon reports mode + thought_level.
     catalog.learn("demo", models("gemini-4-neon"), [modeSetting(), effortSetting("medium")], true);
-    // Later session switches to Hydrogen, which only reports mode.
     catalog.learn("demo", models("gemini-4-hydrogen"), [modeSetting()], false);
 
     const listed = catalog.list().find((a) => a.id === "demo");
@@ -87,7 +130,6 @@ describe("AgentCatalog per-model settings", () => {
       "effort",
     ]);
     expect(listed?.modelSettings?.["gemini-4-hydrogen"]?.map((s) => s.kind)).toEqual(["mode"]);
-    // General fallback settings still preserve effort because Neon offers it.
     expect(listed?.settings?.map((s) => s.kind)).toEqual(["mode", "effort"]);
     expect(catalog.settingsFor("demo", "gemini-4-neon").map((s) => s.kind)).toEqual([
       "mode",
@@ -99,13 +141,11 @@ describe("AgentCatalog per-model settings", () => {
       "effort",
     ]);
 
-    // A fresh session starting on Hydrogen does not wipe Neon's learned effort either.
     catalog.learn("demo", models("gemini-4-hydrogen"), [modeSetting()], true);
     expect(catalog.settingsFor("demo", "gemini-4-neon").map((s) => s.kind)).toEqual([
       "mode",
       "effort",
     ]);
-    // A thread's custom effort override does not replace Neon's learned default.
     catalog.learn("demo", models("gemini-4-neon"), [modeSetting(), effortSetting("high")], false);
     expect(
       catalog.settingsFor("demo", "gemini-4-neon").find((s) => s.kind === "effort")?.current,
@@ -114,7 +154,6 @@ describe("AgentCatalog per-model settings", () => {
 
   it("never starts a thread on an orchestrator the agent was last left on", () => {
     const { catalog, store } = setupCatalog();
-    // Its id says Neon, not orchestrator: only its name does.
     const orchestrator = { id: "agy-neon-m7", name: "Orchestrator (Neon)" };
     store.setAgentModels("antigravity", {
       current: orchestrator.id,
@@ -126,10 +165,8 @@ describe("AgentCatalog per-model settings", () => {
       models: [orchestrator, { id: "gemini-4-carbon", name: "Gemini 4 Carbon" }],
     });
     expect(catalog.defaultModel("antigravity")).toBe("gemini-4-carbon");
-    // An agent that offers nothing else keeps it.
     store.setAgentModels("antigravity", { current: orchestrator.id, models: [orchestrator] });
     expect(catalog.defaultModel("antigravity")).toBe(orchestrator.id);
-    // No model of its own picked yet: none, rather than an empty id.
     store.setAgentModels("antigravity", { current: "", models: [] });
     expect(catalog.defaultModel("antigravity")).toBeUndefined();
   });
@@ -137,7 +174,6 @@ describe("AgentCatalog per-model settings", () => {
   it("prunes removed models and discovers both initial and preferred models", async () => {
     const { catalog } = setupCatalog();
     await catalog.discover("demo");
-
     const demo = catalog.list().find((a) => a.id === "demo");
     expect(demo?.defaultModel).toBe("precis");
     expect(
@@ -147,7 +183,6 @@ describe("AgentCatalog per-model settings", () => {
       demo?.modelSettings?.precis?.find((s) => s.kind === "effort")?.choices.map((c) => c.id),
     ).toEqual(["bas", "moyen", "haut", "max"]);
 
-    // When a model disappears from choices, its stale per-model entry is dropped.
     catalog.learn(
       "demo",
       { configId: "model", current: "precis", choices: [{ id: "precis", name: "Démo précis" }] },
@@ -161,153 +196,68 @@ describe("AgentCatalog per-model settings", () => {
 
   it("records modelSettings during discover for a custom ACP agent whose models differ in effort", async () => {
     const { dir, catalog } = setupCatalog();
-    const script = path.join(dir, "mock-agy.mjs");
-    writeFileSync(
-      script,
-      `import readline from "node:readline";
-      let model = "hydrogen";
-      const opts = () => [
-        {
-          id: "model",
-          name: "Model",
-          category: "model",
-          type: "select",
-          currentValue: model,
-          options: [
-            { value: "hydrogen", name: "Hydrogen" },
-            { value: "neon", name: "Neon" },
-          ],
-        },
-        {
-          id: "mode",
-          name: "Mode",
-          category: "mode",
-          type: "select",
-          currentValue: "default",
-          options: [{ value: "default", name: "Default" }],
-        },
-        ...(model === "neon"
-          ? [{
-              id: "thought_level",
-              name: "Thinking",
-              category: "thought_level",
-              type: "select",
-              currentValue: "medium",
-              options: [
-                { value: "low", name: "Low" },
-                { value: "medium", name: "Medium" },
-                { value: "high", name: "High" },
-              ],
-            }]
-          : []),
-      ];
-      const send = (msg) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...msg }) + "\\n");
-      readline.createInterface({ input: process.stdin }).on("line", (line) => {
-        if (!line.trim()) return;
-        const { id, method, params } = JSON.parse(line);
-        if (method === "initialize") {
-          send({ id, result: { protocolVersion: 1, agentCapabilities: {}, agentInfo: { name: "mock-agy", version: "1.5.0" } } });
-        } else if (method === "session/new") {
-          send({ id, result: { sessionId: "s1", configOptions: opts() } });
-        } else if (method === "session/set_config_option") {
-          if (params.configId === "model") model = params.value;
-          send({ id, result: { configOptions: opts() } });
-        }
-      });`,
-    );
+    const modeOpt = sel("mode", "Mode", "mode", "default", ["default"]);
+    const script = writeMockAgent(dir, "mock-agy.mjs", {
+      info: { name: "mock-agy", version: "1.5.0" },
+      initial: "hydrogen",
+      models: [
+        { value: "hydrogen", name: "Hydrogen" },
+        { value: "neon", name: "Neon" },
+      ],
+      perModel: {
+        hydrogen: [modeOpt],
+        neon: [
+          modeOpt,
+          sel("thought_level", "Thinking", "thought_level", "medium", ["low", "medium", "high"]),
+        ],
+      },
+    });
     const id = catalog.addCustomAgent({
       name: "Mock Agy",
       command: process.execPath,
       args: [script],
     });
     await catalog.discover(id);
-    const agent = catalog.list().find((a) => a.id === id);
-    expect(agent?.modelSettings?.hydrogen?.map((s) => s.kind)).toEqual(["mode"]);
+    expect(
+      catalog
+        .list()
+        .find((a) => a.id === id)
+        ?.modelSettings?.hydrogen?.map((s) => s.kind),
+    ).toEqual(["mode"]);
   });
 
   it("probes unobserved models on demand, caches empty per-model settings, and deduplicates concurrent probes", async () => {
     const { dir, catalog } = setupCatalog();
     const startsFile = path.join(dir, "starts.log");
-    const script = path.join(dir, "mock-three-models.mjs");
-    writeFileSync(
-      script,
-      `import { appendFileSync } from "node:fs";
-      import readline from "node:readline";
-      appendFileSync(${JSON.stringify(startsFile)}, "start\\n");
-      let model = "sonnet";
-      const opts = () => [
-        {
-          id: "model",
-          name: "Model",
-          category: "model",
-          type: "select",
-          currentValue: model,
-          options: [
-            { value: "sonnet", name: "Sonnet" },
-            { value: "opus", name: "Opus" },
-            { value: "haiku", name: "Haiku" },
-          ],
-        },
-        ...(model === "sonnet"
-          ? [{
-              id: "effort",
-              name: "Effort",
-              category: "thought_level",
-              type: "select",
-              currentValue: "medium",
-              options: [
-                { value: "low", name: "Low" },
-                { value: "medium", name: "Medium" },
-                { value: "high", name: "High" },
-              ],
-            }]
-          : model === "opus"
-            ? [{
-                id: "effort",
-                name: "Effort",
-                category: "thought_level",
-                type: "select",
-                currentValue: "high",
-                options: [
-                  { value: "low", name: "Low" },
-                  { value: "medium", name: "Medium" },
-                  { value: "high", name: "High" },
-                  { value: "max", name: "Max" },
-                ],
-              }]
-            : []),
-      ];
-      const send = (msg) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...msg }) + "\\n");
-      readline.createInterface({ input: process.stdin }).on("line", (line) => {
-        if (!line.trim()) return;
-        const { id, method, params } = JSON.parse(line);
-        if (method === "initialize") {
-          send({ id, result: { protocolVersion: 1, agentCapabilities: {}, agentInfo: { name: "mock-three", version: "1.0.0" } } });
-        } else if (method === "session/new") {
-          send({ id, result: { sessionId: "s1", configOptions: opts() } });
-        } else if (method === "session/set_config_option") {
-          if (params.configId === "model") model = params.value;
-          send({ id, result: { configOptions: opts() } });
-        }
-      });`,
-    );
+    const script = writeMockAgent(dir, "mock-three-models.mjs", {
+      info: { name: "mock-three", version: "1.0.0" },
+      initial: "sonnet",
+      startsFile,
+      models: [
+        { value: "sonnet", name: "Sonnet" },
+        { value: "opus", name: "Opus" },
+        { value: "haiku", name: "Haiku" },
+      ],
+      perModel: {
+        sonnet: [sel("effort", "Effort", "thought_level", "medium", ["low", "medium", "high"])],
+        opus: [sel("effort", "Effort", "thought_level", "high", ["low", "medium", "high", "max"])],
+        haiku: [],
+      },
+    });
     const id = catalog.addCustomAgent({
       name: "Mock Three",
       command: process.execPath,
       args: [script],
     });
-    // Initial discovery learns only the default model (sonnet).
     await catalog.discover(id);
     expect(catalog.needsModelProbe(id, "sonnet")).toBe(false);
     expect(catalog.needsModelProbe(id, "opus")).toBe(true);
     expect(catalog.needsModelProbe(id, "haiku")).toBe(true);
 
-    // Concurrent probes for opus share a single temporary session.
-    const { readFileSync } = await import("node:fs");
-    const startsBefore = readFileSync(startsFile, "utf8").trim().split("\n").length;
+    const starts = () => readFileSync(startsFile, "utf8").trim().split("\n").length;
+    const startsBefore = starts();
     await Promise.all([catalog.probeModel(id, "opus"), catalog.probeModel(id, "opus")]);
-    const startsAfterOpus = readFileSync(startsFile, "utf8").trim().split("\n").length;
-    expect(startsAfterOpus - startsBefore).toBe(1);
+    expect(starts() - startsBefore).toBe(1);
     expect(catalog.needsModelProbe(id, "opus")).toBe(false);
     expect(
       catalog
@@ -315,8 +265,6 @@ describe("AgentCatalog per-model settings", () => {
         .find((s) => s.kind === "effort")
         ?.choices.map((c) => c.id),
     ).toEqual(["low", "medium", "high", "max"]);
-    // M2: Opus keeps its own default ("high") instead of borrowing sonnet's ("medium"),
-    // and global fallback settings are not polluted with opus's "max".
     expect(catalog.settingsFor(id, "opus").find((s) => s.kind === "effort")?.current).toBe("high");
     expect(
       catalog
@@ -325,11 +273,8 @@ describe("AgentCatalog per-model settings", () => {
         ?.settings?.find((s) => s.kind === "effort")
         ?.choices.map((c) => c.id),
     ).toEqual(["low", "medium", "high"]);
-    // Default model stays sonnet after probing opus.
     expect(catalog.defaultModel(id)).toBe("sonnet");
 
-    // Probing haiku (zero config options beyond model) authoritatively caches `[]` without
-    // wiping sonnet/opus effort settings.
     await catalog.probeModel(id, "haiku");
     expect(catalog.needsModelProbe(id, "haiku")).toBe(false);
     expect(catalog.settingsFor(id, "haiku")).toEqual([]);
@@ -340,54 +285,25 @@ describe("AgentCatalog per-model settings", () => {
         ?.choices.map((c) => c.id),
     ).toEqual(["low", "medium", "high"]);
 
-    // Subsequent probe on an already-cached model spawns nothing.
-    const startsAfterHaiku = readFileSync(startsFile, "utf8").trim().split("\n").length;
+    const startsAfterHaiku = starts();
     await catalog.probeModel(id, "haiku");
-    expect(readFileSync(startsFile, "utf8").trim().split("\n").length).toBe(startsAfterHaiku);
+    expect(starts()).toBe(startsAfterHaiku);
   });
 
   it("never emits unhandledRejection when probeModel fails in learn() with an AbortSignal (C1)", async () => {
     const { dir, store, catalog } = setupCatalog();
-    const script = path.join(dir, "mock-fail-learn.mjs");
-    writeFileSync(
-      script,
-      `import readline from "node:readline";
-      let model = "sonnet";
-      const opts = () => [
-        {
-          id: "model",
-          name: "Model",
-          category: "model",
-          type: "select",
-          currentValue: model,
-          options: [
-            { value: "sonnet", name: "Sonnet" },
-            { value: "opus", name: "Opus" },
-          ],
-        },
-        {
-          id: "effort",
-          name: "Effort",
-          category: "thought_level",
-          type: "select",
-          currentValue: model === "opus" ? "max" : "medium",
-          options: [{ value: "medium", name: "Medium" }, ...(model === "opus" ? [{ value: "max", name: "Max" }] : [])],
-        },
-      ];
-      const send = (msg) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...msg }) + "\\n");
-      readline.createInterface({ input: process.stdin }).on("line", (line) => {
-        if (!line.trim()) return;
-        const { id, method, params } = JSON.parse(line);
-        if (method === "initialize") {
-          send({ id, result: { protocolVersion: 1, agentCapabilities: {}, agentInfo: { name: "mock-fail", version: "1.0.0" } } });
-        } else if (method === "session/new") {
-          send({ id, result: { sessionId: "s1", configOptions: opts() } });
-        } else if (method === "session/set_config_option") {
-          if (params.configId === "model") model = params.value;
-          send({ id, result: { configOptions: opts() } });
-        }
-      });`,
-    );
+    const script = writeMockAgent(dir, "mock-fail-learn.mjs", {
+      info: { name: "mock-fail", version: "1.0.0" },
+      initial: "sonnet",
+      models: [
+        { value: "sonnet", name: "Sonnet" },
+        { value: "opus", name: "Opus" },
+      ],
+      perModel: {
+        sonnet: [sel("effort", "Effort", "thought_level", "medium", ["medium"])],
+        opus: [sel("effort", "Effort", "thought_level", "max", ["medium", "max"])],
+      },
+    });
     const id = catalog.addCustomAgent({
       name: "Mock Fail Learn",
       command: process.execPath,
@@ -402,8 +318,7 @@ describe("AgentCatalog per-model settings", () => {
       throw new Error("SQLITE_FULL");
     };
     try {
-      const ac = new AbortController();
-      await catalog.probeModel(id, "opus", dir, ac.signal);
+      await catalog.probeModel(id, "opus", dir, new AbortController().signal);
       await new Promise((r) => setTimeout(r, 30));
       expect(rejections).toEqual([]);
     } finally {

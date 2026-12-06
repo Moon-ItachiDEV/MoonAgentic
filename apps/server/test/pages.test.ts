@@ -1,33 +1,16 @@
 // A long thread comes to a screen by its end, a page at a time, and a screen that was away
 // gets what changed only.
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
-import os from "node:os";
+import { mkdirSync } from "node:fs";
 import path from "node:path";
-import type { Item, ServerMessage } from "@moonagentic/protocol";
-import { afterEach, describe, expect, it } from "vitest";
+import type { Item } from "@moonagentic/protocol";
+import { describe, expect, it } from "vitest";
 import { Agents } from "../src/agents.ts";
-import { type Client, Hub } from "../src/hub.ts";
+import { Hub } from "../src/hub.ts";
 import { PAGE_ITEMS, Store } from "../src/store.ts";
 import { TimelineLog, TOOL_INLINE_CHARS } from "../src/timeline.ts";
+import { TestClient, useCleanup } from "./helpers.ts";
 
-const cleanups: (() => void | Promise<void>)[] = [];
-afterEach(async () => {
-  for (const cleanup of cleanups.splice(0)) await cleanup();
-});
-
-class TestClient implements Client {
-  openThreadIds?: Set<string>;
-  readonly messages: ServerMessage[] = [];
-  send(message: ServerMessage): void {
-    this.messages.push(message);
-  }
-  /** The last message of that type. */
-  last<T extends ServerMessage["type"]>(type: T): Extract<ServerMessage, { type: T }> {
-    const found = this.messages.findLast((m) => m.type === type);
-    if (!found) throw new Error(`no ${type} message`);
-    return found as Extract<ServerMessage, { type: T }>;
-  }
-}
+const cleanup = useCleanup();
 
 const said = (n: number, kind: "user" | "agent" = "agent"): Item => ({
   id: `m${n}`,
@@ -36,19 +19,11 @@ const said = (n: number, kind: "user" | "agent" = "agent"): Item => ({
   at: n,
 });
 
-/**
- * A store with one thread of `count` messages, numbered from 1: the user speaks every
- * `turn` messages, and the agent the rest of the time.
- */
+/** In-memory store with one thread of `count` messages, user speaking every `turn` items. */
 function longThread(count: number, turn = 10) {
-  const dir = mkdtempSync(path.join(os.tmpdir(), "moonagentic-pages-"));
-  mkdirSync(path.join(dir, ".home"));
-  const store = new Store(path.join(dir, "state.sqlite"));
-  cleanups.push(() => {
-    store.close();
-    rmSync(dir, { recursive: true, force: true });
-  });
-  store.addProject({ id: "p", name: "Projet", path: dir, createdAt: 1 });
+  const store = new Store(":memory:");
+  cleanup.add(() => store.close());
+  store.addProject({ id: "p", name: "Projet", path: "/tmp/pages", createdAt: 1 });
   store.addThread({
     id: "t",
     projectId: "p",
@@ -59,11 +34,10 @@ function longThread(count: number, turn = 10) {
     createdAt: 1,
     updatedAt: 1,
   });
-  // In one write: one by one, each would wait for the disk, which is slow on Windows.
   store.db.exec("BEGIN");
   for (let n = 1; n <= count; n++) store.putItem("t", said(n, n % turn === 1 ? "user" : "agent"));
   store.db.exec("COMMIT");
-  return { dir, store };
+  return store;
 }
 
 const ids = (items: Item[]) => items.map((i) => i.id);
@@ -71,27 +45,22 @@ const range = (from: number, to: number) =>
   Array.from({ length: to - from + 1 }, (_, i) => `m${from + i}`);
 
 describe("a timeline read by pages", () => {
-  it("numbers items as they come, and keeps an item's number when it changes", () => {
-    const { store } = longThread(3);
+  it("numbers items, keeps an item's seq on update, and handles short/empty timelines", () => {
+    const store = longThread(3);
     expect(store.putItem("t", said(4))).toBe(4);
     const changed: Item = { id: "m2", kind: "agent", text: "Changé", at: 2 };
     expect(store.putItem("t", changed)).toBe(2);
     expect(store.getItemAt("t", "m2")).toEqual({ item: changed, seq: 2 });
     expect(store.getItemAt("t", "absent")).toBeUndefined();
+
+    const full = longThread(PAGE_ITEMS).pageItems("t");
+    expect(ids(full.items)).toEqual(range(1, PAGE_ITEMS));
+    expect(full).toMatchObject({ first: 1, earlier: 0 });
+    expect(longThread(0).pageItems("t")).toEqual({ items: [], first: 0, earlier: 0 });
   });
 
-  it("gives a short timeline whole", () => {
-    const { store } = longThread(PAGE_ITEMS);
-    const page = store.pageItems("t");
-    expect(ids(page.items)).toEqual(range(1, PAGE_ITEMS));
-    expect(page).toMatchObject({ first: 1, earlier: 0 });
-    // Nothing yet: the first item to come will be the timeline's first.
-    expect(longThread(0).store.pageItems("t")).toEqual({ items: [], first: 0, earlier: 0 });
-  });
-
-  it("gives the end of a long one, from where a turn starts, then the pages before it", () => {
-    const { store } = longThread(500);
-    // A page back from the end is item 381: its turn starts at 381, with the user's message.
+  it("pages backward from turn boundaries, aligns or cuts long turns, and supports reach", () => {
+    const store = longThread(500);
     const end = store.pageItems("t");
     expect(ids(end.items)).toEqual(range(381, 500));
     expect(end).toMatchObject({ first: 381, earlier: 380 });
@@ -100,37 +69,29 @@ describe("a timeline read by pages", () => {
     const before = store.pageItems("t", end.first);
     expect(ids(before.items)).toEqual(range(261, 380));
     expect(before).toMatchObject({ first: 261, earlier: 260 });
-    // The last page is what is left, and says so.
+
     const start = store.pageItems("t", 101);
     expect(ids(start.items)).toEqual(range(1, 100));
     expect(start).toMatchObject({ first: 1, earlier: 0 });
     expect(store.pageItems("t", 1)).toEqual({ items: [], first: 1, earlier: 0 });
-  });
 
-  it("starts a page a little further back to start with its turn, or cuts a very long turn", () => {
-    // Turns of 50: a page of 120 back from 500 would start at 381, inside the turn of 351.
-    const turns = longThread(500, 50).store.pageItems("t");
-    expect(turns).toMatchObject({ first: 351, earlier: 350 });
-    // One turn of a thousand items: no start of a turn near, the page is cut where it is.
-    const one = longThread(1000, 5000).store.pageItems("t");
-    expect(one).toMatchObject({ first: 881, earlier: 880 });
-    expect(one.items).toHaveLength(PAGE_ITEMS);
-  });
-
-  it("goes back as far as an item asked for, with a little of what came before it", () => {
-    const { store } = longThread(500);
-    // Item 207 is in the turn of 201; ten items before it is 197, in the turn of 191.
-    const page = store.pageItems("t", 381, "m207");
-    expect(ids(page.items)).toEqual(range(191, 380));
-    expect(page).toMatchObject({ first: 191, earlier: 190 });
-    // One already in an ordinary page, or that is no longer there, changes nothing.
+    // Reach jumps back past target item's turn; items already in page or absent keep normal boundary.
+    const reached = store.pageItems("t", 381, "m207");
+    expect(ids(reached.items)).toEqual(range(191, 380));
+    expect(reached).toMatchObject({ first: 191, earlier: 190 });
     expect(store.pageItems("t", 381, "m300").first).toBe(261);
     expect(store.pageItems("t", 381, "absent").first).toBe(261);
+
+    // Turn alignment (50-item turns) and hard cut (single 1000-item turn).
+    expect(longThread(500, 50).pageItems("t")).toMatchObject({ first: 351, earlier: 350 });
+    const one = longThread(1000, 5000).pageItems("t");
+    expect(one).toMatchObject({ first: 881, earlier: 880 });
+    expect(one.items).toHaveLength(PAGE_ITEMS);
   });
 });
 
 describe("what changed in a timeline", () => {
-  it("names the items changed since a change, each once, and nothing from too far back", () => {
+  it("tracks touched items since a rev, handles reset, and bounds history to 300 entries", () => {
     const log = new TimelineLog();
     expect(log.since(0)).toEqual([]);
     expect(log.touch("a")).toBe(1);
@@ -139,45 +100,41 @@ describe("what changed in a timeline", () => {
     expect(log.since(0)).toEqual(["b", "a"]);
     expect(log.since(2)).toEqual(["a"]);
     expect(log.since(3)).toEqual([]);
-    // A change the server never made: the screen's mark is not from this timeline.
     expect(log.since(4)).toBeUndefined();
 
-    // Items removed: a screen from before is told nothing item by item.
     expect(log.reset()).toBe(4);
     expect(log.since(3)).toBeUndefined();
     expect(log.since(4)).toEqual([]);
     log.touch("c");
     expect(log.since(4)).toEqual(["c"]);
-  });
 
-  it("forgets the oldest changes of a timeline that changed a lot", () => {
-    const log = new TimelineLog();
-    for (let n = 1; n <= 301; n++) log.touch(`i${n}`);
-    // The change to i1 is forgotten: only a screen that saw it can be brought up to date.
-    expect(log.since(0)).toBeUndefined();
-    expect(log.since(1)).toHaveLength(300);
-    // The same item changed again and again takes one place.
-    for (let n = 0; n < 1000; n++) log.touch("i301");
-    expect(log.since(1)).toHaveLength(300);
+    const capped = new TimelineLog();
+    for (let n = 1; n <= 301; n++) capped.touch(`i${n}`);
+    expect(capped.since(0)).toBeUndefined();
+    expect(capped.since(1)).toHaveLength(300);
+    for (let n = 0; n < 1000; n++) capped.touch("i301");
+    expect(capped.since(1)).toHaveLength(300);
   });
 });
 
 describe("a long thread on a screen", () => {
   function setup(count: number) {
-    const { dir, store } = longThread(count);
+    const dir = cleanup.dir("moonagentic-pages-");
+    mkdirSync(path.join(dir, ".home"));
+    const store = longThread(count);
+    store.db.prepare("UPDATE projects SET path = ? WHERE id = 'p'").run(dir);
     const hub = new Hub(store, new Agents({ demo: true }), {
       worktreesDir: path.join(dir, ".worktrees"),
       homeDir: path.join(dir, ".home"),
     });
-    cleanups.push(() => hub.close());
+    cleanup.first(() => hub.close());
     const client = new TestClient();
     hub.connect(client);
     return { store, hub, client };
   }
 
-  it("opens on the end of the thread, and hands out the pages before it and the whole", async () => {
+  it("opens on the end of the thread, hands out pages (omitting huge tools), and exports whole", async () => {
     const { store, hub, client } = setup(500);
-    // An old tool's large result stays on the server in a page too.
     store.putItem("t", {
       id: "m300",
       kind: "tool",
@@ -207,7 +164,6 @@ describe("a long thread on a screen", () => {
     });
     expect(client.last("page")).toMatchObject({ requestId: "r2", first: 31, earlier: 30 });
 
-    // An export reads it by bigger pages, which the screen does not show.
     await hub.handle(client, {
       type: "thread.page",
       requestId: "r3",
@@ -225,11 +181,10 @@ describe("a long thread on a screen", () => {
     ).rejects.toThrow("Fil introuvable");
   });
 
-  it("numbers what comes live, and sends a screen that was away what changed only", async () => {
+  it("numbers live items and catches up an away screen with deltas or full reload on reset", async () => {
     const { store, hub, client } = setup(500);
     await hub.handle(client, { type: "thread.open", threadId: "t" });
     const { epoch, first } = client.last("items");
-    // The screen goes away with what it holds, at change 0.
     await hub.handle(client, { type: "thread.leave", threadId: "t" });
 
     hub.send("t", "Encore une question");
@@ -237,7 +192,6 @@ describe("a long thread on a screen", () => {
     const stored = store.listItems("t");
     expect(stored.length).toBeGreaterThan(502);
 
-    // Back, it says where it was: it gets the turn's items, each once and whole, in order.
     await hub.handle(client, {
       type: "thread.open",
       threadId: "t",
@@ -250,7 +204,6 @@ describe("a long thread on a screen", () => {
     expect(changes.rev).toBeGreaterThan(stored.length - 500);
     expect(client.messages.filter((m) => m.type === "items")).toHaveLength(1);
 
-    // Now watching: each new item comes with its number and the change's.
     hub.send("t", "Et une autre");
     await hub.whenIdle("t");
     const live = client.messages.filter((m) => m.type === "item" || m.type === "append");
@@ -259,7 +212,6 @@ describe("a long thread on a screen", () => {
     expect(live.map((m) => m.rev)).toEqual(live.map((_, n) => changes.rev + 1 + n));
     const now = live.at(-1)!.rev;
 
-    // Nothing missed: nothing to send.
     await hub.handle(client, {
       type: "thread.open",
       threadId: "t",
@@ -267,7 +219,6 @@ describe("a long thread on a screen", () => {
     });
     expect(client.last("changes")).toMatchObject({ items: [], rev: now });
 
-    // An item from before what a screen holds is not sent to it.
     await hub.switchAgent("t", "demo-2");
     const handoff = store.lastItem("t")!;
     expect(handoff.kind).toBe("handoff");
@@ -278,25 +229,17 @@ describe("a long thread on a screen", () => {
     });
     expect(client.last("changes").items).toEqual([]);
 
-    // The hand-off taken back removes an item: every screen gets the end of the thread again,
-    // and a mark from before that is answered the same way.
     const before = client.messages.filter((m) => m.type === "items").length;
     await hub.switchAgent("t", "demo");
     expect(client.messages.filter((m) => m.type === "items")).toHaveLength(before + 1);
     const cut = client.last("items");
     expect(cut.items.some((i) => i.kind === "handoff")).toBe(false);
-    await hub.handle(client, {
-      type: "thread.open",
-      threadId: "t",
-      since: { epoch, rev: now, first },
-    });
-    expect(client.messages.filter((m) => m.type === "items")).toHaveLength(before + 2);
-    // A mark from another run of the server, too.
-    await hub.handle(client, {
-      type: "thread.open",
-      threadId: "t",
-      since: { epoch: "autre", rev: cut.rev, first },
-    });
+    for (const since of [
+      { epoch, rev: now, first },
+      { epoch: "autre", rev: cut.rev, first },
+    ]) {
+      await hub.handle(client, { type: "thread.open", threadId: "t", since });
+    }
     expect(client.messages.filter((m) => m.type === "items")).toHaveLength(before + 3);
     await hub.handle(client, {
       type: "thread.open",
@@ -309,7 +252,6 @@ describe("a long thread on a screen", () => {
   it("rejects thread.page while the thread is being deleted in batches", async () => {
     const { hub, client } = setup(2500);
     const deleting = hub.deleteThread("t");
-    // Delete runs synchronously up to the first `await nextTurn()` after batch 1.
     await expect(
       hub.handle(client, {
         type: "thread.page",

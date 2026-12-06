@@ -1,37 +1,18 @@
 // « Nettoyer les branches »: which `moon/*` branches can go, and that only those do.
-import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import os from "node:os";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { ServerMessage } from "@moonagentic/protocol";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { Agents } from "../src/agents.ts";
 import { type BranchOwner, deleteMergedBranches, projectBranches } from "../src/branches.ts";
 import { Hub } from "../src/hub.ts";
 import { Store } from "../src/store.ts";
+import { git, gitIdentity, initGitRepo, TestClient, useCleanup } from "./helpers.ts";
 
-const cleanups: (() => void | Promise<void>)[] = [];
-afterEach(async () => {
-  for (const cleanup of cleanups.splice(0)) await cleanup();
-});
-
-const git = (cwd: string, ...args: string[]) =>
-  execFileSync("git", args, { cwd, stdio: ["ignore", "pipe", "pipe"] }).toString();
-
-function tempDir() {
-  const root = mkdtempSync(path.join(os.tmpdir(), "moonagentic-branches-"));
-  cleanups.push(() => rmSync(root, { recursive: true, force: true }));
-  return root;
-}
+const cleanup = useCleanup();
 
 function newRepo(dir: string) {
-  git(path.dirname(dir), "init", "-q", "-b", "main", dir);
-  git(dir, "config", "user.email", "test@example.com");
-  git(dir, "config", "user.name", "Test");
-  git(dir, "config", "commit.gpgsign", "false");
-  writeFileSync(path.join(dir, "README.md"), "# Demo\n");
-  git(dir, "add", "-A");
-  git(dir, "commit", "-q", "-m", "init");
+  initGitRepo(dir);
   return dir;
 }
 
@@ -49,7 +30,7 @@ const branchList = (repo: string) =>
 
 describe("the moon/* branches of a project", { timeout: 40_000 }, () => {
   it("tells merged, squashed, unmerged and used branches apart", async () => {
-    const root = tempDir();
+    const root = cleanup.dir("moonagentic-branches-");
     const repo = newRepo(path.join(root, "repo"));
     branchWith(repo, "moon/merged-aaaaaa", "a.txt");
     git(repo, "merge", "-q", "--no-ff", "-m", "merge a", "moon/merged-aaaaaa");
@@ -62,7 +43,6 @@ describe("the moon/* branches of a project", { timeout: 40_000 }, () => {
     git(repo, "worktree", "add", "-q", path.join(root, "wt"), "moon/worktree-dddddd");
     git(repo, "branch", "moon/live-eeeeee");
     git(repo, "branch", "moon/archived-ffffff");
-    // Not one of MoonAgentic's: never listed.
     branchWith(repo, "feature", "f.txt");
     const owners: BranchOwner[] = [
       { id: "t-live", title: "Fil vivant", branch: "moon/live-eeeeee" },
@@ -71,8 +51,7 @@ describe("the moon/* branches of a project", { timeout: 40_000 }, () => {
 
     const { targets, branches } = await projectBranches(repo, owners);
     expect(targets).toEqual(["main"]);
-    const states = Object.fromEntries(branches.map((b) => [b.name, b.state]));
-    expect(states).toEqual({
+    expect(Object.fromEntries(branches.map((b) => [b.name, b.state]))).toEqual({
       "moon/merged-aaaaaa": "merged",
       "moon/squashed-bbbbbb": "merged",
       "moon/open-cccccc": "unmerged",
@@ -86,7 +65,6 @@ describe("the moon/* branches of a project", { timeout: 40_000 }, () => {
       title: "Fil rangé",
       archived: true,
     });
-    // Merged ones first, those that cannot go last.
     expect(branches.map((b) => b.state)).toEqual([
       "merged",
       "merged",
@@ -97,21 +75,22 @@ describe("the moon/* branches of a project", { timeout: 40_000 }, () => {
     ]);
   });
 
-  it("lists the moonagentic/* branches threads get in a repository with a branch moon", async () => {
-    const root = tempDir();
-    const repo = newRepo(path.join(root, "repo"));
-    git(repo, "branch", "moon");
-    branchWith(repo, "moonagentic/fait-aaaaaa", "a.txt");
-    git(repo, "merge", "-q", "--no-ff", "-m", "merge a", "moonagentic/fait-aaaaaa");
-    const { branches } = await projectBranches(repo, []);
-    expect(branches.map((b) => [b.name, b.state])).toEqual([["moonagentic/fait-aaaaaa", "merged"]]);
-    const { deleted } = await deleteMergedBranches(repo, [], ["moonagentic/fait-aaaaaa"]);
-    expect(deleted).toEqual(["moonagentic/fait-aaaaaa"]);
-    expect(branchList(repo)).toEqual(["main", "moon"]);
-  });
+  it("handles moonagentic/* fallback, re-checks before deleting, and honors mergedHeads", async () => {
+    // Repo with an existing `moon` branch falls back to `moonagentic/*`.
+    const r1 = newRepo(path.join(cleanup.dir("moonagentic-branches-"), "repo"));
+    git(r1, "branch", "moon");
+    branchWith(r1, "moonagentic/fait-aaaaaa", "a.txt");
+    git(r1, "merge", "-q", "--no-ff", "-m", "merge a", "moonagentic/fait-aaaaaa");
+    expect((await projectBranches(r1, [])).branches.map((b) => [b.name, b.state])).toEqual([
+      ["moonagentic/fait-aaaaaa", "merged"],
+    ]);
+    expect((await deleteMergedBranches(r1, [], ["moonagentic/fait-aaaaaa"])).deleted).toEqual([
+      "moonagentic/fait-aaaaaa",
+    ]);
+    expect(branchList(r1)).toEqual(["main", "moon"]);
 
-  it("deletes only the branches still merged and unused when it looks again", async () => {
-    const root = tempDir();
+    // Deletes only branches still merged and unused at confirmation time.
+    const root = cleanup.dir("moonagentic-branches-");
     const repo = newRepo(path.join(root, "repo"));
     branchWith(repo, "moon/merged-aaaaaa", "a.txt");
     git(repo, "merge", "-q", "--no-ff", "-m", "merge a", "moon/merged-aaaaaa");
@@ -119,14 +98,12 @@ describe("the moon/* branches of a project", { timeout: 40_000 }, () => {
     git(repo, "merge", "-q", "--no-ff", "-m", "merge b", "moon/later-bbbbbb");
     git(repo, "branch", "moon/live-cccccc");
     git(repo, "worktree", "add", "-q", "-b", "moon/wt-eeeeee", path.join(root, "wt"));
-    // Listed merged, then given a new commit before the user confirmed.
     git(repo, "checkout", "-q", "moon/later-bbbbbb");
     writeFileSync(path.join(repo, "b2.txt"), "encore\n");
     git(repo, "add", "-A");
     git(repo, "commit", "-q", "-m", "more on b");
     git(repo, "checkout", "-q", "main");
     const owners: BranchOwner[] = [{ id: "t", title: "Fil", branch: "moon/live-cccccc" }];
-
     const result = await deleteMergedBranches(repo, owners, [
       "moon/merged-aaaaaa",
       "moon/later-bbbbbb",
@@ -141,7 +118,6 @@ describe("the moon/* branches of a project", { timeout: 40_000 }, () => {
       "moon/live-cccccc": expect.stringMatching(/fil travaille/),
       "moon/nope-dddddd": expect.stringMatching(/n'existe plus/),
       "moon/wt-eeeeee": expect.stringMatching(/dossier de travail/),
-      // Only moon/* branches are ever listed, so another name is never deleted.
       main: expect.stringMatching(/n'existe plus/),
     });
     expect(branchList(repo)).toEqual([
@@ -150,19 +126,42 @@ describe("the moon/* branches of a project", { timeout: 40_000 }, () => {
       "moon/live-cccccc",
       "moon/wt-eeeeee",
     ]);
+
+    // Deletes a branch matching mergedHeads without touching unrelated or moved-ahead branches.
+    const r3 = newRepo(path.join(cleanup.dir("moonagentic-branches-"), "repo"));
+    git(r3, "branch", "moon/unrelated-111111");
+    git(r3, "checkout", "-q", "-b", "moon/merged-gh-222222");
+    writeFileSync(path.join(r3, "gh.txt"), "squash merged\n");
+    git(r3, "add", "-A");
+    git(r3, "commit", "-q", "-m", "gh work");
+    const mergedSha = git(r3, "rev-parse", "HEAD");
+    git(r3, "checkout", "-q", "-b", "moon/moved-gh-333333");
+    writeFileSync(path.join(r3, "more.txt"), "extra commit\n");
+    git(r3, "add", "-A");
+    git(r3, "commit", "-q", "-m", "after merge");
+    git(r3, "checkout", "-q", "main");
+    const gh = await deleteMergedBranches(
+      r3,
+      [],
+      ["moon/merged-gh-222222", "moon/moved-gh-333333"],
+      { "moon/merged-gh-222222": mergedSha, "moon/moved-gh-333333": mergedSha },
+    );
+    expect(gh.deleted).toEqual(["moon/merged-gh-222222"]);
+    expect(gh.kept).toEqual([
+      { name: "moon/moved-gh-333333", reason: "Elle a du travail qui n'est pas fusionné." },
+    ]);
+    expect(branchList(r3)).toContain("moon/unrelated-111111");
+    expect(branchList(r3)).not.toContain("moon/merged-gh-222222");
   });
 
-  it("counts a branch merged on the remote as merged, while main is behind", async () => {
-    const root = tempDir();
+  it("counts a branch merged on the remote as merged while local main is behind", async () => {
+    const root = cleanup.dir("moonagentic-branches-");
     const origin = newRepo(path.join(root, "origin"));
     git(root, "clone", "-q", origin, "repo");
     const repo = path.join(root, "repo");
-    git(repo, "config", "user.email", "test@example.com");
-    git(repo, "config", "user.name", "Test");
-    git(repo, "config", "commit.gpgsign", "false");
+    gitIdentity(repo);
     branchWith(repo, "moon/pr-aaaaaa", "a.txt");
     git(repo, "push", "-q", "origin", "moon/pr-aaaaaa");
-    // The pull request merged on the remote; the local main never pulled it.
     git(origin, "merge", "-q", "--no-ff", "-m", "Merge pull request #1", "moon/pr-aaaaaa");
 
     const { targets, branches } = await projectBranches(repo, []);
@@ -172,18 +171,24 @@ describe("the moon/* branches of a project", { timeout: 40_000 }, () => {
 });
 
 describe("cleaning a project's branches from the page", { timeout: 40_000 }, () => {
-  it("keeps a live thread's branch, and an archived thread comes back after its branch goes", async () => {
-    const root = tempDir();
+  it("keeps live branches, restores archived threads after branch deletion, and rejects non-git projects", async () => {
+    const root = cleanup.dir("moonagentic-branches-");
     const repo = newRepo(path.join(root, "repo"));
-    const store = new Store(path.join(root, "state.sqlite"));
+    const store = new Store(":memory:");
     const hub = new Hub(store, new Agents({ demo: true }), {
       worktreesDir: path.join(root, "worktrees"),
     });
-    cleanups.unshift(async () => {
+    cleanup.first(async () => {
       await hub.close();
       store.close();
     });
     const projectId = hub.createProject("demo", repo);
+    const plainId = hub.createProject("plain", root);
+    const client = new TestClient();
+    await expect(
+      hub.handle(client, { type: "project.branches", requestId: "r0", projectId: plainId }),
+    ).rejects.toThrow(/pas un dépôt git/);
+
     const start = (text: string) =>
       hub.createThread({
         projectId,
@@ -200,89 +205,35 @@ describe("cleaning a project's branches from the page", { timeout: 40_000 }, () 
     writeFileSync(path.join(archived.path, "brouillon.txt"), "pas commité\n");
     await hub.setArchived(archivedId, true);
 
-    const messages: ServerMessage[] = [];
-    const client = { send: (m: ServerMessage) => void messages.push(m) };
-    await hub.handle(client as never, { type: "project.branches", requestId: "r1", projectId });
-    const listed = messages.at(-1);
-    expect(listed).toMatchObject({ type: "projectBranches", requestId: "r1", targets: ["main"] });
-    const byName = Object.fromEntries(
-      (listed as Extract<ServerMessage, { type: "projectBranches" }>).branches.map((b) => [
-        b.name,
-        b,
-      ]),
-    );
+    await hub.handle(client, { type: "project.branches", requestId: "r1", projectId });
+    const listed = client.last("projectBranches") as Extract<
+      ServerMessage,
+      { type: "projectBranches" }
+    >;
+    expect(listed).toMatchObject({ requestId: "r1", targets: ["main"] });
+    const byName = Object.fromEntries(listed.branches.map((b) => [b.name, b]));
     expect(byName[archived.branch]).toMatchObject({
       state: "merged",
       thread: { id: archivedId, archived: true },
     });
     expect(byName[live.branch]).toMatchObject({ state: "inUse", thread: { id: liveId } });
 
-    await hub.handle(client as never, {
+    await hub.handle(client, {
       type: "project.deleteBranches",
       requestId: "r2",
       projectId,
       branches: [archived.branch, live.branch],
     });
-    expect(messages.at(-1)).toMatchObject({
-      type: "branchesDeleted",
+    expect(client.last("branchesDeleted")).toMatchObject({
       requestId: "r2",
       deleted: [archived.branch],
       kept: [{ name: live.branch }],
     });
     expect(branchList(repo)).not.toContain(archived.branch);
 
-    // Out of the archive, the thread gets its branch again from where it started, with its files.
     await hub.setArchived(archivedId, false);
     expect(branchList(repo)).toContain(archived.branch);
     expect(existsSync(archived.path)).toBe(true);
     expect(readFileSync(path.join(archived.path, "brouillon.txt"), "utf8")).toMatch(/pas commité/);
-  });
-
-  it("deletes a requested branch matching mergedHeads without touching unrelated moon/* branches, and keeps one that moved ahead", async () => {
-    const repo = newRepo(path.join(tempDir(), "repo"));
-    git(repo, "branch", "moon/unrelated-111111");
-    git(repo, "checkout", "-q", "-b", "moon/merged-gh-222222");
-    writeFileSync(path.join(repo, "gh.txt"), "squash merged\n");
-    git(repo, "add", "-A");
-    git(repo, "commit", "-q", "-m", "gh work");
-    const mergedSha = git(repo, "rev-parse", "HEAD").trim();
-    git(repo, "checkout", "-q", "-b", "moon/moved-gh-333333");
-    writeFileSync(path.join(repo, "more.txt"), "extra commit\n");
-    git(repo, "add", "-A");
-    git(repo, "commit", "-q", "-m", "after merge");
-    git(repo, "checkout", "-q", "main");
-
-    const result = await deleteMergedBranches(
-      repo,
-      [],
-      ["moon/merged-gh-222222", "moon/moved-gh-333333"],
-      { "moon/merged-gh-222222": mergedSha, "moon/moved-gh-333333": mergedSha },
-    );
-    expect(result.deleted).toEqual(["moon/merged-gh-222222"]);
-    expect(result.kept).toEqual([
-      { name: "moon/moved-gh-333333", reason: "Elle a du travail qui n'est pas fusionné." },
-    ]);
-    expect(branchList(repo)).toContain("moon/unrelated-111111");
-    expect(branchList(repo)).not.toContain("moon/merged-gh-222222");
-  });
-
-  it("refuses a project that is not a git repository", async () => {
-    const root = tempDir();
-    const store = new Store(path.join(root, "state.sqlite"));
-    const hub = new Hub(store, new Agents({ demo: true }), {
-      worktreesDir: path.join(root, "worktrees"),
-    });
-    cleanups.unshift(async () => {
-      await hub.close();
-      store.close();
-    });
-    const projectId = hub.createProject("plain", root);
-    await expect(
-      hub.handle({ send: () => undefined } as never, {
-        type: "project.branches",
-        requestId: "r",
-        projectId,
-      }),
-    ).rejects.toThrow(/pas un dépôt git/);
   });
 });

@@ -1,8 +1,7 @@
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import os from "node:os";
+import { mkdirSync, symlinkSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import {
   commandOf,
   editInsideFolder,
@@ -10,15 +9,20 @@ import {
   readOnlyCall,
   readOnlyCommand,
 } from "../src/permission-rules.ts";
+import { useCleanup, writeFiles } from "./helpers.ts";
 
-const tempDirs: string[] = [];
-afterEach(() => {
-  for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+const cleanup = useCleanup();
+const execCall = (rawInput: unknown, title = "t") => ({
+  toolCallId: "x",
+  title,
+  kind: "execute" as const,
+  rawInput,
 });
+const runCall = (command: string) => execCall({ command }, command);
 
 describe("permission rules", () => {
-  it("lets commands that only read pass", () => {
-    for (const cmd of [
+  it("classifies read-only vs write/unsafe commands", () => {
+    const allowed = [
       "git diff main --stat",
       "git log -5 --oneline && git status",
       "git -C ../repo show HEAD:src/a.ts",
@@ -36,15 +40,19 @@ describe("permission rules", () => {
       "git branch -a",
       "git tag -l 'v*'",
       "git remote -v",
+      "git remote show -n origin",
       "sort a.txt | uniq -c",
       "cd apps/web && git diff",
-    ]) {
-      expect(readOnlyCommand(cmd), cmd).toBe(true);
-    }
-  });
+      "Get-Content apps\\web\\src\\a.ts",
+      "/usr/bin/git status",
+      "git log --oneline | sort -r",
+      "rg -n foo src",
+      "rg -n '\\$x' src",
+      "git log --format='%H $s'",
+    ];
+    for (const cmd of allowed) expect(readOnlyCommand(cmd), cmd).toBe(true);
 
-  it("asks for anything that can write, execute arbitrary code, or hide syntax", () => {
-    for (const cmd of [
+    const blocked = [
       "git commit -m x",
       "git push",
       "git branch feature",
@@ -53,6 +61,9 @@ describe("permission rules", () => {
       "git tag -a v1.0",
       "git tag -l -d v1.0",
       "git remote add origin https://example.com/a.git",
+      "git remote show origin",
+      "git remote show http://127.0.0.1:9/SECRET.git",
+      "git remote show -v origin",
       "git -c core.pager=sh log",
       "git -ccore.pager=sh log",
       "git --work-tree=/tmp status",
@@ -60,12 +71,12 @@ describe("permission rules", () => {
       "git diff --output x.patch",
       "git grep -O sh foo",
       "git grep -nO sh foo",
+      "git grep --open-files-in=sh foo",
       "GIT_PAGER=sh git log",
       "GIT_EXTERNAL_DIFF=/tmp/x git diff",
       "LD_PRELOAD=/tmp/x.so ls",
       "cat a > b",
       "cat a >/dev/null.txt",
-      // For bash, Git Bash on Windows too, `nul` is a file of the folder.
       "echo hi > nul",
       "cat secret >NUL",
       "git status 2>Nul",
@@ -83,6 +94,7 @@ describe("permission rules", () => {
       "sed -n '1p;w out' x",
       "rg --pre sh foo",
       "rg --pre=sh foo",
+      "rg --hostname-bin ./x --hyperlink-format 'file://{host}{path}' foo",
       "find . -delete",
       "find . -exec rm {} ;",
       "rm -rf dist",
@@ -94,218 +106,139 @@ describe("permission rules", () => {
       "sort -o out in",
       "sort -uo out in",
       "sort --compress-program=sh a.txt",
+      "sort --out=x a.txt",
+      "sort --o x a.txt",
+      "sort --compress-prog=sh a.txt",
       "tree -ao out.txt",
       "uniq in.txt out.txt",
       "file -C",
       "file -bC",
+      "file --comp",
       "bash -lc 'git status' && rm -rf / && echo 'x'",
-    ]) {
-      expect(readOnlyCommand(cmd), cmd).toBe(false);
-    }
-  });
-
-  it("asks when another spelling hides a command, a write or a program of the project", () => {
-    for (const cmd of [
-      // `\'` is a plain quote in bash: what follows it is not inside quotes.
       "echo \\' ; rm -rf x ; echo \\'",
       "ls \\; rm x",
-      // Long options are taken shortened.
-      "sort --out=x a.txt",
-      "sort --o x a.txt",
-      "sort --compress-prog=sh a.txt",
-      "git grep --open-files-in=sh foo",
-      "file --comp",
-      "rg --hostname-bin ./x --hyperlink-format 'file://{host}{path}' foo",
-      // A file of the project named like a program that reads.
       "./cat README.md",
       "scripts/diff a b",
       "/tmp/x/ls",
       "x\\cat a",
-      // PowerShell runs a block given to a command that reads.
       "Get-ChildItem | Sort-Object { Remove-Item $_ -Force }",
       "dir | Sort-Object {Remove-Item x}",
-    ]) {
-      expect(readOnlyCommand(cmd), cmd).toBe(false);
-    }
-    for (const cmd of [
-      "Get-Content apps\\web\\src\\a.ts",
-      "/usr/bin/git status",
-      "git log --oneline | sort -r",
-      "rg -n foo src",
-    ]) {
-      expect(readOnlyCommand(cmd), cmd).toBe(true);
-    }
-    const call = (rawInput: unknown) => ({
-      toolCallId: "x",
-      title: "t",
-      kind: "execute" as const,
-      rawInput,
-    });
-    // The shell reads a file of its own before the script, or runs another one.
-    expect(readOnlyCall(call({ command: ["bash", "--rcfile", "rc", "-i", "-c", "ls"] }))).toBe(
-      false,
-    );
-    expect(readOnlyCall(call({ command: ["pwsh", "-File", "x.ps1", "-Command", "ls"] }))).toBe(
-      false,
-    );
-    expect(readOnlyCall(call({ command: ["pwsh", "-NoProfile", "-Command", "ls"] }))).toBe(true);
-    // The arguments sent apart from the program count as much as it.
-    expect(readOnlyCall(call({ command: "find", args: [".", "-delete"] }))).toBe(false);
-    expect(readOnlyCall(call({ command: "find", args: [".", "-name", "a.ts"] }))).toBe(true);
-    expect(grantKeys(call({ command: "git", args: ["push"] }))).toEqual(["execute:git push"]);
-  });
-
-  it("asks when bash would read a word otherwise than the rules: $ and a backslash before an option", () => {
-    for (const cmd of [
-      // $'…' is a quoting of bash's: `\'` in it is a quote, and `;` then ends the command.
       String.raw`echo $'\'' ; touch pwned #'`,
       String.raw`git status $'\'' ; ./sh #'`,
       String.raw`find . -name victim $'\x2ddelete'`,
-      // An empty expansion joins the halves of an option after the check.
       "find . -name victim -de$1lete",
       "sort victim --out$1put=pwned",
       'git diff "--out$1put=pwned"',
-      // A backslash bash takes away, in an option or before its dash.
       String.raw`find . -\delete`,
       String.raw`sed -n 1p victim \-i`,
       String.raw`sort victim --\output=pwned`,
       String.raw`rg a --\pre=./sh .`,
-    ]) {
-      expect(readOnlyCommand(cmd), cmd).toBe(false);
-    }
-    for (const cmd of [
-      // In single quotes a dollar or a backslash is only text.
-      "rg -n '\\$x' src",
-      "git log --format='%H $s'",
-      "Get-Content apps\\web\\src\\a.ts",
-    ]) {
-      expect(readOnlyCommand(cmd), cmd).toBe(true);
-    }
+    ];
+    for (const cmd of blocked) expect(readOnlyCommand(cmd), cmd).toBe(false);
   });
 
-  it("finds the command an agent runs, whatever shape it sends", () => {
-    const call = (rawInput: unknown, title = "t") => ({
-      toolCallId: "x",
-      title,
-      kind: "execute" as const,
-      rawInput,
-    });
-    expect(commandOf(call({ command: "git diff" }))).toBe("git diff");
-    expect(commandOf(call({ command: ["bash", "-lc", "git log -3"] }))).toBe("git log -3");
-    expect(commandOf(call({ command: "/bin/bash -lc 'git status'" }))).toBe("git status");
-    expect(
-      commandOf(call({ command: 'powershell.exe -NoProfile -Command "Get-Content a.ts"' })),
-    ).toBe("Get-Content a.ts");
-    expect(commandOf(call(undefined, "git show HEAD"))).toBe("git show HEAD");
-    // A command of an unknown shape is not taken at its title, which may read as one that reads.
-    for (const rawInput of [
+  it("extracts commands, unwraps only system shells, and validates argv shapes", () => {
+    const extracted: [unknown, string, string?][] = [
+      [{ command: "git diff" }, "git diff"],
+      [{ command: ["bash", "-lc", "git log -3"] }, "git log -3"],
+      [{ command: "/bin/bash -lc 'git status'" }, "git status"],
+      [{ command: 'powershell.exe -NoProfile -Command "Get-Content a.ts"' }, "Get-Content a.ts"],
+      [undefined, "git show HEAD", "git show HEAD"],
+      [{ command: "find", args: [".", "-name", "*.ts"] }, "find . -name '*.ts'"],
+    ];
+    for (const [raw, want, title] of extracted) expect(commandOf(execCall(raw, title))).toBe(want);
+
+    const malformed = [
       { command: { argv: ["rm", "-rf", "/"] } },
       { command: ["rm", 1] },
       { cmd: 5 },
       { args: ["-rf", "/"] },
-    ]) {
-      expect(commandOf(call(rawInput, "git log")), JSON.stringify(rawInput)).toBeUndefined();
-      expect(readOnlyCall(call(rawInput, "git log")), JSON.stringify(rawInput)).toBe(false);
+    ];
+    for (const raw of malformed) {
+      expect(commandOf(execCall(raw, "git log")), JSON.stringify(raw)).toBeUndefined();
+      expect(readOnlyCall(execCall(raw, "git log")), JSON.stringify(raw)).toBe(false);
     }
-    // Never unwrap across embedded quotes into trailing chained commands.
-    expect(readOnlyCall(call({ command: "bash -lc 'git status' && rm -rf / && echo 'x'" }))).toBe(
-      false,
-    );
-    expect(readOnlyCall(call({ command: ["bash", "-lc", "git log -3"] }))).toBe(true);
-    // An argv is read as the argv it is: a lone quote among its words hides none of the others.
+
     const lone = [".", "-name", "'", "-o", "-delete", "-o", "-name", "'"];
-    expect(readOnlyCall(call({ command: "find", args: lone }))).toBe(false);
-    expect(readOnlyCall(call({ command: ["find", ...lone] }))).toBe(false);
-    expect(commandOf(call({ command: "find", args: [".", "-name", "*.ts"] }))).toBe(
-      "find . -name '*.ts'",
-    );
-    expect(readOnlyCall(call({ command: "find", args: [".", "-name", "*.ts"] }))).toBe(true);
-    expect(readOnlyCall(call({ command: ["git", "log", "--grep", "it's fixed"] }))).toBe(true);
+    const c = (command: unknown, args?: string[]) => (args ? { command, args } : { command });
+    const badCalls = [
+      c(["bash", "--rcfile", "rc", "-i", "-c", "ls"]),
+      c(["pwsh", "-File", "x.ps1", "-Command", "ls"]),
+      c("find", [".", "-delete"]),
+      c("bash -lc 'git status' && rm -rf / && echo 'x'"),
+      c("find", lone),
+      c(["find", ...lone]),
+      c("./sh -c 'ls'"),
+      c('sub/../sh -lc "git status"'),
+      c("tools/bash -c 'git log'"),
+      c("xsh -c 'ls'"),
+      c("/usr/bin/../../tmp/x/bash -c 'ls'"),
+      c(String.raw`C:\Windows\System32\..\..\Users\x\powershell.exe -Command "ls"`),
+      c(["./sh", "-c", "git status"]),
+      c(["sub/bash", "-lc", "git status"]),
+    ];
+    for (const raw of badCalls)
+      expect(readOnlyCall(execCall(raw, "git status")), JSON.stringify(raw)).toBe(false);
+
+    const goodCalls = [
+      c(["pwsh", "-NoProfile", "-Command", "ls"]),
+      c("find", [".", "-name", "a.ts"]),
+      c("find", [".", "-name", "*.ts"]),
+      c(["bash", "-lc", "git log -3"]),
+      c(["git", "log", "--grep", "it's fixed"]),
+      c("bash -c 'ls'"),
+      c("/bin/bash -lc 'git status'"),
+      c("/usr/bin/zsh -c 'git log -3'"),
+      c(
+        String.raw`C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -Command "Get-Content a.ts"`,
+      ),
+      c(["bash", "-c", "git status"]),
+      c(["/bin/sh", "-c", "git status"]),
+    ];
+    for (const raw of goodCalls)
+      expect(readOnlyCall(execCall(raw, "git status")), JSON.stringify(raw)).toBe(true);
     expect(readOnlyCall({ toolCallId: "r", title: "Lire", kind: "read" })).toBe(true);
     expect(readOnlyCall({ toolCallId: "e", title: "Modifier", kind: "edit" })).toBe(false);
   });
 
-  it("remembers grants across every non-read-only segment and rejects unsafe shell syntax", () => {
-    const run = (command: string) => ({
-      toolCallId: "x",
-      title: command,
-      kind: "execute" as const,
-      rawInput: { command },
-    });
-    expect(grantKeys(run("npm test"))).toEqual(["execute:npm test"]);
-    expect(grantKeys(run("npm test -- --run"))).toEqual(["execute:npm test"]);
-    expect(grantKeys(run("npm run lint"))).toEqual(["execute:npm run lint"]);
-    expect(grantKeys(run("cargo build --release"))).toEqual(["execute:cargo"]);
+  it("computes per-segment grant keys and rejects unsafe syntax or arbitrary runners", () => {
     expect(grantKeys({ toolCallId: "e", title: "Modifier a.ts", kind: "edit" })).toEqual(["edit"]);
     expect(grantKeys({ toolCallId: "o", title: "Run thing", kind: "other" }, "mcp__x__y")).toEqual([
       "other:mcp__x__y",
     ]);
+    expect(grantKeys(execCall({ command: "git", args: ["push"] }))).toEqual(["execute:git push"]);
 
-    // Leading read-only commands (`cd`) do not become the grant key.
-    expect(grantKeys(run("cd apps/web && npm test"))).toEqual(["execute:npm test"]);
-    // Chaining a second command requires a grant for BOTH segments (`npm test` does not cover `rm`).
-    expect(grantKeys(run("npm test && rm -rf /"))).toEqual(["execute:npm test", "execute:rm"]);
-    // `git -C` skips the directory argument so the subcommand is the real one.
-    expect(grantKeys(run("git -C ../repo push --force"))).toEqual(["execute:git push"]);
-    // Redirections, substitutions, env overrides and raw shell wrappers are never blanket-granted.
-    expect(grantKeys(run("npm test > out.txt"))).toBeUndefined();
-    expect(grantKeys(run("npm test && echo $(id)"))).toBeUndefined();
-    expect(grantKeys(run("GIT_PAGER=sh git push"))).toBeUndefined();
-    expect(grantKeys(run("bash script.sh"))).toBeUndefined();
-    expect(grantKeys(run("sudo rm -rf /"))).toBeUndefined();
-  });
+    const keys: [string, string[]][] = [
+      ["npm test", ["execute:npm test"]],
+      ["npm test -- --run", ["execute:npm test"]],
+      ["npm start", ["execute:npm start"]],
+      ["npm run lint", ["execute:npm run lint"]],
+      ["cargo build --release", ["execute:cargo"]],
+      ["cd apps/web && npm test", ["execute:npm test"]],
+      ["npm test && rm -rf /", ["execute:npm test", "execute:rm"]],
+      ["git -C ../repo push --force", ["execute:git push"]],
+      ["git rebase -i main", ["execute:git rebase"]],
+      ["npx vitest run", ["execute:npx vitest"]],
+      ["npx -y vitest", ["execute:npx vitest"]],
+      ["npx @playwright/test test", ["execute:npx @playwright/test"]],
+      ["pnpm dlx rimraf .", ["execute:pnpm dlx rimraf"]],
+      ["npm exec eslint .", ["execute:npm exec eslint"]],
+      ["npm -w pkg exec vitest", ["execute:npm exec vitest"]],
+      ["npm --workspace pkg run test", ["execute:npm run test"]],
+      ["uv run pytest -q", ["execute:uv run pytest"]],
+      ["uv tool run ruff check", ["execute:uv tool run ruff"]],
+      ["uv sync", ["execute:uv"]],
+      ["poetry run pytest", ["execute:poetry run pytest"]],
+      ["bundle exec rspec", ["execute:bundle exec rspec"]],
+    ];
+    for (const [cmd, want] of keys) expect(grantKeys(runCall(cmd)), cmd).toEqual(want);
 
-  it("unwraps a shell only when it is the system's: `./sh` is a file of the project", () => {
-    const call = (command: unknown) => ({
-      toolCallId: "x",
-      title: "git status",
-      kind: "execute" as const,
-      rawInput: { command },
-    });
-    for (const command of [
-      "./sh -c 'ls'",
-      'sub/../sh -lc "git status"',
-      "tools/bash -c 'git log'",
-      "xsh -c 'ls'",
-      "/usr/bin/../../tmp/x/bash -c 'ls'",
-      String.raw`C:\Windows\System32\..\..\Users\x\powershell.exe -Command "ls"`,
-      ["./sh", "-c", "git status"],
-      ["sub/bash", "-lc", "git status"],
-    ]) {
-      expect(readOnlyCall(call(command)), JSON.stringify(command)).toBe(false);
-    }
-    for (const command of [
-      "bash -c 'ls'",
-      "/bin/bash -lc 'git status'",
-      "/usr/bin/zsh -c 'git log -3'",
-      String.raw`C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -Command "Get-Content a.ts"`,
-      ["bash", "-c", "git status"],
-      ["/bin/sh", "-c", "git status"],
-    ]) {
-      expect(readOnlyCall(call(command)), JSON.stringify(command)).toBe(true);
-    }
-  });
-
-  it("asks before `git remote show`, which reaches the address given, unless `-n` keeps it here", () => {
-    for (const cmd of [
-      "git remote show origin",
-      "git remote show http://127.0.0.1:9/SECRET.git",
-      "git remote show -v origin",
-    ]) {
-      expect(readOnlyCommand(cmd), cmd).toBe(false);
-    }
-    expect(readOnlyCommand("git remote show -n origin")).toBe(true);
-    expect(readOnlyCommand("git remote -v")).toBe(true);
-  });
-
-  it("never grants « pour ce fil » a program that starts whatever is given to it", () => {
-    const run = (command: string) => ({
-      toolCallId: "x",
-      title: command,
-      kind: "execute" as const,
-      rawInput: { command },
-    });
-    for (const cmd of [
+    const unsafe = [
+      "npm test > out.txt",
+      "npm test && echo $(id)",
+      "GIT_PAGER=sh git push",
+      "bash script.sh",
+      "sudo rm -rf /",
       "timeout 60 npm test",
       "nohup npm start",
       "nice -n 5 make",
@@ -330,41 +263,17 @@ describe("permission rules", () => {
       "bundle exec sh -c 'ls'",
       "uv run npx vitest",
       "npm -w pkg exec bash -c 'ls'",
-    ]) {
-      expect(grantKeys(run(cmd)), cmd).toBeUndefined();
-    }
-    // A runner's grant names what it starts: `npx vitest` does not cover `npx rimraf`.
-    for (const [cmd, key] of [
-      ["npx vitest run", "execute:npx vitest"],
-      ["npx -y vitest", "execute:npx vitest"],
-      ["npx @playwright/test test", "execute:npx @playwright/test"],
-      ["pnpm dlx rimraf .", "execute:pnpm dlx rimraf"],
-      ["npm exec eslint .", "execute:npm exec eslint"],
-      ["npm -w pkg exec vitest", "execute:npm exec vitest"],
-      ["npm --workspace pkg run test", "execute:npm run test"],
-      ["uv run pytest -q", "execute:uv run pytest"],
-      ["uv tool run ruff check", "execute:uv tool run ruff"],
-      ["poetry run pytest", "execute:poetry run pytest"],
-      ["bundle exec rspec", "execute:bundle exec rspec"],
-      ["git rebase -i main", "execute:git rebase"],
-      ["npm test", "execute:npm test"],
-      ["npm start", "execute:npm start"],
-      ["uv sync", "execute:uv"],
-    ] as const) {
-      expect(grantKeys(run(cmd)), cmd).toEqual([key]);
-    }
+    ];
+    for (const cmd of unsafe) expect(grantKeys(runCall(cmd)), cmd).toBeUndefined();
   });
 
   it("auto-approves only edits whose every named path stays inside the thread folder", () => {
-    const base = mkdtempSync(path.join(os.tmpdir(), "moon-edits-"));
-    tempDirs.push(base);
+    const base = cleanup.dir("moon-edits-");
     const work = path.join(base, "work");
     const outside = path.join(base, "work-evil");
-    mkdirSync(path.join(work, "src"), { recursive: true });
     mkdirSync(path.join(work, ".git", "hooks"), { recursive: true });
-    mkdirSync(outside, { recursive: true });
-    writeFileSync(path.join(work, "src", "app.ts"), "export const x = 1;\n");
-    writeFileSync(path.join(outside, "secret.txt"), "nope\n");
+    writeFiles(work, { "src/app.ts": "export const x = 1;\n" });
+    writeFiles(outside, { "secret.txt": "nope\n" });
     symlinkSync(
       outside,
       path.join(work, "escape-dir"),
@@ -378,113 +287,55 @@ describe("permission rules", () => {
       if ((error as NodeJS.ErrnoException).code !== "EPERM") throw error;
     }
 
-    const edit = (patch: Partial<Parameters<typeof editInsideFolder>[0]> = {}) => ({
+    type EditInput = Parameters<typeof editInsideFolder>[0];
+    const edit = (patch: Partial<EditInput> = {}): EditInput => ({
       toolCallId: "e",
       title: "Modifier",
-      kind: "edit" as const,
+      kind: "edit",
       ...patch,
     });
+    const fp = (file_path: string) => edit({ rawInput: { file_path } });
 
-    // Valid edits inside the folder (relative, absolute, new nested file, locations, Codex changes, diff content, file:// URI).
-    expect(editInsideFolder(edit({ rawInput: { file_path: "src/app.ts" } }), work)).toBe(true);
-    expect(
-      editInsideFolder(edit({ rawInput: { file_path: path.join(work, "src", "app.ts") } }), work),
-    ).toBe(true);
-    expect(editInsideFolder(edit({ rawInput: { file_path: "src/new/deep/file.ts" } }), work)).toBe(
-      true,
-    );
-    expect(editInsideFolder(edit({ locations: [{ path: "src/app.ts" }] }), work)).toBe(true);
-    expect(
-      editInsideFolder(
-        edit({ rawInput: { changes: { "src/app.ts": {}, "src/other.ts": {} } } }),
-        work,
-      ),
-    ).toBe(true);
-    expect(
-      editInsideFolder(
-        edit({ content: [{ type: "diff", path: "src/app.ts", newText: "x" }] }),
-        work,
-      ),
-    ).toBe(true);
-    expect(
-      editInsideFolder(
-        edit({ rawInput: { uri: pathToFileURL(path.join(work, "src", "app.ts")).href } }),
-        work,
-      ),
-    ).toBe(true);
-    expect(
-      editInsideFolder(
-        edit({
-          rawInput: {
-            file_path: "src/app.ts",
-            edits: [{ old_string: "1", new_string: "2" }],
-          },
-        }),
-        work,
-      ),
-    ).toBe(true);
+    const ok: EditInput[] = [
+      fp("src/app.ts"),
+      fp(path.join(work, "src", "app.ts")),
+      fp("src/new/deep/file.ts"),
+      edit({ locations: [{ path: "src/app.ts" }] }),
+      edit({ rawInput: { changes: { "src/app.ts": {}, "src/other.ts": {} } } }),
+      edit({ content: [{ type: "diff", path: "src/app.ts", newText: "x" }] }),
+      edit({ rawInput: { uri: pathToFileURL(path.join(work, "src", "app.ts")).href } }),
+      edit({
+        rawInput: { file_path: "src/app.ts", edits: [{ old_string: "1", new_string: "2" }] },
+      }),
+    ];
+    for (const call of ok) expect(editInsideFolder(call, work), JSON.stringify(call)).toBe(true);
 
-    // Rejects escapes, symlinks, `.git`, missing paths, mixed good+bad payloads, and non-edit kinds.
-    expect(
-      editInsideFolder(edit({ rawInput: { file_path: "../work-evil/secret.txt" } }), work),
-    ).toBe(false);
-    expect(
-      editInsideFolder(edit({ rawInput: { file_path: path.join(outside, "secret.txt") } }), work),
-    ).toBe(false);
-    if (hasFileSymlink) {
-      expect(editInsideFolder(edit({ rawInput: { file_path: "src/escape-file.ts" } }), work)).toBe(
-        false,
-      );
-    }
-    expect(editInsideFolder(edit({ rawInput: { file_path: "escape-dir/new.ts" } }), work)).toBe(
-      false,
-    );
-    expect(editInsideFolder(edit({ rawInput: { file_path: ".git/hooks/pre-push" } }), work)).toBe(
-      false,
-    );
-    expect(editInsideFolder(edit({ rawInput: { file_path: ".git/config" } }), work)).toBe(false);
-    expect(editInsideFolder(edit({ rawInput: { file_path: "." } }), work)).toBe(false);
-    expect(editInsideFolder(edit({ rawInput: { file_path: "src/a.ts\0.txt" } }), work)).toBe(false);
-    expect(editInsideFolder(edit({}), work)).toBe(false);
-    expect(
-      editInsideFolder(edit({ rawInput: { patch: "*** Update File: src/app.ts" } }), work),
-    ).toBe(false);
-    // A valid location cannot hide an outside path in rawInput.
-    expect(
-      editInsideFolder(
-        edit({
-          locations: [{ path: "src/app.ts" }],
-          rawInput: { file_path: path.join(outside, "secret.txt") },
-        }),
-        work,
-      ),
-    ).toBe(false);
-    // Non-edit kinds never pass here.
-    expect(
-      editInsideFolder(
-        {
-          toolCallId: "x",
-          title: "Run",
-          kind: "execute",
-          locations: [{ path: "src/app.ts" }],
-          rawInput: { command: "rm -rf src/app.ts" },
-        },
-        work,
-      ),
-    ).toBe(false);
-    expect(
-      editInsideFolder(
-        {
-          toolCallId: "d",
-          title: "Delete",
-          kind: "delete",
-          locations: [{ path: "src/app.ts" }],
-        },
-        work,
-      ),
-    ).toBe(false);
-    expect(editInsideFolder(edit({ rawInput: { file_path: "src/app.ts" } }), undefined)).toBe(
-      false,
-    );
+    const blocked: EditInput[] = [
+      fp("../work-evil/secret.txt"),
+      fp(path.join(outside, "secret.txt")),
+      ...(hasFileSymlink ? [fp("src/escape-file.ts")] : []),
+      fp("escape-dir/new.ts"),
+      fp(".git/hooks/pre-push"),
+      fp(".git/config"),
+      fp("."),
+      fp("src/a.ts\0.txt"),
+      edit({}),
+      edit({ rawInput: { patch: "*** Update File: src/app.ts" } }),
+      edit({
+        locations: [{ path: "src/app.ts" }],
+        rawInput: { file_path: path.join(outside, "secret.txt") },
+      }),
+      {
+        toolCallId: "x",
+        title: "Run",
+        kind: "execute",
+        locations: [{ path: "src/app.ts" }],
+        rawInput: { command: "rm -rf src/app.ts" },
+      },
+      { toolCallId: "d", title: "Delete", kind: "delete", locations: [{ path: "src/app.ts" }] },
+    ];
+    for (const call of blocked)
+      expect(editInsideFolder(call, work), JSON.stringify(call)).toBe(false);
+    expect(editInsideFolder(fp("src/app.ts"), undefined)).toBe(false);
   });
 });

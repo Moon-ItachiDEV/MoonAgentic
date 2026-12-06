@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { formContent, formQuestions, toolQuestions } from "../src/questions.ts";
 
-describe("questions an agent asks with a tool", () => {
-  it("reads Antigravity's ask_question", () => {
+describe("toolQuestions", () => {
+  it("parses ask_question, label/multiSelect/descriptions/previews, deduplicates, and ignores non-questions", () => {
     expect(
       toolQuestions({
         questions: [
@@ -19,9 +19,7 @@ describe("questions an agent asks with a tool", () => {
         options: ["(Recommended) Blue", "Green", "Red", "Purple"],
       },
     ]);
-  });
 
-  it("reads options given with a label, and several choices at once", () => {
     expect(
       toolQuestions({
         questions: [
@@ -29,31 +27,46 @@ describe("questions an agent asks with a tool", () => {
         ],
       }),
     ).toEqual([{ question: "Quoi ?", options: ["A", "B"], multi: true }]);
-  });
 
-  it("keeps each option once", () => {
+    expect(
+      toolQuestions({
+        questions: [
+          {
+            question: "Quelle file ?",
+            options: [
+              { label: "Kafka", description: "Journal durable" },
+              { label: "SQS", preview: "send(event)" },
+            ],
+          },
+        ],
+      }),
+    ).toEqual([
+      {
+        question: "Quelle file ?",
+        options: ["Kafka", "SQS"],
+        descriptions: ["Journal durable", ""],
+        previews: ["", "send(event)"],
+      },
+    ]);
+
     expect(
       toolQuestions({ questions: [{ question: "Quoi ?", options: ["A", "B", " A ", "B"] }] }),
     ).toEqual([{ question: "Quoi ?", options: ["A", "B"] }]);
-    expect(
-      toolQuestions({ questions: [{ question: "Quoi ?", options: ["A", "A"] }] }),
-    ).toBeUndefined();
-  });
 
-  it("takes nothing else for a question", () => {
-    expect(toolQuestions(undefined)).toBeUndefined();
-    expect(toolQuestions({ Path: "a.txt", Content: "ok" })).toBeUndefined();
-    expect(toolQuestions({ questions: "non" })).toBeUndefined();
-    expect(
-      toolQuestions({ questions: [{ question: "Seule ?", options: ["Oui"] }] }),
-    ).toBeUndefined();
-    expect(
-      toolQuestions({ questions: [{ question: "", options: ["A", "B"] }, null] }),
-    ).toBeUndefined();
+    for (const invalid of [
+      undefined,
+      { Path: "a.txt", Content: "ok" },
+      { questions: "non" },
+      { questions: [{ question: "Seule ?", options: ["Oui"] }] },
+      { questions: [{ question: "Quoi ?", options: ["A", "A"] }] },
+      { questions: [{ question: "", options: ["A", "B"] }, null] },
+    ]) {
+      expect(toolQuestions(invalid)).toBeUndefined();
+    }
   });
 });
 
-describe("questions an agent asks with a form", () => {
+describe("formQuestions & formContent", () => {
   const schema = {
     type: "object",
     properties: {
@@ -77,37 +90,15 @@ describe("questions an agent asks with a form", () => {
     },
   };
 
-  it("keeps what an option says and shows, from a tool's own input too", () => {
+  it("parses single/multi forms, rejects non-choice schemas, and maps picks/custom text back to original values", () => {
     expect(
-      toolQuestions({
-        questions: [
-          {
-            question: "Quelle file ?",
-            options: [
-              { label: "Kafka", description: "Journal durable" },
-              { label: "SQS", preview: "send(event)" },
-            ],
-          },
-        ],
+      formQuestions("Quelle file ?", {
+        properties: {
+          question_0: schema.properties.question_0,
+          question_0_custom: schema.properties.question_0_custom,
+        },
       }),
-    ).toEqual([
-      {
-        question: "Quelle file ?",
-        options: ["Kafka", "SQS"],
-        descriptions: ["Journal durable", ""],
-        previews: ["", "send(event)"],
-      },
-    ]);
-  });
-
-  it("reads Claude Code's questions, each with the field its answer goes back in", () => {
-    const one = formQuestions("Quelle file ?", {
-      properties: {
-        question_0: schema.properties.question_0,
-        question_0_custom: schema.properties.question_0_custom,
-      },
-    });
-    expect(one).toEqual({
+    ).toEqual({
       questions: [
         {
           question: "Quelle file ?",
@@ -125,33 +116,17 @@ describe("questions an agent asks with a form", () => {
         },
       ],
     });
-    const two = formQuestions("Please answer the following questions.", {
-      properties: {
-        question_0: { ...schema.properties.question_0, description: "Quelle file ?" },
-        question_1: schema.properties.question_1,
-      },
-    });
-    expect(two?.questions.map((q) => [q.question, q.multi])).toEqual([
-      ["Quelle file ?", undefined],
-      ["Quels tests ?", true],
-    ]);
-  });
 
-  it("does not read a form with anything but choices", () => {
-    expect(
-      formQuestions("Ton nom ?", { properties: { name: { type: "string" } } }),
-    ).toBeUndefined();
-    expect(formQuestions("Rien", { properties: {} })).toBeUndefined();
-    expect(formQuestions("Rien", null)).toBeUndefined();
-  });
-
-  it("sends back picks the form offers, and the user's own words where it takes them", () => {
-    const form = formQuestions("x", {
+    const form = formQuestions("Please answer the following questions.", {
       properties: {
         ...schema.properties,
         question_0: { ...schema.properties.question_0, description: "Quelle file ?" },
       },
     })!;
+    expect(form.questions.map((q) => [q.question, q.multi])).toEqual([
+      ["Quelle file ?", undefined],
+      ["Quels tests ?", true],
+    ]);
     expect(formContent(form, [{ picks: ["SQS"] }, { picks: ["E2E", "Autre"] }])).toEqual({
       question_0: "SQS",
       question_1: ["E2E"],
@@ -162,11 +137,14 @@ describe("questions an agent asks with a form", () => {
         { picks: [], text: "Aucun" },
       ]),
     ).toEqual({ question_0_custom: "Redis", question_1: ["Aucun"] });
-  });
 
-  it("sends back each pick as the agent wrote its value, whatever is shown of it", () => {
+    for (const bad of [{ properties: { name: { type: "string" } } }, { properties: {} }, null]) {
+      expect(formQuestions("Rien", bad)).toBeUndefined();
+    }
+
+    // Preserves exact raw const values (whitespace, truncated long strings, __proto__).
     const long = `${"x".repeat(500)}-a`;
-    const form = formQuestions("Lequel ?", {
+    const raw = formQuestions("Lequel ?", {
       properties: {
         question_0: {
           type: "string",
@@ -179,10 +157,9 @@ describe("questions an agent asks with a form", () => {
         },
       },
     })!;
-    // Shown trimmed and cut; the two long ones look alike, so only the first is offered.
-    expect(form.questions[0]?.options).toEqual(["Oui", "x".repeat(500), "__proto__"]);
-    expect(formContent(form, [{ picks: ["Oui"] }])).toEqual({ question_0: "Oui " });
-    expect(formContent(form, [{ picks: ["x".repeat(500)] }])).toEqual({ question_0: long });
-    expect(formContent(form, [{ picks: ["__proto__"] }])).toEqual({ question_0: "__proto__" });
+    expect(raw.questions[0]?.options).toEqual(["Oui", "x".repeat(500), "__proto__"]);
+    expect(formContent(raw, [{ picks: ["Oui"] }])).toEqual({ question_0: "Oui " });
+    expect(formContent(raw, [{ picks: ["x".repeat(500)] }])).toEqual({ question_0: long });
+    expect(formContent(raw, [{ picks: ["__proto__"] }])).toEqual({ question_0: "__proto__" });
   });
 });

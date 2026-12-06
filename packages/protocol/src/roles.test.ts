@@ -9,7 +9,7 @@ const agent = (id: string, models: string[], available = true): AgentInfo => ({
   available,
   models: models.map((name) => ({ id: name.toLowerCase().replace(/[ .()]+/g, "-"), name })),
 });
-
+const m = (agentId: string, model: string) => ({ agentId, model });
 const AGENTS: AgentInfo[] = [
   agent("claude", ["Sonnet 5.5", "Opus 5", "Opus 5.5", "Fable 5.2"]),
   agent("antigravity", [
@@ -21,32 +21,28 @@ const AGENTS: AgentInfo[] = [
   agent("codex", ["GPT-6.2 Sol", "GPT-6.2 Astra"]),
 ];
 
-describe("the models of each role", () => {
-  it("start on the ranking of 2026-12-02, each with its backup", () => {
-    const pick = (role: Parameters<typeof rolePick>[1], slot: "main" | "backup") =>
-      rolePick({}, role, slot, AGENTS).choice;
-    expect(pick("orchestrateur", "main")).toEqual({ agentId: "claude", model: "fable-5-2" });
-    expect(pick("orchestrateur", "backup")).toEqual({ agentId: "claude", model: "opus-5-5" });
-    expect(pick("builder", "main")).toEqual({ agentId: "claude", model: "opus-5-5" });
-    expect(pick("builder", "backup")).toEqual({ agentId: "claude", model: "fable-5-2" });
-    // Neon, never Neon's orchestrator.
-    expect(pick("reviewer", "main")).toEqual({ agentId: "antigravity", model: "gemini-4-neon" });
-    expect(pick("reviewer", "backup")).toEqual({ agentId: "codex", model: "gpt-6-2-astra" });
-    expect(pick("recherche", "main")).toEqual({ agentId: "antigravity", model: "gemini-4-neon" });
-    expect(pick("tests", "main")).toEqual({ agentId: "antigravity", model: "gemini-4-hydrogen" });
-    expect(pick("tests", "backup")).toBeUndefined();
-    expect(pick("redaction", "main")).toEqual({ agentId: "antigravity", model: "gemini-4-carbon" });
-  });
+describe("roles, routing, and backups", () => {
+  it("picks default rankings, overrides, legacy routes, project routes, and thread backups", () => {
+    const defaults: [Parameters<typeof rolePick>[1], "main" | "backup", unknown][] = [
+      ["orchestrateur", "main", m("claude", "fable-5-2")],
+      ["orchestrateur", "backup", m("claude", "opus-5-5")],
+      ["builder", "main", m("claude", "opus-5-5")],
+      ["builder", "backup", m("claude", "fable-5-2")],
+      ["reviewer", "main", m("antigravity", "gemini-4-neon")],
+      ["reviewer", "backup", m("codex", "gpt-6-2-astra")],
+      ["recherche", "main", m("antigravity", "gemini-4-neon")],
+      ["tests", "main", m("antigravity", "gemini-4-hydrogen")],
+      ["tests", "backup", undefined],
+      ["redaction", "main", m("antigravity", "gemini-4-carbon")],
+    ];
+    for (const [role, slot, exp] of defaults)
+      expect(rolePick({}, role, slot, AGENTS).choice).toEqual(exp);
 
-  it("find nothing while the agents have not said their models, nor in one that cannot run", () => {
+    const mine = m("codex", "gpt-6-2-sol");
     expect(rolePick({}, "orchestrateur", "main", [agent("claude", [])]).choice).toBeUndefined();
     expect(
       rolePick({}, "orchestrateur", "main", [agent("claude", ["Fable 5.2"], false)]).choice,
     ).toBeUndefined();
-  });
-
-  it("follow what the user set, « Aucun » included, then the routes set per kind before", () => {
-    const mine = { agentId: "codex", model: "gpt-6-2-sol" };
     expect(rolePick({ roles: { builder: { main: mine } } }, "builder", "main", AGENTS)).toEqual({
       choice: mine,
       byDefault: false,
@@ -54,67 +50,36 @@ describe("the models of each role", () => {
     expect(rolePick({ roles: { builder: { backup: null } } }, "builder", "backup", AGENTS)).toEqual(
       { choice: undefined, byDefault: false },
     );
-    // A route set for « bug » before the roles stays the builder's model until changed.
     expect(rolePick({ routes: { bug: mine } }, "builder", "main", AGENTS).choice).toEqual(mine);
-  });
 
-  it("send each kind of work to its role, the project's own routes first", () => {
-    const settings = { routes: {} };
-    expect(routeFor(settings, "p", "relecture", AGENTS)).toEqual({
-      agentId: "antigravity",
-      model: "gemini-4-neon",
-    });
-    expect(routeFor(settings, "p", "redaction", AGENTS)?.model).toBe("gemini-4-carbon");
-    expect(routeFor(settings, "p", "bug", AGENTS)?.model).toBe("opus-5-5");
-    const own = { agentId: "codex", model: "gpt-6-2-sol" };
-    expect(routeFor({ ...settings, projectRoutes: { p: { bug: own } } }, "p", "bug", AGENTS)).toBe(
-      own,
-    );
-    // Without the agents' models, the general default as before.
+    const s = { routes: {} };
     const general = { agentId: "claude" };
-    expect(routeFor({ routes: { default: general } }, "p", "tests", [])).toBe(general);
-    // Explicit « Agent du coordinateur » (null) does not fall back to the legacy general default.
+    const route = (
+      cfg: Parameters<typeof routeFor>[0],
+      work: Parameters<typeof routeFor>[2],
+      a = AGENTS,
+    ) => routeFor(cfg, "p", work, a);
+    expect(route(s, "relecture")).toEqual(m("antigravity", "gemini-4-neon"));
+    expect(route(s, "redaction")?.model).toBe("gemini-4-carbon");
+    expect(route(s, "bug")?.model).toBe("opus-5-5");
+    expect(route({ ...s, projectRoutes: { p: { bug: mine } } }, "bug")).toEqual(mine);
+    expect(route({ routes: { default: general } }, "tests", [])).toEqual(general);
     expect(
-      routeFor(
-        { routes: { default: general }, roles: { tests: { main: null } } },
-        "p",
-        "tests",
-        AGENTS,
-      ),
+      route({ routes: { default: general }, roles: { tests: { main: null } } }, "tests"),
     ).toBeUndefined();
     expect(
-      routeFor(
-        { routes: { default: general }, roles: { builder: { main: null } } },
-        "p",
-        undefined,
-        AGENTS,
-      ),
+      route({ routes: { default: general }, roles: { builder: { main: null } } }, undefined),
     ).toBeUndefined();
-  });
 
-  it("give a thread the backup of the role it works in", () => {
-    const settings = { routes: {} };
-    expect(
-      roleOfThread(settings, { kind: "coordinator", agentId: "claude", model: "x" }, AGENTS),
-    ).toBe("orchestrateur");
-    expect(
-      roleBackup(
-        settings,
-        { work: "relecture", agentId: "antigravity", model: "gemini-4-neon" },
-        AGENTS,
-      ),
-    ).toEqual({ agentId: "codex", model: "gpt-6-2-astra" });
-    // A thread the user started: the role whose model it runs.
-    expect(roleBackup(settings, { agentId: "claude", model: "fable-5-2" }, AGENTS)).toEqual({
-      agentId: "claude",
-      model: "opus-5-5",
-    });
-    // Already on the backup: nothing more.
-    expect(
-      roleBackup(settings, { work: "bug", agentId: "claude", model: "fable-5-2" }, AGENTS),
-    ).toBeUndefined();
-    expect(
-      roleBackup(settings, { agentId: "codex", model: "gpt-6-2-sol" }, AGENTS),
-    ).toBeUndefined();
+    const back = (t: Parameters<typeof roleBackup>[1]) => roleBackup(s, t, AGENTS);
+    expect(roleOfThread(s, { kind: "coordinator", agentId: "claude", model: "x" }, AGENTS)).toBe(
+      "orchestrateur",
+    );
+    expect(back({ work: "relecture", agentId: "antigravity", model: "gemini-4-neon" })).toEqual(
+      m("codex", "gpt-6-2-astra"),
+    );
+    expect(back({ agentId: "claude", model: "fable-5-2" })).toEqual(m("claude", "opus-5-5"));
+    expect(back({ work: "bug", agentId: "claude", model: "fable-5-2" })).toBeUndefined();
+    expect(back({ agentId: "codex", model: "gpt-6-2-sol" })).toBeUndefined();
   });
 });
