@@ -19,7 +19,7 @@
       var last = Number(sessionStorage.getItem(KEY) || 0);
       if (Date.now() - last < 60000) return false;
       sessionStorage.setItem(KEY, String(Date.now()));
-    } catch (e) {
+    } catch {
       return false; // no storage: no way to know it was tried, so it is not
     }
     location.reload();
