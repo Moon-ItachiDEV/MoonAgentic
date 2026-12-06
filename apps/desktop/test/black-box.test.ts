@@ -320,7 +320,82 @@ describe("parsing, formatting, warning signs, and Windows events", () => {
     has(script, "LogName = 'System'");
     expect(script).toMatch(/LogName = 'System'; Id = \$ids;/);
     expect(script).toMatch(/LogName = 'System'; Level = 1,2,3;/);
+    expect(script).toMatch(/LogName = 'Application'; Id = 1000,1001,1002;/);
+    has(script, "BugcheckCode=0x", "Properties");
     expect(script).not.toContain("Where-Object { $_.Level -in 1,2,3");
+  });
+
+  it("catches short freezes, dedups rapid notes, captures CPU-hog tops, parses POSIX/app metrics and hardware/app events", async () => {
+    const dir = tempDir();
+    const a = boxAt(dir);
+    a.box.open();
+    // Rapid duplicate OS note collapses to one; after 2s it logs again.
+    a.box.note("Session verrouillée.");
+    a.clock.now += 500;
+    a.box.note("Session verrouillée.");
+    a.clock.now += 3_000;
+    a.box.note("Session verrouillée.");
+    expect(a.log().match(/Session verrouillée\./g)).toHaveLength(2);
+    // Short freeze (>90s, <=5m) without sleep is logged; with sleep it is not.
+    await a.tick(1, 2 * MIN);
+    await a.box.tick();
+    has(a.log(), "Gel court détecté (2 min");
+    a.box.note("L'ordinateur se met en veille.", true);
+    await a.after(2 * MIN);
+    expect(a.log().match(/Gel court détecté/g)).toHaveLength(1);
+    // CPU saturation triggers topProcesses even with plenty of free RAM.
+    a.set({ freeMem: 10 * GB, cpu: 96 });
+    await a.tick(3);
+    has(a.log(), "Processeur saturé depuis 3 min", "plus gros : node.exe 9,0 Go");
+    is(a.tops(), 1);
+    // POSIX ps parsing + Electron appMetrics formatting.
+    const ps = "/usr/bin/node 100000\nnode 50000\nchrome 300000\nbad line\n";
+    eq(BB.parsePosixTop(ps), [
+      { name: "chrome", mem: 300_000 * 1024 },
+      { name: "node", mem: 150_000 * 1024 },
+    ]);
+    const metrics = BB.formatAppMetrics([
+      { type: "Browser", memory: { workingSetSize: 100 * 1024 }, cpu: { percentCPUUsage: 0.4 } },
+      {
+        type: "Utility",
+        name: "GPU",
+        memory: { workingSetSize: 200 * 1024 },
+        cpu: { percentCPUUsage: 42 },
+      },
+    ]);
+    has(metrics, "app 300 Mo", "Browser 100 Mo", "Utility/GPU 200 Mo 42 % CPU");
+    is(BB.formatAppMetrics([]), "");
+    // New Windows GPU TDR, WHEA, NVMe, ACPI, and Application Hang/Crash labels.
+    const D = "2026-12-05T10:0";
+    const parsed = BB.parseWindowsEvents(
+      JSON.stringify([
+        { at: `${D}0:00Z`, id: 4101, provider: "Display", level: 3, message: "nvlddmkm" },
+        {
+          at: `${D}1:00Z`,
+          id: 18,
+          provider: "Microsoft-Windows-WHEA-Logger",
+          level: 1,
+          message: "CPU",
+        },
+        { at: `${D}2:00Z`, id: 129, provider: "stornvme", level: 3, message: "Reset" },
+        { at: `${D}3:00Z`, id: 56, provider: "Application Popup", level: 2, message: "ACPI, 2" },
+        {
+          at: `${D}4:00Z`,
+          id: 1002,
+          provider: "Application Hang",
+          level: 2,
+          message: "MoonAgentic.exe",
+        },
+      ]),
+    ).join("\n");
+    has(
+      parsed,
+      "pilote graphique figé et récupéré (TDR)",
+      "erreur matérielle CPU fatale (WHEA)",
+      "disque NVMe réinitialisé (gel disque)",
+      "erreur pilote/ACPI au démarrage — ACPI, 2",
+      "application figée — MoonAgentic.exe",
+    );
   });
 });
 

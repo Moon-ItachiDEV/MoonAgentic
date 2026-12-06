@@ -43,6 +43,7 @@ export interface PerfSample {
   sysUsedRatio: number;
   serverRssBytes: number;
   serverHeapUsedBytes: number;
+  serverExternalBytes?: number;
   eventLoopP99Ms: number;
   eventLoopMaxMs: number;
   dbBytes: number;
@@ -55,7 +56,8 @@ export interface PerfSample {
   agents: AgentMemSummary[];
 }
 
-export type SlowEventKind = "git" | "agent-start" | "event-loop" | "agent-exit";
+export type SlowEventKind =
+  "git" | "agent-start" | "event-loop" | "agent-exit" | "ui-freeze" | "runtime-warning";
 
 export interface SlowEvent {
   at: number;
@@ -93,7 +95,7 @@ export interface DiagnosticsOptions {
   sampleProcesses?: () => Promise<ProcessInfo[]>;
   now?: () => number;
   memInfo?: () => { total: number; free: number };
-  serverMem?: () => { rss: number; heapUsed: number };
+  serverMem?: () => { rss: number; heapUsed: number; external?: number };
   log?: (line: string) => void;
   error?: (line: string) => void;
   /** Periodic check interval; 0 disables background timers (useful in unit tests). */
@@ -393,7 +395,7 @@ export class DiagnosticsMonitor {
   private readonly logError: (line: string) => void;
   private readonly sampleProcesses: () => Promise<ProcessInfo[]>;
   private readonly memInfo: () => { total: number; free: number };
-  private readonly serverMem: () => { rss: number; heapUsed: number };
+  private readonly serverMem: () => { rss: number; heapUsed: number; external?: number };
 
   private readonly history: PerfSample[] = [];
   private readonly slowEvents: SlowEvent[] = [];
@@ -433,7 +435,7 @@ export class DiagnosticsMonitor {
       options.serverMem ??
       (() => {
         const m = process.memoryUsage();
-        return { rss: m.rss, heapUsed: m.heapUsed };
+        return { rss: m.rss, heapUsed: m.heapUsed, external: m.external };
       });
 
     this.lagMs = options.lagCheckMs ?? LAG_CHECK_MS;
@@ -637,6 +639,7 @@ export class DiagnosticsMonitor {
       sysUsedRatio,
       serverRssBytes: mem.rss,
       serverHeapUsedBytes: mem.heapUsed,
+      ...(mem.external !== undefined ? { serverExternalBytes: mem.external } : {}),
       eventLoopP99Ms: this.lastLagP99Ms,
       eventLoopMaxMs: this.lastLagMaxMs,
       dbBytes: fileSizeSafe(dbPath),
@@ -672,7 +675,7 @@ export class DiagnosticsMonitor {
     return sample;
   }
 
-  /** Records a slow operation or unexpected agent exit in memory and in the daily log. */
+  /** Records a slow operation, UI freeze, warning, or unexpected agent exit in memory and daily log. */
   recordSlow(kind: SlowEventKind, detail: string, ms?: number): void {
     const clean = sanitizeText(detail, 300);
     if (!clean) return;
@@ -685,10 +688,11 @@ export class DiagnosticsMonitor {
     this.slowEvents.push(entry);
     if (this.slowEvents.length > MAX_SLOW_EVENTS) this.slowEvents.shift();
     if (kind === "agent-exit") this.logError(`[agent-exit] ${clean}`);
+    else if (kind === "runtime-warning") this.logError(`[runtime-warning] ${clean}`);
     else this.log(`[perf] ${clean}`);
   }
 
-  /** Records a browser / phone UI error, rate-limited and redacted before logging. */
+  /** Records a browser / phone UI error or freeze, rate-limited and redacted before logging. */
   recordClientError(input: ClientErrorInput, device: string): boolean {
     const at = this.now();
     // The rate first: what is refused is not read.
@@ -730,6 +734,14 @@ export class DiagnosticsMonitor {
     if (this.clientErrors.length > MAX_CLIENT_ERRORS) this.clientErrors.shift();
 
     const firstLine = message.split("\n")[0] ?? message;
+    if (source === "ui-freeze") {
+      this.slowEvents.push({
+        at,
+        kind: "ui-freeze",
+        detail: `(${cleanDevice}) ${firstLine}`.slice(0, 300),
+      });
+      if (this.slowEvents.length > MAX_SLOW_EVENTS) this.slowEvents.shift();
+    }
     this.logError(
       `[client-error] (${cleanDevice}, ${source}${route ? `, ${route}` : ""}) ${firstLine}`,
     );
@@ -761,8 +773,12 @@ export class DiagnosticsMonitor {
     lines.push(
       `RAM système : ${formatBytes(current.sysUsedBytes)} / ${formatBytes(current.sysTotalBytes)} (${Math.round(current.sysUsedRatio * 100)} %, libre ${formatBytes(current.sysFreeBytes)}) — charge ${ramPressureLabel(current.sysUsedRatio, current.sysFreeBytes)}`,
     );
+    const ext =
+      current.serverExternalBytes && current.serverExternalBytes > 0
+        ? ` · natif ${formatBytes(current.serverExternalBytes)}`
+        : "";
     lines.push(
-      `Serveur MoonAgentic : RSS ${formatBytes(current.serverRssBytes)} · heap ${formatBytes(current.serverHeapUsedBytes)}`,
+      `Serveur MoonAgentic : RSS ${formatBytes(current.serverRssBytes)} · heap ${formatBytes(current.serverHeapUsedBytes)}${ext}`,
     );
     lines.push(
       `Stockage : base ${formatBytes(current.dbBytes)} · WAL ${formatBytes(current.walBytes)} · worktrees ${current.worktrees}`,
@@ -813,8 +829,8 @@ export class DiagnosticsMonitor {
     } else {
       for (const ev of this.slowEvents.slice(-20)) {
         const detail =
-          locked && ev.kind === "agent-exit"
-            ? `${ev.detail.split(":")[0]?.trim() ?? "agent"} : détails masqués (/lock)`
+          locked && (ev.kind === "agent-exit" || ev.kind === "ui-freeze")
+            ? `${ev.detail.split(":")[0]?.trim() ?? ev.kind} : détails masqués (/lock)`
             : ev.detail;
         lines.push(`${localTime(ev.at)} [${ev.kind}] ${detail}`);
       }
@@ -852,7 +868,7 @@ export class DiagnosticsMonitor {
     lines.push("--- Boîte noire de l'ordinateur (app de bureau) ---");
     // Measures of the computer and how MoonAgentic last stopped: nothing of a project, so shown
     // even while one is locked.
-    const box = readLogTail(path.join(this.options.logDir, "boite-noire.log"), 80);
+    const box = readLogTail(path.join(this.options.logDir, "boite-noire.log"), 120);
     if (box.length > 0) lines.push(...box);
     else lines.push("Aucune boîte noire : elle n'est tenue que par l'app de bureau.");
 
@@ -864,6 +880,10 @@ export class DiagnosticsMonitor {
       );
     } else {
       const day = localDay(generatedAt);
+      const genDate = new Date(generatedAt);
+      const yesterday = localDay(
+        new Date(genDate.getFullYear(), genDate.getMonth(), genDate.getDate() - 1, 12).getTime(),
+      );
       const serverLog = readLogTail(path.join(this.options.logDir, `moonagentic-${day}.log`), 120);
       const desktopLog = readLogTail(path.join(this.options.logDir, `desktop-${day}.log`), 60);
       if (serverLog.length > 0) {
@@ -878,6 +898,32 @@ export class DiagnosticsMonitor {
         lines.push("");
         lines.push(`[App de bureau : desktop-${day}.log]`);
         lines.push(...desktopLog);
+      }
+      const prevDesktop = readLogTail(
+        path.join(this.options.logDir, `desktop-${yesterday}.log`),
+        40,
+      );
+      if (prevDesktop.length > 0) {
+        lines.push("");
+        lines.push(`[App de bureau (hier) : desktop-${yesterday}.log]`);
+        lines.push(...prevDesktop);
+      }
+      const prevServerIncidents = readRawLogTail(
+        path.join(this.options.logDir, `moonagentic-${yesterday}.log`),
+        JOURNAL_SCAN_LINES,
+        JOURNAL_SCAN_BYTES,
+      )
+        .filter((l) =>
+          /\[perf\] ALERTE|\[agent-exit\]|\[client-error\]|\[runtime-warning\]|Erreur imprévue|Base de données|gel boucle/i.test(
+            l,
+          ),
+        )
+        .slice(-40)
+        .map((l) => redact(l));
+      if (prevServerIncidents.length > 0) {
+        lines.push("");
+        lines.push(`[Serveur (incidents d'hier) : moonagentic-${yesterday}.log]`);
+        lines.push(...prevServerIncidents);
       }
     }
 

@@ -86,9 +86,60 @@ export const reportUiError = createUiErrorReporter((report) => {
   connection.reportClientError(report);
 });
 
+/** Main-thread task duration considered a user-visible UI freeze (ms). */
+export const LONG_TASK_FREEZE_MS = 1_500;
+
+interface LongTaskAttribution {
+  name?: string;
+  containerSrc?: string;
+}
+
+interface LongTaskEntryLike {
+  duration: number;
+  name?: string;
+  attribution?: readonly LongTaskAttribution[];
+}
+
+/**
+ * Watches browser `longtask` entries via native `PerformanceObserver` (0 timers, 0 idle CPU)
+ * and forwards genuine main-thread UI freezes (`>= thresholdMs`) through `report`.
+ */
+export function installLongTaskObserver(
+  report: (source: string, error: unknown, extraStack?: string | null) => boolean,
+  options?: {
+    thresholdMs?: number;
+    Observer?: typeof PerformanceObserver;
+  },
+): () => void {
+  const Observer =
+    options?.Observer ??
+    (typeof PerformanceObserver !== "undefined" ? PerformanceObserver : undefined);
+  if (!Observer) return () => undefined;
+  const supported = (Observer as { supportedEntryTypes?: readonly string[] }).supportedEntryTypes;
+  if (Array.isArray(supported) && !supported.includes("longtask")) return () => undefined;
+  const threshold = options?.thresholdMs ?? LONG_TASK_FREEZE_MS;
+  try {
+    const observer = new Observer((list) => {
+      for (const raw of list.getEntries()) {
+        const entry = raw as unknown as LongTaskEntryLike;
+        if (!Number.isFinite(entry.duration) || entry.duration < threshold) continue;
+        const attr = entry.attribution?.[0];
+        const rawSrc = attr?.containerSrc ? attr.containerSrc.split(/[?#]/)[0] : "";
+        const hint = rawSrc || (attr?.name && attr.name !== "unknown" ? attr.name : "");
+        const suffix = hint ? ` (${hint.slice(0, 120)})` : "";
+        report("ui-freeze", `Gel interface : ${Math.round(entry.duration)} ms${suffix}`);
+      }
+    });
+    observer.observe({ type: "longtask", buffered: true });
+    return () => observer.disconnect();
+  } catch {
+    return () => undefined;
+  }
+}
+
 let handlersInstalled = false;
 
-/** Installs global window `error` and `unhandledrejection` handlers once. */
+/** Installs global window error, resource/chunk failure, unhandledrejection, and UI freeze observers once. */
 export function installGlobalErrorHandlers(): void {
   if (handlersInstalled || typeof window === "undefined") return;
   handlersInstalled = true;
@@ -104,9 +155,26 @@ export function installGlobalErrorHandlers(): void {
         : null);
     if (err) reportUiError("window", err);
   });
+  window.addEventListener(
+    "error",
+    (event: Event) => {
+      const target = event.target as { tagName?: string; src?: string; href?: string } | null;
+      const tag = target?.tagName?.toLowerCase();
+      if (tag !== "script" && tag !== "link") return;
+      const rawUrl = target?.src || target?.href || "";
+      const cleanUrl = rawUrl ? rawUrl.split(/[?#]/)[0] : "";
+      if (cleanUrl) reportUiError("resource", `Ressource introuvable (${tag}) : ${cleanUrl}`);
+    },
+    true,
+  );
+  window.addEventListener("vite:preloadError", (event: Event) => {
+    const payload = (event as CustomEvent).detail ?? (event as { payload?: unknown }).payload;
+    reportUiError("chunk", payload ?? "Échec de chargement d'un module");
+  });
   window.addEventListener("unhandledrejection", (event: PromiseRejectionEvent) => {
     reportUiError("promise", event.reason);
   });
+  installLongTaskObserver(reportUiError);
 }
 
 /** Copies text to clipboard, falling back to a temporary textarea on plain HTTP origins. */

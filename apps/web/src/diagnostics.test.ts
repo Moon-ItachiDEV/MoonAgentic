@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { createUiErrorReporter, normalizeUiError, type UiErrorReport } from "./diagnostics.ts";
+import {
+  createUiErrorReporter,
+  installLongTaskObserver,
+  normalizeUiError,
+  type UiErrorReport,
+} from "./diagnostics.ts";
 
 describe("web diagnostics error reporter", () => {
   it("normalizes values, deduplicates/throttles reports, and swallows transport failures", () => {
@@ -37,5 +42,50 @@ describe("web diagnostics error reporter", () => {
       throw new Error("network down");
     });
     expect(broken("window", new Error("oops"))).toBe(false);
+  });
+
+  it("reports main-thread UI freezes via PerformanceObserver longtask without polling", () => {
+    let cb: ((list: { getEntries: () => unknown[] }) => void) | undefined;
+    let disconnected = false;
+    class FakeObserver {
+      static supportedEntryTypes = ["longtask"];
+      constructor(fn: (list: { getEntries: () => unknown[] }) => void) {
+        cb = fn;
+      }
+      observe() {}
+      disconnect() {
+        disconnected = true;
+      }
+    }
+    const reported: [string, unknown][] = [];
+    const stop = installLongTaskObserver((src, err) => (reported.push([src, err]), true), {
+      Observer: FakeObserver as unknown as typeof PerformanceObserver,
+    });
+    cb?.({
+      getEntries: () => [
+        { duration: 300 },
+        { duration: 2450, attribution: [{ containerSrc: "http://localhost/app.js?token=secret" }] },
+        { duration: 1600, attribution: [{ name: "self" }] },
+      ],
+    });
+    expect(reported).toEqual([
+      ["ui-freeze", "Gel interface : 2450 ms (http://localhost/app.js)"],
+      ["ui-freeze", "Gel interface : 1600 ms (self)"],
+    ]);
+    stop();
+    expect(disconnected).toBe(true);
+
+    class Unsupported {
+      static supportedEntryTypes = ["paint"];
+      observe() {
+        throw new Error("should not observe");
+      }
+      disconnect() {}
+    }
+    expect(() =>
+      installLongTaskObserver(() => true, {
+        Observer: Unsupported as unknown as typeof PerformanceObserver,
+      })(),
+    ).not.toThrow();
   });
 });

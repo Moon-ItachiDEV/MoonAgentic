@@ -240,3 +240,7 @@ const crash = (error: unknown) => {
 };
 process.on("uncaughtException", crash);
 process.on("unhandledRejection", crash);
+process.on("warning", (warning) => {
+  if (warning.name === "ExperimentalWarning") return;
+  diagnostics.recordSlow("runtime-warning", `${warning.name} : ${warning.message}`);
+});

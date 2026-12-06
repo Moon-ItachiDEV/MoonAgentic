@@ -446,4 +446,53 @@ describe("/log: thread journal and POST /api/log", () => {
     eq(errBody.message, "Base verrouillée par un autre programme : rien n'a été enregistré.");
     eq([storageFailed.mock.calls.length, rejections], [1, []]);
   });
+
+  it("tracks ui-freeze, runtime-warning, native memory, and yesterday's desktop/incident logs respecting /lock", async () => {
+    const now = new Date("2026-04-16T09:00:00").getTime();
+    let locked = false;
+    const errs: string[] = [];
+    const { logDir, monitor } = makeMonitor({
+      now: () => now,
+      hasLockedProjects: () => locked,
+      memInfo: () => ({ total: 16 * G, free: 8 * G }),
+      serverMem: () => ({ rss: 180 * M, heapUsed: 70 * M, external: 24 * M }),
+      error: (l) => errs.push(l),
+    });
+    monitor.recordSlow("runtime-warning", "MaxListenersExceededWarning : 11 listeners");
+    expect(errs.at(-1)).toContain("[runtime-warning] MaxListenersExceededWarning");
+    eq(
+      monitor.recordClientError(
+        { source: "ui-freeze", message: "Gel interface : 2800 ms (self)", route: "/t/abc" },
+        "Desktop",
+      ),
+      true,
+    );
+    writeFileSync(
+      j(logDir, "desktop-2026-04-15.log"),
+      "23:55:00 [renderer] fenêtre figée (unresponsive) · app 310 Mo\n",
+    );
+    writeFileSync(
+      j(logDir, "moonagentic-2026-04-15.log"),
+      "23:50:00 ligne normale ignorée\n23:55:10 [perf] ALERTE RAM 12,1/12,8 Go\n23:56:00 [client-error] (Desktop, ui-freeze) Gel interface : 2100 ms\n",
+    );
+    const unlocked = (await monitor.buildReport()).text;
+    for (const s of [
+      "natif 24 Mo",
+      "[runtime-warning] MaxListenersExceededWarning",
+      "[ui-freeze] (Desktop) Gel interface : 2800 ms",
+      "[App de bureau (hier) : desktop-2026-04-15.log]",
+      "fenêtre figée (unresponsive)",
+      "[Serveur (incidents d'hier) : moonagentic-2026-04-15.log]",
+      "[perf] ALERTE RAM 12,1/12,8 Go",
+    ]) {
+      expect(unlocked).toContain(s);
+    }
+    expect(unlocked).not.toContain("ligne normale ignorée");
+
+    locked = true;
+    const withLock = (await monitor.buildReport()).text;
+    expect(withLock).toContain("[ui-freeze] (Desktop) Gel interface : détails masqués (/lock)");
+    expect(withLock).not.toContain("desktop-2026-04-15.log");
+    expect(withLock).not.toContain("moonagentic-2026-04-15.log");
+  });
 });
