@@ -250,6 +250,28 @@ export class PublishedArtifacts {
     }
   }
 
+  /**
+   * Deletes one artifact, every version of it, after any publication of it under way: what it
+   * was, for the files it was published from; nothing when it was not there.
+   */
+  remove(threadId: string, id: string): Promise<PublishedArtifact | undefined> {
+    const key = `${threadId}/${id}`;
+    const run = (this.writing.get(key) ?? Promise.resolve()).then(async () => {
+      const found = await this.get(threadId, id);
+      if (found) await rm(this.artifactDir(threadId, id), { recursive: true, force: true });
+      return found;
+    });
+    const settled = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.writing.set(key, settled);
+    void settled.then(() => {
+      if (this.writing.get(key) === settled) this.writing.delete(key);
+    });
+    return run;
+  }
+
   /** Forgets every artifact of a deleted thread. */
   async forget(threadId: string): Promise<void> {
     let folder: string;

@@ -896,6 +896,120 @@ a.stp2 {
 }
 
 /* Artefacts */
+.acw {
+  position: relative;
+  min-width: 0;
+  display: grid;
+}
+.acard {
+  position: relative;
+  -webkit-touch-callout: none;
+  user-select: none;
+}
+.acard .thumb {
+  transition:
+    transform 260ms var(--spring),
+    opacity 200ms var(--out);
+}
+/* Selecting: a round mark on each card, filled once picked. */
+.acard .apick {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  color: transparent;
+  background: color-mix(in srgb, var(--surface) 78%, transparent);
+  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--fg) 28%, transparent);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  transition:
+    background-color 180ms var(--out),
+    color 180ms var(--out),
+    box-shadow 180ms var(--out);
+}
+.acard[aria-pressed="true"] .apick {
+  color: var(--on-ink);
+  background: var(--ink);
+  box-shadow: none;
+}
+.acard[aria-pressed="true"] .thumb {
+  transform: scale(0.96);
+}
+.agrid.sel .acard[aria-pressed="false"] .thumb {
+  opacity: 0.72;
+}
+/* A card's « ⋯ »: shown when the pointer is on the card, where there is a pointer. */
+.amore {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  color: var(--fg2);
+  background: color-mix(in srgb, var(--surface) 82%, transparent);
+  box-shadow: 0 0 0 0.5px var(--glass-ring);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  opacity: 0;
+  transition: opacity 160ms var(--out);
+}
+@media (hover: hover) {
+  .acw:hover .amore,
+  .amore:focus-visible,
+  .amore[aria-expanded="true"] {
+    opacity: 1;
+  }
+}
+@media (hover: none) {
+  .amore {
+    display: none;
+  }
+}
+.chips.asel .asn {
+  align-self: center;
+  padding: 0 6px;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--fg);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.chips button.dng {
+  color: var(--err-tx);
+}
+.chips button.dng:not(:disabled) {
+  background: color-mix(in srgb, var(--err) 10%, transparent);
+  box-shadow: none;
+}
+.b2.dng {
+  color: var(--err-tx);
+}
+.chips .aacts {
+  position: sticky;
+  right: 0;
+  flex: none;
+  display: flex;
+  gap: 6px;
+  padding-left: 14px;
+  background: linear-gradient(to right, transparent, var(--bg) 14px);
+}
+@media (max-width: 520px) {
+  .chips.asel button.dng {
+    width: 36px;
+    padding: 0;
+    justify-content: center;
+  }
+  .chips.asel button.dng > span {
+    display: none;
+  }
+}
 .acard .thumb.ic {
   display: grid;
   place-items: center;

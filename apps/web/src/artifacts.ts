@@ -56,3 +56,38 @@ export const workingKey = (threads: Thread[]) =>
     .map((t) => t.id)
     .sort()
     .join(" ");
+
+/** What the server is asked to delete: a published one by its id, a branch's file by its path. */
+export const deleteItems = (artifacts: Artifact[]) =>
+  artifacts.map((a) => ({
+    threadId: a.threadId,
+    path: a.path || a.id || "?",
+    ...(a.id ? { artifactId: a.id } : {}),
+  }));
+
+/** What the confirmation says before artifacts are deleted. */
+export function deleteQuestion(artifacts: Artifact[]): { title: string; text: string } {
+  // A file of a thread's branch only leaves the list: the agent's work stays as it is.
+  const kept = artifacts.filter((a) => !a.id).length;
+  if (artifacts.length === 1) {
+    const [one] = artifacts as [Artifact];
+    return {
+      title: "Supprimer cet artefact ?",
+      text: kept
+        ? `« ${artifactName(one)} » quitte la liste. Le fichier reste dans la branche de son fil.`
+        : artifactName(one),
+    };
+  }
+  return {
+    title: `Supprimer ${artifacts.length} artefacts ?`,
+    text: !kept
+      ? ""
+      : kept === 1
+        ? "Un fichier de branche quitte seulement la liste : il reste dans son fil."
+        : `${kept} fichiers de branche quittent seulement la liste : ils restent dans leur fil.`,
+  };
+}
+
+/** The selection's count, as the bar says it. */
+export const pickedLabel = (n: number) =>
+  n === 0 ? "Sélectionner" : n === 1 ? "1 sélectionné" : `${n} sélectionnés`;

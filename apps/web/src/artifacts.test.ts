@@ -1,6 +1,15 @@
 import type { Artifact, Project, Thread } from "@moonagentic/protocol";
 import { describe, expect, it } from "vitest";
-import { artifactLine, counts, fileName, filtered, workingKey } from "./artifacts.ts";
+import {
+  artifactLine,
+  counts,
+  deleteItems,
+  deleteQuestion,
+  fileName,
+  filtered,
+  pickedLabel,
+  workingKey,
+} from "./artifacts.ts";
 
 const a0 = {
   threadId: "t1",
@@ -41,5 +50,25 @@ describe("artifacts", () => {
     expect(workingKey([t("a", "idle"), t("b", "running")])).toBe(before);
     expect(workingKey([t("a", "running"), t("b", "running")])).not.toBe(before);
     expect(workingKey([t("a", "idle"), t("b", "idle")])).toBe("");
+  });
+
+  it("asks the server to delete published ones by id and branch files by path, and says which only leave the list", () => {
+    const pub = art({ id: "a1", title: "Relecture PR 283", path: "relecture.html" });
+    const file = art({ path: "docs/maquette.html" });
+    expect(deleteItems([pub, file])).toEqual([
+      { threadId: "t1", path: "relecture.html", artifactId: "a1" },
+      { threadId: "t1", path: "docs/maquette.html" },
+    ]);
+    expect(deleteQuestion([pub])).toEqual({
+      title: "Supprimer cet artefact ?",
+      text: "Relecture PR 283",
+    });
+    expect(deleteQuestion([file]).text).toBe(
+      "« maquette.html » quitte la liste. Le fichier reste dans la branche de son fil.",
+    );
+    expect(deleteQuestion([pub, pub])).toEqual({ title: "Supprimer 2 artefacts ?", text: "" });
+    expect(deleteQuestion([pub, file]).text).toMatch(/^Un fichier de branche/);
+    expect(deleteQuestion([file, file, pub]).text).toMatch(/^2 fichiers de branche/);
+    expect([0, 1, 4].map(pickedLabel)).toEqual(["Sélectionner", "1 sélectionné", "4 sélectionnés"]);
   });
 });

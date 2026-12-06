@@ -85,6 +85,11 @@ export async function findArtifacts(
   published: Artifact[] = [],
   /** The real paths of the files those were published from, not listed a second time. */
   publishedFrom: ReadonlySet<string> = new Set(),
+  /**
+   * The real paths of the files the user deleted from the list, with when: one written again
+   * since is listed anew.
+   */
+  hidden: Readonly<Record<string, number>> = {},
 ): Promise<{ artifacts: Artifact[]; capped: boolean }> {
   const looked = threads
     .filter((t) => !t.archived && t.kind !== "coordinator" && t.workspace?.base)
@@ -104,6 +109,8 @@ export async function findArtifacts(
         const found = await stat(real);
         if (!found.isFile()) continue;
         const { size, mtimeMs } = found;
+        const gone = hidden[real];
+        if (gone !== undefined && mtimeMs <= gone) continue;
         shown.push({
           threadId: thread.id,
           threadTitle: thread.title,

@@ -346,7 +346,7 @@ type ReplyTo<T extends Request["type"]> = T extends "files.search"
                                       ? Extract<ServerMessage, { type: "memory" }>
                                       : T extends "project.deleteBranches"
                                         ? Extract<ServerMessage, { type: "branchesDeleted" }>
-                                        : T extends "artifacts.list"
+                                        : T extends "artifacts.list" | "artifacts.delete"
                                           ? Extract<ServerMessage, { type: "artifacts" }>
                                           : T extends "artifacts.open"
                                             ? Extract<ServerMessage, { type: "artifactLink" }>
