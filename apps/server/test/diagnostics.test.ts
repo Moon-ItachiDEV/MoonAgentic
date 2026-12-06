@@ -538,7 +538,7 @@ describe("/log: thread journal and POST /api/log", () => {
     // Tight RAM (1.8 GiB free / 16 GiB = 88.75% used): evicts idle sessions oldest-first, keeps busy & excluded.
     free = 1.8 * G;
     eq(monitor.guardMemory("t-new"), { evicted: 1, critical: false });
-    await Promise.all([...steps]);
+    await Promise.all(steps);
     eq(closedIds, ["t-old"]);
     expect(pool.has("t-new")).toBe(true);
     expect(pool.has("t-active")).toBe(true);
@@ -548,7 +548,7 @@ describe("/log: thread journal and POST /api/log", () => {
     free = 1 * G;
     eq(monitor.guardMemory(), { evicted: 1, critical: true });
     eq(monitor.guardMemory(), { evicted: 0, critical: true });
-    await Promise.all([...steps]);
+    await Promise.all(steps);
     eq(closedIds, ["t-old", "t-new"]);
     expect(pool.has("t-active")).toBe(true);
     expect(notices).toHaveLength(1);
