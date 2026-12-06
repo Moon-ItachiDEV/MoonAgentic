@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type { Artifact, ArtifactKind, Item, ServerMessage, Thread } from "@moonagentic/protocol";
-import { artifactKind } from "../artifacts.ts";
+import { artifactKind, listedPath } from "../artifacts.ts";
 import { type Bots, MAIN_BOT } from "../bots.ts";
 import type { AgentCatalog } from "../catalog.ts";
 import { plainLabel } from "../labels.ts";
@@ -67,7 +67,7 @@ export async function publishedOfThreads(
     if (!threadSet.has(thread.id)) continue;
     for (const artifact of await published.list(thread.id)) {
       artifacts.push(listed(artifact, thread));
-      for (const v of artifact.versions) if (v.from) from.add(v.from);
+      for (const v of artifact.versions) if (v.from) from.add(listedPath(v.from));
     }
   }
   return { artifacts, from };

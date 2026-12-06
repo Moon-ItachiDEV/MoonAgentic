@@ -3,7 +3,7 @@ import { stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { Artifact, ClientMessage, ProjectQuotaRules } from "@moonagentic/protocol";
-import { artifactUrl, findArtifacts } from "../artifacts.ts";
+import { artifactUrl, findArtifacts, listedPath } from "../artifacts.ts";
 import { deleteMergedBranches, projectBranches } from "../branches.ts";
 import { listFiles, resolveInside, searchFiles } from "../files.ts";
 import { samePath } from "../git.ts";
@@ -655,7 +655,7 @@ async function deleteArtifacts(
   for (const { item, thread } of picked) {
     if (item.artifactId) {
       const gone = await host.published.remove(thread.id, item.artifactId);
-      for (const v of gone?.versions ?? []) if (v.from) await hide(v.from);
+      for (const v of gone?.versions ?? []) if (v.from) await hide(listedPath(v.from));
       continue;
     }
     const folder = thread.workspace?.path;

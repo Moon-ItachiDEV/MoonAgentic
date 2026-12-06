@@ -3,7 +3,7 @@
 // addresses that serve the files of one thread's folder alone. A page's scripts run in a
 // sandbox of its own, with nothing of the app's and no way to reach the network.
 import { randomBytes } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import path from "node:path";
 import type { Artifact, ArtifactKind, Thread, Workspace } from "@moonagentic/protocol";
@@ -13,6 +13,19 @@ import { changedPaths } from "./git.ts";
 import { listedWorktreeFile } from "./workspace.ts";
 
 export const ARTIFACTS_PATH = "/api/artifacts";
+/**
+ * A file's real path spelled as `resolveInside` spells it, which the list compares with. The
+ * path a published artifact keeps comes from `fs/promises`, which on Windows writes out a
+ * short folder name (`RUNNER~1`) this one keeps: the same file would not be the same path.
+ */
+export function listedPath(file: string): string {
+  try {
+    return realpathSync(file);
+  } catch {
+    return file;
+  }
+}
+
 /** How long an address given to show an artifact works. */
 export const ARTIFACT_LINK_TTL_MS = 10 * 60_000;
 /** Addresses kept at once: the oldest stops working when more are asked for. */
