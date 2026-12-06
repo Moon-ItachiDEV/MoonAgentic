@@ -368,6 +368,13 @@ describe("layout, boot, lazy routes, windows, and hidden window", () => {
         await say(page, "/revue 42");
         const dialog = byDlg(page, "Relire une PR");
         await dialog.waitFor();
+        await dialog.evaluate(async (el) => {
+          for (let i = 0; i < 6; i++) {
+            const running = el.getAnimations().filter((a) => a.playState === "running");
+            if (!running.length) break;
+            await Promise.allSettled(running.map((a) => a.finished));
+          }
+        });
         await fn(
           page,
           dialog,
@@ -380,6 +387,7 @@ describe("layout, boot, lazy routes, windows, and hidden window", () => {
       withReview(async (page, dialog, pill, menu) => {
         await pill.click();
         await menu.waitFor();
+        await poll(() => pill.getAttribute("aria-expanded")).toBe("true");
         const veil = (await page.locator(".sscrim.on").boundingBox())!;
         await page.mouse.click(veil.x + 12, veil.y + 12);
         await menu.waitFor({ state: "detached" });
@@ -392,6 +400,7 @@ describe("layout, boot, lazy routes, windows, and hidden window", () => {
       withReview(async (page, _dialog, pill, menu) => {
         await pill.click();
         await menu.waitFor();
+        await poll(() => pill.getAttribute("aria-expanded")).toBe("true");
         const b = (await pill.boundingBox())!;
         await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2);
         await page.mouse.down();

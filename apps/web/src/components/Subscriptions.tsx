@@ -6,6 +6,9 @@ import { formatPercent, formatReset, quotaLevel, readAgo } from "../quotas.ts";
 import { useTick } from "../use-tick.ts";
 import { I } from "../v2/I.tsx";
 import { usageColor } from "../v2/Ring.tsx";
+import "../v2/privacy.css";
+import "../v2/preferences.css";
+import "../v2/usage.css";
 
 /** Redraws now and then, so « Lu il y a » and the times stay true. */
 const useMinute = (): number => useTick(30_000);

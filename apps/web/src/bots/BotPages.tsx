@@ -13,6 +13,7 @@ import { type BotRow, botList, nextRun, routinesLine, rowLine, rowTime } from ".
 import { tintOf } from "./shapes.ts";
 import { failed, notify } from "./toast.ts";
 import type { BotView } from "./view.ts";
+import "../v2/preferences.css";
 
 const tint = (bot: Bot) => tintOf(bot.color) as CSSProperties;
 

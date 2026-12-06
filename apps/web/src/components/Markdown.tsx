@@ -1,8 +1,10 @@
 import DOMPurify from "dompurify";
 import {
   type KeyboardEvent,
+  lazy,
   type MouseEvent,
   type RefObject,
+  Suspense,
   memo,
   useLayoutEffect,
   useMemo,
@@ -15,7 +17,8 @@ import { fileLink, forgetFileLink, knownLink, markedRef, refName } from "../loca
 import { shapeTable } from "../md-table.ts";
 import { prStates } from "../pr-states.ts";
 import { pullRequestUrl } from "../pull-request.ts";
-import { FileViewer } from "./FileViewer.tsx";
+
+const FileViewer = lazy(() => import("./FileViewer.tsx").then((m) => ({ default: m.FileViewer })));
 
 /** What a link to a thread does: set by the app, which knows how to open one. */
 let openThreadLink: (id: string) => void = () => undefined;
@@ -121,7 +124,9 @@ export const Markdown = memo(function Markdown({
     <>
       <div ref={root} className="md md-own" onClick={open} onKeyDown={open} />
       {opened && threadId && (
-        <FileViewer threadId={threadId} fileRef={opened} onClose={() => setOpened(undefined)} />
+        <Suspense fallback={null}>
+          <FileViewer threadId={threadId} fileRef={opened} onClose={() => setOpened(undefined)} />
+        </Suspense>
       )}
     </>
   );

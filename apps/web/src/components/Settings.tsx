@@ -13,6 +13,7 @@ import { modelNameOf } from "../model-label.ts";
 import { type ReactNode, useEffect, useState, useSyncExternalStore } from "react";
 import { connection } from "../connection.ts";
 import { MemorySettings } from "./MemorySettings.tsx";
+import "../v2/preferences.css";
 import { setDefault, useDefaults } from "../defaults.ts";
 import { copyDiagnosticText, downloadDiagnosticText } from "../diagnostics.ts";
 import type { SettingsSection } from "../router.ts";

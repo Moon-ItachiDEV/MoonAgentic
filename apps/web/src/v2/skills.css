@@ -1,10 +1,5 @@
 /* Skills: their windows and menus, hung from the button that opens them on every screen. */
 
-.it .ic .key {
-  font: 600 14px/1 var(--mono);
-  color: inherit;
-}
-
 /* A window hung from its button. */
 .skpop {
   position: fixed;
