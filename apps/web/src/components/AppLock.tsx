@@ -100,9 +100,11 @@ export function AppLock({
   const [opening, setOpening] = useState(false);
 
   // Locks by itself after a while away, while a code exists to open it again.
-  const pin = useRef(hasPin);
-  pin.current = hasPin;
-  useEffect(() => watchIdle(() => pin.current), []);
+  // Binding to `hasPin` checks persisted idle timestamps immediately once the snapshot confirms a PIN.
+  useEffect(() => {
+    if (!hasPin) return;
+    return watchIdle(() => true);
+  }, [hasPin]);
 
   // The code was cleared on the computer: nothing could open this screen again.
   useEffect(() => {

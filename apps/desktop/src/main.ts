@@ -7,6 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   app,
+  BaseWindow,
   BrowserWindow,
   ipcMain,
   type IpcMainEvent,
@@ -30,7 +31,7 @@ import {
   windowsEvents,
   windowsTopProcesses,
 } from "./black-box.ts";
-import { DesktopCrashLog, formatDesktopError } from "./crash-log.ts";
+import { DesktopCrashLog, formatDesktopError, redactDesktopLine } from "./crash-log.ts";
 import { keepAwakeSpawn, sleepBlockerKind } from "./keep-awake.ts";
 import { type DesktopNotice, readNotice, readNotificationPrefs } from "./notices.ts";
 import { ServerProcess, type ServerState } from "./server-process.ts";
@@ -72,6 +73,7 @@ const settingsFile = path.join(app.getPath("userData"), "settings.json");
 const settings = readSettings(settingsFile);
 
 let window: BrowserWindow | undefined;
+let sessionSentinel: BaseWindow | undefined;
 let tray: Tray | undefined;
 let quitting = false;
 let sleepBlocker: number | undefined;
@@ -281,7 +283,14 @@ function start(): void {
     process.argv.includes(HIDDEN_ARG) || app.getLoginItemSettings().wasOpenedAtLogin;
   // When launched hidden (login item / `--hidden`), skip creating a BrowserWindow until opened:
   // the server relays notifications directly over IPC so renderer/GPU stay unloaded.
-  if (!openedAtLogin) createWindow(true);
+  // On first hidden launch after upgrading from a build that hadn't synced notification prefs yet,
+  // load hidden once so localStorage syncs to settings.json, then hibernate.
+  if (!openedAtLogin) {
+    createWindow(true);
+  } else if (settings.notificationsEnabled === undefined) {
+    createWindow(false);
+    scheduleHibernate();
+  }
   openBlackBox();
   applySleepSetting();
   createTray();
@@ -321,6 +330,21 @@ function openBlackBox(): void {
     }
   });
   powerMonitor.on("shutdown", () => blackBox.stop("l'ordinateur s'arrête"));
+  if (process.platform === "win32" && !sessionSentinel) {
+    // Electron only emits `session-end` on a native window (HWND) on Windows. A zero-content
+    // BaseWindow spawns no Chromium renderer/GPU process yet catches WM_ENDSESSION even when
+    // launched `--hidden` or after tray hibernation.
+    sessionSentinel = new BaseWindow({
+      show: false,
+      width: 0,
+      height: 0,
+      skipTaskbar: true,
+      focusable: false,
+    });
+    sessionSentinel.on("session-end", () =>
+      blackBox.stop("Windows s'arrête, redémarre ou ferme la session"),
+    );
+  }
 }
 
 /** The address with the token kept in the data folder now: it changes when renewed. */
@@ -367,7 +391,8 @@ function rememberWindow(): void {
 function hibernateWindow(): void {
   hibernateTimer = undefined;
   if (quitting || !window || window.isDestroyed() || window.isVisible()) return;
-  rememberWindow();
+  // Bounds & maximized state were already captured in the `close` handler while visible;
+  // re-reading `isMaximized()` on a hidden window can clobber `lastMaximized` to false.
   const dying = window;
   window = undefined;
   appLoaded = false;
@@ -445,15 +470,16 @@ function createWindow(show: boolean, initialPath?: string): void {
     else showStatus(server.state);
   });
   contents.on("preload-error", (_event, preloadPath, error) => {
-    const line = `[preload] erreur (${path.basename(preloadPath)}) : ${formatDesktopError(error)}`;
-    crashLog.write(line);
-    blackBox.note(line.split("\n")[0] ?? line);
+    const file = path.basename(preloadPath);
+    crashLog.write(`[preload] erreur (${file}) : ${formatDesktopError(error)}`);
+    blackBox.note(`[preload] erreur (${file})`);
   });
   const consoleErrTimes: number[] = [];
   let lastConsoleErr = { key: "", at: 0 };
   contents.on("console-message", (details) => {
     if (details.level !== "error") return;
-    const msg = details.message.trim().slice(0, 300);
+    // Redact before slicing so a secret cut across char 300 cannot bypass token patterns.
+    const msg = redactDesktopLine(details.message.trim()).slice(0, 300);
     if (!msg) return;
     const at = Date.now();
     while (consoleErrTimes.length > 0 && at - consoleErrTimes[0]! > 60_000) consoleErrTimes.shift();
@@ -751,6 +777,10 @@ app.on("activate", () => showWindow());
 app.on("window-all-closed", () => undefined);
 app.on("before-quit", (event) => {
   cancelHibernate();
+  if (sessionSentinel && !sessionSentinel.isDestroyed()) {
+    sessionSentinel.destroy();
+    sessionSentinel = undefined;
+  }
   blackBox.stop("MoonAgentic quitté");
   const stopping = quitting;
   quitting = true;

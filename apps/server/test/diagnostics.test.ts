@@ -467,13 +467,20 @@ describe("/log: thread journal and POST /api/log", () => {
       ),
       true,
     );
+    eq(
+      monitor.recordClientError(
+        { source: "ui-freeze", message: "secret-project-slug sans deux-points", route: "/t/abc" },
+        "Desktop",
+      ),
+      true,
+    );
     writeFileSync(
       j(logDir, "desktop-2026-04-15.log"),
       "23:55:00 [renderer] fenêtre figée (unresponsive) · app 310 Mo\n",
     );
     writeFileSync(
       j(logDir, "moonagentic-2026-04-15.log"),
-      "23:50:00 ligne normale ignorée\n23:55:10 [perf] ALERTE RAM 12,1/12,8 Go\n23:56:00 [client-error] (Desktop, ui-freeze) Gel interface : 2100 ms\n",
+      "23:50:00 ligne normale ignorée\n23:55:10 [perf] ALERTE RAM 12,1/12,8 Go\n23:55:20 [perf] RAM Guard : 2 agents en veille mis en pause\n23:56:00 [client-error] (Desktop, ui-freeze) Gel interface : 2100 ms\n",
     );
     const unlocked = (await monitor.buildReport()).text;
     for (const s of [
@@ -484,6 +491,7 @@ describe("/log: thread journal and POST /api/log", () => {
       "fenêtre figée (unresponsive)",
       "[Serveur (incidents d'hier) : moonagentic-2026-04-15.log]",
       "[perf] ALERTE RAM 12,1/12,8 Go",
+      "[perf] RAM Guard : 2 agents en veille mis en pause",
     ]) {
       expect(unlocked).toContain(s);
     }
@@ -491,9 +499,22 @@ describe("/log: thread journal and POST /api/log", () => {
 
     locked = true;
     const withLock = (await monitor.buildReport()).text;
-    expect(withLock).toContain("[ui-freeze] (Desktop) Gel interface : détails masqués (/lock)");
+    expect(withLock).toContain("[ui-freeze] détails masqués (/lock)");
+    expect(withLock).toContain("[runtime-warning] détails masqués (/lock)");
+    expect(withLock).not.toContain("secret-project-slug");
+    expect(withLock).not.toContain("MaxListenersExceededWarning");
     expect(withLock).not.toContain("desktop-2026-04-15.log");
     expect(withLock).not.toContain("moonagentic-2026-04-15.log");
+
+    // macOS vm_stat parser counts free + inactive + speculative pages (Apple Silicon 16 KiB pages).
+    const vmStat = [
+      "Mach Virtual Memory Statistics: (page size of 16384 bytes)",
+      "Pages free:                               10000.",
+      "Pages inactive:                          350000.",
+      "Pages speculative:                         2000.",
+    ].join("\n");
+    eq(D.parseDarwinVmStat(vmStat), (10000 + 350000 + 2000) * 16384);
+    eq(D.parseDarwinVmStat("invalid"), undefined);
   });
 
   it("RAM Guard evicts idle AgentPool sessions under pressure and toggles critical UI notice with hysteresis", async () => {

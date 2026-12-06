@@ -387,8 +387,8 @@ export class AppUpdates {
       checks: patch.checks ?? current.checks,
       notify: patch.notify ?? current.notify,
     };
-    this.cachedSettings = next;
     this.options.settings.setSetting(SETTINGS, next);
+    this.cachedSettings = next;
     if (patch.openAtLogin !== undefined || patch.preventSleep !== undefined) {
       if (!this.desktop) throw new Error("Ce réglage n'existe que dans l'app de bureau.");
       this.options.shell?.send({

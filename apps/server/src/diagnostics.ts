@@ -240,6 +240,34 @@ export function sumProcessTreeBytes(
   return { bytes, count };
 }
 
+/**
+ * Parses macOS `vm_stat` output into reclaimable/available bytes (`free + inactive + speculative`),
+ * avoiding false RAM pressure from libuv's `os.freemem()` (which excludes file cache on macOS).
+ */
+export function parseDarwinVmStat(output: string): number | undefined {
+  const pageMatch = /page size of (\d+) bytes/i.exec(output);
+  const pageSize = pageMatch ? Number(pageMatch[1]) : 4096;
+  if (!Number.isFinite(pageSize) || pageSize <= 0) return undefined;
+  const pagesOf = (label: string): number | undefined => {
+    const m = new RegExp(`^${label}:\\s+(\\d+)\\.?$`, "im").exec(output);
+    return m ? Number(m[1]) : undefined;
+  };
+  const free = pagesOf("Pages free");
+  const inactive = pagesOf("Pages inactive");
+  const speculative = pagesOf("Pages speculative") ?? 0;
+  if (free === undefined || inactive === undefined) return undefined;
+  return (free + inactive + speculative) * pageSize;
+}
+
+function sampleDarwinAvailableMem(): Promise<number | undefined> {
+  return new Promise((resolve) => {
+    execFile("vm_stat", [], { timeout: 2_000, maxBuffer: 64 * 1024 }, (err, stdout) => {
+      if (err || !stdout) return resolve(undefined);
+      resolve(parseDarwinVmStat(stdout));
+    });
+  });
+}
+
 /** Reads the OS process table once, non-blocking and with a short timeout; returns [] on error. */
 export function sampleProcessTable(
   platform: NodeJS.Platform = process.platform,
@@ -435,6 +463,9 @@ export class DiagnosticsMonitor {
   private loggedMaxConcurrency = 0;
 
   private inFlightProcessScan: Promise<ProcessInfo[]> | undefined;
+  private darwinFreeMem: number | undefined;
+  private inFlightDarwinMem: Promise<number | undefined> | undefined;
+  private readonly customMemInfo: boolean;
   private histogram: LoopHistogram | undefined;
   private lagTimer: NodeJS.Timeout | undefined;
   private sampleTimer: NodeJS.Timeout | undefined;
@@ -450,7 +481,19 @@ export class DiagnosticsMonitor {
     this.log = options.log ?? ((line) => console.log(line));
     this.logError = options.error ?? ((line) => console.error(line));
     this.sampleProcesses = options.sampleProcesses ?? (() => sampleProcessTable());
-    this.memInfo = options.memInfo ?? (() => ({ total: os.totalmem(), free: os.freemem() }));
+    this.customMemInfo = options.memInfo !== undefined;
+    this.memInfo =
+      options.memInfo ??
+      (() => ({
+        total: os.totalmem(),
+        free:
+          process.platform === "darwin" && this.darwinFreeMem !== undefined
+            ? this.darwinFreeMem
+            : os.freemem(),
+      }));
+    if (!this.customMemInfo && process.platform === "darwin") {
+      void this.refreshDarwinMem();
+    }
     this.serverMem =
       options.serverMem ??
       (() => {
@@ -466,6 +509,20 @@ export class DiagnosticsMonitor {
       this.sampleTimer = setInterval(() => this.watch(() => this.tick()), sampleMs);
       this.sampleTimer.unref();
     }
+  }
+
+  private refreshDarwinMem(): Promise<number | undefined> {
+    if (this.customMemInfo || process.platform !== "darwin") return Promise.resolve(undefined);
+    this.inFlightDarwinMem ??= sampleDarwinAvailableMem()
+      .then((bytes) => {
+        if (bytes !== undefined) this.darwinFreeMem = Math.min(bytes, os.totalmem());
+        return this.darwinFreeMem;
+      })
+      .catch(() => this.darwinFreeMem)
+      .finally(() => {
+        this.inFlightDarwinMem = undefined;
+      });
+    return this.inFlightDarwinMem;
   }
 
   /** Enables event-loop lag monitoring only while turns or agents are active so idle wakes 0×/s. */
@@ -484,6 +541,8 @@ export class DiagnosticsMonitor {
       clearInterval(this.lagTimer);
       this.lagTimer = undefined;
       this.histogram?.disable();
+      this.lastLagP99Ms = 0;
+      this.lastLagMaxMs = 0;
     }
   }
 
@@ -554,6 +613,12 @@ export class DiagnosticsMonitor {
    */
   guardMemory(excludeThreadId?: string): { evicted: number; critical: boolean } {
     if (this.closed) return { evicted: 0, critical: false };
+    // On macOS, libuv's os.freemem() excludes inactive file cache and reads <5% on healthy Macs.
+    // Wait for async vm_stat before evaluating RAM Guard thresholds so healthy Macs never misfire.
+    if (!this.customMemInfo && process.platform === "darwin" && this.darwinFreeMem === undefined) {
+      void this.refreshDarwinMem();
+      return { evicted: 0, critical: this.memoryCritical };
+    }
     const { total, free } = this.memInfo();
     if (total <= 0) return { evicted: 0, critical: false };
     const safeFree = Math.max(0, Math.min(free, total));
@@ -593,6 +658,7 @@ export class DiagnosticsMonitor {
   }
 
   private async captureActivityPeak(): Promise<void> {
+    await this.refreshDarwinMem();
     this.guardMemory();
     const sample = await this.sampleNow();
     const concurrency = sample.runningTurns;
@@ -614,6 +680,8 @@ export class DiagnosticsMonitor {
 
   /** Periodic lightweight check; spawns an OS process scan only when a log or alert is due. */
   async tick(): Promise<void> {
+    if (this.closed) return;
+    await this.refreshDarwinMem();
     if (this.closed) return;
     this.guardMemory();
     const { total, free } = this.memInfo();
@@ -667,6 +735,7 @@ export class DiagnosticsMonitor {
     forceProcessScan?: boolean;
     skipProcessScan?: boolean;
   }): Promise<PerfSample> {
+    await this.refreshDarwinMem();
     const at = this.now();
     const { total, free } = this.memInfo();
     const sysTotalBytes = Math.max(0, total);
@@ -896,8 +965,11 @@ export class DiagnosticsMonitor {
     } else {
       for (const ev of this.slowEvents.slice(-20)) {
         const detail =
-          locked && (ev.kind === "agent-exit" || ev.kind === "ui-freeze")
-            ? `${ev.detail.split(":")[0]?.trim() ?? ev.kind} : détails masqués (/lock)`
+          locked &&
+          (ev.kind === "agent-exit" || ev.kind === "ui-freeze" || ev.kind === "runtime-warning")
+            ? ev.kind === "agent-exit"
+              ? `${ev.detail.split(":")[0]?.trim() ?? ev.kind} : détails masqués (/lock)`
+              : "détails masqués (/lock)"
             : ev.detail;
         lines.push(`${localTime(ev.at)} [${ev.kind}] ${detail}`);
       }
@@ -981,7 +1053,7 @@ export class DiagnosticsMonitor {
         JOURNAL_SCAN_BYTES,
       )
         .filter((l) =>
-          /\[perf\] ALERTE|\[agent-exit\]|\[client-error\]|\[runtime-warning\]|Erreur imprévue|Base de données|gel boucle/i.test(
+          /\[perf\] ALERTE|\[perf\] RAM Guard|\[agent-exit\]|\[client-error\]|\[runtime-warning\]|Erreur imprévue|Base de données|gel boucle/i.test(
             l,
           ),
         )
