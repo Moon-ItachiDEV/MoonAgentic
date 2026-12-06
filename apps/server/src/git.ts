@@ -2216,10 +2216,11 @@ export async function syncTarget(
 export async function freshStart(
   projectDir: string,
   moveFolder: boolean | (() => boolean),
+  fetchTimeoutMs = START_FETCH_TIMEOUT_MS,
 ): Promise<{ base: string; baseBranch?: string; subdir?: string }> {
   const start = await worktreeStart(projectDir);
   if (!start.baseBranch) return start;
-  const target = await syncTarget(projectDir, start.baseBranch, START_FETCH_TIMEOUT_MS);
+  const target = await syncTarget(projectDir, start.baseBranch, fetchTimeoutMs);
   if (target === start.baseBranch) return start;
   const ahead = (
     await gitCode(projectDir, ["rev-parse", "-q", "--verify", `${target}^{commit}`])

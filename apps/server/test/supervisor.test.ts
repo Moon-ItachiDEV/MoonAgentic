@@ -237,14 +237,14 @@ describe("supervisor", () => {
     const dir = tempDir();
     const script = path.join(dir, "server.mjs");
     const runs = path.join(dir, "runs");
-    // Answers every 600 ms, and says so on its output, for the test to know when.
+    // Answers every 120 ms, and says so on its output, for the test to know when.
     writeFileSync(
       script,
       `import { appendFileSync } from "node:fs";
       appendFileSync(${JSON.stringify(runs)}, "x");
       const beat = () => { process.send({ heartbeat: Date.now() }); console.log("beat"); };
       beat();
-      setInterval(beat, 600);
+      setInterval(beat, 120);
       process.once("disconnect", () => process.exit(0));`,
     );
     const lines: string[] = [];
@@ -260,14 +260,14 @@ describe("supervisor", () => {
           args: [],
           logDir: path.join(dir, "logs"),
           exit: resolve,
-          heartbeatLimitMs: 1_000,
+          heartbeatLimitMs: 250,
           stdout: {
             write: (chunk) => {
               if (!String(chunk).includes("beat")) return;
               beats++;
               // The machine slept two minutes right after a beat: the watchdog's next look
               // comes before the server's next beat.
-              if (beats === 2) setTimeout(() => (jump = 120_000), 50);
+              if (beats === 2) setTimeout(() => (jump = 120_000), 20);
               if (beats === 5) supervisor?.stop();
             },
           },
@@ -295,7 +295,7 @@ describe("supervisor", () => {
       const stop = () => setTimeout(() => {
         writeFileSync(${JSON.stringify(done)}, "x");
         process.exit(0);
-      }, 2_500);
+      }, 400);
       process.once("disconnect", stop);
       process.on("SIGTERM", () => undefined);
       setInterval(() => undefined, 1_000);
@@ -309,7 +309,7 @@ describe("supervisor", () => {
         args: [],
         logDir: path.join(dir, "logs"),
         exit: resolve,
-        heartbeatLimitMs: 1_000,
+        heartbeatLimitMs: 150,
         stdout: { write: (chunk) => void (String(chunk).includes("prêt") && supervisor?.stop()) },
         stderr: { write: (chunk) => void lines.push(String(chunk)) },
       });
@@ -353,7 +353,7 @@ describe("supervisor", () => {
       process.exit(${CANNOT_START});`,
     );
     let said = "";
-    held.ms = 300;
+    held.ms = 100;
     try {
       // What was said when it ends, as the launcher's own exit ends everything at once.
       const ended = await new Promise<{ code: number; said: string }>((resolve) => {

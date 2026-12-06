@@ -1,12 +1,11 @@
-import { execFileSync, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { getEventListeners } from "node:events";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
-import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ServerMessage } from "@moonagentic/protocol";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { Agents } from "../src/agents.ts";
 import { discordNotices, discordWebhook, sameEntry } from "../src/hermes.ts";
 import { BACKUP_SUFFIX, type HermesRun, modelOf, splitModel } from "../src/hermes-cli.ts";
@@ -14,28 +13,12 @@ import { HERMES_PATH, HERMES_TOOLS } from "../src/hermes-tools.ts";
 import { createHttpServer } from "../src/http.ts";
 import { type Client, Hub } from "../src/hub.ts";
 import { Store } from "../src/store.ts";
+import { APP_TOKEN, initGitRepo, soon, useCleanup } from "./helpers.ts";
 
-const cleanups: (() => void | Promise<void>)[] = [];
-afterEach(async () => {
-  for (const cleanup of cleanups.splice(0)) await cleanup();
-});
+const cleanup = useCleanup();
 
-const APP_TOKEN = "jeton-de-l-app";
 const WEBHOOK = "https://discord.com/api/webhooks/123456/abc-DEF_9";
 const BRIDGE = fileURLToPath(new URL("../src/hermes-bridge.ts", import.meta.url));
-const soon = <T>(read: () => T) => expect.poll(read, { timeout: 20_000 });
-
-function repoAt(dir: string) {
-  mkdirSync(dir);
-  const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, stdio: "pipe" });
-  git("init", "-q", "-b", "main");
-  git("config", "user.email", "test@example.com");
-  git("config", "user.name", "Test");
-  git("config", "commit.gpgsign", "false");
-  writeFileSync(path.join(dir, "README.md"), "# Demo\n");
-  git("add", "-A");
-  git("commit", "-q", "-m", "init");
-}
 
 /**
  * Hermes's command line as the tests play it: its `config.yaml` is a file of the test, `config
@@ -98,17 +81,19 @@ function fakeHermes(root: string) {
 
 /** The real server with a project and its coordinator on the demo agent, Hermes not connected. */
 async function withHermes() {
-  const root = mkdtempSync(path.join(os.tmpdir(), "moonagentic-hermes-"));
+  const root = cleanup.dir("moonagentic-hermes-");
   const dataDir = path.join(root, "data");
   mkdirSync(dataDir);
-  repoAt(path.join(root, "site"));
-  const store = new Store(path.join(root, "state.sqlite"));
+  initGitRepo(path.join(root, "site"));
+  const store = new Store(":memory:");
   const posted: { url: string; body: Record<string, unknown> }[] = [];
   // Never the real Hermes of the machine running the tests.
   const cli = fakeHermes(root);
   const hub = new Hub(store, new Agents({ demo: true }), {
     worktreesDir: path.join(root, "worktrees"),
     prWatchMs: 0,
+    hermesGatewayMs: 0,
+    hermesPollMs: 20,
     dataDir,
     hermesRunner: cli.run,
     webhookSend: async (url, init) => {
@@ -118,12 +103,11 @@ async function withHermes() {
   });
   const server = createHttpServer({ hub, token: APP_TOKEN });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  cleanups.push(async () => {
+  cleanup.first(async () => {
     server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));
     await hub.close();
     store.close();
-    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
   const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const projectId = hub.createProject("Site vitrine", path.join(root, "site"));
@@ -529,14 +513,14 @@ describe("Hermes · relecture de Neon", () => {
     h.hub.hermes.connect();
     const token = h.token();
     const stop = new AbortController();
-    // A long turn: the demo agent takes several seconds « en 5 étapes ».
+    // A long turn: the demo agent takes several steps « en 5 étapes ».
     const asked = h.hub.hermes.call(
       token,
       "ask_coordinator",
       { project: "Site vitrine", message: "/ouvre Logo en 5 étapes" },
       stop.signal,
     );
-    await new Promise((r) => setTimeout(r, 4500));
+    await new Promise((r) => setTimeout(r, 200));
     expect(getEventListeners(stop.signal, "abort").length).toBeLessThanOrEqual(1);
     stop.abort();
     await asked;
@@ -801,7 +785,7 @@ describe("Hermes · pont MCP", () => {
     const bridge = spawn(process.execPath, [BRIDGE, h.origin, h.tokenFile], {
       stdio: ["pipe", "pipe", "inherit"],
     });
-    cleanups.push(() => {
+    cleanup.add(() => {
       bridge.kill();
     });
     const replies = new Map<number, Record<string, unknown>>();
@@ -847,7 +831,7 @@ describe("Hermes · pont MCP", () => {
     const bridge = spawn(process.execPath, [BRIDGE, `${h.origin}/rien`, h.tokenFile], {
       stdio: ["pipe", "pipe", "inherit"],
     });
-    cleanups.push(() => void bridge.kill());
+    cleanup.add(() => void bridge.kill());
     let out = "";
     bridge.stdout.on("data", (chunk: Buffer) => (out += chunk.toString("utf8")));
     bridge.stdin.write(

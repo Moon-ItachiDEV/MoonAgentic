@@ -1,28 +1,19 @@
 // The files an answer names: which are served, from which folders, and to whom.
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import os from "node:os";
+import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import type { ServerMessage } from "@moonagentic/protocol";
 import { Agents } from "../src/agents.ts";
 import { Hub } from "../src/hub.ts";
 import { Store } from "../src/store.ts";
 import { generatedFolders, madeImages, refPath, resolveThreadFile } from "../src/thread-files.ts";
 import { canLink } from "./can-link.ts";
+import { useCleanup } from "./helpers.ts";
 
-const cleanups: (() => void | Promise<void>)[] = [];
-afterEach(async () => {
-  for (const cleanup of cleanups.splice(0)) await cleanup();
-});
-
+const cleanup = useCleanup();
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
-
-function tempDir() {
-  const dir = mkdtempSync(path.join(os.tmpdir(), "moonagentic-fichiers-"));
-  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
-  return dir;
-}
+const tempDir = () => cleanup.dir("moonagentic-fichiers-");
 
 describe("refPath", () => {
   it("reads the paths an agent writes, and leaves out web addresses", () => {
@@ -204,21 +195,26 @@ describe("file.open", { timeout: 40_000 }, () => {
     mkdirSync(repo, { recursive: true });
     mkdirSync(home, { recursive: true });
     // The agent keeps what it generates in the home folder it is started with.
-    const before = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
+    const before = {
+      HOME: process.env.HOME,
+      USERPROFILE: process.env.USERPROFILE,
+      MOONAGENTIC_DEMO_IMAGE_MS: process.env.MOONAGENTIC_DEMO_IMAGE_MS,
+    };
     process.env.HOME = home;
     process.env.USERPROFILE = home;
-    cleanups.push(() => {
+    process.env.MOONAGENTIC_DEMO_IMAGE_MS = "0";
+    cleanup.add(() => {
       for (const [key, value] of Object.entries(before)) {
         if (value === undefined) delete process.env[key];
         else process.env[key] = value;
       }
     });
-    const store = new Store(path.join(root, "state.sqlite"));
+    const store = new Store(":memory:");
     const hub = new Hub(store, new Agents({ demo: true }), {
       homeDir: home,
       worktreesDir: path.join(root, "worktrees"),
     });
-    cleanups.unshift(async () => {
+    cleanup.first(async () => {
       await hub.close();
       store.close();
     });

@@ -81,7 +81,10 @@ describe("restartDelay", () => {
 });
 
 describe("ServerProcess", () => {
-  const run = (mode: string, platform?: NodeJS.Platform) => {
+  const run = (
+    mode: string,
+    extra: Partial<ConstructorParameters<typeof ServerProcess>[0]> = {},
+  ) => {
     const states: ServerState[] = [];
     const server = new ServerProcess({
       command: process.execPath,
@@ -89,33 +92,26 @@ describe("ServerProcess", () => {
       args: ["--port", "4999"],
       env: () => ({ ...process.env, FAKE_MODE: mode }),
       onState: (state) => states.push(state),
-      ...(platform ? { platform } : {}),
+      ...extra,
     });
     return { server, states };
   };
-  const until = (states: ServerState[], test: (s: ServerState[]) => boolean) =>
-    new Promise<void>((resolve) => {
-      const timer = setInterval(() => {
-        if (test(states)) {
-          clearInterval(timer);
-          resolve();
-        }
-      }, 20);
-    });
+  const until = (test: () => boolean) =>
+    expect.poll(test, { timeout: 10_000, interval: 10 }).toBe(true);
 
   it("reports the address, then stops when asked", async () => {
     const { server, states } = run("steady");
     server.start();
-    await until(states, (s) => s.some((x) => x.kind === "ready"));
+    await until(() => states.some((x) => x.kind === "ready"));
     expect(server.state).toEqual({ kind: "ready", url: "http://127.0.0.1:4999/#token=abc" });
     await server.stop();
     expect(states.map((s) => s.kind)).toEqual(["starting", "ready", "stopping", "stopped"]);
   });
 
   it("waits for the launcher to end when only its channel can ask it to (Windows)", async () => {
-    const { server, states } = run("steady", "win32");
+    const { server, states } = run("steady", { platform: "win32" });
     server.start();
-    await until(states, (s) => s.some((x) => x.kind === "ready"));
+    await until(() => states.some((x) => x.kind === "ready"));
     await server.stop();
     expect(states.map((s) => s.kind)).toEqual(["starting", "ready", "stopping", "stopped"]);
   });
@@ -123,19 +119,19 @@ describe("ServerProcess", () => {
   it("does not start again when quitting during a restart", async () => {
     const { server, states } = run("steady");
     server.start();
-    await until(states, (s) => s.some((x) => x.kind === "ready"));
+    await until(() => states.some((x) => x.kind === "ready"));
     const restarting = server.restart();
     await server.stop();
     await restarting;
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    await new Promise((resolve) => setTimeout(resolve, 40));
     expect(server.state.kind).toBe("stopped");
     expect(states.filter((s) => s.kind === "starting")).toHaveLength(1);
   });
 
   it("starts the launcher again when it ends by itself", async () => {
-    const { server, states } = run("crash");
+    const { server, states } = run("crash", { restartDelay: () => 30 });
     server.start();
-    await until(states, (s) => s.filter((x) => x.kind === "ready").length >= 2);
+    await until(() => states.filter((x) => x.kind === "ready").length >= 2);
     await server.stop();
     const kinds = states.map((s) => s.kind);
     expect(kinds.slice(0, 5)).toEqual(["starting", "ready", "restarting", "starting", "ready"]);
@@ -145,9 +141,7 @@ describe("ServerProcess", () => {
   it("keeps saying why the server ended once it has ended", async () => {
     const { server, states } = run("already");
     server.start();
-    await until(states, (s) =>
-      s.some((x) => x.kind === "restarting" && x.reason.includes("repart")),
-    );
+    await until(() => states.some((x) => x.kind === "restarting" && x.reason.includes("repart")));
     await server.stop();
     const restarting = states.filter((s) => s.kind === "restarting");
     expect(restarting.at(-1)).toEqual({
@@ -158,21 +152,15 @@ describe("ServerProcess", () => {
 
   it("writes redacted daily logs, hides heartbeats from onMessage, and restarts a hung server", async () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), "moonagentic-srvlog-"));
-    const states: ServerState[] = [];
     const messages: unknown[] = [];
-    const server = new ServerProcess({
-      command: process.execPath,
-      script: fake,
-      args: ["--port", "4999"],
+    const { server, states } = run("hang", {
       logDir: dir,
-      heartbeatLimitMs: 120,
-      env: () => ({ ...process.env, FAKE_MODE: "hang" }),
-      onState: (state) => states.push(state),
+      heartbeatLimitMs: 100,
       onMessage: (message) => messages.push(message),
     });
     try {
       server.start();
-      await until(states, (s) => s.some((x) => x.kind === "restarting"));
+      await until(() => states.some((x) => x.kind === "restarting"));
       await server.stop();
       expect(messages).toEqual([{ moon: "hello" }]);
       expect(
@@ -193,32 +181,38 @@ describe("ServerProcess", () => {
 });
 
 describe("ServerProcess, when things go wrong (N4, N37)", () => {
-  const run = (mode: string, command = process.execPath) => {
+  const run = (
+    mode: string,
+    extra: Partial<ConstructorParameters<typeof ServerProcess>[0]> = {},
+  ) => {
     const states: ServerState[] = [];
     const server = new ServerProcess({
-      command,
+      command: process.execPath,
       script: fake,
       args: ["--port", "4999"],
       env: () => ({ ...process.env, FAKE_MODE: mode }),
       onState: (state) => states.push(state),
+      ...extra,
     });
     return { server, states };
   };
-  const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+  const until = (test: () => boolean) =>
+    expect.poll(test, { timeout: 10_000, interval: 10 }).toBe(true);
 
   it("reads a line cut in the middle of a character, and one ended by \\r\\n", async () => {
     const { server, states } = run("split");
     server.start();
-    await wait(1_000);
+    await until(() => server.state.kind === "ready");
     expect(states.map((s) => s.kind)).toEqual(["starting", "ready"]);
     expect(server.state).toEqual({ kind: "ready", url: "http://127.0.0.1:4999/#token=abc" });
     await server.stop();
   });
 
   it("does not start again a server that cannot open its database, and says why", async () => {
-    const { server, states } = run("cannot");
+    const { server, states } = run("cannot", { restartDelay: () => 30 });
     server.start();
-    await wait(2_500);
+    await until(() => server.state.kind === "failed");
+    await new Promise((resolve) => setTimeout(resolve, 60));
     expect(states.filter((s) => s.kind === "starting")).toHaveLength(1);
     expect(server.state).toEqual({
       kind: "failed",
@@ -230,12 +224,12 @@ describe("ServerProcess, when things go wrong (N4, N37)", () => {
   });
 
   it("still says why, and that it cannot start, when the reason is read after the launcher's exit", async () => {
-    held.ms = 300;
+    held.ms = 120;
     try {
-      const { server, states } = run("cannot");
+      const { server, states } = run("cannot", { restartDelay: () => 30 });
       server.start();
-      for (let i = 0; i < 200 && !states.some((s) => s.kind === "failed"); i++) await wait(50);
-      await wait(500);
+      await until(() => states.some((s) => s.kind === "failed"));
+      await new Promise((resolve) => setTimeout(resolve, 60));
       expect(states.filter((s) => s.kind === "starting")).toHaveLength(1);
       // Never « it starts again » once it has ended for good: nothing would start it.
       expect(server.state).toEqual({
@@ -251,7 +245,7 @@ describe("ServerProcess, when things go wrong (N4, N37)", () => {
   it("reads a last line that has no end of line", async () => {
     const { server } = run("cannot-unended");
     server.start();
-    await wait(1_500);
+    await until(() => server.state.kind === "failed");
     expect(server.state).toEqual({
       kind: "failed",
       reason: expect.stringMatching(/abîmée.*remplace x par la sauvegarde y/),
@@ -265,9 +259,9 @@ describe("ServerProcess, when things go wrong (N4, N37)", () => {
     async () => {
       const { server, states } = run("lingering");
       server.start();
-      await wait(600);
+      await until(() => server.state.kind === "ready");
       await server.restart();
-      await wait(1_500);
+      await until(() => states.filter((s) => s.kind === "ready").length >= 2);
       expect(states.map((s) => s.kind)).toEqual([
         "starting",
         "ready",
@@ -283,7 +277,8 @@ describe("ServerProcess, when things go wrong (N4, N37)", () => {
   it("keeps the server's own reason when its supervisor then says it starts again", async () => {
     const { server } = run("port");
     server.start();
-    await wait(800);
+    await until(() => server.state.kind === "restarting");
+    await new Promise((resolve) => setTimeout(resolve, 40));
     expect(server.state).toEqual({
       kind: "restarting",
       reason: expect.stringContaining("port est déjà pris"),
@@ -293,10 +288,9 @@ describe("ServerProcess, when things go wrong (N4, N37)", () => {
 
   it("tries again when the program itself cannot be started, and stops at once", async () => {
     const missing = path.join(os.tmpdir(), "moonagentic-introuvable", "electron");
-    const { server, states } = run("steady", missing);
+    const { server, states } = run("steady", { command: missing, restartDelay: () => 30 });
     server.start();
-    await wait(3_000);
-    expect(states.filter((s) => s.kind === "starting").length).toBeGreaterThanOrEqual(2);
+    await until(() => states.filter((s) => s.kind === "starting").length >= 2);
     expect(
       states.some(
         (s) => s.kind === "restarting" && s.reason.includes("Impossible de lancer le serveur"),

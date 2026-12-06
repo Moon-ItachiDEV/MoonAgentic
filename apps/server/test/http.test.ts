@@ -1157,15 +1157,18 @@ describe("a database that refuses a write behind a route", () => {
       failure.errcode = 5;
       throw failure;
     });
-    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const answer = await caller(origin)("/api/remote/token", { method: "POST", token: TOKEN });
 
-    const answer = await caller(origin)("/api/remote/token", { method: "POST", token: TOKEN });
-
-    // The new token is the one in use from here: without it, the window that asked is locked out.
-    expect(answer.status).toBe(200);
-    const { token } = (await answer.json()) as { token: string };
-    expect(renewed).toEqual([token]);
-    expect((await caller(origin)("/api/auth", { token })).status).toBe(204);
+      // The new token is the one in use from here: without it, the window that asked is locked out.
+      expect(answer.status).toBe(200);
+      const { token } = (await answer.json()) as { token: string };
+      expect(renewed).toEqual([token]);
+      expect((await caller(origin)("/api/auth", { token })).status).toBe(204);
+    } finally {
+      errSpy.mockRestore();
+    }
   });
 
   it("still lets a paired device in when noting when it was last seen is refused", async () => {

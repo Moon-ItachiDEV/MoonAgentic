@@ -5,7 +5,7 @@ import { closeSync, mkdirSync, mkdtempSync, openSync, writeFileSync, writeSync }
 import os from "node:os";
 import path from "node:path";
 import type { Item, ServerMessage, Thread } from "@moonagentic/protocol";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { Agents } from "../src/agents.ts";
 import { reviewChanges } from "../src/git.ts";
 import { type Client, Hub } from "../src/hub.ts";
@@ -119,8 +119,13 @@ const COMMANDS = Array.from({ length: 25 }, (_, i) => ({
   description: `Ce que fait la commande ${i} : une description d'une ligne comme en donnent les agents`,
 }));
 
-/** A database of `threads` threads of `items` messages each, the first `inP0` in project p0. */
-function seeded(threads: number, inP0: number, items = 5) {
+/** A database of `threads` threads of `items` messages each (or per-thread function), the first `inP0` in project p0. */
+function seeded(
+  threads: number,
+  inP0: number,
+  items: number | ((threadIndex: number) => number) = 5,
+  persistCleanup = false,
+) {
   const dir = mkdtempSync(path.join(os.tmpdir(), "moonagentic-freeze-"));
   const store = new Store(path.join(dir, "state.sqlite"));
   store.addProject({ id: "p0", name: "p0", path: dir, createdAt: 1 });
@@ -141,7 +146,8 @@ function seeded(threads: number, inP0: number, items = 5) {
         updatedAt: now - (threads - t) * 60_000,
       };
       store.addThread(thread);
-      for (let i = 0; i < items; i++) {
+      const count = typeof items === "function" ? items(t) : items;
+      for (let i = 0; i < count; i++) {
         const item: Item =
           i % 10 === 0
             ? { id: `m${i}`, kind: "user", text: `Question ${i} du fil ${t}`, at: now + i }
@@ -168,12 +174,13 @@ function seeded(threads: number, inP0: number, items = 5) {
     homeDir: dir,
     prWatchMs: 0,
   });
-  cleanups.push(async () => {
+  const close = async () => {
     await hub.close();
     store.close();
     removeTempDir(dir);
-  });
-  return { hub, store };
+  };
+  if (!persistCleanup) cleanups.push(close);
+  return { hub, store, close };
 }
 
 class Screen implements Client {
@@ -202,7 +209,7 @@ describe("removing a project or a long thread (N5)", { timeout: TRIES_MS }, () =
   it("deletes a thread of 20 000 messages without holding the server", async () => {
     const { store, stall, slowest } = await leastStall(
       async () => {
-        const made = seeded(2, 0, 20_000);
+        const made = seeded(2, 0, (t) => (t === 0 ? 20_000 : 5));
         await made.hub.recovered;
         return made;
       },
@@ -218,10 +225,20 @@ describe("removing a project or a long thread (N5)", { timeout: TRIES_MS }, () =
 });
 
 describe("searching a big database (N23)", { timeout: TRIES_MS }, () => {
-  it("answers two letters with nothing, without reading every message", async () => {
+  let shared: ReturnType<typeof seeded> | undefined;
+  const getShared = () => (shared ??= seeded(300, 0, 50, true));
+  afterAll(async () => {
+    await shared?.close();
+    shared = undefined;
+  }, 30_000);
+
+  it.each([
+    ["answers two letters with nothing, without reading every message", "ré"],
+    ["uses the trigram index even for GLOB metacharacters like ???", "???"],
+  ])("%s", async (_label, query) => {
     const { screen, stall, slowest } = await leastStall(
-      () => ({ ...seeded(300, 0, 50), screen: new Screen() }),
-      ({ hub, screen }) => hub.handle(screen, { type: "search", requestId: "r", query: "ré" }),
+      () => ({ ...getShared(), screen: new Screen() }),
+      ({ hub, screen }) => hub.handle(screen, { type: "search", requestId: "r", query }),
       50,
     );
     expect(screen.messages.at(-1)).toMatchObject({ type: "searched", hits: [] });
@@ -231,7 +248,7 @@ describe("searching a big database (N23)", { timeout: TRIES_MS }, () => {
   it("finds what was just said while the index is still being filled, without waiting for it", async () => {
     const { screen, stall, slowest } = await leastStall(
       () => {
-        const made = seeded(300, 0, 60);
+        const made = getShared();
         // As the first time after the update that brought the index: nothing in it yet.
         made.store.db.exec("DELETE FROM search_fts; UPDATE search_docs SET stale = 1");
         made.store.putItem("fil-299", {
@@ -249,16 +266,6 @@ describe("searching a big database (N23)", { timeout: TRIES_MS }, () => {
     const reply = screen.messages.at(-1);
     expect(reply).toMatchObject({ type: "searched" });
     expect(reply?.type === "searched" && reply.hits.map((h) => h.itemId)).toEqual(["dernier"]);
-  });
-
-  it("uses the trigram index even for GLOB metacharacters like ???", async () => {
-    const { screen, stall, slowest } = await leastStall(
-      () => ({ ...seeded(300, 0, 50), screen: new Screen() }),
-      ({ hub, screen }) => hub.handle(screen, { type: "search", requestId: "r", query: "???" }),
-      50,
-    );
-    expect(screen.messages.at(-1)).toMatchObject({ type: "searched", hits: [] });
-    expect(stall, slowest).toBeLessThan(50);
   });
 });
 

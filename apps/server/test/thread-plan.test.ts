@@ -1,35 +1,27 @@
-import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { Agents } from "../src/agents.ts";
 import { createHttpServer } from "../src/http.ts";
 import { type Client, Hub } from "../src/hub.ts";
 import { Store } from "../src/store.ts";
+import { initGitRepo, useCleanup } from "./helpers.ts";
 
-const cleanups: (() => void | Promise<void>)[] = [];
-afterEach(async () => {
-  for (const cleanup of cleanups.splice(0)) await cleanup();
+const cleanup = useCleanup();
+const prevStepMs = process.env.MOONAGENTIC_DEMO_STEP_MS;
+beforeAll(() => {
+  process.env.MOONAGENTIC_DEMO_STEP_MS = "0";
 });
-
-function repoAt(dir: string) {
-  mkdirSync(dir);
-  const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, stdio: "pipe" });
-  git("init", "-q", "-b", "main");
-  git("config", "user.email", "test@example.com");
-  git("config", "user.name", "Test");
-  git("config", "commit.gpgsign", "false");
-  writeFileSync(path.join(dir, "README.md"), "# Demo\n");
-  git("add", "-A");
-  git("commit", "-q", "-m", "init");
-}
+afterAll(() => {
+  if (prevStepMs === undefined) delete process.env.MOONAGENTIC_DEMO_STEP_MS;
+  else process.env.MOONAGENTIC_DEMO_STEP_MS = prevStepMs;
+});
 
 /** The real server, its bridge reachable, and a project on the demo agents. */
 async function served() {
-  const root = mkdtempSync(path.join(os.tmpdir(), "moonagentic-plan-"));
-  repoAt(path.join(root, "a"));
-  const store = new Store(path.join(root, "state.sqlite"));
+  const root = cleanup.dir("moonagentic-plan-");
+  const repo = path.join(root, "a");
+  initGitRepo(repo);
+  const store = new Store(":memory:");
   const hub = new Hub(store, new Agents({ demo: true }), {
     worktreesDir: path.join(root, "worktrees"),
     prWatchMs: 0,
@@ -37,14 +29,13 @@ async function served() {
   });
   const server = createHttpServer({ hub, token: "app-token" });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  cleanups.push(async () => {
+  cleanup.first(async () => {
     server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));
     await hub.close();
     store.close();
-    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
-  const projectId = hub.createProject("a", path.join(root, "a"));
+  const projectId = hub.createProject("a", repo);
   const client: Client = { send: () => undefined };
   const ask = async (threadId: string, text: string) => {
     await hub.handle(client, { type: "thread.send", threadId, text });
@@ -104,7 +95,6 @@ describe("a thread's plan", () => {
     // The agent's own plan of a later turn no longer takes its place.
     await ask(id, "Encore en 5 étapes");
     expect(store.getThread(id)!.plan!.entries.map((e) => e.content)).toEqual(["Relire", "Tester"]);
-    // Five steps of a second or so, twice.
   }, 45_000);
 
   it("gives way to the agent's own once every step of the tool's is done", async () => {

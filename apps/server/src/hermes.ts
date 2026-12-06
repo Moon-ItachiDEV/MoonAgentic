@@ -222,14 +222,17 @@ export class Hermes {
   private entryChecked = false;
   private closed = false;
   private readonly gatewayTimer: NodeJS.Timeout | undefined;
+  private readonly pollMs: number;
 
   constructor(
     host: HermesHost,
     dataDir: string | undefined,
     send?: WebhookSend,
     gatewayEveryMs = GATEWAY_EVERY_MS,
+    pollMs = 1000,
   ) {
     this.host = host;
+    this.pollMs = pollMs;
     if (gatewayEveryMs > 0) {
       this.gatewayTimer = setInterval(() => void this.watchGateway(), gatewayEveryMs);
       this.gatewayTimer.unref();
@@ -969,7 +972,7 @@ export class Hermes {
           note: "Le coordinateur travaille encore : redemande avec project_status ou read_thread dans un moment.",
         };
       }
-      await pause(Math.min(1000, Math.max(0, deadline - Date.now())));
+      await pause(Math.min(this.pollMs, Math.max(0, deadline - Date.now())));
     }
   }
 }

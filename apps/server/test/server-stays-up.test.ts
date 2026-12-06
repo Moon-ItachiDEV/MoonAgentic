@@ -212,22 +212,22 @@ createInterface({ input: process.stdin, crlfDelay: Infinity }).on("line", async 
     if (turn === "ligne-34mo") {
       // One line over the 32 MiB the ACP connection accepts.
       await say("x".repeat(34 * 1024 * 1024));
-      await sleep(300);
+      await sleep(80);
     } else if (turn === "lent") {
       for (let word = 1; word <= 30; word++) {
         await say("mot" + word + " ");
-        await sleep(150);
+        await sleep(90);
       }
     } else if (turn === "alpha-beta-gamma") {
       // Text, a tool between two of its pieces, then text again.
       await say("ALPHA ");
-      await sleep(250);
+      await sleep(140);
       await say("BETA ");
-      await sleep(250);
+      await sleep(140);
       await update({ sessionUpdate: "tool_call", toolCallId: "t1", title: "Lecture", kind: "read", status: "in_progress" });
-      await sleep(250);
+      await sleep(140);
       await say("GAMMA");
-      await sleep(250);
+      await sleep(140);
     } else if (turn === "permission") {
       await say("Je demande. ");
       const answer = await ask("session/request_permission", {
@@ -238,20 +238,20 @@ createInterface({ input: process.stdin, crlfDelay: Infinity }).on("line", async 
       await say("Réponse : " + (answer?.outcome?.optionId ?? "aucune") + ".");
     } else if (turn === "outil-puis-suite") {
       await update({ sessionUpdate: "tool_call", toolCallId: "t3", title: "Vérif", kind: "read", status: "in_progress" });
-      await sleep(100);
+      await sleep(60);
       await say("Debut ");
-      await sleep(100);
+      await sleep(60);
       await update({ sessionUpdate: "tool_call_update", toolCallId: "t3", status: "completed" });
-      await sleep(100);
+      await sleep(60);
       await say("suite");
-      await sleep(100);
+      await sleep(60);
     } else if (turn === "echo-contexte") {
       await say(text.includes("MEMOIRE_SECRETE") && text.includes("Bonjour.") ? "VU_MEMOIRE_ET_HISTORIQUE" : "OUBLIE");
     } else if (turn === "repos-34mo") {
       await say("Bonjour.");
       await out({ id, result: { stopReason: "end_turn" } });
       // At rest, the turn over: one line over the 32 MiB the connection accepts.
-      await sleep(200);
+      await sleep(60);
       await say("x".repeat(34 * 1024 * 1024));
       return;
     } else {
@@ -1346,33 +1346,7 @@ describe("a write refused in the middle of a turn", () => {
 });
 
 describe("an agent at rest whose connection closed", () => {
-  it("is replaced by a new one for the next message", async () => {
-    const { dir, hub, store, projectId } = setup();
-    const agentId = hub.addCustomAgent({
-      name: "Bavard au repos",
-      command: process.execPath,
-      args: [strayAgent(dir), ""],
-    });
-    const threadId = hub.createThread({
-      projectId,
-      agentId,
-      permissionMode: "full",
-      text: "TOUR:repos-34mo",
-    });
-    await hub.whenIdle(threadId);
-    // Its line too long is read: the connection closes, its process lives a little longer.
-    await sleep(1_500);
-
-    hub.send(threadId, "TOUR:bonjour");
-    await hub.whenIdle(threadId);
-
-    const after = store.getThread(threadId);
-    expect(after?.error).toBeUndefined();
-    expect(after?.status).toBe("idle");
-    expect(agentText(store.listItems(threadId))).toBe("Bonjour.Bonjour.");
-  }, 30_000);
-
-  it("gives the replacement agent the project memory and conversation history", async () => {
+  it("is replaced by a new one with project memory and conversation history on the next message", async () => {
     const { dir, hub, store, projectId } = setup();
     store.setProjectMemory(projectId, "MEMOIRE_SECRETE");
     const agentId = hub.addCustomAgent({
@@ -1387,7 +1361,8 @@ describe("an agent at rest whose connection closed", () => {
       text: "TOUR:repos-34mo",
     });
     await hub.whenIdle(threadId);
-    await sleep(1_500);
+    // Its line too long is read: the connection closes and the idle session is evicted.
+    await expect.poll(() => hub.liveAgents, { timeout: 10_000, interval: 20 }).toBe(0);
 
     hub.send(threadId, "TOUR:echo-contexte");
     await hub.whenIdle(threadId);

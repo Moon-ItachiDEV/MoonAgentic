@@ -171,6 +171,8 @@ export interface ServerProcessOptions {
   platform?: NodeJS.Platform;
   /** How long its output may stay open after its exit; OUTPUT_LIMIT_MS when left out. */
   outputLimitMs?: number;
+  /** Optional backoff function used when restarting after a crash; defaults to `restartDelay`. */
+  restartDelay?: (failures: number) => number;
 }
 
 /**
@@ -373,7 +375,7 @@ export class ServerProcess {
         });
       }
       this.failures = Date.now() - startedAt > STEADY_MS ? 1 : this.failures + 1;
-      const delay = restartDelay(this.failures);
+      const delay = (this.options.restartDelay ?? restartDelay)(this.failures);
       const retry = `il repart dans ${Math.round(delay / 1000)} s.`;
       const failed = said ?? this.failed;
       this.log?.write(
