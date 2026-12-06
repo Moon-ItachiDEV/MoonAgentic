@@ -28,7 +28,10 @@ export default defineConfig({
         codeSplitting: {
           groups: [
             { name: "react", test: /[\\/]node_modules[\\/](react|react-dom|scheduler)[\\/]/ },
-            { name: "vendor", test: /[\\/]node_modules[\\/]/ },
+            {
+              name: "vendor",
+              test: (id: string) => /[\\/]node_modules[\\/]/.test(id) && !/[\\/]uqr[\\/]/.test(id),
+            },
             // Keep shared startup utilities together so initial page loads do not issue
             // a dozen tiny HTTP/1.1 modulepreload requests while keeping lazy screens separate.
             {

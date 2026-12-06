@@ -24,6 +24,7 @@ import { PrefPage, PrefRow, PrefSection } from "../v2/Pref.tsx";
 import { lockApp } from "./AppLock.tsx";
 import { type Confirmation, ConfirmDialog } from "./ConfirmDialog.tsx";
 import { Toggle } from "./Settings.tsx";
+import "../v2/privacy.css";
 
 const reason = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const userAgent = () => (typeof navigator !== "undefined" ? navigator.userAgent : "");

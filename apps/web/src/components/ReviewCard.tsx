@@ -14,8 +14,12 @@ import { modelNameOf } from "../model-label.ts";
 import { useTick } from "../use-tick.ts";
 import { Glyph, I } from "../v2/I.tsx";
 import { Masc } from "../v2/Masc.tsx";
-import type { FrostMoonPhase, FrostMoonState } from "./FrostMoon.tsx";
+import type { FrostMoonState } from "./FrostMoon.tsx";
+import { SHAPES } from "../review-shapes.ts";
 import { clock } from "../duration.ts";
+import "../v2/verif.css";
+
+export { SHAPES };
 
 const SEVERITY: Record<ReviewSeverity, string> = {
   critical: "Critique",
@@ -137,9 +141,6 @@ export function fixMessage(review: PrReview, name: (i: number) => string): strin
   }
   return lines.join("\n");
 }
-
-/** What a reviewer's mascot shows: the three are told apart by their shape. */
-export const SHAPES: FrostMoonPhase[] = ["star", "crescent", "planet"];
 
 /** The line's look and its mascot's eyes, from a reviewer's or the judge's real state. */
 const rowLook = (tone: string, found: boolean): { state: string; face: FrostMoonState } =>

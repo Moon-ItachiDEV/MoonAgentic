@@ -18,6 +18,11 @@
   --pw-fill: #2a2a2a;
 }
 
+.it .ic .key {
+  font: 600 14px/1 var(--mono);
+  color: inherit;
+}
+
 /* En-tête large : le projet ou la discussion à gauche, ses boutons à droite */
 .phl {
   display: flex;

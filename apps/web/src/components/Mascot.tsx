@@ -1,11 +1,15 @@
 import type { Mascot as MascotChoice } from "@moonagentic/protocol";
-import type { DetailedHTMLProps, HTMLAttributes } from "react";
+import { type DetailedHTMLProps, type HTMLAttributes, useEffect } from "react";
 import type { MascotExpression } from "../mascot.ts";
-import { defineMoonMascot } from "../moon-mascot.ts";
 import { pageSight } from "../visibility.ts";
 
-// The app's own sight of the page: the desktop window hidden in the tray counts as unseen.
-defineMoonMascot(pageSight);
+let mascotRequested = false;
+function ensureMoonMascot(): void {
+  if (mascotRequested || typeof customElements === "undefined") return;
+  mascotRequested = true;
+  // The app's own sight of the page: the desktop window hidden in the tray counts as unseen.
+  void import("../moon-mascot.ts").then(({ defineMoonMascot }) => defineMoonMascot(pageSight));
+}
 
 declare module "react" {
   // eslint-disable-next-line @typescript-eslint/no-namespace
@@ -46,6 +50,9 @@ export function Mascot({
   /** For a state that is over, such as a stopped turn: drawn once, not animated. */
   still?: boolean;
 }) {
+  useEffect(() => {
+    ensureMoonMascot();
+  }, []);
   return (
     <span
       className="mascot"

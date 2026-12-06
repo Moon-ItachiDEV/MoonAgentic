@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import "./preferences.css";
 
 /*
  * The settings pages in the « Préférences » style: a title with a grey sentence under it, then
