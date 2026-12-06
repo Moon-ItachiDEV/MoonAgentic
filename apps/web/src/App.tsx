@@ -34,7 +34,6 @@ import { ErrorBoundary } from "./components/ErrorBoundary.tsx";
 import type { QuickAction } from "./quick-actions.ts";
 import { ProjectRequests, projectRequests } from "./components/ProjectRequests.tsx";
 import { PairGate } from "./components/PairGate.tsx";
-import { CoordinatorStart, ProjectOverview } from "./components/ProjectPage.tsx";
 import { ProjectIcon } from "./components/ProjectIcon.tsx";
 import type { ProjectSection } from "./components/ProjectSettings.tsx";
 import { ProjectsPage } from "./components/ProjectsPage.tsx";
@@ -45,7 +44,6 @@ import { Sidebar as PlainSidebar } from "./components/Sidebar.tsx";
 import { TabBar, type TabPop, TabPopover } from "./components/TabBar.tsx";
 import { PlanChip, PlanPill } from "./components/ThreadPlan.tsx";
 import { ThreadView } from "./components/ThreadView.tsx";
-import { DecisionCard } from "./components/DecisionCard.tsx";
 import { connection, newId } from "./connection.ts";
 import { downloadMarkdown, exportFileName, threadMarkdown } from "./export.ts";
 import { isDiscussionsProject, isLooseHome, looseDefault } from "./default-models.ts";
@@ -65,7 +63,6 @@ import { I, Sprite } from "./v2/I.tsx";
 import type { IconName } from "./v2/sprite.ts";
 import { Ring } from "./v2/Ring.tsx";
 import { Sheet } from "./v2/Sheet.tsx";
-import { QuotaList } from "./components/Subscriptions.tsx";
 import { carry, setDockTeller } from "./v2/keyboard.ts";
 import { useScrFlags } from "./v2/scr.ts";
 import { screenClasses, useScreen } from "./v2/use-screen.ts";
@@ -94,6 +91,18 @@ const Artifacts = lazy(() =>
 );
 const SettingsLayer = lazy(() =>
   import("./components/Settings.tsx").then((m) => ({ default: m.SettingsLayer })),
+);
+const DecisionCard = lazy(() =>
+  import("./components/DecisionCard.tsx").then((m) => ({ default: m.DecisionCard })),
+);
+const CoordinatorStart = lazy(() =>
+  import("./components/ProjectPage.tsx").then((m) => ({ default: m.CoordinatorStart })),
+);
+const ProjectOverview = lazy(() =>
+  import("./components/ProjectPage.tsx").then((m) => ({ default: m.ProjectOverview })),
+);
+const QuotaList = lazy(() =>
+  import("./components/Subscriptions.tsx").then((m) => ({ default: m.QuotaList })),
 );
 // The bots' pages: fetched once the menu that leads to them is in sight, so the tap finds them.
 const loadBots = () => import("./bots/BotsView.tsx");
@@ -139,14 +148,17 @@ function ThreadDecisionCard(props: {
       }),
     [props.thread, asked, props.requests, props.questions, props.own],
   );
+  if (list.length === 0) return null;
   return (
-    <DecisionCard
-      waits={list}
-      threadId={props.thread.id}
-      threads={props.threads}
-      agents={props.agents}
-      onOpenThread={props.onOpenThread}
-    />
+    <Suspense fallback={null}>
+      <DecisionCard
+        waits={list}
+        threadId={props.thread.id}
+        threads={props.threads}
+        agents={props.agents}
+        onOpenThread={props.onOpenThread}
+      />
+    </Suspense>
   );
 }
 
@@ -775,20 +787,22 @@ export function App() {
   );
 
   const renderOverview = (project: Project, pane?: { onClose: () => void }) => (
-    <ProjectOverview
-      key={project.id}
-      {...(pane ? { pane } : {})}
-      project={project}
-      threads={state.threads}
-      agents={state.agents}
-      coordinator={coordinator}
-      online={state.status === "open"}
-      archiving={archiving}
-      settings={state.coordinator}
-      onOpenSettings={() => go({ name: "settings", section: "preferences" })}
-      onOpenArtifacts={() => go({ name: "artifacts" })}
-      {...projectThreadActions}
-    />
+    <Suspense fallback={null}>
+      <ProjectOverview
+        key={project.id}
+        {...(pane ? { pane } : {})}
+        project={project}
+        threads={state.threads}
+        agents={state.agents}
+        coordinator={coordinator}
+        online={state.status === "open"}
+        archiving={archiving}
+        settings={state.coordinator}
+        onOpenSettings={() => go({ name: "settings", section: "preferences" })}
+        onOpenArtifacts={() => go({ name: "artifacts" })}
+        {...projectThreadActions}
+      />
+    </Suspense>
   );
 
   const renderRenameConfirm = (className: string, size: number) =>
@@ -1488,23 +1502,25 @@ export function App() {
               onOpenThread={openThread}
             />
           ) : (
-            <CoordinatorStart
-              key={routeProject.id}
-              project={routeProject}
-              agents={state.agents}
-              favorites={state.favorites}
-              ready={state.ready}
-              onOpenConnections={openAgents}
-              onStart={async (pick) => {
-                await connection.request({
-                  type: "coordinator.open",
-                  requestId: newId(),
-                  projectId: routeProject.id,
-                  agentId: pick.agentId,
-                  ...(pick.model ? { model: pick.model } : {}),
-                });
-              }}
-            />
+            <Suspense fallback={null}>
+              <CoordinatorStart
+                key={routeProject.id}
+                project={routeProject}
+                agents={state.agents}
+                favorites={state.favorites}
+                ready={state.ready}
+                onOpenConnections={openAgents}
+                onStart={async (pick) => {
+                  await connection.request({
+                    type: "coordinator.open",
+                    requestId: newId(),
+                    projectId: routeProject.id,
+                    agentId: pick.agentId,
+                    ...(pick.model ? { model: pick.model } : {}),
+                  });
+                }}
+              />
+            </Suspense>
           )
         ) : route.name === "projects" ? (
           <ProjectsPage
@@ -1889,7 +1905,11 @@ export function App() {
       )}
       <Sheet open={usageOpen} onClose={() => setUsageOpen(false)} title="Utilisation" tall>
         <div className="sbody">
-          {usageOpen && <QuotaList agents={state.agents} first={homeAgentId} />}
+          {usageOpen && (
+            <Suspense fallback={null}>
+              <QuotaList agents={state.agents} first={homeAgentId} />
+            </Suspense>
+          )}
         </div>
       </Sheet>
       <AppLock threads={state.threads} hasPin={state.lockPin} ready={state.ready} />

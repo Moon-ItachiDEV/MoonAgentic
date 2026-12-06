@@ -26,6 +26,7 @@ import { useShellState } from "../use-store.ts";
 import { I } from "../v2/I.tsx";
 import { PrefPage } from "../v2/Pref.tsx";
 import { SubscriptionCards } from "./Subscriptions.tsx";
+import "../v2/usage.css";
 
 /** The tints groups take when they have none of their own, in order. */
 const TINTS = ["moon", "violet", "mint", "sun", "coral", "sky", "rose", "slate"] as const;

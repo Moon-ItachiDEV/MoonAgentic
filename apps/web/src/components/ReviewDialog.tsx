@@ -15,7 +15,7 @@ import { I } from "../v2/I.tsx";
 import { Masc } from "../v2/Masc.tsx";
 import { ModelPill } from "../v2/ModelPill.tsx";
 import { Sheet } from "../v2/Sheet.tsx";
-import { SHAPES } from "./ReviewCard.tsx";
+import { SHAPES } from "../review-shapes.ts";
 
 /** What was typed after « /revue », as the number the server reads: 113, #113 or its address. */
 export const prRef = (typed: string) => typed.trim().split(/\s+/)[0] ?? "";

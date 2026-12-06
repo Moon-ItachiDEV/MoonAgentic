@@ -56,7 +56,7 @@ writeFileSync(
       name: "@moonagentic/protocol",
       private: true,
       type: "module",
-      exports: { ".": "./src/index.js" },
+      exports: { ".": "./src/index.js", "./schemas": "./src/schemas.js" },
     },
     null,
     2,
