@@ -125,9 +125,13 @@ afterAll(async () => {
 const capsule = (page: Page) => byBtn(page, /^Mise à jour : /);
 const shot = (page: Page, name: string) => ui.shot(page, `app-update-${name}`);
 const settled = (page: Page) =>
-  page
-    .locator(".sheet.upw")
-    .evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
+  page.locator(".sheet.upw").evaluate(async (el) => {
+    for (let i = 0; i < 8; i++) {
+      const running = el.getAnimations().filter((a) => a.playState === "running");
+      if (!running.length) break;
+      await Promise.allSettled(running.map((a) => a.finished));
+    }
+  });
 
 async function withDesk(
   fn: (page: Page, errors: Error[]) => Promise<void>,
