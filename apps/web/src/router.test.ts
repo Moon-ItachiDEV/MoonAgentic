@@ -41,6 +41,9 @@ describe("the bots' addresses", () => {
       [{ name: "bot", botId: "nova", page: "profile" }, "/b/nova/profil"],
       [{ name: "bot", botId: "nova", page: "routines" }, "/b/nova/routines"],
       [{ name: "bot", botId: "nova", page: "routine", routineId: "a b" }, "/b/nova/routines/a%20b"],
+      // The Planner: its home page, and the agenda the phone shows as a page of its own.
+      [{ name: "planner" }, "/planner"],
+      [{ name: "planner", view: "agenda" }, "/planner/agenda"],
     ];
     for (const [route, path] of cases) {
       expect([r.pathOf(route), r.routeOfPath(path)]).toEqual([path, route]);

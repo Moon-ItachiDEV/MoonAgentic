@@ -1,0 +1,187 @@
+// The Planner in the built app against a real server: a task is written down, leaves through
+// the project's coordinator, which opens its thread, and comes back on its card.
+import { mkdirSync } from "node:fs";
+import path from "node:path";
+import type { Locator } from "playwright";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { type E2eEnv, initE2eGitRepo, startE2e } from "./harness.ts";
+import * as ui from "./ui.ts";
+
+const { addProject, byBtn, byDlg, byItem, byNav, byRadio, DESK, gone, IPHONE, poll, shot } = ui;
+const IPAD = { viewport: { width: 1024, height: 768 }, hasTouch: true };
+let env: E2eEnv;
+let projectUrl = "";
+
+beforeAll(async () => {
+  let repo = "";
+  env = await startE2e({
+    prefix: "moonagentic-planner-e2e-",
+    prepare: ({ dir }) => {
+      repo = path.join(dir, "atelier");
+      mkdirSync(repo, { recursive: true });
+      initE2eGitRepo(repo);
+    },
+  });
+  await ui.withPage(env, DESK, async (page) => {
+    await addProject(page, repo, false);
+    // Its coordinator, on the demo agent: a planned task leaves through it.
+    await byBtn(page, /^Modèle du coordinateur : /).click();
+    const models = byDlg(page, "Modèle", true);
+    const demo = byRadio(models.getByRole("group", { name: "Agent de démo", exact: true })).first();
+    // The demo agent is listed once « Tous » is picked; no poll outside a test.
+    for (let i = 0; i < 100 && !(await demo.count()); i++) {
+      const all = byBtn(models, "Tous", true);
+      if (await all.count()) await all.click();
+      await page.waitForTimeout(100);
+    }
+    await demo.click();
+    await byBtn(page, "Activer le coordinateur").click();
+    await byBtn(page, "Utiliser mes outils").waitFor();
+    projectUrl = page.url();
+  });
+});
+afterAll(() => env?.stop());
+
+const note = (scope: Locator | import("playwright").Page) =>
+  scope.getByLabel("Ce qu'il faut faire");
+
+describe("Planner", () => {
+  it("keeps a task without a date, then sends it to the coordinator, which opens its thread", () =>
+    ui.withPage(env, { ...DESK, path: "/planner" }, async (page, errors) => {
+      // The menu names the page; the page itself never writes its own name.
+      await byNav(page, "Pages").getByRole("button", { name: "Planner" }).waitFor();
+      expect(await page.locator("#main").getByText("Planner", { exact: true }).count()).toBe(0);
+
+      await byBtn(page, "Planifier une tâche").click();
+      const sheet = byDlg(page, "Nouvelle tâche", true);
+      // Nothing to plan yet: the button waits for words.
+      expect(await byBtn(sheet, "Planifier", true).getAttribute("aria-disabled")).toBe("true");
+      await note(sheet).fill("/ouvre Ranger les branches");
+      await byBtn(sheet, /^Jour/).click();
+      await byItem(page, "Sans date").click();
+      await sheet.getByRole("radio", { name: "Haute" }).click();
+      await shot(page, "bureau-sans-date", 400);
+      await byBtn(sheet, "Ajouter", true).click();
+      await gone(sheet);
+
+      // « À faire »: no hour, a priority badge.
+      const todo = page.locator(".pnrow", { hasText: "Ranger les branches" });
+      await todo.getByText("Haute").waitFor();
+      await shot(page, "bureau-a-faire", 600);
+
+      // Its menu holds what can be done now, and nothing else.
+      await byBtn(todo, "Actions").click();
+      const menu = page.getByRole("menu", { name: "/ouvre Ranger les branches" });
+      expect(await menu.getByRole("menuitem").allInnerTexts()).toEqual([
+        "Lancer maintenant",
+        "Choisir une date",
+        "Priorité haute",
+        "Priorité moyenne",
+        "Priorité basse",
+        "Supprimer",
+      ]);
+      await shot(page, "bureau-menu", 300);
+      await byItem(menu, "Lancer maintenant").click();
+
+      // It leaves through the coordinator, which opens its thread; the card follows it.
+      const card = page.locator(".pnc", { hasText: "Ranger les branches" });
+      await card.waitFor();
+      await poll(() => card.getAttribute("class"), { timeout: 20_000 }).toContain("st-done");
+      await shot(page, "bureau-terminee", 600);
+      await card.click();
+      await page.waitForURL(/\/t\/|\/f\//);
+      await page.getByText("Ranger les branches").first().waitFor();
+      expect(errors.map(String)).toEqual([]);
+
+      // In the coordinator's conversation the message is signed by the Planner.
+      await page.goto(projectUrl);
+      await page.getByText("Planner · tâche planifiée").waitFor();
+      await shot(page, "bureau-coordinateur", 300);
+    }));
+
+  it("plans a task at its hour, pauses it, takes it up again and deletes it", () =>
+    ui.withPage(env, { ...IPAD, path: "/planner" }, async (page, errors) => {
+      await byBtn(page, "Planifier une tâche").click();
+      const sheet = byDlg(page, "Nouvelle tâche", true);
+      await note(sheet).fill("Lance les tests et corrige ce qui échoue");
+      await byBtn(sheet, /^Heure/).click();
+      await sheet.getByRole("listbox", { name: "Heure" }).waitFor();
+      // A click on a notch turns the wheel to it, and the row says the hour.
+      await sheet
+        .getByRole("listbox", { name: "Heure" })
+        .getByRole("option", { name: "07" })
+        .click();
+      await sheet
+        .getByRole("listbox", { name: "Minutes" })
+        .getByRole("option", { name: "30" })
+        .click();
+      await byBtn(sheet, /^Heure\s*07:30/).waitFor();
+      await shot(page, "ipad-planifier", 500);
+      // A small window: it never takes the whole height.
+      const box = await sheet.boundingBox();
+      expect(box && box.height < 560).toBe(true);
+      await byBtn(sheet, /^Répéter/).click();
+      await byItem(page, "Tous les jours").click();
+      await byBtn(sheet, "Planifier", true).click();
+      await gone(sheet);
+
+      const card = page.locator(".pnc", { hasText: "Lance les tests" }).first();
+      await card.getByText("Chaque jour").waitFor();
+      await card.getByText("07:30").waitFor();
+      await shot(page, "ipad-agenda", 700);
+      await byBtn(card, "Actions").click();
+      const menu = page.getByRole("menu", { name: "Lance les tests et corrige ce qui échoue" });
+      expect(await menu.getByRole("menuitem").allInnerTexts()).toEqual([
+        "Lancer maintenant",
+        "Mettre en pause",
+        "Supprimer la série",
+      ]);
+      await byItem(menu, "Mettre en pause").click();
+      await card.getByText("En pause").waitFor();
+      await byBtn(card, "Reprendre", true).click();
+      await card.getByText("Chaque jour").waitFor();
+      await byBtn(card, "Actions").click();
+      await byItem(page, "Supprimer la série").click();
+      await gone(page.locator(".pnc", { hasText: "Lance les tests" }));
+      expect(errors.map(String)).toEqual([]);
+    }));
+
+  it("has its tab in the phone's bottom bar, where the artifacts were", () =>
+    ui.withPage(env, IPHONE, async (page, errors) => {
+      const tabs = byNav(page, "Sections");
+      expect(await tabs.getByRole("button").allInnerTexts()).toEqual([
+        "Nouveau",
+        "Projets",
+        "Bots",
+        "Planner",
+      ]);
+      await tabs.getByRole("button", { name: "Planner" }).click();
+      await shot(page, "telephone-onglet", 400);
+      await byItem(page, "Tout le Planner").click();
+      await page.waitForURL(/\/planner$/);
+      await shot(page, "telephone-apercu", 900);
+
+      // « Nouvelle tâche » is a page pushed from the right: its action sits at the top.
+      await byBtn(page, "Planifier une tâche").click();
+      const sheet = byDlg(page, "Nouvelle tâche", true);
+      await byBtn(sheet, "Planifier", true).waitFor();
+      await shot(page, "telephone-nouvelle-tache", 900);
+      const [title, action] = await Promise.all([
+        sheet.getByText("Nouvelle tâche", { exact: true }).boundingBox(),
+        byBtn(sheet, "Planifier", true).boundingBox(),
+      ]);
+      expect(title && action && title.x + title.width <= action.x).toBe(true);
+      expect(await ui.scrollWidth(page)).toBeLessThanOrEqual(390);
+      await byBtn(sheet, "Retour").click();
+      await gone(sheet);
+
+      // The day's card leads to the agenda, and « back » to the home page.
+      await page.locator(".pnhero").click();
+      await page.waitForURL(/\/planner\/agenda$/);
+      await page.locator("#top").getByText("Agenda", { exact: true }).waitFor();
+      await shot(page, "telephone-agenda", 700);
+      await byBtn(page, "Retour").click();
+      await page.waitForURL(/\/planner$/);
+      expect(errors.map(String)).toEqual([]);
+    }));
+});

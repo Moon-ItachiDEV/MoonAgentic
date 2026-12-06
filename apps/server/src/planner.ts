@@ -54,7 +54,12 @@ export interface PlannerHost {
 const clip = (text: string, max: number): string => {
   const line = text.replace(/\s+/g, " ").trim();
   const chars = [...line];
-  return chars.length > max ? `${chars.slice(0, max - 1).join("").trimEnd()}…` : line;
+  return chars.length > max
+    ? `${chars
+        .slice(0, max - 1)
+        .join("")
+        .trimEnd()}…`
+    : line;
 };
 
 const clock = (at: number): string => {
@@ -271,8 +276,7 @@ export class Planner {
     // Its own tasks, and those that wait for this coordinator to be free.
     const mine = this.list().filter(
       (t) =>
-        plannerActive(t) &&
-        (t.threadId ? t.threadId === threadId : t.coordinatorId === threadId),
+        plannerActive(t) && (t.threadId ? t.threadId === threadId : t.coordinatorId === threadId),
     );
     if (!mine.length) return;
     this.act(() => {

@@ -132,7 +132,12 @@ export function plannerTitle(text: string, max = 80): string {
       .map((l) => l.trim())
       .find(Boolean) ?? "";
   const chars = [...line];
-  return chars.length > max ? `${chars.slice(0, max - 1).join("").trimEnd()}…` : line;
+  return chars.length > max
+    ? `${chars
+        .slice(0, max - 1)
+        .join("")
+        .trimEnd()}…`
+    : line;
 }
 
 /**

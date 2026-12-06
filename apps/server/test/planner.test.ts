@@ -98,7 +98,25 @@ function world() {
     planner.tick();
   };
   const one = (id: string) => planner.get(id)!;
-  return { planner, host, state, rows, threads, items, running, asks, sent, told, opens, answers, ends, set, at, one, thread };
+  return {
+    planner,
+    host,
+    state,
+    rows,
+    threads,
+    items,
+    running,
+    asks,
+    sent,
+    told,
+    opens,
+    answers,
+    ends,
+    set,
+    at,
+    one,
+    thread,
+  };
 }
 
 const plan = (w: ReturnType<typeof world>, more: Partial<Parameters<Planner["add"]>[0]> = {}) =>
@@ -368,7 +386,10 @@ describe("Planner : ce que fait le fil", () => {
     w.ends("fil", { pr: { url: "u", number: 7, state: "open", checks: "pending" } });
     expect(w.one(id).state).toBe("work");
     w.set("fil", { pr: { url: "u", number: 7, state: "open", checks: "failed" } });
-    expect(w.one(id)).toMatchObject({ state: "fail", why: "Les vérifications de la PR #7 ont échoué" });
+    expect(w.one(id)).toMatchObject({
+      state: "fail",
+      why: "Les vérifications de la PR #7 ont échoué",
+    });
     w.set("fil", { pr: { url: "u", number: 7, state: "open", checks: "passed" } });
     expect(w.one(id)).toMatchObject({ state: "wait", ask: "merge" });
     expect(w.one(id).why).toBeUndefined();
@@ -452,7 +473,11 @@ describe("Planner dans le serveur", () => {
   });
 
   it("garde les tâches d'un redémarrage à l'autre et les cache d'un projet verrouillé", async () => {
-    const env = await createCoordinatedEnv({ cleanup, disk: true, hubOptions: { plannerTickMs: 3_600_000 } });
+    const env = await createCoordinatedEnv({
+      cleanup,
+      disk: true,
+      hubOptions: { plannerTickMs: 3_600_000 },
+    });
     const task = env.hub.planner.add({
       text: "Plus tard",
       projectId: env.projectId,
@@ -462,7 +487,11 @@ describe("Planner dans le serveur", () => {
     });
     expect(env.store.listPlannerTasks()).toEqual([task]);
     await env.hub.handle(env.client, { type: "lock.setPin", requestId: "l1", pin: "123456" });
-    await env.hub.handle(env.client, { type: "lock.project", requestId: "l2", projectId: env.projectId });
+    await env.hub.handle(env.client, {
+      type: "lock.project",
+      requestId: "l2",
+      projectId: env.projectId,
+    });
     const seen: { type: string }[] = [];
     env.hub.connect({ send: (m) => void seen.push(m) });
     const snapshot = seen.find((m) => m.type === "snapshot") as unknown as {
