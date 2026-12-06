@@ -1,9 +1,13 @@
 import { statSync } from "node:fs";
-import type { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync, StatementSync } from "node:sqlite";
 import { Worker } from "node:worker_threads";
 
-/** How often the size of the write-ahead log is looked at. */
+/** How often the size of the write-ahead log is looked at while writes happen. */
 const LOOK_EVERY_MS = 1000;
+/** Slowest idle polling cadence once writes stop (snaps back to 1s on any change). */
+const IDLE_LOOK_MS = 15_000;
+/** Retire the checkpoint worker thread after this much idle time so its V8 isolate is freed. */
+const WORKER_IDLE_MS = 60_000;
 /** From this size, the log is copied into the database: SQLite's own threshold. */
 const CHECKPOINT_BYTES = 4 * 1024 * 1024;
 /**
@@ -78,8 +82,11 @@ parentPort.on("message", (message) => {
  */
 export class Checkpoints {
   private readonly wal: string;
-  private readonly timer: NodeJS.Timeout;
-  private readonly closed = new SharedArrayBuffer(4);
+  private timer: NodeJS.Timeout | undefined;
+  private workerIdleTimer: NodeJS.Timeout | undefined;
+  private delayMs = LOOK_EVERY_MS;
+  private closed = new SharedArrayBuffer(4);
+  private stopped = false;
   private worker?: Worker;
   /** A copy under way, or a thread that could not start: the server's thread does it then. */
   private busy = false;
@@ -91,6 +98,8 @@ export class Checkpoints {
 
   private readonly file: string;
   private readonly db: DatabaseSync;
+  private readonly freelistStmt: StatementSync;
+  private readonly changesStmt: StatementSync;
 
   constructor(file: string, db: DatabaseSync) {
     this.file = file;
@@ -98,8 +107,35 @@ export class Checkpoints {
     this.wal = `${file}-wal`;
     // A log grown big by one long write is cut back to this once copied.
     db.exec(`PRAGMA wal_autocheckpoint = 0; PRAGMA journal_size_limit = ${CHECKPOINT_BYTES * 2}`);
-    this.timer = setInterval(() => this.look(), LOOK_EVERY_MS);
+    this.freelistStmt = db.prepare("PRAGMA freelist_count");
+    this.changesStmt = db.prepare("SELECT total_changes() AS n");
+    this.schedule();
+  }
+
+  private schedule(): void {
+    if (this.stopped) return;
+    this.timer = setTimeout(() => {
+      this.timer = undefined;
+      if (this.stopped) return;
+      this.look();
+      this.schedule();
+    }, this.delayMs);
     this.timer.unref();
+  }
+
+  private armWorkerIdle(): void {
+    if (this.workerIdleTimer) clearTimeout(this.workerIdleTimer);
+    if (!this.worker || this.stopped) return;
+    this.workerIdleTimer = setTimeout(() => {
+      this.workerIdleTimer = undefined;
+      if (this.busy || !this.worker) return;
+      const idle = this.worker;
+      this.worker = undefined;
+      idle.removeAllListeners();
+      idle.on("error", () => undefined);
+      idle.postMessage("close");
+    }, WORKER_IDLE_MS);
+    this.workerIdleTimer.unref();
   }
 
   /**
@@ -119,17 +155,20 @@ export class Checkpoints {
       const stat = statSync(this.wal);
       // Every write is the server's, on this connection: the count of rows it changed says if
       // it wrote, where a file's time can lag behind its writes.
-      const writes = Number(
-        (this.db.prepare("SELECT total_changes() AS n").get() as { n: number }).n,
-      );
+      const writes = Number((this.changesStmt.get() as { n: number }).n);
       quiet = writes === this.seen && !shrunk;
       this.seen = writes;
       size = stat.size;
       changed = stat.mtimeMs;
     } catch {
+      this.delayMs = Math.min(IDLE_LOOK_MS, this.delayMs * 2);
       return;
     }
-    if (size < CHECKPOINT_BYTES) return;
+    if (size < CHECKPOINT_BYTES) {
+      this.delayMs = quiet ? Math.min(IDLE_LOOK_MS, this.delayMs * 2) : LOOK_EVERY_MS;
+      return;
+    }
+    this.delayMs = LOOK_EVERY_MS;
     const cut = quiet && size > CHECKPOINT_BYTES * 2;
     if (changed === this.copied && !cut) return;
     const mode = cut ? "truncate" : "checkpoint";
@@ -143,10 +182,15 @@ export class Checkpoints {
       } catch {}
       return;
     }
+    if (this.workerIdleTimer) {
+      clearTimeout(this.workerIdleTimer);
+      this.workerIdleTimer = undefined;
+    }
     this.busy = true;
     worker.once("message", (reply: { ok?: boolean; busy?: number }) => {
       this.busy = false;
       if (reply?.ok && !reply.busy) this.copied = changed;
+      this.armWorkerIdle();
     });
     worker.postMessage(mode);
   }
@@ -155,7 +199,7 @@ export class Checkpoints {
   private shrink(): boolean {
     if (this.db.isTransaction) return false;
     try {
-      const { freelist_count: free } = this.db.prepare("PRAGMA freelist_count").get() as {
+      const { freelist_count: free } = this.freelistStmt.get() as {
         freelist_count: number;
       };
       if (free < SHRINK_PAGES) return false;
@@ -170,6 +214,7 @@ export class Checkpoints {
   private thread(): Worker | undefined {
     if (this.worker || this.failed) return this.worker;
     try {
+      this.closed = new SharedArrayBuffer(4);
       const worker = new Worker(WORKER, {
         eval: true,
         workerData: {
@@ -195,7 +240,11 @@ export class Checkpoints {
 
   /** Stops copying; the thread's connection is closed before this returns. */
   close(): void {
-    clearInterval(this.timer);
+    this.stopped = true;
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = undefined;
+    if (this.workerIdleTimer) clearTimeout(this.workerIdleTimer);
+    this.workerIdleTimer = undefined;
     const worker = this.worker;
     if (!worker) return;
     this.worker = undefined;

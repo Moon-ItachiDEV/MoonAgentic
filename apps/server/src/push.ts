@@ -255,6 +255,7 @@ export class Push {
   private readonly onComputerNotice: ((notice: Notice, mutedAs: string) => void) | undefined;
   private readonly onNoticeSettled: ((tag: string) => void) | undefined;
   private keys: VapidKeys | undefined;
+  private cachedSettings: NotificationSettings | undefined;
   /** Each thread as last seen, to tell what changed. */
   private readonly seen = new Map<string, Thread>();
   /**
@@ -327,12 +328,14 @@ export class Push {
 
   /** Where each kind of notice goes, the quiet hours and the summary of the day, as kept. */
   settings(): NotificationSettings {
-    return readNotificationSettings(
+    this.cachedSettings ??= readNotificationSettings(
       this.storage.getSetting<unknown>(NOTIFICATIONS_SETTING, undefined),
     );
+    return this.cachedSettings;
   }
 
   setSettings(settings: NotificationSettings): void {
+    this.cachedSettings = settings;
     this.storage.setSetting(NOTIFICATIONS_SETTING, settings);
     // Nothing held any longer once the night is no longer quiet (do not trigger the daily
     // digest synchronously here, or enabling it between 08:00 and 08:59 fires before the user
@@ -377,6 +380,7 @@ export class Push {
    */
   tick(): void {
     const settings = this.settings();
+    if (!this.held.size && !settings.digest.on) return;
     const now = this.now();
     this.flushHeld(settings, now);
     if (!settings.digest.on || quietNow(settings, now)) return;
