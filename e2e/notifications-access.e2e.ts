@@ -1,0 +1,524 @@
+// Consolidated notifications, Web Push, PWA manifest, /lock, and remote access E2E checks.
+import { createECDH, randomBytes } from "node:crypto";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import type { BrowserContext, Locator, Page } from "playwright";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { composerOf, type E2eEnv, startE2e } from "./harness.ts";
+import { standIn } from "./stand-in.ts";
+import * as ui from "./ui.ts";
+
+const { addProject, byAlert, byBtn, byDlg, byHeading, byItem, bySwitch, gone, poll, ready } = ui;
+const { openNotificationSettings, PHONE, pickAgent, say, scrollWidth, setAccess, shot } = ui;
+const checked = (loc: Locator) => loc.getAttribute("aria-checked");
+
+const shownNotifications = (page: Page) =>
+  page.evaluate(async () => {
+    const registration = await navigator.serviceWorker.getRegistration();
+    return ((await registration?.getNotifications()) ?? []).map(({ title, body, tag }) => ({
+      title,
+      body,
+      tag,
+    }));
+  });
+
+const FOCUS_SCRIPT = "window.__inFront = true; document.hasFocus = () => window.__inFront;";
+const COUNT_SCRIPT = `(() => {
+  const notices = (window.__notices = { shown: 0, showing: 0 });
+  const show = ServiceWorkerRegistration.prototype.showNotification;
+  ServiceWorkerRegistration.prototype.showNotification = function (...args) {
+    notices.showing += 1;
+    return show.apply(this, args).then(
+      () => { notices.showing -= 1; notices.shown += 1; },
+      (error) => { notices.showing -= 1; throw error; },
+    );
+  };
+})();`;
+
+const shownCount = (page: Page) =>
+  page.evaluate(() => {
+    const { shown, showing } = (
+      window as unknown as { __notices: { shown: number; showing: number } }
+    ).__notices;
+    return showing ? -1 : shown;
+  });
+
+const fakePush = (endpoint: string, p256dh: string, auth: string) => `(() => {
+  let current = null;
+  const make = (key) => ({
+    endpoint: ${JSON.stringify(endpoint)},
+    options: { applicationServerKey: key.buffer },
+    toJSON: () => ({ endpoint: ${JSON.stringify(endpoint)}, keys: { p256dh: ${JSON.stringify(p256dh)}, auth: ${JSON.stringify(auth)} } }),
+    unsubscribe: async () => { current = null; localStorage.removeItem("e2e.push"); return true; },
+  });
+  PushManager.prototype.getSubscription = async () => {
+    const kept = localStorage.getItem("e2e.push");
+    if (kept && !current) current = make(new Uint8Array(JSON.parse(kept)));
+    return current;
+  };
+  PushManager.prototype.subscribe = async (options) => {
+    const key = new Uint8Array(options.applicationServerKey);
+    localStorage.setItem("e2e.push", JSON.stringify([...key]));
+    return (current = make(key));
+  };
+})();`;
+
+const withContext = (
+  env: E2eEnv,
+  fn: (context: BrowserContext, page: Page) => Promise<void>,
+  setup: (context: BrowserContext) => Promise<void>,
+) =>
+  ui.withPage(env, { raw: true }, async (page, errors, context) => {
+    await setup(context);
+    await page.goto(env.url);
+    await fn(context, page);
+    expect(errors).toEqual([]);
+  });
+
+describe("PWA, browser notifications, and Web Push", () => {
+  let env: E2eEnv;
+  let project: string;
+  beforeAll(async () => {
+    env = await startE2e({
+      prefix: "moonagentic-notif-e2e-",
+      fullChromium: true,
+      prepare: ({ dir }) => {
+        project = path.join(dir, "projet");
+        mkdirSync(path.join(project, "src"), { recursive: true });
+        writeFileSync(path.join(project, "src/app.ts"), "export const answer = 41;\n");
+      },
+    });
+  });
+  afterAll(() => env?.stop());
+
+  it("serves a valid PWA manifest, PNG icons, iOS meta tags, and 404 for unknown icons", async () => {
+    const manifest = await fetch(`${env.origin}/manifest.webmanifest`);
+    expect(manifest.status).toBe(200);
+    expect(manifest.headers.get("content-type")).toContain("application/manifest+json");
+    const app = (await manifest.json()) as {
+      display: string;
+      start_url: string;
+      icons: { src: string; sizes: string; type: string; purpose: string }[];
+    };
+    expect(app.display).toBe("standalone");
+    expect(app.start_url).toBe("/");
+    const png = app.icons.filter((i) => i.type === "image/png");
+    expect(png.map((i) => `${i.sizes} ${i.purpose}`).sort()).toEqual([
+      "192x192 any",
+      "512x512 any",
+      "512x512 maskable",
+    ]);
+    for (const icon of [
+      ...png.map((i) => i.src),
+      "/apple-touch-icon.png",
+      "/apple-touch-icon-precomposed.png",
+    ]) {
+      const res = await fetch(`${env.origin}${icon}`);
+      expect(res.status, icon).toBe(200);
+      expect(res.headers.get("content-type"), icon).toBe("image/png");
+      const magic = String.fromCharCode(...new Uint8Array(await res.arrayBuffer()).subarray(1, 4));
+      expect(magic, icon).toBe("PNG");
+    }
+    const ico = await fetch(`${env.origin}/favicon.ico`);
+    expect(ico.status).toBe(200);
+    expect(ico.headers.get("content-type")).toBe("image/x-icon");
+    for (const missing of [
+      "/apple-touch-icon-180x180.png",
+      "/apple-touch-icon-120x120-precomposed.png",
+    ])
+      expect((await fetch(`${env.origin}${missing}`)).status, missing).toBe(404);
+    await ui.withPage(env, { viewport: { width: 390, height: 800 } }, async (page) => {
+      expect(await page.getAttribute('link[rel="apple-touch-icon"]', "href")).toBe(
+        "/apple-touch-icon.png?v=3",
+      );
+      expect(await page.getAttribute('meta[name="apple-mobile-web-app-capable"]', "content")).toBe(
+        "yes",
+      );
+    });
+  });
+
+  it("asks for browser notifications in settings and notifies only when the app is in background", () =>
+    withContext(
+      env,
+      async (context, page) => {
+        await addProject(page, project);
+        await ready(page);
+        await pickAgent(page);
+        await openNotificationSettings(page);
+        const toggle = bySwitch(page, "Notifications");
+        await toggle.waitFor();
+        expect(await checked(toggle)).toBe("false");
+        await toggle.click();
+        await page.getByText("Bloquées par le navigateur pour ce site").waitFor();
+        expect(await checked(toggle)).toBe("false");
+        await context.grantPermissions(["notifications"]);
+        await toggle.click();
+        await poll(() => checked(toggle)).toBe("true");
+        await shot(page, "n1-reglage");
+        await byBtn(page, "Essayer").click();
+        await byBtn(page, "Envoyée").waitFor();
+        await poll(() => shownCount(page)).toBe(1);
+        expect((await shownNotifications(page)).map((n) => n.title)).toEqual(["MoonAgentic"]);
+        const waiting = async () =>
+          (await shownNotifications(page)).filter((n) => n.title === "Attend ta réponse");
+        const allow = byBtn(page, "Autoriser cette fois");
+        await byBtn(page, "Fermer les réglages").click();
+        await say(page, "Corrige la réponse");
+        await page.waitForURL(/\/t\//);
+        await openNotificationSettings(page);
+        await toggle.waitFor();
+        await page.goBack();
+        await allow.waitFor();
+        expect(await shownCount(page)).toBe(1);
+        expect(await waiting()).toEqual([]);
+        await allow.click();
+        await page.evaluate(
+          () => ((window as unknown as { __inFront: boolean }).__inFront = false),
+        );
+        const newAndSay = async (text: string) => {
+          await byBtn(page, "Nouvelle discussion").first().click();
+          await page.waitForURL((u) => !u.pathname.includes("/t/"));
+          await say(page, text);
+        };
+        await newAndSay("Corrige encore");
+        await poll(() => shownCount(page), { timeout: 20_000 }).toBe(2);
+        expect(await waiting()).toMatchObject([{ body: "Corrige encore" }]);
+        await allow.click();
+        await poll(waiting).toEqual([]);
+        const other = await context.newPage();
+        await other.goto(new URL("/", env.url).href);
+        await byBtn(other, "Nouvelle discussion").first().waitFor();
+        await newAndSay("Corrige une troisième fois");
+        await allow.waitFor();
+        await page.waitForTimeout(350);
+        expect(await shownCount(page)).toBe(2);
+        expect(await waiting()).toEqual([]);
+        await other.close();
+        await openNotificationSettings(page);
+        await toggle.click();
+        await poll(() => checked(toggle)).toBe("false");
+        await page.reload();
+        await toggle.waitFor();
+        expect(await checked(toggle)).toBe("false");
+      },
+      async (context) => {
+        await context.addInitScript(FOCUS_SCRIPT);
+        await context.addInitScript(COUNT_SCRIPT);
+      },
+    ));
+
+  it("enables Web Push for the browser and displays pushes via the service worker", () =>
+    withContext(
+      env,
+      async (context, page) => {
+        await openNotificationSettings(page);
+        const push = bySwitch(page, "Recevoir quand l'app est fermée");
+        const notif = bySwitch(page, "Notifications", true);
+        await notif.waitFor();
+        expect(await push.count()).toBe(0);
+        await notif.click();
+        await push.waitFor();
+        expect(await checked(push)).toBe("false");
+        await push.click();
+        await poll(() => checked(push)).toBe("true");
+        await shot(page, "push-reglage", 400);
+        await page.reload();
+        await poll(() => checked(push)).toBe("true");
+        const blank = await context.newPage();
+        const cdp = await context.newCDPSession(blank);
+        const registered = new Promise<string>((resolve) => {
+          cdp.on("ServiceWorker.workerRegistrationUpdated", ({ registrations }) => {
+            const mine = registrations.find(
+              (r) => r.scopeURL.startsWith(env.origin) && !r.isDeleted,
+            );
+            if (mine) resolve(mine.registrationId);
+          });
+        });
+        await cdp.send("ServiceWorker.enable");
+        const registrationId = await registered;
+        const hasSw = () => context.serviceWorkers().some((w) => w.url().startsWith(env.origin));
+        await poll(hasSw).toBe(true);
+        const worker = context.serviceWorkers().find((w) => w.url().startsWith(env.origin))!;
+        await worker.evaluate(() => {
+          const scope = self as unknown as { __shown: number };
+          const show = ServiceWorkerRegistration.prototype.showNotification;
+          scope.__shown = 0;
+          ServiceWorkerRegistration.prototype.showNotification = async function (...args) {
+            await show.apply(this, args);
+            scope.__shown++;
+          };
+        });
+        await page.close();
+        await cdp.send("ServiceWorker.deliverPushMessage", {
+          origin: env.origin,
+          registrationId,
+          data: JSON.stringify({
+            title: "Attend ta réponse",
+            body: "Corrige la réponse",
+            tag: "t1:waiting",
+            threadId: "t1",
+          }),
+        });
+        await poll(() =>
+          worker.evaluate(() => (self as unknown as { __shown: number }).__shown),
+        ).toBe(1);
+        const again = await context.newPage();
+        await again.goto(new URL("/reglages/notifications", env.url).href);
+        await poll(() => shownNotifications(again)).toEqual([
+          { title: "Attend ta réponse", body: "Corrige la réponse", tag: "t1:waiting" },
+        ]);
+        const off = bySwitch(again, "Recevoir quand l'app est fermée");
+        await poll(() => checked(off)).toBe("true");
+        await off.click();
+        await poll(() => checked(off)).toBe("false");
+        await again.reload();
+        await off.waitFor();
+        expect(await checked(off)).toBe("false");
+      },
+      async (context) => {
+        await context.grantPermissions(["notifications"]);
+        const ecdh = createECDH("prime256v1");
+        await context.addInitScript(
+          fakePush(
+            "https://fcm.googleapis.com/fcm/send/e2e",
+            ecdh.generateKeys().toString("base64url"),
+            randomBytes(16).toString("base64url"),
+          ),
+        );
+      },
+    ));
+});
+
+describe("/lock", () => {
+  const ANSWER = "C'est fait, la réponse vaut 42.";
+  let env: E2eEnv;
+  let repo: string;
+  beforeAll(async () => {
+    env = await startE2e({
+      prefix: "moonagentic-lock-e2e-",
+      prepare: ({ dir }) => {
+        repo = path.join(dir, "secret");
+        mkdirSync(repo);
+      },
+    });
+  });
+  afterAll(() => env?.stop());
+
+  it("hides a project from every window until its code is given, and locks the whole app", () =>
+    ui.withPage(env, undefined, (page, errors) =>
+      ui.withPage(env, undefined, async (other) => {
+        await addProject(page, repo);
+        await ready(page);
+        await pickAgent(page);
+        await setAccess(page, /Accès complet/);
+        await say(page, "Corrige la réponse");
+        await page.getByText(ANSWER).waitFor();
+        await page.waitForURL(/\/t\//);
+        await other.goto(page.url());
+        await other.getByText(ANSWER).waitFor();
+        const menu = page.getByRole("complementary", { name: "Menu" });
+        await byBtn(menu, /^secret/).click();
+        await page.waitForURL(/\/p\//);
+        await byBtn(page, "Projet secret").click();
+        await byItem(page, "Verrouiller par code").click();
+        await byDlg(page, "Choisis ton code").waitFor();
+        await page.keyboard.type("123456");
+        await byDlg(page, "Confirme ton code").waitFor();
+        await shot(page, "lock-code");
+        await page.keyboard.type("123456");
+        await page.getByText("secret verrouillé").waitFor();
+        const notice = page.locator(".toast.on");
+        await byBtn(notice, "Fermer").click({ timeout: 5_000 });
+        await gone(notice);
+        await menu.getByRole("img", { name: "Verrouillé" }).waitFor();
+        await gone(page.getByText(ANSWER));
+        await gone(page.getByText("Corrige la réponse"));
+        await other.getByText("Ce fil n'existe plus, ou son projet est verrouillé").waitFor();
+        await gone(other.getByText(ANSWER));
+        await page.getByText("secret est verrouillé").waitFor();
+        await shot(page, "lock-projet");
+        await byBtn(page, "Déverrouiller", true).click();
+        const pad = byDlg(page, "secret est verrouillé");
+        await pad.waitFor();
+        await page.keyboard.type("000000");
+        await pad.getByText("Code incorrect.").waitFor();
+        await gone(pad.getByText("Code incorrect."));
+        await page.keyboard.type("123456");
+        await pad.getByText("Déverrouillé", { exact: true }).waitFor();
+        const line = byBtn(menu, /^Corrige la réponse/).first();
+        await line.waitFor();
+        await other.getByText(ANSWER).waitFor();
+        await line.click();
+        await page.getByText(ANSWER).waitFor();
+        await say(page, "/lock");
+        await menu.getByRole("img", { name: "Verrouillé" }).waitFor();
+        await gone(other.getByText(ANSWER));
+        await notice.getByText("secret verrouillé").waitFor();
+        await gone(notice, 12_000);
+        await page.goto(new URL("/reglages/privacy", env.url).toString());
+        await byBtn(page, "Changer le code").waitFor();
+        expect(await checked(bySwitch(page, "Déverrouiller secret"))).toBe("true");
+        await shot(page, "lock-reglages");
+        const shut = byDlg(page, "App verrouillée");
+        const lockApp = async () => {
+          await page.keyboard.press("Control+Shift+L");
+          await shut.waitFor();
+        };
+        const unlockApp = async () => {
+          await page.keyboard.type("123456");
+          await gone(shut);
+        };
+        await lockApp();
+        await page.keyboard.type("000000");
+        await poll(() => shut.count()).toBe(1);
+        await page.waitForTimeout(1200);
+        await unlockApp();
+        await lockApp();
+        await page.reload();
+        await shut.waitFor();
+        await unlockApp();
+        await lockApp();
+        await page.route("**/api/ws-ticket", async (route) => {
+          await new Promise((resolve) => setTimeout(resolve, 400));
+          await route.continue();
+        });
+        await page.reload();
+        await shut.waitFor();
+        await unlockApp();
+        await page.unroute("**/api/ws-ticket");
+        expect(errors).toEqual([]);
+      }),
+    ));
+
+  it("shows the unlock pad on a phone", () =>
+    ui.withPage(env, PHONE, async (page) => {
+      await byBtn(ui.byNav(page, "Sections"), "Projets").click();
+      await byItem(page, /^secret/).click();
+      await byBtn(page, "Déverrouiller", true).click();
+      const pad = byDlg(page, "secret est verrouillé");
+      await pad.waitFor();
+      for (const digit of "123") await byBtn(pad, digit, true).click();
+      await shot(page, "lock-telephone");
+      for (const digit of "456") await byBtn(pad, digit, true).click();
+      await pad.getByText("Déverrouillé", { exact: true }).waitFor();
+    }));
+});
+
+describe("Réglages → Accès distant", () => {
+  const IPHONE_UA =
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1";
+  let env: E2eEnv;
+  beforeAll(async () => {
+    env = await startE2e({
+      prefix: "moonagentic-remote-e2e-",
+      prepare: ({ dir }) => {
+        const bin = path.join(dir, "bin");
+        mkdirSync(bin);
+        standIn(
+          bin,
+          "tailscale",
+          `import { readFileSync } from 'node:fs';\nconst dir = ${JSON.stringify(dir)};\nprocess.stdout.write(readFileSync(\`\${dir}/\${process.argv[2] === 'serve' ? 'serve.json' : 'status.json'}\`));\n`,
+        );
+        writeFileSync(
+          path.join(dir, "status.json"),
+          JSON.stringify({
+            BackendState: "Running",
+            Self: { DNSName: "mini.tail1234.ts.net.", TailscaleIPs: ["100.64.0.7"] },
+          }),
+        );
+        writeFileSync(path.join(dir, "serve.json"), "{}");
+        return { PATH: `${bin}${path.delimiter}${process.env.PATH ?? ""}` };
+      },
+    });
+  });
+  afterAll(() => env?.stop());
+
+  it("pairs a phone with a one-time code, renews the computer's token, and revokes the phone", () => {
+    const opened = new URL(env.url);
+    const view = { width: 390, height: 800 };
+    return ui.withPage(env, { path: "/reglages/remote", viewport: view }, (page, errors, context) =>
+      ui.withPage(
+        env,
+        { viewport: view, userAgent: IPHONE_UA, raw: true },
+        async (phone, phoneErrors) => {
+          await byHeading(page, "Accès distant").waitFor();
+          await page.getByText("Aucune", { exact: true }).waitFor();
+          await page.getByText(`tailscale serve --bg ${opened.port}`).waitFor();
+          await page.getByText("Aucun pour l'instant").waitFor();
+          expect(await byBtn(page, "Appairer un appareil").count()).toBe(0);
+          expect(await page.content()).not.toContain(env.token);
+          writeFileSync(
+            path.join(env.dir, "serve.json"),
+            JSON.stringify({
+              TCP: { "443": { HTTPS: true } },
+              Web: {
+                "mini.tail1234.ts.net:443": {
+                  Handlers: { "/": { Proxy: `http://127.0.0.1:${opened.port}` } },
+                },
+              },
+            }),
+          );
+          await byBtn(page, "Actualiser").click();
+          await byBtn(page, "Appairer un appareil").click();
+          const shown = page.getByLabel("Code d'appairage", { exact: true });
+          await shown.waitFor();
+          const code = ((await shown.textContent()) ?? "").replace("-", "");
+          expect(code).toMatch(/^[A-Z2-9]{8}$/);
+          await page.getByRole("img", { name: "QR code d'appairage" }).waitFor();
+          await shot(page, "appairer-code", 0, true);
+          expect(await scrollWidth(page)).toBeLessThanOrEqual(390);
+          await phone.goto(`${env.origin}/#pair=${code}`);
+          await composerOf(phone).waitFor();
+          expect(new URL(phone.url()).hash).toBe("");
+          await page.getByRole("status").getByText("iPhone · Safari appairé").waitFor();
+          await byBtn(page, "Fermer", true).click();
+          const revoke = byBtn(page, "Révoquer iPhone · Safari");
+          await revoke.waitFor();
+          await shot(page, "appareils", 0, true);
+          await phone.goto(`${env.origin}/reglages/remote`);
+          await phone.getByText("Appairé", { exact: true }).waitFor();
+          expect(await byBtn(phone, /Renouveler/).count()).toBe(0);
+          await ui.withPage(env, { raw: true }, async (again) => {
+            await again.goto(`${env.origin}/#pair=${code}`);
+            await byHeading(again, "Appairer cet appareil").waitFor();
+            await again.getByText("il a expiré ou a déjà servi").waitFor();
+            await shot(again, "appairer-telephone");
+          });
+          await phone.goto(`${env.origin}/#pair=${code}`);
+          await phone.getByText("Appairage refusé").waitFor();
+          await composerOf(phone).waitFor();
+          await phone.goto(`${env.origin}/reglages/remote`);
+          const tab = await context.newPage();
+          await tab.goto(env.origin);
+          await ready(tab);
+          await byBtn(page, "Renouveler le jeton de cet ordinateur").click();
+          await byBtn(byAlert(page), "Renouveler").click();
+          await byAlert(page).waitFor({ state: "detached" });
+          const auth = (given: string) =>
+            fetch(`${env.origin}/api/auth`, { headers: { authorization: `Bearer ${given}` } }).then(
+              (r) => r.status,
+            );
+          await poll(() => auth(env.token)).toBe(401);
+          expect(await auth(readFileSync(path.join(env.dataDir, "token"), "utf8"))).toBe(204);
+          await phone.reload();
+          await phone.getByText("Appairé", { exact: true }).waitFor();
+          await ready(tab);
+          expect(await byHeading(tab, "Appairer cet appareil").count()).toBe(0);
+          await tab.close();
+          await revoke.click();
+          await byBtn(byAlert(page), "Révoquer").click();
+          await gone(revoke);
+          await byHeading(phone, "Appairer cet appareil").waitFor();
+          expect(await phone.getByText("il a expiré").count()).toBe(0);
+          await phone.getByText("Cet appareil a été retiré depuis l'ordinateur").waitFor();
+          await phone.reload();
+          await phone.getByText("Cet appareil a été retiré depuis l'ordinateur").waitFor();
+          await ui.withPage(env, undefined, async (other) => {
+            await byHeading(other, "Appairer cet appareil").waitFor();
+          });
+          expect([...errors, ...phoneErrors]).toEqual([]);
+        },
+      ),
+    );
+  });
+});

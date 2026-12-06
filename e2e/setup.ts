@@ -25,22 +25,27 @@ function follow(context: BrowserContext): BrowserContext {
   return context;
 }
 
+function trackBrowser(browser: Browser): Browser {
+  browsers.add(browser);
+  browser.on("disconnected", () => browsers.delete(browser));
+  const newContext = browser.newContext.bind(browser);
+  browser.newContext = async (...a) => follow(await newContext(...a));
+  const newPage = browser.newPage.bind(browser);
+  browser.newPage = async (...a) => {
+    const page = await newPage(...a);
+    if (!logs.has(page)) follow(page.context());
+    return page;
+  };
+  return browser;
+}
+
 if (out) {
   const launch = chromium.launch.bind(chromium);
-  chromium.launch = async (...args: Parameters<typeof chromium.launch>) => {
-    const browser = await launch(...args);
-    browsers.add(browser);
-    browser.on("disconnected", () => browsers.delete(browser));
-    const newContext = browser.newContext.bind(browser);
-    browser.newContext = async (...a) => follow(await newContext(...a));
-    const newPage = browser.newPage.bind(browser);
-    browser.newPage = async (...a) => {
-      const page = await newPage(...a);
-      if (!logs.has(page)) follow(page.context());
-      return page;
-    };
-    return browser;
-  };
+  chromium.launch = async (...args: Parameters<typeof chromium.launch>) =>
+    trackBrowser(await launch(...args));
+  const connect = chromium.connect.bind(chromium) as (...args: unknown[]) => Promise<Browser>;
+  chromium.connect = (async (...args: unknown[]) =>
+    trackBrowser(await connect(...args))) as typeof chromium.connect;
   beforeEach(({ task, onTestFailed }) => {
     onTestFailed(async () => {
       mkdirSync(out, { recursive: true });

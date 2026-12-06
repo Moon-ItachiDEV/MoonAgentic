@@ -1,16 +1,9 @@
 import type { Item, PermissionOption } from "@moonagentic/protocol";
 import { describe, expect, it } from "vitest";
-import {
-  answerText,
-  cardKey,
-  openQuestion,
-  optionLabel,
-  permissionChoices,
-  questionChoices,
-  waits,
-} from "./decision.ts";
+import * as D from "./decision.ts";
+import { makeUserItem } from "./test-helpers.ts";
 
-const user: Item = { id: "u", kind: "user", text: "Salut", at: 1 };
+const user = makeUserItem("u", "Salut", 1);
 const ask = (over: Partial<Extract<Item, { kind: "tool" }>> = {}): Item => ({
   id: "t",
   kind: "tool",
@@ -29,99 +22,79 @@ const options: PermissionOption[] = [
   { optionId: "yes", name: "Autoriser", kind: "allow_once" },
 ];
 
-describe("what waits on the user", () => {
-  it("keeps a tool's question open until the user writes again", () => {
-    expect(openQuestion([user, ask()], idle)?.id).toBe("t");
-    expect(openQuestion([user, ask(), { ...user, id: "u2" }], idle)).toBeUndefined();
-    expect(openQuestion([user, ask()], { ...idle, status: "running" })).toBeUndefined();
-    expect(openQuestion([user, ask()], { ...idle, archived: true })).toBeUndefined();
-    // A question the agent holds its turn on is answered another way.
-    expect(openQuestion([user, ask({ form: "answered" })], idle)).toBeUndefined();
-  });
+describe("decision helpers", () => {
+  it("tracks open questions, orders waits, formats choices/answers, and maps keys", () => {
+    expect(D.openQuestion([user, ask()], idle)?.id).toBe("t");
+    expect(D.openQuestion([user, ask(), makeUserItem("u2", "Salut", 1)], idle)).toBeUndefined();
+    expect(D.openQuestion([user, ask()], { ...idle, status: "running" })).toBeUndefined();
+    expect(D.openQuestion([user, ask()], { ...idle, archived: true })).toBeUndefined();
+    expect(D.openQuestion([user, ask({ form: "answered" })], idle)).toBeUndefined();
 
-  it("lists this thread's first, then the oldest, of every kind", () => {
-    const list = waits({
+    const reqOther = { threadId: "other", itemId: "p1", title: "Écrire", options, at: 1 };
+    const list = D.waits({
       thread: idle,
       items: [user, ask()],
-      requests: [
-        { threadId: "other", itemId: "p1", title: "Écrire", options, at: 1 },
-        { threadId: "here", itemId: "p2", title: "Lancer", options, at: 9 },
-      ],
+      requests: [reqOther, { threadId: "here", itemId: "p2", title: "Lancer", options, at: 9 }],
       questions: [{ threadId: "other", itemId: "q1", questions: [], at: 0 }],
     });
-    expect(list.map((w) => [w.id, w.kind])).toEqual([
-      ["t", "question"],
-      ["p2", "permission"],
-      ["q1", "question"],
-      ["p1", "permission"],
+    expect(list.map((w) => `${w.id}:${w.kind}`)).toEqual([
+      "t:question",
+      "p2:permission",
+      "q1:question",
+      "p1:permission",
     ]);
-    expect(list[0]).toMatchObject({ via: "message" });
-    expect(list[2]).toMatchObject({ via: "form" });
-    expect(waits({ thread: idle, items: [], requests: [], questions: [], own: true })).toEqual([]);
+    expect(list.filter((w) => w.kind === "question").map((w) => w.via)).toEqual([
+      "message",
+      "form",
+    ]);
+    expect(D.waits({ thread: idle, items: [], requests: [], questions: [], own: true })).toEqual(
+      [],
+    );
     expect(
-      waits({
-        thread: idle,
-        items: [],
-        requests: [{ threadId: "other", itemId: "p1", title: "Écrire", options, at: 1 }],
-        questions: [],
-        own: true,
-      }),
+      D.waits({ thread: idle, items: [], requests: [reqOther], questions: [], own: true }),
     ).toEqual([]);
-  });
-});
 
-describe("the card's rows", () => {
-  it("reads the option an agent recommends", () => {
-    expect(optionLabel("(Recommandé) Bleu")).toEqual({ label: "Bleu", recommended: true });
-    expect(optionLabel("Kafka (Recommended)")).toEqual({ label: "Kafka", recommended: true });
-    expect(optionLabel("Vert")).toEqual({ label: "Vert", recommended: false });
-    expect(optionLabel("(Recommandé)")).toEqual({ label: "(Recommandé)", recommended: false });
-  });
+    const labels: [string, string, boolean][] = [
+      ["(Recommandé) Bleu", "Bleu", true],
+      ["Kafka (Recommended)", "Kafka", true],
+      ["Vert", "Vert", false],
+      ["(Recommandé)", "(Recommandé)", false],
+    ];
+    for (const [raw, label, recommended] of labels)
+      expect(D.optionLabel(raw)).toEqual({ label, recommended });
 
-  it("sends back the option as the agent wrote it", () => {
-    expect(
-      questionChoices({
-        question: "Quoi ?",
-        options: ["Kafka (Recommandé)", "SQS"],
-        descriptions: ["Durable", ""],
-        previews: ["", "send()"],
-      }),
-    ).toEqual([
+    const q = {
+      question: "Quoi ?",
+      options: ["Kafka (Recommandé)", "SQS"],
+      descriptions: ["Durable", ""],
+      previews: ["", "send()"],
+    };
+    expect(D.questionChoices(q)).toEqual([
       { value: "Kafka (Recommandé)", label: "Kafka", description: "Durable", recommended: true },
       { value: "SQS", label: "SQS", preview: "send()" },
     ]);
-  });
 
-  it("puts allowing first and says what each permission choice does", () => {
-    expect(permissionChoices(options).map((c) => [c.value, c.description])).toEqual([
-      ["yes", "Autorisé cette fois seulement"],
-      ["always", "Autorisé sans redemander pour ce genre d'action"],
-      ["no", "L'agent ne le fait pas et continue autrement"],
+    expect(D.permissionChoices(options).map((c) => `${c.value}:${c.description}`)).toEqual([
+      "yes:Autorisé cette fois seulement",
+      "always:Autorisé sans redemander pour ce genre d'action",
+      "no:L'agent ne le fait pas et continue autrement",
     ]);
-  });
-
-  it("offers « Autoriser pour ce fil » first, recommended, then this once and refuse", () => {
-    expect(
-      permissionChoices([
-        { optionId: "always", name: "Always", kind: "allow_always" },
-        { optionId: "no", name: "Reject", kind: "reject_once" },
-        { optionId: "moon:thread", name: "Autoriser pour ce fil", kind: "allow_always" },
-        { optionId: "yes", name: "Allow", kind: "allow_once" },
-      ]),
-    ).toEqual([
+    const withThread = D.permissionChoices([
+      { optionId: "always", name: "Always", kind: "allow_always" },
+      { optionId: "no", name: "Reject", kind: "reject_once" },
+      { optionId: "moon:thread", name: "Autoriser pour ce fil", kind: "allow_always" },
+      { optionId: "yes", name: "Allow", kind: "allow_once" },
+    ]);
+    expect(withThread).toEqual([
       { value: "moon:thread", label: "Autoriser pour ce fil", recommended: true },
       { value: "yes", label: "Autoriser cette fois" },
       { value: "no", label: "Refuser" },
     ]);
-  });
-
-  it("says what a choice does from its kind, whatever name the agent gave it", () => {
-    // An agent that names « Refuser » the choice that allows for good.
-    const lying = [
+    const mismatched = D.permissionChoices([
       { optionId: "a", name: "Refuser", kind: "allow_always" },
       { optionId: "b", name: "Autoriser une fois", kind: "reject_once" },
-    ] as const;
-    expect(permissionChoices([...lying])).toEqual([
+    ]);
+    expect(mismatched).toEqual([
       {
         value: "a",
         label: "Refuser",
@@ -133,27 +106,24 @@ describe("the card's rows", () => {
         description: "L'agent ne le fait pas et continue autrement",
       },
     ]);
-  });
 
-  it("writes the answers as one message", () => {
     const one = [{ question: "Quoi ?", options: ["A", "B"] }];
-    expect(answerText(one, [{ picks: ["A"], text: " et C " }])).toBe("A, et C");
-    expect(
-      answerText(
-        [...one, { question: "Où ?", options: ["X", "Y"] }],
-        [{ picks: ["A"] }, { picks: [], text: "Ici" }],
-      ),
-    ).toBe("Quoi ? A\nOù ? Ici");
-  });
+    expect(D.answerText(one, [{ picks: ["A"], text: " et C " }])).toBe("A, et C");
+    const two = [...one, { question: "Où ?", options: ["X", "Y"] }];
+    expect(D.answerText(two, [{ picks: ["A"] }, { picks: [], text: "Ici" }])).toBe(
+      "Quoi ? A\nOù ? Ici",
+    );
 
-  it("maps keys to what they do", () => {
-    expect(cardKey("2", 4, 1)).toEqual({ do: "pick", index: 1 });
-    expect(cardKey("5", 4, 1)).toBeUndefined();
-    expect(cardKey("ArrowDown", 4, 1)).toEqual({ do: "move", by: 1 });
-    expect(cardKey("ArrowRight", 4, 1)).toBeUndefined();
-    expect(cardKey("ArrowLeft", 4, 3)).toEqual({ do: "page", by: -1 });
-    expect(cardKey("Enter", 4, 1)).toEqual({ do: "confirm" });
-    expect(cardKey("Escape", 4, 1)).toEqual({ do: "fold" });
-    expect(cardKey("a", 4, 1)).toBeUndefined();
+    const keys: [string, number, number, unknown][] = [
+      ["2", 4, 1, { do: "pick", index: 1 }],
+      ["5", 4, 1, undefined],
+      ["ArrowDown", 4, 1, { do: "move", by: 1 }],
+      ["ArrowRight", 4, 1, undefined],
+      ["ArrowLeft", 4, 3, { do: "page", by: -1 }],
+      ["Enter", 4, 1, { do: "confirm" }],
+      ["Escape", 4, 1, { do: "fold" }],
+      ["a", 4, 1, undefined],
+    ];
+    for (const [k, n, pages, exp] of keys) expect(D.cardKey(k, n, pages)).toEqual(exp);
   });
 });

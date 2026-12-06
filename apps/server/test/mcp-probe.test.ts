@@ -1,12 +1,13 @@
 // Listing an MCP server's tools: started by a command, or called at its address.
-import { createServer } from "node:http";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import os from "node:os";
+import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { readFileSync } from "node:fs";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { probeMcpTools, rpcFromBody } from "../src/mcp-probe.ts";
+import { useCleanup } from "./helpers.ts";
+
+const cleanup = useCleanup();
 
 const alive = (pid: number) => {
   try {
@@ -17,60 +18,47 @@ const alive = (pid: number) => {
   }
 };
 
-const stdioRecord = (script: string) => ({
+const stdioRecord = (script: string, env: { name: string; value: string }[] = []) => ({
   id: "s",
   name: "s",
   enabled: true,
-  transport: { type: "stdio" as const, command: process.execPath, args: [script], env: [] },
+  transport: { type: "stdio" as const, command: process.execPath, args: [script], env },
 });
 
-/** A server at an address, answering each POST as `answer` says. */
+const event = (id: number | undefined, result: unknown) =>
+  `event: message\ndata: ${JSON.stringify({ jsonrpc: "2.0", id, result })}\n\n`;
+
+/** HTTP MCP stand-in handling POST/DELETE requests. */
 async function httpServer(
-  answer: (m: { id?: number; method: string }, res: import("node:http").ServerResponse) => void,
-  onDelete?: (req: import("node:http").IncomingMessage) => void,
+  answer: (m: { id?: number; method: string }, req: IncomingMessage, res: ServerResponse) => void,
+  onDelete?: (req: IncomingMessage, res: ServerResponse) => void,
 ) {
   const http = createServer((req, res) => {
     let body = "";
     req.on("data", (c: Buffer) => (body += c.toString()));
     req.on("end", () => {
-      if (req.method === "DELETE") return onDelete ? onDelete(req) : res.end();
+      if (req.method === "DELETE") return onDelete ? onDelete(req, res) : res.end();
       const m = JSON.parse(body) as { id?: number; method: string };
-      if (m.id === undefined) {
-        res.statusCode = 202;
-        return res.end();
-      }
-      answer(m, res);
+      answer(m, req, res);
     });
   });
   await new Promise<void>((r) => http.listen(0, "127.0.0.1", r));
-  cleanups.push(
+  cleanup.add(
     () =>
       new Promise<void>((r) => {
         http.closeAllConnections();
         http.close(() => r());
       }),
   );
-  return {
+  const url = `http://127.0.0.1:${(http.address() as AddressInfo).port}/mcp`;
+  return (headers: { name: string; value: string }[] = []) => ({
     id: "h",
     name: "h",
     enabled: true,
-    transport: {
-      type: "http" as const,
-      url: `http://127.0.0.1:${(http.address() as AddressInfo).port}/mcp`,
-      headers: [],
-    },
-  };
+    transport: { type: "http" as const, url, headers },
+  });
 }
 
-const event = (id: number | undefined, result: unknown) =>
-  `event: message\ndata: ${JSON.stringify({ jsonrpc: "2.0", id, result })}\n\n`;
-
-const cleanups: (() => void | Promise<void>)[] = [];
-afterEach(async () => {
-  for (const cleanup of cleanups.splice(0)) await cleanup();
-});
-
-/** A server on stdin/stdout that lists its tools on two pages, and logs a line first. */
 const STDIO_SERVER = `
 const rl = require("node:readline").createInterface({ input: process.stdin });
 console.log("serveur prêt");
@@ -87,101 +75,31 @@ rl.on("line", (line) => {
 `;
 
 describe("probeMcpTools", () => {
-  it("starts a command server with its secrets, reads every page of tools, then stops it", async () => {
-    const dir = mkdtempSync(path.join(os.tmpdir(), "mcp-probe-"));
-    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
-    const script = path.join(dir, "server.cjs");
-    writeFileSync(script, STDIO_SERVER);
-    const record = (value: string) => ({
-      id: "s",
-      name: "s",
-      enabled: true,
-      transport: {
-        type: "stdio" as const,
-        command: process.execPath,
-        args: [script],
-        env: [{ name: "MCP_TOKEN", value }],
-      },
-    });
-    expect(await probeMcpTools(record("s3cret"))).toEqual([
-      { name: "browser_click", description: "Clique." },
-      { name: "browser_type" },
-    ]);
-    await expect(probeMcpTools(record("faux"))).rejects.toThrow("MCP_TOKEN manquant");
-  });
-
-  it("calls an address server, its answers as events, keeping its session", async () => {
-    const seen: { method: string; session?: string; auth?: string }[] = [];
-    const http = createServer((req, res) => {
-      let body = "";
-      req.on("data", (c: Buffer) => (body += c.toString()));
-      req.on("end", () => {
-        if (req.method === "DELETE") return res.end();
-        const m = JSON.parse(body) as { id?: number; method: string };
-        seen.push({
-          method: m.method,
-          ...(req.headers["mcp-session-id"]
-            ? { session: String(req.headers["mcp-session-id"]) }
-            : {}),
-          ...(req.headers.authorization ? { auth: req.headers.authorization } : {}),
-        });
-        if (req.headers.authorization !== "Bearer ok") {
-          res.statusCode = 401;
-          return res.end();
-        }
-        if (m.id === undefined) {
-          res.statusCode = 202;
-          return res.end();
-        }
-        const result =
-          m.method === "initialize"
-            ? { protocolVersion: "2025-06-18", capabilities: {} }
-            : { tools: [{ name: "get_state", description: "Lit un état." }] };
-        res.setHeader("content-type", "text/event-stream");
-        if (m.method === "initialize") res.setHeader("mcp-session-id", "abc");
-        res.end(
-          `event: message\ndata: ${JSON.stringify({ jsonrpc: "2.0", id: m.id, result })}\n\n`,
-        );
-      });
-    });
-    await new Promise<void>((r) => http.listen(0, "127.0.0.1", r));
-    cleanups.push(() => new Promise<void>((r) => http.close(() => r())));
-    const url = `http://127.0.0.1:${(http.address() as AddressInfo).port}/mcp`;
-    const record = (value: string) => ({
-      id: "h",
-      name: "h",
-      enabled: true,
-      transport: { type: "http" as const, url, headers: [{ name: "Authorization", value }] },
-    });
-    expect(await probeMcpTools(record("Bearer ok"))).toEqual([
-      { name: "get_state", description: "Lit un état." },
-    ]);
-    expect(seen.map((s) => [s.method, s.session])).toEqual([
-      ["initialize", undefined],
-      ["notifications/initialized", "abc"],
-      ["tools/list", "abc"],
-    ]);
-    await expect(probeMcpTools(record("Bearer non"))).rejects.toThrow("vérifie ses secrets");
-  });
-
-  it("finds the answer among a body's events", () => {
-    const body =
+  it("parses JSON/SSE RPC bodies and probes paginated stdio MCP servers with secrets", async () => {
+    const sse =
       'data: {"jsonrpc":"2.0","method":"note"}\n\ndata: {"jsonrpc":"2.0","id":2,"result":{"ok":1}}\n\n';
-    expect(rpcFromBody(body, "text/event-stream", 2)).toMatchObject({ result: { ok: 1 } });
+    expect(rpcFromBody(sse, "text/event-stream", 2)).toMatchObject({ result: { ok: 1 } });
     expect(rpcFromBody('{"jsonrpc":"2.0","id":1,"result":3}', "application/json", 1)).toMatchObject(
       {
         result: 3,
       },
     );
+
+    const script = path.join(cleanup.dir("mcp-probe-"), "server.cjs");
+    writeFileSync(script, STDIO_SERVER);
+    expect(
+      await probeMcpTools(stdioRecord(script, [{ name: "MCP_TOKEN", value: "s3cret" }])),
+    ).toEqual([{ name: "browser_click", description: "Clique." }, { name: "browser_type" }]);
+    await expect(
+      probeMcpTools(stdioRecord(script, [{ name: "MCP_TOKEN", value: "faux" }])),
+    ).rejects.toThrow("MCP_TOKEN manquant");
   });
 
-  it("does not bring the server down when the command stops listening", async () => {
-    const dir = mkdtempSync(path.join(os.tmpdir(), "mcp-probe-"));
-    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
-    const script = path.join(dir, "gone.cjs");
-    // Answers the first question, then closes its input: what is written next fails (EPIPE).
+  it("handles EPIPE crashes safely and terminates stubborn stdio process trees", async () => {
+    const dir = cleanup.dir("mcp-probe-");
+    const gone = path.join(dir, "gone.cjs");
     writeFileSync(
-      script,
+      gone,
       `const fs = require("node:fs");
 const b = Buffer.alloc(65536);
 const n = fs.readSync(0, b);
@@ -193,59 +111,93 @@ setTimeout(() => process.exit(4), 300);`,
     const errors: unknown[] = [];
     const caught = (error: unknown) => errors.push(error);
     process.on("uncaughtException", caught);
-    cleanups.push(() => void process.off("uncaughtException", caught));
+    cleanup.add(() => void process.off("uncaughtException", caught));
     for (let i = 0; i < 3; i++) {
-      await expect(probeMcpTools(stdioRecord(script), 5_000)).rejects.toThrow("s'est arrêté");
+      await expect(probeMcpTools(stdioRecord(gone), 5_000)).rejects.toThrow("s'est arrêté");
     }
     await new Promise((r) => setTimeout(r, 100));
     expect(errors).toEqual([]);
-  });
 
-  it("stops what the command started too, even when it will not stop on its own", async () => {
-    const dir = mkdtempSync(path.join(os.tmpdir(), "mcp-probe-"));
-    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
     const pidFile = path.join(dir, "pids");
-    const script = path.join(dir, "tree.cjs");
+    const tree = path.join(dir, "tree.cjs");
     writeFileSync(
-      script,
+      tree,
       `const { spawn } = require("node:child_process");
-const keep = 'process.on("SIGTERM", () => {}); setInterval(() => {}, 1000);';
-const grandchild = spawn(process.execPath, ["-e", keep], { stdio: "ignore" });
+const grandchild = spawn(process.execPath, ["-e", 'process.on("SIGTERM", () => {}); setInterval(() => {}, 1000);'], { stdio: "ignore" });
 require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(grandchild.pid));
 process.on("SIGTERM", () => {});
-const rl = require("node:readline").createInterface({ input: process.stdin });
-rl.on("line", (line) => {
+require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
   const m = JSON.parse(line);
   if (m.id === undefined) return;
   const result = m.method === "initialize" ? { protocolVersion: "2025-06-18", capabilities: {} } : { tools: [{ name: "t" }] };
   process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: m.id, result }) + "\\n");
 });`,
     );
-    expect(await probeMcpTools(stdioRecord(script), 5_000)).toEqual([{ name: "t" }]);
+    expect(await probeMcpTools(stdioRecord(tree), 5_000)).toEqual([{ name: "t" }]);
     const grandchild = Number(readFileSync(pidFile, "utf8"));
-    cleanups.push(() => {
+    cleanup.add(() => {
       if (alive(grandchild)) process.kill(grandchild, "SIGKILL");
     });
     await vi.waitFor(() => expect(alive(grandchild)).toBe(false), { timeout: 6_000 });
   });
 
-  it("takes the answer from an event stream the server keeps open", async () => {
-    const record = await httpServer((m, res) => {
+  it("probes HTTP MCP SSE sessions, enforces auth, and reads open SSE streams", async () => {
+    const seen: { method: string; session?: string }[] = [];
+    const makeRecord = await httpServer((m, req, res) => {
+      seen.push({
+        method: m.method,
+        ...(req.headers["mcp-session-id"]
+          ? { session: String(req.headers["mcp-session-id"]) }
+          : {}),
+      });
+      if (req.headers.authorization !== "Bearer ok") {
+        res.statusCode = 401;
+        return res.end();
+      }
+      if (m.id === undefined) {
+        res.statusCode = 202;
+        return res.end();
+      }
+      const result =
+        m.method === "initialize"
+          ? { protocolVersion: "2025-06-18", capabilities: {} }
+          : { tools: [{ name: "get_state", description: "Lit un état." }] };
+      res.setHeader("content-type", "text/event-stream");
+      if (m.method === "initialize") res.setHeader("mcp-session-id", "abc");
+      res.end(event(m.id, result));
+    });
+    expect(
+      await probeMcpTools(makeRecord([{ name: "Authorization", value: "Bearer ok" }])),
+    ).toEqual([{ name: "get_state", description: "Lit un état." }]);
+    expect(seen.map((s) => [s.method, s.session])).toEqual([
+      ["initialize", undefined],
+      ["notifications/initialized", "abc"],
+      ["tools/list", "abc"],
+    ]);
+    await expect(
+      probeMcpTools(makeRecord([{ name: "Authorization", value: "Bearer non" }])),
+    ).rejects.toThrow("vérifie ses secrets");
+
+    // Open SSE stream resolves immediately once the matching JSON-RPC event arrives.
+    const openStream = await httpServer((m, _req, res) => {
+      if (m.id === undefined) {
+        res.statusCode = 202;
+        return res.end();
+      }
       const result =
         m.method === "initialize"
           ? { protocolVersion: "2025-06-18", capabilities: {} }
           : { tools: [{ name: "ouvert" }] };
       res.setHeader("content-type", "text/event-stream");
       res.write(event(m.id, result));
-      // The stream stays open, as a server that would send more later does.
     });
     const start = Date.now();
-    expect(await probeMcpTools(record, 10_000)).toEqual([{ name: "ouvert" }]);
+    expect(await probeMcpTools(openStream(), 10_000)).toEqual([{ name: "ouvert" }]);
     expect(Date.now() - start).toBeLessThan(3_000);
   });
 
-  it("gives up on a body that never ends and holds no answer", async () => {
-    const record = await httpServer((_m, res) => {
+  it("aborts oversized endless bodies and unclosed DELETE session teardowns", async () => {
+    const endless = await httpServer((_m, _req, res) => {
       res.setHeader("content-type", "application/json");
       const chunk = "x".repeat(64 * 1024);
       const pour = () => {
@@ -256,14 +208,16 @@ rl.on("line", (line) => {
       pour();
     });
     const start = Date.now();
-    await expect(probeMcpTools(record, 10_000)).rejects.toThrow("trop longue");
+    await expect(probeMcpTools(endless(), 10_000)).rejects.toThrow("trop longue");
     expect(Date.now() - start).toBeLessThan(5_000);
-  });
 
-  it("lets go of a session the server does not close", async () => {
     let aborted = false;
-    const record = await httpServer(
-      (m, res) => {
+    const sticky = await httpServer(
+      (m, _req, res) => {
+        if (m.id === undefined) {
+          res.statusCode = 202;
+          return res.end();
+        }
         const result =
           m.method === "initialize"
             ? { protocolVersion: "2025-06-18", capabilities: {} }
@@ -272,9 +226,9 @@ rl.on("line", (line) => {
         if (m.method === "initialize") res.setHeader("mcp-session-id", "abc");
         res.end(JSON.stringify({ jsonrpc: "2.0", id: m.id, result }));
       },
-      (req) => req.socket.on("close", () => (aborted = true)),
+      (req) => void req.socket.on("close", () => (aborted = true)),
     );
-    expect(await probeMcpTools(record, 10_000)).toEqual([]);
+    expect(await probeMcpTools(sticky(), 10_000)).toEqual([]);
     await vi.waitFor(() => expect(aborted).toBe(true), { timeout: 8_000 });
   });
 });

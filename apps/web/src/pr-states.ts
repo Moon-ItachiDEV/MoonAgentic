@@ -19,18 +19,29 @@ const REFRESH_MS = 2 * 60_000;
 const RETRY_MS = 10_000;
 const AT_ONCE = 2;
 
+const MAX_ENTRIES = 300;
 const entries = new Map<string, Entry>();
 const listeners = new Set<() => void>();
 const queue: string[] = [];
 let running = 0;
 let version = 0;
+let totalShown = 0;
 let timer: ReturnType<typeof setInterval> | undefined;
+let unwatchVisibility: (() => void) | undefined;
 
 const entryOf = (url: string): Entry => {
   let entry = entries.get(url);
   if (!entry) {
     entry = { askedAt: 0, asking: false, shown: 0 };
     entries.set(url, entry);
+    if (entries.size > MAX_ENTRIES) {
+      for (const [key, candidate] of entries) {
+        if (candidate.shown <= 0 && !candidate.asking) {
+          entries.delete(key);
+          if (entries.size <= MAX_ENTRIES) break;
+        }
+      }
+    }
   }
   return entry;
 };
@@ -103,14 +114,28 @@ export const prStates = {
   show(urls: string[]): () => void {
     for (const url of urls) {
       entryOf(url).shown += 1;
+      totalShown += 1;
       ask(url);
     }
-    if (urls.length && !timer) {
+    if (totalShown > 0 && !timer) {
       timer = setInterval(refreshShown, RETRY_MS);
-      onPageVisibility(refreshShown);
+      unwatchVisibility = onPageVisibility(refreshShown);
     }
+    let released = false;
     return () => {
-      for (const url of urls) entryOf(url).shown -= 1;
+      if (released) return;
+      released = true;
+      for (const url of urls) {
+        const entry = entries.get(url);
+        if (entry && entry.shown > 0) entry.shown -= 1;
+        totalShown = Math.max(0, totalShown - 1);
+      }
+      if (totalShown === 0 && timer) {
+        clearInterval(timer);
+        timer = undefined;
+        unwatchVisibility?.();
+        unwatchVisibility = undefined;
+      }
     };
   },
 };

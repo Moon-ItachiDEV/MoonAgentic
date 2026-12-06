@@ -1,6 +1,4 @@
-import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import os from "node:os";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Agents } from "../src/agents.ts";
@@ -9,38 +7,22 @@ import { setGithubAccount } from "../src/github-account.ts";
 import { Hub } from "../src/hub.ts";
 import { Store } from "../src/store.ts";
 import { fakeGithubApi, signedInAccount } from "./fake-github-api.ts";
-import { removeTempDir } from "./temp-dir.ts";
+import { git, useCleanup } from "./helpers.ts";
 
-// Each test runs git a dozen times, and some an agent's turn: slow on a Windows runner.
 vi.setConfig({ testTimeout: 60_000 });
 
-const cleanups: (() => void | Promise<void>)[] = [];
-afterEach(async () => {
-  for (const cleanup of cleanups.splice(0)) await cleanup();
-  vi.unstubAllEnvs();
-});
+const cleanup = useCleanup();
+afterEach(() => vi.unstubAllEnvs());
 
-const git = (cwd: string, ...args: string[]) =>
-  execFileSync("git", args, { cwd, stdio: ["ignore", "pipe", "pipe"] })
-    .toString()
-    .trim();
-
-/** The commits of the test's own making, signed apart: git knows no one here. */
 const AS_TEST = ["-c", "user.name=Test", "-c", "user.email=test@example.com"];
-
-/** Who wrote and who made the last commit, as git recorded them. */
 const signedBy = (dir: string, ref = "HEAD") =>
   git(dir, "log", "-1", "--format=%an <%ae> | %cn <%ce>", ref);
-
 const MOON = "Moon Itachi <280071101+moon-itachi@users.noreply.github.com>";
 
 let root: string;
 let globalConfig: string;
 beforeEach(() => {
-  root = mkdtempSync(path.join(os.tmpdir(), "moonagentic-identity-"));
-  cleanups.push(() => removeTempDir(root));
-  // As on a computer where git was never told who its user is: no setting of the user's or
-  // the system's, and nothing said through the environment.
+  root = cleanup.dir("moonagentic-identity-");
   globalConfig = path.join(root, "gitconfig");
   writeFileSync(globalConfig, "");
   vi.stubEnv("GIT_CONFIG_GLOBAL", globalConfig);
@@ -56,11 +38,6 @@ beforeEach(() => {
   }
 });
 
-/**
- * A repository with one commit where git refuses to sign: it knows no one, and may not make
- * an address up from the computer's name. The mini-PC's own name gave it none (« unable to
- * auto-detect email address »); a runner's might, so guessing is turned off here.
- */
 function repository(name = "repo") {
   const repo = path.join(root, name);
   mkdirSync(repo);
@@ -73,79 +50,66 @@ function repository(name = "repo") {
   return repo;
 }
 
-/** MoonAgentic signed in to GitHub as this account, and what was asked of GitHub. */
 async function signedIn(user: Record<string, unknown> = {}) {
   const api = await fakeGithubApi((call) =>
     call.path === "/user"
       ? { login: "moon-itachi", id: 280071101, name: "Moon Itachi", ...user }
       : { status: 404, body: { message: "Not Found" } },
   );
-  cleanups.push(api.close);
+  cleanup.add(api.close);
   return { api, account: signedInAccount(api.url) };
 }
 
-describe("who signs a commit when git knows no one", () => {
-  it("is the account MoonAgentic is signed in to GitHub with, for that commit alone", async () => {
+describe("commitIdentity and « Commit et PR » without git identity", () => {
+  it("falls back to GitHub profile/login when missing, fills partial git config, and skips GitHub when complete", async () => {
     const repo = repository();
-    // What the mini-PC showed: git refuses the commit.
     writeFileSync(path.join(repo, "a.txt"), "a\n");
     git(repo, "add", "-A");
     expect(() => git(repo, "commit", "-q", "-m", "x")).toThrow(/auto-detection is disabled/);
 
-    const { api, account } = await signedIn();
-    expect(await commitIdentity(repo, account)).toEqual({
+    const full = await signedIn();
+    expect(await commitIdentity(repo, full.account)).toEqual({
       GIT_AUTHOR_NAME: "Moon Itachi",
       GIT_AUTHOR_EMAIL: "280071101+moon-itachi@users.noreply.github.com",
       GIT_COMMITTER_NAME: "Moon Itachi",
       GIT_COMMITTER_EMAIL: "280071101+moon-itachi@users.noreply.github.com",
     });
-    expect(api.calls.map((c) => c.path)).toEqual(["/user"]);
-    // Not signed in, there is no one to sign with.
+    expect(full.api.calls.map((c) => c.path)).toEqual(["/user"]);
     expect(await commitIdentity(repo, undefined)).toEqual({});
-    expect(await commitIdentity(repo, signedInAccount(api.url, ""))).toEqual({});
-  });
+    expect(await commitIdentity(repo, signedInAccount(full.api.url, ""))).toEqual({});
 
-  it("takes the login when the profile has no name, and keeps what the user did set", async () => {
-    const repo = repository();
-    const { account } = await signedIn({ name: null });
-    expect(await commitIdentity(repo, account)).toMatchObject({
+    const noName = await signedIn({ name: null });
+    expect(await commitIdentity(repo, noName.account)).toMatchObject({
       GIT_AUTHOR_NAME: "moon-itachi",
       GIT_AUTHOR_EMAIL: "280071101+moon-itachi@users.noreply.github.com",
     });
-    // A name set without an address: the name stays, GitHub's address fills the gap.
+
     git(repo, "config", "user.name", "Alex");
-    expect(await commitIdentity(repo, account)).toEqual({
+    expect(await commitIdentity(repo, noName.account)).toEqual({
       GIT_AUTHOR_NAME: "Alex",
       GIT_AUTHOR_EMAIL: "280071101+moon-itachi@users.noreply.github.com",
       GIT_COMMITTER_NAME: "Alex",
       GIT_COMMITTER_EMAIL: "280071101+moon-itachi@users.noreply.github.com",
     });
-  });
 
-  it("changes nothing where git already knows its user, and asks GitHub nothing", async () => {
-    const repo = repository();
-    git(repo, "config", "user.name", "Alex");
     git(repo, "config", "user.email", "alex@example.com");
-    const { api, account } = await signedIn();
-    expect(await commitIdentity(repo, account)).toEqual({});
-    expect(api.calls).toEqual([]);
+    const unused = await signedIn();
+    expect(await commitIdentity(repo, unused.account)).toEqual({});
+    expect(unused.api.calls).toEqual([]);
   });
-});
 
-describe("« Commit et PR » on a computer where git knows no one", () => {
-  /** A thread on its own branch, pushed to a folder, in a repository git cannot sign in. */
-  async function shipping() {
+  it("refuses ship without sign-in, then commits, pushes, and syncs as GitHub without mutating git config", async () => {
     const repo = repository();
     const bare = path.join(root, "remote.git");
     git(root, "init", "-q", "--bare", "-b", "main", bare);
     git(repo, "remote", "add", "origin", bare);
-    const store = new Store(path.join(root, "state.sqlite"));
+    const store = new Store(":memory:");
     const hub = new Hub(store, new Agents({ demo: true }), {
       worktreesDir: path.join(root, "worktrees"),
       prWatchMs: 0,
       homeDir: root,
     });
-    cleanups.unshift(async () => {
+    cleanup.first(async () => {
       setGithubAccount(undefined);
       await hub.close();
       store.close();
@@ -158,26 +122,25 @@ describe("« Commit et PR » on a computer where git knows no one", () => {
       text: "Retouche de la feuille GitHub",
     });
     await hub.whenIdle(threadId);
-    const workspace = store.getThread(threadId)!.workspace!;
-    return { hub, repo, bare, threadId, tree: workspace.path, branch: workspace.branch };
-  }
+    const { path: tree, branch } = store.getThread(threadId)!.workspace!;
 
-  it("commits and pushes as the GitHub account, and writes no git setting", async () => {
-    const { hub, repo, bare, threadId, tree, branch } = await shipping();
-    setGithubAccount((await signedIn()).account);
     writeFileSync(path.join(tree, "a.txt"), "a\n");
     writeFileSync(path.join(tree, "b.txt"), "b\n");
-    // All that changed, as « Commit et PR » sends it.
+    await expect(hub.ship(threadId, "Retouche", true)).rejects.toThrow(WHO_SIGNS);
+    await expect(hub.ship(threadId, "Retouche", false, ["a.txt"])).rejects.toThrow(WHO_SIGNS);
+    expect(() => git(bare, "rev-parse", branch)).toThrow();
+
+    setGithubAccount((await signedIn()).account);
     const all = await hub.ship(threadId, "Retouche de la feuille GitHub", true);
     expect(all.commit).toMatch(/^[0-9a-f]{40}$/);
     expect(signedBy(tree)).toBe(`${MOON} | ${MOON}`);
     expect(git(bare, "rev-parse", branch)).toBe(all.commit);
-    // Only the files ticked in the panel.
+
     writeFileSync(path.join(tree, "a.txt"), "a\na\n");
     const some = await hub.ship(threadId, "Seulement a", false, ["a.txt"]);
     expect(signedBy(bare, branch)).toBe(`${MOON} | ${MOON}`);
     expect(git(bare, "rev-parse", branch)).toBe(some.commit);
-    // « Synchroniser », with work not committed kept aside meanwhile.
+
     writeFileSync(path.join(repo, "main.txt"), "main\n");
     git(repo, "add", "-A");
     git(repo, ...AS_TEST, "commit", "-q", "-m", "main avance");
@@ -186,20 +149,7 @@ describe("« Commit et PR » on a computer where git knows no one", () => {
     expect(git(tree, "log", "-1", "--format=%s")).toBe("Fusion de main");
     expect(signedBy(tree)).toBe(`${MOON} | ${MOON}`);
     expect(readFileSync(path.join(tree, "b.txt"), "utf8")).toBe("b\nb\n");
-    // The identity went with each command: git's settings are as they were.
     expect(readFileSync(globalConfig, "utf8")).toBe("");
     expect(git(repo, "config", "--get-regexp", "^user\\.")).toBe("user.useconfigonly true");
-  });
-
-  it("says what to do, in the user's words, when MoonAgentic is not signed in either", async () => {
-    const { hub, threadId, tree, bare, branch } = await shipping();
-    writeFileSync(path.join(tree, "a.txt"), "a\n");
-    await expect(hub.ship(threadId, "Retouche", true)).rejects.toThrow(WHO_SIGNS);
-    await expect(hub.ship(threadId, "Retouche", false, ["a.txt"])).rejects.toThrow(WHO_SIGNS);
-    expect(() => git(bare, "rev-parse", branch)).toThrow();
-    // Once signed in, the same button goes through.
-    setGithubAccount((await signedIn()).account);
-    await hub.ship(threadId, "Retouche", false);
-    expect(signedBy(bare, branch)).toBe(`${MOON} | ${MOON}`);
   });
 });

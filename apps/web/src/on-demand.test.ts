@@ -1,64 +1,48 @@
-import { createElement, Suspense } from "react";
+import { createElement as h, Suspense } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { onDemand } from "./on-demand.tsx";
 
-/** What a drawing gives: the markup, or the error it threw. */
-function drawn(Screen: ReturnType<typeof onDemand<object>>): string {
+const drawn = (Screen: ReturnType<typeof onDemand<object>>) => {
   try {
-    return renderToStaticMarkup(
-      createElement(Suspense, { fallback: "attente" }, createElement(Screen)),
-    );
+    return renderToStaticMarkup(h(Suspense, { fallback: "attente" }, h(Screen)));
   } catch (error) {
     return `erreur : ${(error as Error).message}`;
   }
-}
-const settled = () => new Promise((resolve) => setTimeout(resolve, 0));
+};
+const settled = () => new Promise((r) => setTimeout(r, 0));
 
 describe("onDemand", () => {
-  it("loads its screen once, at the first drawing", async () => {
-    let loads = 0;
-    const Screen = onDemand(async () => {
-      loads++;
-      return () => createElement("p", null, "Écran");
-    });
-    expect(loads).toBe(0);
-    expect(drawn(Screen)).not.toContain("Écran");
+  it("loads once on first render and caches failures until retry()", async () => {
+    let okLoads = 0;
+    const Ok = onDemand(async () => (++okLoads, () => h("p", null, "Écran")));
+    expect(okLoads).toBe(0);
+    expect(drawn(Ok)).not.toContain("Écran");
     await settled();
-    expect(drawn(Screen)).toBe("<p>Écran</p>");
-    expect(drawn(Screen)).toBe("<p>Écran</p>");
-    expect(loads).toBe(1);
-  });
+    expect([drawn(Ok), drawn(Ok), okLoads]).toEqual(["<p>Écran</p>", "<p>Écran</p>", 1]);
 
-  it("keeps a failed load until retry(), then loads again", async () => {
-    let loads = 0;
-    let there = false;
-    const Screen = onDemand(async () => {
+    let [loads, there] = [0, false];
+    const Retry = onDemand(async () => {
       loads++;
       if (!there) throw new Error("fichier absent");
-      return () => createElement("p", null, "Écran");
+      return () => h("p", null, "Écran");
     });
-    drawn(Screen);
+    drawn(Retry);
     await settled();
-    // Drawn again and again, the failed screen fetches nothing more.
-    expect(drawn(Screen)).not.toContain("Écran");
-    expect(drawn(Screen)).not.toContain("Écran");
+    expect(drawn(Retry)).not.toContain("Écran");
+    expect(drawn(Retry)).not.toContain("Écran");
     expect(loads).toBe(1);
-    // Asked again while the file is still missing: one more load, no more.
-    Screen.retry();
-    drawn(Screen);
+    Retry.retry();
+    drawn(Retry);
     await settled();
-    drawn(Screen);
+    drawn(Retry);
     expect(loads).toBe(2);
     there = true;
-    Screen.retry();
-    drawn(Screen);
+    Retry.retry();
+    drawn(Retry);
     await settled();
-    expect(drawn(Screen)).toBe("<p>Écran</p>");
-    expect(loads).toBe(3);
-    // Nothing to forget once the screen is there.
-    Screen.retry();
-    expect(drawn(Screen)).toBe("<p>Écran</p>");
-    expect(loads).toBe(3);
+    expect([drawn(Retry), loads]).toEqual(["<p>Écran</p>", 3]);
+    Retry.retry();
+    expect([drawn(Retry), loads]).toEqual(["<p>Écran</p>", 3]);
   });
 });

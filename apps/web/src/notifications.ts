@@ -40,8 +40,29 @@ let worker: Promise<ServiceWorkerRegistration | undefined> | undefined;
 export const projectMuted = (projectId: string) =>
   readPref(`notifications.muted.${projectId}`) === "true";
 
+const MUTED_PREFIX = "moonagentic.notifications.muted.";
+
+/** Reads muted project ids from localStorage and syncs notification prefs to Electron. */
+function syncDesktopNotificationPrefs(): void {
+  const desktop = desktopShell();
+  if (!desktop?.syncNotifications) return;
+  const mutedProjects: string[] = [];
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (key?.startsWith(MUTED_PREFIX) && localStorage.getItem(key) === "true") {
+        mutedProjects.push(key.slice(MUTED_PREFIX.length));
+      }
+    }
+  } catch {
+    // storage unavailable
+  }
+  desktop.syncNotifications({ enabled: readPref("notifications") === "true", mutedProjects });
+}
+
 export function setProjectMuted(projectId: string, muted: boolean): void {
   writePref(`notifications.muted.${projectId}`, String(muted));
+  syncDesktopNotificationPrefs();
 }
 
 /** Phones show a notification only through a service worker; a computer does without. */
@@ -62,6 +83,7 @@ export async function enableNotifications(): Promise<NotificationPermission> {
   // The desktop app shows them through the system, which asks nothing of the page.
   if (desktopShell()) {
     writePref("notifications", "true");
+    syncDesktopNotificationPrefs();
     return "granted";
   }
   // Asked each time: a browser that already answered gives that answer back without a prompt.
@@ -75,6 +97,7 @@ export async function enableNotifications(): Promise<NotificationPermission> {
 
 export function disableNotifications(): void {
   writePref("notifications", "false");
+  syncDesktopNotificationPrefs();
 }
 
 /** Brings the app back on that thread; the settings' trial notice names none. */
@@ -192,9 +215,15 @@ function wantedHere(notice: Notice): boolean {
 async function notify(notice: Notice): Promise<void> {
   // Where the user sent this kind: not to this device, or only in the app.
   if (!wantedHere(notice)) return;
+  const desktop = desktopShell();
+  // The desktop app has a single window and no Web Push: notify right away without cross-tab waits.
+  if (desktop) {
+    if (inFront()) return;
+    await showNotice(notice);
+    return;
+  }
   // The server sends it through Web Push, which shows it even with the app closed.
-  // The desktop app has no Web Push: its window, closed or not, shows them itself.
-  if (!desktopShell() && readPref("notifications.push") === "true") return;
+  if (readPref("notifications.push") === "true") return;
   if (inFront() || (await anotherTabInFront())) return;
   if (!("locks" in navigator)) {
     await showNotice(notice);
@@ -221,8 +250,10 @@ export function startNotifications(): void {
   // A click on a notification of the desktop app brings its window back on that thread; the
   // service worker serves only browsers.
   const desktop = desktopShell();
-  if (desktop) desktop.onOpen(openThread);
-  else if (notificationsOn()) void registration();
+  if (desktop) {
+    desktop.onOpen(openThread);
+    syncDesktopNotificationPrefs();
+  } else if (notificationsOn()) void registration();
   // A touch on a notification shown by the service worker comes back as a message.
   navigator.serviceWorker?.addEventListener("message", (event: MessageEvent) => {
     const data = event.data as { type?: string; threadId?: unknown } | null;
@@ -237,13 +268,17 @@ export function startNotifications(): void {
     }
   });
   let before: Thread[] | undefined;
+  let lastApp: unknown;
   connection.subscribe(() => {
     const state = connection.getState();
     // A newer version of MoonAgentic, once per version on this device.
-    const update = state.ready ? updateNotice(state.app, readPref("update.told")) : undefined;
-    if (update && notificationsOn() && wantedHere(update)) {
-      writePref("update.told", state.app!.update.version!);
-      void notify(update);
+    if (state.ready && state.app !== lastApp) {
+      lastApp = state.app;
+      const update = updateNotice(state.app, readPref("update.told"));
+      if (update && notificationsOn() && wantedHere(update)) {
+        writePref("update.told", state.app!.update.version!);
+        void notify(update);
+      }
     }
     if (!state.ready || state.threads === before) return;
     const was = before;

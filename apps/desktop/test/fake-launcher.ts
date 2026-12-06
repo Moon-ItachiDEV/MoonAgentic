@@ -27,6 +27,10 @@ if (process.env.FAKE_MODE === "cannot-unended") {
   const cut = line.indexOf(Buffer.from("ê")) + 1;
   process.stdout.write(line.subarray(0, cut));
   setTimeout(() => process.stdout.write(line.subarray(cut)), 100);
+} else if (process.env.FAKE_MODE === "hang") {
+  console.log(`MoonAgentic est prêt : http://127.0.0.1:${port}/#token=secret_token_12345`);
+  process.send?.({ heartbeat: Date.now() });
+  process.send?.({ moon: "hello" });
 } else console.log(`MoonAgentic est prêt : http://127.0.0.1:${port}/#token=abc`);
 if (process.env.FAKE_MODE === "crash") setTimeout(() => process.exit(1), 50);
 else if (process.env.FAKE_MODE !== "port") setInterval(() => undefined, 1_000);

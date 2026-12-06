@@ -1,17 +1,8 @@
 import type { GithubRepo, GithubStatus } from "@moonagentic/protocol";
 import { describe, expect, it } from "vitest";
-import {
-  canClone,
-  filterRepos,
-  githubOwner,
-  githubStatusText,
-  joinPath,
-  localFor,
-  repoFullName,
-  repoFolderName,
-} from "./github.ts";
+import * as G from "./github.ts";
 
-const status = (extra: Partial<GithubStatus>): GithubStatus => ({
+const st = (extra: Partial<GithubStatus> = {}): GithubStatus => ({
   git: true,
   gh: true,
   gitAuth: "none",
@@ -19,132 +10,104 @@ const status = (extra: Partial<GithubStatus>): GithubStatus => ({
   ...extra,
 });
 
-describe("githubStatusText", () => {
-  it("says who is signed in", () => {
-    const text = githubStatusText(status({ login: "moon", gitAuth: "gh", account: "gh" }));
-    expect(text).toMatchObject({ tone: "ok", label: "Connecté avec gh : @moon" });
-    const own = githubStatusText(
-      status({ login: "moon", gitAuth: "token", account: "moonagentic", vault: "windows" }),
+describe("github helpers", () => {
+  it("formats status text, filters repos, resolves clones, parses URLs, and validates canClone", () => {
+    const gh = G.githubStatusText(st({ login: "moon", gitAuth: "gh", account: "gh" }));
+    expect(gh).toMatchObject({ tone: "ok", label: "Connecté avec gh : @moon" });
+    const own = G.githubStatusText(
+      st({ login: "moon", gitAuth: "token", account: "moonagentic", vault: "windows" }),
     );
     expect(own).toMatchObject({ tone: "ok", label: "Connecté : @moon" });
     expect(own.detail).toMatch(/chiffrée avec ton compte Windows/);
-  });
-  it("offers MoonAgentic's own sign-in when it can", () => {
-    expect(githubStatusText(status({ canSignIn: true })).label).toBe("Pas connecté");
-  });
-  it("tells what to do next", () => {
-    expect(githubStatusText(status({ git: false })).tone).toBe("err");
-    expect(githubStatusText(status({})).detail).toMatch(/gh auth login/);
-    expect(githubStatusText(status({ gh: false })).detail).toMatch(/cli\.github\.com/);
-    expect(githubStatusText(status({ gitAuth: "helper" })).label).toBe("gh pas connecté");
-  });
-});
+    expect(G.githubStatusText(st({ canSignIn: true })).label).toBe("Pas connecté");
+    expect(G.githubStatusText(st({ git: false })).tone).toBe("err");
+    expect(G.githubStatusText(st({ gitAuth: "helper" })).label).toBe("gh pas connecté");
+    expect(G.githubStatusText(st()).detail).toMatch(/gh auth login/);
+    expect(G.githubStatusText(st({ gh: false })).detail).toMatch(/cli\.github\.com/);
 
-describe("filterRepos", () => {
-  const repos: GithubRepo[] = [
-    { fullName: "moon/app", private: false, description: "Une appli" },
-    { fullName: "moon/site", private: true },
-  ];
-  it("matches the name or the description", () => {
-    expect(filterRepos(repos, "SITE").map((r) => r.fullName)).toEqual(["moon/site"]);
-    expect(filterRepos(repos, "appli").map((r) => r.fullName)).toEqual(["moon/app"]);
-    expect(filterRepos(repos, "")).toHaveLength(2);
-    expect(filterRepos(repos, "https://github.com/x/y")).toHaveLength(2);
-  });
-});
+    const repos: GithubRepo[] = [
+      { fullName: "moon/app", private: false, description: "Une appli" },
+      { fullName: "moon/site", private: true },
+    ];
+    const names = (list: GithubRepo[], q: string) => G.filterRepos(list, q).map((r) => r.fullName);
+    expect(names(repos, "SITE")).toEqual(["moon/site"]);
+    expect(names(repos, "appli")).toEqual(["moon/app"]);
+    expect(G.filterRepos(repos, "")).toHaveLength(2);
+    expect(G.filterRepos(repos, "https://github.com/x/y")).toHaveLength(2);
+    const mixed = [
+      { fullName: "Moon/app", private: false },
+      { fullName: "other/moon", private: false },
+    ];
+    expect(names(mixed, "https://github.com/moon")).toEqual(["Moon/app"]);
 
-describe("repoFolderName", () => {
-  it("takes the repository's name", () => {
-    expect(repoFolderName("moon/app")).toBe("app");
-    expect(repoFolderName("https://github.com/moon/app.git")).toBe("app");
-    expect(repoFolderName("https://github.com/moon/app/tree/main")).toBe("app");
-    expect(repoFolderName("git@github.com:moon/app.git")).toBe("app");
-    expect(repoFolderName("https://github.com/moon/app/pull/28")).toBe("app");
-    expect(repoFolderName("github.com/moon/app.git/")).toBe("app");
-    expect(repoFolderName("moon/..")).toBe("");
-  });
-});
+    const appUrls = [
+      "moon/app",
+      "https://github.com/moon/app.git",
+      "https://github.com/moon/app/tree/main",
+      "git@github.com:moon/app.git",
+      "https://github.com/moon/app/pull/28",
+      "github.com/moon/app.git/",
+    ];
+    for (const s of appUrls) expect(G.repoFolderName(s), s).toBe("app");
+    expect(G.repoFolderName("moon/..")).toBe("");
+    expect(G.repoFolderName("https://github.com/Moon-ItachiDEV")).toBe("");
 
-describe("localFor", () => {
-  it("prefers the project using the repository, whatever the case", () => {
     const clones = [
       { path: "/a/app", name: "app", repo: "Moon/App" },
       { path: "/b/app", name: "app", repo: "moon/app", projectId: "p1" },
       { path: "/c/site", name: "site", repo: "moon/site" },
     ];
-    expect(localFor("moon/app", clones)?.projectId).toBe("p1");
-    expect(localFor("MOON/SITE", clones)?.path).toBe("/c/site");
-    expect(localFor("moon/other", clones)).toBeUndefined();
-  });
-});
-
-describe("repoFullName", () => {
-  it("reads a repository, never a profile", () => {
-    expect(repoFullName("https://github.com/moon/app.git")).toBe("moon/app");
-    expect(repoFullName("moon/app")).toBe("moon/app");
-    expect(repoFullName("https://github.com/moon")).toBeUndefined();
-    expect(repoFullName("app")).toBeUndefined();
-  });
-});
-
-describe("joinPath", () => {
-  it("keeps the folder's separators", () => {
-    expect(joinPath("/home/me/Projets/", "app")).toBe("/home/me/Projets/app");
-    expect(joinPath("C:\\Users\\me\\Projets", "app")).toBe("C:\\Users\\me\\Projets\\app");
-  });
-});
-
-describe("githubOwner", () => {
-  it("reads a profile address, not a repository", () => {
-    expect(githubOwner("https://github.com/Moon-ItachiDEV")).toBe("Moon-ItachiDEV");
-    expect(githubOwner("github.com/moon/")).toBe("moon");
-    expect(githubOwner("https://github.com/moon?tab=repositories")).toBe("moon");
-    expect(githubOwner("https://github.com/moon/app")).toBeUndefined();
-    expect(githubOwner("moon/app")).toBeUndefined();
-    expect(githubOwner("moon")).toBeUndefined();
-  });
-  it("lists only that account's repositories and names no folder", () => {
-    const repos: GithubRepo[] = [
-      { fullName: "Moon/app", private: false },
-      { fullName: "other/moon", private: false },
+    expect(G.localFor("moon/app", clones)?.projectId).toBe("p1");
+    expect(G.localFor("MOON/SITE", clones)?.path).toBe("/c/site");
+    expect(G.localFor("moon/other", clones)).toBeUndefined();
+    const fulls = ["https://github.com/moon/app.git", "moon/app", "https://github.com/moon", "app"];
+    expect(fulls.map(G.repoFullName)).toEqual(["moon/app", "moon/app", undefined, undefined]);
+    expect(G.joinPath("/home/me/Projets/", "app")).toBe("/home/me/Projets/app");
+    expect(G.joinPath("C:\\Users\\me\\Projets", "app")).toBe("C:\\Users\\me\\Projets\\app");
+    const owners: [string, string | undefined][] = [
+      ["https://github.com/Moon-ItachiDEV", "Moon-ItachiDEV"],
+      ["github.com/moon/", "moon"],
+      ["https://github.com/moon?tab=repositories", "moon"],
+      ["https://github.com/moon/app", undefined],
+      ["moon/app", undefined],
+      ["moon", undefined],
     ];
-    expect(filterRepos(repos, "https://github.com/moon").map((r) => r.fullName)).toEqual([
-      "Moon/app",
-    ]);
-    expect(repoFolderName("https://github.com/Moon-ItachiDEV")).toBe("");
-  });
-});
+    for (const [u, exp] of owners) expect(G.githubOwner(u)).toBe(exp);
 
-describe("canClone", () => {
-  it("never clones a profile address, even with a name", () => {
-    expect(canClone("https://github.com/moon", "/home/moon", "")).toBe(false);
-    expect(canClone("https://github.com/moon", "/home/moon", "app")).toBe(false);
-    expect(canClone("http://github.com/moon", "/home/moon", "app")).toBe(false);
-    expect(canClone("https://www.github.com/moon", "/home/moon", "app")).toBe(false);
-    expect(canClone("github.com/moon/", "/home/moon", "app")).toBe(false);
-    expect(canClone("https://github.com/moon?tab=repositories", "/home/moon", "app")).toBe(false);
-    expect(canClone("https://github.com/moon#readme", "/home/moon", "app")).toBe(false);
-    expect(canClone("  https://github.com/Moon-ItachiDEV/  ", "/home/moon", "app")).toBe(false);
-  });
-  it("clones a repository into a parent folder", () => {
-    expect(canClone("moon/app", "/home/moon", "")).toBe(true);
-    expect(canClone("https://github.com/moon/app", "C:\\code", "")).toBe(true);
-    expect(canClone("git@github.com:moon/app.git", "/home/moon", "")).toBe(true);
-    expect(canClone("https://github.com/moon/app/tree/main", "/home/moon", "")).toBe(true);
-    expect(canClone("moon/app", "/home/moon", "autre")).toBe(true);
-  });
-  it("needs a repository, a parent folder, and a folder name", () => {
-    expect(canClone("", "/home/moon", "app")).toBe(false);
-    expect(canClone("  ", "/home/moon", "app")).toBe(false);
-    expect(canClone("moon/app", "", "app")).toBe(false);
-    expect(canClone("moon/app", "  ", "")).toBe(false);
-    expect(canClone("moon/..", "/home/moon", "")).toBe(false);
-    expect(canClone("moon/..", "/home/moon", "   ")).toBe(false);
-    expect(canClone("moon/..", "/home/moon", "app")).toBe(false);
-    expect(canClone("moon", "/home/moon", "app")).toBe(false);
-    expect(canClone("https://gitlab.com/a/b", "/home/moon", "app")).toBe(false);
-    expect(canClone("file:///etc/passwd", "/home/moon", "app")).toBe(false);
-    expect(canClone("moon/app", "/home/moon", "../escape")).toBe(false);
-    expect(canClone("moon/app", "/home/moon", "..")).toBe(false);
+    const allowed = [
+      ["moon/app", "/home/moon", ""],
+      ["https://github.com/moon/app", "C:\\code", ""],
+      ["git@github.com:moon/app.git", "/home/moon", ""],
+      ["https://github.com/moon/app/tree/main", "/home/moon", ""],
+      ["moon/app", "/home/moon", "autre"],
+    ] as const;
+    for (const [r, d, n] of allowed) expect(G.canClone(r, d, n), r).toBe(true);
+
+    const deniedProfiles = [
+      "https://github.com/moon",
+      "http://github.com/moon",
+      "https://www.github.com/moon",
+      "github.com/moon/",
+      "https://github.com/moon?tab=repositories",
+      "https://github.com/moon#readme",
+      "  https://github.com/Moon-ItachiDEV/  ",
+      "",
+      "  ",
+      "moon/..",
+      "moon",
+      "https://gitlab.com/a/b",
+      "file:///etc/passwd",
+    ];
+    for (const r of deniedProfiles) expect(G.canClone(r, "/home/moon", "app"), r).toBe(false);
+    const denied = [
+      ["https://github.com/moon", "/home/moon", ""],
+      ["moon/app", "", "app"],
+      ["moon/app", "  ", ""],
+      ["moon/..", "/home/moon", ""],
+      ["moon/..", "/home/moon", "   "],
+      ["moon/app", "/home/moon", "../escape"],
+      ["moon/app", "/home/moon", ".."],
+    ] as const;
+    for (const [r, d, n] of denied) expect(G.canClone(r, d, n), `${r}|${n}`).toBe(false);
   });
 });

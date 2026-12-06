@@ -33,6 +33,9 @@ import { imageBlob } from "../attachments.ts";
 import { fillComposer, openComposerPicker } from "../composer-fill.ts";
 import { connection, newId } from "../connection.ts";
 import { isDiscussionsProject } from "../default-models.ts";
+import { useTick } from "../use-tick.ts";
+
+const NO_THREADS: Thread[] = [];
 import { openQuestion as askedQuestion } from "../decision.ts";
 import { answerHead } from "../long-answer.ts";
 import { filesLabel, readableLead } from "../result-lead.ts";
@@ -370,7 +373,10 @@ function Conversation({
   const count = items?.length;
   useLayoutEffect(() => {
     const el = view.current;
-    if (el && pinned.current) el.scrollTop = el.scrollHeight;
+    if (el && pinned.current) {
+      el.scrollTop = el.scrollHeight;
+      scrolledTo.current = el.scrollTop;
+    }
   }, [count, thread.id, thread.status]);
   // ...and whenever what is shown grows: a text being written is drawn a little after it
   // arrives, and measuring the page at each piece of it would cost a layout each time.
@@ -378,7 +384,10 @@ function Conversation({
     if (typeof ResizeObserver === "undefined" || !feed.current) return;
     const grown = new ResizeObserver(() => {
       const el = view.current;
-      if (el && pinned.current) el.scrollTop = el.scrollHeight;
+      if (el && pinned.current) {
+        el.scrollTop = el.scrollHeight;
+        scrolledTo.current = el.scrollTop;
+      }
       if (anchor.current) markAnchor();
     });
     grown.observe(feed.current);
@@ -448,7 +457,7 @@ function Conversation({
           live={working && i > lastUser}
           ask={item.kind === "plan" ? lastUserTextBefore(items!, i) : undefined}
           clamp={clamp}
-          threads={threads}
+          threads={item.kind === "opened" || item.kind === "result" ? threads : NO_THREADS}
           onOpenThread={onOpenThread}
         />
         {relayed.has(i) && (
@@ -668,11 +677,7 @@ function StoppedNotice({ thread, name }: { thread: Thread; name: string }) {
  * and when it will be stopped; « Arrêter » is at hand.
  */
 function QuietNotice({ since, name, threadId }: { since: number; name: string; threadId: string }) {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const tick = setInterval(() => setNow(Date.now()), 30_000);
-    return () => clearInterval(tick);
-  }, []);
+  const now = useTick(30_000);
   const minutes = Math.max(1, Math.floor((now - since) / 60_000));
   const left = Math.max(1, Math.ceil((since + AGENT_SILENCE_STOP_MS - now) / 60_000));
   return (

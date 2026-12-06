@@ -5,20 +5,30 @@ const { contextBridge, ipcRenderer }: typeof import("electron") = require("elect
 
 let lastVisible: boolean | undefined;
 const visibleListeners = new Set<(visible: boolean) => void>();
+const openListeners = new Set<(threadId: string) => void>();
+
 ipcRenderer.on("moonagentic.visible", (_event, visible: unknown) => {
   if (typeof visible !== "boolean") return;
   lastVisible = visible;
   for (const listener of visibleListeners) listener(visible);
 });
 
+ipcRenderer.on("moonagentic.open", (_event, threadId: unknown) => {
+  if (typeof threadId !== "string") return;
+  for (const listener of openListeners) listener(threadId);
+});
+
 contextBridge.exposeInMainWorld("moonDesktop", {
   notify: (notice: { title: string; body: string; tag: string; threadId: string }) =>
     ipcRenderer.send("moonagentic.notice.show", notice),
   close: (tag: string) => ipcRenderer.send("moonagentic.notice.close", tag),
+  syncNotifications: (prefs: { enabled: boolean; mutedProjects: string[] }) =>
+    ipcRenderer.send("moonagentic.notice.prefs", prefs),
   onOpen: (listener: (threadId: string) => void) => {
-    ipcRenderer.on("moonagentic.open", (_event, threadId: unknown) => {
-      if (typeof threadId === "string") listener(threadId);
-    });
+    openListeners.add(listener);
+    return () => {
+      openListeners.delete(listener);
+    };
   },
   onVisible: (listener: (visible: boolean) => void) => {
     visibleListeners.add(listener);

@@ -2,6 +2,7 @@ import type { PullRequestInfo, Thread } from "@moonagentic/protocol";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { connection, newId } from "./connection.ts";
 import { prStates } from "./pr-states.ts";
+import { isPageHidden, onPageVisibility } from "./visibility.ts";
 
 /** How often GitHub is asked again while an open pull request is on screen. */
 const REFRESH_MS = 20_000;
@@ -62,12 +63,12 @@ export function usePullRequest(thread: Thread, stamp: unknown) {
   const live = pr?.state === "open" || pr?.state === "draft";
   useEffect(() => {
     if (!live) return;
-    const again = () => document.visibilityState === "visible" && void refresh();
+    const again = () => !isPageHidden() && void refresh();
     const timer = setInterval(again, REFRESH_MS);
-    document.addEventListener("visibilitychange", again);
+    const unwatch = onPageVisibility(again);
     return () => {
       clearInterval(timer);
-      document.removeEventListener("visibilitychange", again);
+      unwatch();
     };
   }, [live, refresh]);
 

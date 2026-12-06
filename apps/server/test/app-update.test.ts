@@ -1,9 +1,7 @@
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import os from "node:os";
+import { readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { AppInfo, ServerMessage } from "@moonagentic/protocol";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import {
   AppUpdates,
   type AppUpdatesOptions,
@@ -16,18 +14,10 @@ import {
 } from "../src/app-update.ts";
 import { backupBeforeUpdate } from "../src/backups.ts";
 import { Store } from "../src/store.ts";
+import { git, initGitRepo, useCleanup } from "./helpers.ts";
 
-const dirs: string[] = [];
-const closers: (() => void)[] = [];
-afterEach(() => {
-  for (const close of closers.splice(0)) close();
-  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
-});
-const folder = (prefix: string) => {
-  const dir = mkdtempSync(path.join(os.tmpdir(), prefix));
-  dirs.push(dir);
-  return dir;
-};
+const cleanup = useCleanup();
+const flush = () => new Promise((r) => setTimeout(r, 0));
 
 const ready = (over: Partial<DesktopReport["update"]> = {}): unknown => ({
   moon: "desktop",
@@ -45,62 +35,51 @@ function setup(over: Partial<AppUpdatesOptions> = {}) {
   const toShell: ToShell[] = [];
   const told: { title: string; body: string }[] = [];
   const backups: string[] = [];
-  let listener: (message: unknown) => void = () => undefined;
   const sent: AppInfo[] = [];
-  let working = 0;
-  let paused = 0;
-  let resumed = 0;
-  let clock = 1_000;
+  let listener: (m: unknown) => void = () => undefined;
+  let working = 0,
+    paused = 0,
+    resumed = 0,
+    clock = 1_000;
   const app = new AppUpdates({
     settings: {
-      getSetting: <T>(key: string, fallback: T) =>
-        (settings.has(key) ? settings.get(key) : fallback) as T,
-      setSetting: (key, value) => void settings.set(key, value),
+      getSetting: <T>(k: string, fb: T) => (settings.has(k) ? settings.get(k) : fb) as T,
+      setSetting: (k, v) => void settings.set(k, v),
     },
-    broadcast: (m: ServerMessage) => {
-      if (m.type === "app") sent.push(m.app);
-    },
+    broadcast: (m: ServerMessage) => m.type === "app" && void sent.push(m.app),
     working: () => working,
-    backup: async (version) => void backups.push(version),
+    backup: async (v) => void backups.push(v),
     notify: (title, body) => told.push({ title, body }),
     pause: () => paused++,
     resume: () => resumed++,
-    shell: {
-      send: (m) => toShell.push(m),
-      onMessage: (l) => {
-        listener = l;
-      },
-    },
+    shell: { send: (m) => toShell.push(m), onMessage: (l) => (listener = l) },
     tickMs: 60_000,
     now: () => clock,
     ...over,
   });
-  closers.push(() => app.close());
+  cleanup.add(() => app.close());
+  const count = (moon: ToShell["moon"]) => toShell.filter((m) => m.moon === moon).length;
   return {
     app,
     toShell,
     told,
     backups,
     sent,
-    settings,
+    up: () => app.info().update,
+    checks: () => count("check"),
+    installs: () => count("install"),
     report: (m: unknown) => listener(m),
-    setWorking: (n: number) => {
-      working = n;
-    },
+    setWorking: (n: number) => (working = n),
     paused: () => paused,
     resumed: () => resumed,
-    advance: (ms: number) => {
-      clock += ms;
-    },
+    advance: (ms: number) => (clock += ms),
     now: () => clock,
     tick: () => (app as unknown as { tick(): void }).tick(),
   };
 }
 
-const flush = () => new Promise((r) => setTimeout(r, 0));
-
 describe("what the desktop app says", () => {
-  it("keeps a report that is one, and only what it should", () => {
+  it("keeps a valid report with sanitized fields and parses git log notes", () => {
     const r = readReport({
       moon: "desktop",
       desktop: {
@@ -124,18 +103,14 @@ describe("what the desktop app says", () => {
       progress: 1,
       notes: [{ title: "Une", number: 12 }, { title: "Sans" }],
     });
-    expect(
-      readReport({ moon: "desktop", desktop: { platform: "win32", version: "1" } }),
-    ).toBeUndefined();
-    expect(readReport({ moon: "other" })).toBeUndefined();
-    expect(readReport(ready({ state: "nope" as never }))).toBeUndefined();
-  });
-
-  it("reads the pull requests merged into main from git log", () => {
-    const log = [
-      "Merge pull request #130 from x/y\x1fDisque et gels\n\nplus\x1e",
-      "\nCorrige une faute\x1f\x1e",
-    ].join("");
+    const bads = [
+      { moon: "desktop", desktop: { platform: "win32", version: "1" } },
+      { moon: "other" },
+      ready({ state: "nope" as never }),
+    ];
+    for (const bad of bads) expect(readReport(bad)).toBeUndefined();
+    const log =
+      "Merge pull request #130 from x/y\x1fDisque et gels\n\nplus\x1e\nCorrige une faute\x1f\x1e";
     expect(gitNotes(log)).toEqual([
       { title: "Disque et gels", number: 130 },
       { title: "Corrige une faute" },
@@ -144,10 +119,13 @@ describe("what the desktop app says", () => {
 });
 
 describe("AppUpdates", () => {
-  it("says hello at start, and learns what the desktop app is", () => {
+  it("says hello, learns desktop platform, forwards settings, and notifies once per ready version", () => {
     const t = setup();
-    expect(t.toShell).toEqual([{ moon: "hello" }]);
-    expect(t.app.info().kind).toBe("other");
+    expect([t.toShell, t.app.info().kind]).toEqual([[{ moon: "hello" }], "other"]);
+    expect(() => t.app.setSettings({ preventSleep: true })).toThrow(/app de bureau/);
+    t.report(ready({ state: "available", version: "0.1.6" }));
+    expect(t.told).toEqual([]);
+    t.report(ready());
     t.report(ready());
     expect(t.app.info()).toMatchObject({
       kind: "windows",
@@ -155,144 +133,92 @@ describe("AppUpdates", () => {
       openAtLogin: true,
       update: { state: "ready", version: "0.1.6" },
     });
-    t.report({
-      moon: "desktop",
-      desktop: { platform: "darwin", version: "0.1.5", packaged: true, update: { state: "none" } },
-    });
-    expect(t.app.info().kind).toBe("mac");
-  });
-
-  it("tells every device once of a version ready, whatever the looks after", () => {
-    const t = setup();
-    t.report(ready());
-    t.report(ready());
     expect(t.told).toEqual([
       { title: "Mise à jour 0.1.6 prête", body: "Touche pour choisir quand l'installer." },
     ]);
     t.report(ready({ version: "0.1.7" }));
     expect(t.told).toHaveLength(2);
+    t.app.setSettings({ preventSleep: true });
+    expect(t.toShell.at(-1)).toEqual({ moon: "settings", preventSleep: true });
+    t.report({
+      moon: "desktop",
+      desktop: { platform: "darwin", version: "0.1.5", packaged: true, update: { state: "none" } },
+    });
+    expect(t.app.info().kind).toBe("mac");
+
+    const muted = setup();
+    muted.app.setSettings({ notify: false });
+    muted.report(ready());
+    expect(muted.told).toEqual([]);
   });
 
-  it("does not notify Windows devices on state 'available' before the installer is ready", () => {
-    const t = setup();
-    t.report(ready({ state: "available", version: "0.1.6" }));
-    expect(t.told).toEqual([]);
-    t.report(ready({ state: "ready", version: "0.1.6" }));
-    expect(t.told).toEqual([
-      { title: "Mise à jour 0.1.6 prête", body: "Touche pour choisir quand l'installer." },
-    ]);
-  });
-
-  it("tells nothing when the user said not to", () => {
-    const t = setup();
-    t.app.setSettings({ notify: false });
-    t.report(ready());
-    expect(t.told).toEqual([]);
-  });
-
-  it("waits for the threads at work, then copies the base, then asks to install", async () => {
+  it("handles idle/now install lifecycle, broadcast flush, cancellation, and readiness guards", async () => {
+    // 1. Wait for working threads on 'idle', back up, install, forbid cancel once started.
     const t = setup();
     t.report(ready());
     t.setWorking(2);
     t.app.requestInstall("idle", "depuis iPhone");
     await flush();
-    expect(t.app.info().update).toMatchObject({
-      install: { when: "idle", by: "depuis iPhone" },
-      working: 2,
-    });
-    expect(t.app.switching).toBe(false);
-    expect(t.backups).toEqual([]);
+    expect(t.up()).toMatchObject({ install: { when: "idle", by: "depuis iPhone" }, working: 2 });
+    expect([t.app.switching, t.backups]).toEqual([false, []]);
     t.setWorking(1);
     t.tick();
     await flush();
-    expect(t.app.info().update.working).toBe(1);
+    expect(t.up().working).toBe(1);
     t.setWorking(0);
     t.tick();
-    expect(t.app.switching).toBe(true);
-    expect(t.paused()).toBe(1);
+    expect([t.app.switching, t.paused()]).toEqual([true, 1]);
     await flush();
-    expect(t.backups).toEqual(["0.1.6"]);
-    expect(t.app.info().update.phase).toBe("installing");
-    expect(t.toShell.at(-1)).toEqual({ moon: "install" });
-    // Nothing more can be asked once it has begun.
+    expect([t.backups, t.up().phase, t.toShell.at(-1)]).toEqual([
+      ["0.1.6"],
+      "installing",
+      { moon: "install" },
+    ]);
     expect(() => t.app.cancel()).toThrow(/déjà commencé/);
-  });
 
-  it("asks to install only once every device was told it is installing", async () => {
-    // The desktop app stops the server as soon as it hears « install ».
+    // 2. Wait for broadcast flush on 'now', guard readiness, and allow cancel while waiting.
     let left = () => {};
-    const t = setup({ said: () => new Promise<void>((resolve) => (left = resolve)) });
-    t.report(ready());
-    t.app.requestInstall("now", "sur cet ordinateur");
+    const n = setup({ said: () => new Promise<void>((r) => (left = r)) });
+    expect(() => n.app.requestInstall("now", "x")).toThrow(/Aucune version/);
+    n.report(ready({ state: "available" }));
+    expect(() => n.app.requestInstall("now", "x")).toThrow(/Aucune version/);
+    n.report(ready());
+    n.setWorking(3);
+    n.app.requestInstall("now", "sur cet ordinateur");
     await flush();
-    expect(t.sent.at(-1)?.update.phase).toBe("installing");
-    expect(t.toShell).not.toContainEqual({ moon: "install" });
+    expect([n.sent.at(-1)?.update.phase, n.installs()]).toEqual(["installing", 0]);
     left();
     await flush();
-    expect(t.toShell.at(-1)).toEqual({ moon: "install" });
-  });
+    expect(n.toShell.at(-1)).toEqual({ moon: "install" });
 
-  it("installs at once when asked, even with threads at work", async () => {
-    const t = setup();
-    t.report(ready());
-    t.setWorking(3);
-    t.app.requestInstall("now", "sur cet ordinateur");
+    const c = setup();
+    c.report(ready());
+    c.setWorking(1);
+    c.app.requestInstall("idle", "x");
+    c.app.cancel();
+    c.setWorking(0);
+    c.tick();
     await flush();
-    expect(t.toShell.at(-1)).toEqual({ moon: "install" });
+    expect([c.up().install, c.installs()]).toEqual([undefined, 0]);
   });
 
-  it("can be called off while it waits", async () => {
-    const t = setup();
-    t.report(ready());
-    t.setWorking(1);
-    t.app.requestInstall("idle", "x");
-    t.app.cancel();
-    t.setWorking(0);
-    t.tick();
+  it("resumes on backup failure, desktop installer failure, or 2-min timeout (N39) and clears stale errors", async () => {
+    const b = setup({ backup: () => Promise.reject(new Error("disque plein")) });
+    b.report(ready());
+    b.app.requestInstall("now", "x");
     await flush();
-    expect(t.app.info().update.install).toBeUndefined();
-    expect(t.toShell).not.toContainEqual({ moon: "install" });
-  });
+    expect([b.installs(), b.app.switching, b.resumed()]).toEqual([0, false, 1]);
+    expect(b.up()).toMatchObject({ state: "ready", error: expect.stringMatching(/disque plein/) });
 
-  it("installs nothing without a version ready", () => {
-    const t = setup();
-    expect(() => t.app.requestInstall("now", "x")).toThrow(/Aucune version/);
-    t.report(ready({ state: "available" }));
-    expect(() => t.app.requestInstall("now", "x")).toThrow(/Aucune version/);
-  });
-
-  it("replaces nothing when the base could not be copied, and work starts again", async () => {
-    const t = setup({
-      backup: () => Promise.reject(new Error("disque plein")),
-    });
-    t.report(ready());
-    t.app.requestInstall("now", "x");
+    const f = setup();
+    f.report(ready());
+    f.app.requestInstall("now", "x");
     await flush();
-    expect(t.toShell).not.toContainEqual({ moon: "install" });
-    expect(t.app.switching).toBe(false);
-    expect(t.resumed()).toBe(1);
-    expect(t.app.info().update).toMatchObject({
-      state: "ready",
-      error: expect.stringMatching(/disque plein/),
-    });
-  });
+    expect(f.app.switching).toBe(true);
+    f.report(ready({ state: "failed", error: "L'installeur n'a pas démarré." }));
+    expect([f.app.switching, f.resumed()]).toEqual([false, 1]);
+    expect(f.up()).toMatchObject({ state: "failed", error: "L'installeur n'a pas démarré." });
 
-  it("goes on when the desktop app could not start the installer", async () => {
-    const t = setup();
-    t.report(ready());
-    t.app.requestInstall("now", "x");
-    await flush();
-    expect(t.app.switching).toBe(true);
-    t.report(ready({ state: "failed", error: "L'installeur n'a pas démarré." }));
-    expect(t.app.switching).toBe(false);
-    expect(t.resumed()).toBe(1);
-    expect(t.app.info().update).toMatchObject({
-      state: "failed",
-      error: "L'installeur n'a pas démarré.",
-    });
-  });
-
-  it("starts work again when the desktop app never acts on « install » (N39)", async () => {
     const t = setup();
     t.report(ready());
     t.app.requestInstall("now", "x");
@@ -304,100 +230,65 @@ describe("AppUpdates", () => {
     expect(t.app.switching).toBe(true);
     t.advance(1_000);
     t.tick();
-    expect(t.app.switching).toBe(false);
-    expect(t.resumed()).toBe(1);
-    expect(t.app.info().update.error).toMatch(/n'a pas lancé l'installation en 2 min/);
-    // Nothing is asked again of its own: the user chooses when.
+    expect([t.app.switching, t.resumed()]).toEqual([false, 1]);
+    expect(t.up().error).toMatch(/n'a pas lancé l'installation en 2 min/);
     await flush();
-    expect(t.toShell.filter((m) => m.moon === "install")).toHaveLength(1);
-  });
+    expect(t.installs()).toBe(1);
 
-  it("no longer says why the last install did not go, once asked again (N39)", async () => {
-    const t = setup();
-    t.report(ready());
-    t.app.requestInstall("now", "x");
-    await flush();
-    await flush();
-    t.advance(INSTALL_LIMIT_MS);
-    t.tick();
-    expect(t.app.info().update.error).toMatch(/n'a pas lancé l'installation/);
     t.setWorking(1);
     t.app.requestInstall("idle", "x");
-    // Waiting for the threads at work: the try before is not what holds this one.
-    expect(t.app.info().update).toMatchObject({ state: "ready", install: { when: "idle" } });
-    expect(t.app.info().update.error).toBeUndefined();
-    expect(t.sent.at(-1)?.update.error).toBeUndefined();
+    expect(t.up()).toMatchObject({ state: "ready", install: { when: "idle" } });
+    expect([t.up().error, t.sent.at(-1)?.update.error]).toEqual([undefined, undefined]);
   });
 
-  it("asks for a look when one is due, not more often", () => {
+  it("schedules periodic, client-connect, and failed-fetch update checks without spamming", () => {
     const t = setup({ everyMs: 1_000_000 });
     t.report(ready({ state: "none", checkedAt: 1_000 }));
-    expect(t.toShell.filter((m) => m.moon === "check")).toHaveLength(0);
+    expect(t.checks()).toBe(0);
     t.advance(1_000_000);
     t.tick();
-    expect(t.toShell.filter((m) => m.moon === "check")).toHaveLength(1);
-    // Not answered yet: not asked again at once.
     t.tick();
-    expect(t.toShell.filter((m) => m.moon === "check")).toHaveLength(1);
+    expect(t.checks()).toBe(1);
     t.app.setSettings({ checks: false });
     t.advance(60 * 60_000);
     t.tick();
-    expect(t.toShell.filter((m) => m.moon === "check")).toHaveLength(1);
-  });
+    expect(t.checks()).toBe(1);
 
-  it("looks every half hour by default: a release published after a look is seen the same hour", () => {
-    const t = setup();
-    t.report(ready({ state: "none", checkedAt: 1_000 }));
-    t.advance(29 * 60_000);
-    t.tick();
-    expect(t.toShell.filter((m) => m.moon === "check")).toHaveLength(0);
-    t.advance(60_000);
-    t.tick();
-    expect(t.toShell.filter((m) => m.moon === "check")).toHaveLength(1);
-  });
+    const d = setup();
+    d.report(ready({ state: "none", checkedAt: 1_000 }));
+    d.advance(29 * 60_000);
+    d.tick();
+    expect(d.checks()).toBe(0);
+    d.advance(60_000);
+    d.tick();
+    expect(d.checks()).toBe(1);
 
-  it("looks again when a device opens the app and the last look is not fresh", () => {
-    const t = setup({ everyMs: 6 * 60 * 60_000 });
-    t.report(ready({ state: "none", checkedAt: 1_000 }));
-    // Just looked: opening the app does not ask GitHub again.
-    t.advance(5 * 60_000);
-    t.app.onClientConnect();
-    expect(t.toShell.filter((m) => m.moon === "check")).toHaveLength(0);
-    t.advance(5 * 60_000);
-    t.app.onClientConnect();
-    expect(t.toShell.filter((m) => m.moon === "check")).toHaveLength(1);
-    // Two devices at once: one look, not one each.
-    t.app.onClientConnect();
-    expect(t.toShell.filter((m) => m.moon === "check")).toHaveLength(1);
-    // Not when the user turned looking off.
-    t.report(ready({ state: "none", checkedAt: 1_000 }));
-    t.app.setSettings({ checks: false });
-    t.advance(60 * 60_000);
-    t.app.onClientConnect();
-    expect(t.toShell.filter((m) => m.moon === "check")).toHaveLength(1);
-  });
+    const c = setup({ everyMs: 6 * 60 * 60_000 });
+    c.report(ready({ state: "none", checkedAt: 1_000 }));
+    c.advance(5 * 60_000);
+    c.app.onClientConnect();
+    expect(c.checks()).toBe(0);
+    c.advance(5 * 60_000);
+    c.app.onClientConnect();
+    c.app.onClientConnect();
+    expect(c.checks()).toBe(1);
+    c.report(ready({ state: "none", checkedAt: 1_000 }));
+    c.app.setSettings({ checks: false });
+    c.advance(60 * 60_000);
+    c.app.onClientConnect();
+    expect(c.checks()).toBe(1);
 
-  it("tries a look that did not reach GitHub again soon, not a failed download", () => {
-    const t = setup({ everyMs: 6 * 60 * 60_000 });
-    t.report(
+    const r = setup({ everyMs: 6 * 60 * 60_000 });
+    r.report(
       ready({ state: "failed", checkedAt: 1_000, version: undefined, error: "fetch failed" }),
     );
-    t.advance(10 * 60_000);
-    t.tick();
-    expect(t.toShell.filter((m) => m.moon === "check")).toHaveLength(1);
-    // A download that failed is not fetched again every ten minutes.
-    t.report(ready({ state: "failed", checkedAt: t.now(), error: "Empreinte" }));
-    t.advance(60 * 60_000);
-    t.tick();
-    expect(t.toShell.filter((m) => m.moon === "check")).toHaveLength(1);
-  });
-
-  it("passes the start-up settings on to the desktop app", () => {
-    const t = setup();
-    expect(() => t.app.setSettings({ preventSleep: true })).toThrow(/app de bureau/);
-    t.report(ready());
-    t.app.setSettings({ preventSleep: true });
-    expect(t.toShell.at(-1)).toEqual({ moon: "settings", preventSleep: true });
+    r.advance(10 * 60_000);
+    r.tick();
+    expect(r.checks()).toBe(1);
+    r.report(ready({ state: "failed", checkedAt: r.now(), error: "Empreinte" }));
+    r.advance(60 * 60_000);
+    r.tick();
+    expect(r.checks()).toBe(1);
   });
 
   it("follows a clone's main branch", async () => {
@@ -424,56 +315,32 @@ describe("AppUpdates", () => {
   });
 });
 
-describe("a clone looked at with git", () => {
-  const run = (cwd: string, ...args: string[]) =>
-    execFileSync("git", args, {
-      cwd,
-      encoding: "utf8",
-      env: {
-        ...process.env,
-        GIT_AUTHOR_NAME: "t",
-        GIT_AUTHOR_EMAIL: "t@t",
-        GIT_COMMITTER_NAME: "t",
-        GIT_COMMITTER_EMAIL: "t@t",
-      },
-    });
-
-  it("counts the commits of main not here yet, and lists the pull requests merged", async () => {
-    const origin = folder("moonagentic-origin-");
-    run(origin, "init", "-q", "-b", "main");
-    writeFileSync(path.join(origin, "a.txt"), "a");
-    run(origin, "add", ".");
-    run(origin, "commit", "-q", "-m", "Début");
-    const clone = path.join(folder("moonagentic-clone-"), "c");
-    run(path.dirname(clone), "clone", "-q", origin, clone);
-    run(origin, "checkout", "-q", "-b", "feature");
+describe("gitSource and backupBeforeUpdate", () => {
+  it("counts commits behind main and lists merged pull requests", async () => {
+    const origin = cleanup.dir("moonagentic-origin-");
+    initGitRepo(origin);
+    const clone = path.join(cleanup.dir("moonagentic-clone-"), "c");
+    git(path.dirname(clone), "clone", "-q", origin, clone);
+    git(origin, "checkout", "-q", "-b", "feature");
     writeFileSync(path.join(origin, "b.txt"), "b");
-    run(origin, "add", ".");
-    run(origin, "commit", "-q", "-m", "Ajoute b");
-    run(origin, "checkout", "-q", "main");
-    run(
-      origin,
-      "merge",
-      "-q",
-      "--no-ff",
-      "feature",
-      "-m",
-      "Merge pull request #7 from me/feature\n\nAjoute le fichier b",
-    );
+    git(origin, "add", ".");
+    git(origin, "commit", "-q", "-m", "Ajoute b");
+    git(origin, "checkout", "-q", "main");
+    const msg = "Merge pull request #7 from me/feature\n\nAjoute le fichier b";
+    git(origin, "merge", "-q", "--no-ff", "feature", "-m", msg);
     const source = gitSource(clone)!;
     expect(gitSource(origin + "-nowhere")).toBeUndefined();
     expect(await source.version()).toMatch(/^[0-9a-f]{7,}$/);
-    const found = await source.check();
-    expect(found.behind).toBe(2);
-    expect(found.notes).toEqual([{ title: "Ajoute le fichier b", number: 7 }]);
+    expect(await source.check()).toMatchObject({
+      behind: 2,
+      notes: [{ title: "Ajoute le fichier b", number: 7 }],
+    });
   });
-});
 
-describe("the copy before an update", () => {
-  it("keeps only the latest copy, beside the daily ones", async () => {
-    const dir = folder("moonagentic-backups-");
+  it("keeps only the latest pre-update backup beside daily backups", async () => {
+    const dir = cleanup.dir("moonagentic-backups-");
     const store = new Store(path.join(dir, "state.sqlite"));
-    closers.push(() => store.close());
+    cleanup.first(() => store.close());
     const backups = path.join(dir, "backups");
     await backupBeforeUpdate(store, backups, "0.1.5");
     writeFileSync(path.join(backups, "state-2026-11-24.sqlite"), "");

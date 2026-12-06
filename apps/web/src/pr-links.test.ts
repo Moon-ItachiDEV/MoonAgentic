@@ -2,61 +2,43 @@ import { describe, expect, it } from "vitest";
 import { prAddresses, prParts, takePrLinks, withPrLinks } from "./pr-links.ts";
 
 const URL = "https://github.com/Moon-ItachiDEV/MoonAgentic/pull/155";
+const LINK = { url: URL, owner: "Moon-ItachiDEV", repo: "MoonAgentic", number: 155 };
 
 describe("pull request links", () => {
-  it("finds a link and leaves the comma after it out", () => {
-    expect(prAddresses(`check ${URL}, merci`)).toEqual([
-      { url: URL, owner: "Moon-ItachiDEV", repo: "MoonAgentic", number: 155 },
-    ]);
-  });
-
-  it("keeps a link's tail (files tab) in its address", () => {
+  it("parses PR addresses, keeps tails, splits parts, and ignores other GitHub pages", () => {
+    expect(prAddresses(`check ${URL}, merci`)).toEqual([LINK]);
     expect(prAddresses(`${URL}/files#diff-1`)[0]?.url).toBe(`${URL}/files#diff-1`);
+    expect(prAddresses(`${URL} ${URL}`)).toHaveLength(1);
+    expect(prAddresses("https://github.com/a/b/issues/3 https://github.com/a/b")).toEqual([]);
+    expect(prParts(`check ${URL}`)).toEqual([{ text: "check " }, { link: LINK }]);
   });
 
-  it("takes links out of the composer text and gives them back in full when sent", () => {
-    const { text, links } = takePrLinks(`relis ${URL} stp`);
-    expect(text).toBe("relis stp");
-    expect(withPrLinks(text, links)).toBe(`relis stp ${URL}`);
-    expect(withPrLinks("/revue", links)).toBe(`/revue ${URL}`);
-  });
+  it("extracts links from composer text, restores them on send, and preserves indentation", () => {
+    const basic = takePrLinks(`relis ${URL} stp`);
+    expect(basic.text).toBe("relis stp");
+    expect(withPrLinks(basic.text, basic.links)).toBe(`relis stp ${URL}`);
+    expect(withPrLinks("/revue", basic.links)).toBe(`/revue ${URL}`);
 
-  it("leaves an empty composer when only a link was pasted", () => {
-    const { text, links } = takePrLinks(URL);
-    expect(text).toBe("");
-    expect(withPrLinks(text, links)).toBe(URL);
-  });
+    const only = takePrLinks(URL);
+    expect(only.text).toBe("");
+    expect(withPrLinks(only.text, only.links)).toBe(URL);
 
-  it("splits a message into text and links", () => {
-    expect(prParts(`check ${URL}`)).toEqual([
-      { text: "check " },
-      { link: { url: URL, owner: "Moon-ItachiDEV", repo: "MoonAgentic", number: 155 } },
-    ]);
-  });
-
-  it("takes out only the link and the spaces around it, not the indentation of pasted code", () => {
-    const pasted = `Corrige ça dans ${URL} :\n\ndef f():\n    if x:\n        return 1\n`;
-    const { text, links } = takePrLinks(pasted);
-    expect(text).toBe("Corrige ça dans :\n\ndef f():\n    if x:\n        return 1\n");
-    expect(withPrLinks(text.trim(), links)).toBe(
-      `Corrige ça dans :\n\ndef f():\n    if x:\n        return 1\n${URL}`,
+    const code = "\n\ndef f():\n    if x:\n        return 1\n";
+    const pasted = takePrLinks(`Corrige ça dans ${URL} :${code}`);
+    expect(pasted.text).toBe(`Corrige ça dans :${code}`);
+    expect(withPrLinks(pasted.text.trim(), pasted.links)).toBe(
+      `Corrige ça dans :${code.trimEnd()}\n${URL}`,
     );
-    // Links in a row, at a line's start or end, with tabs: nothing else moves.
     expect(takePrLinks(`a  ${URL}  ${URL}/files\tb\n\t${URL} c\nd ${URL}`).text).toBe(
       "a b\n\tc\nd",
     );
   });
 
-  it("sends every address of a pull request, its chip shown once", () => {
+  it("sends every unique address of a pull request while deduplicating repeats", () => {
     const files = `${URL}/files`;
     const remark = `${URL}#discussion_r42`;
     const { text, links } = takePrLinks(`Regarde ${files} et réponds à ${remark} ${files}`);
     expect(links.map((l) => l.url)).toEqual([files, remark]);
     expect(withPrLinks(text, links)).toBe(`Regarde et réponds à ${files} ${remark}`);
-    expect(prAddresses(`${URL} ${URL}`)).toHaveLength(1);
-  });
-
-  it("ignores issues and other GitHub pages", () => {
-    expect(prAddresses("https://github.com/a/b/issues/3 https://github.com/a/b")).toEqual([]);
   });
 });

@@ -252,7 +252,10 @@ export class Push {
   private readonly cancelled: (threadId: string) => boolean;
   private readonly bots: () => readonly Bot[];
   private readonly now: () => number;
+  private readonly onComputerNotice: ((notice: Notice, mutedAs: string) => void) | undefined;
+  private readonly onNoticeSettled: ((tag: string) => void) | undefined;
   private keys: VapidKeys | undefined;
+  private cachedSettings: NotificationSettings | undefined;
   /** Each thread as last seen, to tell what changed. */
   private readonly seen = new Map<string, Thread>();
   /**
@@ -275,6 +278,10 @@ export class Push {
       cancelled?: (threadId: string) => boolean;
       /** The user's bots: their conversations notify as each bot's switch says. */
       bots?: () => readonly Bot[];
+      /** Relays computer-targeted notices to the desktop shell (used while its window is hibernated). */
+      onComputerNotice?: (notice: Notice, mutedAs: string) => void;
+      /** Closes a desktop notice once its thread has been answered, read, or removed. */
+      onNoticeSettled?: (tag: string) => void;
       now?: () => number;
       /** How often to look at the clock (`tick`); 0 for none, as tests call it themselves. */
       tickMs?: number;
@@ -299,6 +306,8 @@ export class Push {
     this.archived = options.archived ?? (() => false);
     this.cancelled = options.cancelled ?? (() => false);
     this.bots = options.bots ?? (() => []);
+    this.onComputerNotice = options.onComputerNotice;
+    this.onNoticeSettled = options.onNoticeSettled;
     this.now = options.now ?? Date.now;
     const tickMs = options.tickMs ?? TICK_MS;
     if (tickMs > 0) {
@@ -319,12 +328,14 @@ export class Push {
 
   /** Where each kind of notice goes, the quiet hours and the summary of the day, as kept. */
   settings(): NotificationSettings {
-    return readNotificationSettings(
+    this.cachedSettings ??= readNotificationSettings(
       this.storage.getSetting<unknown>(NOTIFICATIONS_SETTING, undefined),
     );
+    return this.cachedSettings;
   }
 
   setSettings(settings: NotificationSettings): void {
+    this.cachedSettings = settings;
     this.storage.setSetting(NOTIFICATIONS_SETTING, settings);
     // Nothing held any longer once the night is no longer quiet (do not trigger the daily
     // digest synchronously here, or enabling it between 08:00 and 08:59 fires before the user
@@ -369,6 +380,7 @@ export class Push {
    */
   tick(): void {
     const settings = this.settings();
+    if (!this.held.size && !settings.digest.on) return;
     const now = this.now();
     this.flushHeld(settings, now);
     if (!settings.digest.on || quietNow(settings, now)) return;
@@ -462,7 +474,10 @@ export class Push {
     this.seen.set(thread.id, thread);
     if (!was) return;
     // Answered, read or set right meanwhile: what the night held about it has nothing to say.
-    for (const tag of settledTags([was], [thread])) this.held.delete(tag);
+    for (const tag of settledTags([was], [thread])) {
+      this.held.delete(tag);
+      this.onNoticeSettled?.(tag);
+    }
     // Even if `unread` was never set (background tab, coordinator, tool-only turn), restarting or
     // archiving the thread invalidates any held « Fil terminé » notice.
     if (thread.archived || thread.status !== "idle") this.held.delete(finishedTag(thread.id));
@@ -477,7 +492,12 @@ export class Push {
   threadRemoved(threadId: string): void {
     const was = this.seen.get(threadId);
     this.seen.delete(threadId);
-    if (was) for (const tag of settledTags([was], [])) this.held.delete(tag);
+    if (was) {
+      for (const tag of settledTags([was], [])) {
+        this.held.delete(tag);
+        this.onNoticeSettled?.(tag);
+      }
+    }
     // Drop any held notices for a deleted thread (even if `unread` was false when held).
     for (const [tag, entry] of this.held) {
       if (entry.notice.threadId === threadId) this.held.delete(tag);
@@ -503,6 +523,7 @@ export class Push {
     if (projectId && this.quiet(projectId)) return;
     const settings = this.settings();
     if (notice.kind !== "digest" && onComputer(settings, notice.kind)) {
+      this.onComputerNotice?.(notice, mutedAs);
       this.deliver(notice, mutedAs, (s) => !s.deviceId).catch((error: unknown) =>
         console.error("Notifications :", error instanceof Error ? error.message : error),
       );

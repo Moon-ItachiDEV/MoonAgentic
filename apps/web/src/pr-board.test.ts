@@ -1,6 +1,7 @@
 import type { PullRequestInfo, Thread, ThreadPullRequest } from "@moonagentic/protocol";
 import { describe, expect, it } from "vitest";
 import { canMerge, fixCiRequest, prBoard, prKind, prSteps } from "./pr-board.ts";
+import { makeThread } from "./test-helpers.ts";
 
 const pr = (number: number, patch: Partial<ThreadPullRequest> = {}): ThreadPullRequest => ({
   url: `https://github.com/o/r/pull/${number}`,
@@ -9,18 +10,16 @@ const pr = (number: number, patch: Partial<ThreadPullRequest> = {}): ThreadPullR
   checks: "passed",
   ...patch,
 });
-const thread = (id: string, p?: ThreadPullRequest, patch: Partial<Thread> = {}): Thread => ({
-  id,
-  projectId: "p",
-  title: id,
-  agentId: "demo",
-  status: "idle",
-  permissionMode: "supervised",
-  createdAt: 0,
-  updatedAt: 0,
-  ...(p ? { pr: p } : {}),
-  ...patch,
-});
+const thr = (id: string, p?: ThreadPullRequest, patch: Partial<Thread> = {}): Thread =>
+  makeThread({
+    id,
+    projectId: "p",
+    title: id,
+    createdAt: 0,
+    updatedAt: 0,
+    ...(p ? { pr: p } : {}),
+    ...patch,
+  });
 const info = (patch: Partial<PullRequestInfo> = {}): PullRequestInfo => ({
   repo: "o/r",
   number: 9,
@@ -35,102 +34,75 @@ const info = (patch: Partial<PullRequestInfo> = {}): PullRequestInfo => ({
   ...patch,
 });
 
-describe("prKind", () => {
-  it("puts a red CI before a conflict, and a draft apart", () => {
-    expect(prKind(pr(1, { checks: "failed", conflicts: true }))).toBe("failed");
-    expect(prKind(pr(1, { conflicts: true }))).toBe("conflict");
-    expect(prKind(pr(1, { checks: "pending" }))).toBe("pending");
-    expect(prKind(pr(1, { state: "draft", checks: "failed" }))).toBe("draft");
-    expect(prKind(pr(1, { checks: "none" }))).toBe("ready");
-  });
-});
-
-describe("prBoard", () => {
-  it("lists what needs the user first and numbers ready ones oldest first", () => {
+describe("PR board helpers", () => {
+  it("handles prKind, prBoard ordering/dedup/archive, prSteps, canMerge, and fixCiRequest", () => {
+    const kinds: [Partial<ThreadPullRequest>, string][] = [
+      [{ checks: "failed", conflicts: true }, "failed"],
+      [{ conflicts: true }, "conflict"],
+      [{ checks: "pending" }, "pending"],
+      [{ state: "draft", checks: "failed" }, "draft"],
+      [{ checks: "none" }, "ready"],
+    ];
+    for (const [p, exp] of kinds) expect(prKind(pr(1, p))).toBe(exp);
+    const ws = { path: "/w", branch: "b", baseBranch: "develop" } as Thread["workspace"];
     const board = prBoard([
-      thread("r2", pr(14)),
-      thread("ci", pr(9, { checks: "failed" })),
-      thread("r1", pr(12)),
-      thread("cf", pr(7, { conflicts: true }), {
-        workspace: { path: "/w", branch: "b", baseBranch: "develop" } as Thread["workspace"],
-      }),
-      thread("none"),
+      thr("r2", pr(14)),
+      thr("ci", pr(9, { checks: "failed" })),
+      thr("r1", pr(12)),
+      thr("cf", pr(7, { conflicts: true }), { workspace: ws }),
+      thr("none"),
     ]);
-    expect(board.rows.map((r) => r.thread.id)).toEqual(["ci", "cf", "r1", "r2"]);
-    expect(board.rows.map((r) => r.order)).toEqual([undefined, undefined, 1, 2]);
-    expect(board.rows[1]!.note).toBe("Conflits avec develop");
-    expect(board.rows[2]!.note).toBe("En 1ʳᵉ · prête à fusionner");
+    expect(board.rows.map((r) => `${r.thread.id}:${r.order ?? ""}`)).toEqual([
+      "ci:",
+      "cf:",
+      "r1:1",
+      "r2:2",
+    ]);
+    expect([board.rows[1]!.note, board.rows[2]!.note]).toEqual([
+      "Conflits avec develop",
+      "En 1ʳᵉ · prête à fusionner",
+    ]);
     expect([board.red, board.green]).toEqual([2, 2]);
-  });
-
-  it("leaves out the open pull request of an archived thread", () => {
-    const board = prBoard([
-      thread("gone", pr(3, { checks: "failed" }), { archived: true }),
-      thread("r", pr(4)),
+    const unarch = prBoard([
+      thr("gone", pr(3, { checks: "failed" }), { archived: true }),
+      thr("r", pr(4)),
     ]);
-    expect(board.rows.map((r) => r.thread.id)).toEqual(["r"]);
-    expect([board.red, board.green]).toEqual([0, 1]);
-  });
-
-  it("shows a pull request two threads follow once and counts only today's merges", () => {
+    expect([unarch.rows.map((r) => r.thread.id), unarch.red, unarch.green]).toEqual([["r"], 0, 1]);
     const now = new Date(2026, 10, 23, 15).getTime();
-    const board = prBoard(
+    const dedup = prBoard(
       [
-        thread("first", pr(5)),
-        thread("second", pr(5)),
-        thread("old", pr(3, { state: "merged" }), { updatedAt: now - 2 * 86_400_000 }),
-        thread("new", pr(4, { state: "merged" }), { updatedAt: now - 1000 }),
+        thr("first", pr(5)),
+        thr("second", pr(5)),
+        thr("old", pr(3, { state: "merged" }), { updatedAt: now - 2 * 86_400_000 }),
+        thr("new", pr(4, { state: "merged" }), { updatedAt: now - 1000 }),
       ],
       now,
     );
-    expect(board.rows).toHaveLength(1);
-    expect(board.merged.map((t) => t.id)).toEqual(["new"]);
-  });
-});
-
-describe("prSteps", () => {
-  it("draws the checks, the conflicts and the merge that waits for the user", () => {
-    const steps = prSteps(
-      info({
-        checks: [
-          { name: "lint", state: "passed" },
-          { name: "tests", state: "failed", url: "https://github.com/o/r/runs/1" },
-          { name: "docs", state: "skipped" },
-        ],
-      }),
-    );
-    expect(steps.map((s) => [s.label, s.state])).toEqual([
-      ["lint", "done"],
-      ["tests", "failed"],
-      ["Pas de conflit avec main", "done"],
-      ["Fusion dans main", "yours"],
+    expect([dedup.rows.length, dedup.merged.map((t) => t.id)]).toEqual([1, ["new"]]);
+    const checks = [
+      { name: "lint", state: "passed" as const },
+      { name: "tests", state: "failed" as const, url: "https://github.com/o/r/runs/1" },
+      { name: "docs", state: "skipped" as const },
+    ];
+    const steps = prSteps(info({ checks }));
+    expect(steps.map((s) => `${s.label}:${s.state}`)).toEqual([
+      "lint:done",
+      "tests:failed",
+      "Pas de conflit avec main:done",
+      "Fusion dans main:yours",
     ]);
     expect(steps[1]!.tag?.text).toBe("Échec");
-  });
-
-  it("ends on the merge once merged", () => {
-    expect(prSteps(info({ state: "merged" })).at(-1)).toMatchObject({
-      label: "Fusionnée dans main",
-      state: "done",
-    });
-  });
-});
-
-describe("canMerge", () => {
-  it("only when GitHub says nothing holds it back", () => {
-    expect(canMerge(info({ checks: [{ name: "ci", state: "passed" }] }))).toBe(true);
-    expect(canMerge(info({ checks: [{ name: "ci", state: "pending" }] }))).toBe(false);
-    expect(canMerge(info({ conflicts: true }))).toBe(false);
-    // GitHub has not worked the conflicts out yet: not before it answers.
-    expect(canMerge(info({ conflicts: null }))).toBe(false);
-    expect(canMerge(info({ state: "draft" }))).toBe(false);
-  });
-});
-
-describe("fixCiRequest", () => {
-  it("names the checks that failed", () => {
-    expect(fixCiRequest(info({ checks: [{ name: "tests", state: "failed" }] }))).toContain(
-      "#9 est rouge : tests.",
-    );
+    const mergedStep = prSteps(info({ state: "merged" })).at(-1);
+    expect(mergedStep).toMatchObject({ label: "Fusionnée dans main", state: "done" });
+    const merges: [Partial<PullRequestInfo>, boolean][] = [
+      [{ checks: [{ name: "ci", state: "passed" }] }, true],
+      [{ checks: [{ name: "ci", state: "pending" }] }, false],
+      [{ conflicts: true }, false],
+      [{ conflicts: null }, false],
+      [{ state: "draft" }, false],
+    ];
+    for (const [p, exp] of merges) expect(canMerge(info(p))).toBe(exp);
+    const fix = fixCiRequest(info({ checks: [{ name: "tests", state: "failed" }] }));
+    expect(fix).toContain("#9 est rouge : tests.");
   });
 });

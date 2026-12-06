@@ -2,19 +2,11 @@ import type { PlanEntry } from "@moonagentic/protocol";
 import { useEffect, useState } from "react";
 import { fillComposer } from "../composer-fill.ts";
 import { duration, planDuration, planProgress } from "../plan-progress.ts";
+import { useTick } from "../use-tick.ts";
 import { I } from "../v2/I.tsx";
 
 /** The time now, read again each second while `on`. */
-function useNow(on: boolean): number {
-  const [now, setNow] = useState(Date.now);
-  useEffect(() => {
-    if (!on) return;
-    setNow(Date.now());
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, [on]);
-  return now;
-}
+const useNow = (on: boolean): number => useTick(1000, on);
 
 /** A finished plan longer than this folds to one line. */
 const FOLD_ABOVE = 6;

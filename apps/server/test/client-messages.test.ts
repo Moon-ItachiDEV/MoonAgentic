@@ -5,27 +5,15 @@ import { describe, expect, it } from "vitest";
 const ok = (message: unknown) => ClientMessage.safeParse(message).success;
 
 describe("settings kept by the server", () => {
-  it("takes the defaults of a new thread, nothing else", () => {
+  it("accepts valid thread defaults and rejects invalid or removed team messages", () => {
+    const m = { agentId: "claude" };
+    const team = { requestId: "r", projectId: "p", task: "t", lead: m, coder: m, coders: 1 };
+    const start = { type: "team.start", ...team, permissionMode: "full" };
     expect(ok({ type: "defaults.set", permissionMode: "full" })).toBe(true);
     expect(ok({ type: "defaults.set", isolated: false })).toBe(true);
     expect(ok({ type: "defaults.set", permissionMode: "root" })).toBe(false);
-  });
-
-  it("refuses what the teams of agents sent, since removed", () => {
-    const member = { agentId: "claude" };
     expect(ok({ type: "teamPresets.set", presets: null })).toBe(false);
-    expect(
-      ok({
-        type: "team.start",
-        requestId: "r",
-        projectId: "p",
-        task: "t",
-        lead: member,
-        coder: member,
-        coders: 1,
-        permissionMode: "full",
-      }),
-    ).toBe(false);
+    expect(ok(start)).toBe(false);
     expect(ok({ type: "team.stop", threadId: "t" })).toBe(false);
   });
 });

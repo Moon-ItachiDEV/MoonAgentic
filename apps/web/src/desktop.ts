@@ -3,7 +3,8 @@
 export interface DesktopShell {
   notify(notice: { title: string; body: string; tag: string; threadId: string }): void;
   close(tag: string): void;
-  onOpen(listener: (threadId: string) => void): void;
+  syncNotifications?(prefs: { enabled: boolean; mutedProjects: string[] }): void;
+  onOpen(listener: (threadId: string) => void): (() => void) | void;
   onVisible?(listener: (visible: boolean) => void): (() => void) | void;
 }
 

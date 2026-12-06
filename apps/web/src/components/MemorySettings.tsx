@@ -16,6 +16,7 @@ import { createPortal } from "react-dom";
 import { connection, newId } from "../connection.ts";
 import { navigate } from "../router.ts";
 import { useShellState } from "../use-store.ts";
+import { useTick } from "../use-tick.ts";
 import { I } from "../v2/I.tsx";
 import { DropMenu, Pop } from "../v2/Pop.tsx";
 import { scrRoot } from "../v2/scr.ts";
@@ -128,10 +129,10 @@ export function MemorySettings(props: { projects: Project[] }) {
   }, [born]);
 
   // « maintenant » becomes « 1 min », and the day's dots go out at midnight.
+  const tickNow = useTick(20_000);
   useEffect(() => {
-    const tick = setInterval(() => setNow(Date.now()), 20_000);
-    return () => clearInterval(tick);
-  }, []);
+    setNow(tickNow);
+  }, [tickNow]);
 
   /** Asks the server, and shows what it answers: the page as it is now. */
   const ask = async (

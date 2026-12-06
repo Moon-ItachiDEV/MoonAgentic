@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { Readable, Writable } from "node:stream";
-import * as acp from "@agentclientprotocol/sdk";
+import type * as acp from "@agentclientprotocol/sdk";
 import { AGENT_QUIET_MS, AGENT_SILENCE_STOP_MS, type AgentSetting } from "@moonagentic/protocol";
 import type { AgentLaunch } from "./agents.ts";
 import type { ImageBlock } from "./attachments.ts";
@@ -8,6 +8,10 @@ import type { PromptLink } from "./files.ts";
 import { acpMcpServers, type McpServerRecord } from "./mcp.ts";
 import { redact } from "./redact.ts";
 import { killTree, spawnPlan } from "./spawn.ts";
+
+// `@agentclientprotocol/sdk` pulls in zod (~12 MB RSS / ~135 ms boot): load it only when an agent starts.
+let acpModule: Promise<typeof import("@agentclientprotocol/sdk")> | undefined;
+const loadAcp = () => (acpModule ??= import("@agentclientprotocol/sdk"));
 
 /**
  * In the desktop app, `process.execPath` is Electron, told to act as Node by
@@ -776,7 +780,8 @@ export class AgentSession {
       }
       if (started) handlers.onConfig?.({ model: modelOf(state), settings: settingsOf(state) });
     };
-    const app = acp
+    const [acpSdk] = await Promise.all([loadAcp(), spawned]);
+    const app = acpSdk
       .client({ name: "MoonAgentic" })
       .onNotification("session/update", ({ params }) => {
         if (sessionId === null) early.push(params);
@@ -800,12 +805,11 @@ export class AgentSession {
         }
       });
 
-    await spawned;
     const messages = (Readable.toWeb(child.stdout) as ReadableStream<Uint8Array>).pipeThrough(
       jsonLines(textLine),
     );
     const connection = app.connect(
-      acp.ndJsonStream(Writable.toWeb(child.stdin) as WritableStream<Uint8Array>, messages),
+      acpSdk.ndJsonStream(Writable.toWeb(child.stdin) as WritableStream<Uint8Array>, messages),
     );
     let exited = false;
     let stopping = false;
@@ -878,7 +882,7 @@ export class AgentSession {
 
     const handshake = async (): Promise<AgentSession> => {
       const init = await connection.agent.request("initialize", {
-        protocolVersion: acp.PROTOCOL_VERSION,
+        protocolVersion: acpSdk.PROTOCOL_VERSION,
         clientCapabilities: {
           fs: { readTextFile: false, writeTextFile: false },
           terminal: false,
@@ -889,10 +893,10 @@ export class AgentSession {
         clientInfo: { name: "MoonAgentic", version: "0.1.0" },
       });
       // The agent answers with the protocol version it speaks; any other is not understood here.
-      if (init.protocolVersion !== acp.PROTOCOL_VERSION) {
+      if (init.protocolVersion !== acpSdk.PROTOCOL_VERSION) {
         throw new Error(
           `Cet agent parle la version ${String(init.protocolVersion)} du protocole ACP, ` +
-            `MoonAgentic la version ${acp.PROTOCOL_VERSION}. Mets à jour l'agent ou MoonAgentic.`,
+            `MoonAgentic la version ${acpSdk.PROTOCOL_VERSION}. Mets à jour l'agent ou MoonAgentic.`,
         );
       }
       const authMethodId = init.authMethods?.some((m) => m.id === launch.authMethodId)

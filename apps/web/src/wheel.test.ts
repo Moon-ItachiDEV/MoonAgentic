@@ -1,11 +1,13 @@
 import type { AgentInfo } from "@moonagentic/protocol";
 import { describe, expect, it } from "vitest";
+import { makeAgent } from "./test-helpers.ts";
 import { keepLines, wheelEntries } from "./wheel.ts";
 
-const agent = (id: string, extra: Partial<AgentInfo> = {}): AgentInfo =>
-  ({ id, name: id, short: id.slice(0, 2), available: true, ...extra }) as AgentInfo;
+const agent = (id: string, extra: Partial<AgentInfo> = {}) =>
+  makeAgent({ id, name: id, short: id.slice(0, 2), ...extra });
+const names = (entries: { name: string }[]) => entries.map((e) => e.name);
 
-describe("wheelEntries", () => {
+describe("wheelEntries and keepLines", () => {
   const claude = agent("claude", {
     models: [
       { id: "opus", name: "Opus" },
@@ -15,7 +17,7 @@ describe("wheelEntries", () => {
   const codex = agent("codex");
   const cursor = agent("cursor", { available: false });
 
-  it("lists every runnable agent's favorites, by their names", () => {
+  it("lists runnable favorites, prepends non-favorite current, respects order, and falls back to default", () => {
     const entries = wheelEntries(
       [claude, codex, cursor],
       { claude: ["sonnet"], codex: ["gpt"], cursor: ["x"] },
@@ -25,24 +27,15 @@ describe("wheelEntries", () => {
       ["claude", "sonnet", "Sonnet"],
       ["codex", "gpt", "gpt"],
     ]);
-  });
-
-  it("puts the current pick first when it is not a favorite", () => {
-    const entries = wheelEntries(
-      [claude],
-      { claude: ["sonnet"] },
-      { agent: claude, model: "opus" },
-    );
-    expect(entries.map((e) => e.name)).toEqual(["Opus", "Sonnet"]);
-  });
-
-  it("drops a favorite the agent no longer offers", () => {
-    const entries = wheelEntries([claude], { claude: ["gone"] }, { agent: claude, model: "opus" });
-    expect(entries.map((e) => e.model)).toEqual(["opus"]);
-  });
-
-  it("follows the user's order across agents, then the favorites it does not name", () => {
-    const entries = wheelEntries(
+    expect(
+      names(wheelEntries([claude], { claude: ["sonnet"] }, { agent: claude, model: "opus" })),
+    ).toEqual(["Opus", "Sonnet"]);
+    expect(
+      wheelEntries([claude], { claude: ["gone"] }, { agent: claude, model: "opus" }).map(
+        (e) => e.model,
+      ),
+    ).toEqual(["opus"]);
+    const ordered = wheelEntries(
       [claude, codex],
       { claude: ["opus", "sonnet"], codex: ["gpt"] },
       { agent: claude, model: "opus" },
@@ -51,43 +44,25 @@ describe("wheelEntries", () => {
         { agentId: "claude", model: "sonnet" },
       ],
     );
-    expect(entries.map((e) => e.model)).toEqual(["gpt", "sonnet", "opus"]);
+    expect(ordered.map((e) => e.model)).toEqual(["gpt", "sonnet", "opus"]);
+    expect(wheelEntries([codex], {}, { agent: codex, model: undefined })).toEqual([
+      { agent: codex, model: undefined, name: "Modèle par défaut" },
+    ]);
   });
 
-  it("shows an agent without models by its default", () => {
-    const entries = wheelEntries([codex], {}, { agent: codex, model: undefined });
-    expect(entries).toEqual([{ agent: codex, model: undefined, name: "Modèle par défaut" }]);
-  });
-});
-
-describe("keepLines", () => {
-  const claude = agent("claude", {
-    models: [
-      { id: "opus", name: "Opus" },
-      { id: "sonnet", name: "Sonnet" },
-      { id: "haiku", name: "Haiku" },
-    ],
-  });
-  const favorites = { claude: ["sonnet", "haiku"] };
-  const names = (entries: { name: string }[]) => entries.map((e) => e.name);
-
-  it("keeps the non-favorite line once the wheel lands on a favorite", () => {
-    const opened = wheelEntries([claude], favorites, { agent: claude, model: "opus" });
-    const live = wheelEntries([claude], favorites, { agent: claude, model: "sonnet" });
+  it("keeps non-favorite line on landing and adopts live list when new entries appear", () => {
+    const c3 = agent("claude", { models: [...claude.models!, { id: "haiku", name: "Haiku" }] });
+    const favs = { claude: ["sonnet", "haiku"] };
+    const opened = wheelEntries([c3], favs, { agent: c3, model: "opus" });
+    const live = wheelEntries([c3], favs, { agent: c3, model: "sonnet" });
     expect(names(live)).toEqual(["Sonnet", "Haiku"]);
     expect(names(keepLines(opened, live))).toEqual(["Opus", "Sonnet", "Haiku"]);
-  });
 
-  it("takes the live list when a line appears", () => {
-    const opened = wheelEntries([claude], favorites, { agent: claude, model: "sonnet" });
-    const live = wheelEntries(
-      [claude],
+    const livePlus = wheelEntries(
+      [c3],
       { claude: ["opus", "sonnet", "haiku"] },
-      {
-        agent: claude,
-        model: "sonnet",
-      },
+      { agent: c3, model: "sonnet" },
     );
-    expect(names(keepLines(opened, live))).toEqual(["Opus", "Sonnet", "Haiku"]);
+    expect(names(keepLines(live, livePlus))).toEqual(["Opus", "Sonnet", "Haiku"]);
   });
 });

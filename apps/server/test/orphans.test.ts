@@ -4,8 +4,8 @@
 import { spawn } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import os from "node:os";
-import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 const AGENT = fileURLToPath(new URL("../src/demo-agent.ts", import.meta.url));
@@ -24,9 +24,9 @@ function descendants(pid: number): number[] {
     }
   }
   const found: number[] = [];
-  const walk = (parent: number) => {
+  const walk = (p: number) => {
     for (const [child, of] of parents) {
-      if (of !== parent) continue;
+      if (of !== p) continue;
       found.push(child);
       walk(child);
     }
@@ -49,34 +49,34 @@ describe.skipIf(process.platform !== "linux")("an agent whose server is gone", (
     const agent = spawn(process.execPath, [AGENT], { stdio: ["pipe", "pipe", "ignore"] });
     const answers = new Map<number, (result: unknown) => void>();
     createInterface({ input: agent.stdout }).on("line", (line) => {
-      const message = JSON.parse(line) as { id?: number; method?: string; result?: unknown };
-      if (message.id !== undefined && !message.method) answers.get(message.id)?.(message.result);
+      const m = JSON.parse(line) as { id?: number; method?: string; result?: unknown };
+      if (m.id !== undefined && !m.method) answers.get(m.id)?.(m.result);
     });
     let next = 0;
     const ask = (method: string, params: unknown) =>
       new Promise<unknown>((resolve) => {
-        next += 1;
-        answers.set(next, resolve);
+        answers.set(++next, resolve);
         agent.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: next, method, params })}\n`);
       });
     try {
       await ask("initialize", { protocolVersion: 1, clientCapabilities: {} });
-      const { sessionId } = (await ask("session/new", {
-        cwd: os.tmpdir(),
-        mcpServers: [{ name: "moonagentic", command: process.execPath, args: [BRIDGE], env: [] }],
-      })) as { sessionId: string };
+      const mcp = [{ name: "moonagentic", command: process.execPath, args: [BRIDGE], env: [] }];
+      const res = (await ask("session/new", { cwd: os.tmpdir(), mcpServers: mcp })) as {
+        sessionId: string;
+      };
       // Lists the threads: the agent starts its bridge for that, and keeps it.
-      await ask("session/prompt", { sessionId, prompt: [{ type: "text", text: "/fils" }] });
+      await ask("session/prompt", {
+        sessionId: res.sessionId,
+        prompt: [{ type: "text", text: "/fils" }],
+      });
       const started = descendants(agent.pid!);
       expect(started.length).toBeGreaterThan(0);
-
       // As when the server is killed: the agent's input ends, and nobody stops it.
       agent.stdin.end();
       const until = Date.now() + 5_000;
       while ((alive(agent.pid!) || started.some(alive)) && Date.now() < until)
-        await new Promise((resolve) => setTimeout(resolve, 50));
-      expect(alive(agent.pid!)).toBe(false);
-      expect(started.filter(alive)).toEqual([]);
+        await new Promise((r) => setTimeout(r, 50));
+      expect([alive(agent.pid!), started.filter(alive)]).toEqual([false, []]);
     } finally {
       for (const pid of [agent.pid!, ...descendants(agent.pid!)])
         if (alive(pid)) process.kill(pid, "SIGKILL");

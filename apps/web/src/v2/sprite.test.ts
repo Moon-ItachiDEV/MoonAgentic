@@ -10,15 +10,12 @@ describe("icon strokes", () => {
       (tag) => !tag.includes('stroke="var(--surface)"'),
     );
 
-  it("take their width from --icon-k in every icon of the app and of the projects", () => {
-    expect(fixed(SPRITE)).toEqual([]);
-    expect(fixed(PROJECT_SPRITE)).toEqual([]);
+  it("scale strokes via --icon-k across app/project sprites and leave cut-out rings alone", () => {
+    expect([fixed(SPRITE), fixed(PROJECT_SPRITE)]).toEqual([[], []]);
     expect(SPRITE).toContain("var(--icon-k, 1)");
     expect(PROJECT_SPRITE).toContain("calc(1.7px * var(--icon-k, 1))");
-  });
-
-  it("keep their own width where nothing sets --icon-k, and leave the cut-out rings alone", () => {
-    expect(thinnable('<path d="M0 0" stroke="currentColor" stroke-width="1.8"/>')).toBe(
+    const scaled = thinnable('<path d="M0 0" stroke="currentColor" stroke-width="1.8"/>');
+    expect(scaled).toBe(
       '<path d="M0 0" stroke="currentColor" style="stroke-width:calc(1.8px * var(--icon-k, 1))"/>',
     );
     const ring = '<circle r="3" stroke="var(--surface)" stroke-width="2"/>';

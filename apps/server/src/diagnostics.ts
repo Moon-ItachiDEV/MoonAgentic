@@ -417,6 +417,7 @@ export class DiagnosticsMonitor {
   private histogram: LoopHistogram | undefined;
   private lagTimer: NodeJS.Timeout | undefined;
   private sampleTimer: NodeJS.Timeout | undefined;
+  private readonly lagMs: number;
   private activityTimer: NodeJS.Timeout | undefined;
   private closed = false;
 
@@ -435,18 +436,32 @@ export class DiagnosticsMonitor {
         return { rss: m.rss, heapUsed: m.heapUsed };
       });
 
-    const lagMs = options.lagCheckMs ?? LAG_CHECK_MS;
-    if (lagMs > 0) {
-      this.histogram = monitorEventLoopDelay({ resolution: 20 });
-      this.histogram.enable();
-      this.lagTimer = setInterval(() => this.watch(() => this.checkLag()), lagMs);
-      this.lagTimer.unref();
-    }
+    this.lagMs = options.lagCheckMs ?? LAG_CHECK_MS;
+    this.syncLagWatch();
 
     const sampleMs = options.sampleIntervalMs ?? SAMPLE_INTERVAL_MS;
     if (sampleMs > 0) {
       this.sampleTimer = setInterval(() => this.watch(() => this.tick()), sampleMs);
       this.sampleTimer.unref();
+    }
+  }
+
+  /** Enables event-loop lag monitoring only while turns or agents are active so idle wakes 0×/s. */
+  private syncLagWatch(): void {
+    if (this.closed || this.lagMs <= 0) return;
+    const active = this.options.getRunningTurns() > 0 || this.options.getAgents().length > 0;
+    if (active) {
+      if (!this.lagTimer) {
+        this.histogram ??= monitorEventLoopDelay({ resolution: 100 });
+        this.histogram.reset();
+        this.histogram.enable();
+        this.lagTimer = setInterval(() => this.watch(() => this.checkLag()), this.lagMs);
+        this.lagTimer.unref();
+      }
+    } else if (this.lagTimer) {
+      clearInterval(this.lagTimer);
+      this.lagTimer = undefined;
+      this.histogram?.disable();
     }
   }
 
@@ -469,6 +484,7 @@ export class DiagnosticsMonitor {
     if (this.closed) return;
     this.closed = true;
     clearInterval(this.lagTimer);
+    this.lagTimer = undefined;
     clearInterval(this.sampleTimer);
     clearTimeout(this.activityTimer);
     this.histogram?.disable();
@@ -491,11 +507,13 @@ export class DiagnosticsMonitor {
         Math.round(max),
       );
     }
+    this.syncLagWatch();
   }
 
   /** Called when turns start or finish so multi-agent bursts are captured even if brief. */
   onActivityChanged(): void {
     if (this.closed) return;
+    this.syncLagWatch();
     const running = this.options.getRunningTurns();
     if (running < 2 || running <= this.loggedMaxConcurrency) return;
     if (this.activityTimer) return;

@@ -1,10 +1,9 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import net from "node:net";
-import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { newToken } from "../src/http.ts";
 import {
   ALREADY_RUNNING,
@@ -16,47 +15,37 @@ import {
   writeFileAtomic,
 } from "../src/instance.ts";
 import { supervise } from "../src/supervisor.ts";
+import { useCleanup } from "./helpers.ts";
 
-const cleanups: (() => void)[] = [];
-afterEach(() => {
-  for (const cleanup of cleanups.splice(0).reverse()) cleanup();
-});
-const tempDir = () => {
-  const dir = mkdtempSync(path.join(os.tmpdir(), "moonagentic-instance-"));
-  cleanups.push(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
-  return dir;
-};
+const cleanup = useCleanup();
+const tempDir = () => cleanup.dir("moonagentic-instance-");
 
-describe("data folder lock", () => {
-  it("lets one server hold a data folder at a time, and frees it on release", async () => {
+describe("instance lock, ports, and token file", () => {
+  it("locks a data dir exclusively, frees on release, recovers stale sockets, and normalizes Windows pipes", async () => {
     const dir = tempDir();
     const first = await lockDataDir(dir);
     expect(first).toBeDefined();
     expect(await lockDataDir(dir)).toBeUndefined();
-    // Another folder is free.
     const other = await lockDataDir(tempDir());
     expect(other).toBeDefined();
     other?.release();
     first?.release();
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    const again = await lockDataDir(dir);
-    expect(again).toBeDefined();
-    again?.release();
-  });
+    await expect
+      .poll(async () => {
+        const again = await lockDataDir(dir);
+        again?.release();
+        return !!again;
+      })
+      .toBe(true);
 
-  it.skipIf(process.platform === "win32")(
-    "takes over a socket a crashed server left behind",
-    async () => {
-      const dir = tempDir();
-      // A file where the socket was, with nothing listening on it any more.
-      writeFileSync(lockAddress(dir), "");
-      const lock = await lockDataDir(dir);
+    if (process.platform !== "win32") {
+      const stale = tempDir();
+      writeFileSync(lockAddress(stale), "");
+      const lock = await lockDataDir(stale);
       expect(lock).toBeDefined();
       lock?.release();
-    },
-  );
+    }
 
-  it("names the same lock for the same folder whatever its case on Windows", () => {
     expect(lockAddress("C:\\Users\\Moi\\.moonagentic", "win32")).toBe(
       lockAddress("c:\\users\\moi\\.moonagentic", "win32"),
     );
@@ -65,46 +54,35 @@ describe("data folder lock", () => {
     );
   });
 
-  it("tells a taken port from a free one", async () => {
+  it("detects taken vs free ports and reads/repairs/writes token files atomically", async () => {
     const taken = net.createServer();
     await new Promise<void>((resolve) => taken.listen(0, "127.0.0.1", resolve));
-    cleanups.push(() => taken.close());
+    cleanup.first(() => taken.close());
     const port = (taken.address() as net.AddressInfo).port;
     expect(await portFree(port, "127.0.0.1")).toBe(false);
-    taken.close();
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await new Promise<void>((resolve) => taken.close(() => resolve()));
     expect(await portFree(port, "127.0.0.1")).toBe(true);
     expect(await portFree(0, "127.0.0.1")).toBe(true);
-  });
-});
 
-describe("access token file", () => {
-  it("makes a token once, then keeps it", () => {
     const file = path.join(tempDir(), "token");
     const token = readOrCreateToken(file, newToken);
     expect(readFileSync(file, "utf8")).toBe(token);
     expect(readOrCreateToken(file, newToken)).toBe(token);
-  });
 
-  it("makes a new one when the file is empty or was cut short", () => {
-    const warn = console.warn;
-    console.warn = () => undefined;
-    cleanups.push(() => (console.warn = warn));
-    const file = path.join(tempDir(), "token");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    cleanup.add(() => warn.mockRestore());
     for (const broken of ["", "\n", "Ab3", "\0\0\0\0"]) {
       writeFileSync(file, broken);
-      const token = readOrCreateToken(file, newToken);
-      expect(token).toMatch(/^[\w-]{32}$/);
-      expect(readFileSync(file, "utf8")).toBe(token);
+      const fresh = readOrCreateToken(file, newToken);
+      expect(fresh).toMatch(/^[\w-]{32}$/);
+      expect(readFileSync(file, "utf8")).toBe(fresh);
     }
-  });
 
-  it("writes a file whole, leaving nothing beside it", () => {
-    const file = path.join(tempDir(), "token");
-    writeFileAtomic(file, "old");
-    writeFileAtomic(file, "new");
-    expect(readFileSync(file, "utf8")).toBe("new");
-    expect(existsSync(`${file}.tmp`)).toBe(false);
+    const atomic = path.join(tempDir(), "atomic");
+    writeFileAtomic(atomic, "old");
+    writeFileAtomic(atomic, "new");
+    expect(readFileSync(atomic, "utf8")).toBe("new");
+    expect(existsSync(`${atomic}.tmp`)).toBe(false);
   });
 });
 
@@ -124,10 +102,10 @@ describe("a second MoonAgentic on the same data folder", () => {
   const ended = (child: ChildProcess) =>
     new Promise<number | null>((resolve) => child.once("exit", (code) => resolve(code)));
 
-  it("ends at once with its own code, before the folder's state is touched", async () => {
+  it("exits immediately with ALREADY_RUNNING and is not restarted by supervise()", async () => {
     const dataDir = tempDir();
     const first = run(dataDir);
-    cleanups.push(() => first.child.kill());
+    cleanup.first(() => first.child.kill());
     await new Promise<void>((resolve, reject) => {
       first.child.stdout.on("data", () => {
         if (first.output().includes("MoonAgentic est prêt")) resolve();
@@ -137,11 +115,8 @@ describe("a second MoonAgentic on the same data folder", () => {
     const second = run(dataDir);
     expect(await ended(second.child)).toBe(ALREADY_RUNNING);
     expect(second.output()).toContain(ALREADY_RUNNING_LINE);
-    // The first one is still there.
     expect(first.child.exitCode).toBeNull();
-  });
 
-  it("is not started again by its supervisor", async () => {
     const dir = tempDir();
     const script = path.join(dir, "server.mjs");
     const runs = path.join(dir, "runs");

@@ -372,6 +372,8 @@ export interface HubOptions {
   hermesRunner?: HermesRunner;
   /** How often Hermes's gateway is looked at and started again; 0 for only when asked. */
   hermesGatewayMs?: number;
+  /** How often `ask_coordinator` checks whether the coordinator finished (default 1000 ms). */
+  hermesPollMs?: number;
   /** How often the bots' routines are looked at for what they wrote; 0 for never. */
   botsPollMs?: number;
   homeDir?: string;
@@ -910,6 +912,22 @@ export class Hub {
       archived: (projectId) =>
         this.store.getSetting<string[]>(ARCHIVED_PROJECTS, []).includes(projectId),
       cancelled: (threadId) => this.cancelled.has(threadId),
+      ...(options.shell
+        ? {
+            onComputerNotice: (notice, mutedAs) =>
+              options.shell?.send({
+                moon: "notice.show",
+                notice: {
+                  title: notice.title,
+                  body: notice.body,
+                  tag: notice.tag,
+                  threadId: notice.threadId,
+                },
+                mutedAs,
+              }),
+            onNoticeSettled: (tag) => options.shell?.send({ moon: "notice.close", tag }),
+          }
+        : {}),
     });
     const initialThreads = store.listThreads();
     this.push.know(initialThreads);
@@ -959,6 +977,7 @@ export class Hub {
       options.dataDir,
       options.webhookSend,
       options.hermesGatewayMs,
+      options.hermesPollMs,
     );
     this.hermes.know(initialThreads);
     this.memory = new MemoryBook(store, (info) => {

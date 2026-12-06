@@ -1,246 +1,139 @@
 import type { Item } from "@moonagentic/protocol";
-import { describe, expect, it } from "vitest";
-import {
-  activityFeed,
-  activityGlyph,
-  activityLabel,
-  activitySteps,
-  imageInProgress,
-  imagesMarkdown,
-  isImageGeneration,
-  shownElsewhere,
-  unshownImages,
-} from "./activity.ts";
 import { Marked } from "marked";
+import { describe, expect, it } from "vitest";
+import * as A from "./activity.ts";
 import { localFiles, markedRef } from "./local-files.ts";
+import { makeAgentItem, makeUserItem } from "./test-helpers.ts";
 
-const user = (id: string): Item => ({ id, kind: "user", text: id, at: 0 });
-const agent = (id: string): Item => ({ id, kind: "agent", text: id, at: 0 });
-const thought = (id: string): Item => ({ id, kind: "thought", text: id, at: 0 });
-const tool = (
+const u = (id: string) => makeUserItem(id, id, 0);
+const a = (id: string) => makeAgentItem(id, id, 0);
+const th = (id: string): Item => ({ id, kind: "thought", text: id, at: 0 });
+const tl = (
   id: string,
-  extra: { title?: string; toolKind?: string; status?: "completed" | "failed" } = {},
-  questions = false,
+  title = id,
+  toolKind = "read",
+  status: "completed" | "failed" | "in_progress" = "completed",
+  q = false,
 ): Item => ({
   id,
   kind: "tool",
-  title: extra.title ?? id,
-  toolKind: extra.toolKind ?? "read",
-  status: extra.status ?? "completed",
+  title,
+  toolKind,
+  status,
   content: [],
-  ...(questions ? { questions: [{ question: "?", options: ["a"] }] } : {}),
+  ...(q ? { questions: [{ question: "?", options: ["a"] }] } : {}),
   at: 0,
 });
-const permission = (id: string, outcome: string | null): Item => ({
+const pm = (id: string, outcome: string | null, title = id): Item => ({
   id,
   kind: "permission",
-  title: id,
+  title,
   options: [],
   outcome,
   at: 0,
 });
+const det = (key: string, ...indices: number[]) => ({ kind: "detail", key, indices });
+const row = (index: number) => ({ kind: "item", index });
 
-describe("activityFeed", () => {
-  it("folds a turn's thoughts, tools and words on the way into one line before its answer", () => {
-    const items = [
-      user("ask"),
-      thought("t1"),
-      tool("read"),
-      agent("on the way"),
-      tool("edit"),
-      permission("allowed", "allow"),
-      agent("answer"),
-    ];
-    expect(activityFeed(items)).toEqual([
-      { kind: "item", index: 0 },
-      { kind: "detail", key: "t1", indices: [1, 2, 3, 4, 5] },
-      { kind: "item", index: 6 },
+describe("activity feed, labels, glyphs, and generated images", () => {
+  it("folds turn details, keeps waiting prompts visible, and filters plan/internal tools", () => {
+    const turn = [u("ask"), th("t1"), tl("r"), a("on"), tl("e"), pm("ok", "allow"), a("ans")];
+    expect(A.activityFeed(turn)).toEqual([row(0), det("t1", 1, 2, 3, 4, 5), row(6)]);
+    const q = tl("q", "q", "read", "completed", true);
+    const split = [u("a"), tl("r1"), pm("ok?", null), q, u("b"), tl("r2")];
+    expect(A.activityFeed(split)).toEqual([
+      row(0),
+      det("r1", 1),
+      row(2),
+      row(3),
+      row(4),
+      det("r2", 5),
     ]);
-  });
 
-  it("keeps in sight what waits on the user, and each turn apart", () => {
-    const items = [
-      user("a"),
-      tool("r1"),
-      permission("ok?", null),
-      tool("q", {}, true),
-      user("b"),
-      tool("r2"),
-    ];
-    expect(activityFeed(items)).toEqual([
-      { kind: "item", index: 0 },
-      { kind: "detail", key: "r1", indices: [1] },
-      { kind: "item", index: 2 },
-      { kind: "item", index: 3 },
-      { kind: "item", index: 4 },
-      { kind: "detail", key: "r2", indices: [5] },
-    ]);
-  });
-
-  it("leaves out Antigravity's switches in and out of plan mode", () => {
-    const items = [
-      user("a"),
-      tool("p1", { title: "Run exit_plan_mode", toolKind: "other" }),
-      tool("r"),
-      tool("p2", { title: "Run enter_plan_mode", toolKind: "other" }),
-      agent("done"),
-    ];
-    expect(shownElsewhere(items[1])).toBe(true);
-    expect(activityFeed(items)).toEqual([
-      { kind: "item", index: 0 },
-      { kind: "detail", key: "r", indices: [2] },
-      { kind: "item", index: 4 },
-    ]);
-  });
-
-  it("leaves out the plan kept with MoonAgentic's tool: its pill shows it", () => {
-    const items = [
-      user("a"),
-      tool("p1", { title: "Run mcp_moonagentic_update_plan", toolKind: "other" }),
-      tool("r"),
-      tool("p2", { title: "mcp__moonagentic__update_plan", toolKind: "other" }),
-      agent("done"),
-    ];
-    expect(activityFeed(items)).toEqual([
-      { kind: "item", index: 0 },
-      { kind: "detail", key: "r", indices: [2] },
-      { kind: "item", index: 4 },
-    ]);
-    // Another tool of the same name is shown.
-    expect(shownElsewhere(tool("x", { title: "update_plan", toolKind: "other" }))).toBe(false);
-  });
-});
-
-describe("activityLabel", () => {
-  it("says what the agent does from its real step, with the file's name only", () => {
-    expect(
-      activityLabel(
-        tool("x", { title: "File /C:/Users/a/code/MoonAgentic/apps/server/src/session.ts" }),
-      ),
-    ).toBe("Lit session.ts…");
-    expect(activityLabel(tool("x", { title: "Edit `src/App.tsx`", toolKind: "edit" }))).toBe(
-      "Modifie App.tsx…",
-    );
-    expect(activityLabel(tool("x", { title: "pnpm test", toolKind: "execute" }))).toBe(
-      "Lance les tests…",
-    );
-    expect(activityLabel(tool("x", { title: "git status", toolKind: "execute" }))).toBe(
-      "Lance une commande…",
-    );
-    expect(activityLabel(tool("x", { title: "grep foo", toolKind: "search" }))).toBe(
-      "Cherche dans le code…",
-    );
-    for (const title of [
-      "search_web",
-      "google_search",
-      "Run google_search",
-      "Recherche sur le web",
-      "Recherche web : nouveautés IA",
-      "WebSearch",
-      "Search web: nouveautés IA décembre",
-      "Searching the web",
-      "Google Search",
-      "https://example.com",
+    for (const [p1, p2] of [
+      ["Run exit_plan_mode", "Run enter_plan_mode"],
+      ["Run mcp_moonagentic_update_plan", "mcp__moonagentic__update_plan"],
     ]) {
-      expect(activityLabel(tool("x", { title, toolKind: "search" }))).toBe("Cherche sur le web…");
-      expect(activityGlyph(tool("x", { title, toolKind: "search" }))).toBe("web");
+      const items = [u("a"), tl("p1", p1!, "other"), tl("r"), tl("p2", p2!, "other"), a("done")];
+      expect(A.shownElsewhere(items[1])).toBe(true);
+      expect(A.activityFeed(items)).toEqual([row(0), det("r", 2), row(4)]);
+    }
+    expect(A.shownElsewhere(tl("x", "update_plan", "other"))).toBe(false);
+  });
+
+  it("maps items to labels, glyphs, step counts, web/code searches, test runners, and safe emoji truncation", () => {
+    const file = "File /C:/Users/a/code/MoonAgentic/apps/server/src/session.ts";
+    const pairs: [Item | undefined, string | null, string][] = [
+      [tl("x", file), "Lit session.ts…", "lit"],
+      [tl("x", "Edit `src/App.tsx`", "edit"), "Modifie App.tsx…", "modifie"],
+      [tl("x", "pnpm test", "execute"), "Lance les tests…", "tests"],
+      [tl("x", "git status", "execute"), "Lance une commande…", "commande"],
+      [tl("x", "grep foo", "search"), "Cherche dans le code…", "cherche"],
+      [th("t"), "Réfléchit…", "pense"],
+      [a("a"), "Écrit…", "ecrit"],
+      [undefined, "Travaille…", "demarre"],
+      [u("u"), null, "demarre"],
+      [tl("m", "m", "move"), null, "modifie"],
+      [tl("f", "f", "fetch"), null, "web"],
+      [tl("o", "o", "other"), null, "travaille"],
+      [tl("x", "pnpm lint", "execute"), null, "commande"],
+      [tl("x", "pnpm build", "execute"), null, "commande"],
+      [pm("p", null), null, "attend"],
+      [pm("p", "allow_once"), null, "travaille"],
+      [tl("q", "q", "read", "completed", true), null, "attend"],
+    ];
+    for (const [item, label, glyph] of pairs) {
+      if (label) expect(A.activityLabel(item)).toBe(label);
+      expect(A.activityGlyph(item)).toBe(glyph);
+    }
+
+    const web =
+      "search_web|google_search|Run google_search|Recherche sur le web|Recherche web : nouveautés IA|" +
+      "WebSearch|Search web: nouveautés IA décembre|Searching the web|Google Search|https://example.com";
+    for (const title of web.split("|")) {
+      const t = tl("x", title, "search");
+      expect([A.activityLabel(t), A.activityGlyph(t)]).toEqual(["Cherche sur le web…", "web"]);
     }
     for (const title of ["grep web apps/web/src", "grep google src/", "rg internet apps/"]) {
-      expect(activityLabel(tool("x", { title, toolKind: "search" }))).toBe("Cherche dans le code…");
+      expect(A.activityLabel(tl("x", title, "search"))).toBe("Cherche dans le code…");
     }
-    expect(activityLabel(thought("t"))).toBe("Réfléchit…");
-    expect(activityLabel(agent("a"))).toBe("Écrit…");
-    expect(activityLabel(undefined)).toBe("Travaille…");
-  });
-
-  it("counts the steps of a stretch and those that failed", () => {
-    const items = [tool("a"), thought("t"), tool("b", { status: "failed" })];
-    expect(activitySteps(items, [0, 1, 2])).toEqual({ steps: 2, failed: 1 });
-  });
-});
-
-describe("activityLabel, shortened", () => {
-  it("never ends on half of an emoji", () => {
-    const title = `${"a".repeat(58)}😀 suite du titre`;
-    const label = activityLabel({
-      id: "i",
-      kind: "permission",
-      title,
-      options: [],
-      outcome: null,
-      at: 0,
-    } as unknown as Item);
-    expect(
-      /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(label),
-    ).toBe(false);
-    expect(label.endsWith("…")).toBe(true);
-  });
-});
-
-describe("activityGlyph", () => {
-  it("draws what the agent really does", () => {
-    expect(activityGlyph(undefined)).toBe("demarre");
-    expect(activityGlyph(user("u"))).toBe("demarre");
-    expect(activityGlyph(thought("t"))).toBe("pense");
-    expect(activityGlyph(agent("a"))).toBe("ecrit");
-    expect(activityGlyph(tool("r", { toolKind: "read" }))).toBe("lit");
-    expect(activityGlyph(tool("e", { toolKind: "edit" }))).toBe("modifie");
-    expect(activityGlyph(tool("m", { toolKind: "move" }))).toBe("modifie");
-    expect(activityGlyph(tool("s", { toolKind: "search" }))).toBe("cherche");
-    expect(activityGlyph(tool("x", { toolKind: "execute", title: "pnpm lint" }))).toBe("commande");
-    expect(activityGlyph(tool("x", { toolKind: "execute", title: "pnpm test" }))).toBe("tests");
-    expect(activityGlyph(tool("f", { toolKind: "fetch" }))).toBe("web");
-    expect(activityGlyph(tool("o", { toolKind: "other" }))).toBe("travaille");
-  });
-
-  it("shows a wait for the person apart from work", () => {
-    expect(activityGlyph(permission("p", null))).toBe("attend");
-    expect(activityGlyph(permission("p", "allow_once"))).toBe("travaille");
-    expect(activityGlyph(tool("q", {}, true))).toBe("attend");
-  });
-});
-
-describe("tests commands", () => {
-  it("knows the usual test runners", () => {
     for (const title of ["pnpm test", "npx vitest run", "pytest -q", "jest --ci", "cargo test"]) {
-      expect(activityGlyph(tool("x", { toolKind: "execute", title }))).toBe("tests");
-      expect(activityLabel(tool("x", { toolKind: "execute", title }))).toBe("Lance les tests…");
+      const t = tl("x", title, "execute");
+      expect([A.activityGlyph(t), A.activityLabel(t)]).toEqual(["tests", "Lance les tests…"]);
     }
-    expect(activityGlyph(tool("x", { toolKind: "execute", title: "pnpm build" }))).toBe("commande");
-  });
-});
+    const items = [tl("a"), th("t"), tl("b", "b", "read", "failed")];
+    expect(A.activitySteps(items, [0, 1, 2])).toEqual({ steps: 2, failed: 1 });
 
-describe("image generation", () => {
-  it("knows a tool that makes an image, and while its image is not there yet", () => {
-    for (const title of ["generate_image", "Generate Image", "Générer une image", "image_gen"]) {
-      expect(isImageGeneration(tool("i", { title })), title).toBe(true);
-    }
-    for (const title of ["Lire images/plan.png", "view_file image.png", "`pnpm test`"]) {
-      expect(isImageGeneration(tool("i", { title })), title).toBe(false);
-    }
-    const running = { ...tool("i", { title: "generate_image" }), status: "in_progress" } as Item;
-    expect(activityLabel(running)).toBe("Crée l'image…");
-    expect(imageInProgress([thought("t"), running], [0, 1])).toBe(running);
-    const done = tool("i", { title: "generate_image", status: "completed" });
-    expect(imageInProgress([running, done], [0, 1])).toBeUndefined();
+    const cut = A.activityLabel(pm("i", null, `${"a".repeat(58)}😀 suite du titre`));
+    const lone = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+    expect([lone.test(cut), cut.endsWith("…")]).toEqual([false, true]);
   });
 
-  it("shows the image a tool made when no answer of the turn names it", () => {
-    // Codex: the file is in the tool's result only, the answer says « Voici Naruto ».
+  it("detects image generation tools, tracks in-progress state, and surfaces unshown generated images", () => {
+    for (const t of ["generate_image", "Generate Image", "Générer une image", "image_gen"]) {
+      expect(A.isImageGeneration(tl("i", t)), t).toBe(true);
+    }
+    for (const t of ["Lire images/plan.png", "view_file image.png", "`pnpm test`"]) {
+      expect(A.isImageGeneration(tl("i", t)), t).toBe(false);
+    }
+    const running = tl("i", "generate_image", "read", "in_progress");
+    const done = tl("i", "generate_image");
+    expect(A.activityLabel(running)).toBe("Crée l'image…");
+    expect(A.imageInProgress([th("t"), running], [0, 1])).toBe(running);
+    expect(A.imageInProgress([running, done], [0, 1])).toBeUndefined();
+
     const saved = "C:\\Users\\BreezyHomeCinéma\\.codex\\generated_images\\019a\\ig_1.png";
     const made = (status: "completed" | "in_progress") =>
-      ({ ...tool("i", { title: "Image generation" }), status, images: [saved] }) as Item;
-    const turn = [user("u"), made("completed"), agent("Voici Naruto sur les toits.")];
-    expect(unshownImages(turn, [1])).toEqual([saved]);
-    // Not while it is being made, nor when the answer shows or links it, nor for a later turn.
-    expect(unshownImages([user("u"), made("in_progress")], [1])).toEqual([]);
-    expect(unshownImages([user("u"), made("completed"), agent(`![a](${saved})`)], [1])).toEqual([]);
+      ({ ...tl("i", "Image generation", "read", status), images: [saved] }) as Item;
     expect(
-      unshownImages([user("u"), made("completed"), agent("Voici."), user("v"), agent(saved)], [1]),
+      A.unshownImages([u("u"), made("completed"), a("Voici Naruto sur les toits.")], [1]),
     ).toEqual([saved]);
-    // Written as an answer would, it reaches the server exactly as the tool gave it.
-    const html = new Marked(localFiles).parse(imagesMarkdown([saved]), { async: false });
-    const href = /<img src="([^"]+)"/.exec(html)?.[1];
-    expect(markedRef(href!.replace(/&amp;/g, "&"))).toBe(saved);
+    expect(A.unshownImages([u("u"), made("in_progress")], [1])).toEqual([]);
+    expect(A.unshownImages([u("u"), made("completed"), a(`![a](${saved})`)], [1])).toEqual([]);
+    expect(
+      A.unshownImages([u("u"), made("completed"), a("Voici."), u("v"), a(saved)], [1]),
+    ).toEqual([saved]);
+    const html = new Marked(localFiles).parse(A.imagesMarkdown([saved]), { async: false });
+    expect(markedRef(/<img src="([^"]+)"/.exec(html)![1]!.replace(/&amp;/g, "&"))).toBe(saved);
   });
 });

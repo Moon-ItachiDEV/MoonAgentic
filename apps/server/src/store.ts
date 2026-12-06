@@ -697,7 +697,9 @@ export class Store {
     if (this.db.isTransaction) return false;
     try {
       this.db.exec(`PRAGMA incremental_vacuum${pages === undefined ? "" : `(${pages})`}`);
-      return freePages(this.db) > 0;
+      const remaining = freePages(this.db) > 0;
+      this.db.exec("PRAGMA shrink_memory");
+      return remaining;
     } catch {
       // Held by another program, or a full disk: it is given back with the next removal.
       return false;
@@ -725,6 +727,11 @@ export class Store {
    */
   async backup(file: string): Promise<void> {
     await backup(this.db, file, { rate: BACKUP_PAGES });
+    try {
+      this.db.exec("PRAGMA shrink_memory");
+    } catch {
+      // Non-fatal: the copy already succeeded.
+    }
   }
 
   private readonly statements = new Map<string, StatementSync>();

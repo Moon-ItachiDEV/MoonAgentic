@@ -74,15 +74,18 @@ export function clearAttachmentCache(keepThreadIds?: ReadonlySet<string>): void 
   }
 }
 
+let lastThreadsRef: readonly { id: string }[] | null = null;
 let lastThreads: Set<string> | null = null;
 connection.subscribe(() => {
   const state = connection.getState();
   if (state.status === "unauthorized") {
+    lastThreadsRef = null;
     lastThreads = null;
     clearAttachmentCache();
     return;
   }
-  if (!state.ready) return;
+  if (!state.ready || state.threads === lastThreadsRef) return;
+  lastThreadsRef = state.threads;
   const current = new Set(state.threads.map((t) => t.id));
   if (lastThreads) {
     for (const id of lastThreads) {

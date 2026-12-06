@@ -1,211 +1,132 @@
-// Audit of 2026-11-25, N26: what was typed in a thread was lost on opening another one,
-// reloading the page or going back.
+// Audit of 2026-11-25, N26: drafts survive switching threads, reloads, and storage quotas.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  clearAllDrafts,
-  forgetDrafts,
-  forgetDraftsInMemory,
-  MAX_DRAFT_CHARS,
-  MAX_DRAFTS,
-  readDraft,
-  writeDraft,
-} from "./drafts.ts";
+import * as D from "./drafts.ts";
+import { stubStorage } from "./test-helpers.ts";
 
+const KEY = "moonagentic.drafts";
 let kept: Map<string, string>;
 beforeEach(() => {
-  kept = new Map();
+  kept = stubStorage("localStorage");
+  D.forgetDraftsInMemory();
+});
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+const stubLimited = (fail: (v: string) => boolean) =>
   vi.stubGlobal("localStorage", {
     getItem: (k: string) => kept.get(k) ?? null,
-    setItem: (k: string, v: string) => void kept.set(k, v),
+    setItem: (k: string, v: string) => {
+      if (fail(v)) throw new DOMException("QuotaExceededError", "QuotaExceededError");
+      kept.set(k, v);
+    },
     removeItem: (k: string) => void kept.delete(k),
   });
-  forgetDraftsInMemory();
-});
-afterEach(() => vi.unstubAllGlobals());
+const read = (...ids: string[]) => ids.map(D.readDraft);
+const reload = (...ids: string[]) => (D.forgetDraftsInMemory(), ids.map(D.readDraft));
+const putAt = (ts: number, id: string, text: string) => {
+  vi.setSystemTime(ts);
+  D.writeDraft(id, text);
+};
 
 describe("a thread's draft", () => {
-  it("is cut to its limit on a whole character", () => {
-    writeDraft("t1", `${"a".repeat(MAX_DRAFT_CHARS - 1)}😀`);
-    forgetDraftsInMemory();
-    const kept = readDraft("t1");
+  it("persists per thread across reloads, clears/forgets, truncates safely, caps count, and merges tabs", () => {
+    D.writeDraft("t1", `${"a".repeat(D.MAX_DRAFT_CHARS - 1)}😀`);
+    const [cut] = reload("t1");
     expect(
-      /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(kept),
+      /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(cut!),
     ).toBe(false);
-    expect(kept).toBe("a".repeat(MAX_DRAFT_CHARS - 1));
-  });
+    expect(cut).toBe("a".repeat(D.MAX_DRAFT_CHARS - 1));
 
-  it("is kept for that thread alone, through a reload", () => {
-    writeDraft("a", "Moitié d'une");
-    writeDraft("b", "Autre chose");
-    forgetDraftsInMemory();
-    expect(readDraft("a")).toBe("Moitié d'une");
-    expect(readDraft("b")).toBe("Autre chose");
-    expect(readDraft("c")).toBe("");
-  });
+    D.writeDraft("a", "Moitié d'une");
+    D.writeDraft("b", "Autre chose");
+    expect(reload("a", "b", "c")).toEqual(["Moitié d'une", "Autre chose", ""]);
+    D.writeDraft("a", "");
+    expect(reload("a")).toEqual([""]);
 
-  it("is forgotten once nothing is typed, as after sending it", () => {
-    writeDraft("a", "Envoyé");
-    writeDraft("a", "");
-    forgetDraftsInMemory();
-    expect(readDraft("a")).toBe("");
-  });
+    for (const [id, text] of [
+      ["t1", "Un"],
+      ["t2", "Deux"],
+      ["t3", "Trois"],
+    ] as const)
+      D.writeDraft(id, text);
+    D.forgetDrafts(["t1", "t3"]);
+    expect(read("t1", "t2", "t3")).toEqual(["", "Deux", ""]);
+    D.clearAllDrafts();
+    expect([kept.has(KEY), D.readDraft("t2")]).toEqual([false, ""]);
+    kept.set(KEY, '{"a":{"text":3},"b":{"text":"ok","at":1},"c":null}');
+    expect(read("a", "b")).toEqual(["", "ok"]);
 
-  it("keeps the most recent threads' only, and a bounded length", () => {
     vi.useFakeTimers();
-    for (let n = 0; n <= MAX_DRAFTS; n++) {
-      vi.setSystemTime(1_000 + n);
-      writeDraft(`t${n}`, `texte ${n}`);
-    }
+    for (let n = 0; n <= D.MAX_DRAFTS; n++) putAt(1_000 + n, `t${n}`, `texte ${n}`);
+    expect(reload("t0", `t${D.MAX_DRAFTS}`)).toEqual(["", `texte ${D.MAX_DRAFTS}`]);
+    D.writeDraft("long", "x".repeat(D.MAX_DRAFT_CHARS + 10));
+    expect(D.readDraft("long")).toHaveLength(D.MAX_DRAFT_CHARS);
+
+    D.clearAllDrafts();
+    putAt(5_000, "0", "numeric-key-oldest");
+    for (let n = 1; n < D.MAX_DRAFTS; n++) D.writeDraft(`t${n}`, `texte ${n}`);
+    D.writeDraft("latest", "tout frais");
+    expect(reload("latest")).toEqual(["tout frais"]);
+
     vi.useRealTimers();
-    forgetDraftsInMemory();
-    expect(readDraft("t0")).toBe("");
-    expect(readDraft(`t${MAX_DRAFTS}`)).toBe(`texte ${MAX_DRAFTS}`);
-    writeDraft("long", "x".repeat(MAX_DRAFT_CHARS + 10));
-    expect(readDraft("long")).toHaveLength(MAX_DRAFT_CHARS);
-  });
-
-  it("never drops the draft just written on a same-millisecond tie at MAX_DRAFTS", () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(5_000);
-    writeDraft("0", "numeric-key-oldest");
-    for (let n = 1; n < MAX_DRAFTS; n++) {
-      writeDraft(`t${n}`, `texte ${n}`);
-    }
-    writeDraft("latest", "tout frais");
-    vi.useRealTimers();
-    forgetDraftsInMemory();
-    expect(readDraft("latest")).toBe("tout frais");
-  });
-
-  it("preserves drafts written concurrently in another tab", () => {
-    writeDraft("tab1", "Depuis onglet 1");
-    // Simulate another tab updating localStorage directly without touching this tab's memory.
-    const raw = JSON.parse(kept.get("moonagentic.drafts") ?? "{}") as Record<
-      string,
-      { text: string; at: number }
-    >;
-    raw["tab2"] = { text: "Depuis onglet 2", at: Date.now() + 10 };
-    kept.set("moonagentic.drafts", JSON.stringify(raw));
-
-    writeDraft("tab1-other", "Encore onglet 1");
-    forgetDraftsInMemory();
-    expect(readDraft("tab1")).toBe("Depuis onglet 1");
-    expect(readDraft("tab2")).toBe("Depuis onglet 2");
-    expect(readDraft("tab1-other")).toBe("Encore onglet 1");
-  });
-
-  it("evicts oldest drafts when localStorage hits quota so the latest still persists", () => {
-    vi.useFakeTimers();
-    vi.stubGlobal("localStorage", {
-      getItem: (k: string) => kept.get(k) ?? null,
-      setItem: (k: string, v: string) => {
-        if (v.length > 180) throw new Error("QuotaExceededError");
-        kept.set(k, v);
-      },
-      removeItem: (k: string) => void kept.delete(k),
-    });
-    vi.setSystemTime(1_000);
-    writeDraft("old-1", "a".repeat(60));
-    vi.setSystemTime(2_000);
-    writeDraft("old-2", "b".repeat(60));
-    vi.setSystemTime(3_000);
-    writeDraft("newest", "c".repeat(80));
-    vi.useRealTimers();
-
-    forgetDraftsInMemory();
-    expect(readDraft("newest")).toBe("c".repeat(80));
-    expect(readDraft("old-1")).toBe("");
-  });
-
-  it("forgets drafts for removed threads and clears all drafts on demand", () => {
-    writeDraft("t1", "Un");
-    writeDraft("t2", "Deux");
-    writeDraft("t3", "Trois");
-    forgetDrafts(["t1", "t3"]);
-    expect(readDraft("t1")).toBe("");
-    expect(readDraft("t2")).toBe("Deux");
-    expect(readDraft("t3")).toBe("");
-
-    clearAllDrafts();
-    expect(kept.has("moonagentic.drafts")).toBe(false);
-    expect(readDraft("t2")).toBe("");
-  });
-
-  it("stays in the page when the device keeps nothing", () => {
-    vi.stubGlobal("localStorage", {
-      getItem: () => {
-        throw new Error("private");
-      },
-      setItem: () => {
-        throw new Error("private");
-      },
-    });
-    forgetDraftsInMemory();
-    writeDraft("a", "Gardé ici");
-    expect(readDraft("a")).toBe("Gardé ici");
-  });
-
-  it("stays in the page while the device reads its storage but takes nothing more", () => {
-    let full = false;
-    vi.stubGlobal("localStorage", {
-      getItem: (k: string) => kept.get(k) ?? null,
-      setItem: (k: string, v: string) => {
-        if (full) throw new DOMException("QuotaExceededError", "QuotaExceededError");
-        kept.set(k, v);
-      },
-      removeItem: (k: string) => void kept.delete(k),
-    });
-    // Nothing kept yet, and nothing taken: what is typed is still there on coming back.
-    full = true;
-    writeDraft("a", "Écrit avant de changer de fil");
-    expect(readDraft("a")).toBe("Écrit avant de changer de fil");
-    // One kept before the storage filled up: the newer text, not the one it holds.
-    full = false;
-    writeDraft("b", "première version");
-    full = true;
-    writeDraft("b", "seconde version, plus longue");
-    expect(readDraft("b")).toBe("seconde version, plus longue");
-    // Sent (nothing typed any more): gone, though the storage still holds it.
-    writeDraft("b", "");
-    expect(readDraft("b")).toBe("");
-    forgetDrafts(["a"]);
-    expect(readDraft("a")).toBe("");
-    // Once the storage takes it again, what the page held is written with the next draft.
-    writeDraft("c", "Encore en mémoire");
-    full = false;
-    writeDraft("d", "Écrit");
-    forgetDraftsInMemory();
-    expect([readDraft("b"), readDraft("c"), readDraft("d")]).toEqual([
-      "",
-      "Encore en mémoire",
-      "Écrit",
+    D.clearAllDrafts();
+    D.writeDraft("tab1", "Depuis onglet 1");
+    const raw = JSON.parse(kept.get(KEY) ?? "{}") as Record<string, { text: string; at: number }>;
+    raw.tab2 = { text: "Depuis onglet 2", at: Date.now() + 10 };
+    kept.set(KEY, JSON.stringify(raw));
+    D.writeDraft("tab1-other", "Encore onglet 1");
+    expect(reload("tab1", "tab2", "tab1-other")).toEqual([
+      "Depuis onglet 1",
+      "Depuis onglet 2",
+      "Encore onglet 1",
     ]);
   });
 
-  // Review of PR #282: the small draft of another thread, written, took the big one this page
-  // still held, never written, with it.
-  it("keeps in the page a draft left out to make room for the next one", () => {
-    vi.stubGlobal("localStorage", {
-      getItem: (k: string) => kept.get(k) ?? null,
-      setItem: (k: string, v: string) => {
-        if (v.length > 100) throw new DOMException("QuotaExceededError", "QuotaExceededError");
-        kept.set(k, v);
-      },
-      removeItem: (k: string) => void kept.delete(k),
-    });
-    writeDraft("a", "A".repeat(150));
-    expect(readDraft("a")).toHaveLength(150);
-    writeDraft("b", "ok");
-    expect(readDraft("a")).toHaveLength(150);
-    expect(readDraft("b")).toBe("ok");
-    // What the storage took is still there after a reload; the rest was only ever this page's.
-    forgetDraftsInMemory();
-    expect([readDraft("a"), readDraft("b")]).toEqual(["", "ok"]);
-  });
+  it("evicts oldest on quota, retains unsaved drafts in memory across full/private storage, and flushes later", () => {
+    vi.useFakeTimers();
+    stubLimited((v) => v.length > 180);
+    putAt(1_000, "old-1", "a".repeat(60));
+    putAt(2_000, "old-2", "b".repeat(60));
+    putAt(3_000, "newest", "c".repeat(80));
+    vi.useRealTimers();
+    expect(reload("newest", "old-1")).toEqual(["c".repeat(80), ""]);
 
-  it("ignores what it cannot read", () => {
-    kept.set("moonagentic.drafts", '{"a":{"text":3},"b":{"text":"ok","at":1},"c":null}');
-    expect(readDraft("a")).toBe("");
-    expect(readDraft("b")).toBe("ok");
+    kept.clear();
+    D.forgetDraftsInMemory();
+    stubLimited((v) => v.length > 100);
+    D.writeDraft("a", "A".repeat(150));
+    expect(D.readDraft("a")).toHaveLength(150);
+    D.writeDraft("b", "ok");
+    expect([D.readDraft("a").length, D.readDraft("b")]).toEqual([150, "ok"]);
+    expect(reload("a", "b")).toEqual(["", "ok"]);
+
+    kept.clear();
+    D.forgetDraftsInMemory();
+    let full = true;
+    stubLimited(() => full);
+    D.writeDraft("a", "Écrit avant de changer de fil");
+    expect(D.readDraft("a")).toBe("Écrit avant de changer de fil");
+    full = false;
+    D.writeDraft("b", "première version");
+    full = true;
+    D.writeDraft("b", "seconde version, plus longue");
+    expect(D.readDraft("b")).toBe("seconde version, plus longue");
+    D.writeDraft("b", "");
+    D.forgetDrafts(["a"]);
+    expect(read("a", "b")).toEqual(["", ""]);
+    D.writeDraft("c", "Encore en mémoire");
+    full = false;
+    D.writeDraft("d", "Écrit");
+    expect(reload("b", "c", "d")).toEqual(["", "Encore en mémoire", "Écrit"]);
+
+    const fail = () => {
+      throw new Error("private");
+    };
+    vi.stubGlobal("localStorage", { getItem: fail, setItem: fail });
+    D.forgetDraftsInMemory();
+    D.writeDraft("a", "Gardé ici");
+    expect(D.readDraft("a")).toBe("Gardé ici");
   });
 });

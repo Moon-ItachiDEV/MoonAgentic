@@ -8,9 +8,24 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import zlib from "node:zlib";
 import { createInterface } from "node:readline";
-import { Readable, Writable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
-import * as acp from "@agentclientprotocol/sdk";
+import type * as acp from "@agentclientprotocol/sdk";
+
+const PROTOCOL_VERSION = 1;
+class RpcError extends Error {
+  readonly code: number;
+  readonly data?: unknown;
+  constructor(code: number, message: string, data?: unknown) {
+    super(message);
+    this.code = code;
+    this.data = data;
+  }
+}
+
+interface RpcClient {
+  notify(method: string, params?: unknown): Promise<void>;
+  request<R = unknown>(method: string, params?: unknown): Promise<R>;
+}
 
 const pause = Number(process.env.MOONAGENTIC_DEMO_DELAY_MS ?? 0);
 // How the demo offers models: as a config option (default), the older `models` field, or not at all.
@@ -76,8 +91,10 @@ async function callMoonAgentic(sessionId: string, name: string, args: unknown): 
 
 /** The folder each session works in. */
 const cwds = new Map<string, string>();
-/** The demo's generated image: 480 by 320 pixels, a sky over the ice, drawn as a PNG. */
-const DEMO_PNG = (() => {
+/** The demo's generated image: 480 by 320 pixels, a sky over the ice, drawn as a PNG on demand. */
+let cachedDemoPng: Buffer | undefined;
+function getDemoPng(): Buffer {
+  if (cachedDemoPng) return cachedDemoPng;
   const [width, height] = [480, 320];
   const rows = Buffer.alloc((width * 3 + 1) * height);
   for (let y = 0; y < height; y++) {
@@ -103,13 +120,14 @@ const DEMO_PNG = (() => {
   header.writeUInt32BE(height, 4);
   header[8] = 8; // 8 bits per channel
   header[9] = 2; // red, green, blue
-  return Buffer.concat([
+  cachedDemoPng = Buffer.concat([
     Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
     chunk("IHDR", header),
     chunk("IDAT", zlib.deflateSync(rows)),
     chunk("IEND", Buffer.alloc(0)),
   ]);
-})();
+  return cachedDemoPng;
+}
 
 /** A file of 1,200 lines: a result too large to travel with the timeline. */
 const BIG_FILE = Array.from(
@@ -191,14 +209,16 @@ const legacyModels = (sessionId: string) => ({
   currentModelId: models.get(sessionId) ?? "rapide",
 });
 
-const app = acp
-  .agent({ name: "demo" })
-  .onRequest("initialize", async () => {
+type RequestHandler = (ctx: { params: never; client: RpcClient }) => unknown;
+type NotificationHandler = (ctx: { params: never; client: RpcClient }) => unknown;
+
+const requestHandlers: Record<string, RequestHandler> = {
+  initialize: async () => {
     // Stands for an agent stuck at startup, such as one waiting for a sign-in.
     if (modelStyle === "hang") await new Promise(() => undefined);
     if (modelStyle === "fail") throw new Error("Connecte-toi d'abord.");
     return {
-      protocolVersion: acp.PROTOCOL_VERSION,
+      protocolVersion: PROTOCOL_VERSION,
       agentCapabilities: {
         loadSession: modelStyle === "load" || modelStyle === "resume-fail" || modelStyle === "lost",
         // Stands for an agent that says it resumes sessions but fails to, and can reload them;
@@ -214,10 +234,10 @@ const app = acp
       },
       agentInfo: { name: "moonagentic-demo", version: "0.1.0" },
     };
-  })
-  .onRequest("session/new", ({ params, client }) => {
+  },
+  "session/new": ({ params, client }: { params: acp.NewSessionRequest; client: RpcClient }) => {
     // Stands for an agent whose user has not signed in with its own tool yet.
-    if (modelStyle === "auth") throw acp.RequestError.authRequired();
+    if (modelStyle === "auth") throw new RpcError(-32000, "Authentication required");
     const sessionId = randomUUID();
     cwds.set(sessionId, params.cwd);
     mcpNames.set(
@@ -247,20 +267,22 @@ const app = acp
       return { sessionId, models: legacyModels(sessionId), modes: legacyModes(sessionId) };
     if (modelStyle === "none") return { sessionId };
     return { sessionId, configOptions: configOptions(sessionId) };
-  })
-  .onRequest(
-    "session/set_model",
-    (params) => params as { sessionId: string; modelId: string },
-    ({ params }) => {
-      models.set(params.sessionId, params.modelId);
-      return {};
-    },
-  )
-  .onRequest("session/resume", () => {
+  },
+  "session/set_model": ({ params }: { params: { sessionId: string; modelId: string } }) => {
+    models.set(params.sessionId, params.modelId);
+    return {};
+  },
+  "session/resume": () => {
     throw new Error("Session introuvable.");
-  })
+  },
   // Like a real agent reloading a saved session: it replays the model the session last ran.
-  .onRequest("session/load", async ({ params, client }) => {
+  "session/load": async ({
+    params,
+    client,
+  }: {
+    params: acp.LoadSessionRequest;
+    client: RpcClient;
+  }) => {
     if (modelStyle === "lost") throw new Error("Session introuvable.");
     const { sessionId } = params;
     cwds.set(sessionId, params.cwd);
@@ -279,22 +301,25 @@ const app = acp
       update: { sessionUpdate: "usage_update", used: 99_000, size: CONTEXT_SIZE },
     });
     return { configOptions: configOptions(sessionId) };
-  })
-  .onRequest("session/set_config_option", ({ params }) => {
+  },
+  "session/set_config_option": ({ params }: { params: acp.SetSessionConfigOptionRequest }) => {
     if ("value" in params && typeof params.value === "string") {
       const settings = { model: models, mode: modes, effort: efforts }[params.configId];
       settings?.set(params.sessionId, params.value);
     }
     return { configOptions: configOptions(params.sessionId) };
-  })
-  .onRequest("session/set_mode", ({ params }) => {
+  },
+  "session/set_mode": ({ params }: { params: acp.SetSessionModeRequest }) => {
     modes.set(params.sessionId, params.modeId);
     return {};
-  })
-  .onNotification("session/cancel", ({ params }) => {
-    cancelled.add(params.sessionId);
-  })
-  .onRequest("session/prompt", async ({ params, client }) => {
+  },
+  "session/prompt": async ({
+    params,
+    client,
+  }: {
+    params: acp.PromptRequest;
+    client: RpcClient;
+  }) => {
     const { sessionId } = params;
     cancelled.delete(sessionId);
     const texts = params.prompt.flatMap((b) => (b.type === "text" ? [b.text] : []));
@@ -395,7 +420,7 @@ const app = acp
       const made = path.join(os.homedir(), ".gemini", "antigravity-cli", "brain", sessionId);
       mkdirSync(made, { recursive: true });
       const name = `lune_${Date.now()}.png`;
-      writeFileSync(path.join(made, name), DEMO_PNG);
+      writeFileSync(path.join(made, name), getDemoPng());
       await update({ sessionUpdate: "tool_call_update", toolCallId: "image", status: "completed" });
       await say(`Voici l'image de la lune.\n\n[${name}](${name})`, "agent_message_chunk");
       return { stopReason: "end_turn" };
@@ -415,7 +440,8 @@ const app = acp
       const made = path.join(os.homedir(), ".codex", "generated_images", sessionId);
       mkdirSync(made, { recursive: true });
       const savedPath = path.join(made, `ig_${Date.now()}.png`);
-      writeFileSync(savedPath, DEMO_PNG);
+      const png = getDemoPng();
+      writeFileSync(savedPath, png);
       await update({
         sessionUpdate: "tool_call_update",
         toolCallId: "ig_1",
@@ -425,7 +451,7 @@ const app = acp
             type: "content",
             content: {
               type: "image",
-              data: DEMO_PNG.toString("base64"),
+              data: png.toString("base64"),
               mimeType: "image/png",
               uri: savedPath,
             },
@@ -443,9 +469,10 @@ const app = acp
       const made = path.join(os.homedir(), ".gemini", "antigravity", "brain", sessionId);
       mkdirSync(made, { recursive: true });
       const original = path.join(made, `pingouin_${Date.now()}.png`);
-      writeFileSync(original, DEMO_PNG);
+      const png = getDemoPng();
+      writeFileSync(original, png);
       const cwd = cwds.get(sessionId);
-      if (cwd) writeFileSync(path.join(cwd, "pingouin.png"), DEMO_PNG);
+      if (cwd) writeFileSync(path.join(cwd, "pingouin.png"), png);
       await say(
         `Voici l'image :\n\n![Pingouin qui mange](${original})\n\n` +
           `- [pingouin.png](${pathToFileURL(path.join(cwd ?? made, "pingouin.png")).href})\n` +
@@ -478,6 +505,7 @@ const app = acp
                   : ("pending" as const),
           })),
         });
+      const stepOverride = process.env.MOONAGENTIC_DEMO_STEP_MS;
       for (const [i, [, kind, title]] of steps.entries()) {
         await plan(i);
         await update({
@@ -487,7 +515,7 @@ const app = acp
           kind,
           status: "in_progress",
         });
-        await delay(900 + i * 300);
+        await delay(stepOverride !== undefined ? Number(stepOverride) : 900 + i * 300);
         await update({
           sessionUpdate: "tool_call_update",
           toolCallId: `step-${i}`,
@@ -1140,15 +1168,105 @@ const app = acp
       "agent_message_chunk",
     );
     return turn("end_turn");
-  });
+  },
+};
 
-const connection = app.connect(
-  acp.ndJsonStream(
-    Writable.toWeb(process.stdout) as WritableStream<Uint8Array>,
-    Readable.toWeb(process.stdin) as ReadableStream<Uint8Array>,
-  ),
-);
-await connection.closed;
+const notificationHandlers: Record<string, NotificationHandler> = {
+  "session/cancel": ({ params }: { params: acp.CancelNotification }) => {
+    cancelled.add(params.sessionId);
+  },
+};
+
+const writeMessage = (message: Record<string, unknown>) => {
+  process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
+};
+
+let nextClientRequestId = 0;
+const pendingClientRequests = new Map<
+  number,
+  { resolve: (value: unknown) => void; reject: (error: Error) => void }
+>();
+
+const rpcClient: RpcClient = {
+  async notify(method, params) {
+    writeMessage({ method, params });
+  },
+  request<R = unknown>(method: string, params?: unknown): Promise<R> {
+    return new Promise<R>((resolve, reject) => {
+      const id = ++nextClientRequestId;
+      pendingClientRequests.set(id, {
+        resolve: resolve as (value: unknown) => void,
+        reject,
+      });
+      writeMessage({ id, method, params });
+    });
+  },
+};
+
+function toRpcError(error: unknown): { code: number; message: string; data?: unknown } {
+  if (error instanceof RpcError) {
+    return {
+      code: error.code,
+      message: error.message,
+      ...(error.data !== undefined ? { data: error.data } : {}),
+    };
+  }
+  const details = error instanceof Error ? error.message : String(error);
+  try {
+    return { code: -32603, message: "Internal error", data: details ? JSON.parse(details) : {} };
+  } catch {
+    return { code: -32603, message: "Internal error", data: { details } };
+  }
+}
+
+const input = createInterface({ input: process.stdin });
+input.on("line", (line) => {
+  if (!line.trim()) return;
+  let message: {
+    id?: number | string;
+    method?: string;
+    params?: unknown;
+    result?: unknown;
+    error?: { message?: string };
+  };
+  try {
+    message = JSON.parse(line) as typeof message;
+  } catch {
+    return;
+  }
+  if (message.method === undefined) {
+    const id = typeof message.id === "number" ? message.id : Number(message.id);
+    const pending = pendingClientRequests.get(id);
+    if (!pending) return;
+    pendingClientRequests.delete(id);
+    if (message.error) pending.reject(new Error(message.error.message ?? "RPC error"));
+    else pending.resolve(message.result);
+    return;
+  }
+  if (message.id === undefined) {
+    const handler = notificationHandlers[message.method];
+    if (handler)
+      void Promise.resolve(handler({ params: message.params as never, client: rpcClient })).catch(
+        () => undefined,
+      );
+    return;
+  }
+  const handler = requestHandlers[message.method];
+  if (!handler) {
+    writeMessage({
+      id: message.id,
+      error: { code: -32601, message: `Method not found: ${message.method}` },
+    });
+    return;
+  }
+  void Promise.resolve()
+    .then(() => handler({ params: message.params as never, client: rpcClient }))
+    .then(
+      (result) => writeMessage({ id: message.id, result }),
+      (error) => writeMessage({ id: message.id, error: toRpcError(error) }),
+    );
+});
+await new Promise<void>((resolve) => input.once("close", resolve));
 // The server gone, however it went (a kill leaves nobody to stop it), the agent goes too: its
 // MCP servers would keep it alive, and live on with it, holding the server's address.
 process.exit(0);

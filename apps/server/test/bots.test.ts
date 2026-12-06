@@ -1,310 +1,210 @@
 // Bots: Hermes agents made in MoonAgentic, each its own Hermes profile. Hermes's command line
 // is played by the test, as in hermes.test.ts: what it is asked is noted, profiles and cron
 // jobs are folders and files of the test.
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  symlinkSync,
-  utimesSync,
-  writeFileSync,
-} from "node:fs";
+import * as fs from "node:fs";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import {
-  BOT_COLORS,
-  BOT_SHAPES,
-  type Bot,
-  type Item,
-  type PermissionMode,
-  type ServerMessage,
-  type Thread,
-} from "@moonagentic/protocol";
-import { afterEach, describe, expect, it } from "vitest";
-import {
-  Bots,
-  type BotsHost,
-  fileInside,
-  freeName,
-  listFiles,
-  MAIN_BOT,
-  MAX_BOT_HOPS,
-  profileFor,
-  readJobs,
-  readRuns,
-  receivedName,
-  routineOf,
-  runText,
-  runTime,
-  scheduleWords,
-  toolsetsFor,
-} from "../src/bots.ts";
-import {
-  BOT_COLOR_NAMES,
-  BOT_SHAPE_NAMES,
-  BOT_TOOL_NAMES,
-  toolsForBridgeMode,
-} from "../src/coordinator-tools.ts";
-import type { HermesRun } from "../src/hermes-cli.ts";
+import * as P from "@moonagentic/protocol";
+import { describe, expect, it } from "vitest";
 import { Agents } from "../src/agents.ts";
+import * as B from "../src/bots.ts";
+import * as CT from "../src/coordinator-tools.ts";
+import type { HermesRun } from "../src/hermes-cli.ts";
 import { createHttpServer } from "../src/http.ts";
 import { type Client, Hub } from "../src/hub.ts";
 import { Store } from "../src/store.ts";
+import { useCleanup } from "./helpers.ts";
 
-const cleanups: (() => void)[] = [];
-afterEach(() => {
-  for (const cleanup of cleanups.splice(0)) cleanup();
-});
+const cleanup = useCleanup();
+const tempDir = () => cleanup.dir("bots-");
+const mk = (d: string) => fs.mkdirSync(d, { recursive: true });
+const is = (a: unknown, b: unknown) => expect(a).toBe(b);
+const eq = (a: unknown, b: unknown) => expect(a).toEqual(b);
+const has = (a: unknown, b: object) => expect(a).toMatchObject(b);
+const fails = (p: Promise<unknown>, re: RegExp) => expect(p).rejects.toThrow(re);
+const poll = <T>(fn: () => T, timeout = 20_000) => expect.poll(fn, { timeout });
+const gate = () => {
+  let open!: () => void;
+  return [new Promise<void>((r) => (open = r)), open] as const;
+};
 
-function tempDir(): string {
-  const dir = mkdtempSync(path.join(os.tmpdir(), "bots-"));
-  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
-  return dir;
+const DOC_HEAD = "**Job ID:** j1\n**Run Time:** 2026-11-30 08:00:00\n**Schedule:** every 30m\n\n";
+const hd = (p: string, r: string) =>
+  `# Cron Job: Veille\n\n${DOC_HEAD}**Prompt Characters:** ${[...p].length}\n## Prompt\n\n${p}\n\n` +
+  `**Response Characters:** ${[...r].length}\n## Response\n\n${r}\n`;
+const errorDoc = (p: string, trace: string) =>
+  `# Cron Job: Veille (FAILED)\n\n${DOC_HEAD}## Prompt\n\n${p}\n\n## Error\n\n\`\`\`\n${trace}\n\`\`\`\n`;
+const win = (doc: string) => doc.replace(/\n/g, "\r\n");
+const runDoc = (r: string, failed = false) =>
+  `# Cron Job: Rangement${failed ? " (FAILED)" : ""}\n\n**Job ID:** j1\n**Run Time:** 2026-11-30 22:00:00\n\n## Prompt\n\nRange.\n\n` +
+  (failed ? "**Status:** BLOCKED\n**Reason:** Le dossier n'existe pas.\n" : `## Response\n${r}\n`);
+
+function putRun(home: string, id: string, stamp: string, doc: string, offsetMs = 2_000) {
+  const dir = path.join(home, "cron", "output", id);
+  mk(dir);
+  const file = path.join(dir, `2026-11-${stamp}-00.md`);
+  fs.writeFileSync(file, doc);
+  const at = new Date(Date.now() + offsetMs);
+  fs.utimesSync(file, at, at);
 }
 
-/** How long Hermes says a text is: Python counts an emoji for one. */
-const chars = (text: string) => [...text].length;
-const DOC_HEAD = "**Job ID:** j1\n**Run Time:** 2026-11-30 08:00:00\n**Schedule:** every 30m\n\n";
+function writeJobs(home: string, jobs: unknown[]) {
+  mk(path.join(home, "cron"));
+  fs.writeFileSync(path.join(home, "cron", "jobs.json"), JSON.stringify({ jobs }));
+}
 
-/**
- * A run's document exactly as Hermes 0.23.4 writes it (cron/scheduler.py, `run_job`), the
- * lengths of the prompt and of the answer stamped before each.
- */
-const hermesDoc = (prompt: string, response: string) =>
-  `# Cron Job: Veille\n\n${DOC_HEAD}` +
-  `**Prompt Characters:** ${chars(prompt)}\n## Prompt\n\n${prompt}\n\n` +
-  `**Response Characters:** ${chars(response)}\n## Response\n\n${response}\n`;
-/** The document of a run that raised an error (`format_run_error`). */
-const errorDoc = (prompt: string, trace: string) =>
-  `# Cron Job: Veille (FAILED)\n\n${DOC_HEAD}## Prompt\n\n${prompt}\n\n` +
-  `## Error\n\n\`\`\`\n${trace}\n\`\`\`\n`;
-/** The same file on a Windows PC: Hermes writes text, and each line ends with « \r\n » there. */
-const onWindows = (doc: string) => doc.replace(/\n/g, "\r\n");
+type JobRec = Record<string, unknown>;
+const j0 = { enabled: true, state: "scheduled" };
+const mkJob = (id: string, prompt: string, schedule: unknown, ex: JobRec = {}) => ({
+  ...j0,
+  id,
+  prompt,
+  schedule,
+  ...ex,
+});
 
-/** A run's document without the stamped lengths, as an older Hermes left them. */
-const runDoc = (response: string, failed = false) =>
-  `# Cron Job: Rangement${failed ? " (FAILED)" : ""}\n\n**Job ID:** j1\n**Run Time:** 2026-11-30 22:00:00\n\n## Prompt\n\nRange.\n\n${failed ? "**Status:** BLOCKED\n**Reason:** Le dossier n'existe pas.\n" : `## Response\n${response}\n`}`;
-
-/**
- * Hermes's command line: each profile is a folder under `root/profiles`, the default one is
- * `root` itself; `cron create` writes the profile's `cron/jobs.json` and says the job's id.
- */
+/** Fake Hermes CLI backed by profile folders and `cron/jobs.json`. */
 function fakeHermes(root: string) {
-  const calls: string[][] = [];
-  const profiles = new Set<string>();
+  const [calls, profiles] = [[] as string[][], new Set<string>()];
   const fail: { on?: string } = {};
   let jobs = 0;
-  const homeOf = (profile: string) =>
-    profile === "default" ? root : path.join(root, "profiles", profile);
-  const jobsFile = (profile: string) => path.join(homeOf(profile), "cron", "jobs.json");
-  const readAll = (profile: string): Record<string, unknown>[] =>
-    existsSync(jobsFile(profile))
-      ? (JSON.parse(readFileSync(jobsFile(profile), "utf8")) as { jobs: Record<string, unknown>[] })
-          .jobs
-      : [];
-  const writeAll = (profile: string, list: Record<string, unknown>[]) => {
-    mkdirSync(path.dirname(jobsFile(profile)), { recursive: true });
-    writeFileSync(jobsFile(profile), JSON.stringify({ jobs: list }));
-  };
-  /**
-   * A command's arguments as Hermes's argparse reads them past its two words: `--name value`
-   * or `--name=value`, the rest values, and after `--` values only.
-   */
-  const read = (args: string[]) => {
-    const options = new Map<string, string>();
-    const values: string[] = [];
-    for (let at = 2; at < args.length; at++) {
-      const arg = args[at]!;
-      if (arg === "--") {
-        values.push(...args.slice(at + 1));
-        break;
-      }
-      const joined = /^(--[\w-]+)=([\s\S]*)$/.exec(arg);
-      if (joined) options.set(joined[1]!, joined[2]!);
-      else if (arg.startsWith("-")) options.set(arg, args[++at] ?? "");
-      else values.push(arg);
+  const homeOf = (p: string) => (p === "default" ? root : path.join(root, "profiles", p));
+  const jFile = (p: string) => path.join(homeOf(p), "cron", "jobs.json");
+  const readAll = (p: string): JobRec[] =>
+    fs.existsSync(jFile(p)) ? JSON.parse(fs.readFileSync(jFile(p), "utf8")).jobs : [];
+  const edit = (p: string, fn: (l: JobRec[]) => JobRec[]) => writeJobs(homeOf(p), fn(readAll(p)));
+  const upd = (p: string, id: string, patch: JobRec) =>
+    edit(p, (l) => l.map((j) => (j.id === id ? { ...j, ...patch } : j)));
+  const parse = (args: string[]) => {
+    const [opts, vals] = [new Map<string, string>(), [] as string[]];
+    for (let i = 2; i < args.length; i++) {
+      const a = args[i]!;
+      if (a === "--") return { opts, vals: [...vals, ...args.slice(i + 1)] };
+      const m = /^(--[\w-]+)=([\s\S]*)$/.exec(a);
+      if (m) opts.set(m[1]!, m[2]!);
+      else if (a.startsWith("-")) opts.set(a, args[++i] ?? "");
+      else vals.push(a);
     }
-    return { options, values };
+    return { opts, vals };
   };
-  const flag = (args: string[], name: string) => read(args).options.get(name);
-  const value = (args: string[], at = 0) => read(args).values[at];
   const ok = (out = ""): HermesRun => ({ code: 0, out, err: "" });
-  /** A schedule as Hermes keeps it: an interval in minutes, whatever unit it was asked in. */
   const kept = (asked: string) => {
-    const every = /^every (\d+)([mhd])$/.exec(asked);
-    if (!every) return { kind: "cron", expr: asked, display: asked };
-    const minutes = Number(every[1]) * { m: 1, h: 60, d: 1440 }[every[2] as "m" | "h" | "d"];
+    const m = /^every (\d+)([mhd])$/.exec(asked);
+    if (!m) return { kind: "cron", expr: asked, display: asked };
+    const minutes = Number(m[1]) * { m: 1, h: 60, d: 1440 }[m[2] as "m" | "h" | "d"];
     return { kind: "interval", minutes, display: `every ${minutes}m` };
   };
   const run = async (full: string[]): Promise<HermesRun> => {
     calls.push(full);
-    const said = full.join(" ");
-    if (fail.on && said.includes(fail.on)) return { code: 1, out: "", err: "✗ Ça a raté.\n" };
-    const [profile, args] =
-      full[0] === "-p" ? [full[1]!, full.slice(2)] : (["default", full] as const);
-    if (args[0] === "config" && args[1] === "path") {
-      return ok(`${path.join(homeOf(profile), "config.yaml")}\n`);
+    const line = full.join(" ");
+    if (fail.on && line.includes(fail.on)) return { code: 1, out: "", err: "✗ Ça a raté.\n" };
+    const [p, args] = full[0] === "-p" ? [full[1]!, full.slice(2)] : (["default", full] as const);
+    const [cmd, sub, a2] = args;
+    if (cmd === "config") {
+      if (sub === "path") return ok(`${path.join(homeOf(p), "config.yaml")}\n`);
+      if (sub === "set") return ok("✓ Set\n");
+      if (args.join(" ") === "config get model --json")
+        return ok(JSON.stringify({ default: "gpt-6.2-sol", provider: "openai-codex" }));
     }
-    if (args[0] === "config" && args[1] === "set") return ok("✓ Set\n");
-    if (args.join(" ") === "config get model --json") {
-      return ok(JSON.stringify({ default: "gpt-6.2-sol", provider: "openai-codex" }));
+    if (cmd === "profile") {
+      if (sub === "show")
+        return profiles.has(a2!)
+          ? ok(`Profile: ${a2}\n`)
+          : { code: 1, out: "", err: "✗ Not found\n" };
+      if (sub === "create") {
+        profiles.add(a2!);
+        mk(homeOf(a2!));
+        return ok(`✓ Created profile ${a2}\n`);
+      }
+      if (sub === "delete") {
+        profiles.delete(a2!);
+        fs.rmSync(homeOf(a2!), { recursive: true, force: true });
+        return ok();
+      }
     }
-    if (args[0] === "profile" && args[1] === "show") {
-      return profiles.has(args[2]!)
-        ? ok(`Profile: ${args[2]}\n`)
-        : { code: 1, out: "", err: "✗ Not found\n" };
+    if (cmd === "cron") {
+      const { opts, vals } = parse(args);
+      if (sub === "run") return ok();
+      if (sub === "create") {
+        const [id, sc] = [`job${++jobs}`, kept(vals[0]!)];
+        const next_run_at = "2026-12-01T07:00:00+01:00";
+        const ex = { name: opts.get("--name"), schedule_display: sc.display, next_run_at };
+        edit(p, (l) => [...l, mkJob(id, vals[1]!, sc, ex)]);
+        return ok(`\u001b[32mCreated job: ${id}\u001b[0m\n`);
+      }
+      if (sub === "pause" || sub === "resume") {
+        const on = sub === "resume";
+        upd(p, vals[0]!, { enabled: on, state: on ? "scheduled" : "paused" });
+        return ok();
+      }
+      if (sub === "edit") {
+        const patch: JobRec = {};
+        if (opts.get("--name")) patch.name = opts.get("--name");
+        if (opts.get("--prompt")) patch.prompt = opts.get("--prompt");
+        const s = opts.get("--schedule");
+        if (s) Object.assign(patch, { schedule: kept(s), schedule_display: kept(s).display });
+        upd(p, vals[0]!, patch);
+        return ok();
+      }
+      if (sub === "remove") {
+        edit(p, (l) => l.filter((j) => j.id !== vals[0]));
+        return ok();
+      }
     }
-    if (args[0] === "profile" && args[1] === "create") {
-      profiles.add(args[2]!);
-      mkdirSync(homeOf(args[2]!), { recursive: true });
-      return ok(`✓ Created profile ${args[2]}\n`);
-    }
-    if (args[0] === "profile" && args[1] === "delete") {
-      profiles.delete(args[2]!);
-      rmSync(homeOf(args[2]!), { recursive: true, force: true });
-      return ok();
-    }
-    if (args[0] === "cron" && args[1] === "create") {
-      jobs += 1;
-      const id = `job${jobs}`;
-      writeAll(profile, [
-        ...readAll(profile),
-        {
-          id,
-          name: flag(args, "--name"),
-          prompt: value(args, 1),
-          schedule: kept(value(args)!),
-          schedule_display: kept(value(args)!).display,
-          enabled: true,
-          state: "scheduled",
-          next_run_at: "2026-12-01T07:00:00+01:00",
-        },
-      ]);
-      return ok(`\u001b[32mCreated job: ${id}\u001b[0m\n`);
-    }
-    if (args[0] === "cron" && (args[1] === "pause" || args[1] === "resume")) {
-      writeAll(
-        profile,
-        readAll(profile).map((j) =>
-          j.id === value(args)
-            ? {
-                ...j,
-                enabled: args[1] === "resume",
-                state: args[1] === "resume" ? "scheduled" : "paused",
-              }
-            : j,
-        ),
-      );
-      return ok();
-    }
-    if (args[0] === "cron" && args[1] === "edit") {
-      writeAll(
-        profile,
-        readAll(profile).map((j) =>
-          j.id === value(args)
-            ? {
-                ...j,
-                ...(flag(args, "--name") ? { name: flag(args, "--name") } : {}),
-                ...(flag(args, "--prompt") ? { prompt: flag(args, "--prompt") } : {}),
-                ...(flag(args, "--schedule")
-                  ? {
-                      schedule: kept(flag(args, "--schedule")!),
-                      schedule_display: kept(flag(args, "--schedule")!).display,
-                    }
-                  : {}),
-              }
-            : j,
-        ),
-      );
-      return ok();
-    }
-    if (args[0] === "cron" && args[1] === "remove") {
-      writeAll(
-        profile,
-        readAll(profile).filter((j) => j.id !== value(args)),
-      );
-      return ok();
-    }
-    if (args[0] === "cron" && args[1] === "run") return ok();
-    return { code: 2, out: "", err: `inconnu : ${said}` };
+    return { code: 2, out: "", err: `inconnu : ${line}` };
   };
-  return { run, calls, profiles, fail, homeOf };
+  const said = () => calls.map((c) => c.join(" "));
+  const soul = (p: string) => fs.readFileSync(path.join(homeOf(p), "SOUL.md"), "utf8");
+  return { run, calls, profiles, fail, homeOf, said, soul };
 }
 
-/** What the hub gives the bots, kept in memory. */
-function fakeHost(root: string, options: { ready?: boolean } = {}) {
-  const hermes = fakeHermes(path.join(root, "hermes"));
-  const settings = new Map<string, unknown>();
-  const threads = new Map<string, Thread>();
-  const items = new Map<string, Item[]>();
-  const sent: {
-    threadId: string;
-    text: string;
-    fromBot: string;
-    context: string;
-    mission?: string;
-  }[] = [];
-  const broadcasts: ServerMessage[] = [];
+type SentMsg = {
+  threadId: string;
+  text: string;
+  fromBot: string;
+  context: string;
+  mission?: string;
+};
+
+/** In-memory `Bots` + `BotsHost` fixture. */
+function botsWith(options: { ready?: boolean } = {}) {
+  const root = tempDir();
+  const cli = fakeHermes(path.join(root, "hermes"));
+  const cfg = new Map<string, unknown>();
+  const threads = new Map<string, P.Thread>();
+  const items = new Map<string, P.Item[]>();
+  const sent: SentMsg[] = [];
+  const bc: P.ServerMessage[] = [];
   const news: { threadId: string; summary: string }[] = [];
-  const replies = new Map<string, string>();
-  const restarted: string[] = [];
+  const [replies, restarted] = [new Map<string, string>(), [] as string[]];
   let made = 0;
-  const discussions = path.join(root, "MoonAgentic", "Discussions");
-  const host: BotsHost = {
-    getSetting: <T>(key: string, fallback: T) =>
-      settings.has(key) ? (structuredClone(settings.get(key)) as T) : fallback,
-    setSetting: (key, value) => settings.set(key, structuredClone(value)),
-    broadcast: (message) => broadcasts.push(message),
+  const patch = (id: string, p: Partial<P.Thread>) => {
+    const t = threads.get(id);
+    if (t) threads.set(id, { ...t, ...p });
+  };
+  const discFolder = path.join(root, "MoonAgentic", "Discussions");
+  const host: B.BotsHost = {
+    getSetting: <T>(k: string, fb: T) => (cfg.has(k) ? (structuredClone(cfg.get(k)) as T) : fb),
+    setSetting: (k, v) => void cfg.set(k, structuredClone(v)),
+    broadcast: (m) => void bc.push(m),
     hermesReady: () => options.ready ?? true,
-    runner: () => hermes.run,
-    discussions: () => ({ projectId: "discussions", folder: discussions }),
+    runner: () => cli.run,
+    discussions: () => ({ projectId: "discussions", folder: discFolder }),
     createThread: ({ projectId, title, botId, permissionMode }) => {
-      made += 1;
-      const id = `t${made}`;
-      threads.set(id, {
-        id,
-        projectId,
-        title,
-        agentId: "hermes",
-        status: "idle",
-        permissionMode,
-        bot: botId,
-        createdAt: made,
-        updatedAt: made,
-      } as Thread);
-      items.set(id, []);
-      return id;
+      const id = `t${++made}`;
+      const base = { id, projectId, title, agentId: "hermes", status: "idle", permissionMode };
+      threads.set(id, { ...base, bot: botId, createdAt: made, updatedAt: made } as P.Thread);
+      return (items.set(id, []), id);
     },
-    deleteThread: async (id) => {
-      threads.delete(id);
-      items.delete(id);
-    },
+    deleteThread: async (id) => void (threads.delete(id), items.delete(id)),
     thread: (id) => threads.get(id),
-    rename: (id, title) => {
-      const t = threads.get(id);
-      if (t) threads.set(id, { ...t, title });
-    },
-    setPermission: (id, mode: PermissionMode) => {
-      const t = threads.get(id);
-      if (t) threads.set(id, { ...t, permissionMode: mode });
-    },
-    setModel: async (id, model) => {
-      const t = threads.get(id);
-      if (t) threads.set(id, { ...t, model });
-    },
-    setUnread: (id, unread) => {
-      const t = threads.get(id);
-      if (t) threads.set(id, { ...t, unread });
-    },
-    restartAgent: async (id) => {
-      restarted.push(id);
-    },
+    rename: (id, title) => patch(id, { title }),
+    setPermission: (id, permissionMode: P.PermissionMode) => patch(id, { permissionMode }),
+    setModel: async (id, model) => patch(id, { model }),
+    setUnread: (id, unread) => patch(id, { unread }),
+    restartAgent: async (id) => void restarted.push(id),
     items: (id) => items.get(id) ?? [],
     putItem: (id, item) => {
       const list = items.get(id) ?? [];
@@ -314,736 +214,432 @@ function fakeHost(root: string, options: { ready?: boolean } = {}) {
       items.set(id, list);
     },
     deliver: (threadId, text, fromBot, context, mission) =>
-      sent.push({ threadId, text, fromBot, context, ...(mission ? { mission } : {}) }),
+      void sent.push({ threadId, text, fromBot, context, ...(mission ? { mission } : {}) }),
     lastReply: (id) => replies.get(id) ?? "",
-    news: (threadId, summary) => news.push({ threadId, summary }),
+    news: (threadId, summary) => void news.push({ threadId, summary }),
   };
-  return { host, hermes, settings, threads, items, sent, broadcasts, news, replies, restarted };
+  const bots = new B.Bots(host, { pollMs: 0 });
+  cleanup.first(() => bots.close());
+  return { root, bots, host, cli, cfg, threads, items, sent, bc, news, replies, restarted };
 }
 
-function botsWith(options: { ready?: boolean } = {}) {
-  const root = tempDir();
-  const fake = fakeHost(root, options);
-  const bots = new Bots(fake.host, { pollMs: 0 });
-  cleanups.push(() => bots.close());
-  return { root, bots, ...fake };
-}
-
-/** A bot made and ready: its profile created, its personality and accesses written. */
-async function madeBot(
-  bots: Bots,
-  name = "Nova",
-  extra: Partial<Parameters<Bots["create"]>[0]> = {},
-) {
+type BotInit = Partial<Parameters<B.Bots["create"]>[0]>;
+async function madeBot(bots: B.Bots, name = "Nova", extra: BotInit = {}) {
   const bot = bots.create({ name, personality: "Fait la veille. Reste bref.", ...extra });
   await bots.ready(bot.threadId);
   return bots.get(bot.id)!;
 }
 
 describe("names and profiles", () => {
-  it("gives Hermes a profile name he accepts, never one he keeps or one taken", () => {
-    expect(profileFor("Zéphyr", new Set())).toBe("zephyr");
-    expect(profileFor("Mon Bot n°1 !", new Set())).toBe("mon-bot-n-1");
-    expect(profileFor("Test", new Set())).toBe("bot-test");
-    expect(profileFor("cron", new Set())).toBe("bot-cron");
-    expect(profileFor("Nova", new Set(["nova"]))).toBe("nova-2");
-    expect(profileFor("Nova", new Set(["nova", "nova-2"]))).toBe("nova-3");
-    expect(profileFor("🦊🦊", new Set())).toBe("bot");
-    for (const name of ["Zéphyr", "a".repeat(90), "Test", "-x-"]) {
-      expect(profileFor(name, new Set())).toMatch(/^[a-z0-9][a-z0-9_-]{0,63}$/);
-    }
-  });
-
-  it("keeps names apart without case or accents, within 20 characters", () => {
-    const bots = [
+  it("normalizes profile names, deduplicates bot names, maps toolsets, and matches enums", () => {
+    const pCases =
+      "Zéphyr||zephyr;Mon Bot n°1 !||mon-bot-n-1;Test||bot-test;cron||bot-cron;" +
+      "Nova|nova|nova-2;Nova|nova,nova-2|nova-3;🦊🦊||bot";
+    for (const [n, t, want] of pCases.split(";").map((s) => s.split("|")))
+      is(B.profileFor(n!, new Set(t ? t.split(",") : [])), want);
+    for (const name of ["Zéphyr", "a".repeat(90), "Test", "-x-"])
+      expect(B.profileFor(name, new Set())).toMatch(/^[a-z0-9][a-z0-9_-]{0,63}$/);
+    const ex = [
       { id: "a", name: "Nova" },
       { id: "b", name: "Zéphyr" },
     ];
-    expect(freeName("nova", bots)).toBe("nova 2");
-    expect(freeName("Zephyr", bots)).toBe("Zephyr 2");
-    expect(freeName("Nova", bots, "a")).toBe("Nova");
-    expect(freeName("  Pixel   Bot ", bots)).toBe("Pixel Bot");
-    const long = freeName("Un nom beaucoup trop long", [{ id: "c", name: "Un nom beaucoup trop" }]);
-    expect(long.length).toBeLessThanOrEqual(20);
-    expect(long).toBe("Un nom beaucoup tr 2");
-  });
-
-  it("turns accesses into Hermes toolsets, MoonAgentic coming through its bridge", () => {
-    const sets = toolsetsFor(["terminal", "files", "moonagentic"]);
-    expect(sets).toEqual(expect.arrayContaining(["terminal", "code_execution", "file", "memory"]));
-    expect(sets).not.toContain("web");
-    expect(sets).not.toContain("moonagentic");
-    expect(toolsetsFor(["computer"])).toContain("computer_use");
-  });
-
-  it("offers create_bot the same shapes and colours as the protocol", () => {
-    expect(BOT_SHAPE_NAMES).toEqual([...BOT_SHAPES]);
-    expect(BOT_COLOR_NAMES).toEqual([...BOT_COLORS]);
+    const fnCases = "nova=nova 2|Zephyr=Zephyr 2|Nova=Nova=a|  Pixel   Bot =Pixel Bot";
+    for (const [n, out, keep] of fnCases.split("|").map((s) => s.split("=")))
+      is(B.freeName(n!, ex, keep), out);
+    const taken = [{ id: "c", name: "Un nom beaucoup trop" }];
+    const long = B.freeName("Un nom beaucoup trop long", taken);
+    eq([long.length <= 20, long], [true, "Un nom beaucoup tr 2"]);
+    const sets = B.toolsetsFor(["terminal", "files", "moonagentic"]);
+    eq(sets, expect.arrayContaining(["terminal", "code_execution", "file", "memory"]));
+    eq([sets.includes("web"), sets.includes("moonagentic")], [false, false]);
+    expect(B.toolsetsFor(["computer"])).toContain("computer_use");
+    eq([CT.BOT_SHAPE_NAMES, CT.BOT_COLOR_NAMES], [[...P.BOT_SHAPES], [...P.BOT_COLORS]]);
   });
 });
 
 describe("routines in words and from Hermes's files", () => {
-  it("says a schedule as the routines' page does", () => {
-    expect(scheduleWords("0 7 * * *")).toBe("Tous les jours à 07:00");
-    expect(scheduleWords("30 18 * * 1-5")).toBe("Les jours ouvrés à 18:30");
-    expect(scheduleWords("0 8 * * 1")).toBe("Chaque lundi à 08:00");
-    expect(scheduleWords("0 10 * * 0,6")).toBe("Le week-end à 10:00");
-    expect(scheduleWords("0 * * * *")).toBe("Toutes les heures");
-    expect(scheduleWords("0 */3 * * *")).toBe("Toutes les 3 heures");
-    expect(scheduleWords("*/15 * * * *")).toBe("Toutes les 15 minutes");
-    expect(scheduleWords("0 9 1 * *")).toBe("Le 1 de chaque mois à 09:00");
-    expect(scheduleWords("5 4 * 2 *", "At 04:05 in February")).toBe("At 04:05 in February");
-  });
-
-  it("says an interval as it was asked, though Hermes keeps it in minutes", () => {
-    // « every 2h » is kept as « every 120m », « every 1d » as « every 1440m ».
-    expect(scheduleWords("every 120m")).toBe("Toutes les 2 heures");
-    expect(scheduleWords("every 60m")).toBe("Toutes les heures");
-    expect(scheduleWords("every 1440m")).toBe("Tous les jours");
-    expect(scheduleWords("every 2880m")).toBe("Tous les 2 jours");
-    expect(scheduleWords("every 30m")).toBe("Toutes les 30 minutes");
-    expect(scheduleWords("every 90m")).toBe("Toutes les 90 minutes");
-    expect(scheduleWords("every 1m")).toBe("Toutes les minutes");
-    expect(scheduleWords("every 2h")).toBe("Toutes les 2 heures");
-    // A bare duration is an interval too, for Hermes.
-    expect(scheduleWords("30m")).toBe("Toutes les 30 minutes");
-  });
-
-  it("says when a one-shot runs, from the moment Hermes keeps for it", () => {
-    expect(scheduleWords("2026-12-01T09:05:00")).toBe("Une fois, le 1 décembre à 09:05");
+  it("formats cron expressions, intervals, and one-shot dates from Hermes jobs", () => {
+    const cases =
+      "0 7 * * *=Tous les jours à 07:00|30 18 * * 1-5=Les jours ouvrés à 18:30|" +
+      "0 8 * * 1=Chaque lundi à 08:00|0 10 * * 0,6=Le week-end à 10:00|0 * * * *=Toutes les heures|" +
+      "0 */3 * * *=Toutes les 3 heures|*/15 * * * *=Toutes les 15 minutes|" +
+      "0 9 1 * *=Le 1 de chaque mois à 09:00|5 4 * 2 *=At 04:05 in February=At 04:05 in February|" +
+      "every 120m=Toutes les 2 heures|every 60m=Toutes les heures|every 1440m=Tous les jours|" +
+      "every 2880m=Tous les 2 jours|every 30m=Toutes les 30 minutes|every 90m=Toutes les 90 minutes|" +
+      "every 1m=Toutes les minutes|every 2h=Toutes les 2 heures|30m=Toutes les 30 minutes|" +
+      "2026-12-01T09:05:00=Une fois, le 1 décembre à 09:05";
+    for (const [expr, want, fb] of cases.split("|").map((s) => s.split("=")))
+      is(B.scheduleWords(expr!, fb), want);
     const home = tempDir();
-    mkdirSync(path.join(home, "cron"), { recursive: true });
-    // Asked as « in 30m »: Hermes keeps the moment, and its own words for it.
-    const job = {
-      id: "j1",
-      name: "Rappel",
-      prompt: "Rappelle le linge.",
-      schedule: { kind: "once", run_at: "2026-08-03T14:30:00", display: "once in 30m" },
-      schedule_display: "once in 30m",
-      enabled: true,
-      state: "scheduled",
-      next_run_at: "2026-08-03T14:30:00",
-    };
-    const every = {
-      id: "j2",
-      name: "Veille",
-      prompt: "Fais la veille.",
-      schedule: { kind: "interval", minutes: 120, display: "every 120m" },
-      schedule_display: "every 120m",
-      enabled: true,
-      state: "scheduled",
-      next_run_at: "2026-08-03T16:00:00",
-    };
-    writeFileSync(path.join(home, "cron", "jobs.json"), JSON.stringify({ jobs: [job, every] }));
-    const [once, veille] = readJobs(home).map((j) => routineOf(home, j));
-    expect(once).toMatchObject({ when: "Une fois, le 3 août à 14:30", active: true });
-    // What it is made again from, in a template: a schedule Hermes takes.
-    expect(once!.schedule).toBe("2026-08-03T14:30:00");
-    expect(veille).toMatchObject({ when: "Toutes les 2 heures", schedule: "every 120m" });
+    const s1 = { kind: "once", run_at: "2026-08-03T14:30:00", display: "once in 30m" };
+    const s2 = { kind: "interval", minutes: 120, display: "every 120m" };
+    const x1 = { name: "Rappel", schedule_display: s1.display, next_run_at: s1.run_at };
+    const x2 = { name: "Veille", schedule_display: s2.display, next_run_at: "2026-08-03T16:00:00" };
+    writeJobs(home, [
+      mkJob("j1", "Rappelle le linge.", s1, x1),
+      mkJob("j2", "Fais la veille.", s2, x2),
+    ]);
+    const [once, veille] = B.readJobs(home).map((j) => B.routineOf(home, j));
+    has(once, { when: "Une fois, le 3 août à 14:30", active: true, schedule: s1.run_at });
+    has(veille, { when: "Toutes les 2 heures", schedule: "every 120m" });
   });
 
-  it("reads what a run said, why it failed, and when it chose to say nothing", () => {
-    expect(runText(runDoc("J'ai rangé 12 fichiers."))).toEqual({
-      text: "J'ai rangé 12 fichiers.",
-      failed: false,
-      silent: false,
-    });
-    expect(runText(runDoc("[SILENT]")).silent).toBe(true);
-    const failed = runText(runDoc("", true));
-    expect(failed.failed).toBe(true);
-    expect(failed.text).toBe("Le dossier n'existe pas.");
-    expect(runTime("2026-11-30_07-00-03.md")).toBe(new Date(2026, 10, 30, 7, 0, 3).getTime());
-    expect(runTime("notes.md")).toBeUndefined();
-  });
-
-  it("reads a run's document as Hermes writes it, under Windows as elsewhere", () => {
-    const said = "Trois nouveautés ce matin.\n\n- un article\n- deux mises à jour";
-    const doc = hermesDoc("Fais la veille.", said);
-    const read = { text: said, failed: false, silent: false };
-    expect(runText(doc)).toEqual(read);
-    // On the PC each line ends with « \r\n »: the answer was not found, and took for silence.
-    expect(runText(onWindows(doc))).toEqual(read);
-    expect(runText(onWindows(hermesDoc("Fais la veille.", "[SILENT]"))).silent).toBe(true);
-  });
-
-  it("takes the answer by its stamped length: no « ## Response » quoted in it is its start", () => {
-    const prompt = "Réponds sous ce titre 🙂 :\n\n## Response\n\nTon résumé.";
-    const said = "Voici 🌙 le résumé.\n\n## Response\nLa suite compte aussi.";
-    for (const doc of [hermesDoc(prompt, said), onWindows(hermesDoc(prompt, said))]) {
-      expect(runText(doc)).toEqual({ text: said, failed: false, silent: false });
-    }
-  });
-
-  it("does not take a run for failed on a line of its prompt or of its answer", () => {
-    const said = "Error: le site ne répondait pas à 8 h.\nJe l'ai relu à 9 h : rien de neuf.";
-    const prompt = "Si tu lis :\n**Status:** BLOCKED\nsur la page, dis-le.";
-    expect(runText(hermesDoc(prompt, said))).toEqual({ text: said, failed: false, silent: false });
-  });
-
-  it("says nothing where Hermes holds the answer back, or wrote that there was none", () => {
-    for (const said of [
-      "[SILENT]",
-      "[SILENT] Rien de neuf ce matin.",
-      "Aucun changement sur les trois sites.\n\n[SILENT]",
-      "NO_REPLY",
-      "(No response generated)",
-    ]) {
-      expect(runText(hermesDoc("Fais la veille.", said)), said).toMatchObject({
-        failed: false,
-        silent: true,
-      });
-    }
-    const kept = "Le marqueur [SILENT] n'a pas servi : voici le rapport.";
-    expect(runText(hermesDoc("Fais la veille.", kept)).silent).toBe(false);
-    // A script that found nothing to wake the bot for.
-    const gate = `# Cron Job: Veille\n\n${DOC_HEAD}Script gate returned \`wakeAgent=false\` — agent skipped.\n`;
-    expect(runText(gate)).toMatchObject({ failed: false, silent: true });
-  });
-
-  it("says why a run failed: the bot's own word, the error raised, or Hermes's reason", () => {
-    // The bot says so itself, « [CRON_FAILURE] » alone on its first line.
-    expect(
-      runText(hermesDoc("Range.", "[CRON_FAILURE]\nLe dossier demande un mot de passe.")),
-    ).toEqual({ text: "Le dossier demande un mot de passe.", failed: true, silent: false });
-    expect(runText(hermesDoc("Range.", "[CRON_FAILURE]"))).toEqual({
-      text: "La routine a signalé un échec.",
-      failed: true,
-      silent: false,
-    });
-    // An error raised while it ran: the last line of its trace, whatever the prompt quotes.
-    const trace =
-      'Traceback (most recent call last):\n  File "run_agent.py", line 10, in run\n' +
-      "    raise RuntimeError(reason)\nRuntimeError: Le fournisseur a refusé la clé (401)\n";
-    const raised = errorDoc("Réponds sous :\n\n## Response\n\nTon résumé.", trace);
-    for (const doc of [raised, onWindows(raised)]) {
-      expect(runText(doc)).toEqual({
-        text: "RuntimeError: Le fournisseur a refusé la clé (401)",
-        failed: true,
-        silent: false,
-      });
-    }
-    // Stopped before it ran, by Hermes's check of its configuration.
+  it("parses run outputs across line endings, stamped lengths, silence markers, and errors", () => {
+    is(B.runTime("2026-11-30_07-00-03.md"), new Date(2026, 10, 30, 7, 0, 3).getTime());
+    is(B.runTime("notes.md"), undefined);
+    const ok = (text: string) => ({ text, failed: false, silent: false });
+    const fail = (text: string) => ({ text, failed: true, silent: false });
+    const v = (r: string) => hd("Fais la veille.", r);
+    const multi = "Trois nouveautés ce matin.\n\n- un article\n- deux mises à jour";
+    const pq = "Réponds sous ce titre 🙂 :\n\n## Response\n\nTon résumé.";
+    const aq = "Voici 🌙 le résumé.\n\n## Response\nLa suite compte aussi.";
+    const benign = "Error: le site ne répondait pas à 8 h.\nJe l'ai relu à 9 h : rien de neuf.";
+    const err401 = "RuntimeError: Le fournisseur a refusé la clé (401)";
+    const tr = `Traceback (most recent call last):\n  File "run_agent.py", line 10, in run\n    raise RuntimeError(reason)\n${err401}\n`;
+    const raised = errorDoc("Réponds sous :\n\n## Response\n\nTon résumé.", tr);
     const blocked =
-      "# Cron Job: Veille\n\n**Job ID:** j1\n**Run Time:** 2026-11-30 08:00:00\n" +
-      "**Status:** BLOCKED (configuration)\n\nThe pre-run configuration check found a problem, " +
-      "so the agent did not run (nothing was charged).\n\n**Reason:** Aucune clé pour ce " +
-      "fournisseur\n\nHermes tries again at the next scheduled time.";
-    expect(runText(onWindows(blocked))).toEqual({
-      text: "Aucune clé pour ce fournisseur",
-      failed: true,
-      silent: false,
-    });
-    // Or with nothing but the error under its title.
-    expect(runText("# Cron Job: j1 (FAILED)\n\nLe processus s'est arrêté (code 1)\n")).toEqual({
-      text: "Le processus s'est arrêté (code 1)",
-      failed: true,
-      silent: false,
-    });
-    expect(runText("# Cron Job: Veille\n\nError: config.yaml illisible\n")).toMatchObject({
-      text: "Error: config.yaml illisible",
-      failed: true,
-    });
+      "# Cron Job: Veille\n\n**Job ID:** j1\n**Run Time:** 2026-11-30 08:00:00\n**Status:** BLOCKED (configuration)\n\n" +
+      "The pre-run configuration check found a problem, so the agent did not run (nothing was charged).\n\n" +
+      "**Reason:** Aucune clé pour ce fournisseur\n\nHermes tries again at the next scheduled time.";
+    const c = (doc: string, want: ReturnType<typeof ok>) => eq(B.runText(doc), want);
+    c(runDoc("J'ai rangé 12 fichiers."), ok("J'ai rangé 12 fichiers."));
+    c(v(multi), ok(multi));
+    c(win(v(multi)), ok(multi));
+    c(hd(pq, aq), ok(aq));
+    c(win(hd(pq, aq)), ok(aq));
+    c(hd("Si tu lis :\n**Status:** BLOCKED\nsur la page, dis-le.", benign), ok(benign));
+    const pw = "Le dossier demande un mot de passe.";
+    c(hd("Range.", `[CRON_FAILURE]\n${pw}`), fail(pw));
+    c(hd("Range.", "[CRON_FAILURE]"), fail("La routine a signalé un échec."));
+    c(raised, fail(err401));
+    c(win(raised), fail(err401));
+    c(win(blocked), fail("Aucune clé pour ce fournisseur"));
+    const p1 = "Le processus s'est arrêté (code 1)";
+    c(`# Cron Job: j1 (FAILED)\n\n${p1}\n`, fail(p1));
+    c(runDoc("", true), fail("Le dossier n'existe pas."));
+    c("# Cron Job: Veille\n\nError: config.yaml illisible\n", fail("Error: config.yaml illisible"));
+    const sMsgs =
+      "[SILENT]|[SILENT] Rien de neuf ce matin.|Aucun changement sur les trois sites.\n\n[SILENT]|NO_REPLY|(No response generated)";
+    const gateSkip = `# Cron Job: Veille\n\n${DOC_HEAD}Script gate returned \`wakeAgent=false\` — agent skipped.\n`;
+    const silents = [runDoc("[SILENT]"), win(v("[SILENT]")), ...sMsgs.split("|").map(v), gateSkip];
+    for (const doc of silents) has(B.runText(doc), { failed: false, silent: true });
+    is(B.runText(v("Le marqueur [SILENT] n'a pas servi : voici le rapport.")).silent, false);
   });
 
   it("lists jobs and their runs, newest first, paused ones without a next time", () => {
     const home = tempDir();
-    mkdirSync(path.join(home, "cron", "output", "j1"), { recursive: true });
-    writeFileSync(
-      path.join(home, "cron", "jobs.json"),
-      JSON.stringify({
-        jobs: [
-          {
-            id: "j1",
-            name: "Rangement",
-            prompt: "Range.",
-            schedule: { expr: "0 22 * * *" },
-            enabled: true,
-            next_run_at: "2026-12-01T22:00:00Z",
-          },
-          {
-            id: "j2",
-            prompt: "Résume.",
-            schedule: "0 7 * * *",
-            enabled: false,
-            next_run_at: "2026-12-01T07:00:00Z",
-          },
-        ],
-      }),
+    const out = path.join(home, "cron", "output", "j1");
+    mk(out);
+    const [n1, n2] = ["2026-12-01T22:00:00Z", "2026-12-01T07:00:00Z"];
+    const j1 = mkJob(
+      "j1",
+      "Range.",
+      { expr: "0 22 * * *" },
+      { name: "Rangement", next_run_at: n1 },
     );
-    writeFileSync(
-      path.join(home, "cron", "output", "j1", "2026-11-29_22-00-00.md"),
-      runDoc("Hier."),
-    );
-    writeFileSync(
-      path.join(home, "cron", "output", "j1", "2026-11-30_22-00-00.md"),
-      runDoc("", true),
-    );
-    const jobs = readJobs(home);
-    expect(jobs.map((j) => j.id)).toEqual(["j1", "j2"]);
-    const first = routineOf(home, jobs[0]!);
-    expect(first).toMatchObject({
-      name: "Rangement",
-      when: "Tous les jours à 22:00",
-      active: true,
-    });
-    expect(first.next).toBe(Date.parse("2026-12-01T22:00:00Z"));
-    expect(first.runs.map((r) => r.summary)).toEqual(["Échec : Le dossier n'existe pas.", "Hier."]);
-    expect(first.runs[0]!.failed).toBe(true);
-    const second = routineOf(home, jobs[1]!);
-    expect(second).toMatchObject({ name: "j2", active: false });
-    expect(second.next).toBeUndefined();
-    expect(readRuns(home, "absent")).toEqual([]);
-    expect(readJobs(tempDir())).toEqual([]);
+    const j2 = mkJob("j2", "Résume.", "0 7 * * *", { enabled: false, next_run_at: n2 });
+    writeJobs(home, [j1, j2]);
+    fs.writeFileSync(path.join(out, "2026-11-29_22-00-00.md"), runDoc("Hier."));
+    fs.writeFileSync(path.join(out, "2026-11-30_22-00-00.md"), runDoc("", true));
+    const jobs = B.readJobs(home);
+    const ids = jobs.map((j) => j.id);
+    eq(ids, ["j1", "j2"]);
+    const [first, second] = jobs.map((j) => B.routineOf(home, j));
+    has(first, { name: "Rangement", when: "Tous les jours à 22:00", active: true });
+    is(first!.next, Date.parse(n1));
+    const sums = first!.runs.map((r) => r.summary);
+    eq(sums, ["Échec : Le dossier n'existe pas.", "Hier."]);
+    is(first!.runs[0]!.failed, true);
+    has(second, { name: "j2", active: false });
+    eq([second!.next, B.readRuns(home, "absent"), B.readJobs(tempDir())], [undefined, [], []]);
   });
 });
 
 describe("a bot's library", () => {
   it("lists what it wrote and opens nothing outside its folder", () => {
-    const folder = tempDir();
-    const outside = tempDir();
-    mkdirSync(path.join(folder, "notes"));
-    writeFileSync(path.join(folder, "notes", "a.md"), "A");
-    writeFileSync(path.join(folder, ".cache"), "x");
-    writeFileSync(path.join(outside, "secret.txt"), "non");
-    symlinkSync(path.join(outside, "secret.txt"), path.join(folder, "lien.txt"));
-    utimesSync(path.join(folder, "notes", "a.md"), new Date(), new Date());
-    expect(listFiles(folder).map((f) => f.path)).toContain("notes/a.md");
-    expect(listFiles(folder).map((f) => f.path)).not.toContain(".cache");
-    expect(fileInside(folder, "notes/a.md")).toBeTruthy();
-    expect(fileInside(folder, "../x")).toBeUndefined();
-    expect(fileInside(folder, path.join(outside, "secret.txt"))).toBeUndefined();
-    expect(fileInside(folder, "lien.txt")).toBeUndefined();
-    expect(fileInside(folder, "notes")).toBeUndefined();
+    const [folder, outside] = [tempDir(), tempDir()];
+    const note = path.join(folder, "notes", "a.md");
+    mk(path.dirname(note));
+    fs.writeFileSync(note, "A");
+    fs.writeFileSync(path.join(folder, ".cache"), "x");
+    fs.writeFileSync(path.join(outside, "secret.txt"), "non");
+    fs.symlinkSync(path.join(outside, "secret.txt"), path.join(folder, "lien.txt"));
+    fs.utimesSync(note, new Date(), new Date());
+    const listed = B.listFiles(folder).map((f) => f.path);
+    eq([listed.includes("notes/a.md"), listed.includes(".cache")], [true, false]);
+    expect(B.fileInside(folder, "notes/a.md")).toBeTruthy();
+    for (const bad of ["../x", path.join(outside, "secret.txt"), "lien.txt", "notes"])
+      is(B.fileInside(folder, bad), undefined);
   });
 });
 
 describe("making bots", () => {
-  it("adds Hermes himself only when the page opens, with his conversation", () => {
+  it("adds Hermes only on ensure(), refuses bots when Hermes is absent", () => {
     const { bots, threads } = botsWith();
-    expect(bots.list()).toEqual([]);
-    expect(threads.size).toBe(0);
-    const [hermes] = bots.ensure();
-    expect(hermes).toMatchObject({
-      id: MAIN_BOT,
-      name: "Hermes",
-      main: true,
-      profile: "default",
-      pinned: true,
-    });
-    expect(threads.get(hermes!.threadId)?.bot).toBe(MAIN_BOT);
-    expect(bots.ensure()).toHaveLength(1);
-    expect(threads.size).toBe(1);
-  });
-
-  it("adds nothing while Hermes is not installed, and refuses a new bot", () => {
-    const { bots } = botsWith({ ready: false });
-    expect(bots.ensure()).toEqual([]);
-    expect(() => bots.create({ name: "Nova" })).toThrow(/Hermes n'est pas installé/);
+    eq([bots.list(), threads.size], [[], 0]);
+    const [h] = bots.ensure();
+    has(h, { id: B.MAIN_BOT, name: "Hermes", main: true, profile: "default", pinned: true });
+    eq([threads.get(h!.threadId)?.bot, bots.ensure().length, threads.size], [B.MAIN_BOT, 1, 1]);
+    const absent = botsWith({ ready: false }).bots;
+    eq(absent.ensure(), []);
+    expect(() => absent.create({ name: "Nova" })).toThrow(/Hermes n'est pas installé/);
   });
 
   it("makes its profile, its personality and its accesses, then says it is ready", async () => {
-    const { bots, hermes, threads } = botsWith();
-    const bot = bots.create({
-      name: "Zéphyr",
-      personality: "Range mes dossiers. Jamais de suppression.",
-    });
-    expect(bot).toMatchObject({
-      profile: "zephyr",
-      setup: { state: "making" },
-      suggestion: "Range mes dossiers",
-    });
-    expect(threads.get(bot.threadId)).toMatchObject({ title: "Zéphyr", bot: bot.id });
+    const { bots, cli, threads } = botsWith();
+    const p = "Range mes dossiers. Jamais de suppression.";
+    const bot = bots.create({ name: "Zéphyr", personality: p });
+    has(bot, { profile: "zephyr", setup: { state: "making" }, suggestion: "Range mes dossiers" });
+    has(threads.get(bot.threadId), { title: "Zéphyr", bot: bot.id });
     await bots.ready(bot.threadId);
-    expect(bots.get(bot.id)?.setup).toBeUndefined();
-    const said = hermes.calls.map((c) => c.join(" "));
+    is(bots.get(bot.id)?.setup, undefined);
+    const said = cli.said();
+    const hasCmd = (pre: string) =>
+      is(
+        said.some((c) => c.startsWith(pre)),
+        true,
+      );
     expect(said).toContain("profile show zephyr");
-    expect(
-      said.some((c) =>
-        c.startsWith("profile create zephyr --no-alias --description Range mes dossiers."),
-      ),
-    ).toBe(true);
-    // What it may use, in its conversation and in its routines.
-    for (const platform of ["acp", "cron"]) {
-      expect(
-        said.some((c) =>
-          c.startsWith(`-p zephyr config set platform_toolsets.${platform} [skills,`),
-        ),
-      ).toBe(true);
-    }
-    // Hermes's own skills serve it too.
-    expect(said).toContain(
-      `-p zephyr config set skills.external_dirs ${JSON.stringify([path.join(hermes.homeOf("default"), "skills")])}`,
+    hasCmd("profile create zephyr --no-alias --description Range mes dossiers.");
+    for (const k of ["acp", "cron"]) hasCmd(`-p zephyr config set platform_toolsets.${k} [skills,`);
+    const ext = JSON.stringify([path.join(cli.homeOf("default"), "skills")]);
+    expect(said).toContain(`-p zephyr config set skills.external_dirs ${ext}`);
+    expect(cli.soul("zephyr")).toContain("Tu es Zéphyr");
+    expect(cli.soul("zephyr")).toContain("Jamais de suppression.");
+    eq(
+      bots.list().map((b) => b.name),
+      ["Hermes", "Zéphyr"],
     );
-    const soul = readFileSync(path.join(hermes.homeOf("zephyr"), "SOUL.md"), "utf8");
-    expect(soul).toContain("Tu es Zéphyr");
-    expect(soul).toContain("Jamais de suppression.");
-    // Hermes first, then the others as they were made.
-    expect(bots.list().map((b) => b.name)).toEqual(["Hermes", "Zéphyr"]);
   });
 
-  it("says why its profile could not be made, and makes it again on demand", async () => {
-    const { bots, hermes } = botsWith();
-    hermes.fail.on = "profile create";
+  it.each([
+    ["profile create", false],
+    ["platform_toolsets", true],
+  ] as const)("reports setup failure on %s and retries cleanly", async (failOn, keepsProfile) => {
+    const { bots, cli } = botsWith();
+    cli.fail.on = failOn;
     const bot = bots.create({ name: "Nova" });
-    await expect(bots.ready(bot.threadId)).rejects.toThrow(/Ça a raté/);
-    expect(bots.get(bot.id)?.setup).toMatchObject({
-      state: "failed",
-      error: expect.stringContaining("Ça a raté"),
-    });
-    delete hermes.fail.on;
+    await fails(bots.ready(bot.threadId), /Ça a raté/);
+    const err = expect.stringContaining("Ça a raté");
+    has(bots.get(bot.id)?.setup, { state: "failed", error: err });
+    is(cli.profiles.has("nova"), keepsProfile);
+    delete cli.fail.on;
     await bots.retry(bot.id);
-    expect(bots.get(bot.id)?.setup).toBeUndefined();
+    has(bots.get(bot.id), { profile: "nova" });
+    eq([bots.get(bot.id)?.setup, [...cli.profiles]], [undefined, ["nova"]]);
   });
 
-  it("keeps its own profile when it is made again after failing half-way", async () => {
-    const { bots, hermes } = botsWith();
-    hermes.fail.on = "platform_toolsets";
-    const bot = bots.create({ name: "Nova" });
-    await expect(bots.ready(bot.threadId)).rejects.toThrow(/Ça a raté/);
-    expect(hermes.profiles.has("nova")).toBe(true);
-    delete hermes.fail.on;
-    await bots.retry(bot.id);
-    expect(bots.get(bot.id)).toMatchObject({ profile: "nova" });
-    expect(bots.get(bot.id)?.setup).toBeUndefined();
-    expect([...hermes.profiles]).toEqual(["nova"]);
-  });
-
-  it("leaves a Hermes profile of its name that it did not make, and takes the next name", async () => {
-    const { bots, hermes, root } = botsWith();
-    // A profile the user made in Hermes himself, with its own personality and memory.
-    hermes.profiles.add("nova");
-    mkdirSync(hermes.homeOf("nova"), { recursive: true });
-    writeFileSync(path.join(hermes.homeOf("nova"), "SOUL.md"), "Le Nova de Discord.");
+  it("leaves a pre-existing profile untouched, takes next name, fails if 21 are taken", async () => {
+    const { bots, cli, root } = botsWith();
+    cli.profiles.add("nova");
+    mk(cli.homeOf("nova"));
+    fs.writeFileSync(path.join(cli.homeOf("nova"), "SOUL.md"), "Le Nova de Discord.");
     const bot = await madeBot(bots);
-    expect(bot.profile).toBe("nova-2");
-    expect(bot.setup).toBeUndefined();
-    // Its folder is under the name it took, and no other was made.
-    expect(readdirSync(path.join(root, "MoonAgentic", "Bots"))).toEqual(["nova-2"]);
-    expect(readFileSync(path.join(hermes.homeOf("nova-2"), "SOUL.md"), "utf8")).toContain(
-      "Tu es Nova",
+    eq([bot.profile, bot.setup], ["nova-2", undefined]);
+    eq(fs.readdirSync(path.join(root, "MoonAgentic", "Bots")), ["nova-2"]);
+    expect(cli.soul("nova-2")).toContain("Tu es Nova");
+    is(cli.soul("nova"), "Le Nova de Discord.");
+    eq(
+      cli.said().filter((c) => c.startsWith("-p nova ")),
+      [],
     );
-    const said = () => hermes.calls.map((c) => c.join(" "));
-    // Nothing of that profile is written, nor read as the bot's.
-    expect(readFileSync(path.join(hermes.homeOf("nova"), "SOUL.md"), "utf8")).toBe(
-      "Le Nova de Discord.",
-    );
-    expect(said().filter((c) => c.startsWith("-p nova "))).toEqual([]);
-    expect((await bots.settings(bot.id)).home).toBe(hermes.homeOf("nova-2"));
-    // A second bot of the name takes the one after, and deleting the first deletes its own only.
-    const twin = await madeBot(bots, "Nova");
-    expect(twin).toMatchObject({ name: "Nova 2", profile: "nova-2-2" });
+    is((await bots.settings(bot.id)).home, cli.homeOf("nova-2"));
+    has(await madeBot(bots, "Nova"), { name: "Nova 2", profile: "nova-2-2" });
     await bots.remove(bot.id);
-    expect(said()).toContain("profile delete nova-2 --yes");
-    expect(said()).not.toContain("profile delete nova --yes");
-    expect([...hermes.profiles].sort()).toEqual(["nova", "nova-2-2"]);
-  });
-
-  it("gives up on a Hermes that says every profile name is taken", async () => {
-    const { bots, hermes } = botsWith();
-    const { run } = hermes;
+    const del = (p: string) => cli.said().includes(`profile delete ${p} --yes`);
+    eq([del("nova-2"), del("nova")], [true, false]);
+    eq([...cli.profiles].sort(), ["nova", "nova-2-2"]);
+    const full = botsWith();
+    const origRun = full.cli.run;
     let asked = 0;
-    hermes.run = async (args) => {
-      if (args[0] !== "profile" || args[1] !== "show") return run(args);
-      asked += 1;
-      return { code: 0, out: `Profile: ${args[2]}\n`, err: "" };
+    full.cli.run = async (args) => {
+      if (args[0] !== "profile" || args[1] !== "show") return origRun(args);
+      return (++asked, { code: 0, out: `Profile: ${args[2]}\n`, err: "" });
     };
-    const bot = bots.create({ name: "Nova" });
-    await expect(bots.ready(bot.threadId)).rejects.toThrow(/nom de profil libre/);
-    expect(bots.get(bot.id)?.setup).toMatchObject({ state: "failed" });
-    expect(asked).toBe(21);
-    expect(hermes.calls).toEqual([]);
+    const stuck = full.bots.create({ name: "Nova" });
+    await fails(full.bots.ready(stuck.threadId), /nom de profil libre/);
+    has(full.bots.get(stuck.id)?.setup, { state: "failed" });
+    eq([asked, full.cli.calls], [21, []]);
   });
 
-  it("gives two bots made while Hermes answers a profile each", async () => {
-    const { bots, hermes } = botsWith();
-    // A profile « nova » MoonAgentic did not make.
-    hermes.profiles.add("nova");
-    const { run } = hermes;
-    const said: string[] = [];
-    let answer = () => {};
-    const answered = new Promise<void>((resolve) => (answer = resolve));
-    let make = () => {};
-    const made = new Promise<void>((resolve) => (make = resolve));
-    hermes.run = async (args) => {
+  it("gives concurrent bots distinct profiles, and deletes one removed mid-setup", async () => {
+    const c1 = botsWith();
+    c1.cli.profiles.add("nova");
+    const [run1, log1] = [c1.cli.run, [] as string[]];
+    const [[answered, answer], [made, make]] = [gate(), gate()];
+    c1.cli.run = async (args) => {
       const line = args.join(" ");
-      said.push(line);
-      // Hermes takes its time to say « nova » is taken, and to make the second bot's profile.
+      log1.push(line);
       if (line === "profile show nova") await answered;
-      if (line.startsWith("profile create nova-2") && said.filter((l) => l === line).length === 1) {
+      if (line.startsWith("profile create nova-2") && log1.filter((l) => l === line).length === 1)
         await made;
-      }
-      return run(args);
+      return run1(args);
     };
-    const first = bots.create({ name: "Nova" });
-    const second = bots.create({ name: "Nova" });
-    expect(bots.get(second.id)).toMatchObject({ name: "Nova 2", profile: "nova-2" });
-    await expect.poll(() => said.some((l) => l.startsWith("profile create nova-2"))).toBe(true);
-    // Hermes answers the first bot while the second one's profile is not there yet.
+    const [first, second] = [c1.bots.create({ name: "Nova" }), c1.bots.create({ name: "Nova" })];
+    has(c1.bots.get(second.id), { name: "Nova 2", profile: "nova-2" });
+    await expect.poll(() => log1.some((l) => l.startsWith("profile create nova-2"))).toBe(true);
     answer();
-    const shows = () => said.filter((l) => l.startsWith("profile show ")).length;
-    // « nova », the second bot's two looks, then the first bot's look at its next name and
-    // at the profile it took.
+    const shows = () => log1.filter((l) => l.startsWith("profile show ")).length;
     await expect.poll(shows).toBeGreaterThanOrEqual(5);
     make();
-    await bots.ready(first.threadId);
-    await bots.ready(second.threadId);
-    const a = bots.get(first.id)!;
-    const b = bots.get(second.id)!;
-    expect([a.setup, b.setup]).toEqual([undefined, undefined]);
-    expect(b.profile).toBe("nova-2");
+    await Promise.all([c1.bots.ready(first.threadId), c1.bots.ready(second.threadId)]);
+    const [a, b] = [c1.bots.get(first.id)!, c1.bots.get(second.id)!];
+    eq([a.setup, b.setup, b.profile], [undefined, undefined, "nova-2"]);
     expect(a.profile).not.toBe("nova");
     expect(a.profile).not.toBe(b.profile);
-    expect(bots.folder(a)).not.toBe(bots.folder(b));
-  });
+    expect(c1.bots.folder(a)).not.toBe(c1.bots.folder(b));
 
-  it("starts a bot made again after its namesake was deleted with an empty library", async () => {
-    const { bots } = botsWith();
-    const old = await madeBot(bots, "Compta");
-    const folder = bots.folder(old);
-    writeFileSync(path.join(folder, "comptes-2026.md"), "privé");
-    const sent = bots.incoming(old.id, "releve-bancaire.pdf");
-    writeFileSync(sent.temp, "%PDF");
-    sent.finish();
-    expect(bots.files(old.id).files).toHaveLength(2);
-    await bots.remove(old.id);
-    const again = await madeBot(bots, "Compta");
-    expect(again.profile).toBe("compta-2");
-    expect(bots.files(again.id).files).toEqual([]);
-    // What the deleted bot kept stays where it was, for the user.
-    expect(readFileSync(path.join(folder, "comptes-2026.md"), "utf8")).toBe("privé");
-  });
-
-  it("deletes with it the profile of a bot deleted while it was being made", async () => {
-    const { bots, hermes, threads } = botsWith();
-    // Hermes takes its time to make the profile.
+    const c2 = botsWith();
     let asked = false;
-    let made = () => {};
-    const waited = new Promise<void>((resolve) => {
-      made = resolve;
-    });
-    const { run } = hermes;
-    hermes.run = async (args) => {
+    const [waited, finish] = gate();
+    const run2 = c2.cli.run;
+    c2.cli.run = async (args) => {
       if (args[0] === "profile" && args[1] === "create") {
         asked = true;
         await waited;
       }
-      return run(args);
+      return run2(args);
     };
-    const bot = bots.create({ name: "Rangement", template: "rangement" });
+    const mid = c2.bots.create({ name: "Rangement", template: "rangement" });
     await expect.poll(() => asked).toBe(true);
-    const removed = bots.remove(bot.id);
-    await expect.poll(() => bots.get(bot.id)).toBeUndefined();
-    expect(threads.has(bot.threadId)).toBe(false);
-    made();
+    const removed = c2.bots.remove(mid.id);
+    await expect.poll(() => c2.bots.get(mid.id)).toBeUndefined();
+    is(c2.threads.has(mid.threadId), false);
+    finish();
     await removed;
-    const said = hermes.calls.map((c) => c.join(" "));
-    expect(said.at(-1)).toBe("profile delete rangement --yes");
-    expect([...hermes.profiles]).toEqual([]);
-    expect(existsSync(hermes.homeOf("rangement"))).toBe(false);
-    // Nothing more was made for it: no personality, no accesses, no routine.
-    expect(said.filter((c) => c.startsWith("-p rangement "))).toEqual([]);
-  });
-
-  it("starts from a template with its routines", async () => {
-    const { bots, hermes } = botsWith();
-    const bot = bots.create({ name: "Rangement", template: "rangement" });
-    expect(bot).toMatchObject({ shape: "carre", color: "vert", accesses: ["files", "terminal"] });
-    await bots.ready(bot.threadId);
-    await expect
-      .poll(() => readJobs(hermes.homeOf(bot.profile)).map((j) => j.name))
-      .toEqual(["Rangement du soir"]);
-    expect(() => bots.create({ name: "X", template: "absent" })).toThrow(/modèle n'existe plus/);
-  });
-
-  it("shares a bot as a template of the user's, routines included, and deletes it", async () => {
-    const { bots } = botsWith();
-    const bot = await madeBot(bots);
-    await bots.createRoutine(
-      bot.id,
-      { name: "Veille du matin", schedule: "0 8 * * *", instruction: "Fais la veille." },
-      false,
+    const said2 = c2.cli.said();
+    is(said2.at(-1), "profile delete rangement --yes");
+    eq([...c2.cli.profiles], []);
+    is(fs.existsSync(c2.cli.homeOf("rangement")), false);
+    eq(
+      said2.filter((c) => c.startsWith("-p rangement ")),
+      [],
     );
-    const template = await bots.share(bot.id);
-    expect(template).toMatchObject({
-      name: "Nova",
-      personality: "Fait la veille. Reste bref.",
-      routines: [{ name: "Veille du matin", schedule: "0 8 * * *" }],
-    });
-    expect(bots.templates().map((t) => t.id)).toContain(template.id);
-    bots.deleteTemplate(template.id);
-    expect(bots.templates().map((t) => t.id)).not.toContain(template.id);
+  });
+
+  it("gives recreated namesake an empty library, uses templates, shares/deletes templates", async () => {
+    const { bots, cli } = botsWith();
+    const old = await madeBot(bots, "Compta");
+    const folder = bots.folder(old);
+    fs.writeFileSync(path.join(folder, "comptes-2026.md"), "privé");
+    const sent = bots.incoming(old.id, "releve-bancaire.pdf");
+    fs.writeFileSync(sent.temp, "%PDF");
+    sent.finish();
+    expect(bots.files(old.id).files).toHaveLength(2);
+    await bots.remove(old.id);
+    const again = await madeBot(bots, "Compta");
+    eq([again.profile, bots.files(again.id).files], ["compta-2", []]);
+    is(fs.readFileSync(path.join(folder, "comptes-2026.md"), "utf8"), "privé");
+    const tplBot = bots.create({ name: "Rangement", template: "rangement" });
+    has(tplBot, { shape: "carre", color: "vert", accesses: ["files", "terminal"] });
+    await bots.ready(tplBot.threadId);
+    const jobNames = (p: string) => B.readJobs(cli.homeOf(p)).map((j) => j.name);
+    await expect.poll(() => jobNames(tplBot.profile)).toEqual(["Rangement du soir"]);
+    expect(() => bots.create({ name: "X", template: "absent" })).toThrow(/modèle n'existe plus/);
+    const nova = await madeBot(bots);
+    const r = { name: "Veille du matin", schedule: "0 8 * * *", instruction: "Fais la veille." };
+    await bots.createRoutine(nova.id, r, false);
+    const tpl = await bots.share(nova.id);
+    has(tpl, { name: "Nova", personality: "Fait la veille. Reste bref." });
+    has(tpl.routines?.[0], { name: r.name, schedule: r.schedule });
+    expect(bots.templates().map((t) => t.id)).toContain(tpl.id);
+    bots.deleteTemplate(tpl.id);
+    expect(bots.templates().map((t) => t.id)).not.toContain(tpl.id);
     expect(() => bots.deleteTemplate("veille")).toThrow();
   });
 });
 
 describe("changing bots", () => {
-  it("keeps Hermes's name, look and place, and his accesses but MoonAgentic", async () => {
-    const { bots } = botsWith();
-    const [hermes] = bots.ensure();
-    await expect(bots.update({ botId: hermes!.id, name: "Autre" })).rejects.toThrow(
-      /garde son nom/,
-    );
-    await expect(bots.update({ botId: hermes!.id, hidden: true })).rejects.toThrow(/garde son nom/);
-    await expect(
-      bots.update({ botId: hermes!.id, accesses: ["files", "moonagentic"] }),
-    ).rejects.toThrow(/se règlent dans Hermes/);
-    await bots.update({
-      botId: hermes!.id,
-      accesses: hermes!.accesses.filter((a) => a !== "moonagentic"),
-    });
-    expect(bots.get(hermes!.id)?.accesses).not.toContain("moonagentic");
-    expect(bots.bridgeMode(hermes!.threadId)).toBe("bot");
-  });
+  it("guards Hermes core fields, updates custom bots fields/model/accesses, deletes safely", async () => {
+    const { bots, host, cli, threads, restarted } = botsWith();
+    const [main] = bots.ensure();
+    type Upd = Omit<Parameters<B.Bots["update"]>[0], "botId">;
+    const updMain = (p: Upd) => bots.update({ botId: main!.id, ...p });
+    await fails(updMain({ name: "Autre" }), /garde son nom/);
+    await fails(updMain({ hidden: true }), /garde son nom/);
+    await fails(updMain({ accesses: ["files", "moonagentic"] }), /se règlent dans Hermes/);
+    await updMain({ accesses: main!.accesses.filter((a) => a !== "moonagentic") });
+    is(bots.get(main!.id)?.accesses.includes("moonagentic"), false);
+    is(bots.bridgeMode(main!.threadId), "bot");
+    restarted.length = 0;
 
-  it("renames, rewrites its personality, and restarts its agent when its accesses change", async () => {
-    const { bots, hermes, threads, restarted } = botsWith();
     const bot = await madeBot(bots);
-    await bots.update({ botId: bot.id, name: "Pixel", personality: "Trie les photos." });
-    expect(threads.get(bot.threadId)?.title).toBe("Pixel");
-    expect(readFileSync(path.join(hermes.homeOf(bot.profile), "SOUL.md"), "utf8")).toContain(
-      "Trie les photos.",
-    );
-    expect(bots.get(bot.id)?.suggestion).toBe("Trie les photos");
-    // Its profile keeps its name: Hermes's folders do not move.
-    expect(bots.get(bot.id)?.profile).toBe("nova");
-    expect(restarted).toEqual([]);
-    await bots.update({ botId: bot.id, accesses: ["files"] });
-    expect(restarted).toEqual([bot.threadId]);
-    expect(bots.bridgeMode(bot.threadId)).toBe("bot");
-    // Files alone, and no terminal: in its routines as in its conversation.
-    const only = `[${toolsetsFor(["files"]).join(",")}]`;
+    const cur = () => bots.get(bot.id);
+    const upd = (p: Upd) => bots.update({ botId: bot.id, ...p });
+    await upd({ name: "Pixel", personality: "Trie les photos." });
+    is(threads.get(bot.threadId)?.title, "Pixel");
+    expect(cli.soul(bot.profile)).toContain("Trie les photos.");
+    has(cur(), { suggestion: "Trie les photos", profile: "nova" });
+    eq(restarted, []);
+    await upd({ accesses: ["files"] });
+    eq([restarted, bots.bridgeMode(bot.threadId)], [[bot.threadId], "bot"]);
+    const only = `[${B.toolsetsFor(["files"]).join(",")}]`;
     expect(only).not.toContain("terminal");
-    expect(hermes.calls.slice(-2).map((c) => c.join(" "))).toEqual([
-      `-p nova config set platform_toolsets.acp ${only}`,
-      `-p nova config set platform_toolsets.cron ${only}`,
-    ]);
-  });
+    const toolCmd = (k: string) => `-p nova config set platform_toolsets.${k} ${only}`;
+    eq(cli.said().slice(-2), [toolCmd("acp"), toolCmd("cron")]);
+    await upd({ pinned: true });
+    is(cur()?.pinned, true);
+    await upd({ hidden: true });
+    eq([cur()?.hidden, cur()?.pinned], [true, undefined]);
+    await upd({ hidden: false, section: "Maison" });
+    eq([cur()?.section, cur()?.hidden], ["Maison", undefined]);
+    const model = "openai-codex:gpt-6.2-sol";
+    await upd({ section: null, permission: "full", unread: true, notify: false, model });
+    eq([cur()?.section, cur()?.notify], [undefined, false]);
+    has(threads.get(bot.threadId), { permissionMode: "full", unread: true, model });
+    expect(cli.said()).toContain("-p nova config set model.provider openai-codex");
+    expect(cli.said()).toContain("-p nova config set model.default gpt-6.2-sol");
 
-  it("pins, hides, files under a section, and asks or not before acting", async () => {
-    const { bots, threads } = botsWith();
-    const bot = await madeBot(bots);
-    await bots.update({ botId: bot.id, pinned: true });
-    expect(bots.get(bot.id)?.pinned).toBe(true);
-    await bots.update({ botId: bot.id, hidden: true });
-    expect(bots.get(bot.id)).toMatchObject({ hidden: true });
-    expect(bots.get(bot.id)?.pinned).toBeUndefined();
-    await bots.update({ botId: bot.id, hidden: false, section: "Maison" });
-    expect(bots.get(bot.id)).toMatchObject({ section: "Maison" });
-    expect(bots.get(bot.id)?.hidden).toBeUndefined();
-    await bots.update({
-      botId: bot.id,
-      section: null,
-      permission: "full",
-      unread: true,
-      notify: false,
-    });
-    expect(bots.get(bot.id)?.section).toBeUndefined();
-    expect(threads.get(bot.threadId)).toMatchObject({ permissionMode: "full", unread: true });
-    expect(bots.get(bot.id)?.notify).toBe(false);
-  });
-
-  it("gives its routines the model of its conversation", async () => {
-    const { bots, hermes, threads } = botsWith();
-    const bot = await madeBot(bots);
-    await bots.update({ botId: bot.id, model: "openai-codex:gpt-6.2-sol" });
-    expect(threads.get(bot.threadId)?.model).toBe("openai-codex:gpt-6.2-sol");
-    const said = hermes.calls.map((c) => c.join(" "));
-    expect(said).toContain("-p nova config set model.provider openai-codex");
-    expect(said).toContain("-p nova config set model.default gpt-6.2-sol");
-  });
-
-  it("deletes a bot with its conversation and its profile, never Hermes", async () => {
-    const { bots, hermes, threads } = botsWith();
-    const bot = await madeBot(bots);
-    await bots.remove(bot.id);
-    expect(bots.get(bot.id)).toBeUndefined();
-    expect(threads.has(bot.threadId)).toBe(false);
-    expect(hermes.calls.at(-1)).toEqual(["profile", "delete", "nova", "--yes"]);
-    await expect(bots.remove("absent")).resolves.toBeUndefined();
-    const [hermesBot] = bots.ensure();
-    await expect(bots.remove(hermesBot!.id)).rejects.toThrow(/ne se supprime pas/);
-  });
-
-  it("keeps a bot whole while its conversation cannot be deleted", async () => {
-    const { bots, host, hermes, threads } = botsWith();
-    const bot = await madeBot(bots);
     const { deleteThread } = host;
     host.deleteThread = async () => {
       throw new Error("Attends la fin de la suppression.");
     };
-    await expect(bots.remove(bot.id)).rejects.toThrow(/Attends la fin/);
-    expect(bots.get(bot.id)).toMatchObject({ name: "Nova", profile: "nova" });
-    expect(threads.has(bot.threadId)).toBe(true);
-    expect(hermes.profiles.has("nova")).toBe(true);
-    // Asked again once it can go: the bot goes whole.
+    await fails(bots.remove(bot.id), /Attends la fin/);
+    has(cur(), { name: "Pixel", profile: "nova" });
+    eq([threads.has(bot.threadId), cli.profiles.has("nova")], [true, true]);
     host.deleteThread = deleteThread;
     await bots.remove(bot.id);
-    expect(bots.get(bot.id)).toBeUndefined();
-    expect(hermes.calls.at(-1)).toEqual(["profile", "delete", "nova", "--yes"]);
+    eq([cur(), threads.has(bot.threadId)], [undefined, false]);
+    eq(cli.calls.at(-1), ["profile", "delete", "nova", "--yes"]);
+    await expect(bots.remove("absent")).resolves.toBeUndefined();
+    await fails(bots.remove(main!.id), /ne se supprime pas/);
   });
 });
 
 describe("routines", () => {
-  it("creates, pauses, edits and deletes a routine, with a card when the bot made it", async () => {
-    const { bots, items, broadcasts } = botsWith();
-    const bot = await madeBot(bots);
-    const made = await bots.createRoutine(bot.id, {
-      name: "Veille du matin",
-      schedule: "0 8 * * 1-5",
-      instruction: "Fais la veille.",
-    });
-    expect(made).toMatchObject({
-      name: "Veille du matin",
-      when: "Les jours ouvrés à 08:00",
-      active: true,
-    });
-    expect(items.get(bot.threadId)?.at(-1)).toMatchObject({
-      kind: "routine",
-      name: "Veille du matin",
-    });
-    expect(broadcasts.at(-1)).toEqual({ type: "botRoutinesChanged", botId: bot.id });
-    const paused = await bots.updateRoutine(bot.id, made.id, { active: false }, false);
-    expect(paused.active).toBe(false);
-    const edited = await bots.updateRoutine(bot.id, made.id, {
-      schedule: "0 9 * * *",
-      active: true,
-    });
-    expect(edited).toMatchObject({ when: "Tous les jours à 09:00", active: true });
-    // Asked in hours, kept by Hermes in minutes, said in hours.
-    const hourly = await bots.updateRoutine(bot.id, made.id, { schedule: "every 2h" });
-    expect(hourly).toMatchObject({ when: "Toutes les 2 heures", schedule: "every 120m" });
-    await bots.deleteRoutine(bot.id, made.id);
-    expect(await bots.routines(bot.id)).toEqual([]);
-    await expect(bots.updateRoutine(bot.id, made.id, { active: true })).rejects.toThrow(
-      /n'existe plus/,
-    );
-  });
+  const agentItems = (items: Map<string, P.Item[]>, tid: string) =>
+    (items.get(tid) ?? []).filter((i) => i.kind === "agent");
+  const addR = (b: B.Bots, id: string, n: string, s: string, i: string, ann?: boolean) =>
+    b.createRoutine(id, { name: n, schedule: s, instruction: i }, ann);
 
-  it("gives Hermes what a bot or the app writes as a value, never as one of its options", async () => {
-    const { bots, hermes } = botsWith();
+  it("creates, pauses, edits, deletes routines, and passes values safely past --", async () => {
+    const { bots, cli, items, bc } = botsWith();
     const bot = await madeBot(bots);
-    // What the bot's own model writes in its tool calls, and a routine's id as the app's
-    // messages carry it: any text.
+    const r = await addR(bots, bot.id, "Veille du matin", "0 8 * * 1-5", "Fais la veille.");
+    has(r, { name: "Veille du matin", when: "Les jours ouvrés à 08:00", active: true });
+    has(items.get(bot.threadId)?.at(-1), { kind: "routine", name: "Veille du matin" });
+    eq(bc.at(-1), { type: "botRoutinesChanged", botId: bot.id });
+    const updR = (id: string, p: Parameters<B.Bots["updateRoutine"]>[2], ann?: boolean) =>
+      bots.updateRoutine(bot.id, id, p, ann);
+    is((await updR(r.id, { active: false }, false)).active, false);
+    const u1 = await updR(r.id, { schedule: "0 9 * * *", active: true });
+    has(u1, { when: "Tous les jours à 09:00", active: true });
+    const u2 = await updR(r.id, { schedule: "every 2h" });
+    has(u2, { when: "Toutes les 2 heures", schedule: "every 120m" });
+    await bots.deleteRoutine(bot.id, r.id);
+    eq(await bots.routines(bot.id), []);
+    await fails(updR(r.id, { active: true }), /n'existe plus/);
     const outside = ["-h", "--deliver=discord", "--script=/tmp/x.py", "--no-agent", "--all"];
-    hermes.calls.length = 0;
-    const made = await bots.createRoutine(bot.id, {
-      name: "-h",
-      schedule: "0 7 * * *",
-      instruction: "--deliver=discord",
-    });
-    expect(made).toMatchObject({ name: "-h", instruction: "--deliver=discord" });
-    const edited = await bots.updateRoutine(bot.id, made.id, {
-      name: "--no-agent",
-      instruction: "--script=/tmp/x.py",
-    });
-    expect(edited).toMatchObject({ name: "--no-agent", instruction: "--script=/tmp/x.py" });
-    await bots.updateRoutine(bot.id, made.id, { active: false });
+    cli.calls.length = 0;
+    const tricky = await addR(bots, bot.id, "-h", "0 7 * * *", "--deliver=discord");
+    has(tricky, { name: "-h", instruction: "--deliver=discord" });
+    const patch = { name: "--no-agent", instruction: "--script=/tmp/x.py" };
+    has(await updR(tricky.id, patch), patch);
+    await updR(tricky.id, { active: false });
     await bots.runRoutine(bot.id, "-h");
     await bots.deleteRoutine(bot.id, "--all");
-    const cron = hermes.calls.filter((call) => call.includes("cron"));
+    const cron = cli.calls.filter((c) => c.includes("cron"));
     expect(cron).toHaveLength(5);
-    // Hermes's argparse reads an argument as one of its options unless it comes after `--`;
-    // joined to its option by `=`, a value is not an argument of its own.
     for (const call of cron) {
       const end = call.indexOf("--");
       const before = end >= 0 ? call.slice(0, end) : call;
@@ -1051,439 +647,233 @@ describe("routines", () => {
     }
   });
 
-  it("brings what a routine wrote to the conversation, once, and nothing when it chose silence", async () => {
-    const { bots, hermes, items, news, settings } = botsWith();
-    const bot = await madeBot(bots);
-    const routine = await bots.createRoutine(
-      bot.id,
-      { name: "Rangement", schedule: "0 22 * * *", instruction: "Range." },
-      false,
-    );
-    // Met for the first time: what its routines wrote before is not news.
-    await bots.pollRoutines();
-    expect((settings.get("botRoutinesSeen") as Record<string, number>)[bot.id]).toBeGreaterThan(0);
-    const dir = path.join(hermes.homeOf(bot.profile), "cron", "output", routine.id);
-    mkdirSync(dir, { recursive: true });
-    const later = new Date(Date.now() + 5_000);
-    writeFileSync(path.join(dir, "2026-11-30_22-00-00.md"), runDoc("J'ai rangé 12 fichiers."));
-    utimesSync(path.join(dir, "2026-11-30_22-00-00.md"), later, later);
-    const quiet = new Date(Date.now() + 6_000);
-    writeFileSync(path.join(dir, "2026-11-30_23-00-00.md"), runDoc("[SILENT]"));
-    utimesSync(path.join(dir, "2026-11-30_23-00-00.md"), quiet, quiet);
-    await bots.pollRoutines();
-    const said = (items.get(bot.threadId) ?? []).filter((i) => i.kind === "agent");
-    expect(said).toHaveLength(1);
-    expect(said[0]).toMatchObject({
-      text: "J'ai rangé 12 fichiers.",
-      routine: { id: routine.id, name: "Rangement" },
-    });
-    expect(news).toEqual([{ threadId: bot.threadId, summary: "J'ai rangé 12 fichiers." }]);
-    await bots.pollRoutines();
-    expect((items.get(bot.threadId) ?? []).filter((i) => i.kind === "agent")).toHaveLength(1);
-  });
+  it("polls routine runs once, handles CRLF/errors/silence, ignores old runs, keeps concurrent bots", async () => {
+    const c1 = botsWith();
+    const [main] = c1.bots.ensure();
+    putRun(c1.cli.homeOf("default"), "ancien", "01_08-00", runDoc("Vieux résumé."), -60_000);
+    const bot = await madeBot(c1.bots);
+    const r1 = await addR(c1.bots, bot.id, "Rangement", "0 22 * * *", "Range.", false);
+    const h1 = c1.cli.homeOf(bot.profile);
+    putRun(h1, r1.id, "30_22-00", runDoc("J'ai rangé 12 fichiers."), 2_000);
+    putRun(h1, r1.id, "30_23-00", runDoc("[SILENT]"), 3_000);
+    await c1.bots.pollRoutines();
+    const seen1 = c1.cfg.get("botRoutinesSeen") as Record<string, number>;
+    expect(seen1[bot.id]).toBeGreaterThan(0);
+    const r1Item = { text: "J'ai rangé 12 fichiers.", routine: { id: r1.id, name: "Rangement" } };
+    has(agentItems(c1.items, bot.threadId), [r1Item]);
+    eq(c1.news, [{ threadId: bot.threadId, summary: "J'ai rangé 12 fichiers." }]);
+    eq(agentItems(c1.items, main!.threadId), []);
+    await c1.bots.pollRoutines();
+    expect(agentItems(c1.items, bot.threadId)).toHaveLength(1);
 
-  it("brings what a routine wrote on a Windows PC, and why another failed there", async () => {
-    const { bots, hermes, items, news } = botsWith();
-    const bot = await madeBot(bots);
-    const routine = await bots.createRoutine(
-      bot.id,
-      { name: "Veille", schedule: "every 30m", instruction: "Fais la veille." },
-      false,
-    );
-    const dir = path.join(hermes.homeOf(bot.profile), "cron", "output", routine.id);
-    mkdirSync(dir, { recursive: true });
-    // The files as Hermes leaves them there: each line ending with « \r\n ».
-    const write = (name: string, doc: string, inMs: number) => {
-      writeFileSync(path.join(dir, name), onWindows(doc));
-      const at = new Date(Date.now() + inMs);
-      utimesSync(path.join(dir, name), at, at);
-    };
-    write(
-      "2026-11-30_08-00-00.md",
-      hermesDoc("Fais la veille.", "Trois nouveautés ce matin."),
-      2_000,
-    );
-    write("2026-11-30_08-30-00.md", hermesDoc("Fais la veille.", "[SILENT] Rien de neuf."), 3_000);
-    write(
-      "2026-11-30_09-00-00.md",
-      errorDoc(
-        "Fais la veille.",
-        "Traceback (most recent call last):\nTimeoutError: délai dépassé\n",
-      ),
-      4_000,
-    );
-    await bots.pollRoutines();
-    expect((items.get(bot.threadId) ?? []).filter((i) => i.kind === "agent")).toMatchObject([
-      { text: "Trois nouveautés ce matin.", routine: { id: routine.id, name: "Veille" } },
-      { text: "TimeoutError: délai dépassé", routine: { id: routine.id, failed: true } },
-    ]);
-    expect(news.map((n) => n.summary)).toEqual(["Trois nouveautés ce matin.", "Veille : échec"]);
-    expect(readRuns(hermes.homeOf(bot.profile), routine.id).map((r) => r.summary)).toEqual([
+    const c2 = botsWith();
+    const b2 = await madeBot(c2.bots);
+    const r2 = await addR(c2.bots, b2.id, "Veille", "every 30m", "Fais la veille.", false);
+    const h2 = c2.cli.homeOf(b2.profile);
+    const tr = "Traceback (most recent call last):\nTimeoutError: délai dépassé\n";
+    putRun(h2, r2.id, "30_08-00", win(hd("Fais la veille.", "Trois nouveautés ce matin.")), 2_000);
+    putRun(h2, r2.id, "30_08-30", win(hd("Fais la veille.", "[SILENT] Rien de neuf.")), 3_000);
+    putRun(h2, r2.id, "30_09-00", win(errorDoc("Fais la veille.", tr)), 4_000);
+    await c2.bots.pollRoutines();
+    const a2 = agentItems(c2.items, b2.threadId);
+    has(a2[0], { text: "Trois nouveautés ce matin.", routine: { id: r2.id, name: "Veille" } });
+    has(a2[1], { text: "TimeoutError: délai dépassé", routine: { id: r2.id, failed: true } });
+    const n2 = c2.news.map((n) => n.summary);
+    eq(n2, ["Trois nouveautés ce matin.", "Veille : échec"]);
+    const sums = B.readRuns(h2, r2.id).map((r) => r.summary);
+    const w2 = [
       "Échec : TimeoutError: délai dépassé",
       "Rien d'important",
       "Trois nouveautés ce matin.",
-    ]);
-  });
+    ];
+    eq(sums, w2);
 
-  it("brings what a routine of a bot just made wrote, before anything looked at its routines", async () => {
-    const { bots, hermes, items } = botsWith();
-    // Hermes himself: what his own routines wrote before he came here is not news.
-    const [main] = bots.ensure();
-    const old = path.join(hermes.homeOf("default"), "cron", "output", "ancien");
-    mkdirSync(old, { recursive: true });
-    writeFileSync(path.join(old, "2026-11-01_08-00-00.md"), runDoc("Vieux résumé."));
-    const before = new Date(Date.now() - 60_000);
-    utimesSync(path.join(old, "2026-11-01_08-00-00.md"), before, before);
-    // A bot made a moment ago, whose routine runs before the first look at the routines.
-    const bot = await madeBot(bots);
-    const routine = await bots.createRoutine(
-      bot.id,
-      { name: "Veille", schedule: "every 30m", instruction: "Fais la veille." },
-      false,
-    );
-    const dir = path.join(hermes.homeOf(bot.profile), "cron", "output", routine.id);
-    mkdirSync(dir, { recursive: true });
-    const soon = new Date(Date.now() + 2_000);
-    writeFileSync(path.join(dir, "2026-11-30_14-00-00.md"), runDoc("Trois nouveautés ce matin."));
-    utimesSync(path.join(dir, "2026-11-30_14-00-00.md"), soon, soon);
-    await bots.pollRoutines();
-    expect((items.get(bot.threadId) ?? []).filter((i) => i.kind === "agent")).toMatchObject([
-      { text: "Trois nouveautés ce matin.", routine: { id: routine.id, name: "Veille" } },
-    ]);
-    expect((items.get(main!.threadId) ?? []).filter((i) => i.kind === "agent")).toEqual([]);
-  });
-
-  it("keeps a bot made while the routines are read: its first run is not lost", async () => {
-    const { bots, hermes, items, settings } = botsWith();
-    const first = await madeBot(bots, "Atlas");
-    // Reading the routines takes a moment (Hermes is asked where each profile is); a bot is made
-    // meanwhile, and what the reading keeps must not forget it.
-    const reading = bots.pollRoutines();
-    const late = await madeBot(bots, "Nova");
+    const c3 = botsWith();
+    const first = await madeBot(c3.bots, "Atlas");
+    const reading = c3.bots.pollRoutines();
+    const late = await madeBot(c3.bots, "Nova");
     await reading;
-    const seen = settings.get("botRoutinesSeen") as Record<string, number>;
+    const seen = c3.cfg.get("botRoutinesSeen") as Record<string, number>;
     expect(seen[first.id]).toBeGreaterThan(0);
     expect(seen[late.id]).toBeGreaterThan(0);
-    const routine = await bots.createRoutine(
-      late.id,
-      { name: "Veille", schedule: "every 30m", instruction: "Fais la veille." },
-      false,
-    );
-    const dir = path.join(hermes.homeOf(late.profile), "cron", "output", routine.id);
-    mkdirSync(dir, { recursive: true });
-    const soon = new Date(Date.now() + 2_000);
-    writeFileSync(path.join(dir, "2026-11-30_14-00-00.md"), runDoc("Rien de neuf."));
-    utimesSync(path.join(dir, "2026-11-30_14-00-00.md"), soon, soon);
-    await bots.pollRoutines();
-    expect((items.get(late.threadId) ?? []).filter((i) => i.kind === "agent")).toHaveLength(1);
+    const r3 = await addR(c3.bots, late.id, "Veille", "every 30m", "Fais la veille.", false);
+    putRun(c3.cli.homeOf(late.profile), r3.id, "30_14-00", runDoc("Rien de neuf."));
+    await c3.bots.pollRoutines();
+    expect(agentItems(c3.items, late.threadId)).toHaveLength(1);
   });
 });
 
 describe("bots talking to each other", () => {
-  it("gives each bot the tools its accesses allow", async () => {
+  const sendBot = (bots: B.Bots, from: string, bot: string, message: string) =>
+    bots.tool(from, "send_to_bot", { bot, message });
+  const bm0 = { kind: "user", from: "bot" } as const;
+  const botMsg = (id: string, text: string, fromBot: string, at: number, m?: string) =>
+    ({ ...bm0, id, text, fromBot, at, ...(m ? { mission: m } : {}) }) as P.Item;
+  type Env = ReturnType<typeof botsWith>;
+  type Reply = { id: string; text: string; at: number };
+  const pushTurn = (env: Env, tid: string, user: P.Item, reply?: Reply) => {
+    env.items.get(tid)!.push(user);
+    if (reply) {
+      env.items.get(tid)!.push({ kind: "agent", ...reply } as P.Item);
+      env.replies.set(tid, reply.text);
+    }
+    env.bots.turnEnded(tid, false);
+  };
+  const itemOf = (items: Map<string, P.Item[]>, tid: string, id: string) =>
+    items.get(tid)?.find((i) => i.id === id);
+
+  it("gives each bot the tools its accesses allow, and refuses non-bot threads", async () => {
     const { bots } = botsWith();
-    const [hermes] = bots.ensure();
+    const [h] = bots.ensure();
     const bot = await madeBot(bots);
     const plain = await madeBot(bots, "Pixel", { accesses: ["files"] });
-    expect(bots.bridgeMode(hermes!.threadId)).toBe("bot-main");
-    expect(bots.bridgeMode(bot.threadId)).toBe("bot-moon");
-    expect(bots.bridgeMode(plain.threadId)).toBe("bot");
-    expect(bots.bridgeMode("autre")).toBeUndefined();
-    const names = (mode: "bot" | "bot-moon" | "bot-main") =>
-      toolsForBridgeMode(mode).map((t) => t.name);
-    expect(names("bot")).toEqual([
-      "list_routines",
-      "create_routine",
-      "update_routine",
-      "delete_routine",
-      "react",
-    ]);
-    expect(names("bot-moon")).toEqual(
-      expect.arrayContaining(["list_bots", "send_to_bot", "publish_artifact"]),
+    const modes = [h!.threadId, bot.threadId, plain.threadId, "autre"].map((t) =>
+      bots.bridgeMode(t),
     );
-    expect(names("bot-moon")).not.toContain("create_bot");
-    expect(names("bot-main")).toContain("create_bot");
-    expect(BOT_TOOL_NAMES.has("publish_artifact")).toBe(false);
-    // Hermes is told how to make a bot: its name first.
-    const create = toolsForBridgeMode("bot-main").find((t) => t.name === "create_bot")!;
-    expect(create.description).toMatch(/1\. comment on l'appelle/);
-    expect(bots.context(hermes!.threadId)).toContain("create_bot");
+    eq(modes, ["bot-main", "bot-moon", "bot", undefined]);
+    const names = (m: "bot" | "bot-moon" | "bot-main") =>
+      CT.toolsForBridgeMode(m).map((t) => t.name);
+    eq(names("bot"), "list_routines,create_routine,update_routine,delete_routine,react".split(","));
+    eq(names("bot-moon"), expect.arrayContaining(["list_bots", "send_to_bot", "publish_artifact"]));
+    is(names("bot-moon").includes("create_bot"), false);
+    is(names("bot-main").includes("create_bot"), true);
+    is(CT.BOT_TOOL_NAMES.has("publish_artifact"), false);
+    const createTool = CT.toolsForBridgeMode("bot-main").find((t) => t.name === "create_bot")!;
+    expect(createTool.description).toMatch(/1\. comment on l'appelle/);
+    expect(bots.context(h!.threadId)).toContain("create_bot");
     expect(bots.context(bot.threadId)).toContain("Tu es Nova");
-    expect(bots.launchArgs(bot.threadId, ["acp"])).toEqual(["-p", "nova", "acp"]);
-    expect(bots.launchArgs(hermes!.threadId, ["acp"])).toEqual(["acp"]);
+    eq(bots.launchArgs(bot.threadId, ["acp"]), ["-p", "nova", "acp"]);
+    eq(bots.launchArgs(h!.threadId, ["acp"]), ["acp"]);
+    await fails(bots.tool("autre", "list_bots", {}), /ceux des bots/);
   });
 
   it("lets a bot react to the user's last message with an emoji, as on Discord", async () => {
     const { bots, items } = botsWith();
     const nova = await madeBot(bots);
-    await expect(bots.tool(nova.threadId, "react", { emoji: "❤️" })).rejects.toThrow(/rien écrit/);
-    items
-      .get(nova.threadId)!
-      .push(
-        { id: "u1", kind: "user", text: "Parfait, continue comme ça", at: 1 } as Item,
-        { id: "u2", kind: "user", text: "Mission", from: "bot", fromBot: MAIN_BOT, at: 2 } as Item,
-        { id: "a1", kind: "agent", text: "Merci !", at: 3 } as Item,
-      );
-    // The user's own message, not the one another bot wrote after it.
-    expect(await bots.tool(nova.threadId, "react", { emoji: "❤️" })).toEqual({ reacted: "❤️" });
-    expect(items.get(nova.threadId)!.find((i) => i.id === "u1")).toMatchObject({
-      reaction: "❤️",
-    });
-    expect(items.get(nova.threadId)!.find((i) => i.id === "u2")).not.toHaveProperty("reaction");
-    await bots.tool(nova.threadId, "react", { emoji: "👍🏽" });
-    expect(items.get(nova.threadId)!.find((i) => i.id === "u1")).toMatchObject({
-      reaction: "👍🏽",
-    });
-    await expect(bots.tool(nova.threadId, "react", { emoji: "super" })).rejects.toThrow(
-      /Un seul emoji/,
-    );
-    await bots.tool(nova.threadId, "react", { emoji: "" });
-    expect(items.get(nova.threadId)!.find((i) => i.id === "u1")).not.toHaveProperty("reaction");
+    const react = (emoji: string) => bots.tool(nova.threadId, "react", { emoji });
+    await fails(react("❤️"), /rien écrit/);
+    const u1 = { id: "u1", kind: "user", text: "Parfait, continue comme ça", at: 1 } as P.Item;
+    const a1 = { id: "a1", kind: "agent", text: "Merci !", at: 3 } as P.Item;
+    items.get(nova.threadId)!.push(u1, botMsg("u2", "Mission", B.MAIN_BOT, 2), a1);
+    eq(await react("❤️"), { reacted: "❤️" });
+    has(itemOf(items, nova.threadId, "u1"), { reaction: "❤️" });
+    expect(itemOf(items, nova.threadId, "u2")).not.toHaveProperty("reaction");
+    await react("👍🏽");
+    has(itemOf(items, nova.threadId, "u1"), { reaction: "👍🏽" });
+    await fails(react("super"), /Un seul emoji/);
+    await react("");
+    expect(itemOf(items, nova.threadId, "u1")).not.toHaveProperty("reaction");
   });
 
-  it("lets Hermes give a mission to the right bot, and brings its answer back", async () => {
-    const { bots, items, sent, replies } = botsWith();
-    const [hermes] = bots.ensure();
+  it("delegates missions, returns answers once without ping-pong, enforces hop cap, creates bots", async () => {
+    const env = botsWith();
+    const { bots, items, sent, cli } = env;
+    const hId = bots.ensure()[0]!.threadId;
     const nova = await madeBot(bots);
-    const listed = (await bots.tool(hermes!.threadId, "list_bots", {})) as {
+    const listed = (await bots.tool(hId, "list_bots", {})) as {
       bots: { name: string; job: string }[];
     };
-    expect(listed.bots).toEqual([
-      expect.objectContaining({ name: "Nova", job: "Fait la veille." }),
-    ]);
-    await expect(
-      bots.tool(hermes!.threadId, "send_to_bot", { bot: "inconnu", message: "x" }),
-    ).rejects.toThrow(/list_bots/);
-    const out = await bots.tool(hermes!.threadId, "send_to_bot", {
-      bot: "nova",
-      message: "Surveille la sortie de GPT-7. Rends-moi trois liens.",
-    });
-    expect(out).toMatchObject({ sent: true, bot: "Nova" });
-    expect(items.get(hermes!.threadId)?.at(-1)).toMatchObject({
-      kind: "delegated",
-      botId: nova.id,
-      mission: "Surveille la sortie de GPT-7.",
-      state: "running",
-    });
-    expect(sent.at(-1)).toMatchObject({
-      threadId: nova.threadId,
-      fromBot: MAIN_BOT,
-      context: expect.stringContaining("vient de Hermes"),
-    });
-    // Nova's turn: the message lands as Hermes's, and its answer goes back.
-    items.get(nova.threadId)!.push(
-      {
-        id: "u1",
-        kind: "user",
-        text: "Surveille…",
-        from: "bot",
-        fromBot: MAIN_BOT,
-        mission: sent.at(-1)!.mission,
-        at: 1,
-      } as Item,
-      { id: "a1", kind: "agent", text: "Trois liens.", at: 2 } as Item,
-    );
-    replies.set(nova.threadId, "Trois liens.");
-    bots.turnEnded(nova.threadId, false);
-    expect(items.get(nova.threadId)?.find((i) => i.id === "a1")).toMatchObject({
-      sentTo: MAIN_BOT,
-    });
-    expect(items.get(hermes!.threadId)?.at(-1)).toMatchObject({ kind: "delegated", state: "done" });
-    expect(sent.at(-1)).toMatchObject({
-      threadId: hermes!.threadId,
-      text: "Trois liens.",
-      fromBot: nova.id,
-      context: expect.stringContaining("la réponse de Nova"),
-    });
-    expect(bots.get(nova.id)?.sent).toBe(true);
-    // The user's own turn there next: the « sent » mark goes.
-    items.get(nova.threadId)!.push({ id: "u2", kind: "user", text: "Merci", at: 3 } as Item);
-    bots.turnEnded(nova.threadId, false);
-    expect(bots.get(nova.id)?.sent).toBeUndefined();
+    eq(listed.bots, [expect.objectContaining({ name: "Nova", job: "Fait la veille." })]);
+    await fails(sendBot(bots, hId, "inconnu", "x"), /list_bots/);
+    const m = "Surveille la sortie de GPT-7. Rends-moi trois liens.";
+    has(await sendBot(bots, hId, "nova", m), { sent: true, bot: "Nova" });
+    const mission = "Surveille la sortie de GPT-7.";
+    has(items.get(hId)?.at(-1), { kind: "delegated", botId: nova.id, mission, state: "running" });
+    has(sent.at(-1), { threadId: nova.threadId, fromBot: B.MAIN_BOT });
+    expect(sent.at(-1)!.context).toContain("vient de Hermes");
+
+    const u1 = botMsg("u1", "Surveille…", B.MAIN_BOT, 1, sent.at(-1)!.mission);
+    pushTurn(env, nova.threadId, u1, { id: "a1", text: "Trois liens.", at: 2 });
+    has(itemOf(items, nova.threadId, "a1"), { sentTo: B.MAIN_BOT });
+    has(items.get(hId)?.at(-1), { kind: "delegated", state: "done" });
+    has(sent.at(-1), { threadId: hId, text: "Trois liens.", fromBot: nova.id });
+    expect(sent.at(-1)!.context).toContain("la réponse de Nova");
+    is(bots.get(nova.id)?.sent, true);
+
+    const beforeBounce = sent.length;
+    const u2 = botMsg("u2", "Trois liens.", nova.id, 3);
+    pushTurn(env, hId, u2, { id: "a2", text: "Merci Nova, je transmets.", at: 4 });
+    is(sent.length, beforeBounce);
+    expect(itemOf(items, hId, "a2")).not.toHaveProperty("sentTo");
+    pushTurn(env, nova.threadId, { id: "u3", kind: "user", text: "Merci", at: 5 } as P.Item);
+    is(bots.get(nova.id)?.sent, undefined);
+
+    for (let i = 0; i < B.MAX_BOT_HOPS; i++) {
+      await sendBot(bots, hId, "Nova", `Mission ${i}`);
+      (bots as unknown as { hops: Map<string, number> }).hops.set(hId, i + 1);
+    }
+    await fails(sendBot(bots, hId, "Nova", "Encore"), /allers-retours/);
+    bots.userSpoke(hId);
+    has(await sendBot(bots, hId, "Nova", "Encore"), { sent: true });
+
+    await fails(bots.tool(nova.threadId, "create_bot", { name: "X", job: "y" }), /Seul Hermes/);
+    const job = "ranger mes téléchargements chaque soir.";
+    const rule = "Ne rien supprimer sans me demander";
+    const r0 = {
+      name: "Rangement du soir",
+      schedule: "0 22 * * *",
+      instruction: "Range les téléchargements.",
+    };
+    const accesses = ["files", "terminal", "nimporte"];
+    const base = { name: "Rangeur", job, rule, accesses, shape: "fleur", color: "menthe" };
+    const out = (await bots.tool(hId, "create_bot", { ...base, routine: r0 })) as {
+      id: string;
+      created: string;
+    };
+    is(out.created, "Rangeur");
+    const made = bots.get(out.id)!;
+    const wantPers = `Ranger mes téléchargements chaque soir. Sa règle : ${rule}.`;
+    has(made, { shape: "fleur", color: "menthe", personality: wantPers });
+    const wantAcc = ["files", "terminal", "moonagentic"];
+    has(made, { suggestion: "Ranger mes téléchargements chaque soir", accesses: wantAcc });
+    has(items.get(hId)?.at(-1), { kind: "botMade", botId: out.id });
+    await bots.ready(made.threadId);
+    const jobsOf = () => B.readJobs(cli.homeOf(made.profile)).map((j) => j.name);
+    await expect.poll(jobsOf).toEqual(["Rangement du soir"]);
   });
 
-  it("sends an answer back once: the bot that gave the mission answers it to no one", async () => {
-    const { bots, items, sent, replies } = botsWith();
-    const [hermes] = bots.ensure();
-    const nova = await madeBot(bots);
-    await bots.tool(hermes!.threadId, "send_to_bot", { bot: "Nova", message: "Fais la veille." });
-    items.get(nova.threadId)!.push(
-      {
-        id: "u1",
-        kind: "user",
-        text: "Fais la veille.",
-        from: "bot",
-        fromBot: MAIN_BOT,
-        mission: sent.at(-1)!.mission,
-        at: 1,
-      } as Item,
-      { id: "a1", kind: "agent", text: "Trois liens.", at: 2 } as Item,
-    );
-    replies.set(nova.threadId, "Trois liens.");
-    bots.turnEnded(nova.threadId, false);
-    expect(sent.at(-1)).toMatchObject({ threadId: hermes!.threadId, fromBot: nova.id });
-    const before = sent.length;
-    // Hermes's turn on that answer: what he says of it is for the user. Sent to Nova, it
-    // would be answered back, and the two would talk for ever.
-    items.get(hermes!.threadId)!.push(
-      {
-        id: "u2",
-        kind: "user",
-        text: "Trois liens.",
-        from: "bot",
-        fromBot: nova.id,
-        at: 3,
-      } as Item,
-      { id: "a2", kind: "agent", text: "Merci Nova, je transmets.", at: 4 } as Item,
-    );
-    replies.set(hermes!.threadId, "Merci Nova, je transmets.");
-    bots.turnEnded(hermes!.threadId, false);
-    expect(sent.length).toBe(before);
-    expect(items.get(hermes!.threadId)?.find((i) => i.id === "a2")).not.toHaveProperty("sentTo");
-  });
-
-  it("says after a restart that a mission the stop cut short failed, and keeps those in line", async () => {
+  it("recovers interrupted missions while keeping queued ones, closes only matching missions", async () => {
     const { host, bots, items, threads } = botsWith();
     const [hermes] = bots.ensure();
-    const nova = await madeBot(bots);
-    const veille = await madeBot(bots, "Veille");
-    await bots.tool(hermes!.threadId, "send_to_bot", { bot: "Nova", message: "Range." });
-    await bots.tool(hermes!.threadId, "send_to_bot", { bot: "Nova", message: "Trie." });
-    await bots.tool(hermes!.threadId, "send_to_bot", { bot: "Veille", message: "Lis." });
-    // The server stopped during Nova's first mission, the second one still in its line;
-    // Veille's turn was cut short too.
-    const t = threads.get(nova.threadId)!;
-    threads.set(nova.threadId, {
-      ...t,
-      status: "error",
-      queue: [{ id: "q", text: "Trie.", from: "bot", fromBot: hermes!.id, at: 2 }],
-    });
+    const hId = hermes!.threadId;
+    const [nova, veille] = [await madeBot(bots), await madeBot(bots, "Veille")];
+    await sendBot(bots, hId, "Nova", "Range.");
+    await sendBot(bots, hId, "Nova", "Trie.");
+    await sendBot(bots, hId, "Veille", "Lis.");
+    const q = [{ id: "q", text: "Trie.", from: "bot" as const, fromBot: hermes!.id, at: 2 }];
+    threads.set(nova.threadId, { ...threads.get(nova.threadId)!, status: "error", queue: q });
     const cards = () =>
-      items
-        .get(hermes!.threadId)!
-        .flatMap((i) => (i.kind === "delegated" ? [[i.mission, i.state]] : []));
-    expect(cards()).toEqual([
-      ["Range.", "running"],
+      items.get(hId)!.flatMap((i) => (i.kind === "delegated" ? [[i.mission, i.state]] : []));
+    const rows = (s: string) => [
+      ["Range.", s],
       ["Trie.", "running"],
-      ["Lis.", "running"],
-    ]);
-    const again = new Bots(host, { pollMs: 0 });
-    cleanups.push(() => again.close());
+      ["Lis.", s],
+    ];
+    eq(cards(), rows("running"));
+    const again = new B.Bots(host, { pollMs: 0 });
+    cleanup.first(() => again.close());
     again.recover();
-    expect(cards()).toEqual([
-      ["Range.", "failed"],
-      ["Trie.", "running"],
-      ["Lis.", "failed"],
-    ]);
+    eq(cards(), rows("failed"));
     expect(veille.id).not.toBe(nova.id);
-  });
 
-  // Review of PR #281: Hermes's turn on Nova's answer closed the mission Nova had given him
-  // meanwhile, still waiting, and sent his « Merci » back as its result.
-  it("closes only the mission the turn answers, never one given meanwhile", async () => {
-    const { bots, items, sent, replies } = botsWith();
-    const [hermes] = bots.ensure();
-    const nova = await madeBot(bots);
-    await bots.tool(hermes!.threadId, "send_to_bot", { bot: "Nova", message: "Fais la veille." });
-    // Nova's answer reaches Hermes; while he reads it, Nova gives him a mission of her own.
-    items.get(hermes!.threadId)!.push({
-      id: "u1",
-      kind: "user",
-      text: "Trois liens.",
-      from: "bot",
-      fromBot: nova.id,
-      at: 1,
-    } as Item);
-    await bots.tool(nova.threadId, "send_to_bot", { bot: "Hermes", message: "Relis ma note." });
-    const given = items.get(nova.threadId)!.findLast((i) => i.kind === "delegated")!;
-    expect(sent.at(-1)).toMatchObject({ threadId: hermes!.threadId, mission: given.id });
-    const before = sent.length;
-    items.get(hermes!.threadId)!.push({ id: "a1", kind: "agent", text: "Merci.", at: 2 } as Item);
-    replies.set(hermes!.threadId, "Merci.");
-    bots.turnEnded(hermes!.threadId, false);
-    expect(items.get(nova.threadId)!.find((i) => i.id === given.id)).toMatchObject({
-      state: "running",
-    });
-    expect(sent.length).toBe(before);
-    // His turn on that mission, once it starts, closes it.
-    items.get(hermes!.threadId)!.push(
-      {
-        id: "u2",
-        kind: "user",
-        text: "Relis ma note.",
-        from: "bot",
-        fromBot: nova.id,
-        mission: given.id,
-        at: 3,
-      } as Item,
-      { id: "a2", kind: "agent", text: "Relue : deux fautes.", at: 4 } as Item,
-    );
-    replies.set(hermes!.threadId, "Relue : deux fautes.");
-    bots.turnEnded(hermes!.threadId, false);
-    expect(items.get(nova.threadId)!.find((i) => i.id === given.id)).toMatchObject({
-      state: "done",
-    });
-    expect(sent.at(-1)).toMatchObject({ threadId: nova.threadId, text: "Relue : deux fautes." });
-  });
-
-  it("stops bots that keep talking without the user", async () => {
-    const { bots } = botsWith();
-    const [hermes] = bots.ensure();
-    await madeBot(bots);
-    for (let i = 0; i < MAX_BOT_HOPS; i += 1) {
-      await bots.tool(hermes!.threadId, "send_to_bot", { bot: "Nova", message: `Mission ${i}` });
-      // Nova's answer came back to Hermes: one more hop each time.
-      (bots as unknown as { hops: Map<string, number> }).hops.set(hermes!.threadId, i + 1);
-    }
-    await expect(
-      bots.tool(hermes!.threadId, "send_to_bot", { bot: "Nova", message: "Encore" }),
-    ).rejects.toThrow(/allers-retours/);
-    bots.userSpoke(hermes!.threadId);
-    await expect(
-      bots.tool(hermes!.threadId, "send_to_bot", { bot: "Nova", message: "Encore" }),
-    ).resolves.toMatchObject({ sent: true });
-  });
-
-  it("lets only Hermes make a bot, from the user's answers", async () => {
-    const { bots, items, hermes: cli } = botsWith();
-    const [hermes] = bots.ensure();
-    const nova = await madeBot(bots);
-    await expect(bots.tool(nova.threadId, "create_bot", { name: "X", job: "y" })).rejects.toThrow(
-      /Seul Hermes/,
-    );
-    const out = (await bots.tool(hermes!.threadId, "create_bot", {
-      name: "Rangeur",
-      job: "ranger mes téléchargements chaque soir.",
-      rule: "Ne rien supprimer sans me demander",
-      accesses: ["files", "terminal", "nimporte"],
-      shape: "fleur",
-      color: "menthe",
-      routine: {
-        name: "Rangement du soir",
-        schedule: "0 22 * * *",
-        instruction: "Range les téléchargements.",
-      },
-    })) as { id: string; created: string };
-    expect(out.created).toBe("Rangeur");
-    const made = bots.get(out.id)!;
-    expect(made).toMatchObject({
-      shape: "fleur",
-      color: "menthe",
-      personality:
-        "Ranger mes téléchargements chaque soir. Sa règle : Ne rien supprimer sans me demander.",
-      suggestion: "Ranger mes téléchargements chaque soir",
-    });
-    expect(made.accesses).toEqual(["files", "terminal", "moonagentic"]);
-    expect(items.get(hermes!.threadId)?.at(-1)).toMatchObject({ kind: "botMade", botId: out.id });
-    await bots.ready(made.threadId);
-    await expect
-      .poll(() => readJobs(cli.homeOf(made.profile)).map((j) => j.name))
-      .toEqual(["Rangement du soir"]);
-  });
-
-  it("refuses the bots' tools to any other thread", async () => {
-    const { bots } = botsWith();
-    await expect(bots.tool("autre", "list_bots", {})).rejects.toThrow(/ceux des bots/);
+    const c2 = botsWith();
+    const h2Id = c2.bots.ensure()[0]!.threadId;
+    const n2 = await madeBot(c2.bots);
+    await sendBot(c2.bots, h2Id, "Nova", "Fais la veille.");
+    c2.items.get(h2Id)!.push(botMsg("u1", "Trois liens.", n2.id, 1));
+    await sendBot(c2.bots, n2.threadId, "Hermes", "Relis ma note.");
+    const given = c2.items.get(n2.threadId)!.findLast((i) => i.kind === "delegated")!;
+    has(c2.sent.at(-1), { threadId: h2Id, mission: given.id });
+    const before = c2.sent.length;
+    c2.items.get(h2Id)!.push({ id: "a1", kind: "agent", text: "Merci.", at: 2 } as P.Item);
+    c2.replies.set(h2Id, "Merci.");
+    c2.bots.turnEnded(h2Id, false);
+    has(itemOf(c2.items, n2.threadId, given.id), { state: "running" });
+    is(c2.sent.length, before);
+    const u2 = botMsg("u2", "Relis ma note.", n2.id, 3, given.id);
+    pushTurn(c2, h2Id, u2, { id: "a2", text: "Relue : deux fautes.", at: 4 });
+    has(itemOf(c2.items, n2.threadId, given.id), { state: "done" });
+    has(c2.sent.at(-1), { threadId: n2.threadId, text: "Relue : deux fautes." });
   });
 });
 
@@ -1492,434 +882,243 @@ describe("what a bot keeps for the user", () => {
     const { bots, root } = botsWith();
     const bot = await madeBot(bots);
     const folder = bots.folder(bot);
-    expect(folder).toBe(path.join(root, "MoonAgentic", "Bots", "nova"));
-    writeFileSync(path.join(folder, "rapport.md"), "# Rapport");
-    expect(bots.files(bot.id).files.map((f) => f.path)).toEqual(["rapport.md"]);
-    expect(bots.file(bot.id, "rapport.md")).toBe(path.join(folder, "rapport.md"));
+    is(folder, path.join(root, "MoonAgentic", "Bots", "nova"));
+    fs.writeFileSync(path.join(folder, "rapport.md"), "# Rapport");
+    const files = bots.files(bot.id).files.map((f) => f.path);
+    eq(files, ["rapport.md"]);
+    is(bots.file(bot.id, "rapport.md"), path.join(folder, "rapport.md"));
     expect(() => bots.file(bot.id, "../x")).toThrow();
-    const settings = await bots.settings(bot.id);
-    expect(settings.host).toBe(os.hostname());
-    expect(settings.home).toBe(path.join(root, "hermes", "profiles", "nova"));
-    expect(settings.model).toBe("openai-codex:gpt-6.2-sol");
-    const [hermes] = bots.ensure();
-    expect(bots.folder(hermes!)).toBe(path.join(root, "MoonAgentic", "Bots", "Hermes"));
+    const home = path.join(root, "hermes", "profiles", "nova");
+    const got = await bots.settings(bot.id);
+    has(got, { host: os.hostname(), home, model: "openai-codex:gpt-6.2-sol" });
+    is(bots.folder(bots.ensure()[0]!), path.join(root, "MoonAgentic", "Bots", "Hermes"));
   });
 });
 
-/**
- * The app itself, with a `hermes` command that is the demo agent: what `hermes -p <bot> acp`
- * starts answers as an agent would, and calls MoonAgentic's tools when asked (`/outil`).
- */
-async function botsApp(root = tempDir()) {
+/** Real Hub + HTTP server with a fake `hermes` wrapper invoking the built-in demo agent. */
+async function botsApp(options: { root?: string; disk?: boolean } = {}) {
+  const root = options.root ?? tempDir();
   const bin = path.join(root, "bin");
-  mkdirSync(bin, { recursive: true });
+  mk(bin);
   const demo = fileURLToPath(new URL("../src/demo-agent.ts", import.meta.url));
-  if (process.platform === "win32") {
-    writeFileSync(
-      path.join(bin, "hermes.cmd"),
-      `@chcp 65001 >nul\r\n@"${process.execPath}" "${demo}" %*\r\n`,
-    );
-  } else {
-    writeFileSync(
-      path.join(bin, "hermes"),
-      `#!/bin/sh\nexec "${process.execPath}" "${demo}" "$@"\n`,
-    );
-    chmodSync(path.join(bin, "hermes"), 0o755);
+  const winWrap = `@chcp 65001 >nul\r\n@"${process.execPath}" "${demo}" %*\r\n`;
+  const shWrap = `#!/bin/sh\nexec "${process.execPath}" "${demo}" "$@"\n`;
+  if (process.platform === "win32") fs.writeFileSync(path.join(bin, "hermes.cmd"), winWrap);
+  else {
+    fs.writeFileSync(path.join(bin, "hermes"), shWrap);
+    fs.chmodSync(path.join(bin, "hermes"), 0o755);
   }
-  const PATH = process.env.PATH;
-  process.env.PATH = `${bin}${path.delimiter}${PATH ?? ""}`;
-  cleanups.push(() => {
-    process.env.PATH = PATH;
-  });
-  const cli = fakeHermes(path.join(root, "hermes"));
-  const store = new Store(path.join(root, "state.sqlite"));
-  const hub = new Hub(store, new Agents({ demo: true }), {
-    worktreesDir: path.join(root, "worktrees"),
-    prWatchMs: 0,
-    dataDir: path.join(root, "data"),
-    hermesRunner: cli.run,
-    botsPollMs: 0,
-    // « Discussions » and the bots' folders go in the test's own folder, not the home folder.
-    homeDir: path.join(root, "home"),
-  });
+  if (!process.env.PATH?.startsWith(`${bin}${path.delimiter}`)) {
+    const prev = process.env.PATH;
+    process.env.PATH = `${bin}${path.delimiter}${prev ?? ""}`;
+    cleanup.first(() => void (process.env.PATH = prev));
+  }
+  const p = (k: string) => path.join(root, k);
+  const cli = fakeHermes(p("hermes"));
+  const store = new Store(options.disk ? p("state.sqlite") : ":memory:");
+  const o0 = { worktreesDir: p("worktrees"), prWatchMs: 0, dataDir: p("data"), botsPollMs: 0 };
+  const opts = { ...o0, hermesRunner: cli.run, homeDir: p("home") };
+  const hub = new Hub(store, new Agents({ demo: true }), opts);
   const server = createHttpServer({ hub, token: "jeton" });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  expect(hub.coordinatorUrl).toContain(String((server.address() as AddressInfo).port));
-  const seen: ServerMessage[] = [];
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const port = (server.address() as AddressInfo).port;
+  expect(hub.coordinatorUrl).toContain(String(port));
+  const seen: P.ServerMessage[] = [];
   const client: Client = { send: (m) => void seen.push(m) };
   const leave = hub.connect(client);
-  const asyncCleanup = async () => {
+  let closed = false;
+  const close = async () => {
+    if (closed) return;
+    closed = true;
     leave();
     server.closeAllConnections();
-    await new Promise((resolve) => server.close(resolve));
+    await new Promise((r) => server.close(r));
     await hub.close();
     store.close();
   };
-  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  return { root, cli, store, hub, client, seen, url, asyncCleanup };
+  cleanup.first(close);
+  let req = 0;
+  const act = (msg: P.ClientMessage) => hub.handle(client, msg);
+  const send = (threadId: string, text: string) => act({ type: "thread.send", threadId, text });
+  const th = (id: string) => store.getThread(id);
+  const items = (id: string) => store.listItems(id);
+  const said = (id: string) => {
+    const texts = items(id).flatMap((i) => (i.kind === "agent" ? [i.text] : []));
+    return texts.join("\n");
+  };
+  const mkNova = (requestId = `r${++req}`) =>
+    act({ type: "bot.create", requestId, name: "Nova", shape: "etoile4", color: "bleu" });
+  const openNova = async () => {
+    await act({ type: "bots.open", requestId: `r${++req}` });
+    const [hermes] = hub.bots.list();
+    await mkNova();
+    const nova = hub.bots.list().find((b) => b.name === "Nova")!;
+    await hub.bots.ready(nova.threadId);
+    return { hermes: hermes!, nova };
+  };
+  const url = `http://127.0.0.1:${port}`;
+  return { root, cli, store, hub, seen, url, act, send, th, items, said, mkNova, openNova, close };
 }
-
-const said = (store: Store, threadId: string) =>
-  store
-    .listItems(threadId)
-    .filter((i) => i.kind === "agent")
-    .map((i) => (i.kind === "agent" ? i.text : ""))
-    .join("\n");
 
 describe("bots in the app", () => {
   it("says, once the server started again, that a mission it stopped failed", async () => {
-    const app = await botsApp();
-    await app.hub.handle(app.client, { type: "bots.open", requestId: "r1" });
-    const [hermes] = app.hub.bots.list();
-    await app.hub.handle(app.client, {
-      type: "bot.create",
-      requestId: "r2",
-      name: "Nova",
-      shape: "etoile4",
-      color: "bleu",
-    });
-    const nova = app.hub.bots.list().find((b) => b.name === "Nova")!;
-    await app.hub.bots.ready(nova.threadId);
-    // Hermes gave Nova a mission; the server stops while Nova works on it.
-    app.store.putItem(hermes!.threadId, {
-      id: "delegated:1",
-      kind: "delegated",
-      botId: nova.id,
-      mission: "Range mes dossiers",
-      state: "running",
-      at: 1,
-    });
-    await app.asyncCleanup();
-    const again = await botsApp(app.root);
-    try {
-      expect(
-        again.store.listItems(hermes!.threadId).find((i) => i.id === "delegated:1"),
-      ).toMatchObject({ state: "failed" });
-    } finally {
-      await again.asyncCleanup();
-    }
+    const app = await botsApp({ disk: true });
+    const { hermes, nova } = await app.openNova();
+    const d0 = { id: "delegated:1", kind: "delegated", botId: nova.id, state: "running", at: 1 };
+    app.store.putItem(hermes.threadId, { ...d0, mission: "Range mes dossiers" } as P.Item);
+    await app.close();
+    const again = await botsApp({ root: app.root, disk: true });
+    const found = again.items(hermes.threadId).find((i) => i.id === "delegated:1");
+    has(found, { state: "failed" });
   });
 
-  it("opens Hermes's conversation, keeps bots out of the threads, and makes a bot", async () => {
-    const app = await botsApp();
-    try {
-      expect(app.hub.snapshot().bots).toBeUndefined();
-      await app.hub.handle(app.client, { type: "bots.open", requestId: "r1" });
-      const [hermes] = app.hub.bots.list();
-      expect(hermes).toMatchObject({ id: MAIN_BOT, main: true });
-      expect(app.store.getThread(hermes!.threadId)).toMatchObject({
-        bot: MAIN_BOT,
-        agentId: "hermes",
-      });
-      expect(app.hub.snapshot().bots?.map((b) => b.name)).toEqual(["Hermes"]);
-      await app.hub.handle(app.client, {
-        type: "bot.create",
-        requestId: "r2",
-        name: "Nova",
-        shape: "etoile4",
-        color: "bleu",
-      });
-      const nova = app.hub.bots.list().find((b) => b.name === "Nova")!;
-      expect(app.seen).toContainEqual(expect.objectContaining({ type: "bots" }));
-      await app.hub.bots.ready(nova.threadId);
-      await app.hub.handle(app.client, {
-        type: "bot.update",
-        requestId: "r-veille",
-        botId: nova.id,
-        personality: "Fait la veille.",
-      });
-      expect(app.hub.bots.get(nova.id)?.personality).toBe("Fait la veille.");
-      await app.hub.handle(app.client, { type: "bot.delete", requestId: "r3", botId: nova.id });
-      expect(app.hub.bots.get(nova.id)).toBeUndefined();
-      expect(app.store.getThread(nova.threadId)).toBeUndefined();
-    } finally {
-      await app.asyncCleanup();
-    }
+  it("opens Hermes's conversation, keeps bots out of threads, creates/updates/deletes a bot", async () => {
+    const { hub, seen, act, th, mkNova } = await botsApp();
+    is(hub.snapshot().bots, undefined);
+    await act({ type: "bots.open", requestId: "r1" });
+    const [h] = hub.bots.list();
+    has(h, { id: B.MAIN_BOT, main: true });
+    has(th(h!.threadId), { bot: B.MAIN_BOT, agentId: "hermes" });
+    const names = hub.snapshot().bots?.map((b) => b.name);
+    eq(names, ["Hermes"]);
+    await mkNova("r2");
+    const nova = hub.bots.list().find((b) => b.name === "Nova")!;
+    expect(seen).toContainEqual(expect.objectContaining({ type: "bots" }));
+    await hub.bots.ready(nova.threadId);
+    const u = { type: "bot.update" as const, requestId: "r-v", botId: nova.id };
+    await act({ ...u, personality: "Fait la veille." });
+    is(hub.bots.get(nova.id)?.personality, "Fait la veille.");
+    await act({ type: "bot.delete", requestId: "r3", botId: nova.id });
+    eq([hub.bots.get(nova.id), th(nova.threadId)], [undefined, undefined]);
   });
 
-  it(
-    "tracks unread state for bot conversations across replies, opening, manual toggle and project markRead",
-    { timeout: 60_000 },
-    async () => {
-      const app = await botsApp();
-      try {
-        await app.hub.handle(app.client, { type: "bots.open", requestId: "r1" });
-        const [hermes] = app.hub.bots.list();
-        expect(app.store.getThread(hermes!.threadId)?.unread).toBeFalsy();
-        await app.hub.handle(app.client, {
-          type: "bot.create",
-          requestId: "r2",
-          name: "Nova",
-          shape: "etoile4",
-          color: "bleu",
-        });
-        const nova = app.hub.bots.list().find((b) => b.name === "Nova")!;
-        await app.hub.bots.ready(nova.threadId);
-        // Newly created bots are read until they say something while no window shows them.
-        expect(app.store.getThread(nova.threadId)?.unread).toBeFalsy();
+  it("tracks unread state for bot threads across replies, open, toggle and markRead", async () => {
+    const { hub, act, send, th, openNova } = await botsApp();
+    const { hermes, nova } = await openNova();
+    const tid = nova.threadId;
+    const unread = () => th(tid)?.unread;
+    const setU = async (requestId: string, val: boolean) => {
+      await act({ type: "bot.update", requestId, botId: nova.id, unread: val });
+      is(Boolean(unread()), val);
+    };
+    const say = async (t: string) => {
+      await send(tid, t);
+      await hub.whenIdle(tid);
+    };
+    eq([th(hermes.threadId)?.unread ?? false, unread() ?? false], [false, false]);
+    await act({ type: "bot.update", requestId: "rp", botId: nova.id, permission: "full" });
+    await say("Dis bonjour");
+    is(unread(), true);
+    await act({ type: "project.markRead", projectId: th(tid)!.projectId });
+    is(unread(), true);
+    await act({ type: "thread.open", threadId: tid });
+    expect(unread()).toBeFalsy();
+    await say("Encore");
+    expect(unread()).toBeFalsy();
+    await act({ type: "thread.leave", threadId: tid });
+    await setU("u1", true);
+    await setU("u2", false);
+    await setU("u3", true);
+    await act({ type: "thread.open", threadId: tid });
+    await setU("u4", true);
+    await send(tid, "Je réponds");
+    expect(unread()).toBeFalsy();
+    await hub.whenIdle(tid);
+    expect(unread()).toBeFalsy();
+  }, 60_000);
 
-        // A reply with no window open on the bot marks its conversation unread.
-        await app.hub.handle(app.client, {
-          type: "bot.update",
-          requestId: "r-perm",
-          botId: nova.id,
-          permission: "full",
-        });
-        await app.hub.handle(app.client, {
-          type: "thread.send",
-          threadId: nova.threadId,
-          text: "Dis bonjour",
-        });
-        await app.hub.whenIdle(nova.threadId);
-        expect(app.store.getThread(nova.threadId)?.unread).toBe(true);
+  it("stops a bot at work to delete it, and tells the bot that waited on it", async () => {
+    const { hub, cli, seen, act, send, th, items, openNova } = await botsApp();
+    const { hermes, nova } = await openNova();
+    const cmd = '/outil send_to_bot {"bot":"Nova","message":"Range mes dossiers."}';
+    await send(hermes.threadId, cmd);
+    const pending = () => items(nova.threadId).some((i) => i.kind === "permission" && !i.outcome);
+    await poll(pending).toBe(true);
+    expect(th(nova.threadId)?.status).not.toBe("idle");
+    await act({ type: "bot.delete", requestId: "r3", botId: nova.id });
+    expect(seen).toContainEqual({ type: "done", requestId: "r3" });
+    eq([hub.bots.get(nova.id), th(nova.threadId)], [undefined, undefined]);
+    is(cli.profiles.has("nova"), false);
+    expect(cli.calls).toContainEqual(["profile", "delete", "nova", "--yes"]);
+    const told = items(hermes.threadId);
+    const del = told.find((i) => i.kind === "delegated");
+    has(del, { botId: nova.id, state: "failed" });
+    const lastU = told.findLast((i) => i.kind === "user");
+    const errTxt = expect.stringContaining("Nova n'a pas pu finir");
+    has(lastU, { from: "bot", fromBot: nova.id, text: errTxt });
+  }, 60_000);
 
-        // Marking the « Discussions » project read leaves bots' unread status untouched.
-        const discussionsId = app.store.getThread(nova.threadId)!.projectId;
-        await app.hub.handle(app.client, { type: "project.markRead", projectId: discussionsId });
-        expect(app.store.getThread(nova.threadId)?.unread).toBe(true);
-
-        // Opening the conversation marks it read; replying while open keeps it read.
-        await app.hub.handle(app.client, { type: "thread.open", threadId: nova.threadId });
-        expect(app.store.getThread(nova.threadId)?.unread).toBeFalsy();
-        await app.hub.handle(app.client, {
-          type: "thread.send",
-          threadId: nova.threadId,
-          text: "Encore",
-        });
-        await app.hub.whenIdle(nova.threadId);
-        expect(app.store.getThread(nova.threadId)?.unread).toBeFalsy();
-
-        // Leaving, then manually marking unread and read through bot.update works reliably.
-        await app.hub.handle(app.client, { type: "thread.leave", threadId: nova.threadId });
-        await app.hub.handle(app.client, {
-          type: "bot.update",
-          requestId: "r-u1",
-          botId: nova.id,
-          unread: true,
-        });
-        expect(app.store.getThread(nova.threadId)?.unread).toBe(true);
-        await app.hub.handle(app.client, {
-          type: "bot.update",
-          requestId: "r-u2",
-          botId: nova.id,
-          unread: false,
-        });
-        expect(app.store.getThread(nova.threadId)?.unread).toBeFalsy();
-
-        // Writing in a conversation marked unread clears unread immediately.
-        await app.hub.handle(app.client, {
-          type: "bot.update",
-          requestId: "r-u3",
-          botId: nova.id,
-          unread: true,
-        });
-        expect(app.store.getThread(nova.threadId)?.unread).toBe(true);
-        await app.hub.handle(app.client, { type: "thread.open", threadId: nova.threadId });
-        await app.hub.handle(app.client, {
-          type: "bot.update",
-          requestId: "r-u4",
-          botId: nova.id,
-          unread: true,
-        });
-        expect(app.store.getThread(nova.threadId)?.unread).toBe(true);
-        await app.hub.handle(app.client, {
-          type: "thread.send",
-          threadId: nova.threadId,
-          text: "Je réponds",
-        });
-        expect(app.store.getThread(nova.threadId)?.unread).toBeFalsy();
-        await app.hub.whenIdle(nova.threadId);
-        expect(app.store.getThread(nova.threadId)?.unread).toBeFalsy();
-      } finally {
-        await app.asyncCleanup();
-      }
-    },
-  );
-
-  // Two agents to start, and one to stop: as long as the mission below may take on Windows.
-  it(
-    "stops a bot at work to delete it, and tells the bot that waited on it",
-    { timeout: 60_000 },
-    async () => {
-      const app = await botsApp();
-      try {
-        await app.hub.handle(app.client, { type: "bots.open", requestId: "r1" });
-        const [hermes] = app.hub.bots.list();
-        await app.hub.handle(app.client, {
-          type: "bot.create",
-          requestId: "r2",
-          name: "Nova",
-          shape: "etoile4",
-          color: "bleu",
-        });
-        const nova = app.hub.bots.list().find((b) => b.name === "Nova")!;
-        await app.hub.bots.ready(nova.threadId);
-        // Hermes gives it a mission: its turn asks before acting, and waits for the answer.
-        await app.hub.handle(app.client, {
-          type: "thread.send",
-          threadId: hermes!.threadId,
-          text: '/outil send_to_bot {"bot":"Nova","message":"Range mes dossiers."}',
-        });
-        const asks = () =>
-          app.store.listItems(nova.threadId).some((i) => i.kind === "permission" && !i.outcome);
-        await expect.poll(asks, { timeout: 20_000 }).toBe(true);
-        expect(app.store.getThread(nova.threadId)?.status).not.toBe("idle");
-        await app.hub.handle(app.client, { type: "bot.delete", requestId: "r3", botId: nova.id });
-        expect(app.seen).toContainEqual({ type: "done", requestId: "r3" });
-        expect(app.hub.bots.get(nova.id)).toBeUndefined();
-        expect(app.store.getThread(nova.threadId)).toBeUndefined();
-        expect(app.cli.calls).toContainEqual(["profile", "delete", "nova", "--yes"]);
-        expect(app.cli.profiles.has("nova")).toBe(false);
-        // The mission did not end: its card says so, and Hermes is told.
-        const told = app.store.listItems(hermes!.threadId);
-        expect(told.find((i) => i.kind === "delegated")).toMatchObject({
-          botId: nova.id,
-          state: "failed",
-        });
-        expect(told.findLast((i) => i.kind === "user")).toMatchObject({
-          from: "bot",
-          fromBot: nova.id,
-          text: expect.stringContaining("Nova n'a pas pu finir"),
-        });
-      } finally {
-        await app.asyncCleanup();
-      }
-    },
-  );
-
-  it(
-    "lets Hermes make a bot and give it a mission whose answer comes back",
-    { timeout: 60_000 },
-    async () => {
-      const app = await botsApp();
-      try {
-        await app.hub.handle(app.client, { type: "bots.open", requestId: "r1" });
-        const [hermes] = app.hub.bots.list();
-        // Hermes's tools, through MoonAgentic's bridge in his conversation.
-        await app.hub.handle(app.client, {
-          type: "thread.send",
-          threadId: hermes!.threadId,
-          text: "/mcp-outils",
-        });
-        await expect
-          .poll(() => said(app.store, hermes!.threadId), { timeout: 20_000 })
-          .toContain("create_bot");
-        expect(said(app.store, hermes!.threadId)).toContain("send_to_bot");
-        await expect
-          .poll(() => app.store.getThread(hermes!.threadId)?.status, { timeout: 20_000 })
-          .toBe("idle");
-        await app.hub.handle(app.client, {
-          type: "thread.send",
-          threadId: hermes!.threadId,
-          text: '/outil create_bot {"name":"Nova","job":"faire la veille","rule":"ne rien publier","accesses":["web"]}',
-        });
-        const state = () => {
-          const bot = app.hub.bots.list().find((b) => b.name === "Nova");
-          return bot ? (bot.setup?.state ?? "ready") : "none";
-        };
-        await expect.poll(state, { timeout: 20_000 }).toBe("ready");
-        const nova = app.hub.bots.list().find((b) => b.name === "Nova")!;
-        expect(nova.personality).toBe("Faire la veille. Sa règle : ne rien publier.");
-        await expect
-          .poll(() => app.store.getThread(hermes!.threadId)?.status, { timeout: 20_000 })
-          .toBe("idle");
-        expect(app.store.listItems(hermes!.threadId)).toContainEqual(
-          expect.objectContaining({ kind: "botMade", botId: nova.id }),
-        );
-        // The mission: Nova lists its own tools, and its answer goes back to Hermes.
-        await app.hub.handle(app.client, {
-          type: "thread.send",
-          threadId: hermes!.threadId,
-          text: '/outil send_to_bot {"bot":"Nova","message":"/mcp-outils"}',
-        });
-        await expect
-          .poll(() => said(app.store, nova.threadId), { timeout: 30_000 })
-          .toContain("send_to_bot");
-        expect(said(app.store, nova.threadId)).not.toContain("create_bot");
-        expect(app.store.listItems(nova.threadId).find((i) => i.kind === "user")).toMatchObject({
-          from: "bot",
-          fromBot: MAIN_BOT,
-          text: "/mcp-outils",
-        });
-        await expect
-          .poll(
-            () =>
-              app.store
-                .listItems(hermes!.threadId)
-                .find((i) => i.kind === "user" && i.from === "bot" && i.fromBot === nova.id),
-            { timeout: 30_000 },
-          )
-          .toBeTruthy();
-        await expect
-          .poll(() => app.store.listItems(hermes!.threadId).find((i) => i.kind === "delegated"), {
-            timeout: 20_000,
-          })
-          .toMatchObject({ botId: nova.id, state: "done" });
-        expect(app.store.listItems(nova.threadId).find((i) => i.kind === "agent")).toMatchObject({
-          sentTo: MAIN_BOT,
-        });
-        // Bots' conversations are not threads of « Discussions ».
-        const search = app.hub.bots.list().map((b) => b.threadId);
-        expect(search).toHaveLength(2);
-      } finally {
-        await app.asyncCleanup();
-      }
-    },
-  );
+  it("lets Hermes make a bot and give it a mission whose answer comes back", async () => {
+    const { hub, act, send, th, items, said } = await botsApp();
+    await act({ type: "bots.open", requestId: "r1" });
+    const hId = hub.bots.list()[0]!.threadId;
+    await send(hId, "/mcp-outils");
+    await poll(() => said(hId)).toContain("create_bot");
+    expect(said(hId)).toContain("send_to_bot");
+    await poll(() => th(hId)?.status).toBe("idle");
+    const createCmd =
+      '/outil create_bot {"name":"Nova","job":"faire la veille","rule":"ne rien publier","accesses":["web"]}';
+    await send(hId, createCmd);
+    const findNova = () => hub.bots.list().find((x) => x.name === "Nova");
+    await poll(() => {
+      const b = findNova();
+      return b ? (b.setup?.state ?? "ready") : "none";
+    }).toBe("ready");
+    const nova = findNova()!;
+    is(nova.personality, "Faire la veille. Sa règle : ne rien publier.");
+    await poll(() => th(hId)?.status).toBe("idle");
+    expect(items(hId)).toContainEqual(expect.objectContaining({ kind: "botMade", botId: nova.id }));
+    await send(hId, '/outil send_to_bot {"bot":"Nova","message":"/mcp-outils"}');
+    await poll(() => said(nova.threadId), 30_000).toContain("send_to_bot");
+    expect(said(nova.threadId)).not.toContain("create_bot");
+    const uItem = items(nova.threadId).find((i) => i.kind === "user");
+    has(uItem, { from: "bot", fromBot: B.MAIN_BOT, text: "/mcp-outils" });
+    const replyBack = () =>
+      items(hId).find((i) => i.kind === "user" && i.from === "bot" && i.fromBot === nova.id);
+    await poll(replyBack, 30_000).toBeTruthy();
+    const delItem = () => items(hId).find((i) => i.kind === "delegated");
+    await poll(delItem).toMatchObject({ botId: nova.id, state: "done" });
+    const ag = items(nova.threadId).find((i) => i.kind === "agent");
+    has(ag, { sentTo: B.MAIN_BOT });
+    expect(hub.bots.list().map((b) => b.threadId)).toHaveLength(2);
+  }, 60_000);
 });
 
 describe("files sent to a bot", () => {
-  it("keeps a sent file's name, without folders, hidden dots or forbidden characters", () => {
-    expect(receivedName("vacances.mov")).toBe("vacances.mov");
-    expect(receivedName("../../etc/passwd")).toBe("passwd");
-    expect(receivedName("C:\\Users\\x\\rapport final.pdf")).toBe("rapport final.pdf");
-    expect(receivedName(".env")).toBe("env");
-    expect(receivedName('a<b>:c"d|e?f*.txt')).toBe("a_b__c_d_e_f_.txt");
-    expect(receivedName("  ")).toBe("fichier");
-    expect(receivedName(`${"x".repeat(300)}.jpeg`)).toHaveLength(120);
-    expect(receivedName(`${"x".repeat(300)}.jpeg`).endsWith(".jpeg")).toBe(true);
-  });
+  it("sanitizes filenames and writes uploads under « Reçus » without overwriting", async () => {
+    const names =
+      'vacances.mov=vacances.mov;../../etc/passwd=passwd;C:\\Users\\x\\rapport final.pdf=rapport final.pdf;.env=env;a<b>:c"d|e?f*.txt=a_b__c_d_e_f_.txt;  =fichier';
+    for (const [inp, want] of names.split(";").map((s) => s.split("=")))
+      is(B.receivedName(inp!), want);
+    const long = B.receivedName(`${"x".repeat(300)}.jpeg`);
+    eq([long.length, long.endsWith(".jpeg")], [120, true]);
 
-  it("writes it in the bot's folder, under « Reçus », and never over another", async () => {
-    const app = await botsApp();
-    try {
-      await app.hub.handle(app.client, { type: "bots.open", requestId: "r1" });
-      const [hermes] = app.hub.bots.list();
-      const send = (body: string, name: string, botId = hermes!.id, token = "jeton") =>
-        fetch(`${app.url}/api/bots/${encodeURIComponent(botId)}/files`, {
-          method: "POST",
-          headers: { authorization: `Bearer ${token}`, "x-file-name": encodeURIComponent(name) },
-          body,
-        });
-      const first = await send("première", "Vidéo du jardin.mov");
-      expect(first.status).toBe(201);
-      expect(await first.json()).toEqual({
-        path: "Reçus/Vidéo du jardin.mov",
-        name: "Vidéo du jardin.mov",
-        size: Buffer.byteLength("première"),
+    const { hub, url, act } = await botsApp();
+    await act({ type: "bots.open", requestId: "r1" });
+    const [h] = hub.bots.list();
+    const upload = (body: string, name: string, botId = h!.id, token = "jeton") => {
+      const headers = { authorization: `Bearer ${token}`, "x-file-name": encodeURIComponent(name) };
+      return fetch(`${url}/api/bots/${encodeURIComponent(botId)}/files`, {
+        method: "POST",
+        headers,
+        body,
       });
-      const second = await send("seconde", "Vidéo du jardin.mov");
-      expect(await second.json()).toMatchObject({ path: "Reçus/Vidéo du jardin (2).mov" });
-      const folder = app.hub.bots.folder(hermes!);
-      expect(readFileSync(path.join(folder, "Reçus", "Vidéo du jardin.mov"), "utf8")).toBe(
-        "première",
-      );
-      expect(readFileSync(path.join(folder, "Reçus", "Vidéo du jardin (2).mov"), "utf8")).toBe(
-        "seconde",
-      );
-      // Its library shows them, and nothing of a file still on its way.
-      expect(
-        listFiles(folder)
-          .map((f) => f.path)
-          .sort(),
-      ).toEqual(["Reçus/Vidéo du jardin (2).mov", "Reçus/Vidéo du jardin.mov"]);
-      expect((await send("x", "a.txt", "absent")).status).toBe(404);
-      expect((await send("x", "a.txt", hermes!.id, "faux")).status).toBe(401);
-    } finally {
-      await app.asyncCleanup();
-    }
+    };
+    const [vid, vid2] = ["Vidéo du jardin.mov", "Vidéo du jardin (2).mov"];
+    const first = await upload("première", vid);
+    is(first.status, 201);
+    const want1 = { path: `Reçus/${vid}`, name: vid, size: Buffer.byteLength("première") };
+    eq(await first.json(), want1);
+    has(await (await upload("seconde", vid)).json(), { path: `Reçus/${vid2}` });
+    const folder = hub.bots.folder(h!);
+    const readR = (n: string) => fs.readFileSync(path.join(folder, "Reçus", n), "utf8");
+    eq([readR(vid), readR(vid2)], ["première", "seconde"]);
+    const paths = B.listFiles(folder).map((f) => f.path);
+    eq(paths.sort(), [`Reçus/${vid2}`, `Reçus/${vid}`]);
+    is((await upload("x", "a.txt", "absent")).status, 404);
+    is((await upload("x", "a.txt", h!.id, "faux")).status, 401);
   });
 });
 
 // A bot as the protocol carries it, for the type checker only.
-export type _Bot = Bot;
+export type _Bot = P.Bot;

@@ -1,29 +1,26 @@
 // Audit of 2026-11-25, N8 and N17: what one page, one name or one device does to the quotas
 // and places the others count on, and a connection that no longer reads.
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import type { AddressInfo } from "node:net";
-import os from "node:os";
 import path from "node:path";
 import type { RemoteAccess, Workspace } from "@moonagentic/protocol";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 import { ArtifactLinks } from "../src/artifacts.ts";
 import { Attachments } from "../src/attachments.ts";
 import { Devices } from "../src/devices.ts";
 import { allowedHost, createHttpServer, MAX_WS_PER_DEVICE, sendOrCut } from "../src/http.ts";
 import { CoordinatorRefused, type Hub } from "../src/hub.ts";
+import { useCleanup } from "./helpers.ts";
 
-const cleanups: (() => void | Promise<void>)[] = [];
-afterEach(async () => {
-  // The latest first: the connections a test holds close before its server.
-  for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
-});
-
+const cleanup = useCleanup();
 const TOKEN = "jeton-du-proprietaire-quotas";
 
-async function serve(onConnect: (client: { send: (m: unknown) => void }) => () => void) {
-  const root = mkdtempSync(path.join(os.tmpdir(), "moonagentic-quotas-"));
+async function serve(
+  onConnect: (client: { send: (m: unknown) => void }) => () => void = () => () => undefined,
+) {
+  const root = cleanup.dir("moonagentic-quotas-");
   const webDir = path.join(root, "web");
   const folder = path.join(root, "fil");
   mkdirSync(webDir);
@@ -62,10 +59,9 @@ async function serve(onConnect: (client: { send: (m: unknown) => void }) => () =
     }),
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  cleanups.push(async () => {
+  cleanup.first(async () => {
     server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));
-    rmSync(root, { recursive: true, force: true });
   });
   const port = (server.address() as AddressInfo).port;
   const origin = `127.0.0.1:${port}`;
@@ -94,11 +90,10 @@ async function serve(onConnect: (client: { send: (m: unknown) => void }) => () =
     });
     return ((await res.json()) as { token: string }).token;
   };
-  const image = path.join(folder, "image.png");
-  return { origin, port, links, image, status, ticket, pair };
+  return { origin, port, links, image: path.join(folder, "image.png"), status, ticket, pair };
 }
 
-const open = (url: string) =>
+const openWs = (url: string) =>
   new Promise<WebSocket | number>((resolve) => {
     const ws = new WebSocket(url);
     ws.once("open", () => resolve(ws));
@@ -106,27 +101,8 @@ const open = (url: string) =>
     ws.once("error", () => resolve(-1));
   });
 
-describe("the quota of artifacts (N8)", () => {
-  it("serves a page's many images without taking the next connection's ticket", async () => {
-    const { links, image, status, ticket } = await serve(() => () => undefined);
-    const { ticket: link } = links.issueFile("fil", image);
-    for (let i = 0; i < 120; i++)
-      expect(await status(`/api/artifacts/${link}/image.png`)).toBe(200);
-    // Above the 50 requests the test gives the rest: still a ticket for the next connection.
-    expect(typeof (await ticket())).toBe("string");
-  });
-
-  it("counts nothing for an address never given", async () => {
-    const { status, ticket } = await serve(() => () => undefined);
-    const other = { "sec-fetch-site": "cross-site", "sec-fetch-dest": "image" };
-    for (let i = 0; i < 120; i++)
-      expect(await status(`/api/artifacts/x${i}/y.png`, { headers: other })).toBe(404);
-    expect(typeof (await ticket())).toBe("string");
-  });
-});
-
-describe("the name a request is sent to (N8)", () => {
-  it("takes the names of this server, and no other", () => {
+describe("artifact quotas & Host header checks (N8)", () => {
+  it("validates allowedHost across loopback, LAN, Tailscale, local suffixes, custom hosts, and rejects spoofing", () => {
     for (const host of [
       "127.0.0.1:4747",
       "[::1]:4747",
@@ -136,45 +112,46 @@ describe("the name a request is sent to (N8)", () => {
       "nucbox-k12.tailff7a09.ts.net",
       "nucbox-k12",
       "NucBox-K12.home",
-    ])
-      expect(allowedHost(host, "nucbox-k12", ""), host).toBe(true);
-    for (const host of ["attaquant.example:4747", "evil.ts.net.example", "nucbox-k12x.example"])
-      expect(allowedHost(host, "nucbox-k12", ""), host).toBe(false);
-    expect(allowedHost("moon.maison.lan", "pc", "moon.maison.lan")).toBe(true);
-    expect(allowedHost("a.maison.lan", "pc", ".maison.lan")).toBe(true);
-  });
-
-  it("takes the machine's name under a local suffix only, not under any domain", () => {
-    // A public domain made of the machine's name: its owner could point it at this machine.
-    for (const host of ["nucbox-k12.attacker.com:4747", "nucbox-k12.example", "pc.evil.io"])
-      expect(allowedHost(host, host.startsWith("pc") ? "pc" : "nucbox-k12", ""), host).toBe(false);
-    for (const host of [
       "nucbox-k12.local",
       "nucbox-k12.lan",
       "nucbox-k12.home",
       "nucbox-k12.home.arpa",
       "nucbox-k12.internal:4747",
-    ])
+    ]) {
       expect(allowedHost(host, "nucbox-k12", ""), host).toBe(true);
-    // On a Mac the machine's name already ends in .local.
-    expect(allowedHost("macbook.local:4747", "MacBook.local", "")).toBe(true);
-    expect(allowedHost("macbook.lan", "MacBook.local", "")).toBe(true);
-    expect(allowedHost("macbook.attacker.com", "MacBook.local", "")).toBe(false);
-  });
-
-  it("takes a name alone, not one with a user, a path, a query or a fragment", () => {
+    }
     for (const host of [
+      "attaquant.example:4747",
+      "evil.ts.net.example",
+      "nucbox-k12x.example",
+      "nucbox-k12.attacker.com:4747",
+      "nucbox-k12.example",
       "evil.com@localhost:4747",
       "localhost/evil",
       "localhost?x=1",
       "localhost#x",
       "a:b@127.0.0.1",
-    ])
+    ]) {
       expect(allowedHost(host, "nucbox-k12", ""), host).toBe(false);
+    }
+    expect(allowedHost("pc.evil.io", "pc", "")).toBe(false);
+    expect(allowedHost("moon.maison.lan", "pc", "moon.maison.lan")).toBe(true);
+    expect(allowedHost("a.maison.lan", "pc", ".maison.lan")).toBe(true);
+    expect(allowedHost("macbook.local:4747", "MacBook.local", "")).toBe(true);
+    expect(allowedHost("macbook.lan", "MacBook.local", "")).toBe(true);
+    expect(allowedHost("macbook.attacker.com", "MacBook.local", "")).toBe(false);
   });
 
-  it("answers nothing to a page whose name was pointed at this machine", async () => {
-    const { port, status } = await serve(() => () => undefined);
+  it("exempts artifact 200s, unknown cross-site 404s, and bad-Host 421s from API rate limits", async () => {
+    const { port, links, image, status, ticket } = await serve();
+    const { ticket: link } = links.issueFile("fil", image);
+    for (let i = 0; i < 120; i++) {
+      expect(await status(`/api/artifacts/${link}/image.png`)).toBe(200);
+    }
+    const crossSite = { "sec-fetch-site": "cross-site", "sec-fetch-dest": "image" };
+    for (let i = 0; i < 120; i++) {
+      expect(await status(`/api/artifacts/x${i}/y.png`, { headers: crossSite })).toBe(404);
+    }
     const codes: number[] = [];
     for (let i = 0; i < 25; i++) {
       codes.push(
@@ -185,10 +162,7 @@ describe("the name a request is sent to (N8)", () => {
               port,
               path: "/api/pair",
               method: "POST",
-              headers: {
-                host: `attaquant.example:${port}`,
-                "content-type": "application/json",
-              },
+              headers: { host: `attaquant.example:${port}`, "content-type": "application/json" },
             },
             (res) => {
               res.resume();
@@ -200,59 +174,43 @@ describe("the name a request is sent to (N8)", () => {
       );
     }
     expect(new Set(codes)).toEqual(new Set([421]));
-    // Its wrong codes were never counted: the computer is let in.
     expect(await status("/api/auth", { headers: { authorization: `Bearer ${TOKEN}` } })).toBe(204);
+    expect(typeof (await ticket())).toBe("string");
   });
 });
 
 describe("the WebSocket places (N17)", () => {
-  it("leaves the computer its places when a device opened all of its own", async () => {
-    const { origin, ticket, pair } = await serve(() => () => undefined);
+  it("caps WebSockets per device without starving the computer and frees slots on close", async () => {
+    const { origin, ticket, pair } = await serve();
     const phone = await pair();
     const held: WebSocket[] = [];
-    cleanups.push(() => {
+    cleanup.first(() => {
       for (const ws of held) ws.terminate();
     });
     for (let i = 0; i < MAX_WS_PER_DEVICE + 4; i++) {
-      const ws = await open(`ws://${origin}/ws?ticket=${await ticket(phone)}`);
+      const ws = await openWs(`ws://${origin}/ws?ticket=${await ticket(phone)}`);
       if (typeof ws !== "number") held.push(ws);
     }
     expect(held).toHaveLength(MAX_WS_PER_DEVICE);
-    const computer = await open(`ws://${origin}/ws?ticket=${await ticket()}`);
+    const computer = await openWs(`ws://${origin}/ws?ticket=${await ticket()}`);
     expect(typeof computer).not.toBe("number");
     if (typeof computer !== "number") computer.terminate();
-    // One closed, the device has a place again.
+
     held.pop()!.terminate();
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    const again = await open(`ws://${origin}/ws?ticket=${await ticket(phone)}`);
-    expect(typeof again).not.toBe("number");
-    if (typeof again !== "number") held.push(again);
+    await expect
+      .poll(async () => {
+        const again = await openWs(`ws://${origin}/ws?ticket=${await ticket(phone)}`);
+        if (typeof again !== "number") {
+          held.push(again);
+          return true;
+        }
+        return false;
+      })
+      .toBe(true);
   });
 
-  it("cuts a connection that no longer reads, before it holds 100 MB", async () => {
-    let client: { send: (m: unknown) => void } | undefined;
-    let cut = false;
-    const { origin, ticket } = await serve((c) => {
-      client = c;
-      return () => void (cut = true);
-    });
-    const ws = new WebSocket(`ws://${origin}/ws?ticket=${await ticket()}`);
-    await new Promise((resolve) => ws.once("open", resolve));
-    cleanups.push(() => ws.terminate());
-    // As an iPhone asleep: the connection stays, nothing is read from it any more.
-    (ws as unknown as { _socket: { pause(): void } })._socket.pause();
-    const chunk = { type: "item", threadId: "t", item: { text: "x".repeat(1024 * 1024) } };
-    for (let i = 0; i < 100 && !cut; i++) {
-      client!.send(chunk);
-      await new Promise((resolve) => setImmediate(resolve));
-    }
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    expect(cut).toBe(true);
-  });
-  it("cuts at once a connection a single message leaves over its limit", () => {
-    // How much the system takes before Node holds anything differs (Windows took 8 MB at once):
-    // a connection whose buffer grows by what is sent stands for one that no longer reads.
-    const ws = {
+  it("cuts slow/unresponsive WebSockets before memory grows unbounded", async () => {
+    const mockWs = {
       readyState: 1,
       OPEN: 1,
       bufferedAmount: 0,
@@ -264,10 +222,26 @@ describe("the WebSocket places (N17)", () => {
         this.cut = true;
       },
     };
-    sendOrCut(ws, "x".repeat(1024), 64 * 1024);
-    expect(ws.cut).toBe(false);
-    // One message far over the limit, and none after it.
-    sendOrCut(ws, "x".repeat(8 * 1024 * 1024), 64 * 1024);
-    expect(ws.cut).toBe(true);
+    sendOrCut(mockWs, "x".repeat(1024), 64 * 1024);
+    expect(mockWs.cut).toBe(false);
+    sendOrCut(mockWs, "x".repeat(8 * 1024 * 1024), 64 * 1024);
+    expect(mockWs.cut).toBe(true);
+
+    let client: { send: (m: unknown) => void } | undefined;
+    let cut = false;
+    const { origin, ticket } = await serve((c) => {
+      client = c;
+      return () => void (cut = true);
+    });
+    const ws = new WebSocket(`ws://${origin}/ws?ticket=${await ticket()}`);
+    await new Promise((resolve) => ws.once("open", resolve));
+    cleanup.first(() => ws.terminate());
+    (ws as unknown as { _socket: { pause(): void } })._socket.pause();
+    const chunk = { type: "item", threadId: "t", item: { text: "x".repeat(1024 * 1024) } };
+    for (let i = 0; i < 100 && !cut; i++) {
+      client!.send(chunk);
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    await expect.poll(() => cut).toBe(true);
   });
 });

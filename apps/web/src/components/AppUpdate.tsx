@@ -12,6 +12,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import { useTick } from "../use-tick.ts";
 import {
   cardState,
   closeUpdateCard,
@@ -115,12 +116,8 @@ function Notes(props: { notes: UpdateNote[]; all: boolean; onAll: () => void }) 
 
 /** A stopwatch since `since`, read each second. */
 function Since({ since }: { since: number }) {
-  const [, tick] = useState(0);
-  useEffect(() => {
-    const every = setInterval(() => tick((n) => n + 1), 1000);
-    return () => clearInterval(every);
-  }, []);
-  return <span className="tm">{stopwatch(Date.now() - since)}</span>;
+  const now = useTick(1000);
+  return <span className="tm">{stopwatch(now - since)}</span>;
 }
 
 /** The steps of an install: done, under way since when, to come. */

@@ -501,6 +501,8 @@ let sight: PageSight = {
   },
 };
 
+let connectedMascots = 0;
+
 class MoonMascot extends HTMLElement {
   static observedAttributes = ["shape", "color", "label", "expression", "decorative", "still"];
 
@@ -546,7 +548,8 @@ class MoonMascot extends HTMLElement {
         canvas { display: block; inline-size: 100%; block-size: 100%; }
       </style>`;
     this.#canvas = document.createElement("canvas");
-    this.#canvas.width = this.#canvas.height = 840;
+    // Sized lazily in #measure so off-screen / tiny mascots never allocate 840×840 backing stores.
+    this.#canvas.width = this.#canvas.height = 0;
     this.#canvas.setAttribute("aria-hidden", "true");
     this.#button = document.createElement("button");
     this.#button.type = "button";
@@ -594,6 +597,7 @@ class MoonMascot extends HTMLElement {
 
   connectedCallback() {
     if (!this.#context) return;
+    connectedMascots += 1;
     this.#expression = this.getAttribute("expression") ?? "idle";
     this.#start = performance.now();
     this.#expressionStart = this.#start;
@@ -604,10 +608,19 @@ class MoonMascot extends HTMLElement {
     this.#seen = new IntersectionObserver(([entry]) => {
       this.#visible = entry?.isIntersecting ?? true;
       this.#rect = undefined;
-      this.#requestFrame();
+      if (this.#visible) this.#requestFrame();
+      else this.#cancelFrame();
     });
     this.#seen.observe(this);
-    this.#unwatch = sight.watch(this.#requestFrame);
+    this.#unwatch = sight.watch(() => {
+      if (sight.hidden()) {
+        this.#cancelFrame();
+        this.#appearance = undefined;
+        surfaces.clear();
+      } else {
+        this.#requestFrame();
+      }
+    });
     this.#measure();
     this.#motion.addEventListener("change", this.#restyle);
     this.#requestFrame();
@@ -631,17 +644,27 @@ class MoonMascot extends HTMLElement {
   }
 
   disconnectedCallback() {
-    cancelAnimationFrame(this.#frame);
-    this.#frame = 0;
+    this.#cancelFrame();
     this.#bounds?.disconnect();
     this.#seen?.disconnect();
     this.#unwatch?.();
     this.#unwatch = undefined;
+    this.#appearance = undefined;
+    this.#canvas.width = this.#canvas.height = 0;
+    connectedMascots = Math.max(0, connectedMascots - 1);
+    if (connectedMascots === 0) surfaces.clear();
     window.removeEventListener("pointermove", this.#track);
     window.removeEventListener("pointerout", this.#leave);
     window.removeEventListener("scroll", this.#invalidateRect, true);
     window.removeEventListener("resize", this.#invalidateRect);
     this.#motion.removeEventListener("change", this.#restyle);
+  }
+
+  #cancelFrame() {
+    if (this.#frame) {
+      cancelAnimationFrame(this.#frame);
+      this.#frame = 0;
+    }
   }
 
   #restyle = () => {
@@ -707,11 +730,23 @@ class MoonMascot extends HTMLElement {
   #draw = (now: number) => {
     this.#frame = 0;
     const context = this.#context;
-    if (!context) return;
+    if (!context || !this.isConnected || !this.#visible || sight.hidden()) return;
+    if (this.#canvas.width === 0) {
+      const pixels = Math.min(840, Math.max(64, Math.round(this.clientWidth * devicePixelRatio)));
+      this.#canvas.width = this.#canvas.height = pixels;
+    }
     const reduced = this.#still;
-    // At most 60 frames a second, on a 120 or 240 Hz screen too.
+    const winkTime = Math.max(0, now - this.#wink);
+    const winking = winkTime < 470;
+    const moodTime = reduced ? 0 : Math.max(0, now - this.#expressionStart) / 1000;
+    const active =
+      winking ||
+      !!this.#client ||
+      (this.#expression === "success" && moodTime < 0.7) ||
+      (this.#expression === "error" && moodTime < 0.45);
+    // 60 FPS during active pointer tracking / wink / reactions; ~30 FPS for gentle idle float.
     const dt = now - this.#last;
-    if (!reduced && dt < 15) {
+    if (!reduced && dt < (active ? 15 : 31)) {
       this.#requestFrame();
       return;
     }
@@ -738,9 +773,6 @@ class MoonMascot extends HTMLElement {
     } = (this.#appearance ??= this.#getAppearance());
     const scale = this.#canvas.width / size;
     const elapsed = now - this.#start;
-    const moodTime = reduced ? 0 : Math.max(0, now - this.#expressionStart) / 1000;
-    const winkTime = Math.max(0, now - this.#wink);
-    const winking = winkTime < 470;
     const bounce = !reduced && winking ? Math.sin((Math.PI * winkTime) / 470) : 0;
     const float = reduced ? 0 : Math.sin(elapsed / 850) * 7;
     const cheer =

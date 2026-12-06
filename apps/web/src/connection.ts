@@ -14,8 +14,13 @@ import { clearAllDrafts, forgetDrafts } from "./drafts.ts";
 import { nextFrame } from "./frame.ts";
 import { deviceName } from "./remote.ts";
 import { initialState, reduce, type State } from "./state.ts";
+import { isPageHidden, onPageVisibility } from "./visibility.ts";
 
 export type { Review, State } from "./state.ts";
+
+/** Max closed-thread timelines and git-diff reviews kept in memory for instant back-navigation. */
+const MAX_CACHED_TIMELINES = 10;
+const MAX_CACHED_REVIEWS = 2;
 
 const TOKEN_KEY = "moonagentic.token";
 /** Where a token the address offered waits, in its own tab only, for the server's answer. */
@@ -394,6 +399,8 @@ export class Connection {
   private openThreadIds = new Set<string>();
   /** How many parts of the page show each thread: it is left once none does. */
   private readonly shownBy = new Map<string, number>();
+  /** Recently visited thread ids (oldest first) for bounded timeline & review caching. */
+  private readonly recentThreads: string[] = [];
   private retry = 0;
   private token: string | null;
   /**
@@ -476,8 +483,8 @@ export class Connection {
       // Initial window focus / visibility events fire while the first `/api/ws-ticket` is in
       // flight: do not abort a fresh ticket fetch that just started.
       window.addEventListener("focus", () => this.wake(false));
-      document.addEventListener("visibilitychange", () => {
-        if (document.visibilityState === "visible") this.wake(false);
+      onPageVisibility(() => {
+        if (!isPageHidden()) this.wake(false);
       });
       // Another tab renewed the token: this one goes on with it rather than ask to pair.
       window.addEventListener("storage", (event) => {
@@ -880,10 +887,76 @@ export class Connection {
     return { type: "thread.open", threadId, since: { epoch, rev, first } };
   }
 
+  private touchRecent(threadId: string): void {
+    const idx = this.recentThreads.indexOf(threadId);
+    if (idx >= 0) this.recentThreads.splice(idx, 1);
+    this.recentThreads.push(threadId);
+  }
+
+  /** Evicts timelines and git-diff reviews for closed threads beyond the LRU cache budget. */
+  private trimThreadCaches(): void {
+    const keptTimelines = new Set(this.openThreadIds);
+    for (
+      let i = this.recentThreads.length - 1;
+      i >= 0 && keptTimelines.size < this.openThreadIds.size + MAX_CACHED_TIMELINES;
+      i--
+    ) {
+      keptTimelines.add(this.recentThreads[i]!);
+    }
+    const keptReviews = new Set(this.openThreadIds);
+    for (
+      let i = this.recentThreads.length - 1;
+      i >= 0 && keptReviews.size < this.openThreadIds.size + MAX_CACHED_REVIEWS;
+      i--
+    ) {
+      keptReviews.add(this.recentThreads[i]!);
+    }
+    let itemsChanged = false;
+    let heldChanged = false;
+    let reviewsChanged = false;
+    let nextItems = this.state.items;
+    let nextHeld = this.state.held;
+    let nextReviews = this.state.reviews;
+    for (const id of Object.keys(this.state.items)) {
+      if (!keptTimelines.has(id)) {
+        if (!itemsChanged) {
+          nextItems = { ...this.state.items };
+          itemsChanged = true;
+        }
+        delete nextItems[id];
+      }
+    }
+    for (const id of Object.keys(this.state.held)) {
+      if (!keptTimelines.has(id)) {
+        if (!heldChanged) {
+          nextHeld = { ...this.state.held };
+          heldChanged = true;
+        }
+        delete nextHeld[id];
+      }
+    }
+    for (const id of Object.keys(this.state.reviews)) {
+      if (!keptReviews.has(id)) {
+        if (!reviewsChanged) {
+          nextReviews = { ...this.state.reviews };
+          reviewsChanged = true;
+        }
+        delete nextReviews[id];
+      }
+    }
+    if (this.recentThreads.length > MAX_CACHED_TIMELINES * 2) {
+      this.recentThreads.splice(0, this.recentThreads.length - MAX_CACHED_TIMELINES);
+    }
+    if (itemsChanged || heldChanged || reviewsChanged) {
+      this.set({ ...this.state, items: nextItems, held: nextHeld, reviews: nextReviews });
+    }
+  }
+
   send(message: ClientMessage): boolean {
     if (message.type === "thread.open") {
       this.shownBy.set(message.threadId, (this.shownBy.get(message.threadId) ?? 0) + 1);
       this.openThreadIds.add(message.threadId);
+      this.touchRecent(message.threadId);
       message = this.opening(message.threadId);
     }
     if (message.type === "thread.leave") {
@@ -895,6 +968,7 @@ export class Connection {
       }
       this.shownBy.delete(message.threadId);
       this.openThreadIds.delete(message.threadId);
+      this.trimThreadCaches();
     }
     // The message as it leaves, its `sendId` given: measured as the very string sent.
     const kept = KEPT_UNTIL_CONFIRMED.has(message.type)
@@ -1089,6 +1163,7 @@ export class Connection {
         );
       }
       const next = reduce(this.state, message);
+      if (next === this.state) return;
       if (message.type === "append") this.setSoon(next);
       else this.set(next);
     };

@@ -32,7 +32,13 @@ export type ToShell =
   | { moon: "hello" }
   | { moon: "check" }
   | { moon: "install" }
-  | { moon: "settings"; openAtLogin?: boolean; preventSleep?: boolean };
+  | { moon: "settings"; openAtLogin?: boolean; preventSleep?: boolean }
+  | {
+      moon: "notice.show";
+      notice: { title: string; body: string; tag: string; threadId: string };
+      mutedAs: string;
+    }
+  | { moon: "notice.close"; tag: string };
 
 /** The desktop app's channel: the IPC one, through the supervisor. */
 export interface ShellChannel {
@@ -228,12 +234,15 @@ export class AppUpdates {
   private phase: AppUpdate["phase"];
   /** When « install » was sent to the desktop app. */
   private installingSince: number | undefined;
-  private readonly timer: NodeJS.Timeout;
+  private cachedSettings: Settings | undefined;
+  private readonly tickMs: number;
+  private timer: NodeJS.Timeout | undefined;
   private closed = false;
 
   constructor(options: AppUpdatesOptions) {
     this.options = options;
     this.now = options.now ?? Date.now;
+    this.tickMs = options.tickMs ?? TICK_MS;
     options.shell?.onMessage((message) => this.fromShell(message));
     // Asked at each start: a server started again after a crash knows nothing yet.
     options.shell?.send({ moon: "hello" });
@@ -246,13 +255,44 @@ export class AppUpdates {
         })
         .catch(() => undefined);
     }
-    this.timer = setInterval(() => this.tick(), options.tickMs ?? TICK_MS);
-    this.timer.unref();
+    this.schedule();
   }
 
   private settings(): Settings {
-    const saved = this.options.settings.getSetting<Partial<Settings>>(SETTINGS, {});
-    return { checks: saved.checks ?? true, notify: saved.notify ?? true };
+    if (!this.cachedSettings) {
+      const saved = this.options.settings.getSetting<Partial<Settings>>(SETTINGS, {});
+      this.cachedSettings = { checks: saved.checks ?? true, notify: saved.notify ?? true };
+    }
+    return this.cachedSettings;
+  }
+
+  /** Schedules the next check: fast (5s) only while installing/waiting, else sleeps until due. */
+  private schedule(): void {
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = undefined;
+    if (this.closed) return;
+    let delay = this.tickMs;
+    if (!this.install && !this.phase && this.askedAt === undefined) {
+      const kind = this.kind();
+      const maxIdle = 30 * 60_000;
+      if (!this.settings().checks || kind === "other") {
+        delay = Math.max(this.tickMs, maxIdle);
+      } else {
+        const u = kind === "git" ? this.gitUpdate : this.desktop!.update;
+        const every = this.options.everyMs ?? UPDATE_EVERY_MS;
+        const quick = this.options.quickMs ?? UPDATE_QUICK_MS;
+        const age =
+          u.state === "failed" && u.version === undefined ? Math.min(every, quick) : every;
+        const remaining = u.checkedAt === undefined ? this.tickMs : u.checkedAt + age - this.now();
+        delay = Math.max(this.tickMs, Math.min(maxIdle, remaining));
+      }
+    }
+    this.timer = setTimeout(() => {
+      this.timer = undefined;
+      this.tick();
+      this.schedule();
+    }, delay);
+    this.timer.unref();
   }
 
   kind(): AppKind {
@@ -303,6 +343,7 @@ export class AppUpdates {
     if (kind === "windows" || kind === "mac") {
       this.askedAt = this.now();
       this.options.shell?.send({ moon: "check" });
+      this.schedule();
     } else if (kind === "git") {
       void this.checkGit();
     }
@@ -322,6 +363,7 @@ export class AppUpdates {
     this.install = { when, at: this.now(), by };
     this.working = this.options.working();
     this.changed();
+    this.schedule();
     void this.evaluate();
   }
 
@@ -331,6 +373,7 @@ export class AppUpdates {
     this.install = undefined;
     this.working = undefined;
     this.changed();
+    this.schedule();
   }
 
   setSettings(patch: {
@@ -344,6 +387,7 @@ export class AppUpdates {
       checks: patch.checks ?? current.checks,
       notify: patch.notify ?? current.notify,
     };
+    this.cachedSettings = next;
     this.options.settings.setSetting(SETTINGS, next);
     if (patch.openAtLogin !== undefined || patch.preventSleep !== undefined) {
       if (!this.desktop) throw new Error("Ce réglage n'existe que dans l'app de bureau.");
@@ -355,11 +399,13 @@ export class AppUpdates {
     }
     this.changed();
     if (next.checks && !current.checks) this.check();
+    this.schedule();
   }
 
   close(): void {
     this.closed = true;
-    clearInterval(this.timer);
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = undefined;
   }
 
   private fromShell(message: unknown): void {
@@ -372,6 +418,7 @@ export class AppUpdates {
     if (this.phase === "installing" && report.update.state !== "ready") this.abort();
     this.changed();
     if (first) this.tick();
+    this.schedule();
   }
 
   private async checkGit(): Promise<void> {
@@ -393,6 +440,7 @@ export class AppUpdates {
       .finally(() => {
         this.gitChecking = undefined;
         this.changed();
+        this.schedule();
       });
     return this.gitChecking;
   }

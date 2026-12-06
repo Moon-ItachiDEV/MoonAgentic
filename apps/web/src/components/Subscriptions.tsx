@@ -3,18 +3,12 @@ import { type CSSProperties, useEffect, useRef, useState } from "react";
 import { connection, newId } from "../connection.ts";
 import { useQuotas } from "../use-quotas.ts";
 import { formatPercent, formatReset, quotaLevel, readAgo } from "../quotas.ts";
+import { useTick } from "../use-tick.ts";
 import { I } from "../v2/I.tsx";
 import { usageColor } from "../v2/Ring.tsx";
 
 /** Redraws now and then, so « Lu il y a » and the times stay true. */
-function useMinute(): number {
-  const [now, setNow] = useState(Date.now);
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 30_000);
-    return () => clearInterval(timer);
-  }, []);
-  return now;
-}
+const useMinute = (): number => useTick(30_000);
 
 function linkHost(url: string): string {
   try {

@@ -1,27 +1,10 @@
 import type { Thread } from "@moonagentic/protocol";
 import { describe, expect, it } from "vitest";
-import {
-  groupThreads,
-  membersByParent,
-  listedThreads,
-  shortAgo,
-  threadLine,
-  waitingCount,
-  waitingCountsByProject,
-  pinnedFirst,
-} from "./project-threads.ts";
+import * as PT from "./project-threads.ts";
+import { makeThread } from "./test-helpers.ts";
 
-const thread = (id: string, patch: Partial<Thread> = {}): Thread => ({
-  id,
-  projectId: "p",
-  title: id,
-  agentId: "demo",
-  status: "idle",
-  permissionMode: "supervised",
-  createdAt: 1,
-  updatedAt: 1,
-  ...patch,
-});
+const thr = (id: string, patch: Partial<Thread> = {}): Thread =>
+  makeThread({ id, projectId: "p", title: id, ...patch });
 const pr = (patch: Partial<NonNullable<Thread["pr"]>> = {}): NonNullable<Thread["pr"]> => ({
   url: "https://github.com/moon/demo/pull/7",
   number: 7,
@@ -30,176 +13,114 @@ const pr = (patch: Partial<NonNullable<Thread["pr"]>> = {}): NonNullable<Thread[
   ...patch,
 });
 
-describe("a project's threads by group", () => {
+describe("project threads grouping and counts", () => {
   const threads = [
-    thread("idle", { updatedAt: 5 }),
-    thread("asks", { status: "waiting" }),
-    thread("failed", { status: "error", error: "quota atteint" }),
-    thread("works", { status: "running", updatedAt: 3 }),
-    thread("works-later", { status: "running", updatedAt: 9 }),
-    thread("green", { pr: pr() }),
-    thread("checking", { pr: pr({ checks: "pending" }) }),
-    thread("red", { pr: pr({ checks: "failed" }) }),
-    thread("conflict", { pr: pr({ conflicts: true }) }),
-    thread("held", { pr: pr({ blocked: true }) }),
-    thread("draft", { pr: pr({ state: "draft" }) }),
-    thread("done", { archived: true, pr: pr({ state: "merged" }) }),
-    thread("review"),
-    thread("reviewer", { parentId: "review", role: "reviewer", status: "waiting" }),
-    thread("elsewhere", { projectId: "other", status: "waiting" }),
+    thr("idle", { updatedAt: 5 }),
+    thr("asks", { status: "waiting" }),
+    thr("failed", { status: "error", error: "quota atteint" }),
+    thr("works", { status: "running", updatedAt: 3 }),
+    thr("works-later", { status: "running", updatedAt: 9 }),
+    thr("green", { pr: pr() }),
+    thr("checking", { pr: pr({ checks: "pending" }) }),
+    thr("red", { pr: pr({ checks: "failed" }) }),
+    thr("conflict", { pr: pr({ conflicts: true }) }),
+    thr("held", { pr: pr({ blocked: true }) }),
+    thr("draft", { pr: pr({ state: "draft" }) }),
+    thr("done", { archived: true, pr: pr({ state: "merged" }) }),
+    thr("review"),
+    thr("reviewer", { parentId: "review", role: "reviewer", status: "waiting" }),
+    thr("elsewhere", { projectId: "other", status: "waiting" }),
   ];
-  const ids = (group: string) =>
-    groupThreads(threads, "p")
+  const ids = (group: string, list = threads) =>
+    PT.groupThreads(list, "p")
       .find((g) => g.group === group)!
       .threads.map((t) => t.id);
 
-  it("puts first what waits on the user, whatever the reason", () => {
-    expect(groupThreads(threads, "p").map((g) => g.group)).toEqual([
-      "waiting",
-      "running",
-      "idle",
-      "resolved",
-    ]);
-    expect(ids("waiting").sort()).toEqual(
-      ["asks", "conflict", "failed", "green", "review", "red"].sort(),
-    );
-    expect(waitingCount(threads, "p")).toBe(6);
-  });
-
-  it("counts a review once, with its reviewers behind it, and lists the latest first", () => {
+  it("groups waiting/running/idle/resolved, hides reviewers behind their review, and handles orphans/cycles", () => {
+    const grouped = PT.groupThreads(threads, "p");
+    expect(grouped.map((g) => g.group)).toEqual(["waiting", "running", "idle", "resolved"]);
+    expect(ids("waiting").sort()).toEqual(["asks", "conflict", "failed", "green", "red", "review"]);
+    expect(PT.waitingCount(threads, "p")).toBe(6);
     expect(ids("running")).toEqual(["works-later", "works", "checking"]);
-    // A review whose reviewer asks the user something waits on them.
-    expect(ids("waiting")).toContain("review");
+    expect(grouped.flatMap((g) => g.threads.map((t) => t.id))).not.toContain("reviewer");
     expect(
-      Object.values(groupThreads(threads, "p")).flatMap((g) => g.threads.map((t) => t.id)),
-    ).not.toContain("reviewer");
-    const quiet = threads.filter((t) => t.id !== "reviewer");
-    expect(
-      groupThreads(quiet, "p")
-        .find((g) => g.group === "idle")!
-        .threads.map((t) => t.id),
+      ids(
+        "idle",
+        threads.filter((t) => t.id !== "reviewer"),
+      ),
     ).toContain("review");
-    expect(ids("idle").sort()).toEqual(["draft", "held", "idle"].sort());
+    expect(ids("idle").sort()).toEqual(["draft", "held", "idle"]);
     expect(ids("resolved")).toEqual(["done"]);
-  });
 
-  it("lists on the page a thread whose parent is gone, or that names another child as parent", () => {
-    const listed = [
-      thread("a"),
-      thread("orphan", { parentId: "gone" }),
-      thread("x", { parentId: "y" }),
-      thread("y", { parentId: "x" }),
+    const cyclic = [
+      thr("a"),
+      thr("orphan", { parentId: "gone" }),
+      thr("x", { parentId: "y" }),
+      thr("y", { parentId: "x" }),
     ];
     expect(
-      groupThreads(listed, "p")
+      PT.groupThreads(cyclic, "p")
         .flatMap((g) => g.threads.map((t) => t.id))
         .sort(),
     ).toEqual(["a", "orphan", "x", "y"]);
-    expect([...membersByParent(listed).keys()]).toEqual([]);
-  });
+    expect([...PT.membersByParent(cyclic).keys()]).toEqual([]);
 
-  it("keeps at work a thread whose pull request's checks still run, its turn over", () => {
     const at = (patch: Partial<NonNullable<Thread["pr"]>>) =>
-      groupThreads([thread("a", { pr: pr(patch) })], "p").find((g) => g.threads.length)!.group;
-    expect(at({ checks: "pending" })).toBe("running");
-    expect(at({ state: "draft", checks: "pending" })).toBe("running");
-    // Once they have spoken, the thread waits on the user or rests.
-    expect(at({ checks: "passed" })).toBe("waiting");
-    expect(at({ checks: "failed" })).toBe("waiting");
-    expect(at({ state: "closed", checks: "pending" })).toBe("idle");
-  });
-
-  it("keeps a running thread at work even when its pull request is ready", () => {
+      PT.groupThreads([thr("a", { pr: pr(patch) })], "p").find((g) => g.threads.length)!.group;
+    const prGroups: [Partial<NonNullable<Thread["pr"]>>, string][] = [
+      [{ checks: "pending" }, "running"],
+      [{ state: "draft", checks: "pending" }, "running"],
+      [{ checks: "passed" }, "waiting"],
+      [{ checks: "failed" }, "waiting"],
+      [{ state: "closed", checks: "pending" }, "idle"],
+    ];
+    for (const [patch, exp] of prGroups) expect(at(patch)).toBe(exp);
     expect(
-      groupThreads([thread("a", { status: "running", pr: pr() })], "p")[1]!.threads,
+      PT.groupThreads([thr("a", { status: "running", pr: pr() })], "p")[1]!.threads,
     ).toHaveLength(1);
   });
-});
 
-describe("the line under a thread's title", () => {
-  it("says why the thread waits on the user", () => {
-    expect(threadLine(thread("a", { status: "waiting", summary: "x" }))).toBe("Attend ta réponse.");
-    expect(threadLine(thread("a", { status: "error", error: "quota atteint" }))).toBe(
-      "Erreur : quota atteint",
-    );
-    expect(threadLine(thread("a", { pr: pr() }))).toBe("PR #7 prête : il ne manque que ton merge.");
-    expect(threadLine(thread("a", { pr: pr({ checks: "failed" }) }))).toContain("échoué");
-    expect(threadLine(thread("a", { pr: pr({ conflicts: true }) }))).toContain("conflit");
-  });
-
-  it("names the reviewer a review waits for", () => {
-    const reviewer = thread("Relecteur", { parentId: "a", role: "reviewer", status: "waiting" });
-    expect(threadLine(thread("a"), [reviewer])).toBe("« Relecteur » attend ta réponse.");
-  });
-
-  it("falls back on what the agent last said, and on nothing when nothing is known", () => {
-    expect(threadLine(thread("a", { summary: "J'ai corrigé l'export." }))).toBe(
-      "J'ai corrigé l'export.",
-    );
-    expect(threadLine(thread("a", { pr: pr({ checks: "pending" }), summary: "Poussé." }))).toBe(
-      "Poussé.",
-    );
-    expect(threadLine(thread("a"))).toBe("");
-    expect(threadLine(thread("a", { archived: true, pr: pr({ state: "merged" }) }))).toBe(
-      "PR #7 mergée.",
-    );
-  });
-});
-
-describe("small labels", () => {
-  it("tells how long ago in few letters", () => {
-    expect(shortAgo(0, 30_000)).toBe("maintenant");
-    expect(shortAgo(0, 5 * 60_000)).toBe("5 min");
-    expect(shortAgo(0, 3 * 3_600_000)).toBe("3 h");
-    expect(shortAgo(0, 50 * 3_600_000)).toBe("2 j");
-  });
-
-  it("puts pinned projects first, the others in their order", () => {
-    const projects = [
-      { id: "a" },
-      { id: "b", pinned: true },
-      { id: "c" },
-      { id: "d", pinned: true },
+  it("counts waiting coordinators per project and filters listedThreads without cloning when clean", () => {
+    const mixed = [
+      thr("asks", { status: "waiting" }),
+      thr("coord", { kind: "coordinator", status: "waiting" }),
+      thr("other-coord", { kind: "coordinator", status: "waiting", projectId: "q" }),
+      thr("quiet-coord", { kind: "coordinator", status: "idle" }),
+      thr("archived-coord", { kind: "coordinator", status: "waiting", archived: true }),
+      thr("review", { projectId: "q" }),
+      thr("reviewer", { projectId: "q", parentId: "review", role: "reviewer", status: "waiting" }),
     ];
-    expect(pinnedFirst(projects).map((p) => p.id)).toEqual(["b", "d", "a", "c"]);
+    expect([PT.waitingCount(mixed, "p"), PT.waitingCount(mixed, "q")]).toEqual([2, 2]);
+    const counts = PT.waitingCountsByProject(mixed);
+    expect([counts.get("p"), counts.get("q"), counts.get("missing")]).toEqual([2, 2, undefined]);
+
+    const all = [thr("t1"), thr("coord", { kind: "coordinator" }), thr("nova", { bot: "b-nova" })];
+    expect(PT.listedThreads(all).map((t) => t.id)).toEqual(["t1"]);
+    const plain = [thr("t1"), thr("t2")];
+    expect(PT.listedThreads(plain)).toBe(plain);
   });
 });
 
-describe("what waits on the user, beside the menu's lines", () => {
-  it("counts the project's coordinator when it asks something", () => {
-    const threads = [
-      thread("asks", { status: "waiting" }),
-      thread("coord", { kind: "coordinator", status: "waiting" }),
-      thread("other-coord", { kind: "coordinator", status: "waiting", projectId: "q" }),
-      thread("quiet-coord", { kind: "coordinator", status: "idle" }),
-      thread("archived-coord", { kind: "coordinator", status: "waiting", archived: true }),
-      thread("review", { projectId: "q" }),
-      thread("reviewer", {
-        projectId: "q",
-        parentId: "review",
-        role: "reviewer",
-        status: "waiting",
-      }),
+describe("thread lines and small labels", () => {
+  it("formats threadLine, shortAgo, and pinnedFirst", () => {
+    const reviewer = thr("Relecteur", { parentId: "a", role: "reviewer", status: "waiting" });
+    const exact: [Partial<Thread>, string][] = [
+      [{ status: "waiting", summary: "x" }, "Attend ta réponse."],
+      [{ status: "error", error: "quota atteint" }, "Erreur : quota atteint"],
+      [{ pr: pr() }, "PR #7 prête : il ne manque que ton merge."],
+      [{ summary: "J'ai corrigé l'export." }, "J'ai corrigé l'export."],
+      [{ pr: pr({ checks: "pending" }), summary: "Poussé." }, "Poussé."],
+      [{}, ""],
+      [{ archived: true, pr: pr({ state: "merged" }) }, "PR #7 mergée."],
     ];
-    expect(waitingCount(threads, "p")).toBe(2);
-    expect(waitingCount(threads, "q")).toBe(2);
-    const counts = waitingCountsByProject(threads);
-    expect(counts.get("p")).toBe(2);
-    expect(counts.get("q")).toBe(2);
-    expect(counts.get("missing")).toBeUndefined();
-  });
-});
+    for (const [patch, exp] of exact) expect(PT.threadLine(thr("a", patch))).toBe(exp);
+    expect(PT.threadLine(thr("a", { pr: pr({ checks: "failed" }) }))).toContain("échoué");
+    expect(PT.threadLine(thr("a", { pr: pr({ conflicts: true }) }))).toContain("conflit");
+    expect(PT.threadLine(thr("a"), [reviewer])).toBe("« Relecteur » attend ta réponse.");
 
-describe("the threads lists show", () => {
-  it("none of the coordinators, nor the bots' conversations", () => {
-    const all = [
-      thread("t1"),
-      thread("coord", { kind: "coordinator" }),
-      thread("nova", { bot: "b-nova" }),
-    ];
-    expect(listedThreads(all).map((t) => t.id)).toEqual(["t1"]);
-    // Nothing to leave out: the same list, so what is drawn from it is not drawn again.
-    const plain = [thread("t1"), thread("t2")];
-    expect(listedThreads(plain)).toBe(plain);
+    const spans = [30_000, 5 * 60_000, 3 * 3_600_000, 50 * 3_600_000];
+    expect(spans.map((d) => PT.shortAgo(0, d))).toEqual(["maintenant", "5 min", "3 h", "2 j"]);
+    const items = [{ id: "a" }, { id: "b", pinned: true }, { id: "c" }, { id: "d", pinned: true }];
+    expect(PT.pinnedFirst(items).map((p) => p.id)).toEqual(["b", "d", "a", "c"]);
   });
 });
