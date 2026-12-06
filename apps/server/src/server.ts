@@ -151,6 +151,8 @@ const diagnostics = new DiagnosticsMonitor({
   getRunningTurns: () => hub.runningTurnCount,
   getStartingAgents: () => hub.startingAgentCount,
   hasLockedProjects: () => hub.hasLockedProjects(),
+  evictIdleAgents: (exclude) => hub.evictIdleAgents(exclude),
+  onMemoryNotice: (notice) => hub.setMemoryNotice(notice),
   appVersion,
 });
 hub.setDiagnostics(diagnostics);

@@ -215,7 +215,15 @@ export async function startE2e(options: StartE2eOptions = {}): Promise<E2eEnv> {
         if (!u.hash) u.hash = parsed.hash;
         target = u.href;
       }
-      await page.goto(target);
+      for (let attempt = 0; ; attempt++) {
+        try {
+          await page.goto(target);
+          break;
+        } catch (err) {
+          if (attempt >= 3 || !/ERR_NO_BUFFER_SPACE/.test(String(err))) throw err;
+          await new Promise((r) => setTimeout(r, 200 * (attempt + 1)));
+        }
+      }
     }
     return { context, page };
   };

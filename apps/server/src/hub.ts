@@ -831,6 +831,8 @@ export class Hub {
   private readonly toolNames = new Map<string, Map<string, string>>();
   /** Optional runtime crash & performance monitor attached by the server. */
   private diagnostics: DiagnosticsMonitor | undefined;
+  /** Discreet notice broadcast to clients while RAM Guard sees critically low system memory. */
+  private memoryNotice: string | null = null;
   /** The projects' coordinators. */
   readonly coordinators: Coordinators;
   /** Where this server answers a coordinator's bridge, once it listens. */
@@ -1387,6 +1389,7 @@ export class Hub {
       notifications: this.push.settings(),
       app: this.app.info(),
       ...(this.storageDown ? { storageError: this.storageNotice()! } : {}),
+      ...(this.memoryNotice ? { memoryNotice: this.memoryNotice } : {}),
       ...(bots.length ? { bots } : {}),
       epoch: this.epoch,
     };
@@ -6743,6 +6746,7 @@ export class Hub {
     if (existing) return existing;
     const project = this.store.getProject(thread.projectId);
     if (!project) return Promise.reject(new Error("Projet introuvable."));
+    this.diagnostics?.guardMemory(thread.id);
     const started = this.pool.open(thread.id, (signal, owns) =>
       (thread.bot
         ? this.bots.ready(thread.id).then(() => this.botFolder(thread) ?? project.path)
@@ -8754,6 +8758,18 @@ export class Hub {
   /** Number of agent processes currently starting up. */
   get startingAgentCount(): number {
     return this.pool.startingCount;
+  }
+
+  /** Pauses idle agent processes under RAM pressure without losing any thread session. */
+  evictIdleAgents(excludeThreadId?: string): number {
+    return this.pool.pauseIdle(excludeThreadId);
+  }
+
+  /** Broadcasts or clears the discreet RAM Guard critical-memory notice on state transitions. */
+  setMemoryNotice(notice: string | null): void {
+    if (this.memoryNotice === notice) return;
+    this.memoryNotice = notice;
+    this.broadcast({ type: "memoryNotice", notice });
   }
 
   /**

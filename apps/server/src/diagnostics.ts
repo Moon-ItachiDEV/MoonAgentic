@@ -57,7 +57,13 @@ export interface PerfSample {
 }
 
 export type SlowEventKind =
-  "git" | "agent-start" | "event-loop" | "agent-exit" | "ui-freeze" | "runtime-warning";
+  | "git"
+  | "agent-start"
+  | "event-loop"
+  | "agent-exit"
+  | "ui-freeze"
+  | "runtime-warning"
+  | "ram-guard";
 
 export interface SlowEvent {
   at: number;
@@ -90,6 +96,10 @@ export interface DiagnosticsOptions {
   getRunningTurns: () => number;
   getStartingAgents: () => number;
   hasLockedProjects: () => boolean;
+  /** Pauses idle agent sessions when RAM pressure rises; returns how many were paused. */
+  evictIdleAgents?: (excludeThreadId?: string) => number;
+  /** Called only on state transitions when system RAM enters or exits the critical zone. */
+  onMemoryNotice?: (notice: string | null) => void;
   appVersion?: string;
   /** Override for deterministic tests. */
   sampleProcesses?: () => Promise<ProcessInfo[]>;
@@ -114,6 +124,15 @@ const LAG_LOG_COOLDOWN_MS = 60_000;
 const ACTIVITY_DEBOUNCE_MS = 2_000;
 const HIGH_RAM_RATIO = 0.8;
 const LOW_FREE_RAM_BYTES = 1.5 * 1024 ** 3;
+/** RAM Guard evicts idle agent processes above this usage ratio or below this free-RAM floor. */
+export const RAM_GUARD_EVICT_RATIO = 0.85;
+export const RAM_GUARD_EVICT_FREE_BYTES = 2 * 1024 ** 3;
+/** RAM Guard raises a discreet UI banner above this critical ratio / below this free-RAM floor. */
+export const RAM_GUARD_CRITICAL_RATIO = 0.9;
+export const RAM_GUARD_CRITICAL_FREE_BYTES = 1.25 * 1024 ** 3;
+/** Hysteresis recovery threshold so the UI banner clears cleanly without flickering. */
+export const RAM_GUARD_RECOVER_RATIO = 0.82;
+export const RAM_GUARD_RECOVER_FREE_BYTES = 1.75 * 1024 ** 3;
 const MAX_HISTORY = 40;
 const MAX_SLOW_EVENTS = 40;
 const MAX_CLIENT_ERRORS = 30;
@@ -421,6 +440,7 @@ export class DiagnosticsMonitor {
   private sampleTimer: NodeJS.Timeout | undefined;
   private readonly lagMs: number;
   private activityTimer: NodeJS.Timeout | undefined;
+  private memoryCritical = false;
   private closed = false;
 
   constructor(options: DiagnosticsOptions) {
@@ -527,7 +547,53 @@ export class DiagnosticsMonitor {
     this.activityTimer.unref();
   }
 
+  /**
+   * RAM Guard: when system RAM is tight (>= 85% used or < min(2 GiB, 20%)), pauses idle agent
+   * sessions immediately to reclaim memory without losing any thread; when RAM hits critical
+   * (>= 90% or < min(1.25 GiB, 12%)), raises a discreet UI notice with hysteresis recovery.
+   */
+  guardMemory(excludeThreadId?: string): { evicted: number; critical: boolean } {
+    if (this.closed) return { evicted: 0, critical: false };
+    const { total, free } = this.memInfo();
+    if (total <= 0) return { evicted: 0, critical: false };
+    const safeFree = Math.max(0, Math.min(free, total));
+    const usedRatio = (total - safeFree) / total;
+    const evictFloor = Math.min(RAM_GUARD_EVICT_FREE_BYTES, total * 0.2);
+    const critFloor = Math.min(RAM_GUARD_CRITICAL_FREE_BYTES, total * 0.12);
+    const recoverFloor = Math.min(RAM_GUARD_RECOVER_FREE_BYTES, total * 0.18);
+
+    const needsEvict = usedRatio >= RAM_GUARD_EVICT_RATIO || safeFree < evictFloor;
+    const isCritical = usedRatio >= RAM_GUARD_CRITICAL_RATIO || safeFree < critFloor;
+    const recovered = usedRatio <= RAM_GUARD_RECOVER_RATIO && safeFree >= recoverFloor;
+
+    let evicted = 0;
+    if (needsEvict && this.options.evictIdleAgents) {
+      evicted = this.options.evictIdleAgents(excludeThreadId);
+      if (evicted > 0) {
+        this.recordSlow(
+          "ram-guard",
+          `RAM Guard : ${evicted} agent${evicted > 1 ? "s" : ""} en veille mis en pause (${formatBytes(safeFree)} libres sur ${formatBytes(total)})`,
+        );
+      }
+    }
+
+    if (isCritical) {
+      if (!this.memoryCritical) {
+        this.memoryCritical = true;
+        this.options.onMemoryNotice?.(
+          `Mémoire vive presque saturée (${formatBytes(safeFree)} libres sur ${formatBytes(total)}) — les agents en veille sont mis en pause automatiquement.`,
+        );
+      }
+    } else if (this.memoryCritical && recovered) {
+      this.memoryCritical = false;
+      this.options.onMemoryNotice?.(null);
+    }
+
+    return { evicted, critical: this.memoryCritical };
+  }
+
   private async captureActivityPeak(): Promise<void> {
+    this.guardMemory();
     const sample = await this.sampleNow();
     const concurrency = sample.runningTurns;
     const at = sample.at;
@@ -549,6 +615,7 @@ export class DiagnosticsMonitor {
   /** Periodic lightweight check; spawns an OS process scan only when a log or alert is due. */
   async tick(): Promise<void> {
     if (this.closed) return;
+    this.guardMemory();
     const { total, free } = this.memInfo();
     const usedRatio = total > 0 ? Math.max(0, (total - free) / total) : 0;
     const highRam = usedRatio >= HIGH_RAM_RATIO || free < LOW_FREE_RAM_BYTES;

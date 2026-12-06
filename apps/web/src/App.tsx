@@ -1899,6 +1899,11 @@ export function App() {
           {state.storageError}
         </div>
       )}
+      {state.status !== "closed" && !state.storageError && state.memoryNotice && (
+        <div className="offp glass unsaved" role="status">
+          {state.memoryNotice}
+        </div>
+      )}
       <Toast notice={state.notice} />
     </div>
   );
