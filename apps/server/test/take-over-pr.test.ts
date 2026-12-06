@@ -1,5 +1,5 @@
 // A thread on a pull request opened elsewhere: works on that PR's branch, pushes to it, opens no second PR.
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -13,10 +13,12 @@ import { ARTIFACT_HINT, type Client, Hub, PLAN_HINT, takenPullRequestHint } from
 import type { PullRequests } from "../src/pull-request.ts";
 import { Store } from "../src/store.ts";
 import {
+  copyDirSync,
   git,
   gitIdentity,
   initGitRepoWithRemote,
   lastTurnSaid,
+  rewriteOrigin,
   useCleanup,
   writeFiles,
 } from "./helpers.ts";
@@ -57,22 +59,13 @@ function getPrTemplate() {
   });
   const { remote: bare } = initGitRepoWithRemote(root);
   const other = j(root, "other");
-  git(root, "clone", "-q", bare, other);
+  git(root, "clone", "-q", bare.replaceAll("\\", "/"), other);
   gitIdentity(other);
+  git(other, "config", "maintenance.auto", "false");
+  git(other, "config", "gc.auto", "0");
   git(other, "checkout", "-q", "-b", BRANCH);
   commitFiles(other, { "export.txt": "v1\n" }, "Premier jet", BRANCH);
   return (prTemplate = { root, bare, head: rev(other) });
-}
-
-function rewriteOrigin(dir: string, fromBare: string, toBare: string) {
-  const cfgPath = j(dir, ".git", "config");
-  const esc = (p: string) => p.replaceAll("\\", "/");
-  writeFileSync(
-    cfgPath,
-    readFileSync(cfgPath, "utf8")
-      .replaceAll(fromBare, toBare)
-      .replaceAll(esc(fromBare), esc(toBare)),
-  );
 }
 
 function setup() {
@@ -81,11 +74,11 @@ function setup() {
   const repo = j(root, "repo");
   const bare = j(root, "remote.git");
   const other = j(root, "other");
-  cpSync(j(tpl.root, "repo"), repo, { recursive: true });
-  cpSync(tpl.bare, bare, { recursive: true });
-  cpSync(j(tpl.root, "other"), other, { recursive: true });
-  rewriteOrigin(repo, tpl.bare, bare);
-  rewriteOrigin(other, tpl.bare, bare);
+  copyDirSync(j(tpl.root, "repo"), repo);
+  copyDirSync(tpl.bare, bare);
+  copyDirSync(j(tpl.root, "other"), other);
+  rewriteOrigin(repo, bare);
+  rewriteOrigin(other, bare);
 
   const github = {
     pr: {

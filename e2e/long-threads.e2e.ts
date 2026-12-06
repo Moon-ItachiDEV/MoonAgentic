@@ -192,7 +192,13 @@ describe("longs fils", () => {
       expect(y).toBeLessThan(820);
       // The connection drops and comes back: the thread is asked for from where the screen
       // is, nothing is sent again, and the reader is still on the message found.
-      const at = await view.evaluate((el) => el.scrollTop);
+      // Wait for content-visibility layout & scroll anchoring above q7 to settle first.
+      const at = await view.evaluate(
+        (el) =>
+          new Promise<number>((resolve) =>
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve(el.scrollTop))),
+          ),
+      );
       await sockets[0]!.close();
       await poll(() => sockets.length, { timeout: 15_000 }).toBe(2);
       await poll(() => got("changes").length, { timeout: 15_000 }).toBe(1);

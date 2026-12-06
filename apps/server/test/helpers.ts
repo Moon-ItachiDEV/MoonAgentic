@@ -64,7 +64,7 @@ export function writeFiles(base: string, files: Record<string, string>): void {
   }
 }
 
-function copyDirSync(src: string, dst: string): void {
+export function copyDirSync(src: string, dst: string): void {
   mkdirSync(dst, { recursive: true });
   for (const entry of readdirSync(src, { withFileTypes: true })) {
     if (entry.name.endsWith(".lock")) continue;
@@ -79,6 +79,21 @@ function copyDirSync(src: string, dst: string): void {
       }
     }
   }
+}
+
+/** Points `origin` in `repoDir/.git/config` at `remotePath` (POSIX slashes avoid Windows `\\` escaping). */
+export function rewriteOrigin(repoDir: string, remotePath: string): void {
+  const cfgPath = path.join(repoDir, ".git", "config");
+  const url = remotePath.replaceAll("\\", "/");
+  const cfg = readFileSync(cfgPath, "utf8");
+  const next = cfg.replace(
+    /(\[remote "origin"\][^[]*?^\s*url\s*=\s*)[^\r\n]*/m,
+    (_m, head: string) => `${head}${url}`,
+  );
+  if (next === cfg && !cfg.includes(`url = ${url}`)) {
+    throw new Error(`rewriteOrigin: [remote "origin"] url not found in ${cfgPath}`);
+  }
+  writeFileSync(cfgPath, next);
 }
 
 // Process-scoped cached template repos copied with `copyDirSync` (~1 ms instead of 6-10 git spawns).
@@ -141,7 +156,7 @@ function getRemoteTemplate(files: Record<string, string>): { root: string; bareP
   git(bare, "config", "maintenance.auto", "false");
   git(bare, "config", "gc.auto", "0");
   copyDirSync(getRepoTemplate(files), repo);
-  git(repo, "remote", "add", "origin", bare);
+  git(repo, "remote", "add", "origin", bare.replaceAll("\\", "/"));
   git(repo, "push", "-q", "-u", "origin", "main");
   templateCache.set(key, root);
   return { root, barePath: bare };
@@ -160,12 +175,7 @@ export function initGitRepoWithRemote(
   const remote = path.join(root, "remote.git");
   copyDirSync(path.join(tpl.root, "repo"), repo);
   copyDirSync(tpl.barePath, remote);
-  const cfgPath = path.join(repo, ".git", "config");
-  const escaped = (p: string) => p.replaceAll("\\", "/");
-  const cfg = readFileSync(cfgPath, "utf8")
-    .replace(tpl.barePath, remote)
-    .replace(escaped(tpl.barePath), escaped(remote));
-  writeFileSync(cfgPath, cfg);
+  rewriteOrigin(repo, remote);
   return { repo, remote };
 }
 
