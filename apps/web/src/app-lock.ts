@@ -7,6 +7,20 @@ import { isPageHidden, onPageVisibility } from "./visibility.ts";
 
 const LOCKED = "appLocked";
 const AFTER = "lockAfter";
+const LAST_ACTIVE = "lockLastActive";
+const HIDDEN_AT = "lockHiddenAt";
+const ACTIVE_WRITE_MS = 10_000;
+
+const readTimestamp = (key: string, now: number): number | undefined => {
+  const raw = readPref(key);
+  if (!raw) return undefined;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed > 0 && parsed <= now + 60_000 ? parsed : undefined;
+};
+
+const writeTimestamp = (key: string, value: number | undefined): void => {
+  writePref(key, value === undefined ? "" : String(Math.round(value)));
+};
 
 /** When the app locks by itself: never, as soon as it is out of sight, or after a while away. */
 export const LOCK_AFTER = [
@@ -119,6 +133,8 @@ export const appLock = {
   unlock(): void {
     if (!locked) return;
     locked = false;
+    writeTimestamp(LAST_ACTIVE, Date.now());
+    writeTimestamp(HIDDEN_AT, undefined);
     keep(false);
     tell(false);
     changed();
@@ -135,9 +151,17 @@ export const appLock = {
  * Only while a code exists (`hasPin` says so now): without one, nothing could open it again.
  */
 export function watchIdle(hasPin: () => boolean): () => void {
-  let lastActive = Date.now();
-  let hiddenAt: number | undefined;
+  const startNow = Date.now();
+  let lastActive = readTimestamp(LAST_ACTIVE, startNow) ?? startNow;
+  let hiddenAt = readTimestamp(HIDDEN_AT, startNow);
+  let lastSavedAt = 0;
   let timer: ReturnType<typeof setInterval> | undefined;
+  const saveActive = (force = false) => {
+    if (force || lastActive - lastSavedAt >= ACTIVE_WRITE_MS) {
+      lastSavedAt = lastActive;
+      writeTimestamp(LAST_ACTIVE, lastActive);
+    }
+  };
   const check = () => {
     if (locked || !hasPin()) return;
     if (shouldLock(after, Date.now(), lastActive, hiddenAt)) appLock.lock();
@@ -151,30 +175,48 @@ export function watchIdle(hasPin: () => boolean): () => void {
       timer = undefined;
     }
   };
-  const active = () => {
+  const active = (force = false) => {
     lastActive = Date.now();
+    saveActive(force);
+  };
+  const persistHidden = () => {
+    if (hiddenAt === undefined) hiddenAt = Date.now();
+    writeTimestamp(LAST_ACTIVE, lastActive);
+    writeTimestamp(HIDDEN_AT, hiddenAt);
   };
   const seen = () => {
     if (isPageHidden()) {
-      hiddenAt = Date.now();
+      persistHidden();
       check();
       return;
     }
     // Back in sight: the time away counts, then being here is being active again.
     check();
     hiddenAt = undefined;
-    active();
+    writeTimestamp(HIDDEN_AT, undefined);
+    active(true);
   };
+  // Check immediately on mount so a window recreated after tray hibernation locks if away too long.
+  check();
+  if (!locked && !isPageHidden()) {
+    hiddenAt = undefined;
+    writeTimestamp(HIDDEN_AT, undefined);
+    active(true);
+  }
   syncTimer();
   const unsubLock = appLock.subscribe(syncTimer);
   const unwatchVis = onPageVisibility(seen);
-  document.addEventListener("pointerdown", active, true);
-  document.addEventListener("keydown", active, true);
+  const onPointerOrKey = () => active(false);
+  const onPageHide = () => persistHidden();
+  document.addEventListener("pointerdown", onPointerOrKey, true);
+  document.addEventListener("keydown", onPointerOrKey, true);
+  window.addEventListener("pagehide", onPageHide);
   return () => {
     if (timer) clearInterval(timer);
     unsubLock();
     unwatchVis();
-    document.removeEventListener("pointerdown", active, true);
-    document.removeEventListener("keydown", active, true);
+    document.removeEventListener("pointerdown", onPointerOrKey, true);
+    document.removeEventListener("keydown", onPointerOrKey, true);
+    window.removeEventListener("pagehide", onPageHide);
   };
 }

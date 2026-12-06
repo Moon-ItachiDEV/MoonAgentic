@@ -8,7 +8,11 @@ function ensureMoonMascot(): void {
   if (mascotRequested || typeof customElements === "undefined") return;
   mascotRequested = true;
   // The app's own sight of the page: the desktop window hidden in the tray counts as unseen.
-  void import("../moon-mascot.ts").then(({ defineMoonMascot }) => defineMoonMascot(pageSight));
+  void import("../moon-mascot.ts")
+    .then(({ defineMoonMascot }) => defineMoonMascot(pageSight))
+    .catch(() => {
+      mascotRequested = false;
+    });
 }
 
 declare module "react" {

@@ -118,4 +118,61 @@ describe("app-lock", () => {
     const second = await load(notifying);
     expect([second.locked(), held.get(KEY), first.locked()]).toEqual([true, "1", true]);
   });
+
+  it("enforces timed auto-lock across tray hibernation when the renderer is destroyed and recreated", async () => {
+    vi.useFakeTimers();
+    try {
+      const baseTime = new Date("2026-12-06T12:00:00Z").getTime();
+      vi.setSystemTime(baseTime);
+      const { api } = storage();
+      const listeners = new Map<string, Set<() => void>>();
+      const add = (map: Map<string, Set<() => void>>, t: string, fn: () => void) => {
+        const set = map.get(t) ?? new Set();
+        set.add(fn);
+        map.set(t, set);
+      };
+      const remove = (map: Map<string, Set<() => void>>, t: string, fn: () => void) =>
+        map.get(t)?.delete(fn);
+      let hidden = false;
+      vi.stubGlobal("document", {
+        get hidden() {
+          return hidden;
+        },
+        addEventListener: (t: string, fn: () => void) => add(listeners, t, fn),
+        removeEventListener: (t: string, fn: () => void) => remove(listeners, t, fn),
+      });
+      const winListeners = new Map<string, Set<() => void>>();
+      vi.stubGlobal("window", {
+        addEventListener: (t: string, fn: () => void) => add(winListeners, t, fn),
+        removeEventListener: (t: string, fn: () => void) => remove(winListeners, t, fn),
+      });
+
+      vi.resetModules();
+      vi.stubGlobal("localStorage", api);
+      const mod1 = await import("./app-lock.ts");
+      mod1.appLock.setAfter("5");
+      const stop1 = mod1.watchIdle(() => true);
+      expect(mod1.appLock.locked()).toBe(false);
+
+      // User closes window to tray: visibility hides, then Electron hibernates/destroys renderer at 2 min.
+      hidden = true;
+      for (const fn of listeners.get("visibilitychange") ?? []) fn();
+      vi.setSystemTime(baseTime + 2 * MIN);
+      for (const fn of winListeners.get("pagehide") ?? []) fn();
+      stop1();
+      expect(mod1.appLock.locked()).toBe(false);
+
+      // User reopens from tray at 6 min (> 5 min): fresh renderer mounts and must lock immediately.
+      hidden = false;
+      vi.setSystemTime(baseTime + 6 * MIN);
+      vi.resetModules();
+      vi.stubGlobal("localStorage", api);
+      const mod2 = await import("./app-lock.ts");
+      const stop2 = mod2.watchIdle(() => true);
+      expect(mod2.appLock.locked()).toBe(true);
+      stop2();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

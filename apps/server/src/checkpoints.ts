@@ -88,6 +88,8 @@ export class Checkpoints {
   private closed = new SharedArrayBuffer(4);
   private stopped = false;
   private worker?: Worker;
+  /** Idle workers currently closing SQLite so close() can still wait for their handle to release. */
+  private readonly retiring = new Set<{ worker: Worker; closed: SharedArrayBuffer }>();
   /** A copy under way, or a thread that could not start: the server's thread does it then. */
   private busy = false;
   private failed = false;
@@ -130,9 +132,13 @@ export class Checkpoints {
       this.workerIdleTimer = undefined;
       if (this.busy || !this.worker) return;
       const idle = this.worker;
+      const closed = this.closed;
       this.worker = undefined;
+      const entry = { worker: idle, closed };
+      this.retiring.add(entry);
       idle.removeAllListeners();
-      idle.on("error", () => undefined);
+      idle.on("error", () => this.retiring.delete(entry));
+      idle.once("exit", () => this.retiring.delete(entry));
       idle.postMessage("close");
     }, WORKER_IDLE_MS);
     this.workerIdleTimer.unref();
@@ -238,7 +244,7 @@ export class Checkpoints {
     return this.worker;
   }
 
-  /** Stops copying; the thread's connection is closed before this returns. */
+  /** Stops copying; every worker's SQLite connection is closed before this returns. */
   close(): void {
     this.stopped = true;
     if (this.timer) clearTimeout(this.timer);
@@ -246,14 +252,21 @@ export class Checkpoints {
     if (this.workerIdleTimer) clearTimeout(this.workerIdleTimer);
     this.workerIdleTimer = undefined;
     const worker = this.worker;
-    if (!worker) return;
-    this.worker = undefined;
-    worker.removeAllListeners();
-    worker.on("error", () => undefined);
-    worker.postMessage("close");
-    // The database's folder may be removed right after: on Windows, an open file stops it.
-    if (Atomics.wait(new Int32Array(this.closed), 0, 0, CLOSE_WAIT_MS) === "timed-out") {
-      void worker.terminate();
+    if (worker) {
+      this.worker = undefined;
+      worker.removeAllListeners();
+      worker.on("error", () => undefined);
+      worker.postMessage("close");
+      // The database's folder may be removed right after: on Windows, an open file stops it.
+      if (Atomics.wait(new Int32Array(this.closed), 0, 0, CLOSE_WAIT_MS) === "timed-out") {
+        void worker.terminate();
+      }
+    }
+    for (const entry of [...this.retiring]) {
+      this.retiring.delete(entry);
+      if (Atomics.wait(new Int32Array(entry.closed), 0, 0, CLOSE_WAIT_MS) === "timed-out") {
+        void entry.worker.terminate();
+      }
     }
   }
 }

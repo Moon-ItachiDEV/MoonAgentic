@@ -7,11 +7,24 @@ import { type Browser, type BrowserContext, chromium, type Page } from "playwrig
 import { beforeEach } from "vitest";
 
 const out = process.env.E2E_FAILURES;
-const browsers = new Set<Browser>();
-const logs = new WeakMap<Page, string[]>();
+const STATE_KEY = Symbol.for("moonagentic.e2e.failureCapture");
+type CaptureState = {
+  browsers: Set<Browser>;
+  logs: WeakMap<Page, string[]>;
+  patched: boolean;
+};
+const state: CaptureState = ((globalThis as Record<symbol, unknown>)[STATE_KEY] as
+  CaptureState | undefined) ?? {
+  browsers: new Set<Browser>(),
+  logs: new WeakMap<Page, string[]>(),
+  patched: false,
+};
+(globalThis as Record<symbol, unknown>)[STATE_KEY] = state;
+const { browsers, logs } = state;
 
 function follow(context: BrowserContext): BrowserContext {
   const watch = (page: Page) => {
+    if (logs.has(page)) return;
     const log: string[] = [];
     logs.set(page, log);
     page.on("pageerror", (error) => log.push(`erreur : ${error.message}`));
@@ -26,6 +39,7 @@ function follow(context: BrowserContext): BrowserContext {
 }
 
 function trackBrowser(browser: Browser): Browser {
+  if (browsers.has(browser)) return browser;
   browsers.add(browser);
   browser.on("disconnected", () => browsers.delete(browser));
   const newContext = browser.newContext.bind(browser);
@@ -40,12 +54,17 @@ function trackBrowser(browser: Browser): Browser {
 }
 
 if (out) {
-  const launch = chromium.launch.bind(chromium);
-  chromium.launch = async (...args: Parameters<typeof chromium.launch>) =>
-    trackBrowser(await launch(...args));
-  const connect = chromium.connect.bind(chromium) as (...args: unknown[]) => Promise<Browser>;
-  chromium.connect = (async (...args: unknown[]) =>
-    trackBrowser(await connect(...args))) as typeof chromium.connect;
+  // With `isolate: false`, Vitest re-executes setup files per test file while `chromium`
+  // remains cached in the worker; patch it once so wrappers and listeners never stack.
+  if (!state.patched) {
+    state.patched = true;
+    const launch = chromium.launch.bind(chromium);
+    chromium.launch = async (...args: Parameters<typeof chromium.launch>) =>
+      trackBrowser(await launch(...args));
+    const connect = chromium.connect.bind(chromium) as (...args: unknown[]) => Promise<Browser>;
+    chromium.connect = (async (...args: unknown[]) =>
+      trackBrowser(await connect(...args))) as typeof chromium.connect;
+  }
   beforeEach(({ task, onTestFailed }) => {
     onTestFailed(async () => {
       mkdirSync(out, { recursive: true });

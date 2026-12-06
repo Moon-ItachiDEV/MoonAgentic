@@ -93,7 +93,7 @@ export interface BoxState {
 export interface BlackBoxOptions {
   dir: string;
   version: string;
-  sample: () => SampleInput;
+  sample: () => SampleInput | Promise<SampleInput>;
   /** The biggest programs on the computer, when memory runs low. */
   topProcesses?: () => Promise<TopProcess[]>;
   /** Whether the internet answers now. */
@@ -436,7 +436,7 @@ export class BlackBox {
     try {
       let input: SampleInput;
       try {
-        input = this.options.sample();
+        input = await this.options.sample();
       } catch {
         return;
       }
@@ -682,10 +682,41 @@ export function addresses(
   return out;
 }
 
+/**
+ * Parses macOS `vm_stat` output into reclaimable/available bytes (`free + inactive + speculative`),
+ * matching Activity Monitor / psutil instead of libuv's `os.freemem()` (which excludes file cache).
+ */
+export function parseDarwinVmStat(output: string): number | undefined {
+  const pageMatch = /page size of (\d+) bytes/i.exec(output);
+  const pageSize = pageMatch ? Number(pageMatch[1]) : 4096;
+  if (!Number.isFinite(pageSize) || pageSize <= 0) return undefined;
+  const pagesOf = (label: string): number | undefined => {
+    const m = new RegExp(`^${label}:\\s+(\\d+)\\.?$`, "im").exec(output);
+    return m ? Number(m[1]) : undefined;
+  };
+  const free = pagesOf("Pages free");
+  const inactive = pagesOf("Pages inactive");
+  const speculative = pagesOf("Pages speculative") ?? 0;
+  if (free === undefined || inactive === undefined) return undefined;
+  return (free + inactive + speculative) * pageSize;
+}
+
+function darwinAvailableMem(): Promise<number | undefined> {
+  return new Promise((resolve) => {
+    execFile("vm_stat", [], { timeout: 2_000, maxBuffer: 64 * 1024 }, (err, stdout) => {
+      if (err || !stdout) return resolve(undefined);
+      resolve(parseDarwinVmStat(stdout));
+    });
+  });
+}
+
 /** A measure of this computer, the data folder's disk included. */
-export function systemSampler(dataDir: string, server: () => string): () => SampleInput {
+export function systemSampler(
+  dataDir: string,
+  server: () => string,
+): () => SampleInput | Promise<SampleInput> {
   const cpu = cpuMeter();
-  return () => {
+  return async () => {
     let diskFree: number | undefined;
     try {
       const s = statfsSync(dataDir);
@@ -693,10 +724,13 @@ export function systemSampler(dataDir: string, server: () => string): () => Samp
     } catch {
       diskFree = undefined;
     }
+    const totalMem = os.totalmem();
+    const darwinFree = process.platform === "darwin" ? await darwinAvailableMem() : undefined;
+    const freeMem = darwinFree !== undefined ? Math.min(darwinFree, totalMem) : os.freemem();
     const busy = cpu();
     return {
-      freeMem: os.freemem(),
-      totalMem: os.totalmem(),
+      freeMem,
+      totalMem,
       ...(busy !== undefined ? { cpu: busy } : {}),
       ...(diskFree !== undefined ? { diskFree } : {}),
       net: addresses(),
@@ -847,18 +881,22 @@ export function windowsEventsScript(from: number, to: number): string {
     `$from = [datetime]::Parse('${iso(from)}').ToLocalTime()`,
     `$to = [datetime]::Parse('${iso(to)}').ToLocalTime()`,
     `$ids = @(${KNOWN_IDS.join(",")})`,
-    // The known events by their ids, and the errors and warnings, each asked of the event log
-    // with its own filter (fast, and nothing else in the way): the known ones all, the others
-    // the oldest and the latest 200, so a long night cannot push the moment of the freeze out.
-    "$known = Get-WinEvent -FilterHashtable @{ LogName = 'System'; Id = $ids; StartTime = $from; EndTime = $to }",
+    `$knownKeys = @(${Object.keys(KNOWN_EVENTS)
+      .map((k) => `'${k}'`)
+      .join(",")})`,
+    // The known events filtered to exact provider:id pairs and capped (oldest + latest 100),
+    // alongside errors/warnings capped at oldest + latest 200, so high-frequency hardware/PCIe
+    // bursts (e.g. WHEA 17 or generic Id 1) cannot blow maxBuffer or flood boite-noire.log.
+    "$knownRaw = @(Get-WinEvent -Oldest -FilterHashtable @{ LogName = 'System'; Id = $ids; StartTime = $from; EndTime = $to } | Where-Object { $knownKeys -contains \"$($_.ProviderName):$($_.Id)\" })",
+    "$known = if ($knownRaw.Count -gt 200) { $knownRaw[0..99] + $knownRaw[($knownRaw.Count - 100)..($knownRaw.Count - 1)] } else { $knownRaw }",
     "$bad = @(Get-WinEvent -Oldest -FilterHashtable @{ LogName = 'System'; Level = 1,2,3; StartTime = $from; EndTime = $to })",
     "$bad = if ($bad.Count -gt 400) { $bad[0..199] + $bad[($bad.Count - 200)..($bad.Count - 1)] } else { $bad }",
-    "$sys = @($known) + @($bad) | Sort-Object RecordId -Unique",
+    "$sys = @($known) + @($bad) | Where-Object { $_ -ne $null } | Sort-Object RecordId -Unique",
     // Application log crashes, hangs, and hardware/LiveKernelEvent WER reports around the freeze.
     "$appRaw = @(Get-WinEvent -Oldest -FilterHashtable @{ LogName = 'Application'; Id = 1000,1001,1002; StartTime = $from; EndTime = $to })",
     "$app = @($appRaw | Where-Object { $_.Id -ne 1001 -or $_.Message -match 'LiveKernelEvent|BlueScreen|AppHang|APPCRASH|MoonAgentic|electron|node|dwm|nvlddmkm|amdkmdag|igfx' })",
     "$app = if ($app.Count -gt 100) { $app[0..49] + $app[($app.Count - 50)..($app.Count - 1)] } else { $app }",
-    "$events = @($sys) + @($app)",
+    "$events = @($sys) + @($app) | Where-Object { $_ -ne $null }",
     "@($events | ForEach-Object {",
     '  $msg = ("$($_.Message)" -split "`r?`n")[0].Trim()',
     "  if ([string]::IsNullOrWhiteSpace($msg) -and $_.Properties) {",
@@ -894,14 +932,18 @@ export function parseWindowsEvents(json: string, max = 80, focus?: number): stri
     .filter((e) => Number.isFinite(e.time))
     .sort((a, b) => a.time - b.time);
   const known = (e: { provider: string; id: number }) => KNOWN_EVENTS[`${e.provider}:${e.id}`];
-  // Known events always shown; the others fill what is left, the nearest to the moment looked
-  // at first (the last sign of life), or the latest without one.
-  const keep = new Set(events.filter(known));
-  const order =
+  const byProximity = <T extends { time: number }>(items: T[]) =>
     focus === undefined
-      ? [...events].reverse()
-      : [...events].sort((a, b) => Math.abs(a.time - focus) - Math.abs(b.time - focus));
-  for (const e of order) {
+      ? [...items].reverse()
+      : [...items].sort((a, b) => Math.abs(a.time - focus) - Math.abs(b.time - focus));
+  // Known events get priority (nearest to focus first), still strictly bounded by `max` so
+  // repetitive hardware/power warnings cannot flood boite-noire.log.
+  const keep = new Set<(typeof events)[number]>();
+  for (const e of byProximity(events.filter(known))) {
+    if (keep.size >= max) break;
+    keep.add(e);
+  }
+  for (const e of byProximity(events)) {
     if (keep.size >= max) break;
     keep.add(e);
   }

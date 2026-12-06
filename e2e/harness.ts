@@ -196,7 +196,13 @@ export async function startE2e(options: StartE2eOptions = {}): Promise<E2eEnv> {
   });
   const parsed = new URL(url);
   const token = new URLSearchParams(parsed.hash.slice(1)).get("token") ?? "";
-  const browser = await connectBrowser(options.fullChromium);
+  let browser: Browser;
+  try {
+    browser = await connectBrowser(options.fullChromium);
+  } catch (err) {
+    if (server.exitCode === null && server.signalCode === null) server.kill("SIGTERM");
+    throw err;
+  }
   const contexts = new Set<BrowserContext>();
 
   const openPage: E2eEnv["openPage"] = async (opts = {}) => {
@@ -231,7 +237,7 @@ export async function startE2e(options: StartE2eOptions = {}): Promise<E2eEnv> {
   const stop = async () => {
     for (const ctx of Array.from(contexts)) await ctx.close().catch(() => undefined);
     await browser.close().catch(() => undefined);
-    if (server.exitCode === null) {
+    if (server.exitCode === null && server.signalCode === null) {
       const exited = new Promise((resolve) => server.once("exit", resolve));
       server.kill("SIGTERM");
       await exited;
