@@ -910,6 +910,22 @@ export class Hub {
       archived: (projectId) =>
         this.store.getSetting<string[]>(ARCHIVED_PROJECTS, []).includes(projectId),
       cancelled: (threadId) => this.cancelled.has(threadId),
+      ...(options.shell
+        ? {
+            onComputerNotice: (notice, mutedAs) =>
+              options.shell?.send({
+                moon: "notice.show",
+                notice: {
+                  title: notice.title,
+                  body: notice.body,
+                  tag: notice.tag,
+                  threadId: notice.threadId,
+                },
+                mutedAs,
+              }),
+            onNoticeSettled: (tag) => options.shell?.send({ moon: "notice.close", tag }),
+          }
+        : {}),
     });
     const initialThreads = store.listThreads();
     this.push.know(initialThreads);

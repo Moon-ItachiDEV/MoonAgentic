@@ -28,7 +28,7 @@ import {
 } from "./black-box.ts";
 import { DesktopCrashLog, formatDesktopError } from "./crash-log.ts";
 import { keepAwakeSpawn, sleepBlockerKind } from "./keep-awake.ts";
-import { readNotice } from "./notices.ts";
+import { type DesktopNotice, readNotice, readNotificationPrefs } from "./notices.ts";
 import { ServerProcess, type ServerState } from "./server-process.ts";
 import { readSettings, writeSettings } from "./settings.ts";
 import { adoptLoginShellPath } from "./shell-path.ts";
@@ -38,8 +38,18 @@ import { installerSpawn, Updater } from "./updater.ts";
 const APP_ID = "com.moonagentic.desktop";
 const PORT = Number(process.env.MOONAGENTIC_PORT ?? "4747");
 const HIDDEN_ARG = "--hidden";
+// Destroy the hidden renderer after sitting in the tray so Electron drops to near-zero RAM/CPU;
+// reopening restores the same bounds and route transparently. Set to 0 to disable.
+const rawHibernateMs = process.env.MOONAGENTIC_TRAY_HIBERNATE_MS;
+const parsedHibernateMs =
+  rawHibernateMs !== undefined && rawHibernateMs !== "" ? Number(rawHibernateMs) : Number.NaN;
+const TRAY_HIBERNATE_MS =
+  Number.isFinite(parsedHibernateMs) && parsedHibernateMs >= 0 ? parsedHibernateMs : 120_000;
 const here = path.dirname(fileURLToPath(import.meta.url));
 const assets = path.join(here, "..", "assets");
+
+// Cap Chromium's HTTP disk cache so the shell does not grow unbounded on disk or mapped memory.
+app.commandLine.appendSwitch("disk-cache-size", String(32 * 1024 * 1024));
 
 // From the installer, the server sits in the app's resources; from the repository, in apps/.
 const serverDir = app.isPackaged
@@ -63,6 +73,12 @@ let quitting = false;
 let sleepBlocker: number | undefined;
 /** The interface is shown, or on its way: the status page no longer replaces it. */
 let appLoaded = false;
+/** Last in-app path and bounds, restored when reopening after tray hibernation. */
+let lastPath = "/";
+let pendingPath: string | undefined;
+let lastBounds: { x: number; y: number; width: number; height: number } | undefined;
+let lastMaximized = false;
+let hibernateTimer: ReturnType<typeof setTimeout> | undefined;
 
 if (!app.requestSingleInstanceLock()) {
   // MoonAgentic is already running: the one already open shows itself instead.
@@ -143,7 +159,14 @@ function report(): void {
 /** What the server asks, once the user did from one of their devices. */
 function fromServer(message: unknown): void {
   if (!message || typeof message !== "object") return;
-  const m = message as { moon?: unknown; openAtLogin?: unknown; preventSleep?: unknown };
+  const m = message as {
+    moon?: unknown;
+    openAtLogin?: unknown;
+    preventSleep?: unknown;
+    notice?: unknown;
+    mutedAs?: unknown;
+    tag?: unknown;
+  };
   switch (m.moon) {
     case "hello":
       report();
@@ -162,6 +185,19 @@ function fromServer(message: unknown): void {
       if (typeof m.preventSleep === "boolean") setPreventSleep(m.preventSleep);
       updateTray();
       report();
+      return;
+    case "notice.show": {
+      // While the interface is loaded, it handles notifications (and knows foreground focus).
+      if (window && !window.isDestroyed() && appLoaded) return;
+      if (!settings.notificationsEnabled) return;
+      const mutedAs = typeof m.mutedAs === "string" ? m.mutedAs : "";
+      if (mutedAs && settings.mutedProjects?.includes(mutedAs)) return;
+      const notice = readNotice(m.notice);
+      if (notice) showDesktopNotice(notice);
+      return;
+    }
+    case "notice.close":
+      if (typeof m.tag === "string") closeDesktopNotice(m.tag);
       return;
   }
 }
@@ -227,7 +263,9 @@ function start(): void {
   server.start();
   const openedAtLogin =
     process.argv.includes(HIDDEN_ARG) || app.getLoginItemSettings().wasOpenedAtLogin;
-  createWindow(!openedAtLogin);
+  // When launched hidden (login item / `--hidden`), skip creating a BrowserWindow until opened:
+  // the server relays notifications directly over IPC so renderer/GPU stay unloaded.
+  if (!openedAtLogin) createWindow(true);
   openBlackBox();
   applySleepSetting();
   createTray();
@@ -258,12 +296,21 @@ function openBlackBox(): void {
 }
 
 /** The address with the token kept in the data folder now: it changes when renewed. */
-function appUrl(): string | undefined {
+function appUrl(routePath = "/"): string | undefined {
+  const safePath = routePath.startsWith("/") ? routePath : "/";
   try {
     const token = readFileSync(path.join(dataDir, "token"), "utf8").trim();
-    return `http://127.0.0.1:${PORT}/#token=${encodeURIComponent(token)}`;
+    return `http://127.0.0.1:${PORT}${safePath}#token=${encodeURIComponent(token)}`;
   } catch {
-    return server.state.kind === "ready" ? server.state.url : undefined;
+    if (server.state.kind !== "ready") return undefined;
+    if (safePath === "/") return server.state.url;
+    try {
+      const u = new URL(server.state.url);
+      u.pathname = safePath;
+      return u.toString();
+    } catch {
+      return server.state.url;
+    }
   }
 }
 
@@ -276,10 +323,42 @@ const isServerPage = (url: string) => {
   }
 };
 
-function createWindow(show: boolean): void {
-  window = new BrowserWindow({
-    width: 1280,
-    height: 840,
+function cancelHibernate(): void {
+  if (hibernateTimer !== undefined) {
+    clearTimeout(hibernateTimer);
+    hibernateTimer = undefined;
+  }
+}
+
+function rememberWindow(): void {
+  if (!window || window.isDestroyed()) return;
+  lastMaximized = window.isMaximized();
+  lastBounds = window.getNormalBounds();
+}
+
+function hibernateWindow(): void {
+  hibernateTimer = undefined;
+  if (quitting || !window || window.isDestroyed() || window.isVisible()) return;
+  rememberWindow();
+  const dying = window;
+  window = undefined;
+  appLoaded = false;
+  dying.destroy();
+}
+
+function scheduleHibernate(): void {
+  cancelHibernate();
+  if (TRAY_HIBERNATE_MS <= 0 || quitting) return;
+  hibernateTimer = setTimeout(hibernateWindow, TRAY_HIBERNATE_MS);
+  hibernateTimer.unref();
+}
+
+function createWindow(show: boolean, initialPath?: string): void {
+  cancelHibernate();
+  const created = new BrowserWindow({
+    ...(lastBounds
+      ? { x: lastBounds.x, y: lastBounds.y, width: lastBounds.width, height: lastBounds.height }
+      : { width: 1280, height: 840 }),
     minWidth: 360,
     minHeight: 480,
     show,
@@ -292,11 +371,14 @@ function createWindow(show: boolean): void {
       nodeIntegration: false,
       sandbox: true,
       preload: path.join(here, "preload.js"),
-      // Hidden by the tray icon, the page still follows its agents and notifies.
-      backgroundThrottling: false,
+      // Throttle background JS/timers when hidden or minimized: RFC 6455 WebSocket pong is
+      // answered natively by Chromium's Network Service, and notifications relay over IPC.
+      backgroundThrottling: true,
     },
   });
-  const contents = window.webContents;
+  window = created;
+  if (lastMaximized && show) created.maximize();
+  const contents = created.webContents;
   // Links out of MoonAgentic (GitHub, a pull request) open in the usual browser.
   contents.setWindowOpenHandler(({ url }) => {
     if (/^https?:/i.test(url) && !isServerPage(url)) void shell.openExternal(url);
@@ -306,6 +388,18 @@ function createWindow(show: boolean): void {
     if (isServerPage(url)) return;
     event.preventDefault();
     if (/^https?:/i.test(url)) void shell.openExternal(url);
+  });
+  const rememberPath = (url: string) => {
+    if (!isServerPage(url)) return;
+    try {
+      lastPath = new URL(url).pathname || "/";
+    } catch {
+      // ignore malformed URL
+    }
+  };
+  contents.on("did-navigate", (_event, url) => rememberPath(url));
+  contents.on("did-navigate-in-page", (_event, url, isMainFrame) => {
+    if (isMainFrame) rememberPath(url);
   });
   contents.session.setPermissionRequestHandler((wc, permission, callback) => {
     callback(isServerPage(wc.getURL()) && ALLOWED.has(permission));
@@ -321,28 +415,41 @@ function createWindow(show: boolean): void {
     else showStatus(server.state);
   });
   const sendVisible = (visible: boolean) => {
-    if (!window || window.isDestroyed()) return;
-    if (isServerPage(window.webContents.getURL())) {
-      window.webContents.send("moonagentic.visible", visible);
+    if (created.isDestroyed()) return;
+    if (isServerPage(created.webContents.getURL())) {
+      created.webContents.send("moonagentic.visible", visible);
     }
   };
-  // Covers `--hidden` / login-item starts where the window starts hidden without a `hide` event.
+  // Covers hidden starts where the window starts hidden without a `hide` event.
   contents.on("did-finish-load", () =>
-    sendVisible(!!window && window.isVisible() && !window.isMinimized()),
+    sendVisible(!created.isDestroyed() && created.isVisible() && !created.isMinimized()),
   );
-  window.on("hide", () => sendVisible(false));
-  window.on("minimize", () => sendVisible(false));
-  window.on("show", () => sendVisible(true));
-  window.on("restore", () => sendVisible(true));
+  created.on("hide", () => sendVisible(false));
+  created.on("minimize", () => sendVisible(false));
+  created.on("show", () => {
+    cancelHibernate();
+    sendVisible(true);
+  });
+  created.on("restore", () => sendVisible(true));
+  created.on("closed", () => {
+    cancelHibernate();
+    if (window === created) {
+      window = undefined;
+      appLoaded = false;
+    }
+  });
   // Windows ends the session (restart, shutdown, sign-out): an end the box was told of.
-  window.on("session-end", () => blackBox.stop("Windows s'arrête, redémarre ou ferme la session"));
-  window.on("close", (event) => {
+  created.on("session-end", () => blackBox.stop("Windows s'arrête, redémarre ou ferme la session"));
+  created.on("close", (event) => {
     if (quitting) return;
     // Closing only hides it: the agents keep working, the tray icon brings it back.
     event.preventDefault();
-    window?.hide();
+    rememberWindow();
+    created.hide();
+    scheduleHibernate();
     backgroundHint();
   });
+  pendingPath = initialPath ?? lastPath;
   showStatus(server.state);
 }
 
@@ -355,12 +462,12 @@ const notices = new Map<string, Notification>();
 /** Only the interface asks: its window's main frame, not a status page nor another site. */
 const fromInterface = (event: IpcMainEvent) =>
   !!window &&
+  !window.isDestroyed() &&
   event.senderFrame === window.webContents.mainFrame &&
   isServerPage(event.senderFrame.url);
 
-ipcMain.on("moonagentic.notice.show", (event, value: unknown) => {
-  const notice = readNotice(value);
-  if (!notice || !fromInterface(event) || !Notification.isSupported()) return;
+function showDesktopNotice(notice: DesktopNotice): void {
+  if (!Notification.isSupported()) return;
   notices.get(notice.tag)?.close();
   const shown = new Notification({
     title: notice.title,
@@ -373,26 +480,51 @@ ipcMain.on("moonagentic.notice.show", (event, value: unknown) => {
   };
   shown.on("click", () => {
     forget();
-    showWindow();
-    if (notice.threadId) window?.webContents.send("moonagentic.open", notice.threadId);
+    showWindow(notice.threadId || undefined);
   });
   shown.on("close", forget);
   shown.show();
+}
+
+function closeDesktopNotice(tag: string): void {
+  notices.get(tag)?.close();
+  notices.delete(tag);
+}
+
+ipcMain.on("moonagentic.notice.show", (event, value: unknown) => {
+  const notice = readNotice(value);
+  if (!notice || !fromInterface(event)) return;
+  showDesktopNotice(notice);
 });
 
 ipcMain.on("moonagentic.notice.close", (event, tag: unknown) => {
   if (typeof tag !== "string" || !fromInterface(event)) return;
-  notices.get(tag)?.close();
-  notices.delete(tag);
+  closeDesktopNotice(tag);
+});
+
+ipcMain.on("moonagentic.notice.prefs", (event, value: unknown) => {
+  if (!fromInterface(event)) return;
+  const prefs = readNotificationPrefs(value);
+  if (!prefs) return;
+  const prevMuted = settings.mutedProjects ?? [];
+  const sameMuted =
+    prevMuted.length === prefs.mutedProjects.length &&
+    prevMuted.every((id, i) => id === prefs.mutedProjects[i]);
+  if (settings.notificationsEnabled === prefs.enabled && sameMuted) return;
+  settings.notificationsEnabled = prefs.enabled;
+  settings.mutedProjects = prefs.mutedProjects;
+  writeSettings(settingsFile, settings);
 });
 
 function showStatus(state: ServerState): void {
   // A server that cannot start any more says why in the window, even after the app showed.
   if (state.kind === "failed") appLoaded = false;
-  if (!window || appLoaded) return;
+  if (!window || window.isDestroyed() || appLoaded) return;
   if (state.kind === "ready") {
     appLoaded = true;
-    void window.loadURL(appUrl() ?? state.url);
+    const target = pendingPath ?? lastPath;
+    pendingPath = undefined;
+    void window.loadURL(appUrl(target) ?? state.url);
     return;
   }
   void window.loadURL(
@@ -400,11 +532,26 @@ function showStatus(state: ServerState): void {
   );
 }
 
-function showWindow(): void {
-  if (!window) return;
+function showWindow(threadId?: string): void {
+  cancelHibernate();
+  const threadPath = threadId ? `/t/${encodeURIComponent(threadId)}` : undefined;
+  if (!window || window.isDestroyed()) {
+    createWindow(true, threadPath ?? lastPath);
+    return;
+  }
   if (window.isMinimized()) window.restore();
   window.show();
   window.focus();
+  if (threadId) {
+    if (appLoaded && isServerPage(window.webContents.getURL())) {
+      window.webContents.send("moonagentic.open", threadId);
+    } else if (appLoaded && threadPath) {
+      const target = appUrl(threadPath);
+      if (target) void window.loadURL(target);
+    } else {
+      pendingPath = threadPath;
+    }
+  }
 }
 
 function backgroundHint(): void {
@@ -515,10 +662,14 @@ function updateTray(): void {
   );
 }
 
-app.on("render-process-gone", (_event, _webContents, details) => {
+app.on("render-process-gone", (_event, webContents, details) => {
   crashLog.write(
     `[renderer] processus arrêté : reason=${details.reason} exitCode=${details.exitCode}`,
   );
+  if (!window || window.isDestroyed() || window.webContents !== webContents) return;
+  appLoaded = false;
+  if (window.isVisible()) showStatus(server.state);
+  else hibernateWindow();
 });
 app.on("child-process-gone", (_event, details) => {
   if (details.reason === "clean-exit") return;
@@ -527,9 +678,10 @@ app.on("child-process-gone", (_event, details) => {
   );
 });
 app.on("activate", () => showWindow());
-// The window only hides, so this comes only from quitting: nothing to do but quit.
+// Closing hides (and later hibernates) the window without quitting the tray app.
 app.on("window-all-closed", () => undefined);
 app.on("before-quit", (event) => {
+  cancelHibernate();
   blackBox.stop("MoonAgentic quitté");
   const stopping = quitting;
   quitting = true;

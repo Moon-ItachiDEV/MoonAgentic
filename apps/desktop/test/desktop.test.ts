@@ -329,12 +329,28 @@ describe("login shell PATH", () => {
 describe("settings", () => {
   it("keeps sleep prevention on unless turned off", () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), "moonagentic-desktop-"));
-    const file = path.join(dir, "settings.json");
-    expect(readSettings(file)).toEqual(DEFAULTS);
-    writeSettings(file, { preventSleep: false, backgroundHintShown: true });
-    expect(readSettings(file)).toEqual({ preventSleep: false, backgroundHintShown: true });
-    writeFileSync(file, "{oops");
-    expect(readSettings(file)).toEqual(DEFAULTS);
+    try {
+      const file = path.join(dir, "settings.json");
+      expect(readSettings(file)).toEqual(DEFAULTS);
+      writeSettings(file, { preventSleep: false, backgroundHintShown: true });
+      expect(readSettings(file)).toEqual({ preventSleep: false, backgroundHintShown: true });
+      writeSettings(file, {
+        preventSleep: true,
+        backgroundHintShown: true,
+        notificationsEnabled: true,
+        mutedProjects: ["p1"],
+      });
+      expect(readSettings(file)).toEqual({
+        preventSleep: true,
+        backgroundHintShown: true,
+        notificationsEnabled: true,
+        mutedProjects: ["p1"],
+      });
+      writeFileSync(file, "{oops");
+      expect(readSettings(file)).toEqual(DEFAULTS);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

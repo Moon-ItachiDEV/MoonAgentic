@@ -21,3 +21,23 @@ export function readNotice(value: unknown): DesktopNotice | undefined {
   if (!title || body === undefined || !tag || threadId === undefined) return undefined;
   return { title, body, tag, threadId };
 }
+
+export interface DesktopNotificationPrefs {
+  enabled: boolean;
+  mutedProjects: string[];
+}
+
+/** Validates per-device notification toggles synced from the interface. */
+export function readNotificationPrefs(value: unknown): DesktopNotificationPrefs | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const v = value as Record<string, unknown>;
+  if (typeof v.enabled !== "boolean" || !Array.isArray(v.mutedProjects)) return undefined;
+  const mutedProjects = [
+    ...new Set(
+      v.mutedProjects
+        .filter((id): id is string => typeof id === "string" && id.length > 0 && id.length <= 200)
+        .slice(0, 500),
+    ),
+  ];
+  return { enabled: v.enabled, mutedProjects };
+}

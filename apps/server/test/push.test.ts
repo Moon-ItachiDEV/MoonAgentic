@@ -699,5 +699,26 @@ describe("web push", () => {
       await settle();
       expect(svc.sent).toEqual([]);
     });
+
+    it("relays computer-targeted notices and settled tags to the desktop shell", () => {
+      const s = store();
+      const shown: { tag: string; mutedAs: string }[] = [];
+      const closed: string[] = [];
+      const push = new Push(s, {
+        send: service().send,
+        now: () => DAY,
+        tickMs: 0,
+        onComputerNotice: (notice, mutedAs) => shown.push({ tag: notice.tag, mutedAs }),
+        onNoticeSettled: (tag) => closed.push(tag),
+      });
+      push.setSettings(
+        settings({ channels: { ...DEFAULT_NOTIFICATION_SETTINGS.channels, waiting: "computer" } }),
+      );
+      push.know([thread({ id: "t1", projectId: "p1", status: "running" })]);
+      push.threadChanged(thread({ id: "t1", projectId: "p1", status: "waiting" }));
+      expect(shown).toEqual([{ tag: "t1:waiting", mutedAs: "p1" }]);
+      push.threadChanged(thread({ id: "t1", projectId: "p1", status: "running" }));
+      expect(closed).toContain("t1:waiting");
+    });
   });
 });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { readNotice } from "../src/notices.ts";
+import { readNotice, readNotificationPrefs } from "../src/notices.ts";
 
 describe("readNotice", () => {
   it("takes a notice the interface sends", () => {
@@ -16,5 +16,17 @@ describe("readNotice", () => {
     expect(
       readNotice({ title: "a".repeat(500), body: "", tag: "a", threadId: "" })?.title,
     ).toHaveLength(200);
+  });
+});
+
+describe("readNotificationPrefs", () => {
+  it("validates and deduplicates desktop notification prefs", () => {
+    expect(readNotificationPrefs({ enabled: true, mutedProjects: ["p1", "p1", "", 42] })).toEqual({
+      enabled: true,
+      mutedProjects: ["p1"],
+    });
+    expect(readNotificationPrefs(null)).toBeUndefined();
+    expect(readNotificationPrefs({ enabled: "yes", mutedProjects: [] })).toBeUndefined();
+    expect(readNotificationPrefs({ enabled: false, mutedProjects: "p1" })).toBeUndefined();
   });
 });

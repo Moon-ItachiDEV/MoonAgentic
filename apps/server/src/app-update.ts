@@ -32,7 +32,13 @@ export type ToShell =
   | { moon: "hello" }
   | { moon: "check" }
   | { moon: "install" }
-  | { moon: "settings"; openAtLogin?: boolean; preventSleep?: boolean };
+  | { moon: "settings"; openAtLogin?: boolean; preventSleep?: boolean }
+  | {
+      moon: "notice.show";
+      notice: { title: string; body: string; tag: string; threadId: string };
+      mutedAs: string;
+    }
+  | { moon: "notice.close"; tag: string };
 
 /** The desktop app's channel: the IPC one, through the supervisor. */
 export interface ShellChannel {
