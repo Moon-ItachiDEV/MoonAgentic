@@ -1,5 +1,13 @@
 import { spawn } from "node:child_process";
-import { cpSync, existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  cpSync,
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -146,6 +154,41 @@ describe("ServerProcess", () => {
       kind: "restarting",
       reason: expect.stringMatching(/tourne déjà.*Nouvel essai : il repart dans 1 s\./),
     });
+  });
+
+  it("writes redacted daily logs, hides heartbeats from onMessage, and restarts a hung server", async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "moonagentic-srvlog-"));
+    const states: ServerState[] = [];
+    const messages: unknown[] = [];
+    const server = new ServerProcess({
+      command: process.execPath,
+      script: fake,
+      args: ["--port", "4999"],
+      logDir: dir,
+      heartbeatLimitMs: 120,
+      env: () => ({ ...process.env, FAKE_MODE: "hang" }),
+      onState: (state) => states.push(state),
+      onMessage: (message) => messages.push(message),
+    });
+    try {
+      server.start();
+      await until(states, (s) => s.some((x) => x.kind === "restarting"));
+      await server.stop();
+      expect(messages).toEqual([{ moon: "hello" }]);
+      expect(
+        states.some((s) => s.kind === "restarting" && s.reason.includes("ne répondait plus")),
+      ).toBe(true);
+      const logFiles = readdirSync(dir).filter((f) =>
+        /^moonagentic-\d{4}-\d{2}-\d{2}\.log$/.test(f),
+      );
+      expect(logFiles).toHaveLength(1);
+      const text = readFileSync(path.join(dir, logFiles[0]!), "utf8");
+      expect(text).toContain("MoonAgentic démarre");
+      expect(text).toContain("Le serveur ne répond plus");
+      expect(text).not.toContain("secret_token_12345");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

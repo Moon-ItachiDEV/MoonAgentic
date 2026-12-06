@@ -74,9 +74,11 @@ if (!app.requestSingleInstanceLock()) {
 
 // Packaged builds pre-strip the server's TypeScript into plain JS (scripts/stage.ts) so
 // Electron does not re-strip every module at each start; dev checkouts keep running `.ts`.
-const serverScript = existsSync(path.join(serverDir, "src", "bin.js"))
-  ? path.join(serverDir, "src", "bin.js")
-  : path.join(serverDir, "src", "bin.ts");
+// Run `server` directly instead of the CLI supervisor wrapper (`bin`), since `ServerProcess`
+// already supervises restarts, heartbeats, and daily logs — saving a whole Electron process.
+const serverScript = existsSync(path.join(serverDir, "src", "server.js"))
+  ? path.join(serverDir, "src", "server.js")
+  : path.join(serverDir, "src", "server.ts");
 
 const server = new ServerProcess({
   // Electron runs the server as Node would, and so does every process the server starts with
@@ -84,6 +86,7 @@ const server = new ServerProcess({
   command: process.execPath,
   script: serverScript,
   args: ["--port", String(PORT), "--data-dir", dataDir],
+  logDir,
   // Read at each start: on macOS, after the terminal's PATH is adopted. The server leaves
   // updates to the app (it looks at no git clone).
   env: () => ({ ...process.env, ELECTRON_RUN_AS_NODE: "1", MOONAGENTIC_DESKTOP: "1" }),
