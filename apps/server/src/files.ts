@@ -193,10 +193,8 @@ export function resolveInside(dir: string, rel: string): string | undefined {
   }
   if (rel.split(/[\\/]/).some((part) => part === "..")) return undefined;
   try {
-    // The system's own answer, as `fs/promises` gives it: on Windows the JS one keeps a short
-    // name (`RUNNER~1`) the other spells out, and the same file would not be the same path.
-    const root = realpathSync.native(dir);
-    const real = realpathSync.native(path.resolve(dir, rel));
+    const root = realpathSync(dir);
+    const real = realpathSync(path.resolve(dir, rel));
     const inside = path.relative(root, real);
     if (!inside || inside.startsWith("..") || path.isAbsolute(inside)) return undefined;
     return statSync(real).isFile() ? real : undefined;
