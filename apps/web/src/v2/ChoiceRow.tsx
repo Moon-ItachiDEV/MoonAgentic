@@ -3,6 +3,7 @@ import { Dropdown } from "./Dropdown.tsx";
 import { I } from "./I.tsx";
 import { Sheet } from "./Sheet.tsx";
 import { useScreen } from "./use-screen.ts";
+import "./preferences.css";
 
 export type Choice = { value: string; label: string; group?: string };
 

@@ -467,13 +467,20 @@ describe("/log: thread journal and POST /api/log", () => {
       ),
       true,
     );
+    eq(
+      monitor.recordClientError(
+        { source: "ui-freeze", message: "secret-project-slug sans deux-points", route: "/t/abc" },
+        "Desktop",
+      ),
+      true,
+    );
     writeFileSync(
       j(logDir, "desktop-2026-04-15.log"),
       "23:55:00 [renderer] fenêtre figée (unresponsive) · app 310 Mo\n",
     );
     writeFileSync(
       j(logDir, "moonagentic-2026-04-15.log"),
-      "23:50:00 ligne normale ignorée\n23:55:10 [perf] ALERTE RAM 12,1/12,8 Go\n23:56:00 [client-error] (Desktop, ui-freeze) Gel interface : 2100 ms\n",
+      "23:50:00 ligne normale ignorée\n23:55:10 [perf] ALERTE RAM 12,1/12,8 Go\n23:55:20 [perf] RAM Guard : 2 agents en veille mis en pause\n23:56:00 [client-error] (Desktop, ui-freeze) Gel interface : 2100 ms\n",
     );
     const unlocked = (await monitor.buildReport()).text;
     for (const s of [
@@ -484,6 +491,7 @@ describe("/log: thread journal and POST /api/log", () => {
       "fenêtre figée (unresponsive)",
       "[Serveur (incidents d'hier) : moonagentic-2026-04-15.log]",
       "[perf] ALERTE RAM 12,1/12,8 Go",
+      "[perf] RAM Guard : 2 agents en veille mis en pause",
     ]) {
       expect(unlocked).toContain(s);
     }
@@ -491,8 +499,94 @@ describe("/log: thread journal and POST /api/log", () => {
 
     locked = true;
     const withLock = (await monitor.buildReport()).text;
-    expect(withLock).toContain("[ui-freeze] (Desktop) Gel interface : détails masqués (/lock)");
+    expect(withLock).toContain("[ui-freeze] détails masqués (/lock)");
+    expect(withLock).toContain("[runtime-warning] détails masqués (/lock)");
+    expect(withLock).not.toContain("secret-project-slug");
+    expect(withLock).not.toContain("MaxListenersExceededWarning");
     expect(withLock).not.toContain("desktop-2026-04-15.log");
     expect(withLock).not.toContain("moonagentic-2026-04-15.log");
+
+    // macOS vm_stat parser counts free + inactive + speculative pages (Apple Silicon 16 KiB pages).
+    const vmStat = [
+      "Mach Virtual Memory Statistics: (page size of 16384 bytes)",
+      "Pages free:                               10000.",
+      "Pages inactive:                          350000.",
+      "Pages speculative:                         2000.",
+    ].join("\n");
+    eq(D.parseDarwinVmStat(vmStat), (10000 + 350000 + 2000) * 16384);
+    eq(D.parseDarwinVmStat("invalid"), undefined);
+  });
+
+  it("RAM Guard evicts idle AgentPool sessions under pressure and toggles critical UI notice with hysteresis", async () => {
+    const { AgentPool } = await import("../src/sessions.ts");
+    const steps = new Set<Promise<unknown>>();
+    const busyThreads = new Set<string>(["t-active"]);
+    const closedIds: string[] = [];
+    const pool = new AgentPool({
+      busy: (id) => busyThreads.has(id),
+      running: (id) => busyThreads.has(id),
+      closed: () => false,
+      steps,
+    });
+    const fakeSession = (id: string) =>
+      ({
+        closed: false,
+        close: async () => {
+          closedIds.push(id);
+        },
+      }) as never;
+    await pool.open("t-old", async () => fakeSession("t-old"));
+    pool.leftIdle("t-old");
+    await pool.open("t-new", async () => fakeSession("t-new"));
+    pool.leftIdle("t-new");
+    await pool.open("t-active", async () => fakeSession("t-active"));
+
+    let total = 16 * G;
+    let free = 8 * G;
+    const notices: (string | null)[] = [];
+    const logs: string[] = [];
+    const { monitor } = makeMonitor({
+      memInfo: () => ({ total, free }),
+      evictIdleAgents: (exclude) => pool.pauseIdle(exclude),
+      onMemoryNotice: (n) => notices.push(n),
+      log: (l) => logs.push(l),
+    });
+
+    // Healthy RAM: nothing evicted, no notice.
+    eq(monitor.guardMemory(), { evicted: 0, critical: false });
+    eq([closedIds, notices], [[], []]);
+
+    // Tight RAM (1.8 GiB free / 16 GiB = 88.75% used): evicts idle sessions oldest-first, keeps busy & excluded.
+    free = 1.8 * G;
+    eq(monitor.guardMemory("t-new"), { evicted: 1, critical: false });
+    await Promise.all(steps);
+    eq(closedIds, ["t-old"]);
+    expect(pool.has("t-new")).toBe(true);
+    expect(pool.has("t-active")).toBe(true);
+    expect(logs.at(-1)).toContain("RAM Guard : 1 agent en veille mis en pause");
+
+    // Critical RAM (1.0 GiB free / 16 GiB = 93.75% used): evicts remaining idle and emits UI notice once.
+    free = 1 * G;
+    eq(monitor.guardMemory(), { evicted: 1, critical: true });
+    eq(monitor.guardMemory(), { evicted: 0, critical: true });
+    await Promise.all(steps);
+    eq(closedIds, ["t-old", "t-new"]);
+    expect(pool.has("t-active")).toBe(true);
+    expect(notices).toHaveLength(1);
+    expect(notices[0]).toContain("Mémoire vive presque saturée");
+
+    // Hysteresis: slightly above 1.25 GiB (1.5 GiB = 90.6% used) stays critical; recovery (4 GiB = 75% used) clears.
+    free = 1.5 * G;
+    eq(monitor.guardMemory().critical, true);
+    expect(notices).toHaveLength(1);
+    free = 4 * G;
+    eq(monitor.guardMemory().critical, false);
+    eq(notices.at(-1), null);
+
+    // Small 2 GiB container with 1 GiB free (50% free): must NOT false-trigger RAM Guard.
+    total = 2 * G;
+    free = 1 * G;
+    eq(monitor.guardMemory(), { evicted: 0, critical: false });
+    await pool.closeAll();
   });
 });

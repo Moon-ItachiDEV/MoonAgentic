@@ -53,9 +53,10 @@ import { Clamp } from "./Clamp.tsx";
 import { ErrorBoundary } from "./ErrorBoundary.tsx";
 import { Markdown } from "./Markdown.tsx";
 import { MessageImages } from "./MessageImages.tsx";
-import { PrCard } from "./PrCard.tsx";
-import { ReviewCard } from "./ReviewCard.tsx";
 import { isReviewerThread, reviewerFeed } from "../reviewer-feed.ts";
+
+const PrCard = lazy(() => import("./PrCard.tsx").then((m) => ({ default: m.PrCard })));
+const ReviewCard = lazy(() => import("./ReviewCard.tsx").then((m) => ({ default: m.ReviewCard })));
 import {
   activityFeed,
   activityGlyph,
@@ -488,13 +489,15 @@ function Conversation({
       <div className={`feed${working ? " working" : ""}`} ref={feed}>
         {intro}
         {thread.prReview && (
-          <ReviewCard
-            thread={thread}
-            review={thread.prReview}
-            threads={threads}
-            agents={agents}
-            onOpenThread={onOpenThread}
-          />
+          <Suspense fallback={null}>
+            <ReviewCard
+              thread={thread}
+              review={thread.prReview}
+              threads={threads}
+              agents={agents}
+              onOpenThread={onOpenThread}
+            />
+          </Suspense>
         )}
         {parent && (
           <button className="hook up" onClick={() => onOpenThread(parent.id)}>
@@ -572,7 +575,11 @@ function Conversation({
           return renderItem(block.index, block.clamp, showBy);
         })}
         {/* Its branch's pull request, as it is now. */}
-        {thread.workspace?.base && <PrCard key={thread.id} thread={thread} />}
+        {thread.workspace?.base && (
+          <Suspense fallback={null}>
+            <PrCard key={thread.id} thread={thread} />
+          </Suspense>
+        )}
         {/* The live line of the stretch at work says what the agent does: no second line. */}
         {thread.status === "running" && thread.inLine && (
           <div className="live" role="status">

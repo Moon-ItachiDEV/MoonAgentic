@@ -217,11 +217,21 @@ export const probeClaude: ClaudeProbe = async (signal) => {
   const stop = () => controller.abort();
   signal.addEventListener("abort", stop, { once: true });
   // The prompt never comes: Claude Code waits, answering only control requests.
-  const prompt = (async function* (): AsyncGenerator<never> {
-    await new Promise((resolve) =>
-      controller.signal.addEventListener("abort", resolve, { once: true }),
-    );
-  })();
+  const prompt: AsyncIterable<never> = {
+    [Symbol.asyncIterator]: () => ({
+      next: () =>
+        controller.signal.aborted
+          ? Promise.resolve({ value: undefined as never, done: true })
+          : new Promise<IteratorResult<never>>((resolve) =>
+              controller.signal.addEventListener(
+                "abort",
+                () => resolve({ value: undefined as never, done: true }),
+                { once: true },
+              ),
+            ),
+      return: async () => ({ value: undefined as never, done: true }),
+    }),
+  };
   const session = query({
     prompt,
     options: {

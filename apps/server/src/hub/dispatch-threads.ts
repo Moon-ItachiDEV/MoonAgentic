@@ -1,0 +1,389 @@
+// ClientMessage handlers for threads, turns, reviews, coordinators, permissions, questions, and search.
+import {
+  ROLE_OF_KIND,
+  type AgentChoice,
+  type ClientMessage,
+  type RoleSlot,
+  type WorkKind,
+} from "@moonagentic/protocol";
+import { findProjectCommands, findSkills } from "../files.ts";
+import { plainLabel } from "../labels.ts";
+import { light } from "../timeline.ts";
+import type { DispatchHost } from "./dispatch.ts";
+import { memberOf, sentItemId, watch, type Client } from "./helpers.ts";
+
+export type ThreadClientMessage = Extract<
+  ClientMessage,
+  {
+    type:
+      | "thread.create"
+      | "thread.leave"
+      | "thread.setUnread"
+      | "thread.open"
+      | "thread.page"
+      | "thread.send"
+      | "thread.queue"
+      | "thread.queueEdit"
+      | "thread.queueSend"
+      | "thread.watchPr"
+      | "coordinator.open"
+      | "thread.cancel"
+      | "thread.resume"
+      | "thread.quotaWait"
+      | "thread.quotaCancel"
+      | "item.get"
+      | "thread.restore"
+      | "thread.switchAgent"
+      | "thread.setPermissionMode"
+      | "thread.setModel"
+      | "thread.setSetting"
+      | "thread.setArchived"
+      | "thread.delete"
+      | "coordinator.setRoute"
+      | "coordinator.setRole"
+      | "coordinator.restart"
+      | "coordinator.archive"
+      | "coordinator.setParallel"
+      | "review.start"
+      | "review.stop"
+      | "review.retry"
+      | "review.restart"
+      | "thread.setPinned"
+      | "thread.move"
+      | "thread.rename"
+      | "composer.catalog"
+      | "search"
+      | "permission.respond"
+      | "question.respond";
+  }
+>;
+
+export async function handleThreadMessage(
+  host: DispatchHost,
+  client: Client,
+  message: ThreadClientMessage,
+): Promise<void> {
+  switch (message.type) {
+    case "thread.create": {
+      const { pullRequest: ref, ...rest } = message;
+      const pullRequest = ref
+        ? await host.pullRequestToTakeOver(message.projectId, ref)
+        : undefined;
+      // Re-check after awaiting GitHub: the server may have closed or the project been
+      // locked or removed while the PR lookup was in flight.
+      if (host.isClosed()) throw new Error("MoonAgentic s'arrête.");
+      if (host.locks.isLocked(message.projectId)) {
+        throw new Error("Ce projet est verrouillé : saisis le code pour l'ouvrir.");
+      }
+      if (host.removingProjects.has(message.projectId)) {
+        throw new Error("Projet introuvable.");
+      }
+      const id = host.createThread({ ...rest, ...(pullRequest ? { pullRequest } : {}) });
+      watch(client, id);
+      client.send({ type: "created", requestId: message.requestId, id });
+      client.send(host.opening(id));
+      return;
+    }
+    case "thread.leave":
+      client.openThreadIds?.delete(message.threadId);
+      return;
+    case "thread.setUnread":
+      host.requireThread(message.threadId);
+      host.updateThread(message.threadId, { unread: message.unread });
+      return;
+    case "thread.open":
+      watch(client, message.threadId);
+      // Send the timeline immediately before persisting the unread flag so switching threads
+      // renders as fast as possible.
+      client.send(
+        host.changesSince(message.threadId, message.since) ?? host.opening(message.threadId),
+      );
+      // Opened: read. A refused note of it does not keep the thread from opening.
+      if (host.store.getThread(message.threadId)?.unread) {
+        host.wrote(() => host.updateThread(message.threadId, { unread: false }));
+      }
+      return;
+    case "thread.page": {
+      const thread = host.requireThread(message.threadId);
+      if (host.deletingThreads.has(thread.id) || host.removingProjects.has(thread.projectId)) {
+        throw new Error("Ce fil est en cours de suppression.");
+      }
+      // Bigger pages only for a use that is not shown: an export reads all of a long
+      // thread by them, where one answer of all of it held the server for 0.7 s.
+      const page = host.store.pageItems(
+        message.threadId,
+        message.before,
+        message.reach,
+        message.apart ? message.size : undefined,
+      );
+      client.send({
+        type: "page",
+        requestId: message.requestId,
+        threadId: message.threadId,
+        before: message.before,
+        items: page.items.map(light),
+        first: page.first,
+        earlier: page.earlier,
+        ...(message.apart ? { apart: true as const } : {}),
+      });
+      return;
+    }
+    case "thread.send":
+      host.sendByUser(
+        message.threadId,
+        message.text,
+        message.attachments,
+        message.sendId && sentItemId(client, message.sendId),
+      );
+      return;
+    case "thread.queue":
+      host.queueMessage(message.threadId, message.text);
+      client.send({ type: "done", requestId: message.requestId });
+      return;
+    case "thread.queueEdit":
+      host.editQueued(message.threadId, message.id, message.text);
+      client.send({ type: "done", requestId: message.requestId });
+      return;
+    case "thread.queueSend":
+      host.sendQueuedNow(message.threadId, message.id);
+      client.send({ type: "done", requestId: message.requestId });
+      return;
+    case "thread.watchPr":
+      host.watchPr(message.threadId, message.on);
+      client.send({ type: "done", requestId: message.requestId });
+      return;
+    case "coordinator.open": {
+      const id = host.openCoordinator(message.projectId, message.agentId, message.model);
+      watch(client, id);
+      client.send({ type: "created", requestId: message.requestId, id });
+      client.send(host.opening(id));
+      return;
+    }
+    case "thread.cancel":
+      host.activity.stoppedByUser(message.threadId);
+      await host.cancel(message.threadId);
+      return;
+    case "thread.resume":
+      host.resume(message.threadId, message.sendId && sentItemId(client, message.sendId));
+      return;
+    case "thread.quotaWait":
+      await host.waitInsteadOfFallback(message.threadId);
+      return;
+    case "thread.quotaCancel":
+      // For a thread that waits for its quota. One on a fallback model is followed until its
+      // own model is back: forgotten here, it would stay on the fallback for good.
+      if (host.requireThread(message.threadId).quota?.state === "relief") {
+        throw new Error("Ce fil est sur un modèle de secours : « Attendre » le remet sur le sien.");
+      }
+      host.setThreadQuota(message.threadId, null);
+      return;
+    case "item.get": {
+      host.requireThread(message.threadId);
+      const item = host.itemOf(message.threadId, message.itemId);
+      if (!item) throw new Error("Cet élément n'est plus dans le fil.");
+      client.send({
+        type: "fullItem",
+        requestId: message.requestId,
+        threadId: message.threadId,
+        item,
+      });
+      return;
+    }
+    case "thread.restore":
+      await host.restore(message.threadId, message.itemId);
+      client.send({ type: "done", requestId: message.requestId });
+      return;
+    case "thread.switchAgent":
+      await host.switchAgent(message.threadId, message.agentId);
+      host.coordinators.keepChoice(message.threadId);
+      // The user's own choice: no fallback to come back from.
+      host.dropRelief(message.threadId);
+      return;
+    case "thread.setPermissionMode":
+      host.setPermissionMode(message.threadId, message.permissionMode);
+      return;
+    case "thread.setModel":
+      await host.setModel(message.threadId, message.model);
+      host.coordinators.keepChoice(message.threadId);
+      host.dropRelief(message.threadId);
+      return;
+    case "thread.setSetting":
+      await host.setSetting(message.threadId, message.settingId, message.value);
+      return;
+    case "thread.setArchived":
+      host.activity.archivedBy(message.threadId, "toi");
+      try {
+        await host.setArchived(message.threadId, message.archived);
+      } finally {
+        host.activity.clearArchiver(message.threadId);
+      }
+      // Resolved after its pull request was merged: its branch has no more use.
+      if (message.archived) await host.prService.deleteMergedBranch(message.threadId);
+      return;
+    case "thread.delete":
+      await host.deleteThread(message.threadId);
+      client.send({ type: "done", requestId: message.requestId });
+      return;
+    case "coordinator.setRoute": {
+      const settings = host.coordinators.coordinatorSettings();
+      const projectId = message.projectId;
+      if (projectId && !host.store.getProject(projectId)) {
+        throw new Error("Ce projet n'existe plus.");
+      }
+      const routes = { ...(projectId ? settings.projectRoutes?.[projectId] : settings.routes) };
+      delete routes[message.kind];
+      if (message.agentId) {
+        // Refused now rather than at the first thread a coordinator opens with it.
+        host.agents.launch(message.agentId);
+        routes[message.kind] = memberOf({ ...message, agentId: message.agentId });
+      }
+      if (!projectId) {
+        host.coordinators.setCoordinatorSettings({ ...settings, routes });
+        return;
+      }
+      // Projects removed since are dropped on the way.
+      const projectRoutes = Object.fromEntries(
+        Object.entries(settings.projectRoutes ?? {}).filter(
+          ([p]) => p !== projectId && host.store.getProject(p),
+        ),
+      );
+      if (Object.keys(routes).length) projectRoutes[projectId] = routes;
+      const { projectRoutes: _was, ...rest } = settings;
+      host.coordinators.setCoordinatorSettings(
+        Object.keys(projectRoutes).length ? { ...rest, projectRoutes } : rest,
+      );
+      return;
+    }
+    case "coordinator.setRole": {
+      const settings = host.coordinators.coordinatorSettings();
+      const { [message.role]: was, ...others } = settings.roles ?? {};
+      const kept: Partial<Record<RoleSlot, AgentChoice | null>> = { ...was };
+      delete kept[message.slot];
+      if (message.agentId) {
+        // Refused now rather than at the first thread that would start with it.
+        host.agents.launch(message.agentId);
+        kept[message.slot] = memberOf({ ...message, agentId: message.agentId });
+      } else if (message.none) {
+        kept[message.slot] = null;
+      }
+      const roles = Object.keys(kept).length ? { ...others, [message.role]: kept } : others;
+      // A role's first model replaces the routes per kind set before the roles.
+      const routes = { ...settings.routes };
+      if (message.slot === "main") {
+        for (const [kind, role] of Object.entries(ROLE_OF_KIND)) {
+          if (role === message.role) delete routes[kind as WorkKind];
+        }
+      }
+      const { roles: _was, ...rest } = settings;
+      host.coordinators.setCoordinatorSettings({
+        ...rest,
+        routes,
+        ...(Object.keys(roles).length ? { roles } : {}),
+      });
+      return;
+    }
+    case "coordinator.restart":
+      await host.restartCoordinator(message.projectId);
+      client.send({ type: "done", requestId: message.requestId });
+      return;
+    case "coordinator.archive":
+      await host.archiveCoordinator(message.projectId);
+      client.send({ type: "done", requestId: message.requestId });
+      return;
+    case "coordinator.setParallel":
+      host.coordinators.setCoordinatorSettings({
+        ...host.coordinators.coordinatorSettings(),
+        parallel: message.parallel,
+      });
+      // More places: the threads already in line take them now.
+      for (const t of host.store.listThreads()) {
+        if (t.kind === "coordinator") host.coordinators.drainLine(t.id);
+      }
+      return;
+    case "review.start": {
+      const id = host.startPrReview(message);
+      host.coordinators.setCoordinatorSettings({
+        ...host.coordinators.coordinatorSettings(),
+        review: (message.slots ?? message.reviewers).map((r) =>
+          r ? { agentId: r.agentId, ...(r.model ? { model: r.model } : {}) } : null,
+        ),
+        reviewJudge: message.judge
+          ? {
+              agentId: message.judge.agentId,
+              ...(message.judge.model ? { model: message.judge.model } : {}),
+            }
+          : null,
+      });
+      watch(client, id);
+      client.send({ type: "created", requestId: message.requestId, id });
+      client.send(host.opening(id));
+      return;
+    }
+    case "review.stop":
+      await host.reviews.stop(message.threadId);
+      return;
+    case "review.retry":
+      host.reviews.retry(message.threadId, message.index);
+      client.send({ type: "done", requestId: message.requestId });
+      return;
+    case "review.restart":
+      host.restartPrReview(message.threadId);
+      client.send({ type: "done", requestId: message.requestId });
+      return;
+    case "thread.setPinned":
+      host.requireThread(message.threadId);
+      host.updateThread(message.threadId, { pinned: message.pinned });
+      return;
+    case "thread.move":
+      await host.moveThread(message.threadId, message.projectId);
+      return;
+    case "thread.rename": {
+      host.requireThread(message.threadId);
+      // One line: a name pasted with its line breaks would break the lists of threads.
+      const title = plainLabel(message.title.replace(/\s+/g, " ")).trim();
+      if (title) host.updateThread(message.threadId, { title });
+      return;
+    }
+    case "composer.catalog": {
+      const dir = host.folderOf(message.projectId, message.threadId);
+      client.send({
+        type: "catalog",
+        requestId: message.requestId,
+        skills: findSkills(dir, host.homeDir, host.skillsEnv).map(
+          ({ file: _file, ...skill }) => skill,
+        ),
+        commands: findProjectCommands(dir),
+      });
+      return;
+    }
+    case "search":
+      client.send({
+        type: "searched",
+        requestId: message.requestId,
+        hits:
+          (host.flushAll(),
+          message.threadId
+            ? host.lockedThread(message.threadId)
+              ? []
+              : host.store.searchItems(message.query, 50, [], message.threadId)
+            : host.store
+                .searchItems(message.query, 30, host.locks.lockedProjects())
+                // A bot's conversation is found on the bots' page, not here.
+                .filter((hit) => !host.store.getThread(hit.threadId)?.bot)),
+      });
+      // What the search left unindexed is filled in the background.
+      host.indexSearchSoon();
+      return;
+    case "permission.respond":
+      host.respondToPermission(
+        message.threadId,
+        message.itemId,
+        message.optionId,
+        message.followUp,
+      );
+      return;
+    case "question.respond":
+      host.respondToQuestion(message.threadId, message.itemId, message.answers);
+      return;
+  }
+}

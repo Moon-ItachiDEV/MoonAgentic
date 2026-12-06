@@ -78,6 +78,8 @@ export interface State {
   app: AppInfo | null;
   /** Why the server saves nothing right now (a full disk, a held database); null otherwise. */
   storageError: string | null;
+  /** Discreet notice shown while RAM Guard sees critically low memory; null otherwise. */
+  memoryNotice: string | null;
   items: Record<string, Item[]>;
   /** What part of each of those timelines is held. */
   held: Record<string, Held>;
@@ -135,6 +137,7 @@ export function reduce(state: State, message: ServerMessage): State {
         notifications: snapshot.notifications ?? DEFAULT_NOTIFICATION_SETTINGS,
         app: snapshot.app ?? null,
         storageError: snapshot.storageError ?? null,
+        memoryNotice: snapshot.memoryNotice ?? null,
         mcpSecretsError: snapshot.mcpSecretsError ?? null,
         bots: snapshot.bots ?? [],
         items: keep(state.items),
@@ -187,6 +190,8 @@ export function reduce(state: State, message: ServerMessage): State {
       return { ...state, app: message.app };
     case "storage":
       return { ...state, storageError: message.error };
+    case "memoryNotice":
+      return { ...state, memoryNotice: message.notice };
     case "roleMascots":
       return { ...state, roleMascots: message.mascots };
     case "artifactLibraries":
@@ -428,6 +433,7 @@ export const initialState: State = {
   notifications: DEFAULT_NOTIFICATION_SETTINGS,
   app: null,
   storageError: null,
+  memoryNotice: null,
   items: {},
   held: {},
   reviews: {},

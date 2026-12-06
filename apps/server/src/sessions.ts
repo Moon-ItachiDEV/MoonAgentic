@@ -224,6 +224,27 @@ export class AgentPool {
     }
   }
 
+  /**
+   * Stops every currently idle agent process (oldest-used first) to reclaim RAM immediately,
+   * preserving each thread's saved session so it resumes transparently on the next message.
+   */
+  pauseIdle(excludeThreadId?: string): number {
+    const candidates = new Set<string>();
+    const ordered = [...this.lastUsed]
+      .filter(([id]) => id !== excludeThreadId && this.canPause(id))
+      .sort((a, b) => a[1] - b[1]);
+    for (const [id] of ordered) candidates.add(id);
+    for (const id of this.resolved.keys()) {
+      if (id !== excludeThreadId && this.canPause(id)) candidates.add(id);
+    }
+    let paused = 0;
+    for (const id of candidates) {
+      this.pause(id);
+      paused += 1;
+    }
+    return paused;
+  }
+
   /** Disarms every idle timer, as the server stops. */
   clearTimers(): void {
     for (const timer of this.idleTimers.values()) clearTimeout(timer);

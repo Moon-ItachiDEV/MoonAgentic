@@ -28,6 +28,7 @@ import {
 import { connection } from "../connection.ts";
 import { clock } from "../duration.ts";
 import { modelNameOf } from "../model-label.ts";
+import "../v2/activite.css";
 import { navigate } from "../router.ts";
 import { useShellState } from "../use-store.ts";
 import { I } from "../v2/I.tsx";

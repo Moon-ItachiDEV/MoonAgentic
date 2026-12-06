@@ -57,7 +57,13 @@ export interface PerfSample {
 }
 
 export type SlowEventKind =
-  "git" | "agent-start" | "event-loop" | "agent-exit" | "ui-freeze" | "runtime-warning";
+  | "git"
+  | "agent-start"
+  | "event-loop"
+  | "agent-exit"
+  | "ui-freeze"
+  | "runtime-warning"
+  | "ram-guard";
 
 export interface SlowEvent {
   at: number;
@@ -90,6 +96,10 @@ export interface DiagnosticsOptions {
   getRunningTurns: () => number;
   getStartingAgents: () => number;
   hasLockedProjects: () => boolean;
+  /** Pauses idle agent sessions when RAM pressure rises; returns how many were paused. */
+  evictIdleAgents?: (excludeThreadId?: string) => number;
+  /** Called only on state transitions when system RAM enters or exits the critical zone. */
+  onMemoryNotice?: (notice: string | null) => void;
   appVersion?: string;
   /** Override for deterministic tests. */
   sampleProcesses?: () => Promise<ProcessInfo[]>;
@@ -114,6 +124,15 @@ const LAG_LOG_COOLDOWN_MS = 60_000;
 const ACTIVITY_DEBOUNCE_MS = 2_000;
 const HIGH_RAM_RATIO = 0.8;
 const LOW_FREE_RAM_BYTES = 1.5 * 1024 ** 3;
+/** RAM Guard evicts idle agent processes above this usage ratio or below this free-RAM floor. */
+export const RAM_GUARD_EVICT_RATIO = 0.85;
+export const RAM_GUARD_EVICT_FREE_BYTES = 2 * 1024 ** 3;
+/** RAM Guard raises a discreet UI banner above this critical ratio / below this free-RAM floor. */
+export const RAM_GUARD_CRITICAL_RATIO = 0.9;
+export const RAM_GUARD_CRITICAL_FREE_BYTES = 1.25 * 1024 ** 3;
+/** Hysteresis recovery threshold so the UI banner clears cleanly without flickering. */
+export const RAM_GUARD_RECOVER_RATIO = 0.82;
+export const RAM_GUARD_RECOVER_FREE_BYTES = 1.75 * 1024 ** 3;
 const MAX_HISTORY = 40;
 const MAX_SLOW_EVENTS = 40;
 const MAX_CLIENT_ERRORS = 30;
@@ -219,6 +238,34 @@ export function sumProcessTreeBytes(
     }
   }
   return { bytes, count };
+}
+
+/**
+ * Parses macOS `vm_stat` output into reclaimable/available bytes (`free + inactive + speculative`),
+ * avoiding false RAM pressure from libuv's `os.freemem()` (which excludes file cache on macOS).
+ */
+export function parseDarwinVmStat(output: string): number | undefined {
+  const pageMatch = /page size of (\d+) bytes/i.exec(output);
+  const pageSize = pageMatch ? Number(pageMatch[1]) : 4096;
+  if (!Number.isFinite(pageSize) || pageSize <= 0) return undefined;
+  const pagesOf = (label: string): number | undefined => {
+    const m = new RegExp(`^${label}:\\s+(\\d+)\\.?$`, "im").exec(output);
+    return m ? Number(m[1]) : undefined;
+  };
+  const free = pagesOf("Pages free");
+  const inactive = pagesOf("Pages inactive");
+  const speculative = pagesOf("Pages speculative") ?? 0;
+  if (free === undefined || inactive === undefined) return undefined;
+  return (free + inactive + speculative) * pageSize;
+}
+
+function sampleDarwinAvailableMem(): Promise<number | undefined> {
+  return new Promise((resolve) => {
+    execFile("vm_stat", [], { timeout: 2_000, maxBuffer: 64 * 1024 }, (err, stdout) => {
+      if (err || !stdout) return resolve(undefined);
+      resolve(parseDarwinVmStat(stdout));
+    });
+  });
 }
 
 /** Reads the OS process table once, non-blocking and with a short timeout; returns [] on error. */
@@ -416,11 +463,15 @@ export class DiagnosticsMonitor {
   private loggedMaxConcurrency = 0;
 
   private inFlightProcessScan: Promise<ProcessInfo[]> | undefined;
+  private darwinFreeMem: number | undefined;
+  private inFlightDarwinMem: Promise<number | undefined> | undefined;
+  private readonly customMemInfo: boolean;
   private histogram: LoopHistogram | undefined;
   private lagTimer: NodeJS.Timeout | undefined;
   private sampleTimer: NodeJS.Timeout | undefined;
   private readonly lagMs: number;
   private activityTimer: NodeJS.Timeout | undefined;
+  private memoryCritical = false;
   private closed = false;
 
   constructor(options: DiagnosticsOptions) {
@@ -430,7 +481,19 @@ export class DiagnosticsMonitor {
     this.log = options.log ?? ((line) => console.log(line));
     this.logError = options.error ?? ((line) => console.error(line));
     this.sampleProcesses = options.sampleProcesses ?? (() => sampleProcessTable());
-    this.memInfo = options.memInfo ?? (() => ({ total: os.totalmem(), free: os.freemem() }));
+    this.customMemInfo = options.memInfo !== undefined;
+    this.memInfo =
+      options.memInfo ??
+      (() => ({
+        total: os.totalmem(),
+        free:
+          process.platform === "darwin" && this.darwinFreeMem !== undefined
+            ? this.darwinFreeMem
+            : os.freemem(),
+      }));
+    if (!this.customMemInfo && process.platform === "darwin") {
+      void this.refreshDarwinMem();
+    }
     this.serverMem =
       options.serverMem ??
       (() => {
@@ -446,6 +509,20 @@ export class DiagnosticsMonitor {
       this.sampleTimer = setInterval(() => this.watch(() => this.tick()), sampleMs);
       this.sampleTimer.unref();
     }
+  }
+
+  private refreshDarwinMem(): Promise<number | undefined> {
+    if (this.customMemInfo || process.platform !== "darwin") return Promise.resolve(undefined);
+    this.inFlightDarwinMem ??= sampleDarwinAvailableMem()
+      .then((bytes) => {
+        if (bytes !== undefined) this.darwinFreeMem = Math.min(bytes, os.totalmem());
+        return this.darwinFreeMem;
+      })
+      .catch(() => this.darwinFreeMem)
+      .finally(() => {
+        this.inFlightDarwinMem = undefined;
+      });
+    return this.inFlightDarwinMem;
   }
 
   /** Enables event-loop lag monitoring only while turns or agents are active so idle wakes 0×/s. */
@@ -464,6 +541,8 @@ export class DiagnosticsMonitor {
       clearInterval(this.lagTimer);
       this.lagTimer = undefined;
       this.histogram?.disable();
+      this.lastLagP99Ms = 0;
+      this.lastLagMaxMs = 0;
     }
   }
 
@@ -527,7 +606,60 @@ export class DiagnosticsMonitor {
     this.activityTimer.unref();
   }
 
+  /**
+   * RAM Guard: when system RAM is tight (>= 85% used or < min(2 GiB, 20%)), pauses idle agent
+   * sessions immediately to reclaim memory without losing any thread; when RAM hits critical
+   * (>= 90% or < min(1.25 GiB, 12%)), raises a discreet UI notice with hysteresis recovery.
+   */
+  guardMemory(excludeThreadId?: string): { evicted: number; critical: boolean } {
+    if (this.closed) return { evicted: 0, critical: false };
+    // On macOS, libuv's os.freemem() excludes inactive file cache and reads <5% on healthy Macs.
+    // Wait for async vm_stat before evaluating RAM Guard thresholds so healthy Macs never misfire.
+    if (!this.customMemInfo && process.platform === "darwin" && this.darwinFreeMem === undefined) {
+      void this.refreshDarwinMem();
+      return { evicted: 0, critical: this.memoryCritical };
+    }
+    const { total, free } = this.memInfo();
+    if (total <= 0) return { evicted: 0, critical: false };
+    const safeFree = Math.max(0, Math.min(free, total));
+    const usedRatio = (total - safeFree) / total;
+    const evictFloor = Math.min(RAM_GUARD_EVICT_FREE_BYTES, total * 0.2);
+    const critFloor = Math.min(RAM_GUARD_CRITICAL_FREE_BYTES, total * 0.12);
+    const recoverFloor = Math.min(RAM_GUARD_RECOVER_FREE_BYTES, total * 0.18);
+
+    const needsEvict = usedRatio >= RAM_GUARD_EVICT_RATIO || safeFree < evictFloor;
+    const isCritical = usedRatio >= RAM_GUARD_CRITICAL_RATIO || safeFree < critFloor;
+    const recovered = usedRatio <= RAM_GUARD_RECOVER_RATIO && safeFree >= recoverFloor;
+
+    let evicted = 0;
+    if (needsEvict && this.options.evictIdleAgents) {
+      evicted = this.options.evictIdleAgents(excludeThreadId);
+      if (evicted > 0) {
+        this.recordSlow(
+          "ram-guard",
+          `RAM Guard : ${evicted} agent${evicted > 1 ? "s" : ""} en veille mis en pause (${formatBytes(safeFree)} libres sur ${formatBytes(total)})`,
+        );
+      }
+    }
+
+    if (isCritical) {
+      if (!this.memoryCritical) {
+        this.memoryCritical = true;
+        this.options.onMemoryNotice?.(
+          `Mémoire vive presque saturée (${formatBytes(safeFree)} libres sur ${formatBytes(total)}) — les agents en veille sont mis en pause automatiquement.`,
+        );
+      }
+    } else if (this.memoryCritical && recovered) {
+      this.memoryCritical = false;
+      this.options.onMemoryNotice?.(null);
+    }
+
+    return { evicted, critical: this.memoryCritical };
+  }
+
   private async captureActivityPeak(): Promise<void> {
+    await this.refreshDarwinMem();
+    this.guardMemory();
     const sample = await this.sampleNow();
     const concurrency = sample.runningTurns;
     const at = sample.at;
@@ -549,6 +681,9 @@ export class DiagnosticsMonitor {
   /** Periodic lightweight check; spawns an OS process scan only when a log or alert is due. */
   async tick(): Promise<void> {
     if (this.closed) return;
+    await this.refreshDarwinMem();
+    if (this.closed) return;
+    this.guardMemory();
     const { total, free } = this.memInfo();
     const usedRatio = total > 0 ? Math.max(0, (total - free) / total) : 0;
     const highRam = usedRatio >= HIGH_RAM_RATIO || free < LOW_FREE_RAM_BYTES;
@@ -600,6 +735,7 @@ export class DiagnosticsMonitor {
     forceProcessScan?: boolean;
     skipProcessScan?: boolean;
   }): Promise<PerfSample> {
+    await this.refreshDarwinMem();
     const at = this.now();
     const { total, free } = this.memInfo();
     const sysTotalBytes = Math.max(0, total);
@@ -829,8 +965,11 @@ export class DiagnosticsMonitor {
     } else {
       for (const ev of this.slowEvents.slice(-20)) {
         const detail =
-          locked && (ev.kind === "agent-exit" || ev.kind === "ui-freeze")
-            ? `${ev.detail.split(":")[0]?.trim() ?? ev.kind} : détails masqués (/lock)`
+          locked &&
+          (ev.kind === "agent-exit" || ev.kind === "ui-freeze" || ev.kind === "runtime-warning")
+            ? ev.kind === "agent-exit"
+              ? `${ev.detail.split(":")[0]?.trim() ?? ev.kind} : détails masqués (/lock)`
+              : "détails masqués (/lock)"
             : ev.detail;
         lines.push(`${localTime(ev.at)} [${ev.kind}] ${detail}`);
       }
@@ -914,7 +1053,7 @@ export class DiagnosticsMonitor {
         JOURNAL_SCAN_BYTES,
       )
         .filter((l) =>
-          /\[perf\] ALERTE|\[agent-exit\]|\[client-error\]|\[runtime-warning\]|Erreur imprévue|Base de données|gel boucle/i.test(
+          /\[perf\] ALERTE|\[perf\] RAM Guard|\[agent-exit\]|\[client-error\]|\[runtime-warning\]|Erreur imprévue|Base de données|gel boucle/i.test(
             l,
           ),
         )

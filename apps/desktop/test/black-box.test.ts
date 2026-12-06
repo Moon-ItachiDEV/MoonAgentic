@@ -396,6 +396,29 @@ describe("parsing, formatting, warning signs, and Windows events", () => {
       "erreur pilote/ACPI au démarrage — ACPI, 2",
       "application figée — MoonAgentic.exe",
     );
+    // High-frequency known Windows events (e.g. WHEA-Logger:17 storm) stay strictly bounded by max,
+    // and windowsEventsScript filters by exact provider:id and caps $known at 200 entries.
+    const script = BB.windowsEventsScript(Date.UTC(2026, 11, 5, 8), Date.UTC(2026, 11, 5, 10));
+    has(script, "$knownKeys", "$knownRaw.Count -gt 200");
+    const storm = Array.from({ length: 150 }, (_, idx) => ({
+      at: new Date(Date.UTC(2026, 11, 5, 9, 0, idx)).toISOString(),
+      id: 17,
+      provider: "Microsoft-Windows-WHEA-Logger",
+      level: 3,
+      message: `PCIe #${idx}`,
+    }));
+    expect(BB.parseWindowsEvents(JSON.stringify(storm), 80)).toHaveLength(80);
+    // macOS vm_stat parser sums free + inactive + speculative pages using the reported page size.
+    const vmStat = [
+      "Mach Virtual Memory Statistics: (page size of 16384 bytes)",
+      "Pages free:                               10000.",
+      "Pages active:                            200000.",
+      "Pages inactive:                          300000.",
+      "Pages speculative:                         5000.",
+      "Pages purgeable:                          40000.",
+    ].join("\n");
+    is(BB.parseDarwinVmStat(vmStat), (10000 + 300000 + 5000) * 16384);
+    is(BB.parseDarwinVmStat("not vm_stat"), undefined);
   });
 });
 

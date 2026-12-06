@@ -335,8 +335,8 @@ export class Push {
   }
 
   setSettings(settings: NotificationSettings): void {
-    this.cachedSettings = settings;
     this.storage.setSetting(NOTIFICATIONS_SETTING, settings);
+    this.cachedSettings = settings;
     // Nothing held any longer once the night is no longer quiet (do not trigger the daily
     // digest synchronously here, or enabling it between 08:00 and 08:59 fires before the user
     // picks another hour).

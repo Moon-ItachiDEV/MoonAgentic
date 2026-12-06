@@ -22,6 +22,7 @@ import { DropMenu, Pop } from "../v2/Pop.tsx";
 import { scrRoot } from "../v2/scr.ts";
 import { useScreen } from "../v2/use-screen.ts";
 import { ProjectIcon } from "./ProjectIcon.tsx";
+import "../v2/memoire.css";
 import {
   entryIcon,
   entrySource,

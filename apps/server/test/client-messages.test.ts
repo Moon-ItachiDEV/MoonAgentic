@@ -1,5 +1,5 @@
 // What the server takes from a window for the settings kept for every device.
-import { ClientMessage } from "@moonagentic/protocol";
+import { ClientMessage } from "@moonagentic/protocol/schemas";
 import { describe, expect, it } from "vitest";
 
 const ok = (message: unknown) => ClientMessage.safeParse(message).success;

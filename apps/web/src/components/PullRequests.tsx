@@ -1,5 +1,5 @@
 import type { Thread } from "@moonagentic/protocol";
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import { connection } from "../connection.ts";
 import {
   canMerge,
@@ -10,8 +10,9 @@ import {
   prSteps,
 } from "../pr-board.ts";
 import { Glyph, I } from "../v2/I.tsx";
-import { MergeSheet } from "./PrCard.tsx";
 import { usePullRequest } from "../use-pull-request.ts";
+
+const MergeSheet = lazy(() => import("./PrCard.tsx").then((m) => ({ default: m.MergeSheet })));
 
 const STEP_CLASS = { done: "ok", failed: "err", running: "run", yours: "cur", next: "" } as const;
 
@@ -21,6 +22,7 @@ function Card(props: { row: PrRow; onOpenThread: (id: string) => void }) {
   const { thread } = row;
   const { pr, error, merge } = usePullRequest(thread, thread.pr);
   const [merging, setMerging] = useState(false);
+  const [mergeSeen, setMergeSeen] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
   const busy = thread.status === "running";
   const failed = pr?.checks.some((c) => c.state === "failed");
@@ -110,13 +112,21 @@ function Card(props: { row: PrRow; onOpenThread: (id: string) => void }) {
           </button>
         )}
         {pr && canMerge(pr) && (
-          <button className="b2 ink press" onClick={() => setMerging(true)}>
+          <button
+            className="b2 ink press"
+            onClick={() => {
+              setMergeSeen(true);
+              setMerging(true);
+            }}
+          >
             Fusionner
           </button>
         )}
       </div>
-      {pr && (
-        <MergeSheet open={merging} pr={pr} onMerge={merge} onClose={() => setMerging(false)} />
+      {pr && mergeSeen && (
+        <Suspense fallback={null}>
+          <MergeSheet open={merging} pr={pr} onMerge={merge} onClose={() => setMerging(false)} />
+        </Suspense>
       )}
     </div>
   );

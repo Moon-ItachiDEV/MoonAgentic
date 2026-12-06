@@ -11,6 +11,8 @@ import {
 } from "@moonagentic/protocol";
 import {
   type ChangeEvent,
+  lazy,
+  Suspense,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -53,12 +55,18 @@ import { speakerName } from "../speaker.ts";
 import { quotaWarning, roomiest, tightest } from "../quotas.ts";
 import { dismissQuotaWarning, useQuotas, useQuotaSeen } from "../use-quotas.ts";
 import { ComposerImages } from "./ComposerImages.tsx";
-import { type ComposerContext, PlusPop, PlusSheet, WhereSheet } from "./ComposerMenus.tsx";
+import type { ComposerContext } from "./ComposerMenus.tsx";
 import type { TrayQuota } from "../composer-tray.ts";
 import { MessageQueue } from "./MessageQueue.tsx";
 import { QuotaBar } from "./QuotaBar.tsx";
-import { Picker } from "./Picker.tsx";
 import { type Suggestion, Suggestions } from "./Suggestions.tsx";
+
+const Picker = lazy(() => import("./Picker.tsx").then((m) => ({ default: m.Picker })));
+const PlusPop = lazy(() => import("./ComposerMenus.tsx").then((m) => ({ default: m.PlusPop })));
+const PlusSheet = lazy(() => import("./ComposerMenus.tsx").then((m) => ({ default: m.PlusSheet })));
+const WhereSheet = lazy(() =>
+  import("./ComposerMenus.tsx").then((m) => ({ default: m.WhereSheet })),
+);
 import { I } from "../v2/I.tsx";
 import { useComposerMorph } from "../v2/composer-morph.ts";
 import { useScrFlag } from "../v2/scr.ts";
@@ -271,6 +279,12 @@ export function Composer(props: {
   // device) closes the picker for good rather than hiding it until the turn ends.
   if (menu && thread && running) setMenu(false);
   const pickerOpen = menu && !(thread && running);
+  const [pickerSeen, setPickerSeen] = useState(false);
+  const [plusSheetSeen, setPlusSheetSeen] = useState(false);
+  const [whereSheetSeen, setWhereSheetSeen] = useState(false);
+  if (pickerOpen && !pickerSeen) setPickerSeen(true);
+  if (sheet === "plus" && !plusSheetSeen) setPlusSheetSeen(true);
+  if (sheet === "where" && !whereSheetSeen) setWhereSheetSeen(true);
 
   useEffect(() => {
     if (!handoffModel) return;
@@ -1286,44 +1300,46 @@ export function Composer(props: {
         </div>
       )}
       {(plusOpen || plusOut) && (
-        <PlusPop
-          {...context}
-          out={!plusOpen}
-          onImage={openImages}
-          onInsert={insertWord}
-          onWhere={() => {
-            setPlusOpen(false);
-            setSheet("where");
-          }}
-          {...(!thread && props.projects && props.onPickProject
-            ? {
-                where: {
-                  projects: props.projects,
-                  onPickProject: (id: string) => {
-                    setPlusOpen(false);
-                    props.onPickProject?.(id);
+        <Suspense fallback={null}>
+          <PlusPop
+            {...context}
+            out={!plusOpen}
+            onImage={openImages}
+            onInsert={insertWord}
+            onWhere={() => {
+              setPlusOpen(false);
+              setSheet("where");
+            }}
+            {...(!thread && props.projects && props.onPickProject
+              ? {
+                  where: {
+                    projects: props.projects,
+                    onPickProject: (id: string) => {
+                      setPlusOpen(false);
+                      props.onPickProject?.(id);
+                    },
+                    ...(props.onPickLoose
+                      ? {
+                          onPickLoose: () => {
+                            setPlusOpen(false);
+                            props.onPickLoose?.();
+                          },
+                        }
+                      : {}),
+                    onNewProject: () => {
+                      setPlusOpen(false);
+                      props.onNewProject();
+                    },
                   },
-                  ...(props.onPickLoose
-                    ? {
-                        onPickLoose: () => {
-                          setPlusOpen(false);
-                          props.onPickLoose?.();
-                        },
-                      }
-                    : {}),
-                  onNewProject: () => {
-                    setPlusOpen(false);
-                    props.onNewProject();
-                  },
-                },
-              }
-            : {})}
-          onMcp={openMcp}
-          onMore={() => {
-            setPlusOpen(false);
-            setSheet("plus");
-          }}
-        />
+                }
+              : {})}
+            onMcp={openMcp}
+            onMore={() => {
+              setPlusOpen(false);
+              setSheet("plus");
+            }}
+          />
+        </Suspense>
       )}
       {ctxOpen && usage && !outside && (
         <div className="ctxp" role="dialog" aria-label="Contexte de l'agent">
@@ -1354,54 +1370,59 @@ export function Composer(props: {
           )}
         </div>
       )}
-      <Picker
-        open={pickerOpen}
-        agents={agents}
-        agent={agent}
-        model={model}
-        favorites={props.favorites}
-        projectId={(project ?? looseFolder)?.id}
-        inThread={!!thread}
-        agentsTitle={thread ? "Passer à un autre agent" : "Agent"}
-        settings={settings}
-        onPickSetting={pickSetting}
-        onPickAgent={pickAgent}
-        onPickAgentModel={(id, model, stay) => {
-          if (thread) {
-            // The model is set once the new agent has the thread: the server takes one change at a time.
-            if (model) setHandoffModel({ threadId: thread.id, agentId: id, model });
-            connection.send({
-              type: "thread.switchAgent",
-              threadId: thread.id,
-              agentId: id,
-            });
-          } else if (props.loose) {
-            setLoosePick({ agentId: id, ...(model ? { model } : {}) });
-          } else {
-            setPickedAgentId(id);
-            writePref("agent", id);
-            if (model) {
-              setModelPicks((p) => ({ ...p, [id]: model }));
-              writePref(`model.${id}`, model);
-            }
-          }
-          if (stay) return;
-          setMenu(false);
-          input.current?.focus();
-        }}
-        onPickModel={(id, stay) => {
-          if (thread) connection.send({ type: "thread.setModel", threadId: thread.id, model: id });
-          else if (agent && props.loose) setLoosePick({ agentId: agent.id, model: id });
-          else if (agent) {
-            setModelPicks((p) => ({ ...p, [agent.id]: id }));
-            writePref(`model.${agent.id}`, id);
-          }
-          if (stay) return;
-          setMenu(false);
-          input.current?.focus();
-        }}
-        onClose={() => setMenu(false)}
-      />
+      {pickerSeen && (
+        <Suspense fallback={null}>
+          <Picker
+            open={pickerOpen}
+            agents={agents}
+            agent={agent}
+            model={model}
+            favorites={props.favorites}
+            projectId={(project ?? looseFolder)?.id}
+            inThread={!!thread}
+            agentsTitle={thread ? "Passer à un autre agent" : "Agent"}
+            settings={settings}
+            onPickSetting={pickSetting}
+            onPickAgent={pickAgent}
+            onPickAgentModel={(id, model, stay) => {
+              if (thread) {
+                // The model is set once the new agent has the thread: the server takes one change at a time.
+                if (model) setHandoffModel({ threadId: thread.id, agentId: id, model });
+                connection.send({
+                  type: "thread.switchAgent",
+                  threadId: thread.id,
+                  agentId: id,
+                });
+              } else if (props.loose) {
+                setLoosePick({ agentId: id, ...(model ? { model } : {}) });
+              } else {
+                setPickedAgentId(id);
+                writePref("agent", id);
+                if (model) {
+                  setModelPicks((p) => ({ ...p, [id]: model }));
+                  writePref(`model.${id}`, model);
+                }
+              }
+              if (stay) return;
+              setMenu(false);
+              input.current?.focus();
+            }}
+            onPickModel={(id, stay) => {
+              if (thread)
+                connection.send({ type: "thread.setModel", threadId: thread.id, model: id });
+              else if (agent && props.loose) setLoosePick({ agentId: agent.id, model: id });
+              else if (agent) {
+                setModelPicks((p) => ({ ...p, [agent.id]: id }));
+                writePref(`model.${agent.id}`, id);
+              }
+              if (stay) return;
+              setMenu(false);
+              input.current?.focus();
+            }}
+            onClose={() => setMenu(false)}
+          />
+        </Suspense>
+      )}
       {suggesting && trigger && (
         <Suggestions
           kind={trigger.kind}
@@ -1412,37 +1433,43 @@ export function Composer(props: {
           onHover={setActive}
         />
       )}
-      <PlusSheet
-        {...context}
-        open={sheet === "plus"}
-        onClose={() => setSheet(null)}
-        mode={mode}
-        onMode={setMode}
-        {...(!thread && project?.git
-          ? {
-              isolated: {
-                on: isolated,
-                onPick: (on: boolean) => {
-                  setDefault({ isolated: on });
-                },
-              },
-            }
-          : {})}
-        onImage={openImages}
-        onInsert={insertWord}
-        onWhere={() => setSheet("where")}
-        onMcp={openMcp}
-      />
-      {!thread && props.projects && props.onPickProject && (
-        <WhereSheet
-          open={sheet === "where"}
-          onClose={() => setSheet(null)}
-          project={project}
-          projects={props.projects}
-          onPickProject={props.onPickProject}
-          {...(props.onPickLoose ? { onPickLoose: props.onPickLoose } : {})}
-          onNewProject={props.onNewProject}
-        />
+      {plusSheetSeen && (
+        <Suspense fallback={null}>
+          <PlusSheet
+            {...context}
+            open={sheet === "plus"}
+            onClose={() => setSheet(null)}
+            mode={mode}
+            onMode={setMode}
+            {...(!thread && project?.git
+              ? {
+                  isolated: {
+                    on: isolated,
+                    onPick: (on: boolean) => {
+                      setDefault({ isolated: on });
+                    },
+                  },
+                }
+              : {})}
+            onImage={openImages}
+            onInsert={insertWord}
+            onWhere={() => setSheet("where")}
+            onMcp={openMcp}
+          />
+        </Suspense>
+      )}
+      {!thread && props.projects && props.onPickProject && whereSheetSeen && (
+        <Suspense fallback={null}>
+          <WhereSheet
+            open={sheet === "where"}
+            onClose={() => setSheet(null)}
+            project={project}
+            projects={props.projects}
+            onPickProject={props.onPickProject}
+            {...(props.onPickLoose ? { onPickLoose: props.onPickLoose } : {})}
+            onNewProject={props.onNewProject}
+          />
+        </Suspense>
       )}
     </div>
   );

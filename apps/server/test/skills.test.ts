@@ -1,7 +1,8 @@
 import * as fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { ClientMessage, type SkillRunEnd } from "@moonagentic/protocol";
+import type { SkillRunEnd } from "@moonagentic/protocol";
+import { ClientMessage } from "@moonagentic/protocol/schemas";
 import { describe, expect, it } from "vitest";
 import { shallowClone } from "../src/github.ts";
 import * as S from "../src/skills.ts";
