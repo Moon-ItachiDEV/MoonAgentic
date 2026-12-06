@@ -3,6 +3,9 @@
 // in the page, the server tells which build it serves now; when they differ, the tab offers
 // to reload instead.
 
+import { desktopShell } from "./desktop.ts";
+import { isPageHidden, onPageVisibility } from "./visibility.ts";
+
 /** How often an open tab asks, on top of each return to it. */
 const EVERY = 60_000;
 
@@ -71,11 +74,16 @@ export function expectNewBuild(): void {
 export function startUpdateCheck(): boolean {
   const page = pageBuild();
   if (!page) return false;
-  setInterval(() => void check(page), EVERY);
-  document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible") void check(page);
-  });
-  window.addEventListener("online", () => void check(page));
+  // The desktop shell replaces itself as a single bundle, so it does not need 60s /api/build polls.
+  if (!desktopShell()) {
+    setInterval(() => {
+      if (!isPageHidden()) void check(page);
+    }, EVERY);
+    onPageVisibility(() => {
+      if (!isPageHidden()) void check(page);
+    });
+    window.addEventListener("online", () => void check(page));
+  }
   // A chunk that fails to load is the surest sign: ask at once rather than in a minute.
   window.addEventListener("vite:preloadError", () => void check(page));
   return true;

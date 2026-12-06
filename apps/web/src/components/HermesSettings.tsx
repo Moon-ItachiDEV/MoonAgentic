@@ -1,9 +1,10 @@
 import type { HermesAllow, HermesNotify, HermesStatus, ModelChoice } from "@moonagentic/protocol";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { connection, newId } from "../connection.ts";
 import { HERMES_AVATAR, useHermesState } from "../hermes.ts";
 import { modelLabel } from "../model-label.ts";
 import { seenAgo } from "../remote.ts";
+import { useTick } from "../use-tick.ts";
 import { type Choice, ChoiceRow } from "../v2/ChoiceRow.tsx";
 import { type Confirmation, ConfirmDialog } from "./ConfirmDialog.tsx";
 import { copyText } from "./RemoteAccess.tsx";
@@ -39,7 +40,7 @@ export function HermesSettings({ hermes }: { hermes: HermesStatus | null }) {
   const [busy, setBusy] = useState(false);
   const [tested, setTested] = useState(false);
   const [confirm, setConfirm] = useState<Confirmation | null>(null);
-  const [now, setNow] = useState(() => Date.now());
+  const now = useTick(30_000);
   // The check Hermes's agent had when « Lire ses modèles » was pressed: over once it has another.
   const [asked, setAsked] = useState<number | null | undefined>(undefined);
 
@@ -47,10 +48,6 @@ export function HermesSettings({ hermes }: { hermes: HermesStatus | null }) {
   const agent = useSyncExternalStore(connection.subscribe, () =>
     connection.getState().agents.find((a) => a.id === "hermes"),
   );
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 30_000);
-    return () => clearInterval(timer);
-  }, []);
 
   /** Runs `work`, showing its error; true when it went through. */
   const run = async (work: () => Promise<unknown>): Promise<boolean> => {

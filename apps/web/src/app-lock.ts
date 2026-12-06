@@ -3,6 +3,7 @@
 // remembers that it is locked, so that reloading the page does not open it, and its other
 // windows of the app lock with it.
 import { readPref, writePref } from "./prefs.ts";
+import { isPageHidden, onPageVisibility } from "./visibility.ts";
 
 const LOCKED = "appLocked";
 const AFTER = "lockAfter";
@@ -136,15 +137,25 @@ export const appLock = {
 export function watchIdle(hasPin: () => boolean): () => void {
   let lastActive = Date.now();
   let hiddenAt: number | undefined;
+  let timer: ReturnType<typeof setInterval> | undefined;
   const check = () => {
     if (locked || !hasPin()) return;
     if (shouldLock(after, Date.now(), lastActive, hiddenAt)) appLock.lock();
+  };
+  const syncTimer = () => {
+    const needsTimer = !locked && after !== "never" && after !== "0";
+    if (needsTimer && !timer) {
+      timer = setInterval(check, 15_000);
+    } else if (!needsTimer && timer) {
+      clearInterval(timer);
+      timer = undefined;
+    }
   };
   const active = () => {
     lastActive = Date.now();
   };
   const seen = () => {
-    if (document.visibilityState === "hidden") {
+    if (isPageHidden()) {
       hiddenAt = Date.now();
       check();
       return;
@@ -154,13 +165,15 @@ export function watchIdle(hasPin: () => boolean): () => void {
     hiddenAt = undefined;
     active();
   };
-  const timer = setInterval(check, 15_000);
-  document.addEventListener("visibilitychange", seen);
+  syncTimer();
+  const unsubLock = appLock.subscribe(syncTimer);
+  const unwatchVis = onPageVisibility(seen);
   document.addEventListener("pointerdown", active, true);
   document.addEventListener("keydown", active, true);
   return () => {
-    clearInterval(timer);
-    document.removeEventListener("visibilitychange", seen);
+    if (timer) clearInterval(timer);
+    unsubLock();
+    unwatchVis();
     document.removeEventListener("pointerdown", active, true);
     document.removeEventListener("keydown", active, true);
   };

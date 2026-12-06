@@ -23,6 +23,7 @@ import {
 } from "../app-update.ts";
 import { connection } from "../connection.ts";
 import { readPref, writePref } from "../prefs.ts";
+import { isPageHidden, onPageVisibility } from "../visibility.ts";
 import { MoonPhase } from "../v2/MoonPhase.tsx";
 
 // The app's own line of the state, nothing else: the capsule is on every page, a thread being
@@ -100,7 +101,7 @@ const Segment = memo(function Segment({ app }: { app: AppInfo }) {
     }
     let wait: ReturnType<typeof setTimeout> | undefined;
     const start = () => {
-      if (document.visibilityState !== "visible") return;
+      if (isPageHidden()) return;
       clearTimeout(wait);
       // After the rise, counted from when the capsule showed: the end of the rise draws the
       // capsule again, and must not set this wait back.
@@ -110,10 +111,10 @@ const Segment = memo(function Segment({ app }: { app: AppInfo }) {
       );
     };
     start();
-    document.addEventListener("visibilitychange", start);
+    const unwatch = onPageVisibility(start);
     return () => {
       clearTimeout(wait);
-      document.removeEventListener("visibilitychange", start);
+      unwatch();
     };
   }, [due, reading, shown]);
 

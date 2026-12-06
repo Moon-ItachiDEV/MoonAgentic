@@ -9,6 +9,7 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
+import { useTick } from "../use-tick.ts";
 import {
   ACCESS_LABEL,
   ACTIVITY_FILTERS,
@@ -147,10 +148,10 @@ export function ActivityPage(props: { agents: AgentInfo[]; projects: Project[] }
   }, [side]);
 
   // « il y a 3 min » moves on.
+  const tickNow = useTick(30_000);
   useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 30_000);
-    return () => clearInterval(timer);
-  }, []);
+    setNow(tickNow);
+  }, [tickNow]);
 
   const loadOlder = useCallback(() => {
     const last = entries.at(-1);

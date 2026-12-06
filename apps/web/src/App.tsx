@@ -323,9 +323,12 @@ export function App() {
     () => openProjects.filter((p) => !isDiscussionsProject(p) && !p.archived),
     [openProjects],
   );
-  // The side bar shows no reviews: review refreshes do not change what it is given.
-  const { reviews: _reviews, ...lists } = state;
-  const sideState = useSame({ ...lists, threads: listedThreadsNow });
+  // The side bar reads only status, projects and threads: unrelated state updates never redraw it.
+  const sideState = useSame({
+    status: state.status,
+    projects: state.projects,
+    threads: listedThreadsNow,
+  });
   // Visible bots with unread messages: their threads stay out of `listedThreadsNow`.
   const unreadBots = useMemo(
     () => unreadBotsCount(state.bots, state.threads),

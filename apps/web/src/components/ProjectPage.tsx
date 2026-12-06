@@ -21,6 +21,7 @@ import { parseRouteValue, routeChoices, routeValue } from "../route-choices.ts";
 import { type Choice, ChoiceRow } from "../v2/ChoiceRow.tsx";
 import { Glyph, I } from "../v2/I.tsx";
 import { useThreadRowMenu } from "../v2/ThreadRowMenu.tsx";
+import { useTick } from "../use-tick.ts";
 import type { ModelPick } from "../model-pick.ts";
 
 /** The groups, in the words the mockup uses. */
@@ -40,14 +41,7 @@ interface ThreadActions {
 }
 
 /** The times on the lines move on by themselves. */
-function useNow(): number {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 30_000);
-    return () => clearInterval(timer);
-  }, []);
-  return now;
-}
+const useNow = (): number => useTick(30_000);
 
 /** What leads a conversation's line: what it is really doing. */
 function Lead({ group, thread }: { group: ThreadGroup; thread: Thread }) {

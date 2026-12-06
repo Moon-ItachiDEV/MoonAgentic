@@ -8,9 +8,10 @@ import {
   type ReviewSeverity,
   type Thread,
 } from "@moonagentic/protocol";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { connection, newId } from "../connection.ts";
 import { modelNameOf } from "../model-label.ts";
+import { useTick } from "../use-tick.ts";
 import { Glyph, I } from "../v2/I.tsx";
 import { Masc } from "../v2/Masc.tsx";
 import type { FrostMoonPhase, FrostMoonState } from "./FrostMoon.tsx";
@@ -398,13 +399,7 @@ export function ReviewCard({
   };
   const atWork = reviewAtWork(review);
   // The present moves on, once a second, only while the review runs.
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (!atWork) return;
-    setNow(Date.now());
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, [atWork]);
+  const now = useTick(1000, atWork);
   const points = review.points ?? [];
   const standing = points.filter(stands);
   const gone = points.filter((p) => !stands(p));

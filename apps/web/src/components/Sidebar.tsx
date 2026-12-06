@@ -20,8 +20,8 @@ const SEARCH_DELAY_MS = 150;
 const MAX_FOUND = 12;
 
 export function Sidebar(props: {
-  /** All but the messages: the menu shows none, and is not drawn again for them. */
-  state: Omit<State, "items" | "held" | "reviews">;
+  /** Only what the menu reads: unrelated updates (quotas, messages, reviews) never redraw it. */
+  state: Pick<State, "status" | "projects" | "threads">;
   /** Threads currently being archived or reopened, for immediate row feedback. */
   archiving?: Readonly<Record<string, boolean>>;
   /** Visible bots with unread messages. */
@@ -372,7 +372,7 @@ function ProjectRow(props: {
 
 /** The search, in place of the menu: conversations, projects, actions, and every message. */
 function DrawerSearch(props: {
-  state: Omit<State, "items" | "held" | "reviews">;
+  state: Pick<State, "status" | "projects" | "threads">;
   actions: QuickAction[];
   onClose: () => void;
   onOpenThread: (id: string, itemId?: string) => void;

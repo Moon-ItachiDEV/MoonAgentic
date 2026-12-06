@@ -2,6 +2,7 @@
 // and looks around, as in the validated mockup. It writes the SVG of its element itself, a
 // frame at a time, and stops once the element leaves the page.
 import type { BotShape } from "@moonagentic/protocol";
+import { isPageHidden, onPageVisibility } from "../visibility.ts";
 import { eyesOf, type MascotSize, pathOf, poseOf, shapeOf } from "./shapes.ts";
 
 type Point = [number, number];
@@ -159,9 +160,33 @@ export function animate(
 
   let last = now;
   let frameId = 0;
+  let stopped = false;
+  let onScreen = true;
+  let lastBodyTransform = "";
+  let lastEyesTransform = "";
+
+  const canRun = () => !stopped && el.isConnected && onScreen && !isPageHidden();
+  const schedule = () => {
+    if (!frameId && canRun()) frameId = requestAnimationFrame(frame);
+  };
+  const pause = () => {
+    if (frameId) {
+      cancelAnimationFrame(frameId);
+      frameId = 0;
+    }
+  };
+
   const frame = (t: number) => {
-    if (!el.isConnected) return;
-    const dt = Math.min(0.04, (t - last) / 1000);
+    frameId = 0;
+    if (!canRun()) return;
+    const elapsed = t - last;
+    // Cap mascot animation at ~30 FPS (32ms) except during active birth/morph bursts.
+    const active = st.mt < 1 || !st.grown || (kind === "hero" && t - st.born < 900);
+    if (!active && elapsed < 32) {
+      schedule();
+      return;
+    }
+    const dt = Math.min(0.05, Math.max(0, elapsed) / 1000);
     last = t;
     const age = t - st.born;
     if (!st.grown && age > 560) {
@@ -243,15 +268,17 @@ export function animate(
       el.classList.toggle("arcs", st.arcs);
       st.eoT = 1;
     }
-    body?.setAttribute(
-      "transform",
-      `rotate(${(st.rot * 57.3 + poseOf(st.sh, size)).toFixed(2)}) scale(${st.sc.toFixed(3)})`,
-    );
+    const nextBody = `rotate(${(st.rot * 57.3 + poseOf(st.sh, size)).toFixed(2)}) scale(${st.sc.toFixed(3)})`;
+    if (nextBody !== lastBodyTransform) {
+      lastBodyTransform = nextBody;
+      body?.setAttribute("transform", nextBody);
+    }
     const c = eyesOf(st.sh, size);
-    eyes?.setAttribute(
-      "transform",
-      `translate(${(c[0] + st.lx).toFixed(3)} ${(c[1] + st.ly).toFixed(3)}) rotate(${c[2]}) scale(${c[3]} ${(c[3] * Math.max(0.04, st.eo)).toFixed(3)})`,
-    );
+    const nextEyes = `translate(${(c[0] + st.lx).toFixed(3)} ${(c[1] + st.ly).toFixed(3)}) rotate(${c[2]}) scale(${c[3]} ${(c[3] * Math.max(0.04, st.eo)).toFixed(3)})`;
+    if (nextEyes !== lastEyesTransform) {
+      lastEyesTransform = nextEyes;
+      eyes?.setAttribute("transform", nextEyes);
+    }
     if (kind === "hero" && age < 900) {
       // Two specks circle it while it is born, then fade.
       const f = age < 560 ? 1 : Math.max(0, 1 - (age - 560) / 260);
@@ -264,8 +291,38 @@ export function animate(
       s1?.setAttribute("cy", (Math.sin(-a * 0.7 + 2) * 0.58).toFixed(3));
       s1?.setAttribute("r", (0.028 * f).toFixed(3));
     }
-    frameId = requestAnimationFrame(frame);
+    schedule();
   };
-  frameId = requestAnimationFrame(frame);
-  return { api, stop: () => cancelAnimationFrame(frameId) };
+
+  let observer: IntersectionObserver | undefined;
+  if (typeof IntersectionObserver === "function") {
+    observer = new IntersectionObserver(([entry]) => {
+      onScreen = entry?.isIntersecting ?? true;
+      if (onScreen) {
+        last = performance.now();
+        schedule();
+      } else {
+        pause();
+      }
+    });
+    observer.observe(el);
+  }
+  const unwatch = onPageVisibility(() => {
+    if (isPageHidden()) {
+      pause();
+    } else {
+      last = performance.now();
+      schedule();
+    }
+  });
+  schedule();
+  return {
+    api,
+    stop: () => {
+      stopped = true;
+      pause();
+      observer?.disconnect();
+      unwatch();
+    },
+  };
 }

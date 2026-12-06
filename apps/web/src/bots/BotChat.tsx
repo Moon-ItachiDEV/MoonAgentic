@@ -256,7 +256,6 @@ function ChatBody(props: {
   const [addAt, setAddAt] = useState<{ left: number; bottom: number }>();
   useLayoutEffect(() => {
     if (!add) return;
-    let frame = 0;
     const place = () => {
       const box = field.current?.getBoundingClientRect();
       const page = field.current?.closest(".bzpg")?.getBoundingClientRect();
@@ -265,10 +264,23 @@ function ChatBody(props: {
         const bottom = Math.round(page.bottom - box.bottom);
         setAddAt((now) => (now?.left === left && now.bottom === bottom ? now : { left, bottom }));
       }
-      frame = requestAnimationFrame(place);
     };
     place();
-    return () => cancelAnimationFrame(frame);
+    const ro = typeof ResizeObserver === "function" ? new ResizeObserver(place) : undefined;
+    if (ro && field.current) {
+      ro.observe(field.current);
+      const pageEl = field.current.closest(".bzpg");
+      if (pageEl) ro.observe(pageEl);
+    }
+    window.addEventListener("resize", place, { passive: true });
+    window.visualViewport?.addEventListener("resize", place);
+    window.visualViewport?.addEventListener("scroll", place);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener("resize", place);
+      window.visualViewport?.removeEventListener("resize", place);
+      window.visualViewport?.removeEventListener("scroll", place);
+    };
   }, [add]);
   const pick = {
     media: useRef<HTMLInputElement>(null),

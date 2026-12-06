@@ -268,13 +268,17 @@ export function startNotifications(): void {
     }
   });
   let before: Thread[] | undefined;
+  let lastApp: unknown;
   connection.subscribe(() => {
     const state = connection.getState();
     // A newer version of MoonAgentic, once per version on this device.
-    const update = state.ready ? updateNotice(state.app, readPref("update.told")) : undefined;
-    if (update && notificationsOn() && wantedHere(update)) {
-      writePref("update.told", state.app!.update.version!);
-      void notify(update);
+    if (state.ready && state.app !== lastApp) {
+      lastApp = state.app;
+      const update = updateNotice(state.app, readPref("update.told"));
+      if (update && notificationsOn() && wantedHere(update)) {
+        writePref("update.told", state.app!.update.version!);
+        void notify(update);
+      }
     }
     if (!state.ready || state.threads === before) return;
     const was = before;

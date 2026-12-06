@@ -41,7 +41,13 @@ export function MascotSettings({ agents: all }: { agents: AgentInfo[] }) {
           <button key={a.id} className="it mjr" onClick={() => setPicked(a.id)}>
             {a.mascot && (
               <span className="mjm" data-moon={a.mascot.color}>
-                <moon-mascot shape={a.mascot.shape} color={a.mascot.color} expression="idle" />
+                <moon-mascot
+                  shape={a.mascot.shape}
+                  color={a.mascot.color}
+                  expression="idle"
+                  decorative=""
+                  still=""
+                />
               </span>
             )}
             <span className="tx">{a.name}</span>
@@ -80,7 +86,13 @@ export function MascotSettings({ agents: all }: { agents: AgentInfo[] }) {
                   onClick={() => choose({ shape, color: mascot?.color ?? "ice" })}
                 >
                   <span data-moon={mascot?.color ?? "ice"}>
-                    <moon-mascot shape={shape} color={mascot?.color ?? "ice"} expression="idle" />
+                    <moon-mascot
+                      shape={shape}
+                      color={mascot?.color ?? "ice"}
+                      expression="idle"
+                      decorative=""
+                      still={mascot?.shape !== shape ? "" : undefined}
+                    />
                   </span>
                   {MASCOT_SHAPE_NAMES[shape]}
                 </button>

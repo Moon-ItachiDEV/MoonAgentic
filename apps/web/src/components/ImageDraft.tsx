@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useTick } from "../use-tick.ts";
 
 /**
  * Where the image an agent is generating will appear: a grid of dots, lit as a wave passes
@@ -6,11 +6,7 @@ import { useEffect, useState } from "react";
  * percentage is shown: the wave says it is at work, the seconds are real.
  */
 export function ImageDraft({ since }: { since: number }) {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const tick = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(tick);
-  }, []);
+  const now = useTick(1000);
   const seconds = Math.max(0, Math.floor((now - since) / 1000));
   const elapsed =
     seconds < 60

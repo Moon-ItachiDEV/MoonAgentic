@@ -39,6 +39,7 @@ export function Sheet(props: {
   const [shown, setShown] = useState(false);
   const last = useRef<ReactNode>(null);
   if (open) last.current = props.children;
+  else if (!mounted) last.current = null;
   // Each opening starts anew: opened again while it was still closing, what it showed would
   // otherwise keep its state (a form left busy, a list of before).
   const opening = useRef({ count: 0, open: false });
@@ -54,8 +55,14 @@ export function Sheet(props: {
       return () => cancelAnimationFrame(frame);
     }
     setShown(false);
-    if (matchMedia("(prefers-reduced-motion: reduce)").matches) return setMounted(false);
-    const timer = setTimeout(() => setMounted(false), CLOSE_MS);
+    if (matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      last.current = null;
+      return setMounted(false);
+    }
+    const timer = setTimeout(() => {
+      last.current = null;
+      setMounted(false);
+    }, CLOSE_MS);
     return () => clearTimeout(timer);
   }, [open]);
   useScrFlag("sh", open);
