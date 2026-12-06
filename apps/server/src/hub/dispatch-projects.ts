@@ -660,7 +660,7 @@ async function deleteArtifacts(
     }
     const folder = thread.workspace?.path;
     const real = folder && resolveInside(folder, item.path);
-    if (real) await hide(real);
+    if (real) await hide(listedPath(real));
   }
   // The newest kept: one deleted long ago and never written again is not missed.
   const kept = Object.entries(hidden)

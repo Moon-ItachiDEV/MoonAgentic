@@ -14,13 +14,14 @@ import { listedWorktreeFile } from "./workspace.ts";
 
 export const ARTIFACTS_PATH = "/api/artifacts";
 /**
- * A file's real path spelled as `resolveInside` spells it, which the list compares with. The
- * path a published artifact keeps comes from `fs/promises`, which on Windows writes out a
- * short folder name (`RUNNER~1`) this one keeps: the same file would not be the same path.
+ * One spelling of a file's real path, which the list compares with. On Windows the real path
+ * `fs/promises` gives (kept with a published artifact) writes out a short folder name such as
+ * `RUNNER~1` that `resolveInside`'s keeps: the same file would not be the same path. The
+ * system's own answer gives both the same spelling.
  */
 export function listedPath(file: string): string {
   try {
-    return realpathSync(file);
+    return realpathSync.native(file);
   } catch {
     return file;
   }
@@ -117,12 +118,12 @@ export async function findArtifacts(
       const kind = artifactKind(file);
       // A link leading out of the folder is not an artifact of this thread.
       const real = kind && resolveInside(ws.path, file);
-      if (!kind || !real || publishedFrom.has(real)) continue;
+      if (!kind || !real || publishedFrom.has(listedPath(real))) continue;
       try {
         const found = await stat(real);
         if (!found.isFile()) continue;
         const { size, mtimeMs } = found;
-        const gone = hidden[real];
+        const gone = hidden[listedPath(real)];
         if (gone !== undefined && mtimeMs <= gone) continue;
         shown.push({
           threadId: thread.id,
