@@ -102,3 +102,83 @@ export function ImageThumb({
     </span>
   );
 }
+
+/** The width a page is laid out at in its thumbnail, as on a computer, then scaled down. */
+export const THUMB_PAGE_WIDTH = 1280;
+
+/**
+ * A page's own top, drawn small: loaded in the same strict sandbox as its full view once the
+ * card comes into sight, laid out at a computer's width and scaled to the card. Nothing in it
+ * can be reached: the card takes every touch.
+ */
+function PageThumb({
+  artifact,
+  online,
+  version,
+}: {
+  artifact: Artifact;
+  online: boolean;
+  version?: number | undefined;
+}) {
+  const box = useRef<HTMLSpanElement>(null);
+  const seen = useSeen(box);
+  const { url } = useArtifactUrl(artifact, seen, online, version);
+  const [scale, setScale] = useState(0);
+  const [shown, setShown] = useState(false);
+  useEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    const fit = () => setScale(el.clientWidth / THUMB_PAGE_WIDTH);
+    fit();
+    if (typeof ResizeObserver === "undefined") return;
+    const sizes = new ResizeObserver(fit);
+    sizes.observe(el);
+    return () => sizes.disconnect();
+  }, []);
+  return (
+    <span
+      ref={box}
+      className={`thumb pg${shown ? " on" : ""}`}
+      style={scale ? ({ "--k": scale } as React.CSSProperties) : undefined}
+    >
+      <I n="code" s={22} />
+      {url && scale > 0 && (
+        <iframe
+          key={url}
+          src={url}
+          title=""
+          aria-hidden="true"
+          tabIndex={-1}
+          sandbox="allow-scripts"
+          referrerPolicy="no-referrer"
+          loading="lazy"
+          scrolling="no"
+          onLoad={() => setShown(true)}
+        />
+      )}
+    </span>
+  );
+}
+
+/** What a card shows of an artifact: a page's top, an image, or a PDF's mark. */
+export function ArtifactPreview({
+  artifact,
+  online,
+  version,
+}: {
+  artifact: Artifact;
+  online: boolean;
+  version?: number | undefined;
+}) {
+  if (artifact.kind === "image") {
+    return <ImageThumb artifact={artifact} online={online} {...(version ? { version } : {})} />;
+  }
+  if (artifact.kind === "html") {
+    return <PageThumb artifact={artifact} online={online} version={version} />;
+  }
+  return (
+    <span className="thumb ic">
+      <I n="file" s={24} />
+    </span>
+  );
+}

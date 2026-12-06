@@ -13,6 +13,7 @@ import {
   artifactKey,
   artifactLine,
   artifactName,
+  byProject,
   counts,
   deleteItems,
   deleteQuestion,
@@ -23,6 +24,7 @@ import {
   workingKey,
 } from "../artifacts.ts";
 import { connection, newId } from "../connection.ts";
+import { isDiscussionsProject } from "../default-models.ts";
 import { shortAgo } from "../project-threads.ts";
 import { seenAgo } from "../remote.ts";
 import { Dropdown } from "../v2/Dropdown.tsx";
@@ -30,7 +32,7 @@ import { I } from "../v2/I.tsx";
 import { Sheet } from "../v2/Sheet.tsx";
 import { scrRoot } from "../v2/scr.ts";
 import { useExit } from "../v2/use-exit.ts";
-import { ImageThumb, useArtifactUrl, useSeen } from "./ArtifactThumb.tsx";
+import { ArtifactPreview, useArtifactUrl, useSeen } from "./ArtifactThumb.tsx";
 import { type Confirmation, ConfirmDialog } from "./ConfirmDialog.tsx";
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -320,15 +322,19 @@ function useCardMenu(actions: {
 
 /**
  * « Artefacts »: the pages, images and PDFs the agents made in their threads' own branches,
- * found again each time a turn ends, to look at as they are. One can be deleted from its
- * menu, or several at once once selected.
+ * found again each time a turn ends, to look at as they are: one project's on its own page,
+ * every project's on the general one, a section each. One can be deleted from its menu, or
+ * several at once once selected.
  */
 export function Artifacts({
+  projectId,
   threads,
   projects,
   online,
   onOpenThread,
 }: {
+  /** Only this project's; every project's, by section, when none. */
+  projectId?: string | undefined;
   threads: Thread[];
   projects: Project[];
   /** Asked only once the connection is open: an ask before then fails at once. */
@@ -349,21 +355,23 @@ export function Artifacts({
     const seq = ++asked.current;
     setError(null);
     setLoading(true);
-    connection.ask({ type: "artifacts.list", requestId: newId() }).then(
-      (reply) => {
-        if (seq !== asked.current) return;
-        setList({ artifacts: reply.artifacts, capped: reply.capped });
-        setError(null);
-        setLoading(false);
-        setNow(Date.now());
-      },
-      (e: unknown) => {
-        if (seq !== asked.current) return;
-        setError(message(e));
-        setLoading(false);
-      },
-    );
-  }, []);
+    connection
+      .ask({ type: "artifacts.list", requestId: newId(), ...(projectId ? { projectId } : {}) })
+      .then(
+        (reply) => {
+          if (seq !== asked.current) return;
+          setList({ artifacts: reply.artifacts, capped: reply.capped });
+          setError(null);
+          setLoading(false);
+          setNow(Date.now());
+        },
+        (e: unknown) => {
+          if (seq !== asked.current) return;
+          setError(message(e));
+          setLoading(false);
+        },
+      );
+  }, [projectId]);
   // Asked again whenever a turn starts or ends: what the agent wrote is then on disk.
   const working = workingKey(threads);
   useEffect(() => {
@@ -403,6 +411,7 @@ export function Artifacts({
           type: "artifacts.delete",
           requestId: newId(),
           items: deleteItems(gone),
+          ...(projectId ? { projectId } : {}),
         });
         // A list asked for before is older than this one.
         asked.current += 1;
@@ -432,6 +441,49 @@ export function Artifacts({
     document.addEventListener("keydown", escape);
     return () => document.removeEventListener("keydown", escape);
   }, [selecting, confirm]);
+
+  const grid = (items: Artifact[]) => (
+    <div className={`agrid${selecting ? " sel" : ""}`}>
+      {items.map((a) => {
+        const key = artifactKey(a);
+        const on = !!picked?.has(key);
+        const name = artifactName(a);
+        return (
+          <div key={key} className="acw">
+            <button
+              className="acard press"
+              title={artifactLine(a, projects, now)}
+              aria-pressed={selecting ? on : undefined}
+              onClick={() => (selecting ? pick(a) : setOpen(a))}
+              {...cards.bind(a)}
+            >
+              <ArtifactPreview artifact={a} online={online} />
+              <span className="af">
+                <b>{name}</b>
+                <small>{shortAgo(a.mtime, now)}</small>
+              </span>
+              {selecting && (
+                <span className="apick" aria-hidden="true">
+                  <I n="check" s={14} />
+                </span>
+              )}
+            </button>
+            {!selecting && (
+              <button
+                className="amore"
+                aria-label={`Actions de ${name}`}
+                aria-haspopup="menu"
+                aria-expanded={cards.openFor === key}
+                onClick={(e) => cards.more(a, e.currentTarget)}
+              >
+                <I n="dots" s={16} />
+              </button>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
 
   return (
     <div className="view" id="view" role="region" aria-label="Artefacts">
@@ -502,58 +554,23 @@ export function Artifacts({
           <b>Aucun artefact</b>
         </div>
       )}
-      {shown.length > 0 && (
-        <div className={`agrid${selecting ? " sel" : ""}`}>
-          {shown.map((a) => {
-            const project = projects.find((p) => p.id === a.projectId);
-            const key = artifactKey(a);
-            const on = !!picked?.has(key);
-            const name = artifactName(a);
-            return (
-              <div key={key} className="acw">
-                <button
-                  className="acard press"
-                  title={artifactLine(a, projects, now)}
-                  aria-pressed={selecting ? on : undefined}
-                  onClick={() => (selecting ? pick(a) : setOpen(a))}
-                  {...cards.bind(a)}
-                >
-                  {a.kind === "image" ? (
-                    <ImageThumb artifact={a} online={online} />
-                  ) : (
-                    <span className="thumb ic">
-                      <I n={a.kind === "html" ? "code" : "file"} s={26} />
-                    </span>
+      {shown.length > 0 &&
+        (projectId
+          ? grid(shown)
+          : byProject(shown, projects).map((section) => (
+              <section key={section.projectId} className="asec" aria-label={section.name}>
+                <h3 className="ash">
+                  {section.project && !isDiscussionsProject(section.project) && (
+                    <i
+                      className={`pdot${section.project.color ? ` pc-${section.project.color}` : ""}`}
+                    />
                   )}
-                  <b>{name}</b>
-                  <small>
-                    {project && (
-                      <i className={`pdot${project.color ? ` pc-${project.color}` : ""}`} />
-                    )}
-                    {KIND_LABEL[a.kind]} · {shortAgo(a.mtime, now)}
-                  </small>
-                  {selecting && (
-                    <span className="apick" aria-hidden="true">
-                      <I n="check" s={14} />
-                    </span>
-                  )}
-                </button>
-                {!selecting && (
-                  <button
-                    className="amore"
-                    aria-label={`Actions de ${name}`}
-                    aria-haspopup="menu"
-                    aria-expanded={cards.openFor === key}
-                    onClick={(e) => cards.more(a, e.currentTarget)}
-                  >
-                    <I n="dots" s={16} />
-                  </button>
-                )}
-              </div>
-            );
-          })}
-        </div>
-      )}
+                  {section.name}
+                  <span className="gcn">{section.artifacts.length}</span>
+                </h3>
+                {grid(section.artifacts)}
+              </section>
+            )))}
       {list?.capped && <span className="ppill">{all.length} plus récents</span>}
       <div className="end" style={{ height: 40 }} />
       {cards.menu}

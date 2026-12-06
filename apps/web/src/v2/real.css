@@ -895,7 +895,106 @@ a.stp2 {
   background: var(--errbg);
 }
 
-/* Artefacts */
+/* Artefacts: a card each, the page's own top above its name, as in Claude's projects. */
+.acard,
+.acard.art {
+  gap: 0;
+  padding: 6px 6px 0;
+  border-radius: 16px;
+  background: var(--surface);
+  box-shadow:
+    0 0 0 0.5px var(--glass-ring),
+    0 1px 2px rgba(0, 0, 0, 0.04);
+  overflow: hidden;
+  transition:
+    transform 260ms var(--spring),
+    box-shadow 200ms var(--out);
+}
+.acard .thumb,
+.acard.art .thumb {
+  height: auto;
+  aspect-ratio: 16 / 10;
+  margin: 0;
+  padding: 0;
+  border-radius: 11px;
+  box-shadow: none;
+  background: var(--group);
+}
+.acard .af {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 9px 6px 10px;
+  min-width: 0;
+}
+.acard .af b,
+.acard.art .af b {
+  flex: 1;
+  margin: 0;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--fg);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.acard .af small,
+.acard.art .af small {
+  flex: none;
+  display: block;
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.acard.art {
+  width: 176px;
+}
+/* A page's top: laid out at a computer's width, scaled to the card. */
+.thumb.pg {
+  position: relative;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  color: var(--faint);
+  background: #fff;
+}
+.thumb.pg iframe {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 1280px;
+  height: calc(100% / var(--k, 1));
+  border: 0;
+  transform: scale(var(--k, 1));
+  transform-origin: 0 0;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 240ms var(--out);
+}
+.thumb.pg.on iframe {
+  opacity: 1;
+}
+.thumb.pg.on > svg {
+  visibility: hidden;
+}
+.asec + .asec {
+  margin-top: 26px;
+}
+.ash {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 12px;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--fg);
+}
+.ash .gcn {
+  font-weight: 500;
+  font-size: 13px;
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+}
 .acw {
   position: relative;
   min-width: 0;
@@ -914,8 +1013,8 @@ a.stp2 {
 /* Selecting: a round mark on each card, filled once picked. */
 .acard .apick {
   position: absolute;
-  top: 8px;
-  right: 8px;
+  top: 12px;
+  right: 12px;
   width: 24px;
   height: 24px;
   border-radius: 50%;
@@ -936,8 +1035,9 @@ a.stp2 {
   background: var(--ink);
   box-shadow: none;
 }
-.acard[aria-pressed="true"] .thumb {
-  transform: scale(0.96);
+.acard[aria-pressed="true"] {
+  transform: scale(0.97);
+  box-shadow: 0 0 0 1.5px var(--ink);
 }
 .agrid.sel .acard[aria-pressed="false"] .thumb {
   opacity: 0.72;
@@ -945,8 +1045,8 @@ a.stp2 {
 /* A card's « ⋯ »: shown when the pointer is on the card, where there is a pointer. */
 .amore {
   position: absolute;
-  top: 8px;
-  right: 8px;
+  top: 12px;
+  right: 12px;
   width: 30px;
   height: 30px;
   border-radius: 50%;
@@ -1938,4 +2038,17 @@ html.page-hidden *,
 html.page-hidden *::before,
 html.page-hidden *::after {
   animation-play-state: paused !important;
+}
+/* A narrow card: its name on its own line, when it was made under it. */
+.acard.art .af {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 1px;
+}
+@media (max-width: 520px) {
+  .acard .af {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 1px;
+  }
 }

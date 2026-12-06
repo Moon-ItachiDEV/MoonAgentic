@@ -2,6 +2,7 @@ import type { Artifact, Project, Thread } from "@moonagentic/protocol";
 import { describe, expect, it } from "vitest";
 import {
   artifactLine,
+  byProject,
   counts,
   deleteItems,
   deleteQuestion,
@@ -70,5 +71,23 @@ describe("artifacts", () => {
     expect(deleteQuestion([pub, file]).text).toMatch(/^Un fichier de branche/);
     expect(deleteQuestion([file, file, pub]).text).toMatch(/^2 fichiers de branche/);
     expect([0, 1, 4].map(pickedLabel)).toEqual(["Sélectionner", "1 sélectionné", "4 sélectionnés"]);
+  });
+
+  it("ranges the general page by project, the one with the newest artifact first", () => {
+    const projects = [
+      { id: "p1", name: "site" } as Project,
+      { id: "p2", name: "MoonAgentic" } as Project,
+    ];
+    const list = [
+      art({ path: "a.html", mtime: 5 }),
+      art({ path: "b.html", projectId: "p2", mtime: 9 }),
+      art({ path: "c.html", projectId: "gone", mtime: 1 }),
+      art({ path: "d.html", projectId: "p2", mtime: 3 }),
+    ];
+    expect(byProject(list, projects).map((s) => [s.name, s.artifacts.map((a) => a.path)])).toEqual([
+      ["MoonAgentic", ["b.html", "d.html"]],
+      ["site", ["a.html"]],
+      ["Projet retiré", ["c.html"]],
+    ]);
   });
 });

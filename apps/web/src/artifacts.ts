@@ -91,3 +91,35 @@ export function deleteQuestion(artifacts: Artifact[]): { title: string; text: st
 /** The selection's count, as the bar says it. */
 export const pickedLabel = (n: number) =>
   n === 0 ? "Sélectionner" : n === 1 ? "1 sélectionné" : `${n} sélectionnés`;
+
+/** The artifacts of one project, for the general page's sections. */
+export interface ArtifactSection {
+  projectId: string;
+  name: string;
+  project: Project | undefined;
+  artifacts: Artifact[];
+}
+
+/**
+ * The general page's sections, one per project, the one with the newest artifact first; each
+ * keeps the list's order. Conversations outside any project are their own section.
+ */
+export function byProject(artifacts: Artifact[], projects: Project[]): ArtifactSection[] {
+  const sections = new Map<string, ArtifactSection>();
+  for (const a of artifacts) {
+    let section = sections.get(a.projectId);
+    if (!section) {
+      const project = projects.find((p) => p.id === a.projectId);
+      section = {
+        projectId: a.projectId,
+        name: project?.name ?? "Projet retiré",
+        project,
+        artifacts: [],
+      };
+      sections.set(a.projectId, section);
+    }
+    section.artifacts.push(a);
+  }
+  const newest = (s: ArtifactSection) => Math.max(...s.artifacts.map((a) => a.mtime));
+  return [...sections.values()].sort((a, b) => newest(b) - newest(a));
+}
