@@ -121,6 +121,7 @@ import { dispatchClientMessage, type DispatchHost } from "./hub/dispatch.ts";
 import {
   ARCHIVED_PROJECTS,
   ARTIFACT_HINT,
+  HIGHLIGHT_HINT,
   ARTIFACT_LIBRARIES,
   archiveRef,
   checkpointRef,
@@ -217,6 +218,7 @@ import {
 export {
   ARTIFACT_HINT,
   COORDINATOR_ALLOWED,
+  HIGHLIGHT_HINT,
   leadOf,
   PLAN_HINT,
   PULL_REQUEST_HINT,
@@ -3331,8 +3333,10 @@ export class Hub {
             ? takenPullRequestHint(taken, thread.workspace?.prUrl, thread.workspace!.branch)
             : PULL_REQUEST_HINT
           : undefined;
+      // And, every agent, how to highlight the word or two of its answer that matter most.
+      const marking = !continuing && session.fresh ? HIGHLIGHT_HINT : undefined;
       const preamble =
-        [memory, history, showing, sending].filter(Boolean).join("\n\n") || undefined;
+        [memory, history, showing, sending, marking].filter(Boolean).join("\n\n") || undefined;
       const said = text.trim() || !images.length ? text : IMAGES_ONLY;
       const prompt = context ? `${context}\n\n${said}` : said;
       const stopReason = await session.prompt(prompt, preamble, [

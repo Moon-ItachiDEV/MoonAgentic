@@ -5,7 +5,7 @@ import { MAX_ARTIFACT_VERSIONS, type ServerMessage } from "@moonagentic/protocol
 import { describe, expect, it } from "vitest";
 import { Agents } from "../src/agents.ts";
 import { createHttpServer } from "../src/http.ts";
-import { ARTIFACT_HINT, type Client, Hub } from "../src/hub.ts";
+import { ARTIFACT_HINT, type Client, HIGHLIGHT_HINT, Hub } from "../src/hub.ts";
 import {
   fileSlug,
   MAX_ARTIFACTS_PER_THREAD,
@@ -178,9 +178,9 @@ describe("publish_artifact via Hub and HTTP", () => {
       await setup();
     const disc = hub.discussionsProject();
 
-    // ARTIFACT_HINT given once + artifactLibraries toggle broadcast.
+    // ARTIFACT_HINT and HIGHLIGHT_HINT given once + artifactLibraries toggle broadcast.
     const hintId = await openThread(disc, "/consignes");
-    expect(lastReply(hintId)).toBe(ARTIFACT_HINT);
+    expect(lastReply(hintId)).toBe(`${ARTIFACT_HINT}\n\n${HIGHLIGHT_HINT}`);
     await say(hintId, "/consignes");
     expect([lastReply(hintId), hub.snapshot().artifactLibraries]).toEqual([
       "Aucune consigne.",

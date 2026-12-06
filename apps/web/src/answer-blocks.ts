@@ -2,12 +2,13 @@
 // table, a block of code. An answer being written grows by its end, many times a second:
 // cut so, only its last block is cleaned and put on the page again, whatever its length.
 import { Marked, type MarkedOptions, Parser, type Token, type Tokens } from "marked";
+import { highlights } from "./highlight.ts";
 import { localFiles } from "./local-files.ts";
 
 /** What the last answer read was cut into: filled while Marked writes it, taken right after. */
 let cut: string[] = [];
 
-const marked = new Marked(localFiles, {
+const marked = new Marked(localFiles, highlights, {
   hooks: {
     // The HTML is written block by block, after all that is done to the answer as a whole:
     // the links it defines further down, the files of the computer it names.

@@ -9,7 +9,14 @@ import { Agents } from "../src/agents.ts";
 import { COORDINATOR_PATH } from "../src/coordinator-tools.ts";
 import { catchUpBranch, takeOverBranch } from "../src/git.ts";
 import { createHttpServer } from "../src/http.ts";
-import { ARTIFACT_HINT, type Client, Hub, PLAN_HINT, takenPullRequestHint } from "../src/hub.ts";
+import {
+  ARTIFACT_HINT,
+  type Client,
+  HIGHLIGHT_HINT,
+  Hub,
+  PLAN_HINT,
+  takenPullRequestHint,
+} from "../src/hub.ts";
 import type { PullRequests } from "../src/pull-request.ts";
 import { Store } from "../src/store.ts";
 import {
@@ -190,7 +197,7 @@ describe("a thread on a pull request opened elsewhere", () => {
     expect(w.base).toBe(rev(repo, "main"));
     expect(th(id).pr).toMatchObject({ number: 243, url: URL });
     expect(lastReply(id)).toBe(
-      `${ARTIFACT_HINT}\n\n${PLAN_HINT}\n\n${takenPullRequestHint(243, URL, BRANCH)}`,
+      `${ARTIFACT_HINT}\n\n${PLAN_HINT}\n\n${takenPullRequestHint(243, URL, BRANCH)}\n\n${HIGHLIGHT_HINT}`,
     );
     expect(github.asked).toEqual(["moon/demo 243"]);
 

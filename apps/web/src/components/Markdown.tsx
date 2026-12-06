@@ -13,6 +13,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { answerBlocks } from "../answer-blocks.ts";
+import { highlightClass, SHORT_HIGHLIGHT } from "../highlight.ts";
 import { fileLink, forgetFileLink, knownLink, markedRef, refName } from "../local-files.ts";
 import { shapeTable } from "../md-table.ts";
 import { prStates } from "../pr-states.ts";
@@ -252,6 +253,8 @@ const CLEAN = {
   FORBID_ATTR: ["style", "class", "id", "name", "role", "slot", "part", "popover", "tabindex"],
   ALLOW_DATA_ATTR: false,
   ALLOW_ARIA_ATTR: false,
+  // The level of a highlight, read once the answer is cleaned and turned into its class.
+  ADD_ATTR: ["data-hl"],
 };
 
 const KEEP_ICON =
@@ -354,6 +357,14 @@ DOMPurify.addHook("afterSanitizeAttributes", (node) => {
   // can write the mark itself in its HTML: it then names a file, as its Markdown would.
   node.removeAttribute("data-local");
   node.classList.remove("md-img", "md-file");
+  // A highlight takes the colour of its level; a « mark » of the answer's own HTML is one
+  // too, of the level « to note ». A word or two stays on one line, as a pen marks it.
+  const level = node.getAttribute("data-hl");
+  node.removeAttribute("data-hl");
+  if (node.tagName === "MARK") {
+    node.className = highlightClass(level);
+    if ((node.textContent ?? "").length <= SHORT_HIGHLIGHT) node.classList.add("hl-short");
+  }
   if (node.tagName === "IMG") {
     if (local) {
       node.removeAttribute("src");
