@@ -1,0 +1,752 @@
+// Git, review, project settings, artifacts, image attachments, and on-demand screen loading
+// against the built app and a real demo server.
+import { execFileSync } from "node:child_process";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { crc32, deflateSync } from "node:zlib";
+import type { Page } from "playwright";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { composerOf, type E2eEnv, git, initE2eGitRepo, startE2e, writeFiles } from "./harness.ts";
+import * as ui from "./ui.ts";
+
+const { byAlert, byBtn, byDlg, byItem, byNav, byRadio, byRegion, bySwitch, gone, poll } = ui;
+const { addProject, DESK, PHONE, pickAgent, ready, say, scrollWidth, setAccess, shot } = ui;
+
+/** A real PNG of one colour, or of incompressible noise when a heavy payload is needed. */
+function png(width: number, height: number, rgb: [number, number, number] | "noise"): Buffer {
+  const chunk = (type: string, data: Buffer) => {
+    const body = Buffer.concat([Buffer.from(type, "latin1"), data]);
+    const [size, sum] = [Buffer.alloc(4), Buffer.alloc(4)];
+    size.writeUInt32BE(data.length);
+    sum.writeUInt32BE(crc32(body));
+    return Buffer.concat([size, body, sum]);
+  };
+  const head = Buffer.alloc(13);
+  head.writeUInt32BE(width, 0);
+  head.writeUInt32BE(height, 4);
+  head.set([8, 2, 0, 0, 0], 8);
+  const rows = Buffer.alloc(height * (1 + width * 3));
+  let seed = 7;
+  for (let y = 0; y < height; y++) {
+    const at = y * (1 + width * 3);
+    for (let x = 0; x < width * 3; x++) {
+      if (rgb === "noise") {
+        seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+        rows[at + 1 + x] = seed >> 16;
+      } else rows[at + 1 + x] = rgb[x % 3]!;
+    }
+  }
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk("IHDR", head),
+    chunk("IDAT", deflateSync(rows, { level: rgb === "noise" ? 0 : 6 })),
+    chunk("IEND", Buffer.alloc(0)),
+  ]);
+}
+
+describe("git, review, project settings, artifacts, images, and on-demand screens", () => {
+  let env: E2eEnv;
+  beforeAll(async () => {
+    env = await startE2e({ prefix: "moonagentic-gitreview-e2e-" });
+  });
+  afterAll(() => env?.stop());
+
+  const worktreesDir = () => path.join(env.dataDir, "worktrees");
+  const listWorktrees = () => (existsSync(worktreesDir()) ? readdirSync(worktreesDir()) : []);
+  const run = <T>(
+    opts: Parameters<E2eEnv["openPage"]>[0],
+    fn: (page: Page, errors: Error[]) => Promise<T>,
+  ) => ui.withPage(env, opts, fn);
+  const withWorktree = <T>(
+    repoName: string,
+    fn: (ctx: { page: Page; repo: string; folder: string; errors: Error[] }) => Promise<T>,
+    files: Record<string, string> = { "notes.md": "# Notes\n\nPremière ligne.\n" },
+  ) =>
+    run(undefined, async (page, errors) => {
+      const repo = path.join(env.dir, repoName);
+      initE2eGitRepo(repo, files);
+      const before = new Set(listWorktrees());
+      await addProject(page, repo);
+      await ready(page);
+      await pickAgent(page);
+      await setAccess(page, /Accès complet/);
+      await say(page, "Corrige la réponse");
+      await page.getByText("C'est fait, la réponse vaut 42.").waitFor();
+      const branch = listWorktrees().find((d) => !before.has(d))!;
+      const out = await fn({ page, repo, folder: path.join(worktreesDir(), branch), errors });
+      expect(errors).toEqual([]);
+      return out;
+    });
+
+  describe("cleaning a project's branches", () => {
+    it("deletes the merged moon/* branch after asking, and keeps the other", () => {
+      const repo = path.join(env.dir, "branches-demo");
+      initE2eGitRepo(repo, { "notes.md": "# Notes\n\nPremière ligne.\n" });
+      for (const [branch, merge] of [
+        ["moon/fini-aaaaaa", true],
+        ["moon/en-cours-bbbbbb", false],
+      ] as const) {
+        git(repo, "checkout", "-q", "-b", branch, "main");
+        writeFileSync(path.join(repo, `${branch.slice(5)}.md`), "Travail.\n");
+        git(repo, "add", "-A");
+        git(repo, "commit", "-q", "-m", `travail sur ${branch}`);
+        git(repo, "checkout", "-q", "main");
+        if (merge) git(repo, "merge", "-q", "--no-ff", "-m", `fusion de ${branch}`, branch);
+      }
+      const branches = () =>
+        execFileSync("git", ["branch", "--format=%(refname:short)"], { cwd: repo })
+          .toString()
+          .split("\n")
+          .filter(Boolean)
+          .sort();
+      return run(undefined, async (page, errors) => {
+        await addProject(page, repo, false);
+        await byBtn(page, "Paramètres du projet").click();
+        const settings = byDlg(page, "Paramètres du projet");
+        await byBtn(settings, "Environnement").click();
+        await byBtn(settings, "Branches").click();
+        const dialog = byDlg(page, "Branches");
+        const merged = byBtn(dialog, /moon\/fini-aaaaaa/);
+        await merged.waitFor();
+        expect(await merged.getAttribute("aria-pressed")).toBe("true");
+        await dialog.getByText("moon/en-cours-bbbbbb").waitFor();
+        await dialog.getByText("1 commit pas fusionné").waitFor();
+        expect(await dialog.locator("button[aria-pressed]").count()).toBe(1);
+        await byBtn(dialog, "Supprimer 1 branche").click();
+        const confirm = byAlert(page, "Supprimer 1 branche ?");
+        await confirm.getByText("Ne peut pas être annulé").waitFor();
+        await shot(page, "branches-confirmer");
+        expect(branches()).toContain("moon/fini-aaaaaa");
+        await byBtn(confirm, "Supprimer").click();
+        await dialog.getByRole("status").getByText("1 branche supprimée.").waitFor();
+        await gone(dialog.locator("button[aria-pressed]"));
+        await dialog.getByText("moon/en-cours-bbbbbb").waitFor();
+        await shot(page, "branches-fait");
+        expect(branches()).toEqual(["main", "moon/en-cours-bbbbbb"]);
+        const auto = bySwitch(dialog, "Supprimer après la fusion");
+        expect(await auto.getAttribute("aria-checked")).toBe("true");
+        await auto.click();
+        await poll(() => auto.getAttribute("aria-checked")).toBe("false");
+        await shot(page, "branches-garder");
+        expect(errors).toEqual([]);
+      });
+    });
+  });
+
+  describe("review remarks & sync against main", () => {
+    it("keeps a remark through closing the panel and loading the page again, until it is sent", () =>
+      withWorktree("drafts-demo", async ({ page, folder }) => {
+        writeFileSync(path.join(folder, "notes.md"), "# Notes\n\nLigne à revoir, plus longue.\n");
+        const [panel, file] = [byDlg(page, "Modifications"), byDlg(page, "notes.md")];
+        const line = file.getByRole("row").filter({ hasText: "Ligne à revoir, plus longue." });
+        const remark = byBtn(file, /Dis plutôt pourquoi$/);
+        const toFile = async () => {
+          await byBtn(page, /^Modifications/).click();
+          await byBtn(panel, /^notes\.md/).click();
+        };
+        await toFile();
+        await line.click();
+        await file.getByPlaceholder("Ce que l'agent doit changer ici").fill("Dis plutôt pourquoi");
+        await byBtn(file, "Ajouter", true).click();
+        await remark.waitFor();
+        await shot(page, "revue-commentaire");
+        await byBtn(file, "Fermer", true).click();
+        await gone(byDlg(page));
+        await toFile();
+        await remark.waitFor();
+        await page.reload();
+        await toFile();
+        await remark.waitFor();
+        await byBtn(file, /^Envoyer à l'agent/).click();
+        await page.getByText("Dis plutôt pourquoi").first().waitFor();
+        await gone(remark, 15_000);
+        await page.keyboard.press("Escape");
+        await page.getByText("C'est fait, la réponse vaut 42.").nth(1).waitFor();
+        await page.reload();
+        await toFile();
+        await line.waitFor();
+        expect(await remark.count()).toBe(0);
+      }));
+
+    it("merges main in when it moved on, then drops one file's changes", () =>
+      withWorktree("sync-demo", async ({ page, repo, folder }) => {
+        writeFileSync(path.join(folder, "notes.md"), "# Notes\n\nLigne du fil, plus longue.\n");
+        writeFileSync(path.join(repo, "autre.md"), "Arrivé sur main.\n");
+        git(repo, "add", "-A");
+        git(repo, "commit", "-q", "-m", "main avance");
+        await byBtn(page, /^Modifications/).click();
+        const panel = byDlg(page, "Modifications");
+        await panel.getByText("main a avancé de 1 commit · fusion sans conflit").waitFor();
+        await shot(page, "revue-main-avance");
+        await byBtn(panel, "Synchroniser", true).click();
+        await gone(panel.getByText(/main a avancé/), 30_000);
+        expect(readFileSync(path.join(folder, "autre.md"), "utf8")).toBe("Arrivé sur main.\n");
+        await byBtn(panel, /^notes\.md/).waitFor();
+        expect(await panel.getByText("autre.md").count()).toBe(0);
+        await byBtn(panel, /^notes\.md/).click();
+        const file = byDlg(page, "notes.md");
+        const rowOf = (name: string, text: string) =>
+          byDlg(page, name).getByRole("row").filter({ hasText: text });
+        await rowOf("notes.md", "Ligne du fil, plus longue.").waitFor();
+        await byBtn(file, "Annuler les changements de notes.md").click();
+        const sure = byAlert(page);
+        await sure.getByText("Remettre ce fichier comme au départ de la branche ?").waitFor();
+        await shot(page, "revue-annuler");
+        await byBtn(sure, "Annuler les changements", true).click();
+        await panel.getByText("Rien n'a changé sur cette branche").waitFor();
+        expect(readFileSync(path.join(folder, "notes.md"), "utf8")).toBe(
+          "# Notes\n\nPremière ligne.\n",
+        );
+        writeFileSync(path.join(folder, "nouveau.md"), "Écrit par l'agent.\n");
+        await ui.byTab(panel, "Fichiers").click();
+        const row = (name: string) => byBtn(panel, new RegExp(`^${name}`));
+        await row("autre.md").waitFor();
+        await row("nouveau.md").waitFor();
+        await shot(page, "revue-fichiers");
+        await row("autre.md").click();
+        await rowOf("autre.md", "Arrivé sur main.").waitFor();
+        await byBtn(byDlg(page, "autre.md"), "Retour", true).click();
+        await ui.bySearch(panel, "Chercher un fichier").fill("nouv");
+        await row("nouveau.md").click();
+        await byBtn(byDlg(page, "nouveau.md"), "Voir les changements").click();
+        await rowOf("nouveau.md", "Écrit par l'agent.").waitFor();
+        await byBtn(byDlg(page, "nouveau.md"), "Annuler les changements de nouveau.md").waitFor();
+      }));
+  });
+
+  describe("a project's settings", () => {
+    it("sets its icon, writes its instructions, a command and a skill", () => {
+      const repo = path.join(env.dir, "demo");
+      initE2eGitRepo(repo, { "notes.md": "# Notes\n\nPremière ligne.\n" });
+      return run(undefined, async (page, errors) => {
+        await addProject(page, repo, false);
+        const menu = page.getByRole("complementary", { name: "Menu" });
+        await byBtn(page, "Paramètres du projet").click();
+        const dialog = byDlg(page, "Paramètres du projet");
+        const save = () => byBtn(dialog, "Enregistrer").click();
+        await byBtn(dialog, "Icône et couleur").click();
+        const icons = byDlg(page, "Icône et couleur");
+        expect(await byRadio(icons.getByRole("radiogroup", { name: "Icône" })).count()).toBe(121);
+        await icons.getByLabel("Chercher une icône").fill("fusee");
+        await byRadio(icons, "Fusée", true).click();
+        await byRadio(icons, "Menthe").click();
+        const icon = byBtn(menu, /^demo/).locator(".pj-fold.pc-mint use");
+        await poll(() => icon.getAttribute("href").catch(() => null), { timeout: 30_000 }).toBe(
+          "#pi-rocket",
+        );
+        await poll(() => byRadio(icons, "Fusée", true).getAttribute("aria-checked")).toBe("true");
+        await shot(page, "projet-apparence");
+        await page.keyboard.press("Escape");
+        await gone(icons);
+        await byBtn(byNav(dialog, "Sections"), "Mémoire").click();
+        await dialog.getByLabel("Contenu de AGENTS.md").fill("## Projet\n- Lance les tests.\n");
+        await save();
+        await dialog.getByText("Pas encore commité").waitFor();
+        expect(readFileSync(path.join(repo, "AGENTS.md"), "utf8")).toBe(
+          "## Projet\n- Lance les tests.\n",
+        );
+        await byBtn(dialog, "Relier").click();
+        await dialog.getByText("Relié").waitFor();
+        expect(readFileSync(path.join(repo, "CLAUDE.md"), "utf8")).toBe("@AGENTS.md\n");
+        await shot(page, "projet-consignes");
+        await dialog
+          .getByLabel("Mémoire partagée du projet")
+          .fill("- Toujours lancer pnpm test avant une PR.");
+        await save();
+        await gone(byBtn(dialog, "Enregistrer"));
+        expect(existsSync(path.join(repo, ".moonagentic/memory.md"))).toBe(false);
+        await byBtn(dialog, "Nouvelle commande").click();
+        await dialog.getByLabel("Nom", { exact: true }).fill("deploy");
+        await dialog.getByLabel("Description").fill("Déployer en préproduction");
+        await dialog
+          .getByLabel("Message envoyé à l'agent")
+          .fill("Déploie $ARGUMENTS en préproduction.");
+        await save();
+        await byBtn(dialog, "Modifier /deploy").waitFor();
+        expect(readFileSync(path.join(repo, ".moonagentic/commands/deploy.md"), "utf8")).toBe(
+          "---\ndescription: Déployer en préproduction\n---\n\nDéploie $ARGUMENTS en préproduction.\n",
+        );
+        await byBtn(dialog, "Nouvelle skill").click();
+        await dialog.getByLabel("Nom", { exact: true }).fill("tests-vitest");
+        await dialog.getByLabel("Description").fill("Écrire des tests avec Vitest");
+        await dialog.getByLabel("Instructions").fill("Lance pnpm test.");
+        await save();
+        const row = byBtn(dialog, /^tests-vitest/);
+        await row.waitFor();
+        const claudeSkill = path.join(repo, ".claude/skills/tests-vitest/SKILL.md");
+        expect(existsSync(claudeSkill)).toBe(true);
+        expect(existsSync(path.join(repo, ".agents/skills/tests-vitest/SKILL.md"))).toBe(true);
+        await shot(page, "projet-skills");
+        await row.click();
+        const pop = byDlg(page, "tests-vitest");
+        await byBtn(pop, "Modifier").click();
+        await dialog.getByLabel("Instructions").fill("Lance pnpm test, puis pnpm lint.");
+        await save();
+        await row.waitFor();
+        expect(readFileSync(claudeSkill, "utf8")).toContain("pnpm lint");
+        await row.click();
+        await byBtn(pop, "Retirer cette skill").click();
+        await byBtn(pop, "Retirer tests-vitest").click();
+        await gone(row);
+        expect(existsSync(path.join(repo, ".agents/skills/tests-vitest"))).toBe(false);
+        expect(existsSync(path.join(repo, ".claude/skills/tests-vitest"))).toBe(false);
+        await byBtn(dialog, "Fermer", true).click();
+        await ui.directThread(page);
+        await composerOf(page).fill("/depl");
+        await poll(() => page.locator("#composer-suggest [role=option]").first().textContent(), {
+          timeout: 30_000,
+        }).toContain("/deploy");
+        expect(errors).toEqual([]);
+      });
+    });
+
+    it("archives the project, out of the list until it is taken back out", () =>
+      run(undefined, async (page) => {
+        const menu = page.getByRole("complementary", { name: "Menu" });
+        const row = byBtn(menu, /^demo/);
+        await row.click();
+        await byBtn(page, "Projet demo").click();
+        await byItem(page, "Archiver").click();
+        const folded = byBtn(menu, /^Archivés/);
+        await folded.waitFor();
+        expect(await row.count()).toBe(0);
+        expect(await folded.getAttribute("aria-expanded")).toBe("false");
+        await folded.click();
+        await row.waitFor();
+        await shot(page, "projet-archive");
+        await run(undefined, async (other) => {
+          await byBtn(other.getByRole("complementary", { name: "Menu" }), /^Archivés/).waitFor();
+        });
+        await row.click();
+        await byBtn(page, "Projet demo").click();
+        await byItem(page, "Sortir des archives").click();
+        await gone(folded);
+        await row.waitFor();
+      }));
+  });
+
+  describe("artifacts", () => {
+    const PAGE = `<!doctype html><html lang="fr"><head><meta charset="utf-8" /><title>Maquette</title><link rel="stylesheet" href="style.css" /></head><body><h1>Maquette de l'accueil</h1><img id="local" src="../capture.png" alt="capture" /><img id="dehors" src="https://example.com/espion.png" alt="" /><script>document.body.insertAdjacentHTML("beforeend", '<p id="lance">script lancé</p>');</script></body></html>`;
+
+    it("lists what the agent made in its branch and shows it in a sandbox", () =>
+      withWorktree("artifacts-demo", async ({ page, folder }) => {
+        const outside: string[] = [];
+        page.on("response", (res) => {
+          if (!res.url().startsWith(env.origin)) outside.push(res.url());
+        });
+        writeFiles(folder, {
+          "maquettes/accueil.html": PAGE,
+          "maquettes/style.css":
+            "body { background: rgb(250, 240, 200); font-family: sans-serif } img { width: 120px }",
+          "rapport.pdf": "%PDF-1.4\n%%EOF\n",
+        });
+        writeFileSync(path.join(folder, "capture.png"), png(240, 160, [58, 85, 214]));
+        const pages = byNav(page, "Pages");
+        await byBtn(pages, "Artefacts", true).click();
+        await page.waitForURL(/\/artefacts$/);
+        const list = byRegion(page, "Artefacts");
+        const rows = list.locator(".acard");
+        await poll(() => rows.count()).toBe(3);
+        for (const name of [/^accueil\.html/, /^capture\.png/, /^rapport\.pdf/])
+          await byBtn(list, name).waitFor();
+        await shot(page, "artefacts-liste");
+        const kinds = list.getByRole("group", { name: "Filtrer par type" });
+        await byBtn(kinds, /^Images/).click();
+        await poll(() => rows.count()).toBe(1);
+        await byBtn(kinds, /^Tout/).click();
+        await byBtn(list, /^accueil\.html/).click();
+        const sheet = byDlg(page, "accueil.html");
+        const frame = sheet.frameLocator("iframe");
+        await ui.byHeading(frame, "Maquette de l'accueil").waitFor();
+        const shown = page.frames().find((f) => f.url().includes("/api/artifacts/"))!;
+        const bg = () => shown.evaluate(() => getComputedStyle(document.body).backgroundColor);
+        await poll(bg).toBe("rgb(250, 240, 200)");
+        const imgW = () =>
+          shown.evaluate(() => (document.getElementById("local") as HTMLImageElement).naturalWidth);
+        await poll(imgW).toBe(240);
+        await frame.locator("#lance").waitFor();
+        expect(await shown.evaluate(() => window.origin)).toBe("null");
+        const parentRead = await shown.evaluate(() => {
+          try {
+            return String(window.parent.document.title);
+          } catch {
+            return "refusé";
+          }
+        });
+        expect(parentRead).toBe("refusé");
+        expect(outside).toEqual([]);
+        await shot(page, "artefacts-page");
+        const link = (await ui.byLink(sheet, "Nouvel onglet").getAttribute("href"))!;
+        expect(link).toMatch(/^\/api\/artifacts\/[\w-]+\/maquettes\/accueil\.html$/);
+        const status = (to: string) =>
+          page.evaluate(async (u) => (await fetch(u, { credentials: "omit" })).status, to);
+        expect(await status(link)).toBe(200);
+        expect(await status(link.replace("maquettes/accueil.html", "notes.md"))).toBe(404);
+        expect(await status(link.replace(/artifacts\/[\w-]+\//, "artifacts/faux/"))).toBe(404);
+        await byBtn(sheet, "Fermer", true).click();
+        await byBtn(list, /^capture\.png/).click();
+        const image = byDlg(page, "capture.png").locator(".artst img");
+        await poll(() => image.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(240);
+        await byBtn(byDlg(page, "capture.png"), "Fermer", true).click();
+        const pdf = page.waitForResponse((res) => res.url().endsWith("/rapport.pdf"));
+        await byBtn(list, /^rapport\.pdf/).click();
+        const answer = await pdf;
+        expect(answer.status()).toBe(200);
+        expect(answer.headers()["content-type"]).toBe("application/pdf");
+        await byBtn(byDlg(page, "rapport.pdf"), "Ouvrir le fil").click();
+        await page.waitForURL(/\/t\//);
+        writeFileSync(
+          path.join(folder, "logo.svg"),
+          '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>',
+        );
+        await byBtn(pages, "Artefacts", true).click();
+        await byBtn(list, /^logo\.svg/).waitFor();
+      }));
+
+    const withGatedConnection = (
+      viewport: { width: number; height: number },
+      fn: (page: Page, release: () => void) => Promise<void>,
+    ) =>
+      run({ viewport }, async (page) => {
+        if (viewport.width >= 640) await byBtn(page, "Rechercher", true).waitFor();
+        else await byBtn(byNav(page, "Sections"), "Artefacts").waitFor();
+        const { promise: gate, resolve: release } = Promise.withResolvers<void>();
+        await page.route("**/api/ws-ticket", async (route) => {
+          await gate;
+          await route.continue();
+        });
+        await fn(page, release);
+      });
+
+    it("lists the artifacts when opened at its address, before the connection is open", () =>
+      withGatedConnection(DESK.viewport, async (page, release) => {
+        await page.goto(new URL("/artefacts", env.url).href);
+        release();
+        await byBtn(byRegion(page, "Artefacts"), /^accueil\.html/).waitFor({ timeout: 15_000 });
+        expect(await page.getByText("Pas de connexion").count()).toBe(0);
+      }));
+
+    it("finds messages for a search typed before the connection is open", () =>
+      withGatedConnection(DESK.viewport, async (page, release) => {
+        await page.reload();
+        await byBtn(page, "Rechercher", true).waitFor();
+        await page.keyboard.press("Control+k");
+        await page.getByRole("combobox", { name: "Rechercher" }).fill("réponse vaut");
+        release();
+        const hit = ui.byOpt(byDlg(page, "Recherche"), /la réponse vaut 42/).first();
+        await hit.waitFor({ timeout: 15_000 });
+      }));
+
+    it("lists the latest ones in the phone's tab opened before the connection is open", () =>
+      withGatedConnection(PHONE.viewport, async (page, release) => {
+        await page.reload();
+        await byBtn(byNav(page, "Sections"), "Artefacts").click();
+        release();
+        await byItem(ui.byMenu(page, "Artefacts"), /^accueil\.html/).waitFor({ timeout: 15_000 });
+      }));
+
+    it("is the phone's fourth tab", () =>
+      run({ viewport: PHONE.viewport }, async (page) => {
+        await byBtn(byNav(page, "Sections"), "Artefacts").click();
+        const recent = ui.byMenu(page, "Artefacts");
+        await byItem(recent, /^accueil\.html/).waitFor();
+        await shot(page, "artefacts-telephone");
+        await byItem(recent, "Tous les artefacts").click();
+        await page.waitForURL(/\/artefacts$/);
+        await byBtn(byRegion(page, "Artefacts"), /^accueil\.html/).waitFor();
+        expect(await scrollWidth(page)).toBeLessThanOrEqual(390);
+      }));
+  });
+
+  describe("images jointes", () => {
+    const drafts = (page: Page) => page.locator(".att .th");
+    const sentImages = (page: Page) => page.locator(".u-img img");
+    const sendBtn = (page: Page) => byBtn(page, "Envoyer");
+    let threadUrl: string;
+    const loadedImages = (page: Page) =>
+      poll(() =>
+        sentImages(page).evaluateAll((all) =>
+          all.every((img) => (img as HTMLImageElement).naturalWidth > 0),
+        ),
+      ).toBe(true);
+    const give = (
+      page: Page,
+      how: "paste" | "drop",
+      files: { name: string; type: string; bytes: Buffer }[],
+      text?: string,
+    ) =>
+      page.evaluate(
+        ({ how, files, text }) => {
+          const data = new DataTransfer();
+          for (const f of files) {
+            const bytes = Uint8Array.from(atob(f.base64), (c) => c.charCodeAt(0));
+            data.items.add(new File([bytes], f.name, { type: f.type }));
+          }
+          if (text !== undefined) data.setData("text/plain", text);
+          const init = { bubbles: true, cancelable: true };
+          if (how === "paste") {
+            document
+              .querySelector('textarea[aria-label="Message"]')!
+              .dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, ...init }));
+            return;
+          }
+          for (const type of ["dragenter", "dragover", "drop"])
+            document.body.dispatchEvent(new DragEvent(type, { dataTransfer: data, ...init }));
+        },
+        {
+          how,
+          text,
+          files: files.map((f) => ({
+            name: f.name,
+            type: f.type,
+            base64: f.bytes.toString("base64"),
+          })),
+        },
+      );
+    const waiting = () => {
+      const folder = path.join(env.dataDir, "attachments", "pending");
+      return existsSync(folder)
+        ? readdirSync(folder).filter((f) => !f.endsWith(".json")).length
+        : 0;
+    };
+
+    it("joins images to a message, shows them in the thread and gives them to the agent", () => {
+      const repo = path.join(env.dir, "images-demo");
+      initE2eGitRepo(repo, { "README.md": "# Démo\n" });
+      return run(undefined, async (page) => {
+        const errors: string[] = [];
+        page.on("pageerror", (err) => errors.push(err.message));
+        page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
+        await addProject(page, repo);
+        await ready(page);
+        await pickAgent(page);
+        await setAccess(page, /Accès complet/);
+        const [red, blue] = [png(40, 30, [220, 40, 40]), png(30, 40, [40, 80, 220])];
+        await composerOf(page).click();
+        await byBtn(page, "Ajouter", true).click();
+        const chooser = page.waitForEvent("filechooser");
+        await byItem(page, "Photos").click();
+        await (await chooser).setFiles({ name: "rouge.png", mimeType: "image/png", buffer: red });
+        await drafts(page).getByRole("img", { name: "rouge.png" }).waitFor();
+        await poll(() => sendBtn(page).isEnabled()).toBe(true);
+        expect(waiting()).toBe(1);
+        await give(page, "paste", [{ name: "bleu.png", type: "image/png", bytes: blue }]);
+        await poll(() => drafts(page).count()).toBe(2);
+        await give(page, "drop", [{ name: "encore.png", type: "image/png", bytes: red }]);
+        await poll(() => drafts(page).count()).toBe(3);
+        await gone(page.locator(".att .th.sending"));
+        expect(await page.locator(".cdrop").count()).toBe(0);
+        expect(waiting()).toBe(3);
+        await shot(page, "i1-composer");
+        await byBtn(page, "Retirer encore.png").click();
+        await poll(() => drafts(page).count()).toBe(2);
+        await poll(waiting).toBe(2);
+        await composerOf(page).focus();
+        await give(page, "paste", [{ name: "cellules.png", type: "image/png", bytes: red }], "A1");
+        expect(await drafts(page).count()).toBe(2);
+        await give(page, "drop", [
+          { name: "notes.txt", type: "text/plain", bytes: Buffer.from("x") },
+        ]);
+        await page.getByText("Seules les images peuvent être jointes").waitFor();
+        expect(await drafts(page).count()).toBe(2);
+        await say(page, "Regarde ces deux images");
+        await page.waitForURL(/\/t\//);
+        threadUrl = page.url();
+        await poll(() => sentImages(page).count()).toBe(2);
+        await loadedImages(page);
+        expect(await drafts(page).count()).toBe(0);
+        expect(waiting()).toBe(0);
+        await page.getByText("C'est fait, la réponse vaut 42.").waitFor();
+        await page.locator(".det .fold").last().click();
+        const meta = `Pièces jointes : image/png, ${red.length} octets (image), image/png, ${blue.length} octets (image).`;
+        await page.getByText(meta).waitFor();
+        await shot(page, "i2-fil");
+        await page.reload();
+        await poll(() => sentImages(page).count()).toBe(2);
+        await loadedImages(page);
+        await byBtn(page, "Agrandir rouge.png").click();
+        const viewer = byDlg(page, "rouge.png");
+        await viewer.getByRole("img").waitFor();
+        await shot(page, "i3-agrandie");
+        await page.keyboard.press("Escape");
+        await gone(viewer);
+        const heavy = png(1500, 1000, "noise");
+        expect(heavy.length).toBeGreaterThan(4 * 1024 * 1024);
+        const picker = page.getByLabel("Choisir des images");
+        await picker.setInputFiles({ name: "photo.png", mimeType: "image/png", buffer: heavy });
+        await drafts(page).getByRole("img", { name: "photo.jpg" }).waitFor();
+        await poll(() => sendBtn(page).isEnabled(), { timeout: 20_000 }).toBe(true);
+        await sendBtn(page).click();
+        await byBtn(page, "Agrandir photo.jpg").waitFor();
+        await poll(() => sentImages(page).count()).toBe(3);
+        await poll(() => page.getByText("C'est fait, la réponse vaut 42.").count()).toBe(2);
+        await page.locator(".det .fold").last().click();
+        await page.getByText(/Pièces jointes : image\/jpeg, \d+ octets \(image\)\./).waitFor();
+        const lastMsg = page.locator(".uw").last();
+        expect(await lastMsg.locator(".u").count()).toBe(0);
+        await lastMsg.hover();
+        await byBtn(lastMsg, "Revenir ici").click();
+        await byBtn(
+          page.getByRole("group", { name: "Revenir à ce message" }),
+          "Revenir ici",
+        ).click();
+        await drafts(page).getByRole("img", { name: "photo.jpg" }).waitFor();
+        await poll(() => sentImages(page).count()).toBe(2);
+        await poll(() => sendBtn(page).isEnabled()).toBe(true);
+        expect(errors).toEqual([]);
+      });
+    });
+
+    it("fits a phone's screen", () =>
+      run({ viewport: { width: 390, height: 800 } }, async (page) => {
+        await page.goto(threadUrl);
+        await poll(() => sentImages(page).count()).toBe(2);
+        const input = page.getByLabel("Choisir des images");
+        await input.setInputFiles(
+          [1, 2, 3, 4, 5, 6, 7, 8].map((n) => ({
+            name: `image-${n}.png`,
+            mimeType: "image/png",
+            buffer: png(20 + n, 20, [n * 30, 90, 160]),
+          })),
+        );
+        await poll(() => drafts(page).count()).toBe(8);
+        await gone(page.locator(".att .th.sending"));
+        await input.setInputFiles({
+          name: "de-trop.png",
+          mimeType: "image/png",
+          buffer: png(9, 9, [0, 0, 0]),
+        });
+        await page.getByText("Pas plus de 8 images par message.").waitFor();
+        expect(await drafts(page).count()).toBe(8);
+        await shot(page, "i4-telephone");
+        expect(await scrollWidth(page)).toBeLessThanOrEqual(390);
+      }));
+  });
+
+  describe("on-demand screens", () => {
+    let wsThread: Promise<string> | undefined;
+    const threadWithWorkspace = () =>
+      (wsThread ??= withWorktree(
+        "ondemand-demo",
+        async ({ page }) => new URL(page.url()).pathname,
+      ));
+    const noMoreFiles = (page: Page) => page.route(/\/assets\//, (route) => route.abort());
+    const withDrawn = (
+      address: () => Promise<string>,
+      chunk: RegExp,
+      fn: (page: Page) => Promise<void>,
+    ) =>
+      run({ raw: true }, async (page) => {
+        const arrived = page.waitForResponse((r) => chunk.test(r.url()) && r.ok());
+        await page.goto(await address());
+        await arrived;
+        await fn(page);
+      });
+
+    it("« Nouveau projet » opens with no file left to fetch", () =>
+      withDrawn(
+        async () => env.url,
+        /\/assets\/NewProjectDialog-[^/]+\.js/,
+        async (page) => {
+          const open = byBtn(page, "Nouveau projet").first();
+          await open.waitFor();
+          await noMoreFiles(page);
+          await open.click();
+          await byDlg(page, "Nouveau projet").waitFor();
+        },
+      ));
+
+    it("« Modifications » opens with no file left to fetch", () =>
+      withDrawn(
+        async () => new URL(await threadWithWorkspace(), env.url).href + new URL(env.url).hash,
+        /\/assets\/ReviewPanel-[^/]+\.js/,
+        async (page) => {
+          const open = byBtn(page, /^Modifications/);
+          await open.waitFor();
+          await noMoreFiles(page);
+          await open.click();
+          await byDlg(page, "Modifications").waitFor();
+        },
+      ));
+
+    it("« Projets », « Pull requests » and « /log » show with no file left to fetch", () =>
+      run(undefined, async (page) => {
+        await ready(page);
+        await noMoreFiles(page);
+        await say(page, "/log");
+        await byRegion(page, "Journal").waitFor();
+        const pages = byNav(page, "Pages");
+        await byBtn(pages, "Projets", true).click();
+        await byRegion(page, "Projets").waitFor();
+        await byBtn(pages, /^Pull requests/).click();
+        await page.getByRole("tablist", { name: "Pull requests" }).waitFor();
+      }));
+
+    describe("a screen whose file could not be fetched", () => {
+      const file = /\/assets\/NewProjectDialog-[^/]+\.js/;
+      const failed = (page: Page) => byAlert(page, "Impossible de charger cet écran");
+      const risen = (page: Page) =>
+        poll(() => page.locator(".sheet.on").count(), { timeout: 5_000 }).toBe(1);
+      const withMissing = (
+        fn: (page: Page, state: { gone: boolean; asked: number }) => Promise<void>,
+      ) =>
+        run({ raw: true }, async (page) => {
+          const state = { gone: true, asked: 0 };
+          await page.route(file, (route) => {
+            state.asked++;
+            return state.gone
+              ? route.fulfill({ status: 404, headers: { "cache-control": "no-store" }, body: "" })
+              : route.continue();
+          });
+          await page.goto(env.url);
+          await fn(page, state);
+        });
+
+      it("says so in a sheet closed like any other, without fetching in a loop", () =>
+        withMissing(async (page, state) => {
+          const open = byBtn(page, "Nouveau projet").first();
+          await open.click();
+          await failed(page).waitFor();
+          await risen(page);
+          await page.mouse.click(1200, 400);
+          await gone(failed(page), 3_000);
+          await open.click();
+          await failed(page).waitFor();
+          await risen(page);
+          await page.keyboard.press("Escape");
+          await gone(failed(page), 3_000);
+          expect(state.asked).toBeGreaterThanOrEqual(1);
+          expect(state.asked).toBeLessThanOrEqual(3);
+        }));
+
+      it("offers « Réessayer » once, then the page, which brings the screen back", () =>
+        withMissing(async (page, state) => {
+          const open = byBtn(page, "Nouveau projet").first();
+          await open.click();
+          await failed(page).waitFor();
+          const [again, reload] = [
+            byBtn(failed(page), "Réessayer"),
+            byBtn(failed(page), "Recharger la page"),
+          ];
+          expect(await reload.count()).toBe(0);
+          await again.click();
+          await reload.waitFor();
+          expect(await again.count()).toBe(0);
+          await risen(page);
+          await page.keyboard.press("Escape");
+          await gone(failed(page), 3_000);
+          await open.click();
+          await again.waitFor();
+          await again.click();
+          await reload.waitFor();
+          state.gone = false;
+          const loaded = page.waitForEvent("load");
+          await reload.click();
+          await loaded;
+          await open.click();
+          await byDlg(page, "Nouveau projet").waitFor();
+          expect(await failed(page).count()).toBe(0);
+        }));
+    });
+  });
+});

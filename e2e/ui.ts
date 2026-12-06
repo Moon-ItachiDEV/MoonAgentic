@@ -1,6 +1,9 @@
 // Steps every browser check starts with, written once: they follow the app's screens.
-import type { Locator, Page } from "playwright";
+import { mkdirSync } from "node:fs";
+import path from "node:path";
+import type { BrowserContext, FrameLocator, Locator, Page } from "playwright";
 import { expect } from "vitest";
+import { composerOf, type E2eEnv, shots } from "./harness.ts";
 
 /**
  * « Nouveau projet » on a folder of this machine, then the composer of a new thread in that
@@ -24,7 +27,7 @@ export async function addProject(page: Page, folder: string, thread = true) {
  */
 export async function directThread(page: Page) {
   await page.goto(new URL("/", page.url()).href);
-  const composer = page.getByRole("combobox", { name: "Message" });
+  const composer = composerOf(page);
   await composer.waitFor();
   // Back on the server after the reload. The field can be written in before, but until the
   // projects are known a command such as « /revue » says to pick one first: the « + » is the
@@ -52,7 +55,7 @@ export async function showAgents(all: Locator) {
 
 /** The composer's model menu, opened on every agent, set on the one named. */
 export async function pickAgent(page: Page, name: RegExp = /^Agent de démo/) {
-  await page.getByRole("combobox", { name: "Message" }).click();
+  await composerOf(page).click();
   await page.getByRole("button", { name: /^Agent : / }).click();
   await allModelsButton(page).click();
   await showAgents(page.getByRole("dialog", { name: "Tous les modèles" }));
@@ -62,7 +65,7 @@ export async function pickAgent(page: Page, name: RegExp = /^Agent de démo/) {
 
 /** « Demande d'abord » or « Accès complet » for the next thread, from the composer's « + ». */
 export async function setAccess(page: Page, name: RegExp) {
-  await page.getByRole("combobox", { name: "Message" }).click();
+  await composerOf(page).click();
   await page.getByRole("button", { name: "Ajouter", exact: true }).click();
   await page.getByRole("menuitem", { name: "Plus" }).click();
   await page.getByRole("radio", { name }).click();
@@ -86,8 +89,56 @@ export const whereChoices = (page: Page) => page.locator('[aria-label="Où trava
 /** Opens Réglages › Notifications, where this device's notifications are turned on. */
 export async function openNotificationSettings(page: Page) {
   await page.getByRole("button", { name: "Réglages" }).first().click();
-  await page
-    .getByRole("navigation", { name: "Réglages" })
-    .getByRole("button", { name: /^Notifications/ })
-    .click();
+  await byBtn(byNav(page, "Réglages"), /^Notifications/).click();
+}
+
+export type Scope = Page | Locator | FrameLocator;
+const by =
+  (r: Parameters<Page["getByRole"]>[0]) =>
+  (s: Scope, name?: string | RegExp, exact = false) =>
+    s.getByRole(r, name === undefined ? undefined : { name, exact });
+export const [byBtn, byDlg, byAlert] = [by("button"), by("dialog"), by("alertdialog")];
+export const [byItem, byChoice, byRadio] = [by("menuitem"), by("menuitemradio"), by("radio")];
+export const [byRegion, bySwitch, byMenu] = [by("region"), by("switch"), by("menu")];
+export const [byTab, byOpt, bySearch] = [by("tab"), by("option"), by("searchbox")];
+export const [byHeading, byLink, byNav] = [by("heading"), by("link"), by("navigation")];
+
+export const DESK = { viewport: { width: 1280, height: 820 } };
+export const PHONE = { viewport: { width: 390, height: 780 }, hasTouch: true };
+export const IPHONE = { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true };
+export const scrollWidth = (p: Page) => p.evaluate(() => document.documentElement.scrollWidth);
+export const poll = expect.poll;
+export const gone = (l: Locator, timeout?: number) =>
+  poll(() => l.count(), timeout ? { timeout } : undefined).toBe(0);
+export const ready = (p: Page) => poll(() => composerOf(p).isEnabled()).toBe(true);
+export async function say(page: Page, text: string) {
+  const c = composerOf(page);
+  await ready(page);
+  await c.fill(text);
+  await c.press("Enter");
+}
+export async function shot(page: Page, name: string, waitMs = 0, fullPage = false) {
+  if (!shots) return;
+  mkdirSync(shots, { recursive: true });
+  if (waitMs) await page.waitForTimeout(waitMs);
+  await page.screenshot({ path: path.join(shots, `${name}.png`), fullPage });
+}
+export async function stopTurn(page: Page) {
+  const stop = byBtn(page, "Arrêter", true);
+  await stop.click();
+  await gone(stop);
+}
+export async function withPage<T>(
+  env: E2eEnv,
+  opts: Parameters<E2eEnv["openPage"]>[0],
+  fn: (page: Page, errors: Error[], context: BrowserContext) => Promise<T>,
+): Promise<T> {
+  const { context, page } = await env.openPage(opts);
+  const errors: Error[] = [];
+  page.on("pageerror", (err) => errors.push(err));
+  try {
+    return await fn(page, errors, context);
+  } finally {
+    await context.close();
+  }
 }
