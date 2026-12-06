@@ -13,6 +13,7 @@ import { Dropdown } from "./Dropdown.tsx";
 import { I } from "./I.tsx";
 import type { IconName } from "./sprite.ts";
 import { scrRoot } from "./scr.ts";
+import "./skills.css";
 
 /** How long a popover or a menu takes to leave. */
 const OUT_MS = 140;

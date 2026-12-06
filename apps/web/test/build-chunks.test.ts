@@ -94,5 +94,36 @@ describe("web production build chunks", () => {
     const cardStyles = styles.filter((s) => s.css.includes(".ucard"));
     expect(cardStyles).toHaveLength(1);
     expect(html).not.toContain(cardStyles[0]!.fileName);
+    // Server-side Zod validation schemas must never enter the web bundle, and QR code
+    // generation (`uqr`) belongs strictly to the on-demand Settings chunk.
+    const zodChunk = chunks.find((c) =>
+      c.moduleIds.some((id) => /[\\/]node_modules[\\/].*zod[\\/]/.test(id)),
+    );
+    expect(zodChunk, "Zod should never be bundled in apps/web").toBeUndefined();
+    const vendor = chunks.find((c) => c.name === "vendor");
+    expect(vendor).toBeDefined();
+    expect(
+      vendor!.moduleIds.some((id) => /[\\/]uqr[\\/]/.test(id)),
+      "uqr should stay out of the eagerly preloaded vendor chunk",
+    ).toBe(false);
+    for (const suffix of [
+      "/components/Picker.tsx",
+      "/components/ComposerMenus.tsx",
+      "/components/ReviewCard.tsx",
+      "/components/PrCard.tsx",
+      "/components/DecisionCard.tsx",
+      "/components/ProjectPage.tsx",
+      "/components/Subscriptions.tsx",
+      "/moon-mascot.ts",
+    ]) {
+      const matched = chunks.filter((c) => c.moduleIds.some((id) => norm(id).endsWith(suffix)));
+      expect(matched, `expected one on-demand chunk for ${suffix}`).toHaveLength(1);
+      expect(matched[0]!.isEntry).toBe(false);
+      expect(entry.imports).not.toContain(matched[0]!.fileName);
+      expect(html).not.toContain(matched[0]!.fileName);
+    }
+    expect(pageStyles).not.toContain(".vfwrap");
+    expect(pageStyles).not.toContain(".usg-hero");
+    expect(pageStyles).not.toContain(".memtop");
   });
 });

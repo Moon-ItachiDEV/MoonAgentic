@@ -22,6 +22,7 @@ import type { PushSupport } from "../push-device.ts";
 import { ChoiceRow } from "../v2/ChoiceRow.tsx";
 import { PrefPage, PrefRow, PrefSection } from "../v2/Pref.tsx";
 import { Toggle } from "./Settings.tsx";
+import "../v2/notification-settings.css";
 
 const reason = (e: unknown) => (e instanceof Error ? e.message : String(e));
 

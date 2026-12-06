@@ -9,13 +9,13 @@ import path from "node:path";
 import { constants as zlibConstants, createBrotliCompress, createGzip } from "node:zlib";
 import {
   ARTIFACT_LIBRARY_HOSTS,
-  ClientMessage,
   MAX_FRAME_BYTES,
   MAX_IMAGE_BYTES,
   type RemoteAccess,
   type ServerMessage,
   tooLongText,
 } from "@moonagentic/protocol";
+import { ClientMessage } from "@moonagentic/protocol/schemas";
 import { type WebSocket, WebSocketServer } from "ws";
 import { AttachmentRefused } from "./attachments.ts";
 import { ARTIFACTS_PATH } from "./artifacts.ts";

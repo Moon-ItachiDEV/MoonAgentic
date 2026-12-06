@@ -17,6 +17,7 @@ import { stillToInstall } from "../skill-pick.ts";
 import { DropMenu, type DropItem, Pop } from "../v2/Pop.tsx";
 import type { IconName } from "../v2/sprite.ts";
 import { agoText } from "./PrPeek.tsx";
+import "../v2/skills.css";
 
 export const AGENT_NAME: Record<SkillAgent, string> = {
   claude: "Claude Code",
