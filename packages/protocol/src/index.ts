@@ -1678,6 +1678,8 @@ export interface Snapshot {
    * program holding the file): what to tell the user, as nothing is saved meanwhile.
    */
   storageError?: string;
+  /** Set while system RAM is critically low (RAM Guard active); cleared once memory recovers. */
+  memoryNotice?: string;
   /** The threads' `/` commands, each list once, as `packSnapshot` leaves them. */
   commandLists?: AgentCommand[][];
   /** The bots, Hermes first; none while Hermes is not installed. */
@@ -1837,6 +1839,8 @@ export type ServerMessage =
   | { type: "app"; app: AppInfo }
   /** The database refuses writes (see `Snapshot.storageError`), or takes them again (`null`). */
   | { type: "storage"; error: string | null }
+  /** System RAM is critically low (RAM Guard active), or back to safe levels (`null`). */
+  | { type: "memoryNotice"; notice: string | null }
   | { type: "roleMascots"; mascots: RoleMascots }
   | { type: "artifactLibraries"; on: boolean }
   | { type: "notifications"; settings: NotificationSettings }

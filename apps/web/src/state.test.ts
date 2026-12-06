@@ -176,6 +176,15 @@ describe("client state", () => {
     st = reduce(st, snap({ storageError: full }));
     expect([st.storageError, reduce(st, snap()).storageError]).toEqual([full, null]);
 
+    const lowRam = "Mémoire vive presque saturée (1,0 Go libres sur 16,0 Go)";
+    expect(initialState.memoryNotice).toBeNull();
+    let mr = reduce(initialState, { type: "memoryNotice", notice: lowRam });
+    expect(mr.memoryNotice).toBe(lowRam);
+    mr = reduce(mr, { type: "memoryNotice", notice: null });
+    expect(mr.memoryNotice).toBeNull();
+    mr = reduce(mr, snap({ memoryNotice: lowRam }));
+    expect([mr.memoryNotice, reduce(mr, snap()).memoryNotice]).toEqual([lowRam, null]);
+
     const started = { command: "npx impeccable install", startedAt: 1 };
     let g = apply(
       initialState,
