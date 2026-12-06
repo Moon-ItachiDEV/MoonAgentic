@@ -156,6 +156,8 @@ export interface ServerProcessOptions {
   command: string;
   /** The server's script (`apps/server/src/server.ts`), supervised directly without an extra wrapper process. */
   script: string;
+  /** Optional V8 / Node flags placed before `script` (e.g. `--max-semi-space-size=2`). */
+  nodeArgs?: string[];
   args: string[];
   /** Read at each start, so that a PATH found later (see shell-path.ts) reaches the server. */
   env: () => NodeJS.ProcessEnv;
@@ -263,12 +265,16 @@ export class ServerProcess {
     this.watch = undefined;
     this.set({ kind: "starting" });
     const startedAt = Date.now();
-    const child = spawn(this.options.command, [this.options.script, ...this.options.args], {
-      env: this.options.env(),
-      // Closing the channel asks the server to stop; it also carries IPC and heartbeats.
-      stdio: ["ignore", "pipe", "pipe", "ipc"],
-      windowsHide: true,
-    });
+    const child = spawn(
+      this.options.command,
+      [...(this.options.nodeArgs ?? []), this.options.script, ...this.options.args],
+      {
+        env: this.options.env(),
+        // Closing the channel asks the server to stop; it also carries IPC and heartbeats.
+        stdio: ["ignore", "pipe", "pipe", "ipc"],
+        windowsHide: true,
+      },
+    );
     this.child = child;
     // Watch heartbeats once the server sends its first one: slow migrations do not trigger a kill.
     const limit = this.options.heartbeatLimitMs ?? HEARTBEAT_LIMIT_MS;

@@ -16,6 +16,7 @@ import {
   nativeImage,
   powerMonitor,
   powerSaveBlocker,
+  session,
   shell,
   Tray,
 } from "electron";
@@ -101,6 +102,8 @@ const server = new ServerProcess({
   // its own program (agent adapters), which inherit this variable.
   command: process.execPath,
   script: serverScript,
+  // Smaller V8 young-gen semi-space cuts idle server RAM (~5 MB) and speeds cold startup.
+  nodeArgs: ["--max-semi-space-size=2"],
   args: ["--port", String(PORT), "--data-dir", dataDir],
   logDir,
   // Read at each start: on macOS, after the terminal's PATH is adopted. The server leaves
@@ -344,6 +347,8 @@ function hibernateWindow(): void {
   window = undefined;
   appLoaded = false;
   dying.destroy();
+  void session.defaultSession.clearCache().catch(() => undefined);
+  void session.defaultSession.clearCodeCaches({}).catch(() => undefined);
 }
 
 function scheduleHibernate(): void {
