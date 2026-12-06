@@ -210,6 +210,12 @@ describe("reading a pull request from gh", () => {
     const md = "## Fait\n\nLe **bouton** marche, voir [la PR](https://x.y/1).\n```ts\ncode\n```";
     eq(summaryOf(md), "Fait Le bouton marche, voir la PR.");
     expect(summaryOf("a".repeat(400))).toHaveLength(160);
+    // The highlighter's marks are left out, the words they mark are kept.
+    eq(
+      summaryOf("La PR est ==+prête à fusionner==, mais ==!!le jeton saute==."),
+      "La PR est prête à fusionner, mais le jeton saute.",
+    );
+    eq(summaryOf("Si a == b == c"), "Si a == b == c");
     const rev =
       "## Résultat\n\nLa PR 155 n'est pas prête. Deux secrets passent encore. Le reste est bon.\n\n```moon-revue\n{}\n```";
     eq(leadOf(rev, 2, 400), "La PR 155 n'est pas prête. Deux secrets passent encore.");

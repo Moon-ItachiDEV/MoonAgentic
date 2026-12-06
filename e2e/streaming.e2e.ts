@@ -270,4 +270,45 @@ describe("streaming", () => {
       await refuse.click();
       await page.getByText("D'accord, je ne touche à rien.").waitFor();
     }));
+
+  it("highlights the word or two an agent marks, in the colour of its level", () =>
+    withThread("highlighter", async (page) => {
+      const answer = page.locator(".md", { hasText: "Tu m'as demandé" });
+      const refuse = byBtn(page.locator(".dc"), /Refuser/);
+      await say(
+        page,
+        "Elle ==!!efface la connexion== GitHub, le test ==!échoue parfois==, la PR est " +
+          "==+prête à fusionner== et il reste ==38 %==. Si a == b == c, rien. " +
+          '<mark data-hl="crit" class="dc" onclick="alert(1)">à la main</mark> ' +
+          '<span data-hl="crit">pas un surlignage</span>',
+      );
+      await refuse.waitFor();
+      await poll(() => answer.locator("mark").count(), { timeout: 30_000 }).toBe(5);
+      const marks = await answer.locator("mark").evaluateAll((all) =>
+        all.map((m) => ({
+          text: m.textContent,
+          cls: m.className,
+          attrs: m.getAttributeNames().sort(),
+          wraps: getComputedStyle(m).whiteSpace,
+          drawn: getComputedStyle(m).backgroundImage !== "none",
+        })),
+      );
+      // Each level keeps its words and takes its class; the answer's own « mark » is one too,
+      // with nothing of what it wrote on it but its words.
+      expect(marks.map((m) => [m.text, m.cls])).toEqual([
+        ["efface la connexion", "hl hl-crit hl-short"],
+        ["échoue parfois", "hl hl-warn hl-short"],
+        ["prête à fusionner", "hl hl-ok hl-short"],
+        ["38 %", "hl hl-info hl-short"],
+        ["à la main", "hl hl-crit hl-short"],
+      ]);
+      expect(marks.every((m) => m.attrs.join() === "class")).toBe(true);
+      // A word or two stays on one line, drawn as a stroke behind it.
+      expect(marks.every((m) => m.wraps === "nowrap" && m.drawn)).toBe(true);
+      // A comparison is left as it is written; a level on anything else is dropped.
+      expect(await answer.textContent()).toContain("Si a == b == c, rien.");
+      expect(await answer.locator("[data-hl]").count()).toBe(0);
+      await refuse.click();
+      await page.getByText("D'accord, je ne touche à rien.").waitFor();
+    }));
 });

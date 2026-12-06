@@ -7,7 +7,14 @@ import { Agents } from "../src/agents.ts";
 import { toolsForBridgeMode } from "../src/coordinator-tools.ts";
 import { setGithubAccount } from "../src/github-account.ts";
 import { createHttpServer } from "../src/http.ts";
-import { ARTIFACT_HINT, type Client, Hub, PLAN_HINT, PULL_REQUEST_HINT } from "../src/hub.ts";
+import {
+  ARTIFACT_HINT,
+  type Client,
+  HIGHLIGHT_HINT,
+  Hub,
+  PLAN_HINT,
+  PULL_REQUEST_HINT,
+} from "../src/hub.ts";
 import { Store } from "../src/store.ts";
 import { type ApiAnswer, type ApiCall, fakeGithubApi, signedInAccount } from "./fake-github-api.ts";
 import { git, initGitRepo, lastTurnSaid, useCleanup } from "./helpers.ts";
@@ -241,12 +248,16 @@ describe("pull requests opened by the thread's own agent", () => {
   it("tells isolated threads how to open a PR once, and omits the hint without an own branch", async () => {
     const { hub, thread, lastReply, say } = await setup({ withBarePush: true });
     const own = await thread();
-    expect(lastReply(own)).toBe(`${ARTIFACT_HINT}\n\n${PLAN_HINT}\n\n${PULL_REQUEST_HINT}`);
+    expect(lastReply(own)).toBe(
+      `${ARTIFACT_HINT}\n\n${PLAN_HINT}\n\n${PULL_REQUEST_HINT}\n\n${HIGHLIGHT_HINT}`,
+    );
     await say(own, "/consignes");
     expect(lastReply(own)).toBe("Aucune consigne.");
-    expect(lastReply(await thread({ isolated: false }))).toBe(`${ARTIFACT_HINT}\n\n${PLAN_HINT}`);
+    expect(lastReply(await thread({ isolated: false }))).toBe(
+      `${ARTIFACT_HINT}\n\n${PLAN_HINT}\n\n${HIGHLIGHT_HINT}`,
+    );
     expect(lastReply(await thread({ projectId: hub.discussionsProject(), isolated: false }))).toBe(
-      ARTIFACT_HINT,
+      `${ARTIFACT_HINT}\n\n${HIGHLIGHT_HINT}`,
     );
   });
 
