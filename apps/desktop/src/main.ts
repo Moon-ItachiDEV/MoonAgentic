@@ -22,6 +22,9 @@ import {
 } from "electron";
 import {
   BlackBox,
+  formatAppMetrics,
+  lasted,
+  posixTopProcesses,
   reachable,
   systemSampler,
   windowsEvents,
@@ -129,8 +132,18 @@ const blackBox = new BlackBox({
   version: app.getVersion(),
   sample: systemSampler(dataDir, () => SERVER_WORDS[server.state.kind]),
   online: () => reachable(),
-  ...(process.platform === "win32" ? { topProcesses: windowsTopProcesses } : {}),
+  topProcesses: process.platform === "win32" ? windowsTopProcesses : posixTopProcesses,
 });
+
+/** Snapshot of Electron's own processes, called only on crashes or hangs (0 idle cost). */
+function appMetricsNote(): string {
+  try {
+    const summary = formatAppMetrics(app.getAppMetrics());
+    return summary ? ` · ${summary}` : "";
+  } catch {
+    return "";
+  }
+}
 
 /** Only an installed app replaces itself: one run from the repository updates with git. */
 const canUpdate = app.isPackaged && (process.platform === "win32" || process.platform === "darwin");
@@ -295,6 +308,18 @@ function openBlackBox(): void {
   powerMonitor.on("resume", () => blackBox.note("L'ordinateur sort de veille."));
   powerMonitor.on("lock-screen", () => blackBox.note("Session verrouillée."));
   powerMonitor.on("unlock-screen", () => blackBox.note("Session déverrouillée."));
+  powerMonitor.on("on-battery", () => blackBox.note("Alimentation : passage sur batterie."));
+  powerMonitor.on("on-ac", () => blackBox.note("Alimentation : branché sur secteur."));
+  powerMonitor.on("thermal-state-change", (details) => {
+    if (details.state === "fair" || details.state === "serious" || details.state === "critical") {
+      blackBox.note(`État thermique système : ${details.state}.`);
+    }
+  });
+  powerMonitor.on("speed-limit-change", (details) => {
+    if (details.limit < 100) {
+      blackBox.note(`Processeur bridé par le système : ${details.limit} %.`);
+    }
+  });
   powerMonitor.on("shutdown", () => blackBox.stop("l'ordinateur s'arrête"));
 }
 
@@ -418,6 +443,43 @@ function createWindow(show: boolean, initialPath?: string): void {
     appLoaded = false;
     if (server.state.kind === "ready") setTimeout(() => showStatus(server.state), 1_000);
     else showStatus(server.state);
+  });
+  contents.on("preload-error", (_event, preloadPath, error) => {
+    const line = `[preload] erreur (${path.basename(preloadPath)}) : ${formatDesktopError(error)}`;
+    crashLog.write(line);
+    blackBox.note(line.split("\n")[0] ?? line);
+  });
+  const consoleErrTimes: number[] = [];
+  let lastConsoleErr = { key: "", at: 0 };
+  contents.on("console-message", (details) => {
+    if (details.level !== "error") return;
+    const msg = details.message.trim().slice(0, 300);
+    if (!msg) return;
+    const at = Date.now();
+    while (consoleErrTimes.length > 0 && at - consoleErrTimes[0]! > 60_000) consoleErrTimes.shift();
+    if (consoleErrTimes.length >= 10) return;
+    if (lastConsoleErr.key === msg && at - lastConsoleErr.at < 15_000) return;
+    consoleErrTimes.push(at);
+    lastConsoleErr = { key: msg, at };
+    const src = details.sourceId
+      ? ` (${details.sourceId.split(/[?#]/)[0]}:${details.lineNumber})`
+      : "";
+    crashLog.write(`[console] ${msg}${src}`);
+  });
+  let unresponsiveAt: number | undefined;
+  created.on("unresponsive", () => {
+    unresponsiveAt = Date.now();
+    const line = `[renderer] fenêtre figée (unresponsive)${appMetricsNote()}`;
+    crashLog.write(line);
+    blackBox.note(line);
+  });
+  created.on("responsive", () => {
+    const elapsed =
+      unresponsiveAt !== undefined ? ` après ${lasted(Date.now() - unresponsiveAt)}` : "";
+    unresponsiveAt = undefined;
+    const line = `[renderer] fenêtre débloquée${elapsed}`;
+    crashLog.write(line);
+    blackBox.note(line);
   });
   const sendVisible = (visible: boolean) => {
     if (created.isDestroyed()) return;
@@ -668,9 +730,9 @@ function updateTray(): void {
 }
 
 app.on("render-process-gone", (_event, webContents, details) => {
-  crashLog.write(
-    `[renderer] processus arrêté : reason=${details.reason} exitCode=${details.exitCode}`,
-  );
+  const line = `[renderer] processus arrêté : reason=${details.reason} exitCode=${details.exitCode}${appMetricsNote()}`;
+  crashLog.write(line);
+  blackBox.note(line);
   if (!window || window.isDestroyed() || window.webContents !== webContents) return;
   appLoaded = false;
   if (window.isVisible()) showStatus(server.state);
@@ -678,9 +740,11 @@ app.on("render-process-gone", (_event, webContents, details) => {
 });
 app.on("child-process-gone", (_event, details) => {
   if (details.reason === "clean-exit") return;
-  crashLog.write(
-    `[child] processus arrêté : type=${details.type} reason=${details.reason} exitCode=${details.exitCode}`,
-  );
+  const label =
+    details.serviceName || details.name ? ` name=${details.serviceName || details.name}` : "";
+  const line = `[child] processus arrêté : type=${details.type}${label} reason=${details.reason} exitCode=${details.exitCode}${appMetricsNote()}`;
+  crashLog.write(line);
+  blackBox.note(line);
 });
 app.on("activate", () => showWindow());
 // Closing hides (and later hibernates) the window without quitting the tray app.

@@ -22,8 +22,12 @@ import { redact } from "./redact.ts";
 export const KEPT_SAMPLES = 60;
 /** How often the box takes a measure and writes itself. */
 export const SAMPLE_EVERY_MS = 60_000;
+/** A measure this late without sleep means a short system or app freeze. */
+export const SHORT_FREEZE_MS = 90_000;
 /** A measure this late means nothing ran: the computer slept, froze, or MoonAgentic hung. */
 export const SILENCE_MS = 5 * 60_000;
+/** Identical OS notes arriving within this window (e.g. duplicate Windows lock events) collapse to one. */
+const NOTE_DEDUP_MS = 2_000;
 /** The journal is set aside past this size, so it never fills the disk. */
 export const MAX_LOG_BYTES = 2 * 1024 * 1024;
 /** Free memory under this share of the total: the computer is about to stall. */
@@ -331,6 +335,10 @@ export function compare(prev: Sample | undefined, next: Sample, slept: boolean):
         ? `Aucune mesure pendant ${lasted(gap)} (${clock(prev.at)} → ${clock(next.at)}) : l'ordinateur était en veille.`
         : `Aucune mesure pendant ${lasted(gap)} (${clock(prev.at)} → ${clock(next.at)}) sans mise en veille : Windows ou MoonAgentic était figé.`,
     );
+  } else if (!slept && gap > SHORT_FREEZE_MS) {
+    lines.push(
+      `Gel court détecté (${lasted(gap)}, ${clock(prev.at)} → ${clock(next.at)}) sans mise en veille : Windows ou MoonAgentic a bloqué.`,
+    );
   }
   const hadTail = prev.net.some(isTailscale);
   const hasTail = next.net.some(isTailscale);
@@ -359,6 +367,7 @@ export class BlackBox {
   private slept = false;
   private busyRun = 0;
   private topAt = 0;
+  private lastNote: { text: string; at: number } | undefined;
   private timer: NodeJS.Timeout | undefined;
   private startTimer: NodeJS.Timeout | undefined;
   private ticking = false;
@@ -438,8 +447,9 @@ export class BlackBox {
         sample.internet = await this.options.online().catch(() => false);
         if (stopped()) return;
       }
+      const nextBusyRun = (sample.cpu ?? 0) >= BUSY_CPU ? this.busyRun + 1 : 0;
       if (
-        freeShare(sample) < WATCH_MEMORY &&
+        (freeShare(sample) < WATCH_MEMORY || nextBusyRun === 3) &&
         this.options.topProcesses &&
         sample.at - this.topAt >= TOP_EVERY_MS
       ) {
@@ -450,9 +460,13 @@ export class BlackBox {
       if (stopped()) return;
       const lines = compare(this.state.samples.at(-1), sample, this.slept);
       this.slept = false;
-      this.busyRun = (sample.cpu ?? 0) >= BUSY_CPU ? this.busyRun + 1 : 0;
+      this.busyRun = nextBusyRun;
       if (this.busyRun === 3) lines.push(`Processeur saturé depuis 3 min : ${sampleLine(sample)}`);
-      if (sample.top && !lines.some((l) => l.startsWith("Mémoire presque pleine"))) {
+      if (
+        sample.top &&
+        freeShare(sample) < WATCH_MEMORY &&
+        !lines.some((l) => l.startsWith("Mémoire presque pleine"))
+      ) {
         lines.push(`Mémoire basse : ${sampleLine(sample)}`);
       }
       if (lines.length) this.log(lines);
@@ -466,10 +480,15 @@ export class BlackBox {
 
   /** Something the computer said: going to sleep, waking up, the screen locked… */
   note(text: string, sleeping = false): void {
+    const at = this.now();
     if (sleeping) this.slept = true;
+    if (this.lastNote && this.lastNote.text === text && at - this.lastNote.at < NOTE_DEDUP_MS) {
+      return;
+    }
+    this.lastNote = { text, at };
     this.log([text]);
     if (this.state) {
-      this.state.lastAt = this.now();
+      this.state.lastAt = at;
       this.save();
     }
   }
@@ -714,10 +733,65 @@ export function windowsTopProcesses(): Promise<TopProcess[]> {
   });
 }
 
-/** Windows events that say how a computer stopped, by « provider:id ». */
+/** Parses `ps -eo comm=,rss=` output on Linux/macOS (rss is in KiB), summing by command name. */
+export function parsePosixTop(output: string): TopProcess[] {
+  const byName = new Map<string, number>();
+  for (const line of output.split(/\r?\n/)) {
+    const m = /^\s*(.+?)\s+(\d+)\s*$/.exec(line);
+    if (!m) continue;
+    const name = path.basename(m[1]!.trim());
+    const kb = Number(m[2]);
+    if (!name || !Number.isFinite(kb) || kb <= 0) continue;
+    byName.set(name, (byName.get(name) ?? 0) + kb * 1024);
+  }
+  return [...byName.entries()].map(([name, mem]) => ({ name, mem })).sort((a, b) => b.mem - a.mem);
+}
+
+/** The biggest programs on Linux/macOS, each command summed over its processes. */
+export function posixTopProcesses(): Promise<TopProcess[]> {
+  return new Promise((resolve) => {
+    execFile(
+      "ps",
+      ["-eo", "comm=,rss="],
+      { timeout: 10_000, maxBuffer: 4 * 1024 * 1024 },
+      (error, stdout) => resolve(error ? [] : parsePosixTop(stdout).slice(0, 5)),
+    );
+  });
+}
+
+/** Concise one-line memory summary of Electron's own processes (from `app.getAppMetrics()`). */
+export function formatAppMetrics(
+  metrics: readonly {
+    type: string;
+    name?: string;
+    memory?: { workingSetSize?: number };
+    cpu?: { percentCPUUsage?: number };
+  }[],
+): string {
+  if (!metrics.length) return "";
+  let totalBytes = 0;
+  const parts: string[] = [];
+  for (const m of metrics) {
+    const bytes = Math.max(0, (m.memory?.workingSetSize ?? 0) * 1024);
+    totalBytes += bytes;
+    const label = m.name ? `${m.type}/${m.name}` : m.type;
+    const cpu =
+      m.cpu?.percentCPUUsage !== undefined && m.cpu.percentCPUUsage >= 5
+        ? ` ${Math.round(m.cpu.percentCPUUsage)} % CPU`
+        : "";
+    parts.push(`${label} ${size(bytes)}${cpu}`);
+  }
+  return `app ${size(totalBytes)} (${parts.join(", ")})`;
+}
+
+/** Windows events that say how a computer stopped or froze, by « provider:id ». */
 export const KNOWN_EVENTS: Record<string, string> = {
   "Microsoft-Windows-Kernel-Power:41":
     "redémarrage sans arrêt propre (gel, coupure de courant ou bouton maintenu)",
+  "Microsoft-Windows-Kernel-Power:109": "arrêt du noyau Windows",
+  "Microsoft-Windows-Kernel-Power:125": "température critique (arrêt thermique)",
+  "Microsoft-Windows-Kernel-Processor-Power:37":
+    "processeur bridé par le système ou la température",
   "EventLog:6008": "l'arrêt précédent était inattendu",
   "EventLog:6005": "Windows démarre",
   "EventLog:6006": "Windows s'arrête proprement",
@@ -725,6 +799,26 @@ export const KNOWN_EVENTS: Record<string, string> = {
   "Microsoft-Windows-WER-SystemErrorReporting:1001": "écran bleu (BugCheck)",
   "BugCheck:1001": "écran bleu (BugCheck)",
   "Microsoft-Windows-Resource-Exhaustion-Detector:2004": "mémoire virtuelle presque épuisée",
+  "Display:4101": "pilote graphique figé et récupéré (TDR)",
+  "nvlddmkm:14": "erreur pilote GPU NVIDIA",
+  "nvlddmkm:153": "pilote GPU NVIDIA réinitialisé",
+  "amdkmdag:14": "erreur pilote GPU AMD",
+  "Microsoft-Windows-WHEA-Logger:1": "erreur matérielle fatale (WHEA)",
+  "Microsoft-Windows-WHEA-Logger:17": "erreur matérielle corrigée PCIe/CPU (WHEA)",
+  "Microsoft-Windows-WHEA-Logger:18": "erreur matérielle CPU fatale (WHEA)",
+  "Microsoft-Windows-WHEA-Logger:19": "erreur matérielle corrigée (WHEA)",
+  "Microsoft-Windows-WHEA-Logger:20": "erreur matérielle fatale (WHEA)",
+  "stornvme:129": "disque NVMe réinitialisé (gel disque)",
+  "disk:7": "secteur disque défectueux",
+  "disk:11": "erreur contrôleur disque",
+  "disk:51": "erreur de pagination disque",
+  "disk:153": "accès disque expiré (gel I/O)",
+  "volmgr:161": "échec création du dump mémoire",
+  "volmgr:162": "dump mémoire créé",
+  "Application Popup:56": "erreur pilote/ACPI au démarrage",
+  "Application Error:1000": "crash d'application",
+  "Application Hang:1002": "application figée",
+  "Windows Error Reporting:1001": "rapport d'incident Windows (WER)",
   "Microsoft-Windows-Kernel-Power:42": "mise en veille",
   "Microsoft-Windows-Kernel-Power:107": "sortie de veille",
   "Microsoft-Windows-Kernel-Power:506": "entrée en veille moderne",
@@ -735,12 +829,15 @@ export const KNOWN_EVENTS: Record<string, string> = {
   "Microsoft-Windows-WindowsUpdateClient:43": "installation d'une mise à jour Windows",
 };
 
-const KNOWN_IDS = [41, 6008, 6005, 6006, 1074, 1001, 2004, 42, 107, 506, 507, 1, 19, 20, 43];
+const KNOWN_IDS = [
+  41, 109, 125, 37, 6008, 6005, 6006, 1074, 1001, 2004, 4101, 14, 153, 17, 18, 19, 20, 129, 7, 11,
+  51, 161, 162, 56, 42, 107, 506, 507, 1, 43,
+];
 
 /**
- * The PowerShell that lists, from Windows' System log, what happened between two times:
- * errors and warnings, and the events of {@link KNOWN_EVENTS}. Times are numbers: nothing
- * else reaches the script.
+ * The PowerShell that lists, from Windows' System and Application logs, what happened between
+ * two times: errors, warnings, GPU/hardware/disk hangs, application crashes/hangs, and the
+ * events of {@link KNOWN_EVENTS}. Times are numbers: nothing else reaches the script.
  */
 export function windowsEventsScript(from: number, to: number): string {
   const iso = (at: number) => new Date(Math.round(at)).toISOString();
@@ -756,18 +853,32 @@ export function windowsEventsScript(from: number, to: number): string {
     "$known = Get-WinEvent -FilterHashtable @{ LogName = 'System'; Id = $ids; StartTime = $from; EndTime = $to }",
     "$bad = @(Get-WinEvent -Oldest -FilterHashtable @{ LogName = 'System'; Level = 1,2,3; StartTime = $from; EndTime = $to })",
     "$bad = if ($bad.Count -gt 400) { $bad[0..199] + $bad[($bad.Count - 200)..($bad.Count - 1)] } else { $bad }",
-    "$events = @($known) + @($bad) | Sort-Object RecordId -Unique",
-    "@($events | ForEach-Object { [pscustomobject]@{",
-    "  at = $_.TimeCreated.ToUniversalTime().ToString('o');",
-    "  id = $_.Id; provider = $_.ProviderName; level = $_.Level;",
-    '  message = ("$($_.Message)" -split "`r?`n")[0] } }) | ConvertTo-Json -Compress',
+    "$sys = @($known) + @($bad) | Sort-Object RecordId -Unique",
+    // Application log crashes, hangs, and hardware/LiveKernelEvent WER reports around the freeze.
+    "$appRaw = @(Get-WinEvent -Oldest -FilterHashtable @{ LogName = 'Application'; Id = 1000,1001,1002; StartTime = $from; EndTime = $to })",
+    "$app = @($appRaw | Where-Object { $_.Id -ne 1001 -or $_.Message -match 'LiveKernelEvent|BlueScreen|AppHang|APPCRASH|MoonAgentic|electron|node|dwm|nvlddmkm|amdkmdag|igfx' })",
+    "$app = if ($app.Count -gt 100) { $app[0..49] + $app[($app.Count - 50)..($app.Count - 1)] } else { $app }",
+    "$events = @($sys) + @($app)",
+    "@($events | ForEach-Object {",
+    '  $msg = ("$($_.Message)" -split "`r?`n")[0].Trim()',
+    "  if ([string]::IsNullOrWhiteSpace($msg) -and $_.Properties) {",
+    "    $msg = (@($_.Properties | ForEach-Object { \"$($_.Value)\" } | Where-Object { $_ -ne '' }) -join ', ')",
+    "  }",
+    "  if ($_.Id -eq 41 -and $_.ProviderName -eq 'Microsoft-Windows-Kernel-Power' -and $_.Properties.Count -gt 0 -and [int64]$_.Properties[0].Value -ne 0) {",
+    "    $msg = ('BugcheckCode=0x{0:X} ' -f [int64]$_.Properties[0].Value) + $msg",
+    "  }",
+    "  [pscustomobject]@{",
+    "    at = $_.TimeCreated.ToUniversalTime().ToString('o');",
+    "    id = $_.Id; provider = $_.ProviderName; level = $_.Level; message = $msg",
+    "  }",
+    "}) | ConvertTo-Json -Compress",
   ].join("\n");
 }
 
 const LEVELS: Record<number, string> = { 1: "critique", 2: "erreur", 3: "avertissement" };
 
 /** Windows' events as journal lines, oldest first, the known ones named. */
-export function parseWindowsEvents(json: string, max = 60, focus?: number): string[] {
+export function parseWindowsEvents(json: string, max = 80, focus?: number): string[] {
   let raw: unknown;
   try {
     raw = JSON.parse(json.trim() || "[]");
@@ -807,7 +918,7 @@ export function parseWindowsEvents(json: string, max = 60, focus?: number): stri
     });
 }
 
-/** What Windows' System log says between two times, as journal lines. */
+/** What Windows' System and Application logs say between two times, as journal lines. */
 export function windowsEvents(from: number, to: number, focus?: number): Promise<string[]> {
   return new Promise((resolve) => {
     execFile(
@@ -819,7 +930,7 @@ export function windowsEvents(from: number, to: number, focus?: number): Promise
           resolve([`  Journal de Windows illisible : ${error.message.split("\n")[0]}`]);
           return;
         }
-        const lines = parseWindowsEvents(stdout, 60, focus);
+        const lines = parseWindowsEvents(stdout, 80, focus);
         resolve([
           `  Journal de Windows (${dateClock(from)} → ${dateClock(to)}) :`,
           ...(lines.length ? lines : ["    aucun événement notable."]),
