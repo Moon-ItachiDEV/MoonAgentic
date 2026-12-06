@@ -1,5 +1,13 @@
 import type { AgentInfo, QuestionAnswer, Thread } from "@moonagentic/protocol";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import {
+  type PointerEvent as ReactPointerEvent,
+  type RefObject,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { connection, newId } from "../connection.ts";
 import {
   answerText,
@@ -10,6 +18,7 @@ import {
   refusal,
   type Wait,
 } from "../decision.ts";
+import { leave, placeBar, reshape } from "../decision-motion.ts";
 import { I } from "../v2/I.tsx";
 import { touchScreen } from "../touch.ts";
 
@@ -30,6 +39,10 @@ const useNarrow = () =>
     },
     () => narrowQuery?.matches ?? false,
   );
+
+/** A real move of a mouse, not a row sliding under one that stays still. */
+const moved = (e: ReactPointerEvent) =>
+  e.pointerType === "mouse" && (e.movementX !== 0 || e.movementY !== 0);
 
 /** Below this, with the keyboard up, the card leaves no room for the conversation. */
 const CRAMPED_HEIGHT = 700;
@@ -153,6 +166,9 @@ export function DecisionCard(props: {
   const squeezed = cramped && !roomAnyway;
   const folded = waits.length > 0 && (squeezed || waits.every((w) => later.has(w.id)));
   const setFolded = (on: boolean) => {
+    // Put off or taken back by the user, the card shrinks to its line or grows from it; folded
+    // because the keyboard came up, it folds at once.
+    morphFrom.current = card.current?.offsetHeight ?? 0;
     setLater(new Set(on ? waits.map((w) => w.id) : []));
     // Put off again, it folds as the keyboard asks: a request that comes after stays folded.
     if (on) setRoomAnyway(false);
@@ -161,6 +177,11 @@ export function DecisionCard(props: {
   const [progress, setProgress] = useState<Progress>(fresh(""));
   const narrow = useNarrow();
   const card = useRef<HTMLElement>(null);
+  const rowList = useRef<HTMLDivElement>(null);
+  /** The card's height before « Plus tard » or a tap on its line, to grow or shrink from. */
+  const morphFrom = useRef(0);
+  /** The card's height before the pager turned, and which way. */
+  const slide = useRef<{ from: number; dir: number } | null>(null);
   const own = useRef<HTMLInputElement>(null);
   /** When the request on the card came up: a key already on its way is not an answer to it. */
   const since = useRef({ id: "", at: 0 });
@@ -238,6 +259,7 @@ export function DecisionCard(props: {
       return;
     }
     if (wait.kind === "permission") {
+      leave(card.current, index);
       const sendId = newId();
       const ok = connection.send({
         type: "permission.respond",
@@ -253,13 +275,17 @@ export function DecisionCard(props: {
         hi: index,
         picked: on ? p.picked.filter((v) => v !== choice.value) : [...p.picked, choice.value],
       });
-    } else commit({ picks: [choice.value] });
+    } else {
+      leave(card.current, index);
+      commit({ picks: [choice.value] });
+    }
   };
 
   /** The user's own words: an answer of their own, or why a permission is refused. */
   const sayOwn = () => {
     const text = p.other.trim();
     if (!wait || !text) return;
+    leave(card.current, choices.length);
     if (wait.kind === "question") return commit({ picks: multi ? p.picked : [], text });
     const no = refusal(wait.options);
     if (!no) return;
@@ -279,13 +305,18 @@ export function DecisionCard(props: {
 
   const confirm = () => {
     if (p.hi === choices.length && hasOwn) return set({ editing: true });
-    if (multi && p.picked.length) return commit({ picks: p.picked });
+    if (multi && p.picked.length) {
+      leave(card.current, -1);
+      return commit({ picks: p.picked });
+    }
     pick(p.hi);
   };
 
   const turn = (by: number) => {
     const next = waits[(page + by + waits.length) % waits.length];
-    if (next) setCurrent(next.id);
+    if (!next || next.id === wait?.id) return;
+    slide.current = { from: card.current?.offsetHeight ?? 0, dir: by > 0 ? 1 : -1 };
+    setCurrent(next.id);
   };
 
   useEffect(() => {
@@ -334,6 +365,33 @@ export function DecisionCard(props: {
     return () => document.removeEventListener("keydown", listen, true);
   }, []);
 
+  // The grey bar under the lit row: it glides when only the lit row changed, else jumps.
+  const shape = `${wait?.id}:${p.step}:${layout}:${folded}:${p.editing}:${rows}`;
+  const lastShape = useRef("");
+  const hiNow = useRef(0);
+  hiNow.current = p.hi;
+  useLayoutEffect(() => {
+    placeBar(rowList.current, p.hi, lastShape.current === shape);
+    lastShape.current = shape;
+  }, [p.hi, shape]);
+  useEffect(() => {
+    const list = rowList.current;
+    if (!list || typeof ResizeObserver !== "function") return;
+    const watch = new ResizeObserver(() => placeBar(list, hiNow.current, false));
+    watch.observe(list);
+    return () => watch.disconnect();
+  }, [shape]);
+  useLayoutEffect(() => {
+    const from = morphFrom.current;
+    morphFrom.current = 0;
+    reshape(card.current, from, 0);
+  }, [folded]);
+  useLayoutEffect(() => {
+    const turned = slide.current;
+    slide.current = null;
+    if (turned) reshape(card.current, turned.from, turned.dir);
+  }, [waitId]);
+
   if (!wait) return null;
 
   const thread = props.threads.find((t) => t.id === wait.threadId);
@@ -345,6 +403,7 @@ export function DecisionCard(props: {
   if (folded) {
     return (
       <button
+        ref={card as RefObject<HTMLButtonElement | null>}
         className="dcf press"
         aria-label={`Rouvrir la demande : ${title}`}
         // As on the open card: the focus stays in the composer, which would fold and move
@@ -418,118 +477,129 @@ export function DecisionCard(props: {
           Plus tard
         </button>
       </header>
-      <h3>{title}</h3>
+      <div className="dcb">
+        <h3>{title}</h3>
 
-      {layout === "tiles" && (
-        <div className="tiles" style={{ ["--n" as string]: choices.length }}>
-          {choices.map((choice, i) => {
-            const on = p.picked.includes(choice.value);
-            return (
-              <button
-                key={choice.value}
-                className={`tile press${p.hi === i ? " hl" : ""}${on ? " on" : ""}`}
-                aria-pressed={multi ? on : undefined}
-                onClick={() => pick(i)}
-              >
-                <span className="pv">
-                  {choice.preview && <pre>{choice.preview}</pre>}
-                  {choice.recommended && <span className="rec">Recommandé</span>}
-                </span>
-                <span className="tn">
+        {layout === "tiles" && (
+          <div className="tiles" style={{ ["--n" as string]: choices.length }}>
+            {choices.map((choice, i) => {
+              const on = p.picked.includes(choice.value);
+              return (
+                <button
+                  key={choice.value}
+                  className={`tile press${p.hi === i ? " hl" : ""}${on ? " on" : ""}`}
+                  aria-pressed={multi ? on : undefined}
+                  onClick={() => pick(i)}
+                >
+                  <span className="pv">
+                    {choice.preview && <pre>{choice.preview}</pre>}
+                    {choice.recommended && <span className="rec">Recommandé</span>}
+                  </span>
+                  <span className="tn">
+                    {cap(i, on)}
+                    <span>{choice.label}</span>
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+        {layout === "detail" && (
+          <div className="pane" aria-live="polite">
+            {shown?.preview ? <pre>{shown.preview}</pre> : <span>Pas d'aperçu</span>}
+          </div>
+        )}
+
+        <div className="rows" ref={rowList}>
+          {layout !== "tiles" && <span className="dcbar" aria-hidden="true" />}
+          {layout !== "tiles" &&
+            choices.map((choice, i) => {
+              const on = p.picked.includes(choice.value);
+              const lit = p.hi === i;
+              return (
+                <button
+                  key={choice.value}
+                  className={`opt press${lit ? " hl" : ""}${on ? " on" : ""}`}
+                  style={{ ["--i" as string]: i }}
+                  aria-pressed={multi ? on : undefined}
+                  // With one preview at a time, a first tap shows the row's, a second picks it.
+                  onClick={() =>
+                    layout === "detail" && !lit ? set({ hi: i, editing: false }) : pick(i)
+                  }
+                  // A mouse that moves lights the row it is over (and shows its preview); a finger
+                  // taps. A row sliding under a still mouse lights nothing: Enter from the composer
+                  // would answer with it.
+                  onPointerMove={(e) => moved(e) && !lit && set({ hi: i })}
+                >
                   {cap(i, on)}
-                  <span>{choice.label}</span>
-                </span>
-              </button>
-            );
-          })}
-        </div>
-      )}
-      {layout === "detail" && (
-        <div className="pane" aria-live="polite">
-          {shown?.preview ? <pre>{shown.preview}</pre> : <span>Pas d'aperçu</span>}
-        </div>
-      )}
-
-      <div className="rows">
-        {layout !== "tiles" &&
-          choices.map((choice, i) => {
-            const on = p.picked.includes(choice.value);
-            const lit = p.hi === i;
-            return (
-              <button
-                key={choice.value}
-                className={`opt press${lit ? " hl" : ""}${on ? " on" : ""}`}
-                aria-pressed={multi ? on : undefined}
-                // With one preview at a time, a first tap shows the row's, a second picks it.
-                onClick={() =>
-                  layout === "detail" && !lit ? set({ hi: i, editing: false }) : pick(i)
-                }
-                // A mouse shows the preview of the row it is over; a finger taps for it.
-                onPointerEnter={(e) =>
-                  e.pointerType === "mouse" && layout === "detail" && !lit && set({ hi: i })
-                }
+                  <span className="ot">
+                    {name(choice)}
+                    {choice.description && <small>{choice.description}</small>}
+                  </span>
+                  {layout === "detail" && lit && !multi && <span className="pick">Choisir</span>}
+                </button>
+              );
+            })}
+          {hasOwn &&
+            (p.editing ? (
+              <form
+                className={`opt other${p.hi === choices.length ? " hl" : ""}`}
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  sayOwn();
+                }}
               >
-                {cap(i, on)}
-                <span className="ot">
-                  {name(choice)}
-                  {choice.description && <small>{choice.description}</small>}
-                </span>
-                {layout === "detail" && lit && !multi && <span className="pick">Choisir</span>}
+                <span className="k">{choices.length + 1}</span>
+                <input
+                  ref={own}
+                  value={p.other}
+                  aria-label="Ta réponse"
+                  placeholder={
+                    wait.kind === "permission"
+                      ? "Refuser, et dire quoi faire à la place…"
+                      : "Écris ta réponse…"
+                  }
+                  onChange={(e) => set({ other: e.target.value })}
+                  onKeyDown={(e) => {
+                    if (e.key !== "Escape") return;
+                    e.stopPropagation();
+                    set({ editing: false, other: "" });
+                  }}
+                />
+                <button className="snd press" aria-label="Envoyer" disabled={!p.other.trim()}>
+                  {ENTER}
+                </button>
+              </form>
+            ) : (
+              <button
+                className={`opt other press${p.hi === choices.length ? " hl" : ""}`}
+                style={{ ["--i" as string]: choices.length }}
+                onPointerMove={(e) =>
+                  moved(e) && p.hi !== choices.length && set({ hi: choices.length })
+                }
+                onClick={() => pick(choices.length)}
+              >
+                <span className="k">{choices.length + 1}</span>
+                Autre chose…
               </button>
-            );
-          })}
-        {hasOwn &&
-          (p.editing ? (
-            <form
-              className={`opt other${p.hi === choices.length ? " hl" : ""}`}
-              onSubmit={(e) => {
-                e.preventDefault();
-                sayOwn();
+            ))}
+        </div>
+        {multi && (
+          <div className="go">
+            <span>Plusieurs choix</span>
+            <button
+              className="b2 ink press"
+              disabled={!p.picked.length}
+              onClick={() => {
+                leave(card.current, -1);
+                commit({ picks: p.picked });
               }}
             >
-              <span className="k">{choices.length + 1}</span>
-              <input
-                ref={own}
-                value={p.other}
-                aria-label="Ta réponse"
-                placeholder={
-                  wait.kind === "permission"
-                    ? "Refuser, et dire quoi faire à la place…"
-                    : "Écris ta réponse…"
-                }
-                onChange={(e) => set({ other: e.target.value })}
-                onKeyDown={(e) => {
-                  if (e.key !== "Escape") return;
-                  e.stopPropagation();
-                  set({ editing: false, other: "" });
-                }}
-              />
-              <button className="snd press" aria-label="Envoyer" disabled={!p.other.trim()}>
-                {ENTER}
-              </button>
-            </form>
-          ) : (
-            <button
-              className={`opt other press${p.hi === choices.length ? " hl" : ""}`}
-              onClick={() => pick(choices.length)}
-            >
-              <span className="k">{choices.length + 1}</span>
-              Autre chose…
+              Valider
             </button>
-          ))}
+          </div>
+        )}
       </div>
-      {multi && (
-        <div className="go">
-          <span>Plusieurs choix</span>
-          <button
-            className="b2 ink press"
-            disabled={!p.picked.length}
-            onClick={() => commit({ picks: p.picked })}
-          >
-            Valider
-          </button>
-        </div>
-      )}
     </section>
   );
 }

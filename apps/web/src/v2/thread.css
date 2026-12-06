@@ -972,7 +972,7 @@ button.cqt {
 }
 
 /* What an agent waits on the user for, above the composer: beyond the mockup's three rows. */
-.dc .hd .src {
+:is(.dc, .dcg) .hd .src {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -980,17 +980,17 @@ button.cqt {
   font-size: 13px;
   color: var(--muted);
 }
-.dc .hd button.src:hover {
+:is(.dc, .dcg) .hd button.src:hover {
   color: var(--fg);
 }
-.dc .pg {
+:is(.dc, .dcg) .pg {
   display: inline-flex;
   align-items: center;
   gap: 2px;
   font-size: 13px;
   font-variant-numeric: tabular-nums;
 }
-.dc .ib {
+:is(.dc, .dcg) .ib {
   width: 28px;
   height: 28px;
   border-radius: 14px;
@@ -998,14 +998,14 @@ button.cqt {
   place-items: center;
   color: var(--muted);
 }
-.dc .ib:hover {
+:is(.dc, .dcg) .ib:hover {
   background: var(--hover);
   color: var(--fg);
 }
-.dc h3 {
+:is(.dc, .dcg) h3 {
   overflow-wrap: anywhere;
 }
-.dc .rows {
+:is(.dc, .dcg) .rows {
   display: grid;
   gap: 2px;
 }
@@ -1037,7 +1037,7 @@ button.cqt {
   line-height: 1.35;
   color: var(--muted);
 }
-.dc .rec {
+:is(.dc, .dcg) .rec {
   height: 20px;
   padding: 0 8px;
   border-radius: 10px;
@@ -1083,14 +1083,14 @@ form.opt.other {
 .opt .snd:disabled {
   opacity: 0.3;
 }
-.dc .tiles {
+:is(.dc, .dcg) .tiles {
   display: grid;
   grid-template-columns: repeat(var(--n, 2), minmax(0, 1fr));
   gap: 6px;
   margin: 0;
   padding: 2px 2px 6px;
 }
-.dc .tile {
+:is(.dc, .dcg) .tile {
   display: grid;
   align-items: stretch;
   justify-content: stretch;
@@ -1103,11 +1103,11 @@ form.opt.other {
   text-align: left;
   min-width: 0;
 }
-.dc .tile.hl,
-.dc .tile:hover {
+:is(.dc, .dcg) .tile.hl,
+:is(.dc, .dcg) .tile:hover {
   background: var(--card);
 }
-.dc .pv {
+:is(.dc, .dcg) .pv {
   position: relative;
   display: block;
   height: 120px;
@@ -1115,8 +1115,8 @@ form.opt.other {
   background: var(--sunken);
   overflow: hidden;
 }
-.dc .pv pre,
-.dc .pane pre {
+:is(.dc, .dcg) .pv pre,
+:is(.dc, .dcg) .pane pre {
   margin: 0;
   padding: 10px 12px;
   font: 400 12px/1.5 var(--mono);
@@ -1124,12 +1124,12 @@ form.opt.other {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.dc .pv .rec {
+:is(.dc, .dcg) .pv .rec {
   position: absolute;
   right: 8px;
   bottom: 8px;
 }
-.dc .tn {
+:is(.dc, .dcg) .tn {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -1137,8 +1137,8 @@ form.opt.other {
   padding: 0 4px 2px;
   min-width: 0;
 }
-.dc .tn .k,
-.dc .tile .k {
+:is(.dc, .dcg) .tn .k,
+:is(.dc, .dcg) .tile .k {
   width: 24px;
   height: 24px;
   border-radius: 8px;
@@ -1149,12 +1149,12 @@ form.opt.other {
   color: var(--muted);
   flex: none;
 }
-.dc .tile.hl .k,
-.dc .tile.on .k {
+:is(.dc, .dcg) .tile.hl .k,
+:is(.dc, .dcg) .tile.on .k {
   background: var(--ink);
   color: var(--on-ink);
 }
-.dc .pane {
+:is(.dc, .dcg) .pane {
   max-height: 180px;
   overflow: auto;
   margin: 2px 2px 6px;
@@ -1162,13 +1162,13 @@ form.opt.other {
   background: var(--sunken);
   scrollbar-width: none;
 }
-.dc .pane > span {
+:is(.dc, .dcg) .pane > span {
   display: block;
   padding: 14px;
   font-size: 14px;
   color: var(--faint);
 }
-.dc .go {
+:is(.dc, .dcg) .go {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -1176,16 +1176,16 @@ form.opt.other {
   font-size: 14px;
   color: var(--muted);
 }
-.dc .go span {
+:is(.dc, .dcg) .go span {
   flex: 1;
 }
-.dc .go .b2 {
+:is(.dc, .dcg) .go .b2 {
   flex: none;
   height: 40px;
   padding: 0 20px;
   border-radius: 20px;
 }
-.dc .go .b2:disabled {
+:is(.dc, .dcg) .go .b2:disabled {
   opacity: 0.35;
 }
 /* « Plus tard »: the card folded to one line. */
@@ -1194,13 +1194,21 @@ form.opt.other {
   align-items: center;
   gap: 10px;
   width: 100%;
-  height: 44px;
+  height: 46px;
   padding: 0 14px 0 10px;
-  border-radius: 22px;
-  background: var(--card);
+  border-radius: 23px;
+  /* The same glass as the open card: folding only shrinks it. */
+  border: 1px solid transparent;
+  background:
+    linear-gradient(var(--surface-hi), var(--surface-lo)) padding-box,
+    linear-gradient(var(--edge-hi), var(--edge-lo)) border-box;
+  box-shadow:
+    inset 0 1px 0 var(--rim),
+    var(--lift);
   text-align: left;
   color: var(--muted);
-  animation: up 320ms var(--out) both;
+  transform-origin: 50% 100%;
+  animation: dcIn 300ms cubic-bezier(0.2, 0.9, 0.3, 1.1) backwards;
 }
 .dcf .pill {
   display: inline-flex;
@@ -1896,4 +1904,100 @@ html:not([data-dev="desk"]) .scr.roomy .plc {
 }
 .skb:has(> .plpop) {
   padding-bottom: 14px;
+}
+
+/*
+ * The card's motion (decision-motion.ts): one grey bar slides from row to row under the mouse
+ * and the arrows, the rows come in one after the other, the « À toi » dot breathes while the
+ * agent waits, and a copy of the card (.dcg) shows the tick before it folds away.
+ */
+:is(.dc, .dcg) .rows {
+  position: relative;
+}
+:is(.dc, .dcg) .rows > .opt {
+  position: relative;
+}
+:is(.dc, .dcg) .rows .opt.hl,
+:is(.dc, .dcg) .rows .opt:active {
+  background: none;
+}
+.dcbar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  border-radius: 18px;
+  background: var(--card);
+  pointer-events: none;
+  transition:
+    transform 240ms var(--out),
+    height 240ms var(--out);
+}
+:is(.dc, .dcg) .rows .opt {
+  transition:
+    opacity 180ms var(--out),
+    transform 160ms var(--out);
+}
+:is(.dc, .dcg) .rows .opt.press:active {
+  transform: scale(0.985);
+}
+:is(.dc, .dcg) .rows .opt .k {
+  transition:
+    background-color 200ms var(--out),
+    color 200ms var(--out),
+    transform 200ms cubic-bezier(0.2, 0.9, 0.3, 1.1);
+}
+:is(.dc, .dcg) .rows .opt.hl .k {
+  transform: scale(1.06);
+}
+.dc .rows > .opt {
+  animation: dcRow 260ms var(--out) backwards;
+  animation-delay: calc(70ms + var(--i, 0) * 30ms);
+}
+@keyframes dcRow {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+:is(.dc, .dcf) .pill::before {
+  animation: dcPing 2.4s var(--out) infinite;
+}
+@keyframes dcPing {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, currentColor 55%, transparent);
+  }
+  70%,
+  100% {
+    box-shadow: 0 0 0 6px transparent;
+  }
+}
+.dcg {
+  pointer-events: none;
+}
+.dcg .pill::before {
+  animation: none;
+}
+.dcg .opt.dim {
+  opacity: 0.38;
+}
+.dcg .opt.picked .k {
+  background: var(--ink);
+  color: var(--on-ink);
+}
+.bzdock > .dcg {
+  min-width: 0;
+}
+@media (prefers-reduced-motion: reduce) {
+  .dc,
+  .dcf,
+  .dc .rows > .opt,
+  :is(.dc, .dcf) .pill::before {
+    animation: none;
+  }
+  .dcbar,
+  :is(.dc, .dcg) .rows .opt,
+  :is(.dc, .dcg) .rows .opt .k {
+    transition: none;
+  }
 }
