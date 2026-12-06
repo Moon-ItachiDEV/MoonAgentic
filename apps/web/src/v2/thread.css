@@ -1917,8 +1917,8 @@ html:not([data-dev="desk"]) .scr.roomy .plc {
 :is(.dc, .dcg) .rows > .opt {
   position: relative;
 }
-:is(.dc, .dcg) .rows .opt.hl,
-:is(.dc, .dcg) .rows .opt:active {
+:is(.dc, .dcg) .rows:has(> .dcbar) .opt.hl,
+:is(.dc, .dcg) .rows:has(> .dcbar) .opt:active {
   background: none;
 }
 .dcbar {
@@ -1978,10 +1978,12 @@ html:not([data-dev="desk"]) .scr.roomy .plc {
 .dcg .pill::before {
   animation: none;
 }
-.dcg .opt.dim {
+.dcg .opt.dim,
+.dcg .tile.dim {
   opacity: 0.38;
 }
-.dcg .opt.picked .k {
+.dcg .opt.picked .k,
+.dcg .tile.picked .k {
   background: var(--ink);
   color: var(--on-ink);
 }

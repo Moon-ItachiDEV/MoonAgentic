@@ -222,7 +222,11 @@ export function DecisionCard(props: {
   };
 
   /** Sends the whole answer of a question: every step's picks and words. */
-  const answer = (w: Extract<Wait, { kind: "question" }>, answers: QuestionAnswer[]) => {
+  const answer = (
+    w: Extract<Wait, { kind: "question" }>,
+    answers: QuestionAnswer[],
+    index: number,
+  ) => {
     const sendId = newId();
     const ok =
       w.via === "form"
@@ -239,16 +243,20 @@ export function DecisionCard(props: {
             text: answerText(w.questions, answers),
             sendId,
           });
-    if (ok) done(w.id, sendId);
+    if (ok) {
+      leave(card.current, index);
+      done(w.id, sendId);
+    }
   };
 
   /** One question answered: the next one of the same wait, or the answer goes out. */
-  const commit = (given: QuestionAnswer) => {
+  const commit = (given: QuestionAnswer, index: number) => {
     if (wait?.kind !== "question") return;
     const answers = [...p.answers, given];
     if (p.step + 1 < wait.questions.length) {
+      leave(card.current, index);
       setProgress({ ...fresh(wait.id), step: p.step + 1, answers });
-    } else answer(wait, answers);
+    } else answer(wait, answers, index);
   };
 
   const pick = (index: number) => {
@@ -259,7 +267,6 @@ export function DecisionCard(props: {
       return;
     }
     if (wait.kind === "permission") {
-      leave(card.current, index);
       const sendId = newId();
       const ok = connection.send({
         type: "permission.respond",
@@ -268,7 +275,10 @@ export function DecisionCard(props: {
         optionId: choice.value,
         sendId,
       });
-      if (ok) done(wait.id, sendId);
+      if (ok) {
+        leave(card.current, index);
+        done(wait.id, sendId);
+      }
     } else if (multi) {
       const on = p.picked.includes(choice.value);
       set({
@@ -276,8 +286,7 @@ export function DecisionCard(props: {
         picked: on ? p.picked.filter((v) => v !== choice.value) : [...p.picked, choice.value],
       });
     } else {
-      leave(card.current, index);
-      commit({ picks: [choice.value] });
+      commit({ picks: [choice.value] }, index);
     }
   };
 
@@ -285,8 +294,8 @@ export function DecisionCard(props: {
   const sayOwn = () => {
     const text = p.other.trim();
     if (!wait || !text) return;
-    leave(card.current, choices.length);
-    if (wait.kind === "question") return commit({ picks: multi ? p.picked : [], text });
+    if (wait.kind === "question")
+      return commit({ picks: multi ? p.picked : [], text }, choices.length);
     const no = refusal(wait.options);
     if (!no) return;
     // The agent is still in its turn when it is refused: the server sends the words once
@@ -300,15 +309,15 @@ export function DecisionCard(props: {
       followUp: text,
       sendId,
     });
-    if (ok) done(wait.id, sendId);
+    if (ok) {
+      leave(card.current, choices.length);
+      done(wait.id, sendId);
+    }
   };
 
   const confirm = () => {
     if (p.hi === choices.length && hasOwn) return set({ editing: true });
-    if (multi && p.picked.length) {
-      leave(card.current, -1);
-      return commit({ picks: p.picked });
-    }
+    if (multi && p.picked.length) return commit({ picks: p.picked }, -1);
     pick(p.hi);
   };
 
@@ -333,7 +342,7 @@ export function DecisionCard(props: {
   // composer, a request of another thread, or one that has only just come up.
   const keys = useRef<(event: KeyboardEvent) => void>(() => undefined);
   keys.current = (event) => {
-    if (!wait || folded || event.defaultPrevented) return;
+    if (!wait || folded || event.defaultPrevented || card.current?.style.display === "none") return;
     if (event.metaKey || event.ctrlKey || event.altKey || event.isComposing) return;
     const target = event.target as HTMLElement | null;
     const inside = !!target && !!card.current?.contains(target);
@@ -590,10 +599,7 @@ export function DecisionCard(props: {
             <button
               className="b2 ink press"
               disabled={!p.picked.length}
-              onClick={() => {
-                leave(card.current, -1);
-                commit({ picks: p.picked });
-              }}
+              onClick={() => commit({ picks: p.picked }, -1)}
             >
               Valider
             </button>

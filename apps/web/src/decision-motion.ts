@@ -46,7 +46,7 @@ const TICK =
  * away and the composer glides down into the room it leaves.
  */
 export function leave(card: HTMLElement | null, index: number): void {
-  if (!canAnimate(card) || !card.parentNode) return;
+  if (!canAnimate(card) || !card.parentNode || card.style.display === "none") return;
   const parent = card.parentNode;
   const ghost = card.cloneNode(true) as HTMLElement;
   // Not a .dc: what reads the card (keys, tests) never finds the copy.

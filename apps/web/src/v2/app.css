@@ -571,7 +571,7 @@
   font-size: 13px;
   font-weight: 500;
 }
-:is(.dc, .dcg) .pill::before {
+:is(.dc, .dcg, .dcf) .pill::before {
   content: "";
   width: 6px;
   height: 6px;
