@@ -303,7 +303,7 @@ const titleFrom = (text: string, images = 0) => {
  * user opens on any of their devices.
  */
 export const ARTIFACT_HINT =
-  "Pour montrer à l'utilisateur quelque chose à regarder (maquette, design, présentation de code, schéma, rapport), publie-le avec l'outil publish_artifact de MoonAgentic : il l'ouvre d'un geste sur son téléphone, son iPad ou son ordinateur.";
+  "Pour montrer à l'utilisateur quelque chose à regarder (maquette, design, page, schéma, image, PDF), publie-le avec l'outil publish_artifact de MoonAgentic : il l'ouvre d'un geste sur son téléphone, son iPad ou son ordinateur. Une relecture de PR, un verdict ou un compte rendu n'est pas un artefact : écris-le dans ta réponse.";
 
 /**
  * What the agent of a thread with a branch of its own is told when it starts: its work reaches
