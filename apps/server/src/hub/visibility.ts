@@ -49,9 +49,12 @@ export function filterServerMessage(
           threads: s.threads.filter((t) => !locked(t.projectId)),
           requests: s.requests.filter((r) => free(r.threadId)),
           questions: s.questions.filter((q) => free(q.threadId)),
+          ...(s.planner ? { planner: s.planner.filter((t) => !locked(t.projectId)) } : {}),
         },
       };
     }
+    case "planner":
+      return { ...message, tasks: message.tasks.filter((t) => !locked(t.projectId)) };
     case "thread":
       return locked(message.thread.projectId) ? null : message;
     case "requests":

@@ -18,11 +18,12 @@ import {
 } from "@moonagentic/protocol";
 import type {
   AgentInfo,
-  PullRequestInfo,
   CoordinatorSettings,
   Item,
-  PlanEntry,
   PendingRequest,
+  PermissionMode,
+  PlanEntry,
+  PullRequestInfo,
   ServerMessage,
   Thread,
   WorkKind,
@@ -254,6 +255,10 @@ export interface CoordinatorHost extends Pick<
     replace: boolean,
     signal?: AbortSignal,
   ): Promise<boolean>;
+  /** The access of the thread to open, when the coordinator answers a task of the Planner. */
+  plannerAccess(coordinatorId: string): PermissionMode | undefined;
+  /** The coordinator opened a thread: the Planner's task it answers follows it. */
+  plannerOpened(coordinatorId: string, threadId: string): void;
   /** The tools of a bot's conversation, or undefined for any other thread; see `Bots`. */
   botMode(threadId: string): "bot" | "bot-moon" | "bot-main" | undefined;
   /** One of a bot's tools (routines, other bots, making bots), for its conversation. */
@@ -418,7 +423,9 @@ export class Coordinators {
       const item = items[i]!;
       // A thread opened before the message being answered closes what came before it.
       if (item.kind === "opened" && asked.length) break;
-      if (item.kind === "user" && !item.from && !item.byTeam) asked.unshift(item.text);
+      // What the user planned in the Planner is theirs as much as what they typed.
+      if (item.kind === "user" && (!item.from || item.from === "planner") && !item.byTeam)
+        asked.unshift(item.text);
     }
     if (!asked.length) return undefined;
     return asked.slice(-ASKED_MESSAGES).join("\n\n");
@@ -1317,7 +1324,9 @@ export class Coordinators {
           agentId,
           model,
           ...(settings ? { settings } : {}),
-          permissionMode: activeCoordinator.permissionMode,
+          // A task of the Planner carries the access the user chose for it.
+          permissionMode:
+            this.host.plannerAccess(activeCoordinator.id) ?? activeCoordinator.permissionMode,
           isolated: true,
           ...(pullRequest ? { pullRequest } : {}),
           title,
@@ -1365,6 +1374,7 @@ export class Coordinators {
           title: this.host.requireThread(id).title,
           at: Date.now(),
         });
+        this.host.plannerOpened(activeCoordinator.id, id);
         const made = this.host.requireThread(id);
         return {
           opened: this.threadForCoordinator(made),

@@ -215,6 +215,8 @@ export interface HubOptions {
   quotaEveryMs?: number;
   /** How often threads waiting on a quota, or on a fallback model, look whether it is back. */
   quotaTickMs?: number;
+  /** How often the Planner's clock looks at what is due (default 15 s). */
+  plannerTickMs?: number;
   /** Where the images sent with messages are kept; beside the worktrees unless given. */
   attachmentsDir?: string;
   /** Where the artifacts agents publish are kept; beside the worktrees unless given. */

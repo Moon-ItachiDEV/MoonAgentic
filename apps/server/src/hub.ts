@@ -84,6 +84,7 @@ import {
 import { remoteCommit } from "./github.ts";
 import type { LoginResult } from "./github-account.ts";
 import { Hermes } from "./hermes.ts";
+import { Planner } from "./planner.ts";
 import { HermesCli, hermesRunner } from "./hermes-cli.ts";
 import { globalMemoryContext, historyBefore, projectMemoryContext } from "./history.ts";
 import { plainLabel } from "./labels.ts";
@@ -289,6 +290,8 @@ export class Hub {
   readonly hermes: Hermes;
   /** The bots: Hermes agents made in MoonAgentic, each its own Hermes profile. */
   readonly bots: Bots;
+  /** The Planner: what leaves at its hour, written to its project's coordinator. */
+  readonly planner: Planner;
   /** Réglages › Mémoire: the shared memories, and what MoonAgentic sees of their notes. */
   readonly memory: MemoryBook;
   /** The permission requests asking to write a project's shared memory, by item id. */
@@ -750,6 +753,44 @@ export class Hub {
       openIssue: (threadId, input, signal) => this.openIssueForAgent(threadId, input, signal),
       botMode: (threadId) => this.bots.bridgeMode(threadId),
       botTool: (threadId, tool, input) => this.bots.tool(threadId, tool, input),
+      plannerAccess: (coordinatorId) => this.planner.accessFor(coordinatorId),
+      plannerOpened: (coordinatorId, threadId) => this.planner.opened(coordinatorId, threadId),
+    });
+    this.planner = new Planner({
+      tasks: () => store.listPlannerTasks(),
+      put: (task) => store.putPlannerTask(task),
+      drop: (id) => store.deletePlannerTask(id),
+      project: (id) => store.getProject(id),
+      closed: (id) =>
+        this.locks.isLocked(id)
+          ? "Ce projet est verrouillé"
+          : this.removingProjects.has(id)
+            ? "Ce projet est en cours de suppression"
+            : this.isDiscussions(id)
+              ? "Les discussions hors projet n'ont pas de coordinateur"
+              : undefined,
+      thread: (id) => store.getThread(id),
+      coordinator: (projectId) =>
+        store
+          .listThreads()
+          .find((t) => t.projectId === projectId && t.kind === "coordinator" && !t.archived),
+      running: (id) => this.turns.has(id) || this.busy.has(id),
+      free: (id) =>
+        !this.turns.has(id) &&
+        !this.busy.has(id) &&
+        !this.storageDown &&
+        !this.app.switching &&
+        !store.getThread(id)?.queue?.length,
+      send: (threadId, text, itemId, note) => this.sendFromPlanner(threadId, text, itemId, note),
+      items: (id) => this.items(id),
+      asks: (id) =>
+        this.pendingRequests().some((r) => r.threadId === id)
+          ? "permission"
+          : this.pendingQuestions().some((q) => q.threadId === id)
+            ? "question"
+            : undefined,
+      changed: (tasks) => this.broadcast({ type: "planner", tasks }),
+      now: () => Date.now(),
     });
     store.recoverAfterRestart();
     store.forgetRemoved();
@@ -849,6 +890,8 @@ export class Hub {
       for (const t of this.store.listThreads()) {
         if (t.kind === "coordinator" && !t.archived) this.coordinators.drainLine(t.id);
       }
+      // What came due while the app was off leaves now, or is said to be missed.
+      this.planner.start(options.plannerTickMs);
       this.sweepSoon();
     });
   }
@@ -1045,6 +1088,7 @@ export class Hub {
     const mcpSecretsError = this.catalog.mcpSecretsError();
     const defaults = this.store.getSetting<Defaults | null>(DEFAULTS, null, "object");
     const bots = this.bots.list();
+    const planner = this.planner.list();
     const projectSettings = this.projectSettings();
     return {
       coordinator: this.coordinators.coordinatorSettings(),
@@ -1068,6 +1112,7 @@ export class Hub {
       ...(this.storageDown ? { storageError: this.storageNotice()! } : {}),
       ...(this.memoryNotice ? { memoryNotice: this.memoryNotice } : {}),
       ...(bots.length ? { bots } : {}),
+      ...(planner.length ? { planner } : {}),
       epoch: this.epoch,
     };
   }
@@ -1271,6 +1316,7 @@ export class Hub {
       activity: this.activity,
       hermes: this.hermes,
       bots: this.bots,
+      planner: this.planner,
       memory: this.memory,
       app: this.app,
       published: this.published,
@@ -2102,6 +2148,27 @@ export class Hub {
   }
 
   /**
+   * A task of the Planner, at its hour: the user's own words, written to the coordinator with
+   * their origin shown. `note` tells the coordinator, and only it, what the Planner knows.
+   */
+  private sendFromPlanner(threadId: string, text: string, itemId: string, note: string): void {
+    const coordinator = this.coordinators.coordinatorContext(threadId);
+    this.send(
+      threadId,
+      text,
+      [coordinator, note].filter(Boolean).join("\n\n"),
+      undefined,
+      "planner",
+      undefined,
+      undefined,
+      undefined,
+      itemId,
+    );
+    // The threads it may open count again from this message, as from one the user typed.
+    this.coordinators.userReached(threadId);
+  }
+
+  /**
    * The user's own message, written on Discord and brought by Hermes: sent as theirs, with
    * its origin shown, or kept for after the turn under way.
    */
@@ -2204,7 +2271,7 @@ export class Hub {
     text: string,
     context?: string,
     byTeam?: boolean,
-    from?: "coordinator" | "pr" | "remarks" | "hermes" | "threads" | "bot",
+    from?: "coordinator" | "pr" | "remarks" | "hermes" | "threads" | "bot" | "planner",
     auto?: boolean,
     /** The images joined to the message, already sent to the server. */
     attachments?: readonly string[],
@@ -3113,6 +3180,7 @@ export class Hub {
     this.skillRepos.clear();
     this.hermes.close();
     this.bots.close();
+    this.planner.close();
     clearInterval(this.sweepTimer);
     this.quotaRelief.stop();
     clearInterval(this.storageTimer);
@@ -4756,6 +4824,8 @@ export class Hub {
     // A turn's end that waits to be written still shows over a change of anything else.
     const thread = patch.status ? saved : this.asEnded(saved);
     this.broadcast({ type: "thread", thread });
+    // A task of the Planner that follows this thread, or waits for this coordinator.
+    this.planner?.onThread(threadId);
   }
 
   private sendToViewers(threadId: string, message: ServerMessage): void {

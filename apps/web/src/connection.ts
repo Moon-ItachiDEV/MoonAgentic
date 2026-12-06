@@ -138,7 +138,11 @@ const AGENT_TEXTS: ReadonlySet<ClientMessage["type"]> = new Set([
  * then keeps what was written instead of clearing it for a refusal that comes after.
  */
 function refusedText(message: ClientMessage, frame = JSON.stringify(message)): string | undefined {
-  if (AGENT_TEXTS.has(message.type) && "text" in message && message.text.length > MAX_MESSAGE_CHARS)
+  if (
+    AGENT_TEXTS.has(message.type) &&
+    "text" in message &&
+    (message.text?.length ?? 0) > MAX_MESSAGE_CHARS
+  )
     return tooLongText(MAX_MESSAGE_CHARS);
   return tooBigToSend(frame) ? TOO_BIG_TO_SEND : undefined;
 }

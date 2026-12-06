@@ -38,6 +38,10 @@ export type IntegrationClientMessage = Extract<
       | "lock.unlock"
       | "lock.check"
       | "lock.reset"
+      | "planner.add"
+      | "planner.update"
+      | "planner.run"
+      | "planner.delete"
       | "bots.open"
       | "bot.create"
       | "bot.update"
@@ -183,6 +187,28 @@ export async function handleIntegrationMessage(
     case "lock.reset":
       host.locks.reset();
       host.sendSnapshots();
+      client.send({ type: "done", requestId: message.requestId });
+      return;
+    case "planner.add": {
+      const { type: _type, requestId, ...input } = message;
+      if (host.locks.isLocked(input.projectId)) throw new Error("Ce projet est verrouillé.");
+      const task = host.planner.add(input);
+      client.send({ type: "created", requestId, id: task.id });
+      return;
+    }
+    case "planner.update": {
+      const { type: _type, requestId, id, ...patch } = message;
+      host.planner.update(id, patch);
+      client.send({ type: "done", requestId });
+      return;
+    }
+    case "planner.run": {
+      const task = host.planner.run(message.id);
+      client.send({ type: "created", requestId: message.requestId, id: task.id });
+      return;
+    }
+    case "planner.delete":
+      host.planner.remove(message.id);
       client.send({ type: "done", requestId: message.requestId });
       return;
     case "bots.open":

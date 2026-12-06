@@ -12,6 +12,7 @@ import {
   type Item,
   type ModelChoice,
   type PermissionMode,
+  type PlannerTask,
   type Project,
   type SearchHit,
   type Thread,
@@ -471,6 +472,17 @@ export const MIGRATIONS: ((db: DatabaseSync) => void)[] = [
         WHERE ${OPEN_PROMPTS_WHERE};
     `);
   },
+  // 12. The Planner: what the user wants done later, each task as it stands. Kept when its
+  // thread goes: the agenda still says what was done that day.
+  (db) => {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS planner_tasks (
+        id TEXT PRIMARY KEY,
+        created_at INTEGER NOT NULL,
+        data TEXT NOT NULL
+      );
+    `);
+  },
 ];
 
 /** How many messages the search's index takes in one write. */
@@ -796,6 +808,31 @@ export class Store {
 
   touchDevice(id: string, at: number): void {
     this.sql(`UPDATE devices SET last_seen = ? WHERE id = ?`).run(at, id);
+  }
+
+  /** The Planner's tasks, oldest first; a damaged row is left out, never fatal. */
+  listPlannerTasks(): PlannerTask[] {
+    const rows = this.sql(`SELECT data FROM planner_tasks ORDER BY created_at, id`).all() as {
+      data: string;
+    }[];
+    return rows.flatMap((row) => {
+      try {
+        return [JSON.parse(row.data) as PlannerTask];
+      } catch {
+        return [];
+      }
+    });
+  }
+
+  putPlannerTask(task: PlannerTask): void {
+    this.sql(
+      `INSERT INTO planner_tasks (id, created_at, data) VALUES (?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET data = excluded.data`,
+    ).run(task.id, task.createdAt, JSON.stringify(task));
+  }
+
+  deletePlannerTask(id: string): void {
+    this.sql(`DELETE FROM planner_tasks WHERE id = ?`).run(id);
   }
 
   /** Writes a line of the history; returns false when already written under its id. */
