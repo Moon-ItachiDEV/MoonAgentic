@@ -373,7 +373,10 @@ function Conversation({
   const count = items?.length;
   useLayoutEffect(() => {
     const el = view.current;
-    if (el && pinned.current) el.scrollTop = el.scrollHeight;
+    if (el && pinned.current) {
+      el.scrollTop = el.scrollHeight;
+      scrolledTo.current = el.scrollTop;
+    }
   }, [count, thread.id, thread.status]);
   // ...and whenever what is shown grows: a text being written is drawn a little after it
   // arrives, and measuring the page at each piece of it would cost a layout each time.
@@ -381,7 +384,10 @@ function Conversation({
     if (typeof ResizeObserver === "undefined" || !feed.current) return;
     const grown = new ResizeObserver(() => {
       const el = view.current;
-      if (el && pinned.current) el.scrollTop = el.scrollHeight;
+      if (el && pinned.current) {
+        el.scrollTop = el.scrollHeight;
+        scrolledTo.current = el.scrollTop;
+      }
       if (anchor.current) markAnchor();
     });
     grown.observe(feed.current);
