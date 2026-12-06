@@ -11,24 +11,19 @@ const css = readdirSync(dir)
 /** The sizes of the scale written down in tokens.css. */
 const SCALE = [11, 12, 13, 14, 15, 16, 17, 18, 20, 22, 24, 28, 30, 40];
 const WEIGHTS = [400, 500, 600];
+const collect = (...res: RegExp[]) =>
+  new Set(res.flatMap((re) => [...css.matchAll(re)].map((m) => Number(m[1]))));
 
 describe("the type scale", () => {
-  it("uses its sizes only", () => {
-    const sizes = new Set<number>();
-    for (const m of css.matchAll(/font-size:\s*([\d.]+)px/g)) sizes.add(Number(m[1]));
-    for (const m of css.matchAll(/(?<![-\w])font:\s*(?:normal\s+)?(?:\d{3}\s+)?([\d.]+)px/g)) {
-      sizes.add(Number(m[1]));
-    }
-    expect([...sizes].filter((size) => !SCALE.includes(size)).sort()).toEqual([]);
+  it("uses only the scale's sizes and three weights", () => {
+    const sizes = collect(
+      /font-size:\s*([\d.]+)px/g,
+      /(?<![-\w])font:\s*(?:normal\s+)?(?:\d{3}\s+)?([\d.]+)px/g,
+    );
+    expect([...sizes].filter((s) => !SCALE.includes(s)).sort()).toEqual([]);
     expect(sizes.size).toBeLessThanOrEqual(SCALE.length);
-  });
 
-  it("uses three weights", () => {
-    const weights = new Set<number>();
-    for (const m of css.matchAll(/font-weight:\s*(\d+)/g)) weights.add(Number(m[1]));
-    for (const m of css.matchAll(/(?<![-\w])font:\s*(?:normal\s+)?(\d{3})\s/g)) {
-      weights.add(Number(m[1]));
-    }
-    expect([...weights].filter((weight) => !WEIGHTS.includes(weight))).toEqual([]);
+    const weights = collect(/font-weight:\s*(\d+)/g, /(?<![-\w])font:\s*(?:normal\s+)?(\d{3})\s/g);
+    expect([...weights].filter((w) => !WEIGHTS.includes(w))).toEqual([]);
   });
 });

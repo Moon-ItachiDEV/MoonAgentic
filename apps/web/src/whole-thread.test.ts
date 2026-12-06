@@ -2,15 +2,11 @@ import type { Item } from "@moonagentic/protocol";
 import { describe, expect, it } from "vitest";
 import { wholeThread } from "./whole-thread.ts";
 
-const said = (n: number, text = `Message ${n}`): Item => ({
-  id: `m${n}`,
-  kind: "agent",
-  text,
-  at: n,
-});
+const said = (n: number, text = `Message ${n}`) =>
+  ({ id: `m${n}`, kind: "agent", text, at: n }) as Item;
 
 describe("a long thread read whole, for an export", () => {
-  it("asks for what is before the end a page at a time, the latest first", async () => {
+  it("pages backwards from the screen tail and stops when nothing earlier exists", async () => {
     // 2 500 messages numbered 1 to 2 500; the screen holds the last 120.
     const all = Array.from({ length: 2500 }, (_, i) => said(i + 1));
     const asked: number[] = [];
@@ -25,11 +21,8 @@ describe("a long thread read whole, for an export", () => {
     expect(whole.map((i) => i.id)).toEqual(all.map((i) => i.id));
     // What is being written comes from the screen.
     expect(whole.at(-1)).toMatchObject({ text: "En cours…" });
-  });
-
-  it("stops when the server has nothing before after all", async () => {
-    const end = [said(5)];
-    const whole = await wholeThread(async () => ({ items: [], first: 5, earlier: 0 }), end, 5, 4);
-    expect(whole).toEqual(end);
+    const single = [said(5)];
+    const empty = async () => ({ items: [], first: 5, earlier: 0 });
+    expect(await wholeThread(empty, single, 5, 4)).toEqual(single);
   });
 });

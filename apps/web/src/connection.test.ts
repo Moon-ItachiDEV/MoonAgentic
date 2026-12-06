@@ -1,21 +1,20 @@
-import { MAX_FRAME_BYTES, MAX_MESSAGE_CHARS, TOO_BIG_TO_SEND } from "@moonagentic/protocol";
+import {
+  MAX_FRAME_BYTES,
+  MAX_MESSAGE_CHARS,
+  type Snapshot,
+  TOO_BIG_TO_SEND,
+} from "@moonagentic/protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import * as C from "./connection.ts";
+import { Connection } from "./connection.ts";
 import { HIDDEN_FRAME_MS } from "./frame.ts";
 import {
-  ASK_TIMEOUT_MS,
-  askTimeoutFor,
-  CONFIRM_MS,
-  Connection,
-  DEVICE_REMOVED,
-  LOST_UNKNOWN,
-  NOT_SENT,
-  noticeMs,
-  PING_MS,
-  PONG_TIMEOUT_MS,
-  readTokens,
-  TICKET_TIMEOUT_MS,
-  WAKE_PONG_MS,
-} from "./connection.ts";
+  makeAgentItem,
+  makeProject,
+  makeSnapshot,
+  makeThread,
+  stubStorage,
+} from "./test-helpers.ts";
 
 class FakeWebSocket {
   static readonly CONNECTING = 0;
@@ -23,72 +22,127 @@ class FakeWebSocket {
   static readonly CLOSING = 2;
   static readonly CLOSED = 3;
   static instances: FakeWebSocket[] = [];
-
   readonly url: string;
-  readyState = FakeWebSocket.CONNECTING;
+  readyState = 0;
   readonly sent: string[] = [];
   onopen: (() => void) | null = null;
-  onmessage: ((event: { data: string }) => void) | null = null;
-  onclose: ((event: { code: number }) => void) | null = null;
-
+  onmessage: ((e: { data: string }) => void) | null = null;
+  onclose: ((e: { code: number }) => void) | null = null;
   constructor(url: URL | string) {
     this.url = String(url);
     FakeWebSocket.instances.push(this);
   }
-
-  send(data: string): void {
-    this.sent.push(data);
-  }
-
-  open(): void {
-    this.readyState = FakeWebSocket.OPEN;
-    this.onopen?.();
-  }
-
-  emitMessage(data: string): void {
-    this.onmessage?.({ data });
-  }
-
-  close(): void {
-    // A dead connection: the browser takes its time to say so.
-  }
-
-  closeNow(code = 1006): void {
-    this.readyState = FakeWebSocket.CLOSED;
-    this.onclose?.({ code });
-  }
+  send = (data: string) => void this.sent.push(data);
+  open = () => ((this.readyState = 1), this.onopen?.());
+  emitMessage = (data: string) => this.onmessage?.({ data });
+  emit = (msg: unknown) => this.emitMessage(JSON.stringify(msg));
+  close = () => undefined;
+  closeNow = (code = 1006) => ((this.readyState = 3), this.onclose?.({ code }));
 }
 
-async function setupConnection(options: { askTimeoutMs?: number; pingMs?: number } = {}) {
-  vi.useFakeTimers();
-  FakeWebSocket.instances = [];
-  let tickets = 0;
-  vi.stubGlobal("location", { href: "http://127.0.0.1:4747/" });
-  vi.stubGlobal("localStorage", {
-    getItem: () => "secret-token",
-    setItem: () => undefined,
+type FetchInit = { headers?: Record<string, string>; signal?: AbortSignal };
+type FetchImpl = (input: string, init?: FetchInit) => Response | Promise<Response>;
+type ConnOpts = { askTimeoutMs?: number; pingMs?: number };
+interface EnvOptions {
+  href?: string;
+  token?: string | null;
+  storage?: Record<string, string>;
+  session?: Record<string, string>;
+  withSession?: boolean;
+  withWindow?: boolean;
+  fakeTimers?: boolean;
+  fetch?: FetchImpl;
+}
+
+const BASE = "http://127.0.0.1:4747";
+const TOK_KEY = "moonagentic.token";
+const OFF_KEY = "moonagentic.token.offered";
+const DRAFT_KEY = "moonagentic.drafts";
+const TIMEOUT_MSG = "Le serveur MoonAgentic n'a pas répondu à temps.";
+const tick = (ms = 0) => vi.advanceTimersByTimeAsync(ms);
+const timers = () => vi.getTimerCount();
+const st = (c: Connection) => c.getState();
+const wsList = () => FakeWebSocket.instances;
+const lastWs = () => FakeWebSocket.instances.at(-1)!;
+const pong = (s: FakeWebSocket) => s.emit({ type: "pong" });
+const okTicket = (ticket: string) =>
+  new Response(JSON.stringify({ ticket }), {
+    status: 200,
+    headers: { "content-type": "application/json" },
   });
-  vi.stubGlobal("history", { state: null, replaceState: () => undefined });
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async (input: string) => {
-      if (input === "/api/ws-ticket") {
-        tickets += 1;
-        return new Response(JSON.stringify({ ticket: `ticket-${tickets}` }), {
-          status: 200,
-          headers: { "content-type": "application/json" },
-        });
-      }
-      return new Response(null, { status: 204 });
-    }),
-  );
+const res = (status: number) => new Response(null, { status });
+const bearer = (init?: FetchInit) => (init?.headers?.authorization ?? "").replace(/^Bearer /, "");
+const sentOn = (s: FakeWebSocket) =>
+  s.sent.map((r) => JSON.parse(r) as { type: string; sendId?: string; text?: string });
+const sentTypes = (s: FakeWebSocket) => sentOn(s).map((m) => m.type);
+const sends = (s: FakeWebSocket) => sentOn(s).filter((m) => m.type === "thread.send");
+const snap = (epoch?: string, over: Partial<Snapshot> = {}) => ({
+  type: "snapshot",
+  snapshot: { ...makeSnapshot(over), ...(epoch ? { epoch } : {}) },
+});
+const askSearch = (c: Connection, requestId: string, query = "z", ms?: number) =>
+  c.ask({ type: "search", requestId, query }, ms);
+const sendText = (c: Connection, text: string, sendId?: string, threadId = "t") =>
+  c.send({ type: "thread.send", threadId, text, ...(sendId ? { sendId } : {}) });
+const ticketOf = (s: FakeWebSocket) => new URL(s.url).searchParams.get("ticket");
+
+function mockBrowserEnv(opts: EnvOptions = {}) {
+  if (opts.fakeTimers !== false) vi.useFakeTimers();
+  FakeWebSocket.instances = [];
+  const initLocal: Record<string, string> = { ...opts.storage };
+  const token = opts.token === undefined ? "secret-token" : opts.token;
+  if (token !== null) initLocal[TOK_KEY] = token;
+  const local = stubStorage("localStorage", initLocal);
+  const setSpy = vi.spyOn(localStorage, "setItem");
+  const tab =
+    opts.withSession || opts.session ? stubStorage("sessionStorage", opts.session ?? {}) : null;
+  const replaced: string[] = [];
+  vi.stubGlobal("location", { href: opts.href ?? `${BASE}/` });
+  vi.stubGlobal("history", {
+    state: null,
+    replaceState: (_s: unknown, _t: string, u: URL) => replaced.push(u.href),
+  });
+  const winListeners = new Map<string, ((e?: unknown) => void)[]>();
+  if (opts.withWindow) {
+    const on = (t: string, fn: (e?: unknown) => void) =>
+      winListeners.set(t, [...(winListeners.get(t) ?? []), fn]);
+    vi.stubGlobal("window", { addEventListener: on });
+    vi.stubGlobal("document", { addEventListener: () => undefined, visibilityState: "visible" });
+  }
+  let tickets = 0;
+  const defFetch = async (u: string) =>
+    u === "/api/ws-ticket" ? okTicket(`ticket-${++tickets}`) : res(204);
+  const fetchMock = vi.fn(opts.fetch ?? defFetch);
+  vi.stubGlobal("fetch", fetchMock);
   vi.stubGlobal("WebSocket", FakeWebSocket);
-  // No heartbeat unless a test is about it: the others count the timers of a request.
-  const conn = new Connection({ pingMs: 0, ...options });
-  await vi.advanceTimersByTimeAsync(0);
-  const socket = FakeWebSocket.instances.at(-1)!;
-  return { conn, socket };
+  return {
+    local,
+    tab,
+    replaced,
+    fetchMock,
+    saved: () => setSpy.mock.calls as [string, string][],
+    emitWin: (t: string, e?: unknown) => winListeners.get(t)?.forEach((fn) => fn(e)),
+  };
 }
+
+async function setupConn(options: ConnOpts = {}, envOpts: EnvOptions = {}, open = false) {
+  const env = mockBrowserEnv(envOpts);
+  const conn = new Connection({ pingMs: 0, ...options });
+  await tick();
+  const socket = lastWs();
+  if (open) socket.open();
+  return { conn, socket, env };
+}
+const openConn = (options: ConnOpts = {}, envOpts: EnvOptions = {}) =>
+  setupConn(options, envOpts, true);
+const expectTimeout = async (promise: Promise<unknown>, ms: number) => {
+  const rejected = expect(promise).rejects.toThrow(TIMEOUT_MSG);
+  await tick(ms - 1);
+  expect(timers()).toBe(1);
+  await tick(1);
+  await rejected;
+  expect(timers()).toBe(0);
+};
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -96,1373 +150,700 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-describe("readTokens", () => {
-  it("reads the token from #token=, strips it from the URL fragment and keeps nothing yet", () => {
-    const saved: [string, string][] = [];
-    const replaced: string[] = [];
-    vi.stubGlobal("location", { href: "http://127.0.0.1:4747/reglages/remote#token=frag-123&k=v" });
-    vi.stubGlobal("localStorage", {
-      getItem: () => "kept-000",
-      setItem: (k: string, v: string) => saved.push([k, v]),
-    });
-    vi.stubGlobal("history", {
-      state: null,
-      replaceState: (_s: unknown, _t: string, url: URL) => replaced.push(url.href),
-    });
-    expect(readTokens()).toEqual({ offered: "frag-123", kept: "kept-000" });
-    // A link is only a claim: reading it writes nothing.
-    expect(saved).toEqual([]);
-    expect(replaced).toEqual(["http://127.0.0.1:4747/reglages/remote#k=v"]);
+describe("readTokens and link-token onboarding", () => {
+  const BAD = "/t/abc#token=%E2%80%AEjeton";
+  it.each<[string, string | null, string | null, string]>([
+    ["/reglages/remote#token=frag-123&k=v", "kept-000", "frag-123", "/reglages/remote#k=v"],
+    ["/?token=old-456", null, "old-456", "/"],
+    [BAD, "kept-000", null, "/t/abc"],
+  ])("readTokens scrubs %s without saving", (path, kept, offered, cleaned) => {
+    const env = mockBrowserEnv({ href: `${BASE}${path}`, token: kept, fakeTimers: false });
+    expect(C.readTokens()).toEqual({ offered, kept });
+    expect([env.saved(), env.replaced]).toEqual([[], [`${BASE}${cleaned}`]]);
   });
 
-  it("still accepts legacy ?token= links and scrubs them", () => {
-    const replaced: string[] = [];
-    vi.stubGlobal("location", { href: "http://127.0.0.1:4747/?token=old-456" });
-    vi.stubGlobal("localStorage", { getItem: () => null, setItem: () => undefined });
-    vi.stubGlobal("history", {
-      state: null,
-      replaceState: (_s: unknown, _t: string, url: URL) => replaced.push(url.href),
-    });
-    expect(readTokens()).toEqual({ offered: "old-456", kept: null });
-    expect(replaced).toEqual(["http://127.0.0.1:4747/"]);
-  });
-
-  it("ignores a token that could not be sent, and still takes it out of the address", () => {
-    const replaced: string[] = [];
-    vi.stubGlobal("location", { href: "http://127.0.0.1:4747/t/abc#token=%E2%80%AEjeton" });
-    vi.stubGlobal("localStorage", { getItem: () => "kept-000", setItem: () => undefined });
-    vi.stubGlobal("history", {
-      state: null,
-      replaceState: (_s: unknown, _t: string, url: URL) => replaced.push(url.href),
-    });
-    expect(readTokens()).toEqual({ offered: null, kept: "kept-000" });
-    expect(replaced).toEqual(["http://127.0.0.1:4747/t/abc"]);
-  });
-});
-
-/** What a tab remembers for itself, as `sessionStorage` does. */
-function tabStorage(held: Record<string, string> = {}) {
-  const tab = new Map(Object.entries(held));
-  vi.stubGlobal("sessionStorage", {
-    getItem: (k: string) => tab.get(k) ?? null,
-    setItem: (k: string, v: string) => void tab.set(k, v),
-    removeItem: (k: string) => void tab.delete(k),
-  });
-  return tab;
-}
-
-describe("Connection, opened from a link that carries a token", () => {
-  /**
-   * A page opened at `href` on a device that kept `kept`; the server knows only `valid`.
-   * `offeredBefore` is what the tab was offered by the page it showed just before.
-   */
-  async function openFrom(
-    href: string,
-    kept: string | null,
-    valid: string,
-    offeredBefore?: string,
-  ) {
-    vi.useFakeTimers();
-    FakeWebSocket.instances = [];
-    const saved: [string, string][] = [];
-    const tried: string[] = [];
-    const tab = tabStorage(
-      offeredBefore ? { "moonagentic.token.offered": offeredBefore } : undefined,
-    );
-    vi.stubGlobal("location", { href });
-    vi.stubGlobal("localStorage", {
-      getItem: () => kept,
-      setItem: (k: string, v: string) => saved.push([k, v]),
-    });
-    vi.stubGlobal("history", { state: null, replaceState: () => undefined });
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (input: string, init?: { headers?: Record<string, string> }) => {
-        if (input !== "/api/ws-ticket") return new Response(null, { status: 204 });
-        const given = (init?.headers?.authorization ?? "").replace(/^Bearer /, "");
-        tried.push(given);
-        if (given !== valid) return new Response(null, { status: 401 });
-        return new Response(JSON.stringify({ ticket: `ticket-for-${given}` }), {
-          status: 200,
-          headers: { "content-type": "application/json" },
-        });
-      }),
-    );
-    vi.stubGlobal("WebSocket", FakeWebSocket);
-    const conn = new Connection({ pingMs: 0 });
-    await vi.advanceTimersByTimeAsync(0);
-    return { conn, saved, tried, tab };
-  }
-
-  it("keeps the link's token once the server has accepted it", async () => {
-    const { conn, saved, tried, tab } = await openFrom(
-      "http://127.0.0.1:4747/#token=new-token",
-      "old-token",
-      "new-token",
-    );
-    expect(tried).toEqual(["new-token"]);
-    expect(saved).toEqual([["moonagentic.token", "new-token"]]);
-    expect(tab.size).toBe(0);
-    expect(FakeWebSocket.instances.at(-1)?.url).toContain("ticket=ticket-for-new-token");
-    expect(conn.getToken()).toBe("new-token");
-  });
-
-  it("goes on with the kept token when the link's one is refused, and never keeps the refused one", async () => {
-    // What an agent's answer can write: a link to the app itself with a token of its own.
-    const { conn, saved, tried, tab } = await openFrom(
-      "http://127.0.0.1:4747/t/abc#token=jeton-pose-par-l-agent",
-      "owner-token",
-      "owner-token",
-    );
-    expect(tried).toEqual(["jeton-pose-par-l-agent", "owner-token"]);
-    expect(saved).toEqual([]);
-    // Refused, it is not tried again by this tab's next page either.
-    expect(tab.size).toBe(0);
-    expect(conn.getState().status).not.toBe("unauthorized");
-    expect(FakeWebSocket.instances.at(-1)?.url).toContain("ticket=ticket-for-owner-token");
-    expect(conn.getToken()).toBe("owner-token");
-  });
-
-  it("asks to pair when the link's token is refused and nothing was kept, without keeping it", async () => {
-    const { conn, saved, tried } = await openFrom(
-      "http://127.0.0.1:4747/#token=wrong",
-      null,
-      "owner-token",
-    );
-    expect(tried).toEqual(["wrong"]);
-    expect(saved).toEqual([]);
-    expect(conn.getState().status).toBe("unauthorized");
-    expect(FakeWebSocket.instances).toHaveLength(0);
-  });
-
-  it("still has the link's token to try when the page changed before the server answered", async () => {
-    // The link was opened, then another page of the app at once: the address no longer
-    // holds the token, and nothing was kept yet. The tab remembers what it was offered.
-    const { conn, saved, tried, tab } = await openFrom(
-      "http://127.0.0.1:4747/t/abc",
-      null,
-      "new-token",
-      "new-token",
-    );
-    expect(tried).toEqual(["new-token"]);
-    expect(saved).toEqual([["moonagentic.token", "new-token"]]);
-    expect(tab.size).toBe(0);
-    expect(conn.getState().status).not.toBe("unauthorized");
-  });
-
-  it("still tries what the tab was offered when the next address holds a token that cannot be sent", async () => {
-    // Such a token is no offer at all: it is taken out of the address, and takes nothing
-    // away from the one this tab was waiting on.
-    const { conn, saved, tried, tab } = await openFrom(
-      "http://127.0.0.1:4747/t/abc#token=%E2%80%AEjeton",
-      null,
-      "new-token",
-      "new-token",
-    );
-    expect(tried).toEqual(["new-token"]);
-    expect(saved).toEqual([["moonagentic.token", "new-token"]]);
-    expect(tab.size).toBe(0);
-    expect(conn.getState().status).not.toBe("unauthorized");
-  });
-
-  it("remembers the link's token for its tab alone until the server answers", async () => {
-    vi.useFakeTimers();
-    FakeWebSocket.instances = [];
-    const saved: [string, string][] = [];
-    const tab = tabStorage();
-    vi.stubGlobal("location", { href: "http://127.0.0.1:4747/#token=new-token" });
-    vi.stubGlobal("localStorage", {
-      getItem: () => "old-token",
-      setItem: (k: string, v: string) => saved.push([k, v]),
-    });
-    vi.stubGlobal("history", { state: null, replaceState: () => undefined });
-    // The server takes its time: no answer yet.
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(() => new Promise<Response>(() => undefined)),
-    );
-    vi.stubGlobal("WebSocket", FakeWebSocket);
-    new Connection({ pingMs: 0 });
-    await vi.advanceTimersByTimeAsync(0);
-    // What every tab of the device shares is untouched; this tab alone knows the offer.
-    expect(saved).toEqual([]);
-    expect([...tab]).toEqual([["moonagentic.token.offered", "new-token"]]);
-  });
-
-  it("keeps trying the link's token while the server cannot be reached, and keeps it only then", async () => {
-    vi.useFakeTimers();
-    FakeWebSocket.instances = [];
-    const saved: [string, string][] = [];
-    let reachable = false;
-    vi.stubGlobal("location", { href: "http://127.0.0.1:4747/#token=new-token" });
-    vi.stubGlobal("localStorage", {
-      getItem: () => null,
-      setItem: (k: string, v: string) => saved.push([k, v]),
-    });
-    vi.stubGlobal("history", { state: null, replaceState: () => undefined });
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () => {
-        if (!reachable) throw new TypeError("Failed to fetch");
-        return new Response(JSON.stringify({ ticket: "ticket-1" }), { status: 200 });
-      }),
-    );
-    vi.stubGlobal("WebSocket", FakeWebSocket);
-    const conn = new Connection({ pingMs: 0 });
-    await vi.advanceTimersByTimeAsync(0);
-    expect(conn.getState().status).toBe("closed");
-    expect(saved).toEqual([]);
-
-    reachable = true;
-    await vi.advanceTimersByTimeAsync(1_000);
-    expect(saved).toEqual([["moonagentic.token", "new-token"]]);
-    expect(FakeWebSocket.instances).toHaveLength(1);
-  });
-});
-
-describe("Connection heartbeat", () => {
-  const sentTypes = (socket: FakeWebSocket) =>
-    socket.sent.map((raw) => (JSON.parse(raw) as { type: string }).type);
-
-  it("opens WebSockets with a single-use ticket and never puts the master token in the URL", async () => {
-    const { socket } = await setupConnection();
-    expect(socket.url).toBe("ws://127.0.0.1:4747/ws?ticket=ticket-1");
-    expect(socket.url).not.toContain("secret-token");
-  });
-
-  it("marks the connection unauthorized when /api/ws-ticket returns 401", async () => {
-    vi.useFakeTimers();
-    FakeWebSocket.instances = [];
-    vi.stubGlobal("location", { href: "http://127.0.0.1:4747/" });
-    vi.stubGlobal("localStorage", { getItem: () => "bad-token", setItem: () => undefined });
-    vi.stubGlobal("history", { state: null, replaceState: () => undefined });
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () => new Response(null, { status: 401 })),
-    );
-    vi.stubGlobal("WebSocket", FakeWebSocket);
-    const conn = new Connection({ pingMs: 0 });
-    await vi.advanceTimersByTimeAsync(0);
-    expect(conn.getState().status).toBe("unauthorized");
-    expect(FakeWebSocket.instances).toHaveLength(0);
-  });
-
-  it("treats a non-ASCII token as unauthorized immediately without calling fetch", () => {
-    const fetchSpy = vi.fn();
-    vi.stubGlobal("location", { href: "http://127.0.0.1:4747/" });
-    vi.stubGlobal("localStorage", { getItem: () => "…", setItem: () => undefined });
-    vi.stubGlobal("history", { state: null, replaceState: () => undefined });
-    vi.stubGlobal("fetch", fetchSpy);
-    vi.stubGlobal("WebSocket", FakeWebSocket);
-    const conn = new Connection({ pingMs: 0 });
-    expect(conn.getState().status).toBe("unauthorized");
-    expect(fetchSpy).not.toHaveBeenCalled();
-  });
-
-  it("pings while open, and opens a new connection when no answer comes", async () => {
-    const { conn, socket } = await setupConnection({ pingMs: PING_MS });
-    socket.open();
-    await vi.advanceTimersByTimeAsync(PING_MS);
-    expect(sentTypes(socket)).toEqual(["ping"]);
-
-    // An answer in time: nothing changes.
-    socket.emitMessage(JSON.stringify({ type: "pong" }));
-    await vi.advanceTimersByTimeAsync(PONG_TIMEOUT_MS);
-    expect(conn.getState().status).toBe("open");
-
-    // The next ping gets none: the connection is given up on without waiting for the browser.
-    await vi.advanceTimersByTimeAsync(PING_MS - PONG_TIMEOUT_MS + PONG_TIMEOUT_MS);
-    expect(conn.getState().status).toBe("closed");
-    await vi.advanceTimersByTimeAsync(1_000);
-    expect(FakeWebSocket.instances).toHaveLength(2);
-    // The browser noticing later changes nothing.
-    socket.closeNow();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(FakeWebSocket.instances).toHaveLength(2);
-  });
-
-  it("tries again at once when the device wakes, instead of waiting", async () => {
-    const { conn, socket } = await setupConnection();
-    socket.open();
-    // Several failures in a row: the wait has grown.
-    socket.closeNow();
-    await vi.advanceTimersByTimeAsync(1_000);
-    FakeWebSocket.instances.at(-1)!.closeNow();
-    await vi.advanceTimersByTimeAsync(0);
-    const before = FakeWebSocket.instances.length;
-
-    conn.wake();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(FakeWebSocket.instances).toHaveLength(before + 1);
-    FakeWebSocket.instances.at(-1)!.open();
-    expect(conn.getState().status).toBe("open");
-
-    // Awake with a connection that looks open: it is checked right away.
-    conn.wake();
-    expect(sentTypes(FakeWebSocket.instances.at(-1)!)).toEqual(["ping"]);
-  });
-
-  it("replaces a connection dropped while the screen was locked, as soon as the app is back", async () => {
-    const { conn, socket } = await setupConnection({ pingMs: PING_MS });
-    socket.open();
-    // A regular ping already waits for its answer when the user comes back.
-    await vi.advanceTimersByTimeAsync(PING_MS);
-    conn.wake();
-    expect(sentTypes(socket).filter((t) => t === "ping")).toHaveLength(2);
-    // No answer: well before the usual wait, a new connection opens, without the pause
-    // between tries.
-    await vi.advanceTimersByTimeAsync(WAKE_PONG_MS);
-    // Far less than the second the next try would otherwise wait.
-    await vi.advanceTimersByTimeAsync(10);
-    expect(FakeWebSocket.instances).toHaveLength(2);
-    expect(WAKE_PONG_MS).toBeLessThan(PONG_TIMEOUT_MS);
-
-    // A connection that answers stays.
-    const next = FakeWebSocket.instances[1]!;
-    next.open();
-    conn.wake();
-    next.emitMessage(JSON.stringify({ type: "pong" }));
-    await vi.advanceTimersByTimeAsync(WAKE_PONG_MS * 2);
-    expect(FakeWebSocket.instances).toHaveLength(2);
-    expect(conn.getState().status).toBe("open");
-  });
-
-  it("takes a notice away by itself once read, and a newer one starts its own time", async () => {
-    const { conn } = await setupConnection();
-    conn.notify("MoonAgentic verrouillé");
-    await vi.advanceTimersByTimeAsync(noticeMs("MoonAgentic verrouillé") - 1);
-    expect(conn.getState().notice).toBe("MoonAgentic verrouillé");
-    conn.notify("secret verrouillé");
-    await vi.advanceTimersByTimeAsync(noticeMs("secret verrouillé") - 1);
-    expect(conn.getState().notice).toBe("secret verrouillé");
-    await vi.advanceTimersByTimeAsync(1);
-    expect(conn.getState().notice).toBeNull();
-    // Closed by hand, a later notice is not cut short by the earlier one's time.
-    conn.notify("Branche poussée");
-    await vi.advanceTimersByTimeAsync(1_000);
-    conn.dismissNotice();
-    conn.notify("Déverrouillé");
-    await vi.advanceTimersByTimeAsync(noticeMs("Déverrouillé") - 1);
-    expect(conn.getState().notice).toBe("Déverrouillé");
-    // A long one stays longer, never more than ten seconds.
-    expect(noticeMs("x".repeat(200))).toBe(10_000);
-    expect(noticeMs("x".repeat(80))).toBeGreaterThan(noticeMs("x"));
-  });
-
-  it("says when an action could not leave, and takes it back once connected again", async () => {
-    const { conn, socket } = await setupConnection();
-    socket.open();
-    socket.closeNow();
-    await vi.advanceTimersByTimeAsync(0);
-
-    expect(conn.send({ type: "thread.cancel", threadId: "t" })).toBe(false);
-    expect(conn.getState().notice).toBe(NOT_SENT);
-    // Which thread is shown is told again by itself: no notice for it.
-    conn.dismissNotice();
-    expect(conn.send({ type: "thread.open", threadId: "t" })).toBe(false);
-    expect(conn.getState().notice).toBeNull();
-
-    conn.send({ type: "thread.cancel", threadId: "t" });
-    await vi.advanceTimersByTimeAsync(1_000);
-    FakeWebSocket.instances.at(-1)!.open();
-    expect(conn.getState().notice).toBeNull();
-  });
-});
-
-describe("Connection", () => {
-  it("keeps a thread open until every part of the page that shows it has left", async () => {
-    const { conn, socket } = await setupConnection();
-    socket.open();
-    const sent = () =>
-      socket.sent.map((m) => JSON.parse(m) as { type: string }).filter((m) => m.type !== "ping");
-    const before = sent().length;
-
-    // Two parts of the page show the same thread.
-    conn.send({ type: "thread.open", threadId: "t" });
-    conn.send({ type: "thread.open", threadId: "t" });
-    conn.send({ type: "thread.leave", threadId: "t" });
-    expect(
-      sent()
-        .slice(before)
-        .map((m) => m.type),
-    ).toEqual(["thread.open", "thread.open"]);
-
-    conn.send({ type: "thread.leave", threadId: "t" });
-    expect(sent().at(-1)).toEqual({ type: "thread.leave", threadId: "t" });
-  });
-
-  it("times out ask after 60 s by default and cleans up pending", async () => {
-    expect(ASK_TIMEOUT_MS).toBe(60_000);
-    const { conn, socket } = await setupConnection();
-    socket.open();
-
-    const promise = conn.ask({ type: "search", requestId: "req-default", query: "test" });
-    const rejected = expect(promise).rejects.toThrow(
-      "Le serveur MoonAgentic n'a pas répondu à temps.",
-    );
-
-    await vi.advanceTimersByTimeAsync(59_999);
-    expect(vi.getTimerCount()).toBe(1);
-
-    await vi.advanceTimersByTimeAsync(1);
-    await rejected;
-    expect(vi.getTimerCount()).toBe(0);
-
-    // A late reply arriving after expiration is ignored cleanly.
-    expect(() =>
-      socket.emitMessage(JSON.stringify({ type: "searched", requestId: "req-default", hits: [] })),
-    ).not.toThrow();
-  });
-
-  it("waits for a clone, a push or a merge as long as the server works on it", async () => {
-    expect(askTimeoutFor("search")).toBe(ASK_TIMEOUT_MS);
-    expect(askTimeoutFor("project.clone")).toBeGreaterThan(15 * 60_000);
-    expect(askTimeoutFor("workspace.ship")).toBeGreaterThan(5 * 60_000);
-    expect(askTimeoutFor("workspace.mergePr")).toBeGreaterThan(2 * 60_000);
-    // A longer usual wait is never cut short.
-    expect(askTimeoutFor("workspace.mergePr", 10 * 60_000)).toBe(10 * 60_000);
-
-    const { conn, socket } = await setupConnection();
-    socket.open();
-    let failed: unknown;
-    const pushed = conn
-      .request({
-        type: "workspace.ship",
-        requestId: "req-ship",
-        threadId: "t1",
-        message: "Corrige la réponse",
-        pr: true,
-        files: ["src/app.ts"],
-      })
-      .catch((error: unknown) => {
-        failed = error;
-        return undefined;
-      });
-    // Past the usual minute the page still waits: the push may take the server minutes.
-    await vi.advanceTimersByTimeAsync(5 * 60_000);
-    expect(failed).toBeUndefined();
-    socket.emitMessage(
-      JSON.stringify({
-        type: "shipped",
-        requestId: "req-ship",
-        url: "https://github.com/o/r/pull/1",
-      }),
-    );
-    await expect(pushed).resolves.toBe("https://github.com/o/r/pull/1");
-    expect(failed).toBeUndefined();
-  });
-
-  it("supports an injectable timeout on Connection and per ask call", async () => {
-    const { conn, socket } = await setupConnection({ askTimeoutMs: 500 });
-    socket.open();
-
-    const p1 = conn.ask({ type: "search", requestId: "req-1", query: "a" });
-    const p1Rejected = expect(p1).rejects.toThrow(
-      "Le serveur MoonAgentic n'a pas répondu à temps.",
-    );
-    await vi.advanceTimersByTimeAsync(499);
-    expect(vi.getTimerCount()).toBe(1);
-    await vi.advanceTimersByTimeAsync(1);
-    await p1Rejected;
-    expect(vi.getTimerCount()).toBe(0);
-
-    const p2 = conn.ask({ type: "search", requestId: "req-2", query: "b" }, 150);
-    const p2Rejected = expect(p2).rejects.toThrow(
-      "Le serveur MoonAgentic n'a pas répondu à temps.",
-    );
-    await vi.advanceTimersByTimeAsync(150);
-    await p2Rejected;
-    expect(vi.getTimerCount()).toBe(0);
-  });
-
-  it("clears the timeout timer when a reply or error arrives", async () => {
-    const { conn, socket } = await setupConnection({ askTimeoutMs: 1_000 });
-    socket.open();
-
-    const okPromise = conn.ask({ type: "search", requestId: "req-ok", query: "x" });
-    expect(vi.getTimerCount()).toBe(1);
-    socket.emitMessage(JSON.stringify({ type: "searched", requestId: "req-ok", hits: [] }));
-    await expect(okPromise).resolves.toEqual({ type: "searched", requestId: "req-ok", hits: [] });
-    expect(vi.getTimerCount()).toBe(0);
-
-    const errPromise = conn.ask({ type: "search", requestId: "req-err", query: "y" });
-    const errRejected = expect(errPromise).rejects.toThrow("Refusé");
-    expect(vi.getTimerCount()).toBe(1);
-    socket.emitMessage(JSON.stringify({ type: "error", requestId: "req-err", message: "Refusé" }));
-    await errRejected;
-    expect(vi.getTimerCount()).toBe(0);
-
-    await vi.advanceTimersByTimeAsync(2_000);
-    expect(vi.getTimerCount()).toBe(0);
-  });
-
-  /** The snapshot a server sends at each connection, from its run `epoch`. */
-  const snapshotOf = (epoch: string) =>
-    JSON.stringify({
-      type: "snapshot",
-      snapshot: { projects: [], threads: [], agents: [], requests: [], questions: [], epoch },
-    });
-  const create = {
-    type: "thread.create",
-    requestId: "req-1",
-    projectId: "p",
-    agentId: "demo",
-    permissionMode: "full",
-    text: "Corrige le bug et pousse",
-  } as const;
-  const creates = (socket: FakeWebSocket) =>
-    socket.sent
-      .map((f) => JSON.parse(f) as { type: string })
-      .filter((m) => m.type === "thread.create");
-
-  it("asks a request again, the same, of the server that read it when its connection died", async () => {
-    const { conn, socket } = await setupConnection({ askTimeoutMs: 5_000 });
-    socket.open();
-    socket.emitMessage(snapshotOf("run-1"));
-    const asked = conn.request(create);
-    // The server read it, and the connection dies before its answer (a phone's screen locking).
-    socket.closeNow();
-    expect(conn.getState().status).toBe("closed");
-    await vi.advanceTimersByTimeAsync(1_000);
-    const next = FakeWebSocket.instances.at(-1)!;
-    expect(next).not.toBe(socket);
-    next.open();
-    // Nothing goes before the server says which run it is.
-    expect(creates(next)).toEqual([]);
-    next.emitMessage(snapshotOf("run-1"));
-    expect(creates(next)).toEqual([create]);
-    // That run answers it as it did, without making it a second time.
-    next.emitMessage(JSON.stringify({ type: "created", requestId: "req-1", id: "t-1" }));
-    await expect(asked).resolves.toBe("t-1");
-  });
-
-  it("tells the user to look before doing it again when the server started anew meanwhile", async () => {
-    const { conn, socket } = await setupConnection({ askTimeoutMs: 5_000 });
-    socket.open();
-    socket.emitMessage(snapshotOf("run-1"));
-    const asked = conn.request(create);
-    const rejected = expect(asked).rejects.toThrow(LOST_UNKNOWN);
-    socket.closeNow();
-    await vi.advanceTimersByTimeAsync(1_000);
-    const next = FakeWebSocket.instances.at(-1)!;
-    next.open();
-    next.emitMessage(snapshotOf("run-2"));
-    await rejected;
-    expect(creates(next)).toEqual([]);
-    expect(vi.getTimerCount()).toBe(0);
-  });
-
-  it("says the same when no connection comes back before the request's wait is over", async () => {
-    const { conn, socket } = await setupConnection({ askTimeoutMs: 5_000 });
-    socket.open();
-    socket.emitMessage(snapshotOf("run-1"));
-    const promise = conn.ask({ type: "search", requestId: "req-close", query: "z" });
-    const rejected = expect(promise).rejects.toThrow(LOST_UNKNOWN);
-    socket.closeNow();
-    expect(conn.getState().status).toBe("closed");
-    await vi.advanceTimersByTimeAsync(5_000);
-    await rejected;
-  });
-
-  it("rejects pending requests immediately when the connection becomes unauthorized", async () => {
-    const { conn, socket } = await setupConnection({ askTimeoutMs: 60_000 });
-    socket.open();
-    socket.emitMessage(snapshotOf("run-1"));
-    const promise = conn.ask({ type: "search", requestId: "req-unauth", query: "z" });
-    const rejected = expect(promise).rejects.toThrow(LOST_UNKNOWN);
-    // Token renewed elsewhere: /api/auth rejects the old token (401), no reconnect happens.
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () => new Response(null, { status: 401 })),
-    );
-    socket.closeNow(4001);
-    await rejected;
-    expect(conn.getState().status).toBe("unauthorized");
-    expect(vi.getTimerCount()).toBe(0);
-  });
-
-  // Review of PR #283: refused for good at the reconnection ticket (not at /api/auth), the
-  // request waited out its whole time.
-  it.each([
-    ["/api/auth, after the server closed for a renewed token", 4001, () => true],
+  type Str = string | null;
+  const linkCases: [string, Str, string, Str, string[], Str, Str][] = [
+    ["/#token=new-token", "old-token", "new-token", null, ["new-token"], "new-token", "new-token"],
     [
-      "the reconnection ticket, after a connection lost",
-      1006,
-      (input: string) => input === "/api/ws-ticket",
+      "/t/abc#token=agent-tok",
+      "owner-tok",
+      "owner-tok",
+      null,
+      ["agent-tok", "owner-tok"],
+      null,
+      "owner-tok",
     ],
-  ])(
-    "rejects pending requests at once when refused for good at %s",
-    async (_name, code, refuses) => {
-      const { conn, socket } = await setupConnection({ askTimeoutMs: 60_000 });
-      socket.open();
-      socket.emitMessage(snapshotOf("run-1"));
-      let why: unknown;
-      void conn.ask({ type: "search", requestId: "q", query: "z" }).catch((error: unknown) => {
-        why = error;
+    ["/#token=wrong", null, "owner-tok", null, ["wrong"], null, null],
+    ["/t/abc", null, "new-token", "new-token", ["new-token"], "new-token", "new-token"],
+    [BAD, null, "new-token", "new-token", ["new-token"], "new-token", "new-token"],
+  ];
+  it.each(linkCases)(
+    "link token %s",
+    async (path, kept, valid, offered, triedExp, savedTok, accepted) => {
+      const tried: string[] = [];
+      const env = mockBrowserEnv({
+        href: `${BASE}${path}`,
+        token: kept,
+        withSession: true,
+        session: offered ? { [OFF_KEY]: offered } : {},
+        fetch: async (u, init) => {
+          if (u !== "/api/ws-ticket") return res(204);
+          const given = bearer(init);
+          tried.push(given);
+          return given === valid ? okTicket(`ticket-for-${given}`) : res(401);
+        },
       });
-      vi.stubGlobal(
-        "fetch",
-        vi.fn(async (input: string) => new Response(null, { status: refuses(input) ? 401 : 204 })),
-      );
-      socket.closeNow(code);
-      // Long enough for the next try, far from the request's own wait.
-      await vi.advanceTimersByTimeAsync(10_000);
-      expect(conn.getState().status).toBe("unauthorized");
-      expect(why).toBeInstanceOf(Error);
-      expect((why as Error).message).toBe(LOST_UNKNOWN);
-      expect(vi.getTimerCount()).toBe(0);
+      const conn = new Connection({ pingMs: 0 });
+      await tick();
+      expect([tried, env.saved(), env.tab!.size]).toEqual([
+        triedExp,
+        savedTok ? [[TOK_KEY, savedTok]] : [],
+        0,
+      ]);
+      if (!accepted) {
+        expect([st(conn).status, wsList().length]).toEqual(["unauthorized", 0]);
+      } else {
+        expect(st(conn).status).not.toBe("unauthorized");
+        expect(lastWs().url).toContain(`ticket=ticket-for-${accepted}`);
+        expect(conn.getToken()).toBe(accepted);
+      }
     },
   );
 
-  it("keeps a text too long for the server from leaving, so the composer still holds it", async () => {
-    const { conn, socket } = await setupConnection();
-    socket.open();
-    const tooLong = "Message trop long : 200 000 caractères au plus.";
-    // The server reads no more than this in a message: one character more is refused here.
-    expect(
-      conn.send({ type: "thread.send", threadId: "t", text: "x".repeat(MAX_MESSAGE_CHARS + 1) }),
-    ).toBe(false);
-    expect(conn.getState().notice).toBe(tooLong);
-    expect(socket.sent.filter((f) => f.includes('"thread.send"'))).toEqual([]);
-    // A request says it too, rather than « no connection ».
-    await expect(
-      conn.ask({
-        type: "thread.queue",
-        requestId: "q",
-        threadId: "t",
-        text: "x".repeat(MAX_MESSAGE_CHARS + 1),
-      }),
-    ).rejects.toThrow(tooLong);
-    expect(socket.sent.filter((f) => f.includes('"thread.queue"'))).toEqual([]);
-    // At the limit, it goes.
-    conn.dismissNotice();
-    expect(
-      conn.send({ type: "thread.send", threadId: "t", text: "x".repeat(MAX_MESSAGE_CHARS) }),
-    ).toBe(true);
-    expect(socket.sent.filter((f) => f.includes('"thread.send"'))).toHaveLength(1);
-    expect(conn.getState().notice).toBeNull();
+  it("holds offered token in sessionStorage while pending, and saves only once reachable", async () => {
+    const pending = mockBrowserEnv({
+      href: `${BASE}/#token=new-token`,
+      token: "old-token",
+      withSession: true,
+      fetch: () => new Promise<Response>(() => undefined),
+    });
+    new Connection({ pingMs: 0 });
+    await tick();
+    expect([pending.saved(), [...pending.tab!]]).toEqual([[], [[OFF_KEY, "new-token"]]]);
+    let reachable = false;
+    const retry = mockBrowserEnv({
+      href: `${BASE}/#token=new-token`,
+      token: null,
+      fetch: async () => {
+        if (!reachable) throw new TypeError("Failed to fetch");
+        return okTicket("ticket-1");
+      },
+    });
+    const conn = new Connection({ pingMs: 0 });
+    await tick();
+    expect([st(conn).status, retry.saved()]).toEqual(["closed", []]);
+    reachable = true;
+    await tick(1_000);
+    expect([retry.saved(), wsList().length]).toEqual([[[TOK_KEY, "new-token"]], 1]);
+
+    mockBrowserEnv({ href: `${BASE}/#token=priv-tok`, token: null });
+    vi.spyOn(localStorage, "setItem").mockImplementation(() => {
+      throw new Error("private");
+    });
+    const priv = new Connection({ pingMs: 0 });
+    await tick();
+    expect(priv.getToken()).toBe("priv-tok");
+  });
+});
+
+describe("Connection heartbeat, wake, and notices", () => {
+  it.each([
+    ["401 from /api/ws-ticket", "bad-token", () => res(401), true],
+    ["non-ASCII token without fetch", "…", () => res(200), false],
+  ])("marks unauthorized on %s", async (_label, token, fetch, callsFetch) => {
+    const env = mockBrowserEnv({ token, fetch });
+    const conn = new Connection({ pingMs: 0 });
+    await tick();
+    expect([st(conn).status, wsList().length]).toEqual(["unauthorized", 0]);
+    if (!callsFetch) expect(env.fetchMock).not.toHaveBeenCalled();
   });
 
-  it("rejects immediately without leaving a timer when the socket is not open", async () => {
-    const { conn } = await setupConnection({ askTimeoutMs: 5_000 });
-    // The connection being opened has its own wait: the ask adds none.
-    const before = vi.getTimerCount();
-
-    await expect(
-      conn.ask({ type: "search", requestId: "req-offline", query: "w" }),
-    ).rejects.toThrow(NOT_SENT);
-    // Only the notice that says so waits, to go by itself.
-    expect(conn.getState().notice).toBe(NOT_SENT);
-    conn.dismissNotice();
-    expect(vi.getTimerCount()).toBe(before);
+  it("uses single-use ticket URL, pings while open, and reconnects on missed pong", async () => {
+    const { conn, socket } = await openConn({ pingMs: C.PING_MS });
+    expect(socket.url).toBe("ws://127.0.0.1:4747/ws?ticket=ticket-1");
+    expect(socket.url).not.toContain("secret-token");
+    await tick(C.PING_MS);
+    expect(sentTypes(socket)).toEqual(["ping"]);
+    pong(socket);
+    await tick(C.PONG_TIMEOUT_MS);
+    expect(st(conn).status).toBe("open");
+    await tick(C.PING_MS);
+    expect(st(conn).status).toBe("closed");
+    await tick(1_000);
+    expect(wsList()).toHaveLength(2);
+    socket.closeNow();
+    await tick();
+    expect(wsList()).toHaveLength(2);
   });
 
-  it("ignores malformed JSON frames in onmessage without breaking the connection", async () => {
+  it("retries immediately on wake and replaces silently dropped socket on return", async () => {
+    const { conn, socket } = await openConn();
+    socket.closeNow();
+    await tick(1_000);
+    lastWs().closeNow();
+    await tick();
+    const before = wsList().length;
+    conn.wake();
+    await tick();
+    expect(wsList()).toHaveLength(before + 1);
+    lastWs().open();
+    expect(st(conn).status).toBe("open");
+    conn.wake();
+    expect(sentTypes(lastWs())).toEqual(["ping"]);
+    const { conn: c2, socket: s2 } = await openConn({ pingMs: C.PING_MS });
+    await tick(C.PING_MS);
+    c2.wake();
+    expect(sentTypes(s2).filter((t) => t === "ping")).toHaveLength(2);
+    await tick(C.WAKE_PONG_MS + 10);
+    expect(wsList()).toHaveLength(2);
+    expect(C.WAKE_PONG_MS).toBeLessThan(C.PONG_TIMEOUT_MS);
+    const next = wsList()[1]!;
+    next.open();
+    c2.wake();
+    pong(next);
+    await tick(C.WAKE_PONG_MS * 2);
+    expect([wsList().length, st(c2).status]).toEqual([2, "open"]);
+  });
+
+  it("auto-dismisses notices with own timers and clears NOT_SENT once reconnected", async () => {
+    const { conn, socket } = await openConn();
+    conn.notify("MoonAgentic verrouillé");
+    await tick(C.noticeMs("MoonAgentic verrouillé") - 1);
+    expect(st(conn).notice).toBe("MoonAgentic verrouillé");
+    conn.notify("secret verrouillé");
+    await tick(C.noticeMs("secret verrouillé") - 1);
+    expect(st(conn).notice).toBe("secret verrouillé");
+    await tick(1);
+    expect(st(conn).notice).toBeNull();
+    conn.notify("Branche poussée");
+    await tick(1_000);
+    conn.dismissNotice();
+    conn.notify("Déverrouillé");
+    await tick(C.noticeMs("Déverrouillé") - 1);
+    expect([st(conn).notice, C.noticeMs("x".repeat(200))]).toEqual(["Déverrouillé", 10_000]);
+    expect(C.noticeMs("x".repeat(80))).toBeGreaterThan(C.noticeMs("x"));
+    socket.closeNow();
+    await tick();
+    expect([conn.send({ type: "thread.cancel", threadId: "t" }), st(conn).notice]).toEqual([
+      false,
+      C.NOT_SENT,
+    ]);
+    conn.dismissNotice();
+    expect([conn.send({ type: "thread.open", threadId: "t" }), st(conn).notice]).toEqual([
+      false,
+      null,
+    ]);
+    conn.send({ type: "thread.cancel", threadId: "t" });
+    await tick(1_000);
+    lastWs().open();
+    expect(st(conn).notice).toBeNull();
+  });
+});
+
+describe("Connection requests, epochs, limits, and timelines", () => {
+  const create = {
+    type: "thread.create" as const,
+    requestId: "req-1",
+    projectId: "p",
+    agentId: "demo",
+    permissionMode: "full" as const,
+    text: "Corrige le bug et pousse",
+  };
+  const creates = (s: FakeWebSocket) => sentOn(s).filter((m) => m.type === "thread.create");
+
+  it("refcounts thread.open/leave and handles default, injectable, per-call, and long ask timeouts", async () => {
+    expect([C.ASK_TIMEOUT_MS, C.askTimeoutFor("search")]).toEqual([60_000, 60_000]);
+    expect(C.askTimeoutFor("project.clone")).toBeGreaterThan(15 * 60_000);
+    expect(C.askTimeoutFor("workspace.ship")).toBeGreaterThan(5 * 60_000);
+    expect(C.askTimeoutFor("workspace.mergePr")).toBeGreaterThan(2 * 60_000);
+    expect(C.askTimeoutFor("workspace.mergePr", 10 * 60_000)).toBe(10 * 60_000);
+
+    const { conn, socket } = await openConn();
+    const nonPing = () => sentOn(socket).filter((m) => m.type !== "ping");
+    conn.send({ type: "thread.open", threadId: "t" });
+    conn.send({ type: "thread.open", threadId: "t" });
+    conn.send({ type: "thread.leave", threadId: "t" });
+    expect(nonPing().map((m) => m.type)).toEqual(["thread.open", "thread.open"]);
+    conn.send({ type: "thread.leave", threadId: "t" });
+    expect(nonPing().at(-1)).toEqual({ type: "thread.leave", threadId: "t" });
+
+    await expectTimeout(askSearch(conn, "req-default", "test"), 60_000);
+    expect(() =>
+      socket.emit({ type: "searched", requestId: "req-default", hits: [] }),
+    ).not.toThrow();
+    let shipErr: unknown;
+    const shipReq = {
+      type: "workspace.ship" as const,
+      requestId: "req-ship",
+      threadId: "t1",
+      message: "m",
+      pr: true,
+      files: ["a.ts"],
+    };
+    const ship = conn.request(shipReq).catch((e: unknown) => ((shipErr = e), undefined));
+    await tick(5 * 60_000);
+    expect(shipErr).toBeUndefined();
+    socket.emit({ type: "shipped", requestId: "req-ship", url: "https://github.com/o/r/pull/1" });
+    await expect(ship).resolves.toBe("https://github.com/o/r/pull/1");
+    expect(shipErr).toBeUndefined();
+
+    const { conn: c2, socket: s2 } = await openConn({ askTimeoutMs: 500 });
+    await expectTimeout(askSearch(c2, "req-1", "a"), 500);
+    await expectTimeout(askSearch(c2, "req-2", "b", 150), 150);
+    const ok = askSearch(c2, "req-ok", "x");
+    expect(timers()).toBe(1);
+    s2.emit({ type: "searched", requestId: "req-ok", hits: [] });
+    await expect(ok).resolves.toEqual({ type: "searched", requestId: "req-ok", hits: [] });
+    expect(timers()).toBe(0);
+    const err = expect(askSearch(c2, "req-err", "y")).rejects.toThrow("Refusé");
+    expect(timers()).toBe(1);
+    s2.emit({ type: "error", requestId: "req-err", message: "Refusé" });
+    await err;
+    expect(timers()).toBe(0);
+    await tick(2_000);
+    expect(timers()).toBe(0);
+  });
+
+  it("replays a request on same epoch, and rejects on new epoch or timeout while closed", async () => {
+    const { conn, socket } = await openConn({ askTimeoutMs: 5_000 });
+    socket.emit(snap("run-1"));
+    const asked = conn.request(create);
+    socket.closeNow();
+    expect(st(conn).status).toBe("closed");
+    await tick(1_000);
+    const next = lastWs();
+    expect(next).not.toBe(socket);
+    next.open();
+    expect(creates(next)).toEqual([]);
+    next.emit(snap("run-1"));
+    expect(creates(next)).toEqual([create]);
+    next.emit({ type: "created", requestId: "req-1", id: "t-1" });
+    await expect(asked).resolves.toBe("t-1");
+    const rej2 = expect(conn.request(create)).rejects.toThrow(C.LOST_UNKNOWN);
+    next.closeNow();
+    await tick(1_000);
+    const third = lastWs();
+    third.open();
+    third.emit(snap("run-2"));
+    await rej2;
+    expect([creates(third), timers()]).toEqual([[], 0]);
+    const rej3 = expect(askSearch(conn, "req-close")).rejects.toThrow(C.LOST_UNKNOWN);
+    third.closeNow();
+    expect(st(conn).status).toBe("closed");
+    await tick(5_000);
+    await rej3;
+  });
+
+  // Review of PR #283: refused at /api/auth (4001) or reconnection ticket (1006).
+  it.each<[string, number, (u: string) => boolean, number]>([
+    ["/api/auth immediately on 4001", 4001, () => true, 0],
+    ["/api/auth after 4001", 4001, () => true, 10_000],
+    ["reconnection ticket after 1006", 1006, (u) => u === "/api/ws-ticket", 10_000],
+  ])("rejects pending requests when refused at %s", async (_name, code, refuses, advanceMs) => {
+    const { conn, socket } = await openConn({ askTimeoutMs: 60_000 });
+    socket.emit(snap("run-1"));
+    const rejected = expect(askSearch(conn, "q")).rejects.toThrow(C.LOST_UNKNOWN);
+    const failFetch = vi.fn(async (u: string) => res(refuses(u) ? 401 : 204));
+    vi.stubGlobal("fetch", failFetch);
+    socket.closeNow(code);
+    if (advanceMs > 0) await tick(advanceMs);
+    await rejected;
+    expect([st(conn).status, timers()]).toEqual(["unauthorized", 0]);
+  });
+
+  it("blocks over-limit messages, rejects offline ask without timers, and ignores malformed JSON", async () => {
+    const { conn: offline } = await setupConn({ askTimeoutMs: 5_000 });
+    const before = timers();
+    await expect(askSearch(offline, "req-offline", "w")).rejects.toThrow(C.NOT_SENT);
+    expect(st(offline).notice).toBe(C.NOT_SENT);
+    offline.dismissNotice();
+    expect(timers()).toBe(before);
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
-    const { conn, socket } = await setupConnection({ askTimeoutMs: 1_000 });
-    socket.open();
-
+    const { conn, socket } = await openConn({ askTimeoutMs: 1_000 });
+    const tooLong = "Message trop long : 200 000 caractères au plus.";
+    expect([
+      sendText(conn, "x".repeat(MAX_MESSAGE_CHARS + 1)),
+      st(conn).notice,
+      sends(socket),
+    ]).toEqual([false, tooLong, []]);
+    const qReq = {
+      type: "thread.queue" as const,
+      requestId: "q",
+      threadId: "t",
+      text: "x".repeat(MAX_MESSAGE_CHARS + 1),
+    };
+    await expect(conn.ask(qReq)).rejects.toThrow(tooLong);
+    expect(sentTypes(socket)).not.toContain("thread.queue");
+    conn.dismissNotice();
+    expect([
+      sendText(conn, "x".repeat(MAX_MESSAGE_CHARS)),
+      sends(socket).length,
+      st(conn).notice,
+    ]).toEqual([true, 1, null]);
     expect(() => socket.emitMessage("{trame invalide")).not.toThrow();
     expect(() => socket.emitMessage("null")).not.toThrow();
-    expect(warn).toHaveBeenCalledTimes(1);
-    expect(conn.getState().status).toBe("open");
-
-    const promise = conn.ask({ type: "search", requestId: "req-after", query: "ok" });
-    socket.emitMessage(JSON.stringify({ type: "searched", requestId: "req-after", hits: [] }));
-    await expect(promise).resolves.toEqual({ type: "searched", requestId: "req-after", hits: [] });
+    expect([warn.mock.calls.length, st(conn).status]).toEqual([1, "open"]);
+    const ok = askSearch(conn, "req-after", "ok");
+    socket.emit({ type: "searched", requestId: "req-after", hits: [] });
+    await expect(ok).resolves.toEqual({ type: "searched", requestId: "req-after", hits: [] });
   });
-  it("comes back to a thread with the mark of what it holds, and takes what changed", async () => {
-    const { conn, socket } = await setupConnection();
-    socket.open();
-    const sent = (s: FakeWebSocket) => s.sent.map((raw) => JSON.parse(raw) as object);
-    conn.send({ type: "thread.open", threadId: "t1" });
-    // Nothing held yet: the timeline is asked for.
-    expect(sent(socket)).toEqual([{ type: "thread.open", threadId: "t1" }]);
-    const said = (id: string, text: string) => ({ id, kind: "agent", text, at: 1 });
-    socket.emitMessage(
-      JSON.stringify({
-        type: "items",
-        threadId: "t1",
-        items: [said("i8", "Huit"), said("i9", "Neuf")],
-        first: 8,
-        earlier: 7,
-        epoch: "e1",
-        rev: 3,
-      }),
-    );
-    socket.emitMessage(
-      JSON.stringify({ type: "append", threadId: "t1", itemId: "i9", text: " !", rev: 4 }),
-    );
 
-    // The connection drops and comes back: the thread is opened again from where it was.
+  it("resumes a thread with its since mark and batches append notifications once per frame", async () => {
+    const { conn, socket } = await openConn();
+    conn.send({ type: "thread.open", threadId: "t1" });
+    expect(sentOn(socket)).toEqual([{ type: "thread.open", threadId: "t1" }]);
+    const init = [makeAgentItem("i8", "Huit"), makeAgentItem("i9", "Neuf")];
+    socket.emit({
+      type: "items",
+      threadId: "t1",
+      items: init,
+      first: 8,
+      earlier: 7,
+      epoch: "e1",
+      rev: 3,
+    });
+    socket.emit({ type: "append", threadId: "t1", itemId: "i9", text: " !", rev: 4 });
     socket.closeNow();
-    await vi.advanceTimersByTimeAsync(1_000);
-    const again = FakeWebSocket.instances.at(-1)!;
+    await tick(1_000);
+    const again = lastWs();
     expect(again).not.toBe(socket);
     again.open();
-    expect(sent(again)).toEqual([
+    expect(sentOn(again)).toEqual([
       { type: "thread.open", threadId: "t1", since: { epoch: "e1", rev: 4, first: 8 } },
     ]);
-    again.emitMessage(
-      JSON.stringify({
-        type: "changes",
-        threadId: "t1",
-        items: [{ item: said("i10", "Dix"), seq: 10 }],
-        rev: 6,
-      }),
-    );
-    const texts = conn.getState().items["t1"]!.map((i) => (i as { text: string }).text);
-    expect(texts).toEqual(["Huit", "Neuf !", "Dix"]);
-    expect(conn.getState().held["t1"]).toEqual({ first: 8, earlier: 7, epoch: "e1", rev: 6 });
-    // Shown again later on the same connection, it is asked for the same way.
+    const ch = [{ item: makeAgentItem("i10", "Dix"), seq: 10 }];
+    again.emit({ type: "changes", threadId: "t1", items: ch, rev: 6 });
+    const texts = () => st(conn).items["t1"]!.map((i) => (i as { text: string }).text);
+    expect(texts()).toEqual(["Huit", "Neuf !", "Dix"]);
+    expect(st(conn).held["t1"]).toEqual({ first: 8, earlier: 7, epoch: "e1", rev: 6 });
     conn.send({ type: "thread.leave", threadId: "t1" });
     conn.send({ type: "thread.open", threadId: "t1" });
-    expect(sent(again).at(-1)).toEqual({
+    expect(sentOn(again).at(-1)).toEqual({
       type: "thread.open",
       threadId: "t1",
       since: { epoch: "e1", rev: 6, first: 8 },
     });
-  });
-
-  it("tells the page once per frame while an agent writes, and at once for anything else", async () => {
-    const { conn, socket } = await setupConnection();
-    socket.open();
-    const thread = { id: "t1", title: "Fil", status: "running" };
-    const answer = { id: "i1", kind: "agent", text: "" };
-    socket.emitMessage(
-      JSON.stringify({
-        type: "items",
-        threadId: "t1",
-        items: [answer],
-        first: 1,
-        earlier: 0,
-        epoch: "e1",
-        rev: 0,
-      }),
-    );
     let told = 0;
     conn.subscribe(() => (told += 1));
-    const text = () => (conn.getState().items["t1"]![0] as { text: string }).text;
-
-    for (const piece of ["Bon", "jour", " à", " toi"]) {
-      socket.emitMessage(
-        JSON.stringify({ type: "append", threadId: "t1", itemId: "i1", text: piece, rev: 1 }),
-      );
-    }
-    // What was written is known at once; the page hears of it at the next frame, once.
-    expect(text()).toBe("Bonjour à toi");
-    expect(told).toBe(0);
-    await vi.advanceTimersByTimeAsync(HIDDEN_FRAME_MS);
+    for (const text of ["Bon", "jour", " à", " toi"])
+      again.emit({ type: "append", threadId: "t1", itemId: "i10", text, rev: 7 });
+    expect([texts().at(-1), told]).toEqual(["DixBonjour à toi", 0]);
+    await tick(HIDDEN_FRAME_MS);
     expect(told).toBe(1);
-    await vi.advanceTimersByTimeAsync(HIDDEN_FRAME_MS * 5);
+    await tick(HIDDEN_FRAME_MS * 5);
     expect(told).toBe(1);
-
-    // The end of the turn does not wait for a frame, and the frame it overtook says nothing more.
-    socket.emitMessage(
-      JSON.stringify({ type: "append", threadId: "t1", itemId: "i1", text: ".", rev: 2 }),
-    );
-    socket.emitMessage(JSON.stringify({ type: "thread", thread: { ...thread, status: "idle" } }));
-    expect(told).toBe(2);
-    expect(text()).toBe("Bonjour à toi.");
-    await vi.advanceTimersByTimeAsync(HIDDEN_FRAME_MS * 5);
+    again.emit({ type: "append", threadId: "t1", itemId: "i10", text: ".", rev: 8 });
+    again.emit({ type: "thread", thread: makeThread({ id: "t1", status: "idle" }) });
+    expect([told, texts().at(-1)]).toEqual([2, "DixBonjour à toi."]);
+    await tick(HIDDEN_FRAME_MS * 5);
     expect(told).toBe(2);
   });
 });
 
-/** What a socket was given, read back. */
-const sentOn = (socket: FakeWebSocket) =>
-  socket.sent.map((raw) => JSON.parse(raw) as { type: string; sendId?: string; text?: string });
-
-// Audit of 2026-11-25, N25: a phone's network changes, the connection dies without a word,
-// and what the user does meanwhile was lost without them knowing.
-describe("an action sent on a connection that died without a word", () => {
-  it("goes again, the same, on the next connection", async () => {
-    const { conn, socket } = await setupConnection();
-    socket.open();
-    expect(conn.send({ type: "thread.send", threadId: "t", text: "Bonjour" })).toBe(true);
+// Audit of 2026-11-25, N25.
+describe("silent drops, frame byte limits, and confirmation tracking", () => {
+  it("replays single or 120 unconfirmed actions identically on the next connection", async () => {
+    const { conn, socket } = await openConn();
+    expect(sendText(conn, "Bonjour")).toBe(true);
     const [sent, ping] = sentOn(socket);
     expect(sent).toMatchObject({ type: "thread.send", text: "Bonjour" });
-    expect(sent!.sendId).toBeTruthy();
-    // The server is asked at once whether it got it.
-    expect(ping).toEqual({ type: "ping" });
-
-    // No answer: the connection is replaced well before the browser would notice.
-    await vi.advanceTimersByTimeAsync(CONFIRM_MS);
-    expect(conn.getState().status).not.toBe("open");
-    await vi.advanceTimersByTimeAsync(10);
-    const next = FakeWebSocket.instances.at(-1)!;
+    expect([Boolean(sent!.sendId), ping]).toEqual([true, { type: "ping" }]);
+    await tick(C.CONFIRM_MS);
+    expect(st(conn).status).not.toBe("open");
+    await tick(10);
+    const next = lastWs();
     expect(next).not.toBe(socket);
     next.open();
-    const again = sentOn(next).find((m) => m.type === "thread.send");
-    expect(again).toEqual(sent);
+    expect(sends(next)[0]).toEqual(sent);
+    pong(next);
+    for (let i = 0; i < 120; i += 1) expect(sendText(conn, `m${i}`)).toBe(true);
+    await tick(C.CONFIRM_MS + 10);
+    const third = lastWs();
+    expect(third).not.toBe(next);
+    third.open();
+    expect(sends(third).map((m) => m.text)).toEqual(Array.from({ length: 120 }, (_, i) => `m${i}`));
   });
 
-  it("goes again, every one of them, however many were done before the page noticed", async () => {
-    const { conn, socket } = await setupConnection();
-    socket.open();
-    // 120 actions within the seconds the page takes to see the connection is dead.
-    for (let i = 0; i < 120; i += 1) {
-      expect(conn.send({ type: "thread.send", threadId: "t", text: `m${i}` })).toBe(true);
-    }
-    await vi.advanceTimersByTimeAsync(CONFIRM_MS + 10);
-    const next = FakeWebSocket.instances.at(-1)!;
-    expect(next).not.toBe(socket);
-    next.open();
-    const texts = sentOn(next).flatMap((m) => (m.type === "thread.send" ? [m.text] : []));
-    expect(texts).toEqual(Array.from({ length: 120 }, (_, i) => `m${i}`));
-  });
-
-  // Review of PR #283: room was made for a `sendId` the frame already held, and a frame under
-  // the server's limit was refused.
-  it("measures the frame as it leaves, its sendId in it, to the byte", async () => {
-    const { conn, socket } = await setupConnection();
-    socket.open();
-    /** A text making the frame of `message`, as it leaves, weigh `bytes` bytes. */
-    const sized = (message: { text: string }, bytes: number) => {
-      const room = bytes - JSON.stringify({ ...message, text: "" }).length;
-      // Each control character is written as six bytes of JSON.
+  // Review of PR #283: measures exact frame bytes including sendId.
+  it("enforces MAX_FRAME_BYTES with sendId included and rejects oversized frames", async () => {
+    const { conn, socket } = await openConn();
+    const sized = (msg: { text: string }, bytes: number) => {
+      const room = bytes - JSON.stringify({ ...msg, text: "" }).length;
       return "\u001b".repeat(Math.floor(room / 6)) + "x".repeat(room % 6);
     };
     const exact = { type: "thread.send" as const, threadId: "t", text: "", sendId: "gros" };
     exact.text = sized(exact, MAX_FRAME_BYTES);
     expect(new TextEncoder().encode(JSON.stringify(exact)).byteLength).toBe(MAX_FRAME_BYTES);
-    expect(conn.send(exact)).toBe(true);
-    expect(socket.sent).toContain(JSON.stringify(exact));
-    // One byte more: refused, and nothing leaves.
-    const over = { ...exact, text: `${exact.text}x`, sendId: "trop" };
-    expect(conn.send(over)).toBe(false);
-    expect(conn.getState().notice).toBe(TOO_BIG_TO_SEND);
-    expect(socket.sent.some((f) => f.includes('"trop"'))).toBe(false);
-    // Without a sendId, the one it is given counts: what would fit without it does not go.
+    expect([conn.send(exact), socket.sent.includes(JSON.stringify(exact))]).toEqual([true, true]);
+    expect(conn.send({ ...exact, text: `${exact.text}x`, sendId: "trop" })).toBe(false);
+    expect([st(conn).notice, socket.sent.some((f) => f.includes('"trop"'))]).toEqual([
+      TOO_BIG_TO_SEND,
+      false,
+    ]);
     conn.dismissNotice();
     const bare = { type: "thread.send" as const, threadId: "t", text: "" };
     bare.text = sized(bare, MAX_FRAME_BYTES - 10);
     const before = socket.sent.length;
-    expect(conn.send(bare)).toBe(false);
-    expect(conn.getState().notice).toBe(TOO_BIG_TO_SEND);
-    expect(socket.sent).toHaveLength(before);
-  });
-
-  it("refuses at once an action too big for the server, rather than cut every connection with it", async () => {
-    const { conn, socket } = await setupConnection();
-    socket.open();
-    // 200 000 characters the schema takes, each written as six bytes of JSON: 1.2 MB.
-    const text = "\u001b".repeat(MAX_MESSAGE_CHARS);
-    expect(conn.send({ type: "thread.send", threadId: "t", text, sendId: "gros" })).toBe(false);
-    expect(conn.getState().notice).toBe(TOO_BIG_TO_SEND);
-    expect(conn.waitsForConfirmation("gros")).toBe(false);
-    expect(socket.sent).toEqual([]);
-    // A commit of files the review never lists that many of, from another client of the protocol.
+    expect([conn.send(bare), st(conn).notice, socket.sent.length]).toEqual([
+      false,
+      TOO_BIG_TO_SEND,
+      before,
+    ]);
+    const { conn: c2, socket: s2 } = await openConn();
+    expect(sendText(c2, "\u001b".repeat(MAX_MESSAGE_CHARS), "gros")).toBe(false);
+    expect([st(c2).notice, c2.waitsForConfirmation("gros"), s2.sent]).toEqual([
+      TOO_BIG_TO_SEND,
+      false,
+      [],
+    ]);
     const files = Array.from({ length: 5000 }, (_, i) => `${"d/".repeat(110)}${i}`);
-    await expect(
-      conn.ask({
-        type: "workspace.ship",
-        requestId: "s",
-        threadId: "t",
-        message: "m",
-        pr: false,
-        files,
-      }),
-    ).rejects.toThrow(TOO_BIG_TO_SEND);
-    expect(socket.sent).toEqual([]);
-    // Large, but within what the server reads: it goes.
-    conn.dismissNotice();
-    expect(
-      conn.send({ type: "thread.send", threadId: "t", text: "é".repeat(MAX_MESSAGE_CHARS) }),
-    ).toBe(true);
-    expect(socket.sent.filter((f) => f.includes('"thread.send"'))).toHaveLength(1);
+    const big = {
+      type: "workspace.ship" as const,
+      requestId: "s",
+      threadId: "t",
+      message: "m",
+      pr: false,
+      files,
+    };
+    await expect(c2.ask(big)).rejects.toThrow(TOO_BIG_TO_SEND);
+    expect(s2.sent).toEqual([]);
+    c2.dismissNotice();
+    expect([sendText(c2, "é".repeat(MAX_MESSAGE_CHARS)), sends(s2).length]).toEqual([true, 1]);
   });
 
-  it("does not go again once the server answered after it", async () => {
-    const { conn, socket } = await setupConnection();
-    socket.open();
+  it("tracks confirmation per pong, resets deadline on partial confirm, and replays ordered actions", async () => {
+    const { conn, socket } = await openConn();
     conn.send({ type: "permission.respond", threadId: "t", itemId: "p", optionId: "oui" });
     const sendId = sentOn(socket)[0]!.sendId!;
     expect(conn.waitsForConfirmation(sendId)).toBe(true);
-    socket.emitMessage(JSON.stringify({ type: "pong" }));
+    pong(socket);
     expect(conn.waitsForConfirmation(sendId)).toBe(false);
     expect(conn.confirmedSince(sendId)).toBeTypeOf("number");
-    await vi.advanceTimersByTimeAsync(CONFIRM_MS * 2);
-    expect(FakeWebSocket.instances).toHaveLength(1);
-
+    await tick(C.CONFIRM_MS * 2);
+    expect(wsList()).toHaveLength(1);
     socket.closeNow();
-    await vi.advanceTimersByTimeAsync(1_000);
-    const next = FakeWebSocket.instances.at(-1)!;
-    next.open();
-    expect(sentOn(next).some((m) => m.type === "permission.respond")).toBe(false);
-  });
+    await tick(1_000);
+    lastWs().open();
+    expect(sentTypes(lastWs())).not.toContain("permission.respond");
 
-  it("is not taken as received by the answer to a ping sent before it", async () => {
-    const { conn, socket } = await setupConnection({ pingMs: PING_MS });
-    socket.open();
-    await vi.advanceTimersByTimeAsync(PING_MS);
-    conn.send({
-      type: "question.respond",
-      threadId: "t",
-      itemId: "q",
-      answers: [{ picks: ["a"] }],
-    });
-    const sendId = sentOn(socket).find((m) => m.type === "question.respond")!.sendId!;
-    // The answer to the heartbeat's ping: it left before the action.
-    socket.emitMessage(JSON.stringify({ type: "pong" }));
-    expect(conn.waitsForConfirmation(sendId)).toBe(true);
-    socket.emitMessage(JSON.stringify({ type: "pong" }));
-    expect(conn.waitsForConfirmation(sendId)).toBe(false);
+    const { conn: c2, socket: s2 } = await openConn({ pingMs: C.PING_MS });
+    await tick(C.PING_MS);
+    c2.send({ type: "question.respond", threadId: "t", itemId: "q", answers: [{ picks: ["a"] }] });
+    const qId = sentOn(s2).find((m) => m.type === "question.respond")!.sendId!;
+    pong(s2);
+    expect(c2.waitsForConfirmation(qId)).toBe(true);
+    pong(s2);
+    expect(c2.waitsForConfirmation(qId)).toBe(false);
+
+    const { conn: c3, socket: s3 } = await openConn();
+    sendText(c3, "Un");
+    const firstId = sentOn(s3)[0]!.sendId!;
+    await tick(C.CONFIRM_MS - 500);
+    sendText(c3, "Deux");
+    const secondId = sends(s3).find((m) => m.text === "Deux")!.sendId!;
+    await tick(400);
+    pong(s3);
+    expect([c3.waitsForConfirmation(firstId), c3.waitsForConfirmation(secondId)]).toEqual([
+      false,
+      true,
+    ]);
+    await tick(1_000);
+    expect([wsList().length, st(c3).status]).toEqual([1, "open"]);
+    await tick(C.CONFIRM_MS);
+    expect(wsList()).toHaveLength(2);
+    const n3 = wsList()[1]!;
+    n3.open();
+    expect(sends(n3).map((m) => m.text)).toEqual(["Deux"]);
+
+    const { conn: c4, socket: s4 } = await openConn();
+    c4.send({ type: "thread.setArchived", threadId: "t", archived: false });
+    sendText(c4, "Relance");
+    await tick(C.CONFIRM_MS + 10);
+    const n4 = lastWs();
+    expect(n4).not.toBe(s4);
+    n4.open();
+    expect(sentTypes(n4).filter((t) => t !== "ping")).toEqual([
+      "thread.setArchived",
+      "thread.send",
+    ]);
+
+    const { conn: c5, socket: s5 } = await setupConn();
+    await tick(10_000);
+    expect(st(c5).status).toBe("closed");
+    s5.open();
+    expect(st(c5).status).toBe("closed");
   });
 });
 
-describe("a connection replaced after it died without a word", () => {
-  it("opens with the ticket the server gave on it, asking for none", async () => {
-    const { socket } = await setupConnection();
-    socket.open();
-    socket.emitMessage(JSON.stringify({ type: "ws.ticket", ticket: "spare-1", ttlMs: 60_000 }));
+describe("tickets, revocation, renewal, drafts, and initial page load", () => {
+  it("reuses fresh spare tickets, fetches expired/used ones, and aborts silent ticket hangs", async () => {
+    const { socket } = await openConn();
+    socket.emit({ type: "ws.ticket", ticket: "spare-1", ttlMs: 60_000 });
     const asked = vi.mocked(fetch).mock.calls.length;
     socket.closeNow();
-    await vi.advanceTimersByTimeAsync(1_000);
-    const next = FakeWebSocket.instances.at(-1)!;
-    expect(next).not.toBe(socket);
-    expect(new URL(next.url).searchParams.get("ticket")).toBe("spare-1");
-    expect(vi.mocked(fetch).mock.calls.length).toBe(asked);
-  });
+    await tick(1_000);
+    expect(lastWs()).not.toBe(socket);
+    expect([ticketOf(lastWs()), vi.mocked(fetch).mock.calls.length]).toEqual(["spare-1", asked]);
 
-  it("asks for one once the ticket it was given is too old, or was used", async () => {
-    const { socket } = await setupConnection();
-    socket.open();
-    socket.emitMessage(JSON.stringify({ type: "ws.ticket", ticket: "spare-1", ttlMs: 10_000 }));
-    // A little before the server stops taking it, it is not tried any more.
-    await vi.advanceTimersByTimeAsync(6_000);
-    socket.closeNow();
-    await vi.advanceTimersByTimeAsync(1_000);
-    const next = FakeWebSocket.instances.at(-1)!;
-    expect(new URL(next.url).searchParams.get("ticket")).toMatch(/^ticket-/);
-    // Never twice: the one after that asks too.
+    const { socket: s2 } = await openConn();
+    s2.emit({ type: "ws.ticket", ticket: "spare-1", ttlMs: 10_000 });
+    await tick(6_000);
+    s2.closeNow();
+    await tick(1_000);
+    const next = lastWs();
+    expect(ticketOf(next)).toMatch(/^ticket-/);
     next.closeNow();
-    await vi.advanceTimersByTimeAsync(5_000);
-    expect(new URL(FakeWebSocket.instances.at(-1)!.url).searchParams.get("ticket")).toMatch(
-      /^ticket-/,
-    );
-  });
-});
+    await tick(5_000);
+    expect(ticketOf(lastWs())).toMatch(/^ticket-/);
 
-describe("a ticket asked for on a network that went away", () => {
-  it("is asked for again at once after each try that stayed silent", async () => {
-    vi.useFakeTimers();
-    FakeWebSocket.instances = [];
-    vi.stubGlobal("location", { href: "http://127.0.0.1:4747/" });
-    vi.stubGlobal("localStorage", { getItem: () => "secret-token", setItem: () => undefined });
-    vi.stubGlobal("history", { state: null, replaceState: () => undefined });
-    let asked = 0;
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(
-        (input: string, init?: { signal?: AbortSignal }) =>
-          new Promise<Response>((resolve, reject) => {
-            if (input !== "/api/ws-ticket") return resolve(new Response(null, { status: 204 }));
-            asked += 1;
-            // The first three never come back, as on connections the browser kept that died
-            // with the network.
-            if (asked > 3) {
-              return resolve(new Response(JSON.stringify({ ticket: "t2" }), { status: 200 }));
-            }
-            init?.signal?.addEventListener("abort", () => reject(new Error("aborted")));
-          }),
-      ),
-    );
-    vi.stubGlobal("WebSocket", FakeWebSocket);
+    let tries = 0;
+    mockBrowserEnv({
+      fetch: (u, init) =>
+        new Promise<Response>((resolve, reject) => {
+          if (u !== "/api/ws-ticket") return resolve(res(204));
+          if (++tries > 3) return resolve(okTicket("t2"));
+          init?.signal?.addEventListener("abort", () => reject(new Error("aborted")));
+        }),
+    });
     const conn = new Connection({ pingMs: 0 });
-    await vi.advanceTimersByTimeAsync(3 * TICKET_TIMEOUT_MS + 100);
-    expect(asked).toBe(4);
-    FakeWebSocket.instances.at(-1)!.open();
-    expect(conn.getState().status).toBe("open");
+    await tick(3 * C.TICKET_TIMEOUT_MS + 100);
+    expect(tries).toBe(4);
+    lastWs().open();
+    expect(st(conn).status).toBe("open");
   });
-});
 
-// Audit of 2026-11-25, N30.
-describe("access taken back or renewed", () => {
-  const storage = (initial: string) => {
-    const kept = new Map([["moonagentic.token", initial]]);
-    return {
-      kept,
-      store: {
-        getItem: (k: string) => kept.get(k) ?? null,
-        setItem: (k: string, v: string) => void kept.set(k, v),
-        removeItem: (k: string) => void kept.delete(k),
+  // Audit of 2026-11-25, N30.
+  it("revokes on 4003 (persisting across reload, clearing drafts/pending) and adopts renewed tokens", async () => {
+    const revEnv: EnvOptions = {
+      token: "phone-token",
+      storage: { [DRAFT_KEY]: JSON.stringify({ t1: { text: "Secret", at: 1 } }) },
+      fetch: async (u) => (u === "/api/ws-ticket" ? okTicket("t1") : res(401)),
+    };
+    const { conn, socket, env } = await openConn({}, revEnv);
+    sendText(conn, "Avant révocation", undefined, "t1");
+    const sendId = sentOn(socket)[0]!.sendId!;
+    expect(conn.waitsForConfirmation(sendId)).toBe(true);
+    socket.closeNow(4003);
+    await tick();
+    expect([st(conn).status, conn.pairError]).toEqual(["unauthorized", C.DEVICE_REMOVED]);
+    expect([
+      env.local.has(TOK_KEY),
+      env.local.has(DRAFT_KEY),
+      conn.waitsForConfirmation(sendId),
+    ]).toEqual([false, false, false]);
+    const reloaded = new Connection({ pingMs: 0 });
+    expect([st(reloaded).status, reloaded.pairError]).toEqual(["unauthorized", C.DEVICE_REMOVED]);
+
+    const tickets: string[] = [];
+    let current = "old-token";
+    const renEnv: EnvOptions = {
+      token: "old-token",
+      withWindow: true,
+      fetch: async (u, init) => {
+        const tok = bearer(init);
+        if (tok !== current) return res(401);
+        return u === "/api/ws-ticket" ? (tickets.push(tok), okTicket(`t-${tok}`)) : res(204);
       },
     };
-  };
-
-  it("says so on a device the computer removed, and still after a reload", async () => {
-    vi.useFakeTimers();
-    FakeWebSocket.instances = [];
-    const { kept, store } = storage("phone-token");
-    vi.stubGlobal("location", { href: "http://127.0.0.1:4747/" });
-    vi.stubGlobal("localStorage", store);
-    vi.stubGlobal("history", { state: null, replaceState: () => undefined });
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (input: string) =>
-        input === "/api/ws-ticket"
-          ? new Response(JSON.stringify({ ticket: "t1" }), { status: 200 })
-          : new Response(null, { status: 401 }),
-      ),
-    );
-    vi.stubGlobal("WebSocket", FakeWebSocket);
-    const conn = new Connection({ pingMs: 0 });
-    await vi.advanceTimersByTimeAsync(0);
-    FakeWebSocket.instances[0]!.open();
-    FakeWebSocket.instances[0]!.closeNow(4003);
-    await vi.advanceTimersByTimeAsync(0);
-    expect(conn.getState().status).toBe("unauthorized");
-    expect(conn.pairError).toBe(DEVICE_REMOVED);
-    expect(kept.has("moonagentic.token")).toBe(false);
-
-    const reloaded = new Connection({ pingMs: 0 });
-    expect(reloaded.getState().status).toBe("unauthorized");
-    expect(reloaded.pairError).toBe(DEVICE_REMOVED);
-  });
-
-  it("goes on with the token another tab renewed, instead of asking to pair", async () => {
-    vi.useFakeTimers();
-    FakeWebSocket.instances = [];
-    const { kept, store } = storage("old-token");
-    type Listener = (event: { key: string; newValue: string | null }) => void;
-    const listeners = new Map<string, Listener>();
-    vi.stubGlobal("window", {
-      addEventListener: (type: string, listener: Listener) => listeners.set(type, listener),
-    });
-    vi.stubGlobal("document", { addEventListener: () => undefined, visibilityState: "visible" });
-    vi.stubGlobal("location", { href: "http://127.0.0.1:4747/" });
-    vi.stubGlobal("localStorage", store);
-    vi.stubGlobal("history", { state: null, replaceState: () => undefined });
-    const tickets: string[] = [];
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (input: string, init?: { headers?: Record<string, string> }) => {
-        const token = init?.headers?.authorization?.replace("Bearer ", "") ?? "";
-        if (token !== kept.get("moonagentic.token")) return new Response(null, { status: 401 });
-        if (input === "/api/ws-ticket") {
-          tickets.push(token);
-          return new Response(JSON.stringify({ ticket: `t-${token}` }), { status: 200 });
-        }
-        return new Response(null, { status: 204 });
-      }),
-    );
-    vi.stubGlobal("WebSocket", FakeWebSocket);
-    const conn = new Connection({ pingMs: 0 });
-    await vi.advanceTimersByTimeAsync(0);
-    FakeWebSocket.instances[0]!.open();
-
-    // The other tab renews: the server closes this one, before that tab has kept the new
-    // token, so this one is refused at first.
-    kept.set("moonagentic.token", "new-token-pending");
-    FakeWebSocket.instances[0]!.closeNow(4001);
-    await vi.advanceTimersByTimeAsync(0);
-    kept.set("moonagentic.token", "new-token");
-    listeners.get("storage")?.({ key: "moonagentic.token", newValue: "new-token" });
-    await vi.advanceTimersByTimeAsync(1_000);
+    const r = await openConn({}, renEnv);
+    current = "new-token-pending";
+    r.env.local.set(TOK_KEY, current);
+    r.socket.closeNow(4001);
+    await tick();
+    current = "new-token";
+    r.env.local.set(TOK_KEY, current);
+    r.env.emitWin("storage", { key: TOK_KEY, newValue: "new-token" });
+    await tick(1_000);
     expect(tickets.at(-1)).toBe("new-token");
-    FakeWebSocket.instances.at(-1)!.open();
-    expect(conn.getState().status).toBe("open");
+    lastWs().open();
+    expect(st(r.conn).status).toBe("open");
   });
 
-  it("retries instead of going unauthorized when another tab renews while /api/auth is in flight", async () => {
-    vi.useFakeTimers();
-    FakeWebSocket.instances = [];
-    const { kept, store } = storage("old-token");
-    type Listener = (event: { key: string; newValue: string | null }) => void;
-    const listeners = new Map<string, Listener>();
-    vi.stubGlobal("window", {
-      addEventListener: (type: string, listener: Listener) => listeners.set(type, listener),
-    });
-    vi.stubGlobal("document", { addEventListener: () => undefined, visibilityState: "visible" });
-    vi.stubGlobal("location", { href: "http://127.0.0.1:4747/" });
-    vi.stubGlobal("localStorage", store);
-    vi.stubGlobal("history", { state: null, replaceState: () => undefined });
-    let resolveAuth: ((res: Response) => void) | undefined;
+  it.each([
+    ["/api/auth", true],
+    ["/api/ws-ticket", false],
+  ])("retries when another tab renews while %s is in flight", async (endpoint, afterOpen) => {
+    let resolveStale: ((r: Response) => void) | undefined;
     const tickets: string[] = [];
-    vi.stubGlobal(
-      "fetch",
-      vi.fn((input: string, init?: { headers?: Record<string, string> }) => {
-        const token = init?.headers?.authorization?.replace("Bearer ", "") ?? "";
-        if (input === "/api/auth" && token === "old-token") {
-          return new Promise<Response>((resolve) => {
-            resolveAuth = resolve;
-          });
+    const env = mockBrowserEnv({
+      token: "old-token",
+      withWindow: true,
+      fetch: (u, init) => {
+        const tok = bearer(init);
+        if (u === endpoint && tok === "old-token") {
+          if (endpoint === "/api/ws-ticket") tickets.push(tok);
+          return new Promise<Response>((r) => (resolveStale = r));
         }
-        if (input === "/api/ws-ticket") {
-          tickets.push(token);
-          return Promise.resolve(
-            new Response(JSON.stringify({ ticket: `t-${token}` }), { status: 200 }),
-          );
-        }
-        return Promise.resolve(new Response(null, { status: 204 }));
-      }),
-    );
-    vi.stubGlobal("WebSocket", FakeWebSocket);
-    const conn = new Connection({ pingMs: 0 });
-    await vi.advanceTimersByTimeAsync(0);
-    FakeWebSocket.instances[0]!.open();
-
-    // Server closes with TOKEN_RENEWED; /api/auth with old-token starts and stays in flight.
-    FakeWebSocket.instances[0]!.closeNow(4001);
-    await vi.advanceTimersByTimeAsync(0);
-    expect(resolveAuth).toBeDefined();
-
-    // Meanwhile the other tab writes the new token and fires the storage event.
-    kept.set("moonagentic.token", "new-token");
-    listeners.get("storage")?.({ key: "moonagentic.token", newValue: "new-token" });
-
-    // Now the stale /api/auth (sent with old-token) answers 401.
-    resolveAuth!(new Response(null, { status: 401 }));
-    await vi.advanceTimersByTimeAsync(1_000);
-    expect(conn.getState().status).not.toBe("unauthorized");
-    expect(tickets.at(-1)).toBe("new-token");
-    FakeWebSocket.instances.at(-1)!.open();
-    expect(conn.getState().status).toBe("open");
-  });
-
-  it("retries instead of going unauthorized when another tab renews while /api/ws-ticket is in flight", async () => {
-    vi.useFakeTimers();
-    FakeWebSocket.instances = [];
-    const { kept, store } = storage("old-token");
-    type Listener = (event: { key: string; newValue: string | null }) => void;
-    const listeners = new Map<string, Listener>();
-    vi.stubGlobal("window", {
-      addEventListener: (type: string, listener: Listener) => listeners.set(type, listener),
-    });
-    vi.stubGlobal("document", { addEventListener: () => undefined, visibilityState: "visible" });
-    vi.stubGlobal("location", { href: "http://127.0.0.1:4747/" });
-    vi.stubGlobal("localStorage", store);
-    vi.stubGlobal("history", { state: null, replaceState: () => undefined });
-    let resolveFirstTicket: ((res: Response) => void) | undefined;
-    const tickets: string[] = [];
-    vi.stubGlobal(
-      "fetch",
-      vi.fn((input: string, init?: { headers?: Record<string, string> }) => {
-        const token = init?.headers?.authorization?.replace("Bearer ", "") ?? "";
-        if (input === "/api/ws-ticket") {
-          tickets.push(token);
-          if (token === "old-token") {
-            return new Promise<Response>((resolve) => {
-              resolveFirstTicket = resolve;
-            });
-          }
-          return Promise.resolve(
-            new Response(JSON.stringify({ ticket: `t-${token}` }), { status: 200 }),
-          );
-        }
-        return Promise.resolve(new Response(null, { status: 204 }));
-      }),
-    );
-    vi.stubGlobal("WebSocket", FakeWebSocket);
-    const conn = new Connection({ pingMs: 0 });
-    await vi.advanceTimersByTimeAsync(0);
-    expect(resolveFirstTicket).toBeDefined();
-
-    // Storage updates token while the first /api/ws-ticket request is still in flight.
-    kept.set("moonagentic.token", "new-token");
-    listeners.get("storage")?.({ key: "moonagentic.token", newValue: "new-token" });
-
-    // Stale /api/ws-ticket with old-token returns 401: must retry with new-token.
-    resolveFirstTicket!(new Response(null, { status: 401 }));
-    await vi.advanceTimersByTimeAsync(0);
-    expect(conn.getState().status).not.toBe("unauthorized");
-    expect(tickets).toEqual(["old-token", "new-token"]);
-    FakeWebSocket.instances.at(-1)!.open();
-    expect(conn.getState().status).toBe("open");
-  });
-
-  it("clears drafts and unconfirmed actions when a device is revoked", async () => {
-    vi.useFakeTimers();
-    FakeWebSocket.instances = [];
-    const { kept, store } = storage("phone-token");
-    kept.set("moonagentic.drafts", JSON.stringify({ t1: { text: "Secret", at: 1 } }));
-    vi.stubGlobal("location", { href: "http://127.0.0.1:4747/" });
-    vi.stubGlobal("localStorage", store);
-    vi.stubGlobal("history", { state: null, replaceState: () => undefined });
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (input: string) =>
-        input === "/api/ws-ticket"
-          ? new Response(JSON.stringify({ ticket: "t1" }), { status: 200 })
-          : new Response(null, { status: 401 }),
-      ),
-    );
-    vi.stubGlobal("WebSocket", FakeWebSocket);
-    const conn = new Connection({ pingMs: 0 });
-    await vi.advanceTimersByTimeAsync(0);
-    const s1 = FakeWebSocket.instances[0]!;
-    s1.open();
-    conn.send({ type: "thread.send", threadId: "t1", text: "Avant révocation" });
-    const sendId = sentOn(s1)[0]!.sendId!;
-    expect(conn.waitsForConfirmation(sendId)).toBe(true);
-
-    s1.closeNow(4003);
-    await vi.advanceTimersByTimeAsync(0);
-    expect(conn.getState().status).toBe("unauthorized");
-    expect(kept.has("moonagentic.drafts")).toBe(false);
-    expect(conn.waitsForConfirmation(sendId)).toBe(false);
-  });
-});
-
-describe("confirmation timer and stale socket guards", () => {
-  it("resets the confirmation deadline for a second action when the first is confirmed", async () => {
-    const { conn, socket } = await setupConnection();
-    socket.open();
-    conn.send({ type: "thread.send", threadId: "t", text: "Un" });
-    const firstId = sentOn(socket)[0]!.sendId!;
-
-    await vi.advanceTimersByTimeAsync(CONFIRM_MS - 500);
-    conn.send({ type: "thread.send", threadId: "t", text: "Deux" });
-    const secondId = sentOn(socket).find((m) => m.text === "Deux")!.sendId!;
-
-    // First pong arrives 100ms before the original deadline: second action must get a full window.
-    await vi.advanceTimersByTimeAsync(400);
-    socket.emitMessage(JSON.stringify({ type: "pong" }));
-    expect(conn.waitsForConfirmation(firstId)).toBe(false);
-    expect(conn.waitsForConfirmation(secondId)).toBe(true);
-
-    await vi.advanceTimersByTimeAsync(1_000);
-    expect(FakeWebSocket.instances).toHaveLength(1);
-    expect(conn.getState().status).toBe("open");
-
-    // Once the full window expires without the second pong, reconnect replays only the second action.
-    await vi.advanceTimersByTimeAsync(CONFIRM_MS);
-    expect(FakeWebSocket.instances).toHaveLength(2);
-    const next = FakeWebSocket.instances[1]!;
-    next.open();
-    const replayed = sentOn(next).filter((m) => m.type === "thread.send");
-    expect(replayed.map((m) => m.text)).toEqual(["Deux"]);
-  });
-
-  it("replays thread.setArchived and thread.send in order after a silent drop", async () => {
-    const { conn, socket } = await setupConnection();
-    socket.open();
-    conn.send({ type: "thread.setArchived", threadId: "t", archived: false });
-    conn.send({ type: "thread.send", threadId: "t", text: "Relance" });
-
-    await vi.advanceTimersByTimeAsync(CONFIRM_MS + 10);
-    const next = FakeWebSocket.instances.at(-1)!;
-    expect(next).not.toBe(socket);
-    next.open();
-    const replayed = sentOn(next).filter((m) => m.type !== "ping");
-    expect(replayed.map((m) => m.type)).toEqual(["thread.setArchived", "thread.send"]);
-  });
-
-  it("ignores a late onopen from a socket already replaced after OPEN_TIMEOUT_MS", async () => {
-    const { conn, socket } = await setupConnection();
-    await vi.advanceTimersByTimeAsync(10_000);
-    expect(conn.getState().status).toBe("closed");
-
-    // Stale socket finishes opening late: must be ignored and not flip state to open.
-    socket.open();
-    expect(conn.getState().status).toBe("closed");
-  });
-
-  it("forgets local drafts when threads or projects are removed", async () => {
-    const kept = new Map<string, string>([
-      ["moonagentic.token", "secret-token"],
-      [
-        "moonagentic.drafts",
-        JSON.stringify({
-          t1: { text: "Brouillon 1", at: 1 },
-          t2: { text: "Brouillon 2", at: 2 },
-          t3: { text: "Brouillon 3", at: 3 },
-        }),
-      ],
-    ]);
-    const { socket } = await setupConnection();
-    vi.stubGlobal("localStorage", {
-      getItem: (k: string) => kept.get(k) ?? null,
-      setItem: (k: string, v: string) => void kept.set(k, v),
-      removeItem: (k: string) => void kept.delete(k),
-    });
-    socket.open();
-    socket.emitMessage(
-      JSON.stringify({
-        type: "snapshot",
-        snapshot: {
-          projects: [{ id: "p1", name: "P1", path: "/p1", git: false }],
-          threads: [
-            { id: "t1", projectId: "p1", title: "T1", status: "idle" },
-            { id: "t2", projectId: "p1", title: "T2", status: "idle" },
-            { id: "t3", projectId: "p2", title: "T3", status: "idle" },
-          ],
-          agents: [],
-          requests: [],
-          questions: [],
-          plan: [],
-          schedules: [],
-        },
-      }),
-    );
-
-    socket.emitMessage(JSON.stringify({ type: "threadRemoved", threadId: "t1" }));
-    expect(Object.keys(JSON.parse(kept.get("moonagentic.drafts")!) as object).sort()).toEqual([
-      "t2",
-      "t3",
-    ]);
-
-    socket.emitMessage(JSON.stringify({ type: "projectRemoved", projectId: "p1" }));
-    expect(Object.keys(JSON.parse(kept.get("moonagentic.drafts")!) as object)).toEqual(["t3"]);
-  });
-});
-
-describe("initial page load ticket fetch stability", () => {
-  it("does not abort an in-flight /api/ws-ticket on initial pageshow or immediate focus, but wakes on bfcache pageshow or online", async () => {
-    vi.useFakeTimers();
-    FakeWebSocket.instances = [];
-    type Listener = (event?: unknown) => void;
-    const windowListeners = new Map<string, Listener[]>();
-    vi.stubGlobal("window", {
-      addEventListener: (type: string, listener: Listener) => {
-        const list = windowListeners.get(type) ?? [];
-        list.push(listener);
-        windowListeners.set(type, list);
+        const ok = u === "/api/ws-ticket" ? (tickets.push(tok), okTicket(`t-${tok}`)) : res(204);
+        return Promise.resolve(ok);
       },
     });
-    vi.stubGlobal("document", { addEventListener: () => undefined, visibilityState: "visible" });
-    vi.stubGlobal("location", { href: "http://127.0.0.1:4747/" });
-    vi.stubGlobal("localStorage", { getItem: () => "secret-token", setItem: () => undefined });
-    vi.stubGlobal("history", { state: null, replaceState: () => undefined });
+    const conn = new Connection({ pingMs: 0 });
+    await tick();
+    if (afterOpen) {
+      wsList()[0]!.open();
+      wsList()[0]!.closeNow(4001);
+      await tick();
+    }
+    expect(resolveStale).toBeDefined();
+    env.local.set(TOK_KEY, "new-token");
+    env.emitWin("storage", { key: TOK_KEY, newValue: "new-token" });
+    resolveStale!(res(401));
+    await tick(afterOpen ? 1_000 : 0);
+    expect(st(conn).status).not.toBe("unauthorized");
+    expect(tickets.at(-1)).toBe("new-token");
+    if (!afterOpen) expect(tickets).toEqual(["old-token", "new-token"]);
+    lastWs().open();
+    expect(st(conn).status).toBe("open");
+  });
 
-    let ticketCalls = 0;
-    let aborted = 0;
-    let resolveTicket: ((res: Response) => void) | undefined;
-    vi.stubGlobal(
-      "fetch",
-      vi.fn((input: string, init?: { signal?: AbortSignal }) => {
-        if (input !== "/api/ws-ticket") return Promise.resolve(new Response(null, { status: 204 }));
+  it("prunes removed thread/project drafts and keeps initial ticket fetch stable across pageshow/focus", async () => {
+    const drafts = JSON.stringify({
+      t1: { text: "B1", at: 1 },
+      t2: { text: "B2", at: 2 },
+      t3: { text: "B3", at: 3 },
+    });
+    const { socket, env } = await openConn({}, { storage: { [DRAFT_KEY]: drafts } });
+    const threads = [
+      makeThread({ id: "t1", projectId: "p1", title: "T1" }),
+      makeThread({ id: "t2", projectId: "p1", title: "T2" }),
+      makeThread({ id: "t3", projectId: "p2", title: "T3" }),
+    ];
+    const projects = [makeProject({ id: "p1", name: "P1", path: "/p1" })];
+    socket.emit(snap(undefined, { projects, threads }));
+    const keys = () => Object.keys(JSON.parse(env.local.get(DRAFT_KEY)!) as object);
+    socket.emit({ type: "threadRemoved", threadId: "t1" });
+    expect(keys().sort()).toEqual(["t2", "t3"]);
+    socket.emit({ type: "projectRemoved", projectId: "p1" });
+    expect(keys()).toEqual(["t3"]);
+
+    let [ticketCalls, aborted] = [0, 0];
+    let resolveTicket: ((r: Response) => void) | undefined;
+    const winEnv = mockBrowserEnv({
+      withWindow: true,
+      fetch: (u, init) => {
+        if (u !== "/api/ws-ticket") return Promise.resolve(res(204));
         ticketCalls += 1;
         return new Promise<Response>((resolve, reject) => {
           resolveTicket = resolve;
-          init?.signal?.addEventListener("abort", () => {
-            aborted += 1;
-            reject(new Error("aborted"));
-          });
+          const onAbort = () => ((aborted += 1), reject(new Error("aborted")));
+          init?.signal?.addEventListener("abort", onAbort);
         });
-      }),
-    );
-    vi.stubGlobal("WebSocket", FakeWebSocket);
-
+      },
+    });
     const conn = new Connection({ pingMs: 0 });
     expect(ticketCalls).toBe(1);
-
-    // Normal initial load fires pageshow (persisted=false) and focus right away: must not abort.
-    for (const fn of windowListeners.get("pageshow") ?? []) fn({ persisted: false });
-    for (const fn of windowListeners.get("focus") ?? []) fn();
-    expect(aborted).toBe(0);
-    expect(ticketCalls).toBe(1);
-
-    // Explicit network recovery (online) or bfcache restore (persisted=true) wakes immediately.
-    for (const fn of windowListeners.get("pageshow") ?? []) fn({ persisted: true });
+    winEnv.emitWin("pageshow", { persisted: false });
+    winEnv.emitWin("focus");
+    expect([aborted, ticketCalls]).toEqual([0, 1]);
+    winEnv.emitWin("pageshow", { persisted: true });
     expect(aborted).toBe(1);
-    await vi.advanceTimersByTimeAsync(10);
+    await tick(10);
     expect(ticketCalls).toBe(2);
-
-    resolveTicket!(new Response(JSON.stringify({ ticket: "ok" }), { status: 200 }));
-    await vi.advanceTimersByTimeAsync(0);
-    FakeWebSocket.instances.at(-1)!.open();
-    expect(conn.getState().status).toBe("open");
+    resolveTicket!(okTicket("ok"));
+    await tick();
+    lastWs().open();
+    expect(st(conn).status).toBe("open");
   });
 });

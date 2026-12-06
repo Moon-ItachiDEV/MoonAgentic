@@ -1,5 +1,5 @@
-import { createElement, isValidElement, type ReactElement, type ReactNode } from "react";
-import { renderToStaticMarkup } from "react-dom/server";
+import { createElement as h, isValidElement, type ReactElement, type ReactNode } from "react";
+import { renderToStaticMarkup as html } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AppFailed, ErrorBoundary } from "./components/ErrorBoundary.tsx";
 
@@ -9,130 +9,95 @@ function findButton(
 ): ReactElement<{ onClick?: () => void }> | undefined {
   if (!isValidElement(node)) return undefined;
   const props = node.props as { children?: ReactNode; onClick?: () => void };
-  if (node.type === "button" && props.children === label) {
+  if (node.type === "button" && props.children === label)
     return node as ReactElement<{ onClick?: () => void }>;
-  }
-  const children = Array.isArray(props.children) ? props.children : [props.children];
-  for (const child of children) {
-    const found = findButton(child, label);
+  for (const c of Array.isArray(props.children) ? props.children : [props.children]) {
+    const found = findButton(c, label);
     if (found) return found;
   }
   return undefined;
 }
+const errState = (e: unknown) => ErrorBoundary.getDerivedStateFromError(e);
+const hasAll = (text: string, parts: string[]) => parts.forEach((p) => expect(text).toContain(p));
 
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
-describe("ErrorBoundary", () => {
-  it("renders children when there is no error", () => {
-    const html = renderToStaticMarkup(
-      createElement(ErrorBoundary, null, createElement("p", null, "Contenu OK")),
-    );
-    expect(html).toContain("Contenu OK");
-  });
+describe("ErrorBoundary and AppFailed", () => {
+  it("renders children, coerces errors, logs catches, resets on resetKey, and renders fallbacks", () => {
+    expect(html(h(ErrorBoundary, null, h("p", null, "Contenu OK")))).toContain("Contenu OK");
+    expect(errState(new Error("boom")).error?.message).toBe("boom");
+    const nonErr = errState("échec brut").error;
+    expect([nonErr instanceof Error, nonErr?.message]).toEqual([true, "échec brut"]);
 
-  it("turns thrown errors and non-error values into Error state", () => {
-    expect(ErrorBoundary.getDerivedStateFromError(new Error("boom")).error?.message).toBe("boom");
-    const nonError = ErrorBoundary.getDerivedStateFromError("échec brut").error;
-    expect(nonError).toBeInstanceOf(Error);
-    expect(nonError?.message).toBe("échec brut");
-  });
-
-  it("renders a Recharger button in error state that reloads the page by default", () => {
-    const reload = vi.fn();
-    vi.stubGlobal("location", { reload });
-    const boundary = new ErrorBoundary({ children: createElement("div", null, "OK") });
-    boundary.state = ErrorBoundary.getDerivedStateFromError(new Error("Chargement impossible"));
-
-    const tree = boundary.render();
-    const html = renderToStaticMarkup(tree);
-    expect(html).toContain('role="alert"');
-    expect(html).toContain("Impossible d&#x27;afficher cet écran.");
-    expect(html).toContain("Chargement impossible");
-    expect(html).toContain("Recharger");
-
-    const button = findButton(tree, "Recharger");
-    expect(button).toBeDefined();
-    button?.props.onClick?.();
-    expect(reload).toHaveBeenCalledTimes(1);
-  });
-
-  it("resets error state and calls onReload when provided", () => {
-    const onReload = vi.fn();
-    const boundary = new ErrorBoundary({
-      children: createElement("div", null, "OK"),
-      onReload,
-    });
-    const setStateSpy = vi.spyOn(boundary, "setState").mockImplementation(() => undefined);
-    boundary.state = ErrorBoundary.getDerivedStateFromError(new Error("Chunk manquant"));
-
-    const tree = boundary.render();
-    const button = findButton(tree, "Recharger");
-    button?.props.onClick?.();
-
-    expect(setStateSpy).toHaveBeenCalledWith({ error: null });
-    expect(onReload).toHaveBeenCalledTimes(1);
-  });
-
-  it("logs the error and component stack in componentDidCatch", () => {
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
-    const boundary = new ErrorBoundary({ children: null });
+    const b = new ErrorBoundary({ children: null, resetKey: "fil-2" });
     const err = new Error("crash");
-
-    boundary.componentDidCatch(err, { componentStack: "\n  in Settings" });
-
+    b.componentDidCatch(err, { componentStack: "\n  in Settings" });
     expect(errorSpy).toHaveBeenCalledWith("Erreur d'affichage :", err, "\n  in Settings");
-  });
 
-  it("forgets the error when what it shows changes, such as another thread", () => {
-    const boundary = new ErrorBoundary({ children: null, resetKey: "fil-2" });
-    boundary.state = ErrorBoundary.getDerivedStateFromError(new Error("Fil illisible"));
-    const setState = vi.spyOn(boundary, "setState").mockImplementation(() => undefined);
-    // The same thread drawn again: the error stays, rather than be thrown in a loop.
-    boundary.componentDidUpdate({ children: null, resetKey: "fil-2" });
-    expect(setState).not.toHaveBeenCalled();
-    // It came from another thread: this one gets its chance.
-    boundary.componentDidUpdate({ children: null, resetKey: "fil-1" });
-    expect(setState).toHaveBeenCalledWith({ error: null });
-    // Nothing to forget when all is well.
-    setState.mockClear();
-    boundary.state = { error: null };
-    boundary.componentDidUpdate({ children: null, resetKey: "fil-0" });
-    expect(setState).not.toHaveBeenCalled();
-  });
+    b.state = errState(new Error("Fil illisible"));
+    const set1 = vi.spyOn(b, "setState").mockImplementation(() => undefined);
+    b.componentDidUpdate({ children: null, resetKey: "fil-2" });
+    expect(set1).not.toHaveBeenCalled();
+    b.componentDidUpdate({ children: null, resetKey: "fil-1" });
+    expect(set1).toHaveBeenCalledWith({ error: null });
+    set1.mockClear();
+    b.state = { error: null };
+    b.componentDidUpdate({ children: null, resetKey: "fil-0" });
+    expect(set1).not.toHaveBeenCalled();
 
-  it("leaves a page at the root rather than a white screen, with a way back", () => {
-    const reload = vi.fn();
-    const tree = AppFailed({ error: new Error("l is not a function"), reload });
-    const html = renderToStaticMarkup(tree);
-    expect(html).toContain('role="alert"');
-    expect(html).toContain("MoonAgentic n&#x27;a pas pu s&#x27;afficher");
-    expect(html).toContain("Tes agents continuent sur le serveur");
-    expect(html).toContain("l is not a function");
-    findButton(tree, "Recharger")?.props.onClick?.();
-    expect(reload).toHaveBeenCalledTimes(1);
-  });
-
-  it("supports a custom fallback with a working reload callback", () => {
     const reload = vi.fn();
     vi.stubGlobal("location", { reload });
-    const boundary = new ErrorBoundary({
+    const def = new ErrorBoundary({ children: h("div", null, "OK") });
+    def.state = errState(new Error("Chargement impossible"));
+    const defTree = def.render();
+    hasAll(html(defTree), [
+      'role="alert"',
+      "Impossible d&#x27;afficher cet écran.",
+      "Chargement impossible",
+      "Recharger",
+    ]);
+    const defBtn = findButton(defTree, "Recharger");
+    expect(defBtn).toBeDefined();
+    defBtn?.props.onClick?.();
+    expect(reload).toHaveBeenCalledTimes(1);
+
+    const onReload = vi.fn();
+    const withCb = new ErrorBoundary({ children: h("div", null, "OK"), onReload });
+    const set2 = vi.spyOn(withCb, "setState").mockImplementation(() => undefined);
+    withCb.state = errState(new Error("Chunk manquant"));
+    findButton(withCb.render(), "Recharger")?.props.onClick?.();
+    expect(set2).toHaveBeenCalledWith({ error: null });
+    expect(onReload).toHaveBeenCalledTimes(1);
+
+    const custom = new ErrorBoundary({
       children: null,
-      fallback: (err, onRetry) =>
-        createElement(
+      fallback: (e, onRetry) =>
+        h(
           "div",
           null,
-          createElement("span", null, `Erreur : ${err.message}`),
-          createElement("button", { type: "button", onClick: onRetry }, "Recharger"),
+          h("span", null, `Erreur : ${e.message}`),
+          h("button", { type: "button", onClick: onRetry }, "Recharger"),
         ),
     });
-    boundary.state = ErrorBoundary.getDerivedStateFromError(new Error("Réglages cassés"));
+    custom.state = errState(new Error("Réglages cassés"));
+    const customTree = custom.render();
+    expect(html(customTree)).toContain("Erreur : Réglages cassés");
+    findButton(customTree, "Recharger")?.props.onClick?.();
+    expect(reload).toHaveBeenCalledTimes(2);
 
-    const tree = boundary.render();
-    expect(renderToStaticMarkup(tree)).toContain("Erreur : Réglages cassés");
-    findButton(tree, "Recharger")?.props.onClick?.();
-    expect(reload).toHaveBeenCalledTimes(1);
+    const appReload = vi.fn();
+    const appTree = AppFailed({ error: new Error("l is not a function"), reload: appReload });
+    hasAll(html(appTree), [
+      'role="alert"',
+      "MoonAgentic n&#x27;a pas pu s&#x27;afficher",
+      "Tes agents continuent sur le serveur",
+      "l is not a function",
+    ]);
+    findButton(appTree, "Recharger")?.props.onClick?.();
+    expect(appReload).toHaveBeenCalledTimes(1);
   });
 });

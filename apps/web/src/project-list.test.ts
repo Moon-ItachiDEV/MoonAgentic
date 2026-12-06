@@ -1,24 +1,13 @@
-import type { Project, Thread } from "@moonagentic/protocol";
+import type { Project } from "@moonagentic/protocol";
 import { describe, expect, it } from "vitest";
 import { lastActivity, projectList } from "./project-list.ts";
+import { makeProject, makeThread } from "./test-helpers.ts";
 
-const project = (id: string, patch: Partial<Project> = {}): Project => ({
-  id,
-  name: id,
-  path: `/p/${id}`,
-  createdAt: 1,
-  ...patch,
-});
-const thread = (projectId: string, updatedAt: number): Thread => ({
-  id: `${projectId}-${updatedAt}`,
-  projectId,
-  title: "t",
-  agentId: "demo",
-  status: "idle",
-  permissionMode: "supervised",
-  createdAt: 1,
-  updatedAt,
-});
+const project = (id: string, patch?: Partial<Project>) =>
+  makeProject({ id, name: id, path: `/p/${id}`, ...patch });
+const thread = (projectId: string, updatedAt: number) =>
+  makeThread({ id: `${projectId}-${updatedAt}`, projectId, updatedAt });
+const names = (list: Project[]) => list.map((p) => p.name);
 
 describe("the « Projets » page", () => {
   const projects = [
@@ -29,33 +18,23 @@ describe("the « Projets » page", () => {
     project("Discussions", { path: "/home/Discussions" }),
   ];
   const threads = [thread("Charlie", 500), thread("Bravo", 100), thread("alpha", 50)];
-  const names = (list: Project[]) => list.map((p) => p.name);
+  const run = (sort: "activity" | "created" | "name", q = "", ps = projects) => {
+    const { pinned, others } = projectList(ps, threads, sort, q);
+    return { pinned: names(pinned), others: names(others) };
+  };
 
-  it("dates a project by its latest thread, else by its creation", () => {
-    expect(lastActivity(projects[2]!, threads)).toBe(500);
-    expect(lastActivity(projects[3]!, threads)).toBe(40);
-  });
-
-  it("puts the pinned ones first, the archived ones last, never « Discussions »", () => {
-    const { pinned, others } = projectList(projects, threads, "activity", "");
-    expect(names(pinned)).toEqual(["alpha"]);
-    expect(names(others)).toEqual(["Charlie", "Bravo", "Delta"]);
-  });
-
-  it("sorts by creation, or from A to Z whatever the case", () => {
-    expect(names(projectList(projects, threads, "created", "").others)).toEqual([
+  it("dates projects by latest thread or creation, orders/sorts, and filters by query", () => {
+    expect([lastActivity(projects[2]!, threads), lastActivity(projects[3]!, threads)]).toEqual([
+      500, 40,
+    ]);
+    expect(run("activity")).toEqual({ pinned: ["alpha"], others: ["Charlie", "Bravo", "Delta"] });
+    expect(run("created").others).toEqual(["Bravo", "Charlie", "Delta"]);
+    expect(run("name", "", [...projects, project("aaron")]).others).toEqual([
+      "aaron",
       "Bravo",
       "Charlie",
       "Delta",
     ]);
-    expect(names(projectList([...projects, project("aaron")], threads, "name", "").others)).toEqual(
-      ["aaron", "Bravo", "Charlie", "Delta"],
-    );
-  });
-
-  it("keeps the ones whose name matches what is searched", () => {
-    const { pinned, others } = projectList(projects, threads, "activity", "chr");
-    expect(names(pinned)).toEqual([]);
-    expect(names(others)).toEqual(["Charlie"]);
+    expect(run("activity", "chr")).toEqual({ pinned: [], others: ["Charlie"] });
   });
 });

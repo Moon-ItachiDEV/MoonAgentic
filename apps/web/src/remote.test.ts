@@ -2,47 +2,25 @@ import type { RemoteAccess } from "@moonagentic/protocol";
 import { describe, expect, it } from "vitest";
 import { addressText, remoteAdvice } from "./remote.ts";
 
-const access = (over: Partial<RemoteAccess>): RemoteAccess => ({
-  port: 4747,
-  exposed: false,
-  tailscale: "absent",
-  addresses: [],
-  ...over,
-});
+const a0: RemoteAccess = { port: 4747, exposed: false, tailscale: "absent", addresses: [] };
+const access = (over: Partial<RemoteAccess>): RemoteAccess => ({ ...a0, ...over });
 
 describe("remote access, as told to the user", () => {
-  it("warns about an address with no encryption, or open to the internet", () => {
-    expect(addressText({ kind: "tailscale-https", url: "https://m.ts.net" }).tone).toBe("ok");
-    expect(addressText({ kind: "lan", url: "http://192.168.1.20:4747" }).tone).toBe("warn");
-    const funnel = addressText({ kind: "tailscale-https", url: "https://m.ts.net", public: true });
+  it("labels address tones and gives actionable remote advice for each Tailscale/LAN state", () => {
+    const httpsAddr = { kind: "tailscale-https" as const, url: "https://m.ts.net" };
+    const lanAddr = { kind: "lan" as const, url: "http://192.168.1.20:4747" };
+    expect(addressText(httpsAddr).tone).toBe("ok");
+    expect(addressText(lanAddr).tone).toBe("warn");
+    const funnel = addressText({ ...httpsAddr, public: true });
     expect(funnel.tone).toBe("warn");
     expect(funnel.detail).toContain("tout Internet");
-  });
 
-  it("gives the command to run when Tailscale is ready but does not publish the app", () => {
-    const advice = remoteAdvice(access({ tailscale: "ready", tailscaleName: "mini.ts.net" }));
-    expect(advice?.command).toBe("tailscale serve --bg 4747");
-    expect(advice?.text).toContain("mini.ts.net");
-  });
-
-  it("has nothing to add once the HTTPS address is there", () => {
-    expect(
-      remoteAdvice(
-        access({
-          tailscale: "ready",
-          addresses: [{ kind: "tailscale-https", url: "https://m.ts.net" }],
-        }),
-      ),
-    ).toBeNull();
-  });
-
-  it("says what is missing when Tailscale is stopped or absent", () => {
+    const ready = remoteAdvice(access({ tailscale: "ready", tailscaleName: "mini.ts.net" }));
+    expect(ready?.command).toBe("tailscale serve --bg 4747");
+    expect(ready?.text).toContain("mini.ts.net");
+    expect(remoteAdvice(access({ tailscale: "ready", addresses: [httpsAddr] }))).toBeNull();
     expect(remoteAdvice(access({ tailscale: "stopped" }))?.text).toContain("pas connecté");
     expect(remoteAdvice(access({}))?.text).toContain("--host 0.0.0.0");
-    const lanOnly = access({
-      exposed: true,
-      addresses: [{ kind: "lan", url: "http://192.168.1.20:4747" }],
-    });
-    expect(remoteAdvice(lanOnly)?.command).toBeUndefined();
+    expect(remoteAdvice(access({ exposed: true, addresses: [lanAddr] }))?.command).toBeUndefined();
   });
 });
