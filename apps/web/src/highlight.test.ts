@@ -23,20 +23,29 @@ describe("the highlighter of an answer", () => {
     );
   });
 
-  it("keeps the Markdown written inside, and works in lists and tables", () => {
+  it("keeps the Markdown written inside, and works in lists, tables and punctuation", () => {
     expect(html("==!!le jeton **disparaît**==")).toContain(
       '<mark data-hl="crit">le jeton <strong>disparaît</strong></mark>',
     );
+    expect(html("==un `a==b`==")).toContain('<mark data-hl="info">un <code>a==b</code></mark>');
+    expect(html("C'est l'==erreur== (==+prête==) et «==!alerte==».")).toContain(
+      'l&#39;<mark data-hl="info">erreur</mark> (<mark data-hl="ok">prête</mark>) et «<mark data-hl="warn">alerte</mark>»',
+    );
+    expect(html("x==1 et ==+prêt==.")).toContain('x==1 et <mark data-hl="ok">prêt</mark>.');
     expect(html("- un point ==+vert==")).toContain('<li>un point <mark data-hl="ok">vert</mark>');
     expect(html("| a |\n| - |\n| ==!x== |")).toContain('<td><mark data-hl="warn">x</mark></td>');
   });
 
-  it("leaves alone what only looks like it: comparisons, code, signs of equality", () => {
+  it("leaves alone what only looks like it: comparisons, pins, code, signs of equality", () => {
     for (const text of [
       "Si a == b == c, rien.",
+      "a==b && c==d",
+      "Installe numpy==1.26 et pandas==2.1 svp.",
+      "https://example.com/?a=MQ==&b=Mg==",
       "Écris `==!!pas ça==` tel quel.",
       "```\nx ==!!y==\n```",
       "=== titre ===",
+      "===titre==",
       "== ==",
       "==!==",
       "Deux lignes ==sur\nune autre==.",
@@ -48,7 +57,8 @@ describe("the highlighter of an answer", () => {
   it("reads the same block by block as whole, at every point of an answer being written", () => {
     const text =
       "Elle ==!!efface la connexion== GitHub, alors que la #257 en demande deux.\n\n" +
-      "- Le test ==!échoue parfois== : il dépend de l'horloge.\n- Rien d'autre.\n\n" +
+      "- Le test ==!échoue parfois== : il dépend de l'horloge (`x==1`, numpy==1.26 et pandas==2.1).\n" +
+      "- Rien d'autre, voir ===titre==.\n\n" +
       "La PR #319 est ==+prête à fusionner==, il reste ==38 %== de quota.";
     for (let len = 0; len <= text.length; len++) {
       const sub = text.slice(0, len);

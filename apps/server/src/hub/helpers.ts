@@ -309,7 +309,10 @@ export const SUMMARY_LIMIT = 160;
 export function summaryOf(reply: string, limit = SUMMARY_LIMIT): string {
   const flat = reply
     .replace(/```[\s\S]*?(```|$)/g, " ")
-    .replace(/==(?:!!|!|\+)?(?=[^\s=!+])([^\n]*?[^\s=])==(?!=)/g, "$1")
+    .replace(
+      /`[^`\n]*`|(?<![\p{L}\p{N}_=])==(?:!!|!|\+)?(?=[^\s=!+])([^\n]*?[^\s=])==(?![\p{L}\p{N}_=])/gu,
+      (match, inner: string | undefined) => (inner !== undefined ? inner : match),
+    )
     .replace(/[*`#>]+/g, "")
     .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
     .replace(/\s+/g, " ")

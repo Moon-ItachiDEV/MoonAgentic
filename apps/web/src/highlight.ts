@@ -11,10 +11,11 @@ const LEVEL: Record<string, Highlight> = { "": "info", "+": "ok", "!": "warn", "
 
 /**
  * `==` then the level, then the words, then `==`. The words neither start nor end with a
- * space, start with no sign of a level, and stay on one line: `a == b == c` in a sentence is
- * a comparison, not a highlight.
+ * space, start with no sign of a level, stay on one line, and sit at non-word boundaries:
+ * `a == b == c`, `a==b && c==d`, `numpy==1.26 et pandas==2.1` and `===titre==` stay untouched.
  */
-const MARKED = /^==(!!|!|\+)?(?=[^\s=!+])([^\n]*?[^\s=])==(?!=)/;
+const BOUNDARY = /[\p{L}\p{N}_=]$/u;
+const MARKED = /^==(!!|!|\+)?(?=[^\s=!+])([^\n]*?[^\s=])==(?![\p{L}\p{N}_=])/u;
 
 interface HighlightToken extends Tokens.Generic {
   type: "highlight";
@@ -28,7 +29,9 @@ export const highlights: MarkedExtension = {
       name: "highlight",
       level: "inline",
       start: (src) => src.indexOf("=="),
-      tokenizer(src) {
+      tokenizer(src, tokens) {
+        const before = tokens.at(-1)?.raw;
+        if (before && BOUNDARY.test(before)) return undefined;
         const match = MARKED.exec(src);
         if (!match) return undefined;
         return {

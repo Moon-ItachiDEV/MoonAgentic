@@ -216,6 +216,12 @@ describe("reading a pull request from gh", () => {
       "La PR est prête à fusionner, mais le jeton saute.",
     );
     eq(summaryOf("Si a == b == c"), "Si a == b == c");
+    eq(summaryOf("==un mot== et `x==y` et ==deux=="), "un mot et x==y et deux");
+    eq(
+      summaryOf("Voir https://example.com/?a=MQ==&b=Mg== et numpy==1.26 / pandas==2.1."),
+      "Voir https://example.com/?a=MQ==&b=Mg== et numpy==1.26 / pandas==2.1.",
+    );
+    eq(summaryOf("===titre=="), "===titre==");
     const rev =
       "## Résultat\n\nLa PR 155 n'est pas prête. Deux secrets passent encore. Le reste est bon.\n\n```moon-revue\n{}\n```";
     eq(leadOf(rev, 2, 400), "La PR 155 n'est pas prête. Deux secrets passent encore.");
