@@ -1,643 +1,232 @@
-import {
-  editInsideFolder,
-  grantKeys,
-  readOnlyCall,
-  THREAD_GRANT_OPTION,
-} from "./permission-rules.ts";
-import { Attachments } from "./attachments.ts";
-import {
-  ArtifactLinks,
-  artifactKind,
-  artifactUrl,
-  findArtifacts,
-  servedType,
-} from "./artifacts.ts";
-import { ArtifactRefused, fileSlug, listed, PublishedArtifacts } from "./published-artifacts.ts";
-import type { AgentProcessRef, DiagnosticsMonitor } from "./diagnostics.ts";
-import { generatedFolders, insideAny, madeImages, resolveThreadFile } from "./thread-files.ts";
-import { type PageAsset, pageAssets } from "./page-assets.ts";
-import { labelStart, plainLabel } from "./labels.ts";
-import { COMPUTER_ACTOR, ProjectLocks } from "./locks.ts";
-import {
-  linkClaude,
-  readSetup,
-  removeCommand,
-  removeSkill,
-  saveCommand,
-  saveRules,
-  saveSkill,
-} from "./project-setup.ts";
-import { Push, type PushSend } from "./push.ts";
-import { ActivityLog } from "./activity-log.ts";
-import { Hermes, type WebhookSend } from "./hermes.ts";
-import { HermesCli, type HermesRunner, hermesRunner } from "./hermes-cli.ts";
-import { Bots, MAIN_BOT } from "./bots.ts";
-import { hermesActionShown, ThreadClock, type WidgetData, widgetData } from "./widget.ts";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { existsSync, mkdirSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type * as acp from "@agentclientprotocol/sdk";
 import {
-  AGENT_STOPPED,
   DEFAULT_MAX_TURNS,
-  packSnapshot,
   inPlanMode,
   MAX_QUEUED_MESSAGES,
   MEMORY_GLOBAL,
+  packSnapshot,
   planModes,
-  mcpReaches,
-  PR_WATCH_TRIES,
   RESUME_TEXT,
-  roleBackup,
-  ROLE_OF_KIND,
-  spentUntil,
   threadPullRequest,
+  type ActivityPage,
+  type Artifact,
+  type ClientMessage,
+  type CoordinatorSettings,
+  type CustomAgentInput,
+  type Defaults,
+  type FavoriteRef,
+  type ImageRef,
+  type InstalledSkill,
+  type Item,
+  type Mascot,
+  type McpServerInput,
+  type PendingQuestion,
+  type PendingRequest,
+  type PermissionMode,
+  type Project,
+  type ProjectQuotaRules,
+  type PullRequestInfo,
+  type PullRequestRemark,
+  type QuestionAnswer,
+  type QueuedMessage,
+  type ReviewFile,
+  type RoleMascots,
+  type ServerMessage,
+  type Snapshot,
+  type Thread,
+  type ThreadQuota,
+  type WorkKind,
+  type Workspace,
 } from "@moonagentic/protocol";
-import type {
-  ActivityPage,
-  Artifact,
-  ArtifactKind,
-  MemoryEntry,
-  ProjectQuotaRules,
-  RoleSlot,
-  ThreadQuota,
-  WorkKind,
-} from "@moonagentic/protocol";
-import type {
-  CustomAgentInput,
-  RoleMascots,
-  FavoriteRef,
-  Defaults,
-  AgentSetting,
-  ClientMessage,
-  ImageRef,
-  InstalledSkill,
-  Item,
-  Mascot,
-  McpServerInput,
-  PendingQuestion,
-  PendingRequest,
-  QuestionAnswer,
-  PermissionMode,
-  Project,
-  PullRequestInfo,
-  PullRequestRemark,
-  QueuedMessage,
-  ReviewFile,
-  ServerMessage,
-  Snapshot,
-  AgentChoice,
-  CoordinatorSettings,
-  Thread,
-  ToolContent,
-  Workspace,
-} from "@moonagentic/protocol";
+import { ActivityLog } from "./activity-log.ts";
 import type { AgentLaunch, Agents } from "./agents.ts";
+import { AppUpdates } from "./app-update.ts";
+import { ArtifactLinks } from "./artifacts.ts";
+import { Attachments } from "./attachments.ts";
+import { backupBeforeUpdate } from "./backups.ts";
+import { Bots } from "./bots.ts";
+import { type BranchOwner, eachAtMost } from "./branches.ts";
+import { AgentCatalog, agentCommands } from "./catalog.ts";
+import { Coordinators } from "./coordinator.ts";
+import type { AgentProcessRef, DiagnosticsMonitor } from "./diagnostics.ts";
+import { calledSkills, findSkills, mentionedFiles, promptLinks } from "./files.ts";
 import {
-  cloneGithubRepo,
-  githubRepos,
-  githubStatus,
-  parseGithubRepo,
-  remoteCommit,
-} from "./github.ts";
-import { type GithubAccount, githubAccount, type LoginResult } from "./github-account.ts";
-import { listOpenIssues, MAX_ISSUES, openIssueWith } from "./issues.ts";
-import { actedOn, nextFix, remarksMessage } from "./pr-watch.ts";
-import { mergePlan, noteTool } from "./plan-steps.ts";
-import { defaultParent, findClones, usualRoots } from "./local-clones.ts";
-import {
-  branchExists,
-  dropRefs,
-  nothingPast,
-  ensureWorktree,
-  catchUpBranch,
-  fetchPullRequest,
-  forkPoint,
-  githubRemote,
-  removeWorktree,
-  deleteBranch,
-  worktreeStart,
-  freshStart,
   BRANCH_PREFIXES,
+  branchExists,
   branchName,
   branchNameFree,
   canonicalPath,
+  catchUpBranch,
+  deleteBranch,
   dropCheckpoints,
-  gitCommonDir,
-  gitRootCommonDir,
+  ensureWorktree,
+  fetchPullRequest,
+  forkPoint,
+  freshStart,
+  githubRemote,
   isGitRepo,
   isGitRepoAsync,
-  isRepoDefaultBranch,
-  isSameOrInside,
-  pathsOverlap,
-  matchesCheckpoint,
-  prTitle,
-  safeBranch,
+  removeWorktree,
   restoreCheckpoint,
   reviewChanges,
   samePath,
   saveCheckpoint,
-  ship,
+  takenBranchNames,
+  takeOverBranch,
+  worktreeStart,
   type MergeForecast,
   type ShipResult,
-  takeOverBranch,
-  takenBranchNames,
 } from "./git.ts";
-import {
-  calledSkills,
-  findProjectCommands,
-  findSkills,
-  listFiles,
-  mentionedFiles,
-  promptLinks,
-  searchFiles,
-} from "./files.ts";
-import { type BranchOwner, deleteMergedBranches, eachAtMost, projectBranches } from "./branches.ts";
-import { AgentCatalog, agentCommands } from "./catalog.ts";
-import { Coordinators } from "./coordinator.ts";
+import { remoteCommit } from "./github.ts";
+import type { LoginResult } from "./github-account.ts";
+import { Hermes } from "./hermes.ts";
+import { HermesCli, hermesRunner } from "./hermes-cli.ts";
 import { globalMemoryContext, historyBefore, projectMemoryContext } from "./history.ts";
-import { type MemoryContext, MemoryBook, wordsOf } from "./memory.ts";
-import { COORDINATOR_TOOLS, THREAD_TOOLS } from "./coordinator-tools.ts";
-import { type News, newsLine, WAIT_NOTICE_MS } from "./thread-news.ts";
-import { localPullRequests, parsePullRequestUrl, type PullRequests } from "./pull-request.ts";
-import { diffText, PrReviews, reviewPrompt, reviewStatus } from "./pr-review.ts";
+import { plainLabel } from "./labels.ts";
+import { defaultParent, findClones, usualRoots } from "./local-clones.ts";
+import { ProjectLocks } from "./locks.ts";
 import { mcpServersFor, RESERVED_MCP_NAME } from "./mcp.ts";
-import { probeMcpTools } from "./mcp-probe.ts";
-import { type QuotaReader, Quotas } from "./quotas.ts";
-import { formContent, formQuestions, toolQuestions, type FormQuestions } from "./questions.ts";
+import { MemoryBook, type MemoryContext } from "./memory.ts";
+import { mergePlan, noteTool } from "./plan-steps.ts";
+import { diffText, PrReviews, reviewPrompt, reviewStatus } from "./pr-review.ts";
+import { PublishedArtifacts } from "./published-artifacts.ts";
+import { localPullRequests, parsePullRequestUrl, type PullRequests } from "./pull-request.ts";
+import { Push } from "./push.ts";
+import { toolQuestions } from "./questions.ts";
+import { Quotas } from "./quotas.ts";
+import { redact } from "./redact.ts";
 import { AgentSession, describe, needsSignIn, SettingTimeout } from "./session.ts";
 import { AgentPool } from "./sessions.ts";
-import { SHRINK_PAGES } from "./checkpoints.ts";
-import { light, TimelineLog } from "./timeline.ts";
-import { TurnLine } from "./turn-line.ts";
-import { dropOldOrphans, sweepWorktrees } from "./worktree-sweep.ts";
-import { AppUpdates, type GitSource, type ShellChannel } from "./app-update.ts";
-import { backupBeforeUpdate } from "./backups.ts";
-import { redact } from "./redact.ts";
 import {
-  GIVE_UP_AFTER_MS,
-  nextFallback,
-  quotaStopped,
-  RESET_MARGIN_MS,
-  resetFromText,
-  UNKNOWN_RESET_RETRY_MS,
-} from "./quota-relief.ts";
-import {
-  installFromRepo,
   listSkills,
-  moveSkill,
-  parseSkillSource,
-  planCommand,
-  removeSkillEverywhere,
   RepoCache,
-  setSkillAgents,
   SkillError,
   SkillRecords,
   SkillRuns,
   type SkillPlace,
-  checkUpdate,
-  revisionOf,
-  scanSkills,
-  skillsIn,
 } from "./skills.ts";
-import { isRecord, type Store, StorageRefused, storageTrouble, type ThreadPlace } from "./store.ts";
+import { type Store, StorageRefused, storageTrouble, type ThreadPlace } from "./store.ts";
+import { madeImages } from "./thread-files.ts";
+import { type News, newsLine, WAIT_NOTICE_MS } from "./thread-news.ts";
+import { light, TimelineLog } from "./timeline.ts";
+import { TurnLine } from "./turn-line.ts";
+import { ThreadClock, type WidgetData, widgetData } from "./widget.ts";
+import { dropOldOrphans, sweepWorktrees } from "./worktree-sweep.ts";
+import { dispatchClientMessage, type DispatchHost } from "./hub/dispatch.ts";
 import {
-  forecastFor,
-  listedWorktreeFile,
-  readWorktreeFile,
-  rejectReviewFile,
-  syncWorkspace,
-  worktreeFiles,
-} from "./workspace.ts";
+  ARCHIVED_PROJECTS,
+  ARTIFACT_HINT,
+  ARTIFACT_LIBRARIES,
+  archiveRef,
+  checkpointRef,
+  CLOSE_LIMIT_MS,
+  COMPUTER_ONLY_MESSAGES,
+  CONNECTION_CLOSED,
+  COORDINATOR_ALLOWED,
+  DEFAULTS,
+  DELETE_BATCH,
+  FLUSH_MS,
+  folderKey,
+  FORCE_STOP_MS,
+  IMAGES_ONLY,
+  INDEX_PAUSE_MS,
+  INDEX_STRETCH_MS,
+  KEEP_MERGED_BRANCHES,
+  leadOf,
+  LOCKED_PROJECT,
+  LOW_EFFORT,
+  MAX_SENDS_KEPT,
+  NO_AUTO_PULL,
+  NO_GITHUB,
+  NO_WORDS_RESULT,
+  onceEach,
+  ONLY_ON_COMPUTER,
+  PAUSED_PROJECTS,
+  PINNED_PROJECTS,
+  PLAN_HINT,
+  PLAN_TOOL,
+  PR_IDLE_WATCH_MS,
+  PR_WATCH_MS,
+  PROJECT_LOOKS,
+  PROJECT_QUOTA,
+  PULL_REQUEST_HINT,
+  QUOTA_TICK_MS,
+  REMOTE_CACHE_MS,
+  REPORT_LIMIT,
+  RESTART_WAIT_MS,
+  RESULT_FILES,
+  RESULT_LIMIT,
+  resultLead,
+  REVIEWER_ALLOWED,
+  ROLE_MASCOTS,
+  sentItemId,
+  settingValues,
+  START_TIMEOUT_MS,
+  stoppedError,
+  STORAGE_RETRY_MS,
+  summaryOf,
+  SWEEP_EVERY_MS,
+  takenPullRequestHint,
+  textFlushDelayMs,
+  titleFrom,
+  toolContent,
+  WIDGET_QUOTA_WAIT_MS,
+  within,
+  workFolder,
+  type Client,
+  type HubOptions,
+  type ProjectLook,
+  type TextItem,
+  type ToolItem,
+  type TurnEnd,
+} from "./hub/helpers.ts";
+import { HubLifecycle } from "./hub/lifecycle.ts";
+import {
+  buildMemoryAuthor,
+  buildMemoryContext,
+  confirmMemoryWriteForThread,
+  publishArtifactForThread,
+  publishedOfThreads,
+  type MemoryArtifactsHost,
+  type MemoryAsk,
+} from "./hub/memory-artifacts.ts";
+import { HubPermissions } from "./hub/permissions.ts";
+import { HubPullRequests } from "./hub/pull-requests.ts";
+import { QuotaRelief } from "./hub/quota-relief.ts";
+import {
+  finishPendingRestores,
+  pendingRestores,
+  restoreThread,
+  setPendingRestore,
+  type RestoreHost,
+} from "./hub/restore.ts";
+import {
+  assertProjectPathAllowed as assertProjectPathAllowedFor,
+  filterServerMessage,
+  lockedTogetherIds,
+  projectsNamedInMessage,
+  refuseLockedMessage,
+  type VisibilityHost,
+} from "./hub/visibility.ts";
 
-export interface Client {
-  send(message: ServerMessage): void;
-  /**
-   * Settles once all that was sent to it has left for the network. A large message is
-   * compressed first, off the thread: a server stopped right after `send` would never write it.
-   */
-  flushed?(): Promise<void>;
-  /** The paired device that opened it; none for the computer itself. */
-  deviceId?: string;
-  /** The threads whose timelines this client is showing: a coordinator's, and one beside it. */
-  openThreadIds?: Set<string>;
-}
-
-/** How long the server waits for its last words to leave before it lets itself be replaced. */
-/** Why nothing here can ask GitHub about pull requests, and what makes it work. */
-const NO_GITHUB = (to: string) =>
-  `Connecte MoonAgentic à GitHub (Connexions › GitHub) pour ${to}, ou installe GitHub CLI (gh).`;
-const FLUSH_MS = 1000;
-/** The changed files a result names; the others are counted. */
-const RESULT_FILES = 6;
-/** A widget waits this long at most for quotas read again: iOS gives it a few seconds. */
-const WIDGET_QUOTA_WAIT_MS = 2500;
-/** How much of a thread's last answer its result carries. */
-const RESULT_LIMIT = 400;
-/** A thread's result when its turn ended on a tool, with no words after it. */
-const NO_WORDS_RESULT = "Tour fini sans réponse écrite.";
-/** A call of MoonAgentic's `update_plan`, as Claude Code or Antigravity names it. */
-const PLAN_TOOL = /^(?:run\s+)?mcp_{1,2}moonagentic_{1,2}update_plan\b/i;
-/** How much of a thread's last answer its result keeps whole, to read without leaving. */
-const REPORT_LIMIT = 30_000;
-/** Largest file of a bot's library shown as text, in bytes. */
-const BOT_TEXT_MAX = 512_000;
-
-/** Said of a request that names a locked project. */
-const LOCKED_PROJECT = "Ce projet est verrouillé : saisis le code pour l'ouvrir.";
-
-const watch = (client: Client, threadId: string): void => {
-  (client.openThreadIds ??= new Set()).add(threadId);
+export {
+  ARTIFACT_HINT,
+  COORDINATOR_ALLOWED,
+  leadOf,
+  PLAN_HINT,
+  PULL_REQUEST_HINT,
+  resultLead,
+  REVIEWER_ALLOWED,
+  summaryOf,
+  takenPullRequestHint,
+  textFlushDelayMs,
+  type Client,
+  type HubOptions,
 };
-
-type ToolItem = Extract<Item, { kind: "tool" }>;
-type TextItem = Extract<Item, { kind: "agent" | "thought" }>;
-
-/** How often streamed text is written down at first; viewers get each piece at once. */
-const TEXT_FLUSH_MS = 250;
-const TEXT_FLUSH_MED_MS = 500;
-const TEXT_FLUSH_MAX_MS = 1_000;
-
-/**
- * Scales the database flush interval with the draft's size so short answers stay crash-safe
- * within 250 ms while long streaming replies avoid rewriting tens of kilobytes four times a second.
- */
-export function textFlushDelayMs(length: number): number {
-  if (length >= 16_384) return TEXT_FLUSH_MAX_MS;
-  if (length >= 4_096) return TEXT_FLUSH_MED_MS;
-  return TEXT_FLUSH_MS;
-}
-/**
- * The search's index is filled a short stretch at a time, with a pause in between, so the
- * server keeps answering while a long history is taken in.
- */
-const INDEX_STRETCH_MS = 20;
-const INDEX_PAUSE_MS = 50;
-
-/** How the ACP connection says the agent's process went away. */
-const CONNECTION_CLOSED = /\bconnection closed\b/i;
-
-/** How often a write is tried again while the database refuses them. */
-const STORAGE_RETRY_MS = 5_000;
-/** How a turn ended: what its thread is left with. */
-type TurnEnd = { status: "idle" | "error"; error?: string | null };
-
-/** A thread's error when its agent stopped mid-turn: plain words first, the detail after. */
-const stoppedError = (detail: string): string => {
-  const rest = detail.trim();
-  return rest ? `${AGENT_STOPPED}\n${rest}` : AGENT_STOPPED;
-};
-
-const titleFrom = (text: string, images = 0) => {
-  const line = plainLabel(text.trim().split("\n")[0] ?? "");
-  if (line.length > 60) return `${labelStart(line, 57).trimEnd()}…`;
-  // A message of images alone has no words to name the conversation with.
-  return line || (images > 1 ? "Images" : images ? "Image" : "Nouvelle discussion");
-};
-
-/**
- * What an agent is told when it starts: how to show the user something to look at, which the
- * user opens on any of their devices.
- */
-export const ARTIFACT_HINT =
-  "Pour montrer à l'utilisateur quelque chose à regarder (maquette, design, présentation de code, schéma, rapport), publie-le avec l'outil publish_artifact de MoonAgentic : il l'ouvre d'un geste sur son téléphone, son iPad ou son ordinateur.";
-
-/**
- * What the agent of a thread with a branch of its own is told when it starts: its work reaches
- * GitHub through MoonAgentic's own sign-in, so it never needs `gh` nor sends the user to do it.
- */
-export const PULL_REQUEST_HINT =
-  "Pour committer, pousser ta branche et ouvrir une pull request, utilise l'outil open_pull_request de MoonAgentic : il passe par la connexion GitHub de l'application, sans gh ni identifiants git. Ne renvoie pas l'utilisateur vers le panneau Code pour ça.";
-
-/**
- * What the agent of a thread that took over a pull request opened elsewhere is told when it
- * starts, in place of {@link PULL_REQUEST_HINT}: its commits go to that pull request.
- */
-export const takenPullRequestHint = (number: number, url: string | undefined, branch: string) =>
-  `Ce fil reprend la pull request #${number}${url ? ` (${url})` : ""} : ton dossier de travail est sur sa branche ${branch}. Pour y ajouter ton travail, utilise l'outil open_pull_request de MoonAgentic : il commite, pousse sur cette branche avec la connexion GitHub de l'application, et la PR se met à jour. N'ouvre pas d'autre pull request.`;
-
-/**
- * What a project thread's agent is told when it starts: the plan at the top of its thread is
- * its to keep.
- */
-export const PLAN_HINT =
-  "Tiens le plan de ton travail avec l'outil update_plan de MoonAgentic : il s'affiche en haut du fil. Donne-le dès le début, en 3 à 7 étapes courtes en français, puis rappelle-le chaque fois qu'une étape commence ou se termine.";
-
-/** What an agent is told when the message is images alone: it needs some words to answer. */
-const IMAGES_ONLY = "(Message sans texte : regarde l'image jointe.)";
-
-const toolContent = (content: acp.ToolCallContent[] | null | undefined): ToolContent[] =>
-  (content ?? []).flatMap((c): ToolContent[] => {
-    if (c.type === "diff")
-      return [{ type: "diff", path: c.path, oldText: c.oldText ?? null, newText: c.newText }];
-    if (c.type === "content" && c.content.type === "text")
-      return [{ type: "text", text: c.content.text }];
-    return [];
-  });
-
-/** How long an agent may take to stop after « Arrêter » before its process is killed. */
-const FORCE_STOP_MS = 10_000;
-/** How long a coordinator being restarted has to end its turn before its agent is stopped. */
-const RESTART_WAIT_MS = 5_000;
-
-/** A route as the app sends it: an agent, and its model and settings when given. */
-const memberOf = (picked: {
-  agentId: string;
-  model?: string | undefined;
-  settings?: Record<string, string> | undefined;
-}): AgentChoice => ({
-  agentId: picked.agentId,
-  ...(picked.model ? { model: picked.model } : {}),
-  ...(picked.settings && Object.keys(picked.settings).length ? { settings: picked.settings } : {}),
-});
-/** How long an agent may take to open its session before the turn gives up. */
-const START_TIMEOUT_MS = 120_000;
-
-const ONLY_ON_COMPUTER = "Seul l'ordinateur où tourne MoonAgentic peut faire ça.";
-/** Lock code creation, change, and reset are reserved to the computer running MoonAgentic. */
-const COMPUTER_ONLY_MESSAGES = new Set<ClientMessage["type"]>(["lock.setPin", "lock.reset"]);
-
-export interface HubOptions {
-  /** MoonAgentic's own private data folder (`~/.moonagentic`), refused as a project path. */
-  dataDir?: string;
-  /** Where threads with their own branch get their worktree. */
-  worktreesDir: string;
-  /** How Web Push messages are sent; to push services over the network when not given. */
-  pushSend?: PushSend;
-  /** How Discord webhook messages are sent; to Discord over the network when not given. */
-  webhookSend?: WebhookSend;
-  /** How Hermes's own commands run; the `hermes` installed on this computer when not given. */
-  hermesRunner?: HermesRunner;
-  /** How often Hermes's gateway is looked at and started again; 0 for only when asked. */
-  hermesGatewayMs?: number;
-  /** How often `ask_coordinator` checks whether the coordinator finished (default 1000 ms). */
-  hermesPollMs?: number;
-  /** How often the bots' routines are looked at for what they wrote; 0 for never. */
-  botsPollMs?: number;
-  homeDir?: string;
-  /** How a repository of skills is cloned; a shallow git clone when not given. */
-  cloneSkills?: (url: string, dest: string, ref?: string) => Promise<void>;
-  /** The environment skills folders are read from (`HERMES_HOME`); the process's own if not given. */
-  skillsEnv?: NodeJS.ProcessEnv;
-  /** The commit a skills repository's branch points at on GitHub; `git ls-remote` if not given. */
-  skillsRemoteCommit?: (repo: string, ref?: string) => Promise<string | undefined>;
-  idleMs?: number;
-  maxLiveAgents?: number;
-  /** Where pull requests are read and merged; the user's own `gh` unless given. */
-  pullRequests?: () => PullRequests | undefined | Promise<PullRequests | undefined>;
-  /** Resolves a folder's GitHub `owner/name`; `githubRemote` unless given. */
-  resolveGithubRemote?: (dir: string) => Promise<string | undefined>;
-  /** How often known pull requests are asked about again; 0 for never. */
-  prWatchMs?: number;
-  /** How often quiet open pull requests are polled when no client is connected. */
-  prIdleWatchMs?: number;
-  /** How long a project's resolved GitHub `owner/name` is cached before re-checking git remotes. */
-  remoteCacheMs?: number;
-  /** How long an agent may take to stop after « Arrêter » before it is killed. */
-  forceStopMs?: number;
-  /** How long a thread a coordinator opened waits on the user before its coordinator hears of it. */
-  waitNoticeMs?: number;
-  /** How each agent's subscription quotas are read; none are read when left out. */
-  quotaReaders?: Record<string, QuotaReader>;
-  /** How often every quota is read again; 0 for only when asked or after a turn. */
-  quotaEveryMs?: number;
-  /** How often threads waiting on a quota, or on a fallback model, look whether it is back. */
-  quotaTickMs?: number;
-  /** Where the images sent with messages are kept; beside the worktrees unless given. */
-  attachmentsDir?: string;
-  /** Where the artifacts agents publish are kept; beside the worktrees unless given. */
-  artifactsDir?: string;
-  /** The desktop app's channel, when it started this server. */
-  shell?: ShellChannel;
-  /** The clone this server runs from, looked at for newer commits on `main`. */
-  appGit?: GitSource;
-  /** Where the database is copied before an update; beside the worktrees unless given. */
-  backupsDir?: string;
-  /** How often a write is tried again while the database refuses them. */
-  storageRetryMs?: number;
-}
-
-/** The setting that lists the projects kept at the top. */
-const PINNED_PROJECTS = "pinnedProjects";
-/** The projects the user put away. */
-const ARCHIVED_PROJECTS = "archivedProjects";
-/** The user's defaults for a new thread, the same on every device. */
-const DEFAULTS = "defaults";
-/** Each project's icon and tint, as set in its settings. */
-const PROJECT_LOOKS = "projectLooks";
-type ProjectLook = Pick<Project, "icon" | "color">;
-/** The reviews of each pull request the user marked « Réglé », by the pull request's address. */
-const SETTLED_REVIEWS = "settledReviews";
-/** The projects that keep a thread's branch once its pull request is merged. */
-const KEEP_MERGED_BRANCHES = "keepMergedBranches";
-/** The projects whose folder is not brought up to GitHub's copy by itself. */
-const NO_AUTO_PULL = "noAutoPull";
-/** The projects put on hold from their settings. */
-const PAUSED_PROJECTS = "pausedProjects";
-/** Each project's rules for a quota that runs out, by project id. */
-const PROJECT_QUOTA = "projectQuotaRules";
-/** How often threads waiting on a quota look whether it is back, unless told otherwise. */
-const QUOTA_TICK_MS = 60_000;
-
-/** The level a coordinator starts on, as agents name it. */
-const LOW_EFFORT = /^(low|bas)$/i;
-
-/**
- * A permission asked for one of MoonAgentic's own tools, as agents name the tools of an MCP
- * server: `mcp__moonagentic__list_threads` for Claude Code, `mcp_moonagentic_list_threads`
- * for Antigravity, which says it only in the call's title ("Run mcp_moonagentic_…").
- */
-const OWN_TOOL = new RegExp(
-  `^(?:Run )?mcp_{1,2}moonagentic_{1,2}(?:${COORDINATOR_TOOLS.map((t) => t.name).join("|")})$`,
-);
-const OWN_THREAD_TOOL = new RegExp(
-  `^(?:Run )?mcp_{1,2}moonagentic_{1,2}(?:${THREAD_TOOLS.map((t) => t.name).join("|")})$`,
-);
-
-/** A known, open pull request is asked about again this often while a screen is connected. */
-const PR_WATCH_MS = 60_000;
-/** Quiet open pull requests (no active prWatch or pending checks) poll slower with no clients. */
-const PR_IDLE_WATCH_MS = 5 * 60_000;
-/** How long each project's GitHub remote (`owner/name`) is cached before re-reading git config. */
-const REMOTE_CACHE_MS = 10 * 60_000;
-
-/**
- * What changes whenever a repository's remotes do: its own `config`, as a date and a size.
- * Nothing for a folder that does not hold that file itself, like a worktree.
- */
-function remotesConfig(dir: string | undefined): string | undefined {
-  if (!dir) return undefined;
-  try {
-    const config = statSync(path.join(dir, ".git", "config"));
-    return `${config.mtimeMs}:${config.size}`;
-  } catch {
-    return undefined;
-  }
-}
-/** Pull requests turned green at once before the coordinator's conversation says so. */
-const GREEN_AT_ONCE = 2;
-/** The setting that keeps the mascot of each role the user changed. */
-const ROLE_MASCOTS = "roleMascots";
-/** Whether artifact pages may load the known libraries and fonts; on unless turned off. */
-const ARTIFACT_LIBRARIES = "artifactLibraries";
-/** Characters kept of what an agent last said, for lists of threads. */
-const SUMMARY_LIMIT = 160;
-
-/** The first lines of a reply as one short line, without Markdown marks. */
-export function summaryOf(reply: string, limit = SUMMARY_LIMIT): string {
-  const flat = reply
-    .replace(/```[\s\S]*?(```|$)/g, " ")
-    .replace(/[*`#>]+/g, "")
-    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
-    .replace(/\s+/g, " ")
-    .trim();
-  return flat.length > limit ? `${flat.slice(0, limit - 1).trimEnd()}…` : flat;
-}
-
-/**
- * What a reply says in plain sentences, before its first table, list or block of code: the
- * rest is the report, which reads well only drawn as it was written. Titles and labels alone
- * on their line (« **Fait** ») say what a part is about, not the result, and are left out.
- * A reply that is only a list gives its first item.
- */
-function proseOf(reply: string): string {
-  const blocks = reply
-    .replace(/```[\s\S]*?(```|$)/g, "\n\n")
-    .split(/\n\s*\n/)
-    .map((block) =>
-      block
-        .split("\n")
-        .filter(
-          (line) =>
-            !/^\s{0,3}#{1,6}\s/.test(line) &&
-            !/^\s*\|/.test(line) &&
-            !/^\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$/.test(line) &&
-            !/^\s*(\*\*|__)[^*_]+(\*\*|__)\s*:?\s*$/.test(line),
-        )
-        .join("\n")
-        .trim(),
-    )
-    .filter(Boolean);
-  const item = /^\s*(?:[-*+]|\d+[.)])\s+/;
-  const prose: string[] = [];
-  for (const block of blocks) {
-    if (item.test(block)) {
-      if (!prose.length) prose.push(block.split("\n")[0]!.replace(item, ""));
-      break;
-    }
-    prose.push(block);
-  }
-  return prose.join("\n\n");
-}
-
-/** A reply's first sentences, as one short line: a thread's result read at a glance. */
-export function leadOf(reply: string, sentences = 2, limit = SUMMARY_LIMIT): string {
-  const flat = summaryOf(proseOf(reply), Number.MAX_SAFE_INTEGER);
-  const parts = flat.split(/(?<=[.!?…])\s+(?=[A-ZÀ-ÖØ-Þ«"(0-9])/);
-  return summaryOf(parts.slice(0, sentences).join(" "), limit);
-}
-
-/**
- * What a finished thread's result says first: its first sentences, or, when its answer is
- * only a table, code or titles, that the report holds it all, so the result is still told.
- */
-export function resultLead(reply: string): string {
-  return (
-    leadOf(reply, 2, RESULT_LIMIT) || (reply.trim() ? "Terminé : tout est dans le rapport." : "")
-  );
-}
-
-const settingValues = (settings: AgentSetting[]) =>
-  settings.length ? Object.fromEntries(settings.map((s) => [s.id, s.current])) : undefined;
-
-/** Keeps a message's checkpoint from git's garbage collection, out of sight of branches. */
-const checkpointRef = (threadId: string, itemId: string) =>
-  `refs/moonagentic/${threadId}/${itemId.replace(/^user:/, "")}`;
-/** Keeps the files of an archived thread, uncommitted ones included, until it comes back. */
-const archiveRef = (threadId: string) => `refs/moonagentic/${threadId}/archive`;
-/** Keeps the files a conversation found in the project it moved into, to go back to. */
-const movedRef = (threadId: string) => `refs/moonagentic/${threadId}/moved`;
-/** Where the files a step back takes away are kept, one ref for each step back. */
-const undoneRef = (threadId: string, at: number) => `refs/moonagentic/${threadId}/undone-${at}`;
-
-/** How a folder's name compares on this system: Windows does not tell `A` from `a`. */
-const folderKey = (name: string) => (process.platform === "win32" ? name.toLowerCase() : name);
-
-/**
- * `find` asked once for each folder: many threads, and few ways their folders' place was
- * ever written, so the disk is looked at a few times, not once a thread.
- */
-function onceEach(find: (folder: string) => string): (folder: string) => string {
-  const known = new Map<string, string>();
-  return (folder) => {
-    let found = known.get(folder);
-    if (found === undefined) known.set(folder, (found = find(folder)));
-    return found;
-  };
-}
-
-/** The folder the agent works in: the worktree, or the project's folder inside it. */
-const workFolder = (workspace: Workspace) =>
-  workspace.subdir ? path.join(workspace.path, workspace.subdir) : workspace.path;
-
-/**
- * What a coordinator may do on its own when granted full access: only strictly read-only
- * inspection (`read`, `search`, `think`), plus a command (`execute`) that `readOnlyCall`
- * proves only reads. Every other command, file edits, network fetches and unknown or
- * unspecified (`other`) tools wait on the user.
- */
-export const COORDINATOR_ALLOWED = new Set(["read", "search", "think"]);
-/**
- * What a review's reviewer may do on its own in full access: read-only inspection plus a shell
- * command (`execute`) that `readOnlyCall` proves only reads, since agents such as Codex
- * inspect files and git diffs via the shell. Every other command, file edits, deletes, moves,
- * network fetches and unknown (`other`) tools still wait on the user.
- */
-export const REVIEWER_ALLOWED = new Set(["read", "search", "think", "execute"]);
-
-const REVIEW_AT_WORK = "Cette revue est en cours : arrête-la d'abord.";
-
-/** A step back under way, kept until it is done so a stop in the middle is finished later. */
-type PendingRestore = { itemId: string; tree: string };
-
-/** Owns threads and their agent sessions, and keeps every connected client in sync. */
-/**
- * How long closing waits in all, within the 15 s the server gives itself to stop
- * (server.ts): what is left after it is cut short.
- */
-const CLOSE_LIMIT_MS = 11_000;
-/** How often the worktrees no thread holds any more are looked for. */
-const SWEEP_EVERY_MS = 24 * 60 * 60_000;
-
-/** Resolves once `work` settles, or after `ms` at most; a failure of `work` is not passed on. */
-function within(work: Promise<unknown>, ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    const timer = setTimeout(resolve, Math.max(0, ms));
-    timer.unref();
-    const done = () => {
-      clearTimeout(timer);
-      resolve();
-    };
-    work.then(done, done);
-  });
-}
-
-/** How many of a deleted thread's messages go at once, between two answers to screens. */
-const DELETE_BATCH = 250;
-/** Lets what waits on the server run (a screen's message, a timer) before going on. */
-const nextTurn = () => new Promise<void>((resolve) => setImmediate(resolve));
-
-/** How many of the user's last actions are known by their id, for one sent again. */
-const MAX_SENDS_KEPT = 5000;
-/**
- * The id of the user's message a screen sent with `sendId`, per device as `sends` is: found
- * again after a restart. What follows `user:` names its checkpoint's git ref (`checkpointRef`),
- * so it holds no `:`: a device's id and a `sendId` are letters, digits, `_` and `-`.
- */
-const sentItemId = (client: Client, sendId: string) =>
-  `user:sent-${client.deviceId ?? "owner"}-${sendId}`;
 
 export class Hub {
   private readonly store: Store;
@@ -679,40 +268,10 @@ export class Hub {
   private readonly planShown = new Map<string, number>();
   /** Coordinators the user's go carried past plan mode: they leave it once the turn ends. */
   private readonly planApproved = new Set<string>();
-  private readonly pendingPermissions = new Map<
-    string,
-    {
-      threadId: string;
-      resolve: (r: acp.RequestPermissionResponse) => void;
-      /** « Autoriser pour ce fil »: what it remembers, and the agent's own option it answers. */
-      grant?: { key: string; optionId: string };
-      /** The agent's own request, weighed again when the thread's access changes. */
-      asked?: { request: acp.RequestPermissionRequest; folder?: string };
-    }
-  >();
-  /**
-   * The green pull requests already told to each coordinator, as `thread url`. Read back from
-   * its conversation the first time: a server started again tells none of them twice.
-   */
-  private readonly greenTold = new Map<string, Set<string>>();
-  /** What « Autoriser pour ce fil » allowed, by thread: similar calls then pass without asking. */
-  private readonly threadGrants = new Map<string, Set<string>>();
-  /**
-   * Questions an agent holds its turn on, by item: each also waits in `pendingPermissions`,
-   * so whatever cancels a permission request (a stop, the agent ending) cancels it too.
-   */
   /** What the user said with a refusal, by thread: their next message, once the turn is over. */
   private readonly followUps = new Map<string, string>();
-  /** Threads whose turn fixes their pull request: their branch is pushed once it ends. */
-  private readonly prFixing = new Set<string>();
-  /** Expected head SHA reported by GitHub when a thread takes over an existing pull request. */
-  private readonly takenPrHeads = new Map<string, string>();
   /** Archived threads currently restoring their workspace to come back out of the archive. */
   private readonly unarchiving = new Set<string>();
-  private readonly pendingForms = new Map<
-    string,
-    { form: FormQuestions; answer: (r: acp.CreateElicitationResponse) => void }
-  >();
 
   /** MoonAgentic's own private data folder, when passed by the server. */
   private readonly dataDir: string | undefined;
@@ -733,10 +292,7 @@ export class Hub {
   /** Réglages › Mémoire: the shared memories, and what MoonAgentic sees of their notes. */
   readonly memory: MemoryBook;
   /** The permission requests asking to write a project's shared memory, by item id. */
-  private readonly memoryAsks = new Map<
-    string,
-    { threadId: string; text: string; replace: boolean; at: number }
-  >();
+  private readonly memoryAsks = new Map<string, MemoryAsk>();
   /** Since when each thread waits or works, for the iPhone widgets. */
   private readonly threadClock = new ThreadClock();
   /** MoonAgentic's own version and updates. */
@@ -766,17 +322,6 @@ export class Hub {
   private readonly busy = new Map<string, string>();
   /** Whether each project's folder is in a git repository, checked once. */
   private readonly gitProjects = new Map<string, boolean>();
-  /** Each project's resolved GitHub `owner/name`, cached with a TTL to avoid repeated `git` spawns. */
-  private readonly githubRemotes = new Map<
-    string,
-    { repo: string | undefined; at: number; config: string | undefined }
-  >();
-  /** Numbers each question put to GitHub about a pull request, in the order they are asked. */
-  private prAsked = 0;
-  /** The question whose answer each thread last kept: an answer asked before it is dropped. */
-  private readonly prKept = new Map<string, number>();
-  /** When quiet open PRs were last polled while no client was connected. */
-  private lastIdlePrWatchAt = 0;
   /** Projects being removed, which take no new thread meanwhile. */
   private readonly removingProjects = new Set<string>();
   /** Threads whose items are being deleted in batches: exports/pages fail instead of returning a half-deleted timeline. */
@@ -844,17 +389,32 @@ export class Hub {
   }
   /** The turns bringing the project's folder up to GitHub: a stop lets each go at once. */
   private readonly catchingUp = new Map<string, () => void>();
-  /** True while known pull requests are being asked about, so rounds never pile up. */
-  private watching = false;
-  private readonly prTimer: NodeJS.Timeout | undefined;
   private sweepTimer: NodeJS.Timeout | undefined;
-  private quotaTimer: NodeJS.Timeout | undefined;
-  /** Threads that wait on a quota or run on a fallback: the only ones the tick looks at. */
-  private readonly quotaThreads = new Set<string>();
-  /** When a thread whose quota gives no reset time is tried again, by thread id. */
-  private readonly quotaRetryAt = new Map<string, number>();
-  /** Threads the tick is putting back or starting again right now. */
-  private readonly quotaActing = new Set<string>();
+  /** Automatic quota fallback, wait-for-reset, and periodic return controller. */
+  private readonly quotaRelief: QuotaRelief;
+  /** Git review, shipping, pull-request polling/auto-fix, remarks, and GitHub issues controller. */
+  private readonly prService: HubPullRequests;
+  /** Permission requests, auto-approval rules, elicitation forms, and user confirmations controller. */
+  private readonly permissions: HubPermissions;
+  /** Thread and project lifecycle controller (archive, delete, removeProject, switchAgent, moveThread). */
+  private readonly lifecycle: HubLifecycle;
+
+  // Thin forwarding accessors preserving internal test hooks on Hub after submodule extraction.
+  private get threadGrants() {
+    return this.permissions.threadGrants;
+  }
+  private get prFixing() {
+    return this.prService.prFixing;
+  }
+  private get quotaThreads() {
+    return this.quotaRelief.threads;
+  }
+  private get quotaRetryAt() {
+    return this.quotaRelief.retryAt;
+  }
+  private roleBackupOf(thread: Thread, own: FavoriteRef) {
+    return this.quotaRelief.roleBackupOf(thread, own);
+  }
 
   constructor(store: Store, agents: Agents, options: HubOptions) {
     this.store = store;
@@ -874,10 +434,7 @@ export class Hub {
     this.pool = new AgentPool({
       idleMs: options.idleMs,
       maxLiveAgents: options.maxLiveAgents,
-      busy: (id) =>
-        this.turns.has(id) ||
-        this.busy.has(id) ||
-        [...this.pendingPermissions.values()].some((p) => p.threadId === id),
+      busy: (id) => this.turns.has(id) || this.busy.has(id) || this.permissions.hasWaiting(id),
       running: (id) => this.turns.has(id),
       closed: () => this.closed,
       steps: this.steps,
@@ -899,11 +456,66 @@ export class Hub {
     this.prIdleWatchMs = options.prIdleWatchMs ?? PR_IDLE_WATCH_MS;
     this.remoteCacheMs = options.remoteCacheMs ?? REMOTE_CACHE_MS;
     const watchMs = options.prWatchMs ?? PR_WATCH_MS;
-    if (watchMs > 0) {
-      this.prTimer = setInterval(() => void this.watchPullRequests({ scheduled: true }), watchMs);
-      this.prTimer.unref();
-    }
+    this.prService = new HubPullRequests({
+      store: this.store,
+      activity: () => this.activity,
+      locks: this.locks,
+      clients: this.clients,
+      turns: this.turns,
+      busy: this.busy,
+      steps: this.steps,
+      removingProjects: this.removingProjects,
+      deletingThreads: this.deletingThreads,
+      unarchiving: this.unarchiving,
+      prIdleWatchMs: this.prIdleWatchMs,
+      remoteCacheMs: this.remoteCacheMs,
+      pullRequests: () => this.pullRequests(),
+      resolveGithubRemote: (dir) => this.resolveGithubRemote(dir),
+      isClosed: () => this.closed,
+      requireThread: (threadId) => this.requireThread(threadId),
+      requireLiveThread: (threadId) => this.requireLiveThread(threadId),
+      isDiscussions: (projectId) => this.isDiscussions(projectId),
+      lockedThread: (threadId) => this.lockedThread(threadId),
+      groupActive: (threadId) => this.groupActive(threadId),
+      gitProjectPath: (projectId) => this.gitProjectPath(projectId),
+      withGit: (project) => this.withGit(project),
+      branchOwners: () => this.branchOwners(),
+      updateThread: (threadId, patch) => this.updateThread(threadId, patch),
+      putItem: (threadId, item, hold) => this.putItem(threadId, item, hold),
+      exclusive: (threadId, reason, work, allowDuringTurn) =>
+        this.exclusive(threadId, reason, work, allowDuringTurn),
+      send: (threadId, msg, context, byTeam, from, auto) =>
+        this.send(threadId, msg, context, byTeam, from, auto),
+      goOn: (threadId, cancelled, failed, atOnce) => this.goOn(threadId, cancelled, failed, atOnce),
+      setArchived: (threadId, archived) => this.setArchived(threadId, archived),
+      confirmWithUser: (threadId, title, signal, onAsk) =>
+        this.confirmWithUser(threadId, title, signal, onAsk),
+    });
+    this.prService.startWatch(watchMs, () => this.watchPullRequests({ scheduled: true }));
     this.catalog = new AgentCatalog(store, agents, (m) => this.broadcast(m), this.homeDir);
+    this.permissions = new HubPermissions({
+      store: this.store,
+      catalog: this.catalog,
+      activity: () => this.activity,
+      turns: this.turns,
+      cancelled: this.cancelled,
+      followUps: this.followUps,
+      toolNames: this.toolNames,
+      coordinatorUrl: () => this.coordinatorUrl,
+      requireThread: (threadId) => this.requireThread(threadId),
+      isDiscussions: (projectId) => this.isDiscussions(projectId),
+      itemOf: (threadId, itemId) => this.itemOf(threadId, itemId),
+      putItem: (threadId, item, hold) => this.putItem(threadId, item, hold),
+      updateThread: (threadId, patch) => this.updateThread(threadId, patch),
+      wrote: (write) => this.wrote(write),
+      broadcast: (message) => this.broadcast(message),
+      admit: () => this.admit(),
+      noticeWaiting: (threadId) => this.noticeWaiting(threadId),
+      approvePlan: (coordinatorId) => this.approvePlan(coordinatorId),
+      cardTurn: (threadId) => this.cardTurn(threadId),
+      upsertTool: (threadId, update) => this.upsertTool(threadId, update),
+      noteToolName: (threadId, update) => this.noteToolName(threadId, update),
+    });
     this.push = new Push(store, {
       // A bot's conversation notifies as its bot asks.
       bots: () => this.bots?.list() ?? [],
@@ -1163,10 +775,75 @@ export class Hub {
     // Messages the index does not have yet: all of them, the first time after an update.
     this.indexSearchSoon();
     this.reviews.recover();
+    this.quotaRelief = new QuotaRelief({
+      store: this.store,
+      catalog: this.catalog,
+      quotas: this.quotas,
+      coordinators: this.coordinators,
+      turns: this.turns,
+      busy: this.busy,
+      steps: this.steps,
+      isClosed: () => this.closed,
+      quotaRules: (projectId) => this.quotaRules(projectId),
+      updateThread: (threadId, patch) => this.updateThread(threadId, patch),
+      wrote: (write) => this.wrote(write),
+      asEnded: (thread) => this.asEnded(thread),
+      lastTurn: (threadId) => this.lastTurn(threadId),
+      requireLiveThread: (threadId) => this.requireLiveThread(threadId),
+      switchAgent: (threadId, agentId) => this.switchAgent(threadId, agentId),
+      setModel: (threadId, model) => this.setModel(threadId, model),
+      send: (threadId, msg, context, byTeam, from, auto) =>
+        this.send(threadId, msg, context, byTeam, from, auto),
+      cancel: (threadId) => this.cancel(threadId),
+      resume: (threadId) => this.resume(threadId),
+      storageFailed: (error) => this.storageFailed(error),
+    });
+    this.lifecycle = new HubLifecycle({
+      store: this.store,
+      agents: this.agents,
+      catalog: this.catalog,
+      reviews: this.reviews,
+      coordinators: this.coordinators,
+      locks: this.locks,
+      attachments: this.attachments,
+      published: this.published,
+      prService: this.prService,
+      quotaRelief: this.quotaRelief,
+      permissions: this.permissions,
+      turns: this.turns,
+      busy: this.busy,
+      steps: this.steps,
+      drafts: this.drafts,
+      lastTurnIds: this.lastTurnIds,
+      gitProjects: this.gitProjects,
+      removingProjects: this.removingProjects,
+      deletingThreads: this.deletingThreads,
+      unarchiving: this.unarchiving,
+      requireThread: (threadId) => this.requireThread(threadId),
+      requireLiveThread: (threadId) => this.requireLiveThread(threadId),
+      isDiscussions: (projectId) => this.isDiscussions(projectId),
+      exclusive: (threadId, reason, work, allowDuringTurn) =>
+        this.exclusive(threadId, reason, work, allowDuringTurn),
+      prepareWorkspace: (threadId, project) => this.prepareWorkspace(threadId, project),
+      releaseFolder: (threadId, places) => this.releaseFolder(threadId, places),
+      forgetSession: (threadId) => this.forgetSession(threadId),
+      ownFolder: (threadId, dir, places) => this.ownFolder(threadId, dir, places),
+      deferWorktreeDelete: (trashName, done) => this.deferWorktreeDelete(trashName, done),
+      ownWorkspace: (title, threadId) => this.ownWorkspace(title, threadId),
+      withGit: (project) => this.withGit(project),
+      updateThread: (threadId, patch) => this.updateThread(threadId, patch),
+      putItem: (threadId, item, hold) => this.putItem(threadId, item, hold),
+      flushText: (threadId, end) => this.flushText(threadId, end),
+      timelineCut: (threadId) => this.timelineCut(threadId),
+      dropLog: (threadId) => this.dropLog(threadId),
+      dropHeld: (threadId) => this.dropHeld(threadId),
+      forgetWait: (threadId) => this.forgetWait(threadId),
+      broadcast: (message) => this.broadcast(message),
+    });
     this.recovered = this.finishRestores();
     void this.recovered.then(() => {
       if (this.closed) return;
-      this.startQuotaTick(options.quotaTickMs ?? QUOTA_TICK_MS);
+      this.quotaRelief.start(options.quotaTickMs ?? QUOTA_TICK_MS);
       // Threads left in line when the server stopped start once places are free: until
       // now, only the end of another turn of their coordinator made them move.
       for (const t of this.store.listThreads()) {
@@ -1415,112 +1092,21 @@ export class Hub {
    * project's threads, timelines, requests, files or search hits. Null when
    * nothing of it is left.
    */
+  private visibilityHost(): VisibilityHost {
+    return {
+      store: this.store,
+      locks: this.locks,
+      catalog: this.catalog,
+      skillRuns: this.skillRuns,
+      dataDir: this.dataDir,
+      worktreesDir: this.worktreesDir,
+      isDiscussions: (projectId) => this.isDiscussions(projectId),
+      lockedThread: (threadId) => this.lockedThread(threadId),
+    };
+  }
+
   private shown(message: ServerMessage): ServerMessage | null {
-    if (!this.locks.any()) return message;
-    const locked = (projectId: string) => this.locks.isLocked(projectId);
-    const free = (threadId: string) => !this.lockedThread(threadId);
-    switch (message.type) {
-      case "snapshot": {
-        const s = message.snapshot;
-        return {
-          ...message,
-          snapshot: {
-            ...s,
-            threads: s.threads.filter((t) => !locked(t.projectId)),
-            requests: s.requests.filter((r) => free(r.threadId)),
-            questions: s.questions.filter((q) => free(q.threadId)),
-          },
-        };
-      }
-      case "thread":
-        return locked(message.thread.projectId) ? null : message;
-      case "requests":
-        return { ...message, requests: message.requests.filter((r) => free(r.threadId)) };
-      case "questions":
-        return { ...message, questions: message.questions.filter((q) => free(q.threadId)) };
-      case "artifacts":
-        return { ...message, artifacts: message.artifacts.filter((a) => !locked(a.projectId)) };
-      case "searched":
-        return { ...message, hits: message.hits.filter((h) => free(h.threadId)) };
-      case "projectSetup":
-        return locked(message.projectId) ? null : message;
-      case "skills":
-        return {
-          ...message,
-          skills: message.skills.filter((s) => !s.projectId || !locked(s.projectId)),
-          ...(message.runs
-            ? { runs: message.runs.filter((r) => !r.projectId || !locked(r.projectId)) }
-            : {}),
-        };
-      case "projectBranches":
-      case "branchesDeleted":
-        return locked(message.projectId) ? null : message;
-      case "skillRun": {
-        const projectId = message.started?.projectId ?? this.skillRuns.projectIdOf(message.runId);
-        return projectId && locked(projectId) ? null : message;
-      }
-      case "hermes": {
-        // Its last actions name their project and, often, a thread's title.
-        const projects = this.store.listProjects();
-        const log = message.hermes.log.filter((a) => hermesActionShown(a, projects, locked));
-        return { ...message, hermes: { ...message.hermes, log } };
-      }
-      case "memory": {
-        const scrubEntry = (e: MemoryEntry): MemoryEntry => {
-          const { usedIn: origUsed, lastUsed: origLast, learned: origLearned, ...rest } = e;
-          const visibleUsed = origUsed?.filter((u) => free(u.threadId));
-          const lastUsed = origUsed?.length ? visibleUsed?.[0]?.at : origLast;
-          const hiddenOrigin = !!origLearned?.threadId && !free(origLearned.threadId);
-          const learned =
-            origLearned && hiddenOrigin
-              ? {
-                  by: origLearned.by,
-                  ...(origLearned.at !== undefined ? { at: origLearned.at } : {}),
-                  ...(origLearned.agent !== undefined ? { agent: origLearned.agent } : {}),
-                }
-              : origLearned;
-          return {
-            ...rest,
-            ...(learned ? { learned } : {}),
-            ...(lastUsed !== undefined ? { lastUsed } : {}),
-            ...(visibleUsed?.length ? { usedIn: visibleUsed } : {}),
-          };
-        };
-        const groups = message.memory.groups
-          .filter((g) => !g.projectId || !locked(g.projectId))
-          .map((g) => ({
-            ...g,
-            entries: g.entries
-              .filter((e) => e.scope === MEMORY_GLOBAL || !locked(e.scope))
-              .map(scrubEntry),
-          }))
-          .filter((g) => g.entries.length > 0);
-        const review = message.memory.review.filter(
-          (r) => !locked(r.projectId) && free(r.threadId),
-        );
-        const scopes = message.memory.scopes.filter((s) => s.id === MEMORY_GLOBAL || !locked(s.id));
-        return { ...message, memory: { groups, review, scopes } };
-      }
-      case "usage": {
-        const hidden = this.locks.lockedProjects();
-        if (!hidden.length) return message;
-        const rows = message.rows.filter((r) => !locked(r.projectId) && free(r.threadId));
-        const first = this.store.firstUsageAt(hidden);
-        return {
-          type: "usage",
-          requestId: message.requestId,
-          rows,
-          ...(first !== undefined ? { since: first } : {}),
-        };
-      }
-      default:
-        // Whatever names a thread: its timeline, its review, its files, its pull request.
-        return "threadId" in message && typeof message.threadId === "string"
-          ? free(message.threadId)
-            ? message
-            : null
-          : message;
-    }
+    return filterServerMessage(this.visibilityHost(), message);
   }
 
   /** Whether a project is locked right now, for cached request replies in the HTTP layer. */
@@ -1537,95 +1123,12 @@ export class Hub {
     return this.projectsNamed(message).filter((p): p is string => !!p);
   }
 
-  /**
-   * Refuses whatever touches a locked project, but the code that opens it. True when the
-   * message is to be left without a word: a window opening again, after a reconnection, a
-   * thread it showed before the lock.
-   */
   private refuseLocked(message: ClientMessage): boolean {
-    if (!this.locks.any() || message.type.startsWith("lock.")) return false;
-    if (message.type === "ping" || message.type === "thread.leave") return false;
-    if (message.type === "thread.open") return this.lockedThread(message.threadId);
-    const lockedError = () => {
-      throw new Error(LOCKED_PROJECT);
-    };
-    if (message.type === "mcp.add") {
-      if (message.server.projectIds?.some((p) => this.locks.isLocked(p))) lockedError();
-      return false;
-    }
-    if (message.type === "mcp.setScope") {
-      const current = this.catalog.mcpServerInfos().find((s) => s.id === message.id);
-      if (!current) return false;
-      const locked = this.locks.lockedProjects();
-      const next = message.projectIds
-        ? { projectIds: message.projectIds }
-        : { exceptProjectIds: message.exceptProjectIds };
-      // A locked project never loses a server, and gains one only as every project does.
-      const loses = (p: string) => mcpReaches(current, p) && !mcpReaches(next, p);
-      const named = (p: string) => !mcpReaches(current, p) && !!next.projectIds?.includes(p);
-      if (locked.some((p) => loses(p) || named(p))) lockedError();
-      // A server named for a locked project stays guarded like it (see below): it may leave or
-      // reach open projects, but neither goes to every project nor changes its roles; and one
-      // for locked projects alone is theirs, out of the others' reach.
-      if (current.projectIds?.some((p) => locked.includes(p))) {
-        const others = current.projectIds.filter((p) => !locked.includes(p));
-        if (!message.projectIds || !others.length || message.allRoles !== !!current.allRoles) {
-          lockedError();
-        }
-      }
-      return false;
-    }
-    if (
-      message.type === "mcp.setEnabled" ||
-      message.type === "mcp.remove" ||
-      message.type === "mcp.setAgents" ||
-      message.type === "mcp.tools"
-    ) {
-      const current = this.catalog.mcpServerInfos().find((s) => s.id === message.id);
-      if (current?.projectIds?.some((p) => this.locks.isLocked(p))) lockedError();
-      return false;
-    }
-    if (this.projectsNamed(message).some((p) => this.locks.isLocked(p))) lockedError();
-    return false;
+    return refuseLockedMessage(this.visibilityHost(), message);
   }
 
-  /** The projects a message names at its top level: by id, by thread or by skill run. */
   private projectsNamed(message: ClientMessage): (string | undefined)[] {
-    const projects: (string | undefined)[] = [];
-    if ("projectId" in message && typeof message.projectId === "string") {
-      projects.push(message.projectId);
-    }
-    if ("threadId" in message && typeof message.threadId === "string") {
-      projects.push(this.store.projectOfThread(message.threadId));
-    }
-    if ("runId" in message && typeof message.runId === "string") {
-      projects.push(this.skillRuns.projectIdOf(message.runId));
-    }
-    if (message.type === "skills.move" && message.to) {
-      projects.push(message.to);
-    }
-    if (message.type === "mcp.add" && message.server.projectIds) {
-      projects.push(...message.server.projectIds);
-    }
-    if (message.type === "mcp.tools") {
-      const server = this.catalog.mcpServerInfos().find((s) => s.id === message.id);
-      projects.push(...(server?.projectIds ?? []));
-    }
-    if (message.type === "memory.remember" && message.scope !== MEMORY_GLOBAL) {
-      projects.push(message.scope);
-    }
-    if (message.type === "memory.move") {
-      if (message.scope !== MEMORY_GLOBAL) projects.push(message.scope);
-      const [source, from] = message.entryId.split(":");
-      if (source === "moon" && from && from !== MEMORY_GLOBAL) projects.push(from);
-    }
-    if (message.type === "memory.forget") {
-      const [source, target] = message.entryId.split(":");
-      if ((source === "moon" || source === "claude") && target && target !== MEMORY_GLOBAL) {
-        projects.push(target);
-      }
-    }
-    return projects;
+    return projectsNamedInMessage(this.visibilityHost(), message);
   }
 
   /**
@@ -1755,1459 +1258,118 @@ export class Hub {
     }
   }
 
-  private async runMessage(client: Client, message: ClientMessage): Promise<void> {
-    switch (message.type) {
-      case "ping":
-        client.send({ type: "pong" });
-        return;
-      case "project.create": {
-        const id = this.createProject(message.name, message.path);
-        client.send({ type: "created", requestId: message.requestId, id });
-        return;
-      }
-      case "project.discussions": {
-        const id = this.discussionsProject();
-        client.send({ type: "created", requestId: message.requestId, id });
-        return;
-      }
-      case "project.clone": {
-        // A project already cloned from this repository opens instead of a second copy.
-        const wanted = parseGithubRepo(message.repo);
-        const twin =
-          wanted &&
-          (await findClones([], this.store.listProjects())).find(
-            (c) => c.repo?.toLowerCase() === `${wanted.owner}/${wanted.name}`.toLowerCase(),
-          );
-        if (twin?.projectId) {
-          if (this.locks.isLocked(twin.projectId)) {
-            throw new Error("Ce projet est verrouillé : saisis le code pour l'ouvrir.");
-          }
-          client.send({ type: "created", requestId: message.requestId, id: twin.projectId });
-          return;
-        }
-        const folderName = message.name?.trim() || wanted?.name || "";
-        if (folderName && !/[\\/]/.test(folderName) && folderName !== "." && folderName !== "..") {
-          const parent = path.resolve(message.parent.replace(/^~(?=$|[\\/])/, os.homedir()));
-          this.assertProjectPathAllowed(path.join(parent, folderName));
-        }
-        const { dest, name, existing } = await cloneGithubRepo(message);
-        const known = existing
-          ? this.store.listProjects().find((p) => {
-              try {
-                return samePath(p.path, dest);
-              } catch {
-                return false; // a project whose folder is gone
-              }
-            })
-          : undefined;
-        if (known && this.locks.isLocked(known.id)) {
-          throw new Error("Ce projet est verrouillé : saisis le code pour l'ouvrir.");
-        }
-        const id = known?.id ?? this.createProject(name, dest);
-        client.send({ type: "created", requestId: message.requestId, id });
-        return;
-      }
-      case "quotas.refresh":
-        await this.quotas.asked(message.agentId);
-        client.send({ type: "done", requestId: message.requestId });
-        return;
-      case "github.status":
-        client.send({ type: "github", requestId: message.requestId, status: await githubStatus() });
-        return;
-      case "github.login": {
-        const account = githubAccount();
-        if (!account) throw new Error("La connexion GitHub n'est pas disponible ici.");
-        const device = await account.startLogin();
-        client.send({ type: "githubDevice", requestId: message.requestId, device });
-        return;
-      }
-      case "github.loginCancel":
-        githubAccount()?.cancelLogin();
-        client.send({ type: "done", requestId: message.requestId });
-        return;
-      case "github.logout":
-        await githubAccount()?.logout();
-        client.send({ type: "done", requestId: message.requestId });
-        return;
-      case "local.clones":
-        client.send({
-          type: "localClones",
-          requestId: message.requestId,
-          ...(await this.localClones()),
-        });
-        return;
-      case "workspace.pr":
-      case "workspace.mergePr":
-      case "github.pr": {
-        // Whoever asked waits for this reply, so a failure is sent to it rather than thrown.
-        const asked =
-          message.type === "workspace.pr"
-            ? this.pullRequest(message.threadId)
-            : message.type === "workspace.mergePr"
-              ? this.mergePullRequest(message.threadId, message.number, message.head)
-              : this.pullRequestAt(message.url);
-        client.send(
-          await asked.then(
-            (pr) => ({ type: "pullRequest", requestId: message.requestId, ...(pr ? { pr } : {}) }),
-            (error: unknown) => ({
-              type: "pullRequest",
-              requestId: message.requestId,
-              error: describe(error),
-            }),
-          ),
-        );
-        return;
-      }
-      case "workspace.prRemarks": {
-        const reply = await this.pullRequestRemarks(message.threadId).then(
-          (found) => ({
-            type: "prRemarks" as const,
-            requestId: message.requestId,
-            remarks: found?.remarks ?? [],
-            ...(found ? { number: found.pr.number } : {}),
-          }),
-          (error: unknown) => ({
-            type: "prRemarks" as const,
-            requestId: message.requestId,
-            remarks: [],
-            error: describe(error),
-          }),
-        );
-        client.send(reply);
-        return;
-      }
-      case "workspace.settleRemark": {
-        const reply = await this.settleRemark(message.threadId, message.id).then(
-          (found) => ({
-            type: "prRemarks" as const,
-            requestId: message.requestId,
-            remarks: found?.remarks ?? [],
-            ...(found ? { number: found.pr.number } : {}),
-          }),
-          (error: unknown) => ({
-            type: "prRemarks" as const,
-            requestId: message.requestId,
-            remarks: [],
-            error: describe(error),
-          }),
-        );
-        client.send(reply);
-        return;
-      }
-      case "workspace.sendRemarks":
-        await this.sendRemarks(message.threadId, message.ids);
-        client.send({ type: "done", requestId: message.requestId });
-        return;
-      case "github.repos":
-        client.send({
-          type: "githubRepos",
-          requestId: message.requestId,
-          repos: await githubRepos(),
-        });
-        return;
-      case "thread.create": {
-        const { pullRequest: ref, ...rest } = message;
-        const pullRequest = ref
-          ? await this.pullRequestToTakeOver(message.projectId, ref)
-          : undefined;
-        // Re-check after awaiting GitHub: the server may have closed or the project been
-        // locked or removed while the PR lookup was in flight.
-        if (this.closed) throw new Error("MoonAgentic s'arrête.");
-        if (this.locks.isLocked(message.projectId)) {
-          throw new Error("Ce projet est verrouillé : saisis le code pour l'ouvrir.");
-        }
-        if (this.removingProjects.has(message.projectId)) {
-          throw new Error("Projet introuvable.");
-        }
-        const id = this.createThread({ ...rest, ...(pullRequest ? { pullRequest } : {}) });
-        watch(client, id);
-        client.send({ type: "created", requestId: message.requestId, id });
-        client.send(this.opening(id));
-        return;
-      }
-      case "thread.leave":
-        client.openThreadIds?.delete(message.threadId);
-        return;
-      case "thread.setUnread":
-        this.requireThread(message.threadId);
-        this.updateThread(message.threadId, { unread: message.unread });
-        return;
-      case "project.markRead":
-        for (const t of this.store.listThreads()) {
-          if (t.projectId === message.projectId && !t.bot && t.unread) {
-            this.updateThread(t.id, { unread: false });
-          }
-        }
-        return;
-      case "thread.open":
-        watch(client, message.threadId);
-        // Send the timeline immediately before persisting the unread flag so switching threads
-        // renders as fast as possible.
-        client.send(
-          this.changesSince(message.threadId, message.since) ?? this.opening(message.threadId),
-        );
-        // Opened: read. A refused note of it does not keep the thread from opening.
-        if (this.store.getThread(message.threadId)?.unread) {
-          this.wrote(() => this.updateThread(message.threadId, { unread: false }));
-        }
-        return;
-      case "thread.page": {
-        const thread = this.requireThread(message.threadId);
-        if (this.deletingThreads.has(thread.id) || this.removingProjects.has(thread.projectId)) {
-          throw new Error("Ce fil est en cours de suppression.");
-        }
-        // Bigger pages only for a use that is not shown: an export reads all of a long
-        // thread by them, where one answer of all of it held the server for 0.7 s.
-        const page = this.store.pageItems(
-          message.threadId,
-          message.before,
-          message.reach,
-          message.apart ? message.size : undefined,
-        );
-        client.send({
-          type: "page",
-          requestId: message.requestId,
-          threadId: message.threadId,
-          before: message.before,
-          items: page.items.map(light),
-          first: page.first,
-          earlier: page.earlier,
-          ...(message.apart ? { apart: true as const } : {}),
-        });
-        return;
-      }
-      case "thread.send":
-        this.sendByUser(
-          message.threadId,
-          message.text,
-          message.attachments,
-          message.sendId && sentItemId(client, message.sendId),
-        );
-        return;
-      case "thread.queue":
-        this.queueMessage(message.threadId, message.text);
-        client.send({ type: "done", requestId: message.requestId });
-        return;
-      case "thread.queueEdit":
-        this.editQueued(message.threadId, message.id, message.text);
-        client.send({ type: "done", requestId: message.requestId });
-        return;
-      case "thread.queueSend":
-        this.sendQueuedNow(message.threadId, message.id);
-        client.send({ type: "done", requestId: message.requestId });
-        return;
-      case "thread.watchPr":
-        this.watchPr(message.threadId, message.on);
-        client.send({ type: "done", requestId: message.requestId });
-        return;
-      case "coordinator.open": {
-        const id = this.openCoordinator(message.projectId, message.agentId, message.model);
-        watch(client, id);
-        client.send({ type: "created", requestId: message.requestId, id });
-        client.send(this.opening(id));
-        return;
-      }
-      case "thread.cancel":
-        this.activity.stoppedByUser(message.threadId);
-        await this.cancel(message.threadId);
-        return;
-      case "thread.resume":
-        this.resume(message.threadId, message.sendId && sentItemId(client, message.sendId));
-        return;
-      case "thread.quotaWait":
-        await this.waitInsteadOfFallback(message.threadId);
-        return;
-      case "thread.quotaCancel":
-        // For a thread that waits for its quota. One on a fallback model is followed until its
-        // own model is back: forgotten here, it would stay on the fallback for good.
-        if (this.requireThread(message.threadId).quota?.state === "relief") {
-          throw new Error(
-            "Ce fil est sur un modèle de secours : « Attendre » le remet sur le sien.",
-          );
-        }
-        this.setThreadQuota(message.threadId, null);
-        return;
-      case "item.get": {
-        this.requireThread(message.threadId);
-        const item = this.itemOf(message.threadId, message.itemId);
-        if (!item) throw new Error("Cet élément n'est plus dans le fil.");
-        client.send({
-          type: "fullItem",
-          requestId: message.requestId,
-          threadId: message.threadId,
-          item,
-        });
-        return;
-      }
-      case "thread.restore":
-        await this.restore(message.threadId, message.itemId);
-        client.send({ type: "done", requestId: message.requestId });
-        return;
-      case "thread.switchAgent":
-        await this.switchAgent(message.threadId, message.agentId);
-        this.coordinators.keepChoice(message.threadId);
-        // The user's own choice: no fallback to come back from.
-        this.dropRelief(message.threadId);
-        return;
-      case "thread.setPermissionMode":
-        this.setPermissionMode(message.threadId, message.permissionMode);
-        return;
-      case "thread.setModel":
-        await this.setModel(message.threadId, message.model);
-        this.coordinators.keepChoice(message.threadId);
-        this.dropRelief(message.threadId);
-        return;
-      case "thread.setSetting":
-        await this.setSetting(message.threadId, message.settingId, message.value);
-        return;
-      case "thread.setArchived":
-        this.activity.archivedBy(message.threadId, "toi");
-        try {
-          await this.setArchived(message.threadId, message.archived);
-        } finally {
-          this.activity.clearArchiver(message.threadId);
-        }
-        // Resolved after its pull request was merged: its branch has no more use.
-        if (message.archived) await this.deleteMergedBranch(message.threadId);
-        return;
-      case "thread.delete":
-        await this.deleteThread(message.threadId);
-        client.send({ type: "done", requestId: message.requestId });
-        return;
-      case "project.rename": {
-        if (!this.store.getProject(message.projectId)) throw new Error("Ce projet n'existe plus.");
-        this.store.renameProject(message.projectId, message.name);
-        const project = this.store.getProject(message.projectId)!;
-        this.broadcast({ type: "project", project: this.withGit(project) });
-        return;
-      }
-      case "project.setPinned": {
-        const project = this.store.getProject(message.projectId);
-        if (!project) throw new Error("Ce projet n'existe plus.");
-        const others = this.store
-          .getSetting<string[]>(PINNED_PROJECTS, [])
-          // Projects removed since are dropped on the way.
-          .filter((p) => p !== project.id && this.store.getProject(p));
-        this.store.setSetting(PINNED_PROJECTS, message.pinned ? [...others, project.id] : others);
-        this.broadcast({ type: "project", project: this.withGit(project) });
-        return;
-      }
-      case "project.setArchived": {
-        const project = this.store.getProject(message.projectId);
-        if (!project) throw new Error("Ce projet n'existe plus.");
-        if (this.isDiscussions(project.id)) throw new Error("Discussions ne s'archive pas.");
-        const others = this.store
-          .getSetting<string[]>(ARCHIVED_PROJECTS, [])
-          .filter((p) => p !== project.id && this.store.getProject(p));
-        this.store.setSetting(
-          ARCHIVED_PROJECTS,
-          message.archived ? [...others, project.id] : others,
-        );
-        this.broadcast({ type: "project", project: this.withGit(project) });
-        return;
-      }
-      case "defaults.set": {
-        const current = this.store.getSetting<Defaults | null>(DEFAULTS, null, "object");
-        const defaults: Defaults = {
-          permissionMode: message.permissionMode ?? current?.permissionMode ?? "supervised",
-          isolated: message.isolated ?? current?.isolated ?? true,
-        };
-        this.store.setSetting(DEFAULTS, defaults);
-        this.broadcast({ type: "defaults", defaults });
-        return;
-      }
-      case "roleMascots.set": {
-        const current = this.store.getSetting<RoleMascots>(ROLE_MASCOTS, {}, "object");
-        const { [message.job]: _old, ...rest } = current;
-        const mascots: RoleMascots = message.look ? { ...rest, [message.job]: message.look } : rest;
-        this.store.setSetting(ROLE_MASCOTS, mascots);
-        this.broadcast({ type: "roleMascots", mascots });
-        return;
-      }
-      case "project.setDeleteMerged": {
-        const project = this.store.getProject(message.projectId);
-        if (!project) throw new Error("Ce projet n'existe plus.");
-        const others = this.store
-          .getSetting<string[]>(KEEP_MERGED_BRANCHES, [])
-          .filter((p) => p !== project.id && this.store.getProject(p));
-        this.store.setSetting(KEEP_MERGED_BRANCHES, message.on ? others : [...others, project.id]);
-        this.broadcast({ type: "project", project: this.withGit(project) });
-        return;
-      }
-      case "project.setAutoPull": {
-        const project = this.store.getProject(message.projectId);
-        if (!project) throw new Error("Ce projet n'existe plus.");
-        const others = this.store
-          .getSetting<string[]>(NO_AUTO_PULL, [])
-          .filter((p) => p !== project.id && this.store.getProject(p));
-        this.store.setSetting(NO_AUTO_PULL, message.on ? others : [...others, project.id]);
-        this.broadcast({ type: "project", project: this.withGit(project) });
-        return;
-      }
-      case "project.setPaused": {
-        const project = this.store.getProject(message.projectId);
-        if (!project) throw new Error("Ce projet n'existe plus.");
-        await this.setPaused(project, message.paused);
-        return;
-      }
-      case "project.setQuotaRules": {
-        const project = this.store.getProject(message.projectId);
-        if (!project) throw new Error("Ce projet n'existe plus.");
-        const all = Object.fromEntries(
-          Object.entries(
-            this.store.getSetting<Record<string, ProjectQuotaRules>>(PROJECT_QUOTA, {}),
-          )
-            // Projects removed since are dropped on the way.
-            .filter(([p]) => p !== project.id && this.store.getProject(p)),
-        );
-        const current = this.quotaRules(project.id) ?? {};
-        const next: ProjectQuotaRules = {
-          ...current,
-          ...(message.resume !== undefined ? { resume: message.resume } : {}),
-          ...(message.fallback ? { fallback: message.fallback } : {}),
-        };
-        this.store.setSetting(PROJECT_QUOTA, { ...all, [project.id]: next });
-        this.broadcast({ type: "project", project: this.withGit(project) });
-        return;
-      }
-      case "project.setLook": {
-        const project = this.store.getProject(message.projectId);
-        if (!project) throw new Error("Ce projet n'existe plus.");
-        const looks = Object.fromEntries(
-          Object.entries(this.store.getSetting<Record<string, ProjectLook>>(PROJECT_LOOKS, {}))
-            // Projects removed since are dropped on the way.
-            .filter(([p]) => p !== project.id && this.store.getProject(p)),
-        );
-        const look: ProjectLook = {
-          ...(message.icon ? { icon: message.icon } : {}),
-          ...(message.color ? { color: message.color } : {}),
-        };
-        this.store.setSetting(
-          PROJECT_LOOKS,
-          look.icon || look.color ? { ...looks, [project.id]: look } : looks,
-        );
-        this.broadcast({ type: "project", project: this.withGit(project) });
-        return;
-      }
-      case "memory.list":
-      case "memory.remember":
-      case "memory.forget":
-      case "memory.move": {
-        const ctx = this.memoryContext();
-        switch (message.type) {
-          case "memory.remember":
-            if (!this.memory.knownScope(message.scope, ctx)) throw new Error("Projet introuvable.");
-            this.memory.remember(message.scope, message.text);
-            break;
-          case "memory.forget":
-            await this.memory.forgetEntry(message.entryId, ctx);
-            break;
-          case "memory.move":
-            this.memory.moveEntry(message.entryId, message.scope, ctx);
-            break;
-        }
-        client.send({
-          type: "memory",
-          requestId: message.requestId,
-          memory: await this.memory.overview(ctx),
-        });
-        return;
-      }
-      case "project.setup":
-      case "project.saveRules":
-      case "project.saveMemory":
-      case "project.linkClaude":
-      case "project.saveCommand":
-      case "project.removeCommand":
-      case "project.saveSkill":
-      case "project.removeSkill": {
-        const project = this.store.getProject(message.projectId);
-        if (!project) throw new Error("Ce projet n'existe plus.");
-        if (this.locks.isLocked(project.id)) {
-          throw new Error("Ce projet est verrouillé : saisis le code pour l'ouvrir.");
-        }
-        const dir = project.path;
-        switch (message.type) {
-          case "project.saveRules":
-            saveRules(dir, message.text);
-            break;
-          case "project.saveMemory": {
-            const before = this.memory.text(project.id);
-            const saved = this.store.setProjectMemory(project.id, message.text);
-            this.memory.written(project.id, before, saved.text, { by: "user" });
-            break;
-          }
-          case "project.linkClaude":
-            linkClaude(dir);
-            break;
-          case "project.saveCommand":
-            saveCommand(dir, message);
-            break;
-          case "project.removeCommand":
-            removeCommand(dir, message.name);
-            break;
-          case "project.saveSkill":
-            saveSkill(dir, message);
-            break;
-          case "project.removeSkill":
-            removeSkill(dir, message.path);
-            break;
-        }
-        client.send({
-          type: "projectSetup",
-          requestId: message.requestId,
-          projectId: project.id,
-          setup: await readSetup(
-            dir,
-            !!this.withGit(project).git,
-            this.store.getProjectMemory(project.id),
-          ),
-        });
-        return;
-      }
-      case "lock.setPin":
-        this.locks.setPin(message.pin, message.current, COMPUTER_ACTOR);
-        this.sendSnapshots();
-        client.send({ type: "done", requestId: message.requestId });
-        return;
-      case "lock.project":
-        if (!this.store.getProject(message.projectId)) throw new Error("Projet introuvable.");
-        this.locks.lock(this.lockedTogether(message.projectId));
-        this.sendSnapshots();
-        client.send({ type: "done", requestId: message.requestId });
-        return;
-      case "lock.unlock":
-        this.locks.unlock(
-          this.lockedTogether(message.projectId),
-          message.pin,
-          client.deviceId ?? COMPUTER_ACTOR,
-        );
-        this.sendSnapshots();
-        client.send({ type: "done", requestId: message.requestId });
-        return;
-      case "lock.check":
-        this.locks.verify(message.pin, client.deviceId ?? COMPUTER_ACTOR);
-        client.send({ type: "done", requestId: message.requestId });
-        return;
-      case "lock.reset":
-        this.locks.reset();
-        this.sendSnapshots();
-        client.send({ type: "done", requestId: message.requestId });
-        return;
-      case "bots.open":
-        this.bots.ensure();
-        client.send({ type: "done", requestId: message.requestId });
-        // The routines' latest runs come in as the page opens.
-        void this.bots.pollRoutines();
-        return;
-      case "bot.create": {
-        const bot = this.bots.create({
-          name: message.name,
-          shape: message.shape,
-          color: message.color,
-          template: message.template,
-        });
-        client.send({ type: "created", requestId: message.requestId, id: bot.id });
-        return;
-      }
-      case "bot.update":
-        await this.bots.update(message);
-        client.send({ type: "done", requestId: message.requestId });
-        return;
-      case "bot.delete":
-        await this.bots.remove(message.botId);
-        client.send({ type: "done", requestId: message.requestId });
-        return;
-      case "bot.retry":
-        await this.bots.retry(message.botId);
-        client.send({ type: "done", requestId: message.requestId });
-        return;
-      case "bot.routines": {
-        try {
-          const routines = await this.bots.routines(message.botId);
-          client.send({
-            type: "botRoutines",
-            requestId: message.requestId,
-            botId: message.botId,
-            routines,
-          });
-        } catch (error) {
-          client.send({
-            type: "botRoutines",
-            requestId: message.requestId,
-            botId: message.botId,
-            routines: [],
-            error: error instanceof Error ? error.message : String(error),
-          });
-        }
-        return;
-      }
-      case "bot.routineActive":
-        await this.bots.updateRoutine(
-          message.botId,
-          message.routineId,
-          { active: message.active },
-          false,
-        );
-        client.send({ type: "done", requestId: message.requestId });
-        return;
-      case "bot.routineDelete":
-        await this.bots.deleteRoutine(message.botId, message.routineId);
-        client.send({ type: "done", requestId: message.requestId });
-        return;
-      case "bot.routineRun":
-        await this.bots.runRoutine(message.botId, message.routineId);
-        client.send({ type: "done", requestId: message.requestId });
-        return;
-      case "bot.files": {
-        const { folder, files } = this.bots.files(message.botId);
-        client.send({
-          type: "botFiles",
-          requestId: message.requestId,
-          botId: message.botId,
-          folder,
-          files,
-        });
-        return;
-      }
-      case "bot.readFile": {
-        const bot = this.bots.get(message.botId);
-        if (!bot) throw new Error("Ce bot n'existe plus.");
-        const file = this.bots.file(message.botId, message.path);
-        const { size } = statSync(file);
-        const name = path.basename(file);
-        const served = servedType(file);
-        if (served) {
-          const { ticket } = this.artifactLinks.issueFile(bot.threadId, file, client.deviceId);
-          client.send({
-            type: "botFile",
-            requestId: message.requestId,
-            botId: bot.id,
-            path: message.path,
-            name,
-            size,
-            url: artifactUrl(ticket, name),
-            mime: served,
-          });
-          return;
-        }
-        const bytes = size <= BOT_TEXT_MAX ? readFileSync(file) : undefined;
-        const text =
-          bytes && !bytes.subarray(0, 8000).includes(0) ? bytes.toString("utf8") : undefined;
-        client.send({
-          type: "botFile",
-          requestId: message.requestId,
-          botId: bot.id,
-          path: message.path,
-          name,
-          size,
-          ...(text !== undefined ? { text } : {}),
-        });
-        return;
-      }
-      case "bot.settings":
-        client.send({
-          type: "botSettings",
-          requestId: message.requestId,
-          botId: message.botId,
-          ...(await this.bots.settings(message.botId)),
-        });
-        return;
-      case "bot.templates":
-        client.send({
-          type: "botTemplates",
-          requestId: message.requestId,
-          templates: this.bots.templates(),
-        });
-        return;
-      case "bot.share":
-        await this.bots.share(message.botId);
-        client.send({ type: "done", requestId: message.requestId });
-        return;
-      case "bot.templateDelete":
-        this.bots.deleteTemplate(message.templateId);
-        client.send({ type: "done", requestId: message.requestId });
-        return;
-      case "hermes.get":
-        client.send({ type: "hermes", hermes: this.hermes.status() });
-        // Its model and its gateway are read from Hermes itself, and sent once known.
-        void this.hermes.readModel();
-        void this.hermes.watchGateway(true);
-        return;
-      case "hermes.gateway":
-        await this.hermes.watchGateway();
-        client.send({ type: "done", requestId: message.requestId });
-        return;
-      case "hermes.install":
-        this.hermes.install();
-        client.send({ type: "done", requestId: message.requestId });
-        return;
-      case "hermes.setModel":
-        this.hermes.setModel(message.model);
-        client.send({ type: "done", requestId: message.requestId });
-        return;
-      case "hermes.connect":
-        this.hermes.connect();
-        client.send({ type: "done", requestId: message.requestId });
-        return;
-      case "hermes.cut":
-        this.hermes.cut();
-        client.send({ type: "done", requestId: message.requestId });
-        return;
-      case "hermes.set":
-        this.hermes.set(message);
-        client.send({ type: "done", requestId: message.requestId });
-        return;
-      case "hermes.test":
-        await this.hermes.test();
-        client.send({ type: "done", requestId: message.requestId });
-        return;
-      case "push.state":
-        client.send({
-          type: "pushState",
-          requestId: message.requestId,
-          publicKey: this.push.publicKey(),
-          subscribed: !!message.endpoint && this.push.subscribed(message.endpoint, client.deviceId),
-        });
-        return;
-      case "app.check":
-        this.app.check();
-        return;
-      case "app.install": {
-        const device = client.deviceId
-          ? this.store.listDevices().find((d) => d.id === client.deviceId)
-          : undefined;
-        this.app.requestInstall(
-          message.when,
-          client.deviceId ? `depuis ${device?.name ?? "un appareil jumelé"}` : "sur cet ordinateur",
-        );
-        return;
-      }
-      case "app.cancel":
-        this.app.cancel();
-        return;
-      case "app.settings": {
-        const { type: _type, ...patch } = message;
-        this.app.setSettings(patch);
-        return;
-      }
-      case "push.subscribe":
-        this.push.subscribe(message, client.deviceId);
-        client.send({ type: "done", requestId: message.requestId });
-        return;
-      case "push.unsubscribe":
-        this.push.unsubscribe(message.endpoint, client.deviceId);
-        client.send({ type: "done", requestId: message.requestId });
-        return;
-      case "artifacts.list": {
-        // A locked project's folders are not even looked at, nor counted in the cap.
-        const threads = this.store
-          .listThreads()
-          .filter(
-            (t) =>
-              !this.locks.isLocked(t.projectId) &&
-              (!message.projectId || t.projectId === message.projectId),
-          );
-        const { artifacts, from } = await this.publishedOf(threads);
-        client.send({
-          type: "artifacts",
-          requestId: message.requestId,
-          ...(await findArtifacts(threads, artifacts, from)),
-        });
-        return;
-      }
-      case "artifacts.setLibraries":
-        this.store.setSetting(ARTIFACT_LIBRARIES, message.on);
-        this.broadcast({ type: "artifactLibraries", on: message.on });
-        return;
-      case "notifications.set":
-        this.push.setSettings(message.settings);
-        this.broadcast({ type: "notifications", settings: this.push.settings() });
-        return;
-      case "artifacts.open": {
-        if (message.artifactId) {
-          const thread = this.requireThread(message.threadId);
-          if (this.locks.isLocked(thread.projectId)) throw new Error("Ce projet est verrouillé.");
-          const found = await this.published.versionFile(
-            thread.id,
-            message.artifactId,
-            message.version,
-          );
-          if (!found) throw new Error("Cet artefact n'existe plus.");
-          const { ticket, expiresAt } = this.artifactLinks.issuePublished(
-            thread.id,
-            {
-              entry: found.file,
-              name: found.version.name,
-              ...(found.assets ? { assets: found.assets } : {}),
-            },
-            client.deviceId,
-          );
-          client.send({
-            type: "artifactLink",
-            requestId: message.requestId,
-            url: artifactUrl(ticket, found.version.name),
-            expiresAt,
-            version: found.version.n,
-            versions: found.artifact.versions.map(({ n, at, size }) => ({ n, at, size })),
-          });
-          return;
-        }
-        const workspace = this.requireLiveThread(message.threadId).workspace;
-        if (!(await listedWorktreeFile(workspace, message.path))) {
-          throw new Error("Ce fichier n'est plus dans la copie de travail de ce fil.");
-        }
-        const { ticket, expiresAt } = this.artifactLinks.issue(message.threadId, client.deviceId);
-        client.send({
-          type: "artifactLink",
-          requestId: message.requestId,
-          url: artifactUrl(ticket, message.path),
-          expiresAt,
-        });
-        return;
-      }
-      case "file.open": {
-        const thread = this.requireThread(message.threadId);
-        // Only a file one of its answers names, or one of its tools says it made: the folders
-        // where agents keep what they generate are shared by every project, a locked one's too.
-        const draft = this.drafts.get(thread.id)?.item;
-        const named =
-          (draft?.kind === "agent" && draft.text.includes(message.ref)) ||
-          this.store.answerHolds(thread.id, message.ref) ||
-          this.store.toolMade(thread.id, message.ref);
-        if (!named) throw new Error("Aucune réponse de ce fil ne nomme ce fichier.");
-        const folder = this.folderOf(thread.projectId, thread.id);
-        const project = this.store.getProject(thread.projectId);
-        const roots = [
-          folder,
-          ...(project ? [project.path] : []),
-          ...(thread.workspace?.path ? [thread.workspace.path] : []),
-        ];
-        const found = await resolveThreadFile(
-          message.ref,
-          folder,
-          roots,
-          generatedFolders(this.homeDir),
-        );
-        if (!found) {
-          throw new Error(
-            "Ce fichier ne peut pas être ouvert d'ici : il n'existe plus, n'est pas une image, un PDF ou une page, ou n'est pas dans les dossiers de ce fil.",
-          );
-        }
-        const { ticket, expiresAt } = this.artifactLinks.issueFile(
-          thread.id,
-          found.file,
-          client.deviceId,
-        );
-        client.send({
-          type: "fileLink",
-          requestId: message.requestId,
-          url: artifactUrl(ticket, found.name),
-          name: found.name,
-          mime: found.type,
-          size: found.size,
-          expiresAt,
-        });
-        return;
-      }
-      case "project.branches":
-        client.send({
-          type: "projectBranches",
-          requestId: message.requestId,
-          projectId: message.projectId,
-          ...(await projectBranches(this.gitProjectPath(message.projectId), this.branchOwners())),
-        });
-        return;
-      case "project.deleteBranches":
-        client.send({
-          type: "branchesDeleted",
-          requestId: message.requestId,
-          projectId: message.projectId,
-          ...(await deleteMergedBranches(
-            this.gitProjectPath(message.projectId),
-            this.branchOwners(),
-            message.branches,
-          )),
-        });
-        return;
-      case "project.remove":
-        await this.removeProject(message.projectId);
-        client.send({ type: "done", requestId: message.requestId });
-        return;
-      case "coordinator.setRoute": {
-        const settings = this.coordinators.coordinatorSettings();
-        const projectId = message.projectId;
-        if (projectId && !this.store.getProject(projectId)) {
-          throw new Error("Ce projet n'existe plus.");
-        }
-        const routes = { ...(projectId ? settings.projectRoutes?.[projectId] : settings.routes) };
-        delete routes[message.kind];
-        if (message.agentId) {
-          // Refused now rather than at the first thread a coordinator opens with it.
-          this.agents.launch(message.agentId);
-          routes[message.kind] = memberOf({ ...message, agentId: message.agentId });
-        }
-        if (!projectId) {
-          this.coordinators.setCoordinatorSettings({ ...settings, routes });
-          return;
-        }
-        // Projects removed since are dropped on the way.
-        const projectRoutes = Object.fromEntries(
-          Object.entries(settings.projectRoutes ?? {}).filter(
-            ([p]) => p !== projectId && this.store.getProject(p),
-          ),
-        );
-        if (Object.keys(routes).length) projectRoutes[projectId] = routes;
-        const { projectRoutes: _was, ...rest } = settings;
-        this.coordinators.setCoordinatorSettings(
-          Object.keys(projectRoutes).length ? { ...rest, projectRoutes } : rest,
-        );
-        return;
-      }
-      case "coordinator.setRole": {
-        const settings = this.coordinators.coordinatorSettings();
-        const { [message.role]: was, ...others } = settings.roles ?? {};
-        const kept: Partial<Record<RoleSlot, AgentChoice | null>> = { ...was };
-        delete kept[message.slot];
-        if (message.agentId) {
-          // Refused now rather than at the first thread that would start with it.
-          this.agents.launch(message.agentId);
-          kept[message.slot] = memberOf({ ...message, agentId: message.agentId });
-        } else if (message.none) {
-          kept[message.slot] = null;
-        }
-        const roles = Object.keys(kept).length ? { ...others, [message.role]: kept } : others;
-        // A role's first model replaces the routes per kind set before the roles.
-        const routes = { ...settings.routes };
-        if (message.slot === "main") {
-          for (const [kind, role] of Object.entries(ROLE_OF_KIND)) {
-            if (role === message.role) delete routes[kind as WorkKind];
-          }
-        }
-        const { roles: _was, ...rest } = settings;
-        this.coordinators.setCoordinatorSettings({
-          ...rest,
-          routes,
-          ...(Object.keys(roles).length ? { roles } : {}),
-        });
-        return;
-      }
-      case "discussions.setModel": {
-        const { loose: _was, ...rest } = this.coordinators.coordinatorSettings();
-        const agentId = message.agentId;
-        if (agentId) this.agents.launch(agentId);
-        this.coordinators.setCoordinatorSettings(
-          agentId ? { ...rest, loose: memberOf({ ...message, agentId }) } : rest,
-        );
-        return;
-      }
-      case "coordinator.restart":
-        await this.restartCoordinator(message.projectId);
-        client.send({ type: "done", requestId: message.requestId });
-        return;
-      case "coordinator.archive":
-        await this.archiveCoordinator(message.projectId);
-        client.send({ type: "done", requestId: message.requestId });
-        return;
-      case "coordinator.setParallel":
-        this.coordinators.setCoordinatorSettings({
-          ...this.coordinators.coordinatorSettings(),
-          parallel: message.parallel,
-        });
-        // More places: the threads already in line take them now.
-        for (const t of this.store.listThreads()) {
-          if (t.kind === "coordinator") this.coordinators.drainLine(t.id);
-        }
-        return;
-      case "server.setMaxTurns":
-        this.coordinators.setCoordinatorSettings({
-          ...this.coordinators.coordinatorSettings(),
-          maxTurns: message.maxTurns,
-        });
-        // More places: the turns already in line take them now.
-        this.admit();
-        return;
-      case "review.start": {
-        const id = this.startPrReview(message);
-        this.coordinators.setCoordinatorSettings({
-          ...this.coordinators.coordinatorSettings(),
-          review: (message.slots ?? message.reviewers).map((r) =>
-            r ? { agentId: r.agentId, ...(r.model ? { model: r.model } : {}) } : null,
-          ),
-          reviewJudge: message.judge
-            ? {
-                agentId: message.judge.agentId,
-                ...(message.judge.model ? { model: message.judge.model } : {}),
-              }
-            : null,
-        });
-        watch(client, id);
-        client.send({ type: "created", requestId: message.requestId, id });
-        client.send(this.opening(id));
-        return;
-      }
-      case "review.stop":
-        await this.reviews.stop(message.threadId);
-        return;
-      case "review.retry":
-        this.reviews.retry(message.threadId, message.index);
-        client.send({ type: "done", requestId: message.requestId });
-        return;
-      case "review.restart":
-        this.restartPrReview(message.threadId);
-        client.send({ type: "done", requestId: message.requestId });
-        return;
-      case "thread.setPinned":
-        this.requireThread(message.threadId);
-        this.updateThread(message.threadId, { pinned: message.pinned });
-        return;
-      case "thread.move":
-        await this.moveThread(message.threadId, message.projectId);
-        return;
-      case "thread.rename": {
-        this.requireThread(message.threadId);
-        // One line: a name pasted with its line breaks would break the lists of threads.
-        const title = plainLabel(message.title.replace(/\s+/g, " ")).trim();
-        if (title) this.updateThread(message.threadId, { title });
-        return;
-      }
-      case "files.search": {
-        const dir = this.folderOf(message.projectId, message.threadId);
-        const files = searchFiles(await listFiles(dir), message.query, message.limit);
-        client.send({ type: "files", requestId: message.requestId, files });
-        return;
-      }
-      case "skills.list":
-        client.send(this.skillsReply(message.requestId));
-        return;
-      case "skills.find": {
-        const src = parseSkillSource(message.source);
-        if (!src) {
-          throw new SkillError(
-            "Indique un dépôt GitHub (propriétaire/nom ou son adresse) ou une page skills.sh.",
-          );
-        }
-        const repo = `${src.owner}/${src.name}`;
-        const dir = await this.skillRepos.get(repo, src.ref);
-        let skills = skillsIn(dir, src.name, src.path ?? "");
-        if (src.skill) {
-          const one = skills.filter((f) => f.name.toLowerCase() === src.skill!.toLowerCase());
-          if (one.length) skills = one;
-        }
-        if (skills.length === 0) throw new SkillError(`Aucune skill (SKILL.md) dans ${repo}.`);
-        client.send({
-          type: "skillsFound",
-          requestId: message.requestId,
-          repo,
-          ...(src.ref ? { ref: src.ref } : {}),
-          skills,
-        });
-        return;
-      }
-      case "skills.install": {
-        const place = this.skillPlace(message.projectId);
-        const repoName = message.repo.split("/")[1] ?? message.repo;
-        const dir = await this.skillRepos.get(message.repo, message.ref);
-        const names = installFromRepo(place, dir, repoName, message.paths, message.agents);
-        // The commit and the folder's tree it came from: what tells an update later.
-        const revisions = await Promise.all(message.paths.map((p) => revisionOf(dir, p)));
-        message.paths.forEach((p, i) => {
-          const name = names[i];
-          if (!name) return;
-          const rev = revisions[i];
-          this.skillRecords.set({
-            name,
-            ...(message.projectId ? { projectId: message.projectId } : {}),
-            source: {
-              kind: "github",
-              repo: message.repo,
-              path: p,
-              ...(message.ref ? { ref: message.ref } : {}),
-              ...(rev ? { commit: rev.commit, tree: rev.tree } : {}),
-            },
-            installedAt: Date.now(),
-          });
-        });
-        client.send(this.skillsReply(message.requestId));
-        return;
-      }
-      case "skills.update": {
-        const place = this.skillPlace(message.projectId);
-        const record = this.skillRecords.get(message.name, message.projectId);
-        if (record?.source?.kind !== "github") {
-          throw new SkillError("Seule une skill venue de GitHub se met à jour d'ici.");
-        }
-        const { repo, path: at, ref } = record.source;
-        // Read again from GitHub, not from a clone kept from before.
-        this.skillRepos.forget(repo, ref);
-        const dir = await this.skillRepos.get(repo, ref);
-        // Under its own name and for its own agents, even when its source renamed it.
-        installFromRepo(place, dir, repo.split("/")[1] ?? repo, [at], ["claude"], {
-          replace: true,
-          name: message.name,
-        });
-        const rev = await revisionOf(dir, at);
-        const { latest: _seen, ...kept } = record;
-        const { commit: _c, tree: _t, ...from } = record.source;
-        this.skillRecords.set({
-          ...kept,
-          source: { ...from, ...(rev ? { commit: rev.commit, tree: rev.tree } : {}) },
-          installedAt: Date.now(),
-        });
-        client.send(this.skillsReply(message.requestId));
-        return;
-      }
-      case "skills.checkUpdates": {
-        const wanted = this.skillRecords
-          .all()
-          .filter((r) => r.source?.kind === "github")
-          .filter(
-            (r) =>
-              !message.name ||
-              (r.name.toLowerCase() === message.name.toLowerCase() &&
-                r.projectId === message.projectId),
-          );
-        // Each repository cloned anew once, whatever how many of its skills are checked, apart
-        // from the clones kept for installs: one running now keeps reading its own.
-        const fresh = new Map<string, Promise<string>>();
-        const heads = new Map<string, Promise<string | undefined>>();
-        const keyOf = (repo: string, ref?: string) => `${repo.toLowerCase()}@${ref ?? ""}`;
-        const from = {
-          remoteCommit: (repo: string, ref?: string) => {
-            const key = keyOf(repo, ref);
-            const head = heads.get(key) ?? this.skillsRemoteCommit(repo, ref);
-            heads.set(key, head);
-            return head;
-          },
-          freshClone: (repo: string, ref?: string) => {
-            const key = keyOf(repo, ref);
-            let clone = fresh.get(key);
-            if (!clone) {
-              clone = this.skillRepos.fresh(repo, ref);
-              fresh.set(key, clone);
-            }
-            return clone;
-          },
-        };
-        const failed: string[] = [];
-        try {
-          // One after the other: a few repositories, each read once.
-          for (const record of wanted) {
-            try {
-              const place = this.skillPlace(record.projectId);
-              const installed = scanSkills(place).find(
-                (s) => s.name.toLowerCase() === record.name.toLowerCase(),
-              );
-              if (!installed) continue;
-              const checked = await checkUpdate(record, from, installed.copies[0]?.dir);
-              // Removed, moved or updated meanwhile: what was read is about another install.
-              const now = this.skillRecords.get(record.name, record.projectId);
-              if (!now || now.installedAt !== record.installedAt) continue;
-              this.skillRecords.set({
-                ...now,
-                source: checked.source,
-                ...(checked.latest ? { latest: checked.latest } : {}),
-              });
-            } catch (error) {
-              failed.push(
-                `${record.name} : ${error instanceof Error ? error.message : String(error)}`,
-              );
-            }
-          }
-        } finally {
-          for (const clone of fresh.values()) {
-            // A folder Windows still holds is left behind: never a rejection to crash on.
-            void clone.then(
-              (dir) => {
-                try {
-                  rmSync(path.dirname(dir), { recursive: true, force: true, maxRetries: 3 });
-                } catch {
-                  // left in the temporary folder
-                }
-              },
-              () => {},
-            );
-          }
-        }
-        // Asked for one skill, its failure is the answer; for all, the others still are.
-        if (message.name && failed.length) throw new SkillError(failed[0]);
-        client.send(this.skillsReply(message.requestId));
-        return;
-      }
-      case "skills.setAgents":
-        setSkillAgents(this.skillPlace(message.projectId), message.name, message.agents);
-        client.send(this.skillsReply(message.requestId));
-        return;
-      case "skills.move": {
-        if (message.to === message.projectId) {
-          client.send(this.skillsReply(message.requestId));
-          return;
-        }
-        moveSkill(this.skillPlace(message.projectId), this.skillPlace(message.to), message.name);
-        const record = this.skillRecords.get(message.name, message.projectId);
-        if (record) {
-          this.skillRecords.drop(message.name, message.projectId);
-          const { projectId: _from, ...rest } = record;
-          this.skillRecords.set({ ...rest, ...(message.to ? { projectId: message.to } : {}) });
-        }
-        client.send(this.skillsReply(message.requestId));
-        return;
-      }
-      case "skills.remove":
-        removeSkillEverywhere(this.skillPlace(message.projectId), message.name);
-        this.skillRecords.drop(message.name, message.projectId);
-        client.send(this.skillsReply(message.requestId));
-        return;
-      case "skills.preview": {
-        const place = this.skillPlace(message.projectId);
-        client.send({
-          type: "skillCommand",
-          requestId: message.requestId,
-          plan: await planCommand(message.command, place.base),
-        });
-        return;
-      }
-      case "skills.run": {
-        const place = this.skillPlace(message.projectId);
-        this.skillRuns.start(
-          message.runId,
-          message.command,
-          place,
-          (added) => {
-            for (const name of added) {
-              this.skillRecords.set({
-                name,
-                ...(message.projectId ? { projectId: message.projectId } : {}),
-                source: { kind: "command", command: message.command },
-                installedAt: Date.now(),
-              });
-            }
-          },
-          { confirmed: message.confirmed === true, projectId: message.projectId },
-        );
-        client.send({ type: "done", requestId: message.requestId });
-        return;
-      }
-      case "skills.runInput":
-        this.skillRuns.input(message.runId, message.text, message.end);
-        return;
-      case "skills.runStop":
-        this.skillRuns.stop(message.runId);
-        return;
-      case "skills.runDismiss":
-        this.skillRuns.dismiss(message.runId);
-        return;
-      case "skills.setUsage": {
-        const known = this.allSkills().some(
-          (s) =>
-            s.name.toLowerCase() === message.name.toLowerCase() &&
-            (s.projectId ?? "") === (message.projectId ?? ""),
-        );
-        if (!known) throw new SkillError("Cette skill n'est plus là.");
-        const record = this.skillRecords.get(message.name, message.projectId);
-        this.skillRecords.set({
-          ...(record ?? {
-            name: message.name,
-            ...(message.projectId ? { projectId: message.projectId } : {}),
-          }),
-          usage: message.usage,
-        });
-        client.send(this.skillsReply(message.requestId));
-        return;
-      }
-      case "composer.catalog": {
-        const dir = this.folderOf(message.projectId, message.threadId);
-        client.send({
-          type: "catalog",
-          requestId: message.requestId,
-          skills: findSkills(dir, this.homeDir, this.skillsEnv).map(
-            ({ file: _file, ...skill }) => skill,
-          ),
-          commands: findProjectCommands(dir),
-        });
-        return;
-      }
-      case "activity": {
-        this.flushAll();
-        const offsetMs = message.tzOffset * 60_000;
-        // From the start of the oldest day asked for, in the client's time zone.
-        const today = Math.floor((Date.now() - offsetMs) / 86_400_000);
-        const since = (today - message.days + 1) * 86_400_000 + offsetMs;
-        client.send({
-          type: "activity",
-          requestId: message.requestId,
-          // Not even how much a locked project's threads were written in.
-          days: this.store.activityDays(since, offsetMs, this.locks.lockedProjects()),
-          firstAt: this.store.firstThreadAt(this.locks.lockedProjects()),
-        });
-        return;
-      }
-      case "usage": {
-        const offsetMs = message.tzOffset * 60_000;
-        const today = Math.floor((Date.now() - offsetMs) / 86_400_000);
-        // Pad by 1 day when bucketing with an IANA time zone so DST fall-back / midnight skew
-        // never drops turns on the first day of the previous month.
-        const since = (today - message.days + (message.timeZone ? 0 : 1)) * 86_400_000 + offsetMs;
-        const hidden = this.locks.lockedProjects();
-        const first = this.store.firstUsageAt(hidden);
-        client.send({
-          type: "usage",
-          requestId: message.requestId,
-          // Not even what a locked project's threads used.
-          rows: this.store.usageRows(since, offsetMs, hidden, message.timeZone),
-          ...(first !== undefined ? { since: first } : {}),
-        });
-        return;
-      }
-      case "search":
-        client.send({
-          type: "searched",
-          requestId: message.requestId,
-          hits:
-            (this.flushAll(),
-            message.threadId
-              ? this.lockedThread(message.threadId)
-                ? []
-                : this.store.searchItems(message.query, 50, [], message.threadId)
-              : this.store
-                  .searchItems(message.query, 30, this.locks.lockedProjects())
-                  // A bot's conversation is found on the bots' page, not here.
-                  .filter((hit) => !this.store.getThread(hit.threadId)?.bot)),
-        });
-        // What the search left unindexed is filled in the background.
-        this.indexSearchSoon();
-        return;
-      case "agent.setMascot":
-        this.setMascot(message.agentId, message.mascot);
-        return;
-      case "favorites.toggle":
-        this.catalog.toggleFavorite(message.agentId, message.model, message.starred);
-        return;
-      case "favorites.reorder":
-        this.reorderFavorites(message.order);
-        return;
-      case "mcp.add": {
-        const id = await this.catalog.addMcpServer(message.server);
-        client.send({ type: "created", requestId: message.requestId, id });
-        return;
-      }
-      case "mcp.setEnabled":
-        this.catalog.setMcpEnabled(message.id, message.enabled);
-        return;
-      case "mcp.setScope":
-        this.catalog.setMcpScope(
-          message.id,
-          message.projectIds,
-          message.allRoles,
-          message.exceptProjectIds,
-        );
-        return;
-      case "mcp.remove":
-        await this.catalog.removeMcpServer(message.id);
-        return;
-      case "mcp.setAgents":
-        this.catalog.setMcpAgents(message.id, message.agentIds);
-        return;
-      case "mcp.tools": {
-        const server = (await this.catalog.mcpServers()).find((s) => s.id === message.id);
-        if (!server) throw new Error("Ce serveur MCP n'existe plus.");
-        const tools = await probeMcpTools(server);
-        client.send({ type: "mcpTools", requestId: message.requestId, tools });
-        return;
-      }
-      case "workspace.review":
-        // The panel waits for this reply, so a failure is sent to it rather than thrown.
-        client.send(
-          await this.review(message.threadId).then(
-            ({ files, omitted }) => ({
-              type: "review",
-              threadId: message.threadId,
-              files,
-              ...(omitted ? { omitted } : {}),
-            }),
-            (error: unknown) => ({
-              type: "review",
-              threadId: message.threadId,
-              files: [],
-              error: describe(error),
-            }),
-          ),
-        );
-        return;
-      case "workspace.rejectFile":
-        await this.rejectFile(message.threadId, message.path, message.from);
-        client.send({ type: "done", requestId: message.requestId });
-        return;
-      case "workspace.forecast":
-        client.send({
-          type: "forecast",
-          requestId: message.requestId,
-          threadId: message.threadId,
-          ...(await this.forecast(message.threadId)),
-        });
-        return;
-      case "workspace.files":
-        client.send({
-          type: "worktreeFiles",
-          requestId: message.requestId,
-          threadId: message.threadId,
-          ...(await worktreeFiles(this.requireLiveThread(message.threadId).workspace)),
-        });
-        return;
-      case "workspace.readFile":
-        client.send({
-          type: "worktreeFile",
-          requestId: message.requestId,
-          threadId: message.threadId,
-          path: message.path,
-          ...(await readWorktreeFile(
-            this.requireLiveThread(message.threadId).workspace,
-            message.path,
-          )),
-        });
-        return;
-      case "workspace.sync":
-        await this.syncWithBase(message.threadId);
-        client.send({ type: "done", requestId: message.requestId });
-        return;
-      case "workspace.ship": {
-        const result = await this.ship(
-          message.threadId,
-          message.message,
-          message.pr,
-          message.files,
-        );
-        client.send({
-          type: "shipped",
-          requestId: message.requestId,
-          threadId: message.threadId,
-          ...result,
-        });
-        return;
-      }
-      case "agent.discover":
-        await this.discover(message.agentId, message.projectId);
-        return;
-      case "agent.addCustom": {
-        const id = this.catalog.addCustomAgent(message.agent);
-        client.send({ type: "created", requestId: message.requestId, id });
-        return;
-      }
-      case "agent.removeCustom":
-        this.catalog.removeCustomAgent(message.agentId);
-        return;
-      case "permission.respond":
-        this.respondToPermission(
-          message.threadId,
-          message.itemId,
-          message.optionId,
-          message.followUp,
-        );
-        return;
-      case "question.respond":
-        this.respondToQuestion(message.threadId, message.itemId, message.answers);
-        return;
-    }
+  private dispatchHost(): DispatchHost {
+    return {
+      store: this.store,
+      agents: this.agents,
+      catalog: this.catalog,
+      locks: this.locks,
+      coordinators: this.coordinators,
+      reviews: this.reviews,
+      quotas: this.quotas,
+      push: this.push,
+      activity: this.activity,
+      hermes: this.hermes,
+      bots: this.bots,
+      memory: this.memory,
+      app: this.app,
+      published: this.published,
+      artifactLinks: this.artifactLinks,
+      prService: this.prService,
+      homeDir: this.homeDir,
+      skillRecords: this.skillRecords,
+      skillRepos: this.skillRepos,
+      skillRuns: this.skillRuns,
+      skillsEnv: this.skillsEnv,
+      skillsRemoteCommit: this.skillsRemoteCommit,
+      removingProjects: this.removingProjects,
+      deletingThreads: this.deletingThreads,
+      drafts: this.drafts,
+      isClosed: () => this.closed,
+      broadcast: (message) => this.broadcast(message),
+      sendSnapshots: () => this.sendSnapshots(),
+      lockedTogether: (projectId) => this.lockedTogether(projectId),
+      assertProjectPathAllowed: (resolved) => this.assertProjectPathAllowed(resolved),
+      createProject: (name, rawPath) => this.createProject(name, rawPath),
+      discussionsProject: () => this.discussionsProject(),
+      isDiscussions: (projectId) => this.isDiscussions(projectId),
+      skillPlace: (projectId) => this.skillPlace(projectId),
+      skillsReply: (requestId) => this.skillsReply(requestId),
+      allSkills: () => this.allSkills(),
+      createThread: (input) => this.createThread(input),
+      startPrReview: (input) => this.startPrReview(input),
+      restartPrReview: (threadId) => this.restartPrReview(threadId),
+      openCoordinator: (projectId, agentId, model) =>
+        this.openCoordinator(projectId, agentId, model),
+      admit: () => this.admit(),
+      sendByUser: (threadId, msg, attachments, sentId) =>
+        this.sendByUser(threadId, msg, attachments, sentId),
+      resume: (threadId, sentId) => this.resume(threadId, sentId),
+      queueMessage: (threadId, msg, from, fromBot, mission) =>
+        this.queueMessage(threadId, msg, from, fromBot, mission),
+      editQueued: (threadId, id, msg) => this.editQueued(threadId, id, msg),
+      watchPr: (threadId, on) => this.watchPr(threadId, on),
+      sendQueuedNow: (threadId, id) => this.sendQueuedNow(threadId, id),
+      cancel: (threadId) => this.cancel(threadId),
+      setModel: (threadId, model) => this.setModel(threadId, model),
+      setSetting: (threadId, settingId, value) => this.setSetting(threadId, settingId, value),
+      review: (threadId) => this.review(threadId),
+      rejectFile: (threadId, file, from) => this.rejectFile(threadId, file, from),
+      forecast: (threadId) => this.forecast(threadId),
+      syncWithBase: (threadId) => this.syncWithBase(threadId),
+      ship: (threadId, msg, pr, files, title, body, byItsAgent) =>
+        this.ship(threadId, msg, pr, files, title, body, byItsAgent),
+      pullRequest: (threadId) => this.pullRequest(threadId),
+      pullRequestToTakeOver: (projectId, ref) => this.pullRequestToTakeOver(projectId, ref),
+      pullRequestRemarks: (threadId) => this.pullRequestRemarks(threadId),
+      settleRemark: (threadId, remarkId) => this.settleRemark(threadId, remarkId),
+      sendRemarks: (threadId, ids) => this.sendRemarks(threadId, ids),
+      mergePullRequest: (threadId, number, head) => this.mergePullRequest(threadId, number, head),
+      pullRequestAt: (url) => this.pullRequestAt(url),
+      restore: (threadId, itemId) => this.restore(threadId, itemId),
+      setArchived: (threadId, archived) => this.setArchived(threadId, archived),
+      deleteThread: (threadId) => this.deleteThread(threadId),
+      removeProject: (projectId) => this.removeProject(projectId),
+      switchAgent: (threadId, agentId) => this.switchAgent(threadId, agentId),
+      quotaRules: (projectId) => this.quotaRules(projectId),
+      setThreadQuota: (threadId, quota) => this.setThreadQuota(threadId, quota),
+      dropRelief: (threadId) => this.dropRelief(threadId),
+      waitInsteadOfFallback: (threadId) => this.waitInsteadOfFallback(threadId),
+      moveThread: (threadId, projectId) => this.moveThread(threadId, projectId),
+      setPermissionMode: (threadId, permissionMode) =>
+        this.setPermissionMode(threadId, permissionMode),
+      respondToPermission: (threadId, itemId, optionId, followUp) =>
+        this.respondToPermission(threadId, itemId, optionId, followUp),
+      respondToQuestion: (threadId, itemId, answers) =>
+        this.respondToQuestion(threadId, itemId, answers),
+      discover: (agentId, projectId) => this.discover(agentId, projectId),
+      setMascot: (agentId, mascot) => this.setMascot(agentId, mascot),
+      reorderFavorites: (order) => this.reorderFavorites(order),
+      indexSearchSoon: () => this.indexSearchSoon(),
+      folderOf: (projectId, threadId) => this.folderOf(projectId, threadId),
+      gitProjectPath: (projectId) => this.gitProjectPath(projectId),
+      branchOwners: () => this.branchOwners(),
+      withGit: (project) => this.withGit(project),
+      setPaused: (project, paused) => this.setPaused(project, paused),
+      restartCoordinator: (projectId) => this.restartCoordinator(projectId),
+      archiveCoordinator: (projectId) => this.archiveCoordinator(projectId),
+      wrote: (write) => this.wrote(write),
+      flushAll: () => this.flushAll(),
+      opening: (threadId) => this.opening(threadId),
+      changesSince: (threadId, since) => this.changesSince(threadId, since),
+      publishedOf: (threads) => this.publishedOf(threads),
+      memoryContext: () => this.memoryContext(),
+      lockedThread: (threadId) => this.lockedThread(threadId),
+      requireLiveThread: (threadId) => this.requireLiveThread(threadId),
+      requireThread: (threadId) => this.requireThread(threadId),
+      itemOf: (threadId, itemId) => this.itemOf(threadId, itemId),
+      updateThread: (threadId, patch) => this.updateThread(threadId, patch),
+      localClones: () => this.localClones(),
+    };
+  }
+
+  private runMessage(client: Client, message: ClientMessage): Promise<void> {
+    return dispatchClientMessage(this.dispatchHost(), client, message);
   }
 
   /**
@@ -3218,32 +1380,7 @@ export class Hub {
    * beside a locked one (`assertProjectPathAllowed`).
    */
   private lockedTogether(projectId: string): string[] {
-    const projects = this.store.listProjects();
-    const repositories = new Map<string, { any?: string; root?: string }>();
-    const repository = (p: Project) => {
-      let known = repositories.get(p.id);
-      if (!known) {
-        known = existsSync(p.path)
-          ? { any: gitCommonDir(p.path), root: gitRootCommonDir(p.path) }
-          : {};
-        repositories.set(p.id, known);
-      }
-      return known;
-    };
-    const linked = (a: Project, b: Project) => {
-      if (pathsOverlap(a.path, b.path)) return true;
-      const [ra, rb] = [repository(a), repository(b)];
-      return (!!ra.root && ra.root === rb.any) || (!!rb.root && rb.root === ra.any);
-    };
-    const group = projects.filter((p) => p.id === projectId);
-    for (let i = 0; i < group.length; i++) {
-      for (const other of projects) {
-        if (!group.includes(other) && !this.isDiscussions(other.id) && linked(group[i]!, other)) {
-          group.push(other);
-        }
-      }
-    }
-    return group.length ? group.map((p) => p.id) : [projectId];
+    return lockedTogetherIds(this.visibilityHost(), projectId);
   }
 
   /**
@@ -3251,37 +1388,7 @@ export class Hub {
    * or bypass `/lock` via a parent folder, subfolder, symlink, or shared git repository.
    */
   private assertProjectPathAllowed(resolved: string): void {
-    if (this.dataDir && pathsOverlap(resolved, this.dataDir)) {
-      throw new Error(
-        "Ce dossier contient les données internes de MoonAgentic et ne peut pas être ouvert comme projet.",
-      );
-    }
-    if (isSameOrInside(resolved, this.worktreesDir)) {
-      throw new Error(
-        "Ce dossier appartient à MoonAgentic et ne peut pas être ouvert comme projet.",
-      );
-    }
-    if (!this.locks.any()) return;
-    let targetCommonDir: string | undefined | null = null;
-    for (const p of this.store.listProjects()) {
-      if (!this.locks.isLocked(p.id)) continue;
-      if (pathsOverlap(resolved, p.path)) {
-        throw new Error(
-          "Ce dossier chevauche un projet verrouillé : saisis le code pour l'ouvrir.",
-        );
-      }
-      // Only compare git repositories when the locked project is the root of its own repo,
-      // not when it merely sits inside a git-tracked parent (such as a versioned home folder).
-      // The target's repository is asked once, and a folder outside git skips the rest.
-      if (targetCommonDir === null) {
-        targetCommonDir = existsSync(resolved) ? gitCommonDir(resolved) : undefined;
-      }
-      if (targetCommonDir && existsSync(p.path) && gitRootCommonDir(p.path) === targetCommonDir) {
-        throw new Error(
-          "Ce dossier partage son dépôt git avec un projet verrouillé : saisis le code pour l'ouvrir.",
-        );
-      }
-    }
+    assertProjectPathAllowedFor(this.visibilityHost(), resolved);
   }
 
   createProject(name: string, rawPath: string): string {
@@ -3412,7 +1519,7 @@ export class Hub {
       if (!taken.branch || input.worksIn || input.parentId || !this.withGit(project).git) {
         throw new Error("Seul un fil qui travaille sur sa propre branche peut reprendre une PR.");
       }
-      this.noThreadOn(input.projectId, taken);
+      this.prService.noThreadOn(input.projectId, taken);
     }
     this.agents.launch(input.agentId);
     const now = Date.now();
@@ -3456,7 +1563,7 @@ export class Hub {
       updatedAt: now,
     };
     this.store.addThread(thread);
-    if (taken?.head) this.takenPrHeads.set(id, taken.head);
+    if (taken?.head) this.prService.setTakenHead(id, taken.head);
     this.broadcast({ type: "thread", thread });
     // Nothing to send yet: the thread waits for its first message.
     if ((input.text || input.attachments?.length) && !input.held) {
@@ -3501,7 +1608,7 @@ export class Hub {
     }
     this.dropHeld(threadId);
     this.dropLog(threadId);
-    this.takenPrHeads.delete(threadId);
+    this.prService.deleteTakenHead(threadId);
     this.attachments.forget(threadId);
     this.broadcast({ type: "threadRemoved", threadId });
     return true;
@@ -3654,7 +1761,7 @@ export class Hub {
     number: number,
     asked: string | undefined,
   ): Promise<void> {
-    const repo = await this.githubRemoteFor(project.id, project.path);
+    const repo = await this.prService.githubRemoteFor(project.id, project.path);
     if (!repo) throw new Error("Ce projet n'est pas relié à un dépôt GitHub.");
     if (asked && asked.toLowerCase() !== repo.toLowerCase()) {
       throw new Error(`Cette PR est dans ${asked}, mais ce projet est ${repo}.`);
@@ -3757,7 +1864,7 @@ export class Hub {
       hermes: this.hermes.status(),
       clock: this.threadClock,
       locked: (projectId) => this.locks.isLocked(projectId),
-      modelName: (agentId, model) => this.modelNames(agentId, model)[1],
+      modelName: (agentId, model) => this.quotaRelief.modelNames(agentId, model)[1],
     });
   }
 
@@ -4033,79 +2140,11 @@ export class Hub {
    * checks or conflicts with its base sends the agent to fix it, a few times at most.
    */
   watchPr(threadId: string, on: boolean): void {
-    const thread = this.requireLiveThread(threadId);
-    if (!on) {
-      // A fix under way is no longer pushed when its turn ends.
-      this.prFixing.delete(threadId);
-      this.updateThread(threadId, { prWatch: null });
-      return;
-    }
-    if (!thread.workspace?.base || thread.role || thread.parentId) {
-      throw new Error("Seul un fil qui travaille sur sa propre branche peut corriger sa PR.");
-    }
-    // Turned on again, it counts afresh, and may take up what it had given up on.
-    this.updateThread(threadId, { prWatch: { tries: 0, max: PR_WATCH_TRIES } });
-    if (this.closed) return;
-    const asked = this.pullRequest(threadId).catch(() => undefined);
-    this.steps.add(asked);
-    void asked.finally(() => this.steps.delete(asked));
+    this.prService.watchPr(threadId, on);
   }
 
-  /** Sends the agent to fix the pull request, when the watch calls for it and it is free. */
-  private watchTick(threadId: string, info: PullRequestInfo): void {
-    const thread = this.store.getThread(threadId);
-    const watch = thread?.prWatch;
-    if (!thread || !watch || thread.archived || this.closed) return;
-    if (this.turns.has(threadId) || this.busy.has(threadId)) return;
-    const next = nextFix(watch, info);
-    if (!next) return;
-    if ("exhausted" in next) {
-      this.updateThread(threadId, {
-        prWatch: { ...watch, handled: next.exhausted.key, exhausted: true },
-      });
-      return;
-    }
-    const fix = next.send;
-    this.prFixing.add(threadId);
-    try {
-      this.send(threadId, fix.text, fix.context, undefined, "pr");
-    } catch (error) {
-      // Busy for a moment: the next look at the pull request tries again.
-      this.prFixing.delete(threadId);
-      console.error("Correction de la PR :", error);
-      return;
-    }
-    const { error: _error, ...kept } = watch;
-    this.updateThread(threadId, {
-      prWatch: {
-        ...kept,
-        tries: watch.tries + 1,
-        handled: fix.key,
-        done: actedOn(watch, fix.key),
-        last: fix.kind,
-      },
-    });
-  }
-
-  /** Pushes what the agent did to fix its pull request, then lets the thread go on. */
-  private async pushFix(threadId: string): Promise<void> {
-    const watch = this.store.getThread(threadId)?.prWatch;
-    // Turned off while the agent worked: what it did stays on the thread's branch, unpushed.
-    if (watch) {
-      try {
-        await this.ship(
-          threadId,
-          watch.last === "conflict"
-            ? "Fusion de la branche de base et résolution des conflits"
-            : "Correction de la CI",
-          false,
-        );
-      } catch (error) {
-        const now = this.store.getThread(threadId)?.prWatch;
-        if (now) this.updateThread(threadId, { prWatch: { ...now, error: describe(error) } });
-      }
-    }
-    this.goOn(threadId, false, false, false);
+  private pushFix(threadId: string): Promise<void> {
+    return this.prService.pushFix(threadId);
   }
 
   /**
@@ -4189,7 +2228,7 @@ export class Hub {
     // From here the images are the thread's own; one that is missing stops the message.
     const images = attachments?.length ? this.attachments.bind(threadId, attachments) : [];
     // A step back left over from a failure must never replay over the turns that follow.
-    if (this.pendingRestores()[threadId]) this.setPendingRestore(threadId, undefined);
+    if (pendingRestores(this.store)[threadId]) setPendingRestore(this.store, threadId, undefined);
     const itemId = sentId ?? `user:${randomUUID()}`;
     this.putItem(threadId, {
       id: itemId,
@@ -4211,7 +2250,7 @@ export class Hub {
       // A turn on its way: nothing waits for the quota any more.
       ...(thread.quota?.state === "wait" ? { quota: null } : {}),
     });
-    this.quotaRetryAt.delete(threadId);
+    this.quotaRelief.clearRetry(threadId);
     // This turn's own end is the one that counts from here.
     this.unsettled.delete(threadId);
     const turnId = randomUUID();
@@ -4325,15 +2364,15 @@ export class Hub {
     // A quota that ran out: a fallback model takes over, or the thread waits for the reset.
     // Either is the thread's next step, never both, and nothing else goes on meanwhile.
     if (!cancelled && !this.closed && !this.turns.has(threadId) && this.onQuotaStop(threadId)) {
-      this.prFixing.delete(threadId);
+      this.prService.clearFixing(threadId);
       return;
     }
     // A thread that got through a turn on its fallback, with no going back, is just on it now.
     if (!this.closed && !failed) this.settleRelief(threadId);
     // A fix of the pull request whose words after a refusal go on in a new turn is pushed
     // when that one ends.
-    if (this.prFixing.has(threadId) && this.turns.has(threadId)) return;
-    const fixing = this.prFixing.delete(threadId);
+    if (this.prService.isFixing(threadId) && this.turns.has(threadId)) return;
+    const fixing = this.prService.consumeFixing(threadId);
     this.wrote(() => {
       // A fix of the pull request is pushed before anything else goes on.
       if (fixing && !this.closed && !cancelled && !failed) {
@@ -4740,1007 +2779,132 @@ export class Hub {
   }
 
   /** The thread's changes since its branch started, for review before shipping. */
-  async review(threadId: string): Promise<{ files: ReviewFile[]; omitted?: number }> {
-    const workspace = this.requireLiveThread(threadId).workspace;
-    if (!workspace?.base) return { files: [] };
-    return reviewChanges(workspace.path, workspace.base);
+  review(threadId: string): Promise<{ files: ReviewFile[]; omitted?: number }> {
+    return this.prService.review(threadId);
   }
 
   /** Drops the changes to one file of the review, while the agent is not at work. */
-  async rejectFile(threadId: string, file: string, from?: string): Promise<void> {
-    const thread = this.requireLiveThread(threadId);
-    await this.exclusive(threadId, "Attends la fin de l'annulation du fichier.", () =>
-      rejectReviewFile(thread.workspace, file, from),
-    );
+  rejectFile(threadId: string, file: string, from?: string): Promise<void> {
+    return this.prService.rejectFile(threadId, file, from);
   }
 
-  /**
-   * What merging the branch the thread started from would do now. A merge of it made some
-   * other way, by the agent, moves the start of the branch on, as « Synchroniser » does.
-   */
-  async forecast(threadId: string): Promise<MergeForecast> {
-    const workspace = this.requireLiveThread(threadId).workspace;
-    const { base, ...forecast } = await forecastFor(workspace);
-    // The server closed meanwhile: its store is no longer there to write to.
-    if (this.closed) return forecast;
-    const now = this.store.getThread(threadId)?.workspace;
-    // Only over the start it was worked out from: a sync meanwhile has the last word.
-    if (now && workspace && now.base === workspace.base && base !== now.base) {
-      this.updateThread(threadId, { workspace: { ...now, base } });
-    }
-    return forecast;
+  forecast(threadId: string): Promise<MergeForecast> {
+    return this.prService.forecast(threadId);
   }
 
-  /**
-   * Merges the branch the thread started from into its own, when nothing conflicts. The
-   * branch then starts from there, so the review keeps showing the thread's work alone.
-   */
-  async syncWithBase(threadId: string): Promise<void> {
-    this.requireLiveThread(threadId);
-    await this.exclusive(threadId, "Attends la fin de la synchronisation.", async () => {
-      const workspace = this.store.getThread(threadId)?.workspace;
-      const { base } = await syncWorkspace(workspace);
-      const now = this.store.getThread(threadId)?.workspace;
-      if (now && now.base !== base) this.updateThread(threadId, { workspace: { ...now, base } });
-    });
+  syncWithBase(threadId: string): Promise<void> {
+    return this.prService.syncWithBase(threadId);
   }
 
-  /**
-   * Commits the thread's changes (only `files` when given), pushes its branch and opens a
-   * pull request if asked.
-   */
-  async ship(
+  ship(
     threadId: string,
     message: string,
     pr: boolean,
     files?: string[],
-    /** The pull request's title; otherwise the thread's. */
     title?: string,
     body?: string,
-    /** Asked by the thread's own agent in the middle of its turn, which it does not wait for. */
     byItsAgent = false,
   ): Promise<ShipResult> {
-    const thread = this.requireLiveThread(threadId);
-    const workspace = thread.workspace;
-    if (!workspace?.base)
-      throw new Error("Ce fil travaille dans le dossier du projet, sans branche à lui.");
-    if (thread.prReview)
-      throw new Error("Cette discussion relit une PR : elle n'a rien à pousser.");
-    const sent = async () => {
-      if (workspace.pullRequest) await this.stillOpen(threadId, workspace.pullRequest);
-      const result = await ship(workspace.path, {
-        branch: workspace.branch,
-        message,
-        // A pull request taken over is the branch's own: never a second one beside it.
-        pr: pr && !workspace.pullRequest,
-        title: title ?? thread.title,
-        ...(body ? { body } : {}),
-        ...(files ? { files } : {}),
-        ...(workspace.baseBranch ? { baseBranch: workspace.baseBranch } : {}),
-      });
-      // A link to open a pull request never replaces one that is already open.
-      if (result.url && !(workspace.prOpened && !result.prOpened)) {
-        this.updateThread(threadId, {
-          workspace: { ...workspace, prUrl: result.url, prOpened: result.prOpened },
-        });
-      }
-      return result;
-    };
-    return this.exclusive(
-      threadId,
-      "Attends la fin de l'envoi de la branche.",
-      sent,
-      byItsAgent,
-    ).then((result) => {
-      if (result.prOpened && !workspace.prOpened && result.url)
-        this.activity.pullRequestOpened(
-          this.store.getThread(threadId) ?? thread,
-          result.url,
-          byItsAgent,
-        );
-      // Its pull request shows on the lists at once, without waiting for the next round.
-      if ((result.prOpened || workspace.pullRequest) && !this.closed) {
-        const asked = this.pullRequest(threadId).catch(() => undefined);
-        this.steps.add(asked);
-        void asked.finally(() => this.steps.delete(asked));
-      }
-      return result;
-    });
+    return this.prService.ship(threadId, message, pr, files, title, body, byItsAgent);
   }
 
-  /**
-   * Refuses to push for a pull request taken over that GitHub, or else the last look at it,
-   * says is merged or closed: the push would only bring its deleted branch back.
-   */
-  private async stillOpen(threadId: string, number: number): Promise<void> {
-    const on = await this.branchOnGithub(threadId).catch(() => undefined);
-    const now = on ? await on.github.find(on.repo, on.ref).catch(() => undefined) : undefined;
-    const state = now?.state ?? this.store.getThread(threadId)?.pr?.state;
-    if (state === "merged" || state === "closed") {
-      throw new Error(
-        `La PR #${number} est ${state === "merged" ? "fusionnée" : "fermée"} : rien n'est poussé. Pour continuer ce travail, ouvre un nouveau fil.`,
-      );
-    }
+  pullRequest(threadId: string): Promise<PullRequestInfo | undefined> {
+    return this.prService.pullRequest(threadId);
   }
 
-  /**
-   * Resolves a project's GitHub `owner/name` once per TTL and shares it across all its worktrees,
-   * since git worktrees share the repository's remotes config.
-   */
-  private async githubRemoteFor(
-    projectId: string,
-    fallbackDir?: string,
-  ): Promise<string | undefined> {
-    const projectPath = this.store.getProject(projectId)?.path;
-    const dir = projectPath && existsSync(projectPath) ? projectPath : fallbackDir;
-    // `git remote add` and `set-url` rewrite the repository's config: what was read from
-    // another one is asked again at once, a remote just added as much as one that moved.
-    const config = remotesConfig(dir);
-    const cached = this.githubRemotes.get(projectId);
-    if (cached && cached.config === config) {
-      // No remote found: kept for a round where that file says nothing changed, and not at
-      // all where there is no such file to look at (a folder that is itself a worktree).
-      const ttl = cached.repo
-        ? this.remoteCacheMs
-        : config === undefined
-          ? 0
-          : Math.min(this.remoteCacheMs, PR_WATCH_MS);
-      if (Date.now() - cached.at < ttl) return cached.repo;
-    }
-    const repo = dir ? await this.resolveGithubRemote(dir) : undefined;
-    this.githubRemotes.set(projectId, { repo, at: Date.now(), config });
-    return repo;
+  pullRequestToTakeOver(projectId: string, ref: string): Promise<PullRequestInfo> {
+    return this.prService.pullRequestToTakeOver(projectId, ref);
   }
 
-  /** Where a thread's branch is pushed, and what can ask GitHub about it; nothing without both. */
-  private async branchOnGithub(
-    threadId: string,
-  ): Promise<{ github: PullRequests; repo: string; branch: string; ref: string } | undefined> {
-    const thread = this.requireThread(threadId);
-    const workspace = thread.workspace;
-    if (!workspace?.base) return undefined;
-    const github = await this.pullRequests();
-    if (!github) return undefined;
-    const repo = await this.githubRemoteFor(
-      thread.projectId,
-      existsSync(workspace.path) ? workspace.path : undefined,
-    );
-    // A pull request taken over is asked by its number: another one may come from that branch.
-    const ref = workspace.pullRequest ? String(workspace.pullRequest) : workspace.branch;
-    return repo ? { github, repo, branch: workspace.branch, ref } : undefined;
-  }
-
-  /** The pull request of the thread's branch as GitHub describes it now, whoever opened it. */
-  async pullRequest(threadId: string): Promise<PullRequestInfo | undefined> {
-    const on = await this.branchOnGithub(threadId);
-    const asked = ++this.prAsked;
-    const pr = await on?.github.find(on.repo, on.ref);
-    // GitHub may answer after the hub has closed, and its store with it.
-    if (on && !this.closed) await this.notePullRequest(threadId, pr, asked);
-    return pr;
-  }
-
-  /**
-   * The open pull request of the project's GitHub repository that `ref` names (243, #243, its
-   * address or its branch), for a thread to take over: on a branch of the repository itself,
-   * which the app's sign-in can push to. A thread already on it is the caller's to look for.
-   */
-  async pullRequestToTakeOver(projectId: string, ref: string): Promise<PullRequestInfo> {
-    const project = this.store.getProject(projectId);
-    if (!project || this.removingProjects.has(project.id)) throw new Error("Projet introuvable.");
-    if (this.isDiscussions(project.id)) {
-      throw new Error("Une discussion hors projet ne peut pas reprendre une PR : ouvre le projet.");
-    }
-    if (!this.withGit(project).git) throw new Error("Ce projet n'est pas un dépôt git.");
-    const repo = await this.githubRemoteFor(project.id, project.path);
-    if (!repo) throw new Error("Ce projet n'est pas relié à un dépôt GitHub.");
-    const typed = ref.trim();
-    const at = parsePullRequestUrl(typed);
-    if (!at && typed.includes("://")) {
-      throw new Error("Ce n'est pas l'adresse d'une pull request GitHub.");
-    }
-    if (at && at.repo.toLowerCase() !== repo.toLowerCase()) {
-      throw new Error(`Cette PR est dans ${at.repo}, mais ce projet est ${repo}.`);
-    }
-    const numMatch = /^#?(\d{1,9})$/.exec(typed);
-    const parsedNumber = numMatch ? Number(numMatch[1]) : undefined;
-    if (parsedNumber !== undefined && parsedNumber < 1) {
-      throw new Error("Donne le numéro de la PR, son adresse ou sa branche.");
-    }
-    const number = at?.number ?? parsedNumber;
-    const asked = number === undefined ? typed : String(number);
-    if (!asked || /\s/.test(asked))
-      throw new Error("Donne le numéro de la PR, son adresse ou sa branche.");
-    // Reject flag-like or unsafe branch refs before calling `gh` or GitHub.
-    if (number === undefined && !safeBranch(asked)) {
-      throw new Error("Donne le numéro de la PR, son adresse ou sa branche.");
-    }
-    const github = await this.pullRequests();
-    if (!github) throw new Error(NO_GITHUB("lire la PR"));
-    const pr = await github.find(repo, asked);
-    const named = number === undefined ? `de la branche ${asked}` : `#${asked}`;
-    if (!pr) throw new Error(`Aucune PR ${named} dans ${repo}.`);
-    // Verify the resolved PR actually belongs to this repository even if `gh` resolved another URL.
-    const prAt = parsePullRequestUrl(pr.url);
-    if (!prAt || prAt.repo.toLowerCase() !== repo.toLowerCase()) {
-      throw new Error(
-        prAt
-          ? `Cette PR est dans ${prAt.repo}, mais ce projet est ${repo}.`
-          : `La PR #${pr.number} n'est pas dans ${repo}.`,
-      );
-    }
-    if (pr.state === "merged" || pr.state === "closed") {
-      throw new Error(
-        `La PR #${pr.number} est déjà ${pr.state === "merged" ? "fusionnée" : "fermée"} : il n'y a plus rien à y pousser.`,
-      );
-    }
-    if (pr.fork) {
-      throw new Error(
-        `La PR #${pr.number} vient d'un fork : MoonAgentic ne peut pousser que sur les branches de ${repo}.`,
-      );
-    }
-    // `gh` too old to say its branch: the branch asked by name is it.
-    const branch = pr.branch ?? (number === undefined ? asked : undefined);
-    if (!branch) throw new Error(`GitHub n'a pas donné la branche de la PR #${pr.number}.`);
-    if (!safeBranch(branch)) {
-      throw new Error(
-        `La branche « ${branch} » de la PR #${pr.number} a un nom que MoonAgentic ne prend pas.`,
-      );
-    }
-    if (pr.base && branch === pr.base) {
-      throw new Error(
-        `La PR #${pr.number} a la même branche source et cible (${branch}) : impossible de la reprendre.`,
-      );
-    }
-    if (await isRepoDefaultBranch(project.path, branch)) {
-      throw new Error(
-        `La PR #${pr.number} part de la branche par défaut (${branch}) : MoonAgentic ne pousse pas directement dessus.`,
-      );
-    }
-    return { ...pr, branch };
-  }
-
-  /** The thread of the app that already works on this pull request's branch, if any. */
   threadOnPullRequest(projectId: string, branch: string, except?: string): Thread | undefined {
-    const project = this.store.getProject(projectId);
-    const repos = new Map<string, string | undefined>();
-    const repoOf = (id: string): string | undefined => {
-      if (repos.has(id)) return repos.get(id);
-      const p = this.store.getProject(id);
-      // Resolve the shared `.git` common dir (including for monorepo subdirectory projects)
-      // so sibling projects in the same repository detect threads on the same PR branch.
-      const dir = p
-        ? ((existsSync(p.path) ? gitCommonDir(p.path) : undefined) ?? path.resolve(p.path))
-        : undefined;
-      repos.set(id, dir);
-      return dir;
-    };
-    const repo = project && repoOf(project.id);
-    return this.store
-      .listThreads()
-      .find(
-        (t) =>
-          (!t.archived || this.unarchiving.has(t.id)) &&
-          t.id !== except &&
-          t.workspace?.branch === branch &&
-          (t.projectId === projectId || (!!repo && repoOf(t.projectId) === repo)),
-      );
+    return this.prService.threadOnPullRequest(projectId, branch, except);
   }
 
-  /** Refuses a second thread on the branch of a pull request a thread already works on. */
-  private noThreadOn(
-    projectId: string,
-    pr: { number: number; branch?: string | undefined },
-    except?: string,
-  ): void {
-    const on = pr.branch ? this.threadOnPullRequest(projectId, pr.branch, except) : undefined;
-    if (on) {
-      // Never leak a thread's title across a `/lock` boundary.
-      if (this.locks.isLocked(on.projectId)) {
-        throw new Error(
-          `Un autre fil (dans un projet verrouillé) travaille déjà sur la branche de la PR #${pr.number}.`,
-        );
-      }
-      throw new Error(
-        `Le fil « ${on.title} » travaille déjà sur la branche de la PR #${pr.number} : continue dans celui-là.`,
-      );
-    }
-  }
-
-  /**
-   * The open review remarks of the pull request of the thread's branch. None to read: no
-   * pull request, one already merged or closed, or nothing here that can ask GitHub.
-   */
-  async pullRequestRemarks(
+  pullRequestRemarks(
     threadId: string,
   ): Promise<{ pr: PullRequestInfo; remarks: PullRequestRemark[] } | undefined> {
-    const on = await this.branchOnGithub(threadId);
-    if (!on?.github.remarks) return undefined;
-    const pr = await on.github.find(on.repo, on.ref);
-    if (!pr || (pr.state !== "open" && pr.state !== "draft")) return undefined;
-    const settled = new Set(
-      this.store.getSetting<Record<string, string[]>>(SETTLED_REVIEWS, {})[pr.url] ?? [],
-    );
-    const remarks = (await on.github.remarks(on.repo, pr.number)).map((r) =>
-      r.kind === "review" && settled.has(r.id) ? { ...r, settled: true as const } : r,
-    );
-    return { pr, remarks };
+    return this.prService.pullRequestRemarks(threadId);
   }
 
-  /**
-   * « Réglé »: the remark is done with. A conversation is resolved on GitHub, by the user's own
-   * `gh`; a review is kept settled here, for this pull request. Returns the remarks read again.
-   */
-  async settleRemark(
+  settleRemark(
     threadId: string,
     remarkId: string,
   ): Promise<{ pr: PullRequestInfo; remarks: PullRequestRemark[] } | undefined> {
-    this.requireThread(threadId);
-    const found = await this.pullRequestRemarks(threadId);
-    if (!found) throw new Error("Cette branche n'a plus de pull request ouverte sur GitHub.");
-    const remark = found.remarks.find((r) => r.id === remarkId);
-    if (!remark) throw new Error("Cette remarque n'est plus sur GitHub : actualise la liste.");
-    if (remark.settled) return found;
-    if (remark.kind === "thread") {
-      const on = await this.branchOnGithub(threadId);
-      if (!on?.github.resolveRemark) throw new Error(NO_GITHUB("régler une remarque"));
-      await on.github.resolveRemark(remark.id);
-    } else {
-      const all = this.store.getSetting<Record<string, string[]>>(SETTLED_REVIEWS, {});
-      // Pull requests no thread has any more are dropped on the way.
-      const kept = Object.fromEntries(
-        Object.entries(all).filter(([url]) =>
-          this.store.listThreads().some((t) => t.pr?.url === url),
-        ),
-      );
-      this.store.setSetting(SETTLED_REVIEWS, {
-        ...kept,
-        [found.pr.url]: [...(all[found.pr.url] ?? []), remark.id],
-      });
-    }
-    return this.pullRequestRemarks(threadId);
+    return this.prService.settleRemark(threadId, remarkId);
   }
 
-  /**
-   * Sends the agent the remarks picked, read again from GitHub: their words never come from
-   * the client, and one resolved since is left out.
-   */
-  async sendRemarks(threadId: string, ids: readonly string[]): Promise<void> {
-    const thread = this.requireLiveThread(threadId);
-    if (!thread.workspace?.base) {
-      throw new Error("Seul un fil qui travaille sur sa propre branche a une pull request.");
-    }
-    if (this.turns.has(threadId)) throw new Error("L'agent travaille encore sur ce fil.");
-    const found = await this.pullRequestRemarks(threadId);
-    if (!found) throw new Error("Cette branche n'a plus de pull request ouverte sur GitHub.");
-    const wanted = new Set(ids);
-    const picked = found.remarks.filter((r) => wanted.has(r.id) && !r.settled);
-    if (!picked.length) {
-      throw new Error("Ces remarques ne sont plus ouvertes sur GitHub : actualise la liste.");
-    }
-    // GitHub took its time: the thread may have been locked, archived, removed or set to
-    // work since, and is looked at again before anything is sent.
-    if (this.closed) throw new Error("MoonAgentic s'arrête.");
-    if (this.lockedThread(threadId)) {
-      throw new Error("Ce projet est verrouillé : saisis le code pour l'ouvrir.");
-    }
-    this.requireLiveThread(threadId);
-    if (this.turns.has(threadId)) throw new Error("L'agent travaille encore sur ce fil.");
-    const { text, context } = remarksMessage(found.pr, picked);
-    this.send(threadId, text, context, undefined, "remarks");
+  sendRemarks(threadId: string, ids: readonly string[]): Promise<void> {
+    return this.prService.sendRemarks(threadId, ids);
   }
 
-  /**
-   * Keeps what lists of threads show of the pull request. One that has just been merged
-   * resolves its thread, when its folder holds nothing more than what was merged. `asked`:
-   * the number of the question this answers, taken before GitHub was asked.
-   */
-  private async notePullRequest(
-    threadId: string,
-    info: PullRequestInfo | undefined,
-    asked = ++this.prAsked,
-  ) {
-    const thread = this.store.getThread(threadId);
-    if (!thread) return;
-    // GitHub was asked again since, and that answer is kept already: this one is older. A
-    // round's list read before a merge would else say « ouverte » again, for good once the
-    // thread is resolved and no round looks at it any more.
-    if ((this.prKept.get(threadId) ?? 0) > asked) return;
-    this.prKept.set(threadId, asked);
-    if (info) this.watchTick(threadId, info);
-    const pr = info && threadPullRequest(info);
-    if (JSON.stringify(pr) === JSON.stringify(thread.pr)) return;
-    // Merged since it was last seen open; or merged before it was ever asked about, when
-    // MoonAgentic opened it itself.
-    const merged =
-      pr?.state === "merged" &&
-      (thread.pr ? thread.pr.state !== "merged" : !!thread.workspace?.prOpened);
-    this.updateThread(threadId, { pr: pr ?? null });
-    this.noteGreen(thread, pr);
-    if (!merged || !info) return;
-    // A review's reviewer is never resolved on its own.
-    if (thread.parentId || thread.archived) return;
-    const atWork = this.turns.has(threadId) || this.busy.has(threadId);
-    if (atWork || this.groupActive(threadId)) return;
-    const path = thread.workspace?.path;
-    if (!path || !existsSync(path) || !(await nothingPast(path, info.head))) return;
-    await this.setArchived(threadId, true).catch((error) =>
-      console.error("Résolution après merge :", error),
-    );
-    if (this.store.getThread(threadId)?.archived)
-      await this.deleteMergedBranch(threadId, info.head);
+  watchPullRequests(options: { scheduled?: boolean } = {}): Promise<void> {
+    return this.prService.watchPullRequests(options);
   }
 
-  /**
-   * « Supprimer après la fusion »: once a resolved thread's pull request is merged, its branch
-   * goes from the project's repository, unless the project keeps them. Looked at again just
-   * before, like a branch deleted by hand: still merged, and nobody working on it.
-   */
-  private async deleteMergedBranch(threadId: string, mergedHead?: string): Promise<void> {
-    const thread = this.store.getThread(threadId);
-    const branch = thread?.workspace?.base ? thread.workspace.branch : undefined;
-    if (!thread?.archived || !branch || thread.pr?.state !== "merged") return;
-    // A pull request taken over: its branch was someone else's, not one MoonAgentic made.
-    if (thread.workspace?.pullRequest) return;
-    if (this.store.getSetting<string[]>(KEEP_MERGED_BRANCHES, []).includes(thread.projectId))
-      return;
-    // Kept on the thread when it was merged, for a thread the user resolves later.
-    const head = mergedHead ?? thread.pr.mergedHead;
-    try {
-      const { kept } = await deleteMergedBranches(
-        this.gitProjectPath(thread.projectId),
-        this.branchOwners(),
-        [branch],
-        head ? { [branch]: head } : {},
-      );
-      if (kept.length) console.warn(`Branche ${branch} gardée : ${kept[0]!.reason}`);
-    } catch (error) {
-      if (!this.closed) console.error("Suppression de la branche après la fusion :", error);
-    }
-  }
-
-  /**
-   * Tells the coordinator's conversation, once at least `GREEN_AT_ONCE` pull requests of the
-   * threads it opened have turned green and wait only on a review: one short message with a
-   * link to each thread and its pull request. Nothing runs for it: the server writes it.
-   */
-  private noteGreen(thread: Thread, pr: Thread["pr"] | undefined) {
-    const coordinatorId = thread.openedBy;
-    if (!coordinatorId || !this.store.getThread(coordinatorId)) return;
-    const green = (p: Thread["pr"] | undefined): p is NonNullable<Thread["pr"]> =>
-      !!p && (p.state === "open" || p.state === "draft") && p.checks === "passed" && !p.conflicts;
-    if (!green(pr)) return;
-    let told = this.greenTold.get(coordinatorId);
-    if (!told) {
-      told = new Set<string>();
-      // Its conversations put in the archive said some too.
-      for (const text of this.store.greenNotes(thread.projectId)) {
-        for (const m of text.matchAll(/\]\(fil:([\w-]+)\) : sa PR (\S+) /g))
-          told.add(`${m[1]} ${m[2]}`);
-      }
-      this.greenTold.set(coordinatorId, told);
-    }
-    // Counted from the threads as they are kept, not from what this run saw turn green: one
-    // that turned green before the server started again waits as much as the others.
-    const urls = new Set<string>();
-    const waiting = this.store.listThreads().filter((t) => {
-      if (t.openedBy !== coordinatorId || !green(t.pr)) return false;
-      // A pull request two threads show counts once.
-      if (told.has(`${t.id} ${t.pr.url}`) || urls.has(t.pr.url)) return false;
-      urls.add(t.pr.url);
-      return true;
-    });
-    if (waiting.length < GREEN_AT_ONCE) return;
-    const lines = waiting.map((t) => {
-      told.add(`${t.id} ${t.pr!.url}`);
-      return `- [${t.title.replace(/[[\]]/g, "")}](fil:${t.id}) : sa PR ${t.pr!.url} passe toutes ses vérifications.`;
-    });
-    this.putItem(coordinatorId, {
-      id: `green:${randomUUID()}`,
-      kind: "agent",
-      text: `Les ${lines.length} PR sont vertes. Chacune attend seulement ta relecture.\n\n**Prêt pour relecture**\n\n${lines.join("\n")}`,
-      at: Date.now(),
-    });
-  }
-
-  /**
-   * Asks GitHub again about the pull requests already known and not yet closed:
-   * - reads only candidate threads from SQLite instead of the full threads table;
-   * - slows down quiet open PRs when no screen is connected, while keeping active `prWatch`
-   *   and pending CI checks on the fast cadence;
-   * - batches repositories with multiple due PRs into one `gh pr list` call, falling back to
-   *   `gh pr view` for any tracked PR that disappeared from the open list (merged or closed).
-   */
-  async watchPullRequests(options: { scheduled?: boolean } = {}): Promise<void> {
-    if (this.watching || this.closed) return;
-    this.watching = true;
-    try {
-      const github = await this.pullRequests();
-      if (!github) return;
-      const candidates = this.store.listWatchedPrThreads().filter((t) => !!t.workspace?.base);
-      if (!candidates.length) return;
-
-      const idle = options.scheduled === true && this.clients.size === 0;
-      const now = Date.now();
-      const quietDue = !idle || now - this.lastIdlePrWatchAt >= this.prIdleWatchMs;
-      const urgent = (t: Thread): boolean =>
-        !t.pr || t.pr.checks === "pending" || (!!t.prWatch && !t.prWatch.exhausted);
-      const due = idle ? candidates.filter((t) => urgent(t) || quietDue) : candidates;
-      if (!due.length) return;
-      if (quietDue) this.lastIdlePrWatchAt = now;
-
-      const byRepo = new Map<string, Thread[]>();
-      for (const thread of due) {
-        if (this.closed) return;
-        const fallback = existsSync(thread.workspace!.path) ? thread.workspace!.path : undefined;
-        const repo = await this.githubRemoteFor(thread.projectId, fallback);
-        if (!repo) continue;
-        const group = byRepo.get(repo);
-        if (group) group.push(thread);
-        else byRepo.set(repo, [thread]);
-      }
-
-      for (const [repo, group] of byRepo) {
-        if (this.closed) return;
-        let openByBranch: Map<string, PullRequestInfo> | undefined;
-        // One question for the whole list: each of its answers is as old as that.
-        const asked = ++this.prAsked;
-        if (group.length >= 2 && github.listOpen) {
-          openByBranch = await github.listOpen(repo).catch(() => undefined);
-        }
-        for (const thread of group) {
-          if (this.closed) return;
-          const listed = openByBranch?.get(thread.workspace!.branch);
-          const taken = thread.workspace!.pullRequest;
-          // A pull request taken over is the one of its number, never another of its branch.
-          const found = listed && (!taken || listed.number === taken) ? listed : undefined;
-          if (found) {
-            await this.notePullRequest(thread.id, found, asked).catch(() => undefined);
-          } else {
-            // Either single PR in repo, `listOpen` unavailable/failed, or PR left the open list
-            // (merged, closed, or past the list cap): ask GitHub directly for this branch.
-            await this.pullRequest(thread.id).catch(() => undefined);
-          }
-        }
-      }
-    } finally {
-      this.watching = false;
-    }
-  }
-
-  /**
-   * Merges the pull request of the thread's branch, when it is still the one the user saw:
-   * same number, same last commit. Returns it as it is afterwards.
-   */
-  async mergePullRequest(
+  mergePullRequest(
     threadId: string,
     number: number,
     head: string,
   ): Promise<PullRequestInfo | undefined> {
-    const on = await this.branchOnGithub(threadId);
-    if (!on) throw new Error(NO_GITHUB("merger depuis MoonAgentic"));
-    const pr = await on.github.find(on.repo, on.ref);
-    if (!pr || pr.number !== number)
-      throw new Error("Cette pull request n'est plus celle de la branche du fil.");
-    if (pr.state !== "open") {
-      throw new Error(
-        pr.state === "draft"
-          ? "Cette pull request est un brouillon : marque-la prête sur GitHub d'abord."
-          : "Cette pull request n'est plus ouverte.",
-      );
-    }
-    if (pr.head !== head)
-      throw new Error("La branche a reçu de nouveaux commits : relis l'état avant de merger.");
-    if (pr.conflicts) throw new Error("Cette pull request a des conflits avec sa branche de base.");
-    this.activity.hint(threadId, "toi", "merge");
-    try {
-      await on.github.merge(on.repo, number, head);
-      const asked = ++this.prAsked;
-      const after = await on.github.find(on.repo, String(number));
-      await this.notePullRequest(threadId, after, asked);
-      return after;
-    } catch (error) {
-      this.activity.clearHint(threadId, "merge");
-      throw error;
-    }
+    return this.prService.mergePullRequest(threadId, number, head);
   }
 
   /** The pull request at this github.com address, for a link that shows its state. */
-  async pullRequestAt(url: string): Promise<PullRequestInfo | undefined> {
-    const at = parsePullRequestUrl(url);
-    if (!at) throw new Error("Ce n'est pas l'adresse d'une pull request GitHub.");
-    return (await this.pullRequests())?.find(at.repo, String(at.number));
+  pullRequestAt(url: string): Promise<PullRequestInfo | undefined> {
+    return this.prService.pullRequestAt(url);
   }
 
   /**
    * Puts the thread's files back as they were just before this message, and removes the
    * message and everything after it. The agent then starts over from what is left.
    */
-  async restore(threadId: string, itemId: string): Promise<void> {
-    const workspace = this.requireLiveThread(threadId).workspace;
-    const item = this.store.getItem(threadId, itemId);
-    const tree = item?.kind === "user" ? item.checkpoint : undefined;
-    if (!workspace || !tree) throw new Error("Ce message n'a pas de point de retour.");
-    await this.exclusive(threadId, "Attends la fin du retour en arrière.", async () => {
-      // The agent stops first, so nothing it started holds a file about to change (Windows).
-      await this.forgetSession(threadId);
-      // What the step back takes away is kept first: the last turn's files and those put
-      // there by hand since are in no message's checkpoint. Without it, no step back.
-      try {
-        await saveCheckpoint(workspace.path, undoneRef(threadId, Date.now()));
-      } catch (error) {
-        throw new Error(
-          `Retour en arrière annulé : les fichiers actuels n'ont pas pu être gardés d'abord (${describe(error)}).`,
-        );
-      }
-      // Files and messages go back together: written down first, a step back that a stop
-      // cuts in half is finished when the server starts again.
-      this.setPendingRestore(threadId, { itemId, tree });
-      try {
-        await this.finishRestore(threadId, workspace, { itemId, tree });
-      } catch (error) {
-        // A failure the user sees is theirs to retry: it is not replayed at the next start.
-        this.setPendingRestore(threadId, undefined);
-        throw error;
-      }
-    });
+  private restoreHost(): RestoreHost {
+    return {
+      store: this.store,
+      attachments: this.attachments,
+      requireLiveThread: (threadId) => this.requireLiveThread(threadId),
+      exclusive: (threadId, reason, work) => this.exclusive(threadId, reason, work),
+      forgetSession: (threadId) => this.forgetSession(threadId),
+      flushText: (threadId) => this.flushText(threadId),
+      dropHeld: (threadId) => this.dropHeld(threadId),
+      broadcast: (message) => this.broadcast(message),
+      timelineCut: (threadId) => this.timelineCut(threadId),
+    };
   }
 
-  private pendingRestores(): Record<string, PendingRestore> {
-    return this.store.recordSetting(
-      "pendingRestores",
-      (r): r is PendingRestore =>
-        isRecord(r) && typeof r.itemId === "string" && typeof r.tree === "string",
-    );
-  }
-
-  private setPendingRestore(threadId: string, restore: PendingRestore | undefined): void {
-    const { [threadId]: _done, ...others } = this.pendingRestores();
-    this.store.setSetting("pendingRestores", restore ? { ...others, [threadId]: restore } : others);
+  restore(threadId: string, itemId: string): Promise<void> {
+    return restoreThread(this.restoreHost(), threadId, itemId);
   }
 
   /** Finishes the steps back that were under way when the server stopped. */
-  private async finishRestores(): Promise<void> {
-    for (const [threadId, restore] of Object.entries(this.pendingRestores())) {
-      const workspace = this.store.getThread(threadId)?.workspace;
-      if (!workspace) {
-        this.setPendingRestore(threadId, undefined);
-        continue;
-      }
-      await this.exclusive(threadId, "Attends la fin du retour en arrière.", () =>
-        this.finishRestore(threadId, workspace, restore),
-      ).catch(() => undefined);
-    }
-  }
-
-  private async finishRestore(
-    threadId: string,
-    workspace: Workspace,
-    { itemId, tree }: PendingRestore,
-  ): Promise<void> {
-    this.flushText(threadId);
-    await restoreCheckpoint(workspace.path, tree);
-    // The messages, the thread and the note of the step back change together, or not at all.
-    const { removed, thread } = this.store.transaction(() => {
-      const removed = this.store.removeItemsFrom(threadId, itemId);
-      // Going back to before a move keeps the thread in its project: the move stays told.
-      const moved = removed.find((i) => i.kind === "moved");
-      if (moved) this.store.putItem(threadId, moved);
-      // Going back before a hand-off goes back to the agent of that time, on its defaults.
-      const handoff = removed.find((i) => i.kind === "handoff");
-      // The agent's plan shown atop the thread was one of the messages gone: the one still
-      // there before it takes its place, or none.
-      const kept = this.store.getThread(threadId)?.plan;
-      const planGone = !!kept?.item && removed.some((i) => i.id === kept.item);
-      const before = planGone
-        ? this.store.listItems(threadId).findLast((i) => i.kind === "plan")
-        : undefined;
-      const thread = this.store.updateThread(threadId, {
-        ...(planGone
-          ? {
-              plan:
-                before?.kind === "plan" && before.entries.length
-                  ? { entries: before.entries, from: "agent" as const, item: before.id }
-                  : undefined,
-            }
-          : {}),
-        status: "idle",
-        usage: undefined,
-        error: null,
-        ...(handoff
-          ? {
-              agentId: handoff.from,
-              model: undefined,
-              settings: undefined,
-              settingsApplied: undefined,
-              canCompact: undefined,
-              commands: undefined,
-            }
-          : {}),
-      });
-      this.setPendingRestore(threadId, undefined);
-      return { removed, thread };
-    });
-    // What waited to be written came after the message gone back to: it goes with the rest,
-    // and so does the end of a turn that waited, which would put the thread back as it was.
-    this.dropHeld(threadId);
-    // The images of the messages taken out go too: the composer got them back to send again.
-    this.attachments.remove(
-      threadId,
-      removed.flatMap((i) => (i.kind === "user" ? (i.images ?? []).map((image) => image.id) : [])),
-    );
-    this.broadcast({ type: "thread", thread });
-    this.timelineCut(threadId);
-    // A ref left behind only keeps an old tree alive, so failing here is harmless.
-    await dropCheckpoints(
-      workspace.path,
-      removed.flatMap((i) =>
-        // Those from before a move share the move's ref, which stays for the others.
-        i.kind === "user" && i.checkpoint && !i.beforeMove ? [checkpointRef(threadId, i.id)] : [],
-      ),
-    ).catch(() => undefined);
+  private finishRestores(): Promise<void> {
+    return finishPendingRestores(this.restoreHost());
   }
 
   /**
    * Puts a thread away: its agent stops and its worktree goes, after its files, uncommitted
    * ones included, are kept in git. Bringing it back puts the worktree and the files back.
    */
-  async setArchived(threadId: string, archived: boolean): Promise<void> {
-    if (archived && this.requireThread(threadId).kind === "coordinator")
-      throw new Error(
-        "Le coordinateur ne se résout pas : archive sa conversation dans Paramètres du projet › Avancée.",
-      );
-    if (archived) this.refuseGroupAtWork(threadId);
-    // A review goes to the archive whole, and comes back whole: never its thread alone.
-    const members = this.childThreads(threadId);
-    const order = archived ? [...members, threadId] : [threadId, ...members.reverse()];
-    await this.wholeGroup(
-      order,
-      archived ? "Attends que ces fils soient rangés." : "Attends que ces fils reviennent.",
-      (id) => this.setOneArchived(id, archived),
-    );
+  setArchived(threadId: string, archived: boolean): Promise<void> {
+    return this.lifecycle.setArchived(threadId, archived);
   }
 
   /** Whether the thread runs a review still at work, or is one of its threads. */
   private groupActive(threadId: string): boolean {
-    return this.reviews.isActive(threadId);
-  }
-
-  private refuseGroupAtWork(threadId: string): void {
-    if (this.reviews.isActive(threadId)) throw new Error(REVIEW_AT_WORK);
-  }
-
-  /**
-   * The threads listed behind this one, such as its review's reviewers, those working in
-   * another thread's folder first: they leave it before it goes.
-   */
-  private childThreads(parentId: string): string[] {
-    return this.store
-      .listThreads()
-      .filter((t) => t.parentId === parentId)
-      .sort((a, b) => Number(!a.worksIn) - Number(!b.worksIn))
-      .map((t) => t.id);
-  }
-
-  private async setOneArchived(threadId: string, archived: boolean): Promise<void> {
-    const thread = this.requireThread(threadId);
-    if (!!thread.archived === archived) return;
-    const project = this.store.getProject(thread.projectId);
-    await this.exclusive(threadId, "Attends que le fil soit rangé.", async () => {
-      if (!archived) {
-        const live = this.requireThread(threadId);
-        if (!live.archived) return;
-        // Another thread took the pull request over while this one was in the archive, or is
-        // concurrently unarchiving it right now (even if this thread originated the branch).
-        const branch = live.workspace?.branch;
-        if (branch) {
-          const on = this.threadOnPullRequest(live.projectId, branch, threadId);
-          const prNumber = live.workspace?.pullRequest ?? on?.workspace?.pullRequest;
-          if (prNumber) {
-            this.noThreadOn(live.projectId, { number: prNumber, branch }, threadId);
-          }
-        }
-        this.unarchiving.add(threadId);
-        try {
-          // Its folder comes back first: if that fails, the thread stays in the archive as it was.
-          if (live.workspace?.base && project) await this.prepareWorkspace(threadId, project);
-          this.updateThread(threadId, { archived: false });
-        } finally {
-          this.unarchiving.delete(threadId);
-        }
-        return;
-      }
-      const places = this.store.listThreadPlaces();
-      await this.releaseFolder(threadId, places);
-      await this.forgetSession(threadId);
-      const workspace = this.store.getThread(threadId)?.workspace;
-      if (
-        workspace?.base &&
-        project &&
-        this.ownFolder(threadId, workspace.path, places) &&
-        existsSync(workspace.path)
-      ) {
-        // Written down before the folder goes: a stop in between loses nothing. The files
-        // git ignores one by one go with it (`.env.local`), as the folder is all they had.
-        // Not saved again after a removal cut short: what it left is not all the thread had.
-        const kept =
-          workspace.archivedTree ??
-          (await saveCheckpoint(workspace.path, archiveRef(threadId), true));
-        this.updateThread(threadId, { workspace: { ...workspace, archivedTree: kept } });
-        try {
-          await removeWorktree(project.path, workspace.path, {
-            deferDelete: (trashName, done) => this.deferWorktreeDelete(trashName, done),
-          });
-        } catch (error) {
-          // The folder stays in use (Windows): the thread stays out of the archive, its files
-          // as they are if none went. Otherwise they are those of the checkpoint from now
-          // on, which stays written down and comes back with the thread's next step.
-          if (await matchesCheckpoint(workspace.path, kept, true).catch(() => false)) {
-            const { archivedTree: _whole, ...asItWas } = workspace;
-            this.updateThread(threadId, { workspace: asItWas });
-          }
-          throw error;
-        }
-      }
-      this.updateThread(threadId, { archived: true, status: "idle" });
-      this.dropLog(threadId);
-    });
+    return this.lifecycle.groupActive(threadId);
   }
 
   /**
    * Deletes the thread, its timeline and its worktree. Its branch stays in the repository,
    * with the commits on it, so no committed work is lost.
    */
-  async deleteThread(threadId: string): Promise<void> {
-    this.requireThread(threadId);
-    // A review is deleted whole: its reviewers' threads would be left without it.
-    const members = this.childThreads(threadId);
-    if ([threadId, ...members].some((id) => this.turns.has(id)))
-      throw new Error(
-        members.length
-          ? "Arrête d'abord les agents de ces fils."
-          : "Arrête d'abord l'agent de ce fil.",
-      );
-    this.refuseGroupAtWork(threadId);
-    await this.wholeGroup(
-      [...members, threadId],
-      "Attends la fin de la suppression de ces fils.",
-      (id) => this.deleteOneThread(id),
-    );
-  }
-
-  /**
-   * Does `each` to a group of threads one after the other, all of them held from the start:
-   * a message that reaches one meanwhile is refused, and starts no turn that would stop the
-   * others and leave the group half done. A thread alone is left to `each`.
-   */
-  private async wholeGroup(
-    ids: string[],
-    reason: string,
-    each: (id: string) => Promise<void>,
-  ): Promise<void> {
-    if (ids.length > 1) {
-      if (ids.some((id) => this.turns.has(id)))
-        throw new Error("Arrête d'abord les agents de ces fils.");
-      const held = ids.find((id) => this.busy.has(id));
-      if (held) throw new Error(this.busy.get(held));
-      for (const id of ids) this.busy.set(id, reason);
-    }
-    try {
-      for (const id of ids) {
-        // Its own step holds it from here.
-        if (this.busy.get(id) === reason) this.busy.delete(id);
-        await each(id);
-      }
-    } finally {
-      for (const id of ids) if (this.busy.get(id) === reason) this.busy.delete(id);
-    }
-  }
-
-  /**
-   * `threads`, when given, are all the threads there are: a project's removal reads them
-   * once for all of its own, instead of once for each.
-   */
-  private async deleteOneThread(threadId: string, threads?: ThreadPlace[]): Promise<void> {
-    const thread = this.requireThread(threadId);
-    await this.exclusive(threadId, "Attends la fin de la suppression.", async () => {
-      this.deletingThreads.add(threadId);
-      try {
-        await this.releaseFolder(threadId, threads);
-        await this.forgetSession(threadId);
-        this.settlePermissions(threadId);
-        const project = this.store.getProject(thread.projectId);
-        const workspace = thread.workspace;
-        if (workspace && project) {
-          if (this.ownFolder(threadId, workspace.path, threads)) {
-            await removeWorktree(project.path, workspace.path, {
-              deferDelete: (trashName, done) => this.deferWorktreeDelete(trashName, done),
-            });
-          }
-          await dropRefs(project.path, `refs/moonagentic/${threadId}/`).catch(() => undefined);
-        }
-        // Drop pending drafts and held writes before yielding across deletion batches so
-        // neither flushAll() nor storage recovery writes items back into a deleted thread.
-        clearTimeout(this.drafts.get(threadId)?.timer);
-        this.drafts.delete(threadId);
-        this.dropHeld(threadId);
-        this.prKept.delete(threadId);
-        this.takenPrHeads.delete(threadId);
-        // A long timeline goes a stretch at a time, the latest first, so screens are answered
-        // meanwhile: in one go, 20 000 messages held the server half a second.
-        // Their room goes back to the disk a stretch at a time too.
-        for (;;) {
-          const more = this.store.deleteSomeItems(threadId, DELETE_BATCH);
-          while (this.store.shrink(SHRINK_PAGES)) await nextTurn();
-          if (!more) break;
-          await nextTurn();
-        }
-        this.setPendingRestore(threadId, undefined);
-        this.dropLog(threadId);
-        this.threadGrants.delete(threadId);
-        this.lastTurnIds.delete(threadId);
-        this.greenTold.delete(threadId);
-        this.quotaThreads.delete(threadId);
-        this.quotaRetryAt.delete(threadId);
-        this.coordinators.forget(threadId);
-        this.forgetWait(threadId);
-        this.attachments.forget(threadId);
-        await this.published.forget(threadId);
-        const released = this.store.deleteThread(threadId);
-        this.broadcast({ type: "threadRemoved", threadId });
-        // A coordinator's threads go on, with no one to report to until the next one.
-        for (const thread of released) this.broadcast({ type: "thread", thread });
-      } finally {
-        this.deletingThreads.delete(threadId);
-      }
-    });
+  deleteThread(threadId: string): Promise<void> {
+    return this.lifecycle.deleteThread(threadId);
   }
 
   /** Removes the project and its threads from MoonAgentic; its folder is left as it is. */
-  async removeProject(projectId: string): Promise<void> {
-    if (!this.store.getProject(projectId)) throw new Error("Projet introuvable.");
-    if (this.removingProjects.has(projectId))
-      throw new Error("Ce projet est déjà en cours de retrait.");
-    const all = this.store.listThreadPlaces();
-    const threads = all.filter((t) => t.projectId === projectId);
-    if (
-      threads.some((t) => this.turns.has(t.id) || this.busy.has(t.id) || this.groupActive(t.id))
-    ) {
-      throw new Error("Un fil de ce projet travaille encore : arrête-le d'abord.");
-    }
-    // No new thread, message or step starts in the project while it goes, and closing waits.
-    const reason = "Attends la fin du retrait du projet.";
-    this.removingProjects.add(projectId);
-    for (const thread of threads) this.busy.set(thread.id, reason);
-    const step = (async () => {
-      // A review's reviewers go before the thread whose folder they work in.
-      const order = [...threads].sort((a, b) => Number(!a.worksIn) - Number(!b.worksIn));
-      // Read once: each thread's removal reading them all again held the server for
-      // seconds with a few thousand threads. A thread made meanwhile is in another project.
-      const left = new Map(all.map((t) => [t.id, t]));
-      for (const thread of order) {
-        this.busy.delete(thread.id);
-        await this.deleteOneThread(thread.id, [...left.values()]);
-        left.delete(thread.id);
-        // Screens are answered between two threads.
-        await nextTurn();
-      }
-      this.store.deleteProject(projectId);
-      this.catalog.projectRemoved(projectId);
-      this.gitProjects.delete(projectId);
-      this.githubRemotes.delete(projectId);
-      this.locks.forget(projectId);
-      this.broadcast({ type: "projectRemoved", projectId });
-    })();
-    this.steps.add(step);
-    try {
-      await step;
-    } finally {
-      this.steps.delete(step);
-      this.removingProjects.delete(projectId);
-      for (const thread of threads)
-        if (this.busy.get(thread.id) === reason) this.busy.delete(thread.id);
-    }
+  removeProject(projectId: string): Promise<void> {
+    return this.lifecycle.removeProject(projectId);
   }
 
   /** Only folders MoonAgentic made for a thread are ever removed. */
@@ -5749,42 +2913,8 @@ export class Hub {
   }
 
   /** Hands the thread to another agent between turns; it gets the conversation so far. */
-  async switchAgent(threadId: string, agentId: string): Promise<void> {
-    const thread = this.requireLiveThread(threadId);
-    if (thread.agentId === agentId) return;
-    this.agents.launch(agentId);
-    await this.exclusive(threadId, "Attends la fin du changement d'agent.", async () => {
-      await this.forgetSession(threadId);
-      // The new agent offers its own models and settings, so its defaults apply.
-      this.updateThread(threadId, {
-        agentId,
-        model: undefined,
-        settings: undefined,
-        settingsApplied: undefined,
-        usage: undefined,
-        canCompact: undefined,
-        commands: undefined,
-        status: "idle",
-        error: null,
-      });
-      // Switching again before any message only changes where the last hand-off leads.
-      this.flushText(threadId);
-      const last = this.store.lastItem(threadId);
-      if (last?.kind === "handoff" && last.from === agentId) {
-        this.store.removeItemsFrom(threadId, last.id);
-        this.timelineCut(threadId);
-      } else if (last?.kind === "handoff") {
-        this.putItem(threadId, { ...last, to: agentId });
-      } else {
-        this.putItem(threadId, {
-          id: `handoff:${randomUUID()}`,
-          kind: "handoff",
-          from: thread.agentId,
-          to: agentId,
-          at: Date.now(),
-        });
-      }
-    });
+  switchAgent(threadId: string, agentId: string): Promise<void> {
+    return this.lifecycle.switchAgent(threadId, agentId);
   }
 
   /** The project's rules for a quota that runs out, once set. */
@@ -5792,255 +2922,26 @@ export class Hub {
     return this.store.getSetting<Record<string, ProjectQuotaRules>>(PROJECT_QUOTA, {})[projectId];
   }
 
-  /** The words a model goes by, for the quota windows: its id and the name its agent gives. */
-  private modelNames(agentId: string, model: string): (string | undefined)[] {
-    const name = this.store.getAgentModels(agentId)?.models.find((c) => c.id === model)?.name;
-    return [model, name];
-  }
-
-  /** When the figures, or else the agent's own words, say this model's quota is back. */
-  private quotaBackAt(ref: FavoriteRef, said: string, now = Date.now()): number | undefined {
-    const left = spentUntil(
-      this.quotas.get(ref.agentId),
-      this.modelNames(ref.agentId, ref.model),
-      now,
-    );
-    return (left && left.until) || resetFromText(said, now);
-  }
-
   private setThreadQuota(threadId: string, quota: ThreadQuota | null): void {
-    if (!this.store.getThread(threadId)) return;
-    this.updateThread(threadId, { quota });
-    if (quota) this.quotaThreads.add(threadId);
-    else {
-      this.quotaThreads.delete(threadId);
-      this.quotaRetryAt.delete(threadId);
-    }
+    this.quotaRelief.setThreadQuota(threadId, quota);
   }
 
   /** The user picked a model or an agent themselves: the thread is no longer on a fallback. */
   private dropRelief(threadId: string): void {
-    if (this.store.getThread(threadId)?.quota?.state === "relief")
-      this.setThreadQuota(threadId, null);
+    this.quotaRelief.dropRelief(threadId);
   }
 
   /** After a turn that went through on a fallback that does not go back: just its model now. */
   private settleRelief(threadId: string): void {
-    const thread = this.store.getThread(threadId);
-    const relief = thread?.quota?.state === "relief" ? thread.quota : undefined;
-    if (!thread || !relief) return;
-    if (relief.byRole || this.quotaRules(thread.projectId)?.fallback?.back) {
-      // It went through: the fallbacks that ran out before may be tried again next time.
-      if (relief.tried) {
-        const { tried: _tried, ...kept } = relief;
-        this.wrote(() => this.setThreadQuota(threadId, kept));
-      }
-      return;
-    }
-    this.wrote(() => this.setThreadQuota(threadId, null));
+    this.quotaRelief.settleRelief(threadId);
   }
 
-  /**
-   * Called as a turn ends, before anything else goes on: when its quota stopped it, the
-   * project's rules say what follows. A fallback with quota left takes over at once and goes
-   * on; with none, the thread waits on its own model for the reset, when the project asks;
-   * the user's other messages wait meanwhile. True when it took the thread's next step.
-   * Reviews keep their own way of handling a failure.
-   */
   private onQuotaStop(threadId: string): boolean {
-    const thread = this.store.getThread(threadId);
-    if (!thread || thread.archived || thread.parentId || thread.role) return false;
-    if (thread.prReview) return false;
-    const ended = this.asEnded(thread);
-    const error = ended.status === "error" ? ended.error : undefined;
-    const turn = this.lastTurn(threadId);
-    const answer = turn.some((i) => i.kind === "tool")
-      ? undefined
-      : turn
-          .flatMap((i) => (i.kind === "agent" ? [i.text] : []))
-          .join("\n")
-          .trim();
-    if (!quotaStopped(error, answer)) return false;
-    const rules = this.quotaRules(thread.projectId);
-    const said = [error, answer].filter(Boolean).join("\n");
-    const now = Date.now();
-    const spent: FavoriteRef = { agentId: thread.agentId, model: thread.model ?? "" };
-    const relief = thread.quota?.state === "relief" ? thread.quota : undefined;
-    // On a fallback, its own model is the one to come back to.
-    const own = relief?.from ?? spent;
-    const ownBack = relief ? relief.back : this.quotaBackAt(spent, said, now);
-    // Every fallback that ran out since the thread left its own model: never one twice.
-    const tried = relief ? [...(relief.tried ?? []), relief.to] : [];
-    const options = {
-      tried: relief ? [relief.from, ...tried] : [],
-      installed: (agentId: string) =>
-        !!this.catalog.list().find((a) => a.id === agentId && a.available),
-      quota: (agentId: string) => this.quotas.get(agentId),
-      names: (agentId: string, model: string) => this.modelNames(agentId, model),
-      now,
-    };
-    // The project's own list first, then the backup of the role the thread works in.
-    const listed = nextFallback(rules, spent, options);
-    const backup = listed ? undefined : this.roleBackupOf(thread, own);
-    const next = listed ?? (backup && nextFallback(backup, spent, options));
-    if (next) {
-      const byRole = !listed;
-      const back = byRole || rules?.fallback?.back ? ownBack : undefined;
-      this.runQuotaStep(threadId, () => this.takeOver(threadId, own, next, back, tried, byRole));
-      return true;
-    }
-    if (rules?.resume) {
-      this.runQuotaStep(threadId, () => this.waitForQuota(threadId, own, ownBack));
-      return true;
-    }
-    // Nothing to do but say it: a thread left on a spent fallback goes back to its own model.
-    if (relief) this.runQuotaStep(threadId, () => this.putBack(threadId, own));
-    return false;
+    return this.quotaRelief.onQuotaStop(threadId);
   }
 
-  /**
-   * The backup of the role a thread works in (Réglages › Préférences), as a list of one
-   * fallback that goes back: undefined when its role has none, or it is the thread's own model.
-   */
-  private roleBackupOf(thread: Thread, own: FavoriteRef): ProjectQuotaRules | undefined {
-    const { model: _current, ...rest } = thread;
-    const backup = roleBackup(
-      this.coordinators.coordinatorSettings(),
-      { ...rest, agentId: own.agentId, ...(own.model ? { model: own.model } : {}) },
-      this.catalog.list(),
-    );
-    if (!backup) return undefined;
-    return {
-      fallback: {
-        on: true,
-        back: true,
-        models: [{ agentId: backup.agentId, model: backup.model ?? "" }],
-      },
-    };
-  }
-
-  /** Runs one step of a thread's quota handling, kept for `close` to wait on. */
-  private runQuotaStep(threadId: string, work: () => Promise<void>): void {
-    if (this.quotaActing.has(threadId)) return;
-    this.quotaActing.add(threadId);
-    const step = work()
-      .catch((error: unknown) => {
-        if (!this.closed && !this.storageFailed(error)) console.error("Quota :", error);
-      })
-      .finally(() => this.quotaActing.delete(threadId));
-    this.steps.add(step);
-    void step.finally(() => this.steps.delete(step));
-  }
-
-  /** Puts the thread on a model, changing agent when it is another one's. */
-  private async putOn(threadId: string, ref: FavoriteRef): Promise<void> {
-    const thread = this.requireLiveThread(threadId);
-    if (thread.agentId !== ref.agentId) {
-      await this.switchAgent(threadId, ref.agentId);
-      // The new agent starts on it: its models may not be known before its first start.
-      if (ref.model) this.updateThread(threadId, { model: ref.model });
-    } else if (ref.model && thread.model !== ref.model) {
-      await this.setModel(threadId, ref.model);
-    }
-  }
-
-  /** The fallback takes over, and the agent goes on where the quota stopped it. */
-  private async takeOver(
-    threadId: string,
-    own: FavoriteRef,
-    to: FavoriteRef,
-    back: number | undefined,
-    tried: FavoriteRef[],
-    byRole = false,
-  ): Promise<void> {
-    await this.putOn(threadId, to);
-    // Noted even when the server stops meanwhile (it waits for this step): the note is all
-    // that remembers the thread's own model, and the next start brings it back to it.
-    this.setThreadQuota(threadId, {
-      state: "relief",
-      from: own,
-      to,
-      since: Date.now(),
-      ...(back ? { back } : {}),
-      ...(tried.length ? { tried } : {}),
-      ...(byRole ? { byRole: true as const } : {}),
-    });
-    if (byRole && !back) this.quotaRetryAt.set(threadId, Date.now() + UNKNOWN_RESET_RETRY_MS);
-    if (this.closed) return;
-    this.send(threadId, RESUME_TEXT, undefined, undefined, undefined, true);
-  }
-
-  /** The thread waits on its own model for its quota, to start again by itself. */
-  private async waitForQuota(
-    threadId: string,
-    own: FavoriteRef,
-    until: number | undefined,
-  ): Promise<void> {
-    await this.putOn(threadId, own);
-    if (this.closed) return;
-    this.setThreadQuota(threadId, {
-      state: "wait",
-      agentId: own.agentId,
-      ...(own.model ? { model: own.model } : {}),
-      since: Date.now(),
-      ...(until ? { until } : {}),
-    });
-    if (!until) this.quotaRetryAt.set(threadId, Date.now() + UNKNOWN_RESET_RETRY_MS);
-  }
-
-  /** Back on its own model, with nothing more to do about the quota. */
-  private async putBack(threadId: string, own: FavoriteRef): Promise<void> {
-    await this.putOn(threadId, own);
-    this.setThreadQuota(threadId, null);
-  }
-
-  /**
-   * « Attendre »: the thread leaves its fallback, its turn there stopped, and waits on its own
-   * model for its quota, to start again by itself.
-   */
-  private async waitInsteadOfFallback(threadId: string): Promise<void> {
-    const thread = this.requireLiveThread(threadId);
-    const relief = thread.quota?.state === "relief" ? thread.quota : undefined;
-    if (!relief) throw new Error("Ce fil n'est pas sur un modèle de secours.");
-    if (this.quotaActing.has(threadId)) throw new Error("Attends la fin du changement de modèle.");
-    // Held while its turn stops: no tick puts it back meanwhile.
-    this.quotaActing.add(threadId);
-    try {
-      const turn = this.turns.get(threadId);
-      if (turn) {
-        await this.cancel(threadId);
-        await turn.catch(() => undefined);
-      }
-      // Something else may have moved it meanwhile: a message, a model picked, a removal.
-      const now = this.store.getThread(threadId);
-      if (
-        !now ||
-        now.archived ||
-        now.quota?.state !== "relief" ||
-        this.turns.has(threadId) ||
-        this.busy.has(threadId)
-      ) {
-        return;
-      }
-      await this.waitForQuota(threadId, relief.from, relief.back);
-    } finally {
-      this.quotaActing.delete(threadId);
-    }
-  }
-
-  private startQuotaTick(everyMs: number): void {
-    const later = Date.now() + UNKNOWN_RESET_RETRY_MS;
-    for (const thread of this.store.listThreads()) {
-      if (!thread.quota) continue;
-      this.quotaThreads.add(thread.id);
-      // With no time given, it is tried again later, not on each restart.
-      const at = thread.quota.state === "wait" ? thread.quota.until : thread.quota.back;
-      if (at === undefined) this.quotaRetryAt.set(thread.id, later);
-    }
-    if (everyMs <= 0) return;
-    this.quotaTimer = setInterval(() => void this.quotaTick(), everyMs);
-    this.quotaTimer.unref();
-    void this.quotaTick();
+  private waitInsteadOfFallback(threadId: string): Promise<void> {
+    return this.quotaRelief.waitInsteadOfFallback(threadId);
   }
 
   /**
@@ -6048,91 +2949,8 @@ export class Hub {
    * own model has quota again, the waiting one starts again and the other goes back to it.
    * The figures, when readable, have the last word on whether the quota is back.
    */
-  async quotaTick(now = Date.now()): Promise<void> {
-    for (const threadId of Array.from(this.quotaThreads)) {
-      if (this.closed) return;
-      const thread = this.store.getThread(threadId);
-      const quota = thread?.quota;
-      if (!thread || !quota || thread.archived) {
-        // Archived on its fallback, it keeps the note of its own model: taken out of the
-        // archive, it goes back to it as any other.
-        if (thread?.archived && quota?.state === "relief") continue;
-        if (thread?.quota) this.setThreadQuota(threadId, null);
-        else this.quotaThreads.delete(threadId);
-        continue;
-      }
-      if (this.quotaActing.has(threadId) || this.turns.has(threadId) || this.busy.has(threadId)) {
-        continue;
-      }
-      if (
-        quota.state === "relief" &&
-        !quota.byRole &&
-        !this.quotaRules(thread.projectId)?.fallback?.back
-      ) {
-        continue;
-      }
-      const own: FavoriteRef =
-        quota.state === "wait" ? { agentId: quota.agentId, model: quota.model ?? "" } : quota.from;
-      const at = quota.state === "wait" ? quota.until : quota.back;
-      const due = at !== undefined ? at + RESET_MARGIN_MS : this.quotaRetryAt.get(threadId);
-      if (due !== undefined && now < due) continue;
-      if (now - quota.since > GIVE_UP_AFTER_MS) {
-        // Waiting, it is on its own model already; on a fallback, it goes back to it, or
-        // nothing would remember that model any more.
-        if (quota.state === "wait") this.setThreadQuota(threadId, null);
-        else this.runQuotaStep(threadId, () => this.putBack(threadId, own));
-        continue;
-      }
-      // The figures may say it is not back yet, and when it will be. The thread is held
-      // meanwhile, and looked at again after: the user may have moved it in between.
-      this.quotaActing.add(threadId);
-      try {
-        await this.quotas.refresh(own.agentId, RESET_MARGIN_MS).catch(() => undefined);
-      } finally {
-        this.quotaActing.delete(threadId);
-      }
-      if (this.closed) return;
-      const after = this.store.getThread(threadId);
-      if (
-        !after ||
-        after.archived ||
-        JSON.stringify(after.quota) !== JSON.stringify(quota) ||
-        this.turns.has(threadId) ||
-        this.busy.has(threadId)
-      ) {
-        continue;
-      }
-      const left = spentUntil(
-        this.quotas.get(own.agentId),
-        this.modelNames(own.agentId, own.model),
-        now,
-      );
-      if (left) {
-        if (left.until && left.until !== at) {
-          this.setThreadQuota(
-            threadId,
-            quota.state === "wait"
-              ? { ...quota, until: left.until }
-              : { ...quota, back: left.until },
-          );
-        } else if (!left.until) {
-          this.quotaRetryAt.set(threadId, now + UNKNOWN_RESET_RETRY_MS);
-        }
-        continue;
-      }
-      // Unknown figures and no time given: tried now, and again later if it stops again.
-      if (at === undefined) this.quotaRetryAt.set(threadId, now + UNKNOWN_RESET_RETRY_MS);
-      if (quota.state === "wait") {
-        this.setThreadQuota(threadId, null);
-        try {
-          this.resume(threadId);
-        } catch (error) {
-          if (!this.storageFailed(error)) console.error("Reprise après le quota :", error);
-        }
-      } else {
-        this.runQuotaStep(threadId, () => this.putBack(threadId, own));
-      }
-    }
+  quotaTick(now = Date.now()): Promise<void> {
+    return this.quotaRelief.tick(now);
   }
 
   /**
@@ -6140,98 +2958,8 @@ export class Hub {
    * two turns. Its agent starts again there, in that project's folder, with the conversation so
    * far and the project's memory. A copy of work it had in « Discussions » is kept in git first.
    */
-  async moveThread(threadId: string, projectId: string): Promise<void> {
-    const thread = this.requireLiveThread(threadId);
-    if (thread.projectId === projectId) return;
-    if (!this.isDiscussions(thread.projectId)) {
-      throw new Error("Seule une discussion hors projet se déplace dans un projet.");
-    }
-    // A project has one coordinator, which leads its own threads only; a review goes whole.
-    if (thread.kind === "coordinator") throw new Error("Un coordinateur reste dans son projet.");
-    if (thread.parentId) throw new Error("Un relecteur reste dans le projet de sa revue.");
-    // Its coordinator gives it its brief when a place frees: it leaves that coordinator.
-    if (thread.held) throw new Error("Ce fil attend son tour : déplace-le une fois lancé.");
-    const from = this.store.getProject(thread.projectId);
-    // Asked again after each wait: the project can be removed or locked meanwhile.
-    const checkTarget = () => {
-      if (!this.store.getProject(projectId) || this.removingProjects.has(projectId)) {
-        throw new Error("Projet introuvable.");
-      }
-      if (this.isDiscussions(projectId)) throw new Error("Choisis un projet.");
-      if (this.locks.isLocked(projectId)) throw new Error("Ce projet est verrouillé.");
-    };
-    checkTarget();
-    await this.exclusive(threadId, "Attends la fin du déplacement.", async () => {
-      await this.releaseFolder(threadId);
-      await this.forgetSession(threadId);
-      checkTarget();
-      const workspace = this.store.getThread(threadId)?.workspace;
-      if (
-        workspace?.base &&
-        from &&
-        this.ownFolder(threadId, workspace.path) &&
-        existsSync(workspace.path)
-      ) {
-        // Written down before the folder goes, as for a resolved thread: should the project
-        // go away meanwhile, the conversation stays where it was and gets its files back.
-        const kept =
-          workspace.archivedTree ??
-          (await saveCheckpoint(workspace.path, archiveRef(threadId), true));
-        this.updateThread(threadId, { workspace: { ...workspace, archivedTree: kept } });
-        await removeWorktree(from.path, workspace.path);
-      }
-      // Nothing waits between this last look and the move itself.
-      checkTarget();
-      this.store.moveThread(threadId, projectId);
-      // What was allowed « pour ce fil » outside any project is asked again in the project.
-      this.threadGrants.delete(threadId);
-      // In a git project the thread gets a branch of its own, like a thread started there:
-      // its messages from before can then go back to the files as they were at the move.
-      // Elsewhere it works in the project's folder, with no step back, as threads there do.
-      const project = this.store.getProject(projectId)!;
-      const own = this.withGit(project).git
-        ? this.ownWorkspace(this.requireThread(threadId).title, threadId)
-        : undefined;
-      this.updateThread(threadId, {
-        workspace: own,
-        usage: undefined,
-        canCompact: undefined,
-        commands: undefined,
-        status: "idle",
-        error: null,
-      });
-      let tree: string | undefined;
-      if (own) {
-        try {
-          await this.prepareWorkspace(threadId, project);
-          const made = this.store.getThread(threadId)?.workspace;
-          if (made) tree = await saveCheckpoint(made.path, movedRef(threadId));
-        } catch {
-          // Its folder is made at its next message instead; what came before has no way back.
-        }
-      }
-      this.flushText(threadId);
-      this.store.transaction(() => {
-        for (const item of this.store.listItems(threadId)) {
-          if (item.kind !== "user") continue;
-          // The checkpoints of before were trees of the other folder's repository.
-          const { checkpoint: _other, beforeMove: _was, ...rest } = item;
-          this.store.putItem(
-            threadId,
-            tree ? { ...rest, checkpoint: tree, beforeMove: true } : rest,
-          );
-        }
-        // With the rest: a stop in between leaves both or neither, and screens get one timeline.
-        this.store.putItem(threadId, {
-          id: `moved:${randomUUID()}`,
-          kind: "moved",
-          projectId,
-          name: plainLabel(project.name),
-          at: Date.now(),
-        });
-      });
-      this.timelineCut(threadId);
-    });
+  moveThread(threadId: string, projectId: string): Promise<void> {
+    return this.lifecycle.moveThread(threadId, projectId);
   }
 
   /** How many agents run for threads right now, starting ones included. */
@@ -6290,56 +3018,16 @@ export class Hub {
 
   /** Every permission request still waiting for the user, oldest first. */
   private pendingRequests(): PendingRequest[] {
-    return [...this.pendingPermissions].flatMap(([itemId, pending]): PendingRequest[] => {
-      const item = this.itemOf(pending.threadId, itemId);
-      if (item?.kind !== "permission" || item.outcome !== null) return [];
-      return [
-        {
-          threadId: pending.threadId,
-          itemId,
-          title: item.title,
-          options: item.options,
-          at: item.at,
-        },
-      ];
-    });
+    return this.permissions.pendingRequests();
   }
 
   /** Every question an agent holds its turn on, oldest first. */
   private pendingQuestions(): PendingQuestion[] {
-    return [...this.pendingForms.keys()].flatMap((itemId): PendingQuestion[] => {
-      const threadId = this.pendingPermissions.get(itemId)?.threadId;
-      const item = threadId ? this.itemOf(threadId, itemId) : undefined;
-      if (!threadId || item?.kind !== "tool" || item.form !== "open" || !item.questions) return [];
-      return [{ threadId, itemId, questions: item.questions, at: item.at }];
-    });
-  }
-
-  private broadcastRequests(): void {
-    this.broadcast({ type: "requests", requests: this.pendingRequests() });
-    this.broadcast({ type: "questions", questions: this.pendingQuestions() });
+    return this.permissions.pendingQuestions();
   }
 
   setPermissionMode(threadId: string, permissionMode: PermissionMode): void {
-    this.requireThread(threadId);
-    this.updateThread(threadId, { permissionMode });
-    // What already waits is weighed again: a request the new access lets through is answered
-    // now, as it would have been had it been asked after the change, instead of being shown
-    // to the user again.
-    this.answerWhatNowPasses([threadId]);
-  }
-
-  /** Answers the open requests of these threads that their access now lets through. */
-  private answerWhatNowPasses(threadIds: string[]): void {
-    for (const [itemId, pending] of this.pendingPermissions) {
-      if (!pending.asked || !threadIds.includes(pending.threadId)) continue;
-      const thread = this.store.getThread(pending.threadId);
-      if (!thread) continue;
-      const optionId = this.passesOnItsOwn(thread, pending.asked.request, pending.asked.folder);
-      // An agent's option spelled like « Autoriser pour ce fil » must not grant anything.
-      if (optionId && optionId !== THREAD_GRANT_OPTION)
-        this.respondToPermission(pending.threadId, itemId, optionId, undefined, true);
-    }
+    this.permissions.setPermissionMode(threadId, permissionMode);
   }
 
   /**
@@ -6351,84 +3039,14 @@ export class Hub {
     itemId: string,
     optionId: string,
     followUp?: string,
-    /** Answered by MoonAgentic, the thread's new access letting it through: not by the user. */
     auto = false,
   ): void {
-    const pending = this.pendingPermissions.get(itemId);
-    const item = this.itemOf(threadId, itemId);
-    if (!pending || pending.threadId !== threadId || item?.kind !== "permission") {
-      throw new Error("Cette demande n'attend plus de réponse.");
-    }
-    if (!item.options.some((o) => o.optionId === optionId)) throw new Error("Choix inconnu.");
-    this.pendingPermissions.delete(itemId);
-    this.activity.permission(
-      this.store.getThread(threadId),
-      item,
-      item.options.find((o) => o.optionId === optionId),
-      auto,
-    );
-    if (optionId === THREAD_GRANT_OPTION && pending.grant) {
-      const grants = this.threadGrants.get(threadId) ?? new Set<string>();
-      grants.add(pending.grant.key);
-      this.threadGrants.set(threadId, grants);
-    }
-    if (followUp?.trim() && this.turns.has(threadId)) this.followUps.set(threadId, followUp.trim());
-    // The answer is given: the agent gets it even when the database refuses to write it,
-    // which is then kept to be written later. A turn never waits on a lost answer.
-    this.putItem(threadId, { ...item, outcome: optionId }, true);
-    this.broadcastRequests();
-    if (this.askedInTurn(threadId)) {
-      this.wrote(() => this.updateThread(threadId, { status: "running" }));
-    }
-    const answer =
-      optionId === THREAD_GRANT_OPTION && pending.grant ? pending.grant.optionId : optionId;
-    pending.resolve({ outcome: { outcome: "selected", optionId: answer } });
+    this.permissions.respondToPermission(threadId, itemId, optionId, followUp, auto);
   }
 
   /** Answers a question the agent holds its turn on; the turn goes on with it. */
   respondToQuestion(threadId: string, itemId: string, answers: QuestionAnswer[]): void {
-    const pending = this.pendingPermissions.get(itemId);
-    const asked = this.pendingForms.get(itemId);
-    const item = this.itemOf(threadId, itemId);
-    if (!pending || !asked || pending.threadId !== threadId || item?.kind !== "tool") {
-      throw new Error("Cette question n'attend plus de réponse.");
-    }
-    const content = formContent(asked.form, answers);
-    if (asked.form.fields.some((f) => !(f.key in content) && !(f.custom && f.custom in content))) {
-      throw new Error("Réponds à chaque question.");
-    }
-    this.pendingPermissions.delete(itemId);
-    this.pendingForms.delete(itemId);
-    // As for a permission: the answer goes to the agent whatever the database does with it.
-    this.putItem(
-      threadId,
-      {
-        ...item,
-        form: "answered",
-        status: "completed",
-        answers: asked.form.fields.map((f) =>
-          [content[f.key] ?? [], f.custom ? (content[f.custom] ?? []) : []].flat().join(", "),
-        ),
-      },
-      true,
-    );
-    this.broadcastRequests();
-    if (this.askedInTurn(threadId)) {
-      this.wrote(() => this.updateThread(threadId, { status: "running" }));
-    }
-    asked.answer({ action: "accept", content });
-  }
-
-  /**
-   * An answer given, the thread is at work again: only when a turn of it is in flight and
-   * nothing else waits on the user. A request an agent made between two turns (a task of its
-   * own) changes nothing of the thread's state: no turn would ever end the one it was given.
-   */
-  private askedInTurn(threadId: string): boolean {
-    return (
-      this.turns.has(threadId) &&
-      ![...this.pendingPermissions.values()].some((p) => p.threadId === threadId)
-    );
+    this.permissions.respondToQuestion(threadId, itemId, answers);
   }
 
   /** Lists the agent's models before its first thread, from the project's folder if given. */
@@ -6489,14 +3107,14 @@ export class Hub {
     const deadline = Date.now() + CLOSE_LIMIT_MS;
     const upTo = (work: Promise<unknown>) => within(work, deadline - Date.now());
     clearTimeout(this.indexTimer);
-    clearInterval(this.prTimer);
+    this.prService.stop();
     this.push.stop();
     const skillRunsGone = this.skillRuns.stopAll();
     this.skillRepos.clear();
     this.hermes.close();
     this.bots.close();
     clearInterval(this.sweepTimer);
-    clearInterval(this.quotaTimer);
+    this.quotaRelief.stop();
     clearInterval(this.storageTimer);
     this.app.close();
     this.quotas.close();
@@ -6520,9 +3138,7 @@ export class Hub {
     await upTo(this.pool.closeAll());
     // A command installing skills holds its folder until it is gone (Windows).
     await upTo(skillRunsGone);
-    for (const threadId of new Set([...this.pendingPermissions.values()].map((p) => p.threadId))) {
-      this.settlePermissions(threadId);
-    }
+    this.permissions.settleAll();
     // Hermes's setup half done would leave its gateway stopped: its end is waited for.
     await upTo(this.hermes.settled());
     await upTo(this.recovered);
@@ -6949,9 +3565,9 @@ export class Hub {
         branch: workspace.branch,
         base: workspace.baseBranch ?? "main",
         number: workspace.pullRequest,
-        head: this.takenPrHeads.get(threadId),
+        head: this.prService.getTakenHead(threadId),
       });
-      this.takenPrHeads.delete(threadId);
+      this.prService.deleteTakenHead(threadId);
       const { subdir } = await worktreeStart(project.path);
       workspace = { ...workspace, base, ...(subdir ? { subdir } : {}) };
       this.updateThread(threadId, { workspace });
@@ -7260,19 +3876,11 @@ export class Hub {
         };
         const changed = this.store.handOverCoordinator(old.id, next);
         this.unsettled.delete(old.id);
-        this.threadGrants.delete(old.id);
-        this.quotaThreads.delete(old.id);
-        const retryAt = this.quotaRetryAt.get(old.id);
-        this.quotaRetryAt.delete(old.id);
-        if (changed[0]!.quota) {
-          this.quotaThreads.add(next.id);
-          if (retryAt !== undefined) this.quotaRetryAt.set(next.id, retryAt);
-        }
+        this.permissions.clearGrants(old.id);
+        this.quotaRelief.move(old.id, next.id, !!changed[0]!.quota);
         this.dropLog(old.id);
         this.coordinators.forget(old.id);
-        const told = this.greenTold.get(old.id);
-        this.greenTold.delete(old.id);
-        if (told) this.greenTold.set(next.id, told);
+        this.prService.handOverGreenTold(old.id, next.id);
         return changed;
       },
       true,
@@ -7902,227 +4510,15 @@ export class Hub {
     signal: AbortSignal,
     folder?: string,
   ): Promise<acp.RequestPermissionResponse> {
-    const thread = this.requireThread(threadId);
-    // « Arrêter » already pressed: a request that crossed it gets the answer the ones open then
-    // got, as ACP asks, instead of waiting for the user until the agent is killed.
-    if (this.cancelled.has(threadId)) return Promise.resolve({ outcome: { outcome: "cancelled" } });
-    if (request.toolCall.title) this.upsertTool(threadId, request.toolCall);
-    this.noteToolName(threadId, request.toolCall);
-    const passes = this.passesOnItsOwn(thread, request, folder);
-    if (passes) return Promise.resolve({ outcome: { outcome: "selected", optionId: passes } });
-    const allow =
-      request.options.find((o) => o.kind === "allow_once") ??
-      request.options.find((o) => o.kind === "allow_always");
-    const readOnlyDenied = this.readOnlyDenied(thread, request);
-    const keys = grantKeys(
-      request.toolCall,
-      this.toolNames.get(threadId)?.get(request.toolCall.toolCallId),
-    );
-    // Only offer « Autoriser pour ce fil » for a single non-read-only action so a chained
-    // command (`npm test && rm -rf dist`) cannot silently grant multiple programs at once.
-    // Approving a plan is never granted once for the whole thread: each plan is read.
-    // An agent whose own option already carries the id of « Autoriser pour ce fil » does not
-    // get it: pressing that option of its (a refusal, maybe) must answer the agent, never grant.
-    const grant =
-      allow &&
-      keys?.length === 1 &&
-      !readOnlyDenied &&
-      request.toolCall.kind !== "switch_mode" &&
-      !request.options.some((o) => o.optionId === THREAD_GRANT_OPTION)
-        ? { key: keys[0]!, optionId: allow.optionId }
-        : undefined;
-    const id = `permission:${randomUUID()}`;
-    this.putItem(
-      threadId,
-      {
-        id,
-        kind: "permission",
-        // What the user decides by reads as it is written: no character in it reorders or hides.
-        title: plainLabel(request.toolCall.title ?? "") || "L'agent demande une autorisation",
-        options: [
-          ...(grant
-            ? [
-                {
-                  optionId: THREAD_GRANT_OPTION,
-                  name: "Autoriser pour ce fil",
-                  kind: "allow_always" as const,
-                },
-              ]
-            : []),
-          ...request.options.map((o) => ({
-            optionId: o.optionId,
-            name: plainLabel(o.name),
-            kind: o.kind,
-          })),
-        ],
-        outcome: null,
-        at: Date.now(),
-      },
-      true,
-    );
-    // Asked from the agent's connection, which keeps an error to itself: a refused write
-    // must not leave the question unasked. Between two turns, it is asked all the same, but
-    // the thread is not said to wait: no turn would end that.
-    if (this.turns.has(threadId)) {
-      this.wrote(() => this.updateThread(threadId, { status: "waiting" }));
-    }
-    // Waiting for the user takes no place: the next turn in line may start.
-    this.admit();
-    return new Promise((resolve) => {
-      this.pendingPermissions.set(id, {
-        threadId,
-        resolve,
-        ...(grant ? { grant } : {}),
-        asked: { request, ...(folder !== undefined ? { folder } : {}) },
-      });
-      this.broadcastRequests();
-      signal.addEventListener("abort", () => this.settlePermission(id), { once: true });
-    });
+    return this.permissions.requestPermission(threadId, request, signal, folder);
   }
 
-  /**
-   * A coordinator only reads and routes; a review's reviewer may also run read-only shell
-   * checks (Codex reads files via execute). For them, what is not in their list waits on the
-   * user, and so does a reviewer's command that does more than read, even in « Accès complet ».
-   */
-  private readOnlyDenied(thread: Thread, request: acp.RequestPermissionRequest): boolean {
-    const reviewer = thread.role === "reviewer";
-    const allowed =
-      thread.kind === "coordinator" ? COORDINATOR_ALLOWED : reviewer ? REVIEWER_ALLOWED : undefined;
-    if (!allowed) return false;
-    const kind = request.toolCall.kind ?? "";
-    if (!allowed.has(kind)) return true;
-    return reviewer && kind === "execute" && !readOnlyCall(request.toolCall);
-  }
-
-  /**
-   * The agent's own option that answers this request without asking the user, given the
-   * thread's access as it is now; `undefined` when the user decides.
-   */
-  private passesOnItsOwn(
-    thread: Thread,
-    request: acp.RequestPermissionRequest,
-    folder?: string,
-  ): string | undefined {
-    const threadId = thread.id;
-    const planning = inPlanMode(
-      this.catalog.settingsFor(thread.agentId, thread.model),
-      thread.settings,
-    );
-    // Leaving plan mode is approving its plan: the user put the agent there to read the plan
-    // first, so it waits for them even in « Accès complet ». Unless the user just said go to
-    // the plan their coordinator showed: asking them again would be asking twice.
-    if (planning && request.toolCall.kind === "switch_mode") {
-      if (thread.kind !== "coordinator" || !this.approvePlan(threadId)) return undefined;
-      return (
-        request.options.find((o) => o.kind === "allow_once") ??
-        request.options.find((o) => o.kind === "allow_always")
-      )?.optionId;
-    }
-    const readOnlyDenied = this.readOnlyDenied(thread, request);
-    // MoonAgentic's own tools are already limited by the server: asking the user before each
-    // one would make them useless. The server itself asks before a thread outside full access
-    // writes the shared memory (`confirmMemoryWrite`) or sends its branch to GitHub
-    // (`openPullRequestForAgent`), whether its agent asked first or not: the agent's own
-    // request for it is let through here, so the user is asked once.
-    // An agent that does not name the tool is taken at its title, for a call of no known kind:
-    // never a change of files nor a command.
-    const named = this.toolNames.get(threadId)?.get(request.toolCall.toolCallId);
-    const ownPattern = thread.kind === "coordinator" ? OWN_TOOL : OWN_THREAD_TOOL;
-    const own =
-      !!this.coordinatorUrl &&
-      (named !== undefined
-        ? ownPattern.test(named)
-        : ownPattern.test(request.toolCall.title ?? "") &&
-          (!request.toolCall.kind || request.toolCall.kind === "other"));
-    const allow =
-      request.options.find((o) => o.kind === "allow_once") ??
-      request.options.find((o) => o.kind === "allow_always");
-    // In « Demande d'abord », a call that only reads passes (a review reads thirty files),
-    // and so does one like a call the user allowed « pour ce fil ». In « Éditions auto »,
-    // edits whose every target stays inside the thread's folder pass too (never commands,
-    // never `.git`, never outside a project). A coordinator runs no command, even one that
-    // reads, unless the user gave it « Accès complet »: then a command that only reads
-    // (`git grep`, `git log`) passes, and every other one still waits.
-    const keys = grantKeys(request.toolCall, named);
-    const reads =
-      readOnlyCall(request.toolCall) &&
-      (!readOnlyDenied || (thread.kind === "coordinator" && thread.permissionMode === "full"));
-    const grants = this.threadGrants.get(threadId);
-    const granted = !readOnlyDenied && !!keys?.length && keys.every((k) => grants?.has(k));
-    const autoEdit =
-      thread.permissionMode === "edits" &&
-      !readOnlyDenied &&
-      !this.isDiscussions(thread.projectId) &&
-      editInsideFolder(
-        request.toolCall,
-        folder ?? thread.workspace?.path ?? this.store.getProject(thread.projectId)?.path,
-      );
-    // While in plan mode, only read-only calls and MoonAgentic's own server-guarded tools pass
-    // automatically: mutating edits, commands and prior thread grants wait for user approval
-    // even in « Accès complet » or « Éditions auto ».
-    const passes = planning
-      ? own || reads
-      : (thread.permissionMode === "full" && !readOnlyDenied) ||
-        autoEdit ||
-        own ||
-        reads ||
-        granted;
-    return passes ? allow?.optionId : undefined;
-  }
-
-  /**
-   * A question the agent asks with a form and holds its turn on (Claude Code's own questions).
-   * It waits above the composer like a permission request; a form that is not made of
-   * choices, or asked where nobody answers (a review's reviewer), is declined at once.
-   */
   private requestForm(
     threadId: string,
     request: acp.CreateElicitationRequest,
     signal: AbortSignal,
   ): Promise<acp.CreateElicitationResponse> {
-    const thread = this.requireThread(threadId);
-    const asked = request as { mode?: unknown; requestedSchema?: unknown; toolCallId?: unknown };
-    const form =
-      asked.mode === "form" ? formQuestions(request.message, asked.requestedSchema) : undefined;
-    if (!form || thread.parentId || signal.aborted) return Promise.resolve({ action: "decline" });
-    // « Arrêter » already pressed: a question that crossed it is cancelled, as a permission is.
-    if (this.cancelled.has(threadId)) return Promise.resolve({ action: "cancel" });
-    // The question is the tool call's own card when the agent names it, else a card of its own.
-    const call =
-      typeof asked.toolCallId === "string"
-        ? `tool:${this.cardTurn(threadId)}:${asked.toolCallId}`
-        : undefined;
-    const existing = call ? (this.itemOf(threadId, call) as ToolItem | undefined) : undefined;
-    const id = existing?.kind === "tool" && call ? call : `tool:ask:${randomUUID()}`;
-    this.putItem(
-      threadId,
-      {
-        id,
-        kind: "tool",
-        title: existing?.title ?? "Question",
-        toolKind: existing?.toolKind ?? "other",
-        status: "pending",
-        content: existing?.content ?? [],
-        questions: form.questions,
-        form: "open",
-        at: existing?.at ?? Date.now(),
-      },
-      true,
-    );
-    if (this.turns.has(threadId)) {
-      this.wrote(() => this.updateThread(threadId, { status: "waiting" }));
-    }
-    // Waiting for the user takes no place: the next turn in line may start.
-    this.admit();
-    this.noticeWaiting(threadId);
-    return new Promise((resolve) => {
-      this.pendingForms.set(id, { form, answer: resolve });
-      // Cancelled as a permission request is: by a stop, or by the agent ending.
-      this.pendingPermissions.set(id, { threadId, resolve: () => resolve({ action: "cancel" }) });
-      this.broadcastRequests();
-      signal.addEventListener("abort", () => this.settlePermission(id), { once: true });
-    });
+    return this.permissions.requestForm(threadId, request, signal);
   }
 
   /** Whether artifact pages may load the known libraries and fonts from the internet. */
@@ -8134,20 +4530,8 @@ export class Hub {
    * The artifacts published by these threads, as listed, and the real paths of the files
    * they were published from, which the threads' branches then do not list a second time.
    */
-  private async publishedOf(
-    threads: Thread[],
-  ): Promise<{ artifacts: Artifact[]; from: Set<string> }> {
-    const artifacts: Artifact[] = [];
-    const from = new Set<string>();
-    const published = await this.published.threads();
-    for (const thread of threads) {
-      if (!published.has(thread.id)) continue;
-      for (const artifact of await this.published.list(thread.id)) {
-        artifacts.push(listed(artifact, thread));
-        for (const v of artifact.versions) if (v.from) from.add(v.from);
-      }
-    }
-    return { artifacts, from };
+  private publishedOf(threads: Thread[]): Promise<{ artifacts: Artifact[]; from: Set<string> }> {
+    return publishedOfThreads(this.published, threads);
   }
 
   /**
@@ -8155,268 +4539,36 @@ export class Hub {
    * wrote in one of its thread's folders, and shows it as a card in the thread. Called again
    * with the id it gave, it keeps a new version.
    */
-  private async publishArtifact(
+  private publishArtifact(
     threadId: string,
     input: { title: string; content?: string; path?: string; artifactId?: string },
   ): Promise<unknown> {
-    const thread = this.requireThread(threadId);
-    const title = plainLabel(input.title).slice(0, 120) || "Artefact";
-    let kind: ArtifactKind;
-    let ext: string;
-    let name: string;
-    let bytes: Buffer;
-    let from: string | undefined;
-    let assets: PageAsset[] = [];
-    if (input.content !== undefined) {
-      const svg = /^\s*(?:<\?xml[^>]*>\s*)?(?:<!--[\s\S]*?-->\s*)*<svg[\s>]/i.test(input.content);
-      kind = svg ? "image" : "html";
-      ext = svg ? ".svg" : ".html";
-      name = `${fileSlug(title)}${ext}`;
-      bytes = Buffer.from(input.content, "utf8");
-    } else {
-      const folder = this.folderOf(thread.projectId, thread.id);
-      const project = this.store.getProject(thread.projectId);
-      const roots = [
-        folder,
-        ...(project ? [project.path] : []),
-        ...(thread.workspace?.path ? [thread.workspace.path] : []),
-      ];
-      const generated = generatedFolders(this.homeDir);
-      const found = await resolveThreadFile(input.path ?? "", folder, roots, generated);
-      const foundKind = found && artifactKind(found.file);
-      if (!found || !foundKind) {
-        throw new Error(
-          "Ce fichier ne peut pas être publié : il n'existe pas, n'est pas une page HTML, une image ou un PDF, ou n'est pas dans ton dossier de travail.",
-        );
-      }
-      kind = foundKind;
-      ext = path.extname(found.file).toLowerCase();
-      name = found.name;
-      bytes = await readFile(found.file);
-      from = found.file;
-      // What a page loads beside it, kept with it; an image or a PDF loads nothing. Not from
-      // a folder agents share between projects: what sits there may be another project's.
-      if (kind === "html" && !(await insideAny(found.file, generated))) {
-        assets = await pageAssets(found.file, path.dirname(found.file));
-      }
-    }
-    let published;
-    try {
-      published = await this.published.publish({
-        threadId: thread.id,
-        id: input.artifactId,
-        title,
-        kind,
-        ext,
-        name,
-        bytes,
-        from,
-        assets,
-      });
-    } catch (error) {
-      if (error instanceof ArtifactRefused) throw new Error(error.message);
-      throw error;
-    }
-    const { artifact, version } = published;
-    this.putItem(thread.id, {
-      id: `artifact:${randomUUID()}`,
-      kind: "artifact",
-      artifactId: artifact.id,
-      title,
-      artifactKind: kind,
-      version: version.n,
-      at: version.at,
-    });
-    return {
-      artifact_id: artifact.id,
-      version: version.n,
-      kind,
-      shown:
-        "Publié : l'utilisateur voit une carte dans le fil et l'artefact dans « Artefacts ». Inutile de recopier son contenu dans ta réponse.",
-    };
+    return publishArtifactForThread(this.memoryArtifactsHost(), threadId, input);
   }
 
   /** Whether the thread has a branch of its own that its agent may send to GitHub itself. */
   private sendsItsBranch(threadId: string): boolean {
-    const thread = this.store.getThread(threadId);
-    return (
-      !!thread?.workspace?.base &&
-      !thread.prReview &&
-      !thread.parentId &&
-      !this.isDiscussions(thread.projectId)
-    );
+    return this.prService.sendsItsBranch(threadId);
   }
 
-  /**
-   * `open_pull_request`: what « Envoyer » does in the Code panel, asked by the thread's own
-   * agent while it answers. Outside full access the user agrees first, as for a `git push`
-   * the agent would run itself. What comes back says what really happened, and what to tell
-   * the user when the pull request could not be opened here.
-   */
-  private async openPullRequestForAgent(
+  private openPullRequestForAgent(
     threadId: string,
     input: { title: string; body?: string; message?: string },
     signal?: AbortSignal,
   ): Promise<unknown> {
-    const thread = this.requireLiveThread(threadId);
-    // A review's reviewer reads a pull request: it has none of its own to open.
-    if (thread.parentId) {
-      throw new Error(
-        "Tu relis une pull request pour une revue : tu n'as pas de pull request à ouvrir.",
-      );
-    }
-    const workspace = thread.workspace;
-    if (!workspace?.base) {
-      throw new Error(
-        "Ce fil travaille directement dans le dossier du projet, sans branche à lui : MoonAgentic ne peut pas en ouvrir de pull request. Dis-le à l'utilisateur.",
-      );
-    }
-    if (thread.prReview)
-      throw new Error("Cette discussion relit une PR : elle n'a rien à pousser.");
-    const title = plainLabel(input.title);
-    if (!title) throw new Error("« title » est requis.");
-    if (thread.permissionMode !== "full") {
-      const agreed = await this.confirmWithUser(
-        threadId,
-        workspace.prOpened
-          ? `Pousser la branche ${workspace.branch} sur sa pull request`
-          : `Pousser la branche ${workspace.branch} et ouvrir la pull request « ${prTitle(title, 80)} »`,
-        signal,
-      );
-      if (!agreed) throw new Error("L'utilisateur a refusé d'envoyer la branche sur GitHub.");
-      if (!workspace.prOpened) this.activity.hint(threadId, "approuve", "open");
-    }
-    let result: Awaited<ReturnType<Hub["ship"]>>;
-    try {
-      result = await this.ship(
-        threadId,
-        input.message?.trim() || title,
-        true,
-        undefined,
-        title,
-        input.body,
-        true,
-      );
-    } catch (error) {
-      this.activity.clearHint(threadId, "open");
-      throw error;
-    }
-    const sent = {
-      branch: workspace.branch,
-      pushed: true,
-      ...(result.commit ? { commit: result.commit } : {}),
-    };
-    if (workspace.pullRequest) {
-      return {
-        ...sent,
-        ...(workspace.prUrl ? { pull_request: workspace.prUrl } : {}),
-        next: `Les commits sont poussés sur la branche de la PR #${workspace.pullRequest}, qui se met à jour : aucune autre pull request n'est ouverte. Écris son adresse complète dans ta réponse.`,
-      };
-    }
-    if (result.prOpened) {
-      return {
-        ...sent,
-        pull_request: result.url,
-        next: "La pull request est ouverte et l'utilisateur la voit dans le fil. Écris son adresse complète dans ta réponse.",
-      };
-    }
-    if (!result.url) {
-      return {
-        ...sent,
-        next: "La branche est poussée. Ce dépôt n'est pas sur GitHub : il n'y a pas de pull request à ouvrir.",
-      };
-    }
-    return {
-      ...sent,
-      open_here: result.url,
-      next: result.prError
-        ? `La branche est poussée, mais GitHub a refusé d'ouvrir la pull request : ${result.prError} Donne open_here à l'utilisateur pour qu'il l'ouvre lui-même.`
-        : "La branche est poussée, mais MoonAgentic n'est pas connecté à GitHub : la pull request n'est pas ouverte. Dis à l'utilisateur de se connecter dans Connexions › GitHub puis de te le redemander, ou donne-lui open_here pour qu'il l'ouvre lui-même.",
-    };
+    return this.prService.openPullRequestForAgent(threadId, input, signal);
   }
 
-  /**
-   * The GitHub repository of a thread's project and the sign-in that reaches it, for its
-   * agent's `list_issues` and `open_issue`; what to tell the user when there is none.
-   */
-  private async issuesRepoOf(
-    threadId: string,
-  ): Promise<{ account: GithubAccount; repo: string; thread: Thread }> {
-    const thread = this.requireLiveThread(threadId);
-    if (this.isDiscussions(thread.projectId))
-      throw new Error("Une discussion hors projet n'a pas de dépôt GitHub.");
-    const project = this.store.getProject(thread.projectId);
-    if (!project) throw new Error("Projet introuvable.");
-    const repo = await this.githubRemoteFor(
-      project.id,
-      thread.workspace && existsSync(thread.workspace.path) ? thread.workspace.path : project.path,
-    );
-    if (!repo) {
-      throw new Error(
-        "Ce projet n'est pas relié à un dépôt GitHub : il n'y a pas d'issues. Dis-le à l'utilisateur.",
-      );
-    }
-    const account = githubAccount();
-    if (!account || !(await account.currentToken())) {
-      throw new Error(
-        "MoonAgentic n'est pas connecté à GitHub. Dis à l'utilisateur de se connecter dans Connexions › GitHub puis de te le redemander.",
-      );
-    }
-    return { account, repo, thread };
+  private listIssuesForAgent(threadId: string, query?: string): Promise<unknown> {
+    return this.prService.listIssuesForAgent(threadId, query);
   }
 
-  /** `list_issues`: the open issues of the thread's project, read with the app's sign-in. */
-  private async listIssuesForAgent(threadId: string, query?: string): Promise<unknown> {
-    const { account, repo } = await this.issuesRepoOf(threadId);
-    const issues = await listOpenIssues(account, repo, query);
-    return {
-      repo,
-      ...(query ? { query } : {}),
-      open_issues: issues.map((i) => ({
-        number: i.number,
-        title: i.title,
-        ...(i.labels.length ? { labels: i.labels } : {}),
-        url: i.url,
-      })),
-      ...(issues.length === MAX_ISSUES ? { more: "Seules les 100 dernières sont lues." } : {}),
-    };
-  }
-
-  /**
-   * `open_issue`: an issue on the project's GitHub repository, opened with the app's own
-   * sign-in. Outside full access the user agrees first: the issue is public on a public
-   * repository, and a task that runs alone could otherwise fill the tracker.
-   */
-  private async openIssueForAgent(
+  private openIssueForAgent(
     threadId: string,
     input: { title: string; body?: string; labels?: string[] },
     signal?: AbortSignal,
   ): Promise<unknown> {
-    const { account, repo, thread } = await this.issuesRepoOf(threadId);
-    const title = plainLabel(input.title);
-    if (!title) throw new Error("« title » est requis.");
-    if (thread.permissionMode !== "full") {
-      const agreed = await this.confirmWithUser(
-        threadId,
-        `Ouvrir l'issue « ${prTitle(title, 80)} » sur ${repo}`,
-        signal,
-      );
-      if (!agreed) throw new Error("L'utilisateur a refusé d'ouvrir cette issue.");
-    }
-    const from = `_Ouverte par MoonAgentic depuis le fil « ${prTitle(plainLabel(thread.title) || "sans titre", 80)} »._`;
-    const { issue, opened } = await openIssueWith(account, repo, {
-      title,
-      body: input.body?.trim() ? `${input.body.trim()}\n\n---\n${from}` : from,
-      ...(input.labels?.length ? { labels: input.labels } : {}),
-    });
-    return {
-      number: issue.number,
-      issue: issue.url,
-      opened,
-      next: opened
-        ? "L'issue est ouverte. Écris son adresse complète dans ta réponse."
-        : `Une issue ouverte a déjà ce titre (#${issue.number}) : aucune autre n'est ouverte. Écris son adresse dans ta réponse, et ajoute-y ce qui est nouveau seulement si l'utilisateur le demande.`,
-    };
+    return this.prService.openIssueForAgent(threadId, input, signal);
   }
 
   /**
@@ -8424,86 +4576,36 @@ export class Hub {
    * being removed, and not Discussions), the memory writes waiting on them, Hermes and his
    * bots once Hermes is there, and Claude Code's folder.
    */
-  private memoryContext(): MemoryContext {
-    const archived = new Set(this.store.getSetting<string[]>(ARCHIVED_PROJECTS, []));
-    const projects = this.store
-      .listProjects()
-      .filter(
-        (p) =>
-          !archived.has(p.id) &&
-          !this.locks.isLocked(p.id) &&
-          !this.removingProjects.has(p.id) &&
-          !this.isDiscussions(p.id),
-      );
-    const review = [...this.memoryAsks].flatMap(([itemId, ask]) => {
-      const thread = this.store.getThread(ask.threadId);
-      const project = thread && projects.find((p) => p.id === thread.projectId);
-      if (!thread || !project || !this.pendingPermissions.has(itemId)) return [];
-      return [
-        {
-          threadId: thread.id,
-          itemId,
-          threadTitle: thread.title,
-          projectId: project.id,
-          projectName: project.name,
-          text: ask.text,
-          replace: ask.replace,
-          at: ask.at,
-        },
-      ];
-    });
-    const hermesThere = !!this.catalog.list().find((a) => a.id === "hermes")?.available;
-    const hermes = hermesThere
-      ? this.bots
-          .list()
-          .filter((b) => !b.setup)
-          .map((b) => ({
-            profile: b.profile,
-            name: b.name,
-            botId: b.id,
-            main: !!b.main,
-            home: () => this.bots.home(b.profile),
-          }))
-      : [];
-    // Include Hermes's default profile even before the user ever opens the Bots page.
-    if (hermesThere && !hermes.some((h) => h.main)) {
-      hermes.unshift({
-        profile: "default",
-        name: "Hermes",
-        botId: MAIN_BOT,
-        main: true,
-        home: () => this.bots.home("default"),
-      });
-    }
+  private memoryArtifactsHost(): MemoryArtifactsHost {
     return {
-      projects,
-      threadTitle: (id) => this.store.getThread(id)?.title,
-      threadHidden: (id) => this.lockedThread(id),
-      review,
-      hermes,
-      claudeHome: process.env.CLAUDE_CONFIG_DIR?.trim() || path.join(this.homeDir, ".claude"),
+      store: this.store,
+      catalog: this.catalog,
+      locks: this.locks,
+      bots: this.bots,
+      published: this.published,
+      homeDir: this.homeDir,
+      removingProjects: this.removingProjects,
+      memoryAsks: this.memoryAsks,
+      pendingPermissions: this.permissions.pendingPermissions,
+      isDiscussions: (projectId) => this.isDiscussions(projectId),
+      lockedThread: (threadId) => this.lockedThread(threadId),
+      requireThread: (threadId) => this.requireThread(threadId),
+      folderOf: (projectId, threadId) => this.folderOf(projectId, threadId),
+      items: (threadId) => this.items(threadId),
+      putItem: (threadId, item, hold) => this.putItem(threadId, item, hold),
+      broadcast: (message) => this.broadcast(message),
+      confirmWithUser: (threadId, title, signal, onAsk) =>
+        this.confirmWithUser(threadId, title, signal, onAsk),
     };
+  }
+
+  private memoryContext(): MemoryContext {
+    return buildMemoryContext(this.memoryArtifactsHost());
   }
 
   /** Who writes a shared memory from a thread: its agent, and the user's last words there. */
   private memoryAuthor(threadId: string) {
-    const thread = this.store.getThread(threadId);
-    const said = this.items(threadId)
-      .toReversed()
-      .find(
-        (i): i is Extract<Item, { kind: "user" }> =>
-          i.kind === "user" &&
-          !i.byTeam &&
-          (i.from === undefined || i.from === "hermes") &&
-          !!i.text.trim(),
-      );
-    const agent = thread && this.catalog.list().find((a) => a.id === thread.agentId)?.name;
-    return {
-      by: thread?.kind === "coordinator" ? ("coordinator" as const) : ("thread" as const),
-      threadId,
-      ...(agent ? { agent } : {}),
-      ...(said ? { words: { text: wordsOf(said.text), at: said.at } } : {}),
-    };
+    return buildMemoryAuthor(this.memoryArtifactsHost(), threadId);
   }
 
   /**
@@ -8517,109 +4619,30 @@ export class Hub {
     replace: boolean,
     signal?: AbortSignal,
   ): Promise<boolean> {
-    // The words to be written, on one line, with nothing in them that is not seen.
-    const flat = content
-      .replace(/[\p{Cc}\p{Cf}]/gu, " ")
-      .replace(/\s+/g, " ")
-      .trim();
-    const shown = [...flat];
-    const preview = shown.length > 80 ? `${shown.slice(0, 79).join("").trimEnd()}…` : flat;
-    let asked: string | undefined;
-    const answer = this.confirmWithUser(
+    return confirmMemoryWriteForThread(
+      this.memoryArtifactsHost(),
       threadId,
-      !preview
-        ? "Vider la mémoire du projet"
-        : replace
-          ? `Remplacer la mémoire du projet par : ${preview}`
-          : `Ajouter à la mémoire du projet : ${preview}`,
+      content,
+      replace,
       signal,
-      (itemId) => {
-        // Shown whole in Réglages › Mémoire, under « À revoir ».
-        asked = itemId;
-        this.memoryAsks.set(itemId, { threadId, text: flat, replace, at: Date.now() });
-        if (!this.lockedThread(threadId)) this.broadcast({ type: "memoryChanged" });
-      },
     );
-    return answer.finally(() => {
-      if (asked && this.memoryAsks.delete(asked) && !this.lockedThread(threadId)) {
-        this.broadcast({ type: "memoryChanged" });
-      }
-    });
   }
 
-  /**
-   * Asks the user to allow what one of MoonAgentic's own tools is about to do, with the same
-   * card and list of requests as an agent's own. False when refused or cancelled.
-   */
   private confirmWithUser(
     threadId: string,
     title: string,
     signal?: AbortSignal,
     onAsk?: (itemId: string) => void,
   ): Promise<boolean> {
-    if (signal?.aborted) return Promise.resolve(false);
-    const id = `permission:${randomUUID()}`;
-    this.putItem(threadId, {
-      id,
-      kind: "permission",
-      title,
-      options: [
-        { optionId: "allow", name: "Autoriser", kind: "allow_once" },
-        { optionId: "reject", name: "Refuser", kind: "reject_once" },
-      ],
-      outcome: null,
-      at: Date.now(),
-    });
-    this.updateThread(threadId, { status: "waiting" });
-    this.admit();
-    return new Promise<boolean>((resolve) => {
-      const onAbort = () => {
-        this.settlePermission(id);
-        this.leaveWaiting(threadId);
-      };
-      const done = (response: acp.RequestPermissionResponse) => {
-        signal?.removeEventListener("abort", onAbort);
-        resolve(response.outcome.outcome === "selected" && response.outcome.optionId === "allow");
-      };
-      this.pendingPermissions.set(id, { threadId, resolve: done });
-      onAsk?.(id);
-      this.broadcastRequests();
-      signal?.addEventListener("abort", onAbort, { once: true });
-    });
+    return this.permissions.confirmWithUser(threadId, title, signal, onAsk);
   }
 
-  /**
-   * A thread that says it waits on the user with nothing left to answer is back at work, or
-   * idle once no turn of it runs.
-   */
   private leaveWaiting(threadId: string): void {
-    if (this.store.getThread(threadId)?.status !== "waiting") return;
-    if ([...this.pendingPermissions.values()].some((p) => p.threadId === threadId)) return;
-    this.updateThread(threadId, { status: this.turns.has(threadId) ? "running" : "idle" });
+    this.permissions.leaveWaiting(threadId);
   }
 
-  /** Answers every open permission request of the thread with "cancelled", as ACP requires on cancel. */
   private settlePermissions(threadId: string): void {
-    for (const [id, pending] of this.pendingPermissions) {
-      if (pending.threadId === threadId) this.settlePermission(id);
-    }
-  }
-
-  private settlePermission(itemId: string): void {
-    const pending = this.pendingPermissions.get(itemId);
-    if (!pending) return;
-    this.pendingPermissions.delete(itemId);
-    const form = this.pendingForms.delete(itemId);
-    // The agent gets its answer even when the database refuses to write it down.
-    this.wrote(() => {
-      const item = this.itemOf(pending.threadId, itemId);
-      if (item?.kind === "permission")
-        this.putItem(pending.threadId, { ...item, outcome: "cancelled" }, true);
-      if (form && item?.kind === "tool")
-        this.putItem(pending.threadId, { ...item, form: "cancelled", status: "failed" }, true);
-    });
-    pending.resolve({ outcome: { outcome: "cancelled" } });
-    this.broadcastRequests();
+    this.permissions.settlePermissions(threadId);
   }
 
   /** A thread that can still change: not put away in the archive. */
