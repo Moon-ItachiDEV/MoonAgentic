@@ -3,6 +3,7 @@
 // coordinator opens the thread for the work, as it does for any message. From there the
 // task follows that thread: at work, waiting for the user, failed, done.
 import { randomUUID } from "node:crypto";
+import { summaryOf } from "./hub/helpers.ts";
 import {
   nextRepeat,
   PLANNER_KEEP_MS,
@@ -491,7 +492,9 @@ export class Planner {
       });
     }
     // It answered by itself, without a thread: its answer is the result.
-    this.end(task, "done", said.answer ? { result: clip(said.answer, RESULT_CLIP) } : {});
+    // Kept as one plain line: its Markdown marks and highlighted words read as text on a card.
+    const answer = said.answer ? summaryOf(said.answer, RESULT_CLIP) : "";
+    this.end(task, "done", answer ? { result: answer } : {});
   }
 
   private followThread(task: PlannerTask): void {
