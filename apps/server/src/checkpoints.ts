@@ -262,7 +262,7 @@ export class Checkpoints {
         void worker.terminate();
       }
     }
-    for (const entry of [...this.retiring]) {
+    for (const entry of this.retiring) {
       this.retiring.delete(entry);
       if (Atomics.wait(new Int32Array(entry.closed), 0, 0, CLOSE_WAIT_MS) === "timed-out") {
         void entry.worker.terminate();

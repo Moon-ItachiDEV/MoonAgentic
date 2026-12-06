@@ -12,8 +12,9 @@ import {
 } from "@moonagentic/protocol";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { artifactKey, artifactName } from "../artifacts.ts";
-import { ArtifactPreview } from "./ArtifactThumb.tsx";
 import { connection, newId } from "../connection.ts";
+import "../v2/artefacts.css";
+import { ArtifactPreview } from "./ArtifactThumb.tsx";
 import { autoCoordinator, coordinatorDefault } from "../default-models.ts";
 import { baseName, type FileDir, fileTree } from "../file-tree.ts";
 import { modelNameOf } from "../model-label.ts";

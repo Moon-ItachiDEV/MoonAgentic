@@ -206,8 +206,11 @@ describe("thread flows", () => {
     it(
       "deletes one from the phone with a long press",
       () =>
-        withPage(env, { ...ui.PHONE, path: "/artefacts" }, async (page) => {
+        withPage(env, { ...ui.PHONE, path: "/p/projet-inconnu/artefacts" }, async (page) => {
           const list = byRegion(page, "Artefacts");
+          // An unknown project URL never falls back to listing other projects' artifacts.
+          await page.getByText("Aucun artefact").waitFor({ timeout: 15_000 });
+          await byBtn(page, "Retour", true).click();
           const card = byBtn(list, new RegExp(`^${TITLE}`));
           await card.waitFor({ timeout: 15_000 });
           expect(await ui.scrollWidth(page)).toBeLessThanOrEqual(390);

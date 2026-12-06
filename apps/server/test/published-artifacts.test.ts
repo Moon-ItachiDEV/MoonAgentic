@@ -330,6 +330,28 @@ describe("publish_artifact via Hub and HTTP", () => {
     utimesSync(path.join(dir, "page.html"), later, later);
     expect((await list()).sort()).toEqual(["autre.html", "page.html"]);
 
+    // Concurrent deletions of distinct branch files keep both hidden (no lost update).
+    writeFiles(dir, { "concurrent-a.html": "<p>a</p>", "concurrent-b.html": "<p>b</p>" });
+    expect((await list()).sort()).toEqual([
+      "autre.html",
+      "concurrent-a.html",
+      "concurrent-b.html",
+      "page.html",
+    ]);
+    await Promise.all([
+      hub.handle(silent, {
+        type: "artifacts.delete",
+        requestId: "dc1",
+        items: [{ threadId: tid, path: "concurrent-a.html" }],
+      }),
+      hub.handle(silent, {
+        type: "artifacts.delete",
+        requestId: "dc2",
+        items: [{ threadId: tid, path: "concurrent-b.html" }],
+      }),
+    ]);
+    expect((await list()).sort()).toEqual(["autre.html", "page.html"]);
+
     // One alone, then none left.
     await reply(
       { type: "artifacts.delete", requestId: "d2", items: [{ threadId: tid, path: "page.html" }] },

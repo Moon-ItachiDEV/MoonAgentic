@@ -41,7 +41,7 @@ export type Route =
   | { name: "projects" }
   /**
    * The pages, images and PDFs the agents made: one project's alone, or, with none given,
-   * those of the conversations outside any project.
+   * every project's, grouped by section.
    */
   | { name: "artifacts"; projectId?: string }
   /** The pull requests of the threads, open and merged. */

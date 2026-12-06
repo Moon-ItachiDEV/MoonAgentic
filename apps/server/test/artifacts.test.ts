@@ -214,6 +214,25 @@ describe("artifacts", { timeout: 40_000 }, () => {
     expect(await real.resolve(computer.ticket, "docs/maquette.html")).toBeDefined();
 
     const issued = real.issue(threadId);
+    // Same thread and device with more than half TTL left reuses the same ticket.
+    expect(real.issue(threadId)).toEqual(issued);
+    expect(real.issue(threadId, "autre-appareil").ticket).not.toBe(issued.ticket);
+    const pub = real.issuePublished(threadId, {
+      entry: path.join(dir, "docs/maquette.html"),
+      name: "maquette.html",
+    });
+    expect(
+      real.issuePublished(threadId, {
+        entry: path.join(dir, "docs/maquette.html"),
+        name: "maquette.html",
+      }),
+    ).toEqual(pub);
+    expect(
+      real.issuePublished(threadId, {
+        entry: path.join(dir, "docs/ancien.html"),
+        name: "ancien.html",
+      }).ticket,
+    ).not.toBe(pub.ticket);
     expect(await real.resolve(issued.ticket, "docs/maquette.html")).toMatchObject({
       type: "text/html; charset=utf-8",
     });
@@ -223,7 +242,16 @@ describe("artifacts", { timeout: 40_000 }, () => {
     expect(await real.resolve(issued.ticket, "notes.md")).toBeUndefined();
     expect(await real.resolve(issued.ticket, ".env")).toBeUndefined();
     expect(await real.resolve("autre", "docs/maquette.html")).toBeUndefined();
-    now += ARTIFACT_LINK_TTL_MS;
+    // Past half TTL, a fresh ticket is issued.
+    now += ARTIFACT_LINK_TTL_MS / 2;
+    expect(real.issue(threadId).ticket).not.toBe(issued.ticket);
+    expect(
+      real.issuePublished(threadId, {
+        entry: path.join(dir, "docs/maquette.html"),
+        name: "maquette.html",
+      }).ticket,
+    ).not.toBe(pub.ticket);
+    now += ARTIFACT_LINK_TTL_MS / 2;
     expect(await real.resolve(issued.ticket, "docs/maquette.html")).toBeUndefined();
   });
 

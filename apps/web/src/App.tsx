@@ -1088,19 +1088,25 @@ export function App() {
           onLock={() => lockApp(state.lockPin)}
         />
       </>
-    ) : route.name === "artifacts" && artifactsProject ? (
+    ) : route.name === "artifacts" && route.projectId ? (
       <>
         <button
           className="gb glass press"
           aria-label="Retour"
-          onClick={() => navigateBack({ name: "project", projectId: artifactsProject.id })}
+          onClick={() =>
+            navigateBack(
+              artifactsProject
+                ? { name: "project", projectId: artifactsProject.id }
+                : { name: "artifacts" },
+            )
+          }
         >
           <I n="back" />
         </button>
         <div className="ctr">
           <div className="ttl glass">
             <b>Artefacts</b>
-            <span>{artifactsProject.name}</span>
+            {artifactsProject && <span>{artifactsProject.name}</span>}
           </div>
         </div>
         <TopRight />
@@ -1560,7 +1566,7 @@ export function App() {
           <ErrorBoundary key={`artifacts:${route.projectId ?? ""}`}>
             <Suspense fallback={<div className="view" />}>
               <Artifacts
-                projectId={artifactsProject?.id}
+                projectId={route.projectId}
                 threads={state.threads}
                 projects={state.projects}
                 online={state.status === "open"}

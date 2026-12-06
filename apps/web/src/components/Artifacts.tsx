@@ -30,6 +30,7 @@ import { seenAgo } from "../remote.ts";
 import { Dropdown } from "../v2/Dropdown.tsx";
 import { I } from "../v2/I.tsx";
 import { Sheet } from "../v2/Sheet.tsx";
+import "../v2/artefacts.css";
 import { scrRoot } from "../v2/scr.ts";
 import { useExit } from "../v2/use-exit.ts";
 import { ArtifactPreview, useArtifactUrl, useSeen } from "./ArtifactThumb.tsx";
@@ -210,6 +211,7 @@ const HOLD_MS = 480;
 function useCardMenu(actions: {
   /** In selection already, a long press picks the card instead. */
   selecting: boolean;
+  online: boolean;
   onPick: (artifact: Artifact) => void;
   onSelect: (artifact: Artifact) => void;
   onDelete: (artifact: Artifact) => void;
@@ -220,6 +222,13 @@ function useCardMenu(actions: {
   /** A long press did its part: the click that ends it must not open the card. */
   const held = useRef(false);
   const open = !!at;
+
+  const drop = useCallback(() => {
+    if (hold.current) clearTimeout(hold.current.timer);
+    hold.current = null;
+  }, []);
+
+  useEffect(() => drop, [drop]);
 
   useEffect(() => {
     if (!open) return;
@@ -236,18 +245,16 @@ function useCardMenu(actions: {
     const timer = setTimeout(() => document.addEventListener("pointerdown", away));
     document.addEventListener("keydown", escape);
     window.addEventListener("resize", moved);
+    window.addEventListener("scroll", moved, true);
     return () => {
       clearTimeout(timer);
       document.removeEventListener("pointerdown", away);
       document.removeEventListener("keydown", escape);
       window.removeEventListener("resize", moved);
+      window.removeEventListener("scroll", moved, true);
     };
   }, [open]);
 
-  const drop = () => {
-    if (hold.current) clearTimeout(hold.current.timer);
-    hold.current = null;
-  };
   const show = (artifact: Artifact, x: number, y: number) =>
     actions.selecting ? actions.onPick(artifact) : setAt({ artifact, x, y });
   const bind = (artifact: Artifact) => ({
@@ -289,7 +296,7 @@ function useCardMenu(actions: {
     setAt({ artifact, x: box.right - 236, y: box.bottom + 6 });
   };
   const act = (run: (artifact: Artifact) => void) => () => {
-    if (!at) return;
+    if (!at || !actions.online) return;
     setAt(null);
     run(at.artifact);
   };
@@ -304,12 +311,22 @@ function useCardMenu(actions: {
         aria-label={`Actions de ${artifactName(at.artifact)}`}
         style={{ "--x": `${at.x}px`, "--y": `${at.y}px` } as CSSProperties}
       >
-        <button className="pi2" role="menuitem" onClick={act(actions.onSelect)}>
+        <button
+          className="pi2"
+          role="menuitem"
+          disabled={!actions.online}
+          onClick={act(actions.onSelect)}
+        >
           <I n="okc" s={20} />
           <span className="nm">Sélectionner</span>
         </button>
         <div className="psep" />
-        <button className="pi2 dng" role="menuitem" onClick={act(actions.onDelete)}>
+        <button
+          className="pi2 dng"
+          role="menuitem"
+          disabled={!actions.online}
+          onClick={act(actions.onDelete)}
+        >
           <I n="trash" s={20} />
           <span className="nm">Supprimer…</span>
         </button>
@@ -394,6 +411,10 @@ export function Artifacts({
   const chosen = shown.filter((a) => picked?.has(artifactKey(a)));
   const everything = selecting && shown.length > 0 && chosen.length === shown.length;
 
+  useEffect(() => {
+    if (all.length === 0) setPicked(null);
+  }, [all.length]);
+
   const pick = (a: Artifact) =>
     setPicked((p) => {
       const next = new Set(p);
@@ -426,6 +447,7 @@ export function Artifacts({
   };
   const cards = useCardMenu({
     selecting,
+    online,
     onPick: pick,
     onSelect: (a) => setPicked(new Set([artifactKey(a)])),
     onDelete: (a) => askDelete([a]),

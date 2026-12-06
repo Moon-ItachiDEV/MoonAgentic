@@ -20,11 +20,17 @@ export const ARTIFACTS_PATH = "/api/artifacts";
  * system's own answer gives both the same spelling.
  */
 export function listedPath(file: string): string {
+  let real = file;
   try {
-    return realpathSync.native(file);
+    real = realpathSync.native(file);
   } catch {
-    return file;
+    try {
+      real = realpathSync(file);
+    } catch {
+      real = path.resolve(file);
+    }
   }
+  return process.platform === "win32" ? real.toLowerCase() : real;
 }
 
 /** How long an address given to show an artifact works. */
@@ -118,12 +124,14 @@ export async function findArtifacts(
       const kind = artifactKind(file);
       // A link leading out of the folder is not an artifact of this thread.
       const real = kind && resolveInside(ws.path, file);
-      if (!kind || !real || publishedFrom.has(listedPath(real))) continue;
+      if (!kind || !real) continue;
+      const key = listedPath(real);
+      if (publishedFrom.has(key)) continue;
       try {
         const found = await stat(real);
         if (!found.isFile()) continue;
         const { size, mtimeMs } = found;
-        const gone = hidden[listedPath(real)];
+        const gone = hidden[key];
         if (gone !== undefined && mtimeMs <= gone) continue;
         shown.push({
           threadId: thread.id,
@@ -196,8 +204,23 @@ export class ArtifactLinks {
     this.shown = shown;
   }
 
-  /** A new address for the files of this thread's folder, given to that device. */
+  /**
+   * An address for the files of this thread's folder, given to that device. One given before
+   * with more than half its time left is given again: thumbnails ask anew when scrolling back.
+   */
   issue(threadId: string, deviceId?: string): { ticket: string; expiresAt: number } {
+    const now = this.now();
+    for (const [ticket, link] of this.links) {
+      if (
+        !link.file &&
+        !link.published &&
+        link.threadId === threadId &&
+        link.deviceId === deviceId &&
+        link.expiresAt - now > ARTIFACT_LINK_TTL_MS / 2
+      ) {
+        return { ticket, expiresAt: link.expiresAt };
+      }
+    }
     return this.add({ threadId, ...(deviceId ? { deviceId } : {}) });
   }
 
@@ -225,12 +248,29 @@ export class ArtifactLinks {
     return this.add({ threadId, file, ...(deviceId ? { deviceId } : {}) });
   }
 
-  /** An address for one version of an artifact this thread published, given to that device. */
+  /**
+   * An address for one version of an artifact this thread published, given to that device.
+   * One given before for the same version, with more than half its time left, is given again.
+   */
   issuePublished(
     threadId: string,
     published: PublishedEntry,
     deviceId?: string,
   ): { ticket: string; expiresAt: number } {
+    const now = this.now();
+    for (const [ticket, link] of this.links) {
+      if (
+        link.published &&
+        link.threadId === threadId &&
+        link.deviceId === deviceId &&
+        link.published.entry === published.entry &&
+        link.published.name === published.name &&
+        link.published.assets === published.assets &&
+        link.expiresAt - now > ARTIFACT_LINK_TTL_MS / 2
+      ) {
+        return { ticket, expiresAt: link.expiresAt };
+      }
+    }
     return this.add({ threadId, published, ...(deviceId ? { deviceId } : {}) });
   }
 

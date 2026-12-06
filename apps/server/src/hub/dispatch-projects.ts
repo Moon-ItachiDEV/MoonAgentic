@@ -643,28 +643,37 @@ async function deleteArtifacts(
   if (picked.some(({ thread }) => host.locks.isLocked(thread.projectId))) {
     throw new Error("Ce projet est verrouillé.");
   }
-  const hidden = hiddenArtifacts(host);
+  const newlyHidden = new Map<string, number>();
   const now = Date.now();
-  const hide = async (real: string) => {
-    const mtime = await stat(real).then(
+  const hide = async (file: string) => {
+    const mtime = await stat(file).then(
       (s) => s.mtimeMs,
       () => 0,
     );
-    hidden[real] = Math.max(now, Math.ceil(mtime));
+    const key = listedPath(file);
+    const until = Math.max(now, Math.ceil(mtime));
+    newlyHidden.set(key, Math.max(newlyHidden.get(key) ?? 0, until));
   };
   for (const { item, thread } of picked) {
     if (item.artifactId) {
       const gone = await host.published.remove(thread.id, item.artifactId);
-      for (const v of gone?.versions ?? []) if (v.from) await hide(listedPath(v.from));
+      for (const v of gone?.versions ?? []) if (v.from) await hide(v.from);
       continue;
     }
     const folder = thread.workspace?.path;
     const real = folder && resolveInside(folder, item.path);
-    if (real) await hide(listedPath(real));
+    if (real) await hide(real);
   }
-  // The newest kept: one deleted long ago and never written again is not missed.
-  const kept = Object.entries(hidden)
-    .sort((a, b) => b[1] - a[1])
-    .slice(0, MAX_HIDDEN_ARTIFACTS);
-  host.store.setSetting(HIDDEN_ARTIFACTS, Object.fromEntries(kept));
+  if (newlyHidden.size > 0) {
+    // Re-read after the awaits so concurrent deletions do not overwrite each other's hidden files.
+    const hidden = hiddenArtifacts(host);
+    for (const [key, until] of newlyHidden) {
+      hidden[key] = Math.max(hidden[key] ?? 0, until);
+    }
+    // The newest kept: one deleted long ago and never written again is not missed.
+    const kept = Object.entries(hidden)
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, MAX_HIDDEN_ARTIFACTS);
+    host.store.setSetting(HIDDEN_ARTIFACTS, Object.fromEntries(kept));
+  }
 }
