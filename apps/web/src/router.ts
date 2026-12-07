@@ -46,6 +46,8 @@ export type Route =
   | { name: "artifacts"; projectId?: string }
   /** The pull requests of the threads, open and merged. */
   | { name: "prs" }
+  /** The Planner: its home page, or the agenda of a day. */
+  | { name: "planner"; view?: "agenda" }
   /** The bots: their list, or the page of the hidden ones. */
   | { name: "bots"; hidden?: boolean }
   /**
@@ -129,6 +131,8 @@ const parse = (pathname: string, from: unknown = kept().from): Route => {
   if (pathname === "/projets") return { name: "projects" };
   if (pathname === "/artefacts") return { name: "artifacts" };
   if (pathname === "/pull-requests") return { name: "prs" };
+  if (pathname === "/planner") return { name: "planner" };
+  if (pathname === "/planner/agenda") return { name: "planner", view: "agenda" };
   return { name: "home" };
 };
 
@@ -177,7 +181,11 @@ export const pathOf = (route: Route): string =>
                   : "/artefacts"
                 : route.name === "prs"
                   ? "/pull-requests"
-                  : "/";
+                  : route.name === "planner"
+                    ? route.view === "agenda"
+                      ? "/planner/agenda"
+                      : "/planner"
+                    : "/";
 
 export function navigate(route: Route, options: { replace?: boolean } = {}): void {
   const path = pathOf(route);

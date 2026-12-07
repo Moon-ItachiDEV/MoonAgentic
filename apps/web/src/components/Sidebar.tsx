@@ -12,6 +12,8 @@ import { usePullToSearch } from "../v2/pull-search.ts";
 import { useThreadRowMenu } from "../v2/ThreadRowMenu.tsx";
 import { BotsNavIcon } from "../bots/icons.tsx";
 import { unreadBotsLabel } from "../bots/model.ts";
+import { PlannerNavIcon } from "../planner/icons.tsx";
+import { plannerWaitsLabel } from "../planner/model.ts";
 import { Wordmark } from "./MoonMark.tsx";
 import { ProjectIcon } from "./ProjectIcon.tsx";
 import { fuzzyMatch, type QuickAction } from "../quick-actions.ts";
@@ -26,11 +28,13 @@ export function Sidebar(props: {
   archiving?: Readonly<Record<string, boolean>>;
   /** Visible bots with unread messages. */
   unreadBots: number;
+  /** The Planner's tasks that wait for the user. */
+  plannerWaits: number;
   activeThreadId: string | undefined;
   /** The project whose page is shown. */
   activeProjectId: string | undefined;
   /** The page of the menu that is shown. */
-  page: "projects" | "bots" | "artifacts" | "prs" | undefined;
+  page: "projects" | "bots" | "planner" | "artifacts" | "prs" | undefined;
   /** The search replaces the menu while it is open (Ctrl K opens it too). */
   searching: boolean;
   onSearching: (on: boolean) => void;
@@ -38,6 +42,7 @@ export function Sidebar(props: {
   onListActions: () => QuickAction[];
   onOpenProjects: () => void;
   onOpenBots: () => void;
+  onOpenPlanner: () => void;
   onOpenArtifacts: () => void;
   onOpenPrs: () => void;
   onNewThread: () => void;
@@ -222,6 +227,21 @@ export function Sidebar(props: {
             {props.unreadBots > 0 && (
               <span className="cnt w" role="img" aria-label={unreadBotsLabel(props.unreadBots)}>
                 {props.unreadBots}
+              </span>
+            )}
+          </button>
+          {/* The Planner: counted, what of today waits for him. */}
+          <button
+            className={`ni press${props.page === "planner" ? " on" : ""}`}
+            aria-current={props.page === "planner" ? "page" : undefined}
+            onClick={props.onOpenPlanner}
+          >
+            <PlannerNavIcon />
+            <span>Planner</span>
+            <span className="sp" />
+            {props.plannerWaits > 0 && (
+              <span className="cnt w" role="img" aria-label={plannerWaitsLabel(props.plannerWaits)}>
+                {props.plannerWaits}
               </span>
             )}
           </button>

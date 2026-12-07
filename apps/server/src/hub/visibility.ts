@@ -11,6 +11,7 @@ import {
 import type { AgentCatalog } from "../catalog.ts";
 import { gitCommonDir, gitRootCommonDir, isSameOrInside, pathsOverlap } from "../git.ts";
 import type { ProjectLocks } from "../locks.ts";
+import type { Planner } from "../planner.ts";
 import type { SkillRuns } from "../skills.ts";
 import type { Store } from "../store.ts";
 import { hermesActionShown } from "../widget.ts";
@@ -21,6 +22,7 @@ export interface VisibilityHost {
   readonly locks: ProjectLocks;
   readonly catalog: AgentCatalog;
   readonly skillRuns: SkillRuns;
+  readonly planner: Planner;
   readonly dataDir: string | undefined;
   readonly worktreesDir: string;
   isDiscussions(projectId: string): boolean;
@@ -49,9 +51,12 @@ export function filterServerMessage(
           threads: s.threads.filter((t) => !locked(t.projectId)),
           requests: s.requests.filter((r) => free(r.threadId)),
           questions: s.questions.filter((q) => free(q.threadId)),
+          ...(s.planner ? { planner: s.planner.filter((t) => !locked(t.projectId)) } : {}),
         },
       };
     }
+    case "planner":
+      return { ...message, tasks: message.tasks.filter((t) => !locked(t.projectId)) };
     case "thread":
       return locked(message.thread.projectId) ? null : message;
     case "requests":
@@ -178,6 +183,19 @@ export function projectsNamedInMessage(
     const [source, target] = message.entryId.split(":");
     if ((source === "moon" || source === "claude") && target && target !== MEMORY_GLOBAL) {
       projects.push(target);
+    }
+  }
+  if (message.type === "planner.add" && message.after) {
+    projects.push(host.planner.get(message.after)?.projectId);
+  }
+  if (
+    message.type === "planner.update" ||
+    message.type === "planner.run" ||
+    message.type === "planner.delete"
+  ) {
+    projects.push(host.planner.get(message.id)?.projectId);
+    if (message.type === "planner.update" && message.after) {
+      projects.push(host.planner.get(message.after)?.projectId);
     }
   }
   return projects;

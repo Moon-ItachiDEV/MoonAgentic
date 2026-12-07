@@ -325,7 +325,7 @@ describe("Bots", () => {
       await page.goto(routeUrl("/"));
       const tabs = byNav(page, "Sections");
       const tabNames = await byBtn(tabs).allInnerTexts();
-      expect(tabNames).toEqual(["Nouveau", "Projets", "Bots", "Artefacts"]);
+      expect(tabNames).toEqual(["Nouveau", "Projets", "Bots", "Planner"]);
       await byBtn(tabs, "Bots").tap();
       const list = byMenu(page, "Bots");
       await byItem(list, /^Hermes/).tap();

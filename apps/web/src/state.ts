@@ -2,6 +2,7 @@ import type {
   NotificationSettings,
   AppInfo,
   Bot,
+  PlannerTask,
   Defaults,
   RoleMascots,
   AgentQuota,
@@ -97,6 +98,8 @@ export interface State {
   skillRuns: Record<string, SkillRunState>;
   /** The bots, Hermes first; none while Hermes is not installed. */
   bots: Bot[];
+  /** The Planner's tasks, as the server follows them. */
+  planner: PlannerTask[];
   /** Counts each change of a bot's routines, so its pages ask for them again. */
   botRoutinesRev: Record<string, number>;
   /** Counts each note written, read or forgotten, so Réglages › Mémoire asks again. */
@@ -140,6 +143,7 @@ export function reduce(state: State, message: ServerMessage): State {
         memoryNotice: snapshot.memoryNotice ?? null,
         mcpSecretsError: snapshot.mcpSecretsError ?? null,
         bots: snapshot.bots ?? [],
+        planner: snapshot.planner ?? [],
         items: keep(state.items),
         held: keep(state.held),
         reviews: keep(state.reviews),
@@ -149,6 +153,8 @@ export function reduce(state: State, message: ServerMessage): State {
       return { ...state, agents: message.agents };
     case "bots":
       return { ...state, bots: message.bots };
+    case "planner":
+      return { ...state, planner: message.tasks };
     case "botRoutinesChanged":
       return {
         ...state,
@@ -441,6 +447,7 @@ export const initialState: State = {
   githubLogin: null,
   skillRuns: {},
   bots: [],
+  planner: [],
   botRoutinesRev: {},
   memoryRev: 0,
   historyRev: 0,

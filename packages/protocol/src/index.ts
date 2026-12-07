@@ -1,6 +1,31 @@
 export type { PairedDevice, RemoteAccess, RemoteAddress } from "./remote.ts";
 export type { ServerJournal } from "./journal.ts";
 export {
+  nextRepeat,
+  PLANNER_ACCESSES,
+  PLANNER_KEEP_MS,
+  PLANNER_LATE_MS,
+  PLANNER_MAX_TASKS,
+  PLANNER_ON_TIME_MS,
+  PLANNER_PRIORITIES,
+  PLANNER_REPEATS,
+  PLANNER_STATES,
+  PLANNER_TEXT_MAX,
+  plannerActive,
+  plannerTitle,
+  plannerWaiting,
+  repeatsOn,
+} from "./planner.ts";
+export type {
+  PlannerAccess,
+  PlannerInput,
+  PlannerPatch,
+  PlannerPriority,
+  PlannerRepeat,
+  PlannerState,
+  PlannerTask,
+} from "./planner.ts";
+export {
   ACTIVITY_BY,
   ACTIVITY_KINDS,
   ACTIVITY_PAGE,
@@ -19,6 +44,7 @@ export {
   type UpdateNote,
 } from "./app-update.ts";
 import type { AppInfo } from "./app-update.ts";
+import type { PlannerTask } from "./planner.ts";
 export {
   botDoneTag,
   botEmoji,
@@ -1018,9 +1044,10 @@ export type Item =
        * the server to fix its pull request, or with the review remarks the user picked on
        * GitHub; or, in a coordinator's conversation, what the threads it opened have done
        * (`threads`), which wakes it. `goal`: a turn of a thread's goal (« /goal », since
-       * removed), still in the conversations of that time.
+       * removed), still in the conversations of that time. `planner`: the user's own words,
+       * planned in the Planner and written to the coordinator at their hour.
        */
-      from?: "coordinator" | "goal" | "pr" | "remarks" | "hermes" | "threads" | "bot";
+      from?: "coordinator" | "goal" | "pr" | "remarks" | "hermes" | "threads" | "bot" | "planner";
       /** The bot that wrote it, for `from: "bot"`: « Message de … ». */
       fromBot?: string;
       /**
@@ -1654,6 +1681,8 @@ export interface Snapshot {
   commandLists?: AgentCommand[][];
   /** The bots, Hermes first; none while Hermes is not installed. */
   bots?: Bot[];
+  /** The Planner's tasks: those to come, those at work, and the ones of the last weeks. */
+  planner?: PlannerTask[];
   /**
    * Names this run of the server. A page whose connection died while a request was at work
    * asks it again, with the same `requestId`, only of the run that read it: that one answers
@@ -1838,6 +1867,8 @@ export type ServerMessage =
   | { type: "thread"; thread: Thread }
   /** Every bot, after one changed. */
   | { type: "bots"; bots: Bot[] }
+  /** The Planner's tasks, after one changed. */
+  | { type: "planner"; tasks: PlannerTask[] }
   /** Reply to `bot.routines`: a bot's routines as Hermes keeps them; `error` when reading failed. */
   | {
       type: "botRoutines";

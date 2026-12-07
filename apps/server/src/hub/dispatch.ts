@@ -29,6 +29,7 @@ import type { AgentCatalog } from "../catalog.ts";
 import type { Coordinators } from "../coordinator.ts";
 import type { MergeForecast, ShipResult } from "../git.ts";
 import type { Hermes } from "../hermes.ts";
+import type { Planner } from "../planner.ts";
 import type { ProjectLocks } from "../locks.ts";
 import type { MemoryBook, MemoryContext } from "../memory.ts";
 import type { PrReviews } from "../pr-review.ts";
@@ -58,6 +59,7 @@ export interface DispatchHost {
   readonly activity: ActivityLog;
   readonly hermes: Hermes;
   readonly bots: Bots;
+  readonly planner: Planner;
   readonly memory: MemoryBook;
   readonly app: AppUpdates;
   readonly published: PublishedArtifacts;
@@ -371,6 +373,10 @@ const ROUTES: Record<ClientMessage["type"], "projects" | "threads" | "integratio
   "agent.removeCustom": "integrations",
   "permission.respond": "threads",
   "question.respond": "threads",
+  "planner.add": "integrations",
+  "planner.update": "integrations",
+  "planner.run": "integrations",
+  "planner.delete": "integrations",
 };
 
 export function dispatchClientMessage(

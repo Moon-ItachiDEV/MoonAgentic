@@ -409,7 +409,7 @@ describe("git, review, project settings, artifacts, images, and on-demand screen
     ) =>
       run({ viewport }, async (page) => {
         if (viewport.width >= 640) await byBtn(page, "Rechercher", true).waitFor();
-        else await byBtn(byNav(page, "Sections"), "Artefacts").waitFor();
+        else await byBtn(byNav(page, "Sections"), "Planner").waitFor();
         const { promise: gate, resolve: release } = Promise.withResolvers<void>();
         await page.route("**/api/ws-ticket", async (route) => {
           await gate;
@@ -437,23 +437,26 @@ describe("git, review, project settings, artifacts, images, and on-demand screen
         await hit.waitFor({ timeout: 15_000 });
       }));
 
-    it("lists the latest ones in the phone's tab opened before the connection is open", () =>
+    // On a phone the artifacts are a page of the menu: the bottom bar's fourth tab is the Planner.
+    const fromPhoneMenu = async (page: Page) => {
+      await byBtn(page, "Menu", true).first().click();
+      await byBtn(byNav(page, "Pages"), "Artefacts", true).click();
+    };
+
+    it("lists them from the phone's menu, opened before the connection is open", () =>
       withGatedConnection(PHONE.viewport, async (page, release) => {
         await page.reload();
-        await byBtn(byNav(page, "Sections"), "Artefacts").click();
+        await fromPhoneMenu(page);
         release();
-        await byItem(ui.byMenu(page, "Artefacts"), /^accueil\.html/).waitFor({ timeout: 15_000 });
+        await byBtn(byRegion(page, "Artefacts"), /^accueil\.html/).waitFor({ timeout: 15_000 });
       }));
 
-    it("is the phone's fourth tab", () =>
+    it("is a page of the phone's menu", () =>
       run({ viewport: PHONE.viewport }, async (page) => {
-        await byBtn(byNav(page, "Sections"), "Artefacts").click();
-        const recent = ui.byMenu(page, "Artefacts");
-        await byItem(recent, /^accueil\.html/).waitFor();
-        await shot(page, "artefacts-telephone");
-        await byItem(recent, "Tous les artefacts").click();
+        await fromPhoneMenu(page);
         await page.waitForURL(/\/artefacts$/);
         await byBtn(byRegion(page, "Artefacts"), /^accueil\.html/).waitFor();
+        await shot(page, "artefacts-telephone");
         expect(await scrollWidth(page)).toBeLessThanOrEqual(390);
       }));
   });

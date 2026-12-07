@@ -9,6 +9,12 @@ import {
   type NotificationSettings,
   zoneOk,
 } from "./notification-settings.ts";
+import {
+  PLANNER_ACCESSES,
+  PLANNER_PRIORITIES,
+  PLANNER_REPEATS,
+  PLANNER_TEXT_MAX,
+} from "./planner.ts";
 import { MAX_FALLBACK_MODELS } from "./quota.ts";
 import { ROLE_SLOTS, ROLES } from "./roles.ts";
 import {
@@ -72,6 +78,8 @@ const id = z.string().min(1).max(200);
  * server got it, a connection having died under it: the server does it once.
  */
 const sendId = z.string().regex(/^[\w-]{1,64}$/);
+/** An instant a task may be planned for (ms): a whole number within a sane span. */
+const plannerAt = z.number().int().min(0).max(8_640_000_000_000);
 /** How many bytes a text takes in UTF-8. */
 const setupText = z
   .string()
@@ -1062,6 +1070,36 @@ export const ClientMessage = z.discriminatedUnion("type", [
     parent: z.string().trim().min(1).max(4096),
     name: z.string().trim().min(1).max(120).optional(),
   }),
+  /** Plans a task: at an hour, after another task, or kept without a date. */
+  z.object({
+    type: z.literal("planner.add"),
+    requestId: id,
+    text: z.string().trim().min(1).max(PLANNER_TEXT_MAX),
+    projectId: id,
+    at: plannerAt.optional(),
+    repeat: z.enum(PLANNER_REPEATS).optional(),
+    after: id.optional(),
+    priority: z.enum(PLANNER_PRIORITIES).optional(),
+    agentId: id.optional(),
+    model: z.string().trim().min(1).max(300).optional(),
+    access: z.enum(PLANNER_ACCESSES),
+  }),
+  /** Changes a task that has not left yet; `null` takes a value out. */
+  z.object({
+    type: z.literal("planner.update"),
+    requestId: id,
+    id,
+    text: z.string().trim().min(1).max(PLANNER_TEXT_MAX).optional(),
+    at: plannerAt.nullable().optional(),
+    repeat: z.enum(PLANNER_REPEATS).nullable().optional(),
+    after: id.nullable().optional(),
+    priority: z.enum(PLANNER_PRIORITIES).optional(),
+    paused: z.boolean().optional(),
+  }),
+  /** Starts a task now (« Lancer maintenant », « Relancer »). */
+  z.object({ type: z.literal("planner.run"), requestId: id, id }),
+  /** Takes a task out of the Planner; the thread it opened stays. */
+  z.object({ type: z.literal("planner.delete"), requestId: id, id }),
   /**
    * Answers a permission request. `followUp` is what the user says with a refusal: the
    * server sends it as their next message once the turn that asked is over, since no

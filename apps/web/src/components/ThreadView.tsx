@@ -1171,6 +1171,7 @@ function UserMessage({ item, thread }: { item: Extract<Item, { kind: "user" }>; 
           <b>Hermes</b> · Discord
         </div>
       )}
+      {item.from === "planner" && <div className="ufrom">Planner · tâche planifiée</div>}
       {item.from === "goal" && <div className="ufrom">Objectif · relance automatique</div>}
       {item.from === "pr" && <div className="ufrom">Pull request · correction automatique</div>}
       {item.from === "remarks" && (

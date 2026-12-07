@@ -56,6 +56,7 @@ import { readPref, writePref } from "./prefs.ts";
 import { tightest } from "./quotas.ts";
 import { navigate, navigateBack, type Route, useRoute } from "./router.ts";
 import { unreadBotsCount } from "./bots/model.ts";
+import { needsHim, taskItems } from "./planner/model.ts";
 import { routeOf, viewKey, viewOf } from "./bots/view.ts";
 import { useQuotas } from "./use-quotas.ts";
 import { useShellState, useThreadOpenQuestion } from "./use-store.ts";
@@ -105,6 +106,9 @@ const QuotaList = lazy(() =>
   import("./components/Subscriptions.tsx").then((m) => ({ default: m.QuotaList })),
 );
 // The bots' pages: fetched once the menu that leads to them is in sight, so the tap finds them.
+const PlannerView = lazy(() =>
+  import("./planner/PlannerView.tsx").then((m) => ({ default: m.PlannerView })),
+);
 const loadBots = () => import("./bots/BotsView.tsx");
 const BotsView = lazy(() => loadBots().then((m) => ({ default: m.BotsView })));
 // Opened now and then too: loaded the first time, then kept for their closing animation.
@@ -346,6 +350,11 @@ export function App() {
     () => unreadBotsCount(state.bots, state.threads),
     [state.bots, state.threads],
   );
+  // What the Planner asks of him now: counted in the menu, a dot on the phone's tab.
+  const plannerNow = useMemo(() => {
+    const items = taskItems(state.planner, [], Date.now());
+    return { waits: items.filter((x) => x.st === "wait").length, needs: needsHim(items) };
+  }, [state.planner]);
   // A coordinator lives on its project's page: its own address, reached from a notification
   // or an old link, leads there, and « back » does not come here again.
   const strayProjectId =
@@ -959,7 +968,9 @@ export function App() {
         ? "artifacts"
         : route.name === "prs"
           ? "prs"
-          : undefined;
+          : route.name === "planner"
+            ? "planner"
+            : undefined;
   /** The project whose own artifacts are shown, when it is one of the user's. */
   const artifactsProject =
     route.name === "artifacts" && route.projectId
@@ -1380,6 +1391,7 @@ export function App() {
           state={sideState}
           archiving={archiving}
           unreadBots={unreadBots}
+          plannerWaits={plannerNow.waits}
           activeThreadId={thread?.id}
           activeProjectId={
             route.name === "project" || route.name === "artifacts" ? route.projectId : undefined
@@ -1390,6 +1402,7 @@ export function App() {
           onListActions={() => quickActions}
           onOpenProjects={() => go({ name: "projects" })}
           onOpenBots={() => go({ name: "bots" })}
+          onOpenPlanner={() => go({ name: "planner" })}
           onOpenArtifacts={() => go({ name: "artifacts" })}
           onOpenPrs={() => go({ name: "prs" })}
           onNewThread={newLoose}
@@ -1562,6 +1575,36 @@ export function App() {
             }}
             onNewProject={() => setCreatingProject(true)}
           />
+        ) : route.name === "planner" ? (
+          <ErrorBoundary key="planner">
+            <Suspense fallback={<div className="view" />}>
+              <PlannerView
+                view={route.view ?? "home"}
+                state={state}
+                roomy={screen.roomy}
+                wide={screen.wide}
+                menu={() => setDrawer(true)}
+                onView={(view, back) =>
+                  back
+                    ? navigateBack({ name: "planner" })
+                    : navigate(view === "agenda" ? { name: "planner", view } : { name: "planner" })
+                }
+                onOpenThread={(id) => go({ name: "thread", threadId: id })}
+                onOpenProject={(id) => {
+                  pickProject(id);
+                  go({ name: "project", projectId: id });
+                }}
+                onOpenBot={(botId, routineId) =>
+                  go(
+                    routineId
+                      ? { name: "bot", botId, page: "routine", routineId }
+                      : { name: "bot", botId },
+                  )
+                }
+                onOpenPrs={() => go({ name: "prs" })}
+              />
+            </Suspense>
+          </ErrorBoundary>
         ) : route.name === "artifacts" ? (
           <ErrorBoundary key={`artifacts:${route.projectId ?? ""}`}>
             <Suspense fallback={<div className="view" />}>
@@ -1577,7 +1620,7 @@ export function App() {
         ) : (
           <PullRequests threads={state.threads} onOpenThread={openThread} />
         )}
-        {!botView && (
+        {!botView && route.name !== "planner" && (
           <>
             <div className="tfade" />
             {bottom && <div className="bfade" />}
@@ -1599,6 +1642,8 @@ export function App() {
             state={listed}
             bots={state.bots}
             allThreads={state.threads}
+            planner={state.planner}
+            projects={state.projects}
             pop={tabPop}
             onPickProject={(id) => {
               pickProject(id);
@@ -1610,7 +1655,10 @@ export function App() {
             }}
             onOpenBot={(botId) => go({ name: "bot", botId })}
             onOpenBots={() => go({ name: "bots" })}
-            onOpenArtifacts={() => go({ name: "artifacts" })}
+            onOpenPlanner={(view) =>
+              go(view === "agenda" ? { name: "planner", view } : { name: "planner" })
+            }
+            onOpenThread={(id) => go({ name: "thread", threadId: id })}
           />
         )}
         {thread && threadPlan && planLoaded && !screen.roomy && route.name === "thread" && (
@@ -1723,7 +1771,13 @@ export function App() {
           </Suspense>
         )}
         {route.name === "home" && !screen.wide && (
-          <TabBar state={listed} unreadBots={unreadBots} pop={tabPop} onPop={setTabPop} />
+          <TabBar
+            state={listed}
+            unreadBots={unreadBots}
+            plannerNeeds={plannerNow.needs}
+            pop={tabPop}
+            onPop={setTabPop}
+          />
         )}
         {split && routeProject && (
           <aside
