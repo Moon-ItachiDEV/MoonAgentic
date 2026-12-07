@@ -83,7 +83,7 @@ export function githubReviewStatus(review: PrReview): {
 const escapeInline = (text: string) => text.replace(/[\r\n]+/g, " ").trim();
 
 const formatLocation = (p: Pick<ReviewPoint, "file" | "line">) =>
-  p.file ? `\`${escapeInline(p.file)}${p.line ? `:${p.line}` : ""}\`` : "";
+  p.file ? `\`${escapeInline(p.file).replace(/`/g, "'")}${p.line ? `:${p.line}` : ""}\`` : "";
 
 const formatPoint = (review: PrReview, p: ReviewPoint): string => {
   const loc = formatLocation(p);
@@ -148,11 +148,11 @@ export function formatGithubReviewComment(review: PrReview): string {
     parts.push("", "#### Points retenus", "");
     let used = parts.join("\n").length;
     let omitted = 0;
-    for (const point of standing) {
-      const block = formatPoint(review, point);
+    for (let i = 0; i < standing.length; i += 1) {
+      const block = formatPoint(review, standing[i]!);
       if (used + block.length + 1 > MAX_COMMENT_CHARS - 800) {
-        omitted += 1;
-        continue;
+        omitted = standing.length - i;
+        break;
       }
       parts.push(block);
       used += block.length + 1;

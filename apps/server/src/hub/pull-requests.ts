@@ -123,6 +123,8 @@ export class HubPullRequests {
   private readonly greenTold = new Map<string, Set<string>>();
   /** True while known pull requests are being asked about, so rounds never pile up. */
   private watching = false;
+  /** Set when an immediate watch (e.g. enabling auto-review) arrives while a poll is in flight. */
+  private recheck = false;
   private prTimer: NodeJS.Timeout | undefined;
 
   constructor(host: HubPullRequestsHost) {
@@ -781,8 +783,14 @@ export class HubPullRequests {
    * - batches repositories with multiple due PRs into one `gh pr list` call, falling back to
    *   `gh pr view` for any tracked PR that disappeared from the open list (merged or closed).
    */
-  async watchPullRequests(options: { scheduled?: boolean } = {}): Promise<void> {
-    if (this.watching || this.host.isClosed()) return;
+  async watchPullRequests(
+    options: { scheduled?: boolean; immediate?: boolean } = {},
+  ): Promise<void> {
+    if (this.host.isClosed()) return;
+    if (this.watching) {
+      if (options.immediate) this.recheck = true;
+      return;
+    }
     this.watching = true;
     try {
       const github = await this.host.pullRequests();
@@ -863,6 +871,12 @@ export class HubPullRequests {
       }
     } finally {
       this.watching = false;
+      if (this.recheck && !this.host.isClosed()) {
+        this.recheck = false;
+        const next = this.watchPullRequests().catch(() => undefined);
+        this.host.steps.add(next);
+        void next.finally(() => this.host.steps.delete(next));
+      }
     }
   }
 

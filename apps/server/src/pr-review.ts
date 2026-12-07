@@ -677,7 +677,7 @@ export class PrReviews {
       doneAt: _doneAt,
       ...rest
     } = reviewer;
-    const { error: _was, endedAt: _ended, ...kept } = fresh(review);
+    const { error: _was, endedAt: _ended, published: _published, ...kept } = fresh(review);
     this.save(threadId, {
       ...kept,
       phase: "reviewing",

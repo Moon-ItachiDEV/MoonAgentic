@@ -347,6 +347,8 @@ export class Hub {
   private readonly deletingWorktrees = new Set<string>();
   /** Review threads currently publishing their verdict/comment to GitHub. */
   private readonly publishingReviews = new Set<string>();
+  /** In-flight `pending` GitHub commit status calls, awaited before posting a final status. */
+  private readonly pendingReviewStatus = new Map<string, Promise<void>>();
   /** The text each thread's agent is streaming, ahead of what is written down. */
   /** Names this run of the server: a screen's mark from another run means nothing here. */
   private readonly epoch = randomUUID();
@@ -743,6 +745,7 @@ export class Hub {
           prReview.head
         ) {
           this.markReviewStatusError(
+            id,
             prReview.repo,
             prReview.head,
             prReview.phase === "stopped"
@@ -1813,7 +1816,7 @@ export class Hub {
         },
       });
       if (review.publishToGithub && review.repo && review.head) {
-        this.markReviewStatusError(review.repo, review.head, "Revue MoonAgentic en échec");
+        this.markReviewStatusError(id, review.repo, review.head, "Revue MoonAgentic en échec");
       }
     });
     this.steps.add(step);
@@ -1916,8 +1919,14 @@ export class Hub {
           description: "Relecture MoonAgentic en cours…",
         })
         .catch(() => undefined);
+      this.pendingReviewStatus.set(threadId, pending);
       this.steps.add(pending);
-      void pending.finally(() => this.steps.delete(pending));
+      void pending.finally(() => {
+        if (this.pendingReviewStatus.get(threadId) === pending) {
+          this.pendingReviewStatus.delete(threadId);
+        }
+        this.steps.delete(pending);
+      });
     }
     const prompt = reviewPrompt({
       repo,
@@ -1961,6 +1970,8 @@ export class Hub {
         MOONAGENTIC_REVIEW_MARKER,
         body,
       );
+      // Wait for any in-flight `pending` status so it can never land after the final verdict.
+      await this.pendingReviewStatus.get(threadId)?.catch(() => undefined);
       await github.setCommitStatus(review.repo, review.head, {
         context: MOONAGENTIC_REVIEW_CONTEXT,
         state: status.state,
@@ -2007,8 +2018,14 @@ export class Hub {
   }
 
   /** Clears a previously posted `pending` commit status when an auto-review fails or is stopped. */
-  private markReviewStatusError(repo: string, head: string, description: string): void {
+  private markReviewStatusError(
+    threadId: string,
+    repo: string,
+    head: string,
+    description: string,
+  ): void {
     const step = (async () => {
+      await this.pendingReviewStatus.get(threadId)?.catch(() => undefined);
       const github = await this.pullRequests();
       if (!github?.setCommitStatus) return;
       await github.setCommitStatus(repo, head, {
@@ -2117,7 +2134,7 @@ export class Hub {
   /** Schedules an immediate pull-request poll (e.g. when « Relire automatiquement les PR » is enabled). */
   private triggerAutoReviewWatch(): void {
     if (this.closed) return;
-    const step = this.watchPullRequests().catch(() => undefined);
+    const step = this.watchPullRequests({ immediate: true }).catch(() => undefined);
     this.steps.add(step);
     void step.finally(() => this.steps.delete(step));
   }
@@ -3155,7 +3172,7 @@ export class Hub {
     return this.prService.sendRemarks(threadId, ids);
   }
 
-  watchPullRequests(options: { scheduled?: boolean } = {}): Promise<void> {
+  watchPullRequests(options: { scheduled?: boolean; immediate?: boolean } = {}): Promise<void> {
     return this.prService.watchPullRequests(options);
   }
 

@@ -49,8 +49,8 @@ export interface PullRequests {
   ): Promise<{ id: number; url?: string }>;
 }
 
-/** Runs `gh` with these arguments and resolves with what it printed. */
-export type GhRun = (args: string[], timeout: number) => Promise<string>;
+/** Runs `gh` with these arguments (and optional stdin) and resolves with what it printed. */
+export type GhRun = (args: string[], timeout: number, stdin?: string) => Promise<string>;
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -445,30 +445,81 @@ export function ghPullRequests(run: GhRun): PullRequests {
         if (match !== undefined) existingId = match;
         if (list.length < 100) break;
       }
-      const endpoint =
-        existingId !== undefined
-          ? `repos/${owner}/${name}/issues/comments/${existingId}`
-          : `repos/${owner}/${name}/issues/${number}/comments`;
-      const method = existingId !== undefined ? "PATCH" : "POST";
-      let out: unknown;
-      try {
-        out = JSON.parse(
-          await run(["api", "--method", method, endpoint, "-f", `body=${body}`], ASK_TIMEOUT_MS),
+      const post = async () =>
+        JSON.parse(
+          await run(
+            [
+              "api",
+              "--method",
+              "POST",
+              `repos/${owner}/${name}/issues/${number}/comments`,
+              "--input",
+              "-",
+            ],
+            ASK_TIMEOUT_MS,
+            JSON.stringify({ body }),
+          ),
         );
-      } catch (error) {
-        throw new Error(ghError(error), { cause: error });
+      let out: unknown;
+      let usedId = existingId;
+      if (existingId !== undefined) {
+        try {
+          out = JSON.parse(
+            await run(
+              [
+                "api",
+                "--method",
+                "PATCH",
+                `repos/${owner}/${name}/issues/comments/${existingId}`,
+                "--input",
+                "-",
+              ],
+              ASK_TIMEOUT_MS,
+              JSON.stringify({ body }),
+            ),
+          );
+        } catch (error) {
+          if (!isPatchFallbackError(error)) throw new Error(ghError(error), { cause: error });
+          usedId = undefined;
+          try {
+            out = await post();
+          } catch (postError) {
+            throw new Error(ghError(postError), { cause: postError });
+          }
+        }
+      } else {
+        try {
+          out = await post();
+        } catch (error) {
+          throw new Error(ghError(error), { cause: error });
+        }
       }
-      return parseCommentResult(out, existingId);
+      return parseCommentResult(out, usedId);
     },
   };
 }
 
 const MAX_COMMENT_PAGES = 5;
 
+/**
+ * True when patching an existing marked comment failed because it is gone or belongs to another
+ * author, so posting a new comment is worth trying (if the token itself lacks write access, the
+ * subsequent POST still surfaces the 403 error).
+ */
+function isPatchFallbackError(error: unknown): boolean {
+  const msg = error instanceof Error ? error.message : String(error);
+  return /\b(403|404)\b|not found|forbidden/i.test(msg);
+}
+
 function findMarkedComment(list: unknown[], marker: string): number | undefined {
   let found: number | undefined;
   for (const item of list) {
-    if (isRecord(item) && typeof item.id === "number" && text(item.body).includes(marker)) {
+    // Only match comments that start with the marker so human replies quoting our review are ignored.
+    if (
+      isRecord(item) &&
+      typeof item.id === "number" &&
+      text(item.body).trimStart().startsWith(marker)
+    ) {
       found = item.id;
     }
   }
@@ -681,15 +732,26 @@ export function apiPullRequests(
               if (match !== undefined) existingId = match;
               if (list.length < 100) break;
             }
-            const out =
-              existingId !== undefined
-                ? await rest("PATCH", `/repos/${owner}/${name}/issues/comments/${existingId}`, {
-                    body,
-                  })
-                : await rest("POST", `/repos/${owner}/${name}/issues/${number}/comments`, {
-                    body,
-                  });
-            return parseCommentResult(out, existingId);
+            let out: unknown;
+            let usedId = existingId;
+            if (existingId !== undefined) {
+              try {
+                out = await rest("PATCH", `/repos/${owner}/${name}/issues/comments/${existingId}`, {
+                  body,
+                });
+              } catch (error) {
+                if (!isPatchFallbackError(error)) throw error;
+                usedId = undefined;
+                out = await rest("POST", `/repos/${owner}/${name}/issues/${number}/comments`, {
+                  body,
+                });
+              }
+            } else {
+              out = await rest("POST", `/repos/${owner}/${name}/issues/${number}/comments`, {
+                body,
+              });
+            }
+            return parseCommentResult(out, usedId);
           },
         }
       : {}),
@@ -699,9 +761,9 @@ export function apiPullRequests(
 /** The user's `gh`, run with MoonAgentic's own GitHub account when it is signed in. */
 function ghOnMachine(gh: string): PullRequests {
   return ghPullRequests(
-    (args, timeout) =>
+    (args, timeout, stdin) =>
       new Promise((resolve, reject) => {
-        execFile(
+        const child = execFile(
           gh,
           args,
           {
@@ -716,6 +778,10 @@ function ghOnMachine(gh: string): PullRequests {
             else resolve(stdout);
           },
         );
+        if (stdin !== undefined) {
+          child.stdin?.on("error", () => undefined);
+          child.stdin?.end(stdin);
+        }
       }),
   );
 }
