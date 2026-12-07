@@ -498,5 +498,119 @@ describe("Planner dans le serveur", () => {
       snapshot: { planner?: PlannerTask[] };
     };
     expect(snapshot.snapshot.planner ?? []).toEqual([]);
+
+    // Locked tasks cannot be modified, run, deleted, or chained from an unlocked project.
+    const openDir = cleanup.dir("moonagentic-planner-open-");
+    const openProj: Project = {
+      id: "proj-open",
+      name: "ouvert",
+      path: openDir,
+      createdAt: Date.now(),
+    };
+    env.store.addProject(openProj);
+    const openCoord: Thread = {
+      id: "coord-open",
+      projectId: openProj.id,
+      title: "Coordinateur",
+      agentId: "demo",
+      kind: "coordinator",
+      status: "idle",
+      permissionMode: "supervised",
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+    env.store.addThread(openCoord);
+    const openTask = env.hub.planner.add({
+      text: "Ouverte",
+      projectId: openProj.id,
+      at: Date.now() + 7_200_000,
+      access: "ask",
+    });
+    await expect(
+      env.hub.handle(env.client, {
+        type: "planner.update",
+        requestId: "u1",
+        id: task.id,
+        text: "Modifiée",
+      }),
+    ).rejects.toThrow(/verrouillé/);
+    await expect(
+      env.hub.handle(env.client, { type: "planner.run", requestId: "u2", id: task.id }),
+    ).rejects.toThrow(/verrouillé/);
+    await expect(
+      env.hub.handle(env.client, { type: "planner.delete", requestId: "u3", id: task.id }),
+    ).rejects.toThrow(/verrouillé/);
+    await expect(
+      env.hub.handle(env.client, {
+        type: "planner.add",
+        requestId: "u4",
+        text: "Chaîne secrète",
+        projectId: openProj.id,
+        after: task.id,
+        access: "ask",
+      }),
+    ).rejects.toThrow(/verrouillé/);
+    await expect(
+      env.hub.handle(env.client, {
+        type: "planner.update",
+        requestId: "u5",
+        id: openTask.id,
+        after: task.id,
+      }),
+    ).rejects.toThrow(/verrouillé/);
+    expect(env.hub.planner.get(task.id)).toMatchObject({ text: "Plus tard", state: "next" });
+
+    // A project without an active coordinator (or Discussions) is refused on creation.
+    env.store.updateThread(openCoord.id, { archived: true });
+    await expect(
+      env.hub.handle(env.client, {
+        type: "planner.add",
+        requestId: "c1",
+        text: "Sans coord",
+        projectId: openProj.id,
+        access: "ask",
+      }),
+    ).rejects.toThrow(/coordinateur/);
+    await expect(
+      env.hub.handle(env.client, {
+        type: "planner.add",
+        requestId: "c2",
+        text: "Hors projet",
+        projectId: env.hub.discussionsProject(),
+        access: "ask",
+      }),
+    ).rejects.toThrow(/coordinateur/);
+  });
+
+  it("relance une tâche terminée sans archiver son fil, et isole le résultat d'un enchaînement", () => {
+    const w = world();
+    // An older finished task with the exact same title and an old result.
+    const old = plan(w, { text: "Vérifie les tests", at: T0 });
+    w.opens("fil-old");
+    w.ends("coord");
+    w.ends("fil-old", { summary: "Ancien résultat d'hier." });
+    expect(w.one(old.id)).toMatchObject({ state: "done", result: "Ancien résultat d'hier." });
+    expect(w.one(old.id).endedAt).toBeUndefined();
+    // Cannot chain onto an already-done task even while its thread stays open.
+    expect(() => plan(w, { text: "Trop tard", after: old.id })).toThrow(/n'est plus en cours/);
+
+    // « Relancer » on a done task succeeds and creates a fresh copy while keeping the done one.
+    const retry = w.planner.run(old.id);
+    expect(retry.id).not.toBe(old.id);
+    expect(retry.state).toBe("coordinator");
+    expect(w.one(old.id).endedAt).toBeUndefined();
+    // While running, a second run is still refused.
+    expect(() => w.planner.run(retry.id)).toThrow(/déjà partie/);
+
+    // Chain onto the new run and verify note() receives its exact result, never the older one.
+    const next = plan(w, { text: "Déploie", after: retry.id });
+    w.opens("fil-new");
+    w.ends("coord");
+    w.ends("fil-new", { summary: "Nouveau résultat vert." });
+    expect(w.one(next.id).afterResult).toBe("Nouveau résultat vert.");
+    const sentNext = w.sent.at(-1)!;
+    expect(sentNext.text).toBe("Déploie");
+    expect(sentNext.note).toContain("Nouveau résultat vert.");
+    expect(sentNext.note).not.toContain("Ancien résultat");
   });
 });

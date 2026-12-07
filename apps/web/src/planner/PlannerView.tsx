@@ -248,9 +248,50 @@ export function PlannerView(props: {
   const closePop = useCallback(() => setPop(null), []);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [busy, setBusy] = useState(false);
+  const [merging, setMerging] = useState<ReadonlySet<string>>(() => new Set());
+  const mergingRef = useRef<Set<string>>(new Set());
   const [born, setBorn] = useState<string | null>(null);
   const viewEl = useRef<HTMLDivElement>(null);
-  const strip = useRef<HTMLDivElement>(null);
+  const stopStripDrag = useRef<(() => void) | null>(null);
+  // With a mouse the row of projects is pulled like with a finger, and a pull is not a click.
+  const onStripDown = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
+    if (event.pointerType !== "mouse" || event.button) return;
+    stopStripDrag.current?.();
+    const el = event.currentTarget;
+    const start = { x: event.clientX, left: el.scrollLeft, moved: false };
+    const move = (e: PointerEvent) => {
+      const dx = e.clientX - start.x;
+      if (!start.moved && Math.abs(dx) < 5) return;
+      start.moved = true;
+      el.classList.add("drag");
+      el.scrollLeft = start.left - dx;
+    };
+    const cleanup = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", up);
+      stopStripDrag.current = null;
+    };
+    const up = () => {
+      cleanup();
+      if (!start.moved) return;
+      const w = (el.firstElementChild as HTMLElement | null)?.offsetWidth ?? 0;
+      el.dataset.mv = "1";
+      setTimeout(() => delete el.dataset.mv, 80);
+      el.scrollTo({
+        left: Math.round(el.scrollLeft / (w + 12)) * (w + 12),
+        behavior: "smooth",
+      });
+      setTimeout(() => el.classList.remove("drag"), 360);
+    };
+    stopStripDrag.current = () => {
+      cleanup();
+      el.classList.remove("drag");
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", up);
+  }, []);
 
   const projects = useMemo(() => new Map(state.projects.map((p) => [p.id, p])), [state.projects]);
   const bots = useMemo(() => new Map(state.bots.map((b) => [b.id, b])), [state.bots]);
@@ -339,18 +380,20 @@ export function PlannerView(props: {
       allow ? o.kind === "allow_once" : o.kind === "reject_once",
     );
     if (!request || !option) return open(x);
-    connection.send({
+    const ok = connection.send({
       type: "permission.respond",
       threadId: request.threadId,
       itemId: request.itemId,
       optionId: option.optionId,
     });
-    notify(allow ? "Autorisé" : "Refusé");
+    if (ok) notify(allow ? "Autorisé" : "Refusé");
   };
   const merge = (x: PnItem) => {
     setPop(null);
     const threadId = x.threadId;
-    if (!threadId) return;
+    if (!threadId || mergingRef.current.has(threadId)) return;
+    mergingRef.current.add(threadId);
+    setMerging(new Set(mergingRef.current));
     void (async () => {
       // What is merged is the commit GitHub shows now, as on the thread's own card.
       const seen = await connection.ask({ type: "workspace.pr", requestId: newId(), threadId });
@@ -364,7 +407,12 @@ export function PlannerView(props: {
       });
       if (done.error) throw new Error(done.error);
       notify(`PR #${seen.pr.number} fusionnée`);
-    })().catch(failed);
+    })()
+      .catch(failed)
+      .finally(() => {
+        mergingRef.current.delete(threadId);
+        setMerging(new Set(mergingRef.current));
+      });
   };
 
   const startDraft = (more: Partial<Draft> = {}) => {
@@ -392,7 +440,11 @@ export function PlannerView(props: {
   const submit = (d: Draft) => {
     if (!projects.has(d.projectId)) return notify("Choisis d'abord un projet.");
     // A task leaves through its project's coordinator: said now rather than at its hour.
-    if (!state.threads.some((t) => t.projectId === d.projectId && t.kind === "coordinator")) {
+    if (
+      !state.threads.some(
+        (t) => t.projectId === d.projectId && t.kind === "coordinator" && !t.archived,
+      )
+    ) {
       return notify(
         `« ${projects.get(d.projectId)?.name} » n'a pas encore de coordinateur : ouvre ce projet une fois.`,
       );
@@ -576,7 +628,13 @@ export function PlannerView(props: {
     } else if (x.st === "wait" && x.ask === "merge") {
       body = (
         <>
-          <Mi icon={<I n="merge" s={20} />} label="Fusionner dans main" onClick={() => merge(x)} />
+          {!(x.threadId && merging.has(x.threadId)) && (
+            <Mi
+              icon={<I n="merge" s={20} />}
+              label={x.pr ? `Fusionner la PR #${x.pr.number}` : "Fusionner la PR"}
+              onClick={() => merge(x)}
+            />
+          )}
           {pr}
           {openIt}
         </>
@@ -980,7 +1038,15 @@ export function PlannerView(props: {
           <h2>Projets</h2>
           <span>Cette semaine</span>
         </div>
-        <div className="pnpjs" ref={strip}>
+        <div
+          className="pnpjs"
+          onPointerDown={onStripDown}
+          onClickCapture={(event) => {
+            if (!event.currentTarget.dataset.mv) return;
+            event.stopPropagation();
+            event.preventDefault();
+          }}
+        >
           {card(null, "Tous les projets", <I n="stack" s={21} />, week, todayAll)}
           {mine.map(({ p, all }) =>
             card(
@@ -1196,6 +1262,7 @@ export function PlannerView(props: {
           <button
             className="pnab ink press"
             aria-haspopup="menu"
+            disabled={!!x.threadId && merging.has(x.threadId)}
             onClick={(event) => {
               stop(event);
               setPop({
@@ -1215,7 +1282,7 @@ export function PlannerView(props: {
               });
             }}
           >
-            Fusionner
+            {x.threadId && merging.has(x.threadId) ? "Fusion…" : "Fusionner"}
           </button>
         ) : requestOf(x) ? (
           <button
@@ -1543,49 +1610,7 @@ export function PlannerView(props: {
 
   /* ----- The page: its edges, its movement ----- */
 
-  // With a mouse the row of projects is pulled like with a finger, and a pull is not a click.
-  useEffect(() => {
-    const el = strip.current;
-    if (!el) return;
-    let start: { x: number; left: number; moved: boolean } | null = null;
-    const down = (event: PointerEvent) => {
-      if (event.pointerType !== "mouse" || event.button) return;
-      start = { x: event.clientX, left: el.scrollLeft, moved: false };
-    };
-    const move = (event: PointerEvent) => {
-      if (!start) return;
-      const dx = event.clientX - start.x;
-      if (!start.moved && Math.abs(dx) < 5) return;
-      start.moved = true;
-      el.classList.add("drag");
-      el.scrollLeft = start.left - dx;
-    };
-    const up = () => {
-      const was = start;
-      start = null;
-      if (!was?.moved) return;
-      const w = (el.firstElementChild as HTMLElement | null)?.offsetWidth ?? 0;
-      el.dataset.mv = "1";
-      setTimeout(() => delete el.dataset.mv, 80);
-      el.scrollTo({ left: Math.round(el.scrollLeft / (w + 12)) * (w + 12), behavior: "smooth" });
-      setTimeout(() => el.classList.remove("drag"), 360);
-    };
-    const click = (event: MouseEvent) => {
-      if (!el.dataset.mv) return;
-      event.stopPropagation();
-      event.preventDefault();
-    };
-    el.addEventListener("pointerdown", down);
-    window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", up);
-    el.addEventListener("click", click, true);
-    return () => {
-      el.removeEventListener("pointerdown", down);
-      window.removeEventListener("pointermove", move);
-      window.removeEventListener("pointerup", up);
-      el.removeEventListener("click", click, true);
-    };
-  });
+  useEffect(() => () => stopStripDrag.current?.(), []);
 
   // The page's edges: a progressive blur at the bottom while content remains below, at the
   // top once scrolled.
@@ -1655,14 +1680,16 @@ export function PlannerView(props: {
   );
   return (
     <>
-      {state.bots.map((bot) => (
-        <RoutineFeed
-          key={bot.id}
-          botId={bot.id}
-          rev={state.botRoutinesRev[bot.id] ?? 0}
-          onRoutines={onRoutines}
-        />
-      ))}
+      {state.bots
+        .filter((bot) => !bot.hidden)
+        .map((bot) => (
+          <RoutineFeed
+            key={bot.id}
+            botId={bot.id}
+            rev={state.botRoutinesRev[bot.id] ?? 0}
+            onRoutines={onRoutines}
+          />
+        ))}
       <div className="view" id="view" ref={viewEl} onScroll={edges}>
         <div className="pnw" data-v={view}>
           <div className={`pncol a${arrived === "home" ? " in-l" : ""}`}>{home}</div>

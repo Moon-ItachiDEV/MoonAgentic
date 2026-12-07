@@ -89,8 +89,10 @@ function Wheel(props: {
   const el = useRef<HTMLDivElement>(null);
   const quiet = useRef(false);
   const dragged = useRef(false);
+  const stopDrag = useRef<(() => void) | null>(null);
   const value = useRef(props.value);
   value.current = props.value;
+  useEffect(() => () => stopDrag.current?.(), []);
   // Set on the draft's hour when it shows; after that the wheel writes to the draft.
   useLayoutEffect(() => {
     const column = el.current;
@@ -144,6 +146,7 @@ function Wheel(props: {
       // capturing the pointer: a plain click must still reach the notch under it.
       onPointerDown={(event) => {
         if (event.pointerType !== "mouse" || event.button) return;
+        stopDrag.current?.();
         const column = event.currentTarget;
         const start = { y: event.clientY, top: column.scrollTop, moved: false };
         const move = (e: PointerEvent) => {
@@ -153,19 +156,26 @@ function Wheel(props: {
           column.classList.add("drag");
           column.scrollTop = start.top - dy;
         };
-        const up = () => {
+        const cleanup = () => {
           removeEventListener("pointermove", move);
           removeEventListener("pointerup", up);
+          removeEventListener("pointercancel", up);
+          column.classList.remove("drag");
+          stopDrag.current = null;
+        };
+        const up = () => {
+          cleanup();
           if (!start.moved) return;
           dragged.current = true;
           setTimeout(() => {
             dragged.current = false;
           }, 60);
-          column.classList.remove("drag");
           to(Math.round(column.scrollTop / NOTCH));
         };
+        stopDrag.current = cleanup;
         addEventListener("pointermove", move);
         addEventListener("pointerup", up);
+        addEventListener("pointercancel", up);
       }}
     >
       {Array.from({ length: props.count }, (_, i) => (

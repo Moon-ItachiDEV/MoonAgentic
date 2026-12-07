@@ -218,12 +218,12 @@ export class Planner {
   run(id: string): PlannerTask {
     return this.act(() => {
       const task = this.need(id);
-      if (plannerActive(task) && task.state !== "fail") {
+      if (plannerActive(task) && task.state !== "fail" && task.state !== "done") {
         throw new Error("Cette tâche est déjà partie.");
       }
       const now = this.host.now();
       // A failed one is left as it ended: what leaves is a new try.
-      if (plannerActive(task)) this.save({ ...task, endedAt: now });
+      if (plannerActive(task) && task.state === "fail") this.save({ ...task, endedAt: now });
       // One that waited leaves itself; one that already ran, or comes back, leaves as a copy.
       if (plannerWaiting(task) && !task.repeat) return this.leave(task, true);
       const {
@@ -240,6 +240,7 @@ export class Planner {
         result: _result,
         merged: _merged,
         afterTitle: _afterTitle,
+        afterResult: _afterResult,
         ...rest
       } = task;
       const copy: PlannerTask = {
@@ -351,9 +352,17 @@ export class Planner {
   /** A task may wait for one that has not finished, and never for itself, even far down. */
   private checkAfter(id: string, afterId: string): void {
     let seen = this.all.get(afterId);
-    if (!seen || seen.endedAt !== undefined || seen.state === "miss" || seen.state === "todo") {
+    if (
+      !seen ||
+      seen.endedAt !== undefined ||
+      seen.state === "done" ||
+      seen.state === "miss" ||
+      seen.state === "todo"
+    ) {
       throw new Error("La tâche à attendre n'est plus en cours.");
     }
+    const closed = this.host.closed(seen.projectId);
+    if (closed) throw new Error(`${closed}.`);
     for (let i = 0; seen && i < 50; i++) {
       if (seen.id === id) throw new Error("Deux tâches ne peuvent pas s'attendre l'une l'autre.");
       seen = seen.after ? this.all.get(seen.after) : undefined;
@@ -550,7 +559,14 @@ export class Planner {
       const ready = first.state === "done" || (first.state === "wait" && first.ask === "merge");
       if (!ready) continue;
       const { after: _after, ...rest } = task;
-      this.leave({ ...rest, afterTitle: plannerTitle(first.text) }, false);
+      this.leave(
+        {
+          ...rest,
+          afterTitle: plannerTitle(first.text),
+          ...(first.result ? { afterResult: first.result } : {}),
+        },
+        false,
+      );
     }
   }
 
@@ -567,11 +583,8 @@ export class Planner {
       );
     }
     if (task.afterTitle) {
-      const first = this.list().find(
-        (t) => plannerTitle(t.text) === task.afterTitle && (t.result || t.threadId),
-      );
       lines.push(
-        `Cette tâche attendait la fin de « ${task.afterTitle} »${first?.result ? `, qui a donné : ${first.result}` : ""}.`,
+        `Cette tâche attendait la fin de « ${task.afterTitle} »${task.afterResult ? `, qui a donné : ${task.afterResult}` : ""}.`,
       );
     }
     return lines.join("\n");

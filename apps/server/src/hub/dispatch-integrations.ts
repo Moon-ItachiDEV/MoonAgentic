@@ -192,6 +192,15 @@ export async function handleIntegrationMessage(
     case "planner.add": {
       const { type: _type, requestId, ...input } = message;
       if (host.locks.isLocked(input.projectId)) throw new Error("Ce projet est verrouillé.");
+      if (host.isDiscussions(input.projectId)) {
+        throw new Error("Les discussions hors projet n'ont pas de coordinateur.");
+      }
+      const coordinator = host.store
+        .listThreads()
+        .find((t) => t.projectId === input.projectId && t.kind === "coordinator" && !t.archived);
+      if (!coordinator) {
+        throw new Error("Ce projet n'a pas encore de coordinateur : ouvre-le une fois.");
+      }
       const task = host.planner.add(input);
       client.send({ type: "created", requestId, id: task.id });
       return;

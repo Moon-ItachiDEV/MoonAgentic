@@ -1145,6 +1145,7 @@ export class Hub {
       locks: this.locks,
       catalog: this.catalog,
       skillRuns: this.skillRuns,
+      planner: this.planner,
       dataDir: this.dataDir,
       worktreesDir: this.worktreesDir,
       isDiscussions: (projectId) => this.isDiscussions(projectId),

@@ -90,6 +90,8 @@ export interface PlannerTask {
   merged?: true;
   /** The title of the task it waited for, kept once that one is gone from `after`. */
   afterTitle?: string;
+  /** The one-line result of the task it waited for, captured when the chain fires. */
+  afterResult?: string;
   createdAt: number;
 }
 
