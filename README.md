@@ -1,42 +1,71 @@
 <p align="center">
-  <img src="./apps/web/public/icon.svg" width="80" height="80" alt="Logo MoonAgentic" />
+  <img src="./apps/web/public/icon.svg" width="84" height="84" alt="Logo MoonAgentic" />
 </p>
 
 <h1 align="center">MoonAgentic</h1>
 
-<p align="center">Le poste de pilotage open-source pour tes agents de code.</p>
-
 <p align="center">
-  <a href="#installation"><strong>Démarrer</strong></a> ·
-  <a href="#ce-que-tu-obtiens">Fonctionnalités</a> ·
-  <a href="#agents">Agents</a> ·
-  <a href="#tourner-24h24">24h/24</a> ·
-  <a href="#sécurité">Sécurité</a> ·
-  <a href="#contribuer">Contribuer</a> ·
-  <a href="./LICENSE">MIT</a>
+  <strong>Le poste de pilotage local et open-source pour tes agents de code — du bureau au téléphone, 24h/24.</strong>
 </p>
 
-MoonAgentic pilote les agents de code déjà installés sur ta machine depuis une seule interface rapide. Lance un fil isolé ou confie un projet entier à son coordinateur, puis suis l'avancement, relis les diffs et valide la suite depuis ton téléphone.
+<p align="center">
+  <a href="#démarrage-rapide"><strong>Démarrer</strong></a> ·
+  <a href="#fonctionnalités">Fonctionnalités</a> ·
+  <a href="#agents-pris-en-charge">Agents</a> ·
+  <a href="#accès-distant-et-fonctionnement-24h24">Mobile &amp; 24h/24</a> ·
+  <a href="#sécurité-et-confidentialité">Sécurité</a> ·
+  <a href="#architecture-et-contribution">Architecture</a> ·
+  <a href="./LICENSE">Licence MIT</a>
+</p>
 
-Il fonctionne avec Claude Code, Codex, Antigravity, Cursor, Hermes et n'importe quel agent compatible ACP. Si un agent est configuré sur ton ordinateur, MoonAgentic peut le piloter.
+---
 
-## Ce que tu obtiens
+**MoonAgentic** réunit les agents de code déjà installés sur ta machine dans une seule interface rapide, pensée pour le bureau, l'iPad et le téléphone. Tu lances un fil isolé sur une branche git ou tu confies un projet entier à son coordinateur, puis tu suis l'avancement, relis les diffs, valides les demandes et fusionnes tes pull requests depuis n'importe quel appareil.
 
-- **Tes abonnements, ta machine.** MoonAgentic ne revend aucun jeton et ne voit jamais tes identifiants. Il lance directement les agents auxquels tu es déjà connecté.
-- **Tous tes agents au même endroit.** Change de modèle en plein fil, épingle tes favoris, règle le mode ou le niveau de raisonnement, réponds aux cartes interactives (`ask_question`) et passe la main d'un agent à un autre avec relais d'historique.
-- **Page Projet.** Chaque projet a sa vue dédiée (`/p/<id>`) qui regroupe les fils par état réel (**En attente**, **En cours**, **Inactif**, **Résolu**), avec projets épinglés, badges non lus, « Tout marquer comme lu » et mise en sourdine des notifications par projet.
-- **Coordinateur par projet.** Active un coordinateur optionnel relié à MoonAgentic par un pont MCP `stdio` interne limité au loopback (jeton d'amorçage à usage unique, borné à ce projet). Il route chaque fil selon le type de travail (**Par défaut** — qui retient ton dernier choix manuel —, **Question**, **Bug**, **Fonctionnalité**, **Relecture**, **Tests**), met les fils en trop dans une file persistée (**Fils en même temps**, défaut `3`, `1–6`), remonte les résultats sans se réveiller et s'ouvre côte à côte avec n'importe quel fil (`/p/<projet>/f/<fil>`) et un onglet **Contexte**.
-- **Git intégré, Revue & GitHub.** Worktree et branche isolés par fil (**Branche à part**), checkpoints automatiques avant chaque tour (**Revenir ici**), panneau **Code** (onglets **Modifications** et **Fichiers**, l'arbre du dossier du fil avec recherche et lecture) avec commentaires ancrés par ligne de code et décochage automatique des fichiers sensibles (`.env`, `*.pem`, `*.key`, `.npmrc`…), annulation d'un fichier, état face à `main` (à jour, en retard, conflits prévus) avec **Synchroniser** quand la fusion passe sans conflit ou **Demander à l'agent** sinon, commit/push/PR en un clic. Avec `gh`, clone tes dépôts GitHub depuis l'interface, suis l'état des PR, CI et conflits en direct et merge sans quitter MoonAgentic.
-- **Composer complet.** Commandes `/` (même en milieu de message) : celles de MoonAgentic (`/revue`, `/lock`, `/log`), de l'agent et du projet dans `.moonagentic/commands/*.md`, mentions `@` de fichiers (respectant `.gitignore`), skills `$` détectés dans le projet et ton dossier utilisateur, dictée vocale (HTTPS ou `localhost`), recherche rapide (`Ctrl K` / `⌘ K`), jauge de contexte, `/compact` et export Markdown. Pendant qu'un agent travaille, écris déjà la suite : tes messages attendent dans une file modifiable au-dessus du composer et partent un par un à la fin de chaque tour (gardés après un redémarrage ; **Envoyer maintenant** arrête le tour et envoie tout de suite ; après un arrêt ou une erreur, rien ne part sans toi).
-- **Serveurs MCP centralisés.** Déclare tes serveurs MCP (`stdio` ou HTTP) une seule fois dans **Réglages → Serveurs MCP** : ils sont transmis aux agents compatibles, pour tous les projets ou seulement ceux que tu choisis, pendant que leurs secrets (variables d'environnement et en-têtes) restent strictement sur ton serveur local. Les relecteurs d'une revue (`/revue`) ne les reçoivent que si tu le demandes, serveur par serveur.
-- **Bureau, téléphone & 24h/24.** Un seul serveur local synchronisé en temps réel (PWA iOS/Android, barre latérale repliable), pastilles dans la barre latérale pour ce qui attend une réponse, accès distant Tailscale ou LAN avec QR code, superviseur auto-relancé, sauvegardes SQLite quotidiennes et reconnexion mobile fiable.
-- **Ouvert et local.** Sous licence MIT, protégé par jeton local, construit sur Node.js et SQLite sans dépendance lourde. Si quelque chose ne te convient pas, forke-le.
+**Zéro cloud imposé, zéro abonnement intermédiaire :** MoonAgentic ne revend aucun jeton et ne voit jamais tes identifiants d'agent. Tout tourne localement sur Node.js et SQLite avec tes propres outils — **Claude Code**, **Codex**, **Antigravity**, **Cursor**, **Hermes** ou n'importe quel agent compatible **ACP**.
 
-## Installation
+```mermaid
+flowchart LR
+  subgraph Devices["Tes écrans"]
+    Desk["App bureau (Windows / Mac)"]
+    Mobile["PWA Téléphone & iPad\nWeb Push · Widgets iPhone"]
+  end
 
-Prérequis : **Node.js ≥ 22.18** (Node 24 recommandé), **pnpm 10+** et **git**. En option : **`gh`** (clonage GitHub, ouverture/suivi CI/merge de PR) et **[Tailscale](https://tailscale.com/download)** (accès chiffré en HTTPS depuis ton téléphone).
+  subgraph Local["Ta machine (~/.moonagentic)"]
+    Server["Serveur MoonAgentic\nNode.js · SQLite · Superviseur"]
+    MCP["MCP · Mémoire · Artefacts\nGitHub · /lock"]
+    Agents["Agents ACP locaux\nClaude Code · Codex · Antigravity\nCursor · Hermes · Custom"]
+    Git["Worktrees & branches git isolés"]
+  end
 
-### Lancer en local
+  Desk <-->|"HTTP / WebSocket (loopback)"| Server
+  Mobile <-->|"HTTPS via Tailscale (ou LAN)\nAppairage par appareil"| Server
+  Server <--> MCP
+  Server <--> Agents
+  Agents <--> Git
+```
+
+---
+
+## Démarrage rapide
+
+### Option 1 — App de bureau (Windows 11, macOS Apple Silicon)
+
+L'app de bureau embarque le serveur et l'interface dans une fenêtre dédiée, avec une icône près de l'horloge (ou dans la barre de menus sur Mac). Aucune installation de Node.js ni de pnpm n'est requise.
+
+1. Télécharge l'installeur dans les [Releases GitHub](https://github.com/Moon-ItachiDEV/MoonAgentic/releases) :
+   - **Windows 11** : `MoonAgentic-<version>-windows-x64.exe`
+   - **Mac Apple Silicon** : `MoonAgentic-<version>-mac-arm64.dmg`
+2. Au premier lancement _(app pas encore signée par un certificat payant)_ :
+   - **Windows** : SmartScreen → **Informations complémentaires** → **Exécuter quand même**.
+   - **macOS** : clic droit sur l'app → **Ouvrir** (si macOS indique que l'app est endommagée : `xattr -cr /Applications/MoonAgentic.app`).
+3. Fermer la fenêtre laisse le serveur et tes agents tourner en arrière-plan ; l'interface hiberne automatiquement au bout de 2 minutes en barre des tâches pour retomber à une consommation minimale de RAM et de CPU.
+
+> Les **mises à jour** sont vérifiées et installées directement depuis l'app (déclenchables depuis ton ordinateur ou ton téléphone, en attendant la fin des fils actifs si tu le souhaites).
+
+### Option 2 — Depuis les sources
+
+Prérequis : **Node.js ≥ 22.18** _(Node 24 recommandé)_, **pnpm 10+** et **git**. En option : **[Tailscale](https://tailscale.com/download)** pour l'accès chiffré en HTTPS depuis ton téléphone.
 
 ```bash
 git clone https://github.com/Moon-ItachiDEV/MoonAgentic.git
@@ -48,89 +77,65 @@ pnpm start
 
 Ouvre le lien affiché dans le terminal (`http://127.0.0.1:4747/#token=…`).
 
-Pour passer une option au démarrage, utilise `pnpm start <options>` ou lance directement `node apps/server/src/bin.ts <options>` :
-
-| Option CLI / Variable                      | Défaut           | Effet                                                                                           |
-| ------------------------------------------ | ---------------- | ----------------------------------------------------------------------------------------------- |
-| `--port <n>` / `MOONAGENTIC_PORT`          | `4747`           | Port d'écoute HTTP/WebSocket (`0` choisit un port libre ; aussi lu par le proxy Vite).          |
-| `--host <addr>`                            | `127.0.0.1`      | Adresse d'écoute (`0.0.0.0` expose le serveur sur le réseau local, sans chiffrement).           |
-| `--data-dir <chemin>` / `MOONAGENTIC_HOME` | `~/.moonagentic` | Dossier privé contenant le jeton, la base SQLite, les worktrees, journaux et sauvegardes.       |
-| `--demo`                                   | désactivé        | Ajoute deux agents simulés hors-ligne pour tester toute l'interface gratuitement.               |
-| `--dev`                                    | désactivé        | Mode développement sans superviseur, agents de démo actifs, interface servie par Vite (`5173`). |
-| `MOONAGENTIC_DEV_HOST`                     | `127.0.0.1`      | Hôte d'écoute du serveur Vite lancé par `pnpm dev`.                                             |
-
-### Essayer sans compte ni clé
+### Option 3 — Essayer gratuitement sans compte ni clé API
 
 ```bash
 node apps/server/src/bin.ts --demo
 ```
 
-Ajoute deux agents simulés hors-ligne pour tester gratuitement le streaming, les coordinateurs, les revues, les diffs commentés, MCP et le passage de relais.
+Démarre MoonAgentic avec deux agents simulés hors-ligne pour tester toute l'interface (streaming, cartes de décision, coordinateurs, revues, diffs commentés, artefacts, MCP et passage de relais).
 
-### Accès depuis un téléphone
+---
 
-**Réglages → Accès distant** affiche l'adresse à ouvrir depuis un autre appareil, le lien avec jeton et son QR code à scanner. La page détecte Tailscale toute seule ; sans lui, elle propose l'adresse du réseau local si tu as lancé le serveur avec `--host 0.0.0.0` :
+## Fonctionnalités
 
-```bash
-node apps/server/src/bin.ts --host 0.0.0.0
-```
+### Tous tes agents, leurs modèles et leurs quotas
 
-Sans Tailscale, le trafic n'est pas chiffré : reste sur un réseau de confiance, et note que **les notifications navigateur et la dictée vocale exigent HTTPS** (ou `localhost`). Si un lien a pu fuiter, **Renouveler le jeton** coupe immédiatement toutes les anciennes sessions.
+- **Multi-agents natif.** Change d'agent ou de modèle en plein fil avec relais d'historique, épingle tes favoris, règle le mode ou l'effort de raisonnement par modèle.
+- **Modes d'autorisation par fil.** Choisis entre **Supervisé** _(demande avant chaque action)_, **Éditions auto** _(édite les fichiers du fil, demande avant toute commande)_ ou **Accès complet**.
+- **Cartes de décision animées.** Permissions et questions interactives (`ask_question`) au-dessus du composer : raccourcis clavier (`1`–`9`, flèches, `Entrée`), aperçus de choix, repli **« Plus tard »** et repli automatique quand le clavier mobile monte.
+- **Surligneur dans les réponses.** Les agents peuvent mettre en relief un ou deux mots clés avec quatre niveaux visuels (`==à noter==`, `==+prêt==`, `==!à surveiller==`, `==!!critique==`).
+- **Suivi des quotas & bascule automatique.** Lecture des fenêtres d'utilisation (Claude, Codex, Antigravity/Gemini) et bascule automatique sur tes modèles de secours configurés dès qu'une limite d'abonnement est atteinte.
 
-## Tourner 24h/24
+### Coordinateurs par projet et file de travail
 
-### App de bureau (Windows, Mac)
+- **Page Projet dédiée (`/p/<id>`).** Tous les fils du projet regroupés par état réel (**En attente**, **En cours**, **Inactif**, **Résolu**), avec épinglage, compteurs non lus et sourdine par projet.
+- **Coordinateur optionnel par projet.** Relié à MoonAgentic via un pont MCP `stdio` interne limité au loopback (jeton d'amorçage à usage unique, borné au projet). Il ouvre et route les fils selon le rôle/type de travail, gère une file persistée de fils simultanés, remonte les résultats sans se réveiller inutilement et s'affiche côte à côte avec n'importe quel fil.
 
-L'app de bureau lance le même serveur et la même interface, dans une fenêtre, avec une icône près de l'horloge (dans la barre de menus sur Mac). Fermer la fenêtre ne l'arrête pas : tes agents continuent, l'icône la rouvre. Elle n'a pas besoin de Node.js ni de pnpm.
+### Git, GitHub intégré et revues multi-modèles (`/revue`)
 
-- **Télécharger** : dans [Releases](https://github.com/Moon-ItachiDEV/MoonAgentic/releases), `MoonAgentic-<version>-windows-x64.exe` (Windows 11) ou `MoonAgentic-<version>-mac-arm64.dmg` (Mac Apple Silicon).
-- **Pas encore signée** : sur Windows, SmartScreen affiche « Windows a protégé votre ordinateur » → **Informations complémentaires → Exécuter quand même**. Sur Mac, fais un clic droit sur l'app → **Ouvrir** la première fois ; si macOS dit qu'elle est endommagée, lance `xattr -cr /Applications/MoonAgentic.app` dans un terminal.
-- **Menu de l'icône** : **Lancer avec Windows** (ou **Ouvrir à la connexion** sur Mac) la démarre cachée à l'ouverture de session ; **Empêcher la mise en veille** (activé par défaut) garde l'ordinateur éveillé tant qu'elle tourne ; **Redémarrer le serveur**, **Ouvrir le dossier des journaux**, **Ouvrir dans le navigateur** et **Quitter MoonAgentic**, qui arrête d'abord les agents.
-- **Mêmes données que `pnpm start`** : `~/.moonagentic` (jeton, fils, réglages) et le port `4747`. Ne lance pas les deux en même temps : l'app attend que le port se libère et réessaie seule. `tailscale serve --bg 4747` marche tel quel.
-- **Pas de mise à jour automatique** : télécharge la nouvelle version et installe-la par-dessus.
+- **Isolation par worktree.** Chaque fil peut travailler sur sa propre branche et son propre worktree git (**Branche à part**), avec checkpoints automatiques avant chaque tour (**Revenir ici**).
+- **Panneau Code & Revue locale.** Onglets **Modifications** (diffs lisibles, commentaires ancrés par ligne de code, annulation d'un fichier, décochage automatique des fichiers sensibles `.env`, `*.pem`, `*.key`, `.npmrc`…) et **Fichiers** (arborescence du fil avec recherche et prévisualisation).
+- **Synchronisation Git & GitHub intégré.** Connexion GitHub directe dans les réglages (OAuth Device Flow, jeton scellé par le coffre-fort de l'OS — sans dépendre de `gh`) : clonage de dépôts, état face à la branche de base, **Synchroniser** ou **Demander à l'agent** en cas de conflit, création, suivi CI/conflits, reprise et fusion de pull requests en un clic.
+- **Revues parallèles (`/revue`).** Fait relire une pull request simultanément par plusieurs modèles (Anthropic, OpenAI, Google), synthétise les constats et te laisse choisir les remarques à publier ou corriger.
 
-Pour publier une version : monte `version` dans `apps/desktop/package.json`, puis pousse le tag correspondant (`git tag v0.1.0 && git push origin v0.1.0`). Le workflow **Desktop** construit les deux installeurs et les attache à la Release. Pour essayer l'app depuis un clone : `pnpm build`, puis `pnpm --filter @moonagentic/desktop dev`.
+### Artefacts interactifs (`publish_artifact`)
 
-### Mini-PC Windows 11 + Tailscale
+- Les agents peuvent publier des **pages HTML/SVG interactives, images ou PDF** via l'outil `publish_artifact`, même dans une discussion hors projet ou sans dépôt git.
+- Chaque publication est **versionnée**, servie dans une vue **sandboxée** (CSP strict, ressources locales figées par version) et consultable d'un geste sur ordinateur, iPad et téléphone.
 
-Un mini-PC garde tes agents en marche ; ton PC principal et ton téléphone s'y connectent en HTTPS par [Tailscale](https://tailscale.com/download), sans ouvrir de port sur ta box.
+### Bots et Hermes
 
-1. **Sur le mini-PC**, installe Node.js, pnpm, git, tes agents (connectés une fois à la main) et MoonAgentic comme ci-dessus. Installe Tailscale et connecte-toi ; fais de même sur ton PC principal et ton téléphone avec le même compte.
-2. **Lance MoonAgentic** (`pnpm start` ou `node apps/server/src/bin.ts`). Il reste sur `127.0.0.1` : inutile d'ajouter `--host`.
-3. **Publie-le sur ton réseau Tailscale**, une fois pour toutes, dans un terminal du mini-PC :
+- Intégration dédiée à **Hermes** _(y compris son pont Discord)_ et création de **bots personnalisés** dans MoonAgentic : profil Hermes isolé, personnalité (`SOUL.md`), modèle, mémoire propre, permissions d'outils, routines planifiées (cron Hermes) et délégation entre bots (`send_to_bot`).
 
-   ```powershell
-   tailscale serve --bg 4747
-   ```
+### Mémoire partagée, MCP, Skills et Composer
 
-   Si `tailscale` n'est pas reconnu, utilise `& "C:\Program Files\Tailscale\tailscale.exe" serve --bg 4747`. La première fois, Tailscale peut te demander d'activer HTTPS pour ton réseau : suis le lien qu'il affiche.
+- **Mémoire unifiée.** Depuis **Réglages → Mémoire**, consulte et gère la mémoire partagée MoonAgentic (globale et par projet), les notes _auto-memory_ de Claude Code, les mémoires Hermes ainsi que la liaison `AGENTS.md` / `CLAUDE.md`.
+- **Serveurs MCP centralisés.** Déclare tes serveurs MCP (`stdio` ou HTTP) une seule fois dans **Réglages → Serveurs MCP**, choisis les projets et rôles autorisés, tout en gardant les secrets (en-têtes et variables d'environnement) strictement sur ton serveur local, hors de la base SQLite.
+- **Composer complet.** Commandes `/` (`/revue`, `/lock`, `/log`, commandes projet `.moonagentic/commands/*.md`, commandes d'agent), mentions `@` de fichiers (respectant `.gitignore`), skills `$`, pièces jointes images, file d'attente de messages modifiables pendant qu'un agent tourne, dictée vocale (HTTPS / `localhost`), recherche rapide (`Ctrl K` / `⌘ K`), jauge de contexte, export Markdown et export complet en ZIP.
 
-4. **Ouvre Réglages → Accès distant** sur le mini-PC : l'adresse `https://<mini-pc>.<ton-réseau>.ts.net` y apparaît avec son QR code. Scanne-le avec ton téléphone, copie le lien sur ton PC principal, puis ajoute la page à l'écran d'accueil.
-5. **Pour qu'il tourne sans toi** : le plus simple est l'[app de bureau](#app-de-bureau-windows-mac) avec **Lancer avec Windows** et **Empêcher la mise en veille** cochés. Sans elle : dans Windows, _Paramètres → Système → Alimentation_, mets la mise en veille sur « Jamais ». Pour lancer MoonAgentic à chaque ouverture de session, fais `Win + R`, tape `shell:startup`, et crée `MoonAgentic.cmd` (remplace le chemin par celui de ton clone) :
+### Téléphone, Web Push et Widgets iPhone
 
-   ```bat
-   @echo off
-   cd /d "C:\chemin\vers\MoonAgentic"
-   node apps/server/src/bin.ts
-   ```
+- **PWA réactive.** Interface pensée pour iOS et Android, battement de cœur WebSocket et reprise instantanée au réveil de l'écran ou au changement de réseau.
+- **Appairage multi-appareils.** Ajoute un téléphone ou une tablette via un **code à usage unique de 8 caractères** _(valide 5 min)_ ou un **QR code**. Chaque appareil reçoit son propre jeton révocable indépendamment — le jeton principal de l'ordinateur ne le quitte jamais.
+- **Notifications Web Push.** Chiffrées de bout en bout (VAPID / RFC 8291, implémentées en `node:crypto` pur), livrées même quand l'app est fermée ou l'écran verrouillé, avec heures silencieuses, réglages par catégorie et résumé quotidien.
+- **Widgets iPhone.** Script Scriptable prêt à l'emploi (`apps/web/public/widget-iphone.js` → `/api/widget`) affichant tes quotas, tes fils actifs/en attente et l'activité Hermes en lecture seule, sans jamais exposer les projets verrouillés.
 
-   Appeler directement `node apps/server/src/bin.ts` évite de garder un processus `pnpm` résident en plus du superviseur. Évite une tâche planifiée `schtasks` : Windows coupe par défaut une tâche active depuis plus de 3 jours. Tailscale, lui, redémarre tout seul avec Windows et se souvient de `serve --bg`. Attention : `shell:startup` demande une session utilisateur ouverte — après un redémarrage Windows Update sans connexion automatique, MoonAgentic attendra ta réouverture de session. Sur un mini-PC Linux sans écran, un service utilisateur `systemd` avec `loginctl enable-linger` tourne sans session ouverte.
+---
 
-Pour être prévenu quand un fil attend ta réponse ou que sa pull request est prête, active **Réglages → Général → Notifications** sur chaque appareil. Les notifications navigateur demandent HTTPS (`tailscale serve`) et un onglet ou une PWA active : il n'y a pas encore de Web Push en arrière-plan quand le téléphone est verrouillé.
+## Agents pris en charge
 
-N'utilise pas `tailscale funnel` : il ouvrirait MoonAgentic à tout Internet. **Réglages → Accès distant** te prévient si c'est le cas.
-
-### Fiabilité en continu
-
-- **Superviseur, journaux & sauvegardes.** `pnpm start` (via `bin.ts`) relance automatiquement le serveur s'il plante (backoff exponentiel de `1 s` à `60 s`), écrit des journaux quotidiens rotatifs jeton masqué dans `~/.moonagentic/logs/` (`14` jours gardés) et effectue chaque jour une copie SQLite cohérente (écrite à côté, puis renommée une fois complète) dans `~/.moonagentic/backups/` (`7` jours gardés). Au redémarrage, la file des fils en attente du coordinateur reprend automatiquement. Pour restaurer une copie : arrête MoonAgentic, remplace `~/.moonagentic/state.sqlite` par le fichier de sauvegarde et supprime `state.sqlite-wal` et `state.sqlite-shm` à côté.
-- **Pool d'agents & anti-blocage.** Les agents inactifs passent automatiquement en veille après `10 min` (pool maximal de `8` agents vivants, session reprise au tour suivant). Cliquer **Arrêter** tue de force un agent figé après `10 s`. Un chien de garde signale un agent muet au bout de `10 min` et l'arrête à `30 min` (mis en pause tant qu'il attend ton accord).
-- **Plafond global de tours.** Dans **Réglages → Coordinateur**, **Tours en même temps sur tout le serveur** (défaut `4`, réglable de `1` à `12`) met en file les tours lancés par les coordinateurs et les revues, sans jamais bloquer tes messages directs (y compris vers le coordinateur) ni compter les tours en attente de permission. Sur un mini-PC de 16 Go de RAM, `2` ou `3` reste le réglage le plus serein.
-- **Mises à jour sans écran blanc.** Après `git pull && pnpm install && pnpm build` (puis redémarrage si le serveur a changé), `/api/build` et des `404` propres sur les anciens `/assets/` affichent un bandeau **Recharger** sur les onglets déjà ouverts au lieu de casser la page.
-- **Connexion mobile fiable.** Un battement de cœur WebSocket (`20 s` côté client avec délai `8 s`, `30 s` côté serveur) détecte les coupures silencieuses, la reconnexion repart instantanément au réveil de l'écran ou du réseau (`visibilitychange`, `online`, `pageshow`, `focus`), un bandeau **Reconnexion au serveur…** s'affiche en haut de la page et une alerte dans la page signale toute action qui n'a pas pu partir hors-ligne.
-
-## Agents
-
-MoonAgentic a besoin d'au moins un agent installé et connecté sur ta machine.
+MoonAgentic pilote n'importe quel agent installé et déjà connecté sur ta machine :
 
 | Agent           | Connexion initiale     | Intégration                              |
 | --------------- | ---------------------- | ---------------------------------------- |
@@ -141,54 +146,115 @@ MoonAgentic a besoin d'au moins un agent installé et connecté sur ta machine.
 | **Hermes**      | `hermes model`         | ACP natif (`hermes acp`)                 |
 | **Autre (ACP)** | Selon l'agent          | Ajouté dans **Réglages → Agents**        |
 
-## « Et c'est quoi le piège ? »
+---
 
-Aucun. MoonAgentic est né pour offrir le meilleur poste de pilotage possible sur ses propres agents locaux — sans surcouche payante, sans intermédiaire et sans enfermement.
+## Accès distant et fonctionnement 24h/24
 
-Tout reste sur ta machine, dans `~/.moonagentic/` (droits réservés à ton utilisateur), avec tes propres comptes et tes propres dépôts :
+### Téléphone et PC distant via Tailscale (recommandé)
 
-- `state.sqlite` — base SQLite (WAL) des projets, fils, réglages et serveurs MCP
-- `token` — jeton d'accès local (renouvelable depuis **Réglages → Accès distant**)
-- `worktrees/` — worktrees git isolés des fils en cours
-- `logs/` — journaux quotidiens rotatifs, jeton masqué (`14` jours)
-- `backups/` — sauvegardes SQLite atomiques quotidiennes (`7` jours)
+[Tailscale](https://tailscale.com/download) te donne une adresse **HTTPS chiffrée** privée entre tes appareils sans ouvrir aucun port sur ta box — indispensable pour **Web Push** et la **dictée vocale**.
 
-## Sécurité
+1. Installe Tailscale sur la machine qui fait tourner MoonAgentic _(PC principal ou mini-PC)_ et sur ton téléphone, avec le même compte.
+2. Lance MoonAgentic normalement _(il écoute sur `127.0.0.1:4747`)_.
+3. Publie le port sur ton tailnet privé une fois pour toutes :
 
-MoonAgentic est fait pour **une seule personne, sur ses propres machines**. Qui possède le lien avec jeton pilote tes agents, donc ta machine : traite ce lien comme un mot de passe.
+   ```bash
+   tailscale serve --bg 4747
+   ```
 
-### Ce dont il te protège
+   _(Sous Windows PowerShell si `tailscale` n'est pas dans le `PATH` : `& "C:\Program Files\Tailscale\tailscale.exe" serve --bg 4747`.)_
 
-- **Quelqu'un d'autre sur ton réseau.** Le serveur écoute sur `127.0.0.1` par défaut. Toute l'API et la connexion WebSocket exigent le jeton, les essais ratés sont limités, et **Renouveler le jeton** coupe toutes les anciennes sessions.
-- **Un site web ouvert dans ton navigateur.** Une page d'un autre site ne peut pas se brancher sur ton serveur : la connexion WebSocket est refusée quand elle ne vient pas de la page de MoonAgentic elle-même, et rien ne répond sans le jeton.
-- **Un dossier piégé que tu viens d'ajouter.** Ajouter un projet, lister ses fichiers pour `@` ou relire ses modifications ne lance aucune commande que le dépôt aurait glissée dans ses réglages git (`core.fsmonitor`, outil de diff externe, convertisseur `textconv`). Les chemins demandés par l'interface ne sortent jamais du dossier, liens symboliques compris.
-- **Une fuite de tes secrets.** Les secrets de tes serveurs MCP et ta connexion GitHub restent sur le serveur, hors de la base et de ses sauvegardes, et ne sont jamais renvoyés au navigateur. Les journaux masquent le jeton. Les fichiers sensibles (`.env`, `*.pem`, `*.key`, `.npmrc`…) sont décochés avant un commit.
-- **Une pièce jointe piégée.** Une image est reconnue à son contenu et non à son nom, le SVG est refusé, et elle n'est relue qu'avec le jeton.
+4. Ouvre **Réglages → Accès distant** sur l'ordinateur : scanne le QR code ou saisis le code d'appairage sur ton téléphone, puis ajoute la page à l'écran d'accueil.
 
-### Ce qu'il ne fait pas à ta place
+> **N'utilise jamais `tailscale funnel`** : il exposerait ton serveur sur Internet public. L'écran **Accès distant** t'avertit automatiquement si un funnel est détecté.
 
-- **Un agent a tes droits.** Il tourne sous ton compte, sans bac à sable : il peut lire ce que tu peux lire et lancer ce que tu peux lancer. En mode **Supervisé** (« Demande d'abord »), il demande avant de modifier ou de lancer quoi que ce soit ; en **Éditions auto**, il modifie les fichiers du fil sans demander, mais demande encore avant de lancer une commande ; en **Accès complet**, il agit sans demander. Une **Branche à part** isole son travail dans git, pas ta machine.
-- **Un agent obéit à ce qu'il lit.** Un fichier, une page web ou la réponse d'un serveur MCP peut contenir des consignes écrites pour lui. Sur un dépôt que tu ne connais pas, reste en **Supervisé** et ne branche que des serveurs MCP de confiance.
-- **Un dossier où un agent travaille est du code que tu lances.** Ses hooks git, ses filtres (Git LFS…) et ses scripts s'exécutent dès qu'un fil y fait un commit, une branche ou une commande, comme dans ton terminal. N'ajoute que des dossiers en lesquels tu as confiance.
-- **Le réseau local n'est pas chiffré.** Avec `--host 0.0.0.0`, le jeton et tes messages circulent en clair : garde ça pour un réseau à toi, et préfère Tailscale. N'utilise jamais `tailscale funnel`.
-- **Il n'y a ni comptes ni rôles.** Le jeton donne tout. Un autre compte administrateur de la même machine, ou un programme lancé sous ton compte, peut lire `~/.moonagentic`.
-
-## Contribuer
-
-Les correctifs ciblés et les retours sont les bienvenus. Le dépôt est un monorepo pnpm en trois paquets :
-
-- `packages/protocol` — schémas Zod et types partagés
-- `apps/server` — serveur Node.js en TypeScript natif (`node:http`, `node:sqlite`, `ws`, ACP, superviseur)
-- `apps/web` — interface React 19 + Vite 8 (PWA bureau et téléphone)
+### Réseau local uniquement (sans Tailscale)
 
 ```bash
-pnpm dev        # serveur (--dev + agents de démo) et Vite (http://127.0.0.1:5173)
-pnpm test       # suite Vitest
-pnpm lint       # Oxlint + Prettier
-pnpm typecheck  # vérification TypeScript
-pnpm build      # build de production Vite (apps/web/dist)
-pnpm e2e        # parcours navigateur (Playwright, après pnpm build)
+node apps/server/src/bin.ts --host 0.0.0.0
 ```
+
+Le trafic LAN n'est pas chiffré : réserve cette option à un réseau privé de confiance _(Web Push et dictée vocale ne sont pas disponibles en HTTP non chiffré)_.
+
+### Options CLI et variables d'environnement
+
+Utilisables via `pnpm start -- <options>` ou `node apps/server/src/bin.ts <options>` :
+
+| Option CLI / Variable                      | Défaut           | Rôle                                                                                               |
+| ------------------------------------------ | ---------------- | -------------------------------------------------------------------------------------------------- |
+| `--port <n>` / `MOONAGENTIC_PORT`          | `4747`           | Port HTTP/WebSocket (`0` choisit un port libre ; également lu par Vite et l'app bureau).           |
+| `--host <addr>`                            | `127.0.0.1`      | Interface d'écoute (`0.0.0.0` pour le LAN).                                                        |
+| `--data-dir <chemin>` / `MOONAGENTIC_HOME` | `~/.moonagentic` | Dossier privé contenant la base SQLite, les jetons, worktrees, artefacts, journaux et sauvegardes. |
+| `--demo`                                   | désactivé        | Active deux agents simulés hors-ligne pour tester gratuitement toute l'interface.                  |
+| `--dev`                                    | désactivé        | Mode développement sans superviseur, agents de démo actifs, front servi par Vite (`5173`).         |
+| `MOONAGENTIC_ALLOWED_HOSTS`                | vide             | Liste d'hôtes supplémentaires autorisés (séparés par virgules) pour un reverse proxy personnel.    |
+| `MOONAGENTIC_TRAY_HIBERNATE_MS`            | `120000`         | Délai avant hibernation du renderer Electron fenêtre fermée (`0` pour désactiver).                 |
+| `MOONAGENTIC_DEV_HOST`                     | `127.0.0.1`      | Hôte d'écoute du serveur Vite lancé par `pnpm dev`.                                                |
+| `MOONAGENTIC_REDACT_STDOUT`                | auto             | Force (`1`) ou désactive (`0`) le masquage des jetons sur `stdout` du superviseur.                 |
+
+### Fiabilité en continu et maîtrise de la RAM
+
+- **Superviseur, journaux et sauvegardes.** Le superviseur relance automatiquement le serveur après crash _(backoff exponentiel)_, conserve 14 jours de journaux rotatifs jetons masqués dans `~/.moonagentic/logs/` et crée chaque jour une sauvegarde SQLite atomique dans `~/.moonagentic/backups/` _(7 jours gardés)_.
+  - _Restaurer une sauvegarde :_ arrête MoonAgentic, remplace `~/.moonagentic/state.sqlite` par la copie choisie et supprime les fichiers `state.sqlite-wal` et `state.sqlite-shm` voisins.
+- **Garde-fous mémoire et anti-blocage.** Veille automatique des agents inactifs, pool borné, plafond global de tours simultanés réglable dans **Réglages → Coordinateur**, réglages mémoire & diagnostic en direct (`/log`), arrêt forcé des agents figés, compactage SQLite progressif et détection automatique des mises à jour sans écran blanc.
+- **Laisser tourner un mini-PC.** Le plus simple est l'**app de bureau** avec **Lancer avec Windows / Ouvrir à la connexion** et **Empêcher la mise en veille** activés. Sur un serveur Linux sans interface, un service utilisateur `systemd` avec `loginctl enable-linger` tourne sans session ouverte.
+
+---
+
+## Sécurité et confidentialité
+
+MoonAgentic est conçu pour **une seule personne, sur ses propres machines**. Toutes tes données restent dans `~/.moonagentic/` _(droits restreints à ton utilisateur)_ :
+
+- `state.sqlite` — base SQLite (WAL) des projets, fils, appareils appairés, abonnements push et réglages
+- `token` — jeton principal local _(ne quitte jamais la machine)_
+- `worktrees/` — worktrees git isolés des fils actifs
+- `attachments/` & `artifacts/` — images jointes et artefacts publiés versionnés
+- `logs/` & `backups/` — journaux rotatifs (14 j) et sauvegardes SQLite quotidiennes (7 j)
+
+### Protections intégrées
+
+- **Verrouillage de projets (`/lock`).** Protège un ou plusieurs projets sensibles par un code PIN à 6 chiffres (haché, limité contre le brute-force) : tant qu'ils sont verrouillés, leurs fils, historiques, recherches, pièces jointes, artefacts, branches git, serveurs MCP dédiés et entrées de widgets disparaissent de tous les écrans, et les dossiers/dépôts git qui se chevauchent sont verrouillés ensemble.
+- **Cloisonnement réseau & navigateur.** Écoute sur `127.0.0.1` par défaut, authentification obligatoire sur HTTP et WebSocket, jetons distincts et révocables par appareil appairé, protection anti-CSWSH/CORS et contrôle d'hôtes (`Host` / `Origin`).
+- **Secrets isolés.** Jeton GitHub scellé par le coffre-fort du système, secrets des serveurs MCP stockés hors de la base SQLite et de ses sauvegardes, jamais renvoyés au navigateur, et variables sensibles filtrées avant lancement de chaque processus d'agent.
+- **Défense contre les dépôts et contenus piégés.** Les lectures git neutralisent les directives dangereuses (`core.fsmonitor`, diff externe, `textconv`) et interdisent toute sortie de répertoire (liens symboliques compris). Les artefacts HTML sont servis en sandbox CSP strict ; les réponses Markdown sont nettoyées par DOMPurify ; les images jointes sont vérifiées par signature binaire _(SVG refusé)_.
+
+### Ce qu'il faut garder en tête
+
+- **Un agent agit avec tes droits système.** Il n'y a pas de conteneur/VM autour de l'agent : utilise le mode **Supervisé** sur un dépôt inconnu et ne branche que des serveurs MCP de confiance.
+- **Un dépôt local contient du code exécutable.** Ses hooks git, filtres LFS et scripts s'exécutent dès qu'un agent y lance une commande ou un commit.
+- **Modèle mono-utilisateur.** Quiconque détient le jeton d'un appareil appairé (ou un accès administrateur local à `~/.moonagentic`) peut piloter tes agents.
+
+---
+
+## Architecture et contribution
+
+Les correctifs ciblés, issues et PR sont les bienvenus. Le dépôt est un monorepo **pnpm** en **4 paquets** + une suite E2E Playwright :
+
+| Dossier             | Rôle                                                                                          |
+| ------------------- | --------------------------------------------------------------------------------------------- |
+| `packages/protocol` | Types partagés et schémas de validation Zod (messages WS, snapshots, quotas, mémoire, rôles). |
+| `apps/server`       | Serveur Node.js TypeScript natif (`node:http`, `node:sqlite`, `ws`, ACP, MCP, Web Push, Git). |
+| `apps/web`          | Interface React 19 + Vite 8 (bureau, iPad et PWA mobile avec chargement à la demande).        |
+| `apps/desktop`      | Coquille Electron (Windows / macOS) avec icône barre des tâches, hibernation et auto-update.  |
+| `e2e`               | Tests navigateur Playwright contre l'app construite et le serveur réel avec agents de démo.   |
+
+### Commandes utiles
+
+```bash
+pnpm dev                                  # serveur (--dev + démo) + Vite sur http://127.0.0.1:5173
+pnpm test                                 # suite unitaire et d'intégration (Vitest)
+pnpm lint                                 # Oxlint + Prettier
+pnpm typecheck                            # vérification TypeScript sur les 4 paquets
+pnpm build                                # build de production Vite (apps/web/dist)
+pnpm e2e                                  # suite Playwright complète (après pnpm build)
+pnpm --filter @moonagentic/desktop dev    # lancer l'app bureau Electron depuis le clone
+```
+
+### Publier une version bureau
+
+Incrémente `version` dans `apps/desktop/package.json`, puis pousse le tag `v<version>` (`git tag v0.1.33 && git push origin v0.1.33`). Le workflow GitHub Actions **Desktop** compile les installeurs Windows et macOS et les attache à la Release.
+
+---
 
 ## Licence
 
