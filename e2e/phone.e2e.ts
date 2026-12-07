@@ -149,6 +149,8 @@ describe("on a phone", () => {
       });
       await page.setViewportSize(IPHONE.viewport);
       await composer(page).blur();
+      // Let the composer finish folding back down before tapping the folded card above it.
+      await gone(page.locator(".cmp.open, .cmp[data-morph]"));
       await folded.tap();
       await card.waitFor();
       await composer(page).tap();

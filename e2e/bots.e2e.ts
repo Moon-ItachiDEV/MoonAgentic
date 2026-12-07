@@ -99,6 +99,17 @@ describe("Bots", () => {
       await entry.click();
       await page.waitForURL(/\/bots$/);
       await view.locator(".bzpin", { hasText: "Hermes" }).waitFor();
+      const eggPin = view.locator(".bzpin", { hasText: "Dr EggBot" });
+      await eggPin.waitFor();
+      expect(await eggPin.locator('.bl[data-sh="goutte"]').count()).toBe(1);
+      await poll(() =>
+        existsSync(
+          path.join(hermesHome, "profiles", "dr-eggbot", "skills", "design-moon-bot", "SKILL.md"),
+        ),
+      ).toBe(true);
+      await poll(() =>
+        existsSync(path.join(hermesHome, "profiles", "dr-eggbot", "cron", "jobs.json")),
+      ).toBe(true);
       expect(await entry.locator(".cnt").count()).toBe(0);
       await createBot(page, "Nova");
       await page.getByText("Nova est créé").waitFor();
