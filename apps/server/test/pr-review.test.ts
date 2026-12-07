@@ -1120,4 +1120,74 @@ describe("PR review execution, fetch, and GitHub sign-in fallback", { timeout: 4
     await expect.poll(() => landed.length, { timeout: 10_000 }).toBe(2);
     expect(landed).toEqual(["pending", expect.stringMatching(/^(success|failure)$/)]);
   });
+
+  it("skips locked projects for auto-review and deduplicates sibling clones of the same GitHub repo", async () => {
+    const openPrs = new Map<string, P.PullRequestInfo>();
+    const made = repository({
+      pullRequests: () => ({
+        find: async (_repo, ref) => {
+          for (const p of openPrs.values()) {
+            if (String(p.number) === ref || p.branch === ref) return p;
+          }
+          return undefined;
+        },
+        listOpen: async () => new Map(openPrs),
+        merge: async () => undefined,
+        setCommitStatus: async () => undefined,
+        upsertComment: async (_repo, number) => ({
+          id: 901,
+          url: `https://github.com/moon/demo/pull/${number}#issuecomment-901`,
+        }),
+      }),
+    });
+    const pr42: P.PullRequestInfo = {
+      repo: "moon/demo",
+      number: 42,
+      url: "https://github.com/moon/demo/pull/42",
+      title: "Clone frère",
+      state: "open",
+      head: made.head,
+      base: "main",
+      branch: "feature",
+      conflicts: false,
+      blocked: false,
+      checks: [],
+    };
+    openPrs.set("feature", pr42);
+    made.store.setSetting("coordinator", {
+      routes: {},
+      review: [{ agentId: "demo", model: "rapide" }, null, null],
+      reviewJudge: null,
+    });
+
+    // Enable auto-review on a locked project: nothing may start while it is locked.
+    await made.send({ type: "project.setAutoReview", projectId: made.projectId, on: true });
+    await made.send({ type: "lock.setPin", requestId: "pin-1", pin: "123456" });
+    await made.send({ type: "lock.project", requestId: "lock-1", projectId: made.projectId });
+    await made.hub.watchPullRequests();
+    expect(made.store.listThreads().filter((t) => t.prReview?.auto)).toHaveLength(0);
+
+    // Unlock and add a second independent clone pointing to the exact same GitHub repository.
+    await made.send({
+      type: "lock.unlock",
+      requestId: "unlock-1",
+      projectId: made.projectId,
+      pin: "123456",
+    });
+    const clone = path.join(made.root, "repo-clone");
+    initGitRepo(clone);
+    git(clone, "remote", "add", "origin", "https://github.com/moon/demo.git");
+    git(clone, "config", "protocol.https.allow", "never");
+    const cloneId = made.hub.createProject("demo-clone", clone);
+    await made.send({ type: "project.setAutoReview", projectId: cloneId, on: true });
+
+    // Both projects point to moon/demo, yet PR #42 is auto-reviewed only once across both.
+    await made.hub.watchPullRequests();
+    const autoReviews = () =>
+      made.store.listThreads().filter((t) => t.prReview?.auto && t.prReview.number === 42);
+    await expect.poll(() => autoReviews()[0]?.prReview?.phase, { timeout: 30_000 }).toBe("done");
+    await made.hub.watchPullRequests();
+    expect(autoReviews()).toHaveLength(1);
+    eq(autoReviews()[0]?.prReview?.repo, "moon/demo");
+  });
 });

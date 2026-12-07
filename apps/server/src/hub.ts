@@ -2038,14 +2038,21 @@ export class Hub {
     void step.finally(() => this.steps.delete(step));
   }
 
-  /** Projects with « Relire automatiquement les PR » active (git, neither paused nor archived). */
+  /** Projects with « Relire automatiquement les PR » active (git, unlocked, neither paused nor archived). */
   private autoReviewProjects(): Project[] {
     const enabled = new Set(this.store.getSetting<string[]>(AUTO_REVIEW_PROJECTS, []));
     if (!enabled.size) return [];
     const archived = new Set(this.store.getSetting<string[]>(ARCHIVED_PROJECTS, []));
     const paused = new Set(this.store.getSetting<string[]>(PAUSED_PROJECTS, []));
     return this.store.listProjects().filter((p) => {
-      if (!enabled.has(p.id) || archived.has(p.id) || paused.has(p.id)) return false;
+      if (
+        !enabled.has(p.id) ||
+        archived.has(p.id) ||
+        paused.has(p.id) ||
+        this.locks.isLocked(p.id)
+      ) {
+        return false;
+      }
       if (this.removingProjects.has(p.id) || this.isDiscussions(p.id)) return false;
       return !!this.withGit(p).git;
     });
@@ -2058,7 +2065,7 @@ export class Hub {
   private maybeAutoReview(projectId: string, repo: string, openPrs: PullRequestInfo[]): void {
     if (this.closed || this.removingProjects.has(projectId)) return;
     if (!this.store.getSetting<string[]>(AUTO_REVIEW_PROJECTS, []).includes(projectId)) return;
-    if (this.paused(projectId)) return;
+    if (this.paused(projectId) || this.locks.isLocked(projectId)) return;
     if (this.store.getSetting<string[]>(ARCHIVED_PROJECTS, []).includes(projectId)) return;
 
     const threads = this.store.listThreads();
@@ -2080,19 +2087,20 @@ export class Hub {
       ...this.store.getSetting<Record<string, SeenEntry>>(AUTO_REVIEWED_PRS, {}),
     };
     let seenChanged = false;
+    const repoKey = repo.toLowerCase();
     const candidates = [...openPrs]
       .filter((pr) => pr.state === "open" && !pr.fork && !!pr.head)
       .sort((a, b) => b.number - a.number);
 
     for (const pr of candidates) {
-      const key = `${projectId}#${pr.number}`;
+      const key = `${repoKey}#${pr.number}`;
       if (seen[key]?.head === pr.head) continue;
-      // Skip if any live review thread on this project is already reviewing or reviewed this commit.
+      // Skip if any live review thread on this project or GitHub repo is already reviewing or reviewed this commit.
       const existing = threads.find(
         (t) =>
           !t.archived &&
-          t.projectId === projectId &&
           t.prReview?.number === pr.number &&
+          (t.projectId === projectId || t.prReview.repo.toLowerCase() === repoKey) &&
           (reviewAtWork(t.prReview) || t.prReview.head === pr.head),
       );
       if (existing) continue;
@@ -2107,9 +2115,10 @@ export class Hub {
         continue;
       }
       try {
+        const ref = parsePullRequestUrl(pr.url) ? pr.url : String(pr.number);
         const threadId = this.startPrReview({
           projectId,
-          pr: String(pr.number),
+          pr: ref,
           reviewers: team.reviewers,
           ...(team.judge ? { judge: team.judge } : {}),
           auto: true,

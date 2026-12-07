@@ -255,7 +255,7 @@ export const KEEP_MERGED_BRANCHES = "keepMergedBranches";
 export const NO_AUTO_PULL = "noAutoPull";
 /** The projects whose open pull requests are automatically reviewed and published to GitHub. */
 export const AUTO_REVIEW_PROJECTS = "autoReviewProjects";
-/** Open PR heads already auto-reviewed by MoonAgentic (`projectId#number` -> `{ head, threadId, at }`). */
+/** Open PR heads already auto-reviewed by MoonAgentic (`owner/repo#number` -> `{ head, threadId, at }`). */
 export const AUTO_REVIEWED_PRS = "autoReviewedPrs";
 /** The projects put on hold from their settings. */
 export const PAUSED_PROJECTS = "pausedProjects";
