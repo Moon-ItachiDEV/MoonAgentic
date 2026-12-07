@@ -1653,6 +1653,7 @@ export interface BotRoutineRun {
   at: number;
   summary: string;
   failed?: true;
+  silent?: true;
 }
 
 /** A bot to start from: one of the app's, or one the user shared from a bot of theirs. */
@@ -1664,6 +1665,8 @@ export interface BotTemplate {
   /** One line under its name. */
   description: string;
   personality: string;
+  /** Starter prompt shown in an empty chat with this bot. */
+  suggestion?: string;
   accesses: BotAccess[];
   routines?: { name: string; schedule: string; instruction: string }[];
   /** Preserves bot-builder tools & skills (such as Dr EggBot). */

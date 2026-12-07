@@ -459,6 +459,44 @@ export const BOT_ROUTINE_TOOLS: CoordinatorTool[] = [
   },
 ];
 
+const FLEET_BOT_FIELD: ToolField = {
+  type: "string",
+  description:
+    "Optionnel (Hermes et Dr EggBot) : nom ou identifiant d'un autre bot cible (list_bots). Omis : tes propres routines.",
+};
+
+const SKILL_FIELDS: Record<string, ToolField> = {
+  name: {
+    type: "string",
+    description: "Identifiant court du skill en minuscules avec tirets (ex. « format-veille »).",
+  },
+  description: {
+    type: "string",
+    description:
+      "Description courte en une phrase (utilisée pour l'en-tête YAML si content n'en a pas déjà).",
+  },
+  content: {
+    type: "string",
+    description: "Contenu Markdown du SKILL.md (avec ou sans en-tête YAML ---).",
+  },
+};
+
+/** Same routine tools for Hermes and Dr EggBot, with an optional `bot` target for fleet fixes. */
+export const BOT_MAIN_ROUTINE_TOOLS: CoordinatorTool[] = BOT_ROUTINE_TOOLS.map((tool) => ({
+  ...tool,
+  description:
+    tool.name === "list_routines"
+      ? "Les routines d'un bot (les tiennes par défaut, ou celles d'un autre bot avec bot) : identifiant, nom, quand, active ou en pause, prochaine fois, instruction. Lecture seule."
+      : `${tool.description} Avec le paramètre optionnel bot, agit sur un autre bot de la flotte (seulement après accord de l'utilisateur).`,
+  inputSchema: {
+    ...tool.inputSchema,
+    properties: {
+      bot: FLEET_BOT_FIELD,
+      ...tool.inputSchema.properties,
+    },
+  },
+}));
+
 /** A bot's reaction to the user's last message: an emoji under it, as on Discord. */
 export const BOT_REACT_TOOL: CoordinatorTool = {
   name: "react",
@@ -496,11 +534,11 @@ export const BOT_TALK_TOOLS: CoordinatorTool[] = [
   },
 ];
 
-/** Hermes and Dr EggBot make a bot from what the user answered, one question at a time. */
+/** Hermes and Dr EggBot create a dedicated Hermes bot with its profile, persona, skills and routines. */
 export const CREATE_BOT_TOOL: CoordinatorTool = {
   name: "create_bot",
   description:
-    "Crée un nouveau bot de l'utilisateur : un agent Hermes à lui, avec son profil, sa mémoire, ses routines et sa conversation dans MoonAgentic (page Bots). Avant de l'appeler, pose une seule question à la fois, dans cet ordre, en proposant une réponse si l'utilisateur hésite : 1. comment on l'appelle ; 2. son seul travail, en une phrase (sauf s'il l'a déjà dit) ; 3. ses anti-rôles / ce qu'il ne doit jamais faire ; 4. ce qu'il peut utiliser (fichiers, web, terminal, navigateur, contrôle du PC). Si son travail revient à heure fixe, demande enfin quand, pour sa routine. Le bot est prêt en quelques secondes ; dis-le ensuite en une phrase.",
+    "Crée un nouveau bot de l'utilisateur : un agent Hermes à lui, avec son profil, sa mémoire, ses skills, ses routines et sa conversation dans MoonAgentic (page Bots). Clarifie rapidement ce qui manque (nom, seul travail, anti-rôles, accès minimaux et cadence si récurrent), puis crée-le dès que le besoin est net. Le bot est prêt en quelques secondes ; résume ensuite en une phrase.",
   inputSchema: {
     type: "object",
     properties: {
@@ -522,11 +560,19 @@ export const CREATE_BOT_TOOL: CoordinatorTool = {
         description:
           "Personnalité complète optionnelle (rôle, voix, anti-rôles explicites, consigne [SILENT]). Si fournie, elle est écrite telle quelle dans son SOUL.md au lieu du résumé job + rule.",
       },
+      suggestion: {
+        type: "string",
+        description:
+          "Optionnel : amorce courte affichée dans le chat vide du bot (« Vérifie les mentions sur … »).",
+      },
       accesses: {
         type: "array",
-        items: { type: "string", enum: ["terminal", "files", "web", "browser", "computer"] },
+        items: {
+          type: "string",
+          enum: ["terminal", "files", "web", "browser", "computer", "moonagentic"],
+        },
         description:
-          "Ce qu'il peut utiliser. Il parle toujours aux autres bots (MoonAgentic). Sans réponse : fichiers et web.",
+          "Ce qu'il peut utiliser (accès minimaux). « moonagentic » est inclus automatiquement pour parler aux autres bots et publier des artefacts. Sans réponse : fichiers et web.",
       },
       shape: {
         type: "string",
@@ -554,17 +600,27 @@ export const CREATE_BOT_TOOL: CoordinatorTool = {
           required: ["name", "schedule", "instruction"],
         },
       },
+      skills: {
+        type: "array",
+        description:
+          "Skills initiaux optionnels (au plus 4) à écrire directement dans le profil Hermes du bot (skills/<name>/SKILL.md).",
+        items: {
+          type: "object",
+          properties: SKILL_FIELDS,
+          required: ["name", "content"],
+        },
+      },
     },
     required: ["name", "job"],
   },
 };
 
-/** Read-only fleet audit tools for Hermes and Dr EggBot (healthchecks & post-creation checks). */
+/** Fleet audit and maintenance tools reserved to Hermes and Dr EggBot. */
 export const BOT_FLEET_TOOLS: CoordinatorTool[] = [
   {
     name: "audit_bot_routines",
     description:
-      "Audite les bots de la flotte et leurs routines : profil, accès, longueur du persona, cadences cron, taille des instructions et état du dernier run. Lecture seule, conçu pour routine-healthcheck et la vérification d'un bot créé.",
+      "Audite les bots de la flotte, leurs skills et leurs routines : profil, accès, longueur du persona, skills installés, cadences cron, présence de [SILENT], taille des instructions, échecs récents et état du dernier run. Lecture seule, conçu pour routine-healthcheck et la vérification d'un bot créé.",
     inputSchema: {
       type: "object",
       properties: {
@@ -578,7 +634,7 @@ export const BOT_FLEET_TOOLS: CoordinatorTool[] = [
   {
     name: "read_bot_transcripts",
     description:
-      "Lit des extraits récents et anonymisés (secrets masqués) des conversations de la flotte de bots pour repérer les frictions utilisateur et corrections répétées. Lecture seule, conçu pour transcript-healthcheck.",
+      "Lit des extraits récents et anonymisés (secrets masqués) des conversations de la flotte de bots, triés par activité récente et typés (user, other_bot, bot, routine) pour repérer les frictions utilisateur et corrections répétées. Lecture seule, conçu pour transcript-healthcheck.",
     inputSchema: {
       type: "object",
       properties: {
@@ -597,6 +653,51 @@ export const BOT_FLEET_TOOLS: CoordinatorTool[] = [
       },
     },
   },
+  {
+    name: "update_bot",
+    description:
+      "Met à jour un bot existant (hors Hermes) de façon synchronisée entre MoonAgentic et son profil Hermes : personnalité (SOUL.md), accès (platform_toolsets acp+cron), nom, apparence ou amorce. À utiliser seulement quand l'utilisateur a demandé ou validé le changement.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        bot: { type: "string", description: "Nom ou identifiant du bot à modifier (list_bots)." },
+        name: { type: "string", description: "Nouveau nom, 20 caractères au plus." },
+        personality: {
+          type: "string",
+          description: "Nouvelle personnalité complète (réécrite dans SOUL.md).",
+        },
+        suggestion: {
+          type: "string",
+          description: "Nouvelle amorce courte affichée dans le chat vide du bot.",
+        },
+        accesses: {
+          type: "array",
+          items: {
+            type: "string",
+            enum: ["terminal", "files", "web", "browser", "computer", "moonagentic"],
+          },
+          description:
+            "Liste complète des accès voulus (inclus « moonagentic » pour les outils inter-bots et publish_artifact). Retire les accès superflus.",
+        },
+        shape: { type: "string", enum: BOT_SHAPE_NAMES, description: "Nouvelle forme." },
+        color: { type: "string", enum: BOT_COLOR_NAMES, description: "Nouvelle couleur." },
+      },
+      required: ["bot"],
+    },
+  },
+  {
+    name: "write_bot_skill",
+    description:
+      "Installe ou met à jour un skill (skills/<name>/SKILL.md) dans le profil Hermes d'un bot (par défaut toi-même, ou un autre bot de la flotte avec bot). À utiliser pour capitaliser une recette ou appliquer une piste validée après transcript-healthcheck.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        bot: FLEET_BOT_FIELD,
+        ...SKILL_FIELDS,
+      },
+      required: ["name", "content"],
+    },
+  },
 ];
 
 /** What a bot's conversation is given, by its bridge mode. */
@@ -610,7 +711,7 @@ export const BOT_TOOLS: Record<"bot" | "bot-moon" | "bot-main", CoordinatorTool[
     INSPECT_VIDEO_TOOL,
   ],
   "bot-main": [
-    ...BOT_ROUTINE_TOOLS,
+    ...BOT_MAIN_ROUTINE_TOOLS,
     BOT_REACT_TOOL,
     ...BOT_TALK_TOOLS,
     CREATE_BOT_TOOL,
