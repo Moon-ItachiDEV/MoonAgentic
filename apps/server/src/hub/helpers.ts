@@ -253,6 +253,10 @@ export const SETTLED_REVIEWS = "settledReviews";
 export const KEEP_MERGED_BRANCHES = "keepMergedBranches";
 /** The projects whose folder is not brought up to GitHub's copy by itself. */
 export const NO_AUTO_PULL = "noAutoPull";
+/** The projects whose open pull requests are automatically reviewed and published to GitHub. */
+export const AUTO_REVIEW_PROJECTS = "autoReviewProjects";
+/** Open PR heads already auto-reviewed by MoonAgentic (`owner/repo#number` -> `{ head, threadId, at }`). */
+export const AUTO_REVIEWED_PRS = "autoReviewedPrs";
 /** The projects put on hold from their settings. */
 export const PAUSED_PROJECTS = "pausedProjects";
 /** Each project's rules for a quota that runs out, by project id. */

@@ -116,6 +116,8 @@ import type { ProjectQuotaRules, ThreadQuota } from "./quota.ts";
 export {
   applyRulings,
   applyVotes,
+  MOONAGENTIC_REVIEW_CONTEXT,
+  MOONAGENTIC_REVIEW_MARKER,
   REVIEW_JUDGE,
   verdictOf,
   normalPath,
@@ -126,6 +128,7 @@ export {
   slotReviewer,
   synthesize,
   type PrReview,
+  type PrReviewPublished,
   type PrReviewer,
   type PrReviewPhase,
   type ReviewFinding,
@@ -519,6 +522,11 @@ export interface Project {
    * before a new thread and before a turn that works right in it.
    */
   autoPull?: false;
+  /**
+   * True when MoonAgentic automatically runs `/revue` on open non-draft pull requests of this
+   * project and publishes the `MoonAgentic Review` status check and synthesis comment on GitHub.
+   */
+  autoReview?: true;
   /**
    * Put on hold from its settings: its running turns were stopped, and what its agents would
    * start on their own (a coordinator's threads, a planned task) waits until it goes on.

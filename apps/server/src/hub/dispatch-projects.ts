@@ -26,6 +26,7 @@ import type { DispatchHost } from "./dispatch.ts";
 import {
   ARCHIVED_PROJECTS,
   ARTIFACT_LIBRARIES,
+  AUTO_REVIEW_PROJECTS,
   HIDDEN_ARTIFACTS,
   KEEP_MERGED_BRANCHES,
   MAX_HIDDEN_ARTIFACTS,
@@ -63,6 +64,7 @@ export type ProjectClientMessage = Extract<
       | "project.setArchived"
       | "project.setDeleteMerged"
       | "project.setAutoPull"
+      | "project.setAutoReview"
       | "project.setPaused"
       | "project.setQuotaRules"
       | "project.setLook"
@@ -295,6 +297,17 @@ export async function handleProjectMessage(
         .filter((p) => p !== project.id && host.store.getProject(p));
       host.store.setSetting(NO_AUTO_PULL, message.on ? others : [...others, project.id]);
       host.broadcast({ type: "project", project: host.withGit(project) });
+      return;
+    }
+    case "project.setAutoReview": {
+      const project = host.store.getProject(message.projectId);
+      if (!project) throw new Error("Ce projet n'existe plus.");
+      const others = host.store
+        .getSetting<string[]>(AUTO_REVIEW_PROJECTS, [])
+        .filter((p) => p !== project.id && host.store.getProject(p));
+      host.store.setSetting(AUTO_REVIEW_PROJECTS, message.on ? [...others, project.id] : others);
+      host.broadcast({ type: "project", project: host.withGit(project) });
+      if (message.on) host.triggerAutoReviewWatch();
       return;
     }
     case "project.setPaused": {

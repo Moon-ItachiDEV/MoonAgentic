@@ -1,6 +1,6 @@
 // « /revue » in the built app: a pull request read by several agents at once, against a real
 // server, the demo agents and a stand-in `gh`.
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { composerOf, type E2eEnv, git, initE2eGitRepo, shots, startE2e } from "./harness.ts";
@@ -10,6 +10,7 @@ import * as ui from "./ui.ts";
 const { addProject, byBtn, byDlg, byOpt, byRadio, byRegion, poll, ready, say, shot } = ui;
 let env: E2eEnv;
 let repo: string;
+let ghLog: string;
 
 beforeAll(async () => {
   env = await startE2e({
@@ -17,6 +18,7 @@ beforeAll(async () => {
     env: { MOONAGENTIC_DEMO_DELAY_MS: shots ? "120" : "5" },
     prepare: ({ dir }) => {
       repo = path.join(dir, "demo");
+      ghLog = path.join(dir, "gh-api.json");
       const bin = path.join(dir, "bin");
       mkdirSync(bin, { recursive: true });
       initE2eGitRepo(repo, { "src/answer.ts": "export const answer = 41;\n" });
@@ -44,13 +46,45 @@ beforeAll(async () => {
           statusCheckRollup: [],
         }),
       );
+      writeFileSync(ghLog, JSON.stringify({ comments: [], statuses: [] }));
       standIn(
         bin,
         "gh",
         [
-          "import { readFileSync } from 'node:fs';",
-          "if (process.argv.slice(2, 4).join(' ') !== 'pr view') process.exit(1);",
-          `process.stdout.write(readFileSync(${JSON.stringify(path.join(dir, "pr.json"))}));\n`,
+          "import { readFileSync, writeFileSync } from 'node:fs';",
+          "const args = process.argv.slice(2);",
+          `const prPath = ${JSON.stringify(path.join(dir, "pr.json"))};`,
+          `const logPath = ${JSON.stringify(ghLog)};`,
+          "if (args.slice(0, 2).join(' ') === 'pr view') {",
+          "  process.stdout.write(readFileSync(prPath));",
+          "  process.exit(0);",
+          "}",
+          "if (args[0] === 'pr' && args[1] === 'list') {",
+          "  process.stdout.write('[]');",
+          "  process.exit(0);",
+          "}",
+          "if (args[0] === 'api') {",
+          "  const log = JSON.parse(readFileSync(logPath, 'utf8'));",
+          "  if (args.includes('POST') && args.some((a) => a.includes('/issues/42/comments'))) {",
+          "    const payload = JSON.parse(readFileSync(0, 'utf8'));",
+          "    const item = { id: 701, body: payload.body, html_url: 'https://github.com/moon/demo/pull/42#issuecomment-701' };",
+          "    log.comments.push(item);",
+          "    writeFileSync(logPath, JSON.stringify(log));",
+          "    process.stdout.write(JSON.stringify(item));",
+          "    process.exit(0);",
+          "  }",
+          "  if (args.some((a) => a.includes('/issues/42/comments'))) {",
+          "    process.stdout.write(JSON.stringify(log.comments));",
+          "    process.exit(0);",
+          "  }",
+          "  if (args.includes('POST') && args.some((a) => a.includes('/statuses/'))) {",
+          "    log.statuses.push(args);",
+          "    writeFileSync(logPath, JSON.stringify(log));",
+          "    process.stdout.write('{}');",
+          "    process.exit(0);",
+          "  }",
+          "}",
+          "process.exit(1);",
         ].join("\n"),
       );
       return { PATH: `${bin}${path.delimiter}${process.env.PATH ?? ""}` };
@@ -69,7 +103,18 @@ describe("/revue", () => {
         await page.waitForTimeout(400);
         await card.screenshot({ path: path.join(shots, `${name}-carte.png`) });
       };
-      await addProject(page, repo);
+      await addProject(page, repo, false);
+      // Toggle « Relire automatiquement les PR » in project settings and check it stays on.
+      await byBtn(page, "Paramètres du projet").click();
+      const settings = byDlg(page, "Paramètres du projet");
+      await byBtn(settings, "Environnement").click();
+      const autoToggle = settings.getByRole("switch", { name: "Relire automatiquement les PR" });
+      await autoToggle.waitFor();
+      expect(await autoToggle.getAttribute("aria-checked")).toBe("false");
+      await autoToggle.click();
+      await poll(() => autoToggle.getAttribute("aria-checked")).toBe("true");
+      await page.keyboard.press("Escape");
+      await ui.directThread(page);
       await ready(page);
       await composerOf(page).fill("/rev");
       await byOpt(page, /revue/).first().waitFor();
@@ -140,6 +185,23 @@ describe("/revue", () => {
         .first()
         .waitFor();
       await snap("r4-synthese");
+      // Publishing from the review card posts the synthesis comment via stdin and the MoonAgentic Review status.
+      await byBtn(card, "Publier sur GitHub").click();
+      const publishedLink = card.getByRole("link", { name: "Publiée sur GitHub" });
+      await publishedLink.waitFor({ timeout: 10_000 });
+      expect(await publishedLink.getAttribute("href")).toBe(
+        "https://github.com/moon/demo/pull/42#issuecomment-701",
+      );
+      const recorded = JSON.parse(readFileSync(ghLog, "utf8")) as {
+        comments: { body: string }[];
+        statuses: string[][];
+      };
+      expect(recorded.comments).toHaveLength(1);
+      expect(recorded.comments[0]!.body).toContain("<!-- moonagentic-review -->");
+      expect(recorded.comments[0]!.body).toContain("src/answer.ts:1");
+      expect(recorded.statuses).toHaveLength(1);
+      expect(recorded.statuses[0]).toContain("context=MoonAgentic Review");
+      expect(recorded.statuses[0]).toContain("state=failure");
       // A touch on a reviewer keeps only its points, until the chip lets them all back.
       const rows = card.locator(".vfrb");
       await rows.first().click();

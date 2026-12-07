@@ -51,6 +51,26 @@ describe("what calls for a fix", () => {
     expect(
       prFix(pr({ checks: [...failing().checks, { name: "Windows", state: "pending" }] })),
     ).toBeUndefined();
+    expect(
+      prFix(
+        pr({
+          checks: [
+            { name: "Lint", state: "passed" },
+            { name: "MoonAgentic Review", state: "failed" },
+          ],
+        }),
+      ),
+    ).toBeUndefined();
+    expect(
+      prFix(
+        pr({
+          checks: [
+            { name: "Tests", state: "failed" },
+            { name: "MoonAgentic Review", state: "pending" },
+          ],
+        }),
+      ),
+    ).toMatchObject({ key: `ci:${HEAD}`, kind: "ci" });
 
     const conflict = prFix({ ...failing(), conflicts: true })!;
     expect(conflict).toMatchObject({ key: `conflict:${HEAD}`, kind: "conflict" });

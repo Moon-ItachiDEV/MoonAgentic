@@ -425,6 +425,8 @@ export const ClientMessage = z.discriminatedUnion("type", [
     threadId: id,
     index: z.number().int().min(0).max(2),
   }),
+  /** Publishes a finished PR review (commit status + summary comment) to GitHub. */
+  z.object({ type: z.literal("review.publish"), requestId: id, threadId: id }),
   z.object({
     type: z.literal("thread.setArchived"),
     threadId: id,
@@ -493,6 +495,8 @@ export const ClientMessage = z.discriminatedUnion("type", [
   z.object({ type: z.literal("project.setDeleteMerged"), projectId: id, on: z.boolean() }),
   /** « Mettre à jour depuis GitHub »: whether the project's folder follows GitHub by itself. */
   z.object({ type: z.literal("project.setAutoPull"), projectId: id, on: z.boolean() }),
+  /** « Relire automatiquement les PR »: runs `/revue` on open PRs and publishes MoonAgentic Review on GitHub. */
+  z.object({ type: z.literal("project.setAutoReview"), projectId: id, on: z.boolean() }),
   /** The installed skills: answered with skills. */
   z.object({ type: z.literal("skills.list"), requestId: id }),
   /**

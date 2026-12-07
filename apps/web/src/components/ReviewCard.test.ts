@@ -122,4 +122,57 @@ describe("ReviewCard", () => {
     expect(html).toContain("Relancer");
     expect(html).toContain('aria-label="Ouvrir le fil de');
   });
+
+  it("renders GitHub publication states (publish button, published comment link, and retry on error)", () => {
+    const head = "a".repeat(40);
+    const renderCard = (over: Partial<PrReview>) =>
+      renderToStaticMarkup(
+        createElement(R.ReviewCard, {
+          thread: { id: "t0", title: "Revue de la PR #7" } as Thread,
+          review: review("done", {
+            number: 7,
+            head,
+            reviewers: [{ agentId: "codex", status: "done", findings: [] }],
+            endedAt: 1,
+            ...over,
+          }),
+          threads: [],
+          agents: [],
+          onOpenThread: () => {},
+        }),
+      );
+
+    // Finished review with repo+head shows manual publish button.
+    const ready = renderCard({});
+    expect(ready).toContain("Publier sur GitHub");
+    expect(ready).not.toContain("Publiée sur GitHub");
+
+    // In-progress review never shows publish button.
+    const running = renderCard({ phase: "reviewing" });
+    expect(running).not.toContain("Publier sur GitHub");
+
+    // Published review on current head shows link to the GitHub synthesis comment.
+    const sent = renderCard({
+      published: {
+        at: 10,
+        commit: head,
+        state: "success",
+        commentUrl: "https://github.com/moon/demo/pull/7#issuecomment-42",
+      },
+    });
+    expect(sent).toContain("Publiée sur GitHub");
+    expect(sent).toContain("https://github.com/moon/demo/pull/7#issuecomment-42");
+
+    // Failed automatic publication surfaces the error and offers retry.
+    const failed = renderCard({
+      published: {
+        at: 10,
+        commit: head,
+        state: "failure",
+        error: "HTTP 403",
+      },
+    });
+    expect(failed).toContain("Publication GitHub : HTTP 403");
+    expect(failed).toContain("Réessayer sur GitHub");
+  });
 });

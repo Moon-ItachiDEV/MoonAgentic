@@ -9,9 +9,12 @@ import {
   MAX_QUEUED_MESSAGES,
   isVideoMime,
   MEMORY_GLOBAL,
+  MOONAGENTIC_REVIEW_CONTEXT,
+  MOONAGENTIC_REVIEW_MARKER,
   packSnapshot,
   planModes,
   RESUME_TEXT,
+  reviewAtWork,
   threadPullRequest,
   type ActivityPage,
   type Artifact,
@@ -96,6 +99,11 @@ import { mcpServersFor, RESERVED_MCP_NAME } from "./mcp.ts";
 import { MemoryBook, type MemoryContext } from "./memory.ts";
 import { mergePlan, noteTool } from "./plan-steps.ts";
 import { diffText, PrReviews, reviewPrompt, reviewStatus } from "./pr-review.ts";
+import {
+  formatGithubReviewComment,
+  githubReviewStatus,
+  pickAutoReviewTeam,
+} from "./pr-review-github.ts";
 import { PublishedArtifacts } from "./published-artifacts.ts";
 import { localPullRequests, parsePullRequestUrl, type PullRequests } from "./pull-request.ts";
 import { Push } from "./push.ts";
@@ -123,6 +131,8 @@ import { dispatchClientMessage, type DispatchHost } from "./hub/dispatch.ts";
 import {
   ARCHIVED_PROJECTS,
   ARTIFACT_HINT,
+  AUTO_REVIEW_PROJECTS,
+  AUTO_REVIEWED_PRS,
   HIGHLIGHT_HINT,
   ARTIFACT_LIBRARIES,
   archiveRef,
@@ -335,6 +345,10 @@ export class Hub {
   private readonly deletingThreads = new Set<string>();
   /** Temporary `.removing-*` worktree folders currently being deleted in the background. */
   private readonly deletingWorktrees = new Set<string>();
+  /** Review threads currently publishing their verdict/comment to GitHub. */
+  private readonly publishingReviews = new Set<string>();
+  /** In-flight `pending` GitHub commit status calls, awaited before posting a final status. */
+  private readonly pendingReviewStatus = new Map<string, Promise<void>>();
   /** The text each thread's agent is streaming, ahead of what is written down. */
   /** Names this run of the server: a screen's mark from another run means nothing here. */
   private readonly epoch = randomUUID();
@@ -497,6 +511,8 @@ export class Hub {
       setArchived: (threadId, archived) => this.setArchived(threadId, archived),
       confirmWithUser: (threadId, title, signal, onAsk) =>
         this.confirmWithUser(threadId, title, signal, onAsk),
+      autoReviewProjects: () => this.autoReviewProjects(),
+      maybeAutoReview: (projectId, repo, openPrs) => this.maybeAutoReview(projectId, repo, openPrs),
     });
     this.prService.startWatch(watchMs, () => this.watchPullRequests({ scheduled: true }));
     this.catalog = new AgentCatalog(store, agents, (m) => this.broadcast(m), this.homeDir);
@@ -715,7 +731,29 @@ export class Hub {
       createThread: (input) => this.createThread({ ...input, byTeam: true }),
       send: (id, text) => this.send(id, text, undefined, true),
       cancel: (id) => this.cancel(id),
-      setReview: (id, prReview) => this.updateThread(id, { prReview }),
+      setReview: (id, prReview) => {
+        const prev = this.store.getThread(id)?.prReview;
+        this.updateThread(id, { prReview });
+        if (!prReview.publishToGithub || prev?.phase === prReview.phase) return;
+        if (prReview.phase === "done") {
+          const step = this.publishPrReview(id, { silent: true });
+          this.steps.add(step);
+          void step.finally(() => this.steps.delete(step));
+        } else if (
+          (prReview.phase === "failed" || prReview.phase === "stopped") &&
+          prReview.repo &&
+          prReview.head
+        ) {
+          this.markReviewStatusError(
+            id,
+            prReview.repo,
+            prReview.head,
+            prReview.phase === "stopped"
+              ? "Revue MoonAgentic arrêtée"
+              : "Revue MoonAgentic en échec",
+          );
+        }
+      },
       lastReply: (id) => this.lastReply(id),
     });
     this.coordinators = new Coordinators(store, {
@@ -1351,6 +1389,8 @@ export class Hub {
       createThread: (input) => this.createThread(input),
       startPrReview: (input) => this.startPrReview(input),
       restartPrReview: (threadId) => this.restartPrReview(threadId),
+      publishPrReview: (threadId) => this.publishPrReview(threadId),
+      triggerAutoReviewWatch: () => this.triggerAutoReviewWatch(),
       openCoordinator: (projectId, agentId, model) =>
         this.openCoordinator(projectId, agentId, model),
       admit: () => this.admit(),
@@ -1704,6 +1744,8 @@ export class Hub {
     reviewers: { agentId: string; model?: string | undefined }[];
     judge?: { agentId: string; model?: string | undefined } | undefined;
     supervised?: boolean | undefined;
+    auto?: boolean | undefined;
+    publishToGithub?: boolean | undefined;
   }): string {
     const project = this.store.getProject(input.projectId);
     if (!project) throw new Error("Projet introuvable.");
@@ -1751,6 +1793,8 @@ export class Hub {
             }
           : {}),
         ...(input.supervised ? { supervised: true as const } : {}),
+        ...(input.auto ? { auto: true as const } : {}),
+        ...(input.publishToGithub ? { publishToGithub: true as const } : {}),
         startedAt: Date.now(),
       },
     });
@@ -1771,6 +1815,9 @@ export class Hub {
           error: error instanceof Error ? error.message : String(error),
         },
       });
+      if (review.publishToGithub && review.repo && review.head) {
+        this.markReviewStatusError(id, review.repo, review.head, "Revue MoonAgentic en échec");
+      }
     });
     this.steps.add(step);
     void step.finally(() => this.steps.delete(step));
@@ -1790,7 +1837,7 @@ export class Hub {
     if (!project) throw new Error("Projet introuvable.");
     for (const r of review.reviewers) this.agents.launch(r.agentId);
     if (review.judge) this.agents.launch(review.judge.agentId);
-    const { error: _error, endedAt: _endedAt, ...rest } = review;
+    const { error: _error, endedAt: _endedAt, published: _published, ...rest } = review;
     this.updateThread(threadId, {
       prReview: {
         ...rest,
@@ -1864,6 +1911,23 @@ export class Hub {
         base: pr.base,
       },
     });
+    if (review.publishToGithub && github.setCommitStatus) {
+      const pending = github
+        .setCommitStatus(repo, head, {
+          context: MOONAGENTIC_REVIEW_CONTEXT,
+          state: "pending",
+          description: "Relecture MoonAgentic en cours…",
+        })
+        .catch(() => undefined);
+      this.pendingReviewStatus.set(threadId, pending);
+      this.steps.add(pending);
+      void pending.finally(() => {
+        if (this.pendingReviewStatus.get(threadId) === pending) {
+          this.pendingReviewStatus.delete(threadId);
+        }
+        this.steps.delete(pending);
+      });
+    }
     const prompt = reviewPrompt({
       repo,
       number,
@@ -1875,6 +1939,213 @@ export class Hub {
       others: review.reviewers.length - 1,
     });
     this.reviews.start(threadId, prompt);
+  }
+
+  /**
+   * Publishes a finished PR review to GitHub: upserts a single `<!-- moonagentic-review -->`
+   * synthesis comment on the PR and sets the `MoonAgentic Review` commit status on `review.head`.
+   */
+  async publishPrReview(threadId: string, options?: { silent?: boolean }): Promise<void> {
+    const thread = this.requireThread(threadId);
+    const review = thread.prReview;
+    if (!review) throw new Error("Cette discussion ne relit pas de PR.");
+    if (review.phase !== "done") {
+      throw new Error("Attends la fin de la revue avant de la publier sur GitHub.");
+    }
+    if (!review.repo || !review.head) {
+      throw new Error("Commit ou dépôt GitHub inconnu pour cette revue.");
+    }
+    if (this.publishingReviews.has(threadId)) return;
+    this.publishingReviews.add(threadId);
+    const status = githubReviewStatus(review);
+    const body = formatGithubReviewComment(review);
+    try {
+      const github = await this.pullRequests();
+      if (!github?.setCommitStatus || !github.upsertComment) {
+        throw new Error(NO_GITHUB("publier la revue sur GitHub"));
+      }
+      const comment = await github.upsertComment(
+        review.repo,
+        review.number,
+        MOONAGENTIC_REVIEW_MARKER,
+        body,
+      );
+      // Wait for any in-flight `pending` status so it can never land after the final verdict.
+      await this.pendingReviewStatus.get(threadId)?.catch(() => undefined);
+      await github.setCommitStatus(review.repo, review.head, {
+        context: MOONAGENTIC_REVIEW_CONTEXT,
+        state: status.state,
+        description: status.description,
+      });
+      const current = this.store.getThread(threadId)?.prReview;
+      if (current && !this.closed) {
+        this.updateThread(threadId, {
+          prReview: {
+            ...current,
+            published: {
+              at: Date.now(),
+              commit: review.head,
+              state: status.state,
+              ...(comment.url ? { commentUrl: comment.url } : {}),
+            },
+          },
+        });
+      }
+    } catch (error) {
+      const why = error instanceof Error ? error.message : String(error);
+      if (options?.silent) {
+        const current = this.store.getThread(threadId)?.prReview;
+        if (current && !this.closed) {
+          this.updateThread(threadId, {
+            prReview: {
+              ...current,
+              published: {
+                at: Date.now(),
+                commit: review.head,
+                state: status.state,
+                error: why,
+              },
+            },
+          });
+        }
+        console.error(`Publication GitHub PR #${review.number} :`, why);
+        return;
+      }
+      throw error;
+    } finally {
+      this.publishingReviews.delete(threadId);
+    }
+  }
+
+  /** Clears a previously posted `pending` commit status when an auto-review fails or is stopped. */
+  private markReviewStatusError(
+    threadId: string,
+    repo: string,
+    head: string,
+    description: string,
+  ): void {
+    const step = (async () => {
+      await this.pendingReviewStatus.get(threadId)?.catch(() => undefined);
+      const github = await this.pullRequests();
+      if (!github?.setCommitStatus) return;
+      await github.setCommitStatus(repo, head, {
+        context: MOONAGENTIC_REVIEW_CONTEXT,
+        state: "error",
+        description,
+      });
+    })().catch(() => undefined);
+    this.steps.add(step);
+    void step.finally(() => this.steps.delete(step));
+  }
+
+  /** Projects with « Relire automatiquement les PR » active (git, unlocked, neither paused nor archived). */
+  private autoReviewProjects(): Project[] {
+    const enabled = new Set(this.store.getSetting<string[]>(AUTO_REVIEW_PROJECTS, []));
+    if (!enabled.size) return [];
+    const archived = new Set(this.store.getSetting<string[]>(ARCHIVED_PROJECTS, []));
+    const paused = new Set(this.store.getSetting<string[]>(PAUSED_PROJECTS, []));
+    return this.store.listProjects().filter((p) => {
+      if (
+        !enabled.has(p.id) ||
+        archived.has(p.id) ||
+        paused.has(p.id) ||
+        this.locks.isLocked(p.id)
+      ) {
+        return false;
+      }
+      if (this.removingProjects.has(p.id) || this.isDiscussions(p.id)) return false;
+      return !!this.withGit(p).git;
+    });
+  }
+
+  /**
+   * Starts at most one automatic `/revue` on a project's newest unreviewed open non-draft PR
+   * (capped globally to avoid saturating local agents).
+   */
+  private maybeAutoReview(projectId: string, repo: string, openPrs: PullRequestInfo[]): void {
+    if (this.closed || this.removingProjects.has(projectId)) return;
+    if (!this.store.getSetting<string[]>(AUTO_REVIEW_PROJECTS, []).includes(projectId)) return;
+    if (this.paused(projectId) || this.locks.isLocked(projectId)) return;
+    if (this.store.getSetting<string[]>(ARCHIVED_PROJECTS, []).includes(projectId)) return;
+
+    const threads = this.store.listThreads();
+    const activeAuto = threads.filter(
+      (t) => !t.archived && t.prReview?.auto && reviewAtWork(t.prReview),
+    );
+    if (activeAuto.length >= 2) return;
+    if (activeAuto.some((t) => t.projectId === projectId)) return;
+
+    const team = pickAutoReviewTeam(
+      this.coordinators.coordinatorSettings(),
+      this.catalog.list(),
+      this.catalog.favorites(),
+    );
+    if (!team.reviewers.length) return;
+
+    type SeenEntry = { head: string; threadId: string; at: number };
+    const seen = {
+      ...this.store.getSetting<Record<string, SeenEntry>>(AUTO_REVIEWED_PRS, {}),
+    };
+    let seenChanged = false;
+    const repoKey = repo.toLowerCase();
+    const candidates = [...openPrs]
+      .filter((pr) => pr.state === "open" && !pr.fork && !!pr.head)
+      .sort((a, b) => b.number - a.number);
+
+    for (const pr of candidates) {
+      const key = `${repoKey}#${pr.number}`;
+      if (seen[key]?.head === pr.head) continue;
+      // Skip if any live review thread on this project or GitHub repo is already reviewing or reviewed this commit.
+      const existing = threads.find(
+        (t) =>
+          !t.archived &&
+          t.prReview?.number === pr.number &&
+          (t.projectId === projectId || t.prReview.repo.toLowerCase() === repoKey) &&
+          (reviewAtWork(t.prReview) || t.prReview.head === pr.head),
+      );
+      if (existing) continue;
+      // Skip if `MoonAgentic Review` already has a completed status on this exact commit.
+      const alreadyChecked = pr.checks.some(
+        (c) =>
+          c.name === MOONAGENTIC_REVIEW_CONTEXT && (c.state === "passed" || c.state === "failed"),
+      );
+      if (alreadyChecked) {
+        seen[key] = { head: pr.head, threadId: "", at: Date.now() };
+        seenChanged = true;
+        continue;
+      }
+      try {
+        const ref = parsePullRequestUrl(pr.url) ? pr.url : String(pr.number);
+        const threadId = this.startPrReview({
+          projectId,
+          pr: ref,
+          reviewers: team.reviewers,
+          ...(team.judge ? { judge: team.judge } : {}),
+          auto: true,
+          publishToGithub: true,
+        });
+        seen[key] = { head: pr.head, threadId, at: Date.now() };
+        seenChanged = true;
+        break;
+      } catch (error) {
+        console.error(`Auto-revue PR #${pr.number} (${repo}) :`, error);
+      }
+    }
+
+    if (seenChanged) {
+      const entries = Object.entries(seen)
+        .sort((a, b) => b[1].at - a[1].at)
+        .slice(0, 200);
+      this.store.setSetting(AUTO_REVIEWED_PRS, Object.fromEntries(entries));
+    }
+  }
+
+  /** Schedules an immediate pull-request poll (e.g. when « Relire automatiquement les PR » is enabled). */
+  private triggerAutoReviewWatch(): void {
+    if (this.closed) return;
+    const step = this.watchPullRequests({ immediate: true }).catch(() => undefined);
+    this.steps.add(step);
+    void step.finally(() => this.steps.delete(step));
   }
 
   /** How coordinators route work, as set in the settings. */
@@ -2910,7 +3181,7 @@ export class Hub {
     return this.prService.sendRemarks(threadId, ids);
   }
 
-  watchPullRequests(options: { scheduled?: boolean } = {}): Promise<void> {
+  watchPullRequests(options: { scheduled?: boolean; immediate?: boolean } = {}): Promise<void> {
     return this.prService.watchPullRequests(options);
   }
 
@@ -3786,6 +4057,7 @@ export class Hub {
       archived: new Set(this.store.getSetting<string[]>(ARCHIVED_PROJECTS, [])),
       paused: new Set(this.store.getSetting<string[]>(PAUSED_PROJECTS, [])),
       noAutoPull: new Set(this.store.getSetting<string[]>(NO_AUTO_PULL, [])),
+      autoReview: new Set(this.store.getSetting<string[]>(AUTO_REVIEW_PROJECTS, [])),
     };
   }
 
@@ -3813,7 +4085,19 @@ export class Hub {
       : this.store.getSetting<string[]>(ARCHIVED_PROJECTS, []).includes(project.id);
     const paused = settings ? settings.paused.has(project.id) : this.paused(project.id);
     const manual = settings ? settings.noAutoPull.has(project.id) : !this.autoPull(project.id);
-    return git || pinned || locked || look || quota || keep || archived || paused || manual
+    const autoReview = settings
+      ? settings.autoReview.has(project.id)
+      : this.store.getSetting<string[]>(AUTO_REVIEW_PROJECTS, []).includes(project.id);
+    return git ||
+      pinned ||
+      locked ||
+      look ||
+      quota ||
+      keep ||
+      archived ||
+      paused ||
+      manual ||
+      autoReview
       ? {
           ...project,
           ...(git ? { git } : {}),
@@ -3826,6 +4110,7 @@ export class Hub {
           ...(archived ? { archived } : {}),
           ...(paused ? { paused } : {}),
           ...(manual ? { autoPull: false as const } : {}),
+          ...(autoReview ? { autoReview: true as const } : {}),
         }
       : project;
   }

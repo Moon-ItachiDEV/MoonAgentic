@@ -900,6 +900,24 @@ function Environment(props: {
             />
           </div>
         )}
+        {project.git && (
+          <div className="ppi">
+            <span className="ppii">
+              <I n="pr" s={16} />
+            </span>
+            <span className="ppit">
+              Relire automatiquement les PR
+              <small>Publie le statut « MoonAgentic Review » et la synthèse sur GitHub</small>
+            </span>
+            <Toggle
+              on={!!project.autoReview}
+              label="Relire automatiquement les PR"
+              onChange={(on) =>
+                connection.send({ type: "project.setAutoReview", projectId: project.id, on })
+              }
+            />
+          </div>
+        )}
       </div>
       <h4>Serveurs MCP</h4>
       <div className="ppbox">

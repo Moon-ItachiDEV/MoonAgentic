@@ -120,6 +120,22 @@ export interface PrJudge extends AgentChoice {
 export type PrReviewPhase =
   "preparing" | "reviewing" | "debating" | "judging" | "done" | "failed" | "stopped";
 
+/** GitHub commit status context posted by MoonAgentic's local PR reviews. */
+export const MOONAGENTIC_REVIEW_CONTEXT = "MoonAgentic Review";
+/** HTML marker embedded in MoonAgentic's PR synthesis comment so updates replace it in place. */
+export const MOONAGENTIC_REVIEW_MARKER = "<!-- moonagentic-review -->";
+
+/** Publication state of a PR review pushed to GitHub (status check + synthesis comment). */
+export interface PrReviewPublished {
+  at: number;
+  /** The commit SHA published to GitHub. */
+  commit: string;
+  state: "success" | "failure";
+  commentUrl?: string;
+  /** Set when automatic publication failed; the user can retry manually from the review card. */
+  error?: string;
+}
+
 /** A review of a pull request by several agents, kept on its own thread by the server. */
 export interface PrReview {
   phase: PrReviewPhase;
@@ -136,6 +152,12 @@ export interface PrReview {
   judge?: PrJudge;
   /** Its reviewers and judge ask before each command: for a pull request from someone else. */
   supervised?: true;
+  /** Started automatically by « Relire automatiquement les PR ». */
+  auto?: true;
+  /** Automatically publishes status + summary comment to GitHub once the review finishes. */
+  publishToGithub?: true;
+  /** Last publication attempt to GitHub (status check + synthesis comment). */
+  published?: PrReviewPublished;
   /** Put together from the reviewers done so far. */
   points?: ReviewPoint[];
   /** Why it could not start, or what stopped it. */

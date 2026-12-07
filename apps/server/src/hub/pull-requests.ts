@@ -92,6 +92,8 @@ export interface HubPullRequestsHost {
     signal?: AbortSignal,
     onAsk?: (itemId: string) => void,
   ): Promise<boolean>;
+  autoReviewProjects(): Project[];
+  maybeAutoReview(projectId: string, repo: string, openPrs: PullRequestInfo[]): void;
 }
 
 /**
@@ -121,6 +123,8 @@ export class HubPullRequests {
   private readonly greenTold = new Map<string, Set<string>>();
   /** True while known pull requests are being asked about, so rounds never pile up. */
   private watching = false;
+  /** Set when an immediate watch (e.g. enabling auto-review) arrives while a poll is in flight. */
+  private recheck = false;
   private prTimer: NodeJS.Timeout | undefined;
 
   constructor(host: HubPullRequestsHost) {
@@ -779,14 +783,21 @@ export class HubPullRequests {
    * - batches repositories with multiple due PRs into one `gh pr list` call, falling back to
    *   `gh pr view` for any tracked PR that disappeared from the open list (merged or closed).
    */
-  async watchPullRequests(options: { scheduled?: boolean } = {}): Promise<void> {
-    if (this.watching || this.host.isClosed()) return;
+  async watchPullRequests(
+    options: { scheduled?: boolean; immediate?: boolean } = {},
+  ): Promise<void> {
+    if (this.host.isClosed()) return;
+    if (this.watching) {
+      if (options.immediate) this.recheck = true;
+      return;
+    }
     this.watching = true;
     try {
       const github = await this.host.pullRequests();
       if (!github) return;
       const candidates = this.host.store.listWatchedPrThreads().filter((t) => !!t.workspace?.base);
-      if (!candidates.length) return;
+      const autoProjects = this.host.autoReviewProjects();
+      if (!candidates.length && !autoProjects.length) return;
 
       const idle = options.scheduled === true && this.host.clients.size === 0;
       const now = Date.now();
@@ -794,7 +805,8 @@ export class HubPullRequests {
       const urgent = (t: Thread): boolean =>
         !t.pr || t.pr.checks === "pending" || (!!t.prWatch && !t.prWatch.exhausted);
       const due = idle ? candidates.filter((t) => urgent(t) || quietDue) : candidates;
-      if (!due.length) return;
+      const dueAuto = quietDue ? autoProjects : [];
+      if (!due.length && !dueAuto.length) return;
       if (quietDue) this.lastIdlePrWatchAt = now;
 
       const byRepo = new Map<string, Thread[]>();
@@ -808,13 +820,25 @@ export class HubPullRequests {
         else byRepo.set(repo, [thread]);
       }
 
+      const autoByRepo = new Map<string, Project[]>();
+      for (const project of dueAuto) {
+        if (this.host.isClosed()) return;
+        const repo = await this.githubRemoteFor(project.id, project.path);
+        if (!repo) continue;
+        const group = autoByRepo.get(repo);
+        if (group) group.push(project);
+        else autoByRepo.set(repo, [project]);
+      }
+
+      const listedByRepo = new Map<string, Map<string, PullRequestInfo>>();
       for (const [repo, group] of byRepo) {
         if (this.host.isClosed()) return;
         let openByBranch: Map<string, PullRequestInfo> | undefined;
         // One question for the whole list: each of its answers is as old as that.
         const asked = ++this.prAsked;
-        if (group.length >= 2 && github.listOpen) {
+        if ((group.length >= 2 || autoByRepo.has(repo)) && github.listOpen) {
           openByBranch = await github.listOpen(repo).catch(() => undefined);
+          if (openByBranch) listedByRepo.set(repo, openByBranch);
         }
         for (const thread of group) {
           if (this.host.isClosed()) return;
@@ -831,8 +855,28 @@ export class HubPullRequests {
           }
         }
       }
+
+      for (const [repo, projects] of autoByRepo) {
+        if (this.host.isClosed()) return;
+        let openByBranch = listedByRepo.get(repo);
+        if (!openByBranch && github.listOpen) {
+          openByBranch = await github.listOpen(repo).catch(() => undefined);
+        }
+        if (!openByBranch?.size) continue;
+        const openPrs = [...openByBranch.values()];
+        for (const project of projects) {
+          if (this.host.isClosed()) return;
+          this.host.maybeAutoReview(project.id, repo, openPrs);
+        }
+      }
     } finally {
       this.watching = false;
+      if (this.recheck && !this.host.isClosed()) {
+        this.recheck = false;
+        const next = this.watchPullRequests().catch(() => undefined);
+        this.host.steps.add(next);
+        void next.finally(() => this.host.steps.delete(next));
+      }
     }
   }
 
