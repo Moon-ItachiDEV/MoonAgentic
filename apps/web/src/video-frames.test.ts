@@ -1,5 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
+  extractVideoAnalysis,
   formatVideoTime,
   frameDiff,
   selectSceneTimestamps,
@@ -68,4 +69,119 @@ describe("browser video frame selection helpers", () => {
     expect(sheet).toContain(7.5);
     expect(sheet).toContain(19.5);
   });
+
+  /**
+   * A browser's video and canvas, reduced to what the extraction asks of them. The video shows a
+   * new scene every 7 s; with `quick`, it has `fastSeek`, which lands on the key image before the
+   * instant asked (one every 4 s here), as Safari's and Firefox's does. Each image drawn is
+   * remembered with the instant it shows, and each badge with what it says.
+   */
+  function fakeBrowser(quick: boolean) {
+    type Fn = () => void;
+    const listeners = new Map<string, Set<Fn>>();
+    const emit = (type: string) => [...(listeners.get(type) ?? [])].forEach((fn) => fn());
+    let at = 0;
+    const land = (t: number) =>
+      queueMicrotask(() => {
+        at = t;
+        emit("seeked");
+      });
+    const video = {
+      src: "",
+      readyState: 0,
+      videoWidth: 640,
+      videoHeight: 360,
+      duration: 20,
+      get currentTime() {
+        return at;
+      },
+      set currentTime(t: number) {
+        land(t);
+      },
+      ...(quick ? { fastSeek: (t: number) => land(Math.floor(t / 4) * 4) } : {}),
+      addEventListener(type: string, fn: Fn, options?: { once?: boolean }) {
+        const once: Fn = () => {
+          listeners.get(type)?.delete(once);
+          fn();
+        };
+        const kept = options?.once ? once : fn;
+        Object.assign(fn, { kept });
+        listeners.set(type, (listeners.get(type) ?? new Set()).add(kept));
+      },
+      removeEventListener(type: string, fn: Fn & { kept?: Fn }) {
+        listeners.get(type)?.delete(fn.kept ?? fn);
+      },
+      load() {
+        if (!video.src) return;
+        queueMicrotask(() => {
+          video.readyState = 4;
+          emit("loadeddata");
+        });
+      },
+      pause() {},
+      removeAttribute() {
+        video.src = "";
+      },
+    };
+    const canvas = () => {
+      const made = {
+        width: 0,
+        height: 0,
+        shown: [] as number[],
+        labels: [] as string[],
+        getContext: () => ({
+          drawImage: () => void made.shown.push(at),
+          getImageData: () => ({
+            data: new Uint8ClampedArray(64 * 36 * 4).fill(Math.floor(at / 7) * 90),
+          }),
+          fillText: (label: string) => void made.labels.push(label),
+          measureText: () => ({ width: 40 }),
+          ...Object.fromEntries(
+            ["fillRect", "save", "restore", "beginPath", "roundRect", "rect", "fill"].map((n) => [
+              n,
+              () => {},
+            ]),
+          ),
+        }),
+        toBlob(done: (blob: Blob) => void) {
+          done(new Blob([JSON.stringify({ shown: made.shown, labels: made.labels })]));
+          made.shown = [];
+          made.labels = [];
+        },
+      };
+      return made;
+    };
+    vi.stubGlobal("document", {
+      createElement: (tag: string) => (tag === "video" ? video : canvas()),
+    });
+  }
+
+  for (const quick of [false, true]) {
+    it(`labels each image kept with the instant it shows${quick ? ", where the browser seeks fast" : ""}`, async () => {
+      fakeBrowser(quick);
+      try {
+        const analysis = await extractVideoAnalysis(new File(["x"], "clip.mp4"));
+        const drawn = async (blob: Blob) =>
+          JSON.parse(await blob.text()) as { shown: number[]; labels: string[] };
+        const keys = analysis!.frames.filter((f) => f.kind === "key");
+        expect(keys).toHaveLength(3);
+        for (const key of keys) {
+          const { shown, labels } = await drawn(key.blob);
+          expect(shown).toHaveLength(1);
+          expect(Math.abs(key.at! - shown[0]!)).toBeLessThan(0.1);
+          expect(labels).toEqual([formatVideoTime(shown[0]!, true)]);
+        }
+        // The contact sheet: as many instants as images, each under its own time.
+        const sheet = await drawn(analysis!.frames.find((f) => f.kind === "sheet")!.blob);
+        expect(sheet.shown.length).toBeGreaterThanOrEqual(5);
+        expect(new Set(sheet.shown).size).toBe(sheet.shown.length);
+        expect(sheet.labels).toEqual(sheet.shown.map((t) => formatVideoTime(t, true)));
+        // The two changes of scene, at 7 s and 14 s, are among the images kept.
+        const scenes = new Set(keys.map((k) => Math.floor(k.at! / 7)));
+        expect(scenes.size).toBeGreaterThanOrEqual(2);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+  }
 });

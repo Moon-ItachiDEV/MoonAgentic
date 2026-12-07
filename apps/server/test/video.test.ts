@@ -1,10 +1,11 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { Attachments } from "../src/attachments.ts";
 import {
   ensureVideoFrames,
   formatTimestamp,
   inspectVideoForThread,
   pickTimestamps,
+  probeFromFfprobe,
   setVideoBackendForTest,
 } from "../src/video.ts";
 import { useCleanup } from "./helpers.ts";
@@ -19,6 +20,7 @@ const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 
 
 afterEach(() => {
   setVideoBackendForTest(null);
+  vi.restoreAllMocks();
 });
 
 describe("server video inspection and fallback extraction", () => {
@@ -141,5 +143,116 @@ describe("server video inspection and fallback extraction", () => {
       mimeType: "image/jpeg",
       data: JPEG.toString("base64"),
     });
+  });
+
+  it("reads a phone's upright video at the size a viewer sees", () => {
+    const probe = (video: object) =>
+      probeFromFfprobe(
+        JSON.stringify({
+          format: { duration: "12.04" },
+          streams: [
+            { codec_type: "audio" },
+            { codec_type: "video", width: 1920, height: 1080, ...video },
+          ],
+        }),
+      );
+    expect(probe({})).toEqual({ duration: 12, width: 1920, height: 1080, hasAudio: true });
+    // A display matrix, as phones write it: a quarter turn, either way.
+    expect(
+      probe({ side_data_list: [{ side_data_type: "Display Matrix", rotation: -90 }] }),
+    ).toMatchObject({ width: 1080, height: 1920 });
+    expect(probe({ side_data_list: [{ rotation: 90 }] })).toMatchObject({
+      width: 1080,
+      height: 1920,
+    });
+    // Older files say it in a tag.
+    expect(probe({ tags: { rotate: "270" } })).toMatchObject({ width: 1080, height: 1920 });
+    // Upside down, it is as wide as before.
+    expect(probe({ side_data_list: [{ rotation: 180 }] })).toMatchObject({
+      width: 1920,
+      height: 1080,
+    });
+  });
+
+  it("gives the image seen at the end of a clip, and says what ffmpeg really did", async () => {
+    const dir = cleanup.dir("moonagentic-video-end-");
+    const attachments = new Attachments(dir);
+    const pending = attachments.add(MP4, "lent.mp4");
+    attachments.addFrame(pending.id, JPEG, {
+      kind: "key",
+      at: 1,
+      meta: { duration: 4, width: 320, height: 240 },
+    });
+    const [bound] = attachments.bind("fil-fin", [pending.id]);
+    const images = (r: Awaited<ReturnType<typeof inspectVideoForThread>>) =>
+      r.mcpContent.filter((b) => b.type === "image");
+    const said = (r: Awaited<ReturnType<typeof inspectVideoForThread>>) =>
+      (r.mcpContent[0] as { text: string }).text;
+
+    // Five images a second: the last one is at 3.8 s, and ffmpeg has none at or after 3.95 s.
+    const asked: number[] = [];
+    setVideoBackendForTest({
+      hasFfmpeg: async () => true,
+      probe: async () => undefined,
+      extractFrame: async (_file, at) => {
+        asked.push(at);
+        return at <= 3.8 ? JPEG : undefined;
+      },
+    });
+    const end = await inspectVideoForThread(attachments, "fil-fin", {
+      videoId: bound!.id,
+      atSec: 4,
+    });
+    expect(asked).toEqual([3.95, 3.7]);
+    expect(images(end)).toHaveLength(1);
+    expect(said(end)).toContain("1 image HD extraite");
+
+    // A file ffmpeg cannot read: the images already there, and no word of an ffmpeg to install.
+    asked.length = 0;
+    setVideoBackendForTest({
+      hasFfmpeg: async () => true,
+      probe: async () => undefined,
+      extractFrame: async (_file, at) => {
+        asked.push(at);
+        return undefined;
+      },
+    });
+    const unreadable = await inspectVideoForThread(attachments, "fil-fin", {
+      videoId: bound!.id,
+      atSec: 2,
+    });
+    expect(asked).toEqual([2, 1.75, 1, 0]);
+    expect(said(unreadable)).toContain("n'a rien pu extraire");
+    expect(said(unreadable)).not.toContain("n'est pas installé");
+    expect(images(unreadable)).toHaveLength(1);
+
+    // An ffmpeg that took its whole time to fail is not asked three more times.
+    asked.length = 0;
+    let clock = 1_000;
+    vi.spyOn(Date, "now").mockImplementation(() => clock);
+    setVideoBackendForTest({
+      hasFfmpeg: async () => true,
+      probe: async () => undefined,
+      extractFrame: async (_file, at) => {
+        asked.push(at);
+        clock += 10_000;
+        return undefined;
+      },
+    });
+    await inspectVideoForThread(attachments, "fil-fin", { videoId: bound!.id, atSec: 2 });
+    expect(asked).toEqual([2]);
+    vi.restoreAllMocks();
+
+    // Without ffmpeg at all, that is what is said.
+    setVideoBackendForTest({
+      hasFfmpeg: async () => false,
+      probe: async () => undefined,
+      extractFrame: async () => undefined,
+    });
+    const without = await inspectVideoForThread(attachments, "fil-fin", {
+      videoId: bound!.id,
+      atSec: 2,
+    });
+    expect(said(without)).toContain("n'est pas installé");
   });
 });

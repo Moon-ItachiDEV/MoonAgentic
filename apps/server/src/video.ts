@@ -56,6 +56,46 @@ function hasFfprobe(): Promise<boolean> {
   return cachedFfprobe;
 }
 
+/**
+ * What ffprobe's JSON says of a video: its duration, whether it has sound, and its size as a
+ * viewer sees it. A phone held upright records lying down and notes a quarter turn (a display
+ * matrix, `rotate` for older files): ffmpeg turns the images it extracts, so the size follows.
+ */
+export function probeFromFfprobe(stdout: string): VideoProbe {
+  const parsed = JSON.parse(stdout) as {
+    format?: { duration?: string };
+    streams?: {
+      codec_type?: string;
+      width?: number;
+      height?: number;
+      duration?: string;
+      tags?: { rotate?: string };
+      side_data_list?: { rotation?: number | string }[];
+    }[];
+  };
+  const streams = parsed.streams ?? [];
+  const video = streams.find((s) => s.codec_type === "video");
+  const hasAudio = streams.some((s) => s.codec_type === "audio");
+  const rawDuration = Number(parsed.format?.duration ?? video?.duration);
+  const duration =
+    Number.isFinite(rawDuration) && rawDuration > 0 ? Math.round(rawDuration * 10) / 10 : undefined;
+  const turn = Number(
+    video?.side_data_list?.find((d) => d.rotation !== undefined)?.rotation ??
+      video?.tags?.rotate ??
+      0,
+  );
+  const onItsSide = Number.isFinite(turn) && Math.abs(Math.round(turn)) % 180 === 90;
+  const coded = (side: number | undefined) => (side && side > 0 ? Math.round(side) : undefined);
+  const width = coded(onItsSide ? video?.height : video?.width);
+  const height = coded(onItsSide ? video?.width : video?.height);
+  return {
+    ...(duration !== undefined ? { duration } : {}),
+    ...(width !== undefined ? { width } : {}),
+    ...(height !== undefined ? { height } : {}),
+    hasAudio,
+  };
+}
+
 /** Reads duration, dimensions, and audio track presence via ffprobe when available. */
 export async function probeVideoFile(file: string): Promise<VideoProbe | undefined> {
   if (!(await hasFfprobe())) return undefined;
@@ -65,26 +105,7 @@ export async function probeVideoFile(file: string): Promise<VideoProbe | undefin
       ["-v", "error", "-print_format", "json", "-show_format", "-show_streams", file],
       { timeout: PROBE_TIMEOUT_MS, maxBuffer: 1024 * 1024, windowsHide: true },
     );
-    const parsed = JSON.parse(stdout) as {
-      format?: { duration?: string };
-      streams?: { codec_type?: string; width?: number; height?: number; duration?: string }[];
-    };
-    const streams = parsed.streams ?? [];
-    const video = streams.find((s) => s.codec_type === "video");
-    const hasAudio = streams.some((s) => s.codec_type === "audio");
-    const rawDuration = Number(parsed.format?.duration ?? video?.duration);
-    const duration =
-      Number.isFinite(rawDuration) && rawDuration > 0
-        ? Math.round(rawDuration * 10) / 10
-        : undefined;
-    const width = video?.width && video.width > 0 ? Math.round(video.width) : undefined;
-    const height = video?.height && video.height > 0 ? Math.round(video.height) : undefined;
-    return {
-      ...(duration !== undefined ? { duration } : {}),
-      ...(width !== undefined ? { width } : {}),
-      ...(height !== undefined ? { height } : {}),
-      hasAudio,
-    };
+    return probeFromFfprobe(stdout);
   } catch {
     return undefined;
   }
@@ -192,6 +213,33 @@ export function pickTimestamps(
   return out;
 }
 
+/**
+ * How far before an instant that gave no image the question is asked again. ffmpeg gives the
+ * first image at or after the instant asked: the end of a clip has none, and neither has a clip
+ * of few images a second after its last one, though a viewer still sees an image there.
+ */
+const STEP_BACK_SEC = [0.25, 1, 3];
+/** An answer slower than this failed for another reason: asking again would only wait again. */
+const STEP_BACK_WITHIN_MS = 3_000;
+
+/** The image a viewer sees at `at`: the one at that instant, else the last one before it. */
+async function frameShownAt(
+  backend: VideoBackend,
+  file: string,
+  at: number,
+  maxSide: number,
+): Promise<Buffer | undefined> {
+  const asked = Date.now();
+  const bytes = await backend.extractFrame(file, at, maxSide);
+  if (bytes || at <= 0 || Date.now() - asked > STEP_BACK_WITHIN_MS) return bytes;
+  for (const back of STEP_BACK_SEC) {
+    const earlier = Math.max(0, Math.round((at - back) * 100) / 100);
+    const again = await backend.extractFrame(file, earlier, maxSide);
+    if (again || earlier === 0) return again;
+  }
+  return undefined;
+}
+
 /** Extracts frames at `timestamps` with bounded concurrency (at most 2 ffmpeg workers). */
 export async function extractVideoFrames(
   file: string,
@@ -201,7 +249,7 @@ export async function extractVideoFrames(
   const backend = activeBackend;
   const list = timestamps.slice(0, MAX_VIDEO_FRAMES);
   const results = await eachAtMost(list, EXTRACT_CONCURRENCY, async (at) => {
-    const bytes = await backend.extractFrame(file, at, maxSide);
+    const bytes = await frameShownAt(backend, file, at, maxSide);
     return bytes ? { at, bytes } : undefined;
   });
   return results.filter((f): f is ExtractedFrame => !!f);
@@ -294,7 +342,8 @@ export async function inspectVideoForThread(
     timestamps = pickTimestamps(start, end, input.count ?? 4, duration);
   }
 
-  if (await activeBackend.hasFfmpeg()) {
+  const installed = await activeBackend.hasFfmpeg();
+  if (installed) {
     const extracted = await extractVideoFrames(found.file, timestamps, DEFAULT_MAX_SIDE);
     if (extracted.length > 0) {
       const labels = extracted.map((f) => formatTimestamp(f.at)).join(", ");
@@ -315,7 +364,7 @@ export async function inspectVideoForThread(
     }
   }
 
-  // Fallback without ffmpeg: serve stored sidecar frames closest to the requested range.
+  // Without ffmpeg, or when it drew nothing: the stored sidecar frames closest to the range asked.
   const stored = (found.image.frames ?? []).filter((f) => f.kind === "key" || f.kind === "sheet");
   const lo = Math.min(...timestamps);
   const hi = Math.max(...timestamps);
@@ -345,8 +394,12 @@ export async function inspectVideoForThread(
           : frame.id,
     );
   }
+  // Said as it is: an agent told that ffmpeg is missing has the user install what is there.
+  const why = installed
+    ? "ffmpeg n'a rien pu extraire de cette vidéo à cet instant (fichier illisible, ou instant hors de la vidéo)"
+    : "ffmpeg n'est pas installé sur cet ordinateur";
   const note = blocks.length
-    ? `ffmpeg n'est pas installé sur cet ordinateur : voici les images déjà pré-extraites les plus proches (${names.join(", ")}). Fichier original : ${found.file}`
-    : `ffmpeg n'est pas installé sur cet ordinateur et aucune image pré-extraite n'est disponible. Fichier original : ${found.file}`;
+    ? `${why} : voici les images déjà pré-extraites les plus proches (${names.join(", ")}). Fichier original : ${found.file}`
+    : `${why} et aucune image pré-extraite n'est disponible. Fichier original : ${found.file}`;
   return { mcpContent: [{ type: "text", text: note }, ...blocks] };
 }
