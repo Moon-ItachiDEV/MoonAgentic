@@ -118,6 +118,8 @@ const WRITES = new Set([
   "open_issue",
   "update_plan",
   "create_bot",
+  "update_bot",
+  "write_bot_skill",
   "send_to_bot",
   "create_routine",
   "update_routine",
@@ -735,7 +737,11 @@ export class Coordinators {
     if (!allowed.some((t) => t.name === tool)) {
       if (BOT_MODES.has(mode)) {
         throw new Error(
-          tool === "create_bot" || tool === "audit_bot_routines" || tool === "read_bot_transcripts"
+          tool === "create_bot" ||
+            tool === "update_bot" ||
+            tool === "write_bot_skill" ||
+            tool === "audit_bot_routines" ||
+            tool === "read_bot_transcripts"
             ? "Seuls Hermes et Dr EggBot peuvent faire ça."
             : BOT_TOOL_NAMES.has(tool) || tool === "publish_artifact" || tool === "inspect_video"
               ? `L'outil « ${tool} » demande l'accès MoonAgentic : l'utilisateur l'ouvre dans les réglages du bot.`

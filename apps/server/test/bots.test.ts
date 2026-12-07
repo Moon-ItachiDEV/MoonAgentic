@@ -11,6 +11,7 @@ import { describe, expect, it } from "vitest";
 import { Agents } from "../src/agents.ts";
 import * as B from "../src/bots.ts";
 import * as CT from "../src/coordinator-tools.ts";
+import * as Egg from "../src/eggbot.ts";
 import type { HermesRun } from "../src/hermes-cli.ts";
 import { createHttpServer } from "../src/http.ts";
 import { type Client, Hub } from "../src/hub.ts";
@@ -791,19 +792,48 @@ describe("bots talking to each other", () => {
     eq(names("bot"), "list_routines,create_routine,update_routine,delete_routine,react".split(","));
     eq(names("bot-moon"), expect.arrayContaining(["list_bots", "send_to_bot", "publish_artifact"]));
     is(names("bot-moon").includes("create_bot"), false);
+    is(names("bot-moon").includes("update_bot"), false);
+    is(names("bot-moon").includes("write_bot_skill"), false);
     is(names("bot-moon").includes("audit_bot_routines"), false);
     is(names("bot-moon").includes("read_bot_transcripts"), false);
     eq(
       names("bot-main"),
-      expect.arrayContaining(["create_bot", "audit_bot_routines", "read_bot_transcripts"]),
+      expect.arrayContaining([
+        "create_bot",
+        "update_bot",
+        "write_bot_skill",
+        "audit_bot_routines",
+        "read_bot_transcripts",
+      ]),
     );
+    for (const rName of ["list_routines", "create_routine", "update_routine", "delete_routine"]) {
+      const mainR = CT.toolsForBridgeMode("bot-main").find((t) => t.name === rName)!;
+      const moonR = CT.toolsForBridgeMode("bot-moon").find((t) => t.name === rName)!;
+      const plainR = CT.toolsForBridgeMode("bot").find((t) => t.name === rName)!;
+      expect(mainR.inputSchema.properties).toHaveProperty("bot");
+      expect(moonR.inputSchema.properties).not.toHaveProperty("bot");
+      expect(plainR.inputSchema.properties).not.toHaveProperty("bot");
+    }
     is(CT.BOT_TOOL_NAMES.has("publish_artifact"), false);
     const createTool = CT.toolsForBridgeMode("bot-main").find((t) => t.name === "create_bot")!;
-    expect(createTool.description).toMatch(/1\. comment on l'appelle/);
+    expect(createTool.description).toMatch(/Clarifie rapidement/);
+    const accessesField = createTool.inputSchema.properties.accesses!;
+    expect((accessesField.items as { enum?: readonly string[] } | undefined)?.enum).toContain(
+      "moonagentic",
+    );
+    expect(createTool.inputSchema.properties).toHaveProperty("suggestion");
+    expect(createTool.inputSchema.properties).toHaveProperty("skills");
     expect(bots.context(h!.threadId)).toContain("create_bot");
+    expect(bots.context(h!.threadId)).toContain("update_bot");
     expect(bots.context(egg!.threadId)).toContain("create_bot");
+    expect(bots.context(egg!.threadId)).toContain("update_bot");
+    expect(bots.context(egg!.threadId)).toContain("write_bot_skill");
     expect(bots.context(egg!.threadId)).toContain("audit_bot_routines");
     expect(bots.context(bot.threadId)).toContain("Tu es Nova");
+    expect(Egg.DR_EGGBOT_PERSONALITY.length).toBeLessThan(P.BOT_PERSONALITY_MAX);
+    for (const r of Egg.DR_EGGBOT_ROUTINES) {
+      expect(r.instruction).toContain("${HERMES_HOME:-~/.hermes}");
+    }
     eq(bots.launchArgs(bot.threadId, ["acp"]), ["-p", "nova", "acp"]);
     eq(bots.launchArgs(egg!.threadId, ["acp"]), ["-p", "dr-eggbot", "acp"]);
     eq(bots.launchArgs(h!.threadId, ["acp"]), ["acp"]);
@@ -1078,6 +1108,392 @@ describe("bots talking to each other", () => {
     );
   });
 
+  it("equips Dr EggBot with update_bot, write_bot_skill, fleet routine targeting, initial skills and retry-safe pendingSetup", async () => {
+    const { bots, cli, items, cfg, bc, restarted } = botsWith();
+    const [, egg] = bots.ensure();
+    await bots.ready(egg!.threadId);
+    const nova = await madeBot(bots);
+
+    // 1. create_bot with initial skills (auto-wrapped YAML + pre-formatted YAML), custom suggestion & routines.
+    await fails(
+      bots.tool(egg!.threadId, "create_bot", {
+        name: "BadSkill",
+        job: "tester",
+        skills: [{ name: "../evil", content: "# Non" }],
+      }),
+      /Nom de skill invalide/,
+    );
+    const created = (await bots.tool(egg!.threadId, "create_bot", {
+      name: "Vigie",
+      job: "surveiller les alertes RSS",
+      suggestion: "Ajoute un flux RSS à surveiller : ",
+      accesses: ["web", "browser", "moonagentic"],
+      routines: [
+        {
+          name: "Check flux",
+          schedule: "0 9 * * *",
+          instruction: "Lis les flux. Réponds [SILENT] si rien de neuf.",
+        },
+      ],
+      skills: [
+        {
+          name: "Format-Alerte",
+          description: "Formate : titre + « lien » court",
+          content: "# Format\nUne ligne par alerte.",
+        },
+        {
+          name: "frontmatter-ok",
+          content: "---\nname: frontmatter-ok\ndescription: Custom\n---\n\n# Déjà prêt\n",
+        },
+      ],
+    })) as { id: string; created: string; profile: string };
+    const vigie = bots.get(created.id)!;
+    has(vigie, { suggestion: "Ajoute un flux RSS à surveiller :" });
+    await bots.ready(vigie.threadId);
+    const vigieHome = cli.homeOf(vigie.profile);
+    eq(B.readProfileSkills(vigieHome), ["format-alerte", "frontmatter-ok"]);
+    const wrapped = fs.readFileSync(
+      path.join(vigieHome, "skills", "format-alerte", "SKILL.md"),
+      "utf8",
+    );
+    expect(wrapped).toContain("name: format-alerte");
+    expect(wrapped).toContain('description: "Formate : titre + « lien » court"');
+    expect(wrapped).toContain("# Format\nUne ligne par alerte.");
+    const keptFrontmatter = fs.readFileSync(
+      path.join(vigieHome, "skills", "frontmatter-ok", "SKILL.md"),
+      "utf8",
+    );
+    expect(keptFrontmatter).toBe(
+      "---\nname: frontmatter-ok\ndescription: Custom\n---\n\n# Déjà prêt\n",
+    );
+    eq(
+      B.readJobs(vigieHome).map((j) => j.name),
+      ["Check flux"],
+    );
+    // Pending setup is cleared after success.
+    expect((cfg.get("botPendingSetup") as Record<string, unknown> | undefined)?.[vigie.id]).toBe(
+      undefined,
+    );
+
+    // 2. Pending routines + skills survive a failed profile setup and install cleanly on retry().
+    cli.fail.on = "profile create";
+    const retried = (await bots.tool(egg!.threadId, "create_bot", {
+      name: "Phénix",
+      job: "vérifier les sauvegardes",
+      routines: [
+        {
+          name: "Vérif nuit",
+          schedule: "0 3 * * *",
+          instruction: "Vérifie la sauvegarde. [SILENT] si OK.",
+        },
+      ],
+      skills: [{ name: "check-backup", content: "# Recette backup" }],
+    })) as { id: string };
+    await fails(bots.ready(bots.get(retried.id)!.threadId), /raté/);
+    has(bots.get(retried.id)?.setup, { state: "failed" });
+    expect((cfg.get("botPendingSetup") as Record<string, unknown>)[retried.id]).toBeTruthy();
+    cli.fail.on = undefined;
+    await bots.retry(retried.id);
+    const phoenix = bots.get(retried.id)!;
+    is(phoenix.setup, undefined);
+    eq(B.readProfileSkills(cli.homeOf(phoenix.profile)), ["check-backup"]);
+    eq(
+      B.readJobs(cli.homeOf(phoenix.profile)).map((j) => j.name),
+      ["Vérif nuit"],
+    );
+    expect((cfg.get("botPendingSetup") as Record<string, unknown>)[phoenix.id]).toBeUndefined();
+
+    // Deleting a failed bot also removes its pending setup entry.
+    cli.fail.on = "profile create";
+    const doomed = (await bots.tool(egg!.threadId, "create_bot", {
+      name: "Éphémère",
+      job: "tester",
+      skills: [{ name: "temp-skill", content: "# Temp" }],
+    })) as { id: string };
+    await fails(bots.ready(bots.get(doomed.id)!.threadId), /raté/);
+    cli.fail.on = undefined;
+    expect((cfg.get("botPendingSetup") as Record<string, unknown>)[doomed.id]).toBeTruthy();
+    await bots.remove(doomed.id);
+    expect((cfg.get("botPendingSetup") as Record<string, unknown>)[doomed.id]).toBeUndefined();
+
+    // 3. update_bot: updates persona, trims accesses (acp+cron + restart), guards Hermes & errors.
+    restarted.length = 0;
+    cli.calls.length = 0;
+    const updOut = (await bots.tool(egg!.threadId, "update_bot", {
+      bot: "Vigie",
+      personality: "Surveille les flux RSS critiques. Ne publie jamais. Répond [SILENT] si rien.",
+      accesses: ["web", "moonagentic"],
+      suggestion: "Liste les alertes critiques",
+      color: "menthe",
+    })) as { updated: string; accesses: string[]; personalityChars: number };
+    has(updOut, { updated: "Vigie", accesses: ["web", "moonagentic"] });
+    const afterVigie = bots.get(vigie.id)!;
+    has(afterVigie, {
+      color: "menthe",
+      accesses: ["web", "moonagentic"],
+      suggestion: "Liste les alertes critiques",
+    });
+    expect(cli.soul(vigie.profile)).toContain("Surveille les flux RSS critiques.");
+    eq(restarted, [vigie.threadId]);
+    const toolsets = `[${B.toolsetsFor(["web", "moonagentic"]).join(",")}]`;
+    expect(cli.said()).toContain(
+      `-p ${vigie.profile} config set platform_toolsets.acp ${toolsets}`,
+    );
+    expect(cli.said()).toContain(
+      `-p ${vigie.profile} config set platform_toolsets.cron ${toolsets}`,
+    );
+    await fails(
+      bots.tool(egg!.threadId, "update_bot", { bot: "Hermes", personality: "x" }),
+      /propres réglages/,
+    );
+    await fails(bots.tool(egg!.threadId, "update_bot", { bot: "Vigie" }), /au moins un champ/);
+    await fails(
+      bots.tool(egg!.threadId, "update_bot", { bot: "Vigie", accesses: ["file"] }),
+      /Accès inconnu/,
+    );
+    await fails(
+      bots.tool(egg!.threadId, "update_bot", { bot: "Dr EggBot", accesses: ["files", "web"] }),
+      /moonagentic/,
+    );
+    await fails(
+      bots.tool(nova.threadId, "update_bot", { bot: "Vigie", color: "bleu" }),
+      /Seuls Hermes et Dr EggBot/,
+    );
+
+    // 4. write_bot_skill: installs & updates skills on target bot or self, rejects invalid slugs & regular bots.
+    const w1 = (await bots.tool(egg!.threadId, "write_bot_skill", {
+      bot: "Vigie",
+      name: "Triage-RSS",
+      description: "Priorise les alertes",
+      content: "---\n# Pas du frontmatter\nPriorise P0 d'abord.",
+    })) as { bot: string; skill: string; updated: boolean };
+    has(w1, { bot: "Vigie", skill: "triage-rss", updated: false });
+    const w2 = (await bots.tool(egg!.threadId, "write_bot_skill", {
+      bot: "Vigie",
+      name: "triage-rss",
+      content: "# Version 2\nP0 puis P1.",
+    })) as { updated: boolean };
+    is(w2.updated, true);
+    expect(
+      fs.readFileSync(path.join(vigieHome, "skills", "triage-rss", "SKILL.md"), "utf8"),
+    ).toContain("Version 2");
+    const selfSkill = (await bots.tool(egg!.threadId, "write_bot_skill", {
+      name: "egg-note",
+      content: "# Mémo EggBot",
+    })) as { bot: string; skill: string; updated: boolean };
+    has(selfSkill, { bot: "Dr EggBot", skill: "egg-note", updated: false });
+    await fails(
+      bots.tool(egg!.threadId, "write_bot_skill", {
+        bot: "Vigie",
+        name: "../escape",
+        content: "# Non",
+      }),
+      /minuscules avec tirets/,
+    );
+    await fails(
+      bots.tool(nova.threadId, "write_bot_skill", { name: "x", content: "# Non" }),
+      /Seuls Hermes et Dr EggBot/,
+    );
+
+    // 5. Fleet-wide routine targeting (`bot` parameter on list/create/update/delete_routine).
+    const listed = (await bots.tool(egg!.threadId, "list_routines", { bot: "Vigie" })) as {
+      bot: string;
+      routines: { id: string; name: string }[];
+    };
+    is(listed.bot, "Vigie");
+    eq(
+      listed.routines.map((r) => r.name),
+      ["Check flux"],
+    );
+    const added = (await bots.tool(egg!.threadId, "create_routine", {
+      bot: "Vigie",
+      name: "Bilan hebdo",
+      schedule: "0 10 * * 1",
+      instruction: "Résume la semaine. Réponds [SILENT] si rien.",
+    })) as { bot: string; id: string; created: string };
+    has(added, { bot: "Vigie", created: "Bilan hebdo" });
+    has(items.get(vigie.threadId)?.at(-1), { kind: "routine", name: "Bilan hebdo" });
+    eq(bc.at(-1), { type: "botRoutinesChanged", botId: vigie.id });
+    const paused = (await bots.tool(egg!.threadId, "update_routine", {
+      bot: "Vigie",
+      id: added.id,
+      schedule: "0 11 * * 1",
+      active: false,
+    })) as { bot: string; active: boolean; when: string };
+    has(paused, { bot: "Vigie", active: false, when: "Chaque lundi à 11:00" });
+    const deleted = (await bots.tool(egg!.threadId, "delete_routine", {
+      bot: "Vigie",
+      id: added.id,
+    })) as { bot: string; deleted: boolean };
+    has(deleted, { bot: "Vigie", deleted: true });
+    eq(
+      B.readJobs(vigieHome).map((j) => j.name),
+      ["Check flux"],
+    );
+    // Regular bots cannot target another bot's routines.
+    await fails(
+      bots.tool(nova.threadId, "list_routines", { bot: "Vigie" }),
+      /Seuls Hermes et Dr EggBot/,
+    );
+    await fails(
+      bots.tool(nova.threadId, "create_routine", {
+        bot: "Vigie",
+        name: "Pirate",
+        schedule: "0 9 * * *",
+        instruction: "x",
+      }),
+      /Seuls Hermes et Dr EggBot/,
+    );
+    await fails(
+      bots.tool(nova.threadId, "delete_routine", { bot: "Vigie", id: listed.routines[0]!.id }),
+      /Seuls Hermes et Dr EggBot/,
+    );
+  });
+
+  it("enriches audit_bot_routines with skills, silence flags & run stats, and types/prioritizes read_bot_transcripts by recency", async () => {
+    const { bots, cli, items } = botsWith();
+    const [, egg] = bots.ensure();
+    await bots.ready(egg!.threadId);
+    const vigie = await madeBot(bots, "Vigie");
+    const vigieHome = cli.homeOf(vigie.profile);
+    B.writeProfileSkill(vigieHome, { name: "rss-tri", content: "# Tri RSS" });
+    const rSilent = await bots.createRoutine(
+      vigie.id,
+      {
+        name: "Scan silencieux",
+        schedule: "0 9 * * *",
+        instruction: "Vérifie les flux. Réponds [SILENT] si rien.",
+      },
+      false,
+    );
+    const rChatty = await bots.createRoutine(
+      vigie.id,
+      { name: "Scan bavard", schedule: "every 15m", instruction: "Dis bonjour." },
+      false,
+    );
+    putRun(vigieHome, rSilent.id, "29_09-00", errorDoc("Vérifie.", "TimeoutError: slow"), -4_000);
+    putRun(vigieHome, rSilent.id, "30_09-00", hd("Vérifie.", "[SILENT]"), -1_000);
+    putRun(vigieHome, rChatty.id, "30_09-15", hd("Dis bonjour.", "Bonjour, rien de neuf."), -500);
+
+    const audit = (await bots.tool(egg!.threadId, "audit_bot_routines", { bot: "Vigie" })) as {
+      bots: {
+        name: string;
+        skills: string[];
+        routines: {
+          name: string;
+          hasSilentRule: boolean;
+          recentRuns: number;
+          recentFailures: number;
+          lastRun?: { silent?: boolean; failed?: boolean; summary: string };
+        }[];
+      }[];
+    };
+    const row = audit.bots[0]!;
+    eq(row.skills, ["rss-tri"]);
+    const silentAudit = row.routines.find((r) => r.name === "Scan silencieux")!;
+    has(silentAudit, {
+      hasSilentRule: true,
+      recentRuns: 2,
+      recentFailures: 1,
+      lastRun: { silent: true, summary: "Rien d'important" },
+    });
+    const chattyAudit = row.routines.find((r) => r.name === "Scan bavard")!;
+    has(chattyAudit, { hasSilentRule: false, recentRuns: 1, recentFailures: 0 });
+    is(chattyAudit.lastRun?.silent, undefined);
+    expect(chattyAudit.lastRun?.summary).toContain("Bonjour");
+
+    // Typed messages in read_bot_transcripts (user, other_bot, bot, routine).
+    const now = Date.now();
+    items.get(vigie.threadId)!.push(
+      { id: "m1", kind: "user", text: "Sois plus court", at: now - 4_000 } as P.Item,
+      botMsg("m2", "Fais un point", B.MAIN_BOT, now - 3_000),
+      { id: "m3", kind: "agent", text: "Voici le point.", at: now - 2_000 } as P.Item,
+      {
+        id: "m4",
+        kind: "agent",
+        text: "TimeoutError",
+        routine: { id: rSilent.id, name: "Scan silencieux", failed: true },
+        at: now - 1_000,
+      } as P.Item,
+    );
+    const typed = (await bots.tool(egg!.threadId, "read_bot_transcripts", {
+      bot: "Vigie",
+      since_hours: 24,
+    })) as {
+      bots: {
+        name: string;
+        messages: {
+          who: string;
+          fromBot?: string;
+          routine?: string;
+          failed?: boolean;
+          text: string;
+        }[];
+      }[];
+    };
+    eq(
+      typed.bots[0]!.messages.map((m) => ({
+        who: m.who,
+        ...(m.fromBot ? { fromBot: m.fromBot } : {}),
+        ...(m.routine ? { routine: m.routine } : {}),
+        ...(m.failed ? { failed: m.failed } : {}),
+      })),
+      [
+        { who: "user" },
+        { who: "other_bot", fromBot: "Hermes" },
+        { who: "bot" },
+        { who: "routine", routine: "Scan silencieux", failed: true },
+      ],
+    );
+
+    // Recency sorting: 6 bots × 12 messages = 72 > 60 budget; newest active bot comes first and is never starved.
+    const extras: P.Bot[] = [];
+    for (let idx = 0; idx < 6; idx++) {
+      const b = await madeBot(bots, `Bot${idx + 1}`);
+      extras.push(b);
+      const baseAt = now - (6 - idx) * 10_000;
+      for (let j = 0; j < 12; j++) {
+        items.get(b.threadId)!.push({
+          id: `b${idx}-m${j}`,
+          kind: "user",
+          text: `Message ${idx}-${j}`,
+          at: baseAt + j * 100,
+        } as P.Item);
+      }
+    }
+    const fleet = (await bots.tool(egg!.threadId, "read_bot_transcripts", {
+      since_hours: 24,
+      limit: 12,
+    })) as { bots: { name: string; messages: unknown[] }[] };
+    const total = fleet.bots.reduce((sum, b) => sum + b.messages.length, 0);
+    expect(total).toBeLessThanOrEqual(60);
+    is(fleet.bots[0]!.name, "Vigie");
+    is(fleet.bots[1]!.name, "Bot6");
+    expect(fleet.bots.map((b) => b.name)).not.toContain("Bot1");
+  });
+
+  it("preserves suggestion on BotTemplate when recreating Dr EggBot or sharing custom templates", async () => {
+    const { bots } = botsWith();
+    const [, egg] = bots.ensure();
+    await bots.ready(egg!.threadId);
+    is(egg!.suggestion, Egg.DR_EGGBOT_SUGGESTION);
+    await bots.remove(egg!.id);
+    const recreated = bots.create({ name: "Dr EggBot", template: B.DR_EGGBOT });
+    has(recreated, { builder: true, suggestion: Egg.DR_EGGBOT_SUGGESTION });
+    await bots.ready(recreated.threadId);
+    const custom = bots.create({
+      name: "Coach",
+      personality: "Aide sur mes objectifs.",
+      suggestion: "Fais le point sur ma semaine : ",
+    });
+    await bots.ready(custom.threadId);
+    const tpl = await bots.share(custom.id);
+    is(tpl.suggestion, "Fais le point sur ma semaine : ");
+    const clone = bots.create({ name: "Coach 2", template: tpl.id });
+    is(clone.suggestion, "Fais le point sur ma semaine : ");
+    await bots.ready(clone.threadId);
+  });
+
   it("recovers interrupted missions while keeping queued ones, closes only matching missions", async () => {
     const { host, bots, items, threads } = botsWith();
     const [hermes] = bots.ensure();
@@ -1295,12 +1711,16 @@ describe("bots in the app", () => {
   }, 60_000);
 
   it("lets Hermes make a bot and give it a mission whose answer comes back", async () => {
-    const { hub, act, send, th, items, said } = await botsApp();
+    const { hub, cli, act, send, th, items, said } = await botsApp();
     await act({ type: "bots.open", requestId: "r1" });
-    const hId = hub.bots.list()[0]!.threadId;
+    const [hermes, egg] = hub.bots.list();
+    const hId = hermes!.threadId;
+    await hub.bots.ready(egg!.threadId);
     await send(hId, "/mcp-outils");
     await poll(() => said(hId)).toContain("create_bot");
     expect(said(hId)).toContain("send_to_bot");
+    expect(said(hId)).toContain("update_bot");
+    expect(said(hId)).toContain("write_bot_skill");
     await poll(() => th(hId)?.status).toBe("idle");
     const createCmd =
       '/outil create_bot {"name":"Nova","job":"faire la veille","rule":"ne rien publier","accesses":["web"]}';
@@ -1317,6 +1737,8 @@ describe("bots in the app", () => {
     await send(hId, '/outil send_to_bot {"bot":"Nova","message":"/mcp-outils"}');
     await poll(() => said(nova.threadId), 30_000).toContain("send_to_bot");
     expect(said(nova.threadId)).not.toContain("create_bot");
+    expect(said(nova.threadId)).not.toContain("update_bot");
+    expect(said(nova.threadId)).not.toContain("write_bot_skill");
     expect(said(nova.threadId)).not.toContain("audit_bot_routines");
     const uItem = items(nova.threadId).find((i) => i.kind === "user");
     has(uItem, { from: "bot", fromBot: B.MAIN_BOT, text: "/mcp-outils" });
@@ -1328,6 +1750,28 @@ describe("bots in the app", () => {
     const ag = items(nova.threadId).find((i) => i.kind === "agent");
     has(ag, { sentTo: B.MAIN_BOT });
     expect(hub.bots.list().map((b) => b.threadId)).toHaveLength(3);
+
+    // Dr EggBot runs update_bot and write_bot_skill live over the real Coordinator MCP bridge.
+    await send(
+      egg!.threadId,
+      '/outil update_bot {"bot":"Nova","personality":"Veille IA ultra-courte. Ne publie jamais."}',
+    );
+    await poll(() => hub.bots.get(nova.id)?.personality).toBe(
+      "Veille IA ultra-courte. Ne publie jamais.",
+    );
+    await poll(() => th(egg!.threadId)?.status).toBe("idle");
+    await send(
+      egg!.threadId,
+      '/outil write_bot_skill {"bot":"Nova","name":"format-veille","content":"# Format veille\\n3 puces max."}',
+    );
+    await poll(() => B.readProfileSkills(cli.homeOf(nova.profile))).toEqual(["format-veille"]);
+    await poll(() => th(egg!.threadId)?.status).toBe("idle");
+
+    // Regular bot Nova is refused by its MCP bridge when calling update_bot.
+    await send(nova.threadId, '/outil update_bot {"bot":"Nova","color":"rouge"}');
+    await poll(() => said(nova.threadId)).toContain("Outil inconnu : update_bot");
+    await poll(() => th(nova.threadId)?.status).toBe("idle");
+    expect(hub.bots.get(nova.id)?.color).not.toBe("rouge");
   }, 60_000);
 });
 
