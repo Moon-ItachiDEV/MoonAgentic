@@ -169,7 +169,7 @@ type SentMsg = {
 };
 
 /** In-memory `Bots` + `BotsHost` fixture. */
-function botsWith(options: { ready?: boolean } = {}) {
+function botsWith(options: { ready?: boolean; makingWaitMs?: number } = {}) {
   const root = tempDir();
   const cli = fakeHermes(path.join(root, "hermes"));
   const cfg = new Map<string, unknown>();
@@ -218,7 +218,10 @@ function botsWith(options: { ready?: boolean } = {}) {
     lastReply: (id) => replies.get(id) ?? "",
     news: (threadId, summary) => void news.push({ threadId, summary }),
   };
-  const bots = new B.Bots(host, { pollMs: 0 });
+  const bots = new B.Bots(host, {
+    pollMs: 0,
+    ...(options.makingWaitMs !== undefined ? { makingWaitMs: options.makingWaitMs } : {}),
+  });
   cleanup.first(() => bots.close());
   return { root, bots, host, cli, cfg, threads, items, sent, bc, news, replies, restarted };
 }
@@ -1004,6 +1007,74 @@ describe("bots talking to each other", () => {
     eq(
       B.readJobs(cli.homeOf("dr-eggbot")).map((j) => j.name),
       ["transcript-healthcheck", "routine-healthcheck"],
+    );
+  });
+
+  it("audits a bot asked for a moment ago once it is made, as Dr EggBot's playbook does", async () => {
+    type Audit = {
+      bots: {
+        name: string;
+        setup?: { state: string };
+        note?: string;
+        routines: { name: string }[];
+      }[];
+    };
+    const wanted = (name: string) => ({
+      name,
+      job: "surveiller les sorties",
+      routines: [
+        { name: "Tour du matin", schedule: "0 9 * * 1-5", instruction: "Regarde les sorties." },
+      ],
+    });
+    const { bots } = botsWith();
+    const [, egg] = bots.ensure();
+    await bots.ready(egg!.threadId);
+    // Checked in the same breath as it is asked for: its profile and its routine are on their way.
+    await bots.tool(egg!.threadId, "create_bot", wanted("Veilleur"));
+    const audit = (await bots.tool(egg!.threadId, "audit_bot_routines", {
+      bot: "Veilleur",
+    })) as Audit;
+    is(audit.bots[0]!.setup, undefined);
+    eq(
+      audit.bots[0]!.routines.map((r) => r.name),
+      ["Tour du matin"],
+    );
+    // The whole fleet at once waits for it too.
+    await bots.tool(egg!.threadId, "create_bot", wanted("Vigie"));
+    const fleet = (await bots.tool(egg!.threadId, "audit_bot_routines", {})) as Audit;
+    eq(
+      fleet.bots.find((b) => b.name === "Vigie")!.routines.map((r) => r.name),
+      ["Tour du matin"],
+    );
+
+    // A Hermes that takes its time: said as it is, not as a bot without a routine.
+    const slow = botsWith({ makingWaitMs: 20 });
+    const [, egg2] = slow.bots.ensure();
+    await slow.bots.ready(egg2!.threadId);
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const run = slow.cli.run;
+    slow.cli.run = async (args) => {
+      if (args[0] === "profile" && args[1] === "create") await held;
+      return run(args);
+    };
+    const made = (await slow.bots.tool(egg2!.threadId, "create_bot", wanted("Lent"))) as {
+      id: string;
+    };
+    const early = (await slow.bots.tool(egg2!.threadId, "audit_bot_routines", {
+      bot: "Lent",
+    })) as Audit;
+    has(early.bots[0], { setup: { state: "making" }, routines: [] });
+    expect(early.bots[0]!.note).toContain("en cours de création");
+    release();
+    await slow.bots.ready(slow.bots.get(made.id)!.threadId);
+    const later = (await slow.bots.tool(egg2!.threadId, "audit_bot_routines", {
+      bot: "Lent",
+    })) as Audit;
+    is(later.bots[0]!.note, undefined);
+    eq(
+      later.bots[0]!.routines.map((r) => r.name),
+      ["Tour du matin"],
     );
   });
 

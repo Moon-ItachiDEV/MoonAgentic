@@ -82,6 +82,12 @@ const COMMAND_MS = 60_000;
 const MAX_PROFILE_TRIES = 20;
 /** `hermes profile create` may wait for the running gateway to serve the new profile. */
 const CREATE_MS = 180_000;
+/**
+ * How long a look at the fleet waits for a bot still being made, within the 30 s Hermes gives a
+ * tool's call: its playbook has Dr EggBot check a bot right after asking for it, and one still
+ * being made has no routine yet.
+ */
+const MAKING_WAIT_MS = 20_000;
 /** How often the routines' outputs are looked for. */
 export const ROUTINES_EVERY_MS = 60_000;
 /** Turns bots give each other without the user writing in between: a loop stops there. */
@@ -691,9 +697,11 @@ export class Bots {
   private timer: NodeJS.Timeout | undefined;
   private polling = false;
   private closed = false;
+  private readonly makingWaitMs: number;
 
-  constructor(host: BotsHost, options: { pollMs?: number } = {}) {
+  constructor(host: BotsHost, options: { pollMs?: number; makingWaitMs?: number } = {}) {
     this.host = host;
+    this.makingWaitMs = options.makingWaitMs ?? MAKING_WAIT_MS;
     const every = options.pollMs ?? ROUTINES_EVERY_MS;
     if (every > 0) {
       this.timer = setInterval(() => void this.pollRoutines(), every);
@@ -1046,6 +1054,22 @@ export class Bots {
     // Said where the bot is used; nothing waits on it here.
     work.catch(() => undefined);
     return work;
+  }
+
+  /** The bot once it is made, when that comes soon enough; as it is until then, otherwise. */
+  private async onceMade(bot: Bot): Promise<Bot> {
+    const running = this.making.get(bot.id);
+    if (!running) return bot;
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([
+      running.catch(() => undefined),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, this.makingWaitMs);
+        timer.unref();
+      }),
+    ]);
+    clearTimeout(timer);
+    return this.get(bot.id) ?? bot;
   }
 
   private async profileExists(profile: string): Promise<boolean> {
@@ -1750,7 +1774,9 @@ export class Bots {
             })()
           : this.ensure();
         const bots = await Promise.all(
-          targets.map(async (b) => {
+          targets.map(async (asked) => {
+            // Asked for a moment ago: its profile and its routines are still on their way.
+            const b = await this.onceMade(asked);
             const routines = await this.routines(b.id).catch(() => []);
             return {
               id: b.id,
@@ -1760,6 +1786,11 @@ export class Bots {
               ...(b.builder ? { builder: true } : {}),
               ...(b.hidden ? { hidden: true } : {}),
               ...(b.setup ? { setup: b.setup } : {}),
+              ...(b.setup?.state === "making"
+                ? {
+                    note: "Ce bot est encore en cours de création : ses routines ne sont pas encore là. Redemande dans quelques secondes avant de conclure.",
+                  }
+                : {}),
               accesses: b.accesses,
               personalityChars: b.personality.length,
               routines: routines.map((r) => {
