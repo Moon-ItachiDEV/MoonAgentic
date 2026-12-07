@@ -77,7 +77,7 @@ export function PlusPop(
       )}
       <button className="pi2" role="menuitem" style={at()} onClick={() => props.onImage("files")}>
         <I n="image" s={20} />
-        <span className="nm">Photos</span>
+        <span className="nm">Photos et vidéos</span>
       </button>
       <button className="pi2" role="menuitem" style={at()} onClick={() => props.onInsert("@")}>
         <I n="file" s={20} />
@@ -229,7 +229,7 @@ export function PlusSheet(
           </button>
           <button className="tile press" onClick={then(() => props.onImage("files"))}>
             <I n="image" s={24} />
-            Image
+            Médias
           </button>
           <button className="tile press" onClick={then(() => props.onInsert("@"))}>
             <I n="file" s={24} />

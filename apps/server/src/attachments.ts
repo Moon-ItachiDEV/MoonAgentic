@@ -1,6 +1,9 @@
-// The images sent with a message: kept on this machine, each with the thread it was sent in.
-import { randomUUID } from "node:crypto";
+// The images and videos sent with a message: kept on this machine, each with the thread it
+// was sent in. Videos stream directly to disk and keep lightweight pre-extracted frames beside
+// them so every agent (Claude, Codex, Antigravity) can inspect them fast without extra deps.
+import { randomBytes, randomUUID } from "node:crypto";
 import {
+  createWriteStream,
   existsSync,
   mkdirSync,
   readdirSync,
@@ -13,23 +16,36 @@ import {
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import {
+  ATTACHMENT_TYPES,
+  type AttachmentType,
   IMAGE_TYPES,
   type ImageRef,
   type ImageType,
+  isVideoMime,
   MAX_IMAGE_BYTES,
   MAX_IMAGES_PER_MESSAGE,
+  MAX_VIDEO_BYTES,
+  MAX_VIDEO_FRAMES,
+  type VideoFrameRef,
+  type VideoType,
 } from "@moonagentic/protocol";
+import { formatTimestamp } from "./video.ts";
 
 /** An image an agent takes inside the message itself; a larger one is given as a file. */
 export const MAX_INLINE_IMAGE_BYTES = 5 * 1024 * 1024;
-/** How long an image sent to the server waits for its message before it is thrown away. */
+/** Largest pre-extracted sidecar frame (poster, contact sheet, or keyframe) kept per video. */
+export const MAX_SIDECAR_FRAME_BYTES = 2 * 1024 * 1024;
+/** How long an attachment sent to the server waits for its message before it is thrown away. */
 export const PENDING_TTL_MS = 24 * 60 * 60 * 1000;
-/** How many images may wait for their message at once. */
+/** How many attachments may wait for their message at once. */
 export const MAX_PENDING = 64;
+/** How long a short-lived playback ticket works for `<video>` streaming. */
+export const PLAYBACK_TICKET_TTL_MS = 10 * 60_000;
+const MAX_PLAYBACK_TICKETS = 256;
 
-/** Where images wait until the message they go with is sent. */
+/** Where attachments wait until the message they go with is sent. */
 const PENDING = "pending";
-/** The ids this module makes, and the thread ids it files images under: never a path. */
+/** The ids this module makes, and the thread ids it files attachments under: never a path. */
 const SAFE_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,199}$/;
 
 /** A refusal the user can do something about: said as it is, with its HTTP status. */
@@ -46,8 +62,10 @@ export class AttachmentRefused extends Error {
  * file's name says is never trusted. SVG is left out on purpose, as it can carry scripts.
  */
 export function sniffImage(bytes: Uint8Array): ImageType | undefined {
-  const starts = (...head: number[]) => head.every((byte, i) => bytes[i] === byte);
+  const starts = (...head: number[]) =>
+    bytes.length >= head.length && head.every((byte, i) => bytes[i] === byte);
   const ascii = (at: number, word: string) =>
+    bytes.length >= at + word.length &&
     [...word].every((letter, i) => bytes[at + i] === letter.charCodeAt(0));
   if (starts(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)) return "image/png";
   if (starts(0xff, 0xd8, 0xff)) return "image/jpeg";
@@ -56,124 +74,592 @@ export function sniffImage(bytes: Uint8Array): ImageType | undefined {
   return undefined;
 }
 
-const EXTENSION: Record<ImageType, string> = {
+/** ISO Base Media `ftyp` brands that identify still images (HEIC/AVIF/JP2), not videos. */
+const IMAGE_FTYP_BRANDS = new Set([
+  "heic",
+  "heix",
+  "heim",
+  "heis",
+  "hevc",
+  "hevx",
+  "mif1",
+  "msf1",
+  "avif",
+  "avis",
+  "jp2 ",
+  "jpx ",
+  "CRX ",
+]);
+
+/**
+ * What kind of video the bytes are (MP4, WebM, QuickTime MOV), read from the container magic
+ * bytes themselves. Rejects still-image ISOBMFF containers such as HEIC/AVIF.
+ */
+export function sniffVideo(bytes: Uint8Array): VideoType | undefined {
+  // WebM: EBML header (1A 45 DF A3) with DocType "webm" in the opening header.
+  if (
+    bytes.length >= 12 &&
+    bytes[0] === 0x1a &&
+    bytes[1] === 0x45 &&
+    bytes[2] === 0xdf &&
+    bytes[3] === 0xa3
+  ) {
+    const head = Buffer.from(bytes.subarray(0, Math.min(bytes.length, 64)));
+    if (head.includes("webm")) return "video/webm";
+    return undefined;
+  }
+  // MP4 / QuickTime MOV: ISOBMFF `ftyp` box at offset 4.
+  if (
+    bytes.length >= 12 &&
+    bytes[4] === 0x66 && // f
+    bytes[5] === 0x74 && // t
+    bytes[6] === 0x79 && // y
+    bytes[7] === 0x70 // p
+  ) {
+    const boxSize = ((bytes[0]! << 24) | (bytes[1]! << 16) | (bytes[2]! << 8) | bytes[3]!) >>> 0;
+    if (boxSize !== 0 && (boxSize < 12 || boxSize > 1024)) return undefined;
+    const brandBytes = bytes.subarray(8, 12);
+    if (!brandBytes.every((b) => b >= 0x20 && b <= 0x7e)) return undefined;
+    const brand = String.fromCharCode(...brandBytes);
+    if (IMAGE_FTYP_BRANDS.has(brand)) return undefined;
+    if (brand === "qt  ") return "video/quicktime";
+    return "video/mp4";
+  }
+  return undefined;
+}
+
+/** What kind of image or video the bytes are, read from magic bytes alone. */
+export function sniffAttachment(bytes: Uint8Array): AttachmentType | undefined {
+  return sniffImage(bytes) ?? sniffVideo(bytes);
+}
+
+const EXTENSION: Record<AttachmentType, string> = {
   "image/png": "png",
   "image/jpeg": "jpg",
   "image/gif": "gif",
   "image/webp": "webp",
+  "video/mp4": "mp4",
+  "video/webm": "webm",
+  "video/quicktime": "mov",
 };
 
+const maxBytesFor = (type: AttachmentType) =>
+  isVideoMime(type) ? MAX_VIDEO_BYTES : MAX_IMAGE_BYTES;
+
+const tooLargeError = (type: AttachmentType) =>
+  new AttachmentRefused(
+    isVideoMime(type)
+      ? `Vidéo trop lourde : ${MAX_VIDEO_BYTES / 1024 / 1024} Mo au plus.`
+      : `Image trop lourde : ${MAX_IMAGE_BYTES / 1024 / 1024} Mo au plus.`,
+    413,
+  );
+
 /** A name fit to show and to hand to an agent: no folder, no control character, not too long. */
-export function cleanName(given: string | undefined, type: ImageType): string {
+export function cleanName(given: string | undefined, type: AttachmentType): string {
   const base = (given ?? "")
     .replace(/[\\/]/g, " ")
     // oxlint-disable-next-line no-control-regex
     .replace(/[\u0000-\u001f\u007f]/g, "")
     .trim()
     .slice(0, 120);
-  return base || `image.${EXTENSION[type]}`;
+  const fallback = isVideoMime(type) ? "video" : "image";
+  return base || `${fallback}.${EXTENSION[type]}`;
+}
+
+export interface VideoMetaPatch {
+  duration?: number | undefined;
+  width?: number | undefined;
+  height?: number | undefined;
+  hasAudio?: boolean | undefined;
+}
+
+interface StoredAbout {
+  name?: string;
+  mime?: string;
+  duration?: number;
+  width?: number;
+  height?: number;
+  hasAudio?: boolean;
+  frames?: VideoFrameRef[];
+}
+
+function cleanMeta(meta: VideoMetaPatch | undefined): VideoMetaPatch {
+  if (!meta) return {};
+  const out: VideoMetaPatch = {};
+  if (typeof meta.duration === "number" && Number.isFinite(meta.duration) && meta.duration > 0) {
+    out.duration = Math.round(meta.duration * 10) / 10;
+  }
+  if (typeof meta.width === "number" && Number.isFinite(meta.width) && meta.width > 0) {
+    out.width = Math.round(meta.width);
+  }
+  if (typeof meta.height === "number" && Number.isFinite(meta.height) && meta.height > 0) {
+    out.height = Math.round(meta.height);
+  }
+  if (typeof meta.hasAudio === "boolean") out.hasAudio = meta.hasAudio;
+  return out;
+}
+
+function validFrames(raw: unknown): VideoFrameRef[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: VideoFrameRef[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const f = item as Partial<VideoFrameRef>;
+    if (
+      typeof f.id === "string" &&
+      SAFE_NAME.test(f.id) &&
+      (f.kind === "poster" || f.kind === "sheet" || f.kind === "key")
+    ) {
+      out.push({
+        id: f.id,
+        kind: f.kind,
+        ...(typeof f.at === "number" && Number.isFinite(f.at) && f.at >= 0
+          ? { at: Math.round(f.at * 10) / 10 }
+          : {}),
+      });
+    }
+  }
+  return out.length ? out : undefined;
 }
 
 export class Attachments {
   private readonly dir: string;
+  private readonly now: () => number;
+  private readonly tickets = new Map<
+    string,
+    { threadId: string; id: string; deviceId?: string; expiresAt: number }
+  >();
 
-  constructor(dir: string) {
+  constructor(dir: string, now: () => number = Date.now) {
     this.dir = dir;
+    this.now = now;
   }
 
   private folder(threadId: string): string {
-    if (!SAFE_NAME.test(threadId)) throw new AttachmentRefused("Image introuvable.", 404);
+    if (!SAFE_NAME.test(threadId)) throw new AttachmentRefused("Fichier introuvable.", 404);
     return path.join(this.dir, threadId);
   }
 
   /**
-   * The two files of an image: its bytes, and what is known about it. The bytes carry the
-   * extension of their kind, as an agent given the file tells an image from text by it.
+   * The files of an attachment: its bytes, its metadata JSON, and for videos an optional
+   * folder holding pre-extracted sidecar JPEG frames (poster, contact sheet, keyframes).
    */
-  private files(folder: string, id: string, type: ImageType): { bytes: string; about: string } {
-    if (!SAFE_NAME.test(id)) throw new AttachmentRefused("Image introuvable.", 404);
+  private files(
+    folder: string,
+    id: string,
+    type: AttachmentType,
+  ): { bytes: string; about: string; framesDir: string } {
+    if (!SAFE_NAME.test(id)) throw new AttachmentRefused("Fichier introuvable.", 404);
     return {
       bytes: path.join(folder, `${id}.${EXTENSION[type]}`),
       about: path.join(folder, `${id}.json`),
+      framesDir: path.join(folder, `${id}.frames`),
     };
   }
 
-  /** Every file an image of this id may have left in the folder, whatever its kind. */
+  /** Every file or sidecar folder an attachment of this id may have left in `folder`. */
   private allFiles(folder: string, id: string): string[] {
     if (!SAFE_NAME.test(id)) return [];
     return [
       path.join(folder, `${id}.json`),
+      path.join(folder, `${id}.frames`),
       ...Object.values(EXTENSION).map((ext) => path.join(folder, `${id}.${ext}`)),
     ];
   }
 
+  private pendingCount(folder: string): number {
+    return readdirSync(folder).filter(
+      (file) => !file.endsWith(".json") && !file.endsWith(".tmp") && !file.endsWith(".frames"),
+    ).length;
+  }
+
   private about(folder: string, id: string): ImageRef | undefined {
-    if (!SAFE_NAME.test(id)) throw new AttachmentRefused("Image introuvable.", 404);
+    if (!SAFE_NAME.test(id)) throw new AttachmentRefused("Fichier introuvable.", 404);
     try {
-      const read = JSON.parse(
-        readFileSync(path.join(folder, `${id}.json`), "utf8"),
-      ) as Partial<ImageRef>;
-      const type = IMAGE_TYPES.find((t) => t === read.mime);
+      const read = JSON.parse(readFileSync(path.join(folder, `${id}.json`), "utf8")) as StoredAbout;
+      const type = ATTACHMENT_TYPES.find((t) => t === read.mime);
       if (!type) return undefined;
       const { bytes } = this.files(folder, id, type);
       if (!existsSync(bytes)) return undefined;
-      return { id, name: cleanName(read.name, type), mime: type, size: statSync(bytes).size };
+      const meta = cleanMeta(read);
+      const frames = isVideoMime(type) ? validFrames(read.frames) : undefined;
+      return {
+        id,
+        name: cleanName(read.name, type),
+        mime: type,
+        size: statSync(bytes).size,
+        ...(meta.duration !== undefined ? { duration: meta.duration } : {}),
+        ...(meta.width !== undefined ? { width: meta.width } : {}),
+        ...(meta.height !== undefined ? { height: meta.height } : {}),
+        ...(meta.hasAudio !== undefined ? { hasAudio: meta.hasAudio } : {}),
+        ...(frames ? { frames } : {}),
+      };
     } catch {
       return undefined;
     }
   }
 
-  /** Keeps an image just received until the message it goes with is sent. */
+  /** Keeps an image or small video buffer just received until the message it goes with is sent. */
   add(bytes: Buffer, name?: string): ImageRef {
-    if (bytes.length === 0) throw new AttachmentRefused("Image vide.");
-    if (bytes.length > MAX_IMAGE_BYTES) {
+    if (bytes.length === 0) throw new AttachmentRefused("Fichier vide.");
+    const type = sniffAttachment(bytes);
+    if (!type) {
       throw new AttachmentRefused(
-        `Image trop lourde : ${MAX_IMAGE_BYTES / 1024 / 1024} Mo au plus.`,
-        413,
+        "Ce fichier n'est pas une image (PNG, JPEG, GIF, WebP) ni une vidéo (MP4, WebM, MOV).",
+        415,
       );
     }
-    const type = sniffImage(bytes);
-    if (!type) {
-      throw new AttachmentRefused("Ce fichier n'est pas une image PNG, JPEG, GIF ou WebP.", 415);
-    }
+    if (bytes.length > maxBytesFor(type)) throw tooLargeError(type);
     this.sweep();
     const folder = path.join(this.dir, PENDING);
     mkdirSync(folder, { recursive: true, mode: 0o700 });
-    const waiting = readdirSync(folder).filter((file) => !file.endsWith(".json")).length;
-    if (waiting >= MAX_PENDING) {
+    if (this.pendingCount(folder) >= MAX_PENDING) {
       throw new AttachmentRefused(
-        "Trop d'images en attente d'envoi : envoie ou retire celles déjà jointes.",
+        "Trop de fichiers en attente d'envoi : envoie ou retire ceux déjà joints.",
         429,
       );
     }
-    const image: ImageRef = {
+    const ref: ImageRef = {
       id: randomUUID(),
       name: cleanName(name, type),
       mime: type,
       size: bytes.length,
     };
-    const files = this.files(folder, image.id, type);
+    const files = this.files(folder, ref.id, type);
     writeFileSync(files.bytes, bytes, { mode: 0o600 });
-    writeFileSync(files.about, JSON.stringify({ name: image.name, mime: image.mime }), {
+    writeFileSync(files.about, JSON.stringify({ name: ref.name, mime: ref.mime }), {
       mode: 0o600,
     });
-    return image;
+    return ref;
   }
 
   /**
-   * Gives the images to the thread their message is sent in: from then on they are its
+   * Streams an uploaded image or video directly onto disk, sniffing magic bytes from the
+   * opening 64 bytes so invalid or oversized uploads are rejected immediately without buffering
+   * 50 MiB in RAM.
+   */
+  async addStream(
+    source: NodeJS.ReadableStream,
+    options: { name?: string | undefined; contentLength?: number | undefined } = {},
+  ): Promise<ImageRef> {
+    if (
+      options.contentLength !== undefined &&
+      Number.isFinite(options.contentLength) &&
+      options.contentLength > MAX_VIDEO_BYTES
+    ) {
+      throw tooLargeError("video/mp4");
+    }
+    this.sweep();
+    const folder = path.join(this.dir, PENDING);
+    mkdirSync(folder, { recursive: true, mode: 0o700 });
+    if (this.pendingCount(folder) >= MAX_PENDING) {
+      throw new AttachmentRefused(
+        "Trop de fichiers en attente d'envoi : envoie ou retire ceux déjà joints.",
+        429,
+      );
+    }
+    const id = randomUUID();
+    const tmp = path.join(folder, `${id}.tmp`);
+    const out = createWriteStream(tmp, { flags: "wx", mode: 0o600 });
+    let outError: Error | undefined;
+    out.on("error", (err) => {
+      outError = err;
+    });
+    let total = 0;
+    const headChunks: Buffer[] = [];
+    let headSize = 0;
+    let detected: AttachmentType | undefined;
+
+    const cleanup = () => {
+      out.destroy();
+      try {
+        rmSync(tmp, { force: true });
+      } catch {
+        // Windows may keep the handle open until `close`; retry once closed.
+        out.once("close", () => {
+          try {
+            rmSync(tmp, { force: true });
+          } catch {
+            // `sweep()` will remove any leftover `.tmp` after `PENDING_TTL_MS`.
+          }
+        });
+      }
+    };
+
+    try {
+      await new Promise<void>((resolve, reject) => {
+        if ((source as { destroyed?: boolean }).destroyed) {
+          reject(new AttachmentRefused("Envoi interrompu.", 400));
+          return;
+        }
+        if ((source as { readableEnded?: boolean }).readableEnded) {
+          resolve();
+          return;
+        }
+        let settled = false;
+        const detach = () => {
+          source.off("data", onData);
+          source.off("end", onEnd);
+          source.off("error", onError);
+          source.off("close", onClose);
+          out.off("drain", onDrain);
+          out.off("error", onOutError);
+        };
+        const fail = (err: unknown) => {
+          if (settled) return;
+          settled = true;
+          // Detach without calling `source.destroy()`: callers like `http.ts` drain the rest
+          // of a refused upload (`dropRest`) so Windows clients read the 413/415 instead of ECONNRESET.
+          detach();
+          reject(err);
+        };
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          detach();
+          resolve();
+        };
+        const onOutError = (err: Error) => fail(err);
+        const onError = (err: Error) => fail(err);
+        const onClose = () => {
+          if (!settled) fail(new AttachmentRefused("Envoi interrompu.", 400));
+        };
+        const onDrain = () => {
+          if (!settled) source.resume();
+        };
+        const onEnd = () => finish();
+        const onData = (raw: Buffer | string) => {
+          if (settled) return;
+          const chunk = Buffer.isBuffer(raw) ? raw : Buffer.from(raw);
+          if (chunk.length === 0) return;
+          total += chunk.length;
+          if (!detected) {
+            const take = Math.min(chunk.length, 64 - headSize);
+            if (take > 0) {
+              headChunks.push(chunk.subarray(0, take));
+              headSize += take;
+            }
+            if (headSize >= 64) {
+              detected = sniffAttachment(Buffer.concat(headChunks));
+              if (!detected) {
+                fail(
+                  new AttachmentRefused(
+                    "Ce fichier n'est pas une image (PNG, JPEG, GIF, WebP) ni une vidéo (MP4, WebM, MOV).",
+                    415,
+                  ),
+                );
+                return;
+              }
+              if (
+                options.contentLength !== undefined &&
+                Number.isFinite(options.contentLength) &&
+                options.contentLength > maxBytesFor(detected)
+              ) {
+                fail(tooLargeError(detected));
+                return;
+              }
+            }
+          }
+          const limit = detected ? maxBytesFor(detected) : MAX_VIDEO_BYTES;
+          if (total > limit) {
+            fail(tooLargeError(detected ?? "video/mp4"));
+            return;
+          }
+          if (outError) {
+            fail(outError);
+            return;
+          }
+          if (!out.write(chunk)) source.pause();
+        };
+
+        out.on("error", onOutError);
+        out.on("drain", onDrain);
+        source.on("data", onData);
+        source.once("end", onEnd);
+        source.once("error", onError);
+        source.once("close", onClose);
+        source.resume();
+      });
+      if (outError) throw outError;
+      // Wait for `close` (not just `finish`) so the fd is released before `renameSync` on Windows.
+      await new Promise<void>((resolve, reject) => {
+        out.once("error", reject);
+        out.once("close", () => resolve());
+        out.end();
+      });
+      if (total === 0) throw new AttachmentRefused("Fichier vide.");
+      if (!detected) {
+        detected = sniffAttachment(Buffer.concat(headChunks));
+        if (!detected) {
+          throw new AttachmentRefused(
+            "Ce fichier n'est pas une image (PNG, JPEG, GIF, WebP) ni une vidéo (MP4, WebM, MOV).",
+            415,
+          );
+        }
+      }
+      if (total > maxBytesFor(detected)) throw tooLargeError(detected);
+      const ref: ImageRef = {
+        id,
+        name: cleanName(options.name, detected),
+        mime: detected,
+        size: total,
+      };
+      const files = this.files(folder, id, detected);
+      renameSync(tmp, files.bytes);
+      writeFileSync(files.about, JSON.stringify({ name: ref.name, mime: ref.mime }), {
+        mode: 0o600,
+      });
+      return ref;
+    } catch (error) {
+      cleanup();
+      throw error;
+    }
+  }
+
+  /**
+   * Stores a pre-extracted sidecar JPEG/WebP/PNG frame (`poster`, `sheet`, or `key`) beside a
+   * video attachment (either still pending or already bound to a thread) and updates its
+   * metadata JSON.
+   */
+  addFrame(
+    id: string,
+    bytes: Buffer,
+    options: {
+      kind: "poster" | "sheet" | "key";
+      at?: number | undefined;
+      meta?: VideoMetaPatch | undefined;
+    },
+    threadId?: string,
+  ): ImageRef {
+    const folder = threadId ? this.folder(threadId) : path.join(this.dir, PENDING);
+    const current = this.about(folder, id);
+    if (!current || !isVideoMime(current.mime)) {
+      throw new AttachmentRefused("Vidéo introuvable.", 404);
+    }
+    if (bytes.length === 0) throw new AttachmentRefused("Image d'aperçu vide.");
+    if (bytes.length > MAX_SIDECAR_FRAME_BYTES) {
+      throw new AttachmentRefused("Image d'aperçu trop lourde.", 413);
+    }
+    const imgType = sniffImage(bytes);
+    if (!imgType || imgType === "image/gif") {
+      throw new AttachmentRefused("Format d'aperçu vidéo non pris en charge.", 415);
+    }
+    const existing = current.frames ?? [];
+    const keys = existing.filter((f) => f.kind === "key");
+    if (options.kind === "key" && keys.length >= MAX_VIDEO_FRAMES) {
+      throw new AttachmentRefused("Nombre maximal d'images clés atteint.", 400);
+    }
+    const frameId =
+      options.kind === "poster" ? "poster" : options.kind === "sheet" ? "sheet" : `k${keys.length}`;
+    const files = this.files(folder, id, current.mime);
+    mkdirSync(files.framesDir, { recursive: true, mode: 0o700 });
+    // Remove any previous copy of the same slot (e.g. replaced poster with different ext).
+    for (const ext of ["jpg", "png", "webp"]) {
+      rmSync(path.join(files.framesDir, `${frameId}.${ext}`), { force: true });
+    }
+    writeFileSync(path.join(files.framesDir, `${frameId}.${EXTENSION[imgType]}`), bytes, {
+      mode: 0o600,
+    });
+    const nextFrame: VideoFrameRef = {
+      id: frameId,
+      kind: options.kind,
+      ...(typeof options.at === "number" && Number.isFinite(options.at) && options.at >= 0
+        ? { at: Math.round(options.at * 10) / 10 }
+        : {}),
+    };
+    const nextFrames = [...existing.filter((f) => f.id !== frameId), nextFrame];
+    const patch = cleanMeta(options.meta);
+    const merged: StoredAbout = {
+      name: current.name,
+      mime: current.mime,
+      ...(patch.duration !== undefined
+        ? { duration: patch.duration }
+        : current.duration !== undefined
+          ? { duration: current.duration }
+          : {}),
+      ...(patch.width !== undefined
+        ? { width: patch.width }
+        : current.width !== undefined
+          ? { width: current.width }
+          : {}),
+      ...(patch.height !== undefined
+        ? { height: patch.height }
+        : current.height !== undefined
+          ? { height: current.height }
+          : {}),
+      ...(patch.hasAudio !== undefined
+        ? { hasAudio: patch.hasAudio }
+        : current.hasAudio !== undefined
+          ? { hasAudio: current.hasAudio }
+          : {}),
+      frames: nextFrames,
+    };
+    const tmp = `${files.about}.${randomUUID()}.tmp`;
+    writeFileSync(tmp, JSON.stringify(merged), { mode: 0o600 });
+    renameSync(tmp, files.about);
+    return this.about(folder, id)!;
+  }
+
+  /** Updates video metadata (duration, dimensions, audio presence) without adding a frame. */
+  updateMeta(id: string, meta: VideoMetaPatch, threadId?: string): ImageRef | undefined {
+    const folder = threadId ? this.folder(threadId) : path.join(this.dir, PENDING);
+    const current = this.about(folder, id);
+    if (!current || !isVideoMime(current.mime)) return undefined;
+    const patch = cleanMeta(meta);
+    if (
+      patch.duration === undefined &&
+      patch.width === undefined &&
+      patch.height === undefined &&
+      patch.hasAudio === undefined
+    ) {
+      return current;
+    }
+    const files = this.files(folder, id, current.mime);
+    const merged: StoredAbout = {
+      name: current.name,
+      mime: current.mime,
+      ...(patch.duration !== undefined
+        ? { duration: patch.duration }
+        : current.duration !== undefined
+          ? { duration: current.duration }
+          : {}),
+      ...(patch.width !== undefined
+        ? { width: patch.width }
+        : current.width !== undefined
+          ? { width: current.width }
+          : {}),
+      ...(patch.height !== undefined
+        ? { height: patch.height }
+        : current.height !== undefined
+          ? { height: current.height }
+          : {}),
+      ...(patch.hasAudio !== undefined
+        ? { hasAudio: patch.hasAudio }
+        : current.hasAudio !== undefined
+          ? { hasAudio: current.hasAudio }
+          : {}),
+      ...(current.frames ? { frames: current.frames } : {}),
+    };
+    const tmp = `${files.about}.${randomUUID()}.tmp`;
+    writeFileSync(tmp, JSON.stringify(merged), { mode: 0o600 });
+    renameSync(tmp, files.about);
+    return this.about(folder, id);
+  }
+
+  /**
+   * Gives the attachments to the thread their message is sent in: from then on they are its
    * own. All of them or none: one that is missing leaves the others waiting.
    */
   bind(threadId: string, ids: readonly string[]): ImageRef[] {
     if (ids.length > MAX_IMAGES_PER_MESSAGE) {
-      throw new AttachmentRefused(`${MAX_IMAGES_PER_MESSAGE} images au plus par message.`);
+      throw new AttachmentRefused(`${MAX_IMAGES_PER_MESSAGE} fichiers au plus par message.`);
     }
-    if (new Set(ids).size !== ids.length) throw new AttachmentRefused("Image jointe deux fois.");
+    if (new Set(ids).size !== ids.length) throw new AttachmentRefused("Fichier joint deux fois.");
     const from = path.join(this.dir, PENDING);
     const images = ids.map((id) => {
       const image = this.about(from, id);
       if (!image) {
-        throw new AttachmentRefused("Une image jointe n'est plus là : joins-la à nouveau.", 404);
+        throw new AttachmentRefused("Un fichier joint n'est plus là : joins-le à nouveau.", 404);
       }
       return image;
     });
@@ -185,11 +671,12 @@ export class Attachments {
       const kept = this.files(to, image.id, image.mime);
       renameSync(waiting.about, kept.about);
       renameSync(waiting.bytes, kept.bytes);
+      if (existsSync(waiting.framesDir)) renameSync(waiting.framesDir, kept.framesDir);
     }
     return images;
   }
 
-  /** An image of the thread and the file that holds it, if it is there. */
+  /** An attachment of the thread and the file that holds it, if it is there. */
   find(threadId: string, id: string): { image: ImageRef; file: string } | undefined {
     if (threadId === PENDING) return undefined;
     try {
@@ -201,31 +688,114 @@ export class Attachments {
     }
   }
 
-  /** Throws away an image that was joined to a message and then taken off before sending. */
-  discard(id: string): void {
-    for (const file of this.allFiles(path.join(this.dir, PENDING), id)) {
-      rmSync(file, { force: true });
+  /** One sidecar frame file (`poster`, `sheet`, `k0`, …) of a thread's video, if present. */
+  findFrame(
+    threadId: string,
+    id: string,
+    frameId: string,
+  ): { file: string; mime: ImageType; size: number } | undefined {
+    if (threadId === PENDING || !SAFE_NAME.test(frameId)) return undefined;
+    const found = this.find(threadId, id);
+    if (!found || !isVideoMime(found.image.mime)) return undefined;
+    const framesDir = this.files(this.folder(threadId), id, found.image.mime).framesDir;
+    for (const mime of IMAGE_TYPES) {
+      if (mime === "image/gif") continue;
+      const candidate = path.join(framesDir, `${frameId}.${EXTENSION[mime]}`);
+      if (existsSync(candidate)) {
+        try {
+          const st = statSync(candidate);
+          if (st.isFile()) return { file: candidate, mime, size: st.size };
+        } catch {
+          return undefined;
+        }
+      }
+    }
+    return undefined;
+  }
+
+  /**
+   * Short-lived opaque playback ticket for streaming a thread's attachment via `<video src>`
+   * with HTTP Range requests without exposing the bearer token in the URL.
+   */
+  issueTicket(
+    threadId: string,
+    id: string,
+    deviceId?: string,
+  ): { ticket: string; expiresAt: number } {
+    const now = this.now();
+    for (const [key, entry] of this.tickets) {
+      if (entry.expiresAt <= now) {
+        this.tickets.delete(key);
+        continue;
+      }
+      if (
+        entry.threadId === threadId &&
+        entry.id === id &&
+        entry.deviceId === deviceId &&
+        entry.expiresAt - now > PLAYBACK_TICKET_TTL_MS / 2
+      ) {
+        return { ticket: key, expiresAt: entry.expiresAt };
+      }
+    }
+    while (this.tickets.size >= MAX_PLAYBACK_TICKETS) {
+      const oldest = this.tickets.keys().next().value;
+      if (oldest === undefined) break;
+      this.tickets.delete(oldest);
+    }
+    const ticket = randomBytes(32).toString("base64url");
+    const expiresAt = now + PLAYBACK_TICKET_TTL_MS;
+    this.tickets.set(ticket, { threadId, id, ...(deviceId ? { deviceId } : {}), expiresAt });
+    return { ticket, expiresAt };
+  }
+
+  /** Resolves an active playback ticket, or undefined when expired or unknown. */
+  resolveTicket(ticket: string): { threadId: string; id: string } | undefined {
+    const entry = this.tickets.get(ticket);
+    if (!entry) return undefined;
+    if (entry.expiresAt <= this.now()) {
+      this.tickets.delete(ticket);
+      return undefined;
+    }
+    return { threadId: entry.threadId, id: entry.id };
+  }
+
+  /** Invalidates playback tickets belonging to revoked devices or a renewed computer token. */
+  forgetTickets(whose: (deviceId: string | undefined) => boolean): void {
+    for (const [key, entry] of this.tickets) {
+      if (whose(entry.deviceId)) this.tickets.delete(key);
     }
   }
 
-  /** Throws away the images of messages taken out of a thread, such as by a step back. */
+  /** Throws away an attachment that was joined to a message and then taken off before sending. */
+  discard(id: string): void {
+    for (const file of this.allFiles(path.join(this.dir, PENDING), id)) {
+      rmSync(file, { recursive: true, force: true });
+    }
+  }
+
+  /** Throws away the attachments of messages taken out of a thread, such as by a step back. */
   remove(threadId: string, ids: readonly string[]): void {
     for (const id of ids) {
       try {
-        for (const file of this.allFiles(this.folder(threadId), id)) rmSync(file, { force: true });
+        for (const file of this.allFiles(this.folder(threadId), id)) {
+          rmSync(file, { recursive: true, force: true });
+        }
       } catch {
         // Still being read (Windows), or not an id of ours: it goes with the thread.
       }
     }
   }
 
-  /** The thread is deleted: its images go with it. */
+  /** The thread is deleted: its attachments and playback tickets go with it. */
   forget(threadId: string): void {
     if (!SAFE_NAME.test(threadId) || threadId === PENDING) return;
+    for (const [key, entry] of this.tickets) {
+      if (entry.threadId === threadId) this.tickets.delete(key);
+    }
     rmSync(path.join(this.dir, threadId), { recursive: true, force: true });
   }
 
-  /** Throws away the images that have waited too long for a message that never came. */
+  /** Throws away attachments that have waited too long for a message that never came. */
   sweep(now: number = Date.now()): void {
     const folder = path.join(this.dir, PENDING);
     let names: string[];
@@ -237,7 +807,9 @@ export class Attachments {
     for (const name of names) {
       const file = path.join(folder, name);
       try {
-        if (now - statSync(file).mtimeMs > PENDING_TTL_MS) rmSync(file, { force: true });
+        if (now - statSync(file).mtimeMs > PENDING_TTL_MS) {
+          rmSync(file, { recursive: true, force: true });
+        }
       } catch {
         // Gone meanwhile: nothing left to throw away.
       }
@@ -245,23 +817,45 @@ export class Attachments {
   }
 
   /**
-   * What the agent receives for each image of a message: the image itself when the agent
-   * takes images and it is not too large, a link to its file otherwise.
+   * What the agent receives for each attachment of a message:
+   * - Images: inline base64 when supported and within `MAX_INLINE_IMAGE_BYTES`, else `resource_link`.
+   * - Videos: `resource_link` to the original video + structured metadata text (pointing to
+   *   `inspect_video` when available) + pre-extracted visual frames adapted to the agent
+   *   (overview sheet only for native-video agents like Antigravity/Gemini; sheet + sharp
+   *   scene-change keyframes for image-only agents like Claude Code and Codex).
    */
-  blocks(threadId: string, images: readonly ImageRef[], takesImages: boolean): ImageBlock[] {
-    return images.flatMap((image): ImageBlock[] => {
+  blocks(
+    threadId: string,
+    images: readonly ImageRef[],
+    takesImages: boolean,
+    options?: { nativeVideo?: boolean; hasInspectTool?: boolean },
+  ): AttachmentBlock[] {
+    return images.flatMap((image): AttachmentBlock[] => {
       const found = this.find(threadId, image.id);
       if (!found) return [];
-      if (takesImages && found.image.size <= MAX_INLINE_IMAGE_BYTES) {
+      if (!isVideoMime(found.image.mime)) {
+        if (takesImages && found.image.size <= MAX_INLINE_IMAGE_BYTES) {
+          return [
+            {
+              type: "image",
+              mimeType: found.image.mime,
+              data: readFileSync(found.file).toString("base64"),
+            },
+          ];
+        }
         return [
           {
-            type: "image",
+            type: "resource_link",
+            uri: pathToFileURL(found.file).href,
+            name: found.image.name,
             mimeType: found.image.mime,
-            data: readFileSync(found.file).toString("base64"),
+            size: found.image.size,
           },
         ];
       }
-      return [
+
+      // Video attachment: combine original file link, concise context, and extracted frames.
+      const out: AttachmentBlock[] = [
         {
           type: "resource_link",
           uri: pathToFileURL(found.file).href,
@@ -270,11 +864,74 @@ export class Attachments {
           size: found.image.size,
         },
       ];
+
+      const frames = found.image.frames ?? [];
+      const sheet = frames.find((f) => f.kind === "sheet");
+      const keys = frames.filter((f) => f.kind === "key");
+      const poster = frames.find((f) => f.kind === "poster");
+
+      const inlineTargets: VideoFrameRef[] = !takesImages
+        ? []
+        : options?.nativeVideo
+          ? sheet
+            ? [sheet]
+            : poster
+              ? [poster]
+              : []
+          : sheet || keys.length
+            ? [...(sheet ? [sheet] : []), ...keys]
+            : poster
+              ? [poster]
+              : [];
+
+      const attachedLabels: string[] = [];
+      const inlineBlocks: AttachmentBlock[] = [];
+      for (const frame of inlineTargets) {
+        const file = this.findFrame(threadId, found.image.id, frame.id);
+        if (!file || file.size > MAX_INLINE_IMAGE_BYTES) continue;
+        inlineBlocks.push({
+          type: "image",
+          mimeType: file.mime,
+          data: readFileSync(file.file).toString("base64"),
+        });
+        if (frame.kind === "sheet") attachedLabels.push("planche-contact horodatée");
+        else if (frame.kind === "poster") attachedLabels.push("image d'aperçu");
+        else if (frame.at !== undefined)
+          attachedLabels.push(`image clé ${formatTimestamp(frame.at)}`);
+        else attachedLabels.push("image clé");
+      }
+
+      const details: string[] = [`video_id: ${found.image.id}`];
+      if (found.image.duration !== undefined) {
+        details.push(formatTimestamp(found.image.duration));
+      }
+      if (found.image.width && found.image.height) {
+        details.push(`${found.image.width}×${found.image.height}`);
+      }
+      if (found.image.hasAudio !== undefined) {
+        details.push(found.image.hasAudio ? "audio: oui" : "audio: non");
+      }
+      const notes = [
+        `[Vidéo jointe « ${found.image.name} » (${details.join(", ")}) — fichier local : ${found.file}.`,
+      ];
+      if (attachedLabels.length) {
+        notes.push(`Images extraites ci-dessous : ${attachedLabels.join(", ")}.`);
+      }
+      if (options?.hasInspectTool) {
+        notes.push(
+          `Utilise l'outil inspect_video avec video_id="${found.image.id}" pour zoomer en HD sur un instant précis.`,
+        );
+      }
+      out.push({ type: "text", text: `${notes.join(" ")}]` });
+      out.push(...inlineBlocks);
+      return out;
     });
   }
 }
 
-/** An image as an agent receives it. */
+/** An attachment block as an agent receives it. */
 export type ImageBlock =
   | { type: "image"; mimeType: string; data: string }
   | { type: "resource_link"; uri: string; name: string; mimeType: string; size: number };
+
+export type AttachmentBlock = ImageBlock | { type: "text"; text: string };

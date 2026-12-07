@@ -11,13 +11,14 @@ import {
   ARTIFACT_LIBRARY_HOSTS,
   MAX_FRAME_BYTES,
   MAX_IMAGE_BYTES,
+  MAX_VIDEO_BYTES,
   type RemoteAccess,
   type ServerMessage,
   tooLongText,
 } from "@moonagentic/protocol";
 import { ClientMessage } from "@moonagentic/protocol/schemas";
 import { type WebSocket, WebSocketServer } from "ws";
-import { AttachmentRefused } from "./attachments.ts";
+import { AttachmentRefused, MAX_SIDECAR_FRAME_BYTES, type VideoMetaPatch } from "./attachments.ts";
 import { ARTIFACTS_PATH } from "./artifacts.ts";
 import { COORDINATOR_PATH } from "./coordinator-tools.ts";
 import { HERMES_PATH } from "./hermes-tools.ts";
@@ -450,6 +451,7 @@ const REFUSED_DRAIN_MS = 30_000;
  * is cut.
  */
 function dropRest(req: IncomingMessage): void {
+  if (req.readableEnded || req.destroyed) return;
   let left = REFUSED_DRAIN_BYTES;
   const cut = () => req.socket.destroy();
   const timer = setTimeout(cut, REFUSED_DRAIN_MS);
@@ -458,8 +460,103 @@ function dropRest(req: IncomingMessage): void {
     left -= chunk.length;
     if (left < 0) cut();
   });
+  req.once("end", () => clearTimeout(timer));
   req.once("close", () => clearTimeout(timer));
   req.resume();
+}
+
+/** Parses a single HTTP `Range: bytes=…` header against `size`, returning `"invalid"` when unsatisfiable. */
+export function parseByteRange(
+  header: string | undefined,
+  size: number,
+): { start: number; end: number } | "invalid" | undefined {
+  if (!header) return undefined;
+  const match = /^bytes=(\d*)-(\d*)$/i.exec(header.trim());
+  if (!match) return "invalid";
+  const [, rawStart, rawEnd] = match;
+  if (!rawStart && !rawEnd) return "invalid";
+  if (size <= 0) return "invalid";
+  if (!rawStart) {
+    const suffix = Number(rawEnd);
+    if (!Number.isSafeInteger(suffix) || suffix <= 0) return "invalid";
+    return { start: Math.max(0, size - suffix), end: size - 1 };
+  }
+  const start = Number(rawStart);
+  const end = rawEnd ? Math.min(Number(rawEnd), size - 1) : size - 1;
+  if (
+    !Number.isSafeInteger(start) ||
+    !Number.isSafeInteger(end) ||
+    start < 0 ||
+    start > end ||
+    start >= size
+  ) {
+    return "invalid";
+  }
+  return { start, end };
+}
+
+/**
+ * Serves an attachment (image or video) with HTTP `Range` (`206 Partial Content`) and `HEAD`
+ * support required by Safari iOS `<video>` and seeking, while keeping `private, no-store` so
+ * locking a project leaves nothing readable in the browser cache.
+ */
+function serveMediaFile(
+  req: IncomingMessage,
+  res: ServerResponse,
+  file: string,
+  mime: string,
+  size: number,
+): void {
+  const range = parseByteRange(req.headers.range, size);
+  if (range === "invalid") {
+    res.writeHead(416, {
+      "content-range": `bytes */${size}`,
+      "cache-control": "private, no-store",
+    });
+    res.end();
+    return;
+  }
+  const common = {
+    "content-type": mime,
+    "accept-ranges": "bytes",
+    // Never kept in browser disk cache so locking a project leaves nothing readable behind.
+    "cache-control": "private, no-store",
+    "content-disposition": "inline",
+    "cross-origin-resource-policy": "same-origin",
+  };
+  if (req.method === "HEAD") {
+    if (range) {
+      res.writeHead(206, {
+        ...common,
+        "content-range": `bytes ${range.start}-${range.end}/${size}`,
+        "content-length": range.end - range.start + 1,
+      });
+    } else {
+      res.writeHead(200, { ...common, "content-length": size });
+    }
+    res.end();
+    return;
+  }
+  const stream = range
+    ? createReadStream(file, { start: range.start, end: range.end })
+    : createReadStream(file);
+  stream.on("error", () => {
+    if (res.headersSent) res.destroy();
+    else res.writeHead(404, { "cache-control": "no-store" }).end();
+  });
+  res.on("close", () => stream.destroy());
+  stream.once("open", () => {
+    if (range) {
+      res.writeHead(206, {
+        ...common,
+        "content-range": `bytes ${range.start}-${range.end}/${size}`,
+        "content-length": range.end - range.start + 1,
+      });
+    } else {
+      res.writeHead(200, { ...common, "content-length": size });
+    }
+    stream.pipe(res);
+  });
 }
 
 /** Said when a paired device asks for what only the computer may do. */
@@ -498,8 +595,9 @@ export function securityHeaders(host: string | undefined): Record<string, string
   return {
     "content-security-policy": [
       "default-src 'self'",
-      // `blob:` is an image this page read itself, with the token: one joined to a message.
+      // `blob:` is an image or video this page read itself (joined to a message or being analyzed).
       "img-src 'self' data: blob:",
+      "media-src 'self' blob:",
       "style-src 'self' 'unsafe-inline'",
       `connect-src 'self'${sockets}`,
       "object-src 'none'",
@@ -709,6 +807,9 @@ export function createHttpServer(options: {
     }
     // The addresses it was given to show artifacts stop too, and its cached request replies go.
     hub.artifactLinks.forget((deviceId) =>
+      whose(deviceId ? { owner: false, deviceId } : { owner: true }),
+    );
+    hub.attachments.forgetTickets((deviceId) =>
       whose(deviceId ? { owner: false, deviceId } : { owner: true }),
     );
     requests.forgetWhere((device) =>
@@ -952,8 +1053,9 @@ export function createHttpServer(options: {
         // Those are the ones open now: one this window opens with the new token stays. Paired
         // devices have tokens of their own: they stay too.
         for (const [key, { who: w }] of wsTickets) if (w.owner) wsTickets.delete(key);
-        // So do the addresses given to show artifacts, which the old token was enough to get.
+        // So do the addresses given to show artifacts and video attachments.
         hub.artifactLinks.forget((deviceId) => deviceId === undefined);
+        hub.attachments.forgetTickets((deviceId) => deviceId === undefined);
         // And the browsers it subscribed to Web Push: the computer's own say so again when they
         // connect with the new token. The new token is in use from here: a database that
         // refuses this must not keep it from the window that asked for it.
@@ -1247,25 +1349,102 @@ export function createHttpServer(options: {
       return;
     }
     if (asked === ATTACHMENTS_PATH || asked.startsWith(`${ATTACHMENTS_PATH}/`)) {
-      // The images sent with messages: received before the message, read back by its thread.
-      if (!authGate()) return;
+      const parts = asked.slice(ATTACHMENTS_PATH.length).split("/").filter(Boolean);
+      // Short-lived opaque playback ticket for `<video src>` streaming with HTTP Range without
+      // putting the bearer token in the URL. Checked against `/lock` (`hub.imagesShown`) on every
+      // request so locking a project cuts off playback immediately.
+      if (parts.length === 2 && parts[0] === "t") {
+        if (crossSite) {
+          res.writeHead(403).end();
+          return;
+        }
+        if (req.method !== "GET" && req.method !== "HEAD") {
+          res.writeHead(405).end();
+          return;
+        }
+        const resolved = hub.attachments.resolveTicket(parts[1]!);
+        const found =
+          resolved && hub.imagesShown(resolved.threadId)
+            ? hub.attachments.find(resolved.threadId, resolved.id)
+            : undefined;
+        if (!found) {
+          res.writeHead(404, { "cache-control": "no-store" }).end();
+          return;
+        }
+        serveMediaFile(req, res, found.file, found.image.mime, found.image.size);
+        return;
+      }
+
+      // All other attachment routes require authentication.
+      const who = authGate();
+      if (!who) return;
       const refused = (error: unknown) => {
-        if (res.writableEnded) return;
+        if (res.writableEnded || res.destroyed) return;
         if (error instanceof AttachmentRefused) json(res, error.status, { message: error.message });
         else json(res, 500, { message: error instanceof Error ? error.message : String(error) });
       };
-      const parts = asked.slice(ATTACHMENTS_PATH.length).split("/").filter(Boolean);
+
       if (parts.length === 0 && req.method === "POST") {
-        const tooLarge = () =>
+        const rawLength = req.headers["content-length"];
+        const contentLength = rawLength !== undefined ? Number(rawLength) : undefined;
+        if (
+          contentLength !== undefined &&
+          Number.isFinite(contentLength) &&
+          contentLength > MAX_VIDEO_BYTES
+        ) {
           refused(
             new AttachmentRefused(
-              `Image trop lourde : ${MAX_IMAGE_BYTES / 1024 / 1024} Mo au plus.`,
+              `Vidéo trop lourde : ${MAX_VIDEO_BYTES / 1024 / 1024} Mo au plus.`,
               413,
             ),
           );
-        if (Number(req.headers["content-length"] ?? 0) > MAX_IMAGE_BYTES) {
-          // Said before any of it is kept.
-          tooLarge();
+          dropRest(req);
+          return;
+        }
+        let name: string | undefined;
+        try {
+          name = decodeURIComponent(String(req.headers["x-file-name"] ?? "")) || undefined;
+        } catch {
+          // A name that cannot be read: one is made up from the kind of file.
+        }
+        hub.attachments.addStream(req, { name, contentLength }).then(
+          (ref) => {
+            if (!res.writableEnded && !res.destroyed) json(res, 201, ref);
+          },
+          (error: unknown) => {
+            dropRest(req);
+            refused(error);
+          },
+        );
+        return;
+      }
+
+      if (parts.length === 2 && parts[1] === "frame" && req.method === "POST") {
+        const kind = String(req.headers["x-frame-kind"] ?? "");
+        if (kind !== "poster" && kind !== "sheet" && kind !== "key") {
+          refused(new AttachmentRefused("Type d'image d'aperçu invalide.", 400));
+          dropRest(req);
+          return;
+        }
+        const rawAt = req.headers["x-frame-at"];
+        const parsedAt = rawAt !== undefined ? Number(rawAt) : undefined;
+        const at =
+          parsedAt !== undefined && Number.isFinite(parsedAt) && parsedAt >= 0
+            ? parsedAt
+            : undefined;
+        let meta: VideoMetaPatch | undefined;
+        if (req.headers["x-video-meta"]) {
+          try {
+            const parsed: unknown = JSON.parse(
+              decodeURIComponent(String(req.headers["x-video-meta"])),
+            );
+            if (parsed && typeof parsed === "object") meta = parsed as VideoMetaPatch;
+          } catch {
+            // Ignore malformed optional metadata header.
+          }
+        }
+        if (Number(req.headers["content-length"] ?? 0) > MAX_SIDECAR_FRAME_BYTES) {
+          refused(new AttachmentRefused("Image d'aperçu trop lourde.", 413));
           dropRest(req);
           return;
         }
@@ -1273,39 +1452,38 @@ export function createHttpServer(options: {
         let size = 0;
         const keep = (chunk: Buffer) => {
           size += chunk.length;
-          if (size <= MAX_IMAGE_BYTES) return void chunks.push(chunk);
-          // A sender that lied about the length, or gave none: refused as soon as it shows.
+          if (size <= MAX_SIDECAR_FRAME_BYTES) return void chunks.push(chunk);
           chunks.length = 0;
           req.off("data", keep);
-          tooLarge();
+          refused(new AttachmentRefused("Image d'aperçu trop lourde.", 413));
           dropRest(req);
         };
         req.on("data", keep);
         req.on("error", () => undefined);
         req.on("end", () => {
-          if (size > MAX_IMAGE_BYTES) return;
-          let name: string | undefined;
+          if (size > MAX_SIDECAR_FRAME_BYTES) return;
           try {
-            name = decodeURIComponent(String(req.headers["x-file-name"] ?? "")) || undefined;
-          } catch {
-            // A name that cannot be read: one is made up from the kind of image.
-          }
-          try {
-            json(res, 201, hub.attachments.add(Buffer.concat(chunks), name));
+            const updated = hub.attachments.addFrame(parts[0]!, Buffer.concat(chunks), {
+              kind,
+              at,
+              meta,
+            });
+            json(res, 200, updated);
           } catch (error) {
             refused(error);
           }
         });
         return;
       }
+
       if (parts.length === 1 && req.method === "DELETE") {
         // Taken off the message before it was sent; one already sent belongs to its thread.
         hub.attachments.discard(parts[0]!);
         res.writeHead(204).end();
         return;
       }
-      if (parts.length === 2 && req.method === "GET") {
-        // A locked project's images stay on this computer, like the rest of its threads.
+
+      if (parts.length === 3 && parts[2] === "ticket" && req.method === "POST") {
         const found = hub.imagesShown(parts[0]!)
           ? hub.attachments.find(parts[0]!, parts[1]!)
           : undefined;
@@ -1313,27 +1491,41 @@ export function createHttpServer(options: {
           res.writeHead(404, { "cache-control": "no-store" }).end();
           return;
         }
-        const stream = createReadStream(found.file);
-        stream.on("error", () => {
-          // Gone between the look and the read, such as with its thread: not there, said so.
-          if (res.headersSent) res.destroy();
-          else res.writeHead(404, { "cache-control": "no-store" }).end();
-        });
-        res.on("close", () => stream.destroy());
-        stream.once("open", () => {
-          res.writeHead(200, {
-            "content-type": found.image.mime,
-            "content-length": found.image.size,
-            // Never kept in browser disk cache so locking a project leaves nothing readable behind.
-            "cache-control": "private, no-store",
-            "content-disposition": "inline",
-            "cross-origin-resource-policy": "same-origin",
-          });
-          stream.pipe(res);
-        });
+        const { ticket, expiresAt } = hub.attachments.issueTicket(
+          parts[0]!,
+          parts[1]!,
+          who.owner ? undefined : who.deviceId,
+        );
+        json(res, 200, { url: `${ATTACHMENTS_PATH}/t/${ticket}`, expiresAt });
         return;
       }
-      res.writeHead(parts.length <= 2 ? 405 : 404).end();
+
+      if (parts.length === 2 && (req.method === "GET" || req.method === "HEAD")) {
+        // A locked project's attachments stay on this computer, like the rest of its threads.
+        const found = hub.imagesShown(parts[0]!)
+          ? hub.attachments.find(parts[0]!, parts[1]!)
+          : undefined;
+        if (!found) {
+          res.writeHead(404, { "cache-control": "no-store" }).end();
+          return;
+        }
+        serveMediaFile(req, res, found.file, found.image.mime, found.image.size);
+        return;
+      }
+
+      if (parts.length === 3 && (req.method === "GET" || req.method === "HEAD")) {
+        const frame = hub.imagesShown(parts[0]!)
+          ? hub.attachments.findFrame(parts[0]!, parts[1]!, parts[2]!)
+          : undefined;
+        if (!frame) {
+          res.writeHead(404, { "cache-control": "no-store" }).end();
+          return;
+        }
+        serveMediaFile(req, res, frame.file, frame.mime, frame.size);
+        return;
+      }
+
+      res.writeHead(parts.length <= 3 ? 405 : 404).end();
       return;
     }
     if (!webDir) {

@@ -1101,4 +1101,116 @@ describe("compression HTTP et WebSocket", () => {
     expect(await stopAfter(false)).toEqual([]);
     expect((await stopAfter(true))[0]).toEqual(big);
   });
+
+  it("streams video uploads, sidecar frames, Range playback tickets, /lock cutoff, and CSP media-src", async () => {
+    const s = await serve();
+    const { images } = s.deps;
+    const mp4 = Buffer.concat([
+      Buffer.from([
+        0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d, 0x00, 0x00, 0x02,
+        0x00, 0x69, 0x73, 0x6f, 0x6d, 0x69, 0x73, 0x6f, 0x32,
+      ]),
+      Buffer.from("0123456789abcdef".repeat(16)),
+    ]);
+    const jpg = Buffer.from([
+      0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01,
+    ]);
+
+    // CSP allows blob: media for browser-side video frame extraction.
+    const index = await s.call("/");
+    expect(index.headers.get("content-security-policy")).toContain("media-src 'self' blob:");
+
+    // Stream upload MP4 video.
+    const up = await fetch(`http://${s.origin}/api/attachments`, {
+      method: "POST",
+      headers: {
+        ...AUTH,
+        "content-type": "video/mp4",
+        "x-file-name": encodeURIComponent("demo.mp4"),
+      },
+      body: mp4,
+    });
+    expect(up.status).toBe(201);
+    const created = (await up.json()) as { id: string; mime: string; size: number };
+    expect(created).toMatchObject({ mime: "video/mp4", size: mp4.length });
+
+    // Upload poster sidecar frame with video metadata.
+    const frameRes = await fetch(`http://${s.origin}/api/attachments/${created.id}/frame`, {
+      method: "POST",
+      headers: {
+        ...AUTH,
+        "content-type": "image/jpeg",
+        "x-frame-kind": "poster",
+        "x-frame-at": "0.1",
+        "x-video-meta": encodeURIComponent(
+          JSON.stringify({ duration: 9.5, width: 1280, height: 720, hasAudio: false }),
+        ),
+      },
+      body: jpg,
+    });
+    expect(frameRes.status).toBe(200);
+    expect(await frameRes.json()).toMatchObject({
+      id: created.id,
+      duration: 9.5,
+      width: 1280,
+      height: 720,
+      hasAudio: false,
+      frames: [{ id: "poster", kind: "poster", at: 0.1 }],
+    });
+
+    images.bind("fil-video", [created.id]);
+
+    // Fetch poster sidecar frame.
+    const poster = await s.call(`/api/attachments/fil-video/${created.id}/poster`, {
+      token: TOKEN,
+    });
+    expect(poster.status).toBe(200);
+    expect(poster.headers.get("content-type")).toBe("image/jpeg");
+    expect(Buffer.from(await poster.arrayBuffer())).toEqual(jpg);
+
+    // Issue short-lived playback ticket and stream via HTTP Range without Bearer header.
+    const ticketRes = await fetch(
+      `http://${s.origin}/api/attachments/fil-video/${created.id}/ticket`,
+      { method: "POST", headers: AUTH },
+    );
+    expect(ticketRes.status).toBe(200);
+    const { url } = (await ticketRes.json()) as { url: string };
+    expect(url).toMatch(/^\/api\/attachments\/t\//);
+
+    const head = await fetch(`http://${s.origin}${url}`, { method: "HEAD" });
+    expect(head.status).toBe(200);
+    expect(head.headers.get("accept-ranges")).toBe("bytes");
+    expect(head.headers.get("content-length")).toBe(String(mp4.length));
+    expect(head.headers.get("cache-control")).toBe("private, no-store");
+
+    const partial = await fetch(`http://${s.origin}${url}`, {
+      headers: { range: "bytes=24-39" },
+    });
+    expect(partial.status).toBe(206);
+    expect(partial.headers.get("content-range")).toBe(`bytes 24-39/${mp4.length}`);
+    expect(Buffer.from(await partial.arrayBuffer())).toEqual(mp4.subarray(24, 40));
+
+    const badRange = await fetch(`http://${s.origin}${url}`, {
+      headers: { range: `bytes=${mp4.length + 10}-${mp4.length + 20}` },
+    });
+    expect(badRange.status).toBe(416);
+
+    // Locked project cuts off ticket playback and frame reads immediately.
+    const lockedUp = await fetch(`http://${s.origin}/api/attachments`, {
+      method: "POST",
+      headers: { ...AUTH, "content-type": "video/mp4", "x-file-name": "secret.mp4" },
+      body: mp4,
+    });
+    const locked = (await lockedUp.json()) as { id: string };
+    images.bind("verrouille", [locked.id]);
+    const lockedTicket = await fetch(
+      `http://${s.origin}/api/attachments/verrouille/${locked.id}/ticket`,
+      { method: "POST", headers: AUTH },
+    );
+    expect(lockedTicket.status).toBe(404);
+    const directTicket = images.issueTicket("verrouille", locked.id);
+    expect(
+      (await fetch(`http://${s.origin}/api/attachments/t/${directTicket.ticket}`)).status,
+    ).toBe(404);
+  });
 });

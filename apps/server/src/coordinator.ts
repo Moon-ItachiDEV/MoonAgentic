@@ -268,6 +268,17 @@ export interface CoordinatorHost extends Pick<
     threadId: string,
     input: { title: string; content?: string; path?: string; artifactId?: string },
   ): Promise<unknown>;
+  /** Extracts HD frames from a video attached to this thread; see `inspect_video`. */
+  inspectVideo?(
+    threadId: string,
+    input: {
+      videoId: string;
+      atSec?: number;
+      fromSec?: number;
+      toSec?: number;
+      count?: number;
+    },
+  ): Promise<unknown>;
   /**
    * Commits, pushes the branch of the thread at work and opens its pull request; see
    * `open_pull_request`. Outside full access the user agrees first.
@@ -726,7 +737,7 @@ export class Coordinators {
         throw new Error(
           tool === "create_bot"
             ? "Seul Hermes crée des bots."
-            : BOT_TOOL_NAMES.has(tool) || tool === "publish_artifact"
+            : BOT_TOOL_NAMES.has(tool) || tool === "publish_artifact" || tool === "inspect_video"
               ? `L'outil « ${tool} » demande l'accès MoonAgentic : l'utilisateur l'ouvre dans les réglages du bot.`
               : `Outil inconnu : ${tool}`,
         );
@@ -804,6 +815,14 @@ export class Coordinators {
       }
       return value;
     };
+    const num = (key: string, min: number, max: number) => {
+      const value = input[key];
+      if (value === undefined || value === null) return undefined;
+      if (typeof value !== "number" || !Number.isFinite(value) || value < min || value > max) {
+        throw new Error(`« ${key} » doit être un nombre entre ${min} et ${max}.`);
+      }
+      return value;
+    };
     const mine = () =>
       this.store
         .listThreads()
@@ -834,6 +853,23 @@ export class Coordinators {
           ...(given ? { content: given } : {}),
           ...(file ? { path: file } : {}),
           ...(artifactId ? { artifactId } : {}),
+        });
+      }
+      case "inspect_video": {
+        if (!this.host.inspectVideo) {
+          throw new Error("L'inspection vidéo n'est pas disponible sur ce serveur.");
+        }
+        const videoId = need("video_id", 200);
+        const atSec = num("at_sec", 0, 86_400);
+        const fromSec = num("from_sec", 0, 86_400);
+        const toSec = num("to_sec", 0, 86_400);
+        const count = int("count", 1, 6);
+        return this.host.inspectVideo(caller.id, {
+          videoId,
+          ...(atSec !== undefined ? { atSec } : {}),
+          ...(fromSec !== undefined ? { fromSec } : {}),
+          ...(toSec !== undefined ? { toSec } : {}),
+          ...(count !== undefined ? { count } : {}),
         });
       }
       case "open_pull_request": {

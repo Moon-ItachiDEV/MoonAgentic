@@ -80,6 +80,43 @@ export const PUBLISH_ARTIFACT_TOOL: CoordinatorTool = {
   },
 };
 
+/**
+ * Extracts high-definition frames at exact timestamps from a video attached to this thread,
+ * so any agent (Claude Code, Codex, Antigravity) can inspect fine UI text or fleeting glitches.
+ */
+export const INSPECT_VIDEO_TOOL: CoordinatorTool = {
+  name: "inspect_video",
+  description:
+    "Extrait en haute définition (jusqu'à 6 images) un instant ou un intervalle précis d'une vidéo jointe dans ce fil, pour lire un texte fin, voir un glitch d'UI ou analyser une animation image par image. Donne video_id (indiqué dans le message) et soit at_sec (une seconde précise), soit from_sec et to_sec (avec count de 1 à 6). Lecture seule.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      video_id: {
+        type: "string",
+        description:
+          "Identifiant de la vidéo jointe dans ce fil (video_id indiqué dans le message).",
+      },
+      at_sec: {
+        type: "number",
+        description: "Instant précis en secondes à extraire en HD (ex. 4.3). Sans from_sec/to_sec.",
+      },
+      from_sec: {
+        type: "number",
+        description: "Début de l'intervalle en secondes (ex. 3.5).",
+      },
+      to_sec: {
+        type: "number",
+        description: "Fin de l'intervalle en secondes (ex. 5.0).",
+      },
+      count: {
+        type: "integer",
+        description: "Nombre d'images à extraire sur l'intervalle (1 à 6, par défaut 4).",
+      },
+    },
+    required: ["video_id"],
+  },
+};
+
 /** The kinds of work a thread can be opened for; the agent and model follow from it later. */
 export const THREAD_KINDS = [
   "question",
@@ -318,6 +355,7 @@ export const THREAD_TOOLS: CoordinatorTool[] = [
   ...PROJECT_READ_TOOLS,
   MEMORY_WRITE_TOOL,
   PUBLISH_ARTIFACT_TOOL,
+  INSPECT_VIDEO_TOOL,
   OPEN_PULL_REQUEST_TOOL,
   OPEN_ISSUE_TOOL,
   UPDATE_PLAN_TOOL,
@@ -327,11 +365,12 @@ export const THREAD_TOOLS: CoordinatorTool[] = [
 export const READONLY_THREAD_TOOLS: CoordinatorTool[] = [
   ...PROJECT_READ_TOOLS,
   PUBLISH_ARTIFACT_TOOL,
+  INSPECT_VIDEO_TOOL,
   UPDATE_PLAN_TOOL,
 ];
 
-/** A conversation outside any project: nothing to share, only what it shows. */
-export const DISCUSSION_TOOLS: CoordinatorTool[] = [PUBLISH_ARTIFACT_TOOL];
+/** A conversation outside any project: nothing to share, only what it shows or inspects. */
+export const DISCUSSION_TOOLS: CoordinatorTool[] = [PUBLISH_ARTIFACT_TOOL, INSPECT_VIDEO_TOOL];
 
 /** The shapes and colours a bot can have, as the protocol names them (a test keeps them equal). */
 export const BOT_SHAPE_NAMES = [
@@ -508,17 +547,24 @@ export const CREATE_BOT_TOOL: CoordinatorTool = {
 /** What a bot's conversation is given, by its bridge mode. */
 export const BOT_TOOLS: Record<"bot" | "bot-moon" | "bot-main", CoordinatorTool[]> = {
   bot: [...BOT_ROUTINE_TOOLS, BOT_REACT_TOOL],
-  "bot-moon": [...BOT_ROUTINE_TOOLS, BOT_REACT_TOOL, ...BOT_TALK_TOOLS, PUBLISH_ARTIFACT_TOOL],
+  "bot-moon": [
+    ...BOT_ROUTINE_TOOLS,
+    BOT_REACT_TOOL,
+    ...BOT_TALK_TOOLS,
+    PUBLISH_ARTIFACT_TOOL,
+    INSPECT_VIDEO_TOOL,
+  ],
   "bot-main": [
     ...BOT_ROUTINE_TOOLS,
     BOT_REACT_TOOL,
     ...BOT_TALK_TOOLS,
     CREATE_BOT_TOOL,
     PUBLISH_ARTIFACT_TOOL,
+    INSPECT_VIDEO_TOOL,
   ],
 };
 
-/** The bot tools the server hands to its bots module (all but publish_artifact). */
+/** The bot tools the server hands to its bots module (all but publish_artifact / inspect_video). */
 export const BOT_TOOL_NAMES = new Set(
   [...BOT_ROUTINE_TOOLS, BOT_REACT_TOOL, ...BOT_TALK_TOOLS, CREATE_BOT_TOOL].map((t) => t.name),
 );
@@ -533,6 +579,7 @@ export const COORDINATOR_TOOLS: CoordinatorTool[] = [
   },
   MEMORY_WRITE_TOOL,
   PUBLISH_ARTIFACT_TOOL,
+  INSPECT_VIDEO_TOOL,
   OPEN_ISSUE_TOOL,
   UPDATE_THREAD_PLAN_TOOL,
   {

@@ -41,7 +41,7 @@ import {
   startDictation,
 } from "../dictation.ts";
 import { connection, newId } from "../connection.ts";
-import { carriesFiles, IMAGE_ACCEPT, pastedImages } from "../images.ts";
+import { carriesFiles, MEDIA_ACCEPT, pastedImages } from "../images.ts";
 import { readDraft, writeDraft } from "../drafts.ts";
 import { useImageDrafts } from "../use-image-drafts.ts";
 import { type PrLink, prKey, takePrLinks, withPrLinks } from "../pr-links.ts";
@@ -1066,16 +1066,16 @@ export function Composer(props: {
         <ComposerImages drafts={images.drafts} onRemove={images.remove} />
         {dropping && (
           <div className="cdrop" aria-hidden>
-            Dépose l'image pour la joindre
+            Dépose une image ou une vidéo pour la joindre
           </div>
         )}
         <input
           ref={filePicker}
           type="file"
-          accept={IMAGE_ACCEPT}
+          accept={MEDIA_ACCEPT}
           multiple
           hidden
-          aria-label="Choisir des images"
+          aria-label="Choisir des images ou des vidéos"
           onChange={takePicked}
         />
         <input
