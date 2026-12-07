@@ -34,6 +34,7 @@ import {
   BOT_ACCESSES,
   BOT_COLORS,
   BOT_NAME_MAX,
+  BOT_PERSONALITY_MAX,
   BOT_SHAPES,
   type Bot,
   type BotAccess,
@@ -49,7 +50,22 @@ import {
   type Thread,
 } from "@moonagentic/protocol";
 import { saysNothing } from "./bot-silence.ts";
+import {
+  DR_EGGBOT,
+  DR_EGGBOT_ACCESSES,
+  DR_EGGBOT_COLOR,
+  DR_EGGBOT_NAME,
+  DR_EGGBOT_PERSONALITY,
+  DR_EGGBOT_ROUTINES,
+  DR_EGGBOT_SHAPE,
+  DR_EGGBOT_SKILLS,
+  DR_EGGBOT_SUGGESTION,
+  DR_EGGBOT_TEMPLATE,
+} from "./eggbot.ts";
 import { type HermesRun, type HermesRunner, modelOf, reason, splitModel } from "./hermes-cli.ts";
+import { redact } from "./redact.ts";
+
+export { DR_EGGBOT };
 
 const BOTS_SETTING = "bots";
 const TEMPLATES_SETTING = "botTemplates";
@@ -57,6 +73,8 @@ const TEMPLATES_SETTING = "botTemplates";
 const SEEN_SETTING = "botRoutinesSeen";
 /** The Hermes profiles MoonAgentic made itself: the only ones it writes in, and deletes. */
 const MADE_SETTING = "botProfilesMade";
+/** Default bots already added once (so deleting one never brings it back on the next restart). */
+const SEEDED_DEFAULTS_SETTING = "botsSeededDefaults";
 /** The id of Hermes himself among the bots. */
 export const MAIN_BOT = "hermes";
 const COMMAND_MS = 60_000;
@@ -130,6 +148,7 @@ export const DEFAULT_ACCESSES: BotAccess[] = ["terminal", "files", "web", "brows
 
 /** The bots one can start from, as the « Modèles de bots » sheet lists them. */
 export const BUILTIN_TEMPLATES: BotTemplate[] = [
+  DR_EGGBOT_TEMPLATE,
   {
     id: "veille",
     name: "Veille",
@@ -634,8 +653,10 @@ export interface BotsHost {
 const botContext = (bot: Bot) =>
   [
     bot.main
-      ? "[MoonAgentic] Tu es Hermes, le bot principal de l'utilisateur dans MoonAgentic, ici dans sa page « Bots ». Tu peux créer d'autres bots (create_bot) et confier une mission au bot le mieux placé (list_bots, send_to_bot), puis dire à l'utilisateur à qui tu l'as confiée."
-      : `[MoonAgentic] Tu es ${bot.name}, un des bots de l'utilisateur dans MoonAgentic.`,
+      ? "[MoonAgentic] Tu es Hermes, le bot principal de l'utilisateur dans MoonAgentic, ici dans sa page « Bots ». Tu peux créer d'autres bots (create_bot), auditer la flotte (audit_bot_routines, read_bot_transcripts) et confier une mission au bot le mieux placé (list_bots, send_to_bot), puis dire à l'utilisateur à qui tu l'as confiée."
+      : bot.builder
+        ? `[MoonAgentic] Tu es ${bot.name}, un des bots de l'utilisateur dans MoonAgentic (page « Bots »). Tu conçois et crées directement d'autres bots (create_bot), tu audites la flotte (list_bots, audit_bot_routines, read_bot_transcripts), tu peux déléguer (send_to_bot) et publier des interfaces interactives (publish_artifact).`
+        : `[MoonAgentic] Tu es ${bot.name}, un des bots de l'utilisateur dans MoonAgentic.`,
     bot.personality.trim() ? `Ton travail et ta façon de faire : ${bot.personality.trim()}` : "",
   ]
     .filter(Boolean)
@@ -718,12 +739,13 @@ export class Bots {
   }
 
   /**
-   * The bots as the page opens them: Hermes himself added the first time Hermes is found
+   * The bots as the page opens them: Hermes and Dr EggBot added once when Hermes is found
    * installed, each bot given its conversation back if it lost it.
    */
   ensure(): Bot[] {
     let bots = this.saved();
     let changed = false;
+    let eggbotToMake: Bot | undefined;
     if (this.host.hermesReady() && !bots.some((b) => b.main)) {
       const { projectId } = this.host.discussions();
       const threadId = this.host.createThread({
@@ -753,6 +775,43 @@ export class Bots {
       this.met(MAIN_BOT);
       changed = true;
     }
+    if (this.host.hermesReady()) {
+      const seededRaw = this.host.getSetting<string[]>(SEEDED_DEFAULTS_SETTING, []);
+      const seeded = Array.isArray(seededRaw) ? seededRaw : [];
+      if (!seeded.includes(DR_EGGBOT)) {
+        this.host.setSetting(SEEDED_DEFAULTS_SETTING, [...seeded, DR_EGGBOT]);
+        if (!bots.some((b) => b.id === DR_EGGBOT)) {
+          const { projectId } = this.host.discussions();
+          const name = freeName(DR_EGGBOT_NAME, bots);
+          const profile = profileFor(DR_EGGBOT_NAME, new Set(bots.map((b) => b.profile)));
+          const threadId = this.host.createThread({
+            projectId,
+            title: name,
+            botId: DR_EGGBOT,
+            permissionMode: "supervised",
+          });
+          eggbotToMake = {
+            id: DR_EGGBOT,
+            name,
+            shape: DR_EGGBOT_SHAPE,
+            color: DR_EGGBOT_COLOR,
+            profile,
+            builder: true,
+            threadId,
+            personality: DR_EGGBOT_PERSONALITY,
+            accesses: [...DR_EGGBOT_ACCESSES],
+            pinned: true,
+            notify: true,
+            suggestion: DR_EGGBOT_SUGGESTION,
+            setup: { state: "making" },
+            createdAt: Date.now(),
+          };
+          bots = [...bots, eggbotToMake];
+          this.met(DR_EGGBOT);
+          changed = true;
+        }
+      }
+    }
     for (const [i, bot] of bots.entries()) {
       if (this.host.thread(bot.threadId)) continue;
       // Its conversation went (the project « Discussions » removed): a new one, empty.
@@ -767,6 +826,7 @@ export class Bots {
       changed = true;
     }
     if (changed) this.save(bots);
+    if (eggbotToMake) void this.make(eggbotToMake, DR_EGGBOT_ROUTINES);
     return this.view(bots);
   }
 
@@ -827,7 +887,7 @@ export class Bots {
     const bot = this.byThread(threadId);
     if (!bot) return undefined;
     if (!bot.accesses.includes("moonagentic")) return "bot";
-    return bot.main ? "bot-main" : "bot-moon";
+    return bot.main || bot.builder ? "bot-main" : "bot-moon";
   }
 
   private cli(): HermesRunner {
@@ -872,6 +932,7 @@ export class Bots {
     suggestion?: string | undefined;
     routines?: BotTemplate["routines"];
     template?: string | undefined;
+    builder?: boolean | undefined;
   }): Bot {
     if (!this.host.hermesReady()) {
       throw new Error("Hermes n'est pas installé sur cet ordinateur : installe-le d'abord.");
@@ -895,12 +956,14 @@ export class Bots {
     const personality = (input.personality ?? template?.personality ?? "").trim();
     const shape = input.shape ?? template?.shape ?? unusedShape(bots);
     const color = input.color ?? template?.color ?? unusedColor(bots);
+    const builder = input.builder || template?.builder ? (true as const) : undefined;
     const bot: Bot = {
       id,
       name,
       shape,
       color,
       profile,
+      ...(builder ? { builder } : {}),
       threadId,
       personality,
       accesses: [...new Set(input.accesses ?? template?.accesses ?? DEFAULT_ACCESSES)],
@@ -948,11 +1011,16 @@ export class Bots {
         }
         if (gone()) return;
         await this.writeSoul(bot);
+        await this.writeBundledSkills(bot);
         await this.writeToolsets(bot);
         await this.shareSkills(bot);
         if (gone()) return;
         this.change(bot.id, ({ setup: _setup, ...rest }) => rest);
+        const existingNames = routines.length
+          ? new Set((await this.routines(bot.id).catch(() => [])).map((r) => fold(r.name)))
+          : new Set<string>();
         for (const r of routines) {
+          if (existingNames.has(fold(r.name))) continue;
           try {
             await this.createRoutine(bot.id, r, false);
           } catch (error) {
@@ -1036,6 +1104,19 @@ export class Bots {
     writeFileSync(path.join(home, "SOUL.md"), soulOf(bot));
   }
 
+  /** Installs Dr EggBot's playbooks in its profile's `skills/` folder without overwriting edits. */
+  private async writeBundledSkills(bot: Bot): Promise<void> {
+    if (bot.main || !bot.builder) return;
+    const home = await this.home(bot.profile);
+    for (const [name, content] of Object.entries(DR_EGGBOT_SKILLS)) {
+      const dir = path.join(home, "skills", name);
+      const file = path.join(dir, "SKILL.md");
+      if (existsSync(file)) continue;
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(file, content);
+    }
+  }
+
   private async writeToolsets(bot: Bot): Promise<void> {
     // Hermes himself keeps his own: his profile is also the one of his threads and of Discord.
     if (bot.main) return;
@@ -1082,7 +1163,7 @@ export class Bots {
       await running;
       return;
     }
-    if (bot.setup) await this.make(bot);
+    if (bot.setup) await this.make(bot, bot.builder ? DR_EGGBOT_ROUTINES : []);
   }
 
   /** Makes the bot's profile again, after it failed. */
@@ -1091,7 +1172,7 @@ export class Bots {
     if (!bot) throw new Error("Ce bot n'existe plus.");
     if (!bot.setup) return;
     this.change(id, (b) => ({ ...b, setup: { state: "making" } }));
-    await this.make({ ...bot, setup: { state: "making" } });
+    await this.make({ ...bot, setup: { state: "making" } }, bot.builder ? DR_EGGBOT_ROUTINES : []);
   }
 
   /** Changes a bot. Hermes keeps his name and his look. */
@@ -1590,10 +1671,11 @@ export class Bots {
         };
       }
       case "create_bot": {
-        if (!me.main) throw new Error("Seul Hermes crée des bots.");
+        if (!me.main && !me.builder) throw new Error("Seuls Hermes et Dr EggBot créent des bots.");
         const name = text(input, "name", BOT_NAME_MAX * 2, true)!;
         const job = text(input, "job", 600, true)!;
         const rule = text(input, "rule", 400);
+        const fullPersonality = text(input, "personality", BOT_PERSONALITY_MAX);
         const accesses = Array.isArray(input.accesses)
           ? input.accesses.filter((a): a is BotAccess =>
               (BOT_ACCESSES as readonly string[]).includes(a as string),
@@ -1605,19 +1687,27 @@ export class Bots {
         const color = (BOT_COLORS as readonly string[]).includes(input.color as string)
           ? (input.color as BotColor)
           : undefined;
-        const r = input.routine;
-        const routine =
-          r && typeof r === "object"
-            ? (() => {
-                const given = r as Record<string, unknown>;
-                return {
-                  name: text(given, "name", 60, true)!,
-                  schedule: text(given, "schedule", 100, true)!,
-                  instruction: text(given, "instruction", 4000, true)!,
-                };
-              })()
-            : undefined;
-        const personality = `${cap(job.replace(/[.!]+$/, ""))}.${rule ? ` Sa règle : ${rule.replace(/[.!]+$/, "")}.` : ""}`;
+        const parseRoutine = (raw: unknown) => {
+          if (!raw || typeof raw !== "object") return undefined;
+          const given = raw as Record<string, unknown>;
+          return {
+            name: text(given, "name", 60, true)!,
+            schedule: text(given, "schedule", 100, true)!,
+            instruction: text(given, "instruction", 4000, true)!,
+          };
+        };
+        const routines: NonNullable<BotTemplate["routines"]> = [];
+        const single = parseRoutine(input.routine);
+        if (single) routines.push(single);
+        if (Array.isArray(input.routines)) {
+          for (const raw of input.routines.slice(0, 6)) {
+            const parsed = parseRoutine(raw);
+            if (parsed && routines.length < 6) routines.push(parsed);
+          }
+        }
+        const personality =
+          fullPersonality ??
+          `${cap(job.replace(/[.!]+$/, ""))}.${rule ? ` Sa règle : ${rule.replace(/[.!]+$/, "")}.` : ""}`;
         const bot = this.create({
           name: name.slice(0, BOT_NAME_MAX),
           shape,
@@ -1625,7 +1715,7 @@ export class Bots {
           personality,
           accesses: [...(accesses ?? ["files", "web"]), "moonagentic"],
           suggestion: cap(job.replace(/[.!]+$/, "")),
-          routines: routine ? [routine] : [],
+          routines,
         });
         this.host.putItem(threadId, {
           id: `botMade:${randomUUID()}`,
@@ -1633,12 +1723,125 @@ export class Bots {
           botId: bot.id,
           at: Date.now(),
         });
+        const routineNote =
+          routines.length > 1
+            ? ` avec ses ${routines.length} routines`
+            : routines.length === 1
+              ? " avec sa routine"
+              : "";
         return {
           created: bot.name,
           id: bot.id,
           profile: bot.profile,
-          note: `${bot.name} est créé${routine ? " avec sa routine" : ""}. Dis-le à l'utilisateur en une phrase : son nom, son seul travail, sa règle et ses accès.`,
+          note: `${bot.name} est créé${routineNote}. Dis-le à l'utilisateur en une phrase : son nom, son seul travail, sa règle et ses accès.`,
         };
+      }
+      case "audit_bot_routines": {
+        if (!me.main && !me.builder) {
+          throw new Error("Seuls Hermes et Dr EggBot peuvent faire ça.");
+        }
+        const filter = text(input, "bot", 200);
+        const targets = filter
+          ? (() => {
+              const found = this.named(filter);
+              if (!found)
+                throw new Error(`Aucun bot ne s'appelle « ${filter} » : regarde list_bots.`);
+              return [found];
+            })()
+          : this.ensure();
+        const bots = await Promise.all(
+          targets.map(async (b) => {
+            const routines = await this.routines(b.id).catch(() => []);
+            return {
+              id: b.id,
+              name: b.name,
+              profile: b.profile,
+              ...(b.main ? { main: true } : {}),
+              ...(b.builder ? { builder: true } : {}),
+              ...(b.hidden ? { hidden: true } : {}),
+              ...(b.setup ? { setup: b.setup } : {}),
+              accesses: b.accesses,
+              personalityChars: b.personality.length,
+              routines: routines.map((r) => {
+                const last = r.runs[0];
+                return {
+                  id: r.id,
+                  name: r.name,
+                  schedule: r.schedule,
+                  when: r.when,
+                  active: r.active,
+                  promptChars: r.instruction.length,
+                  ...(r.next ? { next: new Date(r.next).toISOString() } : {}),
+                  ...(last
+                    ? {
+                        lastRun: {
+                          at: new Date(last.at).toISOString(),
+                          ...(last.failed ? { failed: true } : {}),
+                          summaryChars: last.summary.length,
+                        },
+                      }
+                    : {}),
+                };
+              }),
+            };
+          }),
+        );
+        return { bots };
+      }
+      case "read_bot_transcripts": {
+        if (!me.main && !me.builder) {
+          throw new Error("Seuls Hermes et Dr EggBot peuvent faire ça.");
+        }
+        const filter = text(input, "bot", 200);
+        const rawHours = input.since_hours;
+        const sinceHours =
+          typeof rawHours === "number" && Number.isFinite(rawHours)
+            ? Math.max(1, Math.min(336, Math.round(rawHours)))
+            : 48;
+        const rawLimit = input.limit;
+        const perBot =
+          typeof rawLimit === "number" && Number.isFinite(rawLimit)
+            ? Math.max(1, Math.min(30, Math.round(rawLimit)))
+            : 12;
+        const targets = filter
+          ? (() => {
+              const found = this.named(filter);
+              if (!found)
+                throw new Error(`Aucun bot ne s'appelle « ${filter} » : regarde list_bots.`);
+              return [found];
+            })()
+          : this.ensure().filter((b) => b.id !== me.id);
+        const cutoff = Date.now() - sinceHours * 3_600_000;
+        let budget = 60;
+        const bots: {
+          id: string;
+          name: string;
+          messages: { who: "user" | "bot"; at: string; text: string }[];
+        }[] = [];
+        for (const b of targets) {
+          if (budget <= 0) break;
+          const recent = this.host
+            .items(b.threadId)
+            .filter(
+              (item): item is Extract<Item, { kind: "user" | "agent" }> =>
+                (item.kind === "user" || item.kind === "agent") &&
+                item.at >= cutoff &&
+                !!item.text.trim(),
+            )
+            .slice(-Math.min(perBot, budget));
+          if (!recent.length) continue;
+          budget -= recent.length;
+          bots.push({
+            id: b.id,
+            name: b.name,
+            messages: recent.map((m) => ({
+              who: m.kind === "user" ? "user" : "bot",
+              at: new Date(m.at).toISOString(),
+              text: redact(m.text.trim()).slice(0, 400),
+            })),
+          });
+        }
+        return { sinceHours, bots };
       }
       case "list_routines":
         return {
@@ -1719,6 +1922,7 @@ export class Bots {
       description: firstSentence(bot.personality) || `Le modèle de ${bot.name}.`,
       personality: bot.personality,
       accesses: bot.main ? DEFAULT_ACCESSES : bot.accesses,
+      ...(bot.builder ? { builder: true as const } : {}),
       ...(routines.length ? { routines } : {}),
     };
     const mine = this.host.getSetting<BotTemplate[]>(TEMPLATES_SETTING, []);

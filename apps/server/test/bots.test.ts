@@ -374,12 +374,53 @@ describe("a bot's library", () => {
 });
 
 describe("making bots", () => {
-  it("adds Hermes only on ensure(), refuses bots when Hermes is absent", () => {
-    const { bots, threads } = botsWith();
+  it("adds Hermes and Dr EggBot once on ensure(), refuses bots when Hermes is absent, and never respawns a deleted Dr EggBot", async () => {
+    const { bots, cli, threads } = botsWith();
     eq([bots.list(), threads.size], [[], 0]);
-    const [h] = bots.ensure();
+    const [h, egg] = bots.ensure();
     has(h, { id: B.MAIN_BOT, name: "Hermes", main: true, profile: "default", pinned: true });
-    eq([threads.get(h!.threadId)?.bot, bots.ensure().length, threads.size], [B.MAIN_BOT, 1, 1]);
+    has(egg, {
+      id: B.DR_EGGBOT,
+      name: "Dr EggBot",
+      shape: "goutte",
+      color: "rouge",
+      profile: "dr-eggbot",
+      builder: true,
+      pinned: true,
+    });
+    eq([threads.get(h!.threadId)?.bot, bots.ensure().length, threads.size], [B.MAIN_BOT, 2, 2]);
+    await bots.ready(egg!.threadId);
+    const eggHome = cli.homeOf("dr-eggbot");
+    const jobs = await bots.routines(egg!.id);
+    eq(
+      jobs.map((j) => [j.name, j.schedule]),
+      [
+        ["transcript-healthcheck", "44 8 * * 1-5"],
+        ["routine-healthcheck", "49 8 * * 1"],
+      ],
+    );
+    for (const skill of [
+      "design-moon-bot",
+      "make-bot-ui",
+      "routine-healthcheck",
+      "transcript-healthcheck",
+    ]) {
+      is(fs.existsSync(path.join(eggHome, "skills", skill, "SKILL.md")), true);
+    }
+    // Deleting Dr EggBot keeps it deleted across ensure() calls, and template restores builder.
+    await bots.remove(egg!.id);
+    eq(
+      bots.ensure().map((b) => b.id),
+      [B.MAIN_BOT],
+    );
+    const recreated = bots.create({ name: "Dr EggBot", template: B.DR_EGGBOT });
+    await bots.ready(recreated.threadId);
+    has(bots.get(recreated.id), {
+      shape: "goutte",
+      color: "rouge",
+      builder: true,
+    });
+
     const absent = botsWith({ ready: false }).bots;
     eq(absent.ensure(), []);
     expect(() => absent.create({ name: "Nova" })).toThrow(/Hermes n'est pas installé/);
@@ -408,7 +449,7 @@ describe("making bots", () => {
     expect(cli.soul("zephyr")).toContain("Jamais de suppression.");
     eq(
       bots.list().map((b) => b.name),
-      ["Hermes", "Zéphyr"],
+      ["Hermes", "Dr EggBot", "Zéphyr"],
     );
   });
 
@@ -417,6 +458,8 @@ describe("making bots", () => {
     ["platform_toolsets", true],
   ] as const)("reports setup failure on %s and retries cleanly", async (failOn, keepsProfile) => {
     const { bots, cli } = botsWith();
+    const [, egg] = bots.ensure();
+    await bots.ready(egg!.threadId);
     cli.fail.on = failOn;
     const bot = bots.create({ name: "Nova" });
     await fails(bots.ready(bot.threadId), /Ça a raté/);
@@ -426,7 +469,7 @@ describe("making bots", () => {
     delete cli.fail.on;
     await bots.retry(bot.id);
     has(bots.get(bot.id), { profile: "nova" });
-    eq([bots.get(bot.id)?.setup, [...cli.profiles]], [undefined, ["nova"]]);
+    eq([bots.get(bot.id)?.setup, cli.profiles.has("nova")], [undefined, true]);
   });
 
   it("leaves a pre-existing profile untouched, takes next name, fails if 21 are taken", async () => {
@@ -435,8 +478,9 @@ describe("making bots", () => {
     mk(cli.homeOf("nova"));
     fs.writeFileSync(path.join(cli.homeOf("nova"), "SOUL.md"), "Le Nova de Discord.");
     const bot = await madeBot(bots);
+    await bots.ready(bots.get(B.DR_EGGBOT)!.threadId);
     eq([bot.profile, bot.setup], ["nova-2", undefined]);
-    eq(fs.readdirSync(path.join(root, "MoonAgentic", "Bots")), ["nova-2"]);
+    eq(fs.readdirSync(path.join(root, "MoonAgentic", "Bots")).sort(), ["dr-eggbot", "nova-2"]);
     expect(cli.soul("nova-2")).toContain("Tu es Nova");
     is(cli.soul("nova"), "Le Nova de Discord.");
     eq(
@@ -448,8 +492,11 @@ describe("making bots", () => {
     await bots.remove(bot.id);
     const del = (p: string) => cli.said().includes(`profile delete ${p} --yes`);
     eq([del("nova-2"), del("nova")], [true, false]);
-    eq([...cli.profiles].sort(), ["nova", "nova-2-2"]);
+    eq([...cli.profiles].sort(), ["dr-eggbot", "nova", "nova-2-2"]);
     const full = botsWith();
+    const [, fullEgg] = full.bots.ensure();
+    await full.bots.ready(fullEgg!.threadId);
+    full.cli.calls.length = 0;
     const origRun = full.cli.run;
     let asked = 0;
     full.cli.run = async (args) => {
@@ -464,6 +511,8 @@ describe("making bots", () => {
 
   it("gives concurrent bots distinct profiles, and deletes one removed mid-setup", async () => {
     const c1 = botsWith();
+    const [, egg1] = c1.bots.ensure();
+    await c1.bots.ready(egg1!.threadId);
     c1.cli.profiles.add("nova");
     const [run1, log1] = [c1.cli.run, [] as string[]];
     const [[answered, answer], [made, make]] = [gate(), gate()];
@@ -490,6 +539,8 @@ describe("making bots", () => {
     expect(c1.bots.folder(a)).not.toBe(c1.bots.folder(b));
 
     const c2 = botsWith();
+    const [, egg2] = c2.bots.ensure();
+    await c2.bots.ready(egg2!.threadId);
     let asked = false;
     const [waited, finish] = gate();
     const run2 = c2.cli.run;
@@ -509,7 +560,7 @@ describe("making bots", () => {
     await removed;
     const said2 = c2.cli.said();
     is(said2.at(-1), "profile delete rangement --yes");
-    eq([...c2.cli.profiles], []);
+    eq([...c2.cli.profiles], ["dr-eggbot"]);
     is(fs.existsSync(c2.cli.homeOf("rangement")), false);
     eq(
       said2.filter((c) => c.startsWith("-p rangement ")),
@@ -615,6 +666,7 @@ describe("routines", () => {
   it("creates, pauses, edits, deletes routines, and passes values safely past --", async () => {
     const { bots, cli, items, bc } = botsWith();
     const bot = await madeBot(bots);
+    await bots.ready(bots.get(B.DR_EGGBOT)!.threadId);
     const r = await addR(bots, bot.id, "Veille du matin", "0 8 * * 1-5", "Fais la veille.");
     has(r, { name: "Veille du matin", when: "Les jours ouvrés à 08:00", active: true });
     has(items.get(bot.threadId)?.at(-1), { kind: "routine", name: "Veille du matin" });
@@ -724,25 +776,33 @@ describe("bots talking to each other", () => {
 
   it("gives each bot the tools its accesses allow, and refuses non-bot threads", async () => {
     const { bots } = botsWith();
-    const [h] = bots.ensure();
+    const [h, egg] = bots.ensure();
     const bot = await madeBot(bots);
     const plain = await madeBot(bots, "Pixel", { accesses: ["files"] });
-    const modes = [h!.threadId, bot.threadId, plain.threadId, "autre"].map((t) =>
+    const modes = [h!.threadId, egg!.threadId, bot.threadId, plain.threadId, "autre"].map((t) =>
       bots.bridgeMode(t),
     );
-    eq(modes, ["bot-main", "bot-moon", "bot", undefined]);
+    eq(modes, ["bot-main", "bot-main", "bot-moon", "bot", undefined]);
     const names = (m: "bot" | "bot-moon" | "bot-main") =>
       CT.toolsForBridgeMode(m).map((t) => t.name);
     eq(names("bot"), "list_routines,create_routine,update_routine,delete_routine,react".split(","));
     eq(names("bot-moon"), expect.arrayContaining(["list_bots", "send_to_bot", "publish_artifact"]));
     is(names("bot-moon").includes("create_bot"), false);
-    is(names("bot-main").includes("create_bot"), true);
+    is(names("bot-moon").includes("audit_bot_routines"), false);
+    is(names("bot-moon").includes("read_bot_transcripts"), false);
+    eq(
+      names("bot-main"),
+      expect.arrayContaining(["create_bot", "audit_bot_routines", "read_bot_transcripts"]),
+    );
     is(CT.BOT_TOOL_NAMES.has("publish_artifact"), false);
     const createTool = CT.toolsForBridgeMode("bot-main").find((t) => t.name === "create_bot")!;
     expect(createTool.description).toMatch(/1\. comment on l'appelle/);
     expect(bots.context(h!.threadId)).toContain("create_bot");
+    expect(bots.context(egg!.threadId)).toContain("create_bot");
+    expect(bots.context(egg!.threadId)).toContain("audit_bot_routines");
     expect(bots.context(bot.threadId)).toContain("Tu es Nova");
     eq(bots.launchArgs(bot.threadId, ["acp"]), ["-p", "nova", "acp"]);
+    eq(bots.launchArgs(egg!.threadId, ["acp"]), ["-p", "dr-eggbot", "acp"]);
     eq(bots.launchArgs(h!.threadId, ["acp"]), ["acp"]);
     await fails(bots.tool("autre", "list_bots", {}), /ceux des bots/);
   });
@@ -773,7 +833,10 @@ describe("bots talking to each other", () => {
     const listed = (await bots.tool(hId, "list_bots", {})) as {
       bots: { name: string; job: string }[];
     };
-    eq(listed.bots, [expect.objectContaining({ name: "Nova", job: "Fait la veille." })]);
+    eq(listed.bots, [
+      expect.objectContaining({ name: "Dr EggBot" }),
+      expect.objectContaining({ name: "Nova", job: "Fait la veille." }),
+    ]);
     await fails(sendBot(bots, hId, "inconnu", "x"), /list_bots/);
     const m = "Surveille la sortie de GPT-7. Rends-moi trois liens.";
     has(await sendBot(bots, hId, "nova", m), { sent: true, bot: "Nova" });
@@ -806,7 +869,10 @@ describe("bots talking to each other", () => {
     bots.userSpoke(hId);
     has(await sendBot(bots, hId, "Nova", "Encore"), { sent: true });
 
-    await fails(bots.tool(nova.threadId, "create_bot", { name: "X", job: "y" }), /Seul Hermes/);
+    await fails(
+      bots.tool(nova.threadId, "create_bot", { name: "X", job: "y" }),
+      /Seuls Hermes et Dr EggBot/,
+    );
     const job = "ranger mes téléchargements chaque soir.";
     const rule = "Ne rien supprimer sans me demander";
     const r0 = {
@@ -830,6 +896,115 @@ describe("bots talking to each other", () => {
     await bots.ready(made.threadId);
     const jobsOf = () => B.readJobs(cli.homeOf(made.profile)).map((j) => j.name);
     await expect.poll(jobsOf).toEqual(["Rangement du soir"]);
+  });
+
+  it("lets Dr EggBot design bots with full persona/routines, audit routines & transcripts safely, and keep user skill edits", async () => {
+    const { bots, cli, items } = botsWith();
+    const [, egg] = bots.ensure();
+    await bots.ready(egg!.threadId);
+    const nova = await madeBot(bots);
+
+    // Dr EggBot creates a bot directly with a full tight persona and multiple routines.
+    const persona =
+      "Éclaireur de mentions. Voix sèche et courte. Anti-rôle : ne publie jamais. Répond [SILENT] si rien.";
+    const out = (await bots.tool(egg!.threadId, "create_bot", {
+      name: "Éclaireur",
+      job: "repérer les mentions utiles",
+      personality: persona,
+      accesses: ["web"],
+      shape: "soleil",
+      color: "ambre",
+      routines: [
+        { name: "Scan matin", schedule: "0 9 * * 1-5", instruction: "Scanne les mentions." },
+        { name: "Scan soir", schedule: "0 18 * * 1-5", instruction: "Scanne les mentions." },
+      ],
+    })) as { id: string; created: string; profile: string };
+    is(out.created, "Éclaireur");
+    const scout = bots.get(out.id)!;
+    has(scout, { personality: persona, shape: "soleil", color: "ambre" });
+    has(items.get(egg!.threadId)?.at(-1), { kind: "botMade", botId: scout.id });
+    await bots.ready(scout.threadId);
+    await expect
+      .poll(() => B.readJobs(cli.homeOf(scout.profile)).map((j) => j.name))
+      .toEqual(["Scan matin", "Scan soir"]);
+
+    // Regular bots cannot call fleet audit tools.
+    await fails(bots.tool(nova.threadId, "audit_bot_routines", {}), /Seuls Hermes et Dr EggBot/);
+    await fails(bots.tool(nova.threadId, "read_bot_transcripts", {}), /Seuls Hermes et Dr EggBot/);
+
+    // Dr EggBot audits all fleet routines, or a single filtered bot.
+    const audit = (await bots.tool(egg!.threadId, "audit_bot_routines", {})) as {
+      bots: { name: string; personalityChars: number; routines: { name: string }[] }[];
+    };
+    const eggAudit = audit.bots.find((b) => b.name === "Dr EggBot")!;
+    eq(
+      eggAudit.routines.map((r) => r.name),
+      ["transcript-healthcheck", "routine-healthcheck"],
+    );
+    expect(eggAudit.personalityChars).toBeGreaterThan(200);
+    const scoutAudit = (await bots.tool(egg!.threadId, "audit_bot_routines", {
+      bot: "Éclaireur",
+    })) as { bots: { name: string; routines: { name: string }[] }[] };
+    eq(scoutAudit.bots.length, 1);
+    eq(
+      scoutAudit.bots[0]!.routines.map((r) => r.name),
+      ["Scan matin", "Scan soir"],
+    );
+
+    // Dr EggBot scans recent transcripts with secret redaction, excluding itself by default.
+    const now = Date.now();
+    items.get(nova.threadId)!.push(
+      { id: "old", kind: "user", text: "Trop vieux", at: now - 100 * 3_600_000 } as P.Item,
+      {
+        id: "u-sec",
+        kind: "user",
+        text: "Mon token est sk-ant-secret123456789012345678901234567890 et fais plus court",
+        at: now - 1_000,
+      } as P.Item,
+      { id: "a-sec", kind: "agent", text: "Compris, je fais bref.", at: now - 500 } as P.Item,
+    );
+    items.get(egg!.threadId)!.push({
+      id: "egg-self",
+      kind: "user",
+      text: "Message interne",
+      at: now - 500,
+    } as P.Item);
+    const transcripts = (await bots.tool(egg!.threadId, "read_bot_transcripts", {
+      since_hours: 24,
+    })) as { bots: { name: string; messages: { who: string; text: string }[] }[] };
+    eq(
+      transcripts.bots.map((b) => b.name),
+      ["Nova"],
+    );
+    eq(transcripts.bots[0]!.messages.length, 2);
+    expect(transcripts.bots[0]!.messages[0]!.text).not.toContain("sk-ant-secret");
+    expect(transcripts.bots[0]!.messages[0]!.text).toContain("fais plus court");
+
+    // Removing moonagentic access drops Dr EggBot's bridgeMode to "bot".
+    await bots.update({
+      botId: egg!.id,
+      accesses: egg!.accesses.filter((a) => a !== "moonagentic"),
+    });
+    is(bots.bridgeMode(egg!.threadId), "bot");
+
+    // Sharing Dr EggBot preserves full live personality and builder flag.
+    const shared = await bots.share(egg!.id);
+    has(shared, { builder: true, personality: egg!.personality });
+
+    // Re-running setup on a builder profile preserves user edits to skills and does not duplicate routines.
+    const skillPath = path.join(cli.homeOf("dr-eggbot"), "skills", "design-moon-bot", "SKILL.md");
+    fs.writeFileSync(skillPath, "# Mon playbook custom\n");
+    // Simulate a failed setup state on Dr EggBot and retry it.
+    (bots as unknown as { change: (id: string, fn: (b: P.Bot) => P.Bot) => P.Bot }).change(
+      egg!.id,
+      (b) => ({ ...b, setup: { state: "failed", error: "test" } }),
+    );
+    await bots.retry(egg!.id);
+    is(fs.readFileSync(skillPath, "utf8"), "# Mon playbook custom\n");
+    eq(
+      B.readJobs(cli.homeOf("dr-eggbot")).map((j) => j.name),
+      ["transcript-healthcheck", "routine-healthcheck"],
+    );
   });
 
   it("recovers interrupted missions while keeping queued ones, closes only matching missions", async () => {
@@ -980,7 +1155,7 @@ describe("bots in the app", () => {
     has(h, { id: B.MAIN_BOT, main: true });
     has(th(h!.threadId), { bot: B.MAIN_BOT, agentId: "hermes" });
     const names = hub.snapshot().bots?.map((b) => b.name);
-    eq(names, ["Hermes"]);
+    eq(names, ["Hermes", "Dr EggBot"]);
     await mkNova("r2");
     const nova = hub.bots.list().find((b) => b.name === "Nova")!;
     expect(seen).toContainEqual(expect.objectContaining({ type: "bots" }));
@@ -1071,6 +1246,7 @@ describe("bots in the app", () => {
     await send(hId, '/outil send_to_bot {"bot":"Nova","message":"/mcp-outils"}');
     await poll(() => said(nova.threadId), 30_000).toContain("send_to_bot");
     expect(said(nova.threadId)).not.toContain("create_bot");
+    expect(said(nova.threadId)).not.toContain("audit_bot_routines");
     const uItem = items(nova.threadId).find((i) => i.kind === "user");
     has(uItem, { from: "bot", fromBot: B.MAIN_BOT, text: "/mcp-outils" });
     const replyBack = () =>
@@ -1080,7 +1256,7 @@ describe("bots in the app", () => {
     await poll(delItem).toMatchObject({ botId: nova.id, state: "done" });
     const ag = items(nova.threadId).find((i) => i.kind === "agent");
     has(ag, { sentTo: B.MAIN_BOT });
-    expect(hub.bots.list().map((b) => b.threadId)).toHaveLength(2);
+    expect(hub.bots.list().map((b) => b.threadId)).toHaveLength(3);
   }, 60_000);
 });
 

@@ -496,11 +496,11 @@ export const BOT_TALK_TOOLS: CoordinatorTool[] = [
   },
 ];
 
-/** Hermes makes a bot from what the user answered, one question at a time. */
+/** Hermes and Dr EggBot make a bot from what the user answered, one question at a time. */
 export const CREATE_BOT_TOOL: CoordinatorTool = {
   name: "create_bot",
   description:
-    "Crée un nouveau bot de l'utilisateur : un agent Hermes à lui, avec son profil, sa mémoire, ses routines et sa conversation dans MoonAgentic (page Bots). Avant de l'appeler, pose une seule question à la fois, dans cet ordre, en proposant une réponse si l'utilisateur hésite : 1. comment on l'appelle ; 2. son seul travail, en une phrase (sauf s'il l'a déjà dit) ; 3. ce qu'il ne doit jamais faire ; 4. ce qu'il peut utiliser (fichiers, web, terminal, navigateur, contrôle du PC). Si son travail revient à heure fixe, demande enfin quand, pour sa routine. Le bot est prêt en quelques secondes ; dis-le ensuite en une phrase.",
+    "Crée un nouveau bot de l'utilisateur : un agent Hermes à lui, avec son profil, sa mémoire, ses routines et sa conversation dans MoonAgentic (page Bots). Avant de l'appeler, pose une seule question à la fois, dans cet ordre, en proposant une réponse si l'utilisateur hésite : 1. comment on l'appelle ; 2. son seul travail, en une phrase (sauf s'il l'a déjà dit) ; 3. ses anti-rôles / ce qu'il ne doit jamais faire ; 4. ce qu'il peut utiliser (fichiers, web, terminal, navigateur, contrôle du PC). Si son travail revient à heure fixe, demande enfin quand, pour sa routine. Le bot est prêt en quelques secondes ; dis-le ensuite en une phrase.",
   inputSchema: {
     type: "object",
     properties: {
@@ -516,6 +516,11 @@ export const CREATE_BOT_TOOL: CoordinatorTool = {
       rule: {
         type: "string",
         description: "Ce qu'il ne doit jamais faire (« Ne rien supprimer sans me demander »).",
+      },
+      personality: {
+        type: "string",
+        description:
+          "Personnalité complète optionnelle (rôle, voix, anti-rôles explicites, consigne [SILENT]). Si fournie, elle est écrite telle quelle dans son SOUL.md au lieu du résumé job + rule.",
       },
       accesses: {
         type: "array",
@@ -539,10 +544,60 @@ export const CREATE_BOT_TOOL: CoordinatorTool = {
         properties: ROUTINE_FIELDS,
         required: ["name", "schedule", "instruction"],
       },
+      routines: {
+        type: "array",
+        description:
+          "Plusieurs routines initiales (au plus 6), si le bot a plusieurs réveils cron.",
+        items: {
+          type: "object",
+          properties: ROUTINE_FIELDS,
+          required: ["name", "schedule", "instruction"],
+        },
+      },
     },
     required: ["name", "job"],
   },
 };
+
+/** Read-only fleet audit tools for Hermes and Dr EggBot (healthchecks & post-creation checks). */
+export const BOT_FLEET_TOOLS: CoordinatorTool[] = [
+  {
+    name: "audit_bot_routines",
+    description:
+      "Audite les bots de la flotte et leurs routines : profil, accès, longueur du persona, cadences cron, taille des instructions et état du dernier run. Lecture seule, conçu pour routine-healthcheck et la vérification d'un bot créé.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        bot: {
+          type: "string",
+          description: "Optionnel : nom ou identifiant d'un seul bot à inspecter.",
+        },
+      },
+    },
+  },
+  {
+    name: "read_bot_transcripts",
+    description:
+      "Lit des extraits récents et anonymisés (secrets masqués) des conversations de la flotte de bots pour repérer les frictions utilisateur et corrections répétées. Lecture seule, conçu pour transcript-healthcheck.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        bot: {
+          type: "string",
+          description: "Optionnel : nom ou identifiant d'un seul bot.",
+        },
+        since_hours: {
+          type: "integer",
+          description: "Fenêtre en heures (défaut 48, au plus 336).",
+        },
+        limit: {
+          type: "integer",
+          description: "Nombre maximal de messages par bot (défaut 12, au plus 30).",
+        },
+      },
+    },
+  },
+];
 
 /** What a bot's conversation is given, by its bridge mode. */
 export const BOT_TOOLS: Record<"bot" | "bot-moon" | "bot-main", CoordinatorTool[]> = {
@@ -559,6 +614,7 @@ export const BOT_TOOLS: Record<"bot" | "bot-moon" | "bot-main", CoordinatorTool[
     BOT_REACT_TOOL,
     ...BOT_TALK_TOOLS,
     CREATE_BOT_TOOL,
+    ...BOT_FLEET_TOOLS,
     PUBLISH_ARTIFACT_TOOL,
     INSPECT_VIDEO_TOOL,
   ],
@@ -566,7 +622,13 @@ export const BOT_TOOLS: Record<"bot" | "bot-moon" | "bot-main", CoordinatorTool[
 
 /** The bot tools the server hands to its bots module (all but publish_artifact / inspect_video). */
 export const BOT_TOOL_NAMES = new Set(
-  [...BOT_ROUTINE_TOOLS, BOT_REACT_TOOL, ...BOT_TALK_TOOLS, CREATE_BOT_TOOL].map((t) => t.name),
+  [
+    ...BOT_ROUTINE_TOOLS,
+    BOT_REACT_TOOL,
+    ...BOT_TALK_TOOLS,
+    CREATE_BOT_TOOL,
+    ...BOT_FLEET_TOOLS,
+  ].map((t) => t.name),
 );
 
 export const COORDINATOR_TOOLS: CoordinatorTool[] = [
