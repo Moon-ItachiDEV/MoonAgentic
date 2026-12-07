@@ -442,6 +442,11 @@ export function buildId(webDir: string): string | null {
 
 /** How much of a refused upload is still read, and for how long, before it is cut. */
 const REFUSED_DRAIN_BYTES = 2 * MAX_IMAGE_BYTES;
+/**
+ * The same for a file sent by who holds the token, which may be a video: one refused at its
+ * first bytes still has all the rest to send, and would be cut before it reads why.
+ */
+const REFUSED_FILE_DRAIN_BYTES = 2 * MAX_VIDEO_BYTES;
 const REFUSED_DRAIN_MS = 30_000;
 
 /**
@@ -450,9 +455,9 @@ const REFUSED_DRAIN_MS = 30_000;
  * would see a network failure instead of the reason. Within limits: one that never stops
  * is cut.
  */
-function dropRest(req: IncomingMessage): void {
+function dropRest(req: IncomingMessage, atMost = REFUSED_DRAIN_BYTES): void {
   if (req.readableEnded || req.destroyed) return;
-  let left = REFUSED_DRAIN_BYTES;
+  let left = atMost;
   const cut = () => req.socket.destroy();
   const timer = setTimeout(cut, REFUSED_DRAIN_MS);
   timer.unref();
@@ -1398,7 +1403,7 @@ export function createHttpServer(options: {
               413,
             ),
           );
-          dropRest(req);
+          dropRest(req, REFUSED_FILE_DRAIN_BYTES);
           return;
         }
         let name: string | undefined;
@@ -1412,7 +1417,7 @@ export function createHttpServer(options: {
             if (!res.writableEnded && !res.destroyed) json(res, 201, ref);
           },
           (error: unknown) => {
-            dropRest(req);
+            dropRest(req, REFUSED_FILE_DRAIN_BYTES);
             refused(error);
           },
         );

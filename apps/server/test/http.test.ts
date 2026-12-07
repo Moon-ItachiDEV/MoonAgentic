@@ -1,10 +1,10 @@
 import { mkdirSync, utimesSync, writeFileSync } from "node:fs";
-import { request } from "node:http";
+import { Agent, request } from "node:http";
 import { type AddressInfo, connect, type Socket } from "node:net";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { brotliDecompressSync, gunzipSync } from "node:zlib";
-import { MAX_IMAGE_BYTES, type RemoteAccess } from "@moonagentic/protocol";
+import { MAX_IMAGE_BYTES, MAX_VIDEO_BYTES, type RemoteAccess } from "@moonagentic/protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 import { ArtifactLinks } from "../src/artifacts.ts";
@@ -1212,5 +1212,51 @@ describe("compression HTTP et WebSocket", () => {
     expect(
       (await fetch(`http://${s.origin}/api/attachments/t/${directTicket.ticket}`)).status,
     ).toBe(404);
+  });
+
+  it("keeps the connection of a file refused midway, and lets its sender read why", async () => {
+    const s = await serve();
+    const [host, port] = s.origin.split(":");
+    // One connection, kept: what follows a refusal is asked on the very one that was refused.
+    const agent = new Agent({ keepAlive: true, maxSockets: 1 });
+    cleanup.add(() => agent.destroy());
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
+    const send = (body: Buffer) =>
+      new Promise<number>((resolve, reject) => {
+        const req = request(
+          {
+            host,
+            port: Number(port),
+            path: "/api/attachments",
+            method: "POST",
+            agent,
+            headers: {
+              ...AUTH,
+              "content-type": "application/octet-stream",
+              "content-length": body.length,
+            },
+          },
+          (res) => {
+            res.resume();
+            // Answered once the answer is read and the whole file has left: cut before that,
+            // the sender has a network failure in place of the reason.
+            res.on("end", () => {
+              const done = () => resolve(res.statusCode ?? 0);
+              if (req.writableFinished) done();
+              else req.once("finish", done);
+            });
+          },
+        );
+        req.on("error", reject);
+        req.end(body);
+      });
+
+    // Neither an image nor a video: refused at its first bytes, the rest still on its way.
+    expect(await send(Buffer.alloc(1024 * 1024, 0x41))).toBe(415);
+    expect(await send(png)).toBe(201);
+    // An image far too heavy, of the weight a video may have: read to its end all the same.
+    const heavy = Buffer.concat([png, Buffer.alloc(MAX_VIDEO_BYTES - 5 * 1024 * 1024)]);
+    expect(await send(heavy)).toBe(413);
+    expect(await send(png)).toBe(201);
   });
 });
