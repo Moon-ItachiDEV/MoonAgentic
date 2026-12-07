@@ -1,6 +1,11 @@
 // « Corriger tout seul »: what in a pull request calls for a fix, and what the agent is told.
 // Pure, so it is easy to test.
-import type { PrWatch, PullRequestInfo, PullRequestRemark } from "@moonagentic/protocol";
+import {
+  MOONAGENTIC_REVIEW_CONTEXT,
+  type PrWatch,
+  type PullRequestInfo,
+  type PullRequestRemark,
+} from "@moonagentic/protocol";
 
 /** Something about the pull request the agent is sent to fix. */
 export interface PrFix {
@@ -56,7 +61,9 @@ export function prFix(pr: PullRequestInfo): PrFix | undefined {
       ].join("\n"),
     };
   }
-  const counted = pr.checks.filter((c) => c.state !== "skipped");
+  const counted = pr.checks.filter(
+    (c) => c.state !== "skipped" && c.name !== MOONAGENTIC_REVIEW_CONTEXT,
+  );
   if (counted.some((c) => c.state === "pending")) return undefined;
   const failed = counted.filter((c) => c.state === "failed");
   if (!failed.length) return undefined;

@@ -30,6 +30,23 @@ export interface PullRequests {
   remarks?(repo: string, number: number): Promise<PullRequestRemark[]>;
   /** Resolves a conversation of a pull request, by GitHub's id for it. */
   resolveRemark?(threadId: string): Promise<void>;
+  /** Sets a commit status on GitHub (e.g. `MoonAgentic Review`), visible in the PR checks list. */
+  setCommitStatus?(
+    repo: string,
+    sha: string,
+    input: {
+      context: string;
+      state: "pending" | "success" | "failure" | "error";
+      description: string;
+    },
+  ): Promise<void>;
+  /** Creates or updates a single comment on a PR matched by an HTML marker. */
+  upsertComment?(
+    repo: string,
+    number: number,
+    marker: string,
+    body: string,
+  ): Promise<{ id: number; url?: string }>;
 }
 
 /** Runs `gh` with these arguments and resolves with what it printed. */
@@ -379,7 +396,89 @@ export function ghPullRequests(run: GhRun): PullRequests {
         throw new Error(ghError(error), { cause: error });
       }
     },
+    async setCommitStatus(repo, sha, input) {
+      const { owner, name } = ownerAndName(repo);
+      if (!owner || !name || !/^[0-9a-f]{40,64}$/i.test(sha)) {
+        throw new Error("Dépôt ou commit invalide pour le statut GitHub.");
+      }
+      const description = input.description.replace(/\s+/g, " ").trim().slice(0, 140);
+      try {
+        await run(
+          [
+            "api",
+            "--method",
+            "POST",
+            `repos/${owner}/${name}/statuses/${sha}`,
+            "-f",
+            `state=${input.state}`,
+            "-f",
+            `context=${input.context}`,
+            "-f",
+            `description=${description}`,
+          ],
+          ASK_TIMEOUT_MS,
+        );
+      } catch (error) {
+        throw new Error(ghError(error), { cause: error });
+      }
+    },
+    async upsertComment(repo, number, marker, body) {
+      const { owner, name } = ownerAndName(repo);
+      if (!owner || !name || !Number.isInteger(number) || number <= 0) {
+        throw new Error("Pull request invalide pour publier le commentaire.");
+      }
+      let existingId: number | undefined;
+      for (let page = 1; page <= MAX_COMMENT_PAGES; page += 1) {
+        let raw: unknown;
+        try {
+          raw = JSON.parse(
+            await run(
+              ["api", `repos/${owner}/${name}/issues/${number}/comments?per_page=100&page=${page}`],
+              ASK_TIMEOUT_MS,
+            ),
+          );
+        } catch (error) {
+          throw new Error(ghError(error), { cause: error });
+        }
+        const list = Array.isArray(raw) ? raw : [];
+        const match = findMarkedComment(list, marker);
+        if (match !== undefined) existingId = match;
+        if (list.length < 100) break;
+      }
+      const endpoint =
+        existingId !== undefined
+          ? `repos/${owner}/${name}/issues/comments/${existingId}`
+          : `repos/${owner}/${name}/issues/${number}/comments`;
+      const method = existingId !== undefined ? "PATCH" : "POST";
+      let out: unknown;
+      try {
+        out = JSON.parse(
+          await run(["api", "--method", method, endpoint, "-f", `body=${body}`], ASK_TIMEOUT_MS),
+        );
+      } catch (error) {
+        throw new Error(ghError(error), { cause: error });
+      }
+      return parseCommentResult(out, existingId);
+    },
   };
+}
+
+const MAX_COMMENT_PAGES = 5;
+
+function findMarkedComment(list: unknown[], marker: string): number | undefined {
+  let found: number | undefined;
+  for (const item of list) {
+    if (isRecord(item) && typeof item.id === "number" && text(item.body).includes(marker)) {
+      found = item.id;
+    }
+  }
+  return found;
+}
+
+function parseCommentResult(raw: unknown, fallbackId?: number): { id: number; url?: string } {
+  const id = isRecord(raw) && typeof raw.id === "number" ? raw.id : (fallbackId ?? 0);
+  const url = isRecord(raw) ? githubLink(text(raw.html_url)) : "";
+  return { id, ...(url ? { url } : {}) };
 }
 
 /** What one pull request is asked for, shaped as `gh` gives it once flattened. */
@@ -483,7 +582,10 @@ function pickForBranch(found: PullRequestInfo[]): PullRequestInfo | undefined {
  * Pull requests through MoonAgentic's own GitHub sign-in, with GitHub's GraphQL API: what
  * `gh` would have printed, read the same way. Needs no program on the machine.
  */
-export function apiPullRequests(account: Pick<GithubAccount, "graphql">): PullRequests {
+export function apiPullRequests(
+  account: Pick<GithubAccount, "graphql"> & Partial<Pick<GithubAccount, "rest">>,
+): PullRequests {
+  const rest = account.rest?.bind(account);
   return {
     async find(repo, ref) {
       const { owner, name } = ownerAndName(repo);
@@ -541,6 +643,56 @@ export function apiPullRequests(account: Pick<GithubAccount, "graphql">): PullRe
       // The branch is left alone: the thread still works on it.
       await account.graphql(MERGE, { id, head, method });
     },
+    ...(rest
+      ? {
+          async setCommitStatus(
+            repo: string,
+            sha: string,
+            input: {
+              context: string;
+              state: "pending" | "success" | "failure" | "error";
+              description: string;
+            },
+          ) {
+            const { owner, name } = ownerAndName(repo);
+            if (!owner || !name || !/^[0-9a-f]{40,64}$/i.test(sha)) {
+              throw new Error("Dépôt ou commit invalide pour le statut GitHub.");
+            }
+            const description = input.description.replace(/\s+/g, " ").trim().slice(0, 140);
+            await rest("POST", `/repos/${owner}/${name}/statuses/${sha}`, {
+              state: input.state,
+              context: input.context,
+              description,
+            });
+          },
+          async upsertComment(repo: string, number: number, marker: string, body: string) {
+            const { owner, name } = ownerAndName(repo);
+            if (!owner || !name || !Number.isInteger(number) || number <= 0) {
+              throw new Error("Pull request invalide pour publier le commentaire.");
+            }
+            let existingId: number | undefined;
+            for (let page = 1; page <= MAX_COMMENT_PAGES; page += 1) {
+              const raw = await rest(
+                "GET",
+                `/repos/${owner}/${name}/issues/${number}/comments?per_page=100&page=${page}`,
+              );
+              const list = Array.isArray(raw) ? raw : [];
+              const match = findMarkedComment(list, marker);
+              if (match !== undefined) existingId = match;
+              if (list.length < 100) break;
+            }
+            const out =
+              existingId !== undefined
+                ? await rest("PATCH", `/repos/${owner}/${name}/issues/comments/${existingId}`, {
+                    body,
+                  })
+                : await rest("POST", `/repos/${owner}/${name}/issues/${number}/comments`, {
+                    body,
+                  });
+            return parseCommentResult(out, existingId);
+          },
+        }
+      : {}),
   };
 }
 

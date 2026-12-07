@@ -388,6 +388,7 @@ export function ReviewCard({
   const [showOff, setShowOff] = useState(false);
   const [only, setOnly] = useState<number | null>(null);
   const [hover, setHover] = useState<number[] | null>(null);
+  const [publishing, setPublishing] = useState(false);
   const modelName = (r: { agentId: string; model?: string | undefined }) => {
     const agent = agents.find((a) => a.id === r.agentId);
     return modelNameOf(agent?.models, r.model) ?? "Modèle par défaut";
@@ -425,6 +426,9 @@ export function ReviewCard({
   const ruled = points.filter((p) => p.ruling).length;
   const debated = review.phase !== "debating" && points.some((p) => p.outcome);
   const fixable = !atWork && standing.length > 0 && !!owner;
+  const canPublish = review.phase === "done" && !!review.repo && !!review.head;
+  const published =
+    !!review.published && !review.published.error && review.published.commit === review.head;
   // Failed before any reviewer started: the pull request could not be read, say.
   const restartable = review.phase === "failed" && !thread.workspace;
   const own = (r: PrReviewer) =>
@@ -723,14 +727,61 @@ export function ReviewCard({
           </div>
         )}
 
-        {error && <p className="pcw t-err vfer">{error}</p>}
-        {!atWork && !restartable && (review.url || fixable) && (
+        {(error || review.published?.error) && (
+          <p className="pcw t-err vfer">
+            {error ?? `Publication GitHub : ${review.published?.error}`}
+          </p>
+        )}
+        {!atWork && !restartable && (review.url || canPublish || fixable) && (
           <div className="rv2a">
             {review.url && (
               <a className="vfbtn press" href={review.url} target="_blank" rel="noreferrer">
                 Voir la PR
               </a>
             )}
+            {canPublish &&
+              (published ? (
+                review.published?.commentUrl ? (
+                  <a
+                    className="vfbtn press"
+                    href={review.published.commentUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    <I n="check" s={14} />
+                    Publiée sur GitHub
+                  </a>
+                ) : (
+                  <span className="vfbtn">
+                    <I n="check" s={14} />
+                    Publiée sur GitHub
+                  </span>
+                )
+              ) : (
+                <button
+                  type="button"
+                  className="vfbtn press"
+                  disabled={publishing}
+                  onClick={() => {
+                    setPublishing(true);
+                    act(
+                      connection
+                        .request({
+                          type: "review.publish",
+                          requestId: newId(),
+                          threadId: thread.id,
+                        })
+                        .finally(() => setPublishing(false)),
+                    );
+                  }}
+                >
+                  {publishing
+                    ? "Publication…"
+                    : review.published?.error
+                      ? "Réessayer sur GitHub"
+                      : "Publier sur GitHub"}
+                </button>
+              ))}
             {fixable && owner && (
               <button
                 type="button"

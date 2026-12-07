@@ -111,7 +111,7 @@ export interface PrReviewHost {
 }
 
 /** Who makes each agent's models, for its reviewer's name. */
-const MAKER: Record<string, string> = {
+export const MAKER: Record<string, string> = {
   codex: "OpenAI",
   claude: "Anthropic",
   antigravity: "Google",

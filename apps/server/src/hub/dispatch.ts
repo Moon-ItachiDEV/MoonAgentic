@@ -116,6 +116,8 @@ export interface DispatchHost {
     supervised?: boolean | undefined;
   }): string;
   restartPrReview(threadId: string): void;
+  publishPrReview(threadId: string): Promise<void>;
+  triggerAutoReviewWatch(): void;
   openCoordinator(projectId: string, agentId: string, model?: string): string;
   admit(): void;
   sendByUser(
@@ -260,6 +262,7 @@ const ROUTES: Record<ClientMessage["type"], "projects" | "threads" | "integratio
   "roleMascots.set": "integrations",
   "project.setDeleteMerged": "projects",
   "project.setAutoPull": "projects",
+  "project.setAutoReview": "projects",
   "project.setPaused": "projects",
   "project.setQuotaRules": "projects",
   "project.setLook": "projects",
@@ -330,6 +333,7 @@ const ROUTES: Record<ClientMessage["type"], "projects" | "threads" | "integratio
   "review.stop": "threads",
   "review.retry": "threads",
   "review.restart": "threads",
+  "review.publish": "threads",
   "thread.setPinned": "threads",
   "thread.move": "threads",
   "thread.rename": "threads",

@@ -48,6 +48,7 @@ export type ThreadClientMessage = Extract<
       | "review.stop"
       | "review.retry"
       | "review.restart"
+      | "review.publish"
       | "thread.setPinned"
       | "thread.move"
       | "thread.rename"
@@ -328,6 +329,10 @@ export async function handleThreadMessage(
       return;
     case "review.restart":
       host.restartPrReview(message.threadId);
+      client.send({ type: "done", requestId: message.requestId });
+      return;
+    case "review.publish":
+      await host.publishPrReview(message.threadId);
       client.send({ type: "done", requestId: message.requestId });
       return;
     case "thread.setPinned":

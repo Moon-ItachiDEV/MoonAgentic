@@ -92,6 +92,8 @@ export interface HubPullRequestsHost {
     signal?: AbortSignal,
     onAsk?: (itemId: string) => void,
   ): Promise<boolean>;
+  autoReviewProjects(): Project[];
+  maybeAutoReview(projectId: string, repo: string, openPrs: PullRequestInfo[]): void;
 }
 
 /**
@@ -786,7 +788,8 @@ export class HubPullRequests {
       const github = await this.host.pullRequests();
       if (!github) return;
       const candidates = this.host.store.listWatchedPrThreads().filter((t) => !!t.workspace?.base);
-      if (!candidates.length) return;
+      const autoProjects = this.host.autoReviewProjects();
+      if (!candidates.length && !autoProjects.length) return;
 
       const idle = options.scheduled === true && this.host.clients.size === 0;
       const now = Date.now();
@@ -794,7 +797,8 @@ export class HubPullRequests {
       const urgent = (t: Thread): boolean =>
         !t.pr || t.pr.checks === "pending" || (!!t.prWatch && !t.prWatch.exhausted);
       const due = idle ? candidates.filter((t) => urgent(t) || quietDue) : candidates;
-      if (!due.length) return;
+      const dueAuto = quietDue ? autoProjects : [];
+      if (!due.length && !dueAuto.length) return;
       if (quietDue) this.lastIdlePrWatchAt = now;
 
       const byRepo = new Map<string, Thread[]>();
@@ -808,13 +812,25 @@ export class HubPullRequests {
         else byRepo.set(repo, [thread]);
       }
 
+      const autoByRepo = new Map<string, Project[]>();
+      for (const project of dueAuto) {
+        if (this.host.isClosed()) return;
+        const repo = await this.githubRemoteFor(project.id, project.path);
+        if (!repo) continue;
+        const group = autoByRepo.get(repo);
+        if (group) group.push(project);
+        else autoByRepo.set(repo, [project]);
+      }
+
+      const listedByRepo = new Map<string, Map<string, PullRequestInfo>>();
       for (const [repo, group] of byRepo) {
         if (this.host.isClosed()) return;
         let openByBranch: Map<string, PullRequestInfo> | undefined;
         // One question for the whole list: each of its answers is as old as that.
         const asked = ++this.prAsked;
-        if (group.length >= 2 && github.listOpen) {
+        if ((group.length >= 2 || autoByRepo.has(repo)) && github.listOpen) {
           openByBranch = await github.listOpen(repo).catch(() => undefined);
+          if (openByBranch) listedByRepo.set(repo, openByBranch);
         }
         for (const thread of group) {
           if (this.host.isClosed()) return;
@@ -829,6 +845,20 @@ export class HubPullRequests {
             // (merged, closed, or past the list cap): ask GitHub directly for this branch.
             await this.pullRequest(thread.id).catch(() => undefined);
           }
+        }
+      }
+
+      for (const [repo, projects] of autoByRepo) {
+        if (this.host.isClosed()) return;
+        let openByBranch = listedByRepo.get(repo);
+        if (!openByBranch && github.listOpen) {
+          openByBranch = await github.listOpen(repo).catch(() => undefined);
+        }
+        if (!openByBranch?.size) continue;
+        const openPrs = [...openByBranch.values()];
+        for (const project of projects) {
+          if (this.host.isClosed()) return;
+          this.host.maybeAutoReview(project.id, repo, openPrs);
         }
       }
     } finally {

@@ -6,7 +6,13 @@ import { Agents } from "../src/agents.ts";
 import { fetchPullRequest } from "../src/git.ts";
 import { type Client, Hub } from "../src/hub.ts";
 import * as R from "../src/pr-review.ts";
-import { localPullRequests, type PullRequests } from "../src/pull-request.ts";
+import * as RG from "../src/pr-review-github.ts";
+import {
+  apiPullRequests,
+  ghPullRequests,
+  localPullRequests,
+  type PullRequests,
+} from "../src/pull-request.ts";
 import { Store } from "../src/store.ts";
 import { fakeGithubApi, graphqlPull, signedInAccount } from "./fake-github-api.ts";
 import { git, gitIdentity, initGitRepo, initGitRepoWithRemote, useCleanup } from "./helpers.ts";
@@ -550,5 +556,306 @@ describe("PR review execution, fetch, and GitHub sign-in fallback", { timeout: 4
       made.send({ type: "review.restart", requestId: "r3", threadId: thread.id }),
       "Seule une revue qui a échoué avant de commencer",
     );
+  });
+
+  it("formats GitHub review status/comment, picks auto-review team, and upserts status+comment via REST and gh", async () => {
+    const baseReview: P.PrReview = {
+      phase: "done",
+      repo: "moon/demo",
+      number: 42,
+      head: "a".repeat(40),
+      base: "main",
+      startedAt: 1,
+      endedAt: 2,
+      reviewers: [
+        { agentId: "codex", model: "gpt-6.2-astra", status: "done" },
+        { agentId: "claude", model: "claude-opus-5-5", status: "done" },
+      ],
+      judge: { agentId: "claude", model: "claude-fable-5-2", status: "done" },
+      points: [
+        {
+          severity: "critical",
+          file: "src/auth.ts",
+          line: 12,
+          title: "Token non vérifié",
+          by: [0, 1],
+          notes: [
+            {
+              by: 0,
+              severity: "critical",
+              title: "Token non vérifié",
+              detail: "Vérifie le Bearer.",
+            },
+          ],
+          outcome: "confirmed",
+        },
+        {
+          severity: "minor",
+          file: "src/old.ts",
+          title: "Faux positif",
+          by: [1],
+          notes: [{ by: 1, severity: "minor", title: "Faux positif" }],
+          outcome: "rejected",
+          ruling: { real: false, reason: "Déjà géré plus haut." },
+        },
+      ],
+    };
+    has(RG.githubReviewStatus(baseReview), { state: "failure" });
+    expect(RG.githubReviewStatus(baseReview).description).toContain("1 critique");
+    const comment = RG.formatGithubReviewComment(baseReview);
+    expect(comment.startsWith(P.MOONAGENTIC_REVIEW_MARKER)).toBe(true);
+    expect(comment).toContain("`src/auth.ts:12`");
+    expect(comment).toContain("Token non vérifié");
+    expect(comment).toContain("<details><summary>1 point écarté ou retiré</summary>");
+    expect(comment).toContain("aaaaaaa");
+
+    // Without standing critical points, status is success.
+    const cleanReview: P.PrReview = {
+      ...baseReview,
+      points: [baseReview.points![1]!],
+    };
+    eq(RG.githubReviewStatus(cleanReview), {
+      state: "success",
+      description: "MoonAgentic : aucun problème relevé",
+    });
+
+    // Team selection respects saved slots (including explicit null) and falls back to demo agent.
+    const demoAgent: P.AgentInfo = {
+      id: "demo",
+      name: "Démo",
+      short: "DE",
+      available: true,
+      models: [{ id: "rapide", name: "Rapide" }],
+      defaultModel: "rapide",
+    };
+    eq(RG.pickAutoReviewTeam({}, [demoAgent], {}), {
+      reviewers: [{ agentId: "demo", model: "rapide" }],
+    });
+    const codex: P.AgentInfo = {
+      id: "codex",
+      name: "Codex",
+      short: "CX",
+      available: true,
+      models: [{ id: "gpt-6.2-astra", name: "gpt-6.2-astra" }],
+      defaultModel: "gpt-6.2-astra",
+    };
+    const claude: P.AgentInfo = {
+      id: "claude",
+      name: "Claude",
+      short: "CL",
+      available: true,
+      models: [
+        { id: "claude-opus-5-5", name: "claude-opus-5-5" },
+        { id: "claude-fable-5-2", name: "claude-fable-5-2" },
+      ],
+      defaultModel: "claude-opus-5-5",
+    };
+    eq(
+      RG.pickAutoReviewTeam(
+        {
+          review: [{ agentId: "codex", model: "gpt-6.2-astra" }, null, null],
+          reviewJudge: { agentId: "claude", model: "claude-fable-5-2" },
+        },
+        [codex, claude],
+        {},
+      ),
+      { reviewers: [{ agentId: "codex", model: "gpt-6.2-astra" }] },
+    );
+    eq(RG.pickAutoReviewTeam({}, [codex, claude], {}), {
+      reviewers: [
+        { agentId: "codex", model: "gpt-6.2-astra" },
+        { agentId: "claude", model: "claude-opus-5-5" },
+      ],
+      judge: { agentId: "claude", model: "claude-fable-5-2" },
+    });
+
+    // REST client: setCommitStatus + upsertComment (POST first, then PATCH existing marker).
+    const restCalls: { method: string; path: string; body?: unknown }[] = [];
+    const comments: { id: number; body: string; html_url: string }[] = [];
+    const api = apiPullRequests({
+      graphql: async () => ({}),
+      rest: async (method, p, body) => {
+        restCalls.push({ method, path: p, body });
+        if (method === "GET" && p.includes("/issues/42/comments")) return comments;
+        if (method === "POST" && p.includes("/issues/42/comments")) {
+          const item = {
+            id: 99,
+            body: String((body as { body?: string })?.body ?? ""),
+            html_url: "https://github.com/moon/demo/pull/42#issuecomment-99",
+          };
+          comments.push(item);
+          return item;
+        }
+        if (method === "PATCH" && p.includes("/issues/comments/99")) {
+          comments[0]!.body = String((body as { body?: string })?.body ?? "");
+          return comments[0]!;
+        }
+        return {};
+      },
+    });
+    await api.setCommitStatus!("moon/demo", "b".repeat(40), {
+      context: P.MOONAGENTIC_REVIEW_CONTEXT,
+      state: "pending",
+      description: "En cours",
+    });
+    const first = await api.upsertComment!(
+      "moon/demo",
+      42,
+      P.MOONAGENTIC_REVIEW_MARKER,
+      `${P.MOONAGENTIC_REVIEW_MARKER}\nv1`,
+    );
+    eq(first, { id: 99, url: "https://github.com/moon/demo/pull/42#issuecomment-99" });
+    const second = await api.upsertComment!(
+      "moon/demo",
+      42,
+      P.MOONAGENTIC_REVIEW_MARKER,
+      `${P.MOONAGENTIC_REVIEW_MARKER}\nv2`,
+    );
+    eq(second.id, 99);
+    eq(comments[0]!.body, `${P.MOONAGENTIC_REVIEW_MARKER}\nv2`);
+    expect(restCalls.some((c) => c.method === "PATCH" && c.path.endsWith("/comments/99"))).toBe(
+      true,
+    );
+
+    // gh CLI client: setCommitStatus + upsertComment.
+    const ghCalls: string[][] = [];
+    const gh = ghPullRequests(async (args) => {
+      ghCalls.push(args);
+      if (args[0] === "api" && args[1]?.includes("/issues/42/comments")) return "[]";
+      if (args.includes("POST") && args.some((a) => a.includes("/issues/42/comments"))) {
+        return JSON.stringify({
+          id: 77,
+          html_url: "https://github.com/moon/demo/pull/42#issuecomment-77",
+        });
+      }
+      return "{}";
+    });
+    await gh.setCommitStatus!("moon/demo", "c".repeat(40), {
+      context: P.MOONAGENTIC_REVIEW_CONTEXT,
+      state: "success",
+      description: "OK",
+    });
+    const ghCreated = await gh.upsertComment!(
+      "moon/demo",
+      42,
+      P.MOONAGENTIC_REVIEW_MARKER,
+      `${P.MOONAGENTIC_REVIEW_MARKER}\nok`,
+    );
+    eq(ghCreated, { id: 77, url: "https://github.com/moon/demo/pull/42#issuecomment-77" });
+    expect(ghCalls.some((a) => a.includes(`repos/moon/demo/statuses/${"c".repeat(40)}`))).toBe(
+      true,
+    );
+  });
+
+  it("auto-reviews open PRs when enabled on a project, publishes status+comment, deduplicates per head, and supports manual review.publish", async () => {
+    const statuses: { sha: string; state: string; context: string; description: string }[] = [];
+    const postedComments: { number: number; body: string; updated: boolean }[] = [];
+    let openPrs = new Map<string, P.PullRequestInfo>();
+    let commentId: number | undefined;
+    const made = repository({
+      pullRequests: () => ({
+        find: async (_repo, ref) => {
+          for (const p of openPrs.values()) {
+            if (String(p.number) === ref || p.branch === ref) return p;
+          }
+          return undefined;
+        },
+        listOpen: async () => new Map(openPrs),
+        merge: async () => undefined,
+        setCommitStatus: async (_repo, sha, input) => {
+          statuses.push({ sha, ...input });
+        },
+        upsertComment: async (_repo, number, _marker, body) => {
+          const updated = commentId !== undefined;
+          commentId ??= 501;
+          postedComments.push({ number, body, updated });
+          return {
+            id: commentId,
+            url: `https://github.com/moon/demo/pull/${number}#issuecomment-${commentId}`,
+          };
+        },
+      }),
+    });
+    const pr42: P.PullRequestInfo = {
+      repo: "moon/demo",
+      number: 42,
+      url: "https://github.com/moon/demo/pull/42",
+      title: "Donne la réponse",
+      state: "open",
+      head: made.head,
+      base: "main",
+      branch: "feature",
+      conflicts: false,
+      blocked: false,
+      checks: [],
+    };
+    const draftPr: P.PullRequestInfo = { ...pr42, number: 43, state: "draft", branch: "wip" };
+    openPrs = new Map([
+      ["feature", pr42],
+      ["wip", draftPr],
+    ]);
+
+    // Save demo reviewer slot so auto-review runs deterministically with the built-in demo agent.
+    made.store.setSetting("coordinator", {
+      routes: {},
+      review: [{ agentId: "demo", model: "rapide" }, null, null],
+      reviewJudge: null,
+    });
+
+    // Enable auto-review on a paused project first: nothing starts while paused.
+    await made.send({ type: "project.setPaused", projectId: made.projectId, paused: true });
+    await made.send({ type: "project.setAutoReview", projectId: made.projectId, on: true });
+    expect(made.hub.snapshot().projects.find((p) => p.id === made.projectId)?.autoReview).toBe(
+      true,
+    );
+    await made.hub.watchPullRequests();
+    expect(made.store.listThreads().filter((t) => t.prReview?.auto)).toHaveLength(0);
+
+    // Unpause -> polling discovers PR #42 and skips draft PR #43.
+    await made.send({ type: "project.setPaused", projectId: made.projectId, paused: false });
+    await made.hub.watchPullRequests();
+
+    const autoThread = () =>
+      made.store
+        .listThreads()
+        .find(
+          (t) => t.projectId === made.projectId && t.prReview?.auto && t.prReview.number === 42,
+        );
+    await expect.poll(() => autoThread()?.prReview?.phase, { timeout: 30_000 }).toBe("done");
+    await expect
+      .poll(() => autoThread()?.prReview?.published?.commentUrl, { timeout: 10_000 })
+      .toBe("https://github.com/moon/demo/pull/42#issuecomment-501");
+
+    // Draft PR #43 was skipped.
+    expect(made.store.listThreads().some((t) => t.prReview?.number === 43)).toBe(false);
+    // Posted pending then final status on PR #42's head commit + synthesis comment.
+    expect(statuses.map((s) => s.state)).toEqual([
+      "pending",
+      expect.stringMatching(/^(success|failure)$/),
+    ]);
+    expect(
+      statuses.every((s) => s.context === P.MOONAGENTIC_REVIEW_CONTEXT && s.sha === made.head),
+    ).toBe(true);
+    expect(postedComments).toHaveLength(1);
+    expect(postedComments[0]!.body).toContain(P.MOONAGENTIC_REVIEW_MARKER);
+    expect(postedComments[0]!.updated).toBe(false);
+
+    // Polling again on the same commit does NOT trigger a duplicate review.
+    await made.hub.watchPullRequests();
+    expect(made.store.listThreads().filter((t) => t.prReview?.auto)).toHaveLength(1);
+
+    // Manual review.publish on a finished review updates the existing comment in place.
+    const { thread: manual, review: manualReview } = await made.start({
+      pr: "42",
+      reviewers: [{ agentId: "demo", model: "rapide" }],
+    });
+    await expect.poll(() => manualReview().phase, { timeout: 30_000 }).toBe("done");
+    eq(manualReview().published, undefined);
+    await made.send({ type: "review.publish", requestId: "pub-1", threadId: manual.id });
+    has(manualReview().published, {
+      commit: made.head,
+      commentUrl: "https://github.com/moon/demo/pull/42#issuecomment-501",
+    });
+    expect(postedComments.at(-1)?.updated).toBe(true);
   });
 });
