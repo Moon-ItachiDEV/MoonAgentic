@@ -509,7 +509,7 @@ describe("git, review, project settings, artifacts, images, and on-demand screen
     const waiting = () => {
       const folder = path.join(env.dataDir, "attachments", "pending");
       return existsSync(folder)
-        ? readdirSync(folder).filter((f) => !f.endsWith(".json")).length
+        ? readdirSync(folder).filter((f) => !f.endsWith(".json") && !f.endsWith(".frames")).length
         : 0;
     };
 
@@ -550,7 +550,7 @@ describe("git, review, project settings, artifacts, images, and on-demand screen
         await give(page, "drop", [
           { name: "notes.txt", type: "text/plain", bytes: Buffer.from("x") },
         ]);
-        await page.getByText("Seules les images peuvent être jointes").waitFor();
+        await page.getByText("Seules les images (PNG, JPEG, GIF, WebP) et vidéos").waitFor();
         expect(await drafts(page).count()).toBe(2);
         await say(page, "Regarde ces deux images");
         await page.waitForURL(/\/t\//);
@@ -619,10 +619,95 @@ describe("git, review, project settings, artifacts, images, and on-demand screen
           mimeType: "image/png",
           buffer: png(9, 9, [0, 0, 0]),
         });
-        await page.getByText("Pas plus de 8 images par message.").waitFor();
+        await page.getByText("Pas plus de 8 fichiers par message.").waitFor();
         expect(await drafts(page).count()).toBe(8);
         await shot(page, "i4-telephone");
         expect(await scrollWidth(page)).toBeLessThanOrEqual(390);
+      }));
+
+    it("analyzes a video in the browser, sends extracted frames + link to the agent, and streams playback on demand", () =>
+      run(undefined, async (page) => {
+        const errors: string[] = [];
+        page.on("pageerror", (err) => errors.push(err.message));
+        page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
+        await page.goto(threadUrl);
+        await ready(page);
+
+        // Record a real playable WebM clip inside Chromium with a visual scene change (red -> blue).
+        const webmBase64 = await page.evaluate(async () => {
+          const canvas = document.createElement("canvas");
+          canvas.width = 160;
+          canvas.height = 90;
+          const ctx = canvas.getContext("2d")!;
+          const stream = canvas.captureStream(15);
+          const mime = MediaRecorder.isTypeSupported("video/webm;codecs=vp8")
+            ? "video/webm;codecs=vp8"
+            : "video/webm";
+          const rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 200_000 });
+          const chunks: BlobPart[] = [];
+          rec.ondataavailable = (e) => e.data.size > 0 && chunks.push(e.data);
+          const done = new Promise<Blob>((resolve) => {
+            rec.onstop = () => resolve(new Blob(chunks, { type: "video/webm" }));
+          });
+          rec.start(100);
+          const draw = (color: string, label: string) => {
+            ctx.fillStyle = color;
+            ctx.fillRect(0, 0, 160, 90);
+            ctx.fillStyle = "#fff";
+            ctx.font = "bold 20px sans-serif";
+            ctx.fillText(label, 24, 54);
+          };
+          draw("#c62828", "SCENE 1");
+          await new Promise((r) => setTimeout(r, 450));
+          draw("#1565c0", "SCENE 2");
+          await new Promise((r) => setTimeout(r, 550));
+          rec.stop();
+          const blob = await done;
+          stream.getTracks().forEach((t) => t.stop());
+          const bytes = new Uint8Array(await blob.arrayBuffer());
+          let bin = "";
+          for (const b of bytes) bin += String.fromCharCode(b);
+          return btoa(bin);
+        });
+        const webm = Buffer.from(webmBase64, "base64");
+        expect(webm.length).toBeGreaterThan(200);
+
+        const beforePending = waiting();
+        const picker = page.getByLabel("Choisir des images");
+        await picker.setInputFiles({ name: "demo.webm", mimeType: "video/webm", buffer: webm });
+        // Poster extracted in browser and sidecar frames uploaded without errors.
+        await page.locator(".att .th.vid img").waitFor({ timeout: 15_000 });
+        await gone(page.locator(".att .th.sending"), 15_000);
+        await page.locator(".att .th.vid .th-dur").waitFor();
+        expect(waiting()).toBe(beforePending + 1);
+
+        await say(page, "Regarde cette vidéo");
+        const playBtn = byBtn(page, "Lire demo.webm");
+        await playBtn.waitFor({ timeout: 15_000 });
+        expect(waiting()).toBe(beforePending);
+        // Zero-idle-RAM invariant: no <video> mounted in the thread at rest.
+        expect(await page.locator("video").count()).toBe(0);
+        await poll(() => page.getByText("C'est fait, la réponse vaut 42.").count()).toBe(2);
+
+        // Verify the agent received both the original video resource_link and extracted JPEG frames.
+        await page.locator(".det .fold").last().click();
+        await page
+          .getByText(/Pièces jointes : demo\.webm \(lien\), image\/jpeg, \d+ octets \(image\)/)
+          .waitFor();
+
+        // Click to open the on-demand streaming player backed by a short-lived playback ticket.
+        await playBtn.click();
+        const dlg = byDlg(page, "demo.webm");
+        const video = dlg.locator("video");
+        await video.waitFor();
+        expect(await video.getAttribute("src")).toMatch(/^\/api\/attachments\/t\//);
+        await poll(() =>
+          video.evaluate((v: HTMLVideoElement) => v.readyState),
+        ).toBeGreaterThanOrEqual(1);
+        await page.keyboard.press("Escape");
+        await gone(dlg);
+        expect(await page.locator("video").count()).toBe(0);
+        expect(errors).toEqual([]);
       }));
   });
 

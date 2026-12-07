@@ -267,7 +267,7 @@ describe("project shared memory & cross-thread context", () => {
       );
     }
     await say(d2, "/mcp-outils");
-    expect(lastReply(d2)).toBe("publish_artifact");
+    expect(lastReply(d2)).toBe("publish_artifact, inspect_video");
   }, 60_000);
 
   it("enforces supervised permissions, « À revoir » review queue, size limits, and worktree memory sharing", async () => {

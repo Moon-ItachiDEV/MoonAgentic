@@ -27,7 +27,12 @@ export function threadMarkdown(thread: Thread, items: Item[], agents: AgentInfo[
         );
         if (item.text) lines.push(item.text, "");
         // The export is text alone: an image is named, not carried.
-        for (const image of item.images ?? []) lines.push(`*Image jointe : ${image.name}*`, "");
+        for (const image of item.images ?? []) {
+          lines.push(
+            `*${image.mime.startsWith("video/") ? "Vidéo" : "Image"} jointe : ${image.name}*`,
+            "",
+          );
+        }
         return;
       case "agent":
         lines.push(`## ${name(authors[i] ?? thread.agentId)}`, "", item.text, "");

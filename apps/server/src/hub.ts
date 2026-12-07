@@ -7,6 +7,7 @@ import {
   DEFAULT_MAX_TURNS,
   inPlanMode,
   MAX_QUEUED_MESSAGES,
+  isVideoMime,
   MEMORY_GLOBAL,
   packSnapshot,
   planModes,
@@ -47,6 +48,7 @@ import type { AgentLaunch, Agents } from "./agents.ts";
 import { AppUpdates } from "./app-update.ts";
 import { ArtifactLinks } from "./artifacts.ts";
 import { Attachments } from "./attachments.ts";
+import { ensureVideoFrames, inspectVideoForThread } from "./video.ts";
 import { backupBeforeUpdate } from "./backups.ts";
 import { Bots } from "./bots.ts";
 import { type BranchOwner, eachAtMost } from "./branches.ts";
@@ -749,6 +751,7 @@ export class Hub {
       confirmMemoryWrite: (threadId, content, replace, signal) =>
         this.confirmMemoryWrite(threadId, content, replace, signal),
       publishArtifact: (threadId, input) => this.publishArtifact(threadId, input),
+      inspectVideo: (threadId, input) => inspectVideoForThread(this.attachments, threadId, input),
       openPullRequest: (threadId, input, signal) =>
         this.openPullRequestForAgent(threadId, input, signal),
       listIssues: (threadId, query) => this.listIssuesForAgent(threadId, query),
@@ -3338,11 +3341,28 @@ export class Hub {
       const marking = !continuing && session.fresh ? HIGHLIGHT_HINT : undefined;
       const preamble =
         [memory, history, showing, sending, marking].filter(Boolean).join("\n\n") || undefined;
-      const said = text.trim() || !images.length ? text : IMAGES_ONLY;
+      const readyImages = images.some((i) => isVideoMime(i.mime) && !i.frames?.length)
+        ? await ensureVideoFrames(this.attachments, thread.id, images)
+        : images;
+      if (readyImages !== images && readyImages.some((r, idx) => r !== images[idx])) {
+        const current = this.itemOf(thread.id, itemId);
+        if (current?.kind === "user") {
+          this.putItem(thread.id, { ...current, images: [...readyImages] }, true);
+        }
+      }
+      const hasVideo = readyImages.some((i) => isVideoMime(i.mime));
+      const said =
+        text.trim() || !readyImages.length ? text : hasVideo ? "Analyse cette vidéo." : IMAGES_ONLY;
+      const bot = thread.bot ? this.bots.get(thread.bot) : undefined;
+      const hasInspectTool =
+        !!this.coordinatorUrl && (!bot || !!bot.main || bot.accesses.includes("moonagentic"));
       const prompt = context ? `${context}\n\n${said}` : said;
       const stopReason = await session.prompt(prompt, preamble, [
         ...this.linksFor(session, text),
-        ...this.attachments.blocks(thread.id, images, !!session.promptCapabilities.image),
+        ...this.attachments.blocks(thread.id, readyImages, !!session.promptCapabilities.image, {
+          nativeVideo: thread.agentId === "antigravity",
+          hasInspectTool,
+        }),
       ]);
       this.countUsage(thread.id, session);
       if (stopReason === "cancelled") this.cancelled.add(thread.id);

@@ -90,7 +90,12 @@ export function historyBefore(
             // A message that asked something: the first one is kept when the history is cut.
             isUser: true,
             text: `${whoWrote(item)} : ${clip(item.text)}${(item.images ?? [])
-              .map((image) => ` [image jointe : ${imageFile?.(image.id) ?? image.name}]`)
+              .map((image) => {
+                const loc = imageFile?.(image.id) ?? image.name;
+                return image.mime.startsWith("video/")
+                  ? ` [vidéo jointe : ${loc} (video_id: ${image.id})]`
+                  : ` [image jointe : ${loc}]`;
+              })
               .join("")}`,
           },
         ];

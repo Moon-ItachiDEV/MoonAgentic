@@ -69,6 +69,13 @@ async function call(tool: string, args: unknown, cancelled: AbortSignal) {
     });
     const body = (await response.json()) as { result?: unknown; error?: string };
     if (!response.ok || body.error) return text(body.error ?? `Refusé (${response.status}).`, true);
+    if (
+      isRecord(body.result) &&
+      Array.isArray(body.result.mcpContent) &&
+      body.result.mcpContent.length > 0
+    ) {
+      return { content: body.result.mcpContent };
+    }
     return text(JSON.stringify(body.result, null, 2));
   } catch (error) {
     return text(

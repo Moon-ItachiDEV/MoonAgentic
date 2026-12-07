@@ -1012,18 +1012,48 @@ export interface PendingQuestion {
 /** The kinds of image a message can carry. SVG is left out: it can carry scripts. */
 export const IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"] as const;
 export type ImageType = (typeof IMAGE_TYPES)[number];
+/** The kinds of video a message can carry. */
+export const VIDEO_TYPES = ["video/mp4", "video/webm", "video/quicktime"] as const;
+export type VideoType = (typeof VIDEO_TYPES)[number];
+/** Every attachment MIME type accepted by `/api/attachments`. */
+export const ATTACHMENT_TYPES = [...IMAGE_TYPES, ...VIDEO_TYPES] as const;
+export type AttachmentType = (typeof ATTACHMENT_TYPES)[number];
 /** The largest image the server keeps. */
 export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+/** The largest video the server keeps (streamed directly to disk). */
+export const MAX_VIDEO_BYTES = 50 * 1024 * 1024;
 export const MAX_IMAGES_PER_MESSAGE = 8;
+/** Max sidecar analysis frames (contact sheet + scene-change keyframes) kept beside a video. */
+export const MAX_VIDEO_FRAMES = 6;
 
-/** An image sent with a message, kept by the server with the message's thread. */
+export const isVideoMime = (mime: string): mime is VideoType =>
+  (VIDEO_TYPES as readonly string[]).includes(mime);
+
+/** One pre-extracted frame kept beside a video attachment (poster, contact sheet, or keyframe). */
+export interface VideoFrameRef {
+  id: string;
+  /** Timestamp in seconds within the video (omitted for the overview contact sheet). */
+  at?: number;
+  kind: "poster" | "sheet" | "key";
+}
+
+/** An image or video sent with a message, kept by the server with the message's thread. */
 export interface ImageRef {
   id: string;
   /** The file's name, as it was sent or made up from its kind. */
   name: string;
-  mime: ImageType;
+  mime: AttachmentType;
   /** In bytes. */
   size: number;
+  /** Video duration in seconds, when `mime` is a video. */
+  duration?: number;
+  /** Video dimensions in pixels, when known. */
+  width?: number;
+  height?: number;
+  /** True when the video carries an audio track. */
+  hasAudio?: boolean;
+  /** Pre-extracted poster / contact sheet / scene-change keyframes stored beside the video. */
+  frames?: VideoFrameRef[];
 }
 
 export type Item =

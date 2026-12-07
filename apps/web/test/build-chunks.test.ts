@@ -115,6 +115,7 @@ describe("web production build chunks", () => {
       "/components/ProjectPage.tsx",
       "/components/Subscriptions.tsx",
       "/moon-mascot.ts",
+      "/video-frames.ts",
     ]) {
       const matched = chunks.filter((c) => c.moduleIds.some((id) => norm(id).endsWith(suffix)));
       expect(matched, `expected one on-demand chunk for ${suffix}`).toHaveLength(1);

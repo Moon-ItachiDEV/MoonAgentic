@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, utimesSync } from "node:fs";
 import path from "node:path";
-import { MAX_IMAGE_BYTES, MAX_IMAGES_PER_MESSAGE } from "@moonagentic/protocol";
+import { Readable } from "node:stream";
+import { MAX_IMAGE_BYTES, MAX_IMAGES_PER_MESSAGE, MAX_VIDEO_FRAMES } from "@moonagentic/protocol";
 import { describe, expect, it } from "vitest";
 import {
   AttachmentRefused,
@@ -9,7 +10,10 @@ import {
   MAX_INLINE_IMAGE_BYTES,
   MAX_PENDING,
   PENDING_TTL_MS,
+  PLAYBACK_TICKET_TTL_MS,
+  sniffAttachment,
   sniffImage,
+  sniffVideo,
 } from "../src/attachments.ts";
 import { useCleanup } from "./helpers.ts";
 
@@ -20,10 +24,29 @@ const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]);
 const GIF = Buffer.from("GIF89a....");
 const WEBP = Buffer.from("RIFF\0\0\0\0WEBPVP8 ");
 const SVG = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>');
+const MP4 = Buffer.from([
+  0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d, 0x00, 0x00, 0x02, 0x00,
+  0x69, 0x73, 0x6f, 0x6d, 0x69, 0x73, 0x6f, 0x32,
+]);
+const MOV = Buffer.from([
+  0x00, 0x00, 0x00, 0x14, 0x66, 0x74, 0x79, 0x70, 0x71, 0x74, 0x20, 0x20, 0x00, 0x00, 0x02, 0x00,
+  0x71, 0x74, 0x20, 0x20,
+]);
+const WEBM = Buffer.concat([
+  Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x9f, 0x42, 0x86, 0x81, 0x01, 0x42, 0x82, 0x84]),
+  Buffer.from("webm"),
+]);
+const HEIC = Buffer.from([
+  0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x68, 0x65, 0x69, 0x63, 0x00, 0x00, 0x00, 0x00,
+]);
+const MKV = Buffer.concat([
+  Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x9f, 0x42, 0x82, 0x88]),
+  Buffer.from("matroska"),
+]);
 
-function setup() {
+function setup(now?: () => number) {
   const dir = cleanup.dir("moonagentic-images-");
-  return { dir, images: new Attachments(dir) };
+  return { dir, images: new Attachments(dir, now) };
 }
 
 const status = (run: () => unknown) => {
@@ -131,5 +154,104 @@ describe("images sent with a message", () => {
     expect((links[0] as { uri: string }).uri).toMatch(/^file:\/\/.*fil-3\/[0-9a-f-]+\.png$/);
     images.forget("fil-3");
     expect(images.blocks("fil-3", sent, true)).toEqual([]);
+  });
+
+  it("sniffs videos, streams uploads safely, manages sidecar frames/tickets, and adapts blocks per agent", async () => {
+    for (const [bytes, mime] of [
+      [MP4, "video/mp4"],
+      [MOV, "video/quicktime"],
+      [WEBM, "video/webm"],
+      [HEIC, undefined],
+      [MKV, undefined],
+      [PNG, undefined],
+    ] as const) {
+      expect(sniffVideo(bytes)).toBe(mime);
+    }
+    expect(sniffAttachment(MP4)).toBe("video/mp4");
+    expect(sniffAttachment(PNG)).toBe("image/png");
+    expect(cleanName("", "video/quicktime")).toBe("video.mov");
+
+    let clock = 1_000_000;
+    const { dir, images } = setup(() => clock);
+
+    // Stream upload in small chunks.
+    const streamed = await images.addStream(
+      Readable.from([MP4.subarray(0, 8), MP4.subarray(8), Buffer.alloc(128, 0x42)]),
+      { name: "bug-ui.mp4" },
+    );
+    expect(streamed).toMatchObject({
+      name: "bug-ui.mp4",
+      mime: "video/mp4",
+      size: MP4.length + 128,
+    });
+
+    // Reject invalid bytes early and clean up .tmp file.
+    await expect(
+      images.addStream(Readable.from([Buffer.alloc(128, 0x00)]), { name: "bad.mp4" }),
+    ).rejects.toMatchObject({ status: 415 });
+    expect(readdirSync(path.join(dir, "pending")).some((f) => f.endsWith(".tmp"))).toBe(false);
+
+    // Sidecar frames + metadata + cap enforcement.
+    const withPoster = images.addFrame(streamed.id, JPEG, {
+      kind: "poster",
+      at: 0.1,
+      meta: { duration: 15.4, width: 1280, height: 720, hasAudio: true },
+    });
+    expect(withPoster).toMatchObject({ duration: 15.4, width: 1280, height: 720, hasAudio: true });
+    images.addFrame(streamed.id, JPEG, { kind: "sheet" });
+    for (let i = 0; i < MAX_VIDEO_FRAMES; i++) {
+      images.addFrame(streamed.id, JPEG, { kind: "key", at: i * 2.5 });
+    }
+    expect(status(() => images.addFrame(streamed.id, JPEG, { kind: "key", at: 15 }))).toBe(400);
+    expect(status(() => images.addFrame(streamed.id, GIF, { kind: "poster" }))).toBe(415);
+
+    // Bind moves video + .frames folder cleanly to thread directory.
+    const [bound] = images.bind("fil-vid", [streamed.id]);
+    expect(bound!.frames?.length).toBe(MAX_VIDEO_FRAMES + 2);
+    expect(images.findFrame("fil-vid", bound!.id, "poster")?.mime).toBe("image/jpeg");
+    expect(images.findFrame("fil-vid", bound!.id, "sheet")?.mime).toBe("image/jpeg");
+    expect(images.findFrame("fil-vid", bound!.id, "../evil")).toBeUndefined();
+
+    // Adaptive blocks: image-only agent receives link + context text + sheet + keyframes.
+    const standard = images.blocks("fil-vid", [bound!], true, {
+      nativeVideo: false,
+      hasInspectTool: true,
+    });
+    expect(standard[0]).toMatchObject({ type: "resource_link", mimeType: "video/mp4" });
+    expect(standard[1]).toMatchObject({
+      type: "text",
+      text: expect.stringContaining(`video_id="${bound!.id}"`),
+    });
+    expect(standard.slice(2).every((b) => b.type === "image")).toBe(true);
+    expect(standard.slice(2)).toHaveLength(MAX_VIDEO_FRAMES + 1); // sheet + 6 keys
+
+    // Native-video agent (Antigravity/Gemini): link + text + overview sheet only.
+    const native = images.blocks("fil-vid", [bound!], true, {
+      nativeVideo: true,
+      hasInspectTool: true,
+    });
+    expect(native).toHaveLength(3);
+    expect(native[2]).toMatchObject({ type: "image", mimeType: "image/jpeg" });
+
+    // Non-vision agent: link + text only.
+    const noVision = images.blocks("fil-vid", [bound!], false);
+    expect(noVision.map((b) => b.type)).toEqual(["resource_link", "text"]);
+
+    // Playback tickets: reuse, expiry, per-device revocation, and thread deletion cleanup.
+    const t1 = images.issueTicket("fil-vid", bound!.id, "dev-1");
+    const t2 = images.issueTicket("fil-vid", bound!.id, "dev-1");
+    expect(t2.ticket).toBe(t1.ticket);
+    expect(images.resolveTicket(t1.ticket)).toEqual({ threadId: "fil-vid", id: bound!.id });
+    images.forgetTickets((dev) => dev === "dev-1");
+    expect(images.resolveTicket(t1.ticket)).toBeUndefined();
+
+    const tOwner = images.issueTicket("fil-vid", bound!.id);
+    clock += PLAYBACK_TICKET_TTL_MS + 1;
+    expect(images.resolveTicket(tOwner.ticket)).toBeUndefined();
+
+    const tFresh = images.issueTicket("fil-vid", bound!.id);
+    images.forget("fil-vid");
+    expect(images.resolveTicket(tFresh.ticket)).toBeUndefined();
+    expect(images.findFrame("fil-vid", bound!.id, "poster")).toBeUndefined();
   });
 });

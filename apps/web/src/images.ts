@@ -1,36 +1,62 @@
 // The images joined to a message: which files are taken, how a heavy one is made lighter,
 // and how they go to the server and come back from it.
 import {
+  ATTACHMENT_TYPES,
   IMAGE_TYPES,
   type ImageType,
+  isVideoMime,
   MAX_IMAGE_BYTES,
   MAX_IMAGES_PER_MESSAGE,
+  MAX_VIDEO_BYTES,
 } from "@moonagentic/protocol";
 
-/** What the file picker offers. */
+/** What the image-only file picker offers (kept for compatibility). */
 export const IMAGE_ACCEPT = IMAGE_TYPES.join(",");
+/** What the composer file picker offers: images and videos. */
+export const MEDIA_ACCEPT = ATTACHMENT_TYPES.join(",");
 /** An image heavier than this is drawn again smaller, so an agent takes it in the message. */
 export const REDRAW_OVER_BYTES = 4 * 1024 * 1024;
 /** The longest side of an image drawn again: more than an agent looks at. */
 export const REDRAW_MAX_SIDE = 2048;
 const REDRAW_QUALITY = 0.86;
 
-export const NOT_AN_IMAGE = "Seules les images peuvent être jointes : PNG, JPEG, GIF ou WebP.";
-export const TOO_MANY = `Pas plus de ${MAX_IMAGES_PER_MESSAGE} images par message.`;
+export const NOT_AN_IMAGE =
+  "Seules les images (PNG, JPEG, GIF, WebP) et vidéos (MP4, WebM, MOV) peuvent être jointes.";
+export const TOO_MANY = `Pas plus de ${MAX_IMAGES_PER_MESSAGE} fichiers par message.`;
 export const TOO_HEAVY = `Image trop lourde : ${MAX_IMAGE_BYTES / 1024 / 1024} Mo au plus.`;
+export const TOO_HEAVY_VIDEO = `Vidéo trop lourde : ${MAX_VIDEO_BYTES / 1024 / 1024} Mo au plus.`;
+
+const VIDEO_EXT = /\.(?:mp4|m4v|webm|mov)$/i;
+
+/** True when `file` is a supported video by MIME type or extension (some drag-drops omit type). */
+export function isVideoFile(file: Pick<File, "type" | "name">): boolean {
+  if (isVideoMime(file.type)) return true;
+  if (!file.type && VIDEO_EXT.test(file.name)) return true;
+  return false;
+}
+
+/** Formats a video duration in seconds as `m:ss` (e.g. `0:18`, `1:05`). */
+export function formatDuration(seconds: number): string {
+  const safe = Math.max(0, Number.isFinite(seconds) ? Math.round(seconds) : 0);
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  return `${mins}:${String(secs).padStart(2, "0")}`;
+}
 
 const isKept = (type: string): type is ImageType =>
   (IMAGE_TYPES as readonly string[]).includes(type);
 
 /** What to do with a file before it is sent. */
-export type Plan = "send" | "redraw" | "refuse";
+export type Plan = "send" | "redraw" | "video" | "refuse";
 
 /**
  * A file of a kind the server keeps goes as it is unless it is heavy. Another kind of image,
  * such as a phone's HEIC or a BMP, is drawn again as a JPEG when the browser can read it.
+ * Supported videos stream directly to the server with pre-extracted analysis frames.
  * SVG is never drawn: it is not a picture but a document.
  */
 export function planFor(type: string, size: number): Plan {
+  if (isVideoMime(type)) return size > MAX_VIDEO_BYTES ? "refuse" : "video";
   if (!type.startsWith("image/") || type === "image/svg+xml") return "refuse";
   if (!isKept(type)) return "redraw";
   // Drawing a GIF again would keep its first frame only.
@@ -96,9 +122,10 @@ const nameOf = (file: File) => file.name || "image";
 export async function prepareImage(file: File): Promise<Prepared> {
   const plan = planFor(file.type, file.size);
   if (plan === "refuse") {
+    if (isVideoMime(file.type)) throw new Error(TOO_HEAVY_VIDEO);
     throw new Error(file.type === "image/gif" ? TOO_HEAVY : NOT_AN_IMAGE);
   }
-  if (plan === "send") return { blob: file, name: nameOf(file) };
+  if (plan === "send" || plan === "video") return { blob: file, name: nameOf(file) };
   let bitmap: ImageBitmap;
   try {
     bitmap = await createImageBitmap(file, { imageOrientation: "from-image" });

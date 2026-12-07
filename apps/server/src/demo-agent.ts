@@ -333,8 +333,9 @@ const requestHandlers: Record<string, RequestHandler> = {
             ? [`${decodeURIComponent(b.resource.uri.split("/").pop() ?? "")} (texte)`]
             : [],
     );
-    // The last block is the user's message; one before it carries project memory and/or earlier conversation.
-    const ask = texts.at(-1) ?? "";
+    // The last non-annotation text block is the user's message; one before it carries project memory and/or earlier conversation.
+    const userTexts = texts.filter((t) => !t.startsWith("[Vidéo jointe "));
+    const ask = userTexts.at(-1) ?? "";
     const firstAsk = texts.length > 1 ? texts[0]?.match(/^Utilisateur : (.*)$/m)?.[1] : undefined;
     const memoryLine =
       texts.length > 1

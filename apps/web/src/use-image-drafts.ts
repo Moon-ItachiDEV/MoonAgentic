@@ -1,17 +1,21 @@
-// The images joined to the message being written: each is sent to the server as soon as it
-// is picked, and taken back if the message leaves without it.
-import type { ImageRef } from "@moonagentic/protocol";
+// The images and videos joined to the message being written: each is prepared and sent to
+// the server as soon as it is picked, and taken back if the message leaves without it.
+import { type ImageRef, MAX_VIDEO_BYTES } from "@moonagentic/protocol";
 import { useEffect, useRef, useState } from "react";
-import { discardImage, rememberImage, uploadImage } from "./attachments.ts";
+import { discardImage, rememberImage, uploadImage, uploadVideoFrame } from "./attachments.ts";
 import { connection, newId } from "./connection.ts";
-import { prepareImage, roomFor, TOO_MANY } from "./images.ts";
+import { isVideoFile, prepareImage, roomFor, TOO_HEAVY_VIDEO, TOO_MANY } from "./images.ts";
 
 export interface ImageDraft {
   key: string;
   name: string;
-  /** An address of this page's own to show it, once the file is read. */
+  /** True when the draft is a video attachment. */
+  video?: boolean;
+  /** Video duration in seconds once probed. */
+  duration?: number;
+  /** An address of this page's own to show it (poster for videos), once read. */
   preview?: string;
-  /** Known to the server once it is sent: what the message names. */
+  /** Known to the server once it (and any extracted frames) are uploaded. */
   image?: ImageRef;
 }
 
@@ -21,7 +25,7 @@ interface Entry extends ImageDraft {
 
 export interface ImageDrafts {
   drafts: ImageDraft[];
-  /** True while one is still on its way to the server. */
+  /** True while one is still being analyzed or uploaded to the server. */
   sending: boolean;
   /** Those the server has, in the order they were joined. */
   ready: ImageRef[];
@@ -44,7 +48,7 @@ export function useImageDrafts(): ImageDrafts {
     if (entry.image && !keepOnServer) discardImage(entry.image.id);
   };
 
-  // Leaving the composer with images not sent: the server does not keep them waiting.
+  // Leaving the composer with files not sent: the server does not keep them waiting.
   useEffect(
     () => () => {
       for (const entry of list.current) forget(entry);
@@ -57,9 +61,11 @@ export function useImageDrafts(): ImageDrafts {
     const room = roomFor(list.current.length, files.length);
     if (room < files.length) connection.notify(TOO_MANY);
     for (const file of files.slice(0, room)) {
+      const video = isVideoFile(file);
       const entry: Entry = {
         key: newId(),
-        name: file.name || "image",
+        name: file.name || (video ? "video.mp4" : "image"),
+        ...(video ? { video: true } : {}),
         stop: new AbortController(),
       };
       const { key, stop } = entry;
@@ -67,15 +73,56 @@ export function useImageDrafts(): ImageDrafts {
         put(list.current.map((e) => (e.key === key ? { ...e, ...change } : e)));
       put([...list.current, entry]);
       void (async () => {
+        let uploadedId: string | undefined;
         try {
+          if (video) {
+            if (file.size > MAX_VIDEO_BYTES) throw new Error(TOO_HEAVY_VIDEO);
+            // Lazy-load the browser video extractor only when a video is actually attached.
+            const { extractVideoAnalysis } = await import("./video-frames.ts");
+            const analysis = await extractVideoAnalysis(file, stop.signal);
+            if (stop.signal.aborted) return;
+            if (analysis) {
+              update({
+                preview: URL.createObjectURL(analysis.poster),
+                duration: analysis.meta.duration,
+              });
+            }
+            let image = await uploadImage(file, entry.name, stop.signal);
+            uploadedId = image.id;
+            if (stop.signal.aborted) return discardImage(image.id);
+            if (analysis) {
+              for (let i = 0; i < analysis.frames.length; i++) {
+                if (stop.signal.aborted) return discardImage(image.id);
+                const frame = analysis.frames[i]!;
+                image = await uploadVideoFrame(
+                  image.id,
+                  frame.blob,
+                  {
+                    kind: frame.kind,
+                    at: frame.at,
+                    ...(i === 0 ? { meta: analysis.meta } : {}),
+                  },
+                  stop.signal,
+                );
+              }
+              // Cache only the lightweight poster (~35 KB), never the 50 MB video blob in JS RAM.
+              rememberImage(`${image.id}:poster`, analysis.poster);
+            }
+            if (stop.signal.aborted) return discardImage(image.id);
+            update({ image });
+            return;
+          }
+
           const prepared = await prepareImage(file);
           if (stop.signal.aborted) return;
           update({ preview: URL.createObjectURL(prepared.blob), name: prepared.name });
           const image = await uploadImage(prepared.blob, prepared.name, stop.signal);
+          uploadedId = image.id;
           if (stop.signal.aborted) return discardImage(image.id);
           rememberImage(image.id, prepared.blob);
           update({ image });
         } catch (error) {
+          if (uploadedId) discardImage(uploadedId);
           if (stop.signal.aborted) return;
           const failed = list.current.find((e) => e.key === key);
           if (failed) forget(failed);

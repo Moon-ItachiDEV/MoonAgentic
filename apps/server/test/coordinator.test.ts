@@ -500,6 +500,7 @@ describe("a project's coordinator", () => {
       "list_agents",
       "save_memory",
       "publish_artifact",
+      "inspect_video",
       "open_issue",
       "update_plan",
       "open_thread",
