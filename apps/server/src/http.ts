@@ -451,6 +451,7 @@ const REFUSED_DRAIN_MS = 30_000;
  * is cut.
  */
 function dropRest(req: IncomingMessage): void {
+  if (req.readableEnded || req.destroyed) return;
   let left = REFUSED_DRAIN_BYTES;
   const cut = () => req.socket.destroy();
   const timer = setTimeout(cut, REFUSED_DRAIN_MS);
@@ -459,6 +460,7 @@ function dropRest(req: IncomingMessage): void {
     left -= chunk.length;
     if (left < 0) cut();
   });
+  req.once("end", () => clearTimeout(timer));
   req.once("close", () => clearTimeout(timer));
   req.resume();
 }
@@ -1410,8 +1412,8 @@ export function createHttpServer(options: {
             if (!res.writableEnded && !res.destroyed) json(res, 201, ref);
           },
           (error: unknown) => {
+            dropRest(req);
             refused(error);
-            if (!req.readableEnded) dropRest(req);
           },
         );
         return;

@@ -1,6 +1,6 @@
 import { existsSync, readdirSync, utimesSync } from "node:fs";
 import path from "node:path";
-import { Readable } from "node:stream";
+import { PassThrough, Readable } from "node:stream";
 import { MAX_IMAGE_BYTES, MAX_IMAGES_PER_MESSAGE, MAX_VIDEO_FRAMES } from "@moonagentic/protocol";
 import { describe, expect, it } from "vitest";
 import {
@@ -185,10 +185,25 @@ describe("images sent with a message", () => {
       size: MP4.length + 128,
     });
 
-    // Reject invalid bytes early and clean up .tmp file.
-    await expect(
-      images.addStream(Readable.from([Buffer.alloc(128, 0x00)]), { name: "bad.mp4" }),
-    ).rejects.toMatchObject({ status: 415 });
+    // Reject invalid bytes and oversized images early without destroying the source stream
+    // (so `http.ts` can drain the rest via `dropRest` instead of causing ECONNRESET on Windows).
+    const badStream = new PassThrough();
+    const badDone = images.addStream(badStream, { name: "bad.mp4" });
+    badStream.write(Buffer.alloc(128, 0x00));
+    await expect(badDone).rejects.toMatchObject({ status: 415 });
+    expect(badStream.destroyed).toBe(false);
+    badStream.end();
+
+    const heavyStream = new PassThrough();
+    const heavyDone = images.addStream(heavyStream, {
+      name: "heavy.png",
+      contentLength: MAX_IMAGE_BYTES + 12,
+    });
+    heavyStream.write(Buffer.concat([PNG, Buffer.alloc(64)]));
+    await expect(heavyDone).rejects.toMatchObject({ status: 413 });
+    expect(heavyStream.destroyed).toBe(false);
+    heavyStream.end();
+
     expect(readdirSync(path.join(dir, "pending")).some((f) => f.endsWith(".tmp"))).toBe(false);
 
     // Sidecar frames + metadata + cap enforcement.

@@ -386,55 +386,100 @@ export class Attachments {
       }
     };
 
-    const writeChunk = (chunk: Buffer) => {
-      if (outError) return Promise.reject(outError);
-      if (out.write(chunk)) return Promise.resolve();
-      return new Promise<void>((resolve, reject) => {
-        const onDrain = () => {
-          out.off("error", onErr);
+    try {
+      await new Promise<void>((resolve, reject) => {
+        if ((source as { destroyed?: boolean }).destroyed) {
+          reject(new AttachmentRefused("Envoi interrompu.", 400));
+          return;
+        }
+        if ((source as { readableEnded?: boolean }).readableEnded) {
           resolve();
-        };
-        const onErr = (err: Error) => {
+          return;
+        }
+        let settled = false;
+        const detach = () => {
+          source.off("data", onData);
+          source.off("end", onEnd);
+          source.off("error", onError);
+          source.off("close", onClose);
           out.off("drain", onDrain);
+          out.off("error", onOutError);
+        };
+        const fail = (err: unknown) => {
+          if (settled) return;
+          settled = true;
+          // Detach without calling `source.destroy()`: callers like `http.ts` drain the rest
+          // of a refused upload (`dropRest`) so Windows clients read the 413/415 instead of ECONNRESET.
+          detach();
           reject(err);
         };
-        out.once("drain", onDrain);
-        out.once("error", onErr);
-      });
-    };
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          detach();
+          resolve();
+        };
+        const onOutError = (err: Error) => fail(err);
+        const onError = (err: Error) => fail(err);
+        const onClose = () => {
+          if (!settled) fail(new AttachmentRefused("Envoi interrompu.", 400));
+        };
+        const onDrain = () => {
+          if (!settled) source.resume();
+        };
+        const onEnd = () => finish();
+        const onData = (raw: Buffer | string) => {
+          if (settled) return;
+          const chunk = Buffer.isBuffer(raw) ? raw : Buffer.from(raw);
+          if (chunk.length === 0) return;
+          total += chunk.length;
+          if (!detected) {
+            const take = Math.min(chunk.length, 64 - headSize);
+            if (take > 0) {
+              headChunks.push(chunk.subarray(0, take));
+              headSize += take;
+            }
+            if (headSize >= 64) {
+              detected = sniffAttachment(Buffer.concat(headChunks));
+              if (!detected) {
+                fail(
+                  new AttachmentRefused(
+                    "Ce fichier n'est pas une image (PNG, JPEG, GIF, WebP) ni une vidéo (MP4, WebM, MOV).",
+                    415,
+                  ),
+                );
+                return;
+              }
+              if (
+                options.contentLength !== undefined &&
+                Number.isFinite(options.contentLength) &&
+                options.contentLength > maxBytesFor(detected)
+              ) {
+                fail(tooLargeError(detected));
+                return;
+              }
+            }
+          }
+          const limit = detected ? maxBytesFor(detected) : MAX_VIDEO_BYTES;
+          if (total > limit) {
+            fail(tooLargeError(detected ?? "video/mp4"));
+            return;
+          }
+          if (outError) {
+            fail(outError);
+            return;
+          }
+          if (!out.write(chunk)) source.pause();
+        };
 
-    try {
-      for await (const raw of source) {
-        const chunk = Buffer.isBuffer(raw) ? raw : Buffer.from(raw);
-        if (chunk.length === 0) continue;
-        total += chunk.length;
-        if (!detected) {
-          const take = Math.min(chunk.length, 64 - headSize);
-          if (take > 0) {
-            headChunks.push(chunk.subarray(0, take));
-            headSize += take;
-          }
-          if (headSize >= 64) {
-            detected = sniffAttachment(Buffer.concat(headChunks));
-            if (!detected) {
-              throw new AttachmentRefused(
-                "Ce fichier n'est pas une image (PNG, JPEG, GIF, WebP) ni une vidéo (MP4, WebM, MOV).",
-                415,
-              );
-            }
-            if (
-              options.contentLength !== undefined &&
-              Number.isFinite(options.contentLength) &&
-              options.contentLength > maxBytesFor(detected)
-            ) {
-              throw tooLargeError(detected);
-            }
-          }
-        }
-        const limit = detected ? maxBytesFor(detected) : MAX_VIDEO_BYTES;
-        if (total > limit) throw tooLargeError(detected ?? "video/mp4");
-        await writeChunk(chunk);
-      }
+        out.on("error", onOutError);
+        out.on("drain", onDrain);
+        source.on("data", onData);
+        source.once("end", onEnd);
+        source.once("error", onError);
+        source.once("close", onClose);
+        source.resume();
+      });
       if (outError) throw outError;
       // Wait for `close` (not just `finish`) so the fd is released before `renameSync` on Windows.
       await new Promise<void>((resolve, reject) => {
