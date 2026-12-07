@@ -735,8 +735,8 @@ export class Coordinators {
     if (!allowed.some((t) => t.name === tool)) {
       if (BOT_MODES.has(mode)) {
         throw new Error(
-          tool === "create_bot"
-            ? "Seul Hermes crée des bots."
+          tool === "create_bot" || tool === "audit_bot_routines" || tool === "read_bot_transcripts"
+            ? "Seuls Hermes et Dr EggBot peuvent faire ça."
             : BOT_TOOL_NAMES.has(tool) || tool === "publish_artifact" || tool === "inspect_video"
               ? `L'outil « ${tool} » demande l'accès MoonAgentic : l'utilisateur l'ouvre dans les réglages du bot.`
               : `Outil inconnu : ${tool}`,

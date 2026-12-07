@@ -1601,6 +1601,8 @@ export interface Bot {
   profile: string;
   /** Hermes himself: keeps his picture, his name and his look. */
   main?: true;
+  /** A bot designer (such as Dr EggBot): may create other bots and audit the fleet. */
+  builder?: true;
   /** Its conversation: a thread of the Hermes agent, kept out of the lists of threads. */
   threadId: string;
   /** What it does and how, in a few sentences: written to its SOUL.md, told each turn. */
@@ -1656,6 +1658,8 @@ export interface BotTemplate {
   personality: string;
   accesses: BotAccess[];
   routines?: { name: string; schedule: string; instruction: string }[];
+  /** Preserves bot-builder tools & skills (such as Dr EggBot). */
+  builder?: true;
   /** One of the app's own. */
   builtin?: true;
 }
