@@ -172,12 +172,23 @@ function fitSize(
   };
 }
 
-function seekVideo(video: HTMLVideoElement, atSec: number, signal?: AbortSignal): Promise<boolean> {
+/**
+ * Moves the video to `atSec` and says where it then is, or undefined when it did not get there.
+ * `fast` gives up the exact image for speed where the browser has `fastSeek` (Safari, Firefox):
+ * it lands on a key image nearby, up to seconds away. Enough to compare images along the clip,
+ * never for an image that is kept: that one is shown with its time, which must be its own.
+ */
+function seekVideo(
+  video: HTMLVideoElement,
+  atSec: number,
+  signal?: AbortSignal,
+  fast = false,
+): Promise<number | undefined> {
   return new Promise((resolve) => {
-    if (signal?.aborted) return resolve(false);
+    if (signal?.aborted) return resolve(undefined);
     const target = Math.max(0, Math.min(atSec, Math.max(0, (video.duration || 0) - 0.02)));
     if (Math.abs(video.currentTime - target) < 0.015 && video.readyState >= 2) {
-      return resolve(true);
+      return resolve(video.currentTime);
     }
     let settled = false;
     const finish = (ok: boolean) => {
@@ -187,7 +198,7 @@ function seekVideo(video: HTMLVideoElement, atSec: number, signal?: AbortSignal)
       video.removeEventListener("seeked", onSeeked);
       video.removeEventListener("error", onError);
       signal?.removeEventListener("abort", onAbort);
-      resolve(ok);
+      resolve(ok ? video.currentTime : undefined);
     };
     const onSeeked = () => finish(true);
     const onError = () => finish(false);
@@ -197,7 +208,7 @@ function seekVideo(video: HTMLVideoElement, atSec: number, signal?: AbortSignal)
     video.addEventListener("error", onError, { once: true });
     signal?.addEventListener("abort", onAbort, { once: true });
     try {
-      if (typeof video.fastSeek === "function") video.fastSeek(target);
+      if (fast && typeof video.fastSeek === "function") video.fastSeek(target);
       else video.currentTime = target;
     } catch {
       finish(false);
@@ -347,11 +358,15 @@ export async function extractVideoAnalysis(
     if (probeCtx && duration >= 1.5) {
       const probeCount = Math.min(MAX_PROBES, Math.max(6, Math.round(duration / 0.45)));
       let prev: Uint8ClampedArray | null = null;
+      let prevAt = -1;
       for (let i = 0; i < probeCount; i++) {
         if (signal?.aborted) return null;
-        const at = (duration * i) / Math.max(1, probeCount - 1);
-        const ok = await seekVideo(video, at, signal);
-        if (!ok) continue;
+        const wanted = (duration * i) / Math.max(1, probeCount - 1);
+        // Where the quick look landed is what the image is of: a change is dated from there.
+        const at = await seekVideo(video, wanted, signal, true);
+        // The same key image as the look before says nothing new.
+        if (at === undefined || Math.abs(at - prevAt) < 0.01) continue;
+        prevAt = at;
         probeCtx.drawImage(video, 0, 0, PROBE_WIDTH, PROBE_HEIGHT);
         const curr = probeCtx.getImageData(0, 0, PROBE_WIDTH, PROBE_HEIGHT).data;
         const diff = prev ? frameDiff(prev, curr) : 0;
@@ -365,8 +380,9 @@ export async function extractVideoAnalysis(
     if (!renderCtx) return null;
 
     // 2. Crisp poster thumbnail for the chat bubble (never mounts <video> at rest).
-    const posterAt = Math.min(0.1, duration * 0.05);
-    await seekVideo(video, posterAt, signal);
+    const posterWanted = Math.min(0.1, duration * 0.05);
+    const posterAt =
+      Math.round(((await seekVideo(video, posterWanted, signal)) ?? posterWanted) * 100) / 100;
     const posterSize = fitSize(width, height, POSTER_MAX_SIDE);
     renderCanvas.width = posterSize.width;
     renderCanvas.height = posterSize.height;
@@ -393,8 +409,8 @@ export async function extractVideoAnalysis(
       let drawn = 0;
       for (let i = 0; i < sheetTimes.length; i++) {
         if (signal?.aborted) return null;
-        const at = sheetTimes[i]!;
-        if (!(await seekVideo(video, at, signal))) continue;
+        const at = await seekVideo(video, sheetTimes[i]!, signal);
+        if (at === undefined) continue;
         const col = i % cols;
         const row = Math.floor(i / cols);
         const x = gap + col * (tileW + gap);
@@ -414,9 +430,11 @@ export async function extractVideoAnalysis(
     const keySize = fitSize(width, height, KEYFRAME_MAX_SIDE);
     renderCanvas.width = keySize.width;
     renderCanvas.height = keySize.height;
-    for (const at of keyTimes) {
+    for (const wanted of keyTimes) {
       if (signal?.aborted) return null;
-      if (!(await seekVideo(video, at, signal))) continue;
+      const shown = await seekVideo(video, wanted, signal);
+      if (shown === undefined) continue;
+      const at = Math.round(shown * 100) / 100;
       renderCtx.drawImage(video, 0, 0, keySize.width, keySize.height);
       drawBadge(renderCtx, formatVideoTime(at, true), 0, 0, keySize.width, keySize.height);
       const blob = await canvasToJpeg(renderCanvas, JPEG_QUALITY);
