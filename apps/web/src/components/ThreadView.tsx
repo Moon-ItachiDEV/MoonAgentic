@@ -134,7 +134,11 @@ function Conversation({
   const cardsOn = useScreen().roomy && !loose;
   const pillPlan = !cardsOn && !loose && thread.plan?.entries.length ? thread.plan.item : undefined;
   const items = itemsProp ?? timeline.items;
-  const turns = useMemo(() => (cardsOn && items ? turnPlans(items) : undefined), [cardsOn, items]);
+  const planItem = thread.plan?.item;
+  const turns = useMemo(
+    () => (cardsOn && items ? turnPlans(items, planItem) : undefined),
+    [cardsOn, items, planItem],
+  );
   const held = heldProp ?? timeline.held;
   const parent = thread.parentId ? threads.find((t) => t.id === thread.parentId) : undefined;
   const view = useRef<HTMLDivElement>(null);

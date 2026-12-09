@@ -103,16 +103,25 @@ type PlanItem = Extract<Item, { kind: "plan" }>;
 
 /**
  * On the iPad and the computer, each turn's plan as it was left, keyed by the index of the
- * message that started the turn (-1 before any). The last plan the agent gave in a turn wins.
+ * message that started the turn (-1 before any). Of two plans in a turn, the one the thread's
+ * plan names wins, else the one kept with the tool, else the last given.
  */
-export function turnPlans(items: Item[]): { starts: number[]; plans: Map<number, PlanItem> } {
+export function turnPlans(
+  items: Item[],
+  current?: string,
+): { starts: number[]; plans: Map<number, PlanItem> } {
+  // A turn can hold the agent's own plan and the one kept with MoonAgentic's tool: its card is
+  // the one the thread's plan names, else the tool's, as the thread's plan follows it.
+  const rank = (p: PlanItem) => (p.id === current ? 2 : p.from === "tool" ? 1 : 0);
   const starts: number[] = [];
   const plans = new Map<number, PlanItem>();
   let start = -1;
   items.forEach((item, i) => {
     if (item.kind === "user") start = i;
     starts[i] = start;
-    if (item.kind === "plan" && item.entries.length) plans.set(start, item);
+    if (item.kind !== "plan" || !item.entries.length) return;
+    const had = plans.get(start);
+    if (!had || rank(item) >= rank(had)) plans.set(start, item);
   });
   return { starts, plans };
 }

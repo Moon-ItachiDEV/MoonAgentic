@@ -33,6 +33,17 @@ describe("the plan's card under the conversation", () => {
     expect(foldedIntoPlan(-1, new Set([-1]), false)).toBe(false);
   });
 
+  it("gives a turn with the agent's plan and the tool's the card its thread's plan names", () => {
+    const items: Item[] = [
+      { id: "u1", kind: "user", text: "Lis", at: 1 },
+      { id: "plan:tool:t1", kind: "plan", entries, at: 2, from: "tool" },
+      { id: "plan:t1", kind: "plan", entries: entries.slice(0, 1), at: 3 },
+    ];
+    expect(turnPlans(items).plans.get(0)?.id).toBe("plan:tool:t1");
+    expect(turnPlans(items, "plan:t1").plans.get(0)?.id).toBe("plan:t1");
+    expect(turnPlans(items, "plan:tool:t1").plans.get(0)?.id).toBe("plan:tool:t1");
+  });
+
   it("draws every step, the one at work with what the agent does while it works", () => {
     const live = renderToStaticMarkup(
       createElement(PlanCard, { thread: thread("running"), entries, doing: "Modifie app.ts…" }),

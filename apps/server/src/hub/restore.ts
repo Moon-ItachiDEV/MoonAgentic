@@ -63,7 +63,11 @@ export async function finishRestore(
         ? {
             plan:
               before?.kind === "plan" && before.entries.length
-                ? { entries: before.entries, from: "agent" as const, item: before.id }
+                ? {
+                    entries: before.entries,
+                    from: before.from === "tool" ? ("tool" as const) : ("agent" as const),
+                    item: before.id,
+                  }
                 : undefined,
           }
         : {}),

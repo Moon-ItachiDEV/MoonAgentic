@@ -1104,12 +1104,13 @@ export class Coordinators {
         const now = Date.now();
         const turn = this.host.turnOf(target.id);
         const ongoing = target.plan?.entries.some((e) => e.status !== "completed");
+        // Its card is its own, apart from the one the agent's own plan has in the same turn.
         // Between turns, a plan not over goes on in its card; one over keeps its card.
         const id = turn
-          ? `plan:${turn}`
-          : ongoing && target.plan?.item
+          ? `plan:tool:${turn}`
+          : ongoing && target.plan?.from === "tool" && target.plan.item
             ? target.plan.item
-            : `plan:${now}`;
+            : `plan:tool:${randomUUID()}`;
         const before = this.host.items(target.id).find((i) => i.id === id);
         const base =
           before?.kind === "plan" ? before.entries : ongoing ? target.plan?.entries : undefined;
