@@ -347,6 +347,107 @@ export const OPEN_PULL_REQUEST_TOOL: CoordinatorTool = {
   },
 };
 
+const LIST_AGENTS_TOOL: CoordinatorTool = {
+  name: "list_agents",
+  description:
+    "Les agents prêts, leurs modèles et les niveaux d'effort de chaque modèle, pour donner à open_thread l'agent, le modèle et l'effort que l'utilisateur demande. Lecture seule.",
+  inputSchema: { type: "object", properties: {} },
+};
+
+const OPEN_THREAD_TOOL: CoordinatorTool = {
+  name: "open_thread",
+  description:
+    "Ouvre un nouveau fil du projet, sur sa propre branche, et y envoie la consigne à un agent. À utiliser pour un bug, une fonctionnalité ou toute tâche qui demande du travail, pas pour une question à laquelle tu peux répondre. Le message d'origine de l'utilisateur est joint à ta consigne par MoonAgentic. Rappelé avec la même task_key, il rend le fil déjà ouvert au lieu d'en ouvrir un second.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      task_key: {
+        type: "string",
+        description:
+          "Nom stable du sujet, en minuscules avec des tirets (par exemple export-safari). Garde le même si tu réessaies.",
+      },
+      title: { type: "string", description: "Titre court du fil, 3 à 6 mots." },
+      brief: {
+        type: "string",
+        description:
+          "La consigne pour l'agent du fil, en français, deux à quatre phrases claires : ce qui est demandé, le contexte utile, le résultat attendu. Elle s'affiche dans le fil : pas de commandes, de titres ni de notes internes. Il ne voit pas cette conversation.",
+      },
+      kind: {
+        type: "string",
+        description:
+          "Le type de travail, qui choisit le modèle du fil selon les rôles de Réglages › Préférences : question (recherche, analyse), bug et fonctionnalite (builder), relecture (reviewer), tests (tests et ops), redaction (texte, doc, notes).",
+        enum: [...THREAD_KINDS],
+      },
+      steps: {
+        type: "array",
+        maxItems: MAX_PLAN_STEPS,
+        description:
+          "Le plan du fil, affiché en haut de celui-ci : 3 à 6 étapes courtes en français, verbe en tête, dans l'ordre. L'agent du fil les tient à jour.",
+        items: { type: "string" },
+      },
+      agent: {
+        type: "string",
+        description:
+          "Identifiant d'un agent précis (list_agents), seulement si l'utilisateur l'a demandé.",
+      },
+      model: {
+        type: "string",
+        description:
+          "Modèle précis de cet agent (son identifiant ou son nom, comme dans list_agents), seulement si l'utilisateur l'a demandé. Jamais un orchestrateur : un fil travaille, MoonAgentic le remplace par le modèle dont il porte le nom.",
+      },
+      effort: {
+        type: "string",
+        description:
+          "Niveau d'effort (raisonnement) précis, seulement si l'utilisateur l'a demandé : le nom d'un niveau de ce modèle dans list_agents (par exemple high, xhigh, UltraMoon pour le plus haut). Un niveau que le modèle n'a pas est refusé, jamais remplacé.",
+      },
+      verifies: {
+        type: "string",
+        description:
+          "Pour un audit prouvé : l'id du fil (list_threads) dont ce fil vérifie les constats. Le fil doit tourner sur un modèle d'une autre famille que celui-là (Claude pour vérifier Gemini, et inversement), sinon il est refusé. Il écrit un test par constat et rend CONFIRMÉ, RÉFUTÉ ou NON PROUVÉ.",
+      },
+      pull_request: {
+        type: "string",
+        description:
+          "Une pull request déjà ouverte sur laquelle le fil doit travailler (son numéro comme 243, son adresse ou sa branche), quand l'utilisateur veut y ajouter des commits ou corriger ses remarques : le fil part de sa branche et y pousse ses commits, sans ouvrir d'autre PR. Si un fil travaille déjà dessus, il est rendu avec already_open : envoie-lui la suite avec message_thread.",
+      },
+      separate: {
+        type: "boolean",
+        description:
+          "Seulement si l'utilisateur demande un fil à part : sans lui, une demande qui nomme la PR d'un fil du projet (« PR #271 ») rend ce fil avec already_open, pour lui envoyer la suite avec message_thread.",
+      },
+    },
+    required: ["task_key", "title", "brief"],
+  },
+};
+
+/**
+ * What a thread opens next to itself: a thread of the project like the coordinator's, for the
+ * part of its work that needs another pull request or another agent or model. Without it a
+ * thread handed the user a brief to paste to the coordinator (2026-12-09).
+ */
+const {
+  verifies: _verifies,
+  pull_request: _pr,
+  separate: _separate,
+  ...threadOpenFields
+} = OPEN_THREAD_TOOL.inputSchema.properties;
+const OPEN_NEXT_THREAD_TOOL: CoordinatorTool = {
+  name: "open_thread",
+  description:
+    "Ouvre toi-même un fil à côté de celui-ci, sur sa propre branche, quand la suite du travail que l'utilisateur a demandé ne tient pas dans ce fil : une autre pull request (un fil = une branche = une PR), ou un autre agent ou modèle (par exemple des tests écrits par Sonnet 5.5, avec list_agents). Le fil s'affiche ici et chez le coordinateur du projet, qui suit sa fin. Ne demande jamais à l'utilisateur de coller une consigne au coordinateur : appelle cet outil. L'agent du fil ne voit que ta consigne : écris-la complète. Au plus 4 fils par tour.",
+  inputSchema: {
+    ...OPEN_THREAD_TOOL.inputSchema,
+    properties: {
+      ...threadOpenFields,
+      brief: {
+        type: "string",
+        description:
+          "La consigne complète pour l'agent du nouveau fil, en français : ce qu'il faut faire, les fichiers concernés, ce que tu as déjà fait et le résultat attendu (sa PR, ses tests). Il ne voit ni ce fil ni sa conversation.",
+      },
+    },
+  },
+};
+
 /**
  * Tools available to a regular project thread: read-only project context, the shared memory,
  * what it shows the user, the pull request of its own branch and the project's issues.
@@ -359,6 +460,8 @@ export const THREAD_TOOLS: CoordinatorTool[] = [
   OPEN_PULL_REQUEST_TOOL,
   OPEN_ISSUE_TOOL,
   UPDATE_PLAN_TOOL,
+  LIST_AGENTS_TOOL,
+  OPEN_NEXT_THREAD_TOOL,
 ];
 
 /** Tools available to a review's reviewers, who only read: they may still show. */
@@ -734,82 +837,13 @@ export const BOT_TOOL_NAMES = new Set(
 
 export const COORDINATOR_TOOLS: CoordinatorTool[] = [
   ...PROJECT_READ_TOOLS,
-  {
-    name: "list_agents",
-    description:
-      "Les agents prêts, leurs modèles et les niveaux d'effort de chaque modèle, pour donner à open_thread l'agent, le modèle et l'effort que l'utilisateur demande. Lecture seule.",
-    inputSchema: { type: "object", properties: {} },
-  },
+  LIST_AGENTS_TOOL,
   MEMORY_WRITE_TOOL,
   PUBLISH_ARTIFACT_TOOL,
   INSPECT_VIDEO_TOOL,
   OPEN_ISSUE_TOOL,
   UPDATE_THREAD_PLAN_TOOL,
-  {
-    name: "open_thread",
-    description:
-      "Ouvre un nouveau fil du projet, sur sa propre branche, et y envoie la consigne à un agent. À utiliser pour un bug, une fonctionnalité ou toute tâche qui demande du travail, pas pour une question à laquelle tu peux répondre. Le message d'origine de l'utilisateur est joint à ta consigne par MoonAgentic. Rappelé avec la même task_key, il rend le fil déjà ouvert au lieu d'en ouvrir un second.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        task_key: {
-          type: "string",
-          description:
-            "Nom stable du sujet, en minuscules avec des tirets (par exemple export-safari). Garde le même si tu réessaies.",
-        },
-        title: { type: "string", description: "Titre court du fil, 3 à 6 mots." },
-        brief: {
-          type: "string",
-          description:
-            "La consigne pour l'agent du fil, en français, deux à quatre phrases claires : ce qui est demandé, le contexte utile, le résultat attendu. Elle s'affiche dans le fil : pas de commandes, de titres ni de notes internes. Il ne voit pas cette conversation.",
-        },
-        kind: {
-          type: "string",
-          description:
-            "Le type de travail, qui choisit le modèle du fil selon les rôles de Réglages › Préférences : question (recherche, analyse), bug et fonctionnalite (builder), relecture (reviewer), tests (tests et ops), redaction (texte, doc, notes).",
-          enum: [...THREAD_KINDS],
-        },
-        steps: {
-          type: "array",
-          maxItems: MAX_PLAN_STEPS,
-          description:
-            "Le plan du fil, affiché en haut de celui-ci : 3 à 6 étapes courtes en français, verbe en tête, dans l'ordre. L'agent du fil les tient à jour.",
-          items: { type: "string" },
-        },
-        agent: {
-          type: "string",
-          description:
-            "Identifiant d'un agent précis (list_agents), seulement si l'utilisateur l'a demandé.",
-        },
-        model: {
-          type: "string",
-          description:
-            "Modèle précis de cet agent (son identifiant ou son nom, comme dans list_agents), seulement si l'utilisateur l'a demandé. Jamais un orchestrateur : un fil travaille, MoonAgentic le remplace par le modèle dont il porte le nom.",
-        },
-        effort: {
-          type: "string",
-          description:
-            "Niveau d'effort (raisonnement) précis, seulement si l'utilisateur l'a demandé : le nom d'un niveau de ce modèle dans list_agents (par exemple high, xhigh, UltraMoon pour le plus haut). Un niveau que le modèle n'a pas est refusé, jamais remplacé.",
-        },
-        verifies: {
-          type: "string",
-          description:
-            "Pour un audit prouvé : l'id du fil (list_threads) dont ce fil vérifie les constats. Le fil doit tourner sur un modèle d'une autre famille que celui-là (Claude pour vérifier Gemini, et inversement), sinon il est refusé. Il écrit un test par constat et rend CONFIRMÉ, RÉFUTÉ ou NON PROUVÉ.",
-        },
-        pull_request: {
-          type: "string",
-          description:
-            "Une pull request déjà ouverte sur laquelle le fil doit travailler (son numéro comme 243, son adresse ou sa branche), quand l'utilisateur veut y ajouter des commits ou corriger ses remarques : le fil part de sa branche et y pousse ses commits, sans ouvrir d'autre PR. Si un fil travaille déjà dessus, il est rendu avec already_open : envoie-lui la suite avec message_thread.",
-        },
-        separate: {
-          type: "boolean",
-          description:
-            "Seulement si l'utilisateur demande un fil à part : sans lui, une demande qui nomme la PR d'un fil du projet (« PR #271 ») rend ce fil avec already_open, pour lui envoyer la suite avec message_thread.",
-        },
-      },
-      required: ["task_key", "title", "brief"],
-    },
-  },
+  OPEN_THREAD_TOOL,
   {
     name: "message_thread",
     description:

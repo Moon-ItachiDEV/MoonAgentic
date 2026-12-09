@@ -80,6 +80,11 @@ export function replyGuide(kind: string | undefined, verifying = false): string 
     lines.push(
       "Tu vérifies des constats trouvés par un autre agent. Pour chacun, écris un test qui vérifie le bon comportement : il échoue sur le code actuel si le constat est vrai. Lance-le. Ne corrige rien et ne commite pas tes tests. Termine par une ligne par constat : CONFIRMÉ (le test échoue), RÉFUTÉ (le test passe) ou NON PROUVÉ (aucun test possible, dis pourquoi), avec le fichier du test, la commande pour le rejouer et la ligne de sortie qui le montre.",
     );
+  // Work that ends in commits: a review, a question or a text has nothing to push.
+  else if (kind === undefined || kind === "bug" || kind === "fonctionnalite" || kind === "tests")
+    lines.push(
+      "Tu fais toi-même, dans ce fil, tout le travail demandé : tu commites, tu ouvres ta pull request avec open_pull_request et tu lances les tests. Si la suite ne tient pas dans ce fil (une autre pull request, car un fil n'a qu'une branche, ou un autre agent ou modèle, par exemple des tests confiés à Sonnet), ouvre toi-même le fil suivant avec open_thread, avec une consigne complète, et continue. Ne demande jamais à l'utilisateur de coller une consigne ou de transmettre un message au coordinateur, et ne lui propose pas de choix pour ça.",
+    );
   if (kind === "relecture")
     lines.push(
       `Pour une relecture, commence par ton verdict en une phrase, puis termine ta réponse par un bloc \`\`\`${VERDICT_FENCE} contenant ce JSON, en français, sans rien après : {"verdict": "prete | a-corriger", "bloquants": [{"texte": "le problème en une phrase", "ou": "fichier:ligne"}], "importants": [...], "remarques": [...], "verifs": [{"texte": "Pas de conflit avec main", "ok": true}]}. Les listes vides restent [].`,
@@ -100,6 +105,25 @@ const withOrigin = (brief: string, asked: string | undefined, kind?: string, ver
           .join("\n")}`
       : ""
   }`;
+
+/** Told first to a thread another thread opened: whose brief it reads. */
+const openedFrom = (title: string) =>
+  `Ce fil a été ouvert par le fil « ${title} » du même projet, pour une partie de son travail. La consigne qui suit est la sienne.`;
+
+/** The user's own words a thread was opened with, as its first message carries them. */
+function originOf(items: Item[]): string | undefined {
+  const first = items.find((item) => item.kind === "user");
+  if (first?.kind !== "user") return undefined;
+  const at = first.text.indexOf(ORIGIN_MARK);
+  if (at < 0) return undefined;
+  const quoted = first.text
+    .slice(at + ORIGIN_MARK.length)
+    .split("\n")
+    .map((line) => line.replace(/^> ?/, ""))
+    .join("\n")
+    .trim();
+  return quoted || undefined;
+}
 
 /** The user's messages joined to a brief, at most: the latest ones. */
 const ASKED_MESSAGES = 6;
@@ -316,6 +340,8 @@ export class Coordinators {
   private readonly bootstraps = new Map<string, BridgeScope>();
   /** Threads each coordinator opened while answering the current message. */
   private readonly openedThisTurn = new Map<string, number>();
+  /** Threads a thread opened next to itself, in which of its turns: counted again each turn. */
+  private readonly openedByThread = new Map<string, { turn: string | undefined; count: number }>();
   /** Where this server answers a bridge, once it listens. */
   url: string | undefined;
   /** What the threads coordinators opened have done, until their coordinator hears it. */
@@ -329,6 +355,7 @@ export class Coordinators {
   /** The thread is deleted: nothing is kept for it. */
   forget(threadId: string): void {
     this.openedThisTurn.delete(threadId);
+    this.openedByThread.delete(threadId);
     this.news.forget(threadId);
   }
 
@@ -442,6 +469,18 @@ export class Coordinators {
     }
     if (!asked.length) return undefined;
     return asked.slice(-ASKED_MESSAGES).join("\n\n");
+  }
+
+  /** The project's coordinator, which follows the threads its threads open. */
+  private coordinatorOfProject(projectId: string): Thread {
+    const found = this.store
+      .listThreads()
+      .find((t) => t.projectId === projectId && t.kind === "coordinator");
+    if (!found)
+      throw new Error(
+        "Ce projet n'a pas de coordinateur pour suivre un nouveau fil : dis à l'utilisateur en une phrase ce qu'il reste à faire.",
+      );
+    return found;
   }
 
   /**
@@ -1161,6 +1200,27 @@ export class Coordinators {
         };
       }
       case "open_thread": {
+        // A thread opens the part of its work that needs another pull request or another
+        // model next to itself: the new thread is the project's coordinator's, which follows
+        // it as it follows those it opened, and the user sees it in both places.
+        const fromThread = mode === "thread";
+        const lead = fromThread ? this.coordinatorOfProject(scope.projectId) : coordinator;
+        // What changes whose branch a thread works on, or checks another's findings, stays
+        // the coordinator's: the schema of a thread leaves it out, and so does its call.
+        if (fromThread) {
+          const given = ["pull_request", "verifies", "separate"].filter(
+            (key) => input[key] !== undefined && input[key] !== null,
+          );
+          if (given.length)
+            throw new Error(
+              `${given.map((key) => `« ${key} »`).join(", ")} : seul le coordinateur peut le donner. Ouvre le fil sans.`,
+            );
+        }
+        const openedSoFar = () => {
+          if (!fromThread) return this.openedThisTurn.get(lead.id) ?? 0;
+          const counted = this.openedByThread.get(caller.id);
+          return counted && counted.turn === turn ? counted.count : 0;
+        };
         const taskKey = need("task_key", 80).toLowerCase();
         const title = need("title", 120);
         const brief = need("brief", 20_000);
@@ -1186,11 +1246,17 @@ export class Coordinators {
           );
           return found && this.host.dropHalfOpened(found.id) ? undefined : found;
         };
-        const known = openOn(coordinator.id);
+        const known = openOn(lead.id);
         if (known) return this.alreadyOpenResult(known, askedEffort);
         // A request about a pull request that one of the project's threads carries (check it,
         // review it, fix its CI) goes to that thread, which knows it, not to a second one.
-        if (input.separate !== true && !verifiesId && input.pull_request === undefined) {
+        // A thread names its own PR in what it hands over: never a reason to send it back.
+        if (
+          !fromThread &&
+          input.separate !== true &&
+          !verifiesId &&
+          input.pull_request === undefined
+        ) {
           const named = pullRequestsNamed(`${title}\n${brief}`);
           const owner = mine().find(
             (t) =>
@@ -1205,12 +1271,14 @@ export class Coordinators {
             };
           }
         }
-        const opened = this.openedThisTurn.get(coordinator.id) ?? 0;
+        const opened = openedSoFar();
         if (opened >= MAX_OPENED_PER_TURN)
           throw new Error(
             `Tu as déjà ouvert ${opened} fils pour ce message : demande à l'utilisateur avant d'en ouvrir d'autres.`,
           );
-        let activeCoordinator = coordinator;
+        let activeCoordinator = lead;
+        // Asked for nothing else, the new thread runs on the agent and model of who opened it.
+        const opener = fromThread ? caller : lead;
         // Asked by name, else where the settings send this kind of work, else where they
         // send any work, else its own agent.
         const routing = this.coordinatorSettings();
@@ -1221,15 +1289,15 @@ export class Coordinators {
           this.host.catalog.list(),
         );
         const asked = str("agent", 200);
-        const agentId = asked ?? route?.agentId ?? activeCoordinator.agentId;
+        const agentId = asked ?? route?.agentId ?? opener.agentId;
         // Validate the agent before reading its models or effort so unknown or uninstalled
         // agents fail with their real reason rather than "pas encore connus".
         this.host.checkAgent(agentId);
-        const inherited = asked ? asked === activeCoordinator.agentId : !route;
+        const inherited = asked ? asked === opener.agentId : !route;
         const askedModel = str("model", 200);
         const picked =
           (askedModel && this.modelAsked(agentId, askedModel)) ??
-          (inherited ? activeCoordinator.model : asked ? undefined : route?.model);
+          (inherited ? opener.model : asked ? undefined : route?.model);
         // Never an orchestrator, whoever picked it (the coordinator, a route, the agent's last
         // model): it hands work out rather than doing it, and a thread is where work is done.
         const model = this.workerModel(agentId, picked);
@@ -1356,7 +1424,7 @@ export class Coordinators {
           if (own) return this.alreadyOpenResult(own, askedEffort);
         }
         // Re-read the per-turn counter after any async wait so concurrent calls respect the cap.
-        const openedNow = this.openedThisTurn.get(activeCoordinator.id) ?? 0;
+        const openedNow = openedSoFar();
         if (openedNow >= MAX_OPENED_PER_TURN)
           throw new Error(
             `Tu as déjà ouvert ${openedNow} fils pour ce message : demande à l'utilisateur avant d'en ouvrir d'autres.`,
@@ -1367,12 +1435,20 @@ export class Coordinators {
           model,
           ...(settings ? { settings } : {}),
           // A task of the Planner carries the access the user chose for it.
-          permissionMode:
-            this.host.plannerAccess(activeCoordinator.id) ?? activeCoordinator.permissionMode,
+          permissionMode: fromThread
+            ? caller.permissionMode
+            : (this.host.plannerAccess(activeCoordinator.id) ?? activeCoordinator.permissionMode),
           isolated: true,
           ...(pullRequest ? { pullRequest } : {}),
           title,
-          text: withOrigin(brief, this.askedSince(activeCoordinator.id), kind, !!checked),
+          text: fromThread
+            ? withOrigin(
+                `${openedFrom(caller.title)}\n\n${brief}`,
+                this.askedSince(caller.id) ?? originOf(this.store.listItems(caller.id)),
+                kind,
+                !!checked,
+              )
+            : withOrigin(brief, this.askedSince(activeCoordinator.id), kind, !!checked),
           openedBy: activeCoordinator.id,
           taskKey,
           ...(kind ? { work: kind as WorkKind } : {}),
@@ -1383,18 +1459,23 @@ export class Coordinators {
           // Past what it may run at once, the thread waits in line, in plain sight.
           held: this.atWork(activeCoordinator.id) >= this.parallel(),
         });
-        this.openedThisTurn.set(activeCoordinator.id, openedNow + 1);
+        if (fromThread) this.openedByThread.set(caller.id, { turn, count: openedNow + 1 });
+        else this.openedThisTurn.set(activeCoordinator.id, openedNow + 1);
         console.log(
           openedLine({
             threadId: id,
-            coordinator: `le coordinateur ${coordinator.id} (${coordinator.agentId} · ${coordinator.model ?? "modèle par défaut"})`,
+            coordinator: fromThread
+              ? `le fil ${caller.id} (${caller.agentId} · ${caller.model ?? "modèle par défaut"}), pour le coordinateur ${lead.id}`
+              : `le coordinateur ${coordinator.id} (${coordinator.agentId} · ${coordinator.model ?? "modèle par défaut"})`,
             kind,
             agentId,
             agentFrom: asked
               ? "demandé par le coordinateur"
               : route
                 ? routeOrigin(routing, scope.projectId, kind, this.host.catalog.list())
-                : "agent du coordinateur",
+                : fromThread
+                  ? "agent du fil qui l'ouvre"
+                  : "agent du coordinateur",
             askedModel,
             picked,
             modelFrom: askedModel
@@ -1409,14 +1490,15 @@ export class Coordinators {
             effort: effort ? effort.choice.id : undefined,
           }),
         );
-        this.host.putItem(coordinator.id, {
-          id: `opened:${id}`,
-          kind: "opened",
-          threadId: id,
-          title: this.host.requireThread(id).title,
-          at: Date.now(),
-        });
-        this.host.plannerOpened(activeCoordinator.id, id);
+        for (const shownIn of fromThread ? [caller.id, lead.id] : [coordinator.id])
+          this.host.putItem(shownIn, {
+            id: `opened:${id}`,
+            kind: "opened",
+            threadId: id,
+            title: this.host.requireThread(id).title,
+            at: Date.now(),
+          });
+        if (!fromThread) this.host.plannerOpened(activeCoordinator.id, id);
         const made = this.host.requireThread(id);
         return {
           opened: this.threadForCoordinator(made),
