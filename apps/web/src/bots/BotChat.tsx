@@ -418,7 +418,7 @@ function ChatBody(props: {
   const voiceEndedAt = useRef(0);
   const sendAfter = useRef(false);
   const typedBefore = useRef("");
-  useEffect(() => () => dictation.current?.cancel(), []);
+  useEffect(() => () => dictation.current?.dispose(), []);
   const stopRec = () => {
     voiceEndedAt.current = Date.now();
     dictation.current?.stop();

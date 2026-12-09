@@ -174,6 +174,28 @@ const QUIET_REDIRECT = /^(?:2>&1|2?>\s*\/dev\/null|2?>\s*\$[nN][uU][lL])(?=$|[\s
 /** Characters or expansions that can run arbitrary code or hide commands even inside quotes. */
 const ALWAYS_UNSAFE = /[\n\r\0`]|[$][({]/;
 
+/**
+ * A block of PowerShell's `Where-Object` that only compares what goes through the pipe:
+ * `{ $_.FullName -notmatch 'dist|build' -and $_.Length -gt 100 }`. A property of the object,
+ * a comparison, a value written out; nothing is called, nothing expands, nothing follows.
+ */
+const FILTER_VALUE = String.raw`(?:'[^']*'|-?\d+(?:\.\d+)?|\$true|\$false|\$null)`;
+const FILTER_TEST = String.raw`\$_(?:\.[A-Za-z_]\w*){0,3}\s+-[ci]?(?:eq|ne|gt|ge|lt|le|(?:not)?(?:like|match|contains|in))\s+${FILTER_VALUE}`;
+const FILTER_BLOCK = new RegExp(
+  String.raw`^\{\s*${FILTER_TEST}(?:\s+-(?:and|or)\s+${FILTER_TEST})*\s*\}(?=$|[\s;|&])`,
+  "i",
+);
+/**
+ * True when a script given to sh, bash or zsh holds what would be read as PowerShell's filter:
+ * it never is one there. Braces the script quotes (`rg 'a{2}'`) are text, as ever.
+ */
+const posixBlock = (script: string): boolean =>
+  !!tokenize(script)?.some((seg) => seg.includes(FILTER));
+/** Stands for such a block among a command's words: no word of a command can spell it. */
+const FILTER = "\0filter";
+/** PowerShell's filter, by its name and its alias (`where.exe` of Windows only finds files). */
+const FILTER_PROGRAMS = new Set(["where-object", "where"]);
+
 /** Flags of a shell that change nothing of what its script does. */
 const SHELL_PLAIN_FLAG = /^-(l|NoProfile|NoLogo|NonInteractive)$/i;
 
@@ -227,7 +249,15 @@ export function commandOf(call: acp.ToolCallUpdate | acp.ToolCall): string | und
       const shell = parts.findIndex((p) => /^-(l?c|Command)$/i.test(p));
       // Any other flag before it (`--rcfile x -i`, `-File x.ps1`) runs more than the script.
       const plain = parts.slice(1, shell).every((p) => SHELL_PLAIN_FLAG.test(p));
-      if (shell >= 0 && plain && parts.length === shell + 2) return parts[shell + 1]!.trim();
+      if (
+        shell >= 0 &&
+        plain &&
+        parts.length === shell + 2 &&
+        // Read below as the line it makes, where a block is left to a shell that is not PowerShell.
+        (first === "powershell" || first === "pwsh" || !posixBlock(parts[shell + 1]!))
+      ) {
+        return parts[shell + 1]!.trim();
+      }
     }
     return unwrap(parts.map(shellWord).join(" "));
   }
@@ -254,8 +284,11 @@ function shellWord(arg: string): string {
  * (`bash -lc 'git status' && rm -rf / && echo 'x'`) cannot be unwrapped into a single string.
  */
 function unwrap(command: string): string {
+  const posix = /^\s*(\S*?)(?:ba|z)?sh(?:\.exe)?\s+-l?c\s+(?:'([^']*)'|"([^"\\]*)")\s*$/.exec(
+    command,
+  );
   const m =
-    /^\s*(\S*?)(?:ba|z)?sh(?:\.exe)?\s+-l?c\s+(?:'([^']*)'|"([^"\\]*)")\s*$/.exec(command) ??
+    posix ??
     /^\s*(\S*?)(?:powershell|pwsh)(?:\.exe)?\s+(?:-\w+\s+)*?-Command\s+(?:'([^']*)'|"([^"\\]*)")\s*$/i.exec(
       command,
     );
@@ -264,7 +297,11 @@ function unwrap(command: string): string {
   if (!m || (m[1] && !/[\\/]$/.test(m[1])) || (m[1] && !systemWord(`${m[1]}sh`))) {
     return command.trim();
   }
-  return (m[2] ?? m[3]!).trim();
+  const script = (m[2] ?? m[3]!).trim();
+  // A block is PowerShell's filter to PowerShell alone: for bash braces group commands and
+  // `$_` expands. Its script is left to the shell that runs it, and asked.
+  if (posix && posixBlock(script)) return command.trim();
+  return script;
 }
 
 /**
@@ -315,6 +352,15 @@ function tokenize(command: string): string[][] | undefined {
         i += quiet[0].length - 1;
         continue;
       }
+    }
+
+    // The one block let through: a filter that only compares, standing as a word of its own.
+    if (c === "{" && !inWord) {
+      const filter = FILTER_BLOCK.exec(command.slice(i));
+      if (!filter) return undefined;
+      seg.push(FILTER);
+      i += filter[0].length - 1;
+      continue;
     }
 
     if (c === "$") return undefined;
@@ -398,6 +444,10 @@ function readOnlySegment(w: string[]): boolean {
   if (/[\\/]/.test(head) && !SYSTEM_PROGRAM.test(head)) return false;
   const prog = program(head);
   const args = w.slice(1);
+  // A filter's block is read by `Where-Object` alone, as the one thing given to it: any other
+  // command may run a block it is handed (`ForEach-Object`, `Sort-Object`).
+  if (w.includes(FILTER)) return FILTER_PROGRAMS.has(prog) && args.length === 1;
+  if (FILTER_PROGRAMS.has(prog)) return !args.some((a) => /^-f/i.test(a));
   if (prog === "cd") return true;
   if (prog === "git") return readOnlyGit(args);
   if (prog === "sed") {
@@ -849,6 +899,12 @@ export function grantKeys(
   if (kind === "execute") {
     const list = tokenize(commandOf(call) ?? "");
     if (!list?.length) return undefined;
+    // A filter's block lets a command that only reads pass; it never makes one kept « pour ce
+    // fil »: before blocks were read at all, no command holding one could be.
+    // Nor does `Where-Object` written without one: it did not count as reading either.
+    if (list.some((seg) => seg.includes(FILTER) || FILTER_PROGRAMS.has(program(seg[0])))) {
+      return undefined;
+    }
     const keys: string[] = [];
     for (const seg of list) {
       if (readOnlySegment(seg)) continue;

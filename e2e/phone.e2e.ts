@@ -262,6 +262,32 @@ describe("on a phone", () => {
       }
     }));
 
+  it("leaves a dictation the phone never says is over", () =>
+    withPhone(async (page) => {
+      // An iPhone's recognizer can go quiet for good: asked to stop, it says nothing.
+      await page.addInitScript(() => {
+        class Quiet {
+          lang = "";
+          continuous = false;
+          interimResults = false;
+          onresult = null;
+          onerror = null;
+          onend = null;
+          start() {}
+          stop() {}
+          abort() {}
+        }
+        (window as unknown as { SpeechRecognition: typeof Quiet }).SpeechRecognition = Quiet;
+      });
+      await go(page, idle);
+      await byBtn(page, "Dicter", true).tap();
+      await page.locator(".cmp.voice").waitFor();
+      await byBtn(page, "Terminer la dictée", true).tap();
+      // The composer is the user's again: before, only starting the app again gave it back.
+      await gone(page.locator(".cmp.voice"));
+      await byBtn(page, "Dicter", true).waitFor();
+    }));
+
   it("asks for a permission once, on the card, and keeps it with the steps once answered (M2)", () =>
     withPhone(async (page) => {
       await go(page, waiting);

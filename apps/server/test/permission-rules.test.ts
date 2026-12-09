@@ -49,6 +49,12 @@ describe("permission rules", () => {
       "rg -n foo src",
       "rg -n '\\$x' src",
       "git log --format='%H $s'",
+      // PowerShell's filter: a block that only compares what goes through it.
+      "Get-ChildItem -Recurse -Include *.ts,*.js -Exclude node_modules | Where-Object { $_.FullName -notmatch 'node_modules|dist|build' } | Select-String -Pattern 'open_thread|effort_applied|UltraMoon' | Select-Object -First 40 Path, LineNumber, Line",
+      "Get-ChildItem -Recurse | Where-Object {$_.Length -gt 1000 -and $_.Extension -eq '.ts'}",
+      "dir | where { $_.Name -like '*.md' -or $_.PSIsContainer -eq $true } | Select-Object Name",
+      "Get-ChildItem | Where-Object { $_.Name -cnotin 'a' } ; Get-Location",
+      "Get-ChildItem | Where-Object Length -gt 1000",
     ];
     for (const cmd of allowed) expect(readOnlyCommand(cmd), cmd).toBe(true);
 
@@ -123,6 +129,24 @@ describe("permission rules", () => {
       "x\\cat a",
       "Get-ChildItem | Sort-Object { Remove-Item $_ -Force }",
       "dir | Sort-Object {Remove-Item x}",
+      // A filter's block that does anything but compare runs what it holds.
+      "dir | Where-Object { Remove-Item $_.FullName }",
+      "dir | Where-Object { $_.Name -eq 'a'; Remove-Item x }",
+      "dir | Where-Object { $_.Delete() }",
+      "dir | Where-Object { $_.Name -eq (Remove-Item x) }",
+      "dir | Where-Object { $_.Name -match $(Remove-Item x) }",
+      'dir | Where-Object { $_.Name -eq "$(Remove-Item x)" }',
+      "dir | Where-Object { $_.Name -replace 'a', 'b' }",
+      "dir | Where-Object { $_.Name -eq 'a' } { Remove-Item x }",
+      "dir | Where-Object { $_.Name -eq 'a' }{ Remove-Item x }",
+      "dir | Where-Object { $_.Name -eq 'a' | Remove-Item }",
+      "dir | Where-Object { $env:X -eq 'a' }",
+      "dir | Where-Object -FilterScript { Remove-Item x }",
+      "dir | ForEach-Object { $_.Name -eq 'a' }",
+      "dir | Sort-Object { $_.Name -eq 'a' }",
+      "{ $_.Name -eq 'a' }",
+      "dir | Where-Object { $_.Name -eq 'a' } > out.txt",
+      "dir | Where-Object { $_.Name -eq 'a",
       String.raw`echo $'\'' ; touch pwned #'`,
       String.raw`git status $'\'' ; ./sh #'`,
       String.raw`find . -name victim $'\x2ddelete'`,
@@ -263,8 +287,45 @@ describe("permission rules", () => {
       "bundle exec sh -c 'ls'",
       "uv run npx vitest",
       "npm -w pkg exec bash -c 'ls'",
+      // A filter's block lets a command read without asking, never be kept « pour ce fil »:
+      // what comes after it in the pipe would be allowed alone the next time.
+      "dir | Where-Object { $_.Name -eq 'a' } | Remove-Item",
+      "dir | Where-Object { $_.Name -eq 'a' } ; npm test",
+      "dir | ForEach-Object { $_.Name -eq 'a' }",
+      // Nor does the filter written without a block: no more than before it counted as reading.
+      "dir | Where-Object Length -gt 1000 | Remove-Item",
+      "dir | where Length -gt 1000 | Remove-Item",
     ];
     for (const cmd of unsafe) expect(grantKeys(runCall(cmd)), cmd).toBeUndefined();
+    // Alone, a filter that only compares needs no grant at all: it reads.
+    expect(grantKeys(runCall("dir | Where-Object { $_.Name -eq 'a' }"))).toBeUndefined();
+    expect(readOnlyCall(runCall("dir | Where-Object { $_.Name -eq 'a' } | Remove-Item"))).toBe(
+      false,
+    );
+
+    // The filter is PowerShell's. For bash, braces group commands and `$_` expands: a script
+    // given to it is never read as one, in a line or as an argv.
+    const powershell = "dir | Where-Object { $_.Length -gt 10 }";
+    expect(readOnlyCall(runCall(`powershell -NoProfile -Command '${powershell}'`))).toBe(true);
+    expect(readOnlyCall(execCall({ command: ["pwsh", "-Command", powershell] }))).toBe(true);
+    for (const call of [
+      runCall("bash -c 'where { $_.x -eq 1 }'"),
+      runCall("sh -c 'ls | Where-Object { $_.x -eq 1 }'"),
+      runCall("/bin/zsh -lc 'where { $_.x -eq 1 }'"),
+      execCall({ command: ["bash", "-lc", "where { $_.x -eq 1 }"] }),
+      execCall({ command: "sh", args: ["-c", "where { $_.x -eq 1 }"] }),
+    ]) {
+      expect(readOnlyCall(call), JSON.stringify(call.rawInput)).toBe(false);
+      expect(grantKeys(call), JSON.stringify(call.rawInput)).toBeUndefined();
+    }
+    // Braces a bash script quotes are text, as they always were: an agent that sends its
+    // commands through `bash -lc` is not asked for a search of `a{2}`.
+    expect(readOnlyCall(runCall("bash -c 'echo hi'"))).toBe(true);
+    expect(readOnlyCall(runCall(`bash -c 'echo "{a,b}"'`))).toBe(true);
+    expect(readOnlyCall(execCall({ command: ["bash", "-lc", "rg -n 'a{2}' src"] }))).toBe(true);
+    expect(grantKeys(runCall(`bash -c 'rm "file{1}"'`))).toEqual(["execute:rm"]);
+    expect(readOnlyCall(runCall("bash -c 'find . -exec rm {} +'"))).toBe(false);
+    expect(grantKeys(runCall("bash -c 'find . -exec rm {} +'"))).toBeUndefined();
   });
 
   it("auto-approves only edits whose every named path stays inside the thread folder", () => {

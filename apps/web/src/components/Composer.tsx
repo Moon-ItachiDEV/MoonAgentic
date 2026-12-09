@@ -468,7 +468,7 @@ export function Composer(props: {
     };
   }, [!!voice]);
   // Leaving the thread or the page stops listening.
-  useEffect(() => () => dictation.current?.cancel(), [thread?.id]);
+  useEffect(() => () => dictation.current?.dispose(), [thread?.id]);
 
   // The skills and project commands of the folder the thread works in.
   const projectId = project?.id;
