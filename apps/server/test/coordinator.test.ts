@@ -11,7 +11,7 @@ import {
 } from "@moonagentic/protocol";
 import { describe, expect, it, vi } from "vitest";
 import { Agents } from "../src/agents.ts";
-import { replyGuide } from "../src/coordinator.ts";
+import { coordinatorPrompt, replyGuide } from "../src/coordinator.ts";
 import { COORDINATOR_TOOLS, THREAD_KINDS } from "../src/coordinator-tools.ts";
 import { type Client, Hub } from "../src/hub.ts";
 import { Store } from "../src/store.ts";
@@ -46,6 +46,7 @@ type OpenRes = {
   already_open?: boolean;
   pull_request_thread?: string;
   in_line?: string;
+  shown?: string;
   note?: string;
 };
 
@@ -1184,6 +1185,16 @@ describe("a project's coordinator", () => {
       },
     ]);
     expect(await say("/fils")).toBe("Ce projet a 0 fil.");
+  });
+
+  it("does not have the coordinator say again what the opened thread's row shows", async () => {
+    const env = await coordinated();
+    await arm(env);
+    const { result } = await open(env, "doublon", { brief: "Fais doublon" });
+    expect(result!.shown).toMatch(/ne la répète pas/);
+    const prompt = coordinatorPrompt("p");
+    expect(prompt).not.toContain("J'ai confié la retouche");
+    expect(prompt).toContain("Ne les redis pas");
   });
 
   it("keeps the threads past what it may run at once in line, and starts them as places free", async () => {
