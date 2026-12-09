@@ -31,6 +31,10 @@ if (process.env.FAKE_MODE === "cannot-unended") {
   console.log(`MoonAgentic est prêt : http://127.0.0.1:${port}/#token=secret_token_12345`);
   process.send?.({ heartbeat: Date.now() });
   process.send?.({ moon: "hello" });
+} else if (process.env.FAKE_MODE === "runtime-noise") {
+  console.log(`MoonAgentic est prêt : http://127.0.0.1:${port}/#token=abc`);
+  console.error("Error: listen EADDRINUSE: address already in use 127.0.0.1:9999");
+  console.error("MoonAgentic ne peut pas démarrer : bruit runtime");
 } else console.log(`MoonAgentic est prêt : http://127.0.0.1:${port}/#token=abc`);
 if (process.env.FAKE_MODE === "crash") setTimeout(() => process.exit(1), 50);
 else if (process.env.FAKE_MODE !== "port") setInterval(() => undefined, 1_000);

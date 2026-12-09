@@ -72,9 +72,15 @@ describe("paired devices", () => {
     expect(new Devices(store).authenticate(token)).toBeUndefined();
   });
 
-  it("refuses more devices than it keeps", () => {
+  it("refuses more devices than it keeps and sanitizes device names without splitting graphemes", () => {
     const devices = new Devices();
-    for (let i = 0; i < MAX_DEVICES; i++) devices.pair(devices.startPairing().code, `n${i}`);
+    const emojiEdge = `${"a".repeat(59)}🌙extra\n[github] forged`;
+    const paired = devices.pair(devices.startPairing().code, emojiEdge)!;
+    // 59 'a' + 2-unit emoji exceeds 60 UTF-16 units, so the whole emoji is dropped rather than split.
+    expect(paired.device.name).toBe("a".repeat(59));
+    const fits = devices.pair(devices.startPairing().code, `${"a".repeat(58)}🌙extra`)!;
+    expect(fits.device.name).toBe(`${"a".repeat(58)}🌙`);
+    for (let i = 2; i < MAX_DEVICES; i++) devices.pair(devices.startPairing().code, `n${i}`);
     expect(() => devices.pair(devices.startPairing().code, "de trop")).toThrow(/Déjà/);
   });
 });

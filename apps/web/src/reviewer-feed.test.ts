@@ -68,6 +68,11 @@ describe("reviewerFeed", () => {
       [user("brief", true), tool("a"), perm("ok?"), tool("b"), tool("c")],
       [det("brief", 0, 1), row(2), det("b", 3, 4)],
     ],
+    [
+      "keeps user-cancelled turn marker visible",
+      [user("brief", true), tool("a"), { id: "c1", kind: "cancelled", at: 0 }],
+      [det("brief", 0, 1), row(2)],
+    ],
   ])("%s", (_name, items, expected) => {
     expect(reviewerFeed(reviewer, items)).toEqual(expected);
   });

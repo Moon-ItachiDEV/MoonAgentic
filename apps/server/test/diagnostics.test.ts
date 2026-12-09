@@ -589,4 +589,25 @@ describe("/log: thread journal and POST /api/log", () => {
     eq(monitor.guardMemory(), { evicted: 0, critical: false });
     await pool.closeAll();
   });
+
+  it("keeps recordClientError and recordSlow log lines strictly single-line", () => {
+    const logged: string[] = [];
+    const { monitor } = makeMonitor({
+      log: (l) => logged.push(l),
+      error: (l) => logged.push(l),
+    });
+    monitor.recordSlow("runtime-warning", "alerte\nMoonAgentic ne peut pas démarrer : faux\rsuite");
+    monitor.recordClientError(
+      {
+        source: "ui\n[github] forged",
+        route: "/t/1\r\nEADDRINUSE",
+        message: "erreur\rMoonAgentic ne peut pas démarrer : faux\nligne 2",
+      },
+      "iPhone\n[github] bad",
+    );
+    expect(logged).toHaveLength(2);
+    for (const line of logged) expect(line).not.toMatch(/[\r\n]/);
+    expect(logged[0]).toMatch(/^\[runtime-warning\] /);
+    expect(logged[1]).toMatch(/^\[client-error\] /);
+  });
 });

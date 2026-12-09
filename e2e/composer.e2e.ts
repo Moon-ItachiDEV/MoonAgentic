@@ -974,9 +974,10 @@ describe("composer", () => {
       expect(stops).toEqual([{ inLine: false, inBar: true, display: "flex", visible: true }]);
       if (mobile) await fitsPhone(page);
 
-      // Stopping commits the dictated words and removes the stop button.
+      // Stopping commits the dictated words, focuses the composer, and removes the stop button.
       await byBtn(page, "Terminer la dictée", true).click();
       await poll(() => composerOf(page).inputValue()).toBe("Bonjour le compositeur");
+      await poll(() => composerOf(page).evaluate((el) => document.activeElement === el)).toBe(true);
       expect(await byBtn(page, "Terminer la dictée", true).count()).toBe(0);
       expect(await page.locator(".cmp .cb.stop.vox").count()).toBe(0);
 

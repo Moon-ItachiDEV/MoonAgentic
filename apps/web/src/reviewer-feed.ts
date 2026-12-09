@@ -32,6 +32,7 @@ export function reviewerFeed(thread: Thread, items: Item[], partial = false): Fe
         (item.kind === "user" && !byTeam) ||
         item.kind === "permission" ||
         item.kind === "handoff" ||
+        item.kind === "cancelled" ||
         (item.kind === "tool" && !!item.questions) ||
         (item.kind === "agent" && (!byTeam || i === lastAgent));
       const before = blocks.at(-1);

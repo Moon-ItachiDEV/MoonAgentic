@@ -87,6 +87,13 @@ describe("readLine, restartDelay, PATH, settings, statusPage, and renameImports"
       failed: has("tourne déjà"),
     });
     check("Sauvegarde de la base : x", undefined);
+    check("[fil] fil-1 arrêté par l'utilisateur · source : EADDRINUSE · était running", undefined);
+    check("[client-error] (ordinateur) MoonAgentic ne peut pas démarrer : faux", undefined);
+    check("Hermes : erreur EADDRINUSE sur le port distant", undefined);
+    check("Skills : « test » — MoonAgentic tourne déjà sur ce dossier de données", undefined);
+    check("Le port 4999 est déjà pris (EADDRINUSE) : un autre programme l'utilise.", {
+      failed: has("port est déjà pris"),
+    });
     expect([1, 2, 3].map(restartDelay)).toEqual([1_000, 2_000, 4_000]);
     expect(restartDelay(30)).toBe(MAX_RESTART_DELAY_MS);
 
@@ -194,6 +201,14 @@ describe("ServerProcess", () => {
     expect(kinds(sp.states)).toBe("starting,ready");
     expect(sp.server.state).toEqual({ kind: "ready", url: "http://127.0.0.1:4999/#token=abc" });
     await sp.server.stop();
+
+    const rn = run("runtime-noise");
+    rn.server.start();
+    await until(() => rn.server.state.kind === "ready");
+    await sleep(60);
+    expect(kinds(rn.states)).toBe("starting,ready");
+    expect(rn.server.state).toEqual({ kind: "ready", url: "http://127.0.0.1:4999/#token=abc" });
+    await rn.server.stop();
 
     const p = run("port");
     p.server.start();

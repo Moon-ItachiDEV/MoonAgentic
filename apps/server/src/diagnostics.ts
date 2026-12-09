@@ -392,10 +392,10 @@ function formatSampleLine(sample: PerfSample, prefix = "[perf]"): string {
   const pct = Math.round(sample.sysUsedRatio * 100);
   const ram = `RAM ${formatBytes(sample.sysUsedBytes)}/${formatBytes(sample.sysTotalBytes)} (${pct} %, libre ${formatBytes(sample.sysFreeBytes)})`;
   const srv = `serveur ${formatBytes(sample.serverRssBytes)}`;
-  const agentParts = sample.agents.map(
-    (a) =>
-      `${a.agentId}${a.model ? `/${a.model}` : ""} ${formatBytes(a.bytes)}${a.running ? "" : " (veille)"}`,
-  );
+  const agentParts = sample.agents.map((a) => {
+    const model = a.model ? oneLine(a.model) : "";
+    return `${oneLine(a.agentId)}${model ? `/${model}` : ""} ${formatBytes(a.bytes)}${a.running ? "" : " (veille)"}`;
+  });
   const agents =
     sample.liveAgents > 0 || sample.runningTurns > 0 || sample.startingAgents > 0
       ? `agents ${sample.runningTurns} actif${sample.runningTurns > 1 ? "s" : ""} / ${sample.liveAgents} ouvert${sample.liveAgents > 1 ? "s" : ""}${sample.startingAgents > 0 ? ` (+${sample.startingAgents} démarrage)` : ""}${sample.agentsTotalBytes > 0 ? ` (${formatBytes(sample.agentsTotalBytes)}${agentParts.length ? " : " + agentParts.join(", ") : ""})` : ""}`
@@ -421,9 +421,12 @@ function sanitizeText(value: unknown, max: number): string {
   return redact(text).trim().slice(0, max);
 }
 
+/** Keeps a log field strictly on one line so it can never inject a second stdout line. */
+const oneLine = (text: string): string => text.replace(/[\r\n]+/g, " ").trim();
+
 function sanitizeRoute(value: unknown): string | undefined {
   if (typeof value !== "string") return undefined;
-  const clean = sanitizeText(value.split(/[?#]/)[0] ?? "", 80);
+  const clean = oneLine(sanitizeText(value.split(/[?#]/)[0] ?? "", 80));
   return clean || undefined;
 }
 
@@ -552,7 +555,8 @@ export class DiagnosticsMonitor {
    * never be what stops the server.
    */
   private watch(measure: () => void | Promise<void>): void {
-    const failed = (error: unknown) => this.logError(`[perf] mesure abandonnée : ${String(error)}`);
+    const failed = (error: unknown) =>
+      this.logError(`[perf] mesure abandonnée : ${oneLine(String(error))}`);
     try {
       void Promise.resolve(measure()).catch(failed);
     } catch (error) {
@@ -813,7 +817,7 @@ export class DiagnosticsMonitor {
 
   /** Records a slow operation, UI freeze, warning, or unexpected agent exit in memory and daily log. */
   recordSlow(kind: SlowEventKind, detail: string, ms?: number): void {
-    const clean = sanitizeText(detail, 300);
+    const clean = oneLine(sanitizeText(detail, 300));
     if (!clean) return;
     const entry: SlowEvent = {
       at: this.now(),
@@ -842,10 +846,10 @@ export class DiagnosticsMonitor {
 
     const message = sanitizeText(input.message, 400);
     if (!message) return false;
-    const source = sanitizeText(input.source, 32) || "ui";
+    const source = oneLine(sanitizeText(input.source, 32)) || "ui";
     const stack = sanitizeText(input.stack, 1500) || undefined;
     const route = sanitizeRoute(input.route);
-    const cleanDevice = sanitizeText(device, 60) || "client";
+    const cleanDevice = oneLine(sanitizeText(device, 60)) || "client";
 
     const last = this.clientErrors.at(-1);
     if (
@@ -869,7 +873,7 @@ export class DiagnosticsMonitor {
     this.clientErrors.push(entry);
     if (this.clientErrors.length > MAX_CLIENT_ERRORS) this.clientErrors.shift();
 
-    const firstLine = message.split("\n")[0] ?? message;
+    const firstLine = oneLine(message.split(/[\r\n]/)[0] ?? message);
     if (source === "ui-freeze") {
       this.slowEvents.push({
         at,

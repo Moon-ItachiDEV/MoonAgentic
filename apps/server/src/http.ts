@@ -26,6 +26,7 @@ import { WIDGET_PATH } from "./widget.ts";
 import { Devices } from "./devices.ts";
 import type { DiagnosticsMonitor } from "./diagnostics.ts";
 import { type Client, CoordinatorRefused, HermesRefused, type Hub } from "./hub.ts";
+import { plainLabel } from "./labels.ts";
 import { findRemoteAccess } from "./remote.ts";
 import { RequestMemory } from "./requests.ts";
 import { storageTrouble } from "./store.ts";
@@ -89,7 +90,8 @@ export function describeClientSource(
     return "navigateur local";
   }
   const tag = who.deviceId.slice(0, 8);
-  return deviceName ? `${deviceName} (appareil jumelé ${tag})` : `appareil jumelé (${tag})`;
+  const safeName = deviceName ? plainLabel(deviceName) : "";
+  return safeName ? `${safeName} (appareil jumelé ${tag})` : `appareil jumelé (${tag})`;
 }
 
 const TYPES: Record<string, string> = {

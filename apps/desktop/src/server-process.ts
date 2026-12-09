@@ -20,15 +20,16 @@ export type ServerState =
  */
 export type LineEvent = { ready: string } | { failed: string } | { restarting: string } | undefined;
 
-const READY = /MoonAgentic est prêt : (https?:\/\/\S+)/;
-const CRASHED = /Le serveur s'est arrêté sur une erreur/;
-const PORT_TAKEN = /EADDRINUSE/;
+const READY = /^MoonAgentic est prêt : (https?:\/\/\S+)/;
+const CRASHED = /^Le serveur s'est arrêté sur une erreur/;
+const PORT_TAKEN =
+  /^(?:Error:\s*listen EADDRINUSE\b|Le port \d+ est déjà pris \(EADDRINUSE\)|\s*code:\s*'EADDRINUSE')/;
 /** Printed by a server that found another MoonAgentic on its data folder (instance.ts). */
-const ALREADY_RUNNING = /MoonAgentic tourne déjà sur ce dossier de données/;
+const ALREADY_RUNNING = /^MoonAgentic tourne déjà sur ce dossier de données/;
 /** Printed by a server that cannot open its database (cannot-start.ts), with what to do. */
-const CANNOT_START = /MoonAgentic ne peut pas démarrer : (.+)/;
+const CANNOT_START = /^MoonAgentic ne peut pas démarrer : (.+)/;
 /** Printed by the supervisor when the server stopped answering (supervisor.ts). */
-const UNRESPONSIVE = /Le serveur ne répond plus/;
+const UNRESPONSIVE = /^Le serveur ne répond plus/;
 /** The launcher's exit code then: starting it again would meet the same database. */
 export const CANNOT_START_CODE = 4;
 
@@ -412,6 +413,9 @@ export class ServerProcess {
       this.failed = undefined;
       this.set({ kind: "ready", url: event.ready });
     } else if ("failed" in event) {
+      // Startup-only failures (port taken, already running, DB version) cannot happen once
+      // the server is already listening: never let runtime output knock it out of ready.
+      if (this.state.kind === "ready") return;
       this.failed = event.failed;
       this.set({ kind: "restarting", reason: event.failed });
     } else {
