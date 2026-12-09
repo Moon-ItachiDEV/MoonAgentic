@@ -1,3 +1,5 @@
+import { readdirSync, readFileSync } from "node:fs";
+import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { shouldLock } from "./app-lock.ts";
 
@@ -174,5 +176,42 @@ describe("app-lock", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("paints the AppLock layer (.lockl) strictly above every fixed popover, menu, and banner", () => {
+    const srcDir = import.meta.dirname;
+    const cssFiles: string[] = [];
+    const walk = (dir: string) => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) walk(full);
+        else if (entry.name.endsWith(".css")) cssFiles.push(full);
+      }
+    };
+    walk(srcDir);
+
+    const appCss = readFileSync(path.join(srcDir, "v2", "app.css"), "utf8");
+    const lockMatch = /\.lockl\s*\{[^}]*z-index:\s*(\d+)/.exec(appCss);
+    expect(lockMatch).toBeTruthy();
+    const lockZ = Number(lockMatch![1]);
+
+    const higher: string[] = [];
+    for (const file of cssFiles) {
+      const text = readFileSync(file, "utf8");
+      for (const m of text.matchAll(/z-index:\s*(\d+)/g)) {
+        const z = Number(m[1]);
+        if (
+          z >= lockZ &&
+          !(
+            file.endsWith("app.css") &&
+            m.index >= lockMatch!.index &&
+            m.index <= lockMatch!.index + lockMatch![0].length
+          )
+        ) {
+          higher.push(`${path.relative(srcDir, file)}: z-index ${z}`);
+        }
+      }
+    }
+    expect(higher).toEqual([]);
   });
 });

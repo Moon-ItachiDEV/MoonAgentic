@@ -1510,6 +1510,22 @@ export class Store {
     });
   }
 
+  /** Whether any answer or tool output of this thread references a file by its basename. */
+  referencesFile(threadId: string, name: string): boolean {
+    if (!name) return false;
+    const rows = this.sql(
+      `SELECT data FROM items WHERE thread_id = ? AND instr(data, ?) > 0 ORDER BY seq DESC`,
+    ).all(threadId, JSON.stringify(name).slice(1, -1)) as { data: string }[];
+    return rows.some((r) => {
+      const item = this.readItem(r.data);
+      if (item?.kind === "agent") return item.text.includes(name);
+      if (item?.kind === "tool" && Array.isArray(item.images)) {
+        return item.images.some((img) => img.includes(name));
+      }
+      return false;
+    });
+  }
+
   /** The thread's last message from the user and what came after it; all of it without one. */
   lastTurnItems(threadId: string): Item[] {
     const { seq } = this.sql(

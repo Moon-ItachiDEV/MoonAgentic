@@ -177,11 +177,37 @@ describe("permission rules", () => {
       { command: ["rm", 1] },
       { cmd: 5 },
       { args: ["-rf", "/"] },
+      { argv: ["rm", "-rf", "/"] },
+      { script: "rm -rf /" },
+      { input: "rm -rf /" },
+      5,
+      ["rm", "-rf", "/"],
     ];
     for (const raw of malformed) {
       expect(commandOf(execCall(raw, "git log")), JSON.stringify(raw)).toBeUndefined();
       expect(readOnlyCall(execCall(raw, "git log")), JSON.stringify(raw)).toBe(false);
     }
+    // Absent, null, or empty rawInput still falls back to title.
+    expect(commandOf(execCall(null, "git status"))).toBe("git status");
+    expect(commandOf(execCall({}, "git status"))).toBe("git status");
+
+    // Outer double-quoted wrapper scripts containing `$` must not unwrap (outer shell expands
+    // `$VAR` even inside inner single quotes before the inner shell runs).
+    for (const wrapped of [
+      `bash -lc "find . '-de$1lete'"`,
+      `sh -c "sort victim '--out$1put=pwned'"`,
+      `powershell -NoProfile -Command "find . '-de$1lete'"`,
+      `pwsh -Command "git diff '--out$1put=pwned'"`,
+    ]) {
+      expect(readOnlyCommand(wrapped), wrapped).toBe(false);
+      expect(grantKeys(runCall(wrapped)), wrapped).toBeUndefined();
+    }
+
+    // Abbreviated git write/exec options are refused while `--text` stays allowed.
+    for (const abbrev of ["git diff --out=pwned.patch", "git diff --ext-d", "git diff --textc"]) {
+      expect(readOnlyCommand(abbrev), abbrev).toBe(false);
+    }
+    expect(readOnlyCommand("git diff --text")).toBe(true);
 
     const lone = [".", "-name", "'", "-o", "-delete", "-o", "-name", "'"];
     const c = (command: unknown, args?: string[]) => (args ? { command, args } : { command });
@@ -295,6 +321,23 @@ describe("permission rules", () => {
       // Nor does the filter written without a block: no more than before it counted as reading.
       "dir | Where-Object Length -gt 1000 | Remove-Item",
       "dir | where Length -gt 1000 | Remove-Item",
+      // Non-system paths, obfuscated commands, and arbitrary-code interpreters are never
+      // blanket-granted for the whole thread.
+      "./pytest",
+      "/tmp/npm test",
+      "scripts/vitest run",
+      String.raw`ba\sh -c 'ls'`,
+      "node scripts/check.mjs",
+      "python3 -m pytest",
+      "bun -e 'console.log(1)'",
+      "deno eval '1'",
+      "ruby -e 'puts 1'",
+      "perl -e '1'",
+      "sed -i 's/a/b/' file.txt",
+      "awk 'BEGIN { system(\"id\") }'",
+      "docker run alpine id",
+      "ssh host ls",
+      "make test",
     ];
     for (const cmd of unsafe) expect(grantKeys(runCall(cmd)), cmd).toBeUndefined();
     // Alone, a filter that only compares needs no grant at all: it reads.

@@ -1,19 +1,27 @@
 // Project `/lock` visibility filtering, request gating, and path-isolation guards.
 import { existsSync } from "node:fs";
+import { realpath, stat } from "node:fs/promises";
+import path from "node:path";
 import {
   MEMORY_GLOBAL,
   mcpReaches,
   type ClientMessage,
+  type CoordinatorSettings,
+  type McpServerInfo,
   type MemoryEntry,
   type Project,
   type ServerMessage,
+  type Thread,
 } from "@moonagentic/protocol";
+import type { Bots } from "../bots.ts";
 import type { AgentCatalog } from "../catalog.ts";
-import { gitCommonDir, gitRootCommonDir, isSameOrInside, pathsOverlap } from "../git.ts";
+import { gitCommonDir, gitRootCommonDir, isSameOrInside, pathsOverlap, samePath } from "../git.ts";
 import type { ProjectLocks } from "../locks.ts";
 import type { Planner } from "../planner.ts";
+import type { PublishedArtifacts } from "../published-artifacts.ts";
 import type { SkillRuns } from "../skills.ts";
 import type { Store } from "../store.ts";
+import { generatedFolders, insideAny } from "../thread-files.ts";
 import { hermesActionShown } from "../widget.ts";
 import { LOCKED_PROJECT } from "./helpers.ts";
 
@@ -23,11 +31,37 @@ export interface VisibilityHost {
   readonly catalog: AgentCatalog;
   readonly skillRuns: SkillRuns;
   readonly planner: Planner;
+  readonly bots: Bots;
   readonly dataDir: string | undefined;
   readonly worktreesDir: string;
   isDiscussions(projectId: string): boolean;
   lockedThread(threadId: string): boolean;
 }
+
+export interface GeneratedFileHost {
+  readonly store: Store;
+  readonly locks: ProjectLocks;
+  readonly published: PublishedArtifacts;
+  readonly homeDir: string;
+}
+
+const filterMcpServers = (
+  servers: McpServerInfo[],
+  locked: (projectId: string) => boolean,
+): McpServerInfo[] =>
+  servers.filter((s) => !(s.projectIds?.length && s.projectIds.every((p) => locked(p))));
+
+const filterCoordinatorSettings = (
+  settings: CoordinatorSettings,
+  locked: (projectId: string) => boolean,
+): CoordinatorSettings => {
+  if (!settings.projectRoutes) return settings;
+  const kept = Object.fromEntries(
+    Object.entries(settings.projectRoutes).filter(([projectId]) => !locked(projectId)),
+  );
+  const { projectRoutes: _dropped, ...rest } = settings;
+  return Object.keys(kept).length ? { ...rest, projectRoutes: kept } : rest;
+};
 
 /**
  * What a window may see of a message while projects are locked: nothing of a locked
@@ -41,18 +75,63 @@ export function filterServerMessage(
   if (!host.locks.any()) return message;
   const locked = (projectId: string) => host.locks.isLocked(projectId);
   const free = (threadId: string) => !host.lockedThread(threadId);
+  const discussionsLocked = () =>
+    host.store.listProjects().some((p) => host.isDiscussions(p.id) && locked(p.id));
+  const botLocked = (botId: string) => {
+    if (discussionsLocked()) return true;
+    const bot = host.bots.get(botId);
+    return !!bot && !free(bot.threadId);
+  };
   switch (message.type) {
     case "snapshot": {
       const s = message.snapshot;
+      const botsHidden = discussionsLocked();
+      const visibleBots = s.bots?.filter((b) => !botsHidden && free(b.threadId));
       return {
         ...message,
         snapshot: {
           ...s,
+          coordinator: filterCoordinatorSettings(s.coordinator, locked),
+          mcpServers: filterMcpServers(s.mcpServers, locked),
           threads: s.threads.filter((t) => !locked(t.projectId)),
           requests: s.requests.filter((r) => free(r.threadId)),
           questions: s.questions.filter((q) => free(q.threadId)),
+          ...(s.bots ? { bots: visibleBots ?? [] } : {}),
           ...(s.planner ? { planner: s.planner.filter((t) => !locked(t.projectId)) } : {}),
         },
+      };
+    }
+    case "coordinatorSettings":
+      return {
+        ...message,
+        settings: filterCoordinatorSettings(message.settings, locked),
+      };
+    case "mcpServers":
+      return { ...message, servers: filterMcpServers(message.servers, locked) };
+    case "bots": {
+      const botsHidden = discussionsLocked();
+      return {
+        ...message,
+        bots: botsHidden ? [] : message.bots.filter((b) => free(b.threadId)),
+      };
+    }
+    case "botRoutines":
+    case "botRoutinesChanged":
+    case "botFiles":
+    case "botFile":
+    case "botSettings":
+      return botLocked(message.botId) ? null : message;
+    case "botTemplates":
+      return discussionsLocked() ? null : message;
+    case "localClones": {
+      const lockedProjects = host.store.listProjects().filter((p) => locked(p.id));
+      return {
+        ...message,
+        clones: message.clones.filter(
+          (c) =>
+            (!c.projectId || !locked(c.projectId)) &&
+            !lockedProjects.some((p) => pathsOverlap(c.path, p.path)),
+        ),
       };
     }
     case "planner":
@@ -198,6 +277,24 @@ export function projectsNamedInMessage(
       projects.push(host.planner.get(message.after)?.projectId);
     }
   }
+  if (message.type === "artifacts.delete") {
+    for (const item of message.items) {
+      projects.push(host.store.projectOfThread(item.threadId));
+    }
+  }
+  const discussionsId = () => host.store.listProjects().find((p) => host.isDiscussions(p.id))?.id;
+  if ("botId" in message && typeof message.botId === "string") {
+    const bot = host.bots.get(message.botId);
+    projects.push(bot ? host.store.projectOfThread(bot.threadId) : discussionsId());
+  }
+  if (
+    message.type === "bots.open" ||
+    message.type === "bot.create" ||
+    message.type === "bot.templates" ||
+    message.type === "bot.templateDelete"
+  ) {
+    projects.push(discussionsId());
+  }
   return projects;
 }
 
@@ -317,5 +414,74 @@ export function assertProjectPathAllowed(host: VisibilityHost, resolved: string)
         "Ce dossier partage son dépôt git avec un projet verrouillé : saisis le code pour l'ouvrir.",
       );
     }
+  }
+}
+
+/**
+ * Checks whether `foundFile` inside the agent-shared `generatedFolders` may be served or
+ * published from `thread` while any project is locked. Files inside the thread's own folders
+ * always pass. Inside shared generated folders while `/lock` is active, any file owned by or
+ * referenced in a locked thread is blocked, and only files belonging to `thread` (its ACP
+ * session folder, its tool outputs, or freshly created since `thread.createdAt`) may pass.
+ */
+export async function generatedFileAllowed(
+  host: GeneratedFileHost,
+  thread: Thread,
+  foundFile: string,
+): Promise<boolean> {
+  if (!host.locks.any()) return true;
+  const generated = generatedFolders(host.homeDir);
+  if (!(await insideAny(foundFile, generated))) return true;
+
+  const generatedRoots = (
+    await Promise.all(
+      generated.map(async (dir) => {
+        try {
+          return await realpath(dir);
+        } catch {
+          return undefined;
+        }
+      }),
+    )
+  ).filter((d): d is string => !!d);
+
+  const fileInSessionDir = (sessionId: string | null): boolean =>
+    !!sessionId &&
+    sessionId !== "." &&
+    sessionId !== ".." &&
+    !/[\\/]/.test(sessionId) &&
+    generatedRoots.some((root) => isSameOrInside(foundFile, path.join(root, sessionId)));
+
+  const base = path.basename(foundFile);
+  const lockedThreads = host.store.listThreads().filter((t) => host.locks.isLocked(t.projectId));
+
+  // 1. Refuse anything belonging to any locked thread (session dir, published source, tool/answer ref).
+  const publishedThreads = await host.published.threads();
+  for (const lockedThread of lockedThreads) {
+    if (fileInSessionDir(host.store.getSessionId(lockedThread.id))) return false;
+    if (host.store.referencesFile(lockedThread.id, base)) return false;
+    if (publishedThreads.has(lockedThread.id)) {
+      const list = await host.published.list(lockedThread.id);
+      if (list.some((a) => a.versions.some((v) => !!v.from && samePath(v.from, foundFile)))) {
+        return false;
+      }
+    }
+  }
+
+  // 2. Allow files inside this thread's own ACP session dir or already referenced by it.
+  if (
+    fileInSessionDir(host.store.getSessionId(thread.id)) ||
+    host.store.referencesFile(thread.id, base)
+  ) {
+    return true;
+  }
+
+  // 3. For freshly generated files published mid-turn before tool/answer items are persisted,
+  // allow only files modified since this thread was created (and not claimed by any locked thread).
+  try {
+    const info = await stat(foundFile);
+    return info.mtimeMs >= thread.createdAt;
+  } catch {
+    return false;
   }
 }

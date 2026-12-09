@@ -1327,6 +1327,20 @@ export function createHttpServer(options: {
         dropRest(req);
         return;
       }
+      let botId: string;
+      try {
+        botId = decodeURIComponent(botFiles[1]!);
+      } catch {
+        json(res, 404, { message: "Ce bot n'existe plus." });
+        dropRest(req);
+        return;
+      }
+      const bot = hub.bots.get(botId);
+      if (bot && hub.lockedThread(bot.threadId)) {
+        json(res, 403, { message: "Ce projet est verrouillé : saisis le code pour l'ouvrir." });
+        dropRest(req);
+        return;
+      }
       let target: ReturnType<Hub["bots"]["incoming"]>;
       try {
         let name = "";
@@ -1335,7 +1349,7 @@ export function createHttpServer(options: {
         } catch {
           // A name that cannot be read: « fichier ».
         }
-        target = hub.bots.incoming(decodeURIComponent(botFiles[1]!), name);
+        target = hub.bots.incoming(botId, name);
       } catch (error) {
         json(res, 404, { message: error instanceof Error ? error.message : String(error) });
         dropRest(req);
@@ -1350,24 +1364,32 @@ export function createHttpServer(options: {
           else done(null, chunk);
         },
       });
-      pipeline(req, limit, createWriteStream(target.temp, { flags: "wx" })).then(
-        () => {
-          try {
-            json(res, 201, target.finish());
-          } catch (error) {
-            target.abort();
-            json(res, 500, { message: error instanceof Error ? error.message : String(error) });
-          }
-        },
-        (error: unknown) => {
-          target.abort();
-          if (!res.writableEnded && !res.destroyed) {
-            json(res, size > MAX_BOT_FILE_BYTES ? 413 : 500, {
-              message: error instanceof Error ? error.message : String(error),
-            });
-          }
-        },
-      );
+      const out = createWriteStream(target.temp, { flags: "wx", mode: 0o600 });
+      const abortUpload = () => {
+        out.destroy();
+        target.abort();
+        if (!out.closed) out.once("close", () => target.abort());
+      };
+      pipeline(req, limit, out)
+        .then(
+          () => {
+            try {
+              json(res, 201, target.finish());
+            } catch (error) {
+              abortUpload();
+              json(res, 500, { message: error instanceof Error ? error.message : String(error) });
+            }
+          },
+          (error: unknown) => {
+            abortUpload();
+            if (!res.writableEnded && !res.destroyed) {
+              json(res, size > MAX_BOT_FILE_BYTES ? 413 : 500, {
+                message: error instanceof Error ? error.message : String(error),
+              });
+            }
+          },
+        )
+        .catch(() => undefined);
       return;
     }
     if (asked === ATTACHMENTS_PATH || asked.startsWith(`${ATTACHMENTS_PATH}/`)) {

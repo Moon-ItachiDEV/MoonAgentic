@@ -684,6 +684,245 @@ describe("a locked project on the wire", () => {
     });
   });
 
+  it("hides locked-only MCP servers, locked projectRoutes, and locked localClones", async () => {
+    const dir = cleanup.dir("moonagentic-lock-meta-");
+    const secretDir = path.join(dir, "secret-repo");
+    const openDir = path.join(dir, "open-repo");
+    initGitRepo(secretDir, { "README.md": "secret\n" });
+    initGitRepo(openDir, { "README.md": "open\n" });
+    git(secretDir, "remote", "add", "origin", "https://github.com/acme/top-secret-repo.git");
+    git(openDir, "remote", "add", "origin", "https://github.com/acme/public-repo.git");
+
+    const { hub, client, act, lock, unlock } = hubOn({
+      worktreesDir: path.join(dir, ".worktrees"),
+      homeDir: path.join(dir, ".home"),
+    });
+    const secret = hub.createProject("secret-repo", secretDir);
+    const open = hub.createProject("open-repo", openDir);
+    const stdio = { type: "stdio" as const, command: "node", args: [], env: [] };
+    await act({
+      type: "mcp.add",
+      requestId: "m-sec",
+      server: { name: "only-secret-mcp", transport: stdio, projectIds: [secret] },
+    });
+    await act({
+      type: "mcp.add",
+      requestId: "m-open",
+      server: { name: "open-mcp", transport: stdio, projectIds: [open] },
+    });
+    await act({
+      type: "mcp.add",
+      requestId: "m-both",
+      server: { name: "shared-mcp", transport: stdio, projectIds: [secret, open] },
+    });
+    await act({
+      type: "coordinator.setRoute",
+      kind: "bug",
+      agentId: "demo",
+      projectId: secret,
+    });
+
+    await lock(secret);
+    const lockedSnap = client.last("snapshot").snapshot;
+    expect(lockedSnap.mcpServers.map((s) => s.name).sort()).toEqual(["open-mcp", "shared-mcp"]);
+    expect(lockedSnap.coordinator.projectRoutes?.[secret]).toBeUndefined();
+
+    // mcpServers broadcasts while locked never reveal locked-only servers.
+    await act({
+      type: "mcp.add",
+      requestId: "m-pub",
+      server: { name: "pub-mcp", transport: stdio },
+    });
+    expect(client.last("mcpServers").servers.map((s) => s.name)).not.toContain("only-secret-mcp");
+
+    // local.clones hides locked projects and their GitHub remotes.
+    await act({ type: "local.clones", requestId: "lc1" });
+    const clones = client.last("localClones").clones;
+    expect(clones.some((c) => c.projectId === secret)).toBe(false);
+    expect(JSON.stringify(clones)).not.toContain("top-secret-repo");
+    expect(clones.some((c) => c.projectId === open)).toBe(true);
+
+    await unlock(secret);
+    expect(client.last("snapshot").snapshot.mcpServers.map((s) => s.name)).toContain(
+      "only-secret-mcp",
+    );
+  });
+
+  it("hides and blocks bots over WS and HTTP when Discussions is locked", async () => {
+    const { store, hub, client, act, lock, unlock } = setup();
+    // Skip background Dr EggBot Hermes CLI provisioning in this lock test.
+    store.setSetting("bots.seededDefaults", ["dr-eggbot"]);
+    await act({ type: "bots.open", requestId: "bo1" });
+    const [mainBot] = hub.bots.list();
+    expect(mainBot).toBeTruthy();
+    const discussionsId = hub.discussionsProject();
+    const port = await startHttp(hub, "bot-lock-token");
+
+    await lock(discussionsId);
+    expect(client.last("snapshot").snapshot.bots ?? []).toEqual([]);
+    for (const msg of [
+      { type: "bots.open", requestId: "bo2" },
+      { type: "bot.files", requestId: "bf1", botId: mainBot!.id },
+      { type: "bot.templates", requestId: "bt1" },
+      { type: "bot.routines", requestId: "br1", botId: mainBot!.id },
+    ] as const) {
+      await expect(act(msg)).rejects.toThrow(/verrouillé/);
+    }
+    const upload = await fetch(
+      `http://127.0.0.1:${port}/api/bots/${encodeURIComponent(mainBot!.id)}/files`,
+      {
+        method: "POST",
+        headers: { authorization: "Bearer bot-lock-token", "x-file-name": "note.txt" },
+        body: "secret",
+      },
+    );
+    expect(upload.status).toBe(403);
+
+    await unlock(discussionsId);
+    expect(client.last("snapshot").snapshot.bots?.length).toBeGreaterThan(0);
+  });
+
+  it("skips locked projects in skills.checkUpdates and blocks cross-project generatedFolders leaks", async () => {
+    const dir = cleanup.dir("moonagentic-lock-gen-");
+    const homeDir = path.join(dir, "home");
+    const secretDir = path.join(dir, "secret");
+    const openDir = path.join(dir, "open");
+    mkdirSync(secretDir, { recursive: true });
+    mkdirSync(openDir, { recursive: true });
+    writeFiles(path.join(secretDir, ".claude", "skills", "priv-skill"), {
+      "SKILL.md": "---\nname: priv-skill\ndescription: priv\n---\n",
+    });
+
+    const store = new Store(":memory:");
+    const checkedRepos: string[] = [];
+    const hub = new Hub(store, new Agents({ demo: true }), {
+      worktreesDir: path.join(dir, ".worktrees"),
+      homeDir,
+      prWatchMs: 0,
+      skillsRemoteCommit: async (repo) => {
+        checkedRepos.push(repo);
+        return "abc123";
+      },
+    });
+    const client = new TestClient();
+    hub.connect(client);
+    cleanup.first(async () => {
+      await hub.close();
+      store.close();
+    });
+
+    const secret = hub.createProject("secret", secretDir);
+    const open = hub.createProject("open", openDir);
+    const act = (msg: ClientMessage) => hub.handle(client, msg);
+
+    // Register a GitHub-tracked skill inside the secret project.
+    (
+      hub as unknown as {
+        skillRecords: { set: (r: unknown) => void };
+      }
+    ).skillRecords.set({
+      name: "priv-skill",
+      projectId: secret,
+      installedAt: 1,
+      source: {
+        kind: "github",
+        repo: "acme/secret-skills",
+        commit: "old",
+        skillPath: "priv-skill",
+      },
+    });
+
+    const secretThread = hub.createThread({
+      projectId: secret,
+      agentId: "demo",
+      permissionMode: "full",
+      text: "hello secret",
+    });
+    await hub.whenIdle(secretThread);
+    store.setSessionId(secretThread, "locked-session-42");
+
+    // Files generated in shared agent folders belonging to the locked thread.
+    const brainFile = path.join(
+      homeDir,
+      ".gemini",
+      "antigravity-cli",
+      "brain",
+      "locked-session-42",
+      "secret-chart.png",
+    );
+    const codexFile = path.join(homeDir, ".codex", "generated_images", "019a", "secret-img.png");
+    writeFiles(path.dirname(brainFile), { "secret-chart.png": "PNG-SECRET" });
+    writeFiles(path.dirname(codexFile), { "secret-img.png": "PNG-CODEX" });
+    store.putItem(secretThread, {
+      id: "tool-gen-1",
+      kind: "tool",
+      title: "generate_image",
+      toolKind: "other",
+      status: "completed",
+      content: [],
+      images: [codexFile],
+      at: Date.now(),
+    });
+
+    const openThread = hub.createThread({
+      projectId: open,
+      agentId: "demo",
+      permissionMode: "full",
+      text: "hello open",
+    });
+    await hub.whenIdle(openThread);
+    // Simulate an unlocked thread whose answer echoes the locked file's path.
+    store.putItem(openThread, {
+      id: "agent-leak-try",
+      kind: "agent",
+      text: `See ${codexFile} and ${brainFile}`,
+      at: Date.now(),
+    });
+
+    await act({ type: "lock.setPin", requestId: "p1", pin: "123456" });
+    await act({ type: "lock.project", requestId: "l1", projectId: secret });
+
+    // skills.checkUpdates without a name skips locked projects.
+    await act({ type: "skills.checkUpdates", requestId: "scu1" });
+    expect(checkedRepos).toEqual([]);
+
+    // Neither file.open nor publish_artifact from the unlocked thread may read locked generated files.
+    await expect(
+      act({ type: "file.open", requestId: "fo1", threadId: openThread, ref: codexFile }),
+    ).rejects.toThrow(/ne peut pas être ouvert/);
+    await expect(
+      act({ type: "file.open", requestId: "fo2", threadId: openThread, ref: brainFile }),
+    ).rejects.toThrow(/ne peut pas être ouvert/);
+
+    const pub = (
+      hub as unknown as {
+        publishArtifact: (tid: string, input: { title: string; path: string }) => Promise<unknown>;
+      }
+    ).publishArtifact.bind(hub);
+    await expect(pub(openThread, { title: "vol", path: codexFile })).rejects.toThrow(
+      /ne peut pas être publié/,
+    );
+    await expect(pub(openThread, { title: "vol2", path: brainFile })).rejects.toThrow(
+      /ne peut pas être publié/,
+    );
+
+    // A fresh file created for the unlocked thread itself still publishes cleanly while secret is locked.
+    const ownFile = path.join(homeDir, ".codex", "generated_images", "019b", "open-own.png");
+    writeFiles(path.dirname(ownFile), { "open-own.png": "PNG-OPEN" });
+    await expect(pub(openThread, { title: "propre", path: ownFile })).resolves.toMatchObject({
+      kind: "image",
+    });
+
+    // artifacts.delete referencing a locked thread is refused.
+    await expect(
+      act({
+        type: "artifacts.delete",
+        requestId: "ad1",
+        items: [{ threadId: secretThread, path: "a.html" }],
+      }),
+    ).rejects.toThrow(/verrouillé/);
+  });
+
   it("excludes locked projects in SQL search before LIMIT so visible hits are never crowded out", async () => {
     const { store, client, secret, open, act, lock } = setup();
     const now = Date.now();

@@ -114,6 +114,28 @@ const UNGRANTABLE_PROGRAMS = new Set([
   "iex",
   "invoke-command",
   "icm",
+  // General-purpose interpreters and command-running tools: a blanket grant for one
+  // invocation (`node check.js`, `python3 -m pytest`) would allow arbitrary inline code
+  // (`-e`, `-c`, `1e`) for the rest of the thread.
+  "node",
+  "python",
+  "python3",
+  "py",
+  "bun",
+  "deno",
+  "ruby",
+  "perl",
+  "php",
+  "lua",
+  "awk",
+  "gawk",
+  "mawk",
+  "nawk",
+  "sed",
+  "docker",
+  "podman",
+  "ssh",
+  "make",
 ]);
 
 /**
@@ -225,8 +247,11 @@ const spells = (arg: string, option: string): boolean => {
 
 /** The command a tool call runs, as the agent sent it. */
 export function commandOf(call: acp.ToolCallUpdate | acp.ToolCall): string | undefined {
-  const raw = (call.rawInput ?? undefined) as
-    { command?: unknown; cmd?: unknown; args?: unknown } | undefined;
+  const rawInput = call.rawInput;
+  const raw =
+    rawInput && typeof rawInput === "object" && !Array.isArray(rawInput)
+      ? (rawInput as { command?: unknown; cmd?: unknown; args?: unknown })
+      : undefined;
   const command = raw?.command ?? raw?.cmd;
   if (typeof command === "string") {
     if (raw?.args === undefined) return unwrap(command);
@@ -261,9 +286,12 @@ export function commandOf(call: acp.ToolCallUpdate | acp.ToolCall): string | und
     }
     return unwrap(parts.map(shellWord).join(" "));
   }
-  // A command sent in a shape not known here (`{ argv: [...] }`, a number, arguments without
-  // their program) is not one: its title, which may read « git log », says nothing of it.
-  if (command !== undefined || raw?.args !== undefined) return undefined;
+  // A command sent in a shape not known here (`{ argv: [...] }`, `{ script: "..." }`, a number,
+  // an array, or arguments without their program) is not one: its title, which may read
+  // « git log », says nothing of it. Only an absent or empty `rawInput` falls back to `title`.
+  if (rawInput !== undefined && rawInput !== null) {
+    if (!raw || Object.keys(raw).length > 0) return undefined;
+  }
   return call.title ? unwrap(call.title) : undefined;
 }
 
@@ -297,6 +325,10 @@ function unwrap(command: string): string {
   if (!m || (m[1] && !/[\\/]$/.test(m[1])) || (m[1] && !systemWord(`${m[1]}sh`))) {
     return command.trim();
   }
+  // An outer double-quoted script is expanded by the outer shell before the inner shell runs:
+  // `$VAR` inside inner single quotes (`bash -c "find . '-de$1lete'"`) would expand before
+  // `tokenize()` ever inspects the inner script. Never unwrap double-quoted scripts holding `$`.
+  if (m[3] !== undefined && /[$`]/.test(m[3])) return command.trim();
   const script = (m[2] ?? m[3]!).trim();
   // A block is PowerShell's filter to PowerShell alone: for bash braces group commands and
   // `$_` expands. Its script is left to the shell that runs it, and asked.
@@ -584,7 +616,9 @@ function readOnlyGit(args: string[]): boolean {
   if (
     opts.some(
       (a) =>
-        a === "--output" || a.startsWith("--output=") || a === "--ext-diff" || a === "--textconv",
+        spells(a, "--output") ||
+        spells(a, "--ext-diff") ||
+        /^--textc(?:o(?:nv?)?)?(?:=.*)?$/.test(a),
     )
   ) {
     return false;
@@ -784,7 +818,8 @@ export function editInsideFolder(
 /** Key for a single non-read-only command segment, or undefined if it must not be blanket-granted. */
 function segmentGrantKey(w: string[]): string | undefined {
   const head = w[0];
-  if (!head || head.includes("=")) return undefined;
+  // Never blanket-grant env assignments or project-local/obfuscated paths (`./pytest`, `ba\sh`).
+  if (!head || head.includes("=") || !systemWord(head)) return undefined;
   const prog = program(head);
   if (!prog || UNGRANTABLE_PROGRAMS.has(prog)) return undefined;
   const args = w.slice(1);
