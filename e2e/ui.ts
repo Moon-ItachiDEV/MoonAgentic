@@ -133,9 +133,16 @@ export async function openTurnDetail(page: Page) {
   await gone(byBtn(page, "Arrêter", true));
   const size = page.viewportSize();
   if (size && size.width >= 600) await page.setViewportSize(PHONE.viewport);
-  const folds = page.locator(".det button.fold");
-  await poll(() => folds.count()).toBeGreaterThan(0);
-  await folds.last().click();
+  // Its line is drawn, after the last message sent, and folded: not an earlier turn's.
+  const ready = () =>
+    page.evaluate(() => {
+      const sent = [...document.querySelectorAll(".view .uw")].at(-1);
+      const line = [...document.querySelectorAll(".view .det")].at(-1);
+      if (!sent || !line?.querySelector("button.fold")) return false;
+      return !!(sent.compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING);
+    });
+  await poll(ready, { timeout: 20_000 }).toBe(true);
+  await page.locator(".view .det").last().locator("button.fold").click();
   return async () => {
     if (size) await page.setViewportSize(size);
   };
