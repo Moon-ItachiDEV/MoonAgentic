@@ -1969,9 +1969,23 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     await expect.poll(() => store.getThread(coordId)!.status, { timeout: 10_000 }).toBe("idle");
     expect(agentTexts(store, coordId).at(-1)).toBe("AUTO");
 
-    for (const ok of ["read", "search", "think", "execute git log --oneline -5"])
+    for (const ok of [
+      "read",
+      "search",
+      "think",
+      "execute git log --oneline -5",
+      // What a Windows agent writes to look for words in the project: it only reads.
+      "execute Get-ChildItem -Recurse -Include *.ts,*.js -Exclude node_modules | Where-Object { $_.FullName -notmatch 'node_modules|dist|build' } | Select-String -Pattern 'open_thread|effort_applied|UltraMoon' | Select-Object -First 40 Path, LineNumber, Line",
+    ])
       await check(coordId, ok, true);
-    for (const no of ["execute", "execute rm -rf dist", "other", "fetch", "edit"])
+    for (const no of [
+      "execute",
+      "execute rm -rf dist",
+      "execute Get-ChildItem | Where-Object { Remove-Item $_.FullName }",
+      "other",
+      "fetch",
+      "edit",
+    ])
       await check(coordId, no, false);
   }, 60_000);
 });

@@ -49,6 +49,12 @@ describe("permission rules", () => {
       "rg -n foo src",
       "rg -n '\\$x' src",
       "git log --format='%H $s'",
+      // PowerShell's filter: a block that only compares what goes through it.
+      "Get-ChildItem -Recurse -Include *.ts,*.js -Exclude node_modules | Where-Object { $_.FullName -notmatch 'node_modules|dist|build' } | Select-String -Pattern 'open_thread|effort_applied|UltraMoon' | Select-Object -First 40 Path, LineNumber, Line",
+      "Get-ChildItem -Recurse | Where-Object {$_.Length -gt 1000 -and $_.Extension -eq '.ts'}",
+      "dir | where { $_.Name -like '*.md' -or $_.PSIsContainer -eq $true } | Select-Object Name",
+      "Get-ChildItem | Where-Object { $_.Name -cnotin 'a' } ; Get-Location",
+      "Get-ChildItem | Where-Object Length -gt 1000",
     ];
     for (const cmd of allowed) expect(readOnlyCommand(cmd), cmd).toBe(true);
 
@@ -123,6 +129,24 @@ describe("permission rules", () => {
       "x\\cat a",
       "Get-ChildItem | Sort-Object { Remove-Item $_ -Force }",
       "dir | Sort-Object {Remove-Item x}",
+      // A filter's block that does anything but compare runs what it holds.
+      "dir | Where-Object { Remove-Item $_.FullName }",
+      "dir | Where-Object { $_.Name -eq 'a'; Remove-Item x }",
+      "dir | Where-Object { $_.Delete() }",
+      "dir | Where-Object { $_.Name -eq (Remove-Item x) }",
+      "dir | Where-Object { $_.Name -match $(Remove-Item x) }",
+      'dir | Where-Object { $_.Name -eq "$(Remove-Item x)" }',
+      "dir | Where-Object { $_.Name -replace 'a', 'b' }",
+      "dir | Where-Object { $_.Name -eq 'a' } { Remove-Item x }",
+      "dir | Where-Object { $_.Name -eq 'a' }{ Remove-Item x }",
+      "dir | Where-Object { $_.Name -eq 'a' | Remove-Item }",
+      "dir | Where-Object { $env:X -eq 'a' }",
+      "dir | Where-Object -FilterScript { Remove-Item x }",
+      "dir | ForEach-Object { $_.Name -eq 'a' }",
+      "dir | Sort-Object { $_.Name -eq 'a' }",
+      "{ $_.Name -eq 'a' }",
+      "dir | Where-Object { $_.Name -eq 'a' } > out.txt",
+      "dir | Where-Object { $_.Name -eq 'a",
       String.raw`echo $'\'' ; touch pwned #'`,
       String.raw`git status $'\'' ; ./sh #'`,
       String.raw`find . -name victim $'\x2ddelete'`,

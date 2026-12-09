@@ -174,6 +174,22 @@ const QUIET_REDIRECT = /^(?:2>&1|2?>\s*\/dev\/null|2?>\s*\$[nN][uU][lL])(?=$|[\s
 /** Characters or expansions that can run arbitrary code or hide commands even inside quotes. */
 const ALWAYS_UNSAFE = /[\n\r\0`]|[$][({]/;
 
+/**
+ * A block of PowerShell's `Where-Object` that only compares what goes through the pipe:
+ * `{ $_.FullName -notmatch 'dist|build' -and $_.Length -gt 100 }`. A property of the object,
+ * a comparison, a value written out; nothing is called, nothing expands, nothing follows.
+ */
+const FILTER_VALUE = String.raw`(?:'[^']*'|-?\d+(?:\.\d+)?|\$true|\$false|\$null)`;
+const FILTER_TEST = String.raw`\$_(?:\.[A-Za-z_]\w*){0,3}\s+-[ci]?(?:eq|ne|gt|ge|lt|le|(?:not)?(?:like|match|contains|in))\s+${FILTER_VALUE}`;
+const FILTER_BLOCK = new RegExp(
+  String.raw`^\{\s*${FILTER_TEST}(?:\s+-(?:and|or)\s+${FILTER_TEST})*\s*\}(?=$|[\s;|&])`,
+  "i",
+);
+/** Stands for such a block among a command's words: no word of a command can spell it. */
+const FILTER = "\0filter";
+/** PowerShell's filter, by its name and its alias (`where.exe` of Windows only finds files). */
+const FILTER_PROGRAMS = new Set(["where-object", "where"]);
+
 /** Flags of a shell that change nothing of what its script does. */
 const SHELL_PLAIN_FLAG = /^-(l|NoProfile|NoLogo|NonInteractive)$/i;
 
@@ -317,6 +333,15 @@ function tokenize(command: string): string[][] | undefined {
       }
     }
 
+    // The one block let through: a filter that only compares, standing as a word of its own.
+    if (c === "{" && !inWord) {
+      const filter = FILTER_BLOCK.exec(command.slice(i));
+      if (!filter) return undefined;
+      seg.push(FILTER);
+      i += filter[0].length - 1;
+      continue;
+    }
+
     if (c === "$") return undefined;
 
     if (c === "'" || c === '"') {
@@ -398,6 +423,10 @@ function readOnlySegment(w: string[]): boolean {
   if (/[\\/]/.test(head) && !SYSTEM_PROGRAM.test(head)) return false;
   const prog = program(head);
   const args = w.slice(1);
+  // A filter's block is read by `Where-Object` alone, as the one thing given to it: any other
+  // command may run a block it is handed (`ForEach-Object`, `Sort-Object`).
+  if (w.includes(FILTER)) return FILTER_PROGRAMS.has(prog) && args.length === 1;
+  if (FILTER_PROGRAMS.has(prog)) return !args.some((a) => /^-f/i.test(a));
   if (prog === "cd") return true;
   if (prog === "git") return readOnlyGit(args);
   if (prog === "sed") {
@@ -734,7 +763,7 @@ export function editInsideFolder(
 /** Key for a single non-read-only command segment, or undefined if it must not be blanket-granted. */
 function segmentGrantKey(w: string[]): string | undefined {
   const head = w[0];
-  if (!head || head.includes("=")) return undefined;
+  if (!head || head.includes("=") || w.includes(FILTER)) return undefined;
   const prog = program(head);
   if (!prog || UNGRANTABLE_PROGRAMS.has(prog)) return undefined;
   const args = w.slice(1);
