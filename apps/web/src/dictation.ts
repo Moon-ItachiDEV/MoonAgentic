@@ -202,8 +202,9 @@ export function startDictation(handlers: {
     },
     cancel: () => {
       if (ended) return;
-      kept = false;
-      // Nothing is kept, so nothing is waited for.
+      // Already asked to stop and keep its words (the thread is left meanwhile): they are kept.
+      if (stopWait === undefined) kept = false;
+      // Nothing more is waited for.
       ask("abort");
       finish();
     },

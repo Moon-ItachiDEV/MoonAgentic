@@ -112,6 +112,20 @@ describe("a dictation the browser never says is over", () => {
     expect(ends).toEqual([[false, "non rien", undefined]]);
   });
 
+  it("keeps the words when it is cancelled after it was stopped", () => {
+    vi.useFakeTimers();
+    const recognizer = fakeRecognizer(false);
+    const { dictation, ends } = listen();
+    recognizer.hear("garde ces mots", false);
+    dictation.stop();
+    // Leaving the thread cancels what still listens: the words said before « Terminer » stay.
+    vi.advanceTimersByTime(STOP_WAIT_MS / 2);
+    dictation.cancel();
+    expect(ends).toEqual([[true, "garde ces mots", undefined]]);
+    vi.advanceTimersByTime(STOP_WAIT_MS);
+    expect(ends).toHaveLength(1);
+  });
+
   it("still ends on the browser's word, before the wait is over", () => {
     vi.useFakeTimers();
     const recognizer = fakeRecognizer(true);

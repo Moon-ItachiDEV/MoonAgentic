@@ -185,6 +185,8 @@ const FILTER_BLOCK = new RegExp(
   String.raw`^\{\s*${FILTER_TEST}(?:\s+-(?:and|or)\s+${FILTER_TEST})*\s*\}(?=$|[\s;|&])`,
   "i",
 );
+/** A brace in a script given to sh, bash or zsh: never read as PowerShell's filter. */
+const POSIX_BLOCK = /[{}]/;
 /** Stands for such a block among a command's words: no word of a command can spell it. */
 const FILTER = "\0filter";
 /** PowerShell's filter, by its name and its alias (`where.exe` of Windows only finds files). */
@@ -243,7 +245,15 @@ export function commandOf(call: acp.ToolCallUpdate | acp.ToolCall): string | und
       const shell = parts.findIndex((p) => /^-(l?c|Command)$/i.test(p));
       // Any other flag before it (`--rcfile x -i`, `-File x.ps1`) runs more than the script.
       const plain = parts.slice(1, shell).every((p) => SHELL_PLAIN_FLAG.test(p));
-      if (shell >= 0 && plain && parts.length === shell + 2) return parts[shell + 1]!.trim();
+      if (
+        shell >= 0 &&
+        plain &&
+        parts.length === shell + 2 &&
+        // Read below as the line it makes, where a block is left to a shell that is not PowerShell.
+        (first === "powershell" || first === "pwsh" || !POSIX_BLOCK.test(parts[shell + 1]!))
+      ) {
+        return parts[shell + 1]!.trim();
+      }
     }
     return unwrap(parts.map(shellWord).join(" "));
   }
@@ -270,8 +280,11 @@ function shellWord(arg: string): string {
  * (`bash -lc 'git status' && rm -rf / && echo 'x'`) cannot be unwrapped into a single string.
  */
 function unwrap(command: string): string {
+  const posix = /^\s*(\S*?)(?:ba|z)?sh(?:\.exe)?\s+-l?c\s+(?:'([^']*)'|"([^"\\]*)")\s*$/.exec(
+    command,
+  );
   const m =
-    /^\s*(\S*?)(?:ba|z)?sh(?:\.exe)?\s+-l?c\s+(?:'([^']*)'|"([^"\\]*)")\s*$/.exec(command) ??
+    posix ??
     /^\s*(\S*?)(?:powershell|pwsh)(?:\.exe)?\s+(?:-\w+\s+)*?-Command\s+(?:'([^']*)'|"([^"\\]*)")\s*$/i.exec(
       command,
     );
@@ -280,7 +293,11 @@ function unwrap(command: string): string {
   if (!m || (m[1] && !/[\\/]$/.test(m[1])) || (m[1] && !systemWord(`${m[1]}sh`))) {
     return command.trim();
   }
-  return (m[2] ?? m[3]!).trim();
+  const script = (m[2] ?? m[3]!).trim();
+  // A block is PowerShell's filter to PowerShell alone: for bash braces group commands and
+  // `$_` expands. Its script is left to the shell that runs it, and asked.
+  if (posix && POSIX_BLOCK.test(script)) return command.trim();
+  return script;
 }
 
 /**
@@ -763,7 +780,7 @@ export function editInsideFolder(
 /** Key for a single non-read-only command segment, or undefined if it must not be blanket-granted. */
 function segmentGrantKey(w: string[]): string | undefined {
   const head = w[0];
-  if (!head || head.includes("=") || w.includes(FILTER)) return undefined;
+  if (!head || head.includes("=")) return undefined;
   const prog = program(head);
   if (!prog || UNGRANTABLE_PROGRAMS.has(prog)) return undefined;
   const args = w.slice(1);
@@ -878,6 +895,9 @@ export function grantKeys(
   if (kind === "execute") {
     const list = tokenize(commandOf(call) ?? "");
     if (!list?.length) return undefined;
+    // A filter's block lets a command that only reads pass; it never makes one kept « pour ce
+    // fil »: before blocks were read at all, no command holding one could be.
+    if (list.some((seg) => seg.includes(FILTER))) return undefined;
     const keys: string[] = [];
     for (const seg of list) {
       if (readOnlySegment(seg)) continue;

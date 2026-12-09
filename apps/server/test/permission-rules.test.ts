@@ -287,8 +287,34 @@ describe("permission rules", () => {
       "bundle exec sh -c 'ls'",
       "uv run npx vitest",
       "npm -w pkg exec bash -c 'ls'",
+      // A filter's block lets a command read without asking, never be kept « pour ce fil »:
+      // what comes after it in the pipe would be allowed alone the next time.
+      "dir | Where-Object { $_.Name -eq 'a' } | Remove-Item",
+      "dir | Where-Object { $_.Name -eq 'a' } ; npm test",
+      "dir | ForEach-Object { $_.Name -eq 'a' }",
     ];
     for (const cmd of unsafe) expect(grantKeys(runCall(cmd)), cmd).toBeUndefined();
+    // Alone, a filter that only compares needs no grant at all: it reads.
+    expect(grantKeys(runCall("dir | Where-Object { $_.Name -eq 'a' }"))).toBeUndefined();
+    expect(readOnlyCall(runCall("dir | Where-Object { $_.Name -eq 'a' } | Remove-Item"))).toBe(
+      false,
+    );
+
+    // The filter is PowerShell's. For bash, braces group commands and `$_` expands: a script
+    // given to it is never read as one, in a line or as an argv.
+    const powershell = "dir | Where-Object { $_.Length -gt 10 }";
+    expect(readOnlyCall(runCall(`powershell -NoProfile -Command '${powershell}'`))).toBe(true);
+    expect(readOnlyCall(execCall({ command: ["pwsh", "-Command", powershell] }))).toBe(true);
+    for (const call of [
+      runCall("bash -c 'where { $_.x -eq 1 }'"),
+      runCall("sh -c 'ls | Where-Object { $_.x -eq 1 }'"),
+      runCall("/bin/zsh -lc 'where { $_.x -eq 1 }'"),
+      execCall({ command: ["bash", "-lc", "where { $_.x -eq 1 }"] }),
+      execCall({ command: "sh", args: ["-c", "where { $_.x -eq 1 }"] }),
+    ]) {
+      expect(readOnlyCall(call), JSON.stringify(call.rawInput)).toBe(false);
+      expect(grantKeys(call), JSON.stringify(call.rawInput)).toBeUndefined();
+    }
   });
 
   it("auto-approves only edits whose every named path stays inside the thread folder", () => {
