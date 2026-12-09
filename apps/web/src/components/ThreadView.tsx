@@ -45,6 +45,7 @@ import type { Held } from "../state.ts";
 import { useScreen } from "../v2/use-screen.ts";
 import { useThreadTimeline } from "../use-store.ts";
 import { AgentPlan } from "./AgentPlan.tsx";
+import { PlanCard } from "./ThreadPlan.tsx";
 import { Glyph, I } from "../v2/I.tsx";
 import { GROUP_LABEL, threadLine } from "../project-threads.ts";
 import { prParts } from "../pr-links.ts";
@@ -124,13 +125,14 @@ function Conversation({
   intro,
 }: ThreadViewProps) {
   const timeline = useThreadTimeline(thread.id);
-  // On the phone a project thread's plan is its pill at the top: not drawn a second time below.
-  // On the iPad and the computer the card stays in the conversation, with what the agent did
-  // on each step, and the pill in the header only says how far it is.
+  // A project thread's plan is its pill at the top on the phone, its card under the
+  // conversation on the iPad and the computer: not drawn a second time where it was given.
   const loose = isDiscussionsProject(
     connection.getState().projects.find((p) => p.id === thread.projectId),
   );
-  const pillPlan = useScreen().roomy || loose ? undefined : thread.plan?.item;
+  const pillPlan = loose ? undefined : thread.plan?.item;
+  const endPlan =
+    useScreen().roomy && !loose && thread.plan?.entries.length ? thread.plan.entries : undefined;
   const items = itemsProp ?? timeline.items;
   const held = heldProp ?? timeline.held;
   const parent = thread.parentId ? threads.find((t) => t.id === thread.parentId) : undefined;
@@ -530,32 +532,37 @@ function Conversation({
           if (block.kind === "detail") {
             const live =
               working && b === blocks.length - 1 && block.indices.some((i) => i > lastUser);
+            // With the plan's card under the conversation, the work going on is told there;
+            // once the turn is over, what the agent did opens here again.
+            const inPlan = !!endPlan && live;
             // The image being generated has its place in the thread, not only in the detail.
             const drafting = live ? imageInProgress(items!, block.indices) : undefined;
             // Once made, the image takes the sketch's place when no answer shows it.
             const made = unshownImages(items!, block.indices);
             return (
               <Fragment key={block.key}>
-                <ActivityDetail
-                  items={items!}
-                  indices={block.indices}
-                  live={live}
-                  revealed={!!reveal && block.indices.some((i) => items![i]?.id === reveal)}
-                  onFold={onFold}
-                  render={renderItem}
-                  mascot={mascotBadge}
-                  quiet={thread.kind === "coordinator"}
-                  thread={thread}
-                  agents={agents}
-                  threads={threads}
-                  openQuestion={openQuestion}
-                  working={working}
-                  lastUser={lastUser}
-                  authors={authors}
-                  relayed={relayed}
-                  firstNew={firstNew}
-                  newLabel={newLabel}
-                />
+                {!inPlan && (
+                  <ActivityDetail
+                    items={items!}
+                    indices={block.indices}
+                    live={live}
+                    revealed={!!reveal && block.indices.some((i) => items![i]?.id === reveal)}
+                    onFold={onFold}
+                    render={renderItem}
+                    mascot={mascotBadge}
+                    quiet={thread.kind === "coordinator"}
+                    thread={thread}
+                    agents={agents}
+                    threads={threads}
+                    openQuestion={openQuestion}
+                    working={working}
+                    lastUser={lastUser}
+                    authors={authors}
+                    relayed={relayed}
+                    firstNew={firstNew}
+                    newLabel={newLabel}
+                  />
+                )}
                 {drafting && <ImageDraft since={drafting.at} />}
                 {made.length > 0 && (
                   <div className="made-imgs">
@@ -587,18 +594,28 @@ function Conversation({
             <span className="lt">En file</span>
           </div>
         )}
-        {thread.status === "running" && !thread.inLine && blocks.at(-1)?.kind !== "detail" && (
-          <div className="live" role="status">
-            {mascot ? (
-              <Mascot mascot={mascot} expression={mascotExpression(lastItem)} name={agent.name} />
-            ) : (
-              <Glyph />
-            )}
-            <span className="shimmer">
-              {agent ? speakerName(agent, thread) : "L'agent"}{" "}
-              {WORKING_VERB[lastGlyph] ?? "travaille…"}
-            </span>
-          </div>
+        {thread.status === "running" &&
+          !thread.inLine &&
+          !endPlan &&
+          blocks.at(-1)?.kind !== "detail" && (
+            <div className="live" role="status">
+              {mascot ? (
+                <Mascot mascot={mascot} expression={mascotExpression(lastItem)} name={agent.name} />
+              ) : (
+                <Glyph />
+              )}
+              <span className="shimmer">
+                {agent ? speakerName(agent, thread) : "L'agent"}{" "}
+                {WORKING_VERB[lastGlyph] ?? "travaille…"}
+              </span>
+            </div>
+          )}
+        {endPlan && (
+          <PlanCard
+            thread={thread}
+            entries={endPlan}
+            doing={working && !thread.inLine ? activityLabel(lastItem) : undefined}
+          />
         )}
         {working && thread.quietSince && (
           <QuietNotice

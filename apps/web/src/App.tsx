@@ -42,7 +42,7 @@ import { steady, useSame } from "./steady.tsx";
 import { coordinatorOf, listedThreads, waitingCount } from "./project-threads.ts";
 import { Sidebar as PlainSidebar } from "./components/Sidebar.tsx";
 import { TabBar, type TabPop, TabPopover } from "./components/TabBar.tsx";
-import { PlanChip, PlanPill } from "./components/ThreadPlan.tsx";
+import { PlanPill } from "./components/ThreadPlan.tsx";
 import { ThreadView } from "./components/ThreadView.tsx";
 import { connection, newId } from "./connection.ts";
 import { downloadMarkdown, exportFileName, threadMarkdown } from "./export.ts";
@@ -83,9 +83,6 @@ const ProjectSettings = onDemand(() =>
 // A thread's whole plan, loaded the first time its pill is touched.
 const PlanPanel = lazy(() =>
   import("./components/PlanPanel.tsx").then((m) => ({ default: m.PlanPanel })),
-);
-const PlanPop = lazy(() =>
-  import("./components/PlanPanel.tsx").then((m) => ({ default: m.PlanPop })),
 );
 const Artifacts = lazy(() =>
   import("./components/Artifacts.tsx").then((m) => ({ default: m.Artifacts })),
@@ -217,13 +214,6 @@ export function App() {
   const setPlanOpen = (on: boolean) => {
     if (on) setPlanLoaded(true);
     setPlanOpenNow(on);
-  };
-  /** On the iPad and the computer, the pill the plan hangs from. */
-  const [planAnchor, setPlanAnchor] = useState<HTMLElement | null>(null);
-  const openPlanFrom = (anchor: HTMLElement) => {
-    if (planOpen) return setPlanOpen(false);
-    setPlanAnchor(anchor);
-    setPlanOpen(true);
   };
   /** The thread being renamed from its « … » menu, and the name typed so far. */
   /** The conversation being renamed; `loose` for one outside any project (« Discussions »). */
@@ -474,16 +464,6 @@ export function App() {
     split && pane.threadId
       ? state.threads.find((t) => t.id === pane.threadId && t.projectId === routeProject?.id)
       : undefined;
-  /** The thread beside the coordinator, its plan in its own header. */
-  const panePlan = paneThread?.plan?.entries.length ? paneThread.plan.entries : undefined;
-  /** The thread whose plan hangs from its pill on the iPad and the computer, with its plan. */
-  const wideThreadPlan = !screen.roomy
-    ? undefined
-    : thread && threadPlan && route.name === "thread"
-      ? { thread, entries: threadPlan }
-      : paneThread && panePlan
-        ? { thread: paneThread, entries: panePlan }
-        : undefined;
   const looseHome = loose && route.name === "home";
   const discussions = openProjects.find(isDiscussionsProject);
   // Outside a project, the conversation goes to « Discussions », made on the first message.
@@ -1054,9 +1034,6 @@ export function App() {
               <I n="down" s={13} />
             </span>
           </button>
-        )}
-        {threadPlan && renaming?.id !== thread.id && (
-          <PlanChip thread={thread} entries={threadPlan} open={planOpen} onOpen={openPlanFrom} />
         )}
       </div>
       <span />
@@ -1672,18 +1649,6 @@ export function App() {
             />
           </Suspense>
         )}
-        {wideThreadPlan && planLoaded && (
-          <Suspense fallback={null}>
-            <PlanPop
-              key={wideThreadPlan.thread.id}
-              thread={wideThreadPlan.thread}
-              entries={wideThreadPlan.entries}
-              open={planOpen}
-              anchor={planAnchor}
-              onClose={() => setPlanOpen(false)}
-            />
-          </Suspense>
-        )}
         {(threadMenu || threadMenuOut) && thread && (
           <div
             ref={threadMenuRef}
@@ -1797,14 +1762,6 @@ export function App() {
                     ›
                   </span>
                   <span className="cur">{paneThread.title}</span>
-                  {panePlan && (
-                    <PlanChip
-                      thread={paneThread}
-                      entries={panePlan}
-                      open={planOpen}
-                      onOpen={openPlanFrom}
-                    />
-                  )}
                   <span className="sp" />
                   <button
                     className="ib press"
