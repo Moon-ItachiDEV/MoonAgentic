@@ -449,6 +449,45 @@ const OPEN_NEXT_THREAD_TOOL: CoordinatorTool = {
 };
 
 /**
+ * One step of a thread's work, handed to another agent or model in the thread's own folder
+ * and on its branch: the thread stays one, and its plan names who did the step (2026-12-09).
+ */
+const DELEGATE_STEP_TOOL: CoordinatorTool = {
+  name: "delegate_step",
+  description:
+    "Confie une étape de ton plan à un autre agent ou modèle (par exemple écrire et lancer les tests avec Sonnet 5.5, list_agents pour les noms), quand l'utilisateur le demande. Il travaille dans ton dossier et sur ta branche, sans fil à lui : l'étape de ton plan porte son nom. Après l'appel, termine ton tour sans toucher aux fichiers : MoonAgentic te renvoie son rapport quand il a fini, et tu reprends. Un seul à la fois.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      task: {
+        type: "string",
+        description:
+          "Ce qu'il doit faire, complet, en français : l'étape, les fichiers, ce qui est déjà fait, ce qu'il doit lancer et rendre. Il ne voit pas ta conversation.",
+      },
+      step: {
+        type: "string",
+        description:
+          "Les mots exacts de l'étape de ton plan qu'il fait (update_plan) : elle passe en cours et porte le nom de son modèle.",
+      },
+      agent: {
+        type: "string",
+        description: "Identifiant de l'agent (list_agents). Par défaut, le tien.",
+      },
+      model: {
+        type: "string",
+        description: "Modèle de cet agent, son identifiant ou son nom (list_agents).",
+      },
+      effort: {
+        type: "string",
+        description:
+          "Niveau d'effort de ce modèle (list_agents), seulement si l'utilisateur l'a demandé.",
+      },
+    },
+    required: ["task"],
+  },
+};
+
+/**
  * Tools available to a regular project thread: read-only project context, the shared memory,
  * what it shows the user, the pull request of its own branch and the project's issues.
  */
@@ -462,6 +501,7 @@ export const THREAD_TOOLS: CoordinatorTool[] = [
   UPDATE_PLAN_TOOL,
   LIST_AGENTS_TOOL,
   OPEN_NEXT_THREAD_TOOL,
+  DELEGATE_STEP_TOOL,
 ];
 
 /** Tools available to a review's reviewers, who only read: they may still show. */

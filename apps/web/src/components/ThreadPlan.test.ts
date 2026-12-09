@@ -20,6 +20,22 @@ describe("the plan's card under the conversation", () => {
     expect(foldedIntoPlan([5, 6], 4, false, false)).toBe(false);
   });
 
+  it("names the model a step was handed to, and turns while that helper works", () => {
+    const handed: PlanEntry[] = [
+      { content: "Ouvrir la PR", status: "completed" },
+      { content: "Écrire les tests", status: "in_progress", by: "Sonnet 5.5" },
+    ];
+    const html = renderToStaticMarkup(
+      createElement(PlanCard, {
+        thread: { ...thread("idle"), helper: "h1" } as Thread,
+        entries: handed,
+      }),
+    );
+    expect(html).toContain('Écrire les tests<span class="plby">Sonnet 5.5</span>');
+    expect(html).toContain("plspin");
+    expect(html.match(/plby/g)).toHaveLength(1);
+  });
+
   it("draws every step, the one at work with what the agent does while it works", () => {
     const live = renderToStaticMarkup(
       createElement(PlanCard, { thread: thread("running"), entries, doing: "Modifie app.ts…" }),

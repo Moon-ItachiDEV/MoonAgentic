@@ -39,6 +39,8 @@ export function mergePlan(
       ...(startedAt !== undefined ? { startedAt } : {}),
       ...(endedAt !== undefined ? { endedAt } : {}),
       ...(old?.tools?.length ? { tools: old.tools } : {}),
+      // The model it was handed to stays named on it, whatever the agent's next plan says.
+      ...(old?.by ? { by: old.by } : {}),
     };
   });
 }

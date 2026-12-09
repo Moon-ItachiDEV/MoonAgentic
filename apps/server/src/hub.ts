@@ -248,6 +248,10 @@ export {
   type HubOptions,
 };
 
+/** Told to a thread's agent before its helper's report, so it knows who speaks. */
+const HELPER_CONTEXT =
+  "Le message qui suit vient de MoonAgentic, pas de l'utilisateur : c'est le rapport de l'agent à qui tu as confié une étape avec delegate_step.";
+
 export class Hub {
   private readonly store: Store;
   private readonly agents: Agents;
@@ -844,6 +848,11 @@ export class Hub {
     });
     store.recoverAfterRestart();
     store.forgetRemoved();
+    // A helper the stop cut short reports nothing: its thread is no longer kept at work.
+    for (const t of store.listThreads()) {
+      if (t.helper && store.getThread(t.helper)?.status !== "idle")
+        store.updateThread(t.id, { helper: null });
+    }
     // The missions between bots those turns were: their cards stop saying they run.
     this.bots.recover();
     // The turns the stop cut short are errors now, said by no broadcast: seen as at work, the
@@ -2803,15 +2812,84 @@ export class Hub {
     if ((atOnce || !cancelled) && this.sendNextQueued(threadId, failed && !atOnce)) return;
     // A place is free: the next thread in line behind the same coordinator starts.
     const thread = this.store.getThread(threadId);
+    // A helper done with its step: its thread goes on, with what it did.
+    if (thread?.role === "helper") {
+      this.helperEnded(thread, cancelled, failed);
+      return;
+    }
     const openedBy = thread?.openedBy;
     if (openedBy) this.coordinators.drainLine(openedBy);
-    if (openedBy && !cancelled) {
+    // Handed a step to a helper, the thread is not done: it speaks once it has gone on.
+    if (openedBy && !cancelled && !thread?.helper) {
       if (failed) this.reportFailure(threadId);
       else void this.reportResult(threadId);
     }
     // A coordinator free again hears what its threads did meanwhile. Not after a stop or an
     // error: the user looks at it first, and the news waits for its next turn.
     if (thread?.kind === "coordinator" && !cancelled && !failed) this.wakeCoordinator(threadId);
+  }
+
+  /**
+   * A helper ended its turn: the thread it helps hears what it did, in a message of
+   * MoonAgentic's that the thread does not show, and goes on from there. Its step in the plan
+   * is done, unless the helper stopped short.
+   */
+  private helperEnded(helper: Thread, cancelled: boolean, failed: boolean): void {
+    const parent = helper.parentId ? this.store.getThread(helper.parentId) : undefined;
+    this.wrote(() => this.updateThread(helper.id, { archived: true }));
+    if (!parent || parent.helper !== helper.id || parent.archived) return;
+    const by = this.modelName(helper.agentId, helper.model);
+    const entries = parent.plan?.entries;
+    const at = entries?.findIndex((e) => e.by === by && e.status === "in_progress") ?? -1;
+    const done = !cancelled && !failed;
+    this.wrote(() =>
+      this.updateThread(parent.id, {
+        helper: null,
+        ...(done && entries && at >= 0
+          ? {
+              plan: {
+                ...parent.plan!,
+                entries: entries.map((e, i) =>
+                  i === at ? { ...e, status: "completed" as const, endedAt: Date.now() } : e,
+                ),
+              },
+            }
+          : {}),
+      }),
+    );
+    const step = at >= 0 ? ` l'étape « ${entries![at]!.content} »` : "";
+    const said = this.lastReply(helper.id).trim();
+    const now = this.store.getThread(helper.id);
+    const text = cancelled
+      ? `${by} s'est arrêté avant la fin de${step || " son travail"}. Reprends toi-même ce qui reste.`
+      : failed
+        ? `${by} s'est arrêté sur une erreur${step ? ` pendant${step}` : ""} : ${now?.error ?? "sans message"}. Reprends toi-même ce qui reste.`
+        : `${by} a fini${step || " ce que tu lui as confié"}, dans ton dossier et sur ta branche. Son rapport :\n\n${said || "(aucun mot)"}\n\nVérifie ce qu'il a fait, puis continue ton plan.`;
+    this.tellHelped(parent.id, text);
+  }
+
+  /** The helper's report goes to its thread once that one is free: after a turn the user asked. */
+  private tellHelped(threadId: string, text: string): void {
+    if (this.closed || !this.store.getThread(threadId)) return;
+    if (this.turns.has(threadId)) {
+      const later = this.whenIdle(threadId).then(() => this.tellHelped(threadId, text));
+      this.steps.add(later);
+      void later.finally(() => this.steps.delete(later));
+      return;
+    }
+    try {
+      this.send(threadId, text, HELPER_CONTEXT, undefined, "threads");
+    } catch (error) {
+      if (!this.storageFailed(error)) console.error("Retour d'un agent d'appoint :", error);
+    }
+  }
+
+  /** A model's name as its messages are signed (« Sonnet 5.5 »), else its agent's. */
+  modelName(agentId: string, model: string | undefined): string {
+    const agent = this.catalog.list().find((a) => a.id === agentId);
+    if (!agent) return model ?? agentId;
+    const name = agent.models?.find((m) => m.id === (model ?? agent.defaultModel))?.name.trim();
+    return name && !/^default\b/i.test(name) ? name : agent.name;
   }
 
   /**
@@ -2827,7 +2905,9 @@ export class Hub {
     if (!this.store.getThread(thread.openedBy)) return;
     const turn = this.lastTurn(threadId);
     const asked = turn.findLast((i) => i.kind === "user");
-    if (asked?.kind !== "user" || asked.from !== "coordinator") return;
+    // What it was asked, or its helper's report on a step of that work.
+    if (asked?.kind !== "user" || (asked.from !== "coordinator" && asked.from !== "threads"))
+      return;
     // Its conclusion: what it said last, after its tools, not how it set out. Words before its
     // last tool only said what it was about to do; keeping its plan up to date is no work.
     const lastTool = turn.findLastIndex((i) => i.kind === "tool" && !PLAN_TOOL.test(i.title));
@@ -2914,7 +2994,8 @@ export class Hub {
     if (!thread?.openedBy || thread.archived || thread.parentId) return undefined;
     if (this.store.getThread(thread.openedBy)?.kind !== "coordinator") return undefined;
     const asked = this.lastTurn(threadId).findLast((i) => i.kind === "user");
-    if (asked?.kind !== "user" || asked.from !== "coordinator") return undefined;
+    if (asked?.kind !== "user" || (asked.from !== "coordinator" && asked.from !== "threads"))
+      return undefined;
     return { thread, coordinatorId: thread.openedBy, turn: asked.id };
   }
 

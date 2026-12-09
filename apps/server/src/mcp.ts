@@ -45,7 +45,8 @@ export function mcpServersFor(
   servers: McpServerRecord[],
   thread: Pick<Thread, "projectId" | "role" | "agentId">,
 ): McpServerRecord[] {
-  const checks = !!thread.role;
+  // A helper does the thread's own work: it gets what the thread gets.
+  const checks = thread.role === "reviewer";
   return servers.filter(
     (s) =>
       mcpReaches(s, thread.projectId) &&

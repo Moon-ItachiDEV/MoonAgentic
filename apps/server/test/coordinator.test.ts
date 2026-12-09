@@ -269,6 +269,7 @@ describe("a project's coordinator", () => {
       const guide = replyGuide(kind);
       expect(guide).toContain("open_pull_request");
       expect(guide).toContain("open_thread");
+      expect(guide).toContain("delegate_step");
       expect(guide).toContain("coller");
     }
     // A review, a question or a text: nothing to commit, no thread to open.
@@ -309,6 +310,65 @@ describe("a project's coordinator", () => {
     expect(store.listThreads().some((t) => t.title === "Lot 2")).toBe(false);
     await cancelAndWait(hub, first.id);
   });
+
+  it("hands one step to a helper in the thread's own folder, and goes on with its report", async () => {
+    const env = await coordinated();
+    const { store, hub, coordinatorId } = env;
+    await env.say("/ouvre Lot 1 = Dis bonjour");
+    const first = openedBy(store, coordinatorId);
+    await soon(() => th(env, first.id).status).toBe("waiting");
+    await cancelAndWait(hub, first.id);
+    const results = () =>
+      items(env, coordinatorId).filter((i) => i.kind === "result" && i.threadId === first.id);
+    const before = results().length;
+    store.updateThread(first.id, {
+      plan: {
+        entries: [
+          { content: "Ouvrir la PR", status: "completed" },
+          { content: "Écrire les tests", status: "pending" },
+          { content: "Résumer", status: "pending" },
+        ],
+        from: "tool",
+      },
+    });
+
+    await send(env, first.id, "/delegue Écrire les tests = Dis bonjour");
+    await hub.whenIdle(first.id);
+    expect(items(env, first.id).findLast((i) => i.kind === "agent")).toMatchObject({
+      text: "J'ai confié « Écrire les tests ».",
+    });
+    const helper = store.listThreads().find((t) => t.parentId === first.id)!;
+    // No thread of its own: it works in the thread's folder, under it, unseen in the lists.
+    expect(helper).toMatchObject({ role: "helper", worksIn: first.id, agentId: "demo" });
+    expect(helper.workspace).toBeUndefined();
+    expect(helper.openedBy).toBeUndefined();
+    const by = th(env, first.id).plan!.entries[1]!.by;
+    expect(by).toBeTruthy();
+    expect(th(env, first.id)).toMatchObject({ helper: helper.id, status: "idle" });
+    expect(th(env, first.id).plan!.entries[1]).toMatchObject({ status: "in_progress", by });
+    expect(threadGroup(th(env, first.id))).toBe("running");
+    // Its own turn is over, its work is not: the coordinator hears nothing yet.
+    await new Promise((r) => setTimeout(r, 150));
+    expect(results()).toHaveLength(before);
+    // The helper asks, as the thread's agent would: once allowed, it ends its turn.
+    await soon(() => th(env, helper.id).status).toBe("waiting");
+    const asked = items(env, helper.id).findLast((i) => i.kind === "permission")!;
+    hub.respondToPermission(helper.id, asked.id, "allow");
+    await soon(() => th(env, first.id).helper).toBeUndefined();
+    expect(th(env, helper.id).archived).toBe(true);
+    expect(th(env, first.id).plan!.entries[1]).toMatchObject({ status: "completed", by });
+    // Its report goes back to the thread, as MoonAgentic's, and the thread goes on.
+    await soon(() =>
+      items(env, first.id).some(
+        (i) =>
+          i.kind === "user" &&
+          i.from === "threads" &&
+          i.text.includes("a fini l'étape « Écrire les tests »"),
+      ),
+    ).toBe(true);
+    await soon(() => th(env, first.id).status).not.toBe("idle");
+    await cancelAndWait(hub, first.id);
+  }, 30_000);
 
   it("lays down the plan of a thread it opens, and changes it later", async () => {
     const env = await coordinated();

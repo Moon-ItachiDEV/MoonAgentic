@@ -83,7 +83,7 @@ export function replyGuide(kind: string | undefined, verifying = false): string 
   // Work that ends in commits: a review, a question or a text has nothing to push.
   else if (kind === undefined || kind === "bug" || kind === "fonctionnalite" || kind === "tests")
     lines.push(
-      "Tu fais toi-même, dans ce fil, tout le travail demandé : tu commites, tu ouvres ta pull request avec open_pull_request et tu lances les tests. Si la suite ne tient pas dans ce fil (une autre pull request, car un fil n'a qu'une branche, ou un autre agent ou modèle, par exemple des tests confiés à Sonnet), ouvre toi-même le fil suivant avec open_thread, avec une consigne complète, et continue. Ne demande jamais à l'utilisateur de coller une consigne ou de transmettre un message au coordinateur, et ne lui propose pas de choix pour ça.",
+      "Tu fais toi-même, dans ce fil, tout le travail demandé : tu commites, tu ouvres ta pull request avec open_pull_request et tu lances les tests. Si une étape doit être faite par un autre agent ou modèle (par exemple des tests confiés à Sonnet), confie-la avec delegate_step : elle reste dans ce fil, sur ta branche. Si la suite demande une autre pull request (un fil n'a qu'une branche), ouvre toi-même le fil suivant avec open_thread, avec une consigne complète, et continue. Ne demande jamais à l'utilisateur de coller une consigne ou de transmettre un message au coordinateur, et ne lui propose pas de choix pour ça.",
     );
   if (kind === "relecture")
     lines.push(
@@ -105,6 +105,13 @@ const withOrigin = (brief: string, asked: string | undefined, kind?: string, ver
           .join("\n")}`
       : ""
   }`;
+
+/** How a helper works and answers: in another thread's folder, for one step of its work. */
+export const HELPER_GUIDE = [
+  "Réponds en français, en phrases simples.",
+  "Un autre agent t'a confié une étape de son travail. Tu travailles dans son dossier et sur sa branche : tu peux modifier des fichiers, lancer des commandes et commiter ce que l'étape demande, mais ne pousse pas et n'ouvre ni pull request ni fil.",
+  "Ta dernière réponse est ton rapport pour cet agent : commence par le résultat en une phrase, puis ce que tu as changé, les commandes lancées et leur résultat.",
+].join("\n");
 
 /** Told first to a thread another thread opened: whose brief it reads. */
 const openedFrom = (title: string) =>
@@ -134,6 +141,7 @@ const FROM_COORDINATOR =
 /** Tools that change MoonAgentic state: only allowed while the calling thread is answering. */
 const WRITES = new Set([
   "open_thread",
+  "delegate_step",
   "message_thread",
   "resolve_thread",
   "save_memory",
@@ -1508,6 +1516,87 @@ export class Coordinators {
           ...(made.held
             ? { in_line: `Il démarre dès qu'un des ${this.parallel()} fils en cours se termine.` }
             : {}),
+        };
+      }
+      case "delegate_step": {
+        const task = need("task", 20_000);
+        const stepWords = str("step", PLAN_STEP_MAX * 2);
+        const now = this.store.getThread(caller.id)!;
+        if (now.helper && this.store.getThread(now.helper)?.archived === false)
+          throw new Error(
+            "Un autre agent fait déjà une étape de ce fil : attends son rapport avant d'en confier une autre.",
+          );
+        const askedAgent = str("agent", 200);
+        const agentId = askedAgent ?? caller.agentId;
+        this.host.checkAgent(agentId);
+        const askedModel = str("model", 200);
+        const model = this.workerModel(
+          agentId,
+          askedModel
+            ? this.modelAsked(agentId, askedModel)
+            : agentId === caller.agentId
+              ? caller.model
+              : undefined,
+        );
+        const askedEffort = str("effort", 40);
+        const effectiveModel = model ?? this.host.catalog.defaultModel(agentId);
+        const effort =
+          askedEffort &&
+          pickEffort(
+            this.host.catalog.settingsFor(agentId, effectiveModel),
+            askedEffort,
+            this.speakerOf(agentId, model),
+            !effectiveModel || !this.host.catalog.needsModelProbe(agentId, effectiveModel),
+          );
+        const by = this.speakerOf(agentId, model);
+        // The step it takes: the one named, else the one at work.
+        const entries = now.plan?.entries ?? [];
+        const wanted = stepWords && plainLabel(stepWords);
+        let at = wanted ? entries.findIndex((e) => e.content === wanted) : -1;
+        if (at < 0 && !wanted) at = entries.findIndex((e) => e.status === "in_progress");
+        if (wanted && at < 0)
+          throw new Error(
+            `Ton plan n'a pas d'étape « ${wanted} » : donne ses mots exacts, ou mets-la d'abord dans ton plan avec update_plan.`,
+          );
+        const id = this.host.createThread({
+          projectId: scope.projectId,
+          agentId,
+          model,
+          ...(effort ? { settings: { [effort.setting.id]: effort.choice.id } } : {}),
+          permissionMode: now.permissionMode,
+          isolated: false,
+          title: `${now.title} · ${by}`,
+          text: `${task}${REPLY_MARK}${HELPER_GUIDE}`,
+          byTeam: true,
+          parentId: now.id,
+          role: "helper",
+          worksIn: now.id,
+        });
+        const entriesNow = this.store.getThread(caller.id)?.plan?.entries ?? entries;
+        this.host.updateThread(caller.id, {
+          helper: id,
+          ...(at >= 0 && entriesNow[at]
+            ? {
+                plan: {
+                  ...now.plan!,
+                  entries: entriesNow.map((e, i) =>
+                    i === at
+                      ? {
+                          ...e,
+                          by,
+                          status: "in_progress" as const,
+                          startedAt: e.startedAt ?? Date.now(),
+                        }
+                      : e,
+                  ),
+                },
+              }
+            : {}),
+        });
+        return {
+          started: by,
+          ...(at >= 0 ? { step: entriesNow[at]!.content } : {}),
+          next: "Termine ton tour maintenant, en une phrase, sans toucher aux fichiers : MoonAgentic te renverra son rapport quand il aura fini, et tu reprendras.",
         };
       }
       case "message_thread": {
