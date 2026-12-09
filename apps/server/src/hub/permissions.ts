@@ -128,12 +128,18 @@ export class HubPermissions {
   }
 
   setPermissionMode(threadId: string, permissionMode: PermissionMode): void {
-    this.host.requireThread(threadId);
+    const thread = this.host.requireThread(threadId);
     this.host.updateThread(threadId, { permissionMode });
+    const targets = [threadId];
+    const helper = thread.helper ? this.host.store.getThread(thread.helper) : undefined;
+    if (helper && !helper.archived) {
+      this.host.updateThread(helper.id, { permissionMode });
+      targets.push(helper.id);
+    }
     // What already waits is weighed again: a request the new access lets through is answered
     // now, as it would have been had it been asked after the change, instead of being shown
     // to the user again.
-    this.answerWhatNowPasses([threadId]);
+    this.answerWhatNowPasses(targets);
   }
 
   /** Answers the open requests of these threads that their access now lets through. */

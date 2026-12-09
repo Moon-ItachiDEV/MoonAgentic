@@ -515,7 +515,7 @@ export class Planner {
     const pr = thread.pr;
     if (pr?.state === "merged") return this.end(rest, "done", { ...result, merged: true });
     if (thread.archived) return this.end(rest, "done", result);
-    if (thread.status === "running" || thread.held || thread.inLine) {
+    if (thread.status === "running" || thread.held || thread.inLine || thread.helper) {
       return this.save({ ...rest, state: "work" });
     }
     const ask = this.host.asks(thread.id);

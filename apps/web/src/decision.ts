@@ -35,10 +35,14 @@ export type Wait =
  */
 export function openQuestion(
   items: Item[] | undefined,
-  thread: Pick<Thread, "status" | "archived">,
+  thread: Pick<Thread, "status" | "archived" | "helper">,
 ): Extract<Item, { kind: "tool" }> | undefined {
   const last = items?.findLast((i) => i.kind === "user" || (i.kind === "tool" && i.questions));
-  return last?.kind === "tool" && !last.form && thread.status === "idle" && !thread.archived
+  return last?.kind === "tool" &&
+    !last.form &&
+    thread.status === "idle" &&
+    !thread.archived &&
+    !thread.helper
     ? last
     : undefined;
 }
@@ -48,7 +52,7 @@ export function openQuestion(
  * `own` keeps to that thread: its page already lists what the others wait for.
  */
 export function waits(input: {
-  thread: Pick<Thread, "id" | "status" | "archived">;
+  thread: Pick<Thread, "id" | "status" | "archived" | "helper">;
   items?: Item[] | undefined;
   asked?: Extract<Item, { kind: "tool" }> | undefined;
   requests: PendingRequest[];
@@ -87,9 +91,10 @@ export function waits(input: {
         ]
       : []),
   ];
-  const here = (w: Wait) => (w.threadId === thread.id ? 0 : 1);
+  const here = (w: Wait) =>
+    w.threadId === thread.id || (!!thread.helper && w.threadId === thread.helper) ? 0 : 1;
   return all
-    .filter((w) => !input.own || w.threadId === thread.id)
+    .filter((w) => !input.own || here(w) === 0)
     .sort((a, b) => here(a) - here(b) || a.at - b.at);
 }
 

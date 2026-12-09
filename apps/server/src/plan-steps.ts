@@ -22,6 +22,7 @@ export function mergePlan(
   });
   return next.map((entry, i) => {
     let at = same[i]!;
+    const sameWords = at >= 0;
     // Reworded where it stood: the step nobody claimed at the same place.
     if (at < 0 && before?.[i] && !used.has(i)) {
       at = i;
@@ -39,6 +40,9 @@ export function mergePlan(
       ...(startedAt !== undefined ? { startedAt } : {}),
       ...(endedAt !== undefined ? { endedAt } : {}),
       ...(old?.tools?.length ? { tools: old.tools } : {}),
+      // The model it was handed to stays named on the step with the same words only: a place
+      // says nothing sure of which step it is, and another step must never wear its name.
+      ...(old?.by && sameWords ? { by: old.by } : {}),
     };
   });
 }

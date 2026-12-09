@@ -8,7 +8,8 @@ export function planCount(entries: PlanEntry[]): { done: number; total: number }
 
 /** Whether the thread's agent is at work now: its step under way turns. */
 export const atWork = (thread: Thread) =>
-  thread.status === "running" || thread.status === "waiting";
+  // A helper on one of its steps keeps it at work once its own turn is over.
+  thread.status === "running" || thread.status === "waiting" || !!thread.helper;
 
 /**
  * How far the plan is: a thin ring that fills with the steps done, a check once all are. Only
@@ -179,6 +180,7 @@ export function PlanSteps({
             <StepMark entry={entry} live={live} />
             <span>
               {entry.content}
+              {entry.by && <span className="plby">{entry.by}</span>}
               {now && live && doing && <small className="pldo shimmer">{doing}</small>}
             </span>
           </li>

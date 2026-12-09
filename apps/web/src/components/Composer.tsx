@@ -1,3 +1,4 @@
+import { turnUnderWay } from "../queue.ts";
 import {
   agentSettingsFor,
   type AgentInfo,
@@ -250,7 +251,7 @@ export function Composer(props: {
     modeSetting && settings[modeSetting.id] !== modeSetting.current
       ? modeSetting.choices.find((c) => c.id === settings[modeSetting.id])?.name
       : undefined;
-  const running = thread?.status === "running" || thread?.status === "waiting";
+  const running = !!thread && turnUnderWay(thread);
   // Nearly out on its subscription: said over the composer, with an agent that has room.
   const quotas = useQuotas();
   const quotaSeen = useQuotaSeen();

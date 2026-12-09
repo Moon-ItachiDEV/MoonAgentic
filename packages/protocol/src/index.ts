@@ -854,12 +854,20 @@ export interface Thread {
   prWatch?: PrWatch;
   /** What it does about a quota that ran out: waits for it, or goes on with a fallback. */
   quota?: ThreadQuota;
-  /** The review's thread, for one of its reviewers' or its judge's. */
+  /** The review's thread, for one of its reviewers' or its judge's; a helper's, for a helper. */
   parentId?: string;
-  /** The thread's part in a review. */
-  role?: "reviewer";
-  /** Works in that thread's folder rather than its own: a review's reviewer or judge. */
+  /**
+   * The thread's part: in a review, or helping the thread above with one step of its work
+   * (`delegate_step`), in its folder and on its branch.
+   */
+  role?: "reviewer" | "helper";
+  /** Works in that thread's folder rather than its own: a review's reviewer or judge, a helper. */
   worksIn?: string;
+  /**
+   * The helper at work on one of its steps: the thread's own turn is over, its work is not.
+   * It goes on, with the helper's report, once the helper is done.
+   */
+  helper?: string;
   /** The review of a pull request by several agents this thread runs, set with « /revue ». */
   prReview?: PrReview;
   /** The steps its work goes through, shown at its top; see `ThreadPlan`. */
@@ -943,6 +951,8 @@ export function threadGroup(thread: Thread, members: readonly Thread[] = []): Th
   if (
     thread.status === "running" ||
     !!thread.held ||
+    // Its helper works on one of its steps: its own turn is over, not its work.
+    !!thread.helper ||
     reviewAtWork(thread.prReview) ||
     checksAtWork(thread.pr)
   )
@@ -985,6 +995,8 @@ export interface PlanEntry {
   endedAt?: number;
   /** What the agent used while on this step: a file, a command, a tool, at most three. */
   tools?: string[];
+  /** The model another agent ran this step on, when the thread handed it over (« Sonnet 5.5 »). */
+  by?: string;
 }
 
 export type ToolContent =

@@ -5,6 +5,27 @@ type Status = "pending" | "in_progress" | "completed";
 const s = (content: string, status: Status, extra = {}) => ({ content, status, ...extra });
 
 describe("plan steps", () => {
+  it("keeps the model a step was handed to when the agent sends its plan again", () => {
+    const before = [{ ...s("Écrire les tests", "in_progress"), by: "Sonnet 5.5" }];
+    const next = mergePlan(
+      before,
+      [s("Écrire les tests", "completed"), s("Résumer", "pending")],
+      9,
+    );
+    expect(next[0]).toMatchObject({ status: "completed", by: "Sonnet 5.5" });
+    expect(next[1]!.by).toBeUndefined();
+    // Only on the same words: a place says nothing sure, another step never wears its name.
+    for (const moved of [
+      [s("Résumer tout", "pending"), s("Tests unitaires", "in_progress")],
+      [s("Résumer tout", "completed"), s("Tests unitaires", "pending")],
+      [s("Résumer tout", "in_progress"), s("Tests unitaires", "pending")],
+    ])
+      expect(mergePlan([...before, s("Résumer", "pending")], moved, 9).map((e) => e.by)).toEqual([
+        undefined,
+        undefined,
+      ]);
+  });
+
   it("dates each step on start/finish, skips unseen steps, and preserves past across reorder/insert/reword", () => {
     const one = mergePlan(undefined, [s("Lire", "in_progress"), s("Modifier", "pending")], 100);
     expect(one[0]).toMatchObject({ startedAt: 100 });

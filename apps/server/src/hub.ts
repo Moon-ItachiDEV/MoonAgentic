@@ -41,6 +41,7 @@ import {
   type RoleMascots,
   type ServerMessage,
   type Snapshot,
+  type PlanEntry,
   type Thread,
   type ThreadQuota,
   type WorkKind,
@@ -248,6 +249,13 @@ export {
   type HubOptions,
 };
 
+/** Said to a message sent to a thread while its helper works in its folder. */
+const HELPER_BUSY =
+  "Un autre agent fait une étape de ce fil : ton message partira quand il aura fini.";
+/** Told to a thread's agent before its helper's report, so it knows who speaks. */
+const HELPER_CONTEXT =
+  "Le message qui suit vient de MoonAgentic, pas de l'utilisateur : c'est le rapport de l'agent à qui tu as confié une étape avec delegate_step.";
+
 export class Hub {
   private readonly store: Store;
   private readonly agents: Agents;
@@ -261,6 +269,10 @@ export class Hub {
   private readonly userCancelled = new Set<string>();
   /** Threads whose turn was stopped so that a message that waits goes at once. */
   private readonly sendAfterStop = new Set<string>();
+  /** Helpers the user stopped, and whether the thread's first waiting message goes after. */
+  private readonly stoppedHelpers = new Map<string, boolean>();
+  /** Helper report waiting for its parent's current turn to finish before being sent. */
+  private readonly pendingHelperReports = new Map<string, string>();
   /** Turns started by a coordinator, a review or a planned task that wait for a place. */
   private readonly line = new TurnLine();
   /** Kills the agent of each thread asked to stop, if its turn has not ended in time. */
@@ -784,6 +796,7 @@ export class Hub {
       dropHalfOpened: (id) => this.dropHalfOpened(id),
       send: (...args) => this.send(...args),
       queueMessage: (...args) => this.queueMessage(...args),
+      helping: (id) => this.helping(id),
       cancel: (id) => this.cancel(id),
       whenIdle: (id) => this.whenIdle(id),
       setArchived: (id, archived) => this.setArchived(id, archived),
@@ -844,6 +857,20 @@ export class Hub {
     });
     store.recoverAfterRestart();
     store.forgetRemoved();
+    // A helper the stop caught, done or cut short: its thread hears it once the hub is up,
+    // and goes on. Else it would stay at work for good, waiting on a report that never comes.
+    const helped = store.listThreads().filter((t) => t.helper);
+    if (helped.length) {
+      setTimeout(() => {
+        if (this.closed) return;
+        for (const { id, helper } of helped) {
+          const h = store.getThread(helper!);
+          if (h && !h.archived && h.parentId === id) {
+            this.helperEnded(h, false, h.status !== "idle");
+          } else this.wrote(() => this.updateThread(id, { helper: null }));
+        }
+      }, 0).unref();
+    }
     // The missions between bots those turns were: their cards stop saying they run.
     this.bots.recover();
     // The turns the stop cut short are errors now, said by no broadcast: seen as at work, the
@@ -2330,7 +2357,7 @@ export class Hub {
     const thread = this.requireLiveThread(threadId);
     const queue = thread.queue ?? [];
     const id = randomUUID();
-    if (!this.turns.has(threadId) && queue.length === 0) {
+    if (!this.turns.has(threadId) && !this.helping(threadId) && queue.length === 0) {
       this.sendQueued(threadId, {
         id,
         text,
@@ -2409,7 +2436,7 @@ export class Hub {
     mission?: string,
   ): void {
     const thread = this.requireLiveThread(threadId);
-    if (this.turns.has(threadId) || thread.queue?.length) {
+    if (this.turns.has(threadId) || this.helping(threadId) || thread.queue?.length) {
       const id = this.queueMessage(threadId, text, "bot", fromBot, mission);
       if (id) this.botContexts.set(id, context);
       return;
@@ -2469,7 +2496,7 @@ export class Hub {
    */
   sendFromHermes(threadId: string, text: string): "sent" | "queued" {
     const thread = this.requireLiveThread(threadId);
-    if (this.turns.has(threadId) || thread.queue?.length) {
+    if (this.turns.has(threadId) || this.helping(threadId) || thread.queue?.length) {
       this.queueMessage(threadId, text, "hermes");
       return "queued";
     }
@@ -2525,6 +2552,14 @@ export class Hub {
         this.updateThread(threadId, { queue: [chosen, ...queue.filter((m) => m !== chosen)] });
       }
     }
+    // Another agent does one of its steps: it stops, and the message leaves after it.
+    const helper = this.helping(threadId);
+    if (helper && !this.turns.has(threadId)) {
+      this.stopHelper(helper, true).catch((error: unknown) =>
+        console.error("File de messages :", error),
+      );
+      return;
+    }
     if (!this.turns.has(threadId)) {
       this.sendNextQueued(threadId);
       return;
@@ -2544,6 +2579,8 @@ export class Hub {
     const queue = thread?.queue ?? [];
     const first = queue[0];
     if (!thread || !first || thread.archived || this.turns.has(threadId)) return false;
+    // They wait for the helper's report, which goes first.
+    if (this.helping(threadId)) return false;
     if (afterError && first.from !== "coordinator") return false;
     // What a coordinator left in a row is one message, as it always was.
     // The run ends at the first message that is not the coordinator's: the user's, the
@@ -2579,6 +2616,8 @@ export class Hub {
   ): void {
     const thread = this.requireLiveThread(threadId);
     if (this.turns.has(threadId)) throw new Error("L'agent travaille encore sur ce fil.");
+    // Only the helper's report starts the thread while it works in the same folder.
+    if (from !== "threads" && this.helping(threadId)) throw new Error(HELPER_BUSY);
     // A turn whose message could not be kept is not started: the user sends it again later.
     if (this.storageDown) throw new StorageRefused(this.storageDown);
     // Nothing new starts while the app is replaced: it would be cut off a moment later.
@@ -2800,18 +2839,108 @@ export class Hub {
    */
   private goOn(threadId: string, cancelled: boolean, failed: boolean, atOnce: boolean): void {
     if (this.closed || this.turns.has(threadId)) return;
+    const pendingReport = this.pendingHelperReports.get(threadId);
+    if (pendingReport !== undefined) {
+      this.pendingHelperReports.delete(threadId);
+      const live = this.store.getThread(threadId);
+      if (!cancelled && live && !live.archived) {
+        this.tellHelped(threadId, pendingReport);
+        if (this.turns.has(threadId)) return;
+      }
+    }
     if ((atOnce || !cancelled) && this.sendNextQueued(threadId, failed && !atOnce)) return;
     // A place is free: the next thread in line behind the same coordinator starts.
     const thread = this.store.getThread(threadId);
+    // A helper done with its step: its thread goes on, with what it did.
+    if (thread?.role === "helper") {
+      this.helperEnded(thread, cancelled, failed);
+      return;
+    }
     const openedBy = thread?.openedBy;
     if (openedBy) this.coordinators.drainLine(openedBy);
-    if (openedBy && !cancelled) {
+    // Handed a step to a helper, the thread is not done: it speaks once it has gone on.
+    if (openedBy && !cancelled && !thread?.helper) {
       if (failed) this.reportFailure(threadId);
       else void this.reportResult(threadId);
     }
     // A coordinator free again hears what its threads did meanwhile. Not after a stop or an
     // error: the user looks at it first, and the news waits for its next turn.
     if (thread?.kind === "coordinator" && !cancelled && !failed) this.wakeCoordinator(threadId);
+  }
+
+  /**
+   * A helper ended its turn: the thread it helps hears what it did, in a message of
+   * MoonAgentic's that the thread does not show, and goes on from there. Its step in the plan
+   * is done, unless the helper stopped short.
+   */
+  private helperEnded(helper: Thread, cancelled: boolean, failed: boolean): void {
+    const parent = helper.parentId ? this.store.getThread(helper.parentId) : undefined;
+    const stopped = this.stoppedHelpers.get(helper.id);
+    this.stoppedHelpers.delete(helper.id);
+    this.wrote(() => this.updateThread(helper.id, { archived: true }));
+    if (!parent || parent.helper !== helper.id) return;
+    const by = this.modelName(helper.agentId, helper.model);
+    const entries = parent.plan?.entries;
+    const at = entries?.findIndex((e) => e.by === by && e.status === "in_progress") ?? -1;
+    const done = !cancelled && !failed;
+    // Done, the step is; stopped by the user, it is the thread's again, as it was before.
+    const step = (e: PlanEntry): PlanEntry => {
+      if (done) return { ...e, status: "completed", endedAt: Date.now() };
+      if (stopped === undefined) return e;
+      const { by: _by, startedAt: _startedAt, ...rest } = e;
+      return { ...rest, status: "pending" };
+    };
+    this.wrote(() =>
+      this.updateThread(parent.id, {
+        helper: null,
+        ...(entries && at >= 0 && (done || stopped !== undefined)
+          ? {
+              plan: {
+                ...parent.plan!,
+                entries: entries.map((e, i) => (i === at ? step(e) : e)),
+              },
+            }
+          : {}),
+      }),
+    );
+    if (stopped !== undefined) {
+      if (stopped) this.sendNextQueued(parent.id);
+      return;
+    }
+    const named = at >= 0 ? ` l'étape « ${entries![at]!.content} »` : "";
+    const said = this.lastReply(helper.id).trim();
+    const now = this.store.getThread(helper.id);
+    const text = cancelled
+      ? `${by} s'est arrêté avant la fin de${named || " son travail"}. Reprends toi-même ce qui reste.`
+      : failed
+        ? `${by} s'est arrêté sur une erreur${named ? ` pendant${named}` : ""} : ${now?.error ?? "sans message"}. Reprends toi-même ce qui reste.`
+        : `${by} a fini${named || " ce que tu lui as confié"}, dans ton dossier et sur ta branche. Son rapport :\n\n${said || "(aucun mot)"}\n\nVérifie ce qu'il a fait, puis continue ton plan.`;
+    // A thread put away meanwhile is not woken: it is no longer at work, that is all.
+    if (!parent.archived) this.tellHelped(parent.id, text);
+  }
+
+  /** The helper's report goes to its thread once that one is free: after a turn the user asked. */
+  private tellHelped(threadId: string, text: string): void {
+    if (this.closed) return;
+    const thread = this.store.getThread(threadId);
+    if (!thread || thread.archived) return;
+    if (this.turns.has(threadId)) {
+      this.pendingHelperReports.set(threadId, text);
+      return;
+    }
+    try {
+      this.send(threadId, text, HELPER_CONTEXT, undefined, "threads");
+    } catch (error) {
+      if (!this.storageFailed(error)) console.error("Retour d'un agent d'appoint :", error);
+    }
+  }
+
+  /** A model's name as its messages are signed (« Sonnet 5.5 »), else its agent's. */
+  modelName(agentId: string, model: string | undefined): string {
+    const agent = this.catalog.list().find((a) => a.id === agentId);
+    if (!agent) return model ?? agentId;
+    const name = agent.models?.find((m) => m.id === (model ?? agent.defaultModel))?.name.trim();
+    return name && !/^default\b/i.test(name) ? name : agent.name;
   }
 
   /**
@@ -2827,7 +2956,9 @@ export class Hub {
     if (!this.store.getThread(thread.openedBy)) return;
     const turn = this.lastTurn(threadId);
     const asked = turn.findLast((i) => i.kind === "user");
-    if (asked?.kind !== "user" || asked.from !== "coordinator") return;
+    // What it was asked, or its helper's report on a step of that work.
+    if (asked?.kind !== "user" || (asked.from !== "coordinator" && asked.from !== "threads"))
+      return;
     // Its conclusion: what it said last, after its tools, not how it set out. Words before its
     // last tool only said what it was about to do; keeping its plan up to date is no work.
     const lastTool = turn.findLastIndex((i) => i.kind === "tool" && !PLAN_TOOL.test(i.title));
@@ -2914,7 +3045,8 @@ export class Hub {
     if (!thread?.openedBy || thread.archived || thread.parentId) return undefined;
     if (this.store.getThread(thread.openedBy)?.kind !== "coordinator") return undefined;
     const asked = this.lastTurn(threadId).findLast((i) => i.kind === "user");
-    if (asked?.kind !== "user" || asked.from !== "coordinator") return undefined;
+    if (asked?.kind !== "user" || (asked.from !== "coordinator" && asked.from !== "threads"))
+      return undefined;
     return { thread, coordinatorId: thread.openedBy, turn: asked.id };
   }
 
@@ -3016,10 +3148,36 @@ export class Hub {
     console.log(cancelLogLine(threadId, clientSource(client), before));
     this.activity.stoppedByUser(threadId);
     if (this.turns.has(threadId)) this.userCancelled.add(threadId);
+    // Stopped while another agent does one of its steps: that one stops too, and the thread
+    // waits for the user, without its report.
+    const helper = this.helping(threadId);
+    if (helper) await this.stopHelper(helper, false, client);
     await this.cancel(threadId);
   }
 
+  /**
+   * Stops a thread's helper at the user's word: its step goes back to the thread, which hears
+   * nothing of it. `thenQueued`: the first message that waits leaves once it has stopped.
+   */
+  private async stopHelper(helperId: string, thenQueued: boolean, client?: Client): Promise<void> {
+    this.stoppedHelpers.set(helperId, thenQueued);
+    if (!this.turns.has(helperId)) {
+      const helper = this.store.getThread(helperId);
+      if (helper) this.helperEnded(helper, true, false);
+      return;
+    }
+    await (client ? this.cancelByUser(helperId, client) : this.cancel(helperId));
+  }
+
+  /** The helper at work on one of the thread's steps, if any. */
+  helping(threadId: string): string | undefined {
+    const id = this.store.getThread(threadId)?.helper;
+    const helper = id ? this.store.getThread(id) : undefined;
+    return helper && !helper.archived ? helper.id : undefined;
+  }
+
   async cancel(threadId: string): Promise<void> {
+    this.pendingHelperReports.delete(threadId);
     // An agent only cancels a prompt it already has: one that is still starting never sees
     // the request, so the turn remembers it and stops before sending its prompt.
     const turn = this.turns.get(threadId);
@@ -3359,7 +3517,7 @@ export class Hub {
     work: () => Promise<T>,
     duringTurn = false,
   ): Promise<T> {
-    if (!duringTurn && this.turns.has(threadId))
+    if (!duringTurn && (this.turns.has(threadId) || this.helping(threadId)))
       throw new Error("Attends la fin de la réponse de l'agent.");
     const busy = this.busy.get(threadId);
     if (busy) throw new Error(busy);
@@ -5163,6 +5321,8 @@ export class Hub {
   private dropHeld(threadId: string): void {
     for (const [id, held] of this.unsaved) if (held.threadId === threadId) this.unsaved.delete(id);
     this.unsettled.delete(threadId);
+    this.pendingHelperReports.delete(threadId);
+    this.stoppedHelpers.delete(threadId);
   }
 
   private updateThread(threadId: string, patch: Parameters<Store["updateThread"]>[1]): void {
