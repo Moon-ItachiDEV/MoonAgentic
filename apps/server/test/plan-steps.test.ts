@@ -14,15 +14,16 @@ describe("plan steps", () => {
     );
     expect(next[0]).toMatchObject({ status: "completed", by: "Sonnet 5.5" });
     expect(next[1]!.by).toBeUndefined();
-    // Reworded where it stood, it keeps it; another step moved into its place does not.
-    const reworded = mergePlan(before, [s("Tests", "completed")], 9);
-    expect(reworded[0]!.by).toBe("Sonnet 5.5");
-    const moved = mergePlan(
-      [...before, s("Résumer", "pending")],
+    // Only on the same words: a place says nothing sure, another step never wears its name.
+    for (const moved of [
       [s("Résumer tout", "pending"), s("Tests unitaires", "in_progress")],
-      9,
-    );
-    expect(moved.map((e) => e.by)).toEqual([undefined, undefined]);
+      [s("Résumer tout", "completed"), s("Tests unitaires", "pending")],
+      [s("Résumer tout", "in_progress"), s("Tests unitaires", "pending")],
+    ])
+      expect(mergePlan([...before, s("Résumer", "pending")], moved, 9).map((e) => e.by)).toEqual([
+        undefined,
+        undefined,
+      ]);
   });
 
   it("dates each step on start/finish, skips unseen steps, and preserves past across reorder/insert/reword", () => {

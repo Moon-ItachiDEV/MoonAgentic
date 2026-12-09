@@ -238,6 +238,7 @@ export interface CoordinatorHost extends Pick<
   | "setArchived"
   | "discover"
   | "queueMessage"
+  | "helping"
   | "pullRequestToTakeOver"
   | "threadOnPullRequest"
 > {
@@ -1597,7 +1598,7 @@ export class Coordinators {
         return {
           started: by,
           ...(at >= 0 ? { step: entriesNow[at]!.content } : {}),
-          next: "Termine ton tour maintenant, en une phrase, sans toucher aux fichiers : MoonAgentic te renverra son rapport quand il aura fini, et tu reprendras.",
+          next: "Termine ton tour maintenant, en une phrase, sans toucher aux fichiers : MoonAgentic te renverra son rapport quand il aura fini, et tu reprendras. Garde les mots de cette étape dans ton plan.",
         };
       }
       case "message_thread": {
@@ -1612,9 +1613,18 @@ export class Coordinators {
           this.host.updateThread(thread.id, { held: `${thread.held}\n\n${text}` });
           return { queued_for: thread.title, delivered: "au démarrage du fil en file" };
         }
-        if (!this.host.running(thread.id)) {
+        // Another agent doing one of its steps: the message waits for that one's report.
+        const helped = !!this.host.helping(thread.id);
+        if (!this.host.running(thread.id) && !helped) {
           this.sendFromCoordinator(thread.id, text);
           return { sent_to: thread.title };
+        }
+        if (helped && !this.host.running(thread.id)) {
+          this.host.queueMessage(thread.id, text, "coordinator");
+          return {
+            queued_for: thread.title,
+            delivered: "après le rapport de l'agent qui fait une de ses étapes",
+          };
         }
         if (mode === "queue") {
           // In the thread's own line, with what the user wrote: kept across a restart, and

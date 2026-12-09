@@ -400,13 +400,36 @@ describe("a project's coordinator", () => {
     expect(hub.queueMessage(first.id, "Et alors ?")).toBeTruthy();
     expect(th(env, first.id)).toMatchObject({ status: "idle", queue: [{ text: "Et alors ?" }] });
 
-    // Stopping the thread stops its helper: the thread waits for the user, with no report.
+    // The coordinator's word waits as well, in the same line.
+    await arm(env);
+    expect(
+      await env.call("message_thread", { thread_id: first.id, text: "Pense à la doc." }),
+    ).toMatchObject({ result: { queued_for: first.title } });
+    await env.release();
+    expect(th(env, first.id).queue?.map((m) => m.text)).toEqual(["Et alors ?", "Pense à la doc."]);
+
+    // Stopping the thread stops its helper: the thread waits for the user, with no report,
+    // and the step is its own again.
     await hub.cancelByUser(first.id, env.client);
     await soon(() => th(env, helper.id).archived).toBe(true);
     expect(th(env, first.id).helper).toBeUndefined();
+    expect(th(env, first.id).plan!.entries[0]).toEqual({ content: "Tests", status: "pending" });
     await new Promise((r) => setTimeout(r, 150));
     expect(items(env, first.id).some((i) => i.kind === "user" && i.from === "threads")).toBe(false);
-    expect(th(env, first.id).queue).toHaveLength(1);
+    expect(th(env, first.id).queue).toHaveLength(2);
+
+    // « Envoyer maintenant » while a helper works: it stops, and the message leaves.
+    await send(env, first.id, "/delegue Tests = Dis bonjour");
+    await hub.whenIdle(first.id);
+    const second = store.listThreads().find((t) => t.parentId === first.id && !t.archived)!;
+    await soon(() => th(env, second.id).status).toBe("waiting");
+    expect(th(env, first.id).queue).toHaveLength(2);
+    hub.sendQueuedNow(first.id);
+    await soon(() => th(env, second.id).archived).toBe(true);
+    await soon(() =>
+      items(env, first.id).some((i) => i.kind === "user" && i.text === "Et alors ?"),
+    ).toBe(true);
+    await cancelAndWait(hub, first.id);
   }, 30_000);
 
   it("frees a thread put away while its helper works", async () => {
