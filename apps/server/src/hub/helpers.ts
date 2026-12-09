@@ -49,10 +49,12 @@ export function cancelLogLine(
   source: string,
   thread?: Pick<Thread, "status" | "agentId" | "model">,
 ): string {
+  const safeSource = plainLabel(source) || "inconnu";
+  const safeId = thread ? plainLabel(threadId) || "fil" : "fil-inconnu";
   const detail = thread
     ? `était ${thread.status} (${thread.agentId}${thread.model ? `/${thread.model}` : ""})`
     : "introuvable";
-  return `[fil] ${threadId} arrêté par l'utilisateur · source : ${source} · ${detail}`;
+  return `[fil] ${safeId} arrêté par l'utilisateur · source : ${safeSource} · ${detail}`;
 }
 
 /** How long the server waits for its last words to leave before it lets itself be replaced. */

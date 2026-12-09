@@ -114,6 +114,9 @@ class ServerDailyLog {
 }
 
 export function readLine(line: string): LineEvent {
+  if (/^\[(?:fil|coordinateur|perf|github|client-error|runtime-warning|agent-exit)\]/.test(line)) {
+    return undefined;
+  }
   const ready = READY.exec(line);
   if (ready?.[1]) return { ready: ready[1] };
   if (ALREADY_RUNNING.test(line)) {

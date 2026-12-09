@@ -411,6 +411,7 @@ export function Composer(props: {
   }, [project, pickerOpen, plusOpen, looseFolder]);
 
   const voiceEndedAt = useRef(0);
+  const focusAfterVoice = useRef(false);
   const startVoice = () => {
     if (!canDictate || voiceRef.current) return;
     setPlusOpen(false);
@@ -427,9 +428,12 @@ export function Composer(props: {
         if (error) connection.notify(error);
         if (kept) {
           const value = joinDictation(typed, heard);
-          putText(value, value.length);
-          if (value === typed) input.current?.focus();
-        } else input.current?.focus();
+          if (value !== typed) {
+            putText(value, value.length);
+            return;
+          }
+        }
+        focusAfterVoice.current = true;
       },
     });
     if (!started) return;
@@ -645,6 +649,12 @@ export function Composer(props: {
     el.focus();
     el.setSelectionRange(at, at);
   }, [text]);
+
+  useLayoutEffect(() => {
+    if (voice || !focusAfterVoice.current) return;
+    focusAfterVoice.current = false;
+    input.current?.focus();
+  }, [voice]);
 
   useLayoutEffect(() => {
     const el = input.current;

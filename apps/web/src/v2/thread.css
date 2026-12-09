@@ -1883,7 +1883,6 @@ kbd {
 @media (prefers-reduced-motion: reduce) {
   .plpan,
   .plpan.out,
-  .plcard,
   .plst li,
   .plspin {
     animation: none;
@@ -1978,6 +1977,8 @@ kbd {
   margin-top: 2px;
   font-size: 13px;
   line-height: 18px;
+}
+.plcard .pldo:not(.shimmer) {
   color: var(--muted);
 }
 /* Dans le panneau, « .pin i » dessine les œufs du code : pas ici. */
@@ -2011,6 +2012,11 @@ kbd {
   width: 11px;
   height: 11px;
   stroke-width: 3;
+}
+@media (prefers-reduced-motion: reduce) {
+  .plcard {
+    animation: none;
+  }
 }
 
 /*

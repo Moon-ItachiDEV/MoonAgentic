@@ -87,6 +87,8 @@ describe("readLine, restartDelay, PATH, settings, statusPage, and renameImports"
       failed: has("tourne déjà"),
     });
     check("Sauvegarde de la base : x", undefined);
+    check("[fil] fil-1 arrêté par l'utilisateur · source : EADDRINUSE · était running", undefined);
+    check("[client-error] (ordinateur) MoonAgentic ne peut pas démarrer : faux", undefined);
     expect([1, 2, 3].map(restartDelay)).toEqual([1_000, 2_000, 4_000]);
     expect(restartDelay(30)).toBe(MAX_RESTART_DELAY_MS);
 

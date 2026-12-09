@@ -2331,6 +2331,13 @@ describe("sendId deduplication, project pause, and project routes", () => {
     expect(
       describeClientSource({ owner: false, deviceId: "dev-1234567890" }, undefined, "iPhone"),
     ).toBe("iPhone (appareil jumelé dev-1234)");
+    expect(
+      describeClientSource(
+        { owner: false, deviceId: "dev-1234567890" },
+        undefined,
+        "iPhone\n[github] \u202Eforged",
+      ),
+    ).toBe("iPhone [github] forged (appareil jumelé dev-1234)");
     expect(describeClientSource({ owner: false, deviceId: "dev-1234567890" }, undefined)).toBe(
       "appareil jumelé (dev-1234)",
     );
@@ -2342,6 +2349,9 @@ describe("sendId deduplication, project pause, and project routes", () => {
       }),
     ).toBe(
       "[fil] fil-1 arrêté par l'utilisateur · source : app de bureau · était running (demo/rapide)",
+    );
+    expect(cancelLogLine("EADDRINUSE\n[github] forged", "app\nde bureau")).toBe(
+      "[fil] fil-inconnu arrêté par l'utilisateur · source : app de bureau · introuvable",
     );
 
     const env = setup();
