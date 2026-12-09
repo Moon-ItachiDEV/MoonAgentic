@@ -107,7 +107,7 @@ describe("longs fils", () => {
       expect(frames.some((f) => f.includes("ligne600"))).toBe(false);
       await page.reload();
       await page.getByText("C'est fait, la réponse vaut 42.").waitFor();
-      await page.locator(".det .fold").last().click();
+      await ui.openTurnDetail(page);
       const read = page.locator(".tl", { hasText: "Lire src/app.ts" });
       await byBtn(read, /Lire src\/app\.ts/).click();
       // A result that could not be fetched says so, and can be asked for again.

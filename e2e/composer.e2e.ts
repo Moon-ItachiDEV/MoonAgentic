@@ -191,9 +191,10 @@ describe("composer", () => {
       expect(await page.locator(".view .plan.ap").count()).toBe(0);
       const attached = page.getByText("Pièces jointes : app.ts (texte), SKILL.md (texte).");
       expect(await attached.count()).toBe(0);
-      await page.locator(".det .fold").last().click();
+      const back = await ui.openTurnDetail(page);
       await attached.waitFor();
       await page.locator(".det .fold").last().click();
+      await back();
       // Agent's own commands join `/`; Ctrl+K pins and finds the thread.
       await c.fill("/");
       await poll(async () => (await options(page).allTextContents()).join(" | ")).toContain(
