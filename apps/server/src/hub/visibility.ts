@@ -1,6 +1,6 @@
 // Project `/lock` visibility filtering, request gating, and path-isolation guards.
 import { existsSync } from "node:fs";
-import { realpath, stat } from "node:fs/promises";
+import { realpath } from "node:fs/promises";
 import path from "node:path";
 import {
   MEMORY_GLOBAL,
@@ -21,7 +21,7 @@ import type { Planner } from "../planner.ts";
 import type { PublishedArtifacts } from "../published-artifacts.ts";
 import type { SkillRuns } from "../skills.ts";
 import type { Store } from "../store.ts";
-import { generatedFolders, insideAny } from "../thread-files.ts";
+import { generatedFolders, insideAny, refPath } from "../thread-files.ts";
 import { hermesActionShown } from "../widget.ts";
 import { LOCKED_PROJECT } from "./helpers.ts";
 
@@ -421,8 +421,8 @@ export function assertProjectPathAllowed(host: VisibilityHost, resolved: string)
  * Checks whether `foundFile` inside the agent-shared `generatedFolders` may be served or
  * published from `thread` while any project is locked. Files inside the thread's own folders
  * always pass. Inside shared generated folders while `/lock` is active, any file owned by or
- * referenced in a locked thread is blocked, and only files belonging to `thread` (its ACP
- * session folder, its tool outputs, or freshly created since `thread.createdAt`) may pass.
+ * referenced in a locked thread is blocked, and only files positively owned by `thread` (its
+ * ACP session folder, structured tool image outputs, or already published by it) may pass.
  */
 export async function generatedFileAllowed(
   host: GeneratedFileHost,
@@ -455,7 +455,7 @@ export async function generatedFileAllowed(
   const base = path.basename(foundFile);
   const lockedThreads = host.store.listThreads().filter((t) => host.locks.isLocked(t.projectId));
 
-  // 1. Refuse anything belonging to any locked thread (session dir, published source, tool/answer ref).
+  // 1. Refuse anything belonging to any locked thread (session dir, published source, or any ref).
   const publishedThreads = await host.published.threads();
   for (const lockedThread of lockedThreads) {
     if (fileInSessionDir(host.store.getSessionId(lockedThread.id))) return false;
@@ -468,20 +468,29 @@ export async function generatedFileAllowed(
     }
   }
 
-  // 2. Allow files inside this thread's own ACP session dir or already referenced by it.
-  if (
-    fileInSessionDir(host.store.getSessionId(thread.id)) ||
-    host.store.referencesFile(thread.id, base)
-  ) {
-    return true;
+  // 2. Allow only files positively owned by `thread`: its own ACP session folder, a structured
+  // image output from one of its tools, or a source it already published. Never trust mtime or
+  // free-form answer/user text while another project is locked.
+  if (fileInSessionDir(host.store.getSessionId(thread.id))) return true;
+  for (const rawRef of host.store.toolImageRefs(thread.id, base)) {
+    const parsed = refPath(rawRef);
+    if (!parsed) continue;
+    if (!path.isAbsolute(parsed)) {
+      if (path.basename(parsed) === base) return true;
+      continue;
+    }
+    if (samePath(parsed, foundFile)) return true;
+    try {
+      if (samePath(await realpath(parsed), foundFile)) return true;
+    } catch {
+      // ignore missing/unresolvable ref
+    }
   }
-
-  // 3. For freshly generated files published mid-turn before tool/answer items are persisted,
-  // allow only files modified since this thread was created (and not claimed by any locked thread).
-  try {
-    const info = await stat(foundFile);
-    return info.mtimeMs >= thread.createdAt;
-  } catch {
-    return false;
+  if (publishedThreads.has(thread.id)) {
+    const list = await host.published.list(thread.id);
+    if (list.some((a) => a.versions.some((v) => !!v.from && samePath(v.from, foundFile)))) {
+      return true;
+    }
   }
+  return false;
 }

@@ -410,6 +410,7 @@ describe("publish_artifact via Hub and HTTP", () => {
       (await reply({ type: "artifacts.list", requestId: "l" }, "artifacts")).artifacts,
     ).toEqual([]);
     expect((await fetch(at("accueil.html"))).status).toBe(404);
+    await hub.handle(silent, { type: "lock.unlock", requestId: "u", projectId: p1, pin: "123456" });
 
     // 2. Image & shared agent folder serve no siblings.
     const imgDir = path.join(root, "images");

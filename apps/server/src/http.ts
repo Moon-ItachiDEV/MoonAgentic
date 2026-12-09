@@ -1335,8 +1335,7 @@ export function createHttpServer(options: {
         dropRest(req);
         return;
       }
-      const bot = hub.bots.get(botId);
-      if (bot && hub.lockedThread(bot.threadId)) {
+      if (hub.lockedBot(botId)) {
         json(res, 403, { message: "Ce projet est verrouillé : saisis le code pour l'ouvrir." });
         dropRest(req);
         return;

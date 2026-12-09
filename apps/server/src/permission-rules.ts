@@ -136,7 +136,18 @@ const UNGRANTABLE_PROGRAMS = new Set([
   "podman",
   "ssh",
   "make",
+  "tsx",
+  "ts-node",
+  "jiti",
+  "zx",
 ]);
+
+/** Versioned or aliased interpreter/shell binaries (`python3.12`, `nodejs`, `php8.3`, `pypy3`…). */
+const UNGRANTABLE_PATTERN =
+  /^(?:python|pythonw|pypy|jython|node|nodejs|ruby|perl|php|lua|luajit|awk|gawk|mawk|nawk|sed|gsed|gmake|pwsh|bash|zsh|ksh|dash|ash|csh|tcsh|fish)(?:(?:\d+(?:\.\d+)*)|-preview)?$/;
+
+const isUngrantableProgram = (prog: string): boolean =>
+  UNGRANTABLE_PROGRAMS.has(prog) || UNGRANTABLE_PATTERN.test(prog);
 
 /**
  * Runners of the package or program named after them: their grant names it too, or the grant
@@ -609,26 +620,23 @@ function readOnlyGitList(opts: string[], allowedFlag: RegExp): boolean {
   return true;
 }
 
+/** Git diff/log/show options that write arbitrary files or run external diff/textconv helpers. */
+const hasUnsafeGitDiffOpt = (opts: string[]): boolean =>
+  opts.some(
+    (a) =>
+      spells(a, "--output") || spells(a, "--ext-diff") || /^--textc(?:o(?:nv?)?)?(?:=.*)?$/.test(a),
+  );
+
+/** Git grep options that spawn a pager/editor command on matched files. */
+const hasUnsafeGitGrepOpt = (opts: string[]): boolean =>
+  opts.some((a) => /^-[^-]*O/.test(a) || spells(a, "--open-files-in-pager"));
+
 function readOnlyGit(args: string[]): boolean {
   const parsed = gitSubcommand(args);
   if (!parsed || !GIT_READ.has(parsed.sub)) return false;
   const { sub, opts } = parsed;
-  if (
-    opts.some(
-      (a) =>
-        spells(a, "--output") ||
-        spells(a, "--ext-diff") ||
-        /^--textc(?:o(?:nv?)?)?(?:=.*)?$/.test(a),
-    )
-  ) {
-    return false;
-  }
-  if (
-    sub === "grep" &&
-    opts.some((a) => /^-[^-]*O/.test(a) || spells(a, "--open-files-in-pager"))
-  ) {
-    return false;
-  }
+  if (hasUnsafeGitDiffOpt(opts)) return false;
+  if (sub === "grep" && hasUnsafeGitGrepOpt(opts)) return false;
   if (sub === "remote") {
     if (opts.length === 0) return true;
     if (opts.every((a) => a === "-v" || a === "--verbose")) return true;
@@ -821,7 +829,7 @@ function segmentGrantKey(w: string[]): string | undefined {
   // Never blanket-grant env assignments or project-local/obfuscated paths (`./pytest`, `ba\sh`).
   if (!head || head.includes("=") || !systemWord(head)) return undefined;
   const prog = program(head);
-  if (!prog || UNGRANTABLE_PROGRAMS.has(prog)) return undefined;
+  if (!prog || isUngrantableProgram(prog)) return undefined;
   const args = w.slice(1);
   // The program it starts is named first; an option before it may name another (`-p x`,
   // `-c 'cmd'`), so the call is then asked each time. If the named target is itself a shell
@@ -830,10 +838,17 @@ function segmentGrantKey(w: string[]): string | undefined {
     const quiet = rest.findIndex((a) => !/^(?:-y|--yes|-q|--quiet)$/.test(a));
     const name = quiet < 0 ? undefined : rest[quiet];
     if (!name || name.startsWith("-")) return undefined;
+    if (
+      name.startsWith("@")
+        ? !/^@[a-z0-9._-]+\/[a-z0-9._-]+(?:@[^\s\\/]+)?$/i.test(name)
+        : !systemWord(name)
+    ) {
+      return undefined;
+    }
     const base = name.startsWith("@") ? undefined : program(name).replace(/@.*$/, "");
     if (
       base &&
-      (UNGRANTABLE_PROGRAMS.has(base) || PACKAGE_RUNNERS.has(base) || RUN_LAUNCHERS.has(base))
+      (isUngrantableProgram(base) || PACKAGE_RUNNERS.has(base) || RUN_LAUNCHERS.has(base))
     ) {
       return undefined;
     }
@@ -862,11 +877,13 @@ function segmentGrantKey(w: string[]): string | undefined {
     const parsed = gitSubcommand(args);
     if (!parsed) return undefined;
     // Subcommands that run a command given to them (`rebase -x`, `bisect run`,
-    // `submodule foreach`): one grant would cover whatever is given next time.
+    // `submodule foreach`) or write/exec via diff/grep options: never blanket-granted.
     const { sub, opts } = parsed;
     // `config` and the tools change or name what later git commands run.
     if (
       GIT_LAUNCHERS.has(sub) ||
+      hasUnsafeGitDiffOpt(opts) ||
+      (sub === "grep" && hasUnsafeGitGrepOpt(opts)) ||
       (sub === "rebase" &&
         opts.some((a) => /^(?:-[a-wyz]*x.*|--e(?:x(?:ec?)?)?(?:=.*)?)$/.test(a))) ||
       (sub === "bisect" && opts[0] === "run") ||

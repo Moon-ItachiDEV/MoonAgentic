@@ -139,10 +139,26 @@ describe("project locks", () => {
   });
 });
 
-function hubOn(opts: { dataDir?: string; worktreesDir: string; homeDir: string }) {
+function hubOn(opts: {
+  dataDir?: string;
+  worktreesDir: string;
+  homeDir: string;
+  hermesRunner?: ConstructorParameters<typeof Hub>[2] extends infer O
+    ? O extends { hermesRunner?: infer R }
+      ? R
+      : never
+    : never;
+}) {
   mkdirSync(opts.homeDir, { recursive: true });
   const store = new Store(":memory:");
-  const hub = new Hub(store, new Agents({ demo: true }), { ...opts, prWatchMs: 0 });
+  const agents = new Agents({ demo: true });
+  if (opts.hermesRunner) {
+    const origLaunch = agents.launch.bind(agents);
+    vi.spyOn(agents, "launch").mockImplementation((id) =>
+      origLaunch(id === "hermes" ? "demo" : id),
+    );
+  }
+  const hub = new Hub(store, agents, { ...opts, prWatchMs: 0 });
   const client = new TestClient();
   hub.connect(client);
   cleanup.first(async () => {
@@ -167,12 +183,13 @@ function hubOn(opts: { dataDir?: string; worktreesDir: string; homeDir: string }
   return { store, hub, client, act, lock, unlock, thread };
 }
 
-function setup() {
+function setup(extra: Pick<Parameters<typeof hubOn>[0], "hermesRunner"> = {}) {
   const dir = cleanup.dir("moonagentic-lock-");
   for (const sub of ["secret", "open"]) mkdirSync(path.join(dir, sub));
   const ctx = hubOn({
     worktreesDir: path.join(dir, ".worktrees"),
     homeDir: path.join(dir, ".home"),
+    ...extra,
   });
   const secret = ctx.hub.createProject("secret", path.join(dir, "secret"));
   const open = ctx.hub.createProject("open", path.join(dir, "open"));
@@ -749,7 +766,9 @@ describe("a locked project on the wire", () => {
   });
 
   it("hides and blocks bots over WS and HTTP when Discussions is locked", async () => {
-    const { store, hub, client, act, lock, unlock } = setup();
+    const { store, hub, client, act, lock, unlock } = setup({
+      hermesRunner: async () => ({ code: 0, out: "", err: "" }),
+    });
     // Skip background Dr EggBot Hermes CLI provisioning in this lock test.
     store.setSetting("bots.seededDefaults", ["dr-eggbot"]);
     await act({ type: "bots.open", requestId: "bo1" });
@@ -768,15 +787,17 @@ describe("a locked project on the wire", () => {
     ] as const) {
       await expect(act(msg)).rejects.toThrow(/verrouillé/);
     }
-    const upload = await fetch(
-      `http://127.0.0.1:${port}/api/bots/${encodeURIComponent(mainBot!.id)}/files`,
-      {
-        method: "POST",
-        headers: { authorization: "Bearer bot-lock-token", "x-file-name": "note.txt" },
-        body: "secret",
-      },
-    );
-    expect(upload.status).toBe(403);
+    for (const targetBotId of [mainBot!.id, "unknown-bot-id"]) {
+      const upload = await fetch(
+        `http://127.0.0.1:${port}/api/bots/${encodeURIComponent(targetBotId)}/files`,
+        {
+          method: "POST",
+          headers: { authorization: "Bearer bot-lock-token", "x-file-name": "note.txt" },
+          body: "secret",
+        },
+      );
+      expect(upload.status, targetBotId).toBe(403);
+    }
 
     await unlock(discussionsId);
     expect(client.last("snapshot").snapshot.bots?.length).toBeGreaterThan(0);
@@ -841,7 +862,8 @@ describe("a locked project on the wire", () => {
     await hub.whenIdle(secretThread);
     store.setSessionId(secretThread, "locked-session-42");
 
-    // Files generated in shared agent folders belonging to the locked thread.
+    // Files generated in shared agent folders belonging to the locked thread (via session dir,
+    // structured tool.images, and plain tool.content text).
     const brainFile = path.join(
       homeDir,
       ".gemini",
@@ -851,15 +873,23 @@ describe("a locked project on the wire", () => {
       "secret-chart.png",
     );
     const codexFile = path.join(homeDir, ".codex", "generated_images", "019a", "secret-img.png");
+    const toolTextFile = path.join(
+      homeDir,
+      ".codex",
+      "generated_images",
+      "019c",
+      "secret-tool-text.png",
+    );
     writeFiles(path.dirname(brainFile), { "secret-chart.png": "PNG-SECRET" });
     writeFiles(path.dirname(codexFile), { "secret-img.png": "PNG-CODEX" });
+    writeFiles(path.dirname(toolTextFile), { "secret-tool-text.png": "PNG-TEXT" });
     store.putItem(secretThread, {
       id: "tool-gen-1",
       kind: "tool",
       title: "generate_image",
       toolKind: "other",
       status: "completed",
-      content: [],
+      content: [{ type: "text", text: `Saved ${toolTextFile}` }],
       images: [codexFile],
       at: Date.now(),
     });
@@ -871,11 +901,22 @@ describe("a locked project on the wire", () => {
       text: "hello open",
     });
     await hub.whenIdle(openThread);
-    // Simulate an unlocked thread whose answer echoes the locked file's path.
+    store.setSessionId(openThread, "open-session-99");
+    // Unowned recent file dropped in the shared generated folder after openThread was created:
+    // must NOT be readable or publishable by openThread while a project is locked.
+    const unownedFresh = path.join(
+      homeDir,
+      ".codex",
+      "generated_images",
+      "019z",
+      "unowned-fresh.png",
+    );
+    writeFiles(path.dirname(unownedFresh), { "unowned-fresh.png": "PNG-UNOWNED" });
+    // Simulate an unlocked thread whose answer echoes locked and unowned shared file paths.
     store.putItem(openThread, {
       id: "agent-leak-try",
       kind: "agent",
-      text: `See ${codexFile} and ${brainFile}`,
+      text: `See ${codexFile}, ${brainFile}, ${toolTextFile}, and ${unownedFresh}`,
       at: Date.now(),
     });
 
@@ -886,30 +927,52 @@ describe("a locked project on the wire", () => {
     await act({ type: "skills.checkUpdates", requestId: "scu1" });
     expect(checkedRepos).toEqual([]);
 
-    // Neither file.open nor publish_artifact from the unlocked thread may read locked generated files.
-    await expect(
-      act({ type: "file.open", requestId: "fo1", threadId: openThread, ref: codexFile }),
-    ).rejects.toThrow(/ne peut pas être ouvert/);
-    await expect(
-      act({ type: "file.open", requestId: "fo2", threadId: openThread, ref: brainFile }),
-    ).rejects.toThrow(/ne peut pas être ouvert/);
-
     const pub = (
       hub as unknown as {
         publishArtifact: (tid: string, input: { title: string; path: string }) => Promise<unknown>;
       }
     ).publishArtifact.bind(hub);
-    await expect(pub(openThread, { title: "vol", path: codexFile })).rejects.toThrow(
-      /ne peut pas être publié/,
-    );
-    await expect(pub(openThread, { title: "vol2", path: brainFile })).rejects.toThrow(
-      /ne peut pas être publié/,
-    );
 
-    // A fresh file created for the unlocked thread itself still publishes cleanly while secret is locked.
-    const ownFile = path.join(homeDir, ".codex", "generated_images", "019b", "open-own.png");
-    writeFiles(path.dirname(ownFile), { "open-own.png": "PNG-OPEN" });
-    await expect(pub(openThread, { title: "propre", path: ownFile })).resolves.toMatchObject({
+    // Neither file.open nor publish_artifact from the unlocked thread may read locked or unowned
+    // files from shared generatedFolders (even when mtime >= thread.createdAt or echoed in text).
+    for (const [idx, blocked] of [codexFile, brainFile, toolTextFile, unownedFresh].entries()) {
+      await expect(
+        act({ type: "file.open", requestId: `fo${idx}`, threadId: openThread, ref: blocked }),
+        blocked,
+      ).rejects.toThrow(/ne peut pas être ouvert/);
+      await expect(
+        pub(openThread, { title: `vol-${idx}`, path: blocked }),
+        blocked,
+      ).rejects.toThrow(/ne peut pas être publié/);
+    }
+
+    // Files positively owned by the unlocked thread (via its ACP session folder or its own
+    // structured tool.images output) still open and publish cleanly while secret is locked.
+    const ownSessionFile = path.join(
+      homeDir,
+      ".gemini",
+      "antigravity-cli",
+      "brain",
+      "open-session-99",
+      "open-diagram.png",
+    );
+    const ownToolFile = path.join(homeDir, ".codex", "generated_images", "019b", "open-own.png");
+    writeFiles(path.dirname(ownSessionFile), { "open-diagram.png": "PNG-SESSION" });
+    writeFiles(path.dirname(ownToolFile), { "open-own.png": "PNG-OPEN" });
+    store.putItem(openThread, {
+      id: "tool-open-gen",
+      kind: "tool",
+      title: "generate_image",
+      toolKind: "other",
+      status: "completed",
+      content: [],
+      images: [ownToolFile],
+      at: Date.now(),
+    });
+    await expect(
+      pub(openThread, { title: "session", path: ownSessionFile }),
+    ).resolves.toMatchObject({ kind: "image" });
+    await expect(pub(openThread, { title: "propre", path: ownToolFile })).resolves.toMatchObject({
       kind: "image",
     });
 

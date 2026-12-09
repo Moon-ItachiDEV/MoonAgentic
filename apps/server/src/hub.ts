@@ -1182,6 +1182,15 @@ export class Hub {
     return this.locks.isLocked(this.store.projectOfThread(threadId));
   }
 
+  /** Whether a bot (or the Discussions project that holds bots) is currently locked. */
+  lockedBot(botId: string): boolean {
+    const bot = this.bots.get(botId);
+    if (bot && this.lockedThread(bot.threadId)) return true;
+    return this.store
+      .listProjects()
+      .some((p) => this.isDiscussions(p.id) && this.locks.isLocked(p.id));
+  }
+
   /**
    * What a window may see of a message while projects are locked: nothing of a locked
    * project's threads, timelines, requests, files or search hits. Null when
