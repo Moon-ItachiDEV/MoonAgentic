@@ -32,6 +32,11 @@ import {
   windowsTopProcesses,
 } from "./black-box.ts";
 import { DesktopCrashLog, formatDesktopError, redactDesktopLine } from "./crash-log.ts";
+import {
+  isTrustedInterfaceIpc,
+  parseServerIpcMessage,
+  validateNoticeCloseTag,
+} from "./ipc-guards.ts";
 import { keepAwakeSpawn, sleepBlockerKind } from "./keep-awake.ts";
 import { type DesktopNotice, readNotice, readNotificationPrefs } from "./notices.ts";
 import { ServerProcess, type ServerState } from "./server-process.ts";
@@ -185,16 +190,9 @@ function report(): void {
 
 /** What the server asks, once the user did from one of their devices. */
 function fromServer(message: unknown): void {
-  if (!message || typeof message !== "object") return;
-  const m = message as {
-    moon?: unknown;
-    openAtLogin?: unknown;
-    preventSleep?: unknown;
-    notice?: unknown;
-    mutedAs?: unknown;
-    tag?: unknown;
-  };
-  switch (m.moon) {
+  const parsed = parseServerIpcMessage(message);
+  if (!parsed) return;
+  switch (parsed.moon) {
     case "hello":
       report();
       return;
@@ -206,10 +204,10 @@ function fromServer(message: unknown): void {
       void installUpdate();
       return;
     case "settings":
-      if (typeof m.openAtLogin === "boolean" && loginItemSupported()) {
-        app.setLoginItemSettings({ openAtLogin: m.openAtLogin, ...loginItemOptions() });
+      if (parsed.openAtLogin !== undefined && loginItemSupported()) {
+        app.setLoginItemSettings({ openAtLogin: parsed.openAtLogin, ...loginItemOptions() });
       }
-      if (typeof m.preventSleep === "boolean") setPreventSleep(m.preventSleep);
+      if (parsed.preventSleep !== undefined) setPreventSleep(parsed.preventSleep);
       updateTray();
       report();
       return;
@@ -217,14 +215,12 @@ function fromServer(message: unknown): void {
       // While the interface is loaded, it handles notifications (and knows foreground focus).
       if (window && !window.isDestroyed() && appLoaded) return;
       if (!settings.notificationsEnabled) return;
-      const mutedAs = typeof m.mutedAs === "string" ? m.mutedAs : "";
-      if (mutedAs && settings.mutedProjects?.includes(mutedAs)) return;
-      const notice = readNotice(m.notice);
-      if (notice) showDesktopNotice(notice);
+      if (parsed.mutedAs && settings.mutedProjects?.includes(parsed.mutedAs)) return;
+      showDesktopNotice(parsed.notice);
       return;
     }
     case "notice.close":
-      if (typeof m.tag === "string") closeDesktopNotice(m.tag);
+      closeDesktopNotice(parsed.tag);
       return;
   }
 }
@@ -243,10 +239,27 @@ async function installUpdate(): Promise<void> {
     return;
   }
   installing = true;
+  // Verify on disk before stopping the server (fast fail without interrupting active agents),
+  // then re-verify right after `server.stop()` to keep the pre-spawn TOCTOU window minimal.
+  const preCheck = await updater.verifyHeld();
+  if (!preCheck.ok) {
+    installing = false;
+    blackBox.updateFailed(preCheck.reason);
+    updater.fail(preCheck.reason);
+    return;
+  }
   blackBox.updating(updater.state.version ?? "une nouvelle version");
   keepAwakeDuringUpdate();
   await server.stop();
-  const { file, args, options } = installerSpawn(installer, path.dirname(process.execPath));
+  const postCheck = await updater.verifyHeld();
+  if (!postCheck.ok) {
+    installing = false;
+    blackBox.updateFailed(postCheck.reason);
+    updater.fail(postCheck.reason);
+    server.start();
+    return;
+  }
+  const { file, args, options } = installerSpawn(postCheck.file, path.dirname(process.execPath));
   const child = spawn(file, args, options);
   child.once("error", (error) => {
     installing = false;
@@ -603,10 +616,13 @@ const notices = new Map<string, Notification>();
 
 /** Only the interface asks: its window's main frame, not a status page nor another site. */
 const fromInterface = (event: IpcMainEvent) =>
-  !!window &&
-  !window.isDestroyed() &&
-  event.senderFrame === window.webContents.mainFrame &&
-  isServerPage(event.senderFrame.url);
+  isTrustedInterfaceIpc({
+    hasWindow: !!window,
+    windowDestroyed: window?.isDestroyed() ?? true,
+    senderFrame: event.senderFrame,
+    mainFrame: window?.webContents.mainFrame,
+    serverOrigin: currentOrigin(),
+  });
 
 function showDesktopNotice(notice: DesktopNotice): void {
   if (!Notification.isSupported()) return;
@@ -640,8 +656,9 @@ ipcMain.on("moonagentic.notice.show", (event, value: unknown) => {
 });
 
 ipcMain.on("moonagentic.notice.close", (event, tag: unknown) => {
-  if (typeof tag !== "string" || !fromInterface(event)) return;
-  closeDesktopNotice(tag);
+  const validTag = validateNoticeCloseTag(tag);
+  if (!validTag || !fromInterface(event)) return;
+  closeDesktopNotice(validTag);
 });
 
 ipcMain.on("moonagentic.notice.prefs", (event, value: unknown) => {
