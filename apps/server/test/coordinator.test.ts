@@ -12,7 +12,7 @@ import {
 import { describe, expect, it, vi } from "vitest";
 import { Agents } from "../src/agents.ts";
 import { coordinatorPrompt, replyGuide } from "../src/coordinator.ts";
-import { COORDINATOR_TOOLS, THREAD_KINDS } from "../src/coordinator-tools.ts";
+import { BRIDGE_BOOTSTRAP_ENV, COORDINATOR_TOOLS, THREAD_KINDS } from "../src/coordinator-tools.ts";
 import { type Client, Hub } from "../src/hub.ts";
 import { Store } from "../src/store.ts";
 import type { ThreadNews } from "../src/thread-news.ts";
@@ -265,10 +265,49 @@ describe("a project's coordinator", () => {
   });
 
   it("tells a thread to do its work itself, never to hand the user a brief to paste", () => {
-    const guide = replyGuide(undefined);
-    expect(guide).toContain("open_pull_request");
-    expect(guide).toContain("open_thread");
-    expect(guide).toContain("coller");
+    for (const kind of [undefined, "bug", "fonctionnalite", "tests"] as const) {
+      const guide = replyGuide(kind);
+      expect(guide).toContain("open_pull_request");
+      expect(guide).toContain("open_thread");
+      expect(guide).toContain("coller");
+    }
+    // A review, a question or a text: nothing to commit, no thread to open.
+    for (const kind of ["relecture", "question", "redaction"] as const) {
+      const guide = replyGuide(kind);
+      expect(guide).not.toContain("open_pull_request");
+      expect(guide).not.toContain("open_thread");
+    }
+    expect(replyGuide("bug", true)).not.toContain("open_thread");
+  });
+
+  it("refuses a thread what only the coordinator gives open_thread: a PR, a check, a split", async () => {
+    const env = await coordinated();
+    const { store, hub, coordinatorId } = env;
+    await env.say("/ouvre Lot 1");
+    const first = openedBy(store, coordinatorId);
+    // Its turn is under way while it waits for a permission: its own tools are open.
+    await soon(() => th(env, first.id).status).toBe("waiting");
+    // The thread's own bridge, as its agent gets it.
+    const [bridge] = hub.coordinators.coordinatorServer(th(env, first.id));
+    const env0 = bridge?.transport.type === "stdio" ? bridge.transport.env : [];
+    const bootstrap = env0.find((e) => e.name === BRIDGE_BOOTSTRAP_ENV)!.value;
+    const token = hub.coordinators.coordinatorExchange(bootstrap);
+    for (const extra of [
+      { pull_request: "341" },
+      { verifies: coordinatorId },
+      { separate: true },
+    ]) {
+      await expect(
+        hub.coordinatorCall(token, "open_thread", {
+          task_key: "lot-2",
+          title: "Lot 2",
+          brief: "Corrige le lot 2.",
+          ...extra,
+        }),
+      ).rejects.toThrow("seul le coordinateur");
+    }
+    expect(store.listThreads().some((t) => t.title === "Lot 2")).toBe(false);
+    await cancelAndWait(hub, first.id);
   });
 
   it("lays down the plan of a thread it opens, and changes it later", async () => {

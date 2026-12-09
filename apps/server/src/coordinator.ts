@@ -80,7 +80,8 @@ export function replyGuide(kind: string | undefined, verifying = false): string 
     lines.push(
       "Tu vérifies des constats trouvés par un autre agent. Pour chacun, écris un test qui vérifie le bon comportement : il échoue sur le code actuel si le constat est vrai. Lance-le. Ne corrige rien et ne commite pas tes tests. Termine par une ligne par constat : CONFIRMÉ (le test échoue), RÉFUTÉ (le test passe) ou NON PROUVÉ (aucun test possible, dis pourquoi), avec le fichier du test, la commande pour le rejouer et la ligne de sortie qui le montre.",
     );
-  else
+  // Work that ends in commits: a review, a question or a text has nothing to push.
+  else if (kind === undefined || kind === "bug" || kind === "fonctionnalite" || kind === "tests")
     lines.push(
       "Tu fais toi-même, dans ce fil, tout le travail demandé : tu commites, tu ouvres ta pull request avec open_pull_request et tu lances les tests. Si la suite ne tient pas dans ce fil (une autre pull request, car un fil n'a qu'une branche, ou un autre agent ou modèle, par exemple des tests confiés à Sonnet), ouvre toi-même le fil suivant avec open_thread, avec une consigne complète, et continue. Ne demande jamais à l'utilisateur de coller une consigne ou de transmettre un message au coordinateur, et ne lui propose pas de choix pour ça.",
     );
@@ -1204,6 +1205,17 @@ export class Coordinators {
         // it as it follows those it opened, and the user sees it in both places.
         const fromThread = mode === "thread";
         const lead = fromThread ? this.coordinatorOfProject(scope.projectId) : coordinator;
+        // What changes whose branch a thread works on, or checks another's findings, stays
+        // the coordinator's: the schema of a thread leaves it out, and so does its call.
+        if (fromThread) {
+          const given = ["pull_request", "verifies", "separate"].filter(
+            (key) => input[key] !== undefined && input[key] !== null,
+          );
+          if (given.length)
+            throw new Error(
+              `${given.map((key) => `« ${key} »`).join(", ")} : seul le coordinateur peut le donner. Ouvre le fil sans.`,
+            );
+        }
         const openedSoFar = () => {
           if (!fromThread) return this.openedThisTurn.get(lead.id) ?? 0;
           const counted = this.openedByThread.get(caller.id);
