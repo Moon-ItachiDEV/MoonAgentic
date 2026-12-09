@@ -66,6 +66,39 @@ describe("quota-relief pure helpers", () => {
       spentUntil(undefined, ["opus"], now),
     ]).toEqual([false, false, undefined]);
 
+    // An expired 100% 5h window must not hide an active 100% weekly window, and two active
+    // 100% windows return the later reset time.
+    const expiredPlusWeekly: AgentQuota = {
+      agentId: "claude",
+      state: "ok",
+      windows: [
+        { label: "Session de 5 h", short: "5 h", usedPercent: 100, resetsAt: now - 1000 },
+        { label: "Semaine", short: "semaine", usedPercent: 100, resetsAt: now + 24 * HOUR },
+      ],
+      extras: [],
+    };
+    expect(spentUntil(expiredPlusWeekly, ["opus"], now)).toEqual({ until: now + 24 * HOUR });
+    const bothActiveFull: AgentQuota = {
+      agentId: "claude",
+      state: "ok",
+      windows: [
+        { label: "Session de 5 h", short: "5 h", usedPercent: 100, resetsAt: now + HOUR },
+        { label: "Semaine", short: "semaine", usedPercent: 100, resetsAt: now + 24 * HOUR },
+      ],
+      extras: [],
+    };
+    expect(spentUntil(bothActiveFull, ["opus"], now)).toEqual({ until: now + 24 * HOUR });
+    const expiredFullActiveOk: AgentQuota = {
+      agentId: "claude",
+      state: "ok",
+      windows: [
+        { label: "Session de 5 h", short: "5 h", usedPercent: 100, resetsAt: now - 1000 },
+        { label: "Semaine", short: "semaine", usedPercent: 40, resetsAt: now + 24 * HOUR },
+      ],
+      extras: [],
+    };
+    expect(spentUntil(expiredFullActiveOk, ["opus"], now)).toBe(false);
+
     const spent = { agentId: "claude", model: "opus" };
     const models = [
       spent,
@@ -449,5 +482,51 @@ describe("a thread whose quota runs out", () => {
     await tick;
     await c.hub.whenIdle(id3);
     expect(userTexts(c.store.listItems(id3))).toEqual(["Un"]);
+  });
+
+  it("skips paused projects on quotaTick, resumes via auto mode preserving unread, and wakes on unpause", async () => {
+    const p = setup();
+    p.spend("rapide");
+    await p.rules({ resume: true });
+    const id = p.start();
+    const waiting = await p.waitState(id, "wait");
+    const until = waiting.quota?.state === "wait" ? waiting.quota.until : undefined;
+    expect(until).toBeDefined();
+
+    // Mark unread and pause the project before quota resets.
+    p.store.updateThread(id, { unread: true });
+    await p.hub.handle(p.client, {
+      type: "project.setPaused",
+      projectId: p.projectId,
+      paused: true,
+    });
+    p.spend();
+
+    // Even well after the reset time, a paused project's waiting thread must stay paused.
+    await p.hub.quotaTick(until! + 2 * 60_000);
+    expect(p.store.getThread(id)?.quota?.state).toBe("wait");
+    expect(userTexts(p.store.listItems(id))).toEqual(["Un"]);
+
+    // Move `until` to the past so unpausing immediately triggers quotaTick() -> resumeAuto().
+    p.store.updateThread(id, {
+      quota: {
+        state: "wait",
+        agentId: "demo",
+        model: "rapide",
+        since: Date.now() - 60_000,
+        until: Date.now() - 120_000,
+      },
+    });
+    await p.hub.handle(p.client, {
+      type: "project.setPaused",
+      projectId: p.projectId,
+      paused: false,
+    });
+    const resumed = await p.waitReply(id, "(modèle rapide)");
+    expect(resumed.status).toBe("idle");
+    expect(resumed.quota).toBeUndefined();
+    // Auto-resuming must NOT clear unread as if the user had written a message.
+    expect(resumed.unread).toBe(true);
+    expect(userTexts(p.store.listItems(id))).toEqual(["Un", RESUME_TEXT]);
   });
 });

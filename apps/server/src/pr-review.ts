@@ -249,7 +249,7 @@ export function readVerdicts(reply: string, count: number): ReviewVerdict[] | un
     const list = parsed.verdicts;
     if (!Array.isArray(list)) continue;
     const seen = new Set<number>();
-    return list.flatMap((v: unknown): ReviewVerdict[] => {
+    const verdicts = list.flatMap((v: unknown): ReviewVerdict[] => {
       if (typeof v !== "object" || v === null) return [];
       const o = v as Record<string, unknown>;
       const n = typeof o.point === "number" ? o.point : Number.parseInt(str(o.point, 10), 10);
@@ -267,6 +267,8 @@ export function readVerdicts(reply: string, count: number): ReviewVerdict[] | un
         },
       ];
     });
+    if (count > 0 && verdicts.length === 0) continue;
+    return verdicts;
   }
   return undefined;
 }
@@ -324,23 +326,47 @@ Termine ta réponse par ce bloc, et rien après, avec une ligne par point :
 export const RULINGS_AGAIN =
   'Je n\'ai pas trouvé ton bloc de décisions. Termine ta réponse par le bloc ```json {"rulings": [...]} ``` décrit plus haut, avec une ligne par point.';
 
+/** Parses a judge's verdict explicitly; returns `undefined` for empty or unrecognized values. */
+function parseRulingReal(o: Record<string, unknown>): boolean | undefined {
+  if (typeof o.real === "boolean") return o.real;
+  if (typeof o.verdict !== "string") return undefined;
+  const word = o.verdict
+    .normalize("NFD")
+    .replace(/\p{Diacritic}/gu, "")
+    .toLowerCase()
+    .trim();
+  if (!word) return undefined;
+  if (
+    /^(non|no)$/.test(word) ||
+    /\b(pas|non|not)\s+(reel\w*|real|vrai|true|valid\w*|fonde\w*|pertinent\w*|un\s+bug|a\s+bug)\b/.test(
+      word,
+    ) ||
+    /\b(ecart\w*|faux|fausse|false|reject\w*|rejet\w*|unfounded|infond\w*|invalid\w*|dismiss\w*|sans\s+objet|hors\s+sujet)\b/.test(
+      word,
+    )
+  ) {
+    return false;
+  }
+  if (/\b(reel\w*|real|vrai|true|confirm\w*|retenu\w*|valid\w*|upheld|oui|yes)\b/.test(word)) {
+    return true;
+  }
+  return undefined;
+}
+
 /** The judge's rulings at the end of its reply, on the points given only, or undefined. */
 export function readRulings(reply: string, allowed: readonly number[]): ReviewRuling[] | undefined {
   for (const parsed of jsonObjects(reply, "rulings")) {
     const list = parsed.rulings;
     if (!Array.isArray(list)) continue;
     const seen = new Set<number>();
-    return list.flatMap((v: unknown): ReviewRuling[] => {
+    const rulings = list.flatMap((v: unknown): ReviewRuling[] => {
       if (typeof v !== "object" || v === null) return [];
       const o = v as Record<string, unknown>;
       const n = (typeof o.point === "number" ? o.point : Number.parseInt(str(o.point, 10), 10)) - 1;
       if (!allowed.includes(n) || seen.has(n)) return [];
+      const real = parseRulingReal(o);
+      if (real === undefined) return [];
       seen.add(n);
-      const word = typeof o.verdict === "string" ? o.verdict.toLowerCase() : "";
-      const real =
-        typeof o.real === "boolean"
-          ? o.real
-          : !/[ée]cart|faux|reject|non\b|unfounded|invalid|not real/.test(word);
       const reason = oneLine(str(o.reason, DETAIL_LIMIT), DETAIL_LIMIT);
       return [
         {
@@ -353,6 +379,8 @@ export function readRulings(reply: string, allowed: readonly number[]): ReviewRu
         },
       ];
     });
+    if (allowed.length > 0 && rulings.length === 0) continue;
+    return rulings;
   }
   return undefined;
 }

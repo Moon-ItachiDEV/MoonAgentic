@@ -98,6 +98,15 @@ describe("the release flow (N40)", () => {
     expect(installer).toContain("GITHUB_REF_NAME");
     expect(installer).toMatch(/startsWith\(github\.ref,\s*'refs\/tags\/v'\)/);
   });
+
+  it("signs SHA256SUMS.txt with Ed25519 inside the release job without checking out repo code", () => {
+    const { jobs } = split(read("desktop.yml"));
+    const release = jobs.get("release") ?? "";
+    expect(release).not.toContain("actions/checkout");
+    expect(release).toContain("RELEASE_SIGNING_KEY");
+    expect(release).toContain("SHA256SUMS.txt.sig");
+    expect(release).toContain("ed25519");
+  });
 });
 
 describe("the tests on Windows (M5)", () => {

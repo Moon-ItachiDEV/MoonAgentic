@@ -31,6 +31,7 @@ export interface QuotaReliefHost {
   readonly busy: Map<string, string>;
   readonly steps: Set<Promise<unknown>>;
   readonly isClosed: () => boolean;
+  isProjectPaused(projectId: string): boolean;
   quotaRules(projectId: string): ProjectQuotaRules | undefined;
   updateThread(threadId: string, patch: Parameters<Store["updateThread"]>[1]): void;
   wrote(write: () => void): boolean;
@@ -48,7 +49,7 @@ export interface QuotaReliefHost {
     auto?: boolean,
   ): void;
   cancel(threadId: string): Promise<void>;
-  resume(threadId: string): void;
+  resumeAuto(threadId: string): void;
   storageFailed(error: unknown): boolean;
 }
 
@@ -62,6 +63,8 @@ export class QuotaRelief {
   readonly retryAt = new Map<string, number>();
   private readonly acting = new Set<string>();
   private timer: NodeJS.Timeout | undefined;
+  private ticking = false;
+  private tickPending = false;
 
   constructor(host: QuotaReliefHost) {
     this.host = host;
@@ -353,9 +356,28 @@ export class QuotaRelief {
    * own model has quota again, the waiting one starts again and the other goes back to it.
    * The figures, when readable, have the last word on whether the quota is back.
    */
-  async tick(now = Date.now()): Promise<void> {
+  async tick(nowArg?: number): Promise<void> {
+    if (this.ticking) {
+      if (nowArg === undefined) this.tickPending = true;
+      return;
+    }
+    this.ticking = true;
+    try {
+      await this.runTick(nowArg);
+      while (this.tickPending && !this.host.isClosed()) {
+        this.tickPending = false;
+        await this.runTick(undefined);
+      }
+    } finally {
+      this.ticking = false;
+      this.tickPending = false;
+    }
+  }
+
+  private async runTick(nowArg?: number): Promise<void> {
     for (const threadId of Array.from(this.threads)) {
       if (this.host.isClosed()) return;
+      const now = nowArg ?? Date.now();
       const thread = this.host.store.getThread(threadId);
       const quota = thread?.quota;
       if (!thread || !quota || thread.archived) {
@@ -373,6 +395,7 @@ export class QuotaRelief {
       ) {
         continue;
       }
+      if (quota.state === "wait" && this.host.isProjectPaused(thread.projectId)) continue;
       if (
         quota.state === "relief" &&
         !quota.byRole &&
@@ -407,14 +430,16 @@ export class QuotaRelief {
         after.archived ||
         JSON.stringify(after.quota) !== JSON.stringify(quota) ||
         this.host.turns.has(threadId) ||
-        this.host.busy.has(threadId)
+        this.host.busy.has(threadId) ||
+        (quota.state === "wait" && this.host.isProjectPaused(after.projectId))
       ) {
         continue;
       }
+      const afterNow = nowArg ?? Date.now();
       const left = spentUntil(
         this.host.quotas.get(own.agentId),
         this.modelNames(own.agentId, own.model),
-        now,
+        afterNow,
       );
       if (left) {
         if (left.until && left.until !== at) {
@@ -425,16 +450,16 @@ export class QuotaRelief {
               : { ...quota, back: left.until },
           );
         } else if (!left.until) {
-          this.retryAt.set(threadId, now + UNKNOWN_RESET_RETRY_MS);
+          this.retryAt.set(threadId, afterNow + UNKNOWN_RESET_RETRY_MS);
         }
         continue;
       }
       // Unknown figures and no time given: tried now, and again later if it stops again.
-      if (at === undefined) this.retryAt.set(threadId, now + UNKNOWN_RESET_RETRY_MS);
+      if (at === undefined) this.retryAt.set(threadId, afterNow + UNKNOWN_RESET_RETRY_MS);
       if (quota.state === "wait") {
         this.setThreadQuota(threadId, null);
         try {
-          this.host.resume(threadId);
+          this.host.resumeAuto(threadId);
         } catch (error) {
           if (!this.host.storageFailed(error)) console.error("Reprise après le quota :", error);
         }

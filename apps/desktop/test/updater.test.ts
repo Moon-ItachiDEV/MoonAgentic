@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import * as fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -27,6 +27,8 @@ const asFetch = (fn: FetchFn) => fn as typeof globalThis.fetch;
 
 interface RelOpts {
   sums?: string | null;
+  sig?: string | null;
+  signWith?: ReturnType<typeof generateKeyPairSync>["privateKey"];
   tag?: string;
   withExe?: boolean;
   exeName?: string;
@@ -41,6 +43,12 @@ function release(installer: Buffer, opts: RelOpts = {}) {
     opts.sums === undefined
       ? `${sha256(installer)}  ${exe}\n${"a".repeat(64)}  x.dmg\n`
       : opts.sums;
+  const sig =
+    opts.sig !== undefined
+      ? opts.sig
+      : opts.signWith && sums !== null
+        ? `${sign(null, Buffer.from(sums, "utf8"), opts.signWith).toString("base64")}\n`
+        : undefined;
   const asset = (name: string, size = 10) => ({
     name,
     browser_download_url: `${dl}/${name}`,
@@ -54,6 +62,7 @@ function release(installer: Buffer, opts: RelOpts = {}) {
       ...(opts.withExe === false ? [] : [asset(exe, installer.length)]),
       asset(`MoonAgentic-${ver}-mac-arm64.dmg`),
       ...(sums === null ? [] : [asset("SHA256SUMS.txt")]),
+      ...(sig === undefined || sig === null ? [] : [asset(U.SUMS_SIGNATURE)]),
     ],
   };
   const asked: string[] = [];
@@ -63,6 +72,8 @@ function release(installer: Buffer, opts: RelOpts = {}) {
     if (u.startsWith("https://api.github.com/")) return Response.json(json);
     if (u.endsWith("/SHA256SUMS.txt"))
       return new Response(sums ?? "", { status: sums ? 200 : 404 });
+    if (u.endsWith(`/${U.SUMS_SIGNATURE}`))
+      return new Response(sig ?? "", { status: sig ? 200 : 404 });
     if (u.endsWith(`/${exe}`))
       return opts.exeStatus
         ? new Response("", { status: opts.exeStatus })
@@ -72,7 +83,12 @@ function release(installer: Buffer, opts: RelOpts = {}) {
   return { fetch, asked };
 }
 
-function updater(fetch: typeof globalThis.fetch, platform: NodeJS.Platform = "win32", retryMs = 0) {
+function updater(
+  fetch: typeof globalThis.fetch,
+  platform: NodeJS.Platform = "win32",
+  retryMs = 0,
+  publicKey?: string | null,
+) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "moonagentic-updates-"));
   dirs.push(dir);
   const states: ShellUpdate[] = [];
@@ -83,6 +99,7 @@ function updater(fetch: typeof globalThis.fetch, platform: NodeJS.Platform = "wi
     fetch,
     now: () => 1_000,
     incompleteRetryMs: retryMs,
+    ...(publicKey !== undefined ? { publicKey } : {}),
     onState: (s) => states.push(s),
   });
   updaters.push(u);
@@ -405,5 +422,125 @@ describe("Updater", () => {
     uploaded = true;
     await advanceRetry(sumsRace, U.INCOMPLETE_RETRY_MS);
     expect(sumsRace.state).toMatchObject({ state: "ready", version: "0.1.6" });
+  });
+
+  it("verifies Ed25519 signatures over SHA256SUMS.txt and refuses tampered, wrong-key, or unsigned manifests when a key is pinned", async () => {
+    const goodKeys = generateKeyPairSync("ed25519");
+    const otherKeys = generateKeyPairSync("ed25519");
+    const rsaKeys = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    const goodPubPem = goodKeys.publicKey.export({ type: "spki", format: "pem" }).toString();
+    const rsaPubPem = rsaKeys.publicKey.export({ type: "spki", format: "pem" }).toString();
+
+    const payload = Buffer.from(`${"a".repeat(64)}  ${EXE}\n`, "utf8");
+    const goodSig = sign(null, payload, goodKeys.privateKey).toString("base64");
+    expect(U.verifySumsSignature(payload, `${goodSig}\n`, goodPubPem)).toBe(true);
+    expect(
+      U.verifySumsSignature(Buffer.from(`${"b".repeat(64)}  ${EXE}\n`), goodSig, goodPubPem),
+    ).toBe(false);
+    expect(
+      U.verifySumsSignature(
+        payload,
+        sign(null, payload, otherKeys.privateKey).toString("base64"),
+        goodPubPem,
+      ),
+    ).toBe(false);
+    expect(U.verifySumsSignature(payload, goodSig, rsaPubPem)).toBe(false);
+    expect(U.verifySumsSignature(payload, "not-valid-base64!!!", goodPubPem)).toBe(false);
+    expect(U.verifySumsSignature(payload, "AAAA", goodPubPem)).toBe(false);
+    expect(U.verifySumsSignature(payload, goodSig, "not-a-pem")).toBe(false);
+
+    const installer = Buffer.from("signed-installer-payload");
+
+    // 1. Valid Ed25519 signature -> downloads and marks ready.
+    const validRel = release(installer, { signWith: goodKeys.privateKey });
+    const ok = updater(validRel.fetch, "win32", 0, goodPubPem);
+    await ok.u.check();
+    expect(ok.u.state).toMatchObject({ state: "ready", version: "0.1.5" });
+
+    // 2. Tampered SHA256SUMS.txt with signature from different content -> refused before downloading .exe.
+    const origSums = `${sha256(Buffer.from("legit"))}  ${EXE}\n`;
+    const tamperedSums = `${sha256(installer)}  ${EXE}\n`;
+    const tamperedRel = release(installer, {
+      sums: tamperedSums,
+      sig: `${sign(null, Buffer.from(origSums, "utf8"), goodKeys.privateKey).toString("base64")}\n`,
+    });
+    const badTamper = updater(tamperedRel.fetch, "win32", 0, goodPubPem);
+    await badTamper.u.check();
+    expect(badTamper.u.state).toMatchObject({
+      state: "failed",
+      error: expect.stringMatching(/signature.*invalide/i),
+    });
+    expect(tamperedRel.asked.some((u) => u.endsWith(".exe"))).toBe(false);
+
+    // 3. Wrong Ed25519 signing key -> refused before downloading .exe.
+    const wrongKeyRel = release(installer, { signWith: otherKeys.privateKey });
+    const badKey = updater(wrongKeyRel.fetch, "win32", 0, goodPubPem);
+    await badKey.u.check();
+    expect(badKey.u.state).toMatchObject({
+      state: "failed",
+      error: expect.stringMatching(/signature.*invalide/i),
+    });
+    expect(wrongKeyRel.asked.some((u) => u.endsWith(".exe"))).toBe(false);
+
+    // 4. Missing SHA256SUMS.txt.sig -> fails without downloading .exe, and retries with backoff once uploaded.
+    useFakeClock();
+    const unsignedRel = release(installer, { sig: null });
+    let sigReady = false;
+    const sigRace = updater(
+      asFetch((url) => (sigReady ? validRel : unsignedRel).fetch(url)),
+      "win32",
+      U.INCOMPLETE_RETRY_MS,
+      goodPubPem,
+    ).u;
+    await sigRace.check();
+    expect(sigRace.state).toMatchObject({
+      state: "failed",
+      error: expect.stringMatching(/signature publiée/i),
+    });
+    expect(unsignedRel.asked.some((u) => u.endsWith(".exe"))).toBe(false);
+    sigReady = true;
+    await advanceRetry(sigRace, U.INCOMPLETE_RETRY_MS);
+    expect(sigRace.state).toMatchObject({ state: "ready", version: "0.1.5" });
+  });
+
+  it("re-verifies the held installer SHA-256 on disk before spawn() and refuses tampered or missing files", async () => {
+    const v5Buf = Buffer.from("installeur-v0.1.5-sain");
+    const v6Buf = Buffer.from("installeur-v0.1.6-sain");
+    const v5 = release(v5Buf, { tag: "v0.1.5" });
+    const v6 = release(v6Buf, { tag: "v0.1.6" });
+    let active = v5;
+    const { u } = updater(asFetch((url) => active.fetch(url)));
+
+    // Before hold(), verifyHeld() fails safely.
+    expect(await u.verifyHeld()).toMatchObject({ ok: false });
+
+    await u.check();
+    const heldFile = u.hold();
+    expect(heldFile).toBeDefined();
+    expect(await u.verifyHeld()).toEqual({ ok: true, file: heldFile, sha256: sha256(v5Buf) });
+
+    // Even if v0.1.6 downloads in the background while v0.1.5 is held, verifyHeld() still validates v0.1.5 against v0.1.5's hash.
+    active = v6;
+    await u.check();
+    expect(u.state).toMatchObject({ state: "ready", version: "0.1.6" });
+    expect(await u.verifyHeld()).toEqual({ ok: true, file: heldFile, sha256: sha256(v5Buf) });
+
+    // Tampering with the held installer on disk is caught, refused, and the tampered file is removed.
+    fs.writeFileSync(heldFile!, Buffer.from("installeur-altéré"));
+    const tampered = await u.verifyHeld();
+    expect(tampered).toMatchObject({
+      ok: false,
+      reason: expect.stringMatching(/empreinte.*changé/i),
+    });
+    expect(fs.existsSync(heldFile!)).toBe(false);
+
+    // Missing file on disk after hold() is also rejected cleanly.
+    const heldV6 = u.hold();
+    expect(heldV6).toBeDefined();
+    fs.rmSync(heldV6!, { force: true });
+    expect(await u.verifyHeld()).toMatchObject({
+      ok: false,
+      reason: expect.stringMatching(/introuvable ou illisible/i),
+    });
   });
 });

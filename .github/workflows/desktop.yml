@@ -105,6 +105,28 @@ jobs:
           exe=(*.exe)
           if [ ${#exe[@]} -eq 0 ]; then echo "Pas d'installeur Windows : rien à publier."; exit 1; fi
           sha256sum -- *.exe *.dmg > SHA256SUMS.txt && cat SHA256SUMS.txt
+      # Signs SHA256SUMS.txt with an Ed25519 key kept in GitHub Secrets so the desktop updater
+      # can verify the checksum manifest offline against its pinned public key before trusting it.
+      - name: Sign SHA256SUMS.txt (Ed25519)
+        working-directory: installers
+        env:
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        run: |
+          if [ -z "${RELEASE_SIGNING_KEY:-}" ]; then
+            echo "RELEASE_SIGNING_KEY non défini : SHA256SUMS.txt publié sans signature Ed25519."
+            exit 0
+          fi
+          node -e '
+            const crypto = require("node:crypto");
+            const fs = require("node:fs");
+            const data = fs.readFileSync("SHA256SUMS.txt");
+            const key = crypto.createPrivateKey(process.env.RELEASE_SIGNING_KEY);
+            if (key.asymmetricKeyType !== "ed25519") {
+              throw new Error("RELEASE_SIGNING_KEY must be an Ed25519 PKCS#8 private key");
+            }
+            const sig = crypto.sign(null, data, key).toString("base64");
+            fs.writeFileSync("SHA256SUMS.txt.sig", sig + "\n", "utf8");
+          '
       # The tag is pushed with git, or made on GitHub with « Draft a new release » (handy from a
       # phone): then the release already exists and the files are added to it instead.
       - name: Create the release with both installers

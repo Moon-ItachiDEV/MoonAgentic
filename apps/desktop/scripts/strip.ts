@@ -58,3 +58,25 @@ export function stripServerSrc(src: string): void {
     writeFileSync(path.join(src, `${name}.ts`), `import "./${name}.js";\n`);
   }
 }
+
+/**
+ * Stages `@moonagentic/protocol` as plain JavaScript under `node_modules` (where Node never
+ * strips TypeScript types), matching the runtime exports used by the packaged server.
+ */
+export function stageProtocol(protocolSrc: string, protocolOut: string): void {
+  rmSync(protocolOut, { recursive: true, force: true });
+  stripDir(protocolSrc, path.join(protocolOut, "src"), isTest);
+  writeFileSync(
+    path.join(protocolOut, "package.json"),
+    JSON.stringify(
+      {
+        name: "@moonagentic/protocol",
+        private: true,
+        type: "module",
+        exports: { ".": "./src/index.js", "./schemas": "./src/schemas.js" },
+      },
+      null,
+      2,
+    ),
+  );
+}

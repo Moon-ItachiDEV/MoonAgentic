@@ -814,9 +814,15 @@ describe("a thread's plan", () => {
           deviceScaleFactor: shots ? 2 : 1,
         },
         async (page) => {
-          await say(page, `/etapes 1 ${STEPS.slice(0, 3).join("; ")}`);
-          // The first turn's plan stays as its card, where that turn ended; this turn's is new.
+          // Wait for the shared thread's existing timeline & plan cards to render before sending,
+          // then wait for THIS turn's new card (otherwise the `dark` run matches `light`'s card
+          // before the new turn's plan arrives, while the new user `.item` already sits after it).
           const cards = page.locator(".view .plcard");
+          await cards.first().waitFor({ timeout: 20_000 });
+          const before = await cards.count();
+          await say(page, `/etapes 1 ${STEPS.slice(0, 3).join("; ")}`);
+          await poll(() => cards.count(), { timeout: 20_000 }).toBe(before + 1);
+          // The first turn's plan stays as its card, where that turn ended; this turn's is new.
           const card = cards.last();
           const steps = () => card.getByRole("listitem").allTextContents();
           await poll(steps, { timeout: 20_000 }).toEqual(STEPS.slice(0, 3));
@@ -825,6 +831,7 @@ describe("a thread's plan", () => {
           expect(await cards.count()).toBeGreaterThan(1);
           await cards.first().getByText("Lire le code concerné").waitFor();
           await gone(page.locator(".view").getByText("update_plan"));
+          await gone(byBtn(page, "Arrêter"), 20_000);
           // The card ends the conversation, and the header no longer carries the plan.
           const last = await card.evaluate((el) =>
             [...el.parentElement!.querySelectorAll(":scope > .item, :scope > .det")].every(

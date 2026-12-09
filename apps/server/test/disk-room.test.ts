@@ -142,6 +142,9 @@ describe("la place de ce qui est retiré", () => {
     store.db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
     const before = statSync(file).size;
     store.deleteProject("gros");
+    // Direct deleteProject bounds synchronous shrink to SHRINK_PAGES so it never stalls the loop.
+    expect(freePages(store.db)).toBeGreaterThan(0);
+    while (store.shrink(SHRINK_PAGES)) {}
     store.db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
     expect(freePages(store.db)).toBe(0);
     expect(statSync(file).size).toBeLessThan(before / 3);
@@ -157,6 +160,8 @@ describe("la place de ce qui est retiré", () => {
       (s2.db.prepare("PRAGMA page_count").get() as { page_count: number }).page_count;
     const beforePages = pages();
     s2.deleteThread("t0");
+    // Default shrink() is also bounded to SHRINK_PAGES; looping drains all remaining free pages.
+    while (s2.shrink()) {}
     expect(freePages(s2.db)).toBe(0);
     expect(pages()).toBeLessThan(beforePages * 0.8);
   }, 60_000);

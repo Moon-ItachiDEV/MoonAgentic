@@ -522,6 +522,7 @@ export class Hub {
       branchOwners: () => this.branchOwners(),
       updateThread: (threadId, patch) => this.updateThread(threadId, patch),
       putItem: (threadId, item, hold) => this.putItem(threadId, item, hold),
+      wrote: (write) => this.wrote(write),
       exclusive: (threadId, reason, work, allowDuringTurn) =>
         this.exclusive(threadId, reason, work, allowDuringTurn),
       send: (threadId, msg, context, byTeam, from, auto) =>
@@ -877,6 +878,8 @@ export class Hub {
     // next change of their thread would tell the phone of an error at each restart.
     const recoveredThreads = store.listThreads();
     this.push.know(recoveredThreads);
+    this.hermes.know(recoveredThreads);
+    this.threadClock.know(recoveredThreads);
     this.activity = new ActivityLog(store, {
       // Only a word: each window asks for the lines it may see; locked entries stay silent.
       onAdded: (entry) => {
@@ -902,6 +905,7 @@ export class Hub {
       busy: this.busy,
       steps: this.steps,
       isClosed: () => this.closed,
+      isProjectPaused: (projectId) => this.paused(projectId),
       quotaRules: (projectId) => this.quotaRules(projectId),
       updateThread: (threadId, patch) => this.updateThread(threadId, patch),
       wrote: (write) => this.wrote(write),
@@ -913,7 +917,7 @@ export class Hub {
       send: (threadId, msg, context, byTeam, from, auto) =>
         this.send(threadId, msg, context, byTeam, from, auto),
       cancel: (threadId) => this.cancel(threadId),
-      resume: (threadId) => this.resume(threadId),
+      resumeAuto: (threadId) => this.resumeAuto(threadId),
       storageFailed: (error) => this.storageFailed(error),
     });
     this.lifecycle = new HubLifecycle({
@@ -2343,6 +2347,18 @@ export class Hub {
   }
 
   /**
+   * Automatic resume (for example once a quota resets): queued messages go first, otherwise
+   * `RESUME_TEXT` is sent with `auto: true` so `maxTurns()`, `unread`, `userTurns`, and bot
+   * tracking stay accurate.
+   */
+  private resumeAuto(threadId: string): void {
+    const thread = this.requireLiveThread(threadId);
+    if (this.turns.has(threadId)) throw new Error("L'agent travaille encore sur ce fil.");
+    if (thread.queue?.length && this.sendNextQueued(threadId)) return;
+    this.send(threadId, RESUME_TEXT, undefined, undefined, undefined, true);
+  }
+
+  /**
    * Keeps a message for after the turn under way: the user's, or one the project's
    * coordinator leaves. With the thread free and nothing waiting before it, it is sent at
    * once: its turn ended while it was being written.
@@ -2744,6 +2760,10 @@ export class Hub {
     } catch (error) {
       console.error("Bots :", error);
     }
+    // Capture the turn outcome before dispatching any refusal follow-up, because `send()`
+    // immediately switches the thread back to `running` and would otherwise mask an error.
+    const ended = this.store.getThread(threadId);
+    const failed = !!ended && this.asEnded(ended).status === "error";
     // What the user said with a refusal is their next message, now that the agent can
     // take one. A turn they stopped starts nothing, so the words go with it.
     const followUp = this.followUps.get(threadId);
@@ -2758,8 +2778,6 @@ export class Hub {
     // A turn the user stopped starts nothing by itself: what waits goes after the next one.
     // One that ended on an error holds the user's own messages back: they look at it first.
     // Unless they stopped it for a message that waits to go now.
-    const now = this.store.getThread(threadId);
-    const failed = !!now && this.asEnded(now).status === "error";
     const atOnce = this.sendAfterStop.delete(threadId);
     // A coordinator in plan mode that answered the user has shown its plan: the user's next
     // message may be their go. A wake, a stop or an error shows none.
@@ -2768,8 +2786,8 @@ export class Hub {
       byUser &&
       !cancelled &&
       !failed &&
-      now?.kind === "coordinator" &&
-      inPlanMode(this.catalog.settingsFor(now.agentId, now.model), now.settings)
+      ended?.kind === "coordinator" &&
+      inPlanMode(this.catalog.settingsFor(ended.agentId, ended.model), ended.settings)
     ) {
       this.planShown.set(threadId, Date.now());
     }
@@ -2788,7 +2806,9 @@ export class Hub {
     this.wrote(() => {
       // A fix of the pull request is pushed before anything else goes on.
       if (fixing && !this.closed && !cancelled && !failed) {
-        const pushed = this.pushFix(threadId);
+        const pushed = this.pushFix(threadId).catch((error: unknown) => {
+          if (!this.storageFailed(error)) console.error("Envoi du correctif :", error);
+        });
         this.steps.add(pushed);
         void pushed.finally(() => this.steps.delete(pushed));
         return;
@@ -2861,7 +2881,13 @@ export class Hub {
     // Handed a step to a helper, the thread is not done: it speaks once it has gone on.
     if (openedBy && !cancelled && !thread?.helper) {
       if (failed) this.reportFailure(threadId);
-      else void this.reportResult(threadId);
+      else {
+        const reported = this.reportResult(threadId).catch((error: unknown) => {
+          if (!this.storageFailed(error)) console.error("Rapport du résultat :", error);
+        });
+        this.steps.add(reported);
+        void reported.finally(() => this.steps.delete(reported));
+      }
     }
     // A coordinator free again hears what its threads did meanwhile. Not after a stop or an
     // error: the user looks at it first, and the news waits for its next turn.
@@ -2975,36 +3001,38 @@ export class Hub {
     if (this.store.getThread(coordinatorId)?.kind !== "coordinator") return;
     const files = changed?.files.map((f) => f.path) ?? [];
     const more = Math.max(0, files.length - RESULT_FILES) + (changed?.omitted ?? 0);
-    this.putItem(coordinatorId, {
-      id: `result:${threadId}:${asked.id}`,
-      kind: "result",
-      threadId,
-      title: thread.title,
-      summary,
-      // The whole answer when it says more than its first sentences: a table, a list.
-      ...(last?.kind === "agent" &&
-      last.text.trim() &&
-      summaryOf(last.text, REPORT_LIMIT) !== summary
-        ? { report: last.text.trim().slice(0, REPORT_LIMIT) }
-        : {}),
-      files: files.slice(0, RESULT_FILES),
-      ...(more ? { moreFiles: more } : {}),
-      at: Date.now(),
-    });
     // The questions it asked with a tool and left for the next message to answer.
     const questions = turn.flatMap((i) =>
       i.kind === "tool" && i.questions?.length && !i.form ? i.questions : [],
     );
-    this.tellCoordinator(coordinatorId, {
-      threadId,
-      line: newsLine({
-        kind: "done",
+    this.wrote(() => {
+      this.putItem(coordinatorId, {
+        id: `result:${threadId}:${asked.id}`,
+        kind: "result",
         threadId,
         title: thread.title,
-        said: last?.kind === "agent" ? last.text : undefined,
-        questions,
-      }),
-      still: () => this.stillTurn(threadId, asked.id, "idle"),
+        summary,
+        // The whole answer when it says more than its first sentences: a table, a list.
+        ...(last?.kind === "agent" &&
+        last.text.trim() &&
+        summaryOf(last.text, REPORT_LIMIT) !== summary
+          ? { report: last.text.trim().slice(0, REPORT_LIMIT) }
+          : {}),
+        files: files.slice(0, RESULT_FILES),
+        ...(more ? { moreFiles: more } : {}),
+        at: Date.now(),
+      });
+      this.tellCoordinator(coordinatorId, {
+        threadId,
+        line: newsLine({
+          kind: "done",
+          threadId,
+          title: thread.title,
+          said: last?.kind === "agent" ? last.text : undefined,
+          questions,
+        }),
+        still: () => this.stillTurn(threadId, asked.id, "idle"),
+      });
     });
   }
 
@@ -4328,6 +4356,7 @@ export class Hub {
     this.broadcast({ type: "project", project: this.withGit(project) });
     if (!paused) {
       this.admit();
+      void this.quotaRelief.tick();
       // Its coordinator hears what its threads did while it was on hold.
       for (const t of this.store.listThreads())
         if (t.projectId === project.id && t.kind === "coordinator") this.wakeCoordinator(t.id);

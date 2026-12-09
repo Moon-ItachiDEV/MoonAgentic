@@ -70,6 +70,7 @@ export interface HubPullRequestsHost {
   branchOwners(): BranchOwner[];
   updateThread(threadId: string, patch: Parameters<Store["updateThread"]>[1]): void;
   putItem(threadId: string, item: Item, hold?: boolean): void;
+  wrote(write: () => void): boolean;
   exclusive<T>(
     threadId: string,
     reason: string,
@@ -260,11 +261,16 @@ export class HubPullRequests {
           false,
         );
       } catch (error) {
-        const now = this.host.store.getThread(threadId)?.prWatch;
-        if (now) this.host.updateThread(threadId, { prWatch: { ...now, error: describe(error) } });
+        if (!this.host.isClosed()) {
+          this.host.wrote(() => {
+            const now = this.host.store.getThread(threadId)?.prWatch;
+            if (now)
+              this.host.updateThread(threadId, { prWatch: { ...now, error: describe(error) } });
+          });
+        }
       }
     }
-    this.host.goOn(threadId, false, false, false);
+    if (!this.host.isClosed()) this.host.wrote(() => this.host.goOn(threadId, false, false, false));
   }
 
   /** The thread's changes since its branch started, for review before shipping. */
@@ -354,9 +360,10 @@ export class HubPullRequests {
         ...(workspace.baseBranch ? { baseBranch: workspace.baseBranch } : {}),
       });
       // A link to open a pull request never replaces one that is already open.
-      if (result.url && !(workspace.prOpened && !result.prOpened)) {
+      if (!this.host.isClosed() && result.url && !(workspace.prOpened && !result.prOpened)) {
+        const latest = this.host.store.getThread(threadId)?.workspace ?? workspace;
         this.host.updateThread(threadId, {
-          workspace: { ...workspace, prUrl: result.url, prOpened: result.prOpened },
+          workspace: { ...latest, prUrl: result.url, prOpened: result.prOpened },
         });
       }
       return result;
@@ -364,7 +371,7 @@ export class HubPullRequests {
     return this.host
       .exclusive(threadId, "Attends la fin de l'envoi de la branche.", sent, byItsAgent)
       .then((result) => {
-        if (result.prOpened && !workspace.prOpened && result.url)
+        if (!this.host.isClosed() && result.prOpened && !workspace.prOpened && result.url)
           this.host
             .activity()
             .pullRequestOpened(

@@ -316,4 +316,77 @@ describe("searching messages", () => {
     expect(store.getItem("t1", "p-done")).toMatchObject({ outcome: "allowed" });
     expect(store.getItem("t1", "q1")).toMatchObject({ form: "cancelled", status: "failed" });
   });
+
+  it("creates thread indexes (migration 13), avoids caching dynamic IN queries, range-seeks green notes, and wraps multi-statement deletes in transactions", () => {
+    const store = withThreads();
+    const indexes = all<{ name: string }>(
+      store.db,
+      `SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'threads'`,
+    ).map((r) => r.name);
+    for (const idx of [
+      "threads_project_id",
+      "threads_updated_at",
+      "threads_status",
+      "threads_created_at",
+    ]) {
+      expect(indexes, idx).toContain(idx);
+    }
+    const plan = all<{ detail: string }>(
+      store.db,
+      `EXPLAIN QUERY PLAN SELECT id FROM threads WHERE project_id = 'p'`,
+    );
+    expect(plan.some((r) => r.detail.includes("threads_project_id"))).toBe(true);
+
+    // Dynamic IN (...) queries must not pollute the prepared statement cache.
+    store.putItem("t1", user("m1", "Recherche dynamique alpha"));
+    store.searchItems("alpha");
+    store.activityDays(0, 0);
+    store.usageRows(0, 10);
+    store.firstUsageAt();
+    store.firstThreadAt();
+    const cache = (store as unknown as { statements: Map<string, unknown> }).statements;
+    const sizeBefore = cache.size;
+    for (const hidden of [["h1"], ["h1", "h2"], ["h1", "h2", "h3"], ["h1", "h2", "h3", "h4"]]) {
+      store.searchItems("alpha", 10, hidden);
+      store.activityDays(0, 0, hidden);
+      store.usageRows(0, 10, hidden);
+      store.firstUsageAt(hidden);
+      store.firstThreadAt(hidden);
+    }
+    is(cache.size, sizeBefore);
+
+    // greenNotes uses exact range seek (case-sensitive prefix 'green:') instead of LIKE.
+    store.putItem("t1", { id: "green:42", kind: "agent", text: "Prête à fusionner", at: 10 });
+    store.putItem("t1", { id: "GREEN:99", kind: "agent", text: "Casse majuscule", at: 11 });
+    store.putItem("t1", { id: "other:green:1", kind: "agent", text: "Autre", at: 12 });
+    eq(store.greenNotes("p"), ["Prête à fusionner"]);
+
+    // Multi-statement cleanup helpers run atomically (deleteProject, removeDevice, pruneActivity).
+    store.setProjectMemory("p", "Mémoire du projet");
+    store.addDevice({ id: "d1", name: "iPhone", tokenHash: "h1", createdAt: 1, lastSeen: 1 });
+    store.savePushSubscription({
+      endpoint: "https://push.example/1",
+      p256dh: "k",
+      auth: "a",
+      deviceId: "d1",
+      muted: [],
+      createdAt: 1,
+    });
+    store.removeDevice("d1");
+    eq(store.listDevices(), []);
+    eq(store.listPushSubscriptions(), []);
+
+    for (let i = 0; i < 5; i++) {
+      store.addActivity({ id: `act-${i}`, kind: "thread", by: "toi", title: `A${i}`, at: i + 1 });
+    }
+    store.pruneActivity(0, 2);
+    eq(
+      store.listActivity({ limit: 10 }).map((a) => a.id),
+      ["act-4", "act-3"],
+    );
+
+    store.deleteProject("p");
+    is(store.getProject("p"), undefined);
+    is(store.getProjectMemory("p").text, "");
+  });
 });

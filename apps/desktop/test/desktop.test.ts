@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { renameImports, stripServerSrc } from "../scripts/strip.ts";
+import { renameImports, stageProtocol, stripServerSrc } from "../scripts/strip.ts";
 import {
   MAX_RESTART_DELAY_MS,
   readLine,
@@ -301,5 +301,97 @@ describe("stripServerSrc", () => {
       expect(res.said).not.toMatch(/Cannot find module/);
       expect(res.answer?.result?.serverInfo?.name).toBe("moonagentic");
     }
+  }, 60_000);
+
+  it("boots the staged packaged server (plain JS, no TS stripping) over ServerProcess and serves HTTP + IPC", async () => {
+    const repoRoot = fileURLToPath(new URL("../../..", import.meta.url));
+    const stageRoot = tempDir("moon-packaged-smoke-");
+    const stageServer = path.join(stageRoot, "server");
+    const stageSrc = path.join(stageServer, "src");
+    const stageMods = path.join(stageServer, "node_modules");
+    const stageWebDist = path.join(stageRoot, "web", "dist");
+    const dataDir = path.join(stageRoot, "data");
+
+    fs.mkdirSync(stageMods, { recursive: true });
+    fs.mkdirSync(stageWebDist, { recursive: true });
+    fs.mkdirSync(dataDir, { recursive: true });
+
+    // Mirror apps/desktop/scripts/stage.ts: plain JS server + stripped @moonagentic/protocol + web/dist.
+    fs.copyFileSync(
+      path.join(repoRoot, "apps", "server", "package.json"),
+      path.join(stageServer, "package.json"),
+    );
+    fs.cpSync(path.join(repoRoot, "apps", "server", "src"), stageSrc, { recursive: true });
+    stripServerSrc(stageSrc);
+    stageProtocol(
+      path.join(repoRoot, "packages", "protocol", "src"),
+      path.join(stageMods, "@moonagentic", "protocol"),
+    );
+
+    // Link production runtime dependencies into staged hoisted node_modules (junction works unprivileged on Windows).
+    const linkType = process.platform === "win32" ? "junction" : "dir";
+    const linkDep = (fromBase: string, name: string) => {
+      const source = path.join(fromBase, name);
+      if (!fs.existsSync(source)) return;
+      const target = path.join(stageMods, name);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.symlinkSync(fs.realpathSync(source), target, linkType);
+    };
+    const serverMods = path.join(repoRoot, "apps", "server", "node_modules");
+    for (const dep of ["ws", "@agentclientprotocol", "@anthropic-ai"]) linkDep(serverMods, dep);
+    linkDep(path.join(repoRoot, "packages", "protocol", "node_modules"), "zod");
+
+    fs.writeFileSync(
+      path.join(stageWebDist, "index.html"),
+      "<!doctype html><title>MoonAgentic Packaged Smoke</title>",
+      "utf8",
+    );
+
+    const states: ServerState[] = [];
+    const ipcMessages: unknown[] = [];
+    const srv = new ServerProcess({
+      command: process.execPath,
+      script: path.join(stageSrc, "server.js"),
+      // Disabling runtime type-stripping guarantees zero unstripped `.ts` imports remain in the bundle.
+      nodeArgs: ["--no-experimental-strip-types", "--max-semi-space-size=2"],
+      args: ["--port", "0", "--data-dir", dataDir],
+      env: () => ({
+        ...process.env,
+        MOONAGENTIC_DESKTOP: "1",
+        MOONAGENTIC_NO_OPEN: "1",
+      }),
+      onState: (state) => states.push(state),
+      onMessage: (message) => ipcMessages.push(message),
+    });
+
+    try {
+      srv.start();
+      await until(() => srv.state.kind === "ready" || srv.state.kind === "failed");
+      expect(srv.state.kind).toBe("ready");
+      if (srv.state.kind !== "ready") return;
+
+      const parsed = new URL(srv.state.url);
+      expect(parsed.hostname).toBe("127.0.0.1");
+      expect(Number(parsed.port)).toBeGreaterThan(0);
+      expect(parsed.hash).toMatch(/^#token=.+/);
+
+      // Child server announces itself to the Electron shell over IPC.
+      await until(() =>
+        ipcMessages.some(
+          (m) => !!m && typeof m === "object" && (m as { moon?: unknown }).moon === "hello",
+        ),
+      );
+
+      // Staged web UI is served from ../../web/dist and protected API routes enforce authentication.
+      const indexRes = await fetch(`${parsed.origin}/`);
+      expect(indexRes.status).toBe(200);
+      expect(await indexRes.text()).toContain("MoonAgentic Packaged Smoke");
+
+      const unauth = await fetch(`${parsed.origin}/api/widget`);
+      expect(unauth.status).toBe(401);
+    } finally {
+      await srv.stop();
+    }
+    expect(srv.state.kind).toBe("stopped");
   }, 60_000);
 });

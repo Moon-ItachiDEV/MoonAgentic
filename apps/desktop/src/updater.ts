@@ -1,7 +1,8 @@
 // Looks for a newer MoonAgentic among the versions published on GitHub, and on Windows
-// downloads its installer in the background, checked against the release's SHA256SUMS.txt.
+// downloads its installer in the background, checked against the release's SHA256SUMS.txt
+// (and its Ed25519 signature when a release signing public key is pinned).
 // Nothing is installed from here unless the server asks, once the user said so.
-import { createHash } from "node:crypto";
+import { createHash, createPublicKey, verify } from "node:crypto";
 import {
   createReadStream,
   createWriteStream,
@@ -19,6 +20,19 @@ const LATEST = `https://api.github.com/repos/${REPO}/releases/latest`;
 /** Where a release's files are downloaded from, and nowhere else. */
 const DOWNLOADS = `https://github.com/${REPO}/releases/download/`;
 const SUMS = "SHA256SUMS.txt";
+export const SUMS_SIGNATURE = "SHA256SUMS.txt.sig";
+const MAX_SUMS_BYTES = 64 * 1024;
+const MAX_SIG_BYTES = 4 * 1024;
+/**
+ * Pinned Ed25519 SPKI public key (PEM) for verifying `SHA256SUMS.txt.sig` published by CI.
+ *
+ * Activation (two steps, without needing a paid Authenticode certificate):
+ * 1. Generate an Ed25519 keypair:
+ *    `node -e "const c=require('node:crypto');const k=c.generateKeyPairSync('ed25519');console.log(k.privateKey.export({type:'pkcs8',format:'pem'}));console.log(k.publicKey.export({type:'spki',format:'pem'}))"`
+ * 2. Store the PKCS#8 private key in GitHub Actions secret `RELEASE_SIGNING_KEY`, then paste
+ *    the matching SPKI public key PEM below. Once set, unsigned or tampered manifests are refused.
+ */
+export const RELEASE_SIGNING_PUBLIC_KEY_PEM: string | undefined = undefined;
 /** An installer larger than this is not one of ours. */
 export const MAX_INSTALLER_BYTES = 1024 ** 3;
 const MAX_NOTES = 20;
@@ -196,6 +210,30 @@ export function installerSpawn(installer: string, installDir: string) {
   };
 }
 
+/**
+ * Verifies a base64-encoded Ed25519 detached signature over the exact bytes of `SHA256SUMS.txt`
+ * against a pinned SPKI PEM public key. Rejects non-Ed25519 keys, malformed base64, and wrong
+ * signature lengths.
+ */
+export function verifySumsSignature(
+  sumsBytes: Buffer | Uint8Array | string,
+  signatureBase64: string,
+  publicKeyPem: string,
+): boolean {
+  const trimmed = signatureBase64.trim();
+  if (!/^[A-Za-z0-9+/]{86}={0,2}$/.test(trimmed)) return false;
+  try {
+    const key = createPublicKey(publicKeyPem);
+    if (key.asymmetricKeyType !== "ed25519") return false;
+    const sig = Buffer.from(trimmed, "base64");
+    if (sig.length !== 64) return false;
+    const data = typeof sumsBytes === "string" ? Buffer.from(sumsBytes, "utf8") : sumsBytes;
+    return verify(null, data, key, sig);
+  } catch {
+    return false;
+  }
+}
+
 async function sha256Of(file: string): Promise<string> {
   const hash = createHash("sha256");
   for await (const chunk of createReadStream(file)) hash.update(chunk as Buffer);
@@ -211,6 +249,11 @@ export interface UpdaterOptions {
   fetch?: typeof fetch;
   now?: () => number;
   /**
+   * Ed25519 SPKI public key PEM used to verify `SHA256SUMS.txt.sig`. Defaults to
+   * {@link RELEASE_SIGNING_PUBLIC_KEY_PEM}; pass `null` to disable signature verification.
+   */
+  publicKey?: string | null;
+  /**
    * The interval quick retries are counted in while a Windows release is missing its .exe or
    * SHA256SUMS.txt (see INCOMPLETE_RETRY_STEPS); 0 disables them.
    */
@@ -223,12 +266,17 @@ const describe = (error: unknown) =>
 export class Updater {
   private readonly options: UpdaterOptions;
   private readonly fetch: typeof fetch;
+  private readonly publicKey: string | undefined;
   private current: ShellUpdate = { state: "none" };
   private running: Promise<void> | undefined;
   /** The installer downloaded and checked, for the version it is ready with. */
   private file: string | undefined;
+  /** Verified SHA-256 hex of `this.file`, used to re-verify on disk before `spawn()`. */
+  private expectedSha256: string | undefined;
   /** The installer being started: it stays on disk whatever a look finds meanwhile. */
   private held: string | undefined;
+  /** Verified SHA-256 hex paired with `this.held`, independent of later background downloads. */
+  private heldSha256: string | undefined;
   private retryVersion: string | undefined;
   private retryCount = 0;
   private retryTimer: NodeJS.Timeout | undefined;
@@ -236,6 +284,10 @@ export class Updater {
   constructor(options: UpdaterOptions) {
     this.options = options;
     this.fetch = options.fetch ?? fetch;
+    this.publicKey =
+      options.publicKey === undefined
+        ? RELEASE_SIGNING_PUBLIC_KEY_PEM
+        : (options.publicKey ?? undefined);
   }
 
   get state(): ShellUpdate {
@@ -266,12 +318,54 @@ export class Updater {
    */
   hold(): string | undefined {
     this.held = this.installer;
+    this.heldSha256 = this.held ? this.expectedSha256 : undefined;
     return this.held;
+  }
+
+  /**
+   * Re-verifies the SHA-256 of the held installer on disk immediately before `spawn()`,
+   * defending against disk corruption or TOCTOU tampering after download.
+   */
+  async verifyHeld(): Promise<
+    { ok: true; file: string; sha256: string } | { ok: false; reason: string }
+  > {
+    const file = this.held;
+    const expected = this.heldSha256;
+    if (!file || !expected) {
+      return { ok: false, reason: "Aucun installeur vérifié n'est prêt à être lancé." };
+    }
+    let actual: string;
+    try {
+      actual = await sha256Of(file);
+    } catch {
+      return {
+        ok: false,
+        reason: "L'installeur téléchargé est introuvable ou illisible avant le lancement.",
+      };
+    }
+    if (actual !== expected) {
+      try {
+        rmSync(file, { force: true });
+      } catch {
+        // ignore cleanup error
+      }
+      if (this.file === file) {
+        this.file = undefined;
+        this.expectedSha256 = undefined;
+      }
+      return {
+        ok: false,
+        reason:
+          "L'empreinte de l'installeur a changé sur le disque : le lancement est annulé par sécurité.",
+      };
+    }
+    return { ok: true, file, sha256: actual };
   }
 
   /** Says why installing could not go on, keeping what was found. */
   fail(error: string): void {
     this.held = undefined;
+    this.heldSha256 = undefined;
     this.set({ ...this.current, state: "failed", error });
   }
 
@@ -375,8 +469,10 @@ export class Updater {
       this.clearRetry();
     } catch (error) {
       // `gh release upload` uploads files in parallel: the .exe can briefly appear before
-      // SHA256SUMS.txt. Retry shortly and never clobber an already-ready installer on disk.
-      if (!release.assets.some((a) => a.name === SUMS)) {
+      // SHA256SUMS.txt or SHA256SUMS.txt.sig. Retry shortly and never clobber a ready installer.
+      const missingSums = !release.assets.some((a) => a.name === SUMS);
+      const missingSig = !!this.publicKey && !release.assets.some((a) => a.name === SUMS_SIGNATURE);
+      if (missingSums || missingSig) {
         this.scheduleIncompleteRetry(release.version);
       }
       if (ready && this.file && existsSync(this.file)) {
@@ -397,7 +493,24 @@ export class Updater {
     if (!sums) throw new Error(`La version ${release.version} n'a pas d'empreinte publiée.`);
     const sumsRes = await this.ask(sums.url);
     if (!sumsRes.ok) throw new Error(`Empreintes introuvables (${sumsRes.status}).`);
-    const listing = (await sumsRes.text()).slice(0, 64 * 1024);
+    const rawSums = Buffer.from(await sumsRes.arrayBuffer());
+    if (rawSums.length > MAX_SUMS_BYTES) {
+      throw new Error("La liste d'empreintes publiée est trop grosse.");
+    }
+    if (this.publicKey) {
+      const sigAsset = release.assets.find((a) => a.name === SUMS_SIGNATURE);
+      if (!sigAsset) throw new Error(`La version ${release.version} n'a pas de signature publiée.`);
+      const sigRes = await this.ask(sigAsset.url);
+      if (!sigRes.ok) throw new Error(`Signature des empreintes introuvable (${sigRes.status}).`);
+      const rawSig = Buffer.from(await sigRes.arrayBuffer());
+      if (rawSig.length > MAX_SIG_BYTES) {
+        throw new Error("La signature des empreintes est trop grosse.");
+      }
+      if (!verifySumsSignature(rawSums, rawSig.toString("utf8"), this.publicKey)) {
+        throw new Error("La signature des empreintes est invalide : la mise à jour est refusée.");
+      }
+    }
+    const listing = rawSums.toString("utf8");
     const expected = sumFor(listing, installer.name);
     if (!expected) throw new Error(`Aucune empreinte pour ${installer.name}.`);
     const { dir } = this.options;
@@ -415,6 +528,7 @@ export class Updater {
       )
     ) {
       this.file = file;
+      this.expectedSha256 = expected;
       this.clean(installer.name);
       return this.set({ ...base, state: "ready" });
     }
@@ -502,6 +616,7 @@ export class Updater {
       clearTimeout(stall);
     }
     this.file = file;
+    this.expectedSha256 = expected;
     this.clean(installer.name);
     this.set({ ...base, state: "ready" });
   }
@@ -532,6 +647,9 @@ export class Updater {
     } catch {
       // No folder yet.
     }
-    if (!keep) this.file = undefined;
+    if (!keep) {
+      this.file = undefined;
+      this.expectedSha256 = undefined;
+    }
   }
 }

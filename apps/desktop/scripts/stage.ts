@@ -1,10 +1,10 @@
 // Gathers what the installer ships besides the shell, in `stage/`: the server with only the
 // packages it runs with, and the interface already built (`pnpm build`).
 import { execFileSync } from "node:child_process";
-import { cpSync, existsSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, rmSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { isTest, stripDir, stripServerSrc } from "./strip.ts";
+import { stageProtocol, stripServerSrc } from "./strip.ts";
 
 const root = fileURLToPath(new URL("../../..", import.meta.url));
 const stage = fileURLToPath(new URL("../stage", import.meta.url));
@@ -47,21 +47,7 @@ stripServerSrc(path.join(server, "src"));
 
 // The protocol package sits under node_modules now, where Node runs no TypeScript.
 const protocol = path.join(server, "node_modules", "@moonagentic", "protocol");
-rmSync(protocol, { recursive: true, force: true });
-stripDir(path.join(root, "packages", "protocol", "src"), path.join(protocol, "src"), isTest);
-writeFileSync(
-  path.join(protocol, "package.json"),
-  JSON.stringify(
-    {
-      name: "@moonagentic/protocol",
-      private: true,
-      type: "module",
-      exports: { ".": "./src/index.js", "./schemas": "./src/schemas.js" },
-    },
-    null,
-    2,
-  ),
-);
+stageProtocol(path.join(root, "packages", "protocol", "src"), protocol);
 
 // The server finds the interface at `../../web/dist`, from its own `src/`.
 cpSync(webDist, path.join(stage, "web", "dist"), { recursive: true });

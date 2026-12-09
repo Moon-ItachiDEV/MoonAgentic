@@ -2475,4 +2475,78 @@ describe("sendId deduplication, project pause, and project routes", () => {
       logSpy.mockRestore();
     }
   });
+
+  it("refreshes hermes and threadClock after crash recovery so restarted threads do not emit bogus Discord or widget error events", async () => {
+    const dir = cleanup.dir("moonagentic-hub-");
+    const store = new Store(":memory:");
+    store.addProject({ id: "p1", name: "Projet", path: dir, createdAt: 1 });
+    store.addThread({
+      id: "crashed",
+      projectId: "p1",
+      title: "Fil interrompu",
+      agentId: "hermes",
+      status: "running",
+      permissionMode: "full",
+      createdAt: 1,
+      updatedAt: 1,
+    });
+    store.setSetting("hermes", {
+      webhook: "https://discord.example/webhook",
+      notify: { waiting: true, error: true, done: true, pr: true },
+    });
+    const posted: string[] = [];
+    const hub = new Hub(store, new Agents({ demo: true }), {
+      worktreesDir: path.join(dir, ".worktrees"),
+      webhookSend: async (_url, init) => {
+        posted.push(String(init.body ?? ""));
+        return { status: 204 };
+      },
+    });
+    cleanup.first(async () => {
+      await hub.close();
+      store.close();
+    });
+
+    // Crash recovery marked the running thread as error silently at startup.
+    expect(store.getThread("crashed")?.status).toBe("error");
+    // A subsequent metadata update on that recovered thread must NOT look like a new
+    // running -> error transition to Hermes Discord notices or ThreadClock.
+    await hub.handle(new TestClient(), {
+      type: "thread.rename",
+      threadId: "crashed",
+      title: "Fil renommé",
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(posted).toEqual([]);
+    const clock = (hub as unknown as { threadClock: { lastEnded: (id: string) => unknown } })
+      .threadClock;
+    expect(clock.lastEnded("hermes")).toBeUndefined();
+  });
+
+  it("evaluates failed status before dispatching refusal follow-ups in afterTurn", async () => {
+    const env = setup();
+    const { hub, store, projectId } = env;
+    store.addThread(
+      idleThread("t-err", projectId, {
+        status: "error",
+        error: "Échec du tour",
+        quota: {
+          state: "relief",
+          from: { agentId: "demo", model: "rapide" },
+          to: { agentId: "demo", model: "precis" },
+          since: Date.now(),
+        },
+      }),
+    );
+    const inner = hub as unknown as {
+      followUps: Map<string, string>;
+      afterTurn: (id: string, cancelled: boolean, byUser: boolean, leavePlan: boolean) => void;
+    };
+    inner.followUps.set("t-err", "Essaie autrement");
+    inner.afterTurn("t-err", false, true, false);
+    // The follow-up started immediately (turning status to running), yet `failed` was captured
+    // beforehand so the failed turn did NOT settle/clear the fallback quota relief.
+    expect(store.getThread("t-err")?.quota?.state).toBe("relief");
+    await hub.whenIdle("t-err");
+  });
 });
