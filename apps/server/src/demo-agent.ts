@@ -555,16 +555,16 @@ const requestHandlers: Record<string, RequestHandler> = {
       return { stopReason: "end_turn" };
     }
     // `/delegue <étape> = <consigne>`: as a thread hands one step of its plan to a helper.
-    const handingStep = ask.match(/(?:^|\n)\/delegue (.+?) = (.+)$/);
-    if (handingStep) {
-      const said = await callMoonAgentic(sessionId, "delegate_step", {
-        step: handingStep[1],
-        task: handingStep[2],
-      });
-      await say(
-        said.includes('"started"') ? `J'ai confié « ${handingStep[1]} ».` : said,
-        "agent_message_chunk",
-      );
+    // One per line, in the same turn.
+    const handingSteps = [...ask.matchAll(/(?:^|\n)\/delegue (.+?) = ([^\n]+)/g)];
+    if (handingSteps.length) {
+      for (const [, step, task] of handingSteps) {
+        const said = await callMoonAgentic(sessionId, "delegate_step", { step, task });
+        await say(
+          said.includes('"started"') ? `J'ai confié « ${step} ».` : said,
+          "agent_message_chunk",
+        );
+      }
       return { stopReason: "end_turn" };
     }
     // `/confie <titre>`: as a coordinator hands a task over, its answer pointing at the

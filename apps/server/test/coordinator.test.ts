@@ -370,6 +370,68 @@ describe("a project's coordinator", () => {
     await cancelAndWait(hub, first.id);
   }, 30_000);
 
+  it("keeps a thread to one helper, holds messages for its report, and stops it with the thread", async () => {
+    const env = await coordinated();
+    const { store, hub, coordinatorId } = env;
+    await env.say("/ouvre Lot 1 = Dis bonjour");
+    const first = openedBy(store, coordinatorId);
+    await soon(() => th(env, first.id).status).toBe("waiting");
+    await cancelAndWait(hub, first.id);
+    store.updateThread(first.id, {
+      plan: {
+        entries: [
+          { content: "Tests", status: "pending" },
+          { content: "Doc", status: "pending" },
+        ],
+        from: "tool",
+      },
+    });
+    // A second step waits for the first one's report: never two agents in the same folder.
+    await send(env, first.id, "/delegue Tests = Dis bonjour\n/delegue Doc = Dis bonjour");
+    await hub.whenIdle(first.id);
+    const helpers = () => store.listThreads().filter((t) => t.parentId === first.id);
+    expect(helpers()).toHaveLength(1);
+    expect(items(env, first.id).findLast((i) => i.kind === "agent")?.text).toMatch(/attends/);
+    const helper = helpers()[0]!;
+    await soon(() => th(env, helper.id).status).toBe("waiting");
+
+    // The user's message waits too, behind the report.
+    await expect(send(env, first.id, "Et alors ?")).rejects.toThrow(/autre agent/);
+    expect(hub.queueMessage(first.id, "Et alors ?")).toBeTruthy();
+    expect(th(env, first.id)).toMatchObject({ status: "idle", queue: [{ text: "Et alors ?" }] });
+
+    // Stopping the thread stops its helper: the thread waits for the user, with no report.
+    await hub.cancelByUser(first.id, env.client);
+    await soon(() => th(env, helper.id).archived).toBe(true);
+    expect(th(env, first.id).helper).toBeUndefined();
+    await new Promise((r) => setTimeout(r, 150));
+    expect(items(env, first.id).some((i) => i.kind === "user" && i.from === "threads")).toBe(false);
+    expect(th(env, first.id).queue).toHaveLength(1);
+  }, 30_000);
+
+  it("frees a thread put away while its helper works", async () => {
+    const env = await coordinated();
+    const { store, hub, coordinatorId } = env;
+    await env.say("/ouvre Lot 1 = Dis bonjour");
+    const first = openedBy(store, coordinatorId);
+    await soon(() => th(env, first.id).status).toBe("waiting");
+    await cancelAndWait(hub, first.id);
+    store.updateThread(first.id, {
+      plan: { entries: [{ content: "Tests", status: "pending" }], from: "tool" },
+    });
+    await send(env, first.id, "/delegue Tests = Dis bonjour");
+    await hub.whenIdle(first.id);
+    const helper = store.listThreads().find((t) => t.parentId === first.id)!;
+    await soon(() => th(env, helper.id).status).toBe("waiting");
+    store.updateThread(first.id, { archived: true });
+    const asked = items(env, helper.id).findLast((i) => i.kind === "permission")!;
+    hub.respondToPermission(helper.id, asked.id, "allow");
+    await soon(() => th(env, helper.id).archived).toBe(true);
+    // Taken out again, it is not left at work for good.
+    expect(th(env, first.id).helper).toBeUndefined();
+    expect(items(env, first.id).some((i) => i.kind === "user" && i.from === "threads")).toBe(false);
+  }, 30_000);
+
   it("lays down the plan of a thread it opens, and changes it later", async () => {
     const env = await coordinated();
     await arm(env);

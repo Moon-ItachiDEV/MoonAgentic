@@ -1522,7 +1522,8 @@ export class Coordinators {
         const task = need("task", 20_000);
         const stepWords = str("step", PLAN_STEP_MAX * 2);
         const now = this.store.getThread(caller.id)!;
-        if (now.helper && this.store.getThread(now.helper)?.archived === false)
+        const helping = now.helper ? this.store.getThread(now.helper) : undefined;
+        if (helping && !helping.archived)
           throw new Error(
             "Un autre agent fait déjà une étape de ce fil : attends son rapport avant d'en confier une autre.",
           );
