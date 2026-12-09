@@ -334,6 +334,13 @@ describe("a project's coordinator", () => {
     ];
     expect(await up(s2)).toMatchObject({ result: { saved: true, done: 1, steps: 2 } });
     expect(th(env, id).plan!.entries.map((e) => e.status)).toEqual(["completed", "in_progress"]);
+    // The plan is a card in the thread's conversation too, the one its pill names.
+    const cards = items(env, id).filter((i) => i.kind === "plan");
+    expect(cards).toHaveLength(1);
+    expect(cards[0]).toMatchObject({
+      id: th(env, id).plan!.item,
+      entries: th(env, id).plan!.entries,
+    });
     const twoInProg = [
       { title: "A", status: "in_progress" },
       { title: "B", status: "in_progress" },
@@ -348,8 +355,75 @@ describe("a project's coordinator", () => {
       expect((await up(bad)).error).toBeTruthy();
     expect((await up([], "autre")).error).toBe("Ce fil n'existe pas dans ce projet.");
     expect(th(env, id).plan!.entries).toHaveLength(2);
+    // Between turns, a plan over keeps its card and the next one starts afresh in its own.
+    await cancelAndWait(env.hub, id);
+    // Even in the same millisecond.
+    const clock = vi.spyOn(Date, "now").mockReturnValue(1_700_000_000_000);
+    cleanup.add(() => clock.mockRestore());
+    const over = [
+      { title: "Trouver la cause", status: "completed" },
+      { title: "Corriger le menu", status: "completed" },
+    ];
+    await up(over);
+    const first = th(env, id).plan!.item;
+    await up([{ title: "Repartir", status: "pending" }]);
+    const both = items(env, id).filter((i) => i.kind === "plan");
+    expect(both).toHaveLength(2);
+    expect(both[0]).toMatchObject({
+      id: first,
+      from: "tool",
+      entries: [
+        { content: "Trouver la cause", status: "completed" },
+        { content: "Corriger le menu", status: "completed" },
+      ],
+    });
+    expect(both[1]).toMatchObject({
+      id: th(env, id).plan!.item,
+      entries: [{ content: "Repartir", status: "pending" }],
+    });
+    // A plan begun between turns, over, then another, in that same millisecond: three cards.
+    await up([{ title: "Repartir", status: "completed" }]);
+    await up([{ title: "Encore", status: "pending" }]);
+    const three = items(env, id).filter((i) => i.kind === "plan");
+    expect(three.map((i) => i.kind === "plan" && i.entries.map((e) => e.content))).toEqual([
+      ["Trouver la cause", "Corriger le menu"],
+      ["Repartir"],
+      ["Encore"],
+    ]);
+    clock.mockRestore();
     await up([]);
     expect(th(env, id).plan).toBeUndefined();
+  });
+
+  it("keeps the tool's plan in its own card when the agent sends its own in the same turn", async () => {
+    const env = await coordinated();
+    await arm(env);
+    const id = await openId(env, "deux-plans", { title: "Deux plans" });
+    await soon(() => th(env, id).status).toBe("running");
+    await env.call("update_plan", {
+      thread_id: id,
+      steps: [{ title: "Outil", status: "in_progress" }],
+    });
+    const inner = env.hub as unknown as { applyUpdate(id: string, u: unknown): void };
+    const agentPlan = (content: string) =>
+      inner.applyUpdate(id, {
+        sessionUpdate: "plan",
+        entries: [{ content, priority: "high", status: "in_progress" }],
+      });
+    agentPlan("Plan agent 1");
+    agentPlan("Plan agent 2");
+    const plans = items(env, id).filter((i) => i.kind === "plan");
+    expect(plans).toHaveLength(2);
+    const tool = plans.find((i) => i.id === th(env, id).plan!.item);
+    expect(tool).toMatchObject({
+      from: "tool",
+      entries: [{ content: "Outil", status: "in_progress" }],
+    });
+    expect(plans.find((i) => i !== tool)).toMatchObject({
+      entries: [{ content: "Plan agent 2", status: "in_progress" }],
+    });
+    expect(th(env, id).plan).toMatchObject({ from: "tool", entries: tool!.entries });
+    await cancelAndWait(env.hub, id);
   });
 
   it("checks a thread's findings only with a model of another family", async () => {

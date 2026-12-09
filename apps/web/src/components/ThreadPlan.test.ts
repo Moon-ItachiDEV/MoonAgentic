@@ -1,8 +1,8 @@
-import type { PlanEntry, Thread } from "@moonagentic/protocol";
+import type { Item, PlanEntry, Thread } from "@moonagentic/protocol";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { foldedIntoPlan, PlanCard } from "./ThreadPlan.tsx";
+import { foldedIntoPlan, PlanCard, turnPlans } from "./ThreadPlan.tsx";
 
 const entries: PlanEntry[] = [
   { content: "Lire le code concerné", status: "completed" },
@@ -12,12 +12,36 @@ const entries: PlanEntry[] = [
 const thread = (status: Thread["status"]) => ({ title: "Corrige answer", status }) as Thread;
 
 describe("the plan's card under the conversation", () => {
-  it("leaves out only the last turn's work, unless a search opened it", () => {
-    // Items 0 and 4 are the user's messages: 1-3 belong to the first turn, 5-6 to the last.
-    expect(foldedIntoPlan([1, 2, 3], 4, true, false)).toBe(false);
-    expect(foldedIntoPlan([5, 6], 4, true, false)).toBe(true);
-    expect(foldedIntoPlan([5, 6], 4, true, true)).toBe(false);
-    expect(foldedIntoPlan([5, 6], 4, false, false)).toBe(false);
+  it("finds each turn's last plan, and leaves out only the turns that have one", () => {
+    const items: Item[] = [
+      { id: "u1", kind: "user", text: "Lis", at: 1 },
+      { id: "p1", kind: "plan", entries: entries.slice(0, 1), at: 2 },
+      { id: "p1b", kind: "plan", entries, at: 3 },
+      { id: "u2", kind: "user", text: "Merci", at: 4 },
+      { id: "a2", kind: "agent", text: "De rien", at: 5 },
+      { id: "u3", kind: "user", text: "Corrige", at: 6 },
+      { id: "p3", kind: "plan", entries, at: 7 },
+    ];
+    const { starts, plans } = turnPlans(items);
+    expect(starts).toEqual([0, 0, 0, 3, 3, 5, 5]);
+    expect([...plans.keys()]).toEqual([0, 5]);
+    expect(plans.get(0)?.id).toBe("p1b");
+    const cards = new Set(plans.keys());
+    expect(foldedIntoPlan(0, cards, false)).toBe(true);
+    expect(foldedIntoPlan(3, cards, false)).toBe(false);
+    expect(foldedIntoPlan(5, cards, true)).toBe(false);
+    expect(foldedIntoPlan(-1, new Set([-1]), false)).toBe(false);
+  });
+
+  it("gives a turn with the agent's plan and the tool's the card its thread's plan names", () => {
+    const items: Item[] = [
+      { id: "u1", kind: "user", text: "Lis", at: 1 },
+      { id: "plan:tool:t1", kind: "plan", entries, at: 2, from: "tool" },
+      { id: "plan:t1", kind: "plan", entries: entries.slice(0, 1), at: 3 },
+    ];
+    expect(turnPlans(items).plans.get(0)?.id).toBe("plan:tool:t1");
+    expect(turnPlans(items, "plan:t1").plans.get(0)?.id).toBe("plan:t1");
+    expect(turnPlans(items, "plan:tool:t1").plans.get(0)?.id).toBe("plan:tool:t1");
   });
 
   it("draws every step, the one at work with what the agent does while it works", () => {
