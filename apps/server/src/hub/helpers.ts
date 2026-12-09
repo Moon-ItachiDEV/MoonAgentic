@@ -10,6 +10,7 @@ import {
   type Item,
   type Project,
   type ServerMessage,
+  type Thread,
   type ToolContent,
   type Workspace,
 } from "@moonagentic/protocol";
@@ -31,8 +32,27 @@ export interface Client {
   flushed?(): Promise<void>;
   /** The paired device that opened it; none for the computer itself. */
   deviceId?: string;
+  /** Human-readable origin for server diagnostics (e.g. desktop app, local browser, paired device). */
+  source?(): string;
   /** The threads whose timelines this client is showing: a coordinator's, and one beside it. */
   openThreadIds?: Set<string>;
+}
+
+/** Describes which client sent an action, safe for server logs and `/log`. */
+export const clientSource = (client: Client): string =>
+  client.source?.() ??
+  (client.deviceId ? `appareil jumelé (${client.deviceId.slice(0, 8)})` : "ordinateur");
+
+/** Formats a user-initiated `thread.cancel` line for `moonagentic-YYYY-MM-DD.log` (no title/paths). */
+export function cancelLogLine(
+  threadId: string,
+  source: string,
+  thread?: Pick<Thread, "status" | "agentId" | "model">,
+): string {
+  const detail = thread
+    ? `était ${thread.status} (${thread.agentId}${thread.model ? `/${thread.model}` : ""})`
+    : "introuvable";
+  return `[fil] ${threadId} arrêté par l'utilisateur · source : ${source} · ${detail}`;
 }
 
 /** How long the server waits for its last words to leave before it lets itself be replaced. */

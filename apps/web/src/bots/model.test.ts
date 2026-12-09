@@ -151,10 +151,14 @@ describe("bot conversations and page formatting", () => {
       answers: ["Paris", "demain"],
       at: at(30, 9),
     };
-    const asked = M.chatEntries([perm, q] as unknown as Item[], NOW).filter((e) => e.k === "asked");
+    const cancelled = { id: "c1", kind: "cancelled", at: at(30, 9) };
+    const asked = M.chatEntries([perm, q, cancelled] as unknown as Item[], NOW).filter(
+      (e) => e.k === "asked",
+    );
     expect(asked.map((e) => (e as { text: string }).text)).toEqual([
       "Refusé : Lire le dossier",
       "Ta réponse : Paris · demain",
+      "Tour arrêté",
     ]);
   });
 

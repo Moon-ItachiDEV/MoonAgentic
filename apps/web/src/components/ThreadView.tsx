@@ -860,6 +860,8 @@ const FeedItem = memo(function FeedItem({
     }
     case "restarted":
       return <div className="evt">Session perdue : l'agent repart de l'historique du fil</div>;
+    case "cancelled":
+      return <div className="evt">Tour arrêté</div>;
     case "agent":
       return (
         <div className="a">

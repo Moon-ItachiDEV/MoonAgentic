@@ -182,14 +182,16 @@ export function initGitRepoWithRemote(
 export class TestClient implements Client {
   openThreadIds?: Set<string>;
   readonly deviceId?: string;
+  readonly source?: () => string;
   readonly messages: ServerMessage[] = [];
   private waiters: {
     match: (m: ServerMessage) => boolean;
     resolve: (m: ServerMessage) => void;
   }[] = [];
 
-  constructor(deviceId?: string) {
+  constructor(deviceId?: string, source?: () => string) {
     if (deviceId) this.deviceId = deviceId;
+    if (source) this.source = source;
   }
 
   send(message: ServerMessage): void {

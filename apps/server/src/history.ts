@@ -126,6 +126,8 @@ export function historyBefore(
             text: `(Artefact publié : « ${item.title} », version ${item.version}, artifact_id ${item.artifactId}.)`,
           },
         ];
+      case "cancelled":
+        return [{ isUser: false, text: "(Tour arrêté par l'utilisateur.)" }];
       default:
         return [];
     }

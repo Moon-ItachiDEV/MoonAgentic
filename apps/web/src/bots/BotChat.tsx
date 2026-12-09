@@ -14,7 +14,13 @@ import { ArtifactCard } from "../components/ArtifactCard.tsx";
 import { Markdown } from "../components/Markdown.tsx";
 import { MessageImages } from "../components/MessageImages.tsx";
 import { connection, newId } from "../connection.ts";
-import { type Dictation, dictationSupported, joinDictation, startDictation } from "../dictation.ts";
+import {
+  type Dictation,
+  dictationSupported,
+  isVoiceCancelGuarded,
+  joinDictation,
+  startDictation,
+} from "../dictation.ts";
 import { pastedImages } from "../images.ts";
 import { useLiveText } from "../live-text.ts";
 import { useImageDrafts } from "../use-image-drafts.ts";
@@ -409,9 +415,14 @@ function ChatBody(props: {
   /* ---------- Voice: into the field, or said then sent ---------- */
   const [rec, setRec] = useState<{ levels: number[]; heard: string } | null>(null);
   const dictation = useRef<Dictation>(undefined);
+  const voiceEndedAt = useRef(0);
   const sendAfter = useRef(false);
   const typedBefore = useRef("");
   useEffect(() => () => dictation.current?.cancel(), []);
+  const stopRec = () => {
+    voiceEndedAt.current = Date.now();
+    dictation.current?.stop();
+  };
   const listen = (thenSend: boolean) => {
     if (dictation.current) return;
     typedBefore.current = value;
@@ -421,6 +432,7 @@ function ChatBody(props: {
         setRec((r) => r && { ...r, heard: `${heard.final} ${heard.interim}`.trim() }),
       onLevel: (level) => setRec((r) => r && { ...r, levels: [...r.levels.slice(-17), level] }),
       onEnd: (kept, heard, error) => {
+        voiceEndedAt.current = Date.now();
         dictation.current = undefined;
         setRec(null);
         if (error) notify(error);
@@ -441,7 +453,7 @@ function ChatBody(props: {
   const go = () => {
     if (rec) {
       sendAfter.current = true;
-      dictation.current?.stop();
+      stopRec();
       return;
     }
     if (full) {
@@ -449,6 +461,7 @@ function ChatBody(props: {
       return;
     }
     if (busy) {
+      if (isVoiceCancelGuarded(voiceEndedAt.current)) return;
       connection.send({ type: "thread.cancel", threadId: thread.id });
       return;
     }
@@ -719,7 +732,7 @@ function ChatBody(props: {
                 className="bzcb"
                 aria-label={rec ? "Arrêter la dictée" : "Dicter"}
                 aria-pressed={!!rec}
-                onClick={() => (rec ? dictation.current?.stop() : listen(false))}
+                onClick={() => (rec ? stopRec() : listen(false))}
               >
                 <Bzi n="mic" />
               </button>

@@ -77,6 +77,21 @@ const MAX_CLIENT_ERROR_BODY = 8 * 1024;
 /** Who a request comes from: the computer's own token, or a paired device. */
 type Who = { owner: true } | { owner: false; deviceId: string };
 
+/** Human-readable client source for server diagnostics (desktop app, local browser, or paired device). */
+export function describeClientSource(
+  who: Who,
+  userAgent: string | undefined,
+  deviceName?: string,
+): string {
+  if (who.owner) {
+    if (!userAgent) return "ordinateur";
+    if (/\bElectron\//i.test(userAgent)) return "app de bureau";
+    return "navigateur local";
+  }
+  const tag = who.deviceId.slice(0, 8);
+  return deviceName ? `${deviceName} (appareil jumelé ${tag})` : `appareil jumelé (${tag})`;
+}
+
 const TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
   // The charset is said: Safari shows a script opened as a page in Latin-1 otherwise.
@@ -1792,6 +1807,8 @@ export function createHttpServer(options: {
         finishUpgrade();
         count(open, 1);
         ws.once("close", () => count(open, -1));
+        const ua =
+          typeof req.headers["user-agent"] === "string" ? req.headers["user-agent"] : undefined;
         const client: Client = {
           send: (message: ServerMessage) => {
             requests.answered(whose, message);
@@ -1804,6 +1821,12 @@ export function createHttpServer(options: {
               else ws.ping(undefined, undefined, () => resolve());
             }),
           ...(who.owner ? {} : { deviceId: who.deviceId }),
+          source: () =>
+            describeClientSource(
+              who,
+              ua,
+              who.owner ? undefined : devices.list().find((d) => d.id === who.deviceId)?.name,
+            ),
         };
         const disconnect = hub.connect(client);
         sockets.set(ws, who);

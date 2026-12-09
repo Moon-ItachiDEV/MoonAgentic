@@ -6,19 +6,20 @@ const name = (id: string) => id;
 
 describe("historyBefore and projectMemoryContext", () => {
   it("labels user/system/bot senders, moved notices, short conversations, and memory context", () => {
-    expect(
-      historyBefore(
-        [
-          { id: "u0", kind: "user", text: "Une question", at: 1 },
-          { id: "m", kind: "moved", projectId: "p", name: "MoonAgentic", at: 2 },
-          { id: "u1", kind: "user", text: "Suite", at: 3 },
-        ],
-        "u1",
-        name,
-        undefined,
-        { threadId: "t" },
-      ),
-    ).toContain("(La conversation a été déplacée dans le projet MoonAgentic.)");
+    const withMarkers = historyBefore(
+      [
+        { id: "u0", kind: "user", text: "Une question", at: 1 },
+        { id: "m", kind: "moved", projectId: "p", name: "MoonAgentic", at: 2 },
+        { id: "c", kind: "cancelled", at: 2 },
+        { id: "u1", kind: "user", text: "Suite", at: 3 },
+      ],
+      "u1",
+      name,
+      undefined,
+      { threadId: "t" },
+    );
+    expect(withMarkers).toContain("(La conversation a été déplacée dans le projet MoonAgentic.)");
+    expect(withMarkers).toContain("(Tour arrêté par l'utilisateur.)");
 
     const user = (id: string, text: string, more: Partial<Extract<Item, { kind: "user" }>> = {}) =>
       ({ id, kind: "user", text, at: 1, ...more }) as Item;

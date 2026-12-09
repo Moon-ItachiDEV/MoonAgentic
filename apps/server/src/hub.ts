@@ -137,6 +137,8 @@ import {
   ARTIFACT_LIBRARIES,
   archiveRef,
   checkpointRef,
+  cancelLogLine,
+  clientSource,
   CLOSE_LIMIT_MS,
   COMPUTER_ONLY_MESSAGES,
   CONNECTION_CLOSED,
@@ -250,8 +252,10 @@ export class Hub {
   /** The agents running for threads. */
   private readonly pool: AgentPool;
   private readonly turns = new Map<string, Promise<void>>();
-  /** Threads whose running turn the user asked to stop. */
+  /** Threads whose running turn was asked to stop. */
   private readonly cancelled = new Set<string>();
+  /** Threads whose running turn the user explicitly stopped via `thread.cancel`. */
+  private readonly userCancelled = new Set<string>();
   /** Threads whose turn was stopped so that a message that waits goes at once. */
   private readonly sendAfterStop = new Set<string>();
   /** Turns started by a coordinator, a review or a planned task that wait for a place. */
@@ -1403,6 +1407,7 @@ export class Hub {
       watchPr: (threadId, on) => this.watchPr(threadId, on),
       sendQueuedNow: (threadId, id) => this.sendQueuedNow(threadId, id),
       cancel: (threadId) => this.cancel(threadId),
+      cancelByUser: (threadId, client) => this.cancelByUser(threadId, client),
       setModel: (threadId, model) => this.setModel(threadId, model),
       setSetting: (threadId, settingId, value) => this.setSetting(threadId, settingId, value),
       review: (threadId) => this.review(threadId),
@@ -2604,6 +2609,7 @@ export class Hub {
     if (byUser) this.userTurns.add(threadId);
     else this.userTurns.delete(threadId);
     this.cancelled.delete(threadId);
+    this.userCancelled.delete(threadId);
     this.pool.clearIdle(threadId);
     const queued = !!(byTeam || from || auto);
     const turn = this.runTurn(thread, text, itemId, context, queued, images)
@@ -2629,6 +2635,7 @@ export class Hub {
    */
   private afterTurn(threadId: string): void {
     const cancelled = this.cancelled.has(threadId);
+    const cancelledByUser = this.userCancelled.delete(threadId);
     const byUser = this.userTurns.delete(threadId);
     const leavePlan = this.planApproved.delete(threadId);
     this.turns.delete(threadId);
@@ -2641,6 +2648,15 @@ export class Hub {
     this.cancelled.delete(threadId);
     this.toolNames.delete(threadId);
     this.flushText(threadId);
+    if (cancelledByUser && !this.closed && this.store.getThread(threadId)) {
+      this.wrote(() =>
+        this.putItem(threadId, {
+          id: `cancelled:${randomUUID()}`,
+          kind: "cancelled",
+          at: Date.now(),
+        }),
+      );
+    }
     // An agent killed in a quiet stretch could not say it was over.
     this.wrote(() => {
       if (this.store.getThread(threadId)?.quietSince) {
@@ -2979,6 +2995,15 @@ export class Hub {
   /** Resolves once the thread has no turn running. */
   async whenIdle(threadId: string): Promise<void> {
     await this.turns.get(threadId);
+  }
+
+  /** User-initiated cancel from a connected client: logged with its source and marked on the timeline. */
+  async cancelByUser(threadId: string, client: Client): Promise<void> {
+    const before = this.store.getThread(threadId);
+    console.log(cancelLogLine(threadId, clientSource(client), before));
+    this.activity.stoppedByUser(threadId);
+    if (this.turns.has(threadId)) this.userCancelled.add(threadId);
+    await this.cancel(threadId);
   }
 
   async cancel(threadId: string): Promise<void> {

@@ -13,7 +13,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { Agents } from "../src/agents.ts";
 import { backupNow } from "../src/backups.ts";
 import { historyBefore } from "../src/history.ts";
+import { describeClientSource } from "../src/http.ts";
 import { Hub, type HubOptions } from "../src/hub.ts";
+import { cancelLogLine } from "../src/hub/helpers.ts";
 import { LEGACY_MODE, modelOption, SettingTimeout } from "../src/session.ts";
 import { Store } from "../src/store.ts";
 import { TOOL_INLINE_CHARS } from "../src/timeline.ts";
@@ -2315,6 +2317,81 @@ describe("sendId deduplication, project pause, and project routes", () => {
       }
     } finally {
       warnSpy.mockRestore();
+    }
+  });
+
+  it("logs user thread.cancel with client source and records one cancelled marker only for active user stops", async () => {
+    expect(describeClientSource({ owner: true }, undefined)).toBe("ordinateur");
+    expect(
+      describeClientSource({ owner: true }, "Mozilla/5.0 MoonAgentic/0.1.35 Electron/35.0.0"),
+    ).toBe("app de bureau");
+    expect(
+      describeClientSource({ owner: true }, "Mozilla/5.0 Chrome/134.0.0.0 Safari/537.36"),
+    ).toBe("navigateur local");
+    expect(
+      describeClientSource({ owner: false, deviceId: "dev-1234567890" }, undefined, "iPhone"),
+    ).toBe("iPhone (appareil jumelé dev-1234)");
+    expect(describeClientSource({ owner: false, deviceId: "dev-1234567890" }, undefined)).toBe(
+      "appareil jumelé (dev-1234)",
+    );
+    expect(
+      cancelLogLine("fil-1", "app de bureau", {
+        status: "running",
+        agentId: "demo",
+        model: "rapide",
+      }),
+    ).toBe(
+      "[fil] fil-1 arrêté par l'utilisateur · source : app de bureau · était running (demo/rapide)",
+    );
+
+    const env = setup();
+    const { hub, store } = env;
+    const logs: string[] = [];
+    const logSpy = vi.spyOn(console, "log").mockImplementation((...args: unknown[]) => {
+      logs.push(args.map(String).join(" "));
+    });
+    try {
+      // Supervised turn stays waiting on permission until cancelled.
+      const tid = mkThread(env, "Corrige la réponse", { permissionMode: "supervised" });
+      await expect.poll(() => store.getThread(tid)?.status, { timeout: 10_000 }).toBe("waiting");
+      const desktopClient = new TestClient(undefined, () => "app de bureau");
+      // Double cancel from the user still logs both attempts and appends only one timeline marker.
+      await Promise.all([
+        act(env, { type: "thread.cancel", threadId: tid }, desktopClient),
+        act(env, { type: "thread.cancel", threadId: tid }, desktopClient),
+      ]);
+      await hub.whenIdle(tid);
+      expect(
+        logs.some((l) =>
+          l.includes(`[fil] ${tid} arrêté par l'utilisateur · source : app de bureau · était `),
+        ),
+      ).toBe(true);
+      expect(store.listItems(tid).filter((i) => i.kind === "cancelled")).toHaveLength(1);
+      expect(store.listItems(tid).at(-1)?.kind).toBe("cancelled");
+
+      // Cancelling an already-idle thread still logs the source but adds no extra marker.
+      const phoneClient = new TestClient(
+        "phone-abcdef12",
+        () => "iPhone (appareil jumelé phone-ab)",
+      );
+      await act(env, { type: "thread.cancel", threadId: tid }, phoneClient);
+      expect(
+        logs.some((l) =>
+          l.includes(
+            `[fil] ${tid} arrêté par l'utilisateur · source : iPhone (appareil jumelé phone-ab) · était idle`,
+          ),
+        ),
+      ).toBe(true);
+      expect(store.listItems(tid).filter((i) => i.kind === "cancelled")).toHaveLength(1);
+
+      // Internal hub.cancel() (e.g. coordinator steer) does not insert a user-cancel marker.
+      const tid2 = mkThread(env, "Autre tâche", { permissionMode: "supervised" });
+      await expect.poll(() => store.getThread(tid2)?.status, { timeout: 10_000 }).toBe("waiting");
+      await hub.cancel(tid2);
+      await hub.whenIdle(tid2);
+      expect(store.listItems(tid2).filter((i) => i.kind === "cancelled")).toHaveLength(0);
+    } finally {
+      logSpy.mockRestore();
     }
   });
 });

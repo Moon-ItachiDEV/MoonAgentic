@@ -37,6 +37,7 @@ import {
   type Dictation,
   type Heard,
   dictationSupported,
+  isVoiceCancelGuarded,
   joinDictation,
   startDictation,
 } from "../dictation.ts";
@@ -409,6 +410,7 @@ export function Composer(props: {
     // oxlint-disable-next-line react-hooks/exhaustive-deps
   }, [project, pickerOpen, plusOpen, looseFolder]);
 
+  const voiceEndedAt = useRef(0);
   const startVoice = () => {
     if (!canDictate || voiceRef.current) return;
     setPlusOpen(false);
@@ -418,6 +420,7 @@ export function Composer(props: {
       onHeard: (heard) => setVoice((v) => v && { ...v, heard }),
       onLevel: (level) => root.current?.style.setProperty("--lv", level.toFixed(2)),
       onEnd: (kept, heard, error) => {
+        voiceEndedAt.current = Date.now();
         dictation.current = undefined;
         root.current?.style.removeProperty("--lv");
         setVoice(null);
@@ -425,6 +428,7 @@ export function Composer(props: {
         if (kept) {
           const value = joinDictation(typed, heard);
           putText(value, value.length);
+          if (value === typed) input.current?.focus();
         } else input.current?.focus();
       },
     });
@@ -432,8 +436,14 @@ export function Composer(props: {
     dictation.current = started;
     setVoice({ typed, heard: { final: "", interim: "" }, started: Date.now() });
   };
-  const stopVoice = () => dictation.current?.stop();
-  const cancelVoice = () => dictation.current?.cancel();
+  const stopVoice = () => {
+    voiceEndedAt.current = Date.now();
+    dictation.current?.stop();
+  };
+  const cancelVoice = () => {
+    voiceEndedAt.current = Date.now();
+    dictation.current?.cancel();
+  };
 
   // The timer on the button, and Escape to drop what was said.
   useEffect(() => {
@@ -935,7 +945,13 @@ export function Composer(props: {
   let sendButtons: React.ReactNode;
   if (voice)
     sendButtons = (
-      <button className="cb stop vox" aria-label="Terminer la dictée" onClick={stopVoice}>
+      <button
+        key="voice-stop"
+        type="button"
+        className="cb stop vox"
+        aria-label="Terminer la dictée"
+        onClick={stopVoice}
+      >
         <I n="stop" s={13} />
         <span className="vx-t">
           {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, "0")}
@@ -947,10 +963,15 @@ export function Composer(props: {
     sendButtons = (
       <>
         <button
+          key="turn-stop"
+          type="button"
           className={`cb stop${hasText ? " soft" : ""}`}
           aria-label="Arrêter"
           title="Arrêter"
-          onClick={() => thread && connection.send({ type: "thread.cancel", threadId: thread.id })}
+          onClick={() => {
+            if (!thread || isVoiceCancelGuarded(voiceEndedAt.current)) return;
+            connection.send({ type: "thread.cancel", threadId: thread.id });
+          }}
         >
           <I n="stop" s={13} />
         </button>

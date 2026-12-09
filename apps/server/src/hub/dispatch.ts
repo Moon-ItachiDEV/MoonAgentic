@@ -138,6 +138,7 @@ export interface DispatchHost {
   watchPr(threadId: string, on: boolean): void;
   sendQueuedNow(threadId: string, id?: string): void;
   cancel(threadId: string): Promise<void>;
+  cancelByUser(threadId: string, client: Client): Promise<void>;
   setModel(threadId: string, model: string): Promise<void>;
   setSetting(threadId: string, settingId: string, value: string): Promise<void>;
   review(threadId: string): Promise<{ files: ReviewFile[]; omitted?: number }>;

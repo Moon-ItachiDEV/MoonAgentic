@@ -45,6 +45,17 @@ export interface Heard {
   interim: string;
 }
 
+/**
+ * Cooldown after voice dictation ends during which the turn-stop button (which takes the
+ * same slot as « Terminer la dictée ») ignores residual clicks or late taps.
+ */
+export const VOICE_CANCEL_GUARD_MS = 650;
+
+/** True when `now` is still within the post-dictation anti-click guard window. */
+export function isVoiceCancelGuarded(endedAt: number, now = Date.now()): boolean {
+  return endedAt > 0 && now >= endedAt && now - endedAt < VOICE_CANCEL_GUARD_MS;
+}
+
 /** Puts the dictated words after what was already typed, with one space between. */
 export function joinDictation(typed: string, heard: Heard): string {
   const said = `${heard.final} ${heard.interim}`.replace(/\s+/g, " ").trim();
