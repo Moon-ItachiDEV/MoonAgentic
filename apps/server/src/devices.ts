@@ -3,7 +3,7 @@
 // computer's own token never leaves it.
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type { PairedDevice } from "@moonagentic/protocol";
-import { plainLabel } from "./labels.ts";
+import { labelStart, plainLabel } from "./labels.ts";
 import type { DeviceRow } from "./store.ts";
 
 /** Where devices are kept: the database, or memory alone in tests. */
@@ -106,7 +106,7 @@ export class Devices {
     const token = randomBytes(32).toString("base64url");
     const row: DeviceRow = {
       id: randomUUID(),
-      name: plainLabel(name).slice(0, 60) || "Appareil",
+      name: labelStart(plainLabel(name), 60) || "Appareil",
       tokenHash: hash(token),
       createdAt: now,
       lastSeen: now,

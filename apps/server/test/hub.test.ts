@@ -2353,6 +2353,15 @@ describe("sendId deduplication, project pause, and project routes", () => {
     expect(cancelLogLine("EADDRINUSE\n[github] forged", "app\nde bureau")).toBe(
       "[fil] fil-inconnu arrêté par l'utilisateur · source : app de bureau · introuvable",
     );
+    expect(
+      cancelLogLine("fil-2", "app de bureau", {
+        status: "running",
+        agentId: "demo\n[github] bad",
+        model: "rapide\nMoonAgentic ne peut pas démarrer : faux",
+      }),
+    ).toBe(
+      "[fil] fil-2 arrêté par l'utilisateur · source : app de bureau · était running (demo [github] bad/rapide MoonAgentic ne peut pas démarrer : faux)",
+    );
 
     const env = setup();
     const { hub, store } = env;
@@ -2400,6 +2409,19 @@ describe("sendId deduplication, project pause, and project routes", () => {
       await hub.cancel(tid2);
       await hub.whenIdle(tid2);
       expect(store.listItems(tid2).filter((i) => i.kind === "cancelled")).toHaveLength(0);
+
+      // Existing thread whose stored model contains a newline must still log on a single [fil] line.
+      const tid3 = mkThread(env, "Test modèle", {
+        permissionMode: "supervised",
+        model: "rapide\n[github] forged",
+      });
+      const beforeCount = logs.length;
+      await act(env, { type: "thread.cancel", threadId: tid3 }, desktopClient);
+      await hub.whenIdle(tid3);
+      const cancelLines = logs.slice(beforeCount).filter((l) => l.includes(tid3));
+      expect(cancelLines).toHaveLength(1);
+      expect(cancelLines[0]).not.toMatch(/[\r\n]/);
+      expect(cancelLines[0]).toContain("(demo/rapide [github] forged)");
     } finally {
       logSpy.mockRestore();
     }

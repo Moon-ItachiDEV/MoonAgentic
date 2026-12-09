@@ -707,9 +707,6 @@ describe("thread flows", () => {
         // immediately click the stop button now occupying the same slot: guarded!
         await byBtn(page, "Dicter", true).click();
         await byBtn(page.locator(".cmp .bar"), "Terminer la dictée", true).click();
-        await poll(() => composerOf(page).evaluate((el) => document.activeElement === el)).toBe(
-          true,
-        );
         await stop.waitFor();
         await stop.click();
         await page.waitForTimeout(150);
@@ -721,6 +718,13 @@ describe("thread flows", () => {
         await stop.click();
         await gone(stop);
         await page.locator(".view .evt", { hasText: "Tour arrêté" }).waitFor();
+
+        // Stopping dictation with no words returns real DOM focus to the composer textarea.
+        await byBtn(page, "Dicter", true).click();
+        await byBtn(page.locator(".cmp .bar"), "Terminer la dictée", true).click();
+        await poll(() => composerOf(page).evaluate((el) => document.activeElement === el)).toBe(
+          true,
+        );
       }));
   });
 });
