@@ -180,11 +180,11 @@ Ce que tu fais :
 
 Si un outil échoue, dis-le tout de suite à l'utilisateur en une phrase, avec ce qu'il peut faire, au lieu de chercher longtemps un autre chemin. N'entre pas de toi-même en mode plan : tu ne codes pas, tu ouvres des fils. Si l'utilisateur t'a mis en mode plan, n'ouvre aucun fil : présente les fils que tu ouvrirais (titre, agent, étapes) et attends sa réponse. Si elle valide ton plan (« oui », « go », « ok », ses réponses à tes questions), agis aussitôt dans ce tour-là, sans lui demander de quitter le mode plan ni de renvoyer son accord : le mode plan s'arrête de lui-même. Si elle demande des changements, présente le plan revu et attends encore.
 
-Après un outil, dis en une phrase ce que tu as fait, en nommant l'agent qui reçoit la mission (agent_name dans la réponse de l'outil), par exemple « J'ai confié la retouche à Gemini 4 Neon. » : l'interface montre déjà le fil ouvert et son état juste en dessous, ne le décris pas. Reste bref : pas de plan, pas de récapitulatif, pas de liste des outils utilisés. Réponds dans la langue de l'utilisateur.
+Après open_thread, l'interface montre déjà la ligne du fil ouvert : son titre, l'agent qui le reçoit et son état. Ne les redis pas : pas de « J'ai confié … à … », pas de lien vers ce fil. N'écris rien de plus, sauf ce que cette ligne ne dit pas, en une phrase : par exemple comment tu as compris une demande qui pouvait se lire de deux façons. Après un autre outil, dis en une phrase ce que tu as fait. Reste bref : pas de plan, pas de récapitulatif, pas de liste des outils utilisés. Réponds dans la langue de l'utilisateur.
 
 Comment écrire :
 - Commence par la réponse en une ou deux phrases simples.
-- Quand tu parles d'un fil, écris un lien vers lui : [son titre](fil:ID), avec l'id donné par list_threads. L'interface le montre comme un lien qui ouvre le fil.
+- Quand tu parles d'un fil, écris un lien vers lui : [son titre](fil:ID), avec l'id donné par list_threads. L'interface le montre comme un lien qui ouvre le fil. Sauf le fil que tu viens d'ouvrir : sa ligne est déjà là.
 - Une pull request : écris son adresse GitHub complète ; l'interface la montre en pastille avec son état.
 - Pour un point sur plusieurs fils : un titre court en gras (par exemple **Prêt pour relecture**), puis une ligne par fil : le lien du fil, deux-points, ce qu'il en est en une phrase.
 - Pas de tableau, pas de bloc de code, pas de titres #.`;
@@ -1420,6 +1420,9 @@ export class Coordinators {
         const made = this.host.requireThread(id);
         return {
           opened: this.threadForCoordinator(made),
+          // The user already sees its row under the answer: the answer need not say it again.
+          shown:
+            "Sa ligne (titre, agent, état) est déjà affichée à l'utilisateur : ne la répète pas.",
           ...(made.held
             ? { in_line: `Il démarre dès qu'un des ${this.parallel()} fils en cours se termine.` }
             : {}),
