@@ -1968,7 +1968,9 @@ kbd {
   font-weight: 400;
 }
 .plcard .plst li.d {
-  color: var(--fg2);
+  color: var(--muted);
+  text-decoration: line-through;
+  text-decoration-color: color-mix(in srgb, var(--muted) 70%, transparent);
 }
 .plcard .pldo {
   display: block;
@@ -1977,14 +1979,30 @@ kbd {
   line-height: 18px;
   color: var(--muted);
 }
+/* Dans le panneau, « .pin i » dessine les œufs du code : pas ici. */
 .plcard .plm {
   width: 18px;
   height: 18px;
   margin: 2px;
-}
-.plcard .plm:not(.d):not(.c):not(.h) {
+  background: none;
   box-shadow: none;
-  border: 1.5px dashed color-mix(in srgb, var(--faint) 70%, transparent);
+  border: 1.5px dotted var(--faint);
+}
+.plcard .plm.h {
+  border: 1.5px solid var(--fg);
+}
+.plcard .plm.c {
+  border: 0;
+}
+.plcard .plm.d {
+  border: 0;
+  background: var(--muted);
+  color: var(--bg);
+}
+.plcard .plm.d svg {
+  width: 11px;
+  height: 11px;
+  stroke-width: 3;
 }
 
 /*
