@@ -296,8 +296,9 @@ samp {
   background: var(--chip);
   color: var(--fg);
 }
-.cmp .cb.go.alt,
-.cmp .cb.stop.vox {
+/* Lower specificity than `.cmp.open .line .cb` (app.css) so pill actions never override `display: none`. */
+:where(.cmp) .cb.go.alt,
+:where(.cmp) .cb.stop.vox {
   width: auto;
   padding: 0 14px 0 12px;
   display: inline-flex;
