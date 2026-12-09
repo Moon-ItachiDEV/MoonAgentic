@@ -131,7 +131,7 @@ function Conversation({
   const loose = isDiscussionsProject(
     connection.getState().projects.find((p) => p.id === thread.projectId),
   );
-  const cardsOn = useScreen().roomy && !loose;
+  const cardsOn = useScreen().roomy && !loose && thread.kind !== "coordinator";
   const pillPlan = !cardsOn && !loose && thread.plan?.entries.length ? thread.plan.item : undefined;
   const items = itemsProp ?? timeline.items;
   const planItem = thread.plan?.item;
@@ -409,12 +409,11 @@ function Conversation({
   const lastUser = items?.findLastIndex((i) => i.kind === "user") ?? -1;
   const working = thread.status === "running" || thread.status === "waiting";
   // The last turn's card ends the conversation. A plan kept before plans had their place in
-  // the timeline shows there only while it is not over.
-  const placed = !!thread.plan?.item && !!items?.some((i) => i.id === thread.plan?.item);
+  // the timeline (no `item` id) shows there only while it is not over.
   const endPlan = !cardsOn
     ? undefined
     : (turns?.plans.get(lastUser)?.entries ??
-      (!placed && thread.plan?.entries.some((e) => e.status !== "completed")
+      (!thread.plan?.item && thread.plan?.entries.some((e) => e.status !== "completed")
         ? thread.plan.entries
         : undefined));
   // The turns whose plan is a card: their work is told there.

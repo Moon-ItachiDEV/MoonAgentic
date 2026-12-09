@@ -158,6 +158,38 @@ describe("a thread's plans on a computer, in its conversation", () => {
       "Utiliser mes outils",
     );
   });
+
+  it("does not resurrect a paged-out modern plan on a later turn without a plan", () => {
+    const newerTurn: Item[] = [
+      { id: "u9", kind: "user", text: "Autre question", at: 9 },
+      tool("t9", "Lire README.md"),
+      { id: "a9", kind: "agent", text: "Voici.", at: 10 },
+    ];
+    const pagedOut = {
+      from: "tool" as const,
+      item: "plan:tool:old-turn",
+      entries: [done("Lire"), { content: "Reste", status: "in_progress" as const }],
+    };
+    const html = renderToStaticMarkup(
+      createElement(ThreadView, {
+        thread: thread(pagedOut),
+        items: newerTurn,
+        held: { epoch: "e1", rev: 10, first: 6, earlier: 6 },
+        agents: [],
+        threads: [],
+        onOpenThread() {},
+      }),
+    );
+    expect(count(html, 'class="plcard"')).toBe(0);
+    expect(lines(html)).toBe(1);
+  });
+
+  it("keeps a coordinator's own ACP plan inline instead of turning it into a plan card", () => {
+    const coord = { ...thread(), kind: "coordinator" as const };
+    const html = draw(coord);
+    expect(count(html, 'class="plcard"')).toBe(0);
+    expect(count(html, 'class="plan ap"')).toBe(2);
+  });
 });
 
 describe("a thread's plans on a phone", () => {
