@@ -185,8 +185,12 @@ const FILTER_BLOCK = new RegExp(
   String.raw`^\{\s*${FILTER_TEST}(?:\s+-(?:and|or)\s+${FILTER_TEST})*\s*\}(?=$|[\s;|&])`,
   "i",
 );
-/** A brace in a script given to sh, bash or zsh: never read as PowerShell's filter. */
-const POSIX_BLOCK = /[{}]/;
+/**
+ * True when a script given to sh, bash or zsh holds what would be read as PowerShell's filter:
+ * it never is one there. Braces the script quotes (`rg 'a{2}'`) are text, as ever.
+ */
+const posixBlock = (script: string): boolean =>
+  !!tokenize(script)?.some((seg) => seg.includes(FILTER));
 /** Stands for such a block among a command's words: no word of a command can spell it. */
 const FILTER = "\0filter";
 /** PowerShell's filter, by its name and its alias (`where.exe` of Windows only finds files). */
@@ -250,7 +254,7 @@ export function commandOf(call: acp.ToolCallUpdate | acp.ToolCall): string | und
         plain &&
         parts.length === shell + 2 &&
         // Read below as the line it makes, where a block is left to a shell that is not PowerShell.
-        (first === "powershell" || first === "pwsh" || !POSIX_BLOCK.test(parts[shell + 1]!))
+        (first === "powershell" || first === "pwsh" || !posixBlock(parts[shell + 1]!))
       ) {
         return parts[shell + 1]!.trim();
       }
@@ -296,7 +300,7 @@ function unwrap(command: string): string {
   const script = (m[2] ?? m[3]!).trim();
   // A block is PowerShell's filter to PowerShell alone: for bash braces group commands and
   // `$_` expands. Its script is left to the shell that runs it, and asked.
-  if (posix && POSIX_BLOCK.test(script)) return command.trim();
+  if (posix && posixBlock(script)) return command.trim();
   return script;
 }
 
@@ -897,7 +901,10 @@ export function grantKeys(
     if (!list?.length) return undefined;
     // A filter's block lets a command that only reads pass; it never makes one kept « pour ce
     // fil »: before blocks were read at all, no command holding one could be.
-    if (list.some((seg) => seg.includes(FILTER))) return undefined;
+    // Nor does `Where-Object` written without one: it did not count as reading either.
+    if (list.some((seg) => seg.includes(FILTER) || FILTER_PROGRAMS.has(program(seg[0])))) {
+      return undefined;
+    }
     const keys: string[] = [];
     for (const seg of list) {
       if (readOnlySegment(seg)) continue;

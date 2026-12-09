@@ -112,18 +112,41 @@ describe("a dictation the browser never says is over", () => {
     expect(ends).toEqual([[false, "non rien", undefined]]);
   });
 
-  it("keeps the words when it is cancelled after it was stopped", () => {
+  it("drops the words when cancelled, even after it was stopped", () => {
+    vi.useFakeTimers();
+    const recognizer = fakeRecognizer(false);
+    const { dictation, ends } = listen();
+    recognizer.hear("finalement non", false);
+    dictation.stop();
+    // « Annuler » or Escape while the tray still shows: the user gives the words up.
+    vi.advanceTimersByTime(STOP_WAIT_MS / 2);
+    dictation.cancel();
+    expect(ends).toEqual([[false, "finalement non", undefined]]);
+    vi.advanceTimersByTime(STOP_WAIT_MS);
+    expect(ends).toHaveLength(1);
+  });
+
+  it("keeps the words of a stopped dictation whose composer goes away", () => {
     vi.useFakeTimers();
     const recognizer = fakeRecognizer(false);
     const { dictation, ends } = listen();
     recognizer.hear("garde ces mots", false);
     dictation.stop();
-    // Leaving the thread cancels what still listens: the words said before « Terminer » stay.
+    // The thread is left before the recognizer answered: nobody gave the words up.
     vi.advanceTimersByTime(STOP_WAIT_MS / 2);
-    dictation.cancel();
+    dictation.dispose();
+    expect(recognizer.asked).toEqual(["stop", "abort"]);
     expect(ends).toEqual([[true, "garde ces mots", undefined]]);
     vi.advanceTimersByTime(STOP_WAIT_MS);
     expect(ends).toHaveLength(1);
+  });
+
+  it("drops the words of a dictation still listening when its composer goes away", () => {
+    const recognizer = fakeRecognizer(false);
+    const { dictation, ends } = listen();
+    recognizer.hear("pas fini", false);
+    dictation.dispose();
+    expect(ends).toEqual([[false, "pas fini", undefined]]);
   });
 
   it("still ends on the browser's word, before the wait is over", () => {

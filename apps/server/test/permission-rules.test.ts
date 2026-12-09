@@ -292,6 +292,9 @@ describe("permission rules", () => {
       "dir | Where-Object { $_.Name -eq 'a' } | Remove-Item",
       "dir | Where-Object { $_.Name -eq 'a' } ; npm test",
       "dir | ForEach-Object { $_.Name -eq 'a' }",
+      // Nor does the filter written without a block: no more than before it counted as reading.
+      "dir | Where-Object Length -gt 1000 | Remove-Item",
+      "dir | where Length -gt 1000 | Remove-Item",
     ];
     for (const cmd of unsafe) expect(grantKeys(runCall(cmd)), cmd).toBeUndefined();
     // Alone, a filter that only compares needs no grant at all: it reads.
@@ -315,6 +318,14 @@ describe("permission rules", () => {
       expect(readOnlyCall(call), JSON.stringify(call.rawInput)).toBe(false);
       expect(grantKeys(call), JSON.stringify(call.rawInput)).toBeUndefined();
     }
+    // Braces a bash script quotes are text, as they always were: an agent that sends its
+    // commands through `bash -lc` is not asked for a search of `a{2}`.
+    expect(readOnlyCall(runCall("bash -c 'echo hi'"))).toBe(true);
+    expect(readOnlyCall(runCall(`bash -c 'echo "{a,b}"'`))).toBe(true);
+    expect(readOnlyCall(execCall({ command: ["bash", "-lc", "rg -n 'a{2}' src"] }))).toBe(true);
+    expect(grantKeys(runCall(`bash -c 'rm "file{1}"'`))).toEqual(["execute:rm"]);
+    expect(readOnlyCall(runCall("bash -c 'find . -exec rm {} +'"))).toBe(false);
+    expect(grantKeys(runCall("bash -c 'find . -exec rm {} +'"))).toBeUndefined();
   });
 
   it("auto-approves only edits whose every named path stays inside the thread folder", () => {

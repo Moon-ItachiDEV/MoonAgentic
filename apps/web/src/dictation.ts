@@ -97,6 +97,11 @@ export interface Dictation {
   stop(): void;
   /** Ends listening and drops what was heard. */
   cancel(): void;
+  /**
+   * The composer goes away (its thread is left): listening ends now. What was heard is kept
+   * only if the user had already asked to stop and keep it; else it is dropped, as cancelled.
+   */
+  dispose(): void;
 }
 
 /**
@@ -202,9 +207,15 @@ export function startDictation(handlers: {
     },
     cancel: () => {
       if (ended) return;
-      // Already asked to stop and keep its words (the thread is left meanwhile): they are kept.
+      // Given up by the user, even in the moment a stop waits for the last words.
+      kept = false;
+      ask("abort");
+      finish();
+    },
+    dispose: () => {
+      if (ended) return;
+      // Nobody gave up words already asked to be kept: only a dictation still listening is dropped.
       if (stopWait === undefined) kept = false;
-      // Nothing more is waited for.
       ask("abort");
       finish();
     },
