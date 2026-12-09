@@ -23,6 +23,7 @@ import { describe } from "../session.ts";
 import { generatedFolders, resolveThreadFile } from "../thread-files.ts";
 import { listedWorktreeFile, readWorktreeFile, worktreeFiles } from "../workspace.ts";
 import type { DispatchHost } from "./dispatch.ts";
+import { generatedFileAllowed } from "./visibility.ts";
 import {
   ARCHIVED_PROJECTS,
   ARTIFACT_LIBRARIES,
@@ -489,7 +490,7 @@ export async function handleProjectMessage(
         roots,
         generatedFolders(host.homeDir),
       );
-      if (!found) {
+      if (!found || !(await generatedFileAllowed(host, thread, found.file))) {
         throw new Error(
           "Ce fichier ne peut pas être ouvert d'ici : il n'existe plus, n'est pas une image, un PDF ou une page, ou n'est pas dans les dossiers de ce fil.",
         );

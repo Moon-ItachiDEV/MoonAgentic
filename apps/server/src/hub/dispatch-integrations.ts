@@ -521,6 +521,7 @@ export async function handleIntegrationMessage(
       const wanted = host.skillRecords
         .all()
         .filter((r) => r.source?.kind === "github")
+        .filter((r) => !r.projectId || !host.locks.isLocked(r.projectId))
         .filter(
           (r) =>
             !message.name ||

@@ -2339,7 +2339,13 @@ export class Bots {
           size: statSync(final).size,
         };
       },
-      abort: () => rmSync(temp, { force: true }),
+      abort: () => {
+        try {
+          rmSync(temp, { force: true, maxRetries: 3, retryDelay: 50 });
+        } catch {
+          // Best-effort cleanup: Windows may hold the file handle until the stream closes.
+        }
+      },
     };
   }
 

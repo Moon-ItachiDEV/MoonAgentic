@@ -114,7 +114,40 @@ const UNGRANTABLE_PROGRAMS = new Set([
   "iex",
   "invoke-command",
   "icm",
+  // General-purpose interpreters and command-running tools: a blanket grant for one
+  // invocation (`node check.js`, `python3 -m pytest`) would allow arbitrary inline code
+  // (`-e`, `-c`, `1e`) for the rest of the thread.
+  "node",
+  "python",
+  "python3",
+  "py",
+  "bun",
+  "deno",
+  "ruby",
+  "perl",
+  "php",
+  "lua",
+  "awk",
+  "gawk",
+  "mawk",
+  "nawk",
+  "sed",
+  "docker",
+  "podman",
+  "ssh",
+  "make",
+  "tsx",
+  "ts-node",
+  "jiti",
+  "zx",
 ]);
+
+/** Versioned or aliased interpreter/shell binaries (`python3.12`, `nodejs`, `php8.3`, `pypy3`…). */
+const UNGRANTABLE_PATTERN =
+  /^(?:python|pythonw|pypy|jython|node|nodejs|ruby|perl|php|lua|luajit|awk|gawk|mawk|nawk|sed|gsed|gmake|pwsh|bash|zsh|ksh|dash|ash|csh|tcsh|fish)(?:(?:\d+(?:\.\d+)*)|-preview)?$/;
+
+const isUngrantableProgram = (prog: string): boolean =>
+  UNGRANTABLE_PROGRAMS.has(prog) || UNGRANTABLE_PATTERN.test(prog);
 
 /**
  * Runners of the package or program named after them: their grant names it too, or the grant
@@ -225,8 +258,11 @@ const spells = (arg: string, option: string): boolean => {
 
 /** The command a tool call runs, as the agent sent it. */
 export function commandOf(call: acp.ToolCallUpdate | acp.ToolCall): string | undefined {
-  const raw = (call.rawInput ?? undefined) as
-    { command?: unknown; cmd?: unknown; args?: unknown } | undefined;
+  const rawInput = call.rawInput;
+  const raw =
+    rawInput && typeof rawInput === "object" && !Array.isArray(rawInput)
+      ? (rawInput as { command?: unknown; cmd?: unknown; args?: unknown })
+      : undefined;
   const command = raw?.command ?? raw?.cmd;
   if (typeof command === "string") {
     if (raw?.args === undefined) return unwrap(command);
@@ -261,9 +297,12 @@ export function commandOf(call: acp.ToolCallUpdate | acp.ToolCall): string | und
     }
     return unwrap(parts.map(shellWord).join(" "));
   }
-  // A command sent in a shape not known here (`{ argv: [...] }`, a number, arguments without
-  // their program) is not one: its title, which may read « git log », says nothing of it.
-  if (command !== undefined || raw?.args !== undefined) return undefined;
+  // A command sent in a shape not known here (`{ argv: [...] }`, `{ script: "..." }`, a number,
+  // an array, or arguments without their program) is not one: its title, which may read
+  // « git log », says nothing of it. Only an absent or empty `rawInput` falls back to `title`.
+  if (rawInput !== undefined && rawInput !== null) {
+    if (!raw || Object.keys(raw).length > 0) return undefined;
+  }
   return call.title ? unwrap(call.title) : undefined;
 }
 
@@ -297,6 +336,10 @@ function unwrap(command: string): string {
   if (!m || (m[1] && !/[\\/]$/.test(m[1])) || (m[1] && !systemWord(`${m[1]}sh`))) {
     return command.trim();
   }
+  // An outer double-quoted script is expanded by the outer shell before the inner shell runs:
+  // `$VAR` inside inner single quotes (`bash -c "find . '-de$1lete'"`) would expand before
+  // `tokenize()` ever inspects the inner script. Never unwrap double-quoted scripts holding `$`.
+  if (m[3] !== undefined && /[$`]/.test(m[3])) return command.trim();
   const script = (m[2] ?? m[3]!).trim();
   // A block is PowerShell's filter to PowerShell alone: for bash braces group commands and
   // `$_` expands. Its script is left to the shell that runs it, and asked.
@@ -577,24 +620,23 @@ function readOnlyGitList(opts: string[], allowedFlag: RegExp): boolean {
   return true;
 }
 
+/** Git diff/log/show options that write arbitrary files or run external diff/textconv helpers. */
+const hasUnsafeGitDiffOpt = (opts: string[]): boolean =>
+  opts.some(
+    (a) =>
+      spells(a, "--output") || spells(a, "--ext-diff") || /^--textc(?:o(?:nv?)?)?(?:=.*)?$/.test(a),
+  );
+
+/** Git grep options that spawn a pager/editor command on matched files. */
+const hasUnsafeGitGrepOpt = (opts: string[]): boolean =>
+  opts.some((a) => /^-[^-]*O/.test(a) || spells(a, "--open-files-in-pager"));
+
 function readOnlyGit(args: string[]): boolean {
   const parsed = gitSubcommand(args);
   if (!parsed || !GIT_READ.has(parsed.sub)) return false;
   const { sub, opts } = parsed;
-  if (
-    opts.some(
-      (a) =>
-        a === "--output" || a.startsWith("--output=") || a === "--ext-diff" || a === "--textconv",
-    )
-  ) {
-    return false;
-  }
-  if (
-    sub === "grep" &&
-    opts.some((a) => /^-[^-]*O/.test(a) || spells(a, "--open-files-in-pager"))
-  ) {
-    return false;
-  }
+  if (hasUnsafeGitDiffOpt(opts)) return false;
+  if (sub === "grep" && hasUnsafeGitGrepOpt(opts)) return false;
   if (sub === "remote") {
     if (opts.length === 0) return true;
     if (opts.every((a) => a === "-v" || a === "--verbose")) return true;
@@ -784,9 +826,10 @@ export function editInsideFolder(
 /** Key for a single non-read-only command segment, or undefined if it must not be blanket-granted. */
 function segmentGrantKey(w: string[]): string | undefined {
   const head = w[0];
-  if (!head || head.includes("=")) return undefined;
+  // Never blanket-grant env assignments or project-local/obfuscated paths (`./pytest`, `ba\sh`).
+  if (!head || head.includes("=") || !systemWord(head)) return undefined;
   const prog = program(head);
-  if (!prog || UNGRANTABLE_PROGRAMS.has(prog)) return undefined;
+  if (!prog || isUngrantableProgram(prog)) return undefined;
   const args = w.slice(1);
   // The program it starts is named first; an option before it may name another (`-p x`,
   // `-c 'cmd'`), so the call is then asked each time. If the named target is itself a shell
@@ -795,10 +838,17 @@ function segmentGrantKey(w: string[]): string | undefined {
     const quiet = rest.findIndex((a) => !/^(?:-y|--yes|-q|--quiet)$/.test(a));
     const name = quiet < 0 ? undefined : rest[quiet];
     if (!name || name.startsWith("-")) return undefined;
+    if (
+      name.startsWith("@")
+        ? !/^@[a-z0-9._-]+\/[a-z0-9._-]+(?:@[^\s\\/]+)?$/i.test(name)
+        : !systemWord(name)
+    ) {
+      return undefined;
+    }
     const base = name.startsWith("@") ? undefined : program(name).replace(/@.*$/, "");
     if (
       base &&
-      (UNGRANTABLE_PROGRAMS.has(base) || PACKAGE_RUNNERS.has(base) || RUN_LAUNCHERS.has(base))
+      (isUngrantableProgram(base) || PACKAGE_RUNNERS.has(base) || RUN_LAUNCHERS.has(base))
     ) {
       return undefined;
     }
@@ -827,11 +877,13 @@ function segmentGrantKey(w: string[]): string | undefined {
     const parsed = gitSubcommand(args);
     if (!parsed) return undefined;
     // Subcommands that run a command given to them (`rebase -x`, `bisect run`,
-    // `submodule foreach`): one grant would cover whatever is given next time.
+    // `submodule foreach`) or write/exec via diff/grep options: never blanket-granted.
     const { sub, opts } = parsed;
     // `config` and the tools change or name what later git commands run.
     if (
       GIT_LAUNCHERS.has(sub) ||
+      hasUnsafeGitDiffOpt(opts) ||
+      (sub === "grep" && hasUnsafeGitGrepOpt(opts)) ||
       (sub === "rebase" &&
         opts.some((a) => /^(?:-[a-wyz]*x.*|--e(?:x(?:ec?)?)?(?:=.*)?)$/.test(a))) ||
       (sub === "bisect" && opts[0] === "run") ||

@@ -1510,6 +1510,54 @@ export class Store {
     });
   }
 
+  /** Whether any message or tool output of this thread references a file by its basename. */
+  referencesFile(threadId: string, name: string): boolean {
+    if (!name) return false;
+    const rows = this.sql(
+      `SELECT data FROM items WHERE thread_id = ? AND instr(data, ?) > 0 ORDER BY seq DESC`,
+    ).all(threadId, JSON.stringify(name).slice(1, -1)) as { data: string }[];
+    return rows.some((r) => {
+      const item = this.readItem(r.data);
+      if (item?.kind === "agent" || item?.kind === "user") return item.text.includes(name);
+      if (item?.kind === "tool") {
+        if (item.title.includes(name)) return true;
+        if (Array.isArray(item.images) && item.images.some((img) => img.includes(name))) {
+          return true;
+        }
+        if (
+          Array.isArray(item.content) &&
+          item.content.some((part) =>
+            part.type === "text"
+              ? part.text.includes(name)
+              : part.path.includes(name) ||
+                (part.oldText?.includes(name) ?? false) ||
+                part.newText.includes(name),
+          )
+        ) {
+          return true;
+        }
+      }
+      return false;
+    });
+  }
+
+  /** Structured image refs produced by tools of this thread that contain `name`. */
+  toolImageRefs(threadId: string, name: string): string[] {
+    if (!name) return [];
+    const rows = this.sql(
+      `SELECT data FROM items WHERE thread_id = ? AND instr(data, ?) > 0 ORDER BY seq DESC`,
+    ).all(threadId, JSON.stringify(name).slice(1, -1)) as { data: string }[];
+    const refs: string[] = [];
+    for (const r of rows) {
+      const item = this.readItem(r.data);
+      if (item?.kind !== "tool" || !Array.isArray(item.images)) continue;
+      for (const img of item.images) {
+        if (img.includes(name)) refs.push(img);
+      }
+    }
+    return refs;
+  }
+
   /** The thread's last message from the user and what came after it; all of it without one. */
   lastTurnItems(threadId: string): Item[] {
     const { seq } = this.sql(

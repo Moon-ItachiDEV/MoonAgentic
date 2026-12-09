@@ -90,6 +90,14 @@ describe("the release flow (N40)", () => {
     }
     expect(kept).toEqual([]);
   });
+
+  it("verifies release tag version matches apps/desktop/package.json before building", () => {
+    const { jobs } = split(read("desktop.yml"));
+    const installer = jobs.get("installer") ?? "";
+    expect(installer).toContain("apps/desktop/package.json");
+    expect(installer).toContain("GITHUB_REF_NAME");
+    expect(installer).toMatch(/startsWith\(github\.ref,\s*'refs\/tags\/v'\)/);
+  });
 });
 
 describe("the tests on Windows (M5)", () => {

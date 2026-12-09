@@ -1808,6 +1808,40 @@ describe("files sent to a bot", () => {
     eq(paths.sort(), [`Reçus/${vid2}`, `Reçus/${vid}`]);
     is((await upload("x", "a.txt", "absent")).status, 404);
     is((await upload("x", "a.txt", h!.id, "faux")).status, 401);
+    is((await upload("x", "a.txt", "%E0%A4%A")).status, 404);
+
+    // Aborting an upload whose temp handle is still held (Windows EBUSY/EPERM) never throws
+    // or crashes the server, and cleans up once the stream closes.
+    const incoming = hub.bots.incoming(h!.id, "partiel.bin");
+    const held = fs.createWriteStream(incoming.temp, { flags: "wx" });
+    await new Promise<void>((r) => held.once("open", () => r()));
+    expect(() => incoming.abort()).not.toThrow();
+    await new Promise<void>((r) => held.close(() => r()));
+    incoming.abort();
+    is(fs.existsSync(incoming.temp), false);
+
+    // Mid-stream client abort leaves no leftover temp file and keeps the server healthy.
+    const ac = new AbortController();
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode("debut"));
+        setTimeout(() => ac.abort(), 15);
+      },
+    });
+    await fetch(`${url}/api/bots/${encodeURIComponent(h!.id)}/files`, {
+      method: "POST",
+      headers: {
+        authorization: "Bearer jeton",
+        "x-file-name": "coupe.bin",
+      },
+      body: stream,
+      duplex: "half",
+      signal: ac.signal,
+    }).catch(() => undefined);
+    await expect
+      .poll(() => fs.readdirSync(path.join(folder, "Reçus")).filter((f) => f.startsWith(".envoi-")))
+      .toEqual([]);
+    is((await upload("apres", "ok.txt")).status, 201);
   });
 });
 

@@ -19,6 +19,7 @@ import {
 import type { Store } from "../store.ts";
 import { generatedFolders, insideAny, resolveThreadFile } from "../thread-files.ts";
 import { ARCHIVED_PROJECTS } from "./helpers.ts";
+import { generatedFileAllowed } from "./visibility.ts";
 
 export interface MemoryAsk {
   threadId: string;
@@ -108,7 +109,7 @@ export async function publishArtifactForThread(
     const generated = generatedFolders(host.homeDir);
     const found = await resolveThreadFile(input.path ?? "", folder, roots, generated);
     const foundKind = found && artifactKind(found.file);
-    if (!found || !foundKind) {
+    if (!found || !foundKind || !(await generatedFileAllowed(host, thread, found.file))) {
       throw new Error(
         "Ce fichier ne peut pas être publié : il n'existe pas, n'est pas une page HTML, une image ou un PDF, ou n'est pas dans ton dossier de travail.",
       );

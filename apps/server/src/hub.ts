@@ -72,9 +72,12 @@ import {
   fetchPullRequest,
   forkPoint,
   freshStart,
+  gitCommonDir,
   githubRemote,
+  gitRootCommonDir,
   isGitRepo,
   isGitRepoAsync,
+  pathsOverlap,
   removeWorktree,
   restoreCheckpoint,
   reviewChanges,
@@ -1179,6 +1182,15 @@ export class Hub {
     return this.locks.isLocked(this.store.projectOfThread(threadId));
   }
 
+  /** Whether a bot (or the Discussions project that holds bots) is currently locked. */
+  lockedBot(botId: string): boolean {
+    const bot = this.bots.get(botId);
+    if (bot && this.lockedThread(bot.threadId)) return true;
+    return this.store
+      .listProjects()
+      .some((p) => this.isDiscussions(p.id) && this.locks.isLocked(p.id));
+  }
+
   /**
    * What a window may see of a message while projects are locked: nothing of a locked
    * project's threads, timelines, requests, files or search hits. Null when
@@ -1191,6 +1203,7 @@ export class Hub {
       catalog: this.catalog,
       skillRuns: this.skillRuns,
       planner: this.planner,
+      bots: this.bots,
       dataDir: this.dataDir,
       worktreesDir: this.worktreesDir,
       isDiscussions: (projectId) => this.isDiscussions(projectId),
@@ -5256,14 +5269,35 @@ export class Hub {
    * around them, and those in the home folder two levels down.
    */
   private async localClones() {
-    const projects = this.store.listProjects();
-    const parent = defaultParent(projects, this.homeDir);
+    const allProjects = this.store.listProjects();
+    const lockedProjects = allProjects.filter((p) => this.locks.isLocked(p.id));
+    const openProjects = lockedProjects.length
+      ? allProjects.filter((p) => !this.locks.isLocked(p.id))
+      : allProjects;
+    const parent = defaultParent(openProjects, this.homeDir);
     const roots = [
       { dir: parent, depth: 1 },
-      ...projects.map((p) => ({ dir: path.dirname(p.path), depth: 1 })),
+      ...openProjects.map((p) => ({ dir: path.dirname(p.path), depth: 1 })),
       ...usualRoots(this.homeDir),
     ];
-    return { parent, clones: await findClones(roots, projects) };
+    let clones = await findClones(roots, openProjects);
+    if (lockedProjects.length) {
+      const lockedGitRoots = new Set(
+        lockedProjects
+          .map((p) => (existsSync(p.path) ? gitRootCommonDir(p.path) : undefined))
+          .filter((r): r is string => !!r),
+      );
+      clones = clones.filter((c) => {
+        if (c.projectId && this.locks.isLocked(c.projectId)) return false;
+        if (lockedProjects.some((p) => pathsOverlap(c.path, p.path))) return false;
+        if (lockedGitRoots.size) {
+          const common = existsSync(c.path) ? gitCommonDir(c.path) : undefined;
+          if (common && lockedGitRoots.has(common)) return false;
+        }
+        return true;
+      });
+    }
+    return { parent, clones };
   }
 
   /** What was said to every window has left, or a second went by: nobody holds the server up. */

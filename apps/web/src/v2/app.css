@@ -1096,7 +1096,8 @@
 .lockl {
   position: absolute;
   inset: 0;
-  z-index: 120;
+  /* Above every fixed portal menu/popover (.ddm 400, .skpop 132, .rowm 130, .updb.stale 1000). */
+  z-index: 1100;
   pointer-events: none;
   opacity: 0;
   -webkit-backdrop-filter: blur(0);

@@ -39,9 +39,18 @@ import { readSettings, writeSettings } from "./settings.ts";
 import { adoptLoginShellPath } from "./shell-path.ts";
 import { stateLabel, statusPage } from "./status-page.ts";
 import { installerSpawn, Updater } from "./updater.ts";
+import {
+  allowPermission,
+  buildAppUrl,
+  decideWindowOpen,
+  isServerOrigin,
+  parseDesktopPort,
+  serverOriginOf,
+  serverPortOf,
+} from "./window-policy.ts";
 
 const APP_ID = "com.moonagentic.desktop";
-const PORT = Number(process.env.MOONAGENTIC_PORT ?? "4747");
+const PORT = parseDesktopPort(process.env.MOONAGENTIC_PORT);
 const HIDDEN_ARG = "--hidden";
 // Destroy the hidden renderer after sitting in the tray so Electron drops to near-zero RAM/CPU;
 // reopening restores the same bounds and route transparently. Set to 0 to disable.
@@ -347,33 +356,29 @@ function openBlackBox(): void {
   }
 }
 
+/** Last live server origin (tracks ephemeral port assignment when `MOONAGENTIC_PORT=0`). */
+let activeOrigin: string | undefined = PORT > 0 ? `http://127.0.0.1:${PORT}` : undefined;
+
+const currentOrigin = () => serverOriginOf(server.state, PORT, activeOrigin);
+
 /** The address with the token kept in the data folder now: it changes when renewed. */
 function appUrl(routePath = "/"): string | undefined {
-  const safePath = routePath.startsWith("/") ? routePath : "/";
+  let token: string | undefined;
   try {
-    const token = readFileSync(path.join(dataDir, "token"), "utf8").trim();
-    return `http://127.0.0.1:${PORT}${safePath}#token=${encodeURIComponent(token)}`;
+    token = readFileSync(path.join(dataDir, "token"), "utf8").trim() || undefined;
   } catch {
-    if (server.state.kind !== "ready") return undefined;
-    if (safePath === "/") return server.state.url;
-    try {
-      const u = new URL(server.state.url);
-      u.pathname = safePath;
-      return u.toString();
-    } catch {
-      return server.state.url;
-    }
+    token = undefined;
   }
+  return buildAppUrl({
+    state: server.state,
+    configuredPort: PORT,
+    lastOrigin: activeOrigin,
+    token,
+    routePath,
+  });
 }
 
-const serverOrigin = `http://127.0.0.1:${PORT}`;
-const isServerPage = (url: string) => {
-  try {
-    return new URL(url).origin === serverOrigin;
-  } catch {
-    return false;
-  }
-};
+const isServerPage = (url: string) => isServerOrigin(url, currentOrigin());
 
 function cancelHibernate(): void {
   if (hibernateTimer !== undefined) {
@@ -434,16 +439,51 @@ function createWindow(show: boolean, initialPath?: string): void {
   window = created;
   if (lastMaximized && show) created.maximize();
   const contents = created.webContents;
-  // Links out of MoonAgentic (GitHub, a pull request) open in the usual browser.
-  contents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:/i.test(url) && !isServerPage(url)) void shell.openExternal(url);
-    return { action: "deny" };
-  });
-  contents.on("will-navigate", (event, url) => {
-    if (isServerPage(url)) return;
-    event.preventDefault();
-    if (/^https?:/i.test(url)) void shell.openExternal(url);
-  });
+  const childWindowOptions: Electron.BrowserWindowConstructorOptions = {
+    width: 1180,
+    height: 820,
+    minWidth: 360,
+    minHeight: 480,
+    title: "MoonAgentic",
+    backgroundColor: "#111113",
+    autoHideMenuBar: true,
+    icon: path.join(assets, "icon.png"),
+    webPreferences: {
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      backgroundThrottling: true,
+    },
+  };
+  const hardenNavigation = (wc: Electron.WebContents) => {
+    wc.setWindowOpenHandler(({ url }) => {
+      const decision = decideWindowOpen(url, currentOrigin());
+      if (decision.action === "external") {
+        void shell.openExternal(decision.url);
+        return { action: "deny" };
+      }
+      if (decision.action === "child-window") {
+        return { action: "allow", overrideBrowserWindowOptions: childWindowOptions };
+      }
+      return { action: "deny" };
+    });
+    wc.on("did-create-window", (child) => {
+      hardenNavigation(child.webContents);
+    });
+    wc.on("will-navigate", (event, url) => {
+      if (isServerPage(url)) return;
+      event.preventDefault();
+      if (/^https?:/i.test(url)) void shell.openExternal(url);
+    });
+    wc.on("will-redirect", (event, url, _isInPlace, isMainFrame) => {
+      if (!isMainFrame || isServerPage(url)) return;
+      event.preventDefault();
+    });
+    wc.on("will-attach-webview", (event) => {
+      event.preventDefault();
+    });
+  };
+  hardenNavigation(contents);
   const rememberPath = (url: string) => {
     if (!isServerPage(url)) return;
     try {
@@ -456,9 +496,21 @@ function createWindow(show: boolean, initialPath?: string): void {
   contents.on("did-navigate-in-page", (_event, url, isMainFrame) => {
     if (isMainFrame) rememberPath(url);
   });
-  contents.session.setPermissionRequestHandler((wc, permission, callback) => {
-    callback(isServerPage(wc.getURL()) && ALLOWED.has(permission));
+  contents.session.setPermissionRequestHandler((wc, permission, callback, details) => {
+    callback(allowPermission(permission, details, wc.getURL(), currentOrigin()));
   });
+  contents.session.setPermissionCheckHandler((wc, permission, requestingOrigin, details) =>
+    allowPermission(
+      permission,
+      {
+        isMainFrame: details.isMainFrame,
+        requestingUrl: details.requestingUrl || requestingOrigin,
+        securityOrigin: details.securityOrigin || requestingOrigin,
+      },
+      wc?.getURL() ?? "",
+      currentOrigin(),
+    ),
+  );
   // The server can go down between saying it is ready and the page loading: the status page
   // comes back, and the interface is loaded again once the server is ready.
   contents.on("did-fail-load", (_event, code, description, url, isMainFrame) => {
@@ -545,9 +597,6 @@ function createWindow(show: boolean, initialPath?: string): void {
   pendingPath = initialPath ?? lastPath;
   showStatus(server.state);
 }
-
-/** What the interface asks for: notifications, the microphone for dictation, the clipboard. */
-const ALLOWED = new Set(["notifications", "media", "clipboard-sanitized-write", "clipboard-read"]);
 
 /** Shown notices, kept by tag: one replaces the last, and a click still reaches its handler. */
 const notices = new Map<string, Notification>();
@@ -658,6 +707,14 @@ function backgroundHint(): void {
 }
 
 function stateChanged(state: ServerState): void {
+  if (state.kind === "ready") {
+    const nextOrigin = serverOriginOf(state, PORT);
+    if (nextOrigin && nextOrigin !== activeOrigin) {
+      activeOrigin = nextOrigin;
+      // Ephemeral port changed across restart: reload the window on the new origin.
+      appLoaded = false;
+    }
+  }
   if (state.kind === "restarting" || state.kind === "failed") {
     blackBox.note(`Serveur ${SERVER_WORDS[state.kind]} : ${state.reason}`);
   }
@@ -720,7 +777,7 @@ function loginItemMenu(): MenuItemConstructorOptions[] {
 
 function updateTray(): void {
   if (!tray) return;
-  const label = stateLabel(server.state, PORT);
+  const label = stateLabel(server.state, serverPortOf(server.state, PORT, activeOrigin));
   tray.setToolTip(`MoonAgentic · ${label}`);
   const ready = server.state.kind === "ready";
   tray.setContextMenu(
