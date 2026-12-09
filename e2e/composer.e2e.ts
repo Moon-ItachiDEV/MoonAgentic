@@ -629,6 +629,8 @@ describe("composer", () => {
       await say(page, "/ouvre Export Safari");
       const card = byBtn(page, "Ouvrir le fil Export Safari");
       await card.waitFor();
+      expect(await byBtn(page, "Utiliser mes outils").count()).toBe(0);
+      expect(await page.locator(".pstarts").count()).toBe(0);
       await page.getByText("J'ai ouvert le fil « Export Safari ».").waitFor();
       await byBtn(beside, /Export Safari/).waitFor();
       await poll(() => card.locator(".st").textContent()).toBe("Attend ta réponse.");
