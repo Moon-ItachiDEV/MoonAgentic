@@ -1,8 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   isVoiceCancelGuarded,
   joinDictation,
   readResults,
+  startDictation,
+  STOP_WAIT_MS,
   VOICE_CANCEL_GUARD_MS,
 } from "./dictation.ts";
 
@@ -27,5 +29,111 @@ describe("dictation", () => {
     expect(isVoiceCancelGuarded(1_000, 1_000 + VOICE_CANCEL_GUARD_MS - 1)).toBe(true);
     expect(isVoiceCancelGuarded(1_000, 1_000 + VOICE_CANCEL_GUARD_MS)).toBe(false);
     expect(isVoiceCancelGuarded(1_000, 999)).toBe(false);
+  });
+});
+
+/**
+ * A recognizer as an iPhone's can be: it hears, then says nothing more, whatever it is asked.
+ * `answers` makes it say « end » when stopped, as browsers usually do.
+ */
+function fakeRecognizer(answers: boolean) {
+  const asked: string[] = [];
+  const made: Recognizer[] = [];
+  class Recognizer {
+    lang = "";
+    continuous = false;
+    interimResults = false;
+    onresult: ((event: unknown) => void) | null = null;
+    onerror: ((event: { error: string }) => void) | null = null;
+    onend: (() => void) | null = null;
+    constructor() {
+      made.push(this);
+    }
+    start() {}
+    stop() {
+      asked.push("stop");
+      if (answers) this.onend?.();
+    }
+    abort() {
+      asked.push("abort");
+      if (answers) this.onend?.();
+    }
+  }
+  vi.stubGlobal("window", { SpeechRecognition: Recognizer });
+  vi.stubGlobal("navigator", { language: "fr-FR", userAgent: "iPhone" });
+  vi.stubGlobal("cancelAnimationFrame", () => undefined);
+  return {
+    asked,
+    hear: (words: string, isFinal: boolean) =>
+      made.at(-1)?.onresult?.({ resultIndex: 0, results: [{ isFinal, 0: { transcript: words } }] }),
+    end: () => made.at(-1)?.onend?.(),
+  };
+}
+
+describe("a dictation the browser never says is over", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+  const listen = () => {
+    const ends: [boolean, string, string | undefined][] = [];
+    const dictation = startDictation({
+      onHeard: () => undefined,
+      onLevel: () => undefined,
+      onEnd: (kept, heard, error) => ends.push([kept, joinDictation("", heard), error]),
+    });
+    return { dictation: dictation!, ends };
+  };
+
+  it("ends by itself once stopped, and keeps what was heard", () => {
+    vi.useFakeTimers();
+    const recognizer = fakeRecognizer(false);
+    const { dictation, ends } = listen();
+    recognizer.hear("relis tout le projet", false);
+    dictation.stop();
+    expect(recognizer.asked).toEqual(["stop"]);
+    // The browser is given a moment to hand over its last words.
+    expect(ends).toEqual([]);
+    vi.advanceTimersByTime(STOP_WAIT_MS);
+    expect(ends).toEqual([[true, "relis tout le projet", undefined]]);
+    // A second press, or an « end » that comes at last, ends nothing twice.
+    dictation.stop();
+    recognizer.end();
+    vi.advanceTimersByTime(STOP_WAIT_MS);
+    expect(ends).toHaveLength(1);
+  });
+
+  it("is dropped at once when cancelled", () => {
+    const recognizer = fakeRecognizer(false);
+    const { dictation, ends } = listen();
+    recognizer.hear("non rien", true);
+    dictation.cancel();
+    expect(recognizer.asked).toEqual(["abort"]);
+    expect(ends).toEqual([[false, "non rien", undefined]]);
+  });
+
+  it("still ends on the browser's word, before the wait is over", () => {
+    vi.useFakeTimers();
+    const recognizer = fakeRecognizer(true);
+    const { dictation, ends } = listen();
+    recognizer.hear("bonjour", true);
+    dictation.stop();
+    expect(ends).toEqual([[true, "bonjour", undefined]]);
+    vi.advanceTimersByTime(STOP_WAIT_MS);
+    expect(ends).toHaveLength(1);
+  });
+
+  it("ends when the recognizer refuses to be stopped", () => {
+    const recognizer = fakeRecognizer(false);
+    const { dictation, ends } = listen();
+    const refuse = () => {
+      throw new Error("InvalidStateError");
+    };
+    (
+      window as unknown as { SpeechRecognition: { prototype: { stop: () => void } } }
+    ).SpeechRecognition.prototype.stop = refuse;
+    recognizer.hear("un mot", true);
+    dictation.stop();
+    expect(ends).toEqual([[true, "un mot", undefined]]);
   });
 });

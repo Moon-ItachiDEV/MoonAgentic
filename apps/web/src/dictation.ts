@@ -56,6 +56,13 @@ export function isVoiceCancelGuarded(endedAt: number, now = Date.now()): boolean
   return endedAt > 0 && now >= endedAt && now - endedAt < VOICE_CANCEL_GUARD_MS;
 }
 
+/**
+ * How long a recognizer asked to stop is given to hand over its last words and say it is over.
+ * An iPhone's sometimes never says so: the dictation then ends without it, and the composer
+ * is not left listening for ever with no way out.
+ */
+export const STOP_WAIT_MS = 1200;
+
 /** Puts the dictated words after what was already typed, with one space between. */
 export function joinDictation(typed: string, heard: Heard): string {
   const said = `${heard.final} ${heard.interim}`.replace(/\s+/g, " ").trim();
@@ -123,7 +130,27 @@ export function startDictation(handlers: {
     void audio?.close().catch(() => undefined);
   };
 
+  let stopWait: ReturnType<typeof setTimeout> | undefined;
+  /** Over, once: on the browser's word, or without it when it was asked and says nothing. */
+  const finish = () => {
+    if (ended) return;
+    ended = true;
+    clearTimeout(stopWait);
+    release();
+    handlers.onEnd(kept && !error, heard, error);
+  };
+  /** Asks the recognizer to end; one that refuses (it never started) is over all the same. */
+  const ask = (how: "stop" | "abort") => {
+    try {
+      recognition[how]();
+    } catch {
+      finish();
+    }
+  };
+
   recognition.onresult = (event) => {
+    // Words that come after the end are of no dictation any more.
+    if (ended) return;
     heard = readResults(event.results);
     handlers.onHeard(heard);
   };
@@ -131,12 +158,7 @@ export function startDictation(handlers: {
     if (event.error === "aborted" || event.error === "no-speech") return;
     error = ERRORS[event.error] ?? `La dictée s'est arrêtée (${event.error}).`;
   };
-  recognition.onend = () => {
-    if (ended) return;
-    ended = true;
-    release();
-    handlers.onEnd(kept && !error, heard, error);
-  };
+  recognition.onend = finish;
   try {
     recognition.start();
   } catch {
@@ -167,10 +189,23 @@ export function startDictation(handlers: {
       .catch(() => undefined);
 
   return {
-    stop: () => recognition.stop(),
+    stop: () => {
+      if (ended) return;
+      ask("stop");
+      // Its last words may still come: it is waited for a moment, never for ever.
+      if (!ended && stopWait === undefined) {
+        stopWait = setTimeout(() => {
+          finish();
+          ask("abort");
+        }, STOP_WAIT_MS);
+      }
+    },
     cancel: () => {
+      if (ended) return;
       kept = false;
-      recognition.abort();
+      // Nothing is kept, so nothing is waited for.
+      ask("abort");
+      finish();
     },
   };
 }
