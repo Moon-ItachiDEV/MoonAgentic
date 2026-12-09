@@ -192,7 +192,13 @@ describe("project shared memory & cross-thread context", () => {
         brief: "B",
         text: "x",
       });
-      expect(res).toMatchObject({ status: 400, error: expect.stringContaining("coordinateur") });
+      // A thread opens the next part of its work itself, during its answer only.
+      expect(res).toMatchObject({
+        status: 400,
+        error: expect.stringContaining(
+          tool === "open_thread" ? "réponse en cours" : "coordinateur",
+        ),
+      });
     }
     expect(await call(tokA, "read_memory", {})).toMatchObject({
       status: 200,

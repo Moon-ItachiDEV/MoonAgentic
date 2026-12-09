@@ -227,6 +227,50 @@ describe("a project's coordinator", () => {
     expect(await say("/fils")).toBe("Ce projet a 1 fil.");
   });
 
+  it("lets a thread open the next thread itself, for another PR, instead of a brief to paste", async () => {
+    const env = await coordinated();
+    const { store, hub, coordinatorId } = env;
+    await env.say("/ouvre Lot 1 = Dis bonjour");
+    const first = openedBy(store, coordinatorId);
+    await soon(() => th(env, first.id).status).toBe("waiting");
+    await cancelAndWait(hub, first.id);
+
+    await send(env, first.id, "/ouvre Lot 2 = Corrige le lot 2 dans store.ts, puis ouvre sa PR.");
+    await hub.whenIdle(first.id);
+    const reply = items(env, first.id).findLast((i) => i.kind === "agent");
+    expect(reply).toMatchObject({ text: "J'ai ouvert le fil « Lot 2 »." });
+
+    const next = store.listThreads().find((t) => t.title === "Lot 2")!;
+    // A thread of the project like the others: its own branch, followed by the coordinator.
+    expect(next).toMatchObject({ openedBy: coordinatorId, agentId: "demo", taskKey: "lot-2" });
+    expect(next.parentId).toBeUndefined();
+    expect(next.workspace?.branch).toBeTruthy();
+    expect(next.workspace?.branch).not.toBe(first.workspace?.branch);
+    const brief = items(env, next.id)[0];
+    expect(brief).toMatchObject({ kind: "user", from: "coordinator" });
+    expect(brief?.kind === "user" && brief.text).toContain(
+      "Corrige le lot 2 dans store.ts, puis ouvre sa PR.",
+    );
+    expect(brief?.kind === "user" && brief.text).toContain("« Lot 1 »");
+    // Shown where the user follows the work, and where the coordinator follows its threads.
+    for (const id of [first.id, coordinatorId])
+      expect(items(env, id)).toContainEqual(
+        expect.objectContaining({ kind: "opened", threadId: next.id, title: "Lot 2" }),
+      );
+
+    // The same subject asked again gives the thread already open.
+    await send(env, first.id, "/ouvre Lot 2");
+    await hub.whenIdle(first.id);
+    expect(store.listThreads().filter((t) => t.title === "Lot 2")).toHaveLength(1);
+  });
+
+  it("tells a thread to do its work itself, never to hand the user a brief to paste", () => {
+    const guide = replyGuide(undefined);
+    expect(guide).toContain("open_pull_request");
+    expect(guide).toContain("open_thread");
+    expect(guide).toContain("coller");
+  });
+
   it("lays down the plan of a thread it opens, and changes it later", async () => {
     const env = await coordinated();
     await arm(env);
