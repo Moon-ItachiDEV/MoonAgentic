@@ -450,9 +450,92 @@ describe("a project's coordinator", () => {
     const asked = items(env, helper.id).findLast((i) => i.kind === "permission")!;
     hub.respondToPermission(helper.id, asked.id, "allow");
     await soon(() => th(env, helper.id).archived).toBe(true);
-    // Taken out again, it is not left at work for good.
+    // Taken out again, it is not left at work for good and finished helpers stay archived.
     expect(th(env, first.id).helper).toBeUndefined();
     expect(items(env, first.id).some((i) => i.kind === "user" && i.from === "threads")).toBe(false);
+    await hub.setArchived(first.id, false);
+    expect(threadGroup(th(env, first.id))).toBe("idle");
+    expect(th(env, helper.id).archived).toBe(true);
+  }, 30_000);
+
+  it("propagates permissionMode to an active helper, blocks ship() mid-delegation, and buffers a fast helper report without a premature result", async () => {
+    const env = await coordinated();
+    const { store, hub, coordinatorId } = env;
+    await env.say("/ouvre Lot 1 = Dis bonjour");
+    const first = openedBy(store, coordinatorId);
+    await soon(() => th(env, first.id).status).toBe("waiting");
+    await cancelAndWait(hub, first.id);
+    store.updateThread(first.id, {
+      plan: {
+        entries: [
+          { content: "Ouvrir la PR", status: "completed" },
+          { content: "Écrire les tests", status: "pending" },
+          { content: "Résumer", status: "pending" },
+        ],
+        from: "tool",
+      },
+    });
+
+    // 1. Switching parent permissionMode to "full" immediately unblocks a waiting helper.
+    await send(env, first.id, "/delegue Résumer = Dis bonjour");
+    await hub.whenIdle(first.id);
+    const helper0 = store.listThreads().find((t) => t.parentId === first.id && !t.archived)!;
+    await soon(() => th(env, helper0.id).status).toBe("waiting");
+    hub.setPermissionMode(first.id, "full");
+    await soon(() => th(env, helper0.id).archived).toBe(true);
+    expect(th(env, helper0.id).permissionMode).toBe("full");
+    await soon(() =>
+      items(env, first.id).some(
+        (i) => i.kind === "user" && i.from === "threads" && i.text.includes("Résumer"),
+      ),
+    ).toBe(true);
+    await cancelAndWait(hub, first.id);
+
+    // 2. Helper finishes BEFORE parent's turn ends: report buffered, zero premature coordinator result,
+    // and ship() is refused while the helper is editing the branch.
+    hub.setPermissionMode(first.id, "supervised");
+    const results = () =>
+      items(env, coordinatorId).filter((i) => i.kind === "result" && i.threadId === first.id);
+    await send(env, first.id, "Dis bonjour");
+    await soon(() => th(env, first.id).status).toBe("waiting");
+    const before = results().length;
+    const [bridge] = hub.coordinators.coordinatorServer(th(env, first.id));
+    const env0 = bridge?.transport.type === "stdio" ? bridge.transport.env : [];
+    const token = hub.coordinators.coordinatorExchange(
+      env0.find((e) => e.name === BRIDGE_BOOTSTRAP_ENV)!.value,
+    );
+
+    await hub.coordinatorCall(token, "delegate_step", {
+      step: "Écrire les tests",
+      task: "Dis bonjour",
+    });
+    const helper1 = store.listThreads().find((t) => t.parentId === first.id && !t.archived)!;
+    await expect(
+      hub.ship(first.id, "wip", false, undefined, undefined, undefined, true),
+    ).rejects.toThrow(/Un autre agent travaille encore/);
+
+    await soon(() => th(env, helper1.id).status).toBe("waiting");
+    const helperAsk = items(env, helper1.id).findLast((i) => i.kind === "permission")!;
+    hub.respondToPermission(helper1.id, helperAsk.id, "allow");
+    await soon(() => th(env, helper1.id).archived).toBe(true);
+    expect(th(env, first.id).helper).toBeUndefined();
+    expect(th(env, first.id).plan!.entries[1]).toMatchObject({ status: "completed" });
+    expect(results()).toHaveLength(before);
+
+    // Parent ends its turn: buffered report starts immediately in goOn, still no premature result.
+    const parentAsk = items(env, first.id).findLast((i) => i.kind === "permission")!;
+    hub.respondToPermission(first.id, parentAsk.id, "allow");
+    await soon(() =>
+      items(env, first.id).some(
+        (i) =>
+          i.kind === "user" &&
+          i.from === "threads" &&
+          i.text.includes("a fini l'étape « Écrire les tests »"),
+      ),
+    ).toBe(true);
+    expect(results()).toHaveLength(before);
+    await soon(() => th(env, first.id).status).toBe("waiting");
+    await cancelAndWait(hub, first.id);
   }, 30_000);
 
   it("lays down the plan of a thread it opens, and changes it later", async () => {

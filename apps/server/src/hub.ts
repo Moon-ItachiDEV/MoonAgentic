@@ -271,6 +271,8 @@ export class Hub {
   private readonly sendAfterStop = new Set<string>();
   /** Helpers the user stopped, and whether the thread's first waiting message goes after. */
   private readonly stoppedHelpers = new Map<string, boolean>();
+  /** Helper report waiting for its parent's current turn to finish before being sent. */
+  private readonly pendingHelperReports = new Map<string, string>();
   /** Turns started by a coordinator, a review or a planned task that wait for a place. */
   private readonly line = new TurnLine();
   /** Kills the agent of each thread asked to stop, if its turn has not ended in time. */
@@ -2837,6 +2839,15 @@ export class Hub {
    */
   private goOn(threadId: string, cancelled: boolean, failed: boolean, atOnce: boolean): void {
     if (this.closed || this.turns.has(threadId)) return;
+    const pendingReport = this.pendingHelperReports.get(threadId);
+    if (pendingReport !== undefined) {
+      this.pendingHelperReports.delete(threadId);
+      const live = this.store.getThread(threadId);
+      if (!cancelled && live && !live.archived) {
+        this.tellHelped(threadId, pendingReport);
+        if (this.turns.has(threadId)) return;
+      }
+    }
     if ((atOnce || !cancelled) && this.sendNextQueued(threadId, failed && !atOnce)) return;
     // A place is free: the next thread in line behind the same coordinator starts.
     const thread = this.store.getThread(threadId);
@@ -2910,11 +2921,11 @@ export class Hub {
 
   /** The helper's report goes to its thread once that one is free: after a turn the user asked. */
   private tellHelped(threadId: string, text: string): void {
-    if (this.closed || !this.store.getThread(threadId)) return;
+    if (this.closed) return;
+    const thread = this.store.getThread(threadId);
+    if (!thread || thread.archived) return;
     if (this.turns.has(threadId)) {
-      const later = this.whenIdle(threadId).then(() => this.tellHelped(threadId, text));
-      this.steps.add(later);
-      void later.finally(() => this.steps.delete(later));
+      this.pendingHelperReports.set(threadId, text);
       return;
     }
     try {
@@ -3166,6 +3177,7 @@ export class Hub {
   }
 
   async cancel(threadId: string): Promise<void> {
+    this.pendingHelperReports.delete(threadId);
     // An agent only cancels a prompt it already has: one that is still starting never sees
     // the request, so the turn remembers it and stops before sending its prompt.
     const turn = this.turns.get(threadId);
@@ -3505,7 +3517,7 @@ export class Hub {
     work: () => Promise<T>,
     duringTurn = false,
   ): Promise<T> {
-    if (!duringTurn && this.turns.has(threadId))
+    if (!duringTurn && (this.turns.has(threadId) || this.helping(threadId)))
       throw new Error("Attends la fin de la réponse de l'agent.");
     const busy = this.busy.get(threadId);
     if (busy) throw new Error(busy);
@@ -5309,6 +5321,8 @@ export class Hub {
   private dropHeld(threadId: string): void {
     for (const [id, held] of this.unsaved) if (held.threadId === threadId) this.unsaved.delete(id);
     this.unsettled.delete(threadId);
+    this.pendingHelperReports.delete(threadId);
+    this.stoppedHelpers.delete(threadId);
   }
 
   private updateThread(threadId: string, patch: Parameters<Store["updateThread"]>[1]): void {
