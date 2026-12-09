@@ -161,8 +161,7 @@ export async function handleThreadMessage(
       return;
     }
     case "thread.cancel":
-      host.activity.stoppedByUser(message.threadId);
-      await host.cancel(message.threadId);
+      await host.cancelByUser(message.threadId, client);
       return;
     case "thread.resume":
       host.resume(message.threadId, message.sendId && sentItemId(client, message.sendId));

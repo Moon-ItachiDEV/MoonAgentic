@@ -1053,7 +1053,7 @@ export class DiagnosticsMonitor {
         JOURNAL_SCAN_BYTES,
       )
         .filter((l) =>
-          /\[perf\] ALERTE|\[perf\] RAM Guard|\[agent-exit\]|\[client-error\]|\[runtime-warning\]|Erreur imprévue|Base de données|gel boucle/i.test(
+          /\[perf\] ALERTE|\[perf\] RAM Guard|\[agent-exit\]|\[client-error\]|\[runtime-warning\]|\[fil\] .*arrêté par l'utilisateur|Erreur imprévue|Base de données|gel boucle/i.test(
             l,
           ),
         )

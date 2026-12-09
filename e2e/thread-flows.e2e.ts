@@ -667,6 +667,59 @@ describe("thread flows", () => {
         await page.getByText("Réponse reçue : allow.").waitFor();
       }));
   });
+
+  describe("cancel guard and marker", () => {
+    it("ignores a residual click right after voice dictation stops, then shows « Tour arrêté » on intentional stop", () =>
+      withPage(env, { ...ui.DESK, raw: true }, async (page) => {
+        await page.addInitScript(() => {
+          class FakeRecognition {
+            lang = "";
+            continuous = false;
+            interimResults = false;
+            onresult: ((event: unknown) => void) | null = null;
+            onerror: ((event: unknown) => void) | null = null;
+            onend: (() => void) | null = null;
+            start() {
+              // Stays listening until stopped so the test can click the stop-dictation slot.
+            }
+            stop() {
+              this.onend?.();
+            }
+            abort() {
+              this.onend?.();
+            }
+          }
+          (window as unknown as { SpeechRecognition: typeof FakeRecognition }).SpeechRecognition =
+            FakeRecognition;
+        });
+        await page.goto(env.url);
+        const project = path.join(env.dir, "arret");
+        mkdirSync(project, { recursive: true });
+        writeFiles(project, { "src/app.ts": "export const answer = 41;\n" });
+        await ui.addProject(page, project);
+        await ready(page);
+        await ui.pickAgent(page);
+        await say(page, "Corrige answer");
+        const stop = byBtn(page, "Arrêter", true);
+        await stop.waitFor();
+
+        // Start voice dictation while the turn waits on permission, stop dictation, and
+        // immediately click the stop button now occupying the same slot: guarded!
+        await byBtn(page, "Dicter", true).click();
+        await byBtn(page.locator(".cmp .bar"), "Terminer la dictée", true).click();
+        await stop.waitFor();
+        await stop.click();
+        await page.waitForTimeout(150);
+        expect(await stop.count()).toBe(1);
+        expect(await page.locator(".view .evt", { hasText: "Tour arrêté" }).count()).toBe(0);
+
+        // Once the short post-dictation cooldown expires, an intentional stop works and leaves a marker.
+        await page.waitForTimeout(600);
+        await stop.click();
+        await gone(stop);
+        await page.locator(".view .evt", { hasText: "Tour arrêté" }).waitFor();
+      }));
+  });
 });
 
 describe("a thread's plan", () => {

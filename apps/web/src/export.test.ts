@@ -30,6 +30,7 @@ describe("thread export", () => {
       makeAgentItem("7", "Je reprends.", 1),
       { id: "8", kind: "moved", projectId: "p", name: "Démo", at: 1 },
       { id: "9", kind: "restarted", at: 1 },
+      { id: "10", kind: "cancelled", at: 1 },
     ];
     const agents = [
       makeAgent({ id: "a", name: "Agent A", short: "A" }),
@@ -38,7 +39,7 @@ describe("thread export", () => {
     expect(threadMarkdown(thread, items, agents)).toBe(
       "# Corrige l'écran\n\n## Toi\n\nCorrige\n\n**Plan**\n\n- [x] Lire\n\n> ✓ Lire a.ts\n\n" +
         "## Agent A\n\nFait.\n\n*Agent A passe le relais à Agent B.*\n\n## Agent B\n\nJe reprends.\n\n" +
-        "*Déplacée dans Démo.*\n\n*Session perdue : l'agent repart de l'historique du fil.*\n",
+        "*Déplacée dans Démo.*\n\n*Session perdue : l'agent repart de l'historique du fil.*\n\n*Tour arrêté.*\n",
     );
     expect(exportFileName("Corrige l'écran « Réglages »")).toBe("corrige-l-ecran-reglages.md");
 

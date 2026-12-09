@@ -1185,6 +1185,8 @@ export type Item =
    * here it works from the conversation as the thread tells it, not from what it had in mind.
    */
   | { id: string; kind: "restarted"; at: number }
+  /** The user stopped the turn under way: shown quietly in the timeline so an abrupt stop is never mysterious. */
+  | { id: string; kind: "cancelled"; at: number }
   /** The conversation, started outside any project, moved into this one. */
   | { id: string; kind: "moved"; projectId: string; name: string; at: number }
   /** A bot gave another bot a mission: a card that follows it until that bot answers. */

@@ -253,6 +253,10 @@ export function chatEntries(items: readonly Item[], now = Date.now()): ChatEntry
         out.push({ k: "asked", key: item.id, text: `Ta réponse : ${item.answers.join(" · ")}` });
         break;
       }
+      case "cancelled":
+        stamp(item);
+        out.push({ k: "asked", key: item.id, text: "Tour arrêté" });
+        break;
       default:
         break;
     }

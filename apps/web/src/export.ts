@@ -54,6 +54,9 @@ export function threadMarkdown(thread: Thread, items: Item[], agents: AgentInfo[
       case "restarted":
         lines.push("*Session perdue : l'agent repart de l'historique du fil.*", "");
         return;
+      case "cancelled":
+        lines.push("*Tour arrêté.*", "");
+        return;
       case "moved":
         lines.push(`*Déplacée dans ${item.name}.*`, "");
         return;
