@@ -89,35 +89,81 @@ export function PlanPill({
   );
 }
 
-/**
- * On the iPad and the computer, beside the thread's name in its header: how far its plan is.
- * A press hangs the whole list from it.
- */
-export function PlanChip({
+/** A step's mark: a check once done, a turning mark while the agent is on it, else a ring. */
+function StepMark({ entry, live }: { entry: PlanEntry; live: boolean }) {
+  if (entry.status === "completed") {
+    return (
+      <i className="plm d">
+        <I n="check" s={13} />
+      </i>
+    );
+  }
+  if (entry.status === "in_progress" && live) {
+    return (
+      <i className="plm c">
+        <span className="plspin">
+          {Array.from({ length: 8 }, (_, k) => (
+            <b key={k} style={{ transform: `rotate(${-k * 45}deg)`, opacity: 1 - k * 0.1 }} />
+          ))}
+        </span>
+      </i>
+    );
+  }
+  return <i className={`plm${entry.status === "in_progress" ? " h" : ""}`} />;
+}
+
+/** The steps, joined by a line, the one at work turning while its agent works. */
+export function PlanSteps({
   thread,
   entries,
-  open,
-  onOpen,
+  doing,
 }: {
   thread: Thread;
   entries: PlanEntry[];
-  open: boolean;
-  onOpen: (anchor: HTMLElement) => void;
+  /** What the agent does now, under the step at work. */
+  doing?: string;
 }) {
+  const live = atWork(thread);
   const { done, total } = planCount(entries);
   return (
-    <button
-      type="button"
-      className="plc press"
-      aria-label={`Plan de ${thread.title} : ${done} étapes faites sur ${total}`}
-      aria-haspopup="dialog"
-      aria-expanded={open}
-      onClick={(event) => onOpen(event.currentTarget)}
-    >
-      <PlanRing entries={entries} />
-      <span className="pln">
-        {done}/{total}
-      </span>
-    </button>
+    <ol className="plst" aria-label={`${done} étapes faites sur ${total}`}>
+      {entries.map((entry, i) => {
+        const now = entry.status === "in_progress";
+        return (
+          <li
+            key={i}
+            className={entry.status === "completed" ? "d" : now ? "c" : undefined}
+            style={{ "--i": i } as React.CSSProperties}
+            aria-current={now ? "step" : undefined}
+          >
+            <StepMark entry={entry} live={live} />
+            <span>
+              {entry.content}
+              {now && live && doing && <small className="pldo shimmer">{doing}</small>}
+            </span>
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
+/**
+ * On the iPad and the computer, under the conversation: the thread's plan, step by step, as
+ * the agent keeps it.
+ */
+export function PlanCard({
+  thread,
+  entries,
+  doing,
+}: {
+  thread: Thread;
+  entries: PlanEntry[];
+  doing?: string;
+}) {
+  return (
+    <div className="plcard" role="group" aria-label={`Plan de ${thread.title}`}>
+      <PlanSteps thread={thread} entries={entries} doing={doing} />
+    </div>
   );
 }

@@ -1943,69 +1943,48 @@ kbd {
   color: var(--err-tx);
 }
 
-/* Sur l'iPad et l'ordinateur : le plan à côté du nom du fil, puis ses étapes accrochées dessous. */
-.plc {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  height: 30px;
-  padding: 0 10px 0 7px;
-  margin-left: 2px;
-  border-radius: 15px;
-  font: inherit;
-  color: var(--fg);
-  background: var(--hover);
-  transition:
-    background-color 150ms var(--out),
-    transform 160ms var(--out);
+/* Sur l'iPad et l'ordinateur : le plan du fil sous la conversation, étape par étape. */
+.plcard {
+  border-radius: 18px;
+  background: var(--card);
+  animation: up 420ms var(--spring) both;
 }
-.plc .plr {
-  width: 18px;
-  height: 18px;
-}
-.plc .plr.all svg {
-  width: 11px;
-  height: 11px;
-}
-.plc .pln {
-  font-size: 13px;
-  font-weight: 600;
-}
-@media (hover: hover) and (pointer: fine) {
-  .plc:hover {
-    background: color-mix(in srgb, var(--fg) 9%, transparent);
-  }
-}
-.plc[aria-expanded="true"] {
-  background: color-mix(in srgb, var(--fg) 9%, transparent);
-}
-.plc:active {
-  transform: scale(0.97);
-}
-html:not([data-dev="desk"]) .scr.roomy .plc {
-  height: 34px;
-  border-radius: 17px;
-}
-.rpan .phd.crumb .plc {
-  margin-left: 6px;
-}
-.plpop .plst {
-  padding: 6px 0 2px;
+.plcard .plst {
+  padding: 14px 18px;
   overflow: visible;
 }
-.plpop .plst li {
+.plcard .plst li {
   gap: 12px;
-  padding-bottom: 18px;
   font-size: 15px;
   line-height: 22px;
 }
-.rpan .phd.crumb:has(.plc) .cr {
-  flex: none;
-  white-space: nowrap;
+.plcard .plst li:not(:last-child) {
+  padding-bottom: 12px;
 }
-.skb:has(> .plpop) {
-  padding-bottom: 14px;
+.plcard .plst li:not(:last-child)::before {
+  display: none;
+}
+.plcard .plst li.c {
+  font-weight: 400;
+}
+.plcard .plst li.d {
+  color: var(--fg2);
+}
+.plcard .pldo {
+  display: block;
+  margin-top: 2px;
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--muted);
+}
+.plcard .plm {
+  width: 18px;
+  height: 18px;
+  margin: 2px;
+}
+.plcard .plm:not(.d):not(.c):not(.h) {
+  box-shadow: none;
+  border: 1.5px dashed color-mix(in srgb, var(--faint) 70%, transparent);
 }
 
 /*

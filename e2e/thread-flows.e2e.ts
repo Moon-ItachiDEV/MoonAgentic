@@ -745,7 +745,7 @@ describe("a thread's plan", () => {
   );
 
   it.each(["light", "dark"] as const)(
-    "shows beside the thread's name and in the panel by the coordinator on desktop (%s)",
+    "shows under the conversation, and in the panel by the coordinator, on desktop (%s)",
     (scheme) =>
       openSeeded(
         {
@@ -755,31 +755,27 @@ describe("a thread's plan", () => {
         },
         async (page) => {
           await say(page, `/etapes 1 ${STEPS.slice(0, 3).join("; ")}`);
-          const chip = page.locator(".phl .plc");
-          await poll(() => chip.getAttribute("aria-label"), { timeout: 20_000 }).toMatch(
-            /1 étapes faites sur 3$/,
-          );
-          await poll(() => chip.textContent()).toBe("1/3");
+          const card = page.locator(".view .plcard");
+          const steps = () => card.getByRole("listitem").allTextContents();
+          await poll(steps, { timeout: 20_000 }).toEqual(STEPS.slice(0, 3));
+          await poll(() => card.locator(".plm.d").count()).toBe(1);
           await gone(page.locator(".view").getByText("update_plan"));
-          await chip.click();
-          const pop = byDlg(page, "Plan · 1/3");
-          await pop.waitFor();
-          await poll(() => pop.getByRole("listitem").allTextContents()).toEqual(STEPS.slice(0, 3));
-          await poll(() => pop.locator(".plm.d").count()).toBe(1);
+          // The card ends the conversation, and the header no longer carries the plan.
+          const last = await card.evaluate((el) =>
+            [...el.parentElement!.querySelectorAll(":scope > .item, :scope > .det")].every(
+              (n) => n.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING,
+            ),
+          );
+          expect(last).toBe(true);
+          expect(await page.locator(".phl .plr").count()).toBe(0);
           await snap(page, `plan-bureau-${scheme}-1-fil`, 600);
-          await page.keyboard.press("Escape");
-          await pop.waitFor({ state: "detached" });
           await byBtn(page, "Retour").click();
           await page.waitForURL(/\/p\//);
           await page.locator(".rpan .trow").first().click();
-          const paneChip = page.locator(".rpan .crumb .plc");
-          await poll(() => paneChip.textContent(), { timeout: 20_000 }).toBe("1/3");
-          await paneChip.click();
-          await pop.waitFor();
-          await poll(() => pop.getByRole("listitem").count()).toBe(3);
+          const paneCard = page.locator(".rpan .plcard");
+          await poll(() => paneCard.getByRole("listitem").count(), { timeout: 20_000 }).toBe(3);
+          expect(await page.locator(".rpan .crumb .plr").count()).toBe(0);
           await snap(page, `plan-bureau-${scheme}-2-panneau`, 600);
-          await page.mouse.click(200, 400);
-          await pop.waitFor({ state: "detached" });
         },
       ),
     90_000,
