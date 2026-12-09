@@ -1138,8 +1138,30 @@ export class Coordinators {
         const steps = planInput(input.steps, false);
         if (steps.filter((s) => s.status === "in_progress").length > 1)
           throw new Error("Une seule étape peut être in_progress à la fois.");
-        const entries = mergePlan(target.plan?.entries, steps, Date.now());
-        this.host.updateThread(target.id, { plan: { entries, from: "tool" } });
+        // Each turn keeps its own plan in the conversation, a card where it was left: a turn
+        // goes on with its own, or with the plan not over yet; a plan over starts afresh.
+        const now = Date.now();
+        const turn = this.host.turnOf(target.id);
+        const ongoing = target.plan?.entries.some((e) => e.status !== "completed");
+        // Its card is its own, apart from the one the agent's own plan has in the same turn.
+        // Between turns, a plan not over goes on in its card; one over keeps its card.
+        const id = turn
+          ? `plan:tool:${turn}`
+          : ongoing && target.plan?.from === "tool" && target.plan.item
+            ? target.plan.item
+            : `plan:tool:${randomUUID()}`;
+        const before = this.host.items(target.id).find((i) => i.id === id);
+        const base =
+          before?.kind === "plan" ? before.entries : ongoing ? target.plan?.entries : undefined;
+        const entries = mergePlan(base, steps, now);
+        this.host.putItem(target.id, {
+          id,
+          kind: "plan",
+          entries,
+          at: before?.at ?? now,
+          from: "tool",
+        });
+        this.host.updateThread(target.id, { plan: { entries, from: "tool", item: id } });
         return {
           saved: true,
           done: entries.filter((e) => e.status === "completed").length,

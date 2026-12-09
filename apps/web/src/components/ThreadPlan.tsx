@@ -1,4 +1,4 @@
-import type { PlanEntry, Thread } from "@moonagentic/protocol";
+import type { Item, PlanEntry, Thread } from "@moonagentic/protocol";
 import { I } from "../v2/I.tsx";
 
 /** The steps done, and all of them. */
@@ -90,18 +90,40 @@ export function PlanPill({
 }
 
 /**
- * Whether a stretch of work is left out of the conversation because the plan's card under it
- * tells it: on the iPad and the computer, the last turn's, during it and after it (his choice
- * of 2026-12-09). A message searched for inside it still opens it.
+ * Whether a stretch of work is left out of the conversation because the plan's card under its
+ * turn tells it: on the iPad and the computer, a turn with a plan (his choice of 2026-12-09).
+ * A message searched for inside it still opens it.
  */
-export function foldedIntoPlan(
-  indices: number[],
-  lastUser: number,
-  planCard: boolean,
-  revealed: boolean,
-): boolean {
-  // With no message yet, nothing says where the last turn starts: everything stays.
-  return planCard && !revealed && lastUser >= 0 && indices.some((i) => i > lastUser);
+export function foldedIntoPlan(turn: number, cards: Set<number>, revealed: boolean): boolean {
+  // Before any message, nothing says where a turn starts: everything stays.
+  return turn >= 0 && cards.has(turn) && !revealed;
+}
+
+type PlanItem = Extract<Item, { kind: "plan" }>;
+
+/**
+ * On the iPad and the computer, each turn's plan as it was left, keyed by the index of the
+ * message that started the turn (-1 before any). Of two plans in a turn, the one the thread's
+ * plan names wins, else the one kept with the tool, else the last given.
+ */
+export function turnPlans(
+  items: Item[],
+  current?: string,
+): { starts: number[]; plans: Map<number, PlanItem> } {
+  // A turn can hold the agent's own plan and the one kept with MoonAgentic's tool: its card is
+  // the one the thread's plan names, else the tool's, as the thread's plan follows it.
+  const rank = (p: PlanItem) => (p.id === current ? 2 : p.from === "tool" ? 1 : 0);
+  const starts: number[] = [];
+  const plans = new Map<number, PlanItem>();
+  let start = -1;
+  items.forEach((item, i) => {
+    if (item.kind === "user") start = i;
+    starts[i] = start;
+    if (item.kind !== "plan" || !item.entries.length) return;
+    const had = plans.get(start);
+    if (!had || rank(item) >= rank(had)) plans.set(start, item);
+  });
+  return { starts, plans };
 }
 
 /** A step's mark: a check once done, a turning mark while the agent is on it, else a ring. */
@@ -132,13 +154,16 @@ export function PlanSteps({
   thread,
   entries,
   doing,
+  past,
 }: {
   thread: Thread;
   entries: PlanEntry[];
   /** What the agent does now, under the step at work. */
   doing?: string;
+  /** An earlier turn's plan: left as it was, nothing turns on it. */
+  past?: boolean;
 }) {
-  const live = atWork(thread);
+  const live = atWork(thread) && !past;
   const { done, total } = planCount(entries);
   return (
     <ol className="plst" aria-label={`${done} étapes faites sur ${total}`}>
@@ -171,14 +196,16 @@ export function PlanCard({
   thread,
   entries,
   doing,
+  past,
 }: {
   thread: Thread;
   entries: PlanEntry[];
   doing?: string;
+  past?: boolean;
 }) {
   return (
     <div className="plcard" role="group" aria-label={`Plan de ${thread.title}`}>
-      <PlanSteps thread={thread} entries={entries} doing={doing} />
+      <PlanSteps thread={thread} entries={entries} doing={doing} past={past} />
     </div>
   );
 }

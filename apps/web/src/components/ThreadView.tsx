@@ -12,6 +12,7 @@ import {
   type AgentInfo,
   type Item,
   type Mascot as MascotChoice,
+  type PlanEntry,
   type Thread,
   type ToolContent,
 } from "@moonagentic/protocol";
@@ -45,7 +46,7 @@ import type { Held } from "../state.ts";
 import { useScreen } from "../v2/use-screen.ts";
 import { useThreadTimeline } from "../use-store.ts";
 import { AgentPlan } from "./AgentPlan.tsx";
-import { foldedIntoPlan, PlanCard } from "./ThreadPlan.tsx";
+import { foldedIntoPlan, PlanCard, turnPlans } from "./ThreadPlan.tsx";
 import { Glyph, I } from "../v2/I.tsx";
 import { GROUP_LABEL, threadLine } from "../project-threads.ts";
 import { prParts } from "../pr-links.ts";
@@ -125,15 +126,19 @@ function Conversation({
   intro,
 }: ThreadViewProps) {
   const timeline = useThreadTimeline(thread.id);
-  // A project thread's plan is its pill at the top on the phone, its card under the
-  // conversation on the iPad and the computer: not drawn a second time where it was given.
+  // A project thread's plan is its pill at the top on the phone, not drawn a second time where
+  // it was given. On the iPad and the computer each turn's plan is a card under that turn.
   const loose = isDiscussionsProject(
     connection.getState().projects.find((p) => p.id === thread.projectId),
   );
-  const pillPlan = !loose && thread.plan?.entries.length ? thread.plan.item : undefined;
-  const endPlan =
-    useScreen().roomy && !loose && thread.plan?.entries.length ? thread.plan.entries : undefined;
+  const cardsOn = useScreen().roomy && !loose && thread.kind !== "coordinator";
+  const pillPlan = !cardsOn && !loose && thread.plan?.entries.length ? thread.plan.item : undefined;
   const items = itemsProp ?? timeline.items;
+  const planItem = thread.plan?.item;
+  const turns = useMemo(
+    () => (cardsOn && items ? turnPlans(items, planItem) : undefined),
+    [cardsOn, items, planItem],
+  );
   const held = heldProp ?? timeline.held;
   const parent = thread.parentId ? threads.find((t) => t.id === thread.parentId) : undefined;
   const view = useRef<HTMLDivElement>(null);
@@ -403,6 +408,35 @@ function Conversation({
   // Only the current turn's tools are at work: one left unfinished earlier stays still.
   const lastUser = items?.findLastIndex((i) => i.kind === "user") ?? -1;
   const working = thread.status === "running" || thread.status === "waiting";
+  // The last turn's card ends the conversation. A plan kept before plans had their place in
+  // the timeline (no `item` id) shows there only while it is not over.
+  const endPlan = !cardsOn
+    ? undefined
+    : (turns?.plans.get(lastUser)?.entries ??
+      (!thread.plan?.item && thread.plan?.entries.some((e) => e.status !== "completed")
+        ? thread.plan.entries
+        : undefined));
+  // The turns whose plan is a card: their work is told there.
+  const carded = useMemo(() => {
+    const out = new Set(turns?.plans.keys());
+    if (endPlan) out.add(lastUser);
+    return out;
+  }, [turns, endPlan, lastUser]);
+  // Where each earlier turn's card goes: after the last block of that turn.
+  const cardAfter = useMemo(() => {
+    const out = new Map<number, PlanEntry[]>();
+    if (!turns || !items) return out;
+    const last = (b: (typeof blocks)[number]) =>
+      b.kind === "detail" ? b.indices.at(-1)! : b.index;
+    blocks.forEach((block, b) => {
+      const turn = turns.starts[last(block)] ?? -1;
+      const next = blocks[b + 1];
+      const plan = turns.plans.get(turn);
+      if (plan && turn !== lastUser && (!next || turns.starts[last(next)] !== turn))
+        out.set(b, plan.entries);
+    });
+    return out;
+  }, [turns, items, blocks, lastUser]);
   // The card says what the agent does under its step at work: with none, the live line stays.
   const planTells = !!endPlan?.some((e) => e.status === "in_progress");
   // What the threads brought back since the user last wrote: the first of it is marked.
@@ -440,6 +474,10 @@ function Conversation({
   const renderItem = (i: number, clamp?: boolean, showBy?: boolean) => {
     const item = items![i]!;
     if (item.id === pillPlan && i !== firstNew) return null;
+    // On the phone the coordinator's plan is the pill alone, as before each turn had its own.
+    if (!cardsOn && item.kind === "plan" && item.from === "tool" && i !== firstNew) return null;
+    // Each plan is its turn's card.
+    if (cardsOn && item.kind === "plan" && i !== firstNew) return null;
     // What wakes a coordinator is said by the result cards above and its own answer.
     if (item.kind === "user" && item.from === "threads") return null;
     return (
@@ -483,6 +521,59 @@ function Conversation({
     !working &&
     !thread.queue?.length;
 
+  /** One block of the conversation: a stretch of work folded in a line, or one item. */
+  const drawBlock = (block: (typeof blocks)[number], b: number) => {
+    if (block.kind === "detail") {
+      const live = working && b === blocks.length - 1 && block.indices.some((i) => i > lastUser);
+      const revealed = !!reveal && block.indices.some((i) => items![i]?.id === reveal);
+      const turn = turns?.starts[block.indices.at(-1)!] ?? -1;
+      const inPlan = foldedIntoPlan(turn, carded, revealed) && (!live || planTells);
+      // The image being generated has its place in the thread, not only in the detail.
+      const drafting = live ? imageInProgress(items!, block.indices) : undefined;
+      // Once made, the image takes the sketch's place when no answer shows it.
+      const made = unshownImages(items!, block.indices);
+      return (
+        <Fragment key={block.key}>
+          {!inPlan && (
+            <ActivityDetail
+              items={items!}
+              indices={block.indices}
+              live={live}
+              revealed={revealed}
+              onFold={onFold}
+              render={renderItem}
+              mascot={mascotBadge}
+              quiet={thread.kind === "coordinator"}
+              thread={thread}
+              agents={agents}
+              threads={threads}
+              openQuestion={openQuestion}
+              working={working}
+              lastUser={lastUser}
+              authors={authors}
+              relayed={relayed}
+              firstNew={firstNew}
+              newLabel={newLabel}
+            />
+          )}
+          {drafting && <ImageDraft since={drafting.at} />}
+          {made.length > 0 && (
+            <div className="made-imgs">
+              <Markdown text={imagesMarkdown(made)} threadId={thread.id} />
+            </div>
+          )}
+        </Fragment>
+      );
+    }
+    if (!reviewer) return renderItem(block.index);
+    // An answer gets its agent's name unless the block just above is one too:
+    // what is folded away does not count.
+    const above = blocks[b - 1];
+    const showBy =
+      items![block.index]?.kind === "agent" &&
+      !(above?.kind === "item" && items![above.index]?.kind === "agent");
+    return renderItem(block.index, block.clamp, showBy);
+  };
   return (
     <div
       className="view"
@@ -539,57 +630,16 @@ function Conversation({
         <div ref={top} className="feed-top" />
         {blocks.map((block, b) => {
           if (b < undrawn) return null;
-          if (block.kind === "detail") {
-            const live =
-              working && b === blocks.length - 1 && block.indices.some((i) => i > lastUser);
-            const revealed = !!reveal && block.indices.some((i) => items![i]?.id === reveal);
-            const inPlan =
-              foldedIntoPlan(block.indices, lastUser, !!endPlan, revealed) && (!live || planTells);
-            // The image being generated has its place in the thread, not only in the detail.
-            const drafting = live ? imageInProgress(items!, block.indices) : undefined;
-            // Once made, the image takes the sketch's place when no answer shows it.
-            const made = unshownImages(items!, block.indices);
-            return (
-              <Fragment key={block.key}>
-                {!inPlan && (
-                  <ActivityDetail
-                    items={items!}
-                    indices={block.indices}
-                    live={live}
-                    revealed={revealed}
-                    onFold={onFold}
-                    render={renderItem}
-                    mascot={mascotBadge}
-                    quiet={thread.kind === "coordinator"}
-                    thread={thread}
-                    agents={agents}
-                    threads={threads}
-                    openQuestion={openQuestion}
-                    working={working}
-                    lastUser={lastUser}
-                    authors={authors}
-                    relayed={relayed}
-                    firstNew={firstNew}
-                    newLabel={newLabel}
-                  />
-                )}
-                {drafting && <ImageDraft since={drafting.at} />}
-                {made.length > 0 && (
-                  <div className="made-imgs">
-                    <Markdown text={imagesMarkdown(made)} threadId={thread.id} />
-                  </div>
-                )}
-              </Fragment>
-            );
-          }
-          if (!reviewer) return renderItem(block.index);
-          // An answer gets its agent's name unless the block just above is one too:
-          // what is folded away does not count.
-          const above = blocks[b - 1];
-          const showBy =
-            items![block.index]?.kind === "agent" &&
-            !(above?.kind === "item" && items![above.index]?.kind === "agent");
-          return renderItem(block.index, block.clamp, showBy);
+          const card = cardAfter.get(b);
+          const drawn = drawBlock(block, b);
+          return card ? (
+            <Fragment key={`${blockKey(block)}:plan`}>
+              {drawn}
+              <PlanCard thread={thread} entries={card} past />
+            </Fragment>
+          ) : (
+            drawn
+          );
         })}
         {/* Its branch's pull request, as it is now. */}
         {thread.workspace?.base && (
