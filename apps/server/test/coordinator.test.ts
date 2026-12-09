@@ -272,6 +272,29 @@ describe("a project's coordinator", () => {
       expect((await up(bad)).error).toBeTruthy();
     expect((await up([], "autre")).error).toBe("Ce fil n'existe pas dans ce projet.");
     expect(th(env, id).plan!.entries).toHaveLength(2);
+    // Between turns, a plan over keeps its card and the next one starts afresh in its own.
+    await cancelAndWait(env.hub, id);
+    const over = [
+      { title: "Trouver la cause", status: "completed" },
+      { title: "Corriger le menu", status: "completed" },
+    ];
+    await up(over);
+    const first = th(env, id).plan!.item;
+    await up([{ title: "Repartir", status: "pending" }]);
+    const both = items(env, id).filter((i) => i.kind === "plan");
+    expect(both).toHaveLength(2);
+    expect(both[0]).toMatchObject({
+      id: first,
+      from: "tool",
+      entries: [
+        { content: "Trouver la cause", status: "completed" },
+        { content: "Corriger le menu", status: "completed" },
+      ],
+    });
+    expect(both[1]).toMatchObject({
+      id: th(env, id).plan!.item,
+      entries: [{ content: "Repartir", status: "pending" }],
+    });
     await up([]);
     expect(th(env, id).plan).toBeUndefined();
   });

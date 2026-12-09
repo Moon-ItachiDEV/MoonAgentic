@@ -1103,9 +1103,14 @@ export class Coordinators {
         // goes on with its own, or with the plan not over yet; a plan over starts afresh.
         const now = Date.now();
         const turn = this.host.turnOf(target.id);
-        const id = turn ? `plan:${turn}` : (target.plan?.item ?? `plan:${now}`);
-        const before = this.host.items(target.id).find((i) => i.id === id);
         const ongoing = target.plan?.entries.some((e) => e.status !== "completed");
+        // Between turns, a plan not over goes on in its card; one over keeps its card.
+        const id = turn
+          ? `plan:${turn}`
+          : ongoing && target.plan?.item
+            ? target.plan.item
+            : `plan:${now}`;
+        const before = this.host.items(target.id).find((i) => i.id === id);
         const base =
           before?.kind === "plan" ? before.entries : ongoing ? target.plan?.entries : undefined;
         const entries = mergePlan(base, steps, now);
@@ -1114,6 +1119,7 @@ export class Coordinators {
           kind: "plan",
           entries,
           at: before?.at ?? now,
+          from: "tool",
         });
         this.host.updateThread(target.id, { plan: { entries, from: "tool", item: id } });
         return {

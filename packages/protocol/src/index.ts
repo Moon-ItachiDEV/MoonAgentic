@@ -1154,7 +1154,14 @@ export type Item =
       outcome: string | null;
       at: number;
     }
-  | { id: string; kind: "plan"; entries: PlanEntry[]; at: number }
+  | {
+      id: string;
+      kind: "plan";
+      entries: PlanEntry[];
+      at: number;
+      /** Written by update_plan: on the phone that plan is the thread's pill, not drawn here. */
+      from?: "tool";
+    }
   /** The coordinator opened a thread for a piece of work: a link to it, where it did. */
   | { id: string; kind: "opened"; threadId: string; title: string; at: number }
   /**

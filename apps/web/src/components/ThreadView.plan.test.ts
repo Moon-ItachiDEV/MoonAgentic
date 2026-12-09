@@ -21,6 +21,13 @@ vi.mock("./Markdown.tsx", () => ({
   Markdown: ({ text }: { text: string }) => text,
   onThreadLink: () => undefined,
 }));
+// The width the conversation is drawn at: a computer, unless a test says a phone.
+const screen = vi.hoisted(() => ({ roomy: true }));
+vi.mock("../v2/use-screen.ts", async (actual) => {
+  const real = await actual<typeof import("../v2/use-screen.ts")>();
+  const at = (roomy: boolean) => ({ roomy, wide: roomy, sp: roomy, xl: roomy });
+  return { ...real, useScreen: () => at(screen.roomy) };
+});
 const { ThreadView } = await import("./ThreadView.tsx");
 
 const tool = (id: string, title: string, status: "completed" | "in_progress" = "completed") =>
@@ -106,5 +113,69 @@ describe("a thread's plans on a computer, in its conversation", () => {
     const going = [done("Lire"), { content: "Corriger", status: "in_progress" as const }];
     expect(count(draw(thread({ from: "tool", entries: going }), bare), "plcard")).toBe(1);
     expect(count(draw(thread({ from: "tool", entries: planTwo }), bare), "plcard")).toBe(0);
+  });
+
+  it("shows what the agent is doing under the active step only while running, not while waiting", () => {
+    const active: PlanEntry[] = [{ content: "Modifier la valeur", status: "in_progress" }];
+    const list = items.map((i) => (i.id === "p2" ? { ...i, entries: active } : i));
+    const plan = { from: "tool" as const, entries: active, item: "p2" };
+    expect(draw(thread(plan, "running"), list)).toContain('class="pldo shimmer"');
+    expect(draw(thread(plan, "waiting"), list)).not.toContain('class="pldo shimmer"');
+  });
+
+  it("shows intro shortcuts only while a loaded conversation is empty and idle", () => {
+    const intro = createElement("div", { className: "pstarts" }, "Utiliser mes outils");
+    const render = (opts: {
+      status?: Thread["status"];
+      queue?: Thread["queue"];
+      items?: Item[] | undefined;
+      earlier?: number;
+    }) =>
+      renderToStaticMarkup(
+        createElement(ThreadView, {
+          intro,
+          thread: {
+            ...thread(undefined, opts.status ?? "idle"),
+            ...(opts.queue ? { queue: opts.queue } : {}),
+          },
+          items: opts.items,
+          ...(opts.earlier !== undefined
+            ? { held: { epoch: "e1", rev: 1, first: 0, earlier: opts.earlier } }
+            : {}),
+          agents: [],
+          threads: [],
+          onOpenThread() {},
+        }),
+      );
+
+    expect(render({ items: [] })).toContain("Utiliser mes outils");
+    expect(render({ items: undefined })).not.toContain("Utiliser mes outils");
+    expect(render({ items: [items[0]!] })).not.toContain("Utiliser mes outils");
+    expect(render({ items: [], earlier: 1 })).not.toContain("Utiliser mes outils");
+    expect(render({ items: [], status: "running" })).not.toContain("Utiliser mes outils");
+    expect(render({ items: [], status: "waiting" })).not.toContain("Utiliser mes outils");
+    expect(render({ items: [], queue: [{ id: "q1", text: "En attente", at: 1 }] })).not.toContain(
+      "Utiliser mes outils",
+    );
+  });
+});
+
+describe("a thread's plans on a phone", () => {
+  it("leaves the coordinator's plans to the pill, and the agent's where they were given", () => {
+    screen.roomy = false;
+    try {
+      const fromTool = items.map((i) => (i.kind === "plan" ? { ...i, from: "tool" as const } : i));
+      const plan = { from: "tool" as const, entries: planTwo, item: "p2" };
+      const html = draw(thread(plan), fromTool);
+      expect(count(html, 'class="plan ap"')).toBe(0);
+      expect(count(html, "plcard")).toBe(0);
+      expect(html).not.toContain("Proposer la modification");
+      // An agent's own plan of an earlier turn stays in the conversation, as before.
+      const agent = draw(thread({ from: "agent", entries: planTwo, item: "p2" }));
+      expect(count(agent, 'class="plan ap"')).toBe(1);
+      expect(agent).toContain("Proposer la modification");
+    } finally {
+      screen.roomy = true;
+    }
   });
 });

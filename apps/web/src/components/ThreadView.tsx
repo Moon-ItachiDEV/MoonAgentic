@@ -471,6 +471,8 @@ function Conversation({
   const renderItem = (i: number, clamp?: boolean, showBy?: boolean) => {
     const item = items![i]!;
     if (item.id === pillPlan && i !== firstNew) return null;
+    // On the phone the coordinator's plan is the pill alone, as before each turn had its own.
+    if (!cardsOn && item.kind === "plan" && item.from === "tool" && i !== firstNew) return null;
     // Each plan is its turn's card.
     if (cardsOn && item.kind === "plan" && i !== firstNew) return null;
     // What wakes a coordinator is said by the result cards above and its own answer.
