@@ -185,10 +185,10 @@ describe("composer", () => {
       await setAccess(page, /Accès complet/);
       await c.press("Enter");
       await page.getByText("C'est fait, la réponse vaut 42.").waitFor();
-      const plan = page.locator(".plan.ap").last();
-      await plan.getByText("Terminé · 2 sur 2").waitFor();
-      expect(await plan.locator('.stp[data-state="done"]').count()).toBe(2);
-      await plan.locator(".stp").first().getByText("app.ts").waitFor();
+      // On the computer the agent's plan is its card under the conversation, not where given.
+      const plan = page.locator(".view .plcard");
+      await poll(() => plan.locator(".plm.d").count()).toBe(2);
+      expect(await page.locator(".view .plan.ap").count()).toBe(0);
       const attached = page.getByText("Pièces jointes : app.ts (texte), SKILL.md (texte).");
       expect(await attached.count()).toBe(0);
       await page.locator(".det .fold").last().click();

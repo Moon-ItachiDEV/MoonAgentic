@@ -532,8 +532,9 @@ function Conversation({
           if (block.kind === "detail") {
             const live =
               working && b === blocks.length - 1 && block.indices.some((i) => i > lastUser);
-            // With the plan's card under the conversation, this turn's work is told there.
-            const inPlan = !!endPlan && block.indices.some((i) => i > lastUser);
+            // With the plan's card under the conversation, the work going on is told there;
+            // once the turn is over, what the agent did opens here again.
+            const inPlan = !!endPlan && live;
             // The image being generated has its place in the thread, not only in the detail.
             const drafting = live ? imageInProgress(items!, block.indices) : undefined;
             // Once made, the image takes the sketch's place when no answer shows it.
