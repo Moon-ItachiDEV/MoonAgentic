@@ -45,7 +45,7 @@ import type { Held } from "../state.ts";
 import { useScreen } from "../v2/use-screen.ts";
 import { useThreadTimeline } from "../use-store.ts";
 import { AgentPlan } from "./AgentPlan.tsx";
-import { PlanCard } from "./ThreadPlan.tsx";
+import { foldedIntoPlan, PlanCard } from "./ThreadPlan.tsx";
 import { Glyph, I } from "../v2/I.tsx";
 import { GROUP_LABEL, threadLine } from "../project-threads.ts";
 import { prParts } from "../pr-links.ts";
@@ -532,9 +532,8 @@ function Conversation({
           if (block.kind === "detail") {
             const live =
               working && b === blocks.length - 1 && block.indices.some((i) => i > lastUser);
-            // With the plan's card under the conversation, this turn's work is told there,
-            // during the turn and after it (his choice of 2026-12-09).
-            const inPlan = !!endPlan && block.indices.some((i) => i > lastUser);
+            const revealed = !!reveal && block.indices.some((i) => items![i]?.id === reveal);
+            const inPlan = foldedIntoPlan(block.indices, lastUser, !!endPlan, revealed);
             // The image being generated has its place in the thread, not only in the detail.
             const drafting = live ? imageInProgress(items!, block.indices) : undefined;
             // Once made, the image takes the sketch's place when no answer shows it.
@@ -546,7 +545,7 @@ function Conversation({
                     items={items!}
                     indices={block.indices}
                     live={live}
-                    revealed={!!reveal && block.indices.some((i) => items![i]?.id === reveal)}
+                    revealed={revealed}
                     onFold={onFold}
                     render={renderItem}
                     mascot={mascotBadge}

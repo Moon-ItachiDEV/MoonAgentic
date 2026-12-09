@@ -107,7 +107,7 @@ describe("longs fils", () => {
       expect(frames.some((f) => f.includes("ligne600"))).toBe(false);
       await page.reload();
       await page.getByText("C'est fait, la réponse vaut 42.").waitFor();
-      await ui.openTurnDetail(page);
+      const back = await ui.openTurnDetail(page);
       const read = page.locator(".tl", { hasText: "Lire src/app.ts" });
       await byBtn(read, /Lire src\/app\.ts/).click();
       // A result that could not be fetched says so, and can be asked for again.
@@ -126,6 +126,7 @@ describe("longs fils", () => {
       const edit = page.locator(".tl", { hasText: "Modifier src/app.ts" });
       await byBtn(edit, /Modifier src\/app\.ts/).click();
       await edit.getByText("+ export const answer = 42;").waitFor();
+      await back();
     }));
 
   it("opens a long thread by its end, fetches what is before a page at a time, and keeps it all when the connection comes back", () =>
