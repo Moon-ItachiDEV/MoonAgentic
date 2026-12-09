@@ -54,6 +54,28 @@ describe("decision helpers", () => {
       D.waits({ thread: idle, items: [], requests: [reqOther], questions: [], own: true }),
     ).toEqual([]);
 
+    // An active helper's permission request surfaces with its parent thread, ahead of other threads.
+    const helped = { ...idle, helper: "h1" };
+    expect(D.openQuestion([user, ask()], helped)).toBeUndefined();
+    const helperReq = { threadId: "h1", itemId: "p3", title: "Lancer vitest", options, at: 5 };
+    expect(
+      D.waits({
+        thread: helped,
+        items: [user, ask()],
+        requests: [reqOther, helperReq],
+        questions: [],
+      }).map((w) => w.id),
+    ).toEqual(["p3", "p1"]);
+    expect(
+      D.waits({
+        thread: helped,
+        items: [],
+        requests: [reqOther, helperReq],
+        questions: [],
+        own: true,
+      }).map((w) => w.id),
+    ).toEqual(["p3"]);
+
     const labels: [string, string, boolean][] = [
       ["(Recommandé) Bleu", "Bleu", true],
       ["Kafka (Recommended)", "Kafka", true],

@@ -1180,6 +1180,41 @@ describe("Hub: turn cap, restart recovery, between-turn events, and review group
     expect(lastTurnSaid(items)).not.toBe("");
   });
 
+  it("tells a thread after a restart what its helper did, or that it was cut short", async () => {
+    const dir = cleanup.dir("moonagentic-helper-restart-");
+    mkdirSync(path.join(dir, ".home"));
+    const store = new Store(":memory:");
+    cleanup.first(() => store.close());
+    store.addProject({ id: "p", name: "p", path: dir, createdAt: 1 });
+    const helper = { role: "helper" as const, byTeam: true };
+    // Its turn ended, the stop came before its report went.
+    store.addThread(idleThread("done", "p", { helper: "h1" }));
+    store.addThread(idleThread("h1", "p", { ...helper, parentId: "done", worksIn: "done" }));
+    store.putItem("h1", { id: "u", kind: "user", text: "Teste", at: 1 });
+    store.putItem("h1", { id: "a", kind: "agent", text: "Tests verts.", at: 2 });
+    // Cut short in the middle of its turn.
+    store.addThread(idleThread("cut", "p", { helper: "h2" }));
+    store.addThread(
+      idleThread("h2", "p", { ...helper, parentId: "cut", worksIn: "cut", status: "running" }),
+    );
+    // Its helper is gone: nothing to wait for.
+    store.addThread(idleThread("gone", "p", { helper: "nobody" }));
+    const hub = restartHub(store, dir);
+    const said = (id: string) =>
+      store
+        .listItems(id)
+        .flatMap((i) => (i.kind === "user" && i.from === "threads" ? [i.text] : []))[0];
+    await expect.poll(() => said("done"), { timeout: 10_000 }).toContain("Tests verts.");
+    await expect.poll(() => said("cut"), { timeout: 10_000 }).toContain("erreur");
+    for (const id of ["done", "cut", "gone"]) expect(store.getThread(id)?.helper).toBeUndefined();
+    expect([store.getThread("h1")?.archived, store.getThread("h2")?.archived]).toEqual([
+      true,
+      true,
+    ]);
+    expect(said("gone")).toBeUndefined();
+    for (const id of ["done", "cut"]) await hub.cancel(id);
+  });
+
   it("handles between-turn permissions/forms, post-turn tool updates, and whole-review delete/archive", async () => {
     const env = setup();
     const { hub, store } = env;

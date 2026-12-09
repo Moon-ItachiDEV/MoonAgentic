@@ -341,6 +341,12 @@ export class HubPullRequests {
       throw new Error("Ce fil travaille dans le dossier du projet, sans branche à lui.");
     if (thread.prReview)
       throw new Error("Cette discussion relit une PR : elle n'a rien à pousser.");
+    const helper = thread.helper ? this.host.store.getThread(thread.helper) : undefined;
+    if (helper && !helper.archived) {
+      throw new Error(
+        "Un autre agent travaille encore sur une étape de ce fil : attends son rapport avant de pousser.",
+      );
+    }
     const sent = async () => {
       if (workspace.pullRequest) await this.stillOpen(threadId, workspace.pullRequest);
       const result = await ship(workspace.path, {

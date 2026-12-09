@@ -93,8 +93,14 @@ export class HubLifecycle {
     }
     if (archived) this.refuseGroupAtWork(threadId);
     // A review goes to the archive whole, and comes back whole: never its thread alone.
+    // Finished helpers stay archived when their parent comes back.
     const members = this.childThreads(threadId);
-    const order = archived ? [...members, threadId] : [threadId, ...members.reverse()];
+    const order = archived
+      ? [...members, threadId]
+      : [
+          threadId,
+          ...members.filter((id) => this.host.store.getThread(id)?.role !== "helper").reverse(),
+        ];
     await this.wholeGroup(
       order,
       archived ? "Attends que ces fils soient rangés." : "Attends que ces fils reviennent.",
@@ -183,7 +189,7 @@ export class HubLifecycle {
           throw error;
         }
       }
-      this.host.updateThread(threadId, { archived: true, status: "idle" });
+      this.host.updateThread(threadId, { archived: true, status: "idle", helper: null });
       this.host.dropLog(threadId);
     });
   }

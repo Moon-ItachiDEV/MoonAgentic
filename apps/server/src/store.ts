@@ -84,6 +84,7 @@ type ThreadExtra = Pick<
   | "parentId"
   | "role"
   | "worksIn"
+  | "helper"
   | "prReview"
   | "plan"
   | "bot"
@@ -123,6 +124,7 @@ const extraOf = (thread: ThreadExtra): string | null => {
     ...(thread.parentId ? { parentId: thread.parentId } : {}),
     ...(thread.role ? { role: thread.role } : {}),
     ...(thread.worksIn ? { worksIn: thread.worksIn } : {}),
+    ...(thread.helper ? { helper: thread.helper } : {}),
     ...(thread.prReview ? { prReview: thread.prReview } : {}),
     ...(thread.plan?.entries.length ? { plan: thread.plan } : {}),
     ...(thread.bot ? { bot: thread.bot } : {}),
@@ -1132,11 +1134,11 @@ export class Store {
     // server take them for a review's reviewers. Only a review keeps threads under it; one
     // under a damaged row stays there. Where they worked (`worksIn`) stays theirs.
     this.db.exec(
-      `UPDATE threads SET extra = NULLIF(json_remove(extra, '$.parentId', '$.role'), '{}') WHERE CASE WHEN json_valid(extra) THEN json_extract(extra, '$.parentId') IS NOT NULL AND NOT EXISTS (SELECT 1 FROM threads AS above WHERE above.id = json_extract(threads.extra, '$.parentId') AND CASE WHEN above.extra IS NULL THEN 0 WHEN json_valid(above.extra) THEN json_extract(above.extra, '$.prReview') IS NOT NULL ELSE 1 END) END`,
+      `UPDATE threads SET extra = NULLIF(json_remove(extra, '$.parentId', '$.role'), '{}') WHERE CASE WHEN json_valid(extra) THEN json_extract(extra, '$.parentId') IS NOT NULL AND COALESCE(json_extract(extra, '$.role'), '') != 'helper' AND NOT EXISTS (SELECT 1 FROM threads AS above WHERE above.id = json_extract(threads.extra, '$.parentId') AND CASE WHEN above.extra IS NULL THEN 0 WHEN json_valid(above.extra) THEN json_extract(above.extra, '$.prReview') IS NOT NULL ELSE 1 END) END`,
     );
-    // A review's reviewers keep theirs.
+    // A review's reviewers keep theirs, and a thread's helpers theirs.
     this.db.exec(
-      `UPDATE threads SET extra = NULLIF(json_remove(extra, '$.role'), '{}') WHERE CASE WHEN json_valid(extra) THEN json_extract(extra, '$.role') != 'reviewer' END`,
+      `UPDATE threads SET extra = NULLIF(json_remove(extra, '$.role'), '{}') WHERE CASE WHEN json_valid(extra) THEN json_extract(extra, '$.role') NOT IN ('reviewer', 'helper') END`,
     );
     this.deleteSetting("teamPresets");
     this.db.exec(
@@ -1361,13 +1363,26 @@ export class Store {
       inLine?: true | null;
       error?: string | null;
       pr?: Thread["pr"] | null;
+      /** The helper at work on one of its steps; null once it is done. */
+      helper?: string | null;
     },
   ): Thread {
     const current = this.getThread(id);
     if (!current) throw new Error(`Unknown thread ${id}`);
     // Only activity moves a thread up the sidebar, not a settings change.
     const active = patch.status !== undefined || patch.title !== undefined;
-    const { pr, held, queue, prWatch, quota, quietSince, inLine, error: _error, ...rest } = patch;
+    const {
+      pr,
+      held,
+      queue,
+      prWatch,
+      quota,
+      quietSince,
+      inLine,
+      helper,
+      error: _error,
+      ...rest
+    } = patch;
     const next: Thread = {
       ...current,
       ...rest,
@@ -1387,6 +1402,8 @@ export class Store {
     else if (quietSince) next.quietSince = quietSince;
     if (pr === null) delete next.pr;
     else if (pr) next.pr = pr;
+    if (helper === null) delete next.helper;
+    else if (helper) next.helper = helper;
     const error = patch.error === undefined ? (current.error ?? null) : patch.error;
     this.sql(
       `UPDATE threads SET status = ?, agent_id = ?, permission_mode = ?, title = ?, model = ?, workspace = ?, extra = ?, error = ?, updated_at = ? WHERE id = ?`,

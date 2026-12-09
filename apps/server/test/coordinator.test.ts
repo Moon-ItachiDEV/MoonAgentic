@@ -269,6 +269,7 @@ describe("a project's coordinator", () => {
       const guide = replyGuide(kind);
       expect(guide).toContain("open_pull_request");
       expect(guide).toContain("open_thread");
+      expect(guide).toContain("delegate_step");
       expect(guide).toContain("coller");
     }
     // A review, a question or a text: nothing to commit, no thread to open.
@@ -309,6 +310,233 @@ describe("a project's coordinator", () => {
     expect(store.listThreads().some((t) => t.title === "Lot 2")).toBe(false);
     await cancelAndWait(hub, first.id);
   });
+
+  it("hands one step to a helper in the thread's own folder, and goes on with its report", async () => {
+    const env = await coordinated();
+    const { store, hub, coordinatorId } = env;
+    await env.say("/ouvre Lot 1 = Dis bonjour");
+    const first = openedBy(store, coordinatorId);
+    await soon(() => th(env, first.id).status).toBe("waiting");
+    await cancelAndWait(hub, first.id);
+    const results = () =>
+      items(env, coordinatorId).filter((i) => i.kind === "result" && i.threadId === first.id);
+    const before = results().length;
+    store.updateThread(first.id, {
+      plan: {
+        entries: [
+          { content: "Ouvrir la PR", status: "completed" },
+          { content: "Écrire les tests", status: "pending" },
+          { content: "Résumer", status: "pending" },
+        ],
+        from: "tool",
+      },
+    });
+
+    await send(env, first.id, "/delegue Écrire les tests = Dis bonjour");
+    await hub.whenIdle(first.id);
+    expect(items(env, first.id).findLast((i) => i.kind === "agent")).toMatchObject({
+      text: "J'ai confié « Écrire les tests ».",
+    });
+    const helper = store.listThreads().find((t) => t.parentId === first.id)!;
+    // No thread of its own: it works in the thread's folder, under it, unseen in the lists.
+    expect(helper).toMatchObject({ role: "helper", worksIn: first.id, agentId: "demo" });
+    expect(helper.workspace).toBeUndefined();
+    expect(helper.openedBy).toBeUndefined();
+    const by = th(env, first.id).plan!.entries[1]!.by;
+    expect(by).toBeTruthy();
+    expect(th(env, first.id)).toMatchObject({ helper: helper.id, status: "idle" });
+    expect(th(env, first.id).plan!.entries[1]).toMatchObject({ status: "in_progress", by });
+    expect(threadGroup(th(env, first.id))).toBe("running");
+    // Its own turn is over, its work is not: the coordinator hears nothing yet.
+    await new Promise((r) => setTimeout(r, 150));
+    expect(results()).toHaveLength(before);
+    // The helper asks, as the thread's agent would: once allowed, it ends its turn.
+    await soon(() => th(env, helper.id).status).toBe("waiting");
+    const asked = items(env, helper.id).findLast((i) => i.kind === "permission")!;
+    hub.respondToPermission(helper.id, asked.id, "allow");
+    await soon(() => th(env, first.id).helper).toBeUndefined();
+    expect(th(env, helper.id).archived).toBe(true);
+    expect(th(env, first.id).plan!.entries[1]).toMatchObject({ status: "completed", by });
+    // Its report goes back to the thread, as MoonAgentic's, and the thread goes on.
+    await soon(() =>
+      items(env, first.id).some(
+        (i) =>
+          i.kind === "user" &&
+          i.from === "threads" &&
+          i.text.includes("a fini l'étape « Écrire les tests »"),
+      ),
+    ).toBe(true);
+    await soon(() => th(env, first.id).status).not.toBe("idle");
+    await cancelAndWait(hub, first.id);
+  }, 30_000);
+
+  it("keeps a thread to one helper, holds messages for its report, and stops it with the thread", async () => {
+    const env = await coordinated();
+    const { store, hub, coordinatorId } = env;
+    await env.say("/ouvre Lot 1 = Dis bonjour");
+    const first = openedBy(store, coordinatorId);
+    await soon(() => th(env, first.id).status).toBe("waiting");
+    await cancelAndWait(hub, first.id);
+    store.updateThread(first.id, {
+      plan: {
+        entries: [
+          { content: "Tests", status: "pending" },
+          { content: "Doc", status: "pending" },
+        ],
+        from: "tool",
+      },
+    });
+    // A second step waits for the first one's report: never two agents in the same folder.
+    await send(env, first.id, "/delegue Tests = Dis bonjour\n/delegue Doc = Dis bonjour");
+    await hub.whenIdle(first.id);
+    const helpers = () => store.listThreads().filter((t) => t.parentId === first.id);
+    expect(helpers()).toHaveLength(1);
+    expect(items(env, first.id).findLast((i) => i.kind === "agent")?.text).toMatch(/attends/);
+    const helper = helpers()[0]!;
+    await soon(() => th(env, helper.id).status).toBe("waiting");
+
+    // The user's message waits too, behind the report.
+    await expect(send(env, first.id, "Et alors ?")).rejects.toThrow(/autre agent/);
+    expect(hub.queueMessage(first.id, "Et alors ?")).toBeTruthy();
+    expect(th(env, first.id)).toMatchObject({ status: "idle", queue: [{ text: "Et alors ?" }] });
+
+    // The coordinator's word waits as well, in the same line.
+    await arm(env);
+    expect(
+      await env.call("message_thread", { thread_id: first.id, text: "Pense à la doc." }),
+    ).toMatchObject({ result: { queued_for: first.title } });
+    await env.release();
+    expect(th(env, first.id).queue?.map((m) => m.text)).toEqual(["Et alors ?", "Pense à la doc."]);
+
+    // Stopping the thread stops its helper: the thread waits for the user, with no report,
+    // and the step is its own again.
+    await hub.cancelByUser(first.id, env.client);
+    await soon(() => th(env, helper.id).archived).toBe(true);
+    expect(th(env, first.id).helper).toBeUndefined();
+    expect(th(env, first.id).plan!.entries[0]).toEqual({ content: "Tests", status: "pending" });
+    await new Promise((r) => setTimeout(r, 150));
+    expect(items(env, first.id).some((i) => i.kind === "user" && i.from === "threads")).toBe(false);
+    expect(th(env, first.id).queue).toHaveLength(2);
+
+    // « Envoyer maintenant » while a helper works: it stops, and the message leaves.
+    await send(env, first.id, "/delegue Tests = Dis bonjour");
+    await hub.whenIdle(first.id);
+    const second = store.listThreads().find((t) => t.parentId === first.id && !t.archived)!;
+    await soon(() => th(env, second.id).status).toBe("waiting");
+    expect(th(env, first.id).queue).toHaveLength(2);
+    hub.sendQueuedNow(first.id);
+    await soon(() => th(env, second.id).archived).toBe(true);
+    await soon(() =>
+      items(env, first.id).some((i) => i.kind === "user" && i.text === "Et alors ?"),
+    ).toBe(true);
+    await cancelAndWait(hub, first.id);
+  }, 30_000);
+
+  it("frees a thread put away while its helper works", async () => {
+    const env = await coordinated();
+    const { store, hub, coordinatorId } = env;
+    await env.say("/ouvre Lot 1 = Dis bonjour");
+    const first = openedBy(store, coordinatorId);
+    await soon(() => th(env, first.id).status).toBe("waiting");
+    await cancelAndWait(hub, first.id);
+    store.updateThread(first.id, {
+      plan: { entries: [{ content: "Tests", status: "pending" }], from: "tool" },
+    });
+    await send(env, first.id, "/delegue Tests = Dis bonjour");
+    await hub.whenIdle(first.id);
+    const helper = store.listThreads().find((t) => t.parentId === first.id)!;
+    await soon(() => th(env, helper.id).status).toBe("waiting");
+    store.updateThread(first.id, { archived: true });
+    const asked = items(env, helper.id).findLast((i) => i.kind === "permission")!;
+    hub.respondToPermission(helper.id, asked.id, "allow");
+    await soon(() => th(env, helper.id).archived).toBe(true);
+    // Taken out again, it is not left at work for good and finished helpers stay archived.
+    expect(th(env, first.id).helper).toBeUndefined();
+    expect(items(env, first.id).some((i) => i.kind === "user" && i.from === "threads")).toBe(false);
+    await hub.setArchived(first.id, false);
+    expect(threadGroup(th(env, first.id))).toBe("idle");
+    expect(th(env, helper.id).archived).toBe(true);
+  }, 30_000);
+
+  it("propagates permissionMode to an active helper, blocks ship() mid-delegation, and buffers a fast helper report without a premature result", async () => {
+    const env = await coordinated();
+    const { store, hub, coordinatorId } = env;
+    await env.say("/ouvre Lot 1 = Dis bonjour");
+    const first = openedBy(store, coordinatorId);
+    await soon(() => th(env, first.id).status).toBe("waiting");
+    await cancelAndWait(hub, first.id);
+    store.updateThread(first.id, {
+      plan: {
+        entries: [
+          { content: "Ouvrir la PR", status: "completed" },
+          { content: "Écrire les tests", status: "pending" },
+          { content: "Résumer", status: "pending" },
+        ],
+        from: "tool",
+      },
+    });
+
+    // 1. Switching parent permissionMode to "full" immediately unblocks a waiting helper.
+    await send(env, first.id, "/delegue Résumer = Dis bonjour");
+    await hub.whenIdle(first.id);
+    const helper0 = store.listThreads().find((t) => t.parentId === first.id && !t.archived)!;
+    await soon(() => th(env, helper0.id).status).toBe("waiting");
+    hub.setPermissionMode(first.id, "full");
+    await soon(() => th(env, helper0.id).archived).toBe(true);
+    expect(th(env, helper0.id).permissionMode).toBe("full");
+    await soon(() =>
+      items(env, first.id).some(
+        (i) => i.kind === "user" && i.from === "threads" && i.text.includes("Résumer"),
+      ),
+    ).toBe(true);
+    await cancelAndWait(hub, first.id);
+
+    // 2. Helper finishes BEFORE parent's turn ends: report buffered, zero premature coordinator result,
+    // and ship() is refused while the helper is editing the branch.
+    hub.setPermissionMode(first.id, "supervised");
+    const results = () =>
+      items(env, coordinatorId).filter((i) => i.kind === "result" && i.threadId === first.id);
+    await send(env, first.id, "Dis bonjour");
+    await soon(() => th(env, first.id).status).toBe("waiting");
+    const before = results().length;
+    const [bridge] = hub.coordinators.coordinatorServer(th(env, first.id));
+    const env0 = bridge?.transport.type === "stdio" ? bridge.transport.env : [];
+    const token = hub.coordinators.coordinatorExchange(
+      env0.find((e) => e.name === BRIDGE_BOOTSTRAP_ENV)!.value,
+    );
+
+    await hub.coordinatorCall(token, "delegate_step", {
+      step: "Écrire les tests",
+      task: "Dis bonjour",
+    });
+    const helper1 = store.listThreads().find((t) => t.parentId === first.id && !t.archived)!;
+    await expect(
+      hub.ship(first.id, "wip", false, undefined, undefined, undefined, true),
+    ).rejects.toThrow(/Un autre agent travaille encore/);
+
+    await soon(() => th(env, helper1.id).status).toBe("waiting");
+    const helperAsk = items(env, helper1.id).findLast((i) => i.kind === "permission")!;
+    hub.respondToPermission(helper1.id, helperAsk.id, "allow");
+    await soon(() => th(env, helper1.id).archived).toBe(true);
+    expect(th(env, first.id).helper).toBeUndefined();
+    expect(th(env, first.id).plan!.entries[1]).toMatchObject({ status: "completed" });
+    expect(results()).toHaveLength(before);
+
+    // Parent ends its turn: buffered report starts immediately in goOn, still no premature result.
+    const parentAsk = items(env, first.id).findLast((i) => i.kind === "permission")!;
+    hub.respondToPermission(first.id, parentAsk.id, "allow");
+    await soon(() =>
+      items(env, first.id).some(
+        (i) =>
+          i.kind === "user" &&
+          i.from === "threads" &&
+          i.text.includes("a fini l'étape « Écrire les tests »"),
+      ),
+    ).toBe(true);
+    expect(results()).toHaveLength(before);
+    await soon(() => th(env, first.id).status).toBe("waiting");
+    await cancelAndWait(hub, first.id);
+  }, 30_000);
 
   it("lays down the plan of a thread it opens, and changes it later", async () => {
     const env = await coordinated();
