@@ -815,10 +815,15 @@ describe("a thread's plan", () => {
         },
         async (page) => {
           await say(page, `/etapes 1 ${STEPS.slice(0, 3).join("; ")}`);
-          const card = page.locator(".view .plcard");
+          // The first turn's plan stays as its card, where that turn ended; this turn's is new.
+          const cards = page.locator(".view .plcard");
+          const card = cards.last();
           const steps = () => card.getByRole("listitem").allTextContents();
           await poll(steps, { timeout: 20_000 }).toEqual(STEPS.slice(0, 3));
           await poll(() => card.locator(".plm.d").count()).toBe(1);
+          // The thread is shared with the phone's tests: one card for each turn that had a plan.
+          expect(await cards.count()).toBeGreaterThan(1);
+          await cards.first().getByText("Lire le code concerné").waitFor();
           await gone(page.locator(".view").getByText("update_plan"));
           // The card ends the conversation, and the header no longer carries the plan.
           const last = await card.evaluate((el) =>
@@ -832,7 +837,7 @@ describe("a thread's plan", () => {
           await byBtn(page, "Retour").click();
           await page.waitForURL(/\/p\//);
           await page.locator(".rpan .trow").first().click();
-          const paneCard = page.locator(".rpan .plcard");
+          const paneCard = page.locator(".rpan .plcard").last();
           await poll(() => paneCard.getByRole("listitem").count(), { timeout: 20_000 }).toBe(3);
           expect(await page.locator(".rpan .crumb .plr").count()).toBe(0);
           const mark = await paneCard

@@ -251,6 +251,13 @@ describe("a project's coordinator", () => {
     ];
     expect(await up(s2)).toMatchObject({ result: { saved: true, done: 1, steps: 2 } });
     expect(th(env, id).plan!.entries.map((e) => e.status)).toEqual(["completed", "in_progress"]);
+    // The plan is a card in the thread's conversation too, the one its pill names.
+    const cards = items(env, id).filter((i) => i.kind === "plan");
+    expect(cards).toHaveLength(1);
+    expect(cards[0]).toMatchObject({
+      id: th(env, id).plan!.item,
+      entries: th(env, id).plan!.entries,
+    });
     const twoInProg = [
       { title: "A", status: "in_progress" },
       { title: "B", status: "in_progress" },
