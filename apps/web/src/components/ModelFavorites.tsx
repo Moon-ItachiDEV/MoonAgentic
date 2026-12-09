@@ -12,6 +12,10 @@ import { I } from "../v2/I.tsx";
 import { Sheet } from "../v2/Sheet.tsx";
 
 const same = (a: FavoriteRef, b: FavoriteRef) => a.agentId === b.agentId && a.model === b.model;
+const sameOrder = (a: FavoriteRef[], b: FavoriteRef[]) =>
+  a.length === b.length && a.every((r, i) => same(r, b[i]!));
+const sameSet = (a: FavoriteRef[], b: FavoriteRef[]) =>
+  a.length === b.length && a.every((r) => b.some((x) => same(r, x)));
 const keyOf = (r: FavoriteRef) => `${r.agentId}/${r.model}`;
 
 const star = (agentId: string, model: string, starred: boolean) => {
@@ -41,7 +45,20 @@ export function ModelFavorites(props: { agents: AgentInfo[]; favorites: Favorite
   const [moving, setMoving] = useState<{ key: string; order: FavoriteRef[] } | null>(null);
   // Sent but not yet back from the server: shown meanwhile, so quick key presses add up.
   const [sent, setSent] = useState<FavoriteRef[] | null>(null);
-  useEffect(() => setSent(null), [saved, favorites]);
+  // In-flight reorder count: an earlier echo never reverts a newer local order.
+  const pending = useRef(0);
+  const seen = useRef({ saved, favorites });
+  useEffect(() => {
+    if (seen.current.saved === saved && seen.current.favorites === favorites) return;
+    seen.current = { saved, favorites };
+    if (!sent) return;
+    if (!sameSet(order, sent) || sameOrder(order, sent) || pending.current <= 1) {
+      pending.current = 0;
+      setSent(null);
+      return;
+    }
+    pending.current -= 1;
+  }, [saved, favorites, order, sent]);
   const shown = moving?.order ?? sent ?? order;
   const list = useRef<HTMLDivElement>(null);
   // Stops listening to a drag still going when the page closes.
@@ -63,9 +80,12 @@ export function ModelFavorites(props: { agents: AgentInfo[]; favorites: Favorite
   }, [focusKey]);
 
   const reorder = (next: FavoriteRef[]) => {
-    setSent(next);
-    if (!connection.send({ type: "favorites.reorder", order: next }))
+    if (!connection.send({ type: "favorites.reorder", order: next })) {
       connection.notify("Pas de connexion au serveur MoonAgentic.");
+      return;
+    }
+    pending.current += 1;
+    setSent(next);
   };
 
   const startDrag = (event: React.PointerEvent, ref: FavoriteRef) => {

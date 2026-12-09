@@ -911,4 +911,86 @@ describe("composer", () => {
       await byBtn(side, /^destination/).click();
       await page.locator(".trow", { hasText: "Question du projet" }).waitFor();
     }));
+
+  it("shows a single dictation stop button while recording on desktop and phone", async () => {
+    const installSpeech = (page: Page) =>
+      page.addInitScript(() => {
+        class FakeRecognition {
+          lang = "";
+          continuous = false;
+          interimResults = false;
+          onresult: ((event: unknown) => void) | null = null;
+          onerror: ((event: unknown) => void) | null = null;
+          onend: (() => void) | null = null;
+          start() {
+            queueMicrotask(() => {
+              this.onresult?.({
+                resultIndex: 0,
+                results: [{ isFinal: true, 0: { transcript: "Bonjour le compositeur" } }],
+              });
+            });
+          }
+          stop() {
+            this.onend?.();
+          }
+          abort() {
+            this.onend?.();
+          }
+        }
+        (window as unknown as { SpeechRecognition: typeof FakeRecognition }).SpeechRecognition =
+          FakeRecognition;
+      });
+
+    const checkDictation = async (page: Page, mobile: boolean) => {
+      await installSpeech(page);
+      await page.goto(env.url);
+      await ready(page);
+      await page.locator("h1", { hasText: "Chargement…" }).waitFor({ state: "detached" });
+      if (!mobile && (await byBtn(page, "Dicter", true).count()) === 0) {
+        await addProject(page, repo);
+      }
+      // Folded state: a single dictation trigger button is exposed.
+      await poll(() => byBtn(page, "Dicter", true).count()).toBe(1);
+      await byBtn(page, "Dicter", true).click();
+
+      await page.locator(".cmp.voice.open").waitFor();
+      await poll(() => page.locator(".cmp .vxp").textContent()).toContain("Bonjour le compositeur");
+
+      // Only one stop button in the accessibility tree and in the DOM, strictly inside `.bar`.
+      expect(await byBtn(page, "Terminer la dictée", true).count()).toBe(1);
+      expect(await page.locator(".cmp .line .cb").count()).toBe(0);
+      const stops = await page.locator(".cmp .cb.stop.vox").evaluateAll((els) =>
+        els.map((el) => {
+          const box = el.getBoundingClientRect();
+          return {
+            inLine: !!el.closest(".line"),
+            inBar: !!el.closest(".bar"),
+            display: getComputedStyle(el).display,
+            visible: box.width > 0 && box.height > 0,
+          };
+        }),
+      );
+      expect(stops).toEqual([{ inLine: false, inBar: true, display: "flex", visible: true }]);
+      if (mobile) await fitsPhone(page);
+
+      // Stopping commits the dictated words and removes the stop button.
+      await byBtn(page, "Terminer la dictée", true).click();
+      await poll(() => composerOf(page).inputValue()).toBe("Bonjour le compositeur");
+      expect(await byBtn(page, "Terminer la dictée", true).count()).toBe(0);
+      expect(await page.locator(".cmp .cb.stop.vox").count()).toBe(0);
+
+      // Starting dictation from an already-open composer also keeps a single stop button.
+      await composerOf(page).fill("");
+      await poll(() => byBtn(page, "Dicter", true).count()).toBe(1);
+      await byBtn(page, "Dicter", true).click();
+      await page.locator(".cmp.voice.open").waitFor();
+      expect(await byBtn(page, "Terminer la dictée", true).count()).toBe(1);
+      expect(await page.locator(".cmp .line .cb").count()).toBe(0);
+      await byBtn(page, "Terminer la dictée", true).click();
+      await poll(() => byBtn(page, "Terminer la dictée", true).count()).toBe(0);
+    };
+
+    await run({ ...DESK, raw: true }, (page) => checkDictation(page, false));
+    await run({ ...PHONE, raw: true }, (page) => checkDictation(page, true));
+  });
 });

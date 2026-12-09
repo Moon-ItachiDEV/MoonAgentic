@@ -1102,7 +1102,7 @@ export function Composer(props: {
           </div>
         )}
         <div className="line">
-          {plusButton(20)}
+          {!open && plusButton(20)}
           {voice && (
             <div className="vxp" aria-live="polite">
               {voice.heard.final || voice.heard.interim ? (
@@ -1209,8 +1209,8 @@ export function Composer(props: {
               }
             }}
           />
-          {micButton(19, true)}
-          {sendButtons}
+          {!open && micButton(19, true)}
+          {!open && sendButtons}
         </div>
         <div className="bar">
           {plusButton(22)}
