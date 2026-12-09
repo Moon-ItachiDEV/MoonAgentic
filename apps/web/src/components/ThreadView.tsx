@@ -403,6 +403,8 @@ function Conversation({
   // Only the current turn's tools are at work: one left unfinished earlier stays still.
   const lastUser = items?.findLastIndex((i) => i.kind === "user") ?? -1;
   const working = thread.status === "running" || thread.status === "waiting";
+  // The card says what the agent does under its step at work: with none, the live line stays.
+  const planTells = !!endPlan?.some((e) => e.status === "in_progress");
   // What the threads brought back since the user last wrote: the first of it is marked.
   const lastOwn =
     items?.findLastIndex(
@@ -533,7 +535,8 @@ function Conversation({
             const live =
               working && b === blocks.length - 1 && block.indices.some((i) => i > lastUser);
             const revealed = !!reveal && block.indices.some((i) => items![i]?.id === reveal);
-            const inPlan = foldedIntoPlan(block.indices, lastUser, !!endPlan, revealed);
+            const inPlan =
+              foldedIntoPlan(block.indices, lastUser, !!endPlan, revealed) && (!live || planTells);
             // The image being generated has its place in the thread, not only in the detail.
             const drafting = live ? imageInProgress(items!, block.indices) : undefined;
             // Once made, the image takes the sketch's place when no answer shows it.
@@ -595,7 +598,7 @@ function Conversation({
         )}
         {thread.status === "running" &&
           !thread.inLine &&
-          !endPlan &&
+          !planTells &&
           blocks.at(-1)?.kind !== "detail" && (
             <div className="live" role="status">
               {mascot ? (

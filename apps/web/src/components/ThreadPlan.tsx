@@ -100,7 +100,8 @@ export function foldedIntoPlan(
   planCard: boolean,
   revealed: boolean,
 ): boolean {
-  return planCard && !revealed && indices.some((i) => i > lastUser);
+  // With no message yet, nothing says where the last turn starts: everything stays.
+  return planCard && !revealed && lastUser >= 0 && indices.some((i) => i > lastUser);
 }
 
 /** A step's mark: a check once done, a turning mark while the agent is on it, else a ring. */

@@ -17,6 +17,7 @@ const ISOLATED = [
   "apps/server/test/thread-work-kept.test.ts",
   "apps/web/src/app-lock.test.ts",
   "apps/web/src/components/ReviewCard.test.ts",
+  "apps/web/src/components/ThreadView.plan.test.ts",
   "apps/web/src/router.test.ts",
   "apps/web/src/thread-model.test.ts",
   "apps/web/src/visibility.test.ts",
