@@ -100,4 +100,40 @@ describe("a thread's plan on a computer, in its conversation", () => {
     expect(draw(thread(active, "running"))).toContain('class="pldo shimmer"');
     expect(draw(thread(active, "waiting"))).not.toContain('class="pldo shimmer"');
   });
+
+  it("shows intro shortcuts only while a loaded conversation is empty and idle", () => {
+    const intro = createElement("div", { className: "pstarts" }, "Utiliser mes outils");
+    const render = (opts: {
+      status?: Thread["status"];
+      queue?: Thread["queue"];
+      items?: Item[] | undefined;
+      earlier?: number;
+    }) =>
+      renderToStaticMarkup(
+        createElement(ThreadView, {
+          intro,
+          thread: {
+            ...thread([], opts.status ?? "idle"),
+            ...(opts.queue ? { queue: opts.queue } : {}),
+          },
+          items: opts.items,
+          ...(opts.earlier !== undefined
+            ? { held: { epoch: "e1", rev: 1, first: 0, earlier: opts.earlier } }
+            : {}),
+          agents: [],
+          threads: [],
+          onOpenThread() {},
+        }),
+      );
+
+    expect(render({ items: [] })).toContain("Utiliser mes outils");
+    expect(render({ items: undefined })).not.toContain("Utiliser mes outils");
+    expect(render({ items: [items[0]!] })).not.toContain("Utiliser mes outils");
+    expect(render({ items: [], earlier: 1 })).not.toContain("Utiliser mes outils");
+    expect(render({ items: [], status: "running" })).not.toContain("Utiliser mes outils");
+    expect(render({ items: [], status: "waiting" })).not.toContain("Utiliser mes outils");
+    expect(render({ items: [], queue: [{ id: "q1", text: "En attente", at: 1 }] })).not.toContain(
+      "Utiliser mes outils",
+    );
+  });
 });

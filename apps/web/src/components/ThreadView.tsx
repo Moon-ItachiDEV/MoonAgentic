@@ -90,7 +90,7 @@ const FIRST_DRAWN = 24;
 const DRAWN_STEP = 24;
 
 interface ThreadViewProps {
-  /** Shown above the conversation, such as a coordinator's ways to start. */
+  /** Shown while the conversation is still empty, such as a coordinator's ways to start. */
   intro?: ReactNode;
   thread: Thread;
   /** Optional override for tests; otherwise subscribed directly by thread id. */
@@ -475,6 +475,14 @@ function Conversation({
     );
   };
 
+  const showIntro =
+    !!intro &&
+    items !== undefined &&
+    items.length === 0 &&
+    earlier === 0 &&
+    !working &&
+    !thread.queue?.length;
+
   return (
     <div
       className="view"
@@ -491,7 +499,7 @@ function Conversation({
       }}
     >
       <div className={`feed${working ? " working" : ""}`} ref={feed}>
-        {intro}
+        {showIntro && intro}
         {thread.prReview && (
           <Suspense fallback={null}>
             <ReviewCard
