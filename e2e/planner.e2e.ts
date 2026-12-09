@@ -166,11 +166,18 @@ describe("Planner", () => {
       const sheet = byDlg(page, "Nouvelle tâche", true);
       await byBtn(sheet, "Planifier", true).waitFor();
       await shot(page, "telephone-nouvelle-tache", 900);
-      const [title, action] = await Promise.all([
-        sheet.getByText("Nouvelle tâche", { exact: true }).boundingBox(),
-        byBtn(sheet, "Planifier", true).boundingBox(),
-      ]);
-      expect(title && action && title.x + title.width <= action.x).toBe(true);
+      await ui
+        .poll(async () => {
+          const box = await sheet.boundingBox();
+          return !!box && Math.abs(box.x) < 1;
+        })
+        .toBe(true);
+      const fits = await sheet.evaluate((el) => {
+        const title = el.querySelector(".pntt")?.getBoundingClientRect();
+        const action = el.querySelector(".pnok")?.getBoundingClientRect();
+        return !!title && !!action && title.right <= action.left;
+      });
+      expect(fits).toBe(true);
       expect(await ui.scrollWidth(page)).toBeLessThanOrEqual(390);
       await byBtn(sheet, "Retour").click();
       await gone(sheet);
