@@ -560,9 +560,10 @@ describe("git, review, project settings, artifacts, images, and on-demand screen
         expect(await drafts(page).count()).toBe(0);
         expect(waiting()).toBe(0);
         await page.getByText("C'est fait, la réponse vaut 42.").waitFor();
-        await page.locator(".det .fold").last().click();
+        let back = await ui.openTurnDetail(page);
         const meta = `Pièces jointes : image/png, ${red.length} octets (image), image/png, ${blue.length} octets (image).`;
         await page.getByText(meta).waitFor();
+        await back();
         await shot(page, "i2-fil");
         await page.reload();
         await poll(() => sentImages(page).count()).toBe(2);
@@ -583,8 +584,9 @@ describe("git, review, project settings, artifacts, images, and on-demand screen
         await byBtn(page, "Agrandir photo.jpg").waitFor();
         await poll(() => sentImages(page).count()).toBe(3);
         await poll(() => page.getByText("C'est fait, la réponse vaut 42.").count()).toBe(2);
-        await page.locator(".det .fold").last().click();
+        back = await ui.openTurnDetail(page);
         await page.getByText(/Pièces jointes : image\/jpeg, \d+ octets \(image\)\./).waitFor();
+        await back();
         const lastMsg = page.locator(".uw").last();
         expect(await lastMsg.locator(".u").count()).toBe(0);
         await lastMsg.hover();
@@ -690,10 +692,11 @@ describe("git, review, project settings, artifacts, images, and on-demand screen
         await poll(() => page.getByText("C'est fait, la réponse vaut 42.").count()).toBe(2);
 
         // Verify the agent received both the original video resource_link and extracted JPEG frames.
-        await page.locator(".det .fold").last().click();
+        const back = await ui.openTurnDetail(page);
         await page
           .getByText(/Pièces jointes : demo\.webm \(lien\), image\/jpeg, \d+ octets \(image\)/)
           .waitFor();
+        await back();
 
         // Click to open the on-demand streaming player backed by a short-lived playback ticket.
         await playBtn.click();

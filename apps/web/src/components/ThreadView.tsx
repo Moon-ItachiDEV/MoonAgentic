@@ -45,7 +45,7 @@ import type { Held } from "../state.ts";
 import { useScreen } from "../v2/use-screen.ts";
 import { useThreadTimeline } from "../use-store.ts";
 import { AgentPlan } from "./AgentPlan.tsx";
-import { PlanCard } from "./ThreadPlan.tsx";
+import { foldedIntoPlan, PlanCard } from "./ThreadPlan.tsx";
 import { Glyph, I } from "../v2/I.tsx";
 import { GROUP_LABEL, threadLine } from "../project-threads.ts";
 import { prParts } from "../pr-links.ts";
@@ -130,7 +130,7 @@ function Conversation({
   const loose = isDiscussionsProject(
     connection.getState().projects.find((p) => p.id === thread.projectId),
   );
-  const pillPlan = loose ? undefined : thread.plan?.item;
+  const pillPlan = !loose && thread.plan?.entries.length ? thread.plan.item : undefined;
   const endPlan =
     useScreen().roomy && !loose && thread.plan?.entries.length ? thread.plan.entries : undefined;
   const items = itemsProp ?? timeline.items;
@@ -403,6 +403,8 @@ function Conversation({
   // Only the current turn's tools are at work: one left unfinished earlier stays still.
   const lastUser = items?.findLastIndex((i) => i.kind === "user") ?? -1;
   const working = thread.status === "running" || thread.status === "waiting";
+  // The card says what the agent does under its step at work: with none, the live line stays.
+  const planTells = !!endPlan?.some((e) => e.status === "in_progress");
   // What the threads brought back since the user last wrote: the first of it is marked.
   const lastOwn =
     items?.findLastIndex(
@@ -532,9 +534,9 @@ function Conversation({
           if (block.kind === "detail") {
             const live =
               working && b === blocks.length - 1 && block.indices.some((i) => i > lastUser);
-            // With the plan's card under the conversation, the work going on is told there;
-            // once the turn is over, what the agent did opens here again.
-            const inPlan = !!endPlan && live;
+            const revealed = !!reveal && block.indices.some((i) => items![i]?.id === reveal);
+            const inPlan =
+              foldedIntoPlan(block.indices, lastUser, !!endPlan, revealed) && (!live || planTells);
             // The image being generated has its place in the thread, not only in the detail.
             const drafting = live ? imageInProgress(items!, block.indices) : undefined;
             // Once made, the image takes the sketch's place when no answer shows it.
@@ -546,7 +548,7 @@ function Conversation({
                     items={items!}
                     indices={block.indices}
                     live={live}
-                    revealed={!!reveal && block.indices.some((i) => items![i]?.id === reveal)}
+                    revealed={revealed}
                     onFold={onFold}
                     render={renderItem}
                     mascot={mascotBadge}
@@ -596,7 +598,7 @@ function Conversation({
         )}
         {thread.status === "running" &&
           !thread.inLine &&
-          !endPlan &&
+          !planTells &&
           blocks.at(-1)?.kind !== "detail" && (
             <div className="live" role="status">
               {mascot ? (
@@ -614,7 +616,9 @@ function Conversation({
           <PlanCard
             thread={thread}
             entries={endPlan}
-            doing={working && !thread.inLine ? activityLabel(lastItem) : undefined}
+            doing={
+              thread.status === "running" && !thread.inLine ? activityLabel(lastItem) : undefined
+            }
           />
         )}
         {working && thread.quietSince && (

@@ -89,6 +89,21 @@ export function PlanPill({
   );
 }
 
+/**
+ * Whether a stretch of work is left out of the conversation because the plan's card under it
+ * tells it: on the iPad and the computer, the last turn's, during it and after it (his choice
+ * of 2026-12-09). A message searched for inside it still opens it.
+ */
+export function foldedIntoPlan(
+  indices: number[],
+  lastUser: number,
+  planCard: boolean,
+  revealed: boolean,
+): boolean {
+  // With no message yet, nothing says where the last turn starts: everything stays.
+  return planCard && !revealed && lastUser >= 0 && indices.some((i) => i > lastUser);
+}
+
 /** A step's mark: a check once done, a turning mark while the agent is on it, else a ring. */
 function StepMark({ entry, live }: { entry: PlanEntry; live: boolean }) {
   if (entry.status === "completed") {

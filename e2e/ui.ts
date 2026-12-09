@@ -123,6 +123,30 @@ export async function shot(page: Page, name: string, waitMs = 0, fullPage = fals
   if (waitMs) await page.waitForTimeout(waitMs);
   await page.screenshot({ path: path.join(shots, `${name}.png`), fullPage });
 }
+/**
+ * Opens what the agent did in its last turn. On the computer a thread that keeps a plan shows
+ * only the plan's card for that turn: the line is opened on a phone's width, where it stays.
+ * Gives back what puts the page back to its size.
+ */
+export async function openTurnDetail(page: Page) {
+  // The turn is over: its line is folded, and it is the last one.
+  await gone(byBtn(page, "Arrêter", true));
+  const size = page.viewportSize();
+  if (size && size.width >= 600) await page.setViewportSize(PHONE.viewport);
+  // Its line is drawn, after the last message sent, and folded: not an earlier turn's.
+  const ready = () =>
+    page.evaluate(() => {
+      const sent = [...document.querySelectorAll(".view .uw")].at(-1);
+      const line = [...document.querySelectorAll(".view .det")].at(-1);
+      if (!sent || !line?.querySelector("button.fold")) return false;
+      return !!(sent.compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING);
+    });
+  await poll(ready, { timeout: 20_000 }).toBe(true);
+  await page.locator(".view .det").last().locator("button.fold").click();
+  return async () => {
+    if (size) await page.setViewportSize(size);
+  };
+}
 export async function stopTurn(page: Page) {
   const stop = byBtn(page, "Arrêter", true);
   await stop.click();
