@@ -2,7 +2,15 @@
 // event-loop stalls, slow git / agent startups, client UI errors, and builds a redacted
 // diagnostic report safe to copy or share (respecting /lock).
 import { execFile } from "node:child_process";
-import { closeSync, fstatSync, openSync, readdirSync, readSync, statSync } from "node:fs";
+import {
+  closeSync,
+  fstatSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  readSync,
+  statSync,
+} from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { monitorEventLoopDelay } from "node:perf_hooks";
@@ -238,6 +246,26 @@ export function sumProcessTreeBytes(
     }
   }
   return { bytes, count };
+}
+
+/**
+ * Parses Linux `/proc/meminfo` into available bytes (`MemAvailable`), avoiding false RAM
+ * pressure from libuv's `os.freemem()` (which excludes reclaimable page cache on Linux).
+ */
+export function parseLinuxMemInfo(content: string): number | undefined {
+  const match = /^MemAvailable:\s*(\d+)\s*kB\b/im.exec(content);
+  if (!match) return undefined;
+  const kib = Number(match[1]);
+  if (!Number.isFinite(kib) || kib < 0) return undefined;
+  return kib * 1024;
+}
+
+function sampleLinuxAvailableMem(): number | undefined {
+  try {
+    return parseLinuxMemInfo(readFileSync("/proc/meminfo", "utf8"));
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -487,13 +515,19 @@ export class DiagnosticsMonitor {
     this.customMemInfo = options.memInfo !== undefined;
     this.memInfo =
       options.memInfo ??
-      (() => ({
-        total: os.totalmem(),
-        free:
-          process.platform === "darwin" && this.darwinFreeMem !== undefined
-            ? this.darwinFreeMem
-            : os.freemem(),
-      }));
+      (() => {
+        const total = os.totalmem();
+        let free: number;
+        if (process.platform === "darwin" && this.darwinFreeMem !== undefined) {
+          free = this.darwinFreeMem;
+        } else if (process.platform === "linux") {
+          const avail = sampleLinuxAvailableMem();
+          free = avail !== undefined ? Math.min(avail, total) : os.freemem();
+        } else {
+          free = os.freemem();
+        }
+        return { total, free };
+      });
     if (!this.customMemInfo && process.platform === "darwin") {
       void this.refreshDarwinMem();
     }

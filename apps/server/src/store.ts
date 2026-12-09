@@ -1,6 +1,6 @@
 import { chmodSync, readdirSync, statSync, unlinkSync } from "node:fs";
 import path from "node:path";
-import { Checkpoints } from "./checkpoints.ts";
+import { Checkpoints, SHRINK_PAGES } from "./checkpoints.ts";
 import { backup, DatabaseSync, type StatementSync } from "node:sqlite";
 import {
   type ActivityEntry,
@@ -483,6 +483,16 @@ export const MIGRATIONS: ((db: DatabaseSync) => void)[] = [
       );
     `);
   },
+  // 13. Secondary indexes on `threads` for project lookups/cascades, recency ordering,
+  // crash recovery (`status`), and `firstThreadAt()` (`created_at`).
+  (db) => {
+    db.exec(`
+      CREATE INDEX IF NOT EXISTS threads_project_id ON threads(project_id);
+      CREATE INDEX IF NOT EXISTS threads_updated_at ON threads(updated_at DESC);
+      CREATE INDEX IF NOT EXISTS threads_status ON threads(status);
+      CREATE INDEX IF NOT EXISTS threads_created_at ON threads(created_at);
+    `);
+  },
 ];
 
 /** How many messages the search's index takes in one write. */
@@ -702,13 +712,14 @@ export class Store {
   }
 
   /**
-   * Gives up to `pages` free pages back to the disk, all of them without a number; true
-   * while some remain. Its copies, made page by page, shrink with it.
+   * Gives up to `pages` free pages back to the disk (bounded to `SHRINK_PAGES` by default);
+   * true while some remain. Its copies, made page by page, shrink with it.
    */
-  shrink(pages?: number): boolean {
+  shrink(pages = SHRINK_PAGES): boolean {
     if (this.db.isTransaction) return false;
+    const count = Math.max(1, Math.floor(pages));
     try {
-      this.db.exec(`PRAGMA incremental_vacuum${pages === undefined ? "" : `(${pages})`}`);
+      this.db.exec(`PRAGMA incremental_vacuum(${count})`);
       const remaining = freePages(this.db) > 0;
       this.db.exec("PRAGMA shrink_memory");
       return remaining;
@@ -756,6 +767,11 @@ export class Store {
       this.statements.set(query, statement);
     }
     return statement;
+  }
+
+  /** Uses the prepared-statement cache for fixed SQL, or prepares ad-hoc SQL with dynamic clauses. */
+  private query(sql: string, dynamic: boolean): StatementSync {
+    return dynamic ? this.db.prepare(sql) : this.sql(sql);
   }
 
   /** Runs `work` as one write: all of it lands, or none of it. */
@@ -886,16 +902,20 @@ export class Store {
 
   /** Forgets the lines older than `before`, and past the `keep` newest. */
   pruneActivity(before: number, keep: number): void {
-    this.sql(`DELETE FROM activity WHERE at < ?`).run(before);
-    this.sql(
-      `DELETE FROM activity WHERE id IN (SELECT id FROM activity ORDER BY at DESC, id DESC LIMIT -1 OFFSET ?)`,
-    ).run(keep);
+    this.transaction(() => {
+      this.sql(`DELETE FROM activity WHERE at < ?`).run(before);
+      this.sql(
+        `DELETE FROM activity WHERE id IN (SELECT id FROM activity ORDER BY at DESC, id DESC LIMIT -1 OFFSET ?)`,
+      ).run(keep);
+    });
   }
 
   /** True when there was such a device. Where Web Push reached it goes with it. */
   removeDevice(id: string): boolean {
-    this.sql(`DELETE FROM push_subscriptions WHERE device_id = ?`).run(id);
-    return Number(this.sql(`DELETE FROM devices WHERE id = ?`).run(id).changes) > 0;
+    return this.transaction(() => {
+      this.sql(`DELETE FROM push_subscriptions WHERE device_id = ?`).run(id);
+      return Number(this.sql(`DELETE FROM devices WHERE id = ?`).run(id).changes) > 0;
+    });
   }
 
   listPushSubscriptions(): PushSubscriptionRow[] {
@@ -1422,7 +1442,7 @@ export class Store {
   greenNotes(projectId: string): string[] {
     const rows = this.sql(
       `SELECT i.data FROM items i JOIN threads t ON t.id = i.thread_id
-         WHERE t.project_id = ? AND i.id LIKE 'green:%'`,
+         WHERE t.project_id = ? AND i.id >= 'green:' AND i.id < 'green;'`,
     ).all(projectId) as { data: string }[];
     return rows.flatMap((r) => {
       const item = this.readItem(r.data);
@@ -1733,18 +1753,20 @@ export class Store {
               LIMIT ?`,
           ).all(match, folded, threadId, limit)
         : hidden.length
-          ? this.sql(
-              `SELECT i.thread_id, i.id, i.data
-               FROM search_fts
-               JOIN search_docs d ON d.n = search_fts.rowid
-               JOIN threads t ON t.id = d.thread_id
-               JOIN items i ON i.thread_id = d.thread_id AND i.id = d.item_id
-              WHERE search_fts MATCH ?
-                AND instr(search_fts.text, ?) > 0
-                AND t.project_id NOT IN (${hidden.map(() => "?").join(", ")})
-              ORDER BY search_fts.rowid DESC
-              LIMIT ?`,
-            ).all(match, folded, ...hidden, limit)
+          ? this.db
+              .prepare(
+                `SELECT i.thread_id, i.id, i.data
+                 FROM search_fts
+                 JOIN search_docs d ON d.n = search_fts.rowid
+                 JOIN threads t ON t.id = d.thread_id
+                 JOIN items i ON i.thread_id = d.thread_id AND i.id = d.item_id
+                WHERE search_fts MATCH ?
+                  AND instr(search_fts.text, ?) > 0
+                  AND t.project_id NOT IN (${hidden.map(() => "?").join(", ")})
+                ORDER BY search_fts.rowid DESC
+                LIMIT ?`,
+              )
+              .all(match, folded, ...hidden, limit)
           : this.sql(
               `SELECT i.thread_id, i.id, i.data FROM (
                SELECT rowid AS n FROM search_fts
@@ -1805,31 +1827,33 @@ export class Store {
     ];
     // Each match is numbered within its thread, the latest first, and only the first few of
     // each thread are opened: at most `perThread` rows a thread, so `threads` threads fit.
-    const rows = this.sql(
-      `SELECT i.thread_id, i.id, i.data
-         FROM (
-           SELECT d.thread_id AS thread_id, d.item_id AS item_id, search_fts.rowid AS n,
-                  ROW_NUMBER() OVER (PARTITION BY d.thread_id ORDER BY search_fts.rowid DESC) AS nth,
-                  MAX(search_fts.rowid) OVER (PARTITION BY d.thread_id) AS latest
-             FROM search_fts
-             JOIN search_docs d ON d.n = search_fts.rowid
-             JOIN threads t ON t.id = d.thread_id
-            WHERE search_fts MATCH ?
-              AND instr(search_fts.text, ?) > 0
-            ${extraClauses}
-              AND t.project_id = ?
-              ${excludeClause}
-              AND CASE WHEN json_valid(t.extra) THEN json_extract(t.extra, '$.parentId') IS NULL
-                       ELSE t.extra IS NULL END
-              AND CASE WHEN json_valid(t.extra)
-                       THEN COALESCE(json_extract(t.extra, '$.kind'), '') != 'coordinator'
-                       ELSE t.extra IS NULL END
-         ) hit
-         JOIN items i ON i.thread_id = hit.thread_id AND i.id = hit.item_id
-        WHERE hit.nth <= ?
-        ORDER BY hit.latest DESC, hit.n DESC
-        LIMIT ?`,
-    ).all(...params) as { thread_id: string; id: string; data: string }[];
+    const rows = this.db
+      .prepare(
+        `SELECT i.thread_id, i.id, i.data
+           FROM (
+             SELECT d.thread_id AS thread_id, d.item_id AS item_id, search_fts.rowid AS n,
+                    ROW_NUMBER() OVER (PARTITION BY d.thread_id ORDER BY search_fts.rowid DESC) AS nth,
+                    MAX(search_fts.rowid) OVER (PARTITION BY d.thread_id) AS latest
+               FROM search_fts
+               JOIN search_docs d ON d.n = search_fts.rowid
+               JOIN threads t ON t.id = d.thread_id
+              WHERE search_fts MATCH ?
+                AND instr(search_fts.text, ?) > 0
+              ${extraClauses}
+                AND t.project_id = ?
+                ${excludeClause}
+                AND CASE WHEN json_valid(t.extra) THEN json_extract(t.extra, '$.parentId') IS NULL
+                         ELSE t.extra IS NULL END
+                AND CASE WHEN json_valid(t.extra)
+                         THEN COALESCE(json_extract(t.extra, '$.kind'), '') != 'coordinator'
+                         ELSE t.extra IS NULL END
+           ) hit
+           JOIN items i ON i.thread_id = hit.thread_id AND i.id = hit.item_id
+          WHERE hit.nth <= ?
+          ORDER BY hit.latest DESC, hit.n DESC
+          LIMIT ?`,
+      )
+      .all(...params) as { thread_id: string; id: string; data: string }[];
     const foldedQuery = fold(query).trim();
     return rows.flatMap((row): SearchHit[] => {
       const item = this.readItem(row.data);
@@ -1854,7 +1878,7 @@ export class Store {
   /** Messages per day since `since`, read from `items_activity_at` (its conditions, word for word). */
   /** The threads of the projects in `hidden` (locked ones) are left out. */
   activityDays(since: number, offsetMs: number, hidden: string[] = []): ActivityDay[] {
-    const rows = this.sql(
+    const rows = this.query(
       `SELECT CAST((json_extract(data, '$.at') - ?) / 86400000 AS INTEGER) AS day, COUNT(*) AS count
          FROM items
          WHERE json_extract(data, '$.kind') IN ('user', 'agent')
@@ -1868,6 +1892,7 @@ export class Store {
            }
          GROUP BY day
          ORDER BY day`,
+      hidden.length > 0,
     ).all(offsetMs, since, ...hidden) as { day: number; count: number }[];
     return rows.map((row) => ({ day: Number(row.day), count: Number(row.count) }));
   }
@@ -1972,12 +1997,13 @@ export class Store {
       merged.set(key, row);
     };
     if (dayFormatter) {
-      const raw = this.sql(
+      const raw = this.query(
         `SELECT at, project_id, thread_id, agent_id, model, currency,
                 tokens, input, output, cached, cost
            FROM turn_usage
            WHERE at >= ?${lockFilter}
            ORDER BY at`,
+        hidden.length > 0,
       ).all(since, ...lockArgs) as {
         at: number;
         project_id: string;
@@ -2001,7 +2027,7 @@ export class Store {
       }
       return [...merged.values()].sort((a, b) => a.day - b.day);
     }
-    const rows = this.sql(
+    const rows = this.query(
       `SELECT CAST(FLOOR((at - ?) / 86400000.0) AS INTEGER) AS day, project_id, thread_id, agent_id,
               model, currency, COUNT(*) AS turns, SUM(tokens) AS tokens, SUM(input) AS input,
               SUM(output) AS output, SUM(cached) AS cached, SUM(cost) AS cost
@@ -2009,6 +2035,7 @@ export class Store {
          WHERE at >= ?${lockFilter}
          GROUP BY day, project_id, thread_id, agent_id, model, currency
          ORDER BY day`,
+      hidden.length > 0,
     ).all(offsetMs, since, ...lockArgs) as {
       day: number;
       project_id: string;
@@ -2029,23 +2056,25 @@ export class Store {
 
   /** When the first turn was counted, leaving locked projects (and threads moved into them) out. */
   firstUsageAt(hidden: string[] = []): number | undefined {
-    const row = this.sql(
+    const row = this.query(
       `SELECT MIN(at) AS first FROM turn_usage${
         hidden.length
           ? ` WHERE project_id NOT IN (${hidden.map(() => "?").join(", ")})
               AND thread_id NOT IN (SELECT id FROM threads WHERE project_id IN (${hidden.map(() => "?").join(", ")}))`
           : ""
       }`,
+      hidden.length > 0,
     ).get(...(hidden.length ? [...hidden, ...hidden] : [])) as { first: number | null } | undefined;
     return row?.first ?? undefined;
   }
 
   /** When the first thread still kept was started, if any. */
   firstThreadAt(hidden: string[] = []): number | undefined {
-    const row = this.sql(
+    const row = this.query(
       `SELECT MIN(created_at) AS first FROM threads${
         hidden.length ? ` WHERE project_id NOT IN (${hidden.map(() => "?").join(", ")})` : ""
       }`,
+      hidden.length > 0,
     ).get(...hidden) as { first: number | null } | undefined;
     return row?.first ?? undefined;
   }
@@ -2071,7 +2100,7 @@ export class Store {
       this.sql(`DELETE FROM threads WHERE id = ?`).run(id);
       return changed;
     });
-    this.shrink();
+    this.shrink(SHRINK_PAGES);
     return released.map((thread) => this.getThread(thread)!);
   }
 
@@ -2090,10 +2119,12 @@ export class Store {
    * room they took back to the disk.
    */
   deleteProject(id: string): void {
-    this.deleteSetting(`${PROJECT_MEMORY_PREFIX}${id}`);
-    this.deleteSetting(`${MEMORY_NOTES_PREFIX}${id}`);
-    this.sql(`DELETE FROM projects WHERE id = ?`).run(id);
-    this.shrink();
+    this.transaction(() => {
+      this.deleteSetting(`${PROJECT_MEMORY_PREFIX}${id}`);
+      this.deleteSetting(`${MEMORY_NOTES_PREFIX}${id}`);
+      this.sql(`DELETE FROM projects WHERE id = ?`).run(id);
+    });
+    this.shrink(SHRINK_PAGES);
   }
 
   /** Removes the item and every item after it; returns what was removed. */

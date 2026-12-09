@@ -71,15 +71,33 @@ export function limitsModel(window: QuotaWindow, model?: (string | undefined)[])
 export function tightest(
   quota: AgentQuota | undefined,
   model?: (string | undefined)[],
+  now?: number,
 ): QuotaWindow | undefined {
   if (!quota || quota.state !== "ok") return undefined;
   const any = model === undefined && quota.windows.every((w) => !limitsModel(w));
   let worst: QuotaWindow | undefined;
+  let expiredWorst: QuotaWindow | undefined;
+  const pick = (current: QuotaWindow | undefined, candidate: QuotaWindow): QuotaWindow => {
+    if (!current || candidate.usedPercent > current.usedPercent) return candidate;
+    if (
+      candidate.usedPercent === current.usedPercent &&
+      candidate.usedPercent >= 100 &&
+      candidate.resetsAt !== undefined &&
+      (current.resetsAt === undefined || candidate.resetsAt > current.resetsAt)
+    ) {
+      return candidate;
+    }
+    return current;
+  };
   for (const w of quota.windows) {
     if (!any && !limitsModel(w, model)) continue;
-    if (!worst || w.usedPercent > worst.usedPercent) worst = w;
+    if (now !== undefined && w.resetsAt !== undefined && w.resetsAt <= now) {
+      expiredWorst = pick(expiredWorst, w);
+      continue;
+    }
+    worst = pick(worst, w);
   }
-  return worst;
+  return worst ?? expiredWorst;
 }
 
 /**
@@ -92,7 +110,7 @@ export function spentUntil(
   now = Date.now(),
 ): { until?: number } | false | undefined {
   if (!quota || quota.state !== "ok") return undefined;
-  const window = tightest(quota, model);
+  const window = tightest(quota, model, now);
   if (!window) return undefined;
   // Figures read before the reset they announced say nothing of now.
   if (window.resetsAt !== undefined && window.resetsAt <= now) return false;

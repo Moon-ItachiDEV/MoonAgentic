@@ -263,12 +263,53 @@ describe("pr-review parsing, synthesis, slots, prompts, and confrontation", () =
       { point: 1, verdict: "withdraw", severity: "minor" },
     ]);
     eq(R.readVerdicts("Je suis d'accord avec tout.", 2), undefined);
+    // All out-of-range verdicts when points exist -> undefined so the reviewer is re-asked.
+    eq(R.readVerdicts('{"verdicts": [{"point": 99, "verdict": "accord"}]}', 2), undefined);
     const rJson =
       '{"rulings": [{"point": 2, "verdict": "écarté", "severity": "critique"}, {"point": 3, "verdict": "réel", "severity": "majeur"}, {"point": 1, "verdict": "réel"}]}';
     eq(R.readRulings(rJson, [1, 2]), [
       { point: 1, real: false },
       { point: 2, real: true, severity: "major" },
     ]);
+    // Explicit negative/positive phrasing, accent normalization, and rejection of unrecognized verdicts.
+    for (const neg of [
+      "false positive",
+      "dismissed",
+      "pas réel",
+      "infondé",
+      "rejeté",
+      "non",
+      "no",
+      "sans objet",
+    ]) {
+      eq(R.readRulings(JSON.stringify({ rulings: [{ point: 2, verdict: neg }] }), [1]), [
+        { point: 1, real: false },
+      ]);
+    }
+    for (const pos of ["réel", "réel (non bloquant)", "confirmé", "upheld", "valide"]) {
+      eq(R.readRulings(JSON.stringify({ rulings: [{ point: 2, verdict: pos }] }), [1]), [
+        { point: 1, real: true },
+      ]);
+    }
+    eq(R.readRulings(JSON.stringify({ rulings: [{ point: 2, real: false }] }), [1]), [
+      { point: 1, real: false },
+    ]);
+    eq(
+      R.readRulings(
+        JSON.stringify({
+          rulings: [
+            { point: 2, verdict: "" },
+            { point: 3, verdict: "incertain" },
+          ],
+        }),
+        [1, 2],
+      ),
+      undefined,
+    );
+    eq(
+      R.readRulings(JSON.stringify({ rulings: [{ point: 99, verdict: "réel" }] }), [1]),
+      undefined,
+    );
     const dp = R.debatePrompt(
       [pt([0, 1])],
       [

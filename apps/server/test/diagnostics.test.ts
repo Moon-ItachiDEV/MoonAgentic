@@ -90,6 +90,17 @@ describe("process-tree parsing, formatting, and readLogTail", () => {
     eq(D.sumProcessTreeBytes(10, procs), { bytes: 175e6, count: 3 });
     eq(D.sumProcessTreeBytes(999, procs), { bytes: 0, count: 0 });
     eq(D.sumProcessTreeBytes(30, procs), { bytes: 30, count: 2 });
+    const meminfo = [
+      "MemTotal:       16384000 kB",
+      "MemFree:          512000 kB",
+      "MemAvailable:    9216000 kB",
+      "Buffers:          400000 kB",
+      "Cached:          8000000 kB",
+    ].join("\n");
+    eq(D.parseLinuxMemInfo(meminfo), 9_216_000 * 1024);
+    eq(D.parseLinuxMemInfo("MemAvailable: 0 kB\r\n"), 0);
+    eq(D.parseLinuxMemInfo("MemTotal: 16384000 kB\nMemFree: 512000 kB\n"), undefined);
+    eq(D.parseLinuxMemInfo(""), undefined);
     eq([0, 512 * 1024, 250 * M, 16 * G].map(D.formatBytes), ["0 o", "512 Ko", "250 Mo", "16,0 Go"]);
     eq([42, 125, 3_660, 90_000].map(D.formatUptime), [
       "42 s",
