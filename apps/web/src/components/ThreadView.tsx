@@ -130,7 +130,7 @@ function Conversation({
   const loose = isDiscussionsProject(
     connection.getState().projects.find((p) => p.id === thread.projectId),
   );
-  const pillPlan = loose ? undefined : thread.plan?.item;
+  const pillPlan = !loose && thread.plan?.entries.length ? thread.plan.item : undefined;
   const endPlan =
     useScreen().roomy && !loose && thread.plan?.entries.length ? thread.plan.entries : undefined;
   const items = itemsProp ?? timeline.items;
@@ -616,7 +616,9 @@ function Conversation({
           <PlanCard
             thread={thread}
             entries={endPlan}
-            doing={working && !thread.inLine ? activityLabel(lastItem) : undefined}
+            doing={
+              thread.status === "running" && !thread.inLine ? activityLabel(lastItem) : undefined
+            }
           />
         )}
         {working && thread.quietSince && (

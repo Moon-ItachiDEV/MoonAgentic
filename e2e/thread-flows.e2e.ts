@@ -775,6 +775,14 @@ describe("a thread's plan", () => {
           const paneCard = page.locator(".rpan .plcard");
           await poll(() => paneCard.getByRole("listitem").count(), { timeout: 20_000 }).toBe(3);
           expect(await page.locator(".rpan .crumb .plr").count()).toBe(0);
+          const mark = await paneCard
+            .locator(".plm")
+            .first()
+            .evaluate((el) => ({
+              radius: getComputedStyle(el).borderRadius,
+              after: getComputedStyle(el, "::after").content,
+            }));
+          expect(mark).toEqual({ radius: "50%", after: "none" });
           await snap(page, `plan-bureau-${scheme}-2-panneau`, 600);
         },
       ),

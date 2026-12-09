@@ -1883,6 +1883,7 @@ kbd {
 @media (prefers-reduced-motion: reduce) {
   .plpan,
   .plpan.out,
+  .plcard,
   .plst li,
   .plspin {
     animation: none;
@@ -1984,14 +1985,21 @@ kbd {
   width: 18px;
   height: 18px;
   margin: 2px;
+  border-radius: 50%;
   background: none;
   box-shadow: none;
   border: 1.5px dotted var(--faint);
+}
+.plcard .plm::after {
+  content: none;
 }
 .plcard .plm.h {
   border: 1.5px solid var(--fg);
 }
 .plcard .plm.c {
+  width: 22px;
+  height: 22px;
+  margin: 0;
   border: 0;
 }
 .plcard .plm.d {

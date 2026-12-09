@@ -94,4 +94,10 @@ describe("a thread's plan on a computer, in its conversation", () => {
     expect(html).toContain('<div class="live" role="status">');
     expect(lines(html)).toBe(1);
   });
+
+  it("shows what the agent is doing under the active step only while running, not while waiting", () => {
+    const active: PlanEntry[] = [{ content: "Modifier la valeur", status: "in_progress" }];
+    expect(draw(thread(active, "running"))).toContain('class="pldo shimmer"');
+    expect(draw(thread(active, "waiting"))).not.toContain('class="pldo shimmer"');
+  });
 });
