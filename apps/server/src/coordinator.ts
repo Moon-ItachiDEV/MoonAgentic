@@ -56,6 +56,7 @@ import { plainLabel } from "./labels.ts";
 import { MAX_ISSUE_LABELS } from "./issues.ts";
 import { workerModel } from "./worker-model.ts";
 import { LAST_WAKE, ThreadNews, WAKE_GUIDE } from "./thread-news.ts";
+import { defaultPermissionMode } from "./hub/helpers.ts";
 
 /** Threads a coordinator may open while answering one message, so a mistake cannot flood. */
 const MAX_OPENED_PER_TURN = 4;
@@ -413,8 +414,9 @@ export class Coordinators {
       title: `Coordinateur · ${project.name}`,
       agentId,
       status: "idle",
-      // It reads and routes; anything it would change still asks first.
-      permissionMode: "supervised",
+      // Starts with the user's default access (still limited to reads on the coordinator itself);
+      // threads it opens inherit this access.
+      permissionMode: defaultPermissionMode(this.store),
       ...(model ? { model } : {}),
       kind: "coordinator",
       createdAt: now,

@@ -167,6 +167,27 @@ describe("permission rules", () => {
       [{ command: ["bash", "-lc", "git log -3"] }, "git log -3"],
       [{ command: "/bin/bash -lc 'git status'" }, "git status"],
       [{ command: 'powershell.exe -NoProfile -Command "Get-Content a.ts"' }, "Get-Content a.ts"],
+      [
+        {
+          CommandLine:
+            "Get-ChildItem -Path app/coeur/src, app/interface -Recurse -File | Select-Object -ExpandProperty FullName",
+          Cwd: String.raw`C:\proj`,
+        },
+        "Get-ChildItem -Path app/coeur/src, app/interface -Recurse -File | Select-Object -ExpandProperty FullName",
+      ],
+      [
+        {
+          commandLine: String.raw`Select-String -Path "app\coeur\src\**\*.rs" -Pattern "fn ouvrir_lien|fn choisir_fichier_breezy"`,
+        },
+        String.raw`Select-String -Path "app\coeur\src\**\*.rs" -Pattern "fn ouvrir_lien|fn choisir_fichier_breezy"`,
+      ],
+      [{ command_line: "git status" }, "git status"],
+      [
+        {
+          command: String.raw`powershell.exe -NoProfile -Command "Select-String -Path 'app\coeur\src\**\*.rs' -Pattern 'foo|bar'"`,
+        },
+        String.raw`Select-String -Path 'app\coeur\src\**\*.rs' -Pattern 'foo|bar'`,
+      ],
       [undefined, "git show HEAD", "git show HEAD"],
       [{ command: "find", args: [".", "-name", "*.ts"] }, "find . -name '*.ts'"],
     ];
@@ -176,6 +197,8 @@ describe("permission rules", () => {
       { command: { argv: ["rm", "-rf", "/"] } },
       { command: ["rm", 1] },
       { cmd: 5 },
+      { command: "git status", CommandLine: "rm -rf /" },
+      { cmd: "git status", commandLine: "rm -rf /" },
       { args: ["-rf", "/"] },
       { argv: ["rm", "-rf", "/"] },
       { script: "rm -rf /" },
@@ -198,6 +221,8 @@ describe("permission rules", () => {
       `sh -c "sort victim '--out$1put=pwned'"`,
       `powershell -NoProfile -Command "find . '-de$1lete'"`,
       `pwsh -Command "git diff '--out$1put=pwned'"`,
+      String.raw`powershell.exe -NoProfile -Command "Get-Content a.ts \" ; rm -rf /"`,
+      String.raw`powershell.exe -NoProfile -Command "Get-Content a.ts \\" ; rm -rf /"`,
     ]) {
       expect(readOnlyCommand(wrapped), wrapped).toBe(false);
       expect(grantKeys(runCall(wrapped)), wrapped).toBeUndefined();
@@ -242,6 +267,17 @@ describe("permission rules", () => {
       c(
         String.raw`C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -Command "Get-Content a.ts"`,
       ),
+      c(
+        String.raw`powershell.exe -NoProfile -Command "Select-String -Path 'app\coeur\src\**\*.rs' -Pattern 'fn ouvrir_lien|fn choisir_fichier_breezy'"`,
+      ),
+      {
+        CommandLine:
+          "Get-ChildItem -Path app/coeur/src, app/interface -Recurse -File | Select-Object -ExpandProperty FullName",
+        Cwd: String.raw`C:\proj`,
+      },
+      {
+        commandLine: String.raw`Select-String -Path "app\coeur\src\**\*.rs" -Pattern "fn ouvrir_lien|fn choisir_fichier_breezy"`,
+      },
       c(["bash", "-c", "git status"]),
       c(["/bin/sh", "-c", "git status"]),
     ];

@@ -1024,6 +1024,31 @@ export function Composer(props: {
       </button>
     );
 
+  const accessPill = (folded: boolean) => {
+    const icon = full ? "bolt" : mode === "edits" ? "edit" : "hand";
+    const label = full ? "Accès complet" : mode === "edits" ? "Éditions auto" : "Supervisé";
+    const aria = full
+      ? "Accès complet : l'agent agit sans demander"
+      : mode === "edits"
+        ? "Éditions auto : modifie les fichiers du fil sans demander"
+        : "Supervisé : demande avant d'agir";
+    return (
+      <button
+        type="button"
+        className={`accp${folded ? " folded" : ""}${mode === "supervised" ? " sup" : ""}`}
+        aria-label={aria}
+        title={aria}
+        onClick={() => {
+          closeMenus();
+          setSheet("plus");
+        }}
+      >
+        <I n={icon} s={13} />
+        {folded ? <span className="wo">{label}</span> : label}
+      </button>
+    );
+  };
+
   return (
     <div
       className="cw"
@@ -1241,38 +1266,13 @@ export function Composer(props: {
               }
             }}
           />
+          {!open && !voice && accessPill(true)}
           {!open && micButton(19, true)}
           {!open && sendButtons}
         </div>
         <div className="bar">
           {plusButton(22)}
-          <span className="acs">
-            {full ? (
-              <button
-                className="accp"
-                aria-label="Accès complet : l'agent agit sans demander"
-                onClick={() => {
-                  closeMenus();
-                  setSheet("plus");
-                }}
-              >
-                <I n="bolt" s={13} />
-                Accès complet
-              </button>
-            ) : mode === "edits" ? (
-              <button
-                className="accp"
-                aria-label="Éditions auto : modifie les fichiers du fil sans demander"
-                onClick={() => {
-                  closeMenus();
-                  setSheet("plus");
-                }}
-              >
-                <I n="edit" s={13} />
-                Éditions auto
-              </button>
-            ) : null}
-          </span>
+          <span className="acs">{accessPill(false)}</span>
           <span className="sp" />
           {usage && !outside && (
             <button

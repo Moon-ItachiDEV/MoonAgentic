@@ -181,6 +181,8 @@ export interface DispatchHost {
   waitInsteadOfFallback(threadId: string): Promise<void>;
   moveThread(threadId: string, projectId: string): Promise<void>;
   setPermissionMode(threadId: string, permissionMode: PermissionMode): void;
+  noteCoordinatorAccess(projectId: string, permissionMode: PermissionMode): void;
+  syncCoordinatorsAccess(permissionMode: PermissionMode): void;
   respondToPermission(threadId: string, itemId: string, optionId: string, followUp?: string): void;
   respondToQuestion(threadId: string, itemId: string, answers: QuestionAnswer[]): void;
   discover(agentId: string, projectId?: string): Promise<void>;

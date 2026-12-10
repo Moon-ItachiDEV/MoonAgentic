@@ -256,14 +256,20 @@ const spells = (arg: string, option: string): boolean => {
   return name.length > 2 && option.startsWith(name);
 };
 
+/** Keys ACP agents use to carry a shell command in `rawInput`. */
+const COMMAND_KEYS = ["command", "cmd", "commandLine", "CommandLine", "command_line"] as const;
+
 /** The command a tool call runs, as the agent sent it. */
 export function commandOf(call: acp.ToolCallUpdate | acp.ToolCall): string | undefined {
   const rawInput = call.rawInput;
   const raw =
     rawInput && typeof rawInput === "object" && !Array.isArray(rawInput)
-      ? (rawInput as { command?: unknown; cmd?: unknown; args?: unknown })
+      ? (rawInput as Record<string, unknown>)
       : undefined;
-  const command = raw?.command ?? raw?.cmd;
+  const present = raw ? COMMAND_KEYS.filter((k) => raw[k] !== undefined) : [];
+  // Conflicting command fields (`{ command: "ls", CommandLine: "rm -rf /" }`) never pass.
+  if (present.length > 1) return undefined;
+  const command = present.length === 1 ? raw![present[0]!] : undefined;
   if (typeof command === "string") {
     if (raw?.args === undefined) return unwrap(command);
     // { command: "find", args: [".", "-delete"] }: the arguments count as much as the program.
@@ -326,9 +332,11 @@ function unwrap(command: string): string {
   const posix = /^\s*(\S*?)(?:ba|z)?sh(?:\.exe)?\s+-l?c\s+(?:'([^']*)'|"([^"\\]*)")\s*$/.exec(
     command,
   );
+  // PowerShell uses backtick (not backslash) to escape quotes, so single path backslashes
+  // (`app\src\*.rs`) inside `-Command "..."` stay literal; `\"` and `\\` are still rejected.
   const m =
     posix ??
-    /^\s*(\S*?)(?:powershell|pwsh)(?:\.exe)?\s+(?:-\w+\s+)*?-Command\s+(?:'([^']*)'|"([^"\\]*)")\s*$/i.exec(
+    /^\s*(\S*?)(?:powershell|pwsh)(?:\.exe)?\s+(?:-\w+\s+)*?-Command\s+(?:'([^']*)'|"((?:[^"\\]|\\[^"\\])*)")\s*$/i.exec(
       command,
     );
   // The shell given by a path that is not the system's (`./sh -c 'ls'`) is a file of the

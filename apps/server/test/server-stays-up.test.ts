@@ -605,6 +605,8 @@ describe("saved values the server did not write itself", () => {
     ["pinnedProjects", { p1: true }, hasAgent("custom-garde")],
     ["lock.projects", { p1: true }, hasAgent("custom-garde")],
     ["defaults", "texte", f("defaults", undefined)],
+    ["coordinatorCustomAccess", { p1: true }, hasAgent("custom-garde")],
+    ["coordinatorsSyncedDefaults", "texte", hasAgent("custom-garde")],
     ["customAgents", { a: 1 }, hasAgent("demo")],
     ["customAgents", [null, 42, {}, custom], hasAgent("custom-garde")],
     ["favorites", [1, 2], f("favorites", {})],

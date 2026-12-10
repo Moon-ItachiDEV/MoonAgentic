@@ -3229,6 +3229,31 @@
   font-size: 13px;
   font-weight: 500;
 }
+.accp.sup {
+  background: transparent;
+  color: var(--muted);
+  font-weight: 400;
+}
+.accp.folded {
+  flex: none;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 14px;
+  font-size: 12px;
+  gap: 5px;
+  white-space: nowrap;
+}
+.scr:not(.wide) .accp.folded {
+  width: 28px;
+  padding: 0;
+  justify-content: center;
+}
+@media (hover: hover) {
+  .accp:hover {
+    background: var(--hover);
+    color: var(--fg);
+  }
+}
 .queue {
   height: 34px;
   padding: 0 14px;
