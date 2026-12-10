@@ -1083,6 +1083,192 @@ describe("a project's coordinator", () => {
     await cancelAndWait(env.hub, held);
   }, 90_000);
 
+  it("carries an open thread on to the model and effort asked, in the same thread, then sends the follow-up", async () => {
+    // 2026-12-10: « fait les tests avec opus en high, dans le même fil » got « mes outils ne
+    // permettent pas de changer le modèle d'un fil déjà ouvert », and the user changed it himself.
+    expect(coordinatorPrompt("p")).toContain(
+      "Ne dis jamais que tu ne peux pas changer le modèle d'un fil ouvert",
+    );
+    const schema = COORDINATOR_TOOLS.find((t) => t.name === "message_thread")!.inputSchema;
+    expect(Object.keys(schema.properties as object)).toEqual(
+      expect.arrayContaining(["agent", "model", "effort"]),
+    );
+    const env = await coordinated();
+    const { hub, store } = env;
+    const claude = addMockAgent(hub, "Mock Claude", {
+      models: [
+        { value: "sonnet", name: "Sonnet 5.5", efforts: ["low", "medium", "high"] },
+        { value: "opus", name: "Opus 5.5", efforts: ["low", "medium", "high", "xhigh"] },
+      ],
+      reply: "model-effort",
+    }).id;
+    await hub.discover(claude);
+    const tid = mkThread(env, "Relis tout le projet");
+    await hub.whenIdle(tid);
+    await arm(env);
+    const users = () => items(env, tid).filter((i) => i.kind === "user");
+    expect(users()).toHaveLength(1);
+
+    // Named without its agent: the one agent that offers it takes the thread over.
+    const moved = await env.call<{ sent_to?: string; now_on?: string }>("message_thread", {
+      thread_id: tid,
+      model: "Opus 5.5",
+      effort: "high",
+      text: "Vérifie chaque constat par un test.",
+    });
+    expect(moved.error).toBeUndefined();
+    expect(moved.result).toMatchObject({ sent_to: expect.any(String), now_on: "Opus 5.5 · High" });
+    await soon(() => users().length).toBe(2);
+    await hub.whenIdle(tid);
+    expect(th(env, tid)).toMatchObject({
+      agentId: claude,
+      model: "opus",
+      settings: { effort: "high" },
+    });
+    // The same thread, its conversation handed over, and the follow-up answered on that model.
+    expect(store.listThreads().filter((t) => t.kind !== "coordinator")).toHaveLength(1);
+    expect(items(env, tid)).toContainEqual(
+      expect.objectContaining({ kind: "handoff", from: "demo", to: claude }),
+    );
+    expect(users().at(-1)).toMatchObject({
+      from: "coordinator",
+      text: expect.stringContaining("Vérifie chaque constat par un test."),
+    });
+    expect(items(env, tid).findLast((i) => i.kind === "agent")).toMatchObject({
+      text: "ran:opus:high",
+    });
+
+    // The same agent, another effort only, without a message: nothing is sent.
+    const effortOnly = await env.call<{ changed?: string; now_on?: string }>("message_thread", {
+      thread_id: tid,
+      effort: "xhigh",
+    });
+    expect(effortOnly.result).toMatchObject({
+      changed: expect.any(String),
+      now_on: "Opus 5.5 · Xhigh (UltraMoon)",
+    });
+    expect(th(env, tid)).toMatchObject({
+      agentId: claude,
+      model: "opus",
+      settings: { effort: "xhigh" },
+    });
+    expect(users()).toHaveLength(2);
+    expect(
+      (await env.call("message_thread", { thread_id: tid, text: "Et maintenant ?" })).error,
+    ).toBeUndefined();
+    await hub.whenIdle(tid);
+    await soon(
+      () => (items(env, tid).findLast((i) => i.kind === "agent") as { text?: string })?.text,
+    ).toBe("ran:opus:xhigh");
+  }, 90_000);
+
+  it("refuses a model or effort the agent lacks, leaving the thread as it was and its message unsent", async () => {
+    const env = await coordinated();
+    const tid = mkThread(env, "Corrige la réponse");
+    await env.hub.whenIdle(tid);
+    await arm(env);
+    const before = th(env, tid);
+    const users = () => items(env, tid).filter((i) => i.kind === "user").length;
+    const tried = async (args: Record<string, unknown>) =>
+      (await env.call("message_thread", { thread_id: tid, text: "Suite", ...args })).error;
+    const badEffort = await tried({ model: "rapide", effort: "xhigh" });
+    expect(badEffort).toContain("ne propose pas l'effort « xhigh »");
+    expect(badEffort).toContain("sans changer ce fil");
+    expect(badEffort).not.toContain("ouvrir");
+    expect(await tried({ model: "Opus 9" })).toContain("ne propose pas le modèle « Opus 9 »");
+    expect(await tried({ agent: "Inconnu" })).toContain("Agent inconnu");
+    expect((await env.call("message_thread", { thread_id: tid })).error).toContain(
+      "« text » est requis",
+    );
+    expect(th(env, tid)).toMatchObject({
+      agentId: before.agentId,
+      model: before.model,
+      settings: before.settings,
+    });
+    expect(users()).toBe(1);
+
+    // The same agent, another of its models and the effort only it has.
+    const ok = await env.call<{ now_on?: string }>("message_thread", {
+      thread_id: tid,
+      model: "Démo précis",
+      effort: "UltraMoon",
+    });
+    expect(ok.result!.now_on).toBe("Démo précis · Max (UltraMoon)");
+    expect(th(env, tid)).toMatchObject({
+      agentId: "demo",
+      model: "precis",
+      settings: { effort: "max" },
+    });
+    expect(users()).toBe(1);
+  }, 60_000);
+
+  it("changes the model of a thread at work only between turns: after cutting in, or when it is done", async () => {
+    const env = await coordinated();
+    await arm(env);
+    const tid = mkThread(env, "Corrige la réponse", {
+      permissionMode: "supervised",
+      model: "precis",
+    });
+    await soon(() => th(env, tid).status).toBe("waiting");
+    const queued = await env.call("message_thread", {
+      thread_id: tid,
+      model: "rapide",
+      text: "Avec le modèle rapide",
+    });
+    expect(queued.error).toContain("Ce fil travaille");
+    expect(queued.error).toContain("steer");
+    expect(th(env, tid).model).toBe("precis");
+    expect(th(env, tid).queue ?? []).toHaveLength(0);
+
+    const cut = await env.call<{ interrupted?: boolean; now_on?: string }>("message_thread", {
+      thread_id: tid,
+      model: "rapide",
+      effort: "haut",
+      text: "Avec le modèle rapide",
+      mode: "steer",
+    });
+    expect(cut.error).toBeUndefined();
+    expect(cut.result).toMatchObject({
+      interrupted: true,
+      now_on: "Démo rapide · Haut (UltraMoon)",
+    });
+    expect(th(env, tid)).toMatchObject({ model: "rapide", settings: { effort: "haut" } });
+    expect(items(env, tid).findLast((i) => i.kind === "user")).toMatchObject({
+      text: expect.stringContaining("Avec le modèle rapide"),
+    });
+    await soon(() => th(env, tid).status).toBe("waiting");
+    await cancelAndWait(env.hub, tid);
+  }, 90_000);
+
+  it("puts a thread still in line on the model asked, which it starts on", async () => {
+    const env = await coordinated();
+    await act(env, { type: "coordinator.setParallel", parallel: 1 });
+    await arm(env);
+    const first = (await open(env, "un", { brief: "Fais un" })).result!.opened.id;
+    const second = (await open(env, "deux", { brief: "Fais deux" })).result!;
+    expect(second.in_line).toBeTruthy();
+    const sId = second.opened.id;
+    const q = await env.call<{ queued_for?: string; now_on?: string }>("message_thread", {
+      thread_id: sId,
+      model: "precis",
+      effort: "max",
+      text: "Et pense aux tests",
+    });
+    expect(q.result).toMatchObject({
+      queued_for: expect.any(String),
+      now_on: "Démo précis · Max (UltraMoon)",
+    });
+    expect(th(env, sId)).toMatchObject({ model: "precis", settings: { effort: "max" } });
+    expect(th(env, sId).held).toContain("Et pense aux tests");
+    await soon(() => th(env, first).status).toBe("waiting");
+    await cancelAndWait(env.hub, first);
+    await soon(() => th(env, sId).held).toBeUndefined();
+    await soon(() => env.store.getSessionId(sId)).not.toBeNull();
+    expect(th(env, sId)).toMatchObject({ model: "precis", settings: { effort: "max" } });
+    await soon(() => th(env, sId).status).toBe("waiting");
+    await cancelAndWait(env.hub, sId);
+  }, 90_000);
+
   it("routes by project default, general route, and role model, and notes work kind on the thread", async () => {
     const env = await coordinated();
     expect(THREAD_KINDS).toEqual(WORK_KINDS);

@@ -350,7 +350,7 @@ export const OPEN_PULL_REQUEST_TOOL: CoordinatorTool = {
 const LIST_AGENTS_TOOL: CoordinatorTool = {
   name: "list_agents",
   description:
-    "Les agents prêts, leurs modèles et les niveaux d'effort de chaque modèle, pour donner à open_thread l'agent, le modèle et l'effort que l'utilisateur demande. Lecture seule.",
+    "Les agents prêts, leurs modèles et les niveaux d'effort de chaque modèle, pour donner à open_thread ou à message_thread l'agent, le modèle et l'effort que l'utilisateur demande. Lecture seule.",
   inputSchema: { type: "object", properties: {} },
 };
 
@@ -887,12 +887,31 @@ export const COORDINATOR_TOOLS: CoordinatorTool[] = [
   {
     name: "message_thread",
     description:
-      "Envoie une suite à un fil existant du projet, plutôt que d'en ouvrir un autre sur le même sujet. Si son agent travaille, le message attend la fin de son tour (queue) ; steer l'arrête pour lui donner le message tout de suite.",
+      "Envoie une suite à un fil existant du projet, plutôt que d'en ouvrir un autre sur le même sujet. Si son agent travaille, le message attend la fin de son tour (queue) ; steer l'arrête pour lui donner le message tout de suite. Avec agent, model ou effort, MoonAgentic passe d'abord le fil sur ce modèle et cet effort, puis lui envoie le message : le fil garde sa conversation, sa branche et sa PR.",
     inputSchema: {
       type: "object",
       properties: {
         thread_id: { type: "string", description: "L'identifiant du fil." },
-        text: { type: "string", description: "Le message pour l'agent du fil." },
+        text: {
+          type: "string",
+          description:
+            "Le message pour l'agent du fil. Facultatif seulement quand tu changes son modèle ou son effort sans rien lui demander.",
+        },
+        agent: {
+          type: "string",
+          description:
+            "Identifiant de l'agent (list_agents) qui reprend le fil, seulement si l'utilisateur veut un autre agent ou un modèle d'un autre agent : il reçoit la conversation du fil.",
+        },
+        model: {
+          type: "string",
+          description:
+            "Le modèle sur lequel le fil continue (son identifiant ou son nom, comme dans list_agents), seulement si l'utilisateur l'a demandé. Sans agent, celui du fil ou le seul agent qui propose ce modèle.",
+        },
+        effort: {
+          type: "string",
+          description:
+            "Le niveau d'effort sur lequel le fil continue, seulement si l'utilisateur l'a demandé : le nom d'un niveau de ce modèle dans list_agents. Un niveau que le modèle n'a pas est refusé, jamais remplacé.",
+        },
         mode: {
           type: "string",
           description:
@@ -900,7 +919,7 @@ export const COORDINATOR_TOOLS: CoordinatorTool[] = [
           enum: [...MESSAGE_MODES],
         },
       },
-      required: ["thread_id", "text"],
+      required: ["thread_id"],
     },
   },
   {

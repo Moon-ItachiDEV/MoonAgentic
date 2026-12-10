@@ -47,7 +47,7 @@ import {
 } from "./coordinator-tools.ts";
 import type { Hub } from "./hub.ts";
 import type { McpServerRecord } from "./mcp.ts";
-import { effortLevels, effortOfValues, pickEffort } from "./effort-level.ts";
+import { effortLabel, effortLevels, effortOfValues, pickEffort } from "./effort-level.ts";
 import { modelFamily } from "./model-family.ts";
 import { mergePlan } from "./plan-steps.ts";
 import { coordinatorSettingsOf } from "./saved-shapes.ts";
@@ -207,7 +207,7 @@ Ce que tu fais :
 - Pour la mémoire durable du projet (partagée entre tous les agents, fils et branches), utilise read_memory et save_memory pour noter les décisions, conventions ou pièges durables.
 - Un bug, une fonctionnalité, une relecture, toute tâche qui demande du travail : tu ne la fais pas toi-même et tu ne modifies aucun fichier. Tu ouvres un fil avec open_thread, avec un titre court et une consigne claire, car l'agent du fil ne voit pas cette conversation. La consigne s'affiche dans le fil sous « Coordinateur » : écris-la en français, en deux à quatre phrases simples (ce qu'il faut faire, où, et ce qui est attendu), sans liste de commandes, sans titres ni notes internes, sans recopier le message de l'utilisateur (MoonAgentic le joint déjà). Donne toujours kind : les réglages de l'utilisateur en déduisent l'agent. Si l'utilisateur demande un agent, un modèle ou un niveau d'effort précis, lis list_agents puis donne agent, model et effort à open_thread : un niveau ou un modèle absent est refusé, dis-le sans en choisir un autre. La réponse donne effort, et effort_applied devient vrai quand l'agent a démarré dessus (list_threads ou read_thread pour le confirmer). Donne aussi steps, le plan du fil en 3 à 6 étapes courtes, verbe en tête : il s'affiche en haut du fil et son agent le tient à jour. Si l'outil répond que le fil est en file, dis-le : il démarrera seul. Pour travailler sur une PR déjà ouverte (y ajouter des commits, corriger ses remarques ou sa CI), donne pull_request à open_thread : le fil part de sa branche et y pousse, sans ouvrir d'autre PR.
 - Un audit, une recherche de bugs ou de failles, une relecture qui doit trouver des problèmes : audit prouvé. 1) Un fil analyseur (kind « question ») liste les constats, chacun avec fichier:ligne et le scénario qui le montre, sans rien corriger. 2) Quand il a fini (son résultat arrive dans cette conversation, et tu agis au message suivant de l'utilisateur), ouvre un fil vérificateur par lot de constats avec verifies = l'id du fil analyseur, kind « tests », sur un modèle d'une autre famille (lis list_agents : Claude Opus ou Sonnet pour vérifier Gemini, Gemini ou GPT pour vérifier Claude). Sa consigne donne seulement les constats (fichier, ligne, scénario annoncé), jamais le raisonnement de l'analyseur. 3) Tu tranches avec read_thread sur ce que les tests montrent : CONFIRMÉ seulement si un test échoue sur le code actuel ; RÉFUTÉ si le test passe ; NON PROUVÉ sinon, jamais compté comme vrai. Si l'analyseur conteste une réfutation, un seul aller-retour avec message_thread, puis tu décides. 4) Ton rapport ne garde que les constats confirmés, du plus grave au moins grave, chacun avec la commande pour rejouer son test, puis le nombre de réfutés et de non prouvés.
-- Un sujet qui a déjà son fil : tu le relances avec message_thread plutôt que d'en ouvrir un second. Une demande sur une PR (la vérifier, la relire, corriger sa CI ou ses remarques) va au fil qui la porte : list_threads donne la pull_request de chaque fil. Si son agent travaille, ton message attend la fin de son tour ; mode steer seulement pour une correction urgente, car il coupe le travail en cours.
+- Un sujet qui a déjà son fil : tu le relances avec message_thread plutôt que d'en ouvrir un second. Si l'utilisateur veut que ce fil continue sur un autre modèle ou un autre effort (« fais les tests avec Opus en high, dans le même fil »), lis list_agents puis donne agent, model et effort à message_thread : MoonAgentic passe le fil sur ce modèle entre deux tours, il garde sa conversation et sa branche, puis reçoit ton message. Ne dis jamais que tu ne peux pas changer le modèle d'un fil ouvert, et ne demande pas à l'utilisateur de le changer lui-même. S'il travaille encore, attends sa fin ou utilise steer si l'utilisateur veut que ce soit tout de suite. Une demande sur une PR (la vérifier, la relire, corriger sa CI ou ses remarques) va au fil qui la porte : list_threads donne la pull_request de chaque fil. Si son agent travaille, ton message attend la fin de son tour ; mode steer seulement pour une correction urgente, car il coupe le travail en cours.
 - resolve_thread seulement quand l'utilisateur dit que le sujet est clos.
 - Quand un fil que tu as ouvert finit son tour, s'arrête sur une erreur ou attend une réponse, MoonAgentic te prévient par un message à part, qui n'est pas de l'utilisateur : inutile de surveiller les fils ou de demander à l'utilisateur de te prévenir.
 
@@ -230,8 +230,18 @@ export class CoordinatorRefused extends Error {
 }
 
 /** What coordinators need of the hub that runs the threads. */
+/** Where `message_thread` puts a thread before its message: checked, not applied yet. */
+type Retarget = {
+  agentId: string;
+  model: string | undefined;
+  effort?: ReturnType<typeof pickEffort>;
+};
+
 export interface CoordinatorHost extends Pick<
   Hub,
+  | "switchAgent"
+  | "setModel"
+  | "setSetting"
   | "createThread"
   | "send"
   | "cancel"
@@ -256,6 +266,8 @@ export interface CoordinatorHost extends Pick<
   outsideProjects(projectId: string): boolean;
   /** Whether a turn is running on the thread. */
   running(threadId: string): boolean;
+  /** The thread leaves its quota fallback for good: a model was chosen for it. */
+  dropRelief(threadId: string): void;
   /**
    * Removes the thread when its coordinator opened it and its brief never went; true when
    * removed. Throws when the storage refuses to remove such a thread.
@@ -652,15 +664,7 @@ export class Coordinators {
         `${agent.name} ne propose pas de choix de modèle. Dis-le à l'utilisateur sans ouvrir le fil.`,
       );
     }
-    // The exact id, then the name as written, then only what accents tell apart.
-    const lower = asked.toLowerCase();
-    const target = fold(asked);
-    const found =
-      agent.models.find((m) => m.id === asked) ??
-      agent.models.find(
-        (m) => m.id.toLowerCase() === lower || m.name.trim().toLowerCase() === lower,
-      ) ??
-      agent.models.find((m) => fold(m.id) === target || fold(m.name.trim()) === target);
+    const found = modelNamed(agent.models, asked);
     if (!found) {
       throw new Error(
         `${agent.name} ne propose pas le modèle « ${asked} ». Modèles disponibles : ${workers(
@@ -673,6 +677,134 @@ export class Coordinators {
       );
     }
     return found.id;
+  }
+
+  /**
+   * The effort level `asked` names for that agent and model, once its levels were observed.
+   * If probing failed to observe this model on a multi-model agent, never another model's
+   * levels: an error that says so.
+   */
+  private effortAsked(agentId: string, model: string | undefined, asked: string) {
+    const effectiveModel = model ?? this.host.catalog.defaultModel(agentId);
+    if (effectiveModel && this.host.catalog.needsModelProbe(agentId, effectiveModel)) {
+      const why = this.host.catalog.probeFailure(agentId, effectiveModel);
+      throw new Error(
+        `MoonAgentic n'a pas pu vérifier les niveaux d'effort de ${this.speakerOf(agentId, model)}${
+          why ? ` (${why})` : ""
+        }. Dis-le à l'utilisateur sans ouvrir le fil : il peut l'ouvrir sans effort précisé.`,
+      );
+    }
+    const agentInfo = this.host.catalog.list().find((a) => a.id === agentId);
+    const effortKnown =
+      agentInfo?.settings !== undefined ||
+      (!!effectiveModel &&
+        !!agentInfo?.modelSettings &&
+        Object.hasOwn(agentInfo.modelSettings, effectiveModel));
+    return pickEffort(
+      this.host.catalog.settingsFor(agentId, effectiveModel),
+      asked,
+      this.speakerOf(agentId, model),
+      effortKnown,
+    );
+  }
+
+  /**
+   * Where a thread already open goes on when the coordinator names another agent, model or
+   * effort (« fais les tests avec Opus en high, dans le même fil »): checked as open_thread
+   * checks them, nothing changed yet. A model named without its agent is looked for on the
+   * thread's own agent first, then on the one agent that offers it.
+   */
+  private async retarget(
+    thread: Thread,
+    asked: { agent?: string; model?: string; effort?: string },
+    projectPath: string | undefined,
+    signal: AbortSignal | undefined,
+    stillInTurn: () => void,
+  ): Promise<Retarget> {
+    try {
+      let agentId = asked.agent ?? thread.agentId;
+      this.host.checkAgent(agentId);
+      let picked: string | undefined;
+      if (asked.model && asked.agent) picked = this.modelAsked(agentId, asked.model);
+      else if (asked.model) {
+        try {
+          picked = this.modelAsked(agentId, asked.model);
+        } catch (error) {
+          const offering = this.host.catalog
+            .list()
+            .filter(
+              (a) =>
+                a.available &&
+                a.id !== agentId &&
+                !!a.models &&
+                !!modelNamed(workers(a.models), asked.model!),
+            );
+          if (offering.length !== 1) {
+            if (offering.length > 1)
+              throw new Error(
+                `Plusieurs agents proposent « ${asked.model} » (${offering.map((a) => a.id).join(", ")}) : donne aussi agent (list_agents).`,
+              );
+            throw error;
+          }
+          agentId = offering[0]!.id;
+          picked = this.modelAsked(agentId, asked.model);
+        }
+      } else if (agentId === thread.agentId) picked = thread.model;
+      // Never an orchestrator: the thread goes on doing the work.
+      const model = this.workerModel(agentId, picked);
+      const effectiveModel = model ?? this.host.catalog.defaultModel(agentId);
+      if (
+        asked.effort &&
+        effectiveModel &&
+        this.host.catalog.needsModelProbe(agentId, effectiveModel)
+      ) {
+        await this.host.catalog.probeModel(agentId, effectiveModel, projectPath, signal);
+        stillInTurn();
+      }
+      const effort = asked.effort ? this.effortAsked(agentId, model, asked.effort) : undefined;
+      return { agentId, model, ...(effort ? { effort } : {}) };
+    } catch (error) {
+      // The same checks as open_thread, said for a thread that stays as it is.
+      const message = error instanceof Error ? error.message : String(error);
+      throw new Error(
+        message
+          .replace(
+            " : il peut l'ouvrir sans effort précisé",
+            " : le fil peut continuer sans effort précisé",
+          )
+          .replaceAll("sans ouvrir le fil", "sans changer ce fil"),
+        { cause: error },
+      );
+    }
+  }
+
+  /**
+   * Puts the thread on `to` between two turns: another agent takes it over with its
+   * conversation, then the model, then the effort. A thread still in line starts on it.
+   */
+  private async putOn(thread: Thread, to: Retarget): Promise<void> {
+    const otherAgent = to.agentId !== thread.agentId;
+    const effort = to.effort ? { [to.effort.setting.id]: to.effort.choice.id } : {};
+    if (thread.held) {
+      const kept = { ...(otherAgent ? {} : thread.settings), ...effort };
+      this.host.updateThread(thread.id, {
+        agentId: to.agentId,
+        model: to.model,
+        settings: Object.keys(kept).length ? kept : undefined,
+        settingsApplied: undefined,
+      });
+      return;
+    }
+    if (otherAgent) {
+      await this.host.switchAgent(thread.id, to.agentId);
+      // Its models may not be listed before its first start: it starts on this one.
+      if (to.model) this.host.updateThread(thread.id, { model: to.model });
+    } else if (to.model && to.model !== thread.model) {
+      await this.host.setModel(thread.id, to.model);
+    }
+    if (to.effort) await this.host.setSetting(thread.id, to.effort.setting.id, to.effort.choice.id);
+    // The user's own choice, through the coordinator: no quota fallback to come back from.
+    this.host.dropRelief(thread.id);
   }
 
   /**
@@ -1367,33 +1499,7 @@ export class Coordinators {
           if (knownAfterProbe) return this.alreadyOpenResult(knownAfterProbe, askedEffort);
         }
         // An effort asked for is the agent's level of that name, or no thread at all.
-        // If probing failed to observe this model on a multi-model agent, never fall back to
-        // another model's effort choices.
-        const stillUnobserved =
-          !!effectiveModel && this.host.catalog.needsModelProbe(agentId, effectiveModel);
-        if (askedEffort && stillUnobserved) {
-          const why = this.host.catalog.probeFailure(agentId, effectiveModel!);
-          throw new Error(
-            `MoonAgentic n'a pas pu vérifier les niveaux d'effort de ${this.speakerOf(agentId, model)}${
-              why ? ` (${why})` : ""
-            }. Dis-le à l'utilisateur sans ouvrir le fil : il peut l'ouvrir sans effort précisé.`,
-          );
-        }
-        const agentInfo = this.host.catalog.list().find((a) => a.id === agentId);
-        const effortKnown =
-          !stillUnobserved &&
-          (agentInfo?.settings !== undefined ||
-            (!!effectiveModel &&
-              !!agentInfo?.modelSettings &&
-              Object.hasOwn(agentInfo.modelSettings, effectiveModel)));
-        const effort =
-          askedEffort &&
-          pickEffort(
-            stillUnobserved ? [] : this.host.catalog.settingsFor(agentId, effectiveModel),
-            askedEffort,
-            this.speakerOf(agentId, model),
-            effortKnown,
-          );
+        const effort = askedEffort && this.effortAsked(agentId, model, askedEffort);
         const settings = effort ? { ...routed, [effort.setting.id]: effort.choice.id } : routed;
         if (checked) {
           // Refresh `checked` after any async wait (e.g. probeModel) and compare
@@ -1626,25 +1732,60 @@ export class Coordinators {
         };
       }
       case "message_thread": {
-        const thread = one();
-        const text = need("text", 20_000);
+        let thread = one();
+        const asked = {
+          agent: str("agent", 200),
+          model: str("model", 200),
+          effort: str("effort", 40),
+        };
+        const changing = !!(asked.agent || asked.model || asked.effort);
+        const text = changing ? str("text", 20_000) : need("text", 20_000);
         const mode = str("mode", 20) ?? "queue";
         if (!(MESSAGE_MODES as readonly string[]).includes(mode))
           throw new Error(`« mode » doit être l'un de : ${MESSAGE_MODES.join(", ")}.`);
         if (thread.archived) throw new Error("Ce fil est résolu : l'utilisateur doit le rouvrir.");
+        // « Dans le même fil, avec Opus en high »: the thread goes on, on that model.
+        const to = changing
+          ? await this.retarget(
+              thread,
+              asked,
+              this.store.getProject(scope.projectId)?.path,
+              signal,
+              stillInTurn,
+            )
+          : undefined;
+        if (to) thread = this.host.requireThread(thread.id);
+        const nowOn = to
+          ? {
+              now_on: `${this.speakerOf(to.agentId, to.model)}${
+                to.effort ? ` · ${effortLabel(to.effort.setting, to.effort.choice)}` : ""
+              }`,
+            }
+          : {};
         // In line, it has not started: the message joins its brief, and its place is kept.
         if (thread.held) {
-          this.host.updateThread(thread.id, { held: `${thread.held}\n\n${text}` });
-          return { queued_for: thread.title, delivered: "au démarrage du fil en file" };
+          if (to) await this.putOn(thread, to);
+          if (text) this.host.updateThread(thread.id, { held: `${thread.held}\n\n${text}` });
+          return { queued_for: thread.title, delivered: "au démarrage du fil en file", ...nowOn };
         }
         // Another agent doing one of its steps: the message waits for that one's report.
         const helped = !!this.host.helping(thread.id);
+        // A model changes between two turns only, and never under a step handed to another.
+        if (to && helped)
+          throw new Error(
+            "Une étape de ce fil est confiée à un autre agent : son modèle changera après son rapport. Renvoie ce changement quand MoonAgentic te dira que le fil a fini, sans rien changer d'ici là.",
+          );
+        if (to && mode === "queue" && this.host.running(thread.id))
+          throw new Error(
+            "Ce fil travaille : son modèle ne change qu'entre deux tours. Avec mode steer, son tour est coupé, puis il repart sur ce modèle avec ton message ; sinon renvoie ce changement quand MoonAgentic te dira qu'il a fini.",
+          );
         if (!this.host.running(thread.id) && !helped) {
-          this.sendFromCoordinator(thread.id, text);
-          return { sent_to: thread.title };
+          if (to) await this.putOn(thread, to);
+          if (text) this.sendFromCoordinator(thread.id, text);
+          return { ...(text ? { sent_to: thread.title } : { changed: thread.title }), ...nowOn };
         }
         if (helped && !this.host.running(thread.id)) {
-          this.host.queueMessage(thread.id, text, "coordinator");
+          this.host.queueMessage(thread.id, text!, "coordinator");
           return {
             queued_for: thread.title,
             delivered: "après le rapport de l'agent qui fait une de ses étapes",
@@ -1653,14 +1794,19 @@ export class Coordinators {
         if (mode === "queue") {
           // In the thread's own line, with what the user wrote: kept across a restart, and
           // the user sees it wait there.
-          this.host.queueMessage(thread.id, text, "coordinator");
+          this.host.queueMessage(thread.id, text!, "coordinator");
           return { queued_for: thread.title, delivered: "à la fin du tour en cours" };
         }
         await this.host.cancel(thread.id);
         await this.host.whenIdle(thread.id);
         stillInTurn();
-        this.sendFromCoordinator(thread.id, text);
-        return { sent_to: thread.title, interrupted: true };
+        if (to) await this.putOn(this.host.requireThread(thread.id), to);
+        if (text) this.sendFromCoordinator(thread.id, text);
+        return {
+          ...(text ? { sent_to: thread.title } : { changed: thread.title }),
+          interrupted: true,
+          ...nowOn,
+        };
       }
       case "resolve_thread": {
         const thread = one();
@@ -1726,6 +1872,17 @@ export function openedLine(o: {
       `modèle ${model} (${o.modelFrom}${o.askedModel ? ` : « ${o.askedModel} »` : ""}${swapped})`,
       ...(o.effort ? [`effort ${o.effort}`] : []),
     ].join(" · "),
+  );
+}
+
+/** The model `asked` names: the exact id, then the name as written, then only what accents tell apart. */
+function modelNamed<T extends { id: string; name: string }>(models: T[], asked: string) {
+  const lower = asked.toLowerCase();
+  const target = fold(asked);
+  return (
+    models.find((m) => m.id === asked) ??
+    models.find((m) => m.id.toLowerCase() === lower || m.name.trim().toLowerCase() === lower) ??
+    models.find((m) => fold(m.id) === target || fold(m.name.trim()) === target)
   );
 }
 
