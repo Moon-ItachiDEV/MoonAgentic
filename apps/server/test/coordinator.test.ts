@@ -110,7 +110,7 @@ interface MockAgentSpec {
   failSet?: string;
   loadEmpty?: boolean;
   sessionId?: string;
-  reply?: "model" | "model-effort" | "ok";
+  reply?: "model" | "model-effort" | "ok" | "prompt";
 }
 
 /** Compact mock ACP agent covering orchestrator, per-model probing, and effort_applied cases. */
@@ -144,7 +144,13 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
   } else if (method === "session/prompt") {
     const text = params.prompt.map((b) => (b.type === "text" ? b.text : "")).join(" ");
     if (text.includes("CONFIRM_CONFIG")) { effort = "low"; send({ method: "session/update", params: { sessionId: params.sessionId, update: { sessionUpdate: "config_option_update", configOptions: opts() } } }); }
-    const out = S.reply === "ok" ? "ok" : S.reply === "model-effort" ? "ran:" + model + ":" + effort : "ran:" + model;
+    const out = S.reply === "ok"
+      ? "ok"
+      : S.reply === "prompt"
+        ? JSON.stringify({ model, effort, blocks: params.prompt.map((b) => (b.type === "text" ? b.text : b.type)) })
+        : S.reply === "model-effort"
+          ? "ran:" + model + ":" + effort
+          : "ran:" + model;
     send({ method: "session/update", params: { sessionId: params.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: out } } } });
     send({ id, result: { stopReason: "end_turn" } });
     if (text.includes("EXIT_AFTER")) setTimeout(() => process.exit(0), 25);
@@ -637,6 +643,189 @@ describe("a project's coordinator", () => {
     await soon(() => th(env, first.id).status).toBe("waiting");
     await cancelAndWait(hub, first.id);
   }, 30_000);
+
+  it("gives a delegate_step helper its parent conversation, plan and read_thread access, and resolves cross-agent model/effort", async () => {
+    const env = await coordinated();
+    const { store, hub, coordinatorId } = env;
+
+    // Open a thread on demo via coordinator so its first message carries brief + replyGuide + ORIGIN_MARK.
+    await env.say("/ouvre Export PDF = Garde la mise en page Safari intacte");
+    const parent = openedBy(store, coordinatorId);
+    await soon(() => th(env, parent.id).status).toBe("waiting");
+    await cancelAndWait(hub, parent.id);
+
+    const claude = addMockAgent(hub, "Mock Claude", {
+      models: [
+        { value: "sonnet", name: "Sonnet 5.5", efforts: ["low", "medium", "high"] },
+        { value: "opus", name: "Opus 5.5", efforts: ["low", "medium", "high", "xhigh"] },
+      ],
+      reply: "prompt",
+    }).id;
+    await hub.discover(claude);
+
+    store.updateThread(parent.id, {
+      plan: {
+        entries: [
+          { content: "Corriger la mise en page", status: "completed" },
+          { content: "Écrire les tests", status: "pending" },
+          { content: "Ouvrir la PR", status: "pending" },
+        ],
+        from: "tool",
+      },
+    });
+    const mp4 = Buffer.from([
+      0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d, 0x00, 0x00, 0x02,
+      0x00, 0x69, 0x73, 0x6f, 0x6d, 0x69, 0x73, 0x6f, 0x32,
+    ]);
+    const jpeg = Buffer.from([
+      0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01,
+    ]);
+    const vid = hub.attachments.add(mp4, "capture.mp4");
+    hub.attachments.addFrame(vid.id, jpeg, {
+      kind: "key",
+      at: 1.5,
+      meta: { duration: 6, width: 1280, height: 720, hasAudio: false },
+    });
+    await act(env, {
+      type: "thread.send",
+      threadId: parent.id,
+      text: "Vérifie aussi le pied de page",
+      attachments: [vid.id],
+    });
+    await soon(() => th(env, parent.id).status).toBe("waiting");
+    const vidFile = hub.attachments.find(parent.id, vid.id)!.file;
+
+    const tokenFor = (threadId: string) => {
+      const [bridge] = hub.coordinators.coordinatorServer(th(env, threadId));
+      const envVars = bridge?.transport.type === "stdio" ? bridge.transport.env : [];
+      return hub.coordinators.coordinatorExchange(
+        envVars.find((e) => e.name === BRIDGE_BOOTSTRAP_ENV)!.value,
+      );
+    };
+    const parentToken = tokenFor(parent.id);
+
+    // Invalid model is refused with delegate-specific wording and spawns no helper.
+    await expect(
+      hub.coordinatorCall(parentToken, "delegate_step", {
+        step: "Écrire les tests",
+        model: "Opus 99",
+        task: "Écris les tests.",
+      }),
+    ).rejects.toThrow(/sans confier cette étape/);
+    expect(store.listThreads().filter((t) => t.parentId === parent.id)).toHaveLength(0);
+
+    // Model + effort without naming `agent`: resolves Mock Claude, probes Opus 5.5's efforts,
+    // starts the helper on opus:high, and passes the parent conversation + plan (without replyGuide).
+    const delegated = (await hub.coordinatorCall(parentToken, "delegate_step", {
+      step: "Écrire les tests",
+      model: "Opus 5.5",
+      effort: "high",
+      task: "Écris et lance les tests unitaires.",
+    })) as { started?: string; effort?: string; step?: string };
+    expect(delegated).toMatchObject({
+      started: "Opus 5.5",
+      effort: "High",
+      step: "Écrire les tests",
+    });
+
+    const helper = store.listThreads().find((t) => t.parentId === parent.id)!;
+    expect(helper).toMatchObject({
+      role: "helper",
+      worksIn: parent.id,
+      agentId: claude,
+      model: "opus",
+      settings: { effort: "high" },
+    });
+    await soon(() => th(env, helper.id).archived).toBe(true);
+
+    const payload = JSON.parse(firstAgentText(store, helper.id)!) as {
+      model: string;
+      effort: string;
+      blocks: string[];
+    };
+    expect(payload.model).toBe("opus");
+    expect(payload.effort).toBe("high");
+    const preamble = payload.blocks[0] ?? "";
+    const coordStart = preamble.indexOf("Coordinateur du projet");
+    const agentEchoStart = preamble.indexOf("\n\nOutil : Lire src/app.ts");
+    const coordEntry = preamble.slice(coordStart, agentEchoStart);
+    expect(preamble).toContain(`fil parent (« ${parent.title} »)`);
+    expect(coordEntry).toContain("Garde la mise en page Safari intacte");
+    expect(coordEntry).toContain("> /ouvre Export PDF = Garde la mise en page Safari intacte");
+    expect(coordEntry).not.toContain("open_pull_request");
+    expect(coordEntry).not.toContain("Comment répondre, consigne de MoonAgentic");
+    expect(preamble).toContain("Utilisateur : Vérifie aussi le pied de page");
+    expect(preamble).toContain(`[vidéo jointe : ${vidFile} (video_id: ${vid.id})]`);
+    expect(preamble).toContain("Plan actuel du fil parent :");
+    expect(preamble).toContain("- [fait] Corriger la mise en page");
+    expect(preamble).toContain("- [en cours · Opus 5.5] Écrire les tests");
+    expect(preamble).toContain("- [à faire] Ouvrir la PR");
+    expect(preamble).not.toContain("update_plan");
+    expect(payload.blocks.at(-1)).toContain("Écris et lance les tests unitaires.");
+    expect(payload.blocks.at(-1)).toContain(
+      "Tu reçois déjà la conversation et le plan du fil parent",
+    );
+
+    // Helper's own readonly bridge can call read_thread and inspect_video on its parent thread.
+    const helperToken = tokenFor(helper.id);
+    const parentRead = (await hub.coordinatorCall(helperToken, "read_thread", {
+      thread_id: parent.id,
+    })) as { last_messages: { from: string; text: string }[] };
+    expect(parentRead.last_messages.some((m) => m.text.includes("pied de page"))).toBe(true);
+    const inspected = (await hub.coordinatorCall(helperToken, "inspect_video", {
+      video_id: vid.id,
+      at_sec: 1.5,
+    })) as { mcpContent: { type: string }[] };
+    expect(inspected.mcpContent.some((c) => c.type === "image")).toBe(true);
+
+    // Long parent history (> 40k chars): second helper gets read_thread hint pointing to parent.id.
+    const parentAsk = items(env, parent.id).findLast((i) => i.kind === "permission")!;
+    hub.respondToPermission(parent.id, parentAsk.id, "allow");
+    await soon(() =>
+      items(env, parent.id).some(
+        (i) => i.kind === "user" && i.from === "threads" && i.text.includes("Écrire les tests"),
+      ),
+    ).toBe(true);
+    await soon(() => th(env, parent.id).status).toBe("waiting");
+    for (let n = 0; n < 30; n += 1) {
+      store.putItem(parent.id, {
+        id: `bulk:${n}`,
+        kind: "agent",
+        text: `Analyse ${n} ${"z".repeat(2_200)}`,
+        at: Date.now() + n,
+      });
+    }
+    const parentToken2 = tokenFor(parent.id);
+    await hub.coordinatorCall(parentToken2, "delegate_step", {
+      step: "Ouvrir la PR",
+      agent: "Mock Claude",
+      model: "Sonnet 5.5",
+      task: "Prépare le résumé final.",
+    });
+    const helper2 = store
+      .listThreads()
+      .filter((t) => t.parentId === parent.id)
+      .find((t) => t.id !== helper.id)!;
+    await soon(() => th(env, helper2.id).archived).toBe(true);
+    const payload2 = JSON.parse(firstAgentText(store, helper2.id)!) as {
+      model: string;
+      blocks: string[];
+    };
+    expect(payload2.model).toBe("sonnet");
+    expect(payload2.blocks[0]).toMatch(new RegExp(`read_thread \\(thread_id : "${parent.id}"\\)`));
+    await cancelAndWait(hub, parent.id);
+
+    // Agent display name also resolves in message_thread (e.g. "Mock Claude" -> claude id).
+    await arm(env);
+    const switched = await env.call<{ changed?: string; now_on?: string }>("message_thread", {
+      thread_id: parent.id,
+      agent: "Mock Claude",
+      model: "Sonnet 5.5",
+    });
+    expect(switched.error).toBeUndefined();
+    expect(switched.result).toMatchObject({ changed: parent.title, now_on: "Sonnet 5.5" });
+    expect(th(env, parent.id)).toMatchObject({ agentId: claude, model: "sonnet" });
+  }, 90_000);
 
   it("lays down the plan of a thread it opens, and changes it later", async () => {
     const env = await coordinated();

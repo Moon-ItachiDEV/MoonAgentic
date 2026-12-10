@@ -111,6 +111,7 @@ const withOrigin = (brief: string, asked: string | undefined, kind?: string, ver
 export const HELPER_GUIDE = [
   "Réponds en français, en phrases simples.",
   "Un autre agent t'a confié une étape de son travail. Tu travailles dans son dossier et sur sa branche : tu peux modifier des fichiers, lancer des commandes et commiter ce que l'étape demande, mais ne pousse pas et n'ouvre ni pull request ni fil.",
+  "Tu reçois déjà la conversation et le plan du fil parent ; si des messages anciens ont été omis, tu peux les relire avec read_thread. Reste concentré sur l'étape qui t'est confiée.",
   "Ta dernière réponse est ton rapport pour cet agent : commence par le résultat en une phrase, puis ce que tu as changé, les commandes lancées et leur résultat.",
 ].join("\n");
 
@@ -709,20 +710,37 @@ export class Coordinators {
   }
 
   /**
-   * Where a thread already open goes on when the coordinator names another agent, model or
-   * effort (« fais les tests avec Opus en high, dans le même fil »): checked as open_thread
-   * checks them, nothing changed yet. A model named without its agent is looked for on the
-   * thread's own agent first, then on the one agent that offers it.
+   * Resolves an agent asked by id or display name (case/accent-insensitive when unique among
+   * catalogued agents). Unknown names pass through unchanged so `checkAgent` reports them.
+   */
+  private resolveAgent(asked: string): string {
+    const list = this.host.catalog.list();
+    if (list.some((a) => a.id === asked)) return asked;
+    const lower = asked.toLowerCase();
+    const byLowerId = list.filter((a) => a.id.toLowerCase() === lower);
+    if (byLowerId.length === 1) return byLowerId[0]!.id;
+    const target = fold(asked);
+    const byName = list.filter((a) => fold(a.name.trim()) === target);
+    if (byName.length === 1) return byName[0]!.id;
+    return asked;
+  }
+
+  /**
+   * Where a thread goes on (`message_thread`) or delegates one step (`delegate_step`) when
+   * another agent, model or effort is named: checked as `open_thread` checks them, nothing
+   * changed yet. A model named without its agent is looked for on the thread's own agent
+   * first, then on the one agent that offers it.
    */
   private async retarget(
     thread: Thread,
     asked: { agent?: string; model?: string; effort?: string },
     projectPath: string | undefined,
     signal: AbortSignal | undefined,
-    stillInTurn: () => void,
+    stillActive: () => void,
+    context: "message" | "delegate" = "message",
   ): Promise<Retarget> {
     try {
-      let agentId = asked.agent ?? thread.agentId;
+      let agentId = asked.agent ? this.resolveAgent(asked.agent) : thread.agentId;
       this.host.checkAgent(agentId);
       let picked: string | undefined;
       if (asked.model && asked.agent) picked = this.modelAsked(agentId, asked.model);
@@ -759,20 +777,23 @@ export class Coordinators {
         this.host.catalog.needsModelProbe(agentId, effectiveModel)
       ) {
         await this.host.catalog.probeModel(agentId, effectiveModel, projectPath, signal);
-        stillInTurn();
+        stillActive();
       }
       const effort = asked.effort ? this.effortAsked(agentId, model, asked.effort) : undefined;
       return { agentId, model, ...(effort ? { effort } : {}) };
     } catch (error) {
-      // The same checks as open_thread, said for a thread that stays as it is.
+      // The same checks as open_thread, said for a thread that stays as it is or a step not sent.
       const message = error instanceof Error ? error.message : String(error);
+      const withoutEffort =
+        context === "delegate"
+          ? " : tu peux confier l'étape sans effort précisé"
+          : " : le fil peut continuer sans effort précisé";
+      const withoutOpen =
+        context === "delegate" ? "sans confier cette étape" : "sans changer ce fil";
       throw new Error(
         message
-          .replace(
-            " : il peut l'ouvrir sans effort précisé",
-            " : le fil peut continuer sans effort précisé",
-          )
-          .replaceAll("sans ouvrir le fil", "sans changer ce fil"),
+          .replace(" : il peut l'ouvrir sans effort précisé", withoutEffort)
+          .replaceAll("sans ouvrir le fil", withoutOpen),
         { cause: error },
       );
     }
@@ -1432,7 +1453,7 @@ export class Coordinators {
           if (owner) {
             return {
               ...this.alreadyOpenResult(owner, askedEffort),
-              pull_request_thread: `La PR #${owner.pr!.number} est celle du fil « ${owner.title} » : envoie-lui cette demande avec message_thread, il connaît déjà son code. Seulement si l'utilisateur veut un fil à part, rappelle open_thread avec separate: true.`,
+              pull_request_thread: `La PR #${owner.pr!.number} est celle du fil « ${owner.title} » : envoie-lui cette demande avec message_thread (avec agent, model ou effort si un autre modèle est demandé), il connaît déjà son code. Seulement si l'utilisateur veut un fil à part, rappelle open_thread avec separate: true.`,
             };
           }
         }
@@ -1453,7 +1474,8 @@ export class Coordinators {
           kind as WorkKind | undefined,
           this.host.catalog.list(),
         );
-        const asked = str("agent", 200);
+        const askedRaw = str("agent", 200);
+        const asked = askedRaw ? this.resolveAgent(askedRaw) : undefined;
         const agentId = asked ?? route?.agentId ?? opener.agentId;
         // Validate the agent before reading its models or effort so unknown or uninstalled
         // agents fail with their real reason rather than "pas encore connus".
@@ -1652,38 +1674,47 @@ export class Coordinators {
       case "delegate_step": {
         const task = need("task", 20_000);
         const stepWords = str("step", PLAN_STEP_MAX * 2);
-        const now = this.store.getThread(caller.id)!;
+        let now = this.store.getThread(caller.id)!;
         const helping = now.helper ? this.store.getThread(now.helper) : undefined;
         if (helping && !helping.archived)
           throw new Error(
             "Un autre agent fait déjà une étape de ce fil : attends son rapport avant d'en confier une autre.",
           );
-        const askedAgent = str("agent", 200);
-        const agentId = askedAgent ?? caller.agentId;
-        this.host.checkAgent(agentId);
-        const askedModel = str("model", 200);
-        const model = this.workerModel(
-          agentId,
-          askedModel
-            ? this.modelAsked(agentId, askedModel)
-            : agentId === caller.agentId
-              ? caller.model
-              : undefined,
-        );
-        const askedEffort = str("effort", 40);
-        const effectiveModel = model ?? this.host.catalog.defaultModel(agentId);
-        const effort =
-          askedEffort &&
-          pickEffort(
-            this.host.catalog.settingsFor(agentId, effectiveModel),
-            askedEffort,
-            this.speakerOf(agentId, model),
-            !effectiveModel || !this.host.catalog.needsModelProbe(agentId, effectiveModel),
+        // Validate an explicit step name up front so typos fail before any async model probe.
+        const wanted = stepWords && plainLabel(stepWords);
+        if (wanted && !(now.plan?.entries ?? []).some((e) => e.content === wanted))
+          throw new Error(
+            `Ton plan n'a pas d'étape « ${wanted} » : donne ses mots exacts, ou mets-la d'abord dans ton plan avec update_plan.`,
           );
+        const stillWorking = () => {
+          if (signal?.aborted || !sameTurn())
+            throw new Error("Cet outil n'est utilisable que pendant une réponse en cours.");
+        };
+        const to = await this.retarget(
+          now,
+          {
+            agent: str("agent", 200),
+            model: str("model", 200),
+            effort: str("effort", 40),
+          },
+          this.store.getProject(scope.projectId)?.path,
+          signal,
+          stillWorking,
+          "delegate",
+        );
+        // Refresh parent state after any async model probe so concurrent helpers or archives cannot race.
+        now = this.store.getThread(caller.id)!;
+        if (!now || now.archived)
+          throw new Error("Ce fil est résolu : l'utilisateur doit le rouvrir.");
+        const helpingAfter = now.helper ? this.store.getThread(now.helper) : undefined;
+        if (helpingAfter && !helpingAfter.archived)
+          throw new Error(
+            "Un autre agent fait déjà une étape de ce fil : attends son rapport avant d'en confier une autre.",
+          );
+        const { agentId, model, effort } = to;
         const by = this.speakerOf(agentId, model);
         // The step it takes: the one named, else the one at work.
         const entries = now.plan?.entries ?? [];
-        const wanted = stepWords && plainLabel(stepWords);
         let at = wanted ? entries.findIndex((e) => e.content === wanted) : -1;
         if (at < 0 && !wanted) at = entries.findIndex((e) => e.status === "in_progress");
         if (wanted && at < 0)
@@ -1727,6 +1758,7 @@ export class Coordinators {
         });
         return {
           started: by,
+          ...(effort ? { effort: effortLabel(effort.setting, effort.choice) } : {}),
           ...(at >= 0 ? { step: entriesNow[at]!.content } : {}),
           next: "Termine ton tour maintenant, en une phrase, sans toucher aux fichiers : MoonAgentic te renverra son rapport quand il aura fini, et tu reprendras. Garde les mots de cette étape dans ton plan.",
         };
@@ -1754,7 +1786,11 @@ export class Coordinators {
               stillInTurn,
             )
           : undefined;
-        if (to) thread = this.host.requireThread(thread.id);
+        if (to) {
+          thread = this.host.requireThread(thread.id);
+          if (thread.archived)
+            throw new Error("Ce fil est résolu : l'utilisateur doit le rouvrir.");
+        }
         const nowOn = to
           ? {
               now_on: `${this.speakerOf(to.agentId, to.model)}${

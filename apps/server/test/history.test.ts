@@ -1,6 +1,6 @@
-import type { Item } from "@moonagentic/protocol";
+import { ORIGIN_MARK, REPLY_MARK, type Item } from "@moonagentic/protocol";
 import { describe, expect, it } from "vitest";
-import { historyBefore, projectMemoryContext } from "../src/history.ts";
+import { historyBefore, parentPlanContext, projectMemoryContext } from "../src/history.ts";
 
 const name = (id: string) => id;
 
@@ -111,5 +111,54 @@ describe("historyBefore and projectMemoryContext", () => {
     expect(withoutId).toContain("Utilisateur : Objectif de départ");
     expect(withoutId).toMatch(/\(\d+ messages intermédiaires omis\.\)/);
     expect(withoutId).not.toContain("read_thread");
+  });
+
+  it("formats whole parent history for helpers with custom header, stripped reply guide, and plan context", () => {
+    const parentItems: Item[] = [
+      {
+        id: "u0",
+        kind: "user",
+        from: "coordinator",
+        text: `Corrige le filtre.${REPLY_MARK}Tu ouvres ta pull request avec open_pull_request.${ORIGIN_MARK}> Garde les filtres actifs`,
+        at: 1,
+      },
+      {
+        id: "u1",
+        kind: "user",
+        from: "coordinator",
+        text: `Précision sans origine.${REPLY_MARK}Consigne de réponse à retirer.`,
+        at: 2,
+      },
+      { id: "a0", kind: "agent", text: "J'ai corrigé filter.ts.", at: 3 },
+    ];
+    const out = historyBefore(parentItems, undefined, name, undefined, {
+      threadId: "parent-1",
+      header: "Contexte parent personnalisé.",
+      stripReplyGuide: true,
+    })!;
+    expect(out.startsWith("Contexte parent personnalisé.")).toBe(true);
+    expect(out).toContain("Corrige le filtre.");
+    expect(out).toContain("> Garde les filtres actifs");
+    expect(out).toContain("Précision sans origine.");
+    expect(out).toContain("Agent : J'ai corrigé filter.ts.");
+    expect(out).not.toContain("open_pull_request");
+    expect(out).not.toContain("Consigne de réponse à retirer.");
+
+    expect(parentPlanContext(undefined)).toBeUndefined();
+    expect(parentPlanContext([])).toBeUndefined();
+    expect(
+      parentPlanContext([
+        { content: "Corriger le bug", status: "completed" },
+        { content: "Écrire les tests", status: "in_progress", by: "Sonnet 5.5" },
+        { content: "Ouvrir la PR", status: "pending" },
+      ]),
+    ).toBe(
+      [
+        "Plan actuel du fil parent :",
+        "- [fait] Corriger le bug",
+        "- [en cours · Sonnet 5.5] Écrire les tests",
+        "- [à faire] Ouvrir la PR",
+      ].join("\n"),
+    );
   });
 });

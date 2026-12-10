@@ -1,4 +1,4 @@
-import type { Item } from "@moonagentic/protocol";
+import { ORIGIN_MARK, REPLY_MARK, type Item, type PlanEntry } from "@moonagentic/protocol";
 
 const MAX_ENTRY = 2_000;
 const MAX_TOTAL = 40_000;
@@ -6,9 +6,47 @@ const MAX_TOTAL = 40_000;
 const clip = (text: string) =>
   text.length > MAX_ENTRY ? `${text.slice(0, MAX_ENTRY).trimEnd()}…` : text;
 
+/**
+ * Strips MoonAgentic's reply guide (`REPLY_MARK` up to `ORIGIN_MARK` or end) while keeping
+ * both the coordinator's brief and the user's original message (`ORIGIN_MARK`). Used when a
+ * helper inherits its parent thread's history so parent PR/reply instructions never conflict
+ * with `HELPER_GUIDE`.
+ */
+function stripReplyGuide(text: string): string {
+  const start = text.indexOf(REPLY_MARK);
+  if (start < 0) return text;
+  const origin = text.indexOf(ORIGIN_MARK, start + REPLY_MARK.length);
+  return origin >= 0 ? `${text.slice(0, start)}${text.slice(origin)}` : text.slice(0, start);
+}
+
 export interface HistoryOptions {
   /** Thread id, given when the agent has `read_thread` to inspect omitted earlier messages. */
   threadId?: string;
+  /** Custom intro header instead of the default hand-off header. */
+  header?: string;
+  /** Strip MoonAgentic's `REPLY_MARK` section while preserving the brief and `ORIGIN_MARK`. */
+  stripReplyGuide?: boolean;
+}
+
+/**
+ * Formats a parent thread's current plan concisely for a helper taking one of its steps.
+ * Returns undefined when the parent has no plan entries, so empty plans pay zero tokens.
+ */
+export function parentPlanContext(entries: readonly PlanEntry[] | undefined): string | undefined {
+  if (!entries?.length) return undefined;
+  const stateLabel = (entry: PlanEntry) => {
+    const base =
+      entry.status === "completed"
+        ? "fait"
+        : entry.status === "in_progress"
+          ? "en cours"
+          : "à faire";
+    return entry.by ? `${base} · ${entry.by}` : base;
+  };
+  return [
+    "Plan actuel du fil parent :",
+    ...entries.map((entry) => `- [${stateLabel(entry)}] ${entry.content}`),
+  ].join("\n");
 }
 
 /**
@@ -65,31 +103,33 @@ function whoWrote(item: Extract<Item, { kind: "user" }>): string {
 }
 
 /**
- * The thread's conversation before `itemId`, written for an agent that starts without it:
- * after a hand-off, a step back, or a session it could not resume. When it is too long,
- * the original user request and the most recent part are kept, with a note of how many
- * intermediate messages were omitted. Undefined when nothing was said yet.
+ * The thread's conversation before `itemId` (or the whole conversation when `itemId` is
+ * omitted), written for an agent that starts without it: after a hand-off, a step back, a
+ * session it could not resume, or a helper taking one step of a parent thread. When it is
+ * too long, the original user request and the most recent part are kept, with a note of how
+ * many intermediate messages were omitted. Undefined when nothing was said yet.
  */
 export function historyBefore(
   items: Item[],
-  itemId: string,
+  itemId: string | undefined,
   agentName: (agentId: string) => string,
   /** Where an image of the thread is kept, so the agent taking over can open it. */
   imageFile?: (id: string) => string | undefined,
   options?: HistoryOptions,
 ): string | undefined {
-  const end = items.findIndex((i) => i.id === itemId);
+  const end = itemId ? items.findIndex((i) => i.id === itemId) : -1;
+  const cleanUser = (text: string) => (options?.stripReplyGuide ? stripReplyGuide(text) : text);
   const entries = (end === -1 ? items : items.slice(0, end)).flatMap((item) => {
     switch (item.kind) {
       case "user":
         // What woke a coordinator is MoonAgentic's news of its threads, not the user's words.
         if (item.from === "threads")
-          return [{ isUser: false, text: `MoonAgentic : ${clip(item.text)}` }];
+          return [{ isUser: false, text: `MoonAgentic : ${clip(cleanUser(item.text))}` }];
         return [
           {
             // A message that asked something: the first one is kept when the history is cut.
             isUser: true,
-            text: `${whoWrote(item)} : ${clip(item.text)}${(item.images ?? [])
+            text: `${whoWrote(item)} : ${clip(cleanUser(item.text))}${(item.images ?? [])
               .map((image) => {
                 const loc = imageFile?.(image.id) ?? image.name;
                 return image.mime.startsWith("video/")
@@ -135,6 +175,7 @@ export function historyBefore(
   if (!entries.length) return undefined;
 
   const header =
+    options?.header ??
     "Tu reprends une conversation déjà commencée dans MoonAgentic, avec un autre agent ou dans une session précédente. Voici ce qui s'est dit jusqu'ici, du plus ancien au plus récent. Le nouveau message de l'utilisateur suit à part.";
   const totalSize = entries.reduce((sum, e) => sum + e.text.length, 0);
   if (totalSize <= MAX_TOTAL) {

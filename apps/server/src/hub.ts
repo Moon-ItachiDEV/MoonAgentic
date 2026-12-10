@@ -95,7 +95,12 @@ import type { LoginResult } from "./github-account.ts";
 import { Hermes } from "./hermes.ts";
 import { Planner } from "./planner.ts";
 import { HermesCli, hermesRunner } from "./hermes-cli.ts";
-import { globalMemoryContext, historyBefore, projectMemoryContext } from "./history.ts";
+import {
+  globalMemoryContext,
+  historyBefore,
+  parentPlanContext,
+  projectMemoryContext,
+} from "./history.ts";
 import { plainLabel } from "./labels.ts";
 import { defaultParent, findClones, usualRoots } from "./local-clones.ts";
 import { ProjectLocks } from "./locks.ts";
@@ -819,7 +824,16 @@ export class Hub {
       confirmMemoryWrite: (threadId, content, replace, signal) =>
         this.confirmMemoryWrite(threadId, content, replace, signal),
       publishArtifact: (threadId, input) => this.publishArtifact(threadId, input),
-      inspectVideo: (threadId, input) => inspectVideoForThread(this.attachments, threadId, input),
+      inspectVideo: (threadId, input) => {
+        const caller = this.store.getThread(threadId);
+        const ownerId =
+          caller?.role === "helper" &&
+          caller.parentId &&
+          !this.attachments.find(threadId, input.videoId)
+            ? caller.parentId
+            : threadId;
+        return inspectVideoForThread(this.attachments, ownerId, input);
+      },
       openPullRequest: (threadId, input, signal) =>
         this.openPullRequestForAgent(threadId, input, signal),
       listIssues: (threadId, query) => this.listIssuesForAgent(threadId, query),
@@ -3912,7 +3926,29 @@ export class Hub {
       if (memoryScopes.length) {
         this.wrote(() => this.memory.read(memoryScopes, thread.id, "start"));
       }
-      const history =
+      const parentThread =
+        thread.role === "helper" && thread.parentId
+          ? this.store.getThread(thread.parentId)
+          : undefined;
+      const parentHistory =
+        !continuing && session.fresh && parentThread
+          ? historyBefore(
+              this.items(parentThread.id),
+              undefined,
+              this.catalog.name,
+              (id) => this.attachments.find(parentThread.id, id)?.file,
+              {
+                ...(this.coordinatorUrl && shares ? { threadId: parentThread.id } : {}),
+                header: `Voici la conversation du fil parent (« ${parentThread.title} ») dans MoonAgentic jusqu'ici, du plus ancien au plus récent, pour te donner le contexte complet de l'étape qui t'est confiée. Ta mission précise suit à part.`,
+                stripReplyGuide: true,
+              },
+            )
+          : undefined;
+      const parentPlan =
+        !continuing && session.fresh && parentThread
+          ? parentPlanContext(parentThread.plan?.entries)
+          : undefined;
+      const ownHistory =
         !continuing && session.fresh
           ? historyBefore(
               this.items(thread.id),
@@ -3924,14 +3960,17 @@ export class Hub {
                 : undefined,
             )
           : undefined;
+      const history =
+        [parentHistory, parentPlan, ownHistory].filter(Boolean).join("\n\n") || undefined;
       // An agent that refused to go on with its earlier session works from that text alone.
       if (!continuing && session.lostSession !== undefined) {
         this.sessionLost(thread.id, session.lostSession);
       }
       // Told once, when its agent starts: what it shows the user goes through its tool.
+      // A helper works on one step of its parent's plan and has no visible plan of its own.
       const showing =
         !continuing && session.fresh && this.coordinatorUrl && thread.kind !== "coordinator"
-          ? shares
+          ? shares && thread.role !== "helper"
             ? `${ARTIFACT_HINT}\n\n${PLAN_HINT}`
             : ARTIFACT_HINT
           : undefined;
