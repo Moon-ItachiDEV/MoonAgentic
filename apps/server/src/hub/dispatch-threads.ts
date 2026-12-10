@@ -199,9 +199,14 @@ export async function handleThreadMessage(
       // The user's own choice: no fallback to come back from.
       host.dropRelief(message.threadId);
       return;
-    case "thread.setPermissionMode":
+    case "thread.setPermissionMode": {
       host.setPermissionMode(message.threadId, message.permissionMode);
+      const updated = host.store.getThread(message.threadId);
+      if (updated?.kind === "coordinator") {
+        host.noteCoordinatorAccess(updated.projectId, message.permissionMode);
+      }
       return;
+    }
     case "thread.setModel":
       await host.setModel(message.threadId, message.model);
       host.coordinators.keepChoice(message.threadId);

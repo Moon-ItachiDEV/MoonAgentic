@@ -147,7 +147,10 @@ import {
   COMPUTER_ONLY_MESSAGES,
   CONNECTION_CLOSED,
   COORDINATOR_ALLOWED,
+  COORDINATOR_CUSTOM_ACCESS,
+  COORDINATORS_SYNCED_DEFAULTS,
   DEFAULTS,
+  defaultPermissionMode,
   DELETE_BATCH,
   FLUSH_MS,
   folderKey,
@@ -586,6 +589,7 @@ export class Hub {
           }
         : {}),
     });
+    this.syncCoordinatorsOnStartup();
     const initialThreads = store.listThreads();
     this.push.know(initialThreads);
     this.hermes = new Hermes(
@@ -1479,6 +1483,9 @@ export class Hub {
       moveThread: (threadId, projectId) => this.moveThread(threadId, projectId),
       setPermissionMode: (threadId, permissionMode) =>
         this.setPermissionMode(threadId, permissionMode),
+      noteCoordinatorAccess: (projectId, permissionMode) =>
+        this.noteCoordinatorAccess(projectId, permissionMode),
+      syncCoordinatorsAccess: (permissionMode) => this.syncCoordinatorsAccess(permissionMode),
       respondToPermission: (threadId, itemId, optionId, followUp) =>
         this.respondToPermission(threadId, itemId, optionId, followUp),
       respondToQuestion: (threadId, itemId, answers) =>
@@ -3596,6 +3603,62 @@ export class Hub {
 
   setPermissionMode(threadId: string, permissionMode: PermissionMode): void {
     this.permissions.setPermissionMode(threadId, permissionMode);
+  }
+
+  private coordinatorCustomAccess(): Set<string> {
+    return new Set(
+      this.store.listSetting(
+        COORDINATOR_CUSTOM_ACCESS,
+        (v): v is string => typeof v === "string" && v.length > 0,
+      ),
+    );
+  }
+
+  /**
+   * Aligns legacy project coordinators (previously hardcoded to `"supervised"`) with the user's
+   * saved default access on first launch after upgrade, without touching any coordinator that
+   * already had a non-supervised mode chosen explicitly.
+   */
+  private syncCoordinatorsOnStartup(): void {
+    if (this.store.getSetting<boolean>(COORDINATORS_SYNCED_DEFAULTS, false) === true) return;
+    const coordinators = this.store.listThreads().filter((t) => t.kind === "coordinator");
+    if (!coordinators.length) return;
+    const fallback = defaultPermissionMode(this.store);
+    const custom = this.coordinatorCustomAccess();
+    let customChanged = false;
+    for (const coord of coordinators) {
+      if (coord.permissionMode !== "supervised") {
+        if (!custom.has(coord.projectId)) {
+          custom.add(coord.projectId);
+          customChanged = true;
+        }
+      } else if (fallback !== "supervised" && !custom.has(coord.projectId)) {
+        this.store.updateThread(coord.id, { permissionMode: fallback });
+      }
+    }
+    if (customChanged) this.store.setSetting(COORDINATOR_CUSTOM_ACCESS, [...custom]);
+    this.store.setSetting(COORDINATORS_SYNCED_DEFAULTS, true);
+  }
+
+  /** Tracks whether a project's coordinator was explicitly set apart from the global default. */
+  noteCoordinatorAccess(projectId: string, permissionMode: PermissionMode): void {
+    const custom = [...this.coordinatorCustomAccess()].filter(
+      (id) => id !== projectId && this.store.getProject(id),
+    );
+    if (permissionMode !== defaultPermissionMode(this.store)) custom.push(projectId);
+    this.store.setSetting(COORDINATOR_CUSTOM_ACCESS, custom);
+  }
+
+  /** Updates active unlocked coordinators that follow the global default access mode. */
+  syncCoordinatorsAccess(permissionMode: PermissionMode): void {
+    const custom = this.coordinatorCustomAccess();
+    for (const thread of this.store.listThreads()) {
+      if (thread.kind !== "coordinator") continue;
+      if (custom.has(thread.projectId) || this.locks.isLocked(thread.projectId)) continue;
+      if (thread.permissionMode !== permissionMode) {
+        this.setPermissionMode(thread.id, permissionMode);
+      }
+    }
   }
 
   /**

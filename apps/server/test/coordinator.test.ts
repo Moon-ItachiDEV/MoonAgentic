@@ -164,6 +164,106 @@ describe("a project's coordinator", () => {
     expect(thread.workspace).toBeUndefined();
   });
 
+  it("follows default permissionMode for new and synced coordinators, respects explicit overrides, and migrates legacy coordinators once", async () => {
+    const env = await coordinated();
+    const { hub, store, otherId, coordinatorId } = env;
+    const otherCoordId = hub.openCoordinator(otherId, "demo");
+    // Explicitly override `otherId`'s coordinator to `"edits"` before global defaults change.
+    await act(env, {
+      type: "thread.setPermissionMode",
+      threadId: otherCoordId,
+      permissionMode: "edits",
+    });
+
+    // Switching global defaults to `"full"` syncs non-overridden coordinators and leaves custom ones alone.
+    await act(env, { type: "defaults.set", permissionMode: "full" });
+    expect(th(env, coordinatorId).permissionMode).toBe("full");
+    expect(th(env, otherCoordId).permissionMode).toBe("edits");
+
+    // Threads opened by the synced coordinator inherit `"full"` and run without asking.
+    await env.say("/ouvre Export complet");
+    const opened = openedBy(store, coordinatorId);
+    expect(opened.permissionMode).toBe("full");
+    await hub.whenIdle(opened.id);
+    expect(th(env, opened.id).status).toBe("idle");
+
+    // Brand-new project coordinators start directly on the saved default (`"full"`).
+    const thirdDir = path.join(env.root, "third");
+    initGitRepo(thirdDir);
+    const thirdId = hub.createProject("troisieme", thirdDir);
+    const thirdCoordId = hub.openCoordinator(thirdId, "demo");
+    expect(thirdId).not.toBe(env.projectId);
+    expect(th(env, thirdCoordId).permissionMode).toBe("full");
+
+    // Explicitly reverting one coordinator to `"supervised"` sticks even across later default changes.
+    await act(env, {
+      type: "thread.setPermissionMode",
+      threadId: thirdCoordId,
+      permissionMode: "supervised",
+    });
+    await act(env, { type: "defaults.set", permissionMode: "edits" });
+    expect(th(env, coordinatorId).permissionMode).toBe("edits");
+    expect(th(env, thirdCoordId).permissionMode).toBe("supervised");
+
+    // Startup migration upgrades legacy `"supervised"` coordinators to the saved global default
+    // while preserving any coordinator that already had a non-supervised mode.
+    const legacyRoot = cleanup.dir("moon-legacy-coord-");
+    const legacyRepo = path.join(legacyRoot, "repo");
+    initGitRepo(legacyRepo);
+    const legacyStore = new Store(":memory:");
+    const pA = "proj-a";
+    const pB = "proj-b";
+    legacyStore.addProject({ id: pA, name: "A", path: legacyRepo, createdAt: 1 });
+    legacyStore.addProject({ id: pB, name: "B", path: legacyRepo, createdAt: 2 });
+    legacyStore.setSetting("defaults", { permissionMode: "full", isolated: true });
+    legacyStore.addThread({
+      id: "coord-a",
+      projectId: pA,
+      title: "Coordinateur · A",
+      agentId: "demo",
+      status: "idle",
+      permissionMode: "supervised",
+      kind: "coordinator",
+      createdAt: 1,
+      updatedAt: 1,
+    });
+    legacyStore.addThread({
+      id: "coord-b",
+      projectId: pB,
+      title: "Coordinateur · B",
+      agentId: "demo",
+      status: "idle",
+      permissionMode: "edits",
+      kind: "coordinator",
+      createdAt: 2,
+      updatedAt: 2,
+    });
+    const migratedHub = new Hub(legacyStore, new Agents({ demo: true }), {
+      worktreesDir: path.join(legacyRoot, "wt1"),
+    });
+    try {
+      await migratedHub.recovered;
+      expect(legacyStore.getThread("coord-a")?.permissionMode).toBe("full");
+      expect(legacyStore.getThread("coord-b")?.permissionMode).toBe("edits");
+      // Explicit downgrade after migration is never undone on a subsequent restart.
+      migratedHub.setPermissionMode("coord-a", "supervised");
+      migratedHub.noteCoordinatorAccess(pA, "supervised");
+    } finally {
+      await migratedHub.close();
+    }
+    const restartedHub = new Hub(legacyStore, new Agents({ demo: true }), {
+      worktreesDir: path.join(legacyRoot, "wt2"),
+    });
+    try {
+      await restartedHub.recovered;
+      expect(legacyStore.getThread("coord-a")?.permissionMode).toBe("supervised");
+      expect(legacyStore.getThread("coord-b")?.permissionMode).toBe("edits");
+    } finally {
+      await restartedHub.close();
+      legacyStore.close();
+    }
+  });
+
   it("stays the only one of its project: one outside projects never moves into it", async () => {
     const env = await coordinated();
     const strayId = env.hub.openCoordinator(env.hub.discussionsProject(), "demo");

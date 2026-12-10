@@ -4,10 +4,13 @@ import path from "node:path";
 import type * as acp from "@agentclientprotocol/sdk";
 import {
   AGENT_STOPPED,
+  PERMISSION_MODES,
   type AgentChoice,
   type AgentSetting,
   type ClientMessage,
+  type Defaults,
   type Item,
+  type PermissionMode,
   type Project,
   type ServerMessage,
   type Thread,
@@ -22,6 +25,7 @@ import { labelStart, plainLabel } from "../labels.ts";
 import type { PullRequests } from "../pull-request.ts";
 import type { PushSend } from "../push.ts";
 import type { QuotaReader } from "../quotas.ts";
+import type { Store } from "../store.ts";
 
 export interface Client {
   send(message: ServerMessage): void;
@@ -268,6 +272,18 @@ export const PINNED_PROJECTS = "pinnedProjects";
 export const ARCHIVED_PROJECTS = "archivedProjects";
 /** The user's defaults for a new thread, the same on every device. */
 export const DEFAULTS = "defaults";
+/** Projects whose coordinator access was explicitly set apart from the global default. */
+export const COORDINATOR_CUSTOM_ACCESS = "coordinatorCustomAccess";
+/** One-time marker after aligning legacy supervised coordinators with the global default access. */
+export const COORDINATORS_SYNCED_DEFAULTS = "coordinatorsSyncedDefaults";
+
+/** Reads the user's saved default permission mode safely, falling back to `"supervised"`. */
+export function defaultPermissionMode(store: Pick<Store, "getSetting">): PermissionMode {
+  const raw = store.getSetting<Defaults | null>(DEFAULTS, null, "object")?.permissionMode;
+  return typeof raw === "string" && (PERMISSION_MODES as readonly string[]).includes(raw)
+    ? (raw as PermissionMode)
+    : "supervised";
+}
 /** Each project's icon and tint, as set in its settings. */
 export const PROJECT_LOOKS = "projectLooks";
 export type ProjectLook = Pick<Project, "icon" | "color">;

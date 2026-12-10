@@ -126,6 +126,9 @@ export async function handleIntegrationMessage(
       };
       host.store.setSetting(DEFAULTS, defaults);
       host.broadcast({ type: "defaults", defaults });
+      if (message.permissionMode !== undefined) {
+        host.syncCoordinatorsAccess(defaults.permissionMode);
+      }
       return;
     }
     case "roleMascots.set": {
