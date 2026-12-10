@@ -1,10 +1,22 @@
 import { ORIGIN_MARK, REPLY_MARK, type Item, type PlanEntry } from "@moonagentic/protocol";
 
 const MAX_ENTRY = 2_000;
+/** Keep the thread's original brief/request intact up to a larger cap than intermediate turns. */
+const MAX_ORIGIN_ENTRY = 12_000;
 const MAX_TOTAL = 40_000;
+const WORD_JOINER = "\u2060";
 
-const clip = (text: string) =>
-  text.length > MAX_ENTRY ? `${text.slice(0, MAX_ENTRY).trimEnd()}…` : text;
+const clip = (text: string, max = MAX_ENTRY) =>
+  text.length > max ? `${text.slice(0, max).trimEnd()}…` : text;
+
+/**
+ * Neutralizes leading `/command` tokens in replayed history lines with an invisible word joiner
+ * so slash-command-sensitive agents (such as Antigravity) never re-trigger commands quoted from
+ * earlier turns, while leaving file paths (`/a/b.ts`), quotes (`> /cmd`), and URLs intact.
+ */
+function escapeSlashCommands(text: string): string {
+  return text.replace(/(^|\n)([ \t]*)\/(?=[A-Za-z0-9_-]+(?:\s|$))/g, `$1$2/${WORD_JOINER}`);
+}
 
 /**
  * Strips MoonAgentic's reply guide (`REPLY_MARK` up to `ORIGIN_MARK` or end) while keeping
@@ -102,34 +114,28 @@ function whoWrote(item: Extract<Item, { kind: "user" }>): string {
   }
 }
 
-/**
- * The thread's conversation before `itemId` (or the whole conversation when `itemId` is
- * omitted), written for an agent that starts without it: after a hand-off, a step back, a
- * session it could not resume, or a helper taking one step of a parent thread. When it is
- * too long, the original user request and the most recent part are kept, with a note of how
- * many intermediate messages were omitted. Undefined when nothing was said yet.
- */
-export function historyBefore(
-  items: Item[],
-  itemId: string | undefined,
+function formatEntries(
+  slice: Item[],
   agentName: (agentId: string) => string,
-  /** Where an image of the thread is kept, so the agent taking over can open it. */
-  imageFile?: (id: string) => string | undefined,
-  options?: HistoryOptions,
-): string | undefined {
-  const end = itemId ? items.findIndex((i) => i.id === itemId) : -1;
-  const cleanUser = (text: string) => (options?.stripReplyGuide ? stripReplyGuide(text) : text);
-  const entries = (end === -1 ? items : items.slice(0, end)).flatMap((item) => {
+  imageFile: ((id: string) => string | undefined) | undefined,
+  options: { stripReplyGuide?: boolean; generousOrigin?: boolean },
+): { isUser: boolean; text: string }[] {
+  let sawOrigin = false;
+  const cleanUser = (text: string) =>
+    escapeSlashCommands(options.stripReplyGuide ? stripReplyGuide(text) : text);
+  return slice.flatMap((item): { isUser: boolean; text: string }[] => {
     switch (item.kind) {
-      case "user":
+      case "user": {
         // What woke a coordinator is MoonAgentic's news of its threads, not the user's words.
         if (item.from === "threads")
           return [{ isUser: false, text: `MoonAgentic : ${clip(cleanUser(item.text))}` }];
+        const max = !sawOrigin && options.generousOrigin ? MAX_ORIGIN_ENTRY : MAX_ENTRY;
+        sawOrigin = true;
         return [
           {
             // A message that asked something: the first one is kept when the history is cut.
             isUser: true,
-            text: `${whoWrote(item)} : ${clip(cleanUser(item.text))}${(item.images ?? [])
+            text: `${whoWrote(item)} : ${clip(cleanUser(item.text), max)}${(item.images ?? [])
               .map((image) => {
                 const loc = imageFile?.(image.id) ?? image.name;
                 return image.mime.startsWith("video/")
@@ -139,8 +145,9 @@ export function historyBefore(
               .join("")}`,
           },
         ];
+      }
       case "agent":
-        return [{ isUser: false, text: `Agent : ${clip(item.text)}` }];
+        return [{ isUser: false, text: `Agent : ${clip(escapeSlashCommands(item.text))}` }];
       case "tool":
         return [
           {
@@ -171,6 +178,28 @@ export function historyBefore(
       default:
         return [];
     }
+  });
+}
+
+/**
+ * The thread's conversation before `itemId` (or the whole conversation when `itemId` is
+ * omitted), written for an agent that starts without it: after a hand-off, a step back, a
+ * session it could not resume, or a helper taking one step of a parent thread. When it is
+ * too long, the original user request and the most recent part are kept, with a note of how
+ * many intermediate messages were omitted. Undefined when nothing was said yet.
+ */
+export function historyBefore(
+  items: Item[],
+  itemId: string | undefined,
+  agentName: (agentId: string) => string,
+  /** Where an image of the thread is kept, so the agent taking over can open it. */
+  imageFile?: (id: string) => string | undefined,
+  options?: HistoryOptions,
+): string | undefined {
+  const end = itemId ? items.findIndex((i) => i.id === itemId) : -1;
+  const entries = formatEntries(end === -1 ? items : items.slice(0, end), agentName, imageFile, {
+    stripReplyGuide: options?.stripReplyGuide,
+    generousOrigin: true,
   });
   if (!entries.length) return undefined;
 
@@ -220,5 +249,58 @@ export function historyBefore(
     header,
     ...(kept > 0 ? ["(Le début de la conversation est coupé.)"] : []),
     ...recent,
+  ].join("\n\n");
+}
+
+/**
+ * Only what happened in the thread strictly between `afterItemId` (the last item this agent's
+ * native session saw) and `beforeItemId` (the new user message). Used when an agent resumes
+ * its parked session after another agent worked in the same thread, so prompt cache and native
+ * context stay intact while catching up cleanly on the delta.
+ */
+export function historyDelta(
+  items: Item[],
+  afterItemId: string,
+  beforeItemId: string,
+  agentName: (agentId: string) => string,
+  imageFile?: (id: string) => string | undefined,
+  options?: Pick<HistoryOptions, "threadId">,
+): string | undefined {
+  const afterIdx = items.findIndex((i) => i.id === afterItemId);
+  if (afterIdx === -1) return undefined;
+  const beforeIdx = items.findIndex((i) => i.id === beforeItemId);
+  if (beforeIdx !== -1 && beforeIdx <= afterIdx + 1) return undefined;
+  const slice = beforeIdx === -1 ? items.slice(afterIdx + 1) : items.slice(afterIdx + 1, beforeIdx);
+  // Switching A -> B -> A without sending any message to B produces no real delta.
+  if (!slice.some((i) => i.kind !== "handoff")) return undefined;
+
+  const entries = formatEntries(slice, agentName, imageFile, { generousOrigin: false });
+  if (!entries.length) return undefined;
+
+  const header =
+    "Tu reprends ta session précédente dans MoonAgentic. Pendant ton absence, voici ce qui s'est passé dans la conversation, du plus ancien au plus récent. Le nouveau message de l'utilisateur suit à part.";
+  const totalSize = entries.reduce((sum, e) => sum + e.text.length, 0);
+  if (totalSize <= MAX_TOTAL) {
+    return [header, ...entries.map((e) => e.text)].join("\n\n");
+  }
+
+  let kept = entries.length;
+  let size = 0;
+  while (kept > 0 && size + (entries[kept - 1]?.text.length ?? 0) <= MAX_TOTAL) {
+    size += entries[kept - 1]?.text.length ?? 0;
+    kept -= 1;
+  }
+  const omitted = kept;
+  const hint = options?.threadId
+    ? ` Tu peux relire les messages précédents avec read_thread (thread_id : "${options.threadId}").`
+    : "";
+  return [
+    header,
+    ...(omitted > 0
+      ? [
+          `(${omitted} ${omitted > 1 ? "messages intermédiaires omis" : "message intermédiaire omis"} pendant ton absence.${hint})`,
+        ]
+      : []),
+    ...entries.slice(kept).map((e) => e.text),
   ].join("\n\n");
 }

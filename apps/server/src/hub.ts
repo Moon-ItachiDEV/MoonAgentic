@@ -98,6 +98,7 @@ import { HermesCli, hermesRunner } from "./hermes-cli.ts";
 import {
   globalMemoryContext,
   historyBefore,
+  historyDelta,
   parentPlanContext,
   projectMemoryContext,
 } from "./history.ts";
@@ -276,6 +277,8 @@ export class Hub {
   private readonly cancelled = new Set<string>();
   /** Threads whose running turn the user explicitly stopped via `thread.cancel`. */
   private readonly userCancelled = new Set<string>();
+  /** Threads whose active turn completed `session.prompt()`, ready to advance their session watermark. */
+  private readonly promptedTurns = new Set<string>();
   /** Threads whose turn was stopped so that a message that waits goes at once. */
   private readonly sendAfterStop = new Set<string>();
   /** Helpers the user stopped, and whether the thread's first waiting message goes after. */
@@ -971,6 +974,7 @@ export class Hub {
         this.exclusive(threadId, reason, work, allowDuringTurn),
       prepareWorkspace: (threadId, project) => this.prepareWorkspace(threadId, project),
       releaseFolder: (threadId, places) => this.releaseFolder(threadId, places),
+      parkSession: (threadId) => this.parkSession(threadId),
       forgetSession: (threadId) => this.forgetSession(threadId),
       ownFolder: (threadId, dir, places) => this.ownFolder(threadId, dir, places),
       deferWorktreeDelete: (trashName, done) => this.deferWorktreeDelete(trashName, done),
@@ -2707,6 +2711,7 @@ export class Hub {
     else this.userTurns.delete(threadId);
     this.cancelled.delete(threadId);
     this.userCancelled.delete(threadId);
+    this.promptedTurns.delete(threadId);
     this.pool.clearIdle(threadId);
     const queued = !!(byTeam || from || auto);
     const turn = this.runTurn(thread, text, itemId, context, queued, images)
@@ -2733,6 +2738,7 @@ export class Hub {
   private afterTurn(threadId: string): void {
     const cancelled = this.cancelled.has(threadId);
     const cancelledByUser = this.userCancelled.delete(threadId);
+    const prompted = this.promptedTurns.delete(threadId);
     const byUser = this.userTurns.delete(threadId);
     const leavePlan = this.planApproved.delete(threadId);
     this.turns.delete(threadId);
@@ -2753,6 +2759,13 @@ export class Hub {
           at: Date.now(),
         }),
       );
+    }
+    if (prompted && !this.closed) {
+      const now = this.store.getThread(threadId);
+      const lastId = this.store.lastItem(threadId)?.id;
+      if (now && lastId) {
+        this.wrote(() => this.store.markAgentSessionSeen(threadId, now.agentId, lastId));
+      }
     }
     // An agent killed in a quiet stretch could not say it was over.
     this.wrote(() => {
@@ -3604,13 +3617,18 @@ export class Hub {
     await Promise.all(borrowers.map((t) => this.pool.stop(t.id)));
   }
 
-  /** Stops the thread's agent and forgets its session, so the next turn starts a new one. */
-  private async forgetSession(threadId: string): Promise<void> {
+  /** Stops the thread's running agent process while keeping its per-agent sessions parked. */
+  private async parkSession(threadId: string): Promise<void> {
     const stopped = this.pool.stop(threadId);
     // Its bridge stops with it: what it held opens nothing any more.
     this.coordinators.dropCoordinatorAccess(threadId);
     await stopped;
-    this.store.setSessionId(threadId, null);
+  }
+
+  /** Stops the thread's agent and forgets every saved session (after rewind, archive or move). */
+  private async forgetSession(threadId: string): Promise<void> {
+    await this.parkSession(threadId);
+    this.store.clearAgentSessions(threadId);
   }
 
   /** Every permission request still waiting for the user, oldest first. */
@@ -3948,6 +3966,10 @@ export class Hub {
         !continuing && session.fresh && parentThread
           ? parentPlanContext(parentThread.plan?.entries)
           : undefined;
+      const readThreadOpt =
+        this.coordinatorUrl && shares && !thread.parentId && thread.kind !== "coordinator"
+          ? { threadId: thread.id }
+          : undefined;
       const ownHistory =
         !continuing && session.fresh
           ? historyBefore(
@@ -3955,13 +3977,28 @@ export class Hub {
               itemId,
               this.catalog.name,
               (id) => this.attachments.find(thread.id, id)?.file,
-              this.coordinatorUrl && shares && !thread.parentId && thread.kind !== "coordinator"
-                ? { threadId: thread.id }
-                : undefined,
+              readThreadOpt,
             )
           : undefined;
+      // Resumed native session (e.g. round-trip A -> B -> A): send only what happened since
+      // this agent's last completed turn so its prompt cache and native context stay intact.
+      const lastSeen =
+        !continuing && !session.fresh
+          ? this.store.getAgentSession(thread.id, thread.agentId)?.lastSeenItemId
+          : null;
+      const deltaHistory = lastSeen
+        ? historyDelta(
+            this.items(thread.id),
+            lastSeen,
+            itemId,
+            this.catalog.name,
+            (id) => this.attachments.find(thread.id, id)?.file,
+            readThreadOpt,
+          )
+        : undefined;
       const history =
-        [parentHistory, parentPlan, ownHistory].filter(Boolean).join("\n\n") || undefined;
+        [parentHistory, parentPlan, ownHistory, deltaHistory].filter(Boolean).join("\n\n") ||
+        undefined;
       // An agent that refused to go on with its earlier session works from that text alone.
       if (!continuing && session.lostSession !== undefined) {
         this.sessionLost(thread.id, session.lostSession);
@@ -4009,6 +4046,7 @@ export class Hub {
           hasInspectTool,
         }),
       ]);
+      this.promptedTurns.add(thread.id);
       this.countUsage(thread.id, session);
       if (stopReason === "cancelled") this.cancelled.add(thread.id);
       const error =
@@ -4107,18 +4145,17 @@ export class Hub {
         : this.prepareWorkspace(thread.id, project)
       ).then((cwd) => this.startSession(thread, cwd, signal, owns)),
     );
-    started.then(
+    return started.then((s) => {
       // Only what lets a later start continue the session: a refused write just loses that.
-      (s) => {
-        try {
-          this.wrote(() => this.store.setSessionId(thread.id, s.sessionId));
-        } catch (error) {
-          console.error("Session de l'agent non retenue :", error);
-        }
-      },
-      () => undefined,
-    );
-    return started;
+      try {
+        this.wrote(() =>
+          this.store.saveAgentSession(thread.id, thread.agentId, s.sessionId, s.fresh),
+        );
+      } catch (error) {
+        console.error("Session de l'agent non retenue :", error);
+      }
+      return s;
+    });
   }
 
   /**
@@ -4320,7 +4357,7 @@ export class Hub {
         const stranger =
           !existsSync(workspace.path) &&
           !workspace.archivedTree &&
-          !this.store.getSessionId(threadId);
+          this.store.getAllSessionIds(threadId).length === 0;
         if (stranger) {
           const title = this.store.getThread(threadId)?.title ?? "";
           workspace = { ...workspace, branch: await this.newBranch(project.path, title, threadId) };

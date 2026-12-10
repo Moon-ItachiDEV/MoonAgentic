@@ -59,6 +59,7 @@ export interface HubLifecycleHost {
   ): Promise<T>;
   prepareWorkspace(threadId: string, project: Project): Promise<string>;
   releaseFolder(threadId: string, places?: ThreadPlace[]): Promise<void>;
+  parkSession(threadId: string): Promise<void>;
   forgetSession(threadId: string): Promise<void>;
   ownFolder(threadId: string, dir: string, places?: ThreadPlace[]): boolean;
   deferWorktreeDelete(trashName: string, done: Promise<void>): void;
@@ -367,13 +368,24 @@ export class HubLifecycle {
     }
   }
 
-  /** Hands the thread to another agent between turns; it gets the conversation so far. */
+  /** Hands the thread to another agent between turns, parking the previous agent's session. */
   async switchAgent(threadId: string, agentId: string): Promise<void> {
     const thread = this.host.requireLiveThread(threadId);
     if (thread.agentId === agentId) return;
     this.host.agents.launch(agentId);
     await this.host.exclusive(threadId, "Attends la fin du changement d'agent.", async () => {
-      await this.host.forgetSession(threadId);
+      await this.host.parkSession(threadId);
+      this.host.flushText(threadId);
+      // Preserve any legacy acp_session_id for the outgoing agent, then switch the active pointer
+      // to the incoming agent's parked session (or null when it has not worked here yet).
+      const outgoingSession = this.host.store.getSessionId(threadId);
+      if (outgoingSession && !this.host.store.getAgentSession(threadId, thread.agentId)) {
+        this.host.store.saveAgentSession(threadId, thread.agentId, outgoingSession, false);
+        const lastId = this.host.store.lastItem(threadId)?.id;
+        if (lastId) this.host.store.markAgentSessionSeen(threadId, thread.agentId, lastId);
+      }
+      const resumed = this.host.store.getAgentSession(threadId, agentId)?.sessionId ?? null;
+      this.host.store.setSessionId(threadId, resumed);
       // The new agent offers its own models and settings, so its defaults apply.
       this.host.updateThread(threadId, {
         agentId,
@@ -387,7 +399,6 @@ export class HubLifecycle {
         error: null,
       });
       // Switching again before any message only changes where the last hand-off leads.
-      this.host.flushText(threadId);
       const last = this.host.store.lastItem(threadId);
       if (last?.kind === "handoff" && last.from === agentId) {
         this.host.store.removeItemsFrom(threadId, last.id);

@@ -458,7 +458,7 @@ export async function generatedFileAllowed(
   // 1. Refuse anything belonging to any locked thread (session dir, published source, or any ref).
   const publishedThreads = await host.published.threads();
   for (const lockedThread of lockedThreads) {
-    if (fileInSessionDir(host.store.getSessionId(lockedThread.id))) return false;
+    if (host.store.getAllSessionIds(lockedThread.id).some(fileInSessionDir)) return false;
     if (host.store.referencesFile(lockedThread.id, base)) return false;
     if (publishedThreads.has(lockedThread.id)) {
       const list = await host.published.list(lockedThread.id);
@@ -468,10 +468,10 @@ export async function generatedFileAllowed(
     }
   }
 
-  // 2. Allow only files positively owned by `thread`: its own ACP session folder, a structured
+  // 2. Allow only files positively owned by `thread`: its own ACP session folder(s), a structured
   // image output from one of its tools, or a source it already published. Never trust mtime or
   // free-form answer/user text while another project is locked.
-  if (fileInSessionDir(host.store.getSessionId(thread.id))) return true;
+  if (host.store.getAllSessionIds(thread.id).some(fileInSessionDir)) return true;
   for (const rawRef of host.store.toolImageRefs(thread.id, base)) {
     const parsed = refPath(rawRef);
     if (!parsed) continue;
