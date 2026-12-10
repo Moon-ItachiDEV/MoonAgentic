@@ -254,4 +254,63 @@ describe("the project's menu", () => {
       expect(before).toEqual({ drawn: true, risen: false });
       await gone(page.locator('.sheet[aria-label="Nouveau projet"]'), 5_000);
     }));
+
+  it("reorders projects in the sidebar by drag-and-drop and keyboard, persisting across reloads and windows", () =>
+    withPage(env, DESK, async (page, _err, context) => {
+      const bravo = path.join(env.dir, "bravo");
+      const charlie = path.join(env.dir, "charlie");
+      mkdirSync(bravo, { recursive: true });
+      mkdirSync(charlie, { recursive: true });
+      await addProject(page, bravo, false);
+      await addProject(page, charlie, false);
+      // Leave on `atelier` so we can verify dragging `charlie` does not switch project.
+      await page.goto(projectUrl);
+      const menu = page.getByRole("complementary", { name: "Menu" });
+      const names = () => menu.locator(".pj-list .pjr .pj .nm").allTextContents();
+      await poll(names).toEqual(["atelier", "bravo", "charlie"]);
+
+      const other = await context.newPage();
+      await other.goto(env.url);
+      const otherNames = () =>
+        other
+          .getByRole("complementary", { name: "Menu" })
+          .locator(".pj-list .pjr .pj .nm")
+          .allTextContents();
+      await poll(otherNames).toEqual(["atelier", "bravo", "charlie"]);
+
+      // Direct mouse drag on the `charlie` row above `atelier`.
+      const row = (name: string) => menu.locator(".pj-list .pjr").filter({ hasText: name });
+      const fromBox = (await row("charlie").boundingBox())!;
+      const toBox = (await row("atelier").boundingBox())!;
+      await page.mouse.move(fromBox.x + fromBox.width / 2, fromBox.y + fromBox.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(toBox.x + toBox.width / 2, toBox.y + 4, { steps: 10 });
+      await page.mouse.up();
+
+      await poll(names).toEqual(["charlie", "atelier", "bravo"]);
+      await poll(otherNames).toEqual(["charlie", "atelier", "bravo"]);
+      // Dropping must not have navigated away from `atelier`.
+      expect(page.url()).toBe(projectUrl);
+
+      // Escape mid-drag cancels without changing order.
+      const bBox = (await row("bravo").boundingBox())!;
+      const cBox = (await row("charlie").boundingBox())!;
+      await page.mouse.move(bBox.x + bBox.width / 2, bBox.y + bBox.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(cBox.x + cBox.width / 2, cBox.y + 4, { steps: 6 });
+      await page.keyboard.press("Escape");
+      await page.mouse.up();
+      await poll(names).toEqual(["charlie", "atelier", "bravo"]);
+
+      // Keyboard reordering on the grip handle persists across a full reload.
+      const grip = row("charlie").locator(".pj-grip");
+      await grip.focus();
+      await page.keyboard.press("ArrowDown");
+      await poll(names).toEqual(["atelier", "charlie", "bravo"]);
+      await poll(otherNames).toEqual(["atelier", "charlie", "bravo"]);
+      await other.close();
+
+      await page.reload();
+      await poll(names).toEqual(["atelier", "charlie", "bravo"]);
+    }));
 });

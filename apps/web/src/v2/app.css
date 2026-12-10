@@ -3700,8 +3700,90 @@
 .coll > div {
   overflow: hidden;
 }
+.coll.dragging > div {
+  overflow: visible;
+}
 .coll.shut {
   grid-template-rows: 0fr;
+}
+.pj-list {
+  position: relative;
+}
+.pj-list.dragging {
+  user-select: none;
+  -webkit-user-select: none;
+}
+.pjr {
+  position: relative;
+  display: flex;
+  align-items: center;
+  border-radius: 14px;
+}
+.pjr > .pj {
+  flex: 1;
+  min-width: 0;
+}
+.pjr.on,
+.pjr:has(> .pj:active) {
+  background: var(--hover);
+}
+.pjr > .pj.on,
+.pjr > .pj:active {
+  background: transparent;
+}
+.pjr.drag {
+  z-index: 2;
+  background: var(--surface);
+  box-shadow: var(--float);
+  user-select: none;
+  -webkit-user-select: none;
+}
+.pjr.drag,
+.pjr.drag .pj,
+.pjr.drag .pj-grip,
+html.pj-dragging,
+html.pj-dragging * {
+  cursor: grabbing !important;
+}
+.pj-grip {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  margin-right: 4px;
+  border-radius: 10px;
+  color: var(--faint);
+  opacity: 0.55;
+  cursor: grab;
+  touch-action: none;
+}
+@media (hover: hover) {
+  .pj-grip {
+    width: 0;
+    margin-right: 0;
+    overflow: hidden;
+    opacity: 0;
+    transition:
+      width 140ms var(--out),
+      opacity 140ms var(--out),
+      color 140ms var(--out);
+  }
+  .pjr:hover .pj-grip,
+  .pjr:focus-within .pj-grip,
+  .pjr.drag .pj-grip {
+    width: 24px;
+    margin-right: 4px;
+    opacity: 1;
+  }
+  .pj-grip:hover {
+    color: var(--fg2);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .pj-grip {
+    transition: none;
+  }
 }
 .pj {
   display: flex;

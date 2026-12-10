@@ -1,4 +1,4 @@
-import type { Project } from "@moonagentic/protocol";
+import { orderProjects, type Project } from "@moonagentic/protocol";
 import { describe, expect, it } from "vitest";
 import { startProject, tabProjects } from "./project-pick.ts";
 
@@ -21,5 +21,36 @@ describe("archived projects", () => {
     expect(startProject({ projects, looseHome: true, pickedProjectId: "b" })?.id).toBe(
       "Discussions",
     );
+  });
+
+  it("follows manual project order while falling back to pinned-first when unset", () => {
+    const projects = [
+      project("a"),
+      project("b", { pinned: true }),
+      project("c"),
+      project("d", { pinned: true }),
+      project("e", { archived: true }),
+      project("Discussions"),
+    ];
+    // Unset order keeps pinned projects first.
+    expect(orderProjects(projects).map((p) => p.id)).toEqual([
+      "b",
+      "d",
+      "a",
+      "c",
+      "e",
+      "Discussions",
+    ]);
+    // Manual order overrides pinned, ignores unknown/duplicate IDs, and appends unlisted ones (pinned first).
+    expect(orderProjects(projects, ["ghost", "c", "a", "c"]).map((p) => p.id)).toEqual([
+      "c",
+      "a",
+      "b",
+      "d",
+      "e",
+      "Discussions",
+    ]);
+    expect(tabProjects(projects, ["c", "b", "a"]).map((p) => p.id)).toEqual(["c", "b", "a", "d"]);
+    expect(startProject({ projects, projectOrder: ["c", "a"], looseHome: false })?.id).toBe("c");
   });
 });

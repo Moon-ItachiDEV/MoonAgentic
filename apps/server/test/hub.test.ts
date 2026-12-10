@@ -966,6 +966,32 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     hub.toggleFavorite("demo", "precis", true);
     expect(hub.snapshot().favoriteOrder?.at(-1)).toEqual({ agentId: "demo", model: "precis" });
 
+    // Project manual ordering: deduplicates, ignores unknown IDs, preserves unlisted saved order,
+    // plays nicely with pinning, and cleans up on project removal.
+    const d1 = cleanup.dir("moon-ord-1-");
+    const d2 = cleanup.dir("moon-ord-2-");
+    const d3 = cleanup.dir("moon-ord-3-");
+    const p1 = hub.createProject("Un", d1);
+    const p2 = hub.createProject("Deux", d2);
+    const p3 = hub.createProject("Trois", d3);
+    expect(hub.snapshot().projectOrder).toEqual([]);
+    await act(env, { type: "project.reorder", order: ["fantome", p3, p1, p3, p2] });
+    expect(hub.snapshot().projectOrder).toEqual([p3, p1, p2]);
+    expect(client.messages.at(-1)).toEqual({ type: "projectOrder", order: [p3, p1, p2] });
+    // Archiving p2 and reordering active [p1, p3] keeps p2's saved place at the end.
+    await act(env, { type: "project.setArchived", projectId: p2, archived: true });
+    await act(env, { type: "project.reorder", order: [p1, p3] });
+    expect(hub.snapshot().projectOrder).toEqual([p1, p3, p2]);
+    // Pinning p3 moves it to the top of the manual order.
+    await act(env, { type: "project.setPinned", projectId: p3, pinned: true });
+    expect(hub.snapshot().projectOrder).toEqual([p3, p1, p2]);
+    // Removing p1 drops it from saved order.
+    await act(env, { type: "project.remove", requestId: "rm-p1", projectId: p1 });
+    expect(hub.snapshot().projectOrder).toEqual([p3, p2]);
+    // Empty order resets to default.
+    await act(env, { type: "project.reorder", order: [] });
+    expect(hub.snapshot().projectOrder).toEqual([]);
+
     // Hermes mascots.
     const mascotOf = (id: string) => agentOf(hub, id)?.mascot;
     expect(mascotOf("hermes")).toEqual({ shape: "crescent", color: "ice" });

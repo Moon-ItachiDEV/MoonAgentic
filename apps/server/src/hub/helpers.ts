@@ -266,6 +266,8 @@ export interface HubOptions {
 export const PINNED_PROJECTS = "pinnedProjects";
 /** The projects the user put away. */
 export const ARCHIVED_PROJECTS = "archivedProjects";
+/** The user's manual order of the projects in the menu. */
+export const PROJECT_ORDER = "projectOrder";
 /** The user's defaults for a new thread, the same on every device. */
 export const DEFAULTS = "defaults";
 /** Each project's icon and tint, as set in its settings. */

@@ -12,6 +12,10 @@ describe("settings kept by the server", () => {
     expect(ok({ type: "defaults.set", permissionMode: "full" })).toBe(true);
     expect(ok({ type: "defaults.set", isolated: false })).toBe(true);
     expect(ok({ type: "defaults.set", permissionMode: "root" })).toBe(false);
+    expect(ok({ type: "project.reorder", order: ["p2", "p1"] })).toBe(true);
+    expect(ok({ type: "project.reorder", order: [] })).toBe(true);
+    expect(ok({ type: "project.reorder", order: [""] })).toBe(false);
+    expect(ok({ type: "project.reorder", order: "p1" })).toBe(false);
     expect(ok({ type: "teamPresets.set", presets: null })).toBe(false);
     expect(ok(start)).toBe(false);
     expect(ok({ type: "team.stop", threadId: "t" })).toBe(false);

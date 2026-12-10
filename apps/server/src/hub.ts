@@ -172,6 +172,7 @@ import {
   PR_IDLE_WATCH_MS,
   PR_WATCH_MS,
   PROJECT_LOOKS,
+  PROJECT_ORDER,
   PROJECT_QUOTA,
   PULL_REQUEST_HINT,
   QUOTA_TICK_MS,
@@ -1181,6 +1182,7 @@ export class Hub {
       ...(mcpSecretsError ? { mcpSecretsError } : {}),
       agents: this.catalog.list(),
       projects: this.store.listProjects().map((p) => this.withGit(p, projectSettings)),
+      projectOrder: this.projectOrder(),
       threads: this.store.listThreads().map((t) => this.asEnded(t)),
       quotas: this.quotas.list(),
       ...(this.locks.hasPin() ? { lockPin: true } : {}),
@@ -1486,6 +1488,8 @@ export class Hub {
       discover: (agentId, projectId) => this.discover(agentId, projectId),
       setMascot: (agentId, mascot) => this.setMascot(agentId, mascot),
       reorderFavorites: (order) => this.reorderFavorites(order),
+      projectOrder: () => this.projectOrder(),
+      reorderProjects: (order) => this.reorderProjects(order),
       indexSearchSoon: () => this.indexSearchSoon(),
       folderOf: (projectId, threadId) => this.folderOf(projectId, threadId),
       gitProjectPath: (projectId) => this.gitProjectPath(projectId),
@@ -3642,6 +3646,46 @@ export class Hub {
 
   reorderFavorites(order: FavoriteRef[]): void {
     this.catalog.reorderFavorites(order);
+  }
+
+  /** The user's manual order of the projects in the menu, filtered to existing projects. */
+  projectOrder(): string[] {
+    const saved = this.store.listSetting(
+      PROJECT_ORDER,
+      (v): v is string => typeof v === "string" && v.length > 0,
+    );
+    if (!saved.length) return [];
+    const known = new Set(this.store.listProjects().map((p) => p.id));
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const id of saved) {
+      if (!known.has(id) || seen.has(id)) continue;
+      seen.add(id);
+      out.push(id);
+    }
+    return out;
+  }
+
+  /**
+   * Saves the user's manual order of projects across devices. An empty list resets to the
+   * default order; a non-empty list keeps any other previously ordered projects (e.g. archived)
+   * after the reordered ones so their relative order is not lost.
+   */
+  reorderProjects(order: readonly string[]): void {
+    const known = new Set(this.store.listProjects().map((p) => p.id));
+    const seen = new Set<string>();
+    const next: string[] = [];
+    const add = (id: string) => {
+      if (!known.has(id) || seen.has(id)) return;
+      seen.add(id);
+      next.push(id);
+    };
+    if (order.length > 0) {
+      for (const id of order) add(id);
+      for (const id of this.projectOrder()) add(id);
+    }
+    this.store.setSetting(PROJECT_ORDER, next);
+    this.broadcast({ type: "projectOrder", order: next });
   }
 
   toggleFavorite(agentId: string, model: string, starred: boolean): void {

@@ -86,7 +86,7 @@ export function TabBar(props: {
 
 /** What a tab lists, above it. */
 export function TabPopover(props: {
-  state: Pick<State, "threads" | "requests" | "projects" | "status">;
+  state: Pick<State, "threads" | "requests" | "projects" | "projectOrder" | "status">;
   /** The bots and every thread, theirs included: the lists' threads leave the bots' out. */
   bots: State["bots"];
   allThreads: State["threads"];
@@ -101,7 +101,7 @@ export function TabPopover(props: {
   onOpenThread: (id: string) => void;
 }) {
   const { state, pop } = props;
-  const projects = tabProjects(state.projects);
+  const projects = tabProjects(state.projects, state.projectOrder);
   const live = state.threads.filter((t) => !t.archived);
   return (
     <div

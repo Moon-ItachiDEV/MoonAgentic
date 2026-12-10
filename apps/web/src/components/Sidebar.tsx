@@ -1,10 +1,10 @@
-import type { Project, SearchHit, Thread } from "@moonagentic/protocol";
+import { orderProjects, type Project, type SearchHit, type Thread } from "@moonagentic/protocol";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { connection, newId, type State } from "../connection.ts";
 import { isDiscussionsProject } from "../default-models.ts";
 import { prBoard } from "../pr-board.ts";
 import { readPref, writePref } from "../prefs.ts";
-import { pinnedFirst, waitingCountsByProject } from "../project-threads.ts";
+import { waitingCountsByProject } from "../project-threads.ts";
 import { RECENT } from "../recent.ts";
 import { childrenOf as membersOf, conversationsByProject, lineStatus } from "../sidebar-tree.ts";
 import { I } from "../v2/I.tsx";
@@ -20,10 +20,19 @@ import { fuzzyMatch, type QuickAction } from "../quick-actions.ts";
 
 const SEARCH_DELAY_MS = 150;
 const MAX_FOUND = 12;
+const DRAG_THRESHOLD_PX = 5;
+
+const sameIds = (a: readonly string[], b: readonly string[]) =>
+  a.length === b.length && a.every((id, i) => id === b[i]);
+const sameIdSet = (a: readonly string[], b: readonly string[]) => {
+  if (a.length !== b.length) return false;
+  const set = new Set(b);
+  return a.every((id) => set.has(id));
+};
 
 export function Sidebar(props: {
   /** Only what the menu reads: unrelated updates (quotas, messages, reviews) never redraw it. */
-  state: Pick<State, "status" | "projects" | "threads">;
+  state: Pick<State, "status" | "projects" | "projectOrder" | "threads">;
   /** Threads currently being archived or reopened, for immediate row feedback. */
   archiving?: Readonly<Record<string, boolean>>;
   /** Visible bots with unread messages. */
@@ -62,6 +71,7 @@ export function Sidebar(props: {
   const [unfolded, setUnfolded] = useState<ReadonlySet<string>>(new Set());
   const drawerTop = useRef<HTMLDivElement>(null);
   const searchButton = useRef<HTMLButtonElement>(null);
+  const projectList = useRef<HTMLDivElement>(null);
   const onSearching = props.onSearching;
   const openSearch = useCallback(() => onSearching(true), [onSearching]);
   const toggle = (key: string) => {
@@ -85,7 +95,10 @@ export function Sidebar(props: {
     const discussions = state.projects.find(isDiscussionsProject);
     const allCode = state.projects.filter((p) => p.id !== discussions?.id);
     // An archived project is folded away under « Archivés », its threads out of the lists.
-    const codeProjects = pinnedFirst(allCode.filter((p) => !p.archived));
+    const codeProjects = orderProjects(
+      allCode.filter((p) => !p.archived),
+      state.projectOrder,
+    );
     const archived = allCode.filter((p) => p.archived);
     const locked = new Set(state.projects.filter((p) => p.locked || p.archived).map((p) => p.id));
     const shown = lines.filter((t) => !locked.has(t.projectId));
@@ -108,8 +121,206 @@ export function Sidebar(props: {
       )
       .sort((a, b) => b.updatedAt - a.updatedAt);
     return { members, waitingByProject, codeProjects, archived, pinned, recent, resolved };
-  }, [state.threads, state.projects]);
+  }, [state.threads, state.projects, state.projectOrder]);
   const { members, waitingByProject, codeProjects, archived, pinned, recent, resolved } = derived;
+
+  // Drag-and-drop & keyboard project ordering with optimistic echo suppression.
+  const savedProjectIds = useMemo(() => codeProjects.map((p) => p.id), [codeProjects]);
+  const [moving, setMoving] = useState<{ id: string; ids: string[]; dy: number } | null>(null);
+  const [sentOrder, setSentOrder] = useState<string[] | null>(null);
+  const pendingOrder = useRef(0);
+  const seenOrder = useRef({ projects: state.projects, order: state.projectOrder });
+  const unlistenDrag = useRef<(() => void) | null>(null);
+  const suppressClick = useRef(false);
+  const suppressTimer = useRef<number | undefined>(undefined);
+  const [focusGripId, setFocusGripId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (
+      seenOrder.current.projects === state.projects &&
+      seenOrder.current.order === state.projectOrder
+    ) {
+      return;
+    }
+    seenOrder.current = { projects: state.projects, order: state.projectOrder };
+    if (!sentOrder) return;
+    if (
+      !sameIdSet(savedProjectIds, sentOrder) ||
+      sameIds(savedProjectIds, sentOrder) ||
+      pendingOrder.current <= 1
+    ) {
+      pendingOrder.current = 0;
+      setSentOrder(null);
+      return;
+    }
+    pendingOrder.current -= 1;
+  }, [state.projects, state.projectOrder, savedProjectIds, sentOrder]);
+
+  useEffect(
+    () => () => {
+      unlistenDrag.current?.();
+      clearTimeout(suppressTimer.current);
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (!projectsOpen) unlistenDrag.current?.();
+  }, [projectsOpen]);
+
+  useEffect(() => {
+    if (!focusGripId) return;
+    projectList.current
+      ?.querySelector<HTMLElement>(`[data-project-grip="${CSS.escape(focusGripId)}"]`)
+      ?.focus();
+    setFocusGripId(null);
+  }, [focusGripId]);
+
+  const shownProjects = useMemo(() => {
+    const activeIds = moving?.ids ?? sentOrder ?? savedProjectIds;
+    if (activeIds === savedProjectIds) return codeProjects;
+    const byId = new Map(codeProjects.map((p) => [p.id, p]));
+    const seen = new Set<string>();
+    const out: Project[] = [];
+    for (const id of activeIds) {
+      const p = byId.get(id);
+      if (!p || seen.has(id)) continue;
+      seen.add(id);
+      out.push(p);
+    }
+    for (const p of codeProjects) {
+      if (!seen.has(p.id)) out.push(p);
+    }
+    return out;
+  }, [moving, sentOrder, savedProjectIds, codeProjects]);
+
+  const reorderProjects = (next: string[]) => {
+    if (!connection.send({ type: "project.reorder", order: next })) {
+      connection.notify("Pas de connexion au serveur MoonAgentic.");
+      return;
+    }
+    pendingOrder.current += 1;
+    setSentOrder(next);
+  };
+
+  const startProjectDrag = (event: React.PointerEvent, projectId: string, immediate: boolean) => {
+    if (event.button !== 0 || shownProjects.length < 2) return;
+    // On touch screens, vertical scroll belongs to the sidebar; drag starts from the grip handle.
+    if (!immediate && event.pointerType === "touch") return;
+    if (immediate) {
+      event.stopPropagation();
+      event.preventDefault();
+    }
+    unlistenDrag.current?.();
+    const startIds = shownProjects.map((p) => p.id);
+    let current = startIds;
+    let dragging = immediate;
+    const startX = event.clientX;
+    const startY = event.clientY;
+    const rowEl = projectList.current?.querySelector<HTMLElement>(
+      `[data-project-id="${CSS.escape(projectId)}"]`,
+    );
+    const rowRect = rowEl?.getBoundingClientRect();
+    const pointerOffsetY = rowRect ? startY - rowRect.top : 0;
+    const rowHeight = rowRect?.height ?? 34;
+
+    if (immediate) {
+      document.documentElement.classList.add("pj-dragging");
+      setMoving({ id: projectId, ids: current, dy: 0 });
+    }
+
+    const move = (e: PointerEvent) => {
+      if (!dragging) {
+        if (Math.hypot(e.clientX - startX, e.clientY - startY) < DRAG_THRESHOLD_PX) return;
+        dragging = true;
+        document.documentElement.classList.add("pj-dragging");
+      }
+      const listEl = projectList.current;
+      if (!listEl) return;
+      const listRect = listEl.getBoundingClientRect();
+      const rows = [...listEl.querySelectorAll<HTMLElement>(".pjr")];
+      const from = current.indexOf(projectId);
+      if (from < 0 || !rows.length) return;
+      let to = from;
+      rows.forEach((r, i) => {
+        const middle = listRect.top + r.offsetTop + r.offsetHeight / 2;
+        if (i < from && e.clientY < middle && to === from) to = i;
+        if (i > from && e.clientY > middle) to = i;
+      });
+      if (to !== from) {
+        const next = current.filter((id) => id !== projectId);
+        next.splice(to, 0, projectId);
+        current = next;
+      }
+      const targetRow = rows[to];
+      const naturalTop = targetRow ? listRect.top + targetRow.offsetTop : listRect.top;
+      const minTop = listRect.top - 4;
+      const maxTop = Math.max(minTop, listRect.bottom - rowHeight + 4);
+      const clampedTop = Math.min(maxTop, Math.max(minTop, e.clientY - pointerOffsetY));
+      setMoving({ id: projectId, ids: current, dy: clampedTop - naturalTop });
+    };
+
+    const armClickSuppress = () => {
+      suppressClick.current = true;
+      clearTimeout(suppressTimer.current);
+      suppressTimer.current = window.setTimeout(() => {
+        suppressClick.current = false;
+      }, 0);
+    };
+
+    const stop = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", drop);
+      window.removeEventListener("pointercancel", cancel);
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("blur", cancel);
+      document.documentElement.classList.remove("pj-dragging");
+      unlistenDrag.current = null;
+    };
+
+    const drop = () => {
+      stop();
+      if (!dragging) return;
+      armClickSuppress();
+      if (!sameIds(current, startIds)) reorderProjects(current);
+      setMoving(null);
+    };
+
+    const cancel = () => {
+      stop();
+      if (!dragging) return;
+      armClickSuppress();
+      setMoving(null);
+    };
+
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      cancel();
+    };
+
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", drop);
+    window.addEventListener("pointercancel", cancel);
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("blur", cancel);
+    unlistenDrag.current = cancel;
+  };
+
+  const nudgeProject = (event: React.KeyboardEvent, projectId: string, fromGrip: boolean) => {
+    if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+    if (!fromGrip && !event.altKey) return;
+    if (shownProjects.length < 2) return;
+    event.preventDefault();
+    const ids = shownProjects.map((p) => p.id);
+    const from = ids.indexOf(projectId);
+    const to = from + (event.key === "ArrowUp" ? -1 : 1);
+    if (from < 0 || to < 0 || to >= ids.length) return;
+    const next = ids.filter((id) => id !== projectId);
+    next.splice(to, 0, projectId);
+    if (fromGrip) setFocusGripId(projectId);
+    reorderProjects(next);
+  };
 
   const cut = (key: string, list: Thread[]) => {
     const all = unfolded.has(key);
@@ -284,18 +495,40 @@ export function Sidebar(props: {
           Projets
           <I n="down" s={14} />
         </button>
-        <div className={`coll${projectsOpen ? "" : " shut"}`}>
+        <div className={`coll${projectsOpen ? "" : " shut"}${moving ? " dragging" : ""}`}>
           <div>
-            {codeProjects.map((p) => (
-              <ProjectRow
-                key={p.id}
-                project={p}
-                on={p.id === props.activeProjectId}
-                waiting={p.locked ? 0 : (waitingByProject.get(p.id) ?? 0)}
-                shut={!projectsOpen}
-                onPick={() => props.onPickProject(p.id)}
-              />
-            ))}
+            <div className={`pj-list${moving ? " dragging" : ""}`} ref={projectList}>
+              {shownProjects.map((p, i) => (
+                <ProjectRow
+                  key={p.id}
+                  project={p}
+                  on={p.id === props.activeProjectId}
+                  waiting={p.locked ? 0 : (waitingByProject.get(p.id) ?? 0)}
+                  shut={!projectsOpen}
+                  onPick={() => {
+                    if (suppressClick.current) {
+                      suppressClick.current = false;
+                      return;
+                    }
+                    props.onPickProject(p.id);
+                  }}
+                  reorder={
+                    shownProjects.length > 1
+                      ? {
+                          index: i,
+                          total: shownProjects.length,
+                          dragging: moving?.id === p.id,
+                          dy: moving?.id === p.id ? moving.dy : 0,
+                          onRowPointerDown: (e) => startProjectDrag(e, p.id, false),
+                          onGripPointerDown: (e) => startProjectDrag(e, p.id, true),
+                          onRowKeyDown: (e) => nudgeProject(e, p.id, false),
+                          onGripKeyDown: (e) => nudgeProject(e, p.id, true),
+                        }
+                      : undefined
+                  }
+                />
+              ))}
+            </div>
             {archived.length > 0 && (
               <button
                 className="pj press add parc"
@@ -364,14 +597,28 @@ function ProjectRow(props: {
   waiting: number;
   shut: boolean;
   onPick: () => void;
+  reorder?: {
+    index: number;
+    total: number;
+    dragging: boolean;
+    dy: number;
+    onRowPointerDown: (e: React.PointerEvent) => void;
+    onGripPointerDown: (e: React.PointerEvent) => void;
+    onRowKeyDown: (e: React.KeyboardEvent) => void;
+    onGripKeyDown: (e: React.KeyboardEvent) => void;
+  };
 }) {
   const p = props.project;
-  return (
+  const r = props.reorder;
+  const button = (
     <button
       className={`pj press${props.on ? " on" : ""}`}
       aria-current={props.on ? "page" : undefined}
       title={p.path}
+      draggable={false}
       tabIndex={props.shut ? -1 : undefined}
+      onPointerDown={r?.onRowPointerDown}
+      onKeyDown={r?.onRowKeyDown}
       onClick={props.onPick}
     >
       <ProjectIcon project={p} size={22} />
@@ -387,6 +634,27 @@ function ProjectRow(props: {
         </span>
       )}
     </button>
+  );
+  if (!r) return button;
+  return (
+    <div
+      className={`pjr${props.on ? " on" : ""}${r.dragging ? " drag" : ""}`}
+      data-project-id={p.id}
+      style={r.dragging && r.dy ? { transform: `translateY(${r.dy}px)` } : undefined}
+    >
+      {button}
+      <button
+        type="button"
+        className="pj-grip"
+        data-project-grip={p.id}
+        tabIndex={props.shut ? -1 : undefined}
+        aria-label={`Déplacer ${p.name}, rang ${r.index + 1} sur ${r.total}. Flèches haut et bas pour le déplacer.`}
+        onPointerDown={r.onGripPointerDown}
+        onKeyDown={r.onGripKeyDown}
+      >
+        <I n="grip" s={15} />
+      </button>
+    </div>
   );
 }
 

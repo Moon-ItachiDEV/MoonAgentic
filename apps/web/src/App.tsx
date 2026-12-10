@@ -2,6 +2,7 @@ import {
   type AgentInfo,
   type Item,
   MAX_PAGE_ITEMS,
+  orderProjects,
   type PendingQuestion,
   type PendingRequest,
   type Project,
@@ -326,13 +327,18 @@ export function App() {
   // an agent streams.
   const openProjects = useMemo(() => state.projects.filter((p) => !p.locked), [state.projects]);
   const codeProjects = useMemo(
-    () => openProjects.filter((p) => !isDiscussionsProject(p) && !p.archived),
-    [openProjects],
+    () =>
+      orderProjects(
+        openProjects.filter((p) => !isDiscussionsProject(p) && !p.archived),
+        state.projectOrder,
+      ),
+    [openProjects, state.projectOrder],
   );
-  // The side bar reads only status, projects and threads: unrelated state updates never redraw it.
+  // The side bar reads only status, projects, projectOrder and threads: unrelated state updates never redraw it.
   const sideState = useSame({
     status: state.status,
     projects: state.projects,
+    projectOrder: state.projectOrder,
     threads: listedThreadsNow,
   });
   // Visible bots with unread messages: their threads stay out of `listedThreadsNow`.
@@ -471,6 +477,7 @@ export function App() {
     routeProject ??
     startProject({
       projects: state.projects,
+      projectOrder: state.projectOrder,
       looseHome,
       threadProjectId: thread?.projectId,
       pickedProjectId,

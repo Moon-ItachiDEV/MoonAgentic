@@ -443,6 +443,8 @@ export const ClientMessage = z.discriminatedUnion("type", [
   }),
   z.object({ type: z.literal("project.setPinned"), projectId: id, pinned: z.boolean() }),
   z.object({ type: z.literal("project.setArchived"), projectId: id, archived: z.boolean() }),
+  /** Puts the projects in this order in the menu, shared across every device. */
+  z.object({ type: z.literal("project.reorder"), order: z.array(id).max(500) }),
   /** Changes the defaults of every device: those not given stay. */
   z.object({
     type: z.literal("defaults.set"),

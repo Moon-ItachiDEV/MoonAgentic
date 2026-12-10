@@ -1,12 +1,14 @@
 // Which projects the home screen offers, and where a new conversation starts. Pure, so it is
 // easy to test: an archived project is kept out of every list made for new work.
-import type { Project } from "@moonagentic/protocol";
+import { orderProjects, type Project } from "@moonagentic/protocol";
 import { isDiscussionsProject } from "./default-models.ts";
-import { pinnedFirst } from "./project-threads.ts";
 
-/** The projects of the phone's « Projets » tab: code projects, pinned first, none archived. */
-export function tabProjects(projects: Project[]): Project[] {
-  return pinnedFirst(projects.filter((p) => !isDiscussionsProject(p) && !p.archived));
+/** The projects of the phone's « Projets » tab: code projects in user order, none archived. */
+export function tabProjects(projects: Project[], projectOrder: readonly string[] = []): Project[] {
+  return orderProjects(
+    projects.filter((p) => !isDiscussionsProject(p) && !p.archived),
+    projectOrder,
+  );
 }
 
 /**
@@ -16,6 +18,7 @@ export function tabProjects(projects: Project[]): Project[] {
  */
 export function startProject(options: {
   projects: Project[];
+  projectOrder?: readonly string[] | undefined;
   looseHome: boolean;
   threadProjectId?: string | undefined;
   pickedProjectId?: string | null | undefined;
@@ -23,7 +26,10 @@ export function startProject(options: {
   const open = options.projects.filter((p) => !p.locked);
   const discussions = open.find(isDiscussionsProject);
   if (options.looseHome) return discussions;
-  const code = open.filter((p) => !isDiscussionsProject(p) && !p.archived);
+  const code = orderProjects(
+    open.filter((p) => !isDiscussionsProject(p) && !p.archived),
+    options.projectOrder,
+  );
   return (
     (options.threadProjectId ? open.find((p) => p.id === options.threadProjectId) : undefined) ??
     code.find((p) => p.id === options.pickedProjectId) ??

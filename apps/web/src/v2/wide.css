@@ -274,6 +274,13 @@ html[data-dev="desk"] .scr.wide .pj {
   border-radius: 10px;
   padding: 0 10px;
 }
+html[data-dev="desk"] .scr.wide .pjr {
+  border-radius: 10px;
+}
+html[data-dev="desk"] .scr.wide .pj-grip {
+  height: 26px;
+  border-radius: 7px;
+}
 html[data-dev="desk"] .scr.wide .ni svg,
 html[data-dev="desk"] .scr.wide .pj svg {
   width: 18px;
@@ -326,8 +333,16 @@ html[data-dev="desk"] .scr.wide #sroot .lt {
 @media (hover: hover) {
   .scr.wide .ni:hover,
   .scr.wide .pj:hover,
+  .scr.wide .pjr:hover,
   .scr.wide .rc:hover {
     background: var(--hover);
+  }
+  .scr.wide .pjr > .pj:hover {
+    background: transparent;
+  }
+  .scr.wide .pjr.drag,
+  .scr.wide .pjr.drag:hover {
+    background: var(--surface);
   }
 }
 
@@ -340,6 +355,9 @@ html:not([data-dev="desk"]) .scr.wide .pj {
   height: 42px;
   font-size: 16px;
   gap: 12px;
+  border-radius: 12px;
+}
+html:not([data-dev="desk"]) .scr.wide .pjr {
   border-radius: 12px;
 }
 html:not([data-dev="desk"]) .scr.wide .ni svg,
