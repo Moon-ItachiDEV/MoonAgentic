@@ -18,6 +18,7 @@ import {
   DELETE_BATCH,
   movedRef,
   nextTurn,
+  PROJECT_ORDER,
   REVIEW_AT_WORK,
   type TextItem,
 } from "./helpers.ts";
@@ -338,6 +339,16 @@ export class HubLifecycle {
         await nextTurn();
       }
       this.host.store.deleteProject(projectId);
+      const savedOrder = this.host.store.listSetting(
+        PROJECT_ORDER,
+        (v): v is string => typeof v === "string" && v.length > 0,
+      );
+      if (savedOrder.includes(projectId)) {
+        this.host.store.setSetting(
+          PROJECT_ORDER,
+          savedOrder.filter((id) => id !== projectId),
+        );
+      }
       this.host.catalog.projectRemoved(projectId);
       this.host.gitProjects.delete(projectId);
       this.host.prService.forgetProject(projectId);

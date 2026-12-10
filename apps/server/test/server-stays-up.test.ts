@@ -612,6 +612,7 @@ describe("saved values the server did not write itself", () => {
     ["favorites", [1, 2], f("favorites", {})],
     ["favorites", { demo: null, autre: 42, ...fav }, f("favorites", fav)],
     ["favoriteOrder", [null, 42, ord[0]], f("favoriteOrder", ord)],
+    ["projectOrder", [null, 42, "p1", "p1", "fantome"], f("projectOrder", ["p1"])],
     ["mcpServers", [null, 42, {}, mcpServer], mcpIds],
     ["mcpServers", [{ ...mcpServer, id: "mcp-abime", projectIds: 42 }, mcpServer], mcpIds],
     ["coordinator", { routes: null }, f("coordinator", c0)],

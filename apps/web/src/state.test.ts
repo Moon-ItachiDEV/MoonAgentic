@@ -59,22 +59,30 @@ describe("client state", () => {
     ];
     let r = apply(
       initialState,
-      snap({ projects, threads: [thr("a"), thr("b"), thr("c", { projectId: "q" })] }),
+      snap({
+        projects,
+        projectOrder: ["q", "p"],
+        threads: [thr("a"), thr("b"), thr("c", { projectId: "q" })],
+      }),
       opened("a", [u("u1", "Un")]),
       opened("b", [u("u2", "Deux")]),
       { type: "threadRemoved", threadId: "a" },
     );
-    expect([r.threads.map((t) => t.id), r.items.a, Object.keys(r.held)]).toEqual([
+    expect([r.threads.map((t) => t.id), r.items.a, Object.keys(r.held), r.projectOrder]).toEqual([
       ["b", "c"],
       undefined,
       ["b"],
+      ["q", "p"],
     ]);
+    r = reduce(r, { type: "projectOrder", order: ["p", "q"] });
+    expect(r.projectOrder).toEqual(["p", "q"]);
     r = reduce(r, { type: "projectRemoved", projectId: "p" });
-    expect([r.projects.map((p) => p.id), r.threads.map((t) => t.id), r.held]).toEqual([
-      ["q"],
-      ["c"],
-      {},
-    ]);
+    expect([
+      r.projects.map((p) => p.id),
+      r.projectOrder,
+      r.threads.map((t) => t.id),
+      r.held,
+    ]).toEqual([["q"], ["q"], ["c"], {}]);
 
     let locked = apply(
       initialState,

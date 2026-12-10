@@ -188,6 +188,8 @@ export interface DispatchHost {
   discover(agentId: string, projectId?: string): Promise<void>;
   setMascot(agentId: string, mascot: Mascot | null): void;
   reorderFavorites(order: FavoriteRef[]): void;
+  projectOrder(): string[];
+  reorderProjects(order: readonly string[]): void;
   indexSearchSoon(): void;
   folderOf(projectId: string, threadId?: string): string;
   gitProjectPath(projectId: string): string;
@@ -261,6 +263,7 @@ const ROUTES: Record<ClientMessage["type"], "projects" | "threads" | "integratio
   "project.rename": "projects",
   "project.setPinned": "projects",
   "project.setArchived": "projects",
+  "project.reorder": "projects",
   "defaults.set": "integrations",
   "roleMascots.set": "integrations",
   "project.setDeleteMerged": "projects",

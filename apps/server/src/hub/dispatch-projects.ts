@@ -63,6 +63,7 @@ export type ProjectClientMessage = Extract<
       | "project.rename"
       | "project.setPinned"
       | "project.setArchived"
+      | "project.reorder"
       | "project.setDeleteMerged"
       | "project.setAutoPull"
       | "project.setAutoReview"
@@ -265,8 +266,22 @@ export async function handleProjectMessage(
         .getSetting<string[]>(PINNED_PROJECTS, [])
         // Projects removed since are dropped on the way.
         .filter((p) => p !== project.id && host.store.getProject(p));
-      host.store.setSetting(PINNED_PROJECTS, message.pinned ? [...others, project.id] : others);
+      const nextPinned = message.pinned ? [...others, project.id] : others;
+      host.store.setSetting(PINNED_PROJECTS, nextPinned);
       host.broadcast({ type: "project", project: host.withGit(project) });
+      // When a manual order is active, pinning a project moves it into the top pinned group.
+      const currentOrder = host.projectOrder();
+      if (message.pinned && currentOrder.length) {
+        const pinnedIds = new Set(nextPinned);
+        const without = currentOrder.filter((id) => id !== project.id);
+        let insertAt = 0;
+        while (insertAt < without.length && pinnedIds.has(without[insertAt]!)) insertAt += 1;
+        host.reorderProjects([
+          ...without.slice(0, insertAt),
+          project.id,
+          ...without.slice(insertAt),
+        ]);
+      }
       return;
     }
     case "project.setArchived": {
@@ -280,6 +295,9 @@ export async function handleProjectMessage(
       host.broadcast({ type: "project", project: host.withGit(project) });
       return;
     }
+    case "project.reorder":
+      host.reorderProjects(message.order);
+      return;
     case "project.setDeleteMerged": {
       const project = host.store.getProject(message.projectId);
       if (!project) throw new Error("Ce projet n'existe plus.");

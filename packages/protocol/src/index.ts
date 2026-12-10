@@ -1264,6 +1264,33 @@ export function orderedFavorites(favorites: Favorites, order: FavoriteRef[] = []
   return out;
 }
 
+/**
+ * Projects in the user's manual order: when `order` is empty, pinned projects stay first
+ * (preserving relative order inside each group); when `order` names projects, those come first
+ * in that exact order (ignoring unknown or duplicate ids), followed by any unlisted projects
+ * (pinned first, then the rest in their given order).
+ */
+export function orderProjects<P extends { id: string; pinned?: boolean }>(
+  projects: readonly P[],
+  order: readonly string[] = [],
+): P[] {
+  if (!order.length) {
+    return [...projects.filter((p) => p.pinned), ...projects.filter((p) => !p.pinned)];
+  }
+  const byId = new Map(projects.map((p) => [p.id, p]));
+  const seen = new Set<string>();
+  const out: P[] = [];
+  for (const id of order) {
+    const project = byId.get(id);
+    if (!project || seen.has(id)) continue;
+    seen.add(id);
+    out.push(project);
+  }
+  const rest = projects.filter((p) => !seen.has(p.id));
+  if (!rest.length) return out;
+  return [...out, ...rest.filter((p) => p.pinned), ...rest.filter((p) => !p.pinned)];
+}
+
 /** What Hermes may do in MoonAgentic, set in Réglages › Hermes · Discord. */
 export interface HermesAllow {
   /** Write to a project's coordinator, and read its answer. */
@@ -1717,6 +1744,8 @@ export interface Snapshot {
   mcpSecretsError?: string;
   agents: AgentInfo[];
   projects: Project[];
+  /** The user's order of the projects in the menu (see `orderProjects`). */
+  projectOrder?: string[];
   threads: Thread[];
   quotas: AgentQuota[];
   /** True once a code to lock projects with is set. */
@@ -1981,6 +2010,8 @@ export type ServerMessage =
   | { type: "threadRemoved"; threadId: string }
   /** The project was removed from MoonAgentic, with its threads; its folder stays. */
   | { type: "projectRemoved"; projectId: string }
+  /** The projects' manual order changed from another screen or after reordering. */
+  | { type: "projectOrder"; order: string[] }
   /**
    * The end of a thread's timeline, from its item numbered `first`: the `earlier` ones
    * before it stay on the server until asked for with `thread.page`.

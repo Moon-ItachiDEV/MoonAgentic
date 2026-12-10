@@ -61,6 +61,8 @@ export interface State {
   mcpServers: McpServerInfo[];
   mcpSecretsError: string | null;
   projects: Project[];
+  /** The user's manual order of the projects in the menu. */
+  projectOrder: string[];
   threads: Thread[];
   /** What each agent's subscription has left, as last read. */
   quotas: AgentQuota[];
@@ -134,6 +136,7 @@ export function reduce(state: State, message: ServerMessage): State {
         lockPin: snapshot.lockPin ?? false,
         pairedDevice: snapshot.pairedDevice ?? false,
         favoriteOrder: snapshot.favoriteOrder ?? [],
+        projectOrder: snapshot.projectOrder ?? [],
         defaults: snapshot.defaults ?? null,
         roleMascots: snapshot.roleMascots ?? {},
         artifactLibraries: snapshot.artifactLibraries ?? true,
@@ -259,6 +262,7 @@ export function reduce(state: State, message: ServerMessage): State {
       return {
         ...state,
         projects: state.projects.filter((p) => p.id !== message.projectId),
+        projectOrder: state.projectOrder.filter((id) => id !== message.projectId),
         threads: state.threads.filter((t) => !gone.has(t.id)),
         items: Object.fromEntries(Object.entries(state.items).filter(([id]) => !gone.has(id))),
         held: Object.fromEntries(Object.entries(state.held).filter(([id]) => !gone.has(id))),
@@ -267,6 +271,8 @@ export function reduce(state: State, message: ServerMessage): State {
         questions: state.questions.filter((q) => !gone.has(q.threadId)),
       };
     }
+    case "projectOrder":
+      return { ...state, projectOrder: message.order };
     case "items": {
       const { type: _type, threadId, items, ...held } = message;
       return {
@@ -429,6 +435,7 @@ export const initialState: State = {
   mcpServers: [],
   mcpSecretsError: null,
   projects: [],
+  projectOrder: [],
   threads: [],
   quotas: [],
   lockPin: false,
