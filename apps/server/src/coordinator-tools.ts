@@ -455,14 +455,14 @@ const OPEN_NEXT_THREAD_TOOL: CoordinatorTool = {
 const DELEGATE_STEP_TOOL: CoordinatorTool = {
   name: "delegate_step",
   description:
-    "Confie une étape de ton plan à un autre agent ou modèle (par exemple écrire et lancer les tests avec Sonnet 5.5, list_agents pour les noms), quand l'utilisateur le demande. Il travaille dans ton dossier et sur ta branche, sans fil à lui : l'étape de ton plan porte son nom. Après l'appel, termine ton tour sans toucher aux fichiers : MoonAgentic te renvoie son rapport quand il a fini, et tu reprends. Un seul à la fois.",
+    "Confie une étape de ton plan à un autre agent ou modèle (par exemple écrire et lancer les tests avec Sonnet 5.5, list_agents pour les noms), quand l'utilisateur le demande. Il travaille dans ton dossier et sur ta branche, sans fil à lui, et reçoit automatiquement la conversation et le plan de ce fil : l'étape de ton plan porte son nom. Après l'appel, termine ton tour sans toucher aux fichiers : MoonAgentic te renvoie son rapport quand il a fini, et tu reprends. Un seul à la fois.",
   inputSchema: {
     type: "object",
     properties: {
       task: {
         type: "string",
         description:
-          "Ce qu'il doit faire, complet, en français : l'étape, les fichiers, ce qui est déjà fait, ce qu'il doit lancer et rendre. Il ne voit pas ta conversation.",
+          "Ce qu'il doit faire, précis, en français : l'étape, les fichiers visés, ce qu'il doit lancer et rendre. Il reçoit déjà la conversation et le plan de ce fil (et peut relire d'anciens messages avec read_thread), inutile de tout recopier.",
       },
       step: {
         type: "string",
@@ -471,11 +471,13 @@ const DELEGATE_STEP_TOOL: CoordinatorTool = {
       },
       agent: {
         type: "string",
-        description: "Identifiant de l'agent (list_agents). Par défaut, le tien.",
+        description:
+          "Identifiant ou nom de l'agent (list_agents). Par défaut, le tien ou le seul agent qui propose le modèle demandé.",
       },
       model: {
         type: "string",
-        description: "Modèle de cet agent, son identifiant ou son nom (list_agents).",
+        description:
+          "Modèle de cet agent, son identifiant ou son nom (list_agents). Sans agent, celui de ton agent ou le seul agent qui propose ce modèle.",
       },
       effort: {
         type: "string",

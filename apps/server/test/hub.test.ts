@@ -913,6 +913,203 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     expect(historyBefore(items.slice(0, 1), "agent:0", (x) => x)).toBeUndefined();
   });
 
+  it("resumes parked per-agent sessions on round-trip switches with delta-only context and clears them on archive", async () => {
+    const env = setup();
+    const { hub, store, dir } = env;
+    const logFile = path.join(dir, "resumable-prompts.jsonl");
+    const makeResumable = (label: string, fixedSessionId: string) => {
+      const script = path.join(dir, `resumable-${label}.mjs`);
+      writeFileSync(
+        script,
+        `import { appendFileSync } from "node:fs";
+import readline from "node:readline";
+let sid = ""; let loaded = false;
+const send = (m) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...m }) + "\\n");
+readline.createInterface({ input: process.stdin }).on("line", (line) => {
+  if (!line.trim()) return;
+  const { id, method, params } = JSON.parse(line);
+  if (method === "initialize") send({ id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true }, agentInfo: { name: ${JSON.stringify(label)}, version: "1.0.0" } } });
+  else if (method === "session/new") { sid = ${JSON.stringify(fixedSessionId)}; loaded = false; send({ id, result: { sessionId: sid } }); }
+  else if (method === "session/load") { sid = params.sessionId; loaded = true; send({ id, result: {} }); }
+  else if (method === "session/prompt") {
+    const blocks = params.prompt.map((b) => (b.type === "text" ? b.text : b.type));
+    appendFileSync(${JSON.stringify(logFile)}, JSON.stringify({ agent: ${JSON.stringify(label)}, sid, loaded, blocks }) + "\\n");
+    send({ method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Fait par " + ${JSON.stringify(label)} } } } });
+    send({ id, result: { stopReason: "end_turn" } });
+  }
+});`,
+      );
+      return hub.addCustomAgent({ name: label, command: process.execPath, args: [script] });
+    };
+    const agentA = makeResumable("AgentA", "sess-a-1");
+    const agentB = makeResumable("AgentB", "sess-b-1");
+    const readPayloads = () =>
+      readFileSync(logFile, "utf8")
+        .trim()
+        .split("\n")
+        .map(
+          (line) =>
+            JSON.parse(line) as { agent: string; sid: string; loaded: boolean; blocks: string[] },
+        );
+
+    // Turn 1 on Agent A (fresh session).
+    const tid = mkThread(env, "Brief initial unique", { agentId: agentA, permissionMode: "full" });
+    await hub.whenIdle(tid);
+    const [t1] = readPayloads();
+    expect(t1).toMatchObject({ agent: "AgentA", sid: "sess-a-1", loaded: false });
+    expect(store.getAgentSession(tid, agentA)?.sessionId).toBe("sess-a-1");
+    expect(store.getAgentSession(tid, agentA)?.lastSeenItemId).toBeTruthy();
+
+    // Switch A -> B: Turn 2 on Agent B starts fresh and gets full history including Turn 1.
+    await hub.switchAgent(tid, agentB);
+    expect(store.getSessionId(tid)).toBeNull();
+    hub.send(tid, "/review Ajoute les tests unitaires");
+    await hub.whenIdle(tid);
+    const t2 = readPayloads().at(-1)!;
+    expect(t2).toMatchObject({ agent: "AgentB", sid: "sess-b-1", loaded: false });
+    expect(t2.blocks[0]).toContain("Brief initial unique");
+
+    // Switch BACK B -> A: A's parked session is restored and resumed via session/load with ONLY the delta!
+    await hub.switchAgent(tid, agentA);
+    expect(store.getSessionId(tid)).toBe("sess-a-1");
+    hub.send(tid, "Vérifie le travail de B");
+    await hub.whenIdle(tid);
+    const t3 = readPayloads().at(-1)!;
+    expect(t3).toMatchObject({ agent: "AgentA", sid: "sess-a-1", loaded: true });
+    expect(t3.blocks).toHaveLength(2);
+    expect(t3.blocks[0]).toContain("Tu reprends ta session précédente");
+    expect(t3.blocks[0]).toContain("Utilisateur : /\u2060review Ajoute les tests unitaires");
+    expect(t3.blocks[0]).toContain("Agent : Fait par AgentB");
+    expect(t3.blocks[0]).not.toContain("Brief initial unique");
+    expect(t3.blocks[1]).toBe("Vérifie le travail de B");
+
+    // Stop A's live process without switching agents: resuming A next turn sends ZERO delta.
+    await (hub as unknown as { pool: { stop(id: string): Promise<void> } }).pool.stop(tid);
+    hub.send(tid, "Suite directe sur A");
+    await hub.whenIdle(tid);
+    const t4 = readPayloads().at(-1)!;
+    expect(t4).toMatchObject({ agent: "AgentA", sid: "sess-a-1", loaded: true });
+    expect(t4.blocks).toEqual(["Suite directe sur A"]);
+
+    // Switch BACK A -> B: B also resumes its parked session and gets ONLY Turns 3 & 4 as delta!
+    await hub.switchAgent(tid, agentB);
+    expect(store.getSessionId(tid)).toBe("sess-b-1");
+    hub.send(tid, "Dernière passe sur B");
+    await hub.whenIdle(tid);
+    const t5 = readPayloads().at(-1)!;
+    expect(t5).toMatchObject({ agent: "AgentB", sid: "sess-b-1", loaded: true });
+    expect(t5.blocks).toHaveLength(2);
+    expect(t5.blocks[0]).toContain("Vérifie le travail de B");
+    expect(t5.blocks[0]).toContain("Suite directe sur A");
+    expect(t5.blocks[0]).toContain("Agent : Fait par AgentA");
+    expect(t5.blocks[0]).not.toContain("Brief initial unique");
+    expect(t5.blocks[0]).not.toContain("Ajoute les tests unitaires");
+
+    // Both parked sessions are tracked for lock isolation, and archiving clears all of them.
+    expect(store.getAllSessionIds(tid).sort()).toEqual(["sess-a-1", "sess-b-1"]);
+    await hub.setArchived(tid, true);
+    expect(store.getAllSessionIds(tid)).toEqual([]);
+  }, 30_000);
+
+  it("recovers context when a session fails on turn 1 before prompt completion, fails on resumed turn while staying alive, or loses its watermark item", async () => {
+    const env = setup();
+    const { hub, store, dir } = env;
+    const logFile = path.join(dir, "resumable-fail-prompts.jsonl");
+    const makeAgent = (label: string, fixedSessionId: string) => {
+      const script = path.join(dir, `resumable-fail-${label}.mjs`);
+      writeFileSync(
+        script,
+        `import { appendFileSync } from "node:fs";
+import readline from "node:readline";
+let sid = ""; let loaded = false;
+const send = (m) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...m }) + "\\n");
+readline.createInterface({ input: process.stdin }).on("line", (line) => {
+  if (!line.trim()) return;
+  const { id, method, params } = JSON.parse(line);
+  if (method === "initialize") send({ id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true }, agentInfo: { name: ${JSON.stringify(label)}, version: "1.0.0" } } });
+  else if (method === "session/new") { sid = ${JSON.stringify(fixedSessionId)}; loaded = false; send({ id, result: { sessionId: sid } }); }
+  else if (method === "session/load") { sid = params.sessionId; loaded = true; send({ id, result: {} }); }
+  else if (method === "session/prompt") {
+    const blocks = params.prompt.map((b) => (b.type === "text" ? b.text : b.type));
+    appendFileSync(${JSON.stringify(logFile)}, JSON.stringify({ agent: ${JSON.stringify(label)}, sid, loaded, blocks }) + "\\n");
+    if (blocks.at(-1)?.includes("FAIL_RPC")) {
+      send({ id, error: { code: -32000, message: "Rate limit exceeded" } });
+      return;
+    }
+    send({ method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "OK:" + ${JSON.stringify(label)} } } } });
+    send({ id, result: { stopReason: "end_turn" } });
+  }
+});`,
+      );
+      return hub.addCustomAgent({ name: label, command: process.execPath, args: [script] });
+    };
+    const agentA = makeAgent("AgentA", "sess-fail-a");
+    const agentB = makeAgent("AgentB", "sess-fail-b");
+    const readPayloads = () =>
+      readFileSync(logFile, "utf8")
+        .trim()
+        .split("\n")
+        .map(
+          (line) =>
+            JSON.parse(line) as { agent: string; sid: string; loaded: boolean; blocks: string[] },
+        );
+
+    // 1. Bug #1: Turn 1 on A fails with RPC error -> lastSeenItemId stays null -> A -> B -> B works -> B -> A.
+    // Even though A resumes sess-fail-a (loaded: true), it must get full history (Turn 1 + B's Turn 2).
+    const tid1 = mkThread(env, "Brief initial FAIL_RPC", {
+      agentId: agentA,
+      permissionMode: "full",
+    });
+    await hub.whenIdle(tid1);
+    expect(store.getThread(tid1)?.status).toBe("error");
+    expect(store.getAgentSession(tid1, agentA)).toEqual({
+      sessionId: "sess-fail-a",
+      lastSeenItemId: null,
+    });
+    await hub.switchAgent(tid1, agentB);
+    hub.send(tid1, "Tour 2 fait par B");
+    await hub.whenIdle(tid1);
+    await hub.switchAgent(tid1, agentA);
+    hub.send(tid1, "Tour 3 retour sur A");
+    await hub.whenIdle(tid1);
+    const backAfterFail = readPayloads().at(-1)!;
+    expect(backAfterFail).toMatchObject({ agent: "AgentA", sid: "sess-fail-a", loaded: true });
+    expect(backAfterFail.blocks).toHaveLength(2);
+    expect(backAfterFail.blocks[0]).toContain("Brief initial FAIL_RPC");
+    expect(backAfterFail.blocks[0]).toContain("Tour 2 fait par B");
+    expect(backAfterFail.blocks[0]).toContain("Agent : OK:AgentB");
+
+    // 2. Bug #2: A completes Turn 3 -> switch A -> B -> B completes Turn 4 -> switch B -> A.
+    // Turn 5 on A resumes sess-fail-a into the live pool, then fails with a non-closing RPC error.
+    // Turn 6 on A (`continuing === true`) MUST still deliver B's Turn 4 delta!
+    await hub.switchAgent(tid1, agentB);
+    hub.send(tid1, "Travail critique de B");
+    await hub.whenIdle(tid1);
+    await hub.switchAgent(tid1, agentA);
+    hub.send(tid1, "FAIL_RPC sur retour A");
+    await hub.whenIdle(tid1);
+    expect(store.getThread(tid1)?.status).toBe("error");
+    // Session stays alive in pool (`continuing === true`) on Turn 6:
+    hub.send(tid1, "Relance sur A vivant");
+    await hub.whenIdle(tid1);
+    const retryLive = readPayloads().at(-1)!;
+    expect(retryLive).toMatchObject({ agent: "AgentA", sid: "sess-fail-a", loaded: true });
+    expect(retryLive.blocks).toHaveLength(2);
+    expect(retryLive.blocks[0]).toContain("Tu reprends ta session précédente");
+    expect(retryLive.blocks[0]).toContain("Travail critique de B");
+    expect(retryLive.blocks[0]).toContain("FAIL_RPC sur retour A");
+    expect(retryLive.blocks[1]).toBe("Relance sur A vivant");
+
+    // 3. Bug #1b: If the stored watermark item id is missing from the timeline, fall back to historyBefore.
+    store.markAgentSessionSeen(tid1, agentA, "deleted-item-id");
+    hub.send(tid1, "Tour après repère absent");
+    await hub.whenIdle(tid1);
+    const fallback = readPayloads().at(-1)!;
+    expect(fallback.blocks).toHaveLength(2);
+    expect(fallback.blocks[0]).toContain("Brief initial FAIL_RPC");
+    expect(fallback.blocks[0]).toContain("Relance sur A vivant");
+  }, 30_000);
+
   it("stops hanging discovery and starting turns when hub closes", async () => {
     demoModels("hang");
     const e1 = setup();

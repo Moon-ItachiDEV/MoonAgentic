@@ -389,4 +389,59 @@ describe("searching messages", () => {
     is(store.getProject("p"), undefined);
     is(store.getProjectMemory("p").text, "");
   });
+
+  it("backfills migration 14 and tracks per-(thread, agent) native sessions and watermarks", () => {
+    const { file } = sqlDir();
+    const old = new DatabaseSync(file);
+    old.exec(`PRAGMA foreign_keys = ON`);
+    migrate(old, file, MIGRATIONS.slice(0, 13));
+    old.exec(`
+      INSERT INTO projects (id, name, path, created_at) VALUES ('p', 'Projet', '/tmp/p', 1);
+      INSERT INTO threads (id, project_id, title, agent_id, status, permission_mode, acp_session_id, created_at, updated_at)
+        VALUES ('t1', 'p', 'Fil', 'claude', 'idle', 'full', 'sess-legacy', 1, 1);
+      INSERT INTO items (thread_id, id, seq, data) VALUES ('t1', 'u1', 1, '{"id":"u1","kind":"user","text":"Hi","at":1}');
+      INSERT INTO items (thread_id, id, seq, data) VALUES ('t1', 'a1', 2, '{"id":"a1","kind":"agent","text":"Hello","at":2}');
+    `);
+    old.close();
+
+    const store = new Store(file);
+    cleanup.add(() => store.close());
+    is(version(store.db), MIGRATIONS.length);
+    eq(store.getAgentSession("t1", "claude"), {
+      sessionId: "sess-legacy",
+      lastSeenItemId: "a1",
+    });
+
+    // Resumed session preserves lastSeenItemId; mismatched agentId is ignored without polluting the table.
+    store.saveAgentSession("t1", "claude", "sess-legacy", false);
+    eq(store.getAgentSession("t1", "claude"), {
+      sessionId: "sess-legacy",
+      lastSeenItemId: "a1",
+    });
+    store.saveAgentSession("t1", "gemini", "sess-stale-wrong-agent", true);
+    is(store.getAgentSession("t1", "gemini"), undefined);
+
+    // Switching the thread's active agent lets gemini save its own session while claude stays parked.
+    store.updateThread("t1", { agentId: "gemini" });
+    store.saveAgentSession("t1", "gemini", "sess-gem", true);
+    eq(store.getAgentSession("t1", "gemini"), { sessionId: "sess-gem", lastSeenItemId: null });
+    store.markAgentSessionSeen("t1", "gemini", "a2");
+    eq(store.getAgentSession("t1", "gemini"), { sessionId: "sess-gem", lastSeenItemId: "a2" });
+    expect(store.getAllSessionIds("t1").sort()).toEqual(["sess-gem", "sess-legacy"]);
+
+    // Fresh start on claude (once active again) resets watermark; clearAgentSessions wipes all parked sessions.
+    store.updateThread("t1", { agentId: "claude" });
+    store.saveAgentSession("t1", "claude", "sess-claude-2", true);
+    eq(store.getAgentSession("t1", "claude"), { sessionId: "sess-claude-2", lastSeenItemId: null });
+    store.clearAgentSessions("t1");
+    is(store.getSessionId("t1"), null);
+    is(store.getAgentSession("t1", "claude"), undefined);
+    is(store.getAgentSession("t1", "gemini"), undefined);
+    eq(store.getAllSessionIds("t1"), []);
+
+    // Cascade delete cleans up thread_agent_sessions too.
+    store.saveAgentSession("t1", "claude", "sess-3", true);
+    store.deleteThread("t1");
+    eq(store.getAllSessionIds("t1"), []);
+  });
 });

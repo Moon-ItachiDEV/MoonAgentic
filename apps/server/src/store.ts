@@ -495,6 +495,27 @@ export const MIGRATIONS: ((db: DatabaseSync) => void)[] = [
       CREATE INDEX IF NOT EXISTS threads_created_at ON threads(created_at);
     `);
   },
+  // 14. Per-(thread, agent) native sessions with last-seen item watermarks so round-trips
+  // A -> B -> A resume A's native session and send only the delta since A's last turn.
+  (db) => {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS thread_agent_sessions (
+        thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+        agent_id TEXT NOT NULL,
+        session_id TEXT NOT NULL,
+        last_seen_item_id TEXT,
+        PRIMARY KEY (thread_id, agent_id)
+      );
+      INSERT OR IGNORE INTO thread_agent_sessions (thread_id, agent_id, session_id, last_seen_item_id)
+      SELECT
+        t.id,
+        t.agent_id,
+        t.acp_session_id,
+        (SELECT i.id FROM items i WHERE i.thread_id = t.id ORDER BY i.seq DESC LIMIT 1)
+      FROM threads t
+      WHERE t.acp_session_id IS NOT NULL;
+    `);
+  },
 ];
 
 /** How many messages the search's index takes in one write. */
@@ -1441,6 +1462,7 @@ export class Store {
       this.sql(
         `UPDATE threads SET status = ?, permission_mode = ?, acp_session_id = NULL, error = NULL, extra = ? WHERE id = ?`,
       ).run("idle", "supervised", extraOf({ ...kept, archived: true }), oldId);
+      this.sql(`DELETE FROM thread_agent_sessions WHERE thread_id = ?`).run(oldId);
       const reparent = this.sql(`UPDATE threads SET extra = ? WHERE id = ?`);
       const opened: string[] = [];
       for (const t of this.listThreads()) {
@@ -1519,9 +1541,80 @@ export class Store {
     return row?.acp_session_id ?? null;
   }
 
-  /** Null forgets the agent's session, so the thread's next turn starts a new one. */
+  /** Null forgets the active agent's pointer; use `clearAgentSessions` to wipe parked ones too. */
   setSessionId(threadId: string, sessionId: string | null): void {
     this.sql(`UPDATE threads SET acp_session_id = ? WHERE id = ?`).run(sessionId, threadId);
+  }
+
+  /** Parked or active native session saved for `(threadId, agentId)`, with its last-seen item id. */
+  getAgentSession(
+    threadId: string,
+    agentId: string,
+  ): { sessionId: string; lastSeenItemId: string | null } | undefined {
+    const row = this.sql(
+      `SELECT session_id, last_seen_item_id FROM thread_agent_sessions WHERE thread_id = ? AND agent_id = ?`,
+    ).get(threadId, agentId) as
+      { session_id: string; last_seen_item_id: string | null } | undefined;
+    return row ? { sessionId: row.session_id, lastSeenItemId: row.last_seen_item_id } : undefined;
+  }
+
+  /**
+   * Saves the active session for `(threadId, agentId)` and syncs `threads.acp_session_id`.
+   * A fresh session resets `last_seen_item_id` to null; a resumed session keeps its prior
+   * watermark so the caller can deliver only the delta since that agent's last turn.
+   */
+  saveAgentSession(threadId: string, agentId: string, sessionId: string, fresh: boolean): void {
+    this.transaction(() => {
+      const updated = this.sql(
+        `UPDATE threads SET acp_session_id = ? WHERE id = ? AND agent_id = ?`,
+      ).run(sessionId, threadId, agentId);
+      if (updated.changes === 0) return;
+      if (fresh) {
+        this.sql(
+          `INSERT INTO thread_agent_sessions (thread_id, agent_id, session_id, last_seen_item_id)
+           VALUES (?, ?, ?, NULL)
+           ON CONFLICT(thread_id, agent_id) DO UPDATE SET
+             session_id = excluded.session_id,
+             last_seen_item_id = NULL`,
+        ).run(threadId, agentId, sessionId);
+      } else {
+        this.sql(
+          `INSERT INTO thread_agent_sessions (thread_id, agent_id, session_id, last_seen_item_id)
+           VALUES (?, ?, ?, NULL)
+           ON CONFLICT(thread_id, agent_id) DO UPDATE SET
+             session_id = excluded.session_id`,
+        ).run(threadId, agentId, sessionId);
+      }
+    });
+  }
+
+  /** Records the last timeline item id observed by `(threadId, agentId)` at the end of a turn. */
+  markAgentSessionSeen(threadId: string, agentId: string, itemId: string): void {
+    this.sql(
+      `UPDATE thread_agent_sessions SET last_seen_item_id = ? WHERE thread_id = ? AND agent_id = ?`,
+    ).run(itemId, threadId, agentId);
+  }
+
+  /** Drops every saved session (active and parked) for `threadId`: after rewind, archive or move. */
+  clearAgentSessions(threadId: string): void {
+    this.transaction(() => {
+      this.sql(`DELETE FROM thread_agent_sessions WHERE thread_id = ?`).run(threadId);
+      this.sql(`UPDATE threads SET acp_session_id = NULL WHERE id = ?`).run(threadId);
+    });
+  }
+
+  /** Every session id associated with `threadId` (active plus parked across agent switches). */
+  getAllSessionIds(threadId: string): string[] {
+    const ids = new Set<string>();
+    const current = this.getSessionId(threadId);
+    if (current) ids.add(current);
+    const rows = this.sql(`SELECT session_id FROM thread_agent_sessions WHERE thread_id = ?`).all(
+      threadId,
+    ) as { session_id: string }[];
+    for (const row of rows) {
+      if (row.session_id) ids.add(row.session_id);
+    }
+    return [...ids];
   }
 
   /** Whether an answer of the thread, as it is written down, holds this text. */
