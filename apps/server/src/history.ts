@@ -121,21 +121,25 @@ function formatEntries(
   options: { stripReplyGuide?: boolean; generousOrigin?: boolean },
 ): { isUser: boolean; text: string }[] {
   let sawOrigin = false;
-  const cleanUser = (text: string) =>
-    escapeSlashCommands(options.stripReplyGuide ? stripReplyGuide(text) : text);
+  const cleanUser = (item: Extract<Item, { kind: "user" }>) =>
+    escapeSlashCommands(
+      options.stripReplyGuide && (item.from === "coordinator" || item.byTeam)
+        ? stripReplyGuide(item.text)
+        : item.text,
+    );
   return slice.flatMap((item): { isUser: boolean; text: string }[] => {
     switch (item.kind) {
       case "user": {
         // What woke a coordinator is MoonAgentic's news of its threads, not the user's words.
         if (item.from === "threads")
-          return [{ isUser: false, text: `MoonAgentic : ${clip(cleanUser(item.text))}` }];
+          return [{ isUser: false, text: `MoonAgentic : ${clip(cleanUser(item))}` }];
         const max = !sawOrigin && options.generousOrigin ? MAX_ORIGIN_ENTRY : MAX_ENTRY;
         sawOrigin = true;
         return [
           {
             // A message that asked something: the first one is kept when the history is cut.
             isUser: true,
-            text: `${whoWrote(item)} : ${clip(cleanUser(item.text), max)}${(item.images ?? [])
+            text: `${whoWrote(item)} : ${clip(cleanUser(item), max)}${(item.images ?? [])
               .map((image) => {
                 const loc = imageFile?.(image.id) ?? image.name;
                 return image.mime.startsWith("video/")

@@ -722,6 +722,10 @@ export class Coordinators {
     const target = fold(asked);
     const byName = list.filter((a) => fold(a.name.trim()) === target);
     if (byName.length === 1) return byName[0]!.id;
+    if (byName.length > 1) {
+      const available = byName.filter((a) => a.available);
+      if (available.length === 1) return available[0]!.id;
+    }
     return asked;
   }
 

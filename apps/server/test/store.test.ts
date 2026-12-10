@@ -412,19 +412,25 @@ describe("searching messages", () => {
       lastSeenItemId: "a1",
     });
 
-    // Resumed session preserves lastSeenItemId; fresh session resets it.
+    // Resumed session preserves lastSeenItemId; mismatched agentId is ignored without polluting the table.
     store.saveAgentSession("t1", "claude", "sess-legacy", false);
     eq(store.getAgentSession("t1", "claude"), {
       sessionId: "sess-legacy",
       lastSeenItemId: "a1",
     });
+    store.saveAgentSession("t1", "gemini", "sess-stale-wrong-agent", true);
+    is(store.getAgentSession("t1", "gemini"), undefined);
+
+    // Switching the thread's active agent lets gemini save its own session while claude stays parked.
+    store.updateThread("t1", { agentId: "gemini" });
     store.saveAgentSession("t1", "gemini", "sess-gem", true);
     eq(store.getAgentSession("t1", "gemini"), { sessionId: "sess-gem", lastSeenItemId: null });
     store.markAgentSessionSeen("t1", "gemini", "a2");
     eq(store.getAgentSession("t1", "gemini"), { sessionId: "sess-gem", lastSeenItemId: "a2" });
     expect(store.getAllSessionIds("t1").sort()).toEqual(["sess-gem", "sess-legacy"]);
 
-    // Fresh start on claude resets watermark; clearAgentSessions wipes all parked sessions.
+    // Fresh start on claude (once active again) resets watermark; clearAgentSessions wipes all parked sessions.
+    store.updateThread("t1", { agentId: "claude" });
     store.saveAgentSession("t1", "claude", "sess-claude-2", true);
     eq(store.getAgentSession("t1", "claude"), { sessionId: "sess-claude-2", lastSeenItemId: null });
     store.clearAgentSessions("t1");

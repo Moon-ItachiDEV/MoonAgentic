@@ -1565,11 +1565,10 @@ export class Store {
    */
   saveAgentSession(threadId: string, agentId: string, sessionId: string, fresh: boolean): void {
     this.transaction(() => {
-      this.sql(`UPDATE threads SET acp_session_id = ? WHERE id = ? AND agent_id = ?`).run(
-        sessionId,
-        threadId,
-        agentId,
-      );
+      const updated = this.sql(
+        `UPDATE threads SET acp_session_id = ? WHERE id = ? AND agent_id = ?`,
+      ).run(sessionId, threadId, agentId);
+      if (updated.changes === 0) return;
       if (fresh) {
         this.sql(
           `INSERT INTO thread_agent_sessions (thread_id, agent_id, session_id, last_seen_item_id)

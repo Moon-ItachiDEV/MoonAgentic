@@ -134,6 +134,12 @@ describe("historyBefore and projectMemoryContext", () => {
         text: `Précision sans origine.${REPLY_MARK}Consigne de réponse à retirer.`,
         at: 2,
       },
+      {
+        id: "u2",
+        kind: "user",
+        text: `Note utilisateur avec marqueur littéral :${REPLY_MARK}Garder ce texte utilisateur intact.`,
+        at: 2.5,
+      },
       { id: "a0", kind: "agent", text: "J'ai corrigé filter.ts.", at: 3 },
     ];
     const out = historyBefore(parentItems, undefined, name, undefined, {
@@ -145,6 +151,7 @@ describe("historyBefore and projectMemoryContext", () => {
     expect(out).toContain("Corrige le filtre.");
     expect(out).toContain("> Garde les filtres actifs");
     expect(out).toContain("Précision sans origine.");
+    expect(out).toContain("Garder ce texte utilisateur intact.");
     expect(out).toContain("Agent : J'ai corrigé filter.ts.");
     expect(out).not.toContain("open_pull_request");
     expect(out).not.toContain("Consigne de réponse à retirer.");

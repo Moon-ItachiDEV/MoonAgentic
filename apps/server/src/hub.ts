@@ -829,11 +829,15 @@ export class Hub {
       publishArtifact: (threadId, input) => this.publishArtifact(threadId, input),
       inspectVideo: (threadId, input) => {
         const caller = this.store.getThread(threadId);
+        const parent =
+          caller?.role === "helper" && caller.parentId
+            ? this.store.getThread(caller.parentId)
+            : undefined;
         const ownerId =
-          caller?.role === "helper" &&
-          caller.parentId &&
+          parent &&
+          parent.projectId === caller!.projectId &&
           !this.attachments.find(threadId, input.videoId)
-            ? caller.parentId
+            ? parent.id
             : threadId;
         return inspectVideoForThread(this.attachments, ownerId, input);
       },
@@ -1805,7 +1809,7 @@ export class Hub {
       this.busy.has(threadId) ||
       this.heldIn(threadId) ||
       this.store.lastItem(threadId) ||
-      this.store.getSessionId(threadId) !== null ||
+      this.store.getAllSessionIds(threadId).length > 0 ||
       (thread.workspace && existsSync(thread.workspace.path))
     )
       return false;
@@ -3918,18 +3922,18 @@ export class Hub {
         this.settleTurn(thread.id, { status: "idle" });
         return;
       }
-      // A new session knows nothing of the project's shared memory or earlier thread messages:
-      // send the shared memory (when non-empty) and the prior conversation (after a hand-off,
-      // a step back, or when the agent could not resume its earlier session) once on turn 1.
+      // A new session (or one whose first turn failed/cancelled before a prompt completed) knows
+      // nothing of the project's shared memory or earlier thread messages: send them on turn 1.
       // A conversation outside any project has no project to share a memory or threads with.
       const shares = !this.isDiscussions(thread.projectId);
+      const savedSession = this.store.getAgentSession(thread.id, thread.agentId);
+      const needsInitial =
+        (!continuing && session.fresh) ||
+        (savedSession !== undefined && savedSession.lastSeenItemId === null);
       // The notes for everywhere go to every agent, in a project or not.
-      const memoryScopes =
-        !continuing && session.fresh
-          ? [MEMORY_GLOBAL, ...(shares ? [thread.projectId] : [])].filter((s) =>
-              this.memory.text(s),
-            )
-          : [];
+      const memoryScopes = needsInitial
+        ? [MEMORY_GLOBAL, ...(shares ? [thread.projectId] : [])].filter((s) => this.memory.text(s))
+        : [];
       const memory =
         [
           memoryScopes.includes(MEMORY_GLOBAL)
@@ -3949,7 +3953,7 @@ export class Hub {
           ? this.store.getThread(thread.parentId)
           : undefined;
       const parentHistory =
-        !continuing && session.fresh && parentThread
+        needsInitial && parentThread
           ? historyBefore(
               this.items(parentThread.id),
               undefined,
@@ -3963,39 +3967,47 @@ export class Hub {
             )
           : undefined;
       const parentPlan =
-        !continuing && session.fresh && parentThread
-          ? parentPlanContext(parentThread.plan?.entries)
-          : undefined;
+        needsInitial && parentThread ? parentPlanContext(parentThread.plan?.entries) : undefined;
       const readThreadOpt =
         this.coordinatorUrl && shares && !thread.parentId && thread.kind !== "coordinator"
           ? { threadId: thread.id }
           : undefined;
+      const threadItems =
+        needsInitial || savedSession?.lastSeenItemId ? this.items(thread.id) : undefined;
       const ownHistory =
-        !continuing && session.fresh
+        needsInitial && threadItems
           ? historyBefore(
-              this.items(thread.id),
+              threadItems,
               itemId,
               this.catalog.name,
               (id) => this.attachments.find(thread.id, id)?.file,
               readThreadOpt,
             )
           : undefined;
-      // Resumed native session (e.g. round-trip A -> B -> A): send only what happened since
-      // this agent's last completed turn so its prompt cache and native context stay intact.
-      const lastSeen =
-        !continuing && !session.fresh
-          ? this.store.getAgentSession(thread.id, thread.agentId)?.lastSeenItemId
-          : null;
-      const deltaHistory = lastSeen
-        ? historyDelta(
-            this.items(thread.id),
-            lastSeen,
-            itemId,
-            this.catalog.name,
-            (id) => this.attachments.find(thread.id, id)?.file,
-            readThreadOpt,
-          )
-        : undefined;
+      // Resumed or continued session after another agent worked in the thread: send only what
+      // happened since this agent's last completed turn (or fall back to full history when the
+      // watermark item is missing). Not gated on `!continuing` so a failed/cancelled resumed turn
+      // whose connection stayed alive still delivers the unseen delta on the next turn.
+      const lastSeen = !needsInitial ? savedSession?.lastSeenItemId : null;
+      const deltaHistory =
+        lastSeen && threadItems
+          ? threadItems.some((i) => i.id === lastSeen)
+            ? historyDelta(
+                threadItems,
+                lastSeen,
+                itemId,
+                this.catalog.name,
+                (id) => this.attachments.find(thread.id, id)?.file,
+                readThreadOpt,
+              )
+            : historyBefore(
+                threadItems,
+                itemId,
+                this.catalog.name,
+                (id) => this.attachments.find(thread.id, id)?.file,
+                readThreadOpt,
+              )
+          : undefined;
       const history =
         [parentHistory, parentPlan, ownHistory, deltaHistory].filter(Boolean).join("\n\n") ||
         undefined;
@@ -4006,7 +4018,7 @@ export class Hub {
       // Told once, when its agent starts: what it shows the user goes through its tool.
       // A helper works on one step of its parent's plan and has no visible plan of its own.
       const showing =
-        !continuing && session.fresh && this.coordinatorUrl && thread.kind !== "coordinator"
+        needsInitial && this.coordinatorUrl && thread.kind !== "coordinator"
           ? shares && thread.role !== "helper"
             ? `${ARTIFACT_HINT}\n\n${PLAN_HINT}`
             : ARTIFACT_HINT
@@ -4020,7 +4032,7 @@ export class Hub {
             : PULL_REQUEST_HINT
           : undefined;
       // And, every agent, how to highlight the word or two of its answer that matter most.
-      const marking = !continuing && session.fresh ? HIGHLIGHT_HINT : undefined;
+      const marking = needsInitial ? HIGHLIGHT_HINT : undefined;
       const preamble =
         [memory, history, showing, sending, marking].filter(Boolean).join("\n\n") || undefined;
       const readyImages = images.some((i) => isVideoMime(i.mime) && !i.frames?.length)
@@ -4139,23 +4151,12 @@ export class Hub {
     const project = this.store.getProject(thread.projectId);
     if (!project) return Promise.reject(new Error("Projet introuvable."));
     this.diagnostics?.guardMemory(thread.id);
-    const started = this.pool.open(thread.id, (signal, owns) =>
+    return this.pool.open(thread.id, (signal, owns) =>
       (thread.bot
         ? this.bots.ready(thread.id).then(() => this.botFolder(thread) ?? project.path)
         : this.prepareWorkspace(thread.id, project)
       ).then((cwd) => this.startSession(thread, cwd, signal, owns)),
     );
-    return started.then((s) => {
-      // Only what lets a later start continue the session: a refused write just loses that.
-      try {
-        this.wrote(() =>
-          this.store.saveAgentSession(thread.id, thread.agentId, s.sessionId, s.fresh),
-        );
-      } catch (error) {
-        console.error("Session de l'agent non retenue :", error);
-      }
-      return s;
-    });
   }
 
   /**
@@ -4838,6 +4839,16 @@ export class Hub {
       throw error;
     }
     ready = true;
+    // Only what lets a later start continue the session: never save an aborted or superseded start.
+    if (owns() && !session.closed) {
+      try {
+        this.wrote(() =>
+          this.store.saveAgentSession(thread.id, thread.agentId, session.sessionId, session.fresh),
+        );
+      } catch (error) {
+        console.error("Session de l'agent non retenue :", error);
+      }
+    }
     this.diagnostics?.onActivityChanged();
     return session;
   }

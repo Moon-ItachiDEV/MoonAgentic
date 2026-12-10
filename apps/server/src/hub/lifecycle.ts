@@ -381,8 +381,12 @@ export class HubLifecycle {
       const outgoingSession = this.host.store.getSessionId(threadId);
       if (outgoingSession && !this.host.store.getAgentSession(threadId, thread.agentId)) {
         this.host.store.saveAgentSession(threadId, thread.agentId, outgoingSession, false);
-        const lastId = this.host.store.lastItem(threadId)?.id;
-        if (lastId) this.host.store.markAgentSessionSeen(threadId, thread.agentId, lastId);
+        const lastNonHandoff = this.host.store
+          .listItems(threadId)
+          .findLast((item) => item.kind !== "handoff");
+        if (lastNonHandoff) {
+          this.host.store.markAgentSessionSeen(threadId, thread.agentId, lastNonHandoff.id);
+        }
       }
       const resumed = this.host.store.getAgentSession(threadId, agentId)?.sessionId ?? null;
       this.host.store.setSessionId(threadId, resumed);
