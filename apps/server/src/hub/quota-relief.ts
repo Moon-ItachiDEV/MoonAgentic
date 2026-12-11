@@ -18,6 +18,7 @@ import {
   resetFromText,
   UNKNOWN_RESET_RETRY_MS,
 } from "../quota-relief.ts";
+import { planCarry } from "../plan-carry.ts";
 import type { Quotas } from "../quotas.ts";
 import type { Store } from "../store.ts";
 
@@ -186,10 +187,24 @@ export class QuotaRelief {
     const ownBack = relief ? relief.back : this.quotaBackAt(spent, said, now);
     // Every fallback that ran out since the thread left its own model: never one twice.
     const tried = relief ? [...(relief.tried ?? []), relief.to] : [];
+    // A thread in plan mode is never handed to an agent known to have no plan mode: plan mode
+    // holds every write until the user has read the plan. One never started here is learnt
+    // when the thread goes to it, and the change is refused there if it has none.
+    const fromSettings = this.host.catalog.settingsFor(thread.agentId, thread.model);
+    const usable = (ref: FavoriteRef) =>
+      ref.agentId === thread.agentId ||
+      planCarry(
+        fromSettings,
+        thread.settings,
+        this.host.store.getAgentModels(ref.agentId)
+          ? this.host.catalog.settingsFor(ref.agentId, ref.model || undefined)
+          : undefined,
+      ).kind !== "lost";
     const options = {
       tried: relief ? [relief.from, ...tried] : [],
       installed: (agentId: string) =>
         !!this.host.catalog.list().find((a) => a.id === agentId && a.available),
+      usable,
       quota: (agentId: string) => this.host.quotas.get(agentId),
       names: (agentId: string, model: string) => this.modelNames(agentId, model),
       now,

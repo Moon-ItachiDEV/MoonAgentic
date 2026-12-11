@@ -49,6 +49,7 @@ import type { Hub } from "./hub.ts";
 import type { McpServerRecord } from "./mcp.ts";
 import { effortLabel, effortLevels, effortOfValues, pickEffort } from "./effort-level.ts";
 import { modelFamily } from "./model-family.ts";
+import { planLostError } from "./plan-carry.ts";
 import { mergePlan } from "./plan-steps.ts";
 import { coordinatorSettingsOf } from "./saved-shapes.ts";
 import { fold, isRecord, type Store } from "./store.ts";
@@ -241,6 +242,7 @@ type Retarget = {
 export interface CoordinatorHost extends Pick<
   Hub,
   | "switchAgent"
+  | "planCarryTo"
   | "setModel"
   | "setSetting"
   | "createThread"
@@ -811,7 +813,9 @@ export class Coordinators {
     const otherAgent = to.agentId !== thread.agentId;
     const effort = to.effort ? { [to.effort.setting.id]: to.effort.choice.id } : {};
     if (thread.held) {
-      const kept = { ...(otherAgent ? {} : thread.settings), ...effort };
+      // Another agent starts on its own settings, but in plan mode when the thread was in it.
+      const carried = otherAgent ? await this.planCarried(thread, to.agentId) : thread.settings;
+      const kept = { ...carried, ...effort };
       this.host.updateThread(thread.id, {
         agentId: to.agentId,
         model: to.model,
@@ -830,6 +834,22 @@ export class Coordinators {
     if (to.effort) await this.host.setSetting(thread.id, to.effort.setting.id, to.effort.choice.id);
     // The user's own choice, through the coordinator: no quota fallback to come back from.
     this.host.dropRelief(thread.id);
+  }
+
+  /**
+   * The settings a thread takes to another agent: its plan mode, when it is in it. A thread in
+   * plan mode never goes, without the user, to an agent that has none: the error says so.
+   */
+  private async planCarried(
+    thread: Thread,
+    agentId: string,
+  ): Promise<Record<string, string> | undefined> {
+    const carry = await this.host.planCarryTo(thread, agentId);
+    if (carry.kind === "lost" || carry.kind === "unknown") {
+      const name = this.host.catalog.list().find((a) => a.id === agentId)?.name ?? agentId;
+      throw planLostError(name, carry.kind === "unknown");
+    }
+    return carry.kind === "carry" ? carry.settings : undefined;
   }
 
   /**
@@ -1795,6 +1815,9 @@ export class Coordinators {
           thread = this.host.requireThread(thread.id);
           if (thread.archived)
             throw new Error("Ce fil est résolu : l'utilisateur doit le rouvrir.");
+          // Said before anything is cut or changed: a thread in plan mode does not go to an
+          // agent that has none.
+          if (to.agentId !== thread.agentId) await this.planCarried(thread, to.agentId);
         }
         const nowOn = to
           ? {
