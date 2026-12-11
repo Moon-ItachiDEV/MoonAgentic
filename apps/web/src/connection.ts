@@ -1184,7 +1184,31 @@ export class Connection {
           clearTimeout(pending.timer);
           this.pending.delete(requestId);
           if (message.type === "error") pending.reject(new Error(message.message));
-          else pending.resolve(message);
+          else {
+            if (pending.message.type === "thread.send") {
+              forgetDrafts([pending.message.threadId]);
+            }
+            pending.resolve(message);
+          }
+        }
+      }
+      if (
+        message.type === "item" &&
+        message.item.kind === "user" &&
+        message.item.id.startsWith("user:sent-")
+      ) {
+        // The server commits and broadcasts our own `thread.send` item before sending `done`: drop
+        // the saved draft before the message bubble renders so an immediate reload cannot restore it.
+        for (const p of this.pending.values()) {
+          if (
+            p.message.type === "thread.send" &&
+            p.message.threadId === message.threadId &&
+            p.message.sendId &&
+            message.item.id.endsWith(`-${p.message.sendId}`)
+          ) {
+            forgetDrafts([message.threadId]);
+            break;
+          }
         }
       }
       if (message.type === "threadRemoved") {

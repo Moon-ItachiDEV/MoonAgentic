@@ -932,5 +932,46 @@ describe("tickets, revocation, renewal, drafts, and initial page load", () => {
     s5.open();
     s5.emit(snap("e1"));
     expect(sends(s5)).toEqual([]);
+
+    // 5. Saved draft is cleared as soon as our own user:sent append arrives (before `done`),
+    //    so reloading right after the bubble appears never resurrects it; an error keeps the draft.
+    const {
+      conn: c6,
+      socket: s6,
+      env: e6,
+    } = await openConn(
+      {},
+      { storage: { [DRAFT_KEY]: JSON.stringify({ t1: { text: "Brouillon", at: 1 } }) } },
+    );
+    s6.emit(snap("e1"));
+    const pErr = c6.request({
+      type: "thread.send",
+      requestId: "r-keep",
+      threadId: "t1",
+      text: "Brouillon",
+    });
+    s6.emit({ type: "error", requestId: "r-keep", message: "Refusé" });
+    await expect(pErr).rejects.toThrow("Refusé");
+    expect(JSON.parse(e6.local.get(DRAFT_KEY)!) as Record<string, unknown>).toHaveProperty("t1");
+
+    const pOk = c6.request({
+      type: "thread.send",
+      requestId: "r-clear",
+      threadId: "t1",
+      text: "Brouillon",
+    });
+    const okSendId = sentOn(s6)
+      .filter((m) => m.type === "thread.send")
+      .at(-1)!.sendId!;
+    // Before `done` arrives, the server's `item` for our sendId clears the stored draft.
+    s6.emit({
+      type: "item",
+      threadId: "t1",
+      rev: 1,
+      item: { id: `user:sent-owner-${okSendId}`, kind: "user", text: "Brouillon", at: 2 },
+    });
+    expect(JSON.parse(e6.local.get(DRAFT_KEY)!)).toEqual({});
+    s6.emit({ type: "done", requestId: "r-clear" });
+    await expect(pOk).resolves.toBe("");
   });
 });
