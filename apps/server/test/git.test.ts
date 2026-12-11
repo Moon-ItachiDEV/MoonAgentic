@@ -601,4 +601,134 @@ describe("what a checkpoint, a step back and the review read", () => {
     await expect(G.reviewChanges(j(plain, "absent"), base)).rejects.toThrow();
     eq(await G.syncTarget(plain, "main"), "main");
   });
+
+  it("guards syncWithBranch against unfinished merges (#364), supports git mv/rm & committed deletions in ship (#369, #385), handles ..secret paths (#395), and registers dropWorktree before rename (#396)", async () => {
+    // #395: isSameOrInside accepts direct children whose names begin with '..'.
+    const parent = cleanup.dir("moonagentic-dotdot-");
+    const dotChild = j(parent, "..secret");
+    fs.mkdirSync(dotChild, { recursive: true });
+    wr(j(dotChild, "a.txt"), "inside\n");
+    eq(G.isSameOrInside(dotChild, parent), true);
+    eq(G.isSameOrInside(j(dotChild, "a.txt"), parent), true);
+    eq(G.isSameOrInside(path.dirname(parent), parent), false);
+    eq(G.isSameOrInside(j(path.dirname(parent), "..outside"), parent), false);
+
+    // #364: syncWithBranch refuses to run when MERGE_HEAD already exists and keeps staged work intact.
+    const syncRoot = cleanup.dir("moonagentic-sync-");
+    const { repo: syncRepo } = H.initGitRepoWithRemote(syncRoot, {
+      "shared.txt": "base\n",
+      "staged.txt": "v1\n",
+    });
+    H.git(syncRepo, "checkout", "-q", "-b", "other");
+    wr(j(syncRepo, "shared.txt"), "from-other\n");
+    H.git(syncRepo, "commit", "-q", "-am", "other edit");
+    H.git(syncRepo, "checkout", "-q", "main");
+    wr(j(syncRepo, "shared.txt"), "from-main\n");
+    H.git(syncRepo, "commit", "-q", "-am", "main edit");
+    // Leave an unfinished merge (MERGE_HEAD present) plus a staged file.
+    try {
+      H.git(syncRepo, "merge", "--no-ff", "other");
+    } catch {
+      /* expected conflict */
+    }
+    wr(j(syncRepo, "staged.txt"), "kept-by-user\n");
+    H.git(syncRepo, "add", "staged.txt");
+    await rej(G.syncWithBranch(syncRepo, "other", "sync"), /fusion n'est pas terminée|conflit/i);
+    // Pre-existing MERGE_HEAD and staged file must still be there (never aborted!).
+    eq(ex(syncRepo, ".git", "MERGE_HEAD"), true);
+    eq(rd(syncRepo, "staged.txt"), "kept-by-user\n");
+
+    // #369 & #385: ship() with files handles `git mv`, `git rm`, and already-committed deletions.
+    const shipRoot = cleanup.dir("moonagentic-ship-");
+    const { repo: shipRepo, remote: shipRemote } = H.initGitRepoWithRemote(shipRoot, {
+      "a.txt": "alpha\n",
+      "b.txt": "beta\n",
+      "d.txt": "delta\n",
+      "vieux.txt": "old\n",
+    });
+    const baseSha = H.git(shipRepo, "rev-parse", "HEAD");
+    const wt = j(shipRoot, "wt");
+    await G.ensureWorktree(shipRepo, wt, "moon/ship-fix", baseSha);
+
+    // 1. `git mv a.txt c.txt` while `b.txt` has unselected edits.
+    H.git(wt, "mv", "a.txt", "c.txt");
+    wr(j(wt, "b.txt"), "unselected-edit\n");
+    const mvRes = await G.ship(wt, {
+      branch: "moon/ship-fix",
+      base: baseSha,
+      baseBranch: "main",
+      message: "rename a to c",
+      pr: false,
+      title: "Rename",
+      files: ["a.txt", "c.txt"],
+    });
+    expect(mvRes.commit).toBeTruthy();
+    eq(H.git(wt, "show", "--name-status", "--format=", "HEAD").trim(), "R100\ta.txt\tc.txt");
+    eq(rd(wt, "b.txt"), "unselected-edit\n");
+    eq(H.git(wt, "status", "--porcelain").trim(), "M b.txt");
+
+    // 2. `git rm d.txt` while `b.txt` is staged (must not commit b.txt).
+    H.git(wt, "add", "b.txt");
+    H.git(wt, "rm", "-q", "d.txt");
+    const rmRes = await G.ship(wt, {
+      branch: "moon/ship-fix",
+      base: baseSha,
+      baseBranch: "main",
+      message: "remove d",
+      pr: false,
+      title: "Remove d",
+      files: ["d.txt"],
+    });
+    expect(rmRes.commit).toBeTruthy();
+    eq(H.git(wt, "show", "--name-status", "--format=", "HEAD").trim(), "D\td.txt");
+    eq(H.git(wt, "status", "--porcelain").trim(), "M  b.txt");
+    H.git(wt, "checkout", "HEAD", "--", "b.txt");
+
+    // 3. Already-committed deletion (`vieux.txt`): shipping with only `["vieux.txt"]` succeeds
+    //    without creating a new commit and still pushes the branch.
+    H.git(wt, "rm", "-q", "vieux.txt");
+    H.git(wt, "commit", "-q", "-m", "delete vieux");
+    const beforeHead = H.git(wt, "rev-parse", "HEAD");
+    const delRes = await G.ship(wt, {
+      branch: "moon/ship-fix",
+      base: baseSha,
+      baseBranch: "main",
+      message: "push already deleted",
+      pr: false,
+      title: "Push deleted",
+      files: ["vieux.txt"],
+    });
+    eq(delRes.commit, undefined);
+    eq(H.git(shipRemote, "rev-parse", "refs/heads/moon/ship-fix"), beforeHead);
+
+    // Truly nonexistent path still throws.
+    await rej(
+      G.ship(wt, {
+        branch: "moon/ship-fix",
+        base: baseSha,
+        baseBranch: "main",
+        message: "bogus",
+        pr: false,
+        title: "Bogus",
+        files: ["jamais-existe.txt"],
+      }),
+      /Aucun des fichiers choisis/,
+    );
+
+    // #396: dropWorktree registers trashName via deferDelete BEFORE renaming the worktree.
+    let existedWhenRegistered = false;
+    let registeredName = "";
+    const deferred: Promise<void>[] = [];
+    await G.removeWorktree(shipRepo, wt, {
+      deferDelete: (trashName, done) => {
+        registeredName = trashName;
+        existedWhenRegistered = ex(wt);
+        deferred.push(done);
+      },
+    });
+    eq(existedWhenRegistered, true);
+    expect(registeredName.startsWith(".removing-")).toBe(true);
+    await Promise.all(deferred);
+    eq(ex(wt), false);
+  });
 });

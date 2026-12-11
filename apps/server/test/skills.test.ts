@@ -367,4 +367,46 @@ describe("GitHub install, symlink security, and SkillRuns", () => {
     has(await stopped, { added: [], stopped: true });
     expect(Date.now() - started).toBeLessThan(15_000);
   });
+
+  it("discovers and installs skills from .claude/skills, .agents/skills, and direct dot-dir subpaths (#386)", () => {
+    const repo = folder({
+      ".claude/skills/pdf/SKILL.md": md("pdf", "Lire des PDF"),
+      ".agents/skills/docx/SKILL.md": md("docx", "Lire des DOCX"),
+      ".custom/skills/outil/SKILL.md": md("outil", "Outil maison"),
+      ".git/hooks/SKILL.md": md("evil-git", "Jamais scanné"),
+    });
+    const found = S.skillsIn(repo, "outils");
+    eq(
+      found.map((f) => [f.name, f.path]),
+      [
+        ["docx", ".agents/skills/docx"],
+        ["pdf", ".claude/skills/pdf"],
+      ],
+    );
+    const customFound = S.skillsIn(repo, "outils", ".custom/skills");
+    eq(
+      customFound.map((f) => [f.name, f.path]),
+      [["outil", ".custom/skills/outil"]],
+    );
+
+    const place = proj();
+    const installed = S.installFromRepo(
+      place,
+      repo,
+      "outils",
+      [".claude/skills/pdf", ".agents/skills/docx", ".custom/skills/outil"],
+      ["claude"],
+    );
+    eq(installed, ["pdf", "docx", "outil"]);
+    eq(ex(place.base, ".claude", "skills", "pdf", "SKILL.md"), true);
+    eq(ex(place.base, ".claude", "skills", "docx", "SKILL.md"), true);
+    eq(ex(place.base, ".claude", "skills", "outil", "SKILL.md"), true);
+    expect(() => S.installFromRepo(place, repo, "outils", ["../escape"], ["claude"])).toThrow(
+      /Pas de skill/,
+    );
+    eq(S.skillsIn(repo, "outils", ".git/hooks"), []);
+    expect(() => S.installFromRepo(place, repo, "outils", [".git/hooks"], ["claude"])).toThrow(
+      /Pas de skill/,
+    );
+  });
 });

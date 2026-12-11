@@ -19,6 +19,7 @@ import { cancelLogLine } from "../src/hub/helpers.ts";
 import { LEGACY_MODE, modelOption, SettingTimeout } from "../src/session.ts";
 import { Store } from "../src/store.ts";
 import { TOOL_INLINE_CHARS } from "../src/timeline.ts";
+import { setVideoBackendForTest } from "../src/video.ts";
 import {
   createHubEnv,
   diskFullError,
@@ -558,7 +559,7 @@ describe("Hub with the demo agent", () => {
     expect(Date.now() - asked).toBeGreaterThanOrEqual(150);
     expect(store.getThread(t2)).toMatchObject({ status: "idle" });
     expect(store.getThread(t2)?.error).toBeUndefined();
-    expect(hub.liveAgents).toBe(0);
+    await expect.poll(() => hub.liveAgents).toBe(0);
     hub.send(t2, "/compact");
     await hub.whenIdle(t2);
     expect(lastTurnSaid(store.listItems(t2))).toContain("Contexte compacté.");
@@ -2778,5 +2779,223 @@ describe("sendId deduplication, project pause, and project routes", () => {
     // beforehand so the failed turn did NOT settle/clear the fallback quota relief.
     expect(store.getThread("t-err")?.quota?.state).toBe("relief");
     await hub.whenIdle("t-err");
+  });
+
+  it("aborts server-side video frame extraction on hub.cancel and skips session.prompt (#368)", async () => {
+    const env = setup();
+    const { hub, store } = env;
+    const tid = mkThread(env, "Bonjour");
+    await hub.whenIdle(tid);
+    const mp4 = Buffer.from([
+      0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d, 0x00, 0x00, 0x02,
+      0x00, 0x69, 0x73, 0x6f, 0x6d, 0x69, 0x73, 0x6f, 0x32,
+    ]);
+    const ref = hub.attachments.add(mp4, "capture.mp4");
+    const agentBefore = agentTexts(store, tid).length;
+
+    let probeStarted!: () => void;
+    const probing = new Promise<void>((r) => (probeStarted = r));
+    let aborted = false;
+    const extractFrame = vi.fn(async () => undefined);
+    setVideoBackendForTest({
+      hasFfmpeg: async () => true,
+      probe: (_file, signal) =>
+        new Promise((resolve) => {
+          probeStarted();
+          signal?.addEventListener(
+            "abort",
+            () => {
+              aborted = true;
+              resolve(undefined);
+            },
+            { once: true },
+          );
+        }),
+      extractFrame,
+    });
+    try {
+      hub.send(tid, "Regarde cette vidéo", undefined, undefined, undefined, undefined, [ref.id]);
+      await probing;
+      await hub.cancel(tid);
+      await hub.whenIdle(tid);
+      expect(aborted).toBe(true);
+      expect(extractFrame).not.toHaveBeenCalled();
+      expect(store.getThread(tid)?.status).toBe("idle");
+      expect(agentTexts(store, tid).length).toBe(agentBefore);
+    } finally {
+      setVideoBackendForTest(null);
+    }
+  });
+
+  it("preserves pendingHelperReports across parent turn cancel and delivers it after the next turn (#381)", async () => {
+    const env = setup();
+    const { hub, store } = env;
+    const tid = mkThread(env, "Bonjour");
+    await hub.whenIdle(tid);
+
+    const inner = hub as unknown as {
+      pendingHelperReports: Map<string, string>;
+      goOn: (threadId: string, cancelled: boolean, failed: boolean, atOnce: boolean) => void;
+    };
+    const report = "Rapport complet de l'agent d'appoint.";
+    inner.pendingHelperReports.set(tid, report);
+
+    // 1. Cancelling the parent turn (and running goOn with cancelled=true) must NOT drop the report.
+    await hub.cancel(tid);
+    inner.goOn(tid, true, false, false);
+    expect(inner.pendingHelperReports.get(tid)).toBe(report);
+    expect(
+      store
+        .listItems(tid)
+        .some((i) => i.kind === "user" && i.from === "threads" && i.text === report),
+    ).toBe(false);
+
+    // 2. If a new helper is active on the parent, goOn() must NOT launch the parent alongside it;
+    //    when the second helper finishes, tellHelped() concatenates both reports cleanly.
+    const helper2 = hub.createThread({
+      projectId: env.projectId,
+      agentId: "demo",
+      permissionMode: "full",
+      text: "Étape 2",
+      parentId: tid,
+      role: "helper",
+    });
+    store.updateThread(tid, { helper: helper2 });
+    inner.goOn(tid, false, false, false);
+    expect(inner.pendingHelperReports.get(tid)).toBe(report);
+    expect(store.getThread(tid)?.status).toBe("idle");
+
+    const tellHelped = (
+      hub as unknown as { tellHelped: (threadId: string, text: string) => void }
+    ).tellHelped.bind(hub);
+    const report2 = "Rapport du second agent d'appoint.";
+    // Calling tellHelped while helper2 is still active appends instead of overwriting.
+    tellHelped(tid, report2);
+    expect(inner.pendingHelperReports.get(tid)).toBe(`${report}\n\n${report2}`);
+
+    await hub.whenIdle(helper2);
+    // 3. When helper2 finishes, helperEnded clears helper and tellHelped delivers all kept reports together.
+    await hub.whenIdle(tid);
+    expect(inner.pendingHelperReports.has(tid)).toBe(false);
+    expect(
+      store
+        .listItems(tid)
+        .some(
+          (i) =>
+            i.kind === "user" &&
+            i.from === "threads" &&
+            i.text.includes(report) &&
+            i.text.includes(report2),
+        ),
+    ).toBe(true);
+  });
+
+  it("auto-allows confirmWithUser on switch to full mode and clears waiting status when permission/form signals abort (#393)", async () => {
+    const env = setup();
+    const { hub, store } = env;
+    const tid = mkThread(env, "Bonjour");
+    await hub.whenIdle(tid);
+    hub.setPermissionMode(tid, "supervised");
+
+    const perms = (
+      hub as unknown as {
+        permissions: {
+          confirmWithUser: (
+            threadId: string,
+            title: string,
+            signal?: AbortSignal,
+          ) => Promise<boolean>;
+          requestPermission: (
+            threadId: string,
+            request: unknown,
+            signal: AbortSignal,
+          ) => Promise<unknown>;
+          requestForm: (
+            threadId: string,
+            request: unknown,
+            signal: AbortSignal,
+          ) => Promise<unknown>;
+        };
+        turns: Map<string, Promise<void>>;
+      }
+    ).permissions;
+
+    // 1. confirmWithUser auto-approves when switching the thread to full access.
+    const confirmed = perms.confirmWithUser(tid, "Ouvrir la PR test");
+    expect(store.getThread(tid)?.status).toBe("waiting");
+    hub.setPermissionMode(tid, "full");
+    expect(await confirmed).toBe(true);
+    expect(store.getThread(tid)?.status).toBe("idle");
+
+    // 2. requestPermission with already-aborted signal returns cancelled immediately.
+    hub.setPermissionMode(tid, "supervised");
+    const preAborted = new AbortController();
+    preAborted.abort();
+    expect(
+      await perms.requestPermission(
+        tid,
+        {
+          sessionId: "s1",
+          toolCall: { toolCallId: "tc-0", title: "Already aborted", kind: "execute" },
+          options: [{ optionId: "allow", name: "Autoriser", kind: "allow_once" }],
+        },
+        preAborted.signal,
+      ),
+    ).toEqual({ outcome: { outcome: "cancelled" } });
+    expect(store.getThread(tid)?.status).toBe("idle");
+
+    // 3. requestPermission aborted via signal (e.g. $/cancel_request) leaves waiting status.
+    const turns = (hub as unknown as { turns: Map<string, Promise<void>> }).turns;
+    const fakeTurn = new Promise<void>(() => undefined);
+    turns.set(tid, fakeTurn);
+    try {
+      const permAc = new AbortController();
+      const permPromise = perms.requestPermission(
+        tid,
+        {
+          sessionId: "s1",
+          toolCall: { toolCallId: "tc-1", title: "Run shell", kind: "execute" },
+          options: [
+            { optionId: "allow", name: "Autoriser", kind: "allow_once" },
+            { optionId: "reject", name: "Refuser", kind: "reject_once" },
+          ],
+        },
+        permAc.signal,
+      );
+      expect(store.getThread(tid)?.status).toBe("waiting");
+      permAc.abort();
+      await permPromise;
+      expect(store.getThread(tid)?.status).toBe("running");
+
+      // 4. requestForm aborted via signal also leaves waiting status.
+      const formAc = new AbortController();
+      const formPromise = perms.requestForm(
+        tid,
+        {
+          mode: "form",
+          message: "Choisis une option",
+          requestedSchema: {
+            type: "object",
+            properties: {
+              q: {
+                type: "string",
+                oneOf: [
+                  { const: "A", title: "Option A" },
+                  { const: "B", title: "Option B" },
+                ],
+              },
+            },
+          },
+        },
+        formAc.signal,
+      );
+      expect(store.getThread(tid)?.status).toBe("waiting");
+      formAc.abort();
+      await formPromise;
+      expect(store.getThread(tid)?.status).toBe("running");
+    } finally {
+      turns.delete(tid);
+      store.updateThread(tid, { status: "idle" });
+    }
   });
 });

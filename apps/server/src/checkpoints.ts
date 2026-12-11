@@ -210,7 +210,10 @@ export class Checkpoints {
       };
       if (free < SHRINK_PAGES) return false;
       this.db.exec(`PRAGMA incremental_vacuum(${SHRINK_PAGES})`);
-      return true;
+      const { freelist_count: after } = this.freelistStmt.get() as {
+        freelist_count: number;
+      };
+      return after < free;
     } catch {
       // Held by another program, or a full disk: tried again at the next look.
       return false;

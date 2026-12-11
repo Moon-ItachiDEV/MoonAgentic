@@ -1738,7 +1738,7 @@ export class Coordinators {
           byTeam: true,
           parentId: now.id,
           role: "helper",
-          worksIn: now.id,
+          ...(now.workspace ? { worksIn: now.id } : {}),
         });
         const entriesNow = this.store.getThread(caller.id)?.plan?.entries ?? entries;
         this.host.updateThread(caller.id, {

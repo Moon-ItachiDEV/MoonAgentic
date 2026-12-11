@@ -99,7 +99,10 @@ export class AgentPool {
     const owns = () => this.sessions.get(threadId) === started;
     const paused = this.pausing.get(threadId) ?? Promise.resolve();
     const started: Promise<AgentSession> = paused
-      .then(() => start(stop.signal, owns))
+      .then(() => {
+        if (stop.signal.aborted || this.closed) throw new Error("Démarrage de l'agent arrêté.");
+        return start(stop.signal, owns);
+      })
       .finally(() => {
         if (this.starting.get(threadId) === stop) this.starting.delete(threadId);
       });
@@ -133,10 +136,11 @@ export class AgentPool {
 
   /** Stops the thread's agent and resolves once its process, and one being paused, is gone. */
   async stop(threadId: string): Promise<void> {
+    this.abortStart(threadId);
     const session = this.sessions.get(threadId);
-    this.exited(threadId);
-    await session?.then((s) => s.close()).catch(() => undefined);
-    // An agent being paused is gone too before its files change (Windows holds them open).
+    if (session) this.retire(threadId, session);
+    else this.exited(threadId);
+    // An agent being stopped or paused is gone before its files change (Windows holds them open).
     await this.pausing.get(threadId);
   }
 
@@ -198,9 +202,9 @@ export class AgentPool {
     // A message sent meanwhile is not refused: its agent starts once this one is gone.
     this.exited(threadId);
     const steps = this.options.steps;
-    const closing: Promise<void> = session
-      .then((s) => s.close())
-      .catch(() => undefined)
+    const previous = this.pausing.get(threadId);
+    const closing: Promise<void> = Promise.allSettled([previous, session.then((s) => s.close())])
+      .then(() => undefined)
       .finally(() => {
         if (this.pausing.get(threadId) === closing) this.pausing.delete(threadId);
         steps.delete(closing);
@@ -259,14 +263,11 @@ export class AgentPool {
   /** Stops every running agent and resolves once they are gone. */
   async closeAll(): Promise<void> {
     this.closed = true;
-    const sessions = [...this.sessions.values()];
-    this.sessions.clear();
-    this.resolved.clear();
-    await Promise.all([
-      ...sessions.map((s) => s.then((session) => session.close()).catch(() => undefined)),
-      // Those being paused are gone too.
-      ...this.pausing.values(),
-    ]);
+    for (const stop of this.starting.values()) stop.abort();
+    for (const [id, session] of this.sessions) {
+      this.retire(id, session);
+    }
+    await Promise.all(this.pausing.values());
   }
 
   /** Forgets what is left once every turn has ended. */

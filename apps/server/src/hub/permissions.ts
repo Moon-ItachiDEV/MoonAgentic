@@ -37,6 +37,8 @@ export interface PendingPermission {
   grant?: { key: string; optionId: string };
   /** The agent's own request, weighed again when the thread's access changes. */
   asked?: { request: acp.RequestPermissionRequest; folder?: string };
+  /** A MoonAgentic confirmation (`confirmWithUser`) that passes on its own in full access. */
+  allowInFull?: true;
 }
 
 export interface HubPermissionsHost {
@@ -145,9 +147,20 @@ export class HubPermissions {
   /** Answers the open requests of these threads that their access now lets through. */
   private answerWhatNowPasses(threadIds: string[]): void {
     for (const [itemId, pending] of this.pendingPermissions) {
-      if (!pending.asked || !threadIds.includes(pending.threadId)) continue;
+      if (!threadIds.includes(pending.threadId)) continue;
       const thread = this.host.store.getThread(pending.threadId);
       if (!thread) continue;
+      if (pending.allowInFull) {
+        const planning = inPlanMode(
+          this.host.catalog.settingsFor(thread.agentId, thread.model),
+          thread.settings,
+        );
+        if (!planning && thread.permissionMode === "full") {
+          this.respondToPermission(pending.threadId, itemId, "allow", undefined, true);
+        }
+        continue;
+      }
+      if (!pending.asked) continue;
       const optionId = this.passesOnItsOwn(thread, pending.asked.request, pending.asked.folder);
       // An agent's option spelled like « Autoriser pour ce fil » must not grant anything.
       if (optionId && optionId !== THREAD_GRANT_OPTION) {
@@ -193,9 +206,7 @@ export class HubPermissions {
     // which is then kept to be written later. A turn never waits on a lost answer.
     this.host.putItem(threadId, { ...item, outcome: optionId }, true);
     this.broadcastRequests();
-    if (this.askedInTurn(threadId)) {
-      this.host.wrote(() => this.host.updateThread(threadId, { status: "running" }));
-    }
+    this.host.wrote(() => this.leaveWaiting(threadId));
     const answer =
       optionId === THREAD_GRANT_OPTION && pending.grant ? pending.grant.optionId : optionId;
     pending.resolve({ outcome: { outcome: "selected", optionId: answer } });
@@ -229,19 +240,8 @@ export class HubPermissions {
       true,
     );
     this.broadcastRequests();
-    if (this.askedInTurn(threadId)) {
-      this.host.wrote(() => this.host.updateThread(threadId, { status: "running" }));
-    }
+    this.host.wrote(() => this.leaveWaiting(threadId));
     asked.answer({ action: "accept", content });
-  }
-
-  /**
-   * An answer given, the thread is at work again: only when a turn of it is in flight and
-   * nothing else waits on the user. A request an agent made between two turns (a task of its
-   * own) changes nothing of the thread's state: no turn would ever end the one it was given.
-   */
-  private askedInTurn(threadId: string): boolean {
-    return this.host.turns.has(threadId) && !this.hasWaiting(threadId);
   }
 
   requestPermission(
@@ -251,9 +251,8 @@ export class HubPermissions {
     folder?: string,
   ): Promise<acp.RequestPermissionResponse> {
     const thread = this.host.requireThread(threadId);
-    // « Arrêter » already pressed: a request that crossed it gets the answer the ones open then
-    // got, as ACP asks, instead of waiting for the user until the agent is killed.
-    if (this.host.cancelled.has(threadId)) {
+    // « Arrêter » already pressed or request already aborted: answer cancelled immediately.
+    if (this.host.cancelled.has(threadId) || signal.aborted) {
       return Promise.resolve({ outcome: { outcome: "cancelled" } });
     }
     if (request.toolCall.title) this.host.upsertTool(threadId, request.toolCall);
@@ -319,14 +318,22 @@ export class HubPermissions {
     // Waiting for the user takes no place: the next turn in line may start.
     this.host.admit();
     return new Promise((resolve) => {
+      const onAbort = () => {
+        this.settlePermission(id);
+        this.host.wrote(() => this.leaveWaiting(threadId));
+      };
+      const done = (response: acp.RequestPermissionResponse) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(response);
+      };
       this.pendingPermissions.set(id, {
         threadId,
-        resolve,
+        resolve: done,
         ...(grant ? { grant } : {}),
         asked: { request, ...(folder !== undefined ? { folder } : {}) },
       });
       this.broadcastRequests();
-      signal.addEventListener("abort", () => this.settlePermission(id), { once: true });
+      signal.addEventListener("abort", onAbort, { once: true });
     });
   }
 
@@ -467,11 +474,19 @@ export class HubPermissions {
     this.host.admit();
     this.host.noticeWaiting(threadId);
     return new Promise((resolve) => {
-      this.pendingForms.set(id, { form, answer: resolve });
+      const onAbort = () => {
+        this.settlePermission(id);
+        this.host.wrote(() => this.leaveWaiting(threadId));
+      };
+      const answer = (response: acp.CreateElicitationResponse) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(response);
+      };
+      this.pendingForms.set(id, { form, answer });
       // Cancelled as a permission request is: by a stop, or by the agent ending.
-      this.pendingPermissions.set(id, { threadId, resolve: () => resolve({ action: "cancel" }) });
+      this.pendingPermissions.set(id, { threadId, resolve: () => answer({ action: "cancel" }) });
       this.broadcastRequests();
-      signal.addEventListener("abort", () => this.settlePermission(id), { once: true });
+      signal.addEventListener("abort", onAbort, { once: true });
     });
   }
 
@@ -498,18 +513,18 @@ export class HubPermissions {
       outcome: null,
       at: Date.now(),
     });
-    this.host.updateThread(threadId, { status: "waiting" });
+    this.host.wrote(() => this.host.updateThread(threadId, { status: "waiting" }));
     this.host.admit();
     return new Promise<boolean>((resolve) => {
       const onAbort = () => {
         this.settlePermission(id);
-        this.leaveWaiting(threadId);
+        this.host.wrote(() => this.leaveWaiting(threadId));
       };
       const done = (response: acp.RequestPermissionResponse) => {
         signal?.removeEventListener("abort", onAbort);
         resolve(response.outcome.outcome === "selected" && response.outcome.optionId === "allow");
       };
-      this.pendingPermissions.set(id, { threadId, resolve: done });
+      this.pendingPermissions.set(id, { threadId, resolve: done, allowInFull: true });
       onAsk?.(id);
       this.broadcastRequests();
       signal?.addEventListener("abort", onAbort, { once: true });

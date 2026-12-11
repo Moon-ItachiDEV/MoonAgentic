@@ -54,7 +54,7 @@ export class SetupError extends Error {}
 /** Whether `inner` is `root` itself or inside it. */
 const within = (root: string, inner: string) => {
   const rel = path.relative(root, inner);
-  return !rel || (!rel.startsWith("..") && !path.isAbsolute(rel));
+  return !rel || (rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
 };
 
 /**

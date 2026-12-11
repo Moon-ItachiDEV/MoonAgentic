@@ -444,4 +444,23 @@ describe("searching messages", () => {
     store.deleteThread("t1");
     eq(store.getAllSessionIds("t1"), []);
   });
+
+  it("stops shrinking immediately when auto_vacuum is not INCREMENTAL so callers never spin forever (#356)", () => {
+    const store = openStore(":memory:");
+    // Simulate a legacy DB whose auto_vacuum stayed NONE (0) with freed pages on disk.
+    store.db.exec("PRAGMA auto_vacuum = NONE; VACUUM;");
+    is(one<{ auto_vacuum: number }>(store.db, "PRAGMA auto_vacuum").auto_vacuum, 0);
+    store.db.exec("CREATE TABLE junk (id INTEGER PRIMARY KEY, blob TEXT)");
+    const ins = store.db.prepare("INSERT INTO junk (blob) VALUES (?)");
+    const big = "x".repeat(4_000);
+    for (let i = 0; i < 40; i++) ins.run(big);
+    store.db.exec("DELETE FROM junk");
+    const freedBefore = one<{ freelist_count: number }>(
+      store.db,
+      "PRAGMA freelist_count",
+    ).freelist_count;
+    expect(freedBefore).toBeGreaterThan(0);
+    // PRAGMA incremental_vacuum is a no-op under auto_vacuum=NONE; shrink() must return false.
+    is(store.shrink(4), false);
+  });
 });

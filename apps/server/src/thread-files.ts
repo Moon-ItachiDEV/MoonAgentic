@@ -90,7 +90,9 @@ async function real(file: string): Promise<string | undefined> {
 
 const isInside = (root: string, file: string) => {
   const inside = path.relative(root, file);
-  return !!inside && !inside.startsWith("..") && !path.isAbsolute(inside);
+  return (
+    !!inside && inside !== ".." && !inside.startsWith(`..${path.sep}`) && !path.isAbsolute(inside)
+  );
 };
 
 export interface ServedFile {

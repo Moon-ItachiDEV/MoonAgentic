@@ -357,6 +357,7 @@ export class HubPullRequests {
         title: title ?? thread.title,
         ...(body ? { body } : {}),
         ...(files ? { files } : {}),
+        ...(workspace.base ? { base: workspace.base } : {}),
         ...(workspace.baseBranch ? { baseBranch: workspace.baseBranch } : {}),
       });
       // A link to open a pull request never replaces one that is already open.
