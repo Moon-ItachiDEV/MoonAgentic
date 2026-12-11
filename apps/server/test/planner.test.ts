@@ -613,4 +613,122 @@ describe("Planner dans le serveur", () => {
     expect(sentNext.note).toContain("Nouveau résultat vert.");
     expect(sentNext.note).not.toContain("Ancien résultat");
   });
+
+  it("keeps the task access mode for every thread opened in the same coordinator turn (#359/#374)", () => {
+    const w = world();
+    // 1. Escalation check: task is "ask", coordinator runs in full access -> 1st AND 2nd thread stay "supervised".
+    const askTask = plan(w, { text: "Deux petits fixes", at: T0, access: "ask" });
+    w.planner.tick();
+    expect(w.planner.accessFor("coord")).toBe("supervised");
+    w.opens("fil-1");
+    expect(w.one(askTask.id).threadId).toBe("fil-1");
+    // Even after the 1st thread is opened (and even if it already ended), 2nd open_thread in the same turn stays "supervised".
+    expect(w.planner.accessFor("coord")).toBe("supervised");
+    w.opens("fil-2");
+    expect(w.one(askTask.id).threadId).toBe("fil-1");
+    w.ends("coord");
+    w.ends("fil-1");
+    expect(w.planner.accessFor("coord")).toBeUndefined();
+
+    // 2. Full access check: task is "full" -> 1st AND 2nd thread both receive "full".
+    const fullTask = plan(w, { text: "Refacto complet", at: T0, access: "full" });
+    w.planner.tick();
+    expect(w.planner.accessFor("coord")).toBe("full");
+    w.opens("fil-3");
+    expect(w.planner.accessFor("coord")).toBe("full");
+    expect(w.one(fullTask.id).threadId).toBe("fil-3");
+    w.ends("coord");
+  });
+
+  it("ignores thread-delegated opened cards (byThread) inserted during a Planner coordinator turn (#371)", () => {
+    const w = world();
+    const task = plan(w, { text: "Analyse l'architecture", at: T0, access: "ask" });
+    w.planner.tick();
+    // Another thread delegates via open_thread, inserting an opened card with byThread: true into the coordinator.
+    w.items.set("coord", [
+      ...(w.items.get("coord") ?? []),
+      {
+        id: "opened:foreign-thread",
+        kind: "opened",
+        threadId: "foreign-thread",
+        title: "Fil tiers",
+        byThread: true,
+        at: w.state.now,
+      },
+    ]);
+    w.planner.onThread("coord");
+    expect(w.one(task.id).threadId).toBeUndefined();
+    expect(w.one(task.id).state).toBe("coordinator");
+
+    // Coordinator answers directly without opening its own thread -> task finishes with coordinator's answer.
+    w.answers("Architecture vérifiée.");
+    w.ends("coord");
+    expect(w.one(task.id)).toMatchObject({ state: "done", result: "Architecture vérifiée." });
+    expect(w.one(task.id).threadId).toBeUndefined();
+  });
+
+  it("re-points chained after tasks (including paused ones) when a failed task is retried via run() (#372)", () => {
+    const w = world();
+    const first = plan(w, { text: "Étape 1", at: T0 });
+    w.planner.tick();
+    const chained = plan(w, { text: "Étape 2", after: first.id });
+    const pausedChained = plan(w, { text: "Étape 2 en pause", after: first.id });
+    w.planner.update(pausedChained.id, { paused: true });
+    expect(w.one(chained.id)).toMatchObject({ state: "next", after: first.id });
+    expect(w.one(pausedChained.id)).toMatchObject({ state: "paused", after: first.id });
+
+    // First task fails.
+    w.opens("fil-fail");
+    w.ends("coord");
+    w.ends("fil-fail", { status: "error", error: "Compilation KO" });
+    expect(w.one(first.id).state).toBe("fail");
+    expect(w.one(chained.id).state).toBe("next");
+
+    // User retries the failed task -> both active and paused chained tasks follow the new retry copy.
+    const retry = w.planner.run(first.id);
+    expect(retry.id).not.toBe(first.id);
+    expect(w.one(chained.id)).toMatchObject({ state: "next", after: retry.id });
+    expect(w.one(pausedChained.id)).toMatchObject({ state: "paused", after: retry.id });
+
+    // Once retry finishes cleanly, chained task launches automatically with retry's result.
+    w.opens("fil-ok");
+    w.ends("coord");
+    w.ends("fil-ok", { summary: "Compilation OK." });
+    expect(w.one(chained.id).state).toBe("coordinator");
+    expect(w.one(chained.id).afterResult).toBe("Compilation OK.");
+    expect(w.sent.at(-1)?.text).toBe("Étape 2");
+  });
+
+  it("refuses chaining after a repeating task or turning a waited-on task into a repeating one (#378)", () => {
+    const w = world();
+    const daily = w.planner.add({
+      text: "Veille quotidienne",
+      projectId: "p",
+      at: T0 + HOUR,
+      repeat: "daily",
+      access: "ask",
+    });
+    expect(() =>
+      w.planner.add({
+        text: "Après la veille",
+        projectId: "p",
+        after: daily.id,
+        access: "ask",
+      }),
+    ).toThrow(/répétée/);
+
+    const once = w.planner.add({
+      text: "Tâche unique",
+      projectId: "p",
+      at: T0 + HOUR,
+      access: "ask",
+    });
+    w.planner.add({
+      text: "Suit la tâche unique",
+      projectId: "p",
+      after: once.id,
+      access: "ask",
+    });
+    expect(() => w.planner.update(once.id, { repeat: "daily" })).toThrow(/répétée/);
+  });
 });

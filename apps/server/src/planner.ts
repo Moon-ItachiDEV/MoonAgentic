@@ -167,6 +167,9 @@ export class Planner {
       }
       if (patch.repeat) {
         if (next.at === undefined) throw new Error("Une tâche répétée a besoin d'une heure.");
+        if (this.list().some((other) => other.after === id)) {
+          throw new Error("Une tâche attend celle-ci : elle ne peut pas être répétée.");
+        }
         next.repeat = patch.repeat;
       } else if (patch.repeat === null) {
         delete next.repeat;
@@ -251,6 +254,14 @@ export class Planner {
         ...(task.repeat ? { of: task.id } : {}),
         createdAt: now,
       };
+      // Any task still waiting on this non-repeating task (including paused ones) follows the retry.
+      if (!task.repeat) {
+        for (const other of this.list()) {
+          if (other.after === task.id) {
+            this.save({ ...other, after: copy.id });
+          }
+        }
+      }
       return this.leave(copy, true);
     });
   }
@@ -291,15 +302,14 @@ export class Planner {
   }
 
   /**
-   * The task a coordinator's turn under way answers, if the Planner wrote it: the thread it
-   * opens gets the access the user chose for the task.
+   * The task a coordinator's turn under way answers, if the Planner wrote it: every thread it
+   * opens during that turn gets the access the user chose for the task.
    */
   turnOf(coordinatorId: string): PlannerTask | undefined {
     if (!this.host.running(coordinatorId)) return undefined;
     return this.list().find(
       (t) =>
-        plannerActive(t) &&
-        !t.threadId &&
+        t.startedAt !== undefined &&
         !!t.itemId &&
         t.coordinatorId === coordinatorId &&
         !this.answered(t).over,
@@ -315,7 +325,7 @@ export class Planner {
   /** The coordinator opened a thread: the task it answers follows it from now. */
   opened(coordinatorId: string, threadId: string): void {
     const task = this.turnOf(coordinatorId);
-    if (!task) return;
+    if (!task || task.threadId || !plannerActive(task)) return;
     this.act(() => this.follow({ ...task, threadId }));
   }
 
@@ -360,6 +370,9 @@ export class Planner {
       seen.state === "todo"
     ) {
       throw new Error("La tâche à attendre n'est plus en cours.");
+    }
+    if (seen.repeat) {
+      throw new Error("Une tâche ne peut pas attendre une tâche répétée.");
     }
     const closed = this.host.closed(seen.projectId);
     if (closed) throw new Error(`${closed}.`);
@@ -468,7 +481,7 @@ export class Planner {
     const rest = items.slice(index + 1);
     const next = rest.findIndex((i) => i.kind === "user");
     const after = next < 0 ? rest : rest.slice(0, next);
-    const opened = after.find((i) => i.kind === "opened");
+    const opened = after.find((i) => i.kind === "opened" && !i.byThread);
     const answer = after
       .flatMap((i) => (i.kind === "agent" ? [i.text] : []))
       .join("\n\n")

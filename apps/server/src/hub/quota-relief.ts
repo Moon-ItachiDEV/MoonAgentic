@@ -1,6 +1,5 @@
 // Automatic quota-limit handling: fallback model takeover, waiting for reset, and periodic return.
 import {
-  RESUME_TEXT,
   roleBackup,
   spentUntil,
   type FavoriteRef,
@@ -40,14 +39,7 @@ export interface QuotaReliefHost {
   requireLiveThread(threadId: string): Thread;
   switchAgent(threadId: string, agentId: string): Promise<void>;
   setModel(threadId: string, model: string): Promise<void>;
-  send(
-    threadId: string,
-    text: string,
-    context?: undefined,
-    byTeam?: undefined,
-    from?: undefined,
-    auto?: boolean,
-  ): void;
+  resumeFallback(threadId: string): void;
   cancel(threadId: string): Promise<void>;
   resumeAuto(threadId: string): void;
   storageFailed(error: unknown): boolean;
@@ -207,8 +199,11 @@ export class QuotaRelief {
     const next = listed ?? (backup && nextFallback(backup, spent, options));
     if (next) {
       const byRole = !listed;
-      const back = byRole || rules?.fallback?.back ? ownBack : undefined;
-      this.runStep(threadId, () => this.takeOver(threadId, own, next, back, tried, byRole));
+      const wantsBack = byRole || !!rules?.fallback?.back;
+      const back = wantsBack ? ownBack : undefined;
+      this.runStep(threadId, () =>
+        this.takeOver(threadId, own, next, back, tried, byRole, wantsBack),
+      );
       return true;
     }
     if (rules?.resume) {
@@ -249,6 +244,10 @@ export class QuotaRelief {
       .catch((error: unknown) => {
         if (!this.host.isClosed() && !this.host.storageFailed(error))
           console.error("Quota :", error);
+        if (!this.host.isClosed() && !this.host.turns.has(threadId)) {
+          const openedBy = this.host.store.getThread(threadId)?.openedBy;
+          if (openedBy) this.host.coordinators.drainLine(openedBy);
+        }
       })
       .finally(() => this.acting.delete(threadId));
     this.host.steps.add(step);
@@ -275,6 +274,7 @@ export class QuotaRelief {
     back: number | undefined,
     tried: FavoriteRef[],
     byRole = false,
+    wantsBack = byRole,
   ): Promise<void> {
     await this.putOn(threadId, to);
     // Noted even when the server stops meanwhile (it waits for this step): the note is all
@@ -288,9 +288,9 @@ export class QuotaRelief {
       ...(tried.length ? { tried } : {}),
       ...(byRole ? { byRole: true as const } : {}),
     });
-    if (byRole && !back) this.retryAt.set(threadId, Date.now() + UNKNOWN_RESET_RETRY_MS);
+    if (wantsBack && !back) this.retryAt.set(threadId, Date.now() + UNKNOWN_RESET_RETRY_MS);
     if (this.host.isClosed()) return;
-    this.host.send(threadId, RESUME_TEXT, undefined, undefined, undefined, true);
+    this.host.resumeFallback(threadId);
   }
 
   /** The thread waits on its own model for its quota, to start again by itself. */
@@ -309,6 +309,9 @@ export class QuotaRelief {
       ...(until ? { until } : {}),
     });
     if (!until) this.retryAt.set(threadId, Date.now() + UNKNOWN_RESET_RETRY_MS);
+    // Waiting frees a concurrency slot under the coordinator: start the next held thread.
+    const openedBy = this.host.store.getThread(threadId)?.openedBy;
+    if (openedBy) this.host.coordinators.drainLine(openedBy);
   }
 
   /** Back on its own model, with nothing more to do about the quota. */
@@ -411,8 +414,10 @@ export class QuotaRelief {
       if (now - quota.since > GIVE_UP_AFTER_MS) {
         // Waiting, it is on its own model already; on a fallback, it goes back to it, or
         // nothing would remember that model any more.
-        if (quota.state === "wait") this.setThreadQuota(threadId, null);
-        else this.runStep(threadId, () => this.putBack(threadId, own));
+        if (quota.state === "wait") {
+          this.setThreadQuota(threadId, null);
+          if (thread.openedBy) this.host.coordinators.drainLine(thread.openedBy);
+        } else this.runStep(threadId, () => this.putBack(threadId, own));
         continue;
       }
       // The figures may say it is not back yet, and when it will be. The thread is held

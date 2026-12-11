@@ -169,14 +169,17 @@ export async function handleThreadMessage(
     case "thread.quotaWait":
       await host.waitInsteadOfFallback(message.threadId);
       return;
-    case "thread.quotaCancel":
+    case "thread.quotaCancel": {
       // For a thread that waits for its quota. One on a fallback model is followed until its
       // own model is back: forgotten here, it would stay on the fallback for good.
-      if (host.requireThread(message.threadId).quota?.state === "relief") {
+      const thread = host.requireThread(message.threadId);
+      if (thread.quota?.state === "relief") {
         throw new Error("Ce fil est sur un modèle de secours : « Attendre » le remet sur le sien.");
       }
       host.setThreadQuota(message.threadId, null);
+      if (thread.openedBy) host.coordinators.drainLine(thread.openedBy);
       return;
+    }
     case "item.get": {
       host.requireThread(message.threadId);
       const item = host.itemOf(message.threadId, message.itemId);

@@ -945,7 +945,7 @@ export class Hermes {
             .join("\n\n")
             .trim();
           const opened = found.after.flatMap((i) =>
-            i.kind === "opened" ? [{ thread_id: i.threadId, title: i.title }] : [],
+            i.kind === "opened" && !i.byThread ? [{ thread_id: i.threadId, title: i.title }] : [],
           );
           this.host.markRelayed(currentId, found.message.id);
           return {

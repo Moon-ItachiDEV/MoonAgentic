@@ -529,4 +529,109 @@ describe("a thread whose quota runs out", () => {
     expect(resumed.unread).toBe(true);
     expect(userTexts(p.store.listItems(id))).toEqual(["Un", RESUME_TEXT]);
   });
+
+  it("preserves coordinator origin for reports and coordinatorContext on quota fallback/resume (#357/#375)", async () => {
+    const s = setup();
+    const coordId = s.hub.openCoordinator(s.projectId, "demo");
+    s.spend("rapide");
+    await s.fallback();
+
+    // 1. Coordinator-opened thread hits quota, falls back, finishes -> coordinator gets result card.
+    const tid = s.hub.createThread({
+      projectId: s.projectId,
+      agentId: "demo",
+      model: "rapide",
+      permissionMode: "full",
+      text: "Travail coordonné",
+      openedBy: coordId,
+    });
+    await s.waitReply(tid, "(modèle precis)");
+    const resumeItem = s.store
+      .listItems(tid)
+      .findLast((i) => i.kind === "user" && i.text === RESUME_TEXT);
+    expect(resumeItem).toMatchObject({ kind: "user", from: "coordinator" });
+    await vi.waitFor(() => {
+      const results = s.store
+        .listItems(coordId)
+        .filter((i) => i.kind === "result" && i.threadId === tid);
+      expect(results.length).toBeGreaterThanOrEqual(1);
+    });
+    // 2. Coordinator thread itself hits quota and switches to fallback -> send receives coordinatorContext.
+    const c = setup();
+    const coord2 = c.hub.openCoordinator(c.projectId, "demo", "rapide");
+    c.spend("rapide");
+    await c.fallback();
+    const contexts: Array<string | undefined> = [];
+    const realSend = c.hub.send.bind(c.hub);
+    vi.spyOn(c.hub, "send").mockImplementation((...args) => {
+      if (args[0] === coord2 && args[5] === true) contexts.push(args[2]);
+      return realSend(...args);
+    });
+    c.hub.send(coord2, "Un");
+    await vi.waitFor(() => expect(contexts).toHaveLength(1), { timeout: 10_000 });
+    expect(contexts[0]).toBeTruthy();
+    expect(c.store.getThread(coord2)?.model).toBe("precis");
+    await c.hub.cancel(coord2);
+    await c.hub.whenIdle(coord2);
+  });
+
+  it("drains the next held thread when a running thread enters quota wait (#358/#376)", async () => {
+    const s = setup();
+    await s.hub.handle(s.client, { type: "coordinator.setParallel", parallel: 1 });
+    const coordId = s.hub.openCoordinator(s.projectId, "demo");
+    s.spend("rapide");
+    await s.rules({ resume: true });
+
+    const first = s.hub.createThread({
+      projectId: s.projectId,
+      agentId: "demo",
+      model: "rapide",
+      permissionMode: "full",
+      text: "Premier fil",
+      openedBy: coordId,
+    });
+    const second = s.hub.createThread({
+      projectId: s.projectId,
+      agentId: "demo",
+      model: "precis",
+      permissionMode: "full",
+      text: "Second fil en file",
+      openedBy: coordId,
+      held: true,
+    });
+    expect(s.store.getThread(second)?.held).toBeTruthy();
+
+    // First thread hits quota and waits -> frees slot -> second held thread must start automatically.
+    await s.waitState(first, "wait");
+    await vi.waitFor(() => expect(s.store.getThread(second)?.held).toBeUndefined(), {
+      timeout: 10_000,
+    });
+    await s.waitReply(second, "(modèle precis)");
+  });
+
+  it("does not bounce back to an exhausted model on the next tick when reset time is unknown (#382)", async () => {
+    const s = setup();
+    // Quota error with NO reset time and no quota reader figures.
+    s.spend("rapide|You've hit your usage limit.");
+    await s.fallback();
+
+    const id = s.start();
+    const onFallback = await s.waitReply(id, "(modèle precis)");
+    expect(onFallback.model).toBe("precis");
+    expect(onFallback.quota).toMatchObject({ state: "relief" });
+
+    // Even after a normal user follow-up on the fallback, a tick 30 s later must still keep
+    // the thread on fallback until UNKNOWN_RESET_RETRY_MS elapses.
+    s.hub.send(id, "Deux");
+    await s.hub.whenIdle(id);
+    await s.hub.quotaTick(Date.now() + 30_000);
+    await s.hub.whenIdle(id);
+    expect(s.store.getThread(id)?.model).toBe("precis");
+    expect(s.store.getThread(id)?.quota?.state).toBe("relief");
+
+    // Once the backoff window elapses and quota is back, it returns to its own model.
+    s.spend();
+    await s.hub.quotaTick(Date.now() + 2 * HOUR);
+    expect((await s.waitClear(id)).model).toBe("rapide");
+  });
 });
