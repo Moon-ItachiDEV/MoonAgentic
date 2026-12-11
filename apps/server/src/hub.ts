@@ -368,6 +368,8 @@ export class Hub {
    * what to answer a message or another such step meanwhile.
    */
   private readonly busy = new Map<string, string>();
+  /** Threads currently mid-Hub.send() before `turns.set()`, guarded against synchronous re-entry. */
+  private readonly startingTurns = new Set<string>();
   /** Whether each project's folder is in a git repository, checked once. */
   private readonly gitProjects = new Map<string, boolean>();
   /** Projects being removed, which take no new thread meanwhile. */
@@ -868,9 +870,10 @@ export class Hub {
         store
           .listThreads()
           .find((t) => t.projectId === projectId && t.kind === "coordinator" && !t.archived),
-      running: (id) => this.turns.has(id) || this.busy.has(id),
+      running: (id) => this.turns.has(id) || this.startingTurns.has(id) || this.busy.has(id),
       free: (id) =>
         !this.turns.has(id) &&
+        !this.startingTurns.has(id) &&
         !this.busy.has(id) &&
         !this.storageDown &&
         !this.app.switching &&
@@ -1289,6 +1292,12 @@ export class Hub {
    */
   requestProjects(message: ClientMessage): string[] {
     if (message.type.startsWith("lock.")) return [];
+    if (message.type === "activity") {
+      return this.store
+        .listProjects()
+        .filter((p) => !this.locks.isLocked(p.id))
+        .map((p) => p.id);
+    }
     return this.projectsNamed(message).filter((p): p is string => !!p);
   }
 
@@ -1605,7 +1614,10 @@ export class Hub {
    */
   private isDiscussions(projectId: string): boolean {
     const project = this.store.getProject(projectId);
-    return project?.name === "Discussions" && path.basename(project.path) === "Discussions";
+    if (!project) return false;
+    const stored = this.store.getSetting<string | null>("discussionsProjectId", null);
+    if (stored && stored === projectId) return true;
+    return project.name === "Discussions" && path.basename(project.path) === "Discussions";
   }
 
   /**
@@ -1648,10 +1660,15 @@ export class Hub {
 
   discussionsProject(): string {
     const made = this.store.listProjects().find((p) => this.isDiscussions(p.id));
-    if (made && existsSync(made.path)) return made.id;
+    if (made && existsSync(made.path)) {
+      this.store.setSetting("discussionsProjectId", made.id);
+      return made.id;
+    }
     const folder = path.join(defaultParent(this.store.listProjects(), this.homeDir), "Discussions");
     mkdirSync(folder, { recursive: true });
-    return this.createProject("Discussions", folder);
+    const id = this.createProject("Discussions", folder);
+    this.store.setSetting("discussionsProjectId", id);
+    return id;
   }
 
   createThread(input: {
@@ -2668,7 +2685,9 @@ export class Hub {
     mission?: string,
   ): void {
     const thread = this.requireLiveThread(threadId);
-    if (this.turns.has(threadId)) throw new Error("L'agent travaille encore sur ce fil.");
+    if (this.turns.has(threadId) || this.startingTurns.has(threadId)) {
+      throw new Error("L'agent travaille encore sur ce fil.");
+    }
     // Only the helper's report starts the thread while it works in the same folder.
     if (from !== "threads" && this.helping(threadId)) throw new Error(HELPER_BUSY);
     // A turn whose message could not be kept is not started: the user sends it again later.
@@ -2684,53 +2703,58 @@ export class Hub {
     // A step back left over from a failure must never replay over the turns that follow.
     if (pendingRestores(this.store)[threadId]) setPendingRestore(this.store, threadId, undefined);
     const itemId = sentId ?? `user:${randomUUID()}`;
-    this.putItem(threadId, {
-      id: itemId,
-      kind: "user",
-      text,
-      ...(images.length ? { images } : {}),
-      ...(byTeam ? { byTeam: true as const } : {}),
-      ...(from ? { from } : {}),
-      ...(from === "bot" && fromBot ? { fromBot } : {}),
-      ...(from === "bot" && fromBot && mission ? { mission } : {}),
-      at: Date.now(),
-    });
-    const byUser = !byTeam && !auto && (!from || from === "hermes");
-    this.updateThread(threadId, {
-      status: "running",
-      error: null,
-      // Writing in the conversation reads it too.
-      ...(byUser && thread.unread ? { unread: false } : {}),
-      // A turn on its way: nothing waits for the quota any more.
-      ...(thread.quota?.state === "wait" ? { quota: null } : {}),
-    });
-    this.quotaRelief.clearRetry(threadId);
-    // This turn's own end is the one that counts from here.
-    this.unsettled.delete(threadId);
-    const turnId = randomUUID();
-    this.turnIds.set(threadId, turnId);
-    this.lastTurnIds.set(threadId, turnId);
-    // The user's own words, here or on Discord: never a wake nor a review's turn.
-    if (byUser) this.userTurns.add(threadId);
-    else this.userTurns.delete(threadId);
-    this.cancelled.delete(threadId);
-    this.userCancelled.delete(threadId);
-    this.promptedTurns.delete(threadId);
-    this.pool.clearIdle(threadId);
-    const queued = !!(byTeam || from || auto);
-    const turn = this.runTurn(thread, text, itemId, context, queued, images)
-      .catch((error: unknown) => {
-        // A write the database refused where the turn did not expect it: the turn is over all
-        // the same, and nothing waits on its promise to say so. Any other failure stays one.
-        const refused = storageTrouble(error);
-        if (!refused || !this.storageFailed(error)) throw error;
-        this.settleTurn(threadId, {
-          status: "error",
-          error: `${refused} : ce tour n'a pas pu aller au bout.`,
-        });
-      })
-      .finally(() => this.afterTurn(threadId));
-    this.turns.set(threadId, turn);
+    this.startingTurns.add(threadId);
+    try {
+      this.putItem(threadId, {
+        id: itemId,
+        kind: "user",
+        text,
+        ...(images.length ? { images } : {}),
+        ...(byTeam ? { byTeam: true as const } : {}),
+        ...(from ? { from } : {}),
+        ...(from === "bot" && fromBot ? { fromBot } : {}),
+        ...(from === "bot" && fromBot && mission ? { mission } : {}),
+        at: Date.now(),
+      });
+      const byUser = !byTeam && !auto && (!from || from === "hermes");
+      this.updateThread(threadId, {
+        status: "running",
+        error: null,
+        // Writing in the conversation reads it too.
+        ...(byUser && thread.unread ? { unread: false } : {}),
+        // A turn on its way: nothing waits for the quota any more.
+        ...(thread.quota?.state === "wait" ? { quota: null } : {}),
+      });
+      this.quotaRelief.clearRetry(threadId);
+      // This turn's own end is the one that counts from here.
+      this.unsettled.delete(threadId);
+      const turnId = randomUUID();
+      this.turnIds.set(threadId, turnId);
+      this.lastTurnIds.set(threadId, turnId);
+      // The user's own words, here or on Discord: never a wake nor a review's turn.
+      if (byUser) this.userTurns.add(threadId);
+      else this.userTurns.delete(threadId);
+      this.cancelled.delete(threadId);
+      this.userCancelled.delete(threadId);
+      this.promptedTurns.delete(threadId);
+      this.pool.clearIdle(threadId);
+      const queued = !!(byTeam || from || auto);
+      const turn = this.runTurn(thread, text, itemId, context, queued, images)
+        .catch((error: unknown) => {
+          // A write the database refused where the turn did not expect it: the turn is over all
+          // the same, and nothing waits on its promise to say so. Any other failure stays one.
+          const refused = storageTrouble(error);
+          if (!refused || !this.storageFailed(error)) throw error;
+          this.settleTurn(threadId, {
+            status: "error",
+            error: `${refused} : ce tour n'a pas pu aller au bout.`,
+          });
+        })
+        .finally(() => this.afterTurn(threadId));
+      this.turns.set(threadId, turn);
+    } finally {
+      this.startingTurns.delete(threadId);
+    }
     this.diagnostics?.onActivityChanged();
   }
 
@@ -2938,6 +2962,9 @@ export class Hub {
     // A coordinator free again hears what its threads did meanwhile. Not after a stop or an
     // error: the user looks at it first, and the news waits for its next turn.
     if (thread?.kind === "coordinator" && !cancelled && !failed) this.wakeCoordinator(threadId);
+    // Once the turn is truly out of `this.turns`, let the Planner settle finished tasks or send
+    // a task that was waiting for this coordinator (even if `summary` did not change).
+    if (!this.turns.has(threadId)) this.planner.onThread(threadId);
   }
 
   /**

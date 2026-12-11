@@ -308,12 +308,14 @@ export function Toggle(props: { on: boolean; label: string; onChange: (on: boole
 /** The project's name, saved when it is left or on Enter; Escape puts the saved one back. */
 function NameField(props: { project: Project; onIcons: () => void }) {
   const { project } = props;
+  const discussions = isDiscussionsProject(project);
   const { roomy } = useScreen();
   const [name, setName] = useState(project.name);
   const [look, setLook] = useState(false);
   const icon = useRef<HTMLButtonElement>(null);
   useEffect(() => setName(project.name), [project.name]);
   const save = () => {
+    if (discussions) return setName(project.name);
     const clean = name.replace(/\s+/g, " ").trim();
     if (!clean) return setName(project.name);
     if (clean !== project.name) {
@@ -341,9 +343,13 @@ function NameField(props: { project: Project; onIcons: () => void }) {
         value={name}
         maxLength={120}
         autoComplete="off"
-        onChange={(e) => setName(e.target.value)}
+        readOnly={discussions}
+        onChange={(e) => {
+          if (!discussions) setName(e.target.value);
+        }}
         onBlur={save}
         onKeyDown={(e) => {
+          if (discussions) return;
           // Not while a word is being composed (Japanese, Chinese…): that Enter ends the word.
           const does = renameKey({ key: e.key, isComposing: e.nativeEvent.isComposing });
           if (does === "save") e.currentTarget.blur();

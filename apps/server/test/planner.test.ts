@@ -613,4 +613,73 @@ describe("Planner dans le serveur", () => {
     expect(sentNext.note).toContain("Nouveau résultat vert.");
     expect(sentNext.note).not.toContain("Ancien résultat");
   });
+
+  it("never recurses when host.send synchronously fires onThread while waiting tasks leave (#353)", () => {
+    const w = world();
+    // Coordinator is busy when two tasks become due: both wait with coordinatorId set and no itemId.
+    w.running.add("coord");
+    const task1 = w.planner.add({
+      text: "Relance propre 1",
+      projectId: "p",
+      at: T0,
+      access: "ask",
+    });
+    const task2 = w.planner.add({
+      text: "Relance propre 2",
+      projectId: "p",
+      at: T0,
+      access: "ask",
+    });
+    w.planner.tick();
+    expect(w.one(task1.id)).toMatchObject({ state: "sending", coordinatorId: "coord" });
+    expect(w.one(task2.id)).toMatchObject({ state: "sending", coordinatorId: "coord" });
+
+    // Simulate Hub.send calling updateThread -> planner.onThread BEFORE marking the thread busy.
+    const origSend = w.host.send;
+    w.host.send = (threadId, text, itemId, note) => {
+      w.sent.push({ threadId, text, itemId, note });
+      w.items.set(threadId, [
+        ...(w.items.get(threadId) ?? []),
+        { id: itemId, kind: "user", text, from: "planner", at: w.state.now },
+      ]);
+      w.planner.onThread(threadId);
+      w.running.add(threadId);
+    };
+    w.running.delete("coord");
+    w.planner.onThread("coord");
+    w.host.send = origSend;
+
+    expect(w.sent).toHaveLength(1);
+    expect(w.one(task1.id).state).toBe("coordinator");
+    expect(w.one(task1.id).itemId).toBe(w.sent[0]!.itemId);
+    expect(w.one(task2.id).state).toBe("sending");
+  });
+
+  it("sends a waiting Planner task once in a real Hub when the coordinator finishes its turn (#353/#363)", async () => {
+    const env = await createCoordinatedEnv({ cleanup, hubOptions: { plannerTickMs: 3_600_000 } });
+    await env.hold();
+    const task = env.hub.planner.add({
+      text: "/fils",
+      projectId: env.projectId,
+      at: Date.now() - 1000,
+      access: "ask",
+    });
+    env.hub.planner.tick();
+    expect(env.hub.planner.get(task.id)).toMatchObject({
+      state: "sending",
+      coordinatorId: env.coordinatorId,
+    });
+
+    await env.release();
+    await soon(() => env.hub.planner.get(task.id)?.state).toBe("done");
+    await env.hub.whenIdle(env.coordinatorId);
+
+    const plannerMessages = env.store
+      .listItems(env.coordinatorId)
+      .filter(
+        (i): i is Extract<Item, { kind: "user" }> => i.kind === "user" && i.from === "planner",
+      );
+    expect(plannerMessages).toHaveLength(1);
+    expect(plannerMessages[0]!.text).toBe("/fils");
+  });
 });

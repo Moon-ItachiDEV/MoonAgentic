@@ -5,6 +5,7 @@ import { createInterface } from "node:readline";
 import type { McpTool } from "@moonagentic/protocol";
 import { findCommand } from "./agents.ts";
 import type { McpServerRecord } from "./mcp.ts";
+import { agentEnv, electronEnv } from "./session.ts";
 import { killTree, spawnPlan } from "./spawn.ts";
 
 /** A server that has not listed its tools by then is said not to answer. */
@@ -70,7 +71,10 @@ async function overStdio(
   const windows = process.platform === "win32";
   const plan = spawnPlan(windows ? (findCommand(t.command) ?? t.command) : t.command, t.args);
   const child = spawn(plan.command, plan.args, {
-    env: { ...process.env, ...Object.fromEntries(t.env.map((e) => [e.name, e.value ?? ""])) },
+    env: {
+      ...electronEnv(plan.command, agentEnv(process.env)),
+      ...Object.fromEntries(t.env.map((e) => [e.name, e.value ?? ""])),
+    },
     stdio: ["pipe", "pipe", "pipe"],
     // Its own process group on Unix, so stopping it also stops what it started.
     detached: !windows,
@@ -220,6 +224,7 @@ async function overHttp(
         ...(session ? { "mcp-session-id": session } : {}),
       },
       body: JSON.stringify(body),
+      redirect: "error",
       signal,
     });
     session = response.headers.get("mcp-session-id") ?? session;
@@ -260,6 +265,7 @@ async function overHttp(
           "mcp-session-id": session,
           ...Object.fromEntries(t.headers.map((h) => [h.name, h.value ?? ""])),
         },
+        redirect: "error",
         signal: AbortSignal.timeout(DELETE_TIMEOUT_MS),
       })
         .then((response) => response.body?.cancel())

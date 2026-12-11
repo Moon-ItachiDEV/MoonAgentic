@@ -967,12 +967,17 @@ export function createHttpServer(options: {
       req.on("end", () => {
         let body: { tool?: unknown; args?: unknown; exchange?: unknown };
         try {
-          body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as typeof body;
+          const parsed: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+          if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+            json(res, 400, { error: "Requête illisible." });
+            return;
+          }
+          body = parsed as typeof body;
         } catch {
           json(res, 400, { error: "Requête illisible." });
           return;
         }
-        if (body?.exchange === true) {
+        if (body.exchange === true) {
           // The bridge's first words: what it was started with, for the token it will use.
           try {
             json(res, 200, { token: hub.coordinatorExchange(given ?? "") });
@@ -982,11 +987,12 @@ export function createHttpServer(options: {
           }
           return;
         }
+        const tool = typeof body.tool === "string" ? body.tool : "";
         const abort = new AbortController();
         res.once("close", () => {
           if (!res.writableEnded) abort.abort();
         });
-        hub.coordinatorCall(given ?? "", String(body?.tool ?? ""), body?.args, abort.signal).then(
+        hub.coordinatorCall(given ?? "", tool, body.args, abort.signal).then(
           (result) => {
             if (!res.writableEnded) json(res, 200, { result });
           },
@@ -1027,16 +1033,22 @@ export function createHttpServer(options: {
       req.on("end", () => {
         let body: { tool?: unknown; args?: unknown };
         try {
-          body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as typeof body;
+          const parsed: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+          if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+            json(res, 400, { error: "Requête illisible." });
+            return;
+          }
+          body = parsed as typeof body;
         } catch {
           json(res, 400, { error: "Requête illisible." });
           return;
         }
+        const tool = typeof body.tool === "string" ? body.tool : "";
         const abort = new AbortController();
         res.once("close", () => {
           if (!res.writableEnded) abort.abort();
         });
-        hub.hermesCall(given ?? "", String(body?.tool ?? ""), body?.args, abort.signal).then(
+        hub.hermesCall(given ?? "", tool, body.args, abort.signal).then(
           (result) => {
             if (!res.writableEnded) json(res, 200, { result });
           },
@@ -1765,6 +1777,10 @@ export function createHttpServer(options: {
   }, heartbeatMs);
   heartbeat.unref();
   server.on("upgrade", (req, socket, head) => {
+    // Node strips its HTTP socket error listener before emitting "upgrade". Catch resets
+    // right away so early rejections (`socket.end(...)`) cannot trigger uncaughtException.
+    const onEarlyError = () => socket.destroy();
+    socket.on("error", onEarlyError);
     try {
       const url = parseUrl(req.url ?? "/");
       if (url?.pathname !== "/ws") {
@@ -1828,6 +1844,9 @@ export function createHttpServer(options: {
       socket.once("error", finishUpgrade);
       wss.handleUpgrade(req, socket, head, (ws) => {
         finishUpgrade();
+        // A broken connection closes on its own; without a listener its error would stop the server.
+        ws.on("error", () => ws.terminate());
+        socket.off("error", onEarlyError);
         count(open, 1);
         ws.once("close", () => count(open, -1));
         const ua =
@@ -1866,8 +1885,6 @@ export function createHttpServer(options: {
           giveSpare(ws);
         });
         ws.on("close", disconnect);
-        // A broken connection closes on its own; without a listener its error would stop the server.
-        ws.on("error", () => ws.terminate());
         let ordered = Promise.resolve();
         ws.on("message", (data) => {
           // Shut out (device revoked, token renewed), it is closing: `ws` still hands over what

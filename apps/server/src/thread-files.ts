@@ -71,11 +71,14 @@ export function refPath(ref: string): string | undefined {
   }
   // An address of the web is not a file of this computer, nor is a network share.
   if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(raw) && !/^[a-zA-Z]:[\\/]/.test(raw)) return undefined;
-  if (raw.startsWith("//") || raw.startsWith("\\\\")) return undefined;
+  if (isUncOrDevicePath(raw)) return undefined;
   // What follows a `?` or a `#` is not part of the file's name.
   raw = raw.replace(/[?#].*$/, "");
   return raw || undefined;
 }
+
+/** A network share (`//host/share`, `\\host\share`, `/\host\share`) or Windows device path (`\\?\`, `\\.\`). */
+const isUncOrDevicePath = (file: string): boolean => /^[\\/]{2}/.test(file);
 
 async function real(file: string): Promise<string | undefined> {
   try {
@@ -119,10 +122,12 @@ export async function resolveThreadFile(
   } catch {
     // kept as written
   }
+  // `%5C%5Cserver%5Cshare%5Ca.png` decodes to a Windows UNC path: never let it reach realpath().
+  if (isUncOrDevicePath(decoded)) return undefined;
   const insideRoots = (await Promise.all([...roots, ...generated].map(real))).filter(
     (r): r is string => !!r,
   );
-  const candidates = [...new Set([written, decoded])];
+  const candidates = [...new Set([written, decoded])].filter((c) => !isUncOrDevicePath(c));
   const tried: string[] = [];
   for (const candidate of candidates) {
     if (!servedType(candidate)) continue;
@@ -146,6 +151,7 @@ const isAbsolute = (file: string) => path.isAbsolute(file) || /^[a-zA-Z]:[\\/]/.
 /** The first of `files` that can be served, once every link is followed. */
 async function firstServed(files: string[], roots: string[]): Promise<ServedFile | undefined> {
   for (const candidate of files) {
+    if (isUncOrDevicePath(candidate)) continue;
     const found = await real(candidate);
     if (!found || !roots.some((root) => isInside(root, found))) continue;
     // The kind is the real file's: a link named `.png` to something else is not an image.

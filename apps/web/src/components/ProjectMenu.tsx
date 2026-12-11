@@ -102,7 +102,9 @@ export function ProjectMenu(props: {
               },
             ]
           : []),
-        { label: "Renommer", icon: "edit", run: close(props.onRename) },
+        ...(isDiscussionsProject(project)
+          ? []
+          : [{ label: "Renommer", icon: "edit" as const, run: close(props.onRename) }]),
         // Only where this device notifies at all: nothing to cut otherwise.
         ...(notificationsOn()
           ? [
