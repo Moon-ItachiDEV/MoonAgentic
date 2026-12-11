@@ -23,6 +23,9 @@ beforeAll(async () => {
       mkdirSync(bin, { recursive: true });
       initE2eGitRepo(repo, { "src/answer.ts": "export const answer = 41;\n" });
       git(repo, "remote", "add", "origin", "https://github.com/moon/demo.git");
+      // The gh stand-in supplies the PR and both commits are local. Keep the base
+      // refresh from waiting on a real HTTPS fetch of the fictitious repository.
+      git(repo, "config", "protocol.https.allow", "never");
       git(repo, "checkout", "-q", "-b", "answer");
       writeFileSync(
         path.join(repo, "src/answer.ts"),
