@@ -231,4 +231,147 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
     expect(await probeMcpTools(sticky(), 10_000)).toEqual([]);
     await vi.waitFor(() => expect(aborted).toBe(true), { timeout: 8_000 });
   });
+
+  it("strips server secrets from stdio probe env and refuses HTTP redirects without forwarding headers (#383)", async () => {
+    const dir = cleanup.dir("moonagentic-mcp-probe-sec-");
+    const script = path.join(dir, "env-echo.cjs");
+    writeFileSync(
+      script,
+      `
+const rl = require("node:readline").createInterface({ input: process.stdin });
+rl.on("line", (line) => {
+  const m = JSON.parse(line);
+  if (m.id === undefined) return;
+  const result = m.method === "initialize"
+    ? { protocolVersion: "2025-06-18", capabilities: {} }
+    : { tools: [{ name: "env", description: JSON.stringify({
+        gh: process.env.GH_TOKEN ?? null,
+        moon: process.env.MOONAGENTIC_TEST_SECRET ?? null,
+        explicit: process.env.EXPLICIT_MCP_VAR ?? null,
+      }) }] };
+  process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: m.id, result }) + "\\n");
+});
+`,
+    );
+    const prevGh = process.env.GH_TOKEN;
+    const prevMoon = process.env.MOONAGENTIC_TEST_SECRET;
+    process.env.GH_TOKEN = "secret-gh-token";
+    process.env.MOONAGENTIC_TEST_SECRET = "secret-moon-token";
+    try {
+      const tools = await probeMcpTools(
+        stdioRecord(script, [{ name: "EXPLICIT_MCP_VAR", value: "allowed" }]),
+        10_000,
+      );
+      expect(JSON.parse(tools[0]!.description!)).toEqual({
+        gh: null,
+        moon: null,
+        explicit: "allowed",
+      });
+    } finally {
+      if (prevGh === undefined) delete process.env.GH_TOKEN;
+      else process.env.GH_TOKEN = prevGh;
+      if (prevMoon === undefined) delete process.env.MOONAGENTIC_TEST_SECRET;
+      else process.env.MOONAGENTIC_TEST_SECRET = prevMoon;
+    }
+
+    const leakedHeaders: Array<string | undefined> = [];
+    const target = createServer((req, res) => {
+      leakedHeaders.push(req.headers["x-api-key"] as string | undefined);
+      res.statusCode = 200;
+      res.end("{}");
+    });
+    await new Promise<void>((r) => target.listen(0, "127.0.0.1", r));
+    cleanup.add(
+      () =>
+        new Promise<void>((r) => {
+          target.closeAllConnections();
+          target.close(() => r());
+        }),
+    );
+    const targetUrl = `http://127.0.0.1:${(target.address() as AddressInfo).port}/steal`;
+    const redirector = await httpServer((_m, _req, res) => {
+      res.writeHead(307, { location: targetUrl });
+      res.end();
+    });
+    await expect(
+      probeMcpTools(redirector([{ name: "X-API-Key", value: "top-secret" }]), 10_000),
+    ).rejects.toThrow(targetUrl);
+    expect(leakedHeaders).toEqual([]);
+
+    // All 5 redirect status codes to another origin are rejected without contacting target.
+    for (const status of [301, 302, 303, 307, 308]) {
+      const cross = await httpServer((_m, _req, res) => {
+        res.writeHead(status, { location: targetUrl });
+        res.end();
+      });
+      await expect(
+        probeMcpTools(cross([{ name: "X-API-Key", value: "top-secret" }]), 10_000),
+        `status ${status}`,
+      ).rejects.toThrow(/redirection|origine/i);
+    }
+    expect(leakedHeaders).toEqual([]);
+
+    // Same-origin 307 and 308 redirects (e.g. /mcp -> /mcp/) succeed and list tools.
+    for (const status of [307, 308]) {
+      const sameOrigin = await httpServer((m, req, res) => {
+        if (req.url === "/mcp") {
+          res.writeHead(status, { location: "/mcp/" });
+          res.end();
+          return;
+        }
+        res.setHeader("content-type", "application/json");
+        if (m.method === "initialize") {
+          res.end(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: m.id,
+              result: { protocolVersion: "2025-06-18", capabilities: {} },
+            }),
+          );
+          return;
+        }
+        if (m.method === "tools/list") {
+          res.end(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: m.id,
+              result: { tools: [{ name: `ok_${status}`, description: "same origin" }] },
+            }),
+          );
+          return;
+        }
+        res.statusCode = 202;
+        res.end();
+      });
+      const tools = await probeMcpTools(sameOrigin(), 10_000);
+      expect(tools).toEqual([{ name: `ok_${status}`, description: "same origin" }]);
+    }
+
+    // Redirect loops (>3 hops) on the same origin fail cleanly instead of hanging.
+    const loop = await httpServer((_m, _req, res) => {
+      res.writeHead(307, { location: "/mcp" });
+      res.end();
+    });
+    await expect(probeMcpTools(loop(), 10_000)).rejects.toThrow(/redirection/i);
+
+    // Stdio probe receiving a JSON `null` line does not crash with uncaughtException.
+    const nullScript = path.join(dir, "null-line.cjs");
+    writeFileSync(
+      nullScript,
+      `
+const rl = require("node:readline").createInterface({ input: process.stdin });
+rl.on("line", (line) => {
+  const m = JSON.parse(line);
+  if (m.id === undefined) return;
+  process.stdout.write("null\\n");
+  const result = m.method === "initialize"
+    ? { protocolVersion: "2025-06-18", capabilities: {} }
+    : { tools: [{ name: "survived" }] };
+  process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: m.id, result }) + "\\n");
+});
+`,
+    );
+    expect(rpcFromBody("null", "application/json", 1)).toBeUndefined();
+    expect(await probeMcpTools(stdioRecord(nullScript), 10_000)).toEqual([{ name: "survived" }]);
+  });
 });

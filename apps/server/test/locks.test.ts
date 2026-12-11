@@ -5,6 +5,7 @@ import type { ClientMessage, ServerMessage } from "@moonagentic/protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
 import { Agents } from "../src/agents.ts";
+import { SEEDED_DEFAULTS_SETTING } from "../src/bots.ts";
 import { ATTACHMENTS_PATH, createHttpServer } from "../src/http.ts";
 import { Hub } from "../src/hub.ts";
 import {
@@ -770,7 +771,7 @@ describe("a locked project on the wire", () => {
       hermesRunner: async () => ({ code: 0, out: "", err: "" }),
     });
     // Skip background Dr EggBot Hermes CLI provisioning in this lock test.
-    store.setSetting("bots.seededDefaults", ["dr-eggbot"]);
+    store.setSetting(SEEDED_DEFAULTS_SETTING, ["dr-eggbot"]);
     await act({ type: "bots.open", requestId: "bo1" });
     const [mainBot] = hub.bots.list();
     expect(mainBot).toBeTruthy();
@@ -1408,5 +1409,139 @@ describe("locks kept in a real database", () => {
     expect(() => locks.unlock("p1", "482913")).toThrow(
       "Le code de verrouillage enregistré est illisible : réinitialise-le depuis l'ordinateur.",
     );
+  });
+});
+
+describe("Discussions /lock hardening and cached activity replay (#377, #394, #397)", () => {
+  it("hides Hermes bot memory and blocks memory.forget/move when Discussions is locked (#377)", async () => {
+    const { store, hub, client, act, lock, unlock } = setup({
+      hermesRunner: async () => ({ code: 0, out: "", err: "" }),
+    });
+    store.setSetting(SEEDED_DEFAULTS_SETTING, ["dr-eggbot"]);
+    const origList = hub.catalog.list.bind(hub.catalog);
+    vi.spyOn(hub.catalog, "list").mockImplementation(() => [
+      ...origList().filter((a) => a.id !== "hermes"),
+      { id: "hermes", name: "Hermes", short: "Hermes", available: true },
+    ]);
+
+    const discussionsId = hub.discussionsProject();
+    const defaultHome = path.join(cleanup.dir("moonagentic-hermes-lock-"), "default");
+    vi.spyOn(hub.bots, "home").mockResolvedValue(defaultHome);
+    mkdirSync(path.join(defaultHome, "memories"), { recursive: true });
+    const memFile = path.join(defaultHome, "memories", "MEMORY.md");
+    const userFile = path.join(defaultHome, "memories", "USER.md");
+    writeFileSync(memFile, "Secret bot memory note\n");
+    writeFileSync(userFile, "Secret user profile note\n");
+
+    await act({ type: "memory.list", requestId: "m-before" });
+    const before = client.last("memory").memory;
+    const hermesEntries = before.groups
+      .flatMap((g) => g.entries)
+      .filter((e) => e.source === "hermes");
+    expect(hermesEntries.length).toBeGreaterThanOrEqual(2);
+    const memEntry = hermesEntries.find((e) => e.text.includes("Secret bot memory note"))!;
+    const userEntry = hermesEntries.find((e) => e.text.includes("Secret user profile note"))!;
+    expect(memEntry).toBeTruthy();
+    expect(userEntry).toBeTruthy();
+
+    await lock(discussionsId);
+    await act({ type: "memory.list", requestId: "m-locked" });
+    const lockedMem = client.last("memory").memory;
+    expect(lockedMem.groups.some((g) => g.kind === "hermes")).toBe(false);
+    expect(lockedMem.groups.flatMap((g) => g.entries).some((e) => e.source === "hermes")).toBe(
+      false,
+    );
+    expect(JSON.stringify(lockedMem)).not.toContain("Secret bot memory note");
+    expect(JSON.stringify(lockedMem)).not.toContain("Secret user profile note");
+
+    await expect(
+      act({ type: "memory.forget", requestId: "mf-1", entryId: memEntry.id }),
+    ).rejects.toThrow(/verrouillé/);
+    await expect(
+      act({ type: "memory.forget", requestId: "mf-2", entryId: userEntry.id }),
+    ).rejects.toThrow(/verrouillé/);
+    await expect(
+      act({ type: "memory.move", requestId: "mm-1", entryId: memEntry.id, scope: "global" }),
+    ).rejects.toThrow(/verrouillé/);
+
+    expect(existsSync(memFile)).toBe(true);
+    expect(existsSync(userFile)).toBe(true);
+
+    await unlock(discussionsId);
+    await act({ type: "memory.list", requestId: "m-after" });
+    expect(JSON.stringify(client.last("memory").memory)).toContain("Secret bot memory note");
+  });
+
+  it("refuses renaming Discussions and keeps its guards intact even if renamed in DB (#394)", async () => {
+    const { store, hub, act, lock } = setup({
+      hermesRunner: async () => ({ code: 0, out: "", err: "" }),
+    });
+    store.setSetting(SEEDED_DEFAULTS_SETTING, ["dr-eggbot"]);
+    const discussionsId = hub.discussionsProject();
+
+    await expect(
+      act({ type: "project.rename", projectId: discussionsId, name: "PasDiscussions" }),
+    ).rejects.toThrow(/Discussions ne se renomme pas/);
+    expect(store.getProject(discussionsId)?.name).toBe("Discussions");
+
+    // Defense in depth: even if an older DB already had Discussions renamed, its ID stays recognized.
+    store.renameProject(discussionsId, "AncienNom");
+    await expect(
+      act({ type: "project.setArchived", projectId: discussionsId, archived: true }),
+    ).rejects.toThrow(/Discussions ne s'archive pas/);
+    await lock(discussionsId);
+    await expect(act({ type: "bot.templates", requestId: "bt-renamed" })).rejects.toThrow(
+      /verrouillé/,
+    );
+    await expect(
+      act({ type: "bot.templateDelete", requestId: "btd-renamed", templateId: "x" }),
+    ).rejects.toThrow(/verrouillé/);
+  });
+
+  it("invalidates cached activity responses when a project is locked (#397)", async () => {
+    const { hub, secret, open, lock, thread } = setup();
+    const tSecret = thread(secret, "message secret");
+    const tOpen = thread(open, "message ouvert");
+    await hub.whenIdle(tSecret);
+    await hub.whenIdle(tOpen);
+
+    const token = "activity-replay-token";
+    const port = await startHttp(hub, token);
+    const askOverWs = async (requestId: string) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`, {
+        headers: { authorization: `Bearer ${token}` },
+      });
+      try {
+        await new Promise<void>((resolve, reject) => {
+          ws.once("open", () => resolve());
+          ws.once("error", reject);
+        });
+        const reply = new Promise<Extract<ServerMessage, { type: "activity" }>>(
+          (resolve, reject) => {
+            ws.on("message", (raw) => {
+              const msg = JSON.parse(String(raw)) as ServerMessage;
+              if (msg.type === "activity" && msg.requestId === requestId) resolve(msg);
+            });
+            ws.once("error", reject);
+          },
+        );
+        ws.send(JSON.stringify({ type: "activity", requestId, days: 30, tzOffset: 0 }));
+        return await reply;
+      } finally {
+        ws.close();
+      }
+    };
+
+    const totalOf = (m: Extract<ServerMessage, { type: "activity" }>) =>
+      m.days.reduce((sum, d) => sum + d.count, 0);
+
+    const before = await askOverWs("act-replay-1");
+    expect(totalOf(before)).toBeGreaterThanOrEqual(2);
+
+    await lock(secret);
+    const fresh = await askOverWs("act-fresh-2");
+    const replayed = await askOverWs("act-replay-1");
+    expect(totalOf(fresh)).toBeLessThan(totalOf(before));
+    expect(totalOf(replayed)).toBe(totalOf(fresh));
   });
 });

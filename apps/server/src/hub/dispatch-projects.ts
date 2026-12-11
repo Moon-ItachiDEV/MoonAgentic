@@ -254,6 +254,7 @@ export async function handleProjectMessage(
       return;
     case "project.rename": {
       if (!host.store.getProject(message.projectId)) throw new Error("Ce projet n'existe plus.");
+      if (host.isDiscussions(message.projectId)) throw new Error("Discussions ne se renomme pas.");
       host.store.renameProject(message.projectId, message.name);
       const project = host.store.getProject(message.projectId)!;
       host.broadcast({ type: "project", project: host.withGit(project) });

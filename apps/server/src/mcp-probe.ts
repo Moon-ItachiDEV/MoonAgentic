@@ -5,6 +5,7 @@ import { createInterface } from "node:readline";
 import type { McpTool } from "@moonagentic/protocol";
 import { findCommand } from "./agents.ts";
 import type { McpServerRecord } from "./mcp.ts";
+import { agentEnv, electronEnv } from "./session.ts";
 import { killTree, spawnPlan } from "./spawn.ts";
 
 /** A server that has not listed its tools by then is said not to answer. */
@@ -70,7 +71,10 @@ async function overStdio(
   const windows = process.platform === "win32";
   const plan = spawnPlan(windows ? (findCommand(t.command) ?? t.command) : t.command, t.args);
   const child = spawn(plan.command, plan.args, {
-    env: { ...process.env, ...Object.fromEntries(t.env.map((e) => [e.name, e.value ?? ""])) },
+    env: {
+      ...electronEnv(plan.command, agentEnv(process.env)),
+      ...Object.fromEntries(t.env.map((e) => [e.name, e.value ?? ""])),
+    },
     stdio: ["pipe", "pipe", "pipe"],
     // Its own process group on Unix, so stopping it also stops what it started.
     detached: !windows,
@@ -107,7 +111,7 @@ async function overStdio(
       // A server that writes its logs on stdout: not an answer.
       return;
     }
-    if (typeof message.id !== "number") return;
+    if (!message || typeof message !== "object" || typeof message.id !== "number") return;
     const w = waiting.get(message.id);
     if (!w) return;
     waiting.delete(message.id);
@@ -149,7 +153,9 @@ export function rpcFromBody(body: string, type: string, id: number): RpcAnswer |
   const take = (text: string) => {
     try {
       const parsed: unknown = JSON.parse(text);
-      for (const m of Array.isArray(parsed) ? parsed : [parsed]) all.push(m as RpcAnswer);
+      for (const m of Array.isArray(parsed) ? parsed : [parsed]) {
+        if (m && typeof m === "object") all.push(m as RpcAnswer);
+      }
     } catch {
       // Not JSON: an event of another kind.
     }
@@ -201,6 +207,42 @@ async function answerIn(response: Response, id: number): Promise<RpcAnswer | und
   }
 }
 
+const MAX_HTTP_REDIRECTS = 3;
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+
+/**
+ * Sends an HTTP request following up to 3 same-origin redirects (`redirect: "manual"`),
+ * refusing any cross-origin redirect so custom headers (e.g. `X-API-Key`) never leak.
+ */
+async function fetchSameOrigin(url: string, init: RequestInit): Promise<Response> {
+  const startOrigin = new URL(url).origin;
+  let current = url;
+  for (let hops = 0; ; hops++) {
+    const response = await fetch(current, { ...init, redirect: "manual" });
+    if (!REDIRECT_STATUSES.has(response.status)) return response;
+    const location = response.headers.get("location");
+    await response.body?.cancel().catch(() => undefined);
+    if (!location) {
+      throw new Error(`Le serveur a répondu ${response.status} sans adresse de redirection.`);
+    }
+    let next: URL;
+    try {
+      next = new URL(location, current);
+    } catch {
+      throw new Error(`Redirection invalide du serveur vers « ${location} ».`);
+    }
+    if (next.origin !== startOrigin) {
+      throw new Error(
+        `Redirection refusée vers une autre origine (${next.href}) : les en-têtes ne sont pas transmis.`,
+      );
+    }
+    if (hops >= MAX_HTTP_REDIRECTS) {
+      throw new Error("Trop de redirections de suite sur ce serveur MCP.");
+    }
+    current = next.href;
+  }
+}
+
 /** Talks to a server at an address, each message a POST, as « Streamable HTTP » says. */
 async function overHttp(
   t: Extract<McpServerRecord["transport"], { type: "http" }>,
@@ -210,7 +252,7 @@ async function overHttp(
   let session: string | undefined;
   let next = 0;
   const post = async (body: object) => {
-    const response = await fetch(t.url, {
+    const response = await fetchSameOrigin(t.url, {
       method: "POST",
       headers: {
         "content-type": "application/json",
@@ -254,7 +296,7 @@ async function overHttp(
   } finally {
     // The session is let go; a server that keeps none says so, and that is fine.
     if (session) {
-      void fetch(t.url, {
+      void fetchSameOrigin(t.url, {
         method: "DELETE",
         headers: {
           "mcp-session-id": session,

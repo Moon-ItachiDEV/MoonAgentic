@@ -190,7 +190,11 @@ export function buildMemoryContext(host: MemoryArtifactsHost): MemoryContext {
       },
     ];
   });
-  const hermesThere = !!host.catalog.list().find((a) => a.id === "hermes")?.available;
+  const discussionsLocked = host.store
+    .listProjects()
+    .some((p) => host.isDiscussions(p.id) && host.locks.isLocked(p.id));
+  const hermesThere =
+    !discussionsLocked && !!host.catalog.list().find((a) => a.id === "hermes")?.available;
   const hermes = hermesThere
     ? host.bots
         .list()

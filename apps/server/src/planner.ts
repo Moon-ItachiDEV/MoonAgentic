@@ -74,6 +74,8 @@ export class Planner {
   private dirty = false;
   /** A look under way: what it changes is told once, at its end. */
   private depth = 0;
+  /** Tasks currently inside host.send(), guarded against synchronous onThread() re-entry. */
+  private readonly sending = new Set<string>();
 
   private readonly host: PlannerHost;
 
@@ -434,9 +436,16 @@ export class Planner {
         why: "Ce projet n'a pas encore de coordinateur : ouvre-le une fois",
       });
     }
+    if (this.sending.has(coordinator.id)) {
+      if (task.state !== "sending" || task.coordinatorId !== coordinator.id) {
+        this.save({ ...task, state: "sending", coordinatorId: coordinator.id });
+      }
+      return;
+    }
     const waited = this.host.now() - (task.startedAt ?? this.host.now());
     if (this.host.free(coordinator.id)) {
       const itemId = `user:planner-${randomUUID()}`;
+      this.sending.add(coordinator.id);
       try {
         this.host.send(coordinator.id, task.text, itemId, this.note(task));
         this.save({ ...task, state: "coordinator", coordinatorId: coordinator.id, itemId });
@@ -448,6 +457,8 @@ export class Planner {
             why: clip(error instanceof Error ? error.message : String(error), RESULT_CLIP),
           });
         }
+      } finally {
+        this.sending.delete(coordinator.id);
       }
     } else if (waited > PLANNER_LATE_MS) {
       return this.end(task, "fail", { why: "Le coordinateur est resté occupé plus d'une heure" });

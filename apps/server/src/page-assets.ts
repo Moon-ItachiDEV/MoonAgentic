@@ -27,11 +27,11 @@ const HTML_REFS = [
   /\bsrcset\s*=\s*(?:"([^"]*)"|'([^']*)')/gi,
 ];
 const CSS_REFS = [
-  /url\(\s*(?:"([^"]*)"|'([^']*)'|([^)\s]*))\s*\)/gi,
+  /url\(\s*(?:"([^"]*)"|'([^']*)'|([^()\s"']+))\s*\)/gi,
   /@import\s+(?:"([^"]*)"|'([^']*)')/gi,
 ];
 const JS_REFS = [
-  /\b(?:import|export)\s[^"'`;]*?\bfrom\s*["']([^"']+)["']/g,
+  /\b(?:import|export)\s(?:(?!\b(?:import|export)\s)[^"'`;])*?\bfrom\s*["']([^"']+)["']/g,
   /\bimport\s*["']([^"']+)["']/g,
   /\bimport\s*\(\s*["']([^"']+)["']\s*\)/g,
 ];

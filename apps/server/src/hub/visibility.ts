@@ -190,17 +190,27 @@ export function filterServerMessage(
           ...(visibleUsed?.length ? { usedIn: visibleUsed } : {}),
         };
       };
+      const botsHidden = discussionsLocked();
       const groups = message.memory.groups
-        .filter((g) => !g.projectId || !locked(g.projectId))
+        .filter(
+          (g) => (!g.projectId || !locked(g.projectId)) && (!botsHidden || g.kind !== "hermes"),
+        )
         .map((g) => ({
           ...g,
           entries: g.entries
-            .filter((e) => e.scope === MEMORY_GLOBAL || !locked(e.scope))
+            .filter(
+              (e) =>
+                (e.scope === MEMORY_GLOBAL || !locked(e.scope)) &&
+                (!botsHidden || e.source !== "hermes"),
+            )
             .map(scrubEntry),
         }))
         .filter((g) => g.entries.length > 0);
       const review = message.memory.review.filter((r) => !locked(r.projectId) && free(r.threadId));
-      const scopes = message.memory.scopes.filter((s) => s.id === MEMORY_GLOBAL || !locked(s.id));
+      const scopes = message.memory.scopes.filter(
+        (s) =>
+          (s.id === MEMORY_GLOBAL || !locked(s.id)) && (!botsHidden || !s.id.startsWith("hermes:")),
+      );
       return { ...message, memory: { groups, review, scopes } };
     }
     case "usage": {
@@ -231,6 +241,7 @@ export function projectsNamedInMessage(
   message: ClientMessage,
 ): (string | undefined)[] {
   const projects: (string | undefined)[] = [];
+  const discussionsId = () => host.store.listProjects().find((p) => host.isDiscussions(p.id))?.id;
   if ("projectId" in message && typeof message.projectId === "string") {
     projects.push(message.projectId);
   }
@@ -257,12 +268,14 @@ export function projectsNamedInMessage(
     if (message.scope !== MEMORY_GLOBAL) projects.push(message.scope);
     const [source, from] = message.entryId.split(":");
     if (source === "moon" && from && from !== MEMORY_GLOBAL) projects.push(from);
+    if (source === "hermes") projects.push(discussionsId());
   }
   if (message.type === "memory.forget") {
     const [source, target] = message.entryId.split(":");
     if ((source === "moon" || source === "claude") && target && target !== MEMORY_GLOBAL) {
       projects.push(target);
     }
+    if (source === "hermes") projects.push(discussionsId());
   }
   if (message.type === "planner.add" && message.after) {
     projects.push(host.planner.get(message.after)?.projectId);
@@ -282,7 +295,6 @@ export function projectsNamedInMessage(
       projects.push(host.store.projectOfThread(item.threadId));
     }
   }
-  const discussionsId = () => host.store.listProjects().find((p) => host.isDiscussions(p.id))?.id;
   if ("botId" in message && typeof message.botId === "string") {
     const bot = host.bots.get(message.botId);
     projects.push(bot ? host.store.projectOfThread(bot.threadId) : discussionsId());

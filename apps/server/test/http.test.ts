@@ -11,6 +11,7 @@ import { ArtifactLinks } from "../src/artifacts.ts";
 import { Attachments } from "../src/attachments.ts";
 import { COORDINATOR_PATH } from "../src/coordinator-tools.ts";
 import { Devices } from "../src/devices.ts";
+import { HERMES_PATH } from "../src/hermes-tools.ts";
 import {
   allowedWsOrigin,
   bearerToken,
@@ -21,7 +22,7 @@ import {
   rateKey,
   TOKEN_RENEWED,
 } from "../src/http.ts";
-import { CoordinatorRefused, type Hub } from "../src/hub.ts";
+import { CoordinatorRefused, HermesRefused, type Hub } from "../src/hub.ts";
 import { Store } from "../src/store.ts";
 import { useCleanup } from "./helpers.ts";
 
@@ -78,6 +79,9 @@ async function serve(options: ServeOpts = {}) {
     handle: options.handle ?? (async () => undefined),
     coordinatorExchange: refuse,
     coordinatorCall: async () => refuse(),
+    hermesCall: async () => {
+      throw new HermesRefused();
+    },
   } as unknown as Hub;
   const renewed: string[] = [];
   const asked: { host: string; port: number }[] = [];
@@ -164,6 +168,7 @@ async function serve(options: ServeOpts = {}) {
     deps,
     cut,
     conns,
+    server,
   };
 }
 
@@ -1258,5 +1263,86 @@ describe("compression HTTP et WebSocket", () => {
     const heavy = Buffer.concat([png, Buffer.alloc(MAX_VIDEO_BYTES - 5 * 1024 * 1024)]);
     expect(await send(heavy)).toBe(413);
     expect(await send(png)).toBe(201);
+  });
+
+  it("survives an abrupt TCP reset on a rejected WebSocket upgrade without uncaughtException (#354)", async () => {
+    const s = await serve();
+    const uncaught: unknown[] = [];
+    const onUncaught = (err: unknown) => uncaught.push(err);
+    process.on("uncaughtException", onUncaught);
+    try {
+      const port = Number(s.origin.split(":")[1]);
+      await new Promise<void>((resolve) => {
+        const sock = connect(port, "127.0.0.1", () => {
+          sock.write(
+            `GET /ws HTTP/1.1\r\nHost: ${s.origin}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n` +
+              `Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n`,
+          );
+          // Abrupt TCP RST right as the server rejects the unauthenticated upgrade.
+          sock.resetAndDestroy();
+          setTimeout(resolve, 80);
+        });
+        sock.on("error", () => undefined);
+      });
+      // Also test direct error emission on the server-side socket during upgrade.
+      const res = await s.call("/", { token: TOKEN });
+      expect(res.status).toBe(200);
+      expect(uncaught).toEqual([]);
+    } finally {
+      process.off("uncaughtException", onUncaught);
+    }
+  });
+
+  it("handles non-string tool objects and non-object JSON bodies on local bridge routes without crashing (#355)", async () => {
+    const s = await serve();
+    const uncaught: unknown[] = [];
+    const onUncaught = (err: unknown) => uncaught.push(err);
+    process.on("uncaughtException", onUncaught);
+    try {
+      for (const route of [COORDINATOR_PATH, HERMES_PATH]) {
+        const objTool = await fetch(`http://${s.origin}${route}`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ tool: { toString: 1 } }),
+        });
+        expect([400, 401]).toContain(objTool.status);
+
+        for (const bad of ["null", "[]", '"str"']) {
+          const res = await fetch(`http://${s.origin}${route}`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: bad,
+          });
+          expect(res.status).toBe(400);
+        }
+      }
+      expect(uncaught).toEqual([]);
+    } finally {
+      process.off("uncaughtException", onUncaught);
+    }
+  });
+
+  it("destroys rejected WebSocket upgrade sockets once the HTTP error finishes even if the client never closes", async () => {
+    const s = await serve();
+    const port = Number(s.origin.split(":")[1]);
+    const closed = await new Promise<boolean>((resolve) => {
+      const sock = connect({ port, host: "127.0.0.1", allowHalfOpen: true }, () => {
+        sock.write(
+          `GET /ws HTTP/1.1\r\nHost: ${s.origin}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n` +
+            `Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n`,
+        );
+      });
+      // Keep client write-half open after server sends 401 FIN: server must destroy the socket.
+      sock.on("data", () => {
+        setTimeout(() => {
+          s.server.getConnections((_err, count) => {
+            sock.destroy();
+            resolve(count === 0);
+          });
+        }, 120);
+      });
+      sock.on("error", () => undefined);
+    });
+    expect(closed).toBe(true);
   });
 });
