@@ -13,6 +13,7 @@ import {
   plannerTitle,
   plannerWaiting,
   prReady,
+  RESUME_TEXT,
   type Item,
   type PermissionMode,
   type PlannerInput,
@@ -169,6 +170,9 @@ export class Planner {
       }
       if (patch.repeat) {
         if (next.at === undefined) throw new Error("Une tâche répétée a besoin d'une heure.");
+        if (this.list().some((other) => other.after === id)) {
+          throw new Error("Une tâche attend celle-ci : elle ne peut pas être répétée.");
+        }
         next.repeat = patch.repeat;
       } else if (patch.repeat === null) {
         delete next.repeat;
@@ -253,6 +257,14 @@ export class Planner {
         ...(task.repeat ? { of: task.id } : {}),
         createdAt: now,
       };
+      // Any task still waiting on this non-repeating task (including paused ones) follows the retry.
+      if (!task.repeat) {
+        for (const other of this.list()) {
+          if (other.after === task.id) {
+            this.save({ ...other, after: copy.id });
+          }
+        }
+      }
       return this.leave(copy, true);
     });
   }
@@ -293,18 +305,20 @@ export class Planner {
   }
 
   /**
-   * The task a coordinator's turn under way answers, if the Planner wrote it: the thread it
-   * opens gets the access the user chose for the task.
+   * The task a coordinator's turn under way answers, if the Planner wrote it: every thread it
+   * opens during that turn gets the access the user chose for the task.
    */
   turnOf(coordinatorId: string): PlannerTask | undefined {
     if (!this.host.running(coordinatorId)) return undefined;
+    // Read the conversation once: the running turn answers the last real user message (an
+    // automatic quota resume continues that same turn rather than starting a new one).
+    const asked = this.host
+      .items(coordinatorId)
+      .findLast((i) => i.kind === "user" && i.text !== RESUME_TEXT);
+    if (!asked) return undefined;
     return this.list().find(
       (t) =>
-        plannerActive(t) &&
-        !t.threadId &&
-        !!t.itemId &&
-        t.coordinatorId === coordinatorId &&
-        !this.answered(t).over,
+        t.startedAt !== undefined && t.coordinatorId === coordinatorId && t.itemId === asked.id,
     );
   }
 
@@ -317,8 +331,10 @@ export class Planner {
   /** The coordinator opened a thread: the task it answers follows it from now. */
   opened(coordinatorId: string, threadId: string): void {
     const task = this.turnOf(coordinatorId);
-    if (!task) return;
-    this.act(() => this.follow({ ...task, threadId }));
+    if (!task || task.threadId) return;
+    if (!plannerActive(task) && task.state !== "fail") return;
+    const { endedAt: _endedAt, why: _why, ...rest } = task;
+    this.act(() => this.follow({ ...rest, threadId }));
   }
 
   // --- inside ---
@@ -362,6 +378,9 @@ export class Planner {
       seen.state === "todo"
     ) {
       throw new Error("La tâche à attendre n'est plus en cours.");
+    }
+    if (seen.repeat) {
+      throw new Error("Une tâche ne peut pas attendre une tâche répétée.");
     }
     const closed = this.host.closed(seen.projectId);
     if (closed) throw new Error(`${closed}.`);
@@ -477,9 +496,9 @@ export class Planner {
     const index = items.findIndex((i) => i.id === task.itemId);
     if (index < 0) return { found: false, over: true, answer: "" };
     const rest = items.slice(index + 1);
-    const next = rest.findIndex((i) => i.kind === "user");
+    const next = rest.findIndex((i) => i.kind === "user" && i.text !== RESUME_TEXT);
     const after = next < 0 ? rest : rest.slice(0, next);
-    const opened = after.find((i) => i.kind === "opened");
+    const opened = after.find((i) => i.kind === "opened" && !i.byThread);
     const answer = after
       .flatMap((i) => (i.kind === "agent" ? [i.text] : []))
       .join("\n\n")
@@ -565,6 +584,19 @@ export class Planner {
       if (!first) {
         const { after: _after, ...rest } = task;
         this.save({ ...rest, state: "todo", priority: "medium" });
+        continue;
+      }
+      if (first.repeat) {
+        // Legacy chain saved behind a repeating task before #378 forbade it: move it back to
+        // todo with an explicit reason so it never stays stuck in `next` forever.
+        const { after: _after, ...rest } = task;
+        this.save({
+          ...rest,
+          state: "todo",
+          priority: "medium",
+          afterTitle: plannerTitle(first.text),
+          why: "Une tâche répétée ne peut pas en déclencher une autre",
+        });
         continue;
       }
       const ready = first.state === "done" || (first.state === "wait" && first.ask === "merge");

@@ -947,10 +947,10 @@ export class Hub {
       requireLiveThread: (threadId) => this.requireLiveThread(threadId),
       switchAgent: (threadId, agentId) => this.switchAgent(threadId, agentId),
       setModel: (threadId, model) => this.setModel(threadId, model),
-      send: (threadId, msg, context, byTeam, from, auto) =>
-        this.send(threadId, msg, context, byTeam, from, auto),
+      resumeFallback: (threadId) => this.sendAutoResume(threadId),
       cancel: (threadId) => this.cancel(threadId),
       resumeAuto: (threadId) => this.resumeAuto(threadId),
+      reportFailure: (threadId) => this.reportFailure(threadId),
       storageFailed: (error) => this.storageFailed(error),
     });
     this.lifecycle = new HubLifecycle({
@@ -2411,7 +2411,23 @@ export class Hub {
     const thread = this.requireLiveThread(threadId);
     if (this.turns.has(threadId)) throw new Error("L'agent travaille encore sur ce fil.");
     if (thread.queue?.length && this.sendNextQueued(threadId)) return;
-    this.send(threadId, RESUME_TEXT, undefined, undefined, undefined, true);
+    this.sendAutoResume(threadId);
+  }
+
+  /**
+   * Sends `RESUME_TEXT` automatically after a quota takeover or reset, preserving the
+   * interrupted turn's coordinator/threads origin (so result/failure/waiting reports still reach
+   * the coordinator) and any coordinator/review system context across fresh fallback sessions.
+   */
+  private sendAutoResume(threadId: string): void {
+    if (this.helping(threadId)) throw new Error(HELPER_BUSY);
+    const asked = this.lastTurn(threadId).findLast((i) => i.kind === "user");
+    const from =
+      asked?.kind === "user" && (asked.from === "coordinator" || asked.from === "threads")
+        ? asked.from
+        : undefined;
+    const context = this.reviewContext(threadId) ?? this.coordinators.coordinatorContext(threadId);
+    this.send(threadId, RESUME_TEXT, context, undefined, from, true);
   }
 
   /**
@@ -2727,7 +2743,7 @@ export class Hub {
         // A turn on its way: nothing waits for the quota any more.
         ...(thread.quota?.state === "wait" ? { quota: null } : {}),
       });
-      this.quotaRelief.clearRetry(threadId);
+      if (thread.quota?.state === "wait") this.quotaRelief.clearRetry(threadId);
       // This turn's own end is the one that counts from here.
       this.unsettled.delete(threadId);
       const turnId = randomUUID();

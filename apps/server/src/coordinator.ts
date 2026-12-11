@@ -485,8 +485,8 @@ export class Coordinators {
     let i = items.findLastIndex((item) => item.kind === "user");
     for (; i >= 0; i--) {
       const item = items[i]!;
-      // A thread opened before the message being answered closes what came before it.
-      if (item.kind === "opened" && asked.length) break;
+      // A thread opened by the coordinator before the message being answered closes what came before it.
+      if (item.kind === "opened" && !item.byThread && asked.length) break;
       // What the user planned in the Planner is theirs as much as what they typed.
       if (item.kind === "user" && (!item.from || item.from === "planner") && !item.byTeam)
         asked.unshift(item.text);
@@ -1661,6 +1661,7 @@ export class Coordinators {
             kind: "opened",
             threadId: id,
             title: this.host.requireThread(id).title,
+            ...(fromThread && shownIn === lead.id ? { byThread: true as const } : {}),
             at: Date.now(),
           });
         if (!fromThread) this.host.plannerOpened(activeCoordinator.id, id);

@@ -1175,7 +1175,7 @@ export type Item =
       from?: "tool";
     }
   /** The coordinator opened a thread for a piece of work: a link to it, where it did. */
-  | { id: string; kind: "opened"; threadId: string; title: string; at: number }
+  | { id: string; kind: "opened"; threadId: string; title: string; byThread?: true; at: number }
   /**
    * A thread the coordinator opened has finished what it was asked: its own last words and
    * the files it changed, told where the user asked for the work.
