@@ -625,6 +625,8 @@ describe("a thread whose quota runs out", () => {
     s.hub.send(id, "Deux");
     await s.hub.whenIdle(id);
     await s.hub.quotaTick(Date.now() + 30_000);
+    const { steps } = s.hub as unknown as { steps: Set<Promise<unknown>> };
+    await Promise.all(steps);
     await s.hub.whenIdle(id);
     expect(s.store.getThread(id)?.model).toBe("precis");
     expect(s.store.getThread(id)?.quota?.state).toBe("relief");
@@ -633,5 +635,83 @@ describe("a thread whose quota runs out", () => {
     s.spend();
     await s.hub.quotaTick(Date.now() + 2 * HOUR);
     expect((await s.waitClear(id)).model).toBe("rapide");
+  });
+
+  it("refuses sendAutoResume while a helper is active, guards runStep catch errors, and reports failed fallback to coordinator", async () => {
+    // 1. sendAutoResume refuses when a helper is working in the thread's folder.
+    const s = setup();
+    const parentId = s.start({ text: "Bonjour" });
+    await s.hub.whenIdle(parentId);
+    const helperId = s.hub.createThread({
+      projectId: s.projectId,
+      agentId: "demo",
+      permissionMode: "full",
+      text: "Étape",
+      parentId,
+      role: "helper",
+    });
+    s.store.updateThread(parentId, { helper: helperId });
+    const sendAutoResume = (
+      s.hub as unknown as { sendAutoResume: (id: string) => void }
+    ).sendAutoResume.bind(s.hub);
+    expect(() => sendAutoResume(parentId)).toThrow(/autre agent fait une étape/);
+    await s.hub.whenIdle(helperId);
+
+    // 2. A fallback configured to an unknown model fails cleanly, reports failure to coordinator,
+    //    and a storage error inside runStep cleanup does not trigger unhandledRejection.
+    const f = setup();
+    const coordId = f.hub.openCoordinator(f.projectId, "demo");
+    f.spend("rapide");
+    await f.rules({
+      fallback: { on: true, back: false, models: [{ agentId: "demo", model: "inexistant" }] },
+    });
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const tid = f.hub.createThread({
+        projectId: f.projectId,
+        agentId: "demo",
+        model: "rapide",
+        permissionMode: "full",
+        text: "Travaille",
+        openedBy: coordId,
+      });
+      await vi.waitFor(() => expect(f.store.getThread(tid)?.status).toBe("error"), {
+        timeout: 10_000,
+      });
+      const { steps } = f.hub as unknown as { steps: Set<Promise<unknown>> };
+      await Promise.all(steps);
+      await vi.waitFor(() => {
+        const failedCard = f.store
+          .listItems(coordId)
+          .find((i) => i.kind === "result" && i.threadId === tid && i.failed);
+        expect(failedCard).toBeDefined();
+      });
+
+      // 3. runStep catch cleanup throwing a DB error never produces unhandledRejection.
+      const unhandled: unknown[] = [];
+      const onUnhandled = (e: unknown) => unhandled.push(e);
+      process.on("unhandledRejection", onUnhandled);
+      const getSpy = vi.spyOn(f.store, "getThread").mockImplementation(() => {
+        throw new Error("database or disk is full");
+      });
+      try {
+        const qr = (
+          f.hub as unknown as {
+            quotaRelief: { runStep: (id: string, work: () => Promise<void>) => void };
+          }
+        ).quotaRelief;
+        qr.runStep("ghost-thread", async () => {
+          throw new Error("boom");
+        });
+        await Promise.all(steps);
+        await new Promise((r) => setTimeout(r, 20));
+        expect(unhandled).toEqual([]);
+      } finally {
+        getSpy.mockRestore();
+        process.off("unhandledRejection", onUnhandled);
+      }
+    } finally {
+      errSpy.mockRestore();
+    }
   });
 });

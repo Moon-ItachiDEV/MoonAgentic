@@ -2,7 +2,7 @@
 import { chmodSync, existsSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { pageAssets } from "../src/page-assets.ts";
+import { namedIn, pageAssets } from "../src/page-assets.ts";
 import { canLink } from "./can-link.ts";
 import { git, initGitRepo, useCleanup } from "./helpers.ts";
 
@@ -16,6 +16,34 @@ function folder(files: Record<string, string>) {
 }
 
 describe("what a published page keeps beside it", () => {
+  it("parses CSS url() in linear time without ReDoS on malformed whitespace or repeated url( (#361)", () => {
+    for (const bad of [`body { background: url(${" ".repeat(40_000)}; }`, "url(".repeat(40_000)]) {
+      const start = performance.now();
+      const refs = namedIn(bad, "css");
+      expect(performance.now() - start).toBeLessThan(200);
+      expect(refs).toEqual([]);
+    }
+    expect(
+      namedIn(
+        `a { background: url(img/a.png); mask: url("img/b (1).png"); content: url('img/c.png'); }`,
+        "css",
+      ),
+    ).toEqual(["img/a.png", "img/b (1).png", "img/c.png"]);
+
+    for (const badJs of ["import ".repeat(15_000), "export ".repeat(15_000)]) {
+      const start = performance.now();
+      const refs = namedIn(badJs, "js");
+      expect(performance.now() - start).toBeLessThan(200);
+      expect(refs).toEqual([]);
+    }
+    expect(
+      namedIn(
+        `import { a } from "./a.js";\nexport * from './b.js';\nimport "./c.js";\nimport("./d.js");`,
+        "js",
+      ),
+    ).toEqual(["./a.js", "./b.js", "./c.js", "./d.js"]);
+  });
+
   it.skipIf(!canLink)("keeps no file git ignores, even through a link to it", async () => {
     const { dir } = folder({
       ".gitignore": ".env\n",

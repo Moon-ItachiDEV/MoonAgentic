@@ -42,6 +42,7 @@ export interface QuotaReliefHost {
   resumeFallback(threadId: string): void;
   cancel(threadId: string): Promise<void>;
   resumeAuto(threadId: string): void;
+  reportFailure(threadId: string): void;
   storageFailed(error: unknown): boolean;
 }
 
@@ -245,8 +246,19 @@ export class QuotaRelief {
         if (!this.host.isClosed() && !this.host.storageFailed(error))
           console.error("Quota :", error);
         if (!this.host.isClosed() && !this.host.turns.has(threadId)) {
-          const openedBy = this.host.store.getThread(threadId)?.openedBy;
-          if (openedBy) this.host.coordinators.drainLine(openedBy);
+          try {
+            const thread = this.host.store.getThread(threadId);
+            const openedBy = thread?.openedBy;
+            if (openedBy) {
+              this.host.coordinators.drainLine(openedBy);
+              if (thread.status === "error" && !thread.helper && !thread.quota) {
+                this.host.reportFailure(threadId);
+              }
+            }
+          } catch (cleanupError: unknown) {
+            if (!this.host.storageFailed(cleanupError))
+              console.error("Quota (nettoyage) :", cleanupError);
+          }
         }
       })
       .finally(() => this.acting.delete(threadId));

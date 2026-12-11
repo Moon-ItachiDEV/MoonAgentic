@@ -13,6 +13,7 @@ import {
   plannerTitle,
   plannerWaiting,
   prReady,
+  RESUME_TEXT,
   type Item,
   type PermissionMode,
   type PlannerInput,
@@ -74,6 +75,8 @@ export class Planner {
   private dirty = false;
   /** A look under way: what it changes is told once, at its end. */
   private depth = 0;
+  /** Tasks currently inside host.send(), guarded against synchronous onThread() re-entry. */
+  private readonly sending = new Set<string>();
 
   private readonly host: PlannerHost;
 
@@ -307,12 +310,15 @@ export class Planner {
    */
   turnOf(coordinatorId: string): PlannerTask | undefined {
     if (!this.host.running(coordinatorId)) return undefined;
+    // Read the conversation once: the running turn answers the last real user message (an
+    // automatic quota resume continues that same turn rather than starting a new one).
+    const asked = this.host
+      .items(coordinatorId)
+      .findLast((i) => i.kind === "user" && i.text !== RESUME_TEXT);
+    if (!asked) return undefined;
     return this.list().find(
       (t) =>
-        t.startedAt !== undefined &&
-        !!t.itemId &&
-        t.coordinatorId === coordinatorId &&
-        !this.answered(t).over,
+        t.startedAt !== undefined && t.coordinatorId === coordinatorId && t.itemId === asked.id,
     );
   }
 
@@ -325,8 +331,10 @@ export class Planner {
   /** The coordinator opened a thread: the task it answers follows it from now. */
   opened(coordinatorId: string, threadId: string): void {
     const task = this.turnOf(coordinatorId);
-    if (!task || task.threadId || !plannerActive(task)) return;
-    this.act(() => this.follow({ ...task, threadId }));
+    if (!task || task.threadId) return;
+    if (!plannerActive(task) && task.state !== "fail") return;
+    const { endedAt: _endedAt, why: _why, ...rest } = task;
+    this.act(() => this.follow({ ...rest, threadId }));
   }
 
   // --- inside ---
@@ -447,9 +455,16 @@ export class Planner {
         why: "Ce projet n'a pas encore de coordinateur : ouvre-le une fois",
       });
     }
+    if (this.sending.has(coordinator.id)) {
+      if (task.state !== "sending" || task.coordinatorId !== coordinator.id) {
+        this.save({ ...task, state: "sending", coordinatorId: coordinator.id });
+      }
+      return;
+    }
     const waited = this.host.now() - (task.startedAt ?? this.host.now());
     if (this.host.free(coordinator.id)) {
       const itemId = `user:planner-${randomUUID()}`;
+      this.sending.add(coordinator.id);
       try {
         this.host.send(coordinator.id, task.text, itemId, this.note(task));
         this.save({ ...task, state: "coordinator", coordinatorId: coordinator.id, itemId });
@@ -461,6 +476,8 @@ export class Planner {
             why: clip(error instanceof Error ? error.message : String(error), RESULT_CLIP),
           });
         }
+      } finally {
+        this.sending.delete(coordinator.id);
       }
     } else if (waited > PLANNER_LATE_MS) {
       return this.end(task, "fail", { why: "Le coordinateur est resté occupé plus d'une heure" });
@@ -479,7 +496,7 @@ export class Planner {
     const index = items.findIndex((i) => i.id === task.itemId);
     if (index < 0) return { found: false, over: true, answer: "" };
     const rest = items.slice(index + 1);
-    const next = rest.findIndex((i) => i.kind === "user");
+    const next = rest.findIndex((i) => i.kind === "user" && i.text !== RESUME_TEXT);
     const after = next < 0 ? rest : rest.slice(0, next);
     const opened = after.find((i) => i.kind === "opened" && !i.byThread);
     const answer = after
@@ -567,6 +584,19 @@ export class Planner {
       if (!first) {
         const { after: _after, ...rest } = task;
         this.save({ ...rest, state: "todo", priority: "medium" });
+        continue;
+      }
+      if (first.repeat) {
+        // Legacy chain saved behind a repeating task before #378 forbade it: move it back to
+        // todo with an explicit reason so it never stays stuck in `next` forever.
+        const { after: _after, ...rest } = task;
+        this.save({
+          ...rest,
+          state: "todo",
+          priority: "medium",
+          afterTitle: plannerTitle(first.text),
+          why: "Une tâche répétée ne peut pas en déclencher une autre",
+        });
         continue;
       }
       const ready = first.state === "done" || (first.state === "wait" && first.ask === "merge");

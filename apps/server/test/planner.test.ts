@@ -3,6 +3,7 @@ import {
   nextRepeat,
   PLANNER_LATE_MS,
   repeatsOn,
+  RESUME_TEXT,
   type Item,
   type PlannerTask,
   type Project,
@@ -18,8 +19,8 @@ const HOUR = 60 * MIN;
 const T0 = new Date(2026, 11, 2, 21, 0, 0, 0).getTime();
 
 /** The hub as the Planner sees it, with everything in the test's hands. */
-function world() {
-  const rows = new Map<string, PlannerTask>();
+function world(initial: PlannerTask[] = []) {
+  const rows = new Map<string, PlannerTask>(initial.map((t) => [t.id, structuredClone(t)]));
   const threads = new Map<string, Thread>();
   const items = new Map<string, Item[]>();
   const running = new Set<string>();
@@ -730,5 +731,172 @@ describe("Planner dans le serveur", () => {
       access: "ask",
     });
     expect(() => w.planner.update(once.id, { repeat: "daily" })).toThrow(/répétée/);
+  });
+
+  it("never recurses when host.send synchronously fires onThread while waiting tasks leave (#353)", () => {
+    const w = world();
+    // Coordinator is busy when two tasks become due: both wait with coordinatorId set and no itemId.
+    w.running.add("coord");
+    const task1 = w.planner.add({
+      text: "Relance propre 1",
+      projectId: "p",
+      at: T0,
+      access: "ask",
+    });
+    const task2 = w.planner.add({
+      text: "Relance propre 2",
+      projectId: "p",
+      at: T0,
+      access: "ask",
+    });
+    w.planner.tick();
+    expect(w.one(task1.id)).toMatchObject({ state: "sending", coordinatorId: "coord" });
+    expect(w.one(task2.id)).toMatchObject({ state: "sending", coordinatorId: "coord" });
+
+    // Simulate Hub.send calling updateThread -> planner.onThread BEFORE marking the thread busy.
+    const origSend = w.host.send;
+    w.host.send = (threadId, text, itemId, note) => {
+      w.sent.push({ threadId, text, itemId, note });
+      w.items.set(threadId, [
+        ...(w.items.get(threadId) ?? []),
+        { id: itemId, kind: "user", text, from: "planner", at: w.state.now },
+      ]);
+      w.planner.onThread(threadId);
+      w.running.add(threadId);
+    };
+    w.running.delete("coord");
+    w.planner.onThread("coord");
+    w.host.send = origSend;
+
+    expect(w.sent).toHaveLength(1);
+    expect(w.one(task1.id).state).toBe("coordinator");
+    expect(w.one(task1.id).itemId).toBe(w.sent[0]!.itemId);
+    expect(w.one(task2.id).state).toBe("sending");
+  });
+
+  it("sends a waiting Planner task once in a real Hub when the coordinator finishes its turn (#353/#363)", async () => {
+    const env = await createCoordinatedEnv({ cleanup, hubOptions: { plannerTickMs: 3_600_000 } });
+    await env.hold();
+    const task = env.hub.planner.add({
+      text: "/fils",
+      projectId: env.projectId,
+      at: Date.now() - 1000,
+      access: "ask",
+    });
+    env.hub.planner.tick();
+    expect(env.hub.planner.get(task.id)).toMatchObject({
+      state: "sending",
+      coordinatorId: env.coordinatorId,
+    });
+
+    await env.release();
+    await soon(() => env.hub.planner.get(task.id)?.state).toBe("done");
+    await env.hub.whenIdle(env.coordinatorId);
+
+    const plannerMessages = env.store
+      .listItems(env.coordinatorId)
+      .filter(
+        (i): i is Extract<Item, { kind: "user" }> => i.kind === "user" && i.from === "planner",
+      );
+    expect(plannerMessages).toHaveLength(1);
+    expect(plannerMessages[0]!.text).toBe("/fils");
+  });
+
+  it("records coordinatorId when sending guard defers a chained task so onThread wakes it without waiting for tick (#353)", async () => {
+    const env = await createCoordinatedEnv({ cleanup, hubOptions: { plannerTickMs: 3_600_000 } });
+    await env.hold();
+    const a = env.hub.planner.add({
+      text: "/fils",
+      projectId: env.projectId,
+      at: Date.now() - 2000,
+      access: "ask",
+    });
+    const c = env.hub.planner.add({
+      text: "/fils",
+      projectId: env.projectId,
+      at: Date.now() - 1000,
+      access: "ask",
+    });
+    const b = env.hub.planner.add({
+      text: "/fils",
+      projectId: env.projectId,
+      after: a.id,
+      access: "ask",
+    });
+    env.hub.planner.tick();
+    await env.release();
+
+    await soon(() => env.hub.planner.get(a.id)?.state).toBe("done");
+    await soon(() => env.hub.planner.get(c.id)?.state).toBe("done");
+    await soon(() => env.hub.planner.get(b.id)?.state).toBe("done");
+    await env.hub.whenIdle(env.coordinatorId);
+  });
+
+  it("reads coordinator items only once in turnOf, preserves access/tracking across quota resume, and unblocks legacy chains behind repeating tasks", () => {
+    const w = world();
+    // 1. Seed 100 finished tasks on the same coordinator: turnOf/accessFor must call host.items once.
+    for (let i = 0; i < 100; i++) {
+      const doneTask = plan(w, { text: `Passée ${i}`, at: T0 });
+      w.planner.tick();
+      w.answers(`Fait ${i}`);
+      w.ends("coord");
+      expect(w.one(doneTask.id).state).toBe("done");
+    }
+    const active = plan(w, { text: "Tâche active", at: T0, access: "ask" });
+    w.planner.tick();
+    let reads = 0;
+    const origItems = w.host.items;
+    w.host.items = (id) => {
+      reads++;
+      return origItems(id);
+    };
+    expect(w.planner.accessFor("coord")).toBe("supervised");
+    expect(reads).toBe(1);
+    w.host.items = origItems;
+
+    // 2. Coordinator hits a quota error, then resumes via RESUME_TEXT: accessFor stays "supervised"
+    //    and opened() re-attaches the resumed turn's opened thread to the Planner task.
+    w.ends("coord", { status: "error", error: "You've hit your usage limit." });
+    expect(w.one(active.id).state).toBe("fail");
+    w.running.add("coord");
+    w.threads.get("coord")!.status = "running";
+    w.items.set("coord", [
+      ...(w.items.get("coord") ?? []),
+      { id: "user:auto-resume", kind: "user", text: RESUME_TEXT, at: w.state.now },
+    ]);
+    expect(w.planner.accessFor("coord")).toBe("supervised");
+    w.opens("fil-resumed");
+    expect(w.one(active.id)).toMatchObject({ state: "work", threadId: "fil-resumed" });
+    expect(w.one(active.id).endedAt).toBeUndefined();
+    w.ends("coord");
+    w.ends("fil-resumed", { summary: "Terminé après reprise." });
+    expect(w.one(active.id)).toMatchObject({ state: "done", result: "Terminé après reprise." });
+
+    // 3. A legacy task persisted with `after` pointing to a repeating task unblocks cleanly on tick().
+    const daily = w.planner.add({
+      text: "Veille quotidienne",
+      projectId: "p",
+      at: T0 + HOUR,
+      repeat: "daily",
+      access: "ask",
+    });
+    const legacy = {
+      id: "legacy-after-repeat",
+      text: "Attends la veille",
+      projectId: "p",
+      state: "next" as const,
+      after: daily.id,
+      access: "ask" as const,
+      createdAt: T0,
+    };
+    const w2 = world([daily, legacy]);
+    w2.planner.tick();
+    expect(w2.one(legacy.id)).toMatchObject({
+      state: "todo",
+      priority: "medium",
+      afterTitle: "Veille quotidienne",
+      why: expect.stringContaining("répétée"),
+    });
+    expect(w2.one(legacy.id).after).toBeUndefined();
   });
 });

@@ -74,7 +74,7 @@ const SEEN_SETTING = "botRoutinesSeen";
 /** The Hermes profiles MoonAgentic made itself: the only ones it writes in, and deletes. */
 const MADE_SETTING = "botProfilesMade";
 /** Default bots already added once (so deleting one never brings it back on the next restart). */
-const SEEDED_DEFAULTS_SETTING = "botsSeededDefaults";
+export const SEEDED_DEFAULTS_SETTING = "botsSeededDefaults";
 /** Initial routines and skills waiting on a bot's Hermes profile setup (preserved across retry). */
 const PENDING_SETUP_SETTING = "botPendingSetup";
 /** The id of Hermes himself among the bots. */
