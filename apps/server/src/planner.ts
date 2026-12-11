@@ -436,7 +436,12 @@ export class Planner {
         why: "Ce projet n'a pas encore de coordinateur : ouvre-le une fois",
       });
     }
-    if (this.sending.has(coordinator.id)) return;
+    if (this.sending.has(coordinator.id)) {
+      if (task.state !== "sending" || task.coordinatorId !== coordinator.id) {
+        this.save({ ...task, state: "sending", coordinatorId: coordinator.id });
+      }
+      return;
+    }
     const waited = this.host.now() - (task.startedAt ?? this.host.now());
     if (this.host.free(coordinator.id)) {
       const itemId = `user:planner-${randomUUID()}`;

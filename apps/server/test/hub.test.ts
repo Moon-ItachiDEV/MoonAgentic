@@ -2062,6 +2062,13 @@ describe("Connexions, idle eviction, streaming, quotas, and Discussions project"
     hub.createProject("app", other);
     expect(hub.discussionsProject()).toBe(id);
     expect(store.listProjects()).toHaveLength(2);
+    const setSpy = vi.spyOn(store, "setSetting");
+    for (let i = 0; i < 5; i++) expect(hub.discussionsProject()).toBe(id);
+    expect(setSpy).not.toHaveBeenCalled();
+    setSpy.mockImplementation(() => {
+      throw diskFullError();
+    });
+    expect(hub.discussionsProject()).toBe(id);
   });
 });
 

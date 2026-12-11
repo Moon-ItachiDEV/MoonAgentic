@@ -295,7 +295,83 @@ rl.on("line", (line) => {
     });
     await expect(
       probeMcpTools(redirector([{ name: "X-API-Key", value: "top-secret" }]), 10_000),
-    ).rejects.toThrow();
+    ).rejects.toThrow(targetUrl);
     expect(leakedHeaders).toEqual([]);
+
+    // All 5 redirect status codes to another origin are rejected without contacting target.
+    for (const status of [301, 302, 303, 307, 308]) {
+      const cross = await httpServer((_m, _req, res) => {
+        res.writeHead(status, { location: targetUrl });
+        res.end();
+      });
+      await expect(
+        probeMcpTools(cross([{ name: "X-API-Key", value: "top-secret" }]), 10_000),
+        `status ${status}`,
+      ).rejects.toThrow(/redirection|origine/i);
+    }
+    expect(leakedHeaders).toEqual([]);
+
+    // Same-origin 307 and 308 redirects (e.g. /mcp -> /mcp/) succeed and list tools.
+    for (const status of [307, 308]) {
+      const sameOrigin = await httpServer((m, req, res) => {
+        if (req.url === "/mcp") {
+          res.writeHead(status, { location: "/mcp/" });
+          res.end();
+          return;
+        }
+        res.setHeader("content-type", "application/json");
+        if (m.method === "initialize") {
+          res.end(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: m.id,
+              result: { protocolVersion: "2025-06-18", capabilities: {} },
+            }),
+          );
+          return;
+        }
+        if (m.method === "tools/list") {
+          res.end(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: m.id,
+              result: { tools: [{ name: `ok_${status}`, description: "same origin" }] },
+            }),
+          );
+          return;
+        }
+        res.statusCode = 202;
+        res.end();
+      });
+      const tools = await probeMcpTools(sameOrigin(), 10_000);
+      expect(tools).toEqual([{ name: `ok_${status}`, description: "same origin" }]);
+    }
+
+    // Redirect loops (>3 hops) on the same origin fail cleanly instead of hanging.
+    const loop = await httpServer((_m, _req, res) => {
+      res.writeHead(307, { location: "/mcp" });
+      res.end();
+    });
+    await expect(probeMcpTools(loop(), 10_000)).rejects.toThrow(/redirection/i);
+
+    // Stdio probe receiving a JSON `null` line does not crash with uncaughtException.
+    const nullScript = path.join(dir, "null-line.cjs");
+    writeFileSync(
+      nullScript,
+      `
+const rl = require("node:readline").createInterface({ input: process.stdin });
+rl.on("line", (line) => {
+  const m = JSON.parse(line);
+  if (m.id === undefined) return;
+  process.stdout.write("null\\n");
+  const result = m.method === "initialize"
+    ? { protocolVersion: "2025-06-18", capabilities: {} }
+    : { tools: [{ name: "survived" }] };
+  process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: m.id, result }) + "\\n");
+});
+`,
+    );
+    expect(rpcFromBody("null", "application/json", 1)).toBeUndefined();
+    expect(await probeMcpTools(stdioRecord(nullScript), 10_000)).toEqual([{ name: "survived" }]);
   });
 });

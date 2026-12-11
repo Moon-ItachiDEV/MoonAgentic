@@ -151,7 +151,6 @@ const isAbsolute = (file: string) => path.isAbsolute(file) || /^[a-zA-Z]:[\\/]/.
 /** The first of `files` that can be served, once every link is followed. */
 async function firstServed(files: string[], roots: string[]): Promise<ServedFile | undefined> {
   for (const candidate of files) {
-    if (isUncOrDevicePath(candidate)) continue;
     const found = await real(candidate);
     if (!found || !roots.some((root) => isInside(root, found))) continue;
     // The kind is the real file's: a link named `.png` to something else is not an image.

@@ -29,6 +29,19 @@ describe("what a published page keeps beside it", () => {
         "css",
       ),
     ).toEqual(["img/a.png", "img/b (1).png", "img/c.png"]);
+
+    for (const badJs of ["import ".repeat(15_000), "export ".repeat(15_000)]) {
+      const start = performance.now();
+      const refs = namedIn(badJs, "js");
+      expect(performance.now() - start).toBeLessThan(200);
+      expect(refs).toEqual([]);
+    }
+    expect(
+      namedIn(
+        `import { a } from "./a.js";\nexport * from './b.js';\nimport "./c.js";\nimport("./d.js");`,
+        "js",
+      ),
+    ).toEqual(["./a.js", "./b.js", "./c.js", "./d.js"]);
   });
 
   it.skipIf(!canLink)("keeps no file git ignores, even through a link to it", async () => {

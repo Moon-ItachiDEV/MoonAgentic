@@ -289,4 +289,55 @@ describe("file.open", { timeout: 40_000 }, () => {
     writeFileSync(sibling, PNG);
     await expect(ask(tid, sibling)).rejects.toThrow(/ne nomme ce fichier/);
   });
+
+  it("serves relative files when the project folder itself is a Windows UNC/WSL path while blocking hostile UNC refs (#360)", async () => {
+    const { vi } = await import("vitest");
+    const realpathCalls: string[] = [];
+    const proj = "\\\\nas\\share\\proj";
+    const wslProj = "\\\\wsl.localhost\\Ubuntu\\home\\proj";
+    const validFiles = new Set([
+      "\\\\nas\\share\\proj\\images\\a.png",
+      "\\\\wsl.localhost\\Ubuntu\\home\\proj\\images\\b.png",
+    ]);
+    vi.resetModules();
+    vi.doMock("node:path", () => ({ default: path.win32, ...path.win32 }));
+    vi.doMock("node:fs/promises", () => ({
+      realpath: async (p: string) => {
+        realpathCalls.push(p);
+        if (p === proj || p === wslProj || validFiles.has(p)) return p;
+        throw new Error("ENOENT");
+      },
+      stat: async () => ({ isFile: () => true, size: PNG.length }),
+      readdir: async () => [],
+    }));
+    try {
+      const mod = await import("../src/thread-files.ts");
+      expect(await mod.resolveThreadFile("images/a.png", proj, [proj])).toMatchObject({
+        file: "\\\\nas\\share\\proj\\images\\a.png",
+        name: "a.png",
+        type: "image/png",
+      });
+      expect(await mod.resolveThreadFile("images/b.png", wslProj, [wslProj])).toMatchObject({
+        file: "\\\\wsl.localhost\\Ubuntu\\home\\proj\\images\\b.png",
+        name: "b.png",
+        type: "image/png",
+      });
+      realpathCalls.length = 0;
+      for (const hostile of [
+        "\\\\evil\\share\\x.png",
+        "/\\evil\\share\\x.png",
+        "\\/evil/share/x.png",
+        "%5C%5Cevil%5Cshare%5Cx.png",
+        "\\\\?\\UNC\\evil\\share\\x.png",
+        "file://evil/share/x.png",
+      ]) {
+        expect(await mod.resolveThreadFile(hostile, proj, [proj]), hostile).toBeUndefined();
+      }
+      expect(realpathCalls.some((p) => /evil/i.test(p))).toBe(false);
+    } finally {
+      vi.doUnmock("node:path");
+      vi.doUnmock("node:fs/promises");
+      vi.resetModules();
+    }
+  });
 });

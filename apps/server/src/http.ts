@@ -1781,29 +1781,38 @@ export function createHttpServer(options: {
     // right away so early rejections (`socket.end(...)`) cannot trigger uncaughtException.
     const onEarlyError = () => socket.destroy();
     socket.on("error", onEarlyError);
+    // Destroy rejected upgrade sockets once the HTTP response flushes, as `ws` does: Node no
+    // longer enforces HTTP idle timeouts after emitting "upgrade", so half-open clients would
+    // otherwise keep sockets alive forever.
+    const rejectUpgrade = (response: string) => {
+      socket.once("finish", () => socket.destroy());
+      socket.end(response);
+    };
     try {
       const url = parseUrl(req.url ?? "/");
       if (url?.pathname !== "/ws") {
-        socket.end("HTTP/1.1 401 Unauthorized\r\n\r\n");
+        rejectUpgrade("HTTP/1.1 401 Unauthorized\r\n\r\n");
         return;
       }
       if (!allowedHost(req.headers.host)) {
-        socket.end("HTTP/1.1 421 Misdirected Request\r\n\r\n");
+        rejectUpgrade("HTTP/1.1 421 Misdirected Request\r\n\r\n");
         return;
       }
       if (!allowedWsOrigin(req.headers.origin, req.headers.host)) {
-        socket.end("HTTP/1.1 403 Forbidden\r\n\r\n");
+        rejectUpgrade("HTTP/1.1 403 Forbidden\r\n\r\n");
         return;
       }
       const clientKey = rateKey(req);
       const limit = wsLimiter.take(clientKey);
       if (!limit.ok) {
-        socket.end(`HTTP/1.1 429 Too Many Requests\r\nRetry-After: ${limit.retryAfterSec}\r\n\r\n`);
+        rejectUpgrade(
+          `HTTP/1.1 429 Too Many Requests\r\nRetry-After: ${limit.retryAfterSec}\r\n\r\n`,
+        );
         return;
       }
       const authLimit = authFailures.check(clientKey);
       if (!authLimit.ok) {
-        socket.end(
+        rejectUpgrade(
           `HTTP/1.1 429 Too Many Requests\r\nRetry-After: ${authLimit.retryAfterSec}\r\n\r\n`,
         );
         return;
@@ -1813,7 +1822,7 @@ export function createHttpServer(options: {
         identify(bearerToken(req.headers.authorization));
       if (!who) {
         authFailures.record(clientKey);
-        socket.end("HTTP/1.1 401 Unauthorized\r\n\r\n");
+        rejectUpgrade("HTTP/1.1 401 Unauthorized\r\n\r\n");
         return;
       }
       // The computer has its places, each device its own few: one device cannot take them all.
@@ -1823,7 +1832,7 @@ export function createHttpServer(options: {
       for (const [key, n] of open) if (key !== "owner") devicesHeld += n;
       for (const [key, n] of upgrading) if (key !== "owner") devicesHeld += n;
       if (who.owner ? held >= maxClients : held >= maxPerDevice || devicesHeld >= maxClients) {
-        socket.end("HTTP/1.1 503 Service Unavailable\r\n\r\n");
+        rejectUpgrade("HTTP/1.1 503 Service Unavailable\r\n\r\n");
         return;
       }
       const count = (map: Map<string, number>, by: number) => {

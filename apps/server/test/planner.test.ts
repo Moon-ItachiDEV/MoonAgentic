@@ -682,4 +682,34 @@ describe("Planner dans le serveur", () => {
     expect(plannerMessages).toHaveLength(1);
     expect(plannerMessages[0]!.text).toBe("/fils");
   });
+
+  it("records coordinatorId when sending guard defers a chained task so onThread wakes it without waiting for tick (#353)", async () => {
+    const env = await createCoordinatedEnv({ cleanup, hubOptions: { plannerTickMs: 3_600_000 } });
+    await env.hold();
+    const a = env.hub.planner.add({
+      text: "/fils",
+      projectId: env.projectId,
+      at: Date.now() - 2000,
+      access: "ask",
+    });
+    const c = env.hub.planner.add({
+      text: "/fils",
+      projectId: env.projectId,
+      at: Date.now() - 1000,
+      access: "ask",
+    });
+    const b = env.hub.planner.add({
+      text: "/fils",
+      projectId: env.projectId,
+      after: a.id,
+      access: "ask",
+    });
+    env.hub.planner.tick();
+    await env.release();
+
+    await soon(() => env.hub.planner.get(a.id)?.state).toBe("done");
+    await soon(() => env.hub.planner.get(c.id)?.state).toBe("done");
+    await soon(() => env.hub.planner.get(b.id)?.state).toBe("done");
+    await env.hub.whenIdle(env.coordinatorId);
+  });
 });

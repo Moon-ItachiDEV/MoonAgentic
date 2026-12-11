@@ -204,4 +204,19 @@ describe("commands that install skills, read before they run", () => {
     expect(output).toBe("");
     expect(hits).toEqual([]);
   });
+
+  it("refuses shells and inline code hidden behind true/false/null values after boolean launcher options (#392)", () => {
+    for (const cmd of [
+      "npm exec --yes true bash /tmp/x",
+      "npm x --ignore-scripts true bash /tmp/x",
+      "npm exec --workspaces null cmd /c dir",
+      "npx --no true bash /tmp/x",
+      'npm exec --yes false node -e "1"',
+    ]) {
+      expect(checkSkillCommand(cmd).kind, cmd).toBe("refused");
+    }
+    expect(checkSkillCommand("npx -y skills add vercel-labs/agent-skills")).toEqual({
+      kind: "known",
+    });
+  });
 });

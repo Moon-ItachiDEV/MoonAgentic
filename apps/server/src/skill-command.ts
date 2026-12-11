@@ -303,7 +303,13 @@ function checkParsed(parsedWords: ParsedWord[]): SkillCommandCheck {
         return { kind: "refused", reason: REFUSED.call };
       }
       if (!["-y", "--yes", "-q", "--quiet", "--silent"].includes(o)) plain = false;
-      const next = o.includes("=") || LAUNCHER_BOOL_OPTIONS.has(o) ? [idx + 1] : [idx + 1, idx + 2];
+      // npm/nopt consumes a following `true`, `false`, or `null` literal as a boolean option's value.
+      const boolTakesVal =
+        LAUNCHER_BOOL_OPTIONS.has(o) && /^(?:true|false|null)$/i.test(words[idx + 1] ?? "");
+      const next =
+        o.includes("=") || (LAUNCHER_BOOL_OPTIONS.has(o) && !boolTakesVal)
+          ? [idx + 1]
+          : [idx + 1, idx + 2];
       for (const n of next) {
         if (!seen.has(n)) {
           seen.add(n);

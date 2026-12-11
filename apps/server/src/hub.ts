@@ -1661,7 +1661,9 @@ export class Hub {
   discussionsProject(): string {
     const made = this.store.listProjects().find((p) => this.isDiscussions(p.id));
     if (made && existsSync(made.path)) {
-      this.store.setSetting("discussionsProjectId", made.id);
+      if (this.store.getSetting<string | null>("discussionsProjectId", null) !== made.id) {
+        this.store.setSetting("discussionsProjectId", made.id);
+      }
       return made.id;
     }
     const folder = path.join(defaultParent(this.store.listProjects(), this.homeDir), "Discussions");

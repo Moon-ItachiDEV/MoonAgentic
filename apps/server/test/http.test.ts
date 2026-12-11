@@ -168,6 +168,7 @@ async function serve(options: ServeOpts = {}) {
     deps,
     cut,
     conns,
+    server,
   };
 }
 
@@ -1319,5 +1320,29 @@ describe("compression HTTP et WebSocket", () => {
     } finally {
       process.off("uncaughtException", onUncaught);
     }
+  });
+
+  it("destroys rejected WebSocket upgrade sockets once the HTTP error finishes even if the client never closes", async () => {
+    const s = await serve();
+    const port = Number(s.origin.split(":")[1]);
+    const closed = await new Promise<boolean>((resolve) => {
+      const sock = connect({ port, host: "127.0.0.1", allowHalfOpen: true }, () => {
+        sock.write(
+          `GET /ws HTTP/1.1\r\nHost: ${s.origin}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n` +
+            `Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n`,
+        );
+      });
+      // Keep client write-half open after server sends 401 FIN: server must destroy the socket.
+      sock.on("data", () => {
+        setTimeout(() => {
+          s.server.getConnections((_err, count) => {
+            sock.destroy();
+            resolve(count === 0);
+          });
+        }, 120);
+      });
+      sock.on("error", () => undefined);
+    });
+    expect(closed).toBe(true);
   });
 });
