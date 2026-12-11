@@ -53,4 +53,19 @@ describe("archived projects", () => {
     expect(tabProjects(projects, ["c", "b", "a"]).map((p) => p.id)).toEqual(["c", "b", "a", "d"]);
     expect(startProject({ projects, projectOrder: ["c", "a"], looseHome: false })?.id).toBe("c");
   });
+
+  it("returns undefined when every project is locked or archived and Discussions does not exist yet (#388)", () => {
+    expect(
+      startProject({ projects: [project("a", { locked: true })], looseHome: false }),
+    ).toBeUndefined();
+    expect(
+      startProject({ projects: [project("a", { archived: true })], looseHome: false }),
+    ).toBeUndefined();
+    expect(
+      startProject({
+        projects: [project("a", { locked: true }), project("Discussions")],
+        looseHome: false,
+      })?.id,
+    ).toBe("Discussions");
+  });
 });

@@ -706,6 +706,7 @@ function ChatBody(props: {
                 ref={area}
                 rows={1}
                 value={value}
+                data-thread-id={thread.id}
                 placeholder={`Demander à ${bot.name}`}
                 aria-label="Message"
                 autoComplete="off"

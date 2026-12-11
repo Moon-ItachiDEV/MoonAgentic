@@ -1412,9 +1412,26 @@ export class Hub {
       const refused = storageTrouble(error);
       const said = !!refused && this.storageFailed(error);
       // Locked meanwhile: the failure says nothing of the project either.
-      if (answering?.locked()) throw new Error(LOCKED_PROJECT, { cause: error });
-      if (!said) throw error;
-      throw new Error(`${refused} : rien n'a été enregistré.`, { cause: error });
+      if (
+        answering?.locked() ||
+        (message.type === "thread.setArchived" && this.lockedThread(message.threadId))
+      ) {
+        throw new Error(LOCKED_PROJECT, { cause: error });
+      }
+      const out = said
+        ? new Error(`${refused} : rien n'a été enregistré.`, { cause: error })
+        : error;
+      if (
+        message.type === "thread.setArchived" &&
+        !message.requestId &&
+        !this.clients.has(client)
+      ) {
+        const text = out instanceof Error ? out.message : String(out);
+        for (const other of this.clients) {
+          if (other.deviceId === client.deviceId) other.send({ type: "error", message: text });
+        }
+      }
+      throw out;
     } finally {
       answering?.done();
     }
@@ -1428,9 +1445,23 @@ export class Hub {
     }
     if (this.refuseLocked(message)) return;
     const sent = this.sendKey(client, message);
-    if (sent && this.alreadySent(sent.actor, sent.key)) return;
+    const ackDuplicate = () => {
+      if (
+        (message.type === "thread.send" || message.type === "thread.setArchived") &&
+        message.requestId
+      ) {
+        client.send({ type: "done", requestId: message.requestId });
+      }
+    };
+    if (sent && this.alreadySent(sent.actor, sent.key)) {
+      ackDuplicate();
+      return;
+    }
     if (sent) this.rememberSend(sent.actor, sent.key);
-    if (sent && this.doneBefore(client, message)) return;
+    if (sent && this.doneBefore(client, message)) {
+      ackDuplicate();
+      return;
+    }
     try {
       await this.runMessage(client, message);
     } catch (error) {
@@ -4618,8 +4649,12 @@ export class Hub {
       this.admit();
       void this.quotaRelief.tick();
       // Its coordinator hears what its threads did while it was on hold.
-      for (const t of this.store.listThreads())
-        if (t.projectId === project.id && t.kind === "coordinator") this.wakeCoordinator(t.id);
+      for (const t of this.store.listThreads()) {
+        if (t.projectId === project.id && t.kind === "coordinator") {
+          if (t.quota?.state !== "wait") this.sendNextQueued(t.id);
+          this.wakeCoordinator(t.id);
+        }
+      }
       return;
     }
     const atWork = this.store
@@ -4752,7 +4787,13 @@ export class Hub {
     for (const thread of threads) {
       this.broadcast({ type: "thread", thread });
     }
-    if (!this.closed) this.coordinators.drainLine(threads[0]!.id);
+    if (!this.closed) {
+      const nextId = threads[0]!.id;
+      this.coordinators.drainLine(nextId);
+      if (threads[0]!.quota?.state !== "wait" && !this.paused(projectId)) {
+        this.sendNextQueued(nextId);
+      }
+    }
   }
 
   private async startSession(

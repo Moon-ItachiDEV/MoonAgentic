@@ -315,6 +315,7 @@ export const ClientMessage = z.discriminatedUnion("type", [
   z
     .object({
       type: z.literal("thread.send"),
+      requestId: id.optional(),
       threadId: id,
       text: messageText,
       attachments,
@@ -429,6 +430,7 @@ export const ClientMessage = z.discriminatedUnion("type", [
   z.object({ type: z.literal("review.publish"), requestId: id, threadId: id }),
   z.object({
     type: z.literal("thread.setArchived"),
+    requestId: id.optional(),
     threadId: id,
     archived: z.boolean(),
     sendId: sendId.optional(),

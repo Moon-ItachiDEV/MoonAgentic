@@ -421,14 +421,11 @@ export function App() {
   }, [lockedIds]);
   /** Threads currently being resolved (`true`) or reopened (`false`), until server confirms or refuses. */
   const [archiving, setArchiving] = useState<Record<string, boolean>>({});
-  const lastNotice = useRef<string | null>(state.notice);
   useEffect(() => {
-    const noticeChanged = state.notice !== lastNotice.current;
-    lastNotice.current = state.notice;
     setArchiving((cur) => {
       const entries = Object.entries(cur);
       if (!entries.length) return cur;
-      if (state.status === "unauthorized" || (noticeChanged && state.notice)) return {};
+      if (state.status === "unauthorized") return {};
       const byId = new Map(state.threads.map((t) => [t.id, t]));
       let changed = false;
       const next: Record<string, boolean> = {};
@@ -439,7 +436,7 @@ export function App() {
       }
       return changed ? next : cur;
     });
-  }, [state.threads, state.notice, state.status]);
+  }, [state.threads, state.status]);
   // Every hook is above: an early return before one of them breaks the page when the state changes.
   // Before any early return, as every hook. Leaving the thread drops a rename left open there, unsaved.
   const routeThreadId = route.name === "thread" ? route.threadId : undefined;
@@ -507,11 +504,16 @@ export function App() {
     const known = connection.getState();
     // Before the server has said which projects exist, none is assumed missing.
     if (!known.ready) throw new Error("MoonAgentic se connecte encore : réessaie dans un instant.");
-    const already = known.projects[0]?.id;
+    const already = startProject({
+      projects: known.projects,
+      projectOrder: known.projectOrder,
+      looseHome: false,
+      pickedProjectId,
+    })?.id;
     if (already) return already;
     const id = await connection.request({ type: "project.discussions", requestId: newId() });
     const now = connection.getState().projects;
-    if (now.some((p) => p.id !== id)) return id;
+    if (now.some((p) => p.id !== id && !p.locked && !p.archived)) return id;
     pickProject(id);
     return id;
   };
@@ -598,8 +600,20 @@ export function App() {
   };
   const setArchived = (id: string, archived: boolean) => {
     if (archiving[id] === archived) return;
-    if (!connection.send({ type: "thread.setArchived", threadId: id, archived })) return;
     setArchiving((cur) => ({ ...cur, [id]: archived }));
+    connection
+      .request({ type: "thread.setArchived", requestId: newId(), threadId: id, archived })
+      .catch((error: unknown) => {
+        connection.notify(error instanceof Error ? error.message : String(error));
+      })
+      .finally(() => {
+        setArchiving((cur) => {
+          if (cur[id] !== archived) return cur;
+          const next = { ...cur };
+          delete next[id];
+          return next;
+        });
+      });
   };
   // The title in the thread's header becomes the field: from elsewhere, the thread opens first.
   const renameThread = (t: Thread) => {
@@ -877,7 +891,7 @@ export function App() {
         onNewProject={() => setCreatingProject(true)}
         {...(state.ready && !t && looseHome && !discussions
           ? { onNeedProject: needLoose }
-          : state.ready && !state.projects.length
+          : state.ready && !t && !project && !routeProject
             ? { onNeedProject: needDiscussions }
             : {})}
         loose={!t && looseConversation}
@@ -1536,6 +1550,7 @@ export function App() {
                 agents={state.agents}
                 favorites={state.favorites}
                 ready={state.ready}
+                online={state.status === "open"}
                 onOpenConnections={openAgents}
                 onStart={async (pick) => {
                   await connection.request({

@@ -31,31 +31,41 @@ export interface ImageDrafts {
   ready: ImageRef[];
   add(files: File[]): void;
   remove(key: string): void;
-  /** The message left with them: they are its own now. */
-  sent(): void;
+  /** Marks uploaded ids as in-flight so unmounting the composer does not delete them on disk. */
+  hold(ids: readonly string[]): void;
+  /** Releases held ids after a failed send; deletes them if the composer already unmounted. */
+  release(ids: readonly string[]): void;
+  /** The message left with them: they are its own now (scoped to `ids` when given). */
+  sent(ids?: readonly string[]): void;
 }
 
 export function useImageDrafts(): ImageDrafts {
   const list = useRef<Entry[]>([]);
+  const held = useRef<Set<string>>(new Set());
+  const mounted = useRef(true);
   const [, render] = useState(0);
   const put = (next: Entry[]) => {
+    if (!mounted.current) return;
     list.current = next;
     render((n) => n + 1);
   };
   const forget = (entry: Entry, keepOnServer = false) => {
     entry.stop.abort();
     if (entry.preview) URL.revokeObjectURL(entry.preview);
-    if (entry.image && !keepOnServer) discardImage(entry.image.id);
+    if (entry.image && !keepOnServer && !held.current.has(entry.image.id)) {
+      discardImage(entry.image.id);
+    }
   };
 
   // Leaving the composer with files not sent: the server does not keep them waiting.
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
       for (const entry of list.current) forget(entry);
       list.current = [];
-    },
-    [],
-  );
+    };
+  }, []);
 
   const add = (files: File[]) => {
     const room = roomFor(list.current.length, files.length);
@@ -136,13 +146,39 @@ export function useImageDrafts(): ImageDrafts {
   const remove = (key: string) => {
     const entry = list.current.find((e) => e.key === key);
     if (!entry) return;
+    if (entry.image && held.current.has(entry.image.id)) return;
     forget(entry);
     put(list.current.filter((e) => e.key !== key));
   };
 
-  const sent = () => {
-    for (const entry of list.current) forget(entry, true);
-    put([]);
+  const hold = (ids: readonly string[]) => {
+    for (const id of ids) held.current.add(id);
+  };
+
+  const release = (ids: readonly string[]) => {
+    for (const id of ids) {
+      held.current.delete(id);
+      if (!mounted.current) discardImage(id);
+    }
+  };
+
+  const sent = (ids?: readonly string[]) => {
+    if (!ids) {
+      for (const entry of list.current) {
+        if (entry.image) held.current.delete(entry.image.id);
+        forget(entry, true);
+      }
+      put([]);
+      return;
+    }
+    const done = new Set(ids);
+    for (const id of done) held.current.delete(id);
+    const kept: Entry[] = [];
+    for (const entry of list.current) {
+      if (entry.image && done.has(entry.image.id)) forget(entry, true);
+      else kept.push(entry);
+    }
+    put(kept);
   };
 
   const drafts = list.current;
@@ -152,6 +188,8 @@ export function useImageDrafts(): ImageDrafts {
     ready: drafts.flatMap((d) => (d.image ? [d.image] : [])),
     add,
     remove,
+    hold,
+    release,
     sent,
   };
 }

@@ -76,6 +76,34 @@ import { useScreen } from "../v2/use-screen.ts";
 import { touchScreen } from "../touch.ts";
 
 /**
+ * Whether `card` should handle a window-level file drag/drop event targeting `target`.
+ * In split view (coordinator + right pane `#rpan`), each panel owns drops inside its own half,
+ * while a closed (`inert`) pane never accepts drops.
+ */
+export function ownsDropTarget(
+  card: {
+    closest(selector: string): unknown;
+    ownerDocument?: { querySelector(selector: string): unknown } | null;
+  } | null,
+  target: EventTarget | null,
+): boolean {
+  if (!card || card.closest("[inert]")) return false;
+  const inPane = !!card.closest("#rpan");
+  const node = target as {
+    closest?: (selector: string) => unknown;
+    parentElement?: { closest?: (selector: string) => unknown } | null;
+  } | null;
+  const targetInPane = !!(node?.closest
+    ? node.closest("#rpan")
+    : node?.parentElement?.closest?.("#rpan"));
+  if (inPane) return targetInPane;
+  if (targetInPane && card.ownerDocument?.querySelector("#rpan:not([inert]) .cmp")) {
+    return false;
+  }
+  return true;
+}
+
+/**
  * Whether Enter sends. On a touch screen it goes to a new line, since the keyboard there has
  * no other way to make one, and the send button sends (audit N32).
  */
@@ -136,6 +164,8 @@ export function Composer(props: {
   const [text, setText] = useState(initialDraft.text);
   /** Pull request links pasted: shown as chips, sent in full. */
   const [prs, setPrs] = useState<PrLink[]>(initialDraft.links);
+  const draftState = useRef({ text, prs });
+  draftState.current = { text, prs };
   const draftOf = thread?.id;
   useEffect(() => {
     if (draftOf) writeDraft(draftOf, withPrLinks(text, prs));
@@ -299,17 +329,20 @@ export function Composer(props: {
 
   // What is written while the agent works waits on the server, which sends it when the turn
   // ends: every window sees the same messages, and they outlive this page.
-  const enqueue = (written = text) => {
+  const enqueue = (written = text, restore?: { text: string; prs: PrLink[] }) => {
     const queued = written.trim();
     if (!thread || !queued) return;
     // Taken at once, so the next one can be written straight away: it comes back if the
     // server refuses it and nothing was typed meanwhile.
     putText("", 0);
+    setPrs([]);
     connection
       .request({ type: "thread.queue", requestId: newId(), threadId: thread.id, text: queued })
       .catch((e: unknown) => {
         connection.notify(e instanceof Error ? e.message : String(e));
-        setText((now) => now || queued);
+        if (draftState.current.text || draftState.current.prs.length) return;
+        setText(restore?.text ?? queued);
+        if (restore?.prs.length) setPrs(restore.prs);
       });
   };
 
@@ -683,28 +716,52 @@ export function Composer(props: {
         connection.notify("Une image part avec un message envoyé entre deux réponses.");
         return;
       }
-      enqueue(submission.text);
-      setPrs([]);
+      enqueue(submission.text, { text, prs });
       return;
     }
     const sendTo = to ?? agentId;
     if (!canSend || !sendTo) return;
     const value = submission.text;
-    const attachments = images.ready.length ? { attachments: images.ready.map((i) => i.id) } : {};
+    const attachmentIds = images.ready.map((i) => i.id);
+    const attachments = attachmentIds.length ? { attachments: attachmentIds } : {};
     if (thread) {
-      // Writing in a resolved thread opens it again.
-      if (thread.archived)
-        connection.send({ type: "thread.setArchived", threadId: thread.id, archived: false });
-      if (
-        connection.send({ type: "thread.send", threadId: thread.id, text: value, ...attachments })
-      ) {
+      setBusy(true);
+      images.hold(attachmentIds);
+      let succeeded = false;
+      try {
+        // Writing in a resolved thread opens it again first so any unarchive failure surfaces directly.
+        if (thread.archived) {
+          await connection.request({
+            type: "thread.setArchived",
+            requestId: newId(),
+            threadId: thread.id,
+            archived: false,
+          });
+        }
+        await connection.request({
+          type: "thread.send",
+          requestId: newId(),
+          threadId: thread.id,
+          text: value,
+          ...attachments,
+        });
+        succeeded = true;
+        // Clear localStorage directly too in case the composer unmounted while the request was in flight.
+        writeDraft(thread.id, "");
         setText("");
         setPrs([]);
-        images.sent();
+        images.sent(attachmentIds);
+      } catch (e) {
+        // The message and attachments stay in the composer, with the reason shown as a notice.
+        connection.notify(e instanceof Error ? e.message : String(e));
+      } finally {
+        if (!succeeded) images.release(attachmentIds);
+        setBusy(false);
       }
       return;
     }
     setBusy(true);
+    images.hold(attachmentIds);
     // Handed to another agent at its limit: that agent starts with its own model and settings.
     const own = sendTo === agentId;
     const changed = Object.entries(own ? settings : {}).filter(
@@ -712,6 +769,7 @@ export function Composer(props: {
     );
     // Where the user was when they sent it: the new thread opens only if they stayed.
     const from = location.pathname;
+    let succeeded = false;
     try {
       // No project yet: the conversation goes to « Discussions », made now if need be.
       const projectId = project?.id ?? (await needProject());
@@ -728,9 +786,10 @@ export function Composer(props: {
         text: value,
         ...attachments,
       });
+      succeeded = true;
       setText("");
       setPrs([]);
-      images.sent();
+      images.sent(attachmentIds);
       // Gone to another page while the thread was being made: it is not pulled back from
       // there. The thread is in the lists, at work.
       if (location.pathname === from) props.onCreated(id);
@@ -738,6 +797,7 @@ export function Composer(props: {
       // The message stays in the composer, with the reason shown as a notice.
       connection.notify(e instanceof Error ? e.message : String(e));
     } finally {
+      if (!succeeded) images.release(attachmentIds);
       setBusy(false);
     }
   };
@@ -768,30 +828,37 @@ export function Composer(props: {
     const files = [...(event.target.files ?? [])];
     // Emptied, so picking the same file again is seen.
     event.target.value = "";
-    if (files.length) images.add(files);
+    if (!busy && files.length) images.add(files);
     input.current?.focus();
   };
 
-  // Files dropped anywhere on the page go to the message; without this the browser would
-  // leave the app to show the file instead.
-  const canTake = !!project;
+  // Files dropped anywhere on the page go to the hovered pane's message; without this the
+  // browser would leave the app to show the file instead.
+  const canTake = !!project && !busy;
   const addImages = useRef(images.add);
   addImages.current = images.add;
   useEffect(() => {
     let over = 0;
     const enter = (event: DragEvent) => {
       if (!carriesFiles(event.dataTransfer)) return;
+      if (!ownsDropTarget(card.current, event.target)) {
+        over = 0;
+        setDropping(false);
+        return;
+      }
       over += 1;
       if (canTake) setDropping(true);
     };
     const leave = (event: DragEvent) => {
       if (!carriesFiles(event.dataTransfer)) return;
+      if (!ownsDropTarget(card.current, event.target)) return;
       over = Math.max(0, over - 1);
       if (!over) setDropping(false);
     };
     const hover = (event: DragEvent) => {
       if (!carriesFiles(event.dataTransfer)) return;
       event.preventDefault();
+      if (!ownsDropTarget(card.current, event.target)) return;
       if (event.dataTransfer) event.dataTransfer.dropEffect = canTake ? "copy" : "none";
     };
     const drop = (event: DragEvent) => {
@@ -799,6 +866,7 @@ export function Composer(props: {
       event.preventDefault();
       over = 0;
       setDropping(false);
+      if (!ownsDropTarget(card.current, event.target)) return;
       const files = [...(event.dataTransfer?.files ?? [])];
       if (canTake && files.length) {
         addImages.current(files);
@@ -992,7 +1060,7 @@ export function Composer(props: {
             aria-label="Mettre en file"
             title="Mettre en file : part dès que l'agent a fini (Entrée)"
             disabled={busy}
-            onClick={() => enqueue()}
+            onClick={() => void submit()}
           >
             <I n="up" s={19} />
           </button>
@@ -1176,8 +1244,10 @@ export function Composer(props: {
           <textarea
             ref={input}
             hidden={!!voice}
+            readOnly={busy}
             rows={1}
             value={text}
+            data-thread-id={thread?.id}
             placeholder={placeholder}
             aria-label={props.label ?? "Message"}
             role="combobox"
@@ -1196,6 +1266,10 @@ export function Composer(props: {
             }}
             onSelect={(e) => setCaret(e.currentTarget.selectionStart)}
             onPaste={(e) => {
+              if (busy) {
+                e.preventDefault();
+                return;
+              }
               const files = pastedImages(e.clipboardData);
               if (files.length) {
                 e.preventDefault();

@@ -73,7 +73,9 @@ const okTicket = (ticket: string) =>
 const res = (status: number) => new Response(null, { status });
 const bearer = (init?: FetchInit) => (init?.headers?.authorization ?? "").replace(/^Bearer /, "");
 const sentOn = (s: FakeWebSocket) =>
-  s.sent.map((r) => JSON.parse(r) as { type: string; sendId?: string; text?: string });
+  s.sent.map(
+    (r) => JSON.parse(r) as { type: string; requestId?: string; sendId?: string; text?: string },
+  );
 const sentTypes = (s: FakeWebSocket) => sentOn(s).map((m) => m.type);
 const sends = (s: FakeWebSocket) => sentOn(s).filter((m) => m.type === "thread.send");
 const snap = (epoch?: string, over: Partial<Snapshot> = {}) => ({
@@ -846,5 +848,89 @@ describe("tickets, revocation, renewal, drafts, and initial page load", () => {
     await tick();
     lastWs().open();
     expect(st(conn).status).toBe("open");
+  });
+
+  it("correlates thread.send and thread.setArchived requests without double-sending on reconnect (#365, #379)", async () => {
+    const { conn, socket } = await openConn();
+    socket.emit(snap("e1"));
+
+    // 1. thread.send via request() attaches a sendId, rejects on server error (leaving caller's draft intact).
+    const refused = conn.request({
+      type: "thread.send",
+      requestId: "r-send-err",
+      threadId: "t1",
+      text: "Brouillon précieux",
+    });
+    const sentErr = sentOn(socket).find((m) => m.type === "thread.send");
+    expect(sentErr?.sendId).toBeTruthy();
+    expect(sentErr?.requestId).toBe("r-send-err");
+    socket.emit({ type: "pong" });
+    socket.emit({ type: "error", requestId: "r-send-err", message: "Fil occupé." });
+    await expect(refused).rejects.toThrow("Fil occupé.");
+    expect(st(conn).notice).toBeNull();
+
+    // 2. Unconfirmed thread.send on a dead connection is resent ONCE via unconfirmed (not again on snapshot).
+    const pendingSend = conn.request({
+      type: "thread.send",
+      requestId: "r-send-ok",
+      threadId: "t1",
+      text: "Après coupure",
+    });
+    const firstSendId = sentOn(socket)
+      .filter((m) => m.type === "thread.send")
+      .at(-1)!.sendId!;
+    await tick(C.CONFIRM_MS + 10);
+    const s2 = lastWs();
+    expect(s2).not.toBe(socket);
+    s2.open();
+    s2.emit(snap("e1"));
+    const resent = sends(s2);
+    expect(resent).toHaveLength(1);
+    expect(resent[0]!.sendId).toBe(firstSendId);
+    expect(resent[0]!.requestId).toBe("r-send-ok");
+    s2.emit({ type: "pong" });
+    s2.emit({ type: "done", requestId: "r-send-ok" });
+    await expect(pendingSend).resolves.toBe("");
+
+    // 3. Confirmed thread.setArchived whose connection drops mid-work re-asks on snapshot and finishes cleanly.
+    expect(C.askTimeoutFor("thread.setArchived")).toBe(3 * 60_000);
+    const archiving = conn.request({
+      type: "thread.setArchived",
+      requestId: "r-arch",
+      threadId: "t1",
+      archived: true,
+    });
+    s2.emit({ type: "pong" });
+    s2.closeNow();
+    await tick(1_000);
+    const s3 = lastWs();
+    s3.open();
+    // Not in unconfirmed anymore (already ponged), so onopen doesn't send it — snapshot askAgain does.
+    expect(sentTypes(s3)).not.toContain("thread.setArchived");
+    s3.emit(snap("e1"));
+    expect(sentTypes(s3)).toContain("thread.setArchived");
+    s3.emit({ type: "error", requestId: "r-arch", message: "Worktree occupé." });
+    await expect(archiving).rejects.toThrow("Worktree occupé.");
+
+    // 4. A timed-out unconfirmed thread.send is evicted from unconfirmed so it never ghost-replays later.
+    const { conn: c4, socket: s4 } = await openConn({ askTimeoutMs: 500 });
+    s4.emit(snap("e1"));
+    const timedOut = c4.request({
+      type: "thread.send",
+      requestId: "r-timeout",
+      threadId: "t1",
+      text: "Ne jamais fantômer",
+    });
+    const expiredSendId = sentOn(s4).find((m) => m.type === "thread.send")!.sendId!;
+    s4.closeNow();
+    const caught = timedOut.catch((e: unknown) => (e instanceof Error ? e.message : String(e)));
+    await tick(600);
+    expect(await caught).toBe(C.LOST_UNKNOWN);
+    expect(c4.waitsForConfirmation(expiredSendId)).toBe(false);
+    await tick(1_000);
+    const s5 = lastWs();
+    s5.open();
+    s5.emit(snap("e1"));
+    expect(sends(s5)).toEqual([]);
   });
 });

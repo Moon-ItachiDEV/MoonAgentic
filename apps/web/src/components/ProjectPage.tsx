@@ -437,10 +437,13 @@ export function CoordinatorStart(props: {
   agents: AgentInfo[];
   favorites: Favorites;
   ready: boolean;
+  /** Whether the WebSocket is currently open; defaults to true when omitted. */
+  online?: boolean;
   onStart: (pick: ModelPick) => Promise<void>;
   onOpenConnections: () => void;
 }) {
   const ready = props.agents.filter((a) => a.available);
+  const online = props.online ?? true;
   const settings = useSyncExternalStore(
     connection.subscribe,
     () => connection.getState().coordinator,
@@ -455,28 +458,45 @@ export function CoordinatorStart(props: {
   // The project's composer always speaks to its coordinator: with the orchestrator's model of
   // Réglages › Préférences at hand (Fable, else Neon's orchestrator), it starts by itself.
   // An agent may take long to say its models, or never (signed out): not waited for forever.
+  const [starting, setStarting] = useState(false);
   const [patient, setPatient] = useState(true);
   const auto = autoCoordinator(props.agents, settings, patient);
   const orchestrator = auto.pick;
+  const chosen = picked ?? orchestrator;
   useEffect(() => {
-    if (!auto.waiting) return;
+    if (!auto.waiting || !online) return;
     const timer = setTimeout(() => setPatient(false), MODELS_WAIT_MS);
     return () => clearTimeout(timer);
-  }, [auto.waiting]);
+  }, [auto.waiting, online]);
+  const startRef = useRef(props.onStart);
+  startRef.current = props.onStart;
+  const orchAgent = orchestrator?.agentId;
+  const orchModel = orchestrator?.model;
   const started = useRef<string | null>(null);
-  const { onStart } = props;
   useEffect(() => {
-    if (!props.ready || !orchestrator || pick) return;
-    if (started.current === props.project.id) return;
-    started.current = props.project.id;
-    onStart(orchestrator).catch((e: unknown) =>
-      setError(e instanceof Error ? e.message : String(e)),
-    );
-  }, [onStart, props.ready, orchestrator, pick, props.project.id]);
+    if (!online) {
+      started.current = null;
+      return;
+    }
+    if (!props.ready || !orchAgent || pick) return;
+    const key = `${props.project.id}:${orchAgent}:${orchModel ?? ""}`;
+    if (started.current === key) return;
+    started.current = key;
+    setError(undefined);
+    setStarting(true);
+    startRef
+      .current({ agentId: orchAgent, ...(orchModel ? { model: orchModel } : {}) })
+      .catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)))
+      .finally(() => setStarting(false));
+  }, [props.ready, online, orchAgent, orchModel, pick, props.project.id]);
   // Claude's and Antigravity's models are only known once asked: asked once each, while there
   // is no coordinator, to find the orchestrator's model.
   const discovered = useRef(new Set<string>());
   useEffect(() => {
+    if (!online) {
+      discovered.current.clear();
+      return;
+    }
     if (!props.ready) return;
     for (const agent of props.agents) {
       if (agent.id !== "claude" && agent.id !== "antigravity") continue;
@@ -486,23 +506,23 @@ export function CoordinatorStart(props: {
       discovered.current.add(key);
       connection.send({ type: "agent.discover", agentId: agent.id, projectId: props.project.id });
     }
-  }, [props.ready, props.agents, props.project.id]);
+  }, [props.ready, online, props.agents, props.project.id]);
 
-  const { groups, favoritesOnly } = routeChoices(props.agents, props.favorites, picked, all);
+  const { groups, favoritesOnly } = routeChoices(props.agents, props.favorites, chosen, all);
   const choices: Choice[] = groups.flatMap((g) =>
     g.options.map((o) => ({ value: o.value, label: o.label, group: g.agent.name })),
   );
-  const value = picked ? routeValue(picked.agentId, picked.model) : "";
+  const value = chosen ? routeValue(chosen.agentId, chosen.model) : "";
   return (
     <div className="view" id="view">
       <div className="empty cst">
-        {props.ready && !orchestrator && !auto.waiting && (
+        {props.ready && ((!orchestrator && !auto.waiting) || !!error || !online) && (
           <>
             <span className="ei">
               <I n="branch" s={24} />
             </span>
             <b>Coordinateur du projet</b>
-            {picked ? (
+            {chosen ? (
               <>
                 <div className="ins">
                   <ChoiceRow
@@ -528,11 +548,15 @@ export function CoordinatorStart(props: {
                 </div>
                 <button
                   className="newth press"
+                  disabled={starting}
                   onClick={() => {
+                    if (starting) return;
                     setError(undefined);
+                    setStarting(true);
                     props
-                      .onStart(picked)
-                      .catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)));
+                      .onStart(chosen)
+                      .catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)))
+                      .finally(() => setStarting(false));
                   }}
                 >
                   Activer le coordinateur

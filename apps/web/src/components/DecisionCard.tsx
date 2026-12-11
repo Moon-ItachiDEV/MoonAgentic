@@ -343,17 +343,30 @@ export function DecisionCard(props: {
   const keys = useRef<(event: KeyboardEvent) => void>(() => undefined);
   keys.current = (event) => {
     if (!wait || folded || event.defaultPrevented || card.current?.style.display === "none") return;
+    if (card.current?.closest("[inert]")) return;
     if (event.metaKey || event.ctrlKey || event.altKey || event.isComposing) return;
     const target = event.target as HTMLElement | null;
     const inside = !!target && !!card.current?.contains(target);
     if (!inside) {
       if (document.querySelector(".scrim, [aria-modal]")) return;
-      // Two conversations side by side: only the first card listens from outside itself.
-      if (document.querySelector(".dc") !== card.current) return;
-      const typing = target instanceof HTMLTextAreaElement && target.value === "";
-      if (!typing && target !== document.body && target !== null) return;
+      const isTextarea = target instanceof HTMLTextAreaElement;
+      const ownComposer =
+        isTextarea &&
+        target.value === "" &&
+        !!props.threadId &&
+        target.dataset.threadId === props.threadId;
+      if (isTextarea) {
+        if (!ownComposer) return;
+      } else {
+        if (target !== document.body && target !== null) return;
+        // Two conversations side by side: when nothing is focused, only the first active card listens.
+        const firstActive = [...document.querySelectorAll(".dc")].find(
+          (el) => !el.closest("[inert]") && (el as HTMLElement).style.display !== "none",
+        );
+        if (firstActive !== card.current) return;
+      }
       if (wait.threadId !== props.threadId) return;
-      if (typing && wait.kind === "permission") return;
+      if (ownComposer && wait.kind === "permission") return;
       if (since.current.id !== wait.id || Date.now() - since.current.at < FRESH) return;
     } else if (target === own.current) return;
     const action = cardKey(event.key, Math.min(rows, 9), waits.length);
