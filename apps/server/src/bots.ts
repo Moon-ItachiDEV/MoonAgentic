@@ -1585,83 +1585,90 @@ export class Bots {
       const seen = { ...this.host.getSetting<Record<string, number>>(SEEN_SETTING, {}) };
       for (const bot of this.saved()) {
         if (bot.setup || this.closed) continue;
-        let home: string;
         try {
-          home = await this.home(bot.profile);
-        } catch {
-          continue;
-        }
-        const out = path.join(home, "cron", "output");
-        const since = seen[bot.id];
-        if (since === undefined) {
-          // Met for the first time: what its routines wrote before is not news.
-          first.add(bot.id);
-          continue;
-        }
-        if (!existsSync(out)) continue;
-        let jobDirs: string[];
-        try {
-          jobDirs = readdirSync(out);
-        } catch {
-          continue;
-        }
-        const runs: { jobId: string; file: string; at: number }[] = [];
-        for (const jobId of jobDirs) {
-          const dir = path.join(out, jobId);
-          let files: string[];
+          let home: string;
           try {
-            files = readdirSync(dir);
+            home = await this.home(bot.profile);
           } catch {
             continue;
           }
-          for (const file of files) {
-            const at = runTime(file);
-            if (at === undefined) continue;
-            let mtime = at;
+          const out = path.join(home, "cron", "output");
+          const since = seen[bot.id];
+          if (since === undefined) {
+            // Met for the first time: what its routines wrote before is not news.
+            first.add(bot.id);
+            continue;
+          }
+          if (!existsSync(out)) continue;
+          let jobDirs: string[];
+          try {
+            jobDirs = readdirSync(out);
+          } catch {
+            continue;
+          }
+          const runs: { jobId: string; file: string; at: number }[] = [];
+          for (const jobId of jobDirs) {
+            const dir = path.join(out, jobId);
+            let files: string[];
             try {
-              mtime = statSync(path.join(dir, file)).mtimeMs;
+              files = readdirSync(dir);
             } catch {
               continue;
             }
-            if (mtime > since) runs.push({ jobId, file, at: mtime });
-          }
-        }
-        if (!runs.length) continue;
-        runs.sort((a, b) => a.at - b.at);
-        if (runs.some((r) => !this.jobNames.has(`${bot.id}/${r.jobId}`))) {
-          try {
-            for (const job of readJobs(home)) {
-              this.jobNames.set(`${bot.id}/${job.id}`, job.name?.trim() || job.id);
+            for (const file of files) {
+              const at = runTime(file);
+              if (at === undefined) continue;
+              let mtime = at;
+              try {
+                mtime = statSync(path.join(dir, file)).mtimeMs;
+              } catch {
+                continue;
+              }
+              if (mtime > since) runs.push({ jobId, file, at: mtime });
             }
-          } catch (error) {
-            console.error(
-              `Routines du bot ${bot.name} (jobs.json) :`,
-              error instanceof Error ? error.message : error,
-            );
           }
+          if (!runs.length) continue;
+          runs.sort((a, b) => a.at - b.at);
+          if (runs.some((r) => !this.jobNames.has(`${bot.id}/${r.jobId}`))) {
+            try {
+              for (const job of readJobs(home)) {
+                this.jobNames.set(`${bot.id}/${job.id}`, job.name?.trim() || job.id);
+              }
+            } catch (error) {
+              console.error(
+                `Routines du bot ${bot.name} (jobs.json) :`,
+                error instanceof Error ? error.message : error,
+              );
+            }
+          }
+          for (const run of runs) {
+            let doc: string;
+            try {
+              doc = readFileSync(path.join(out, run.jobId, run.file), "utf8");
+            } catch {
+              continue;
+            }
+            const { text: said, failed, silent } = runText(doc);
+            if (!silent && this.host.thread(bot.threadId)) {
+              const name = this.jobNames.get(`${bot.id}/${run.jobId}`) ?? run.jobId;
+              this.host.putItem(bot.threadId, {
+                id: `agent:routine:${randomUUID()}`,
+                kind: "agent",
+                text: said,
+                routine: { id: run.jobId, name, ...(failed ? { failed: true as const } : {}) },
+                at: run.at,
+              });
+              this.host.news(bot.threadId, failed ? `${name} : échec` : said);
+            }
+            read.set(bot.id, Math.max(read.get(bot.id) ?? since, run.at));
+          }
+          this.changed(bot);
+        } catch (error) {
+          console.error(
+            `Routines du bot ${bot.name} :`,
+            error instanceof Error ? error.message : error,
+          );
         }
-        for (const run of runs) {
-          let doc: string;
-          try {
-            doc = readFileSync(path.join(out, run.jobId, run.file), "utf8");
-          } catch {
-            continue;
-          }
-          const { text: said, failed, silent } = runText(doc);
-          if (!silent && this.host.thread(bot.threadId)) {
-            const name = this.jobNames.get(`${bot.id}/${run.jobId}`) ?? run.jobId;
-            this.host.putItem(bot.threadId, {
-              id: `agent:routine:${randomUUID()}`,
-              kind: "agent",
-              text: said,
-              routine: { id: run.jobId, name, ...(failed ? { failed: true as const } : {}) },
-              at: run.at,
-            });
-            this.host.news(bot.threadId, failed ? `${name} : échec` : said);
-          }
-          read.set(bot.id, Math.max(read.get(bot.id) ?? since, run.at));
-        }
-        this.changed(bot);
       }
     } catch (error) {
       console.error("Routines des bots :", error instanceof Error ? error.message : error);

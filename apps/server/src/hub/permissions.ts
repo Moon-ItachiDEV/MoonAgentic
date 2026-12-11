@@ -151,7 +151,11 @@ export class HubPermissions {
       const thread = this.host.store.getThread(pending.threadId);
       if (!thread) continue;
       if (pending.allowInFull) {
-        if (thread.permissionMode === "full") {
+        const planning = inPlanMode(
+          this.host.catalog.settingsFor(thread.agentId, thread.model),
+          thread.settings,
+        );
+        if (!planning && thread.permissionMode === "full") {
           this.respondToPermission(pending.threadId, itemId, "allow", undefined, true);
         }
         continue;

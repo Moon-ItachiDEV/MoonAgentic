@@ -2913,7 +2913,7 @@ export class Hub {
       const live = this.store.getThread(threadId);
       if (!live || live.archived) {
         this.pendingHelperReports.delete(threadId);
-      } else if (!cancelled) {
+      } else if (!cancelled && !this.helping(threadId)) {
         this.pendingHelperReports.delete(threadId);
         this.tellHelped(threadId, pendingReport);
         if (this.turns.has(threadId)) return;
@@ -3001,13 +3001,17 @@ export class Hub {
     if (this.closed) return;
     const thread = this.store.getThread(threadId);
     if (!thread || thread.archived) return;
-    if (this.turns.has(threadId)) {
-      this.pendingHelperReports.set(threadId, text);
+    const kept = this.pendingHelperReports.get(threadId);
+    const all = kept ? `${kept}\n\n${text}` : text;
+    if (this.turns.has(threadId) || this.helping(threadId)) {
+      this.pendingHelperReports.set(threadId, all);
       return;
     }
+    this.pendingHelperReports.delete(threadId);
     try {
-      this.send(threadId, text, HELPER_CONTEXT, undefined, "threads");
+      this.send(threadId, all, HELPER_CONTEXT, undefined, "threads");
     } catch (error) {
+      this.pendingHelperReports.set(threadId, all);
       if (!this.storageFailed(error)) console.error("Retour d'un agent d'appoint :", error);
     }
   }

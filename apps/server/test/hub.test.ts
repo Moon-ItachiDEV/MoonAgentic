@@ -2843,14 +2843,43 @@ describe("sendId deduplication, project pause, and project routes", () => {
         .some((i) => i.kind === "user" && i.from === "threads" && i.text === report),
     ).toBe(false);
 
-    // 2. When the user sends the next turn and it finishes normally, the report is delivered.
-    hub.send(tid, "Continue maintenant");
+    // 2. If a new helper is active on the parent, goOn() must NOT launch the parent alongside it;
+    //    when the second helper finishes, tellHelped() concatenates both reports cleanly.
+    const helper2 = hub.createThread({
+      projectId: env.projectId,
+      agentId: "demo",
+      permissionMode: "full",
+      text: "Étape 2",
+      parentId: tid,
+      role: "helper",
+    });
+    store.updateThread(tid, { helper: helper2 });
+    inner.goOn(tid, false, false, false);
+    expect(inner.pendingHelperReports.get(tid)).toBe(report);
+    expect(store.getThread(tid)?.status).toBe("idle");
+
+    const tellHelped = (
+      hub as unknown as { tellHelped: (threadId: string, text: string) => void }
+    ).tellHelped.bind(hub);
+    const report2 = "Rapport du second agent d'appoint.";
+    // Calling tellHelped while helper2 is still active appends instead of overwriting.
+    tellHelped(tid, report2);
+    expect(inner.pendingHelperReports.get(tid)).toBe(`${report}\n\n${report2}`);
+
+    await hub.whenIdle(helper2);
+    // 3. When helper2 finishes, helperEnded clears helper and tellHelped delivers all kept reports together.
     await hub.whenIdle(tid);
     expect(inner.pendingHelperReports.has(tid)).toBe(false);
     expect(
       store
         .listItems(tid)
-        .some((i) => i.kind === "user" && i.from === "threads" && i.text === report),
+        .some(
+          (i) =>
+            i.kind === "user" &&
+            i.from === "threads" &&
+            i.text.includes(report) &&
+            i.text.includes(report2),
+        ),
     ).toBe(true);
   });
 
