@@ -1843,6 +1843,72 @@ describe("files sent to a bot", () => {
       .toEqual([]);
     is((await upload("apres", "ok.txt")).status, 201);
   });
+
+  it("strips UTF-8 BOM in readJobs and isolates corrupted jobs.json across bots in pollRoutines (#384)", async () => {
+    const { bots, cli, items, cfg } = botsWith();
+    const b1 = await madeBot(bots, "Premier");
+    const b2 = await madeBot(bots, "Casse");
+    const b3 = await madeBot(bots, "Suivant");
+
+    // Seed SEEN_SETTING in the past for all 3 bots so new routine outputs are picked up.
+    cfg.set("botRoutinesSeen", { [b1.id]: 1, [b2.id]: 1, [b3.id]: 1 });
+
+    // b1: valid jobs.json WITH a UTF-8 BOM.
+    const h1 = cli.homeOf(b1.profile);
+    fs.mkdirSync(path.join(h1, "cron", "output", "j1"), { recursive: true });
+    fs.writeFileSync(
+      path.join(h1, "cron", "jobs.json"),
+      `\uFEFF${JSON.stringify({ jobs: [{ id: "j1", name: "Matin BOM" }] })}`,
+    );
+    eq(
+      B.readJobs(h1).map((j) => j.name),
+      ["Matin BOM"],
+    );
+    fs.writeFileSync(
+      path.join(h1, "cron", "output", "j1", "2026-12-01_08-00-00.md"),
+      runDoc("Salut b1"),
+    );
+
+    // b2: corrupted / truncated jobs.json.
+    const h2 = cli.homeOf(b2.profile);
+    fs.mkdirSync(path.join(h2, "cron", "output", "j2"), { recursive: true });
+    fs.writeFileSync(path.join(h2, "cron", "jobs.json"), "{truncated");
+    fs.writeFileSync(
+      path.join(h2, "cron", "output", "j2", "2026-12-01_08-01-00.md"),
+      runDoc("Salut b2"),
+    );
+
+    // b3: valid jobs.json placed AFTER the broken bot.
+    const h3 = cli.homeOf(b3.profile);
+    fs.mkdirSync(path.join(h3, "cron", "output", "j3"), { recursive: true });
+    fs.writeFileSync(
+      path.join(h3, "cron", "jobs.json"),
+      JSON.stringify({ jobs: [{ id: "j3", name: "Soir" }] }),
+    );
+    fs.writeFileSync(
+      path.join(h3, "cron", "output", "j3", "2026-12-01_08-02-00.md"),
+      runDoc("Salut b3"),
+    );
+
+    const prevError = console.error;
+    console.error = () => undefined;
+    try {
+      await bots.pollRoutines();
+      // Poll a second time: earlier bots must NOT get duplicate messages!
+      await bots.pollRoutines();
+    } finally {
+      console.error = prevError;
+    }
+
+    const routinesOf = (threadId: string) =>
+      (items.get(threadId) ?? [])
+        .filter((i): i is Extract<P.Item, { kind: "agent" }> => i.kind === "agent" && !!i.routine)
+        .map((i) => ({ text: i.text, name: i.routine!.name }));
+
+    eq(routinesOf(b1.threadId), [{ text: "Salut b1", name: "Matin BOM" }]);
+    eq(routinesOf(b2.threadId), [{ text: "Salut b2", name: "j2" }]);
+    eq(routinesOf(b3.threadId), [{ text: "Salut b3", name: "Soir" }]);
+  });
 });
 
 // A bot as the protocol carries it, for the type checker only.

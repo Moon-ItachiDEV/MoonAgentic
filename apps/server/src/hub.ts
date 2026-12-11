@@ -1089,7 +1089,10 @@ export class Hub {
   ): string | undefined {
     const within = (parent: string, child: string) => {
       const inside = path.relative(parent, child);
-      return inside && !inside.startsWith("..") && !path.isAbsolute(inside)
+      return inside &&
+        inside !== ".." &&
+        !inside.startsWith(`..${path.sep}`) &&
+        !path.isAbsolute(inside)
         ? inside.split(path.sep)[0]
         : undefined;
     };
@@ -2907,9 +2910,11 @@ export class Hub {
     if (this.closed || this.turns.has(threadId)) return;
     const pendingReport = this.pendingHelperReports.get(threadId);
     if (pendingReport !== undefined) {
-      this.pendingHelperReports.delete(threadId);
       const live = this.store.getThread(threadId);
-      if (!cancelled && live && !live.archived) {
+      if (!live || live.archived) {
+        this.pendingHelperReports.delete(threadId);
+      } else if (!cancelled) {
+        this.pendingHelperReports.delete(threadId);
         this.tellHelped(threadId, pendingReport);
         if (this.turns.has(threadId)) return;
       }
@@ -3251,7 +3256,6 @@ export class Hub {
   }
 
   async cancel(threadId: string): Promise<void> {
-    this.pendingHelperReports.delete(threadId);
     // An agent only cancels a prompt it already has: one that is still starting never sees
     // the request, so the turn remembers it and stops before sending its prompt.
     const turn = this.turns.get(threadId);
@@ -4035,9 +4039,28 @@ export class Hub {
       const marking = needsInitial ? HIGHLIGHT_HINT : undefined;
       const preamble =
         [memory, history, showing, sending, marking].filter(Boolean).join("\n\n") || undefined;
-      const readyImages = images.some((i) => isVideoMime(i.mime) && !i.frames?.length)
-        ? await ensureVideoFrames(this.attachments, thread.id, images)
-        : images;
+      let readyImages = images;
+      if (images.some((i) => isVideoMime(i.mime) && !i.frames?.length)) {
+        const stopVideo = new AbortController();
+        const abortVideo = () => stopVideo.abort();
+        this.catchingUp.set(thread.id, abortVideo);
+        if (this.closed || this.cancelled.has(thread.id)) stopVideo.abort();
+        try {
+          readyImages = await ensureVideoFrames(
+            this.attachments,
+            thread.id,
+            images,
+            stopVideo.signal,
+          );
+        } finally {
+          if (this.catchingUp.get(thread.id) === abortVideo) this.catchingUp.delete(thread.id);
+        }
+      }
+      if (this.closed || this.cancelled.has(thread.id)) {
+        this.cancelled.add(thread.id);
+        this.settleTurn(thread.id, { status: "idle" });
+        return;
+      }
       if (readyImages !== images && readyImages.some((r, idx) => r !== images[idx])) {
         const current = this.itemOf(thread.id, itemId);
         if (current?.kind === "user") {
@@ -5554,6 +5577,7 @@ export class Hub {
 
   private updateThread(threadId: string, patch: Parameters<Store["updateThread"]>[1]): void {
     const saved = this.store.updateThread(threadId, patch);
+    if (patch.archived === true) this.pendingHelperReports.delete(threadId);
     // A state written now replaces the end that waited to be written.
     if (patch.status) this.unsettled.delete(threadId);
     // A turn's end that waits to be written still shows over a change of anything else.

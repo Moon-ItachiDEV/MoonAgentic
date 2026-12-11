@@ -446,7 +446,7 @@ export function canonicalPath(target: string): string {
 /** True when `child` is the same path as `parent` or sits inside it. */
 export function isSameOrInside(child: string, parent: string): boolean {
   const rel = path.relative(canonicalPath(parent), canonicalPath(child));
-  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+  return rel === "" || (rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
 }
 
 /** True when two paths are equal or one contains the other (after resolving symlinks). */
@@ -653,96 +653,110 @@ async function dropWorktree(
   }
   const trashName = `${REMOVING_PREFIX}${path.basename(worktree)}-${randomUUID().slice(0, 8)}`;
   const trashPath = path.join(path.dirname(worktree), trashName);
-  let renamed = false;
-  try {
-    await rename(worktree, trashPath);
-    renamed = true;
-  } catch (error) {
-    if (!existsSync(worktree)) {
-      await git(repoDir, ["worktree", "prune"]).catch(() => undefined);
-      return;
-    }
-    const code = (error as NodeJS.ErrnoException | null)?.code;
-    // On Windows, EPERM/EBUSY on directory rename means a process holds a handle inside it:
-    // fail immediately without half-deleting files in place.
-    if (process.platform === "win32" && (code === "EPERM" || code === "EBUSY")) {
-      throw removeError(worktree, error);
-    }
+  // Register before `rename()` so a concurrent worktree sweep never mistakes this active
+  // `.removing-*` folder for an orphan during the prune/grace window.
+  let releaseDeferred: (() => void) | undefined;
+  let handedOff = false;
+  if (options?.deferDelete) {
+    const registered = new Promise<void>((resolve) => {
+      releaseDeferred = resolve;
+    });
+    options.deferDelete(trashName, registered);
   }
-  if (!renamed) {
-    // Fallback when rename is unavailable (e.g. unwritable parent directory or cross-device):
-    // remove in place and prune git metadata.
-    await git(repoDir, ["worktree", "remove", "--force", worktree]).catch(() => undefined);
-    if (existsSync(worktree)) {
-      try {
-        await rm(worktree, { recursive: true, force: true, maxRetries: 3 });
-      } catch (error) {
+  try {
+    let renamed = false;
+    try {
+      await rename(worktree, trashPath);
+      renamed = true;
+    } catch (error) {
+      if (!existsSync(worktree)) {
+        await git(repoDir, ["worktree", "prune"]).catch(() => undefined);
+        return;
+      }
+      const code = (error as NodeJS.ErrnoException | null)?.code;
+      // On Windows, EPERM/EBUSY on directory rename means a process holds a handle inside it:
+      // fail immediately without half-deleting files in place.
+      if (process.platform === "win32" && (code === "EPERM" || code === "EBUSY")) {
         throw removeError(worktree, error);
       }
     }
-    await git(repoDir, ["worktree", "prune"]).catch(() => undefined);
-    return;
-  }
-
-  // Folder is already atomically moved aside: prune git worktree metadata and delete files
-  // concurrently instead of letting `git worktree remove` walk 50 000+ node_modules files.
-  const startedAt = Date.now();
-  const pruneDone = git(repoDir, ["worktree", "prune"]).catch(() => undefined);
-  let rmSettled = false;
-  let rmError: unknown;
-  const rmDone = rm(trashPath, { recursive: true, force: true, maxRetries: 3 }).then(
-    () => {
-      rmSettled = true;
-    },
-    (error) => {
-      rmSettled = true;
-      rmError = error;
-    },
-  );
-
-  await pruneDone;
-  if (!options?.deferDelete) {
-    await rmDone;
-    if (rmError !== undefined) {
-      await rename(trashPath, worktree).catch(() => undefined);
-      throw removeError(worktree, rmError);
-    }
-    return;
-  }
-
-  if (!rmSettled) {
-    const remaining = Math.max(0, DEFER_DELETE_GRACE_MS - (Date.now() - startedAt));
-    if (remaining > 0) {
-      let timer: ReturnType<typeof setTimeout>;
-      await Promise.race([
-        rmDone,
-        new Promise<void>((resolve) => {
-          timer = setTimeout(resolve, remaining);
-          timer.unref?.();
-        }),
-      ]);
-      clearTimeout(timer!);
-    }
-  }
-
-  if (rmSettled) {
-    if (rmError !== undefined) {
-      // Surface permission / lock failures cleanly (leaving any partial remainder back at
-      // `worktree` so the caller's checkpoint recovery sees it as incomplete).
-      await rename(trashPath, worktree).catch(() => undefined);
-      throw removeError(worktree, rmError);
-    }
-    return;
-  }
-
-  options.deferDelete(
-    trashName,
-    rmDone.then(() => {
-      if (rmError !== undefined) {
-        console.error(`Suppression différée incomplète de ${trashPath} :`, rmError);
+    if (!renamed) {
+      // Fallback when rename is unavailable (e.g. unwritable parent directory or cross-device):
+      // remove in place and prune git metadata.
+      await git(repoDir, ["worktree", "remove", "--force", worktree]).catch(() => undefined);
+      if (existsSync(worktree)) {
+        try {
+          await rm(worktree, { recursive: true, force: true, maxRetries: 3 });
+        } catch (error) {
+          throw removeError(worktree, error);
+        }
       }
-    }),
-  );
+      await git(repoDir, ["worktree", "prune"]).catch(() => undefined);
+      return;
+    }
+
+    // Folder is already atomically moved aside: prune git worktree metadata and delete files
+    // concurrently instead of letting `git worktree remove` walk 50 000+ node_modules files.
+    const startedAt = Date.now();
+    const pruneDone = git(repoDir, ["worktree", "prune"]).catch(() => undefined);
+    let rmSettled = false;
+    let rmError: unknown;
+    const rmDone = rm(trashPath, { recursive: true, force: true, maxRetries: 3 }).then(
+      () => {
+        rmSettled = true;
+      },
+      (error) => {
+        rmSettled = true;
+        rmError = error;
+      },
+    );
+
+    await pruneDone;
+    if (!options?.deferDelete) {
+      await rmDone;
+      if (rmError !== undefined) {
+        await rename(trashPath, worktree).catch(() => undefined);
+        throw removeError(worktree, rmError);
+      }
+      return;
+    }
+
+    if (!rmSettled) {
+      const remaining = Math.max(0, DEFER_DELETE_GRACE_MS - (Date.now() - startedAt));
+      if (remaining > 0) {
+        let timer: ReturnType<typeof setTimeout>;
+        await Promise.race([
+          rmDone,
+          new Promise<void>((resolve) => {
+            timer = setTimeout(resolve, remaining);
+            timer.unref?.();
+          }),
+        ]);
+        clearTimeout(timer!);
+      }
+    }
+
+    if (rmSettled) {
+      if (rmError !== undefined) {
+        // Surface permission / lock failures cleanly (leaving any partial remainder back at
+        // `worktree` so the caller's checkpoint recovery sees it as incomplete).
+        await rename(trashPath, worktree).catch(() => undefined);
+        throw removeError(worktree, rmError);
+      }
+      return;
+    }
+
+    handedOff = true;
+    void rmDone
+      .then(() => {
+        if (rmError !== undefined) {
+          console.error(`Suppression différée incomplète de ${trashPath} :`, rmError);
+        }
+      })
+      .finally(() => releaseDeferred?.());
+  } finally {
+    if (!handedOff) releaseDeferred?.();
+  }
 }
 
 /** Deletes every ref under `prefix`, such as a thread's checkpoints. */
@@ -1612,7 +1626,10 @@ export function prTitle(text: string, max = 100): string {
  * half done, or files still in conflict. `git add -A` would mark them resolved, conflict
  * markers and all.
  */
-export async function unfinishedWork(dir: string): Promise<string | undefined> {
+export async function unfinishedWork(
+  dir: string,
+  action = "avant d'envoyer",
+): Promise<string | undefined> {
   const conflicted = (await git(dir, ["ls-files", "-u", "-z"]))
     .split("\0")
     .filter(Boolean)
@@ -1621,7 +1638,7 @@ export async function unfinishedWork(dir: string): Promise<string | undefined> {
     const names = [...new Set(conflicted)];
     return (
       `Des fichiers sont encore en conflit (${names.slice(0, 3).join(", ")}` +
-      `${names.length > 3 ? "…" : ""}) : résous-les et termine la fusion avant d'envoyer.`
+      `${names.length > 3 ? "…" : ""}) : résous-les et termine la fusion ${action}.`
     );
   }
   for (const [ref, what] of [
@@ -1634,7 +1651,7 @@ export async function unfinishedWork(dir: string): Promise<string | undefined> {
   ] as const) {
     const at = (await git(dir, ["rev-parse", "--git-path", ref])).trim();
     if (existsSync(path.resolve(dir, at))) {
-      return `${what} dans la copie de travail : mène l'opération à son terme ou annule-la avant d'envoyer.`;
+      return `${what} dans la copie de travail : mène l'opération à son terme ou annule-la ${action}.`;
     }
   }
   return undefined;
@@ -1644,6 +1661,7 @@ export async function ship(
   dir: string,
   options: {
     branch: string;
+    base?: string;
     baseBranch?: string;
     message: string;
     pr: boolean;
@@ -1665,7 +1683,13 @@ export async function ship(
   if (unfinished) throw new Error(unfinished);
   let commit: string | undefined;
   if (options.files) {
-    commit = await commitOnly(dir, options.files, options.message);
+    commit = await commitOnly(
+      dir,
+      options.files,
+      options.message,
+      options.base,
+      options.baseBranch,
+    );
   } else if ((await git(dir, ["status", "--porcelain"])).trim()) {
     await git(dir, ["add", "-A"]);
     await gitSigned(dir, ["commit", "-q", "-m", options.message]);
@@ -1714,6 +1738,41 @@ export async function ship(
 }
 
 /**
+ * True when at least one of `files` was already changed (e.g. deleted and committed) on this
+ * branch compared to its base.
+ */
+async function hasBranchChangesFor(
+  dir: string,
+  files: string[],
+  base?: string,
+  baseBranch?: string,
+): Promise<boolean> {
+  if (!files.length) return false;
+  const candidates = [
+    base,
+    baseBranch,
+    baseBranch ? `origin/${baseBranch}` : undefined,
+    ...(base || baseBranch ? [] : ["main", "master"]),
+  ].filter((ref): ref is string => !!ref);
+  for (const ref of candidates) {
+    const check = await gitCode(dir, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]);
+    if (check.code !== 0) continue;
+    const diff = await gitCode(dir, [
+      "diff",
+      "--name-only",
+      "-z",
+      "--no-renames",
+      `${ref}...HEAD`,
+      "--",
+    ]);
+    if (diff.code !== 0) continue;
+    const changed = new Set(diff.stdout.split("\0").filter(Boolean));
+    return files.some((f) => changed.has(f));
+  }
+  return false;
+}
+
+/**
  * Commits only these files, as they are in the folder, and nothing else that was staged.
  * Returns the new commit, or undefined when none of them has changes left to commit.
  */
@@ -1721,6 +1780,8 @@ async function commitOnly(
   dir: string,
   files: string[],
   message: string,
+  base?: string,
+  baseBranch?: string,
 ): Promise<string | undefined> {
   // A path the folder never had would make git fail on the whole list.
   const known = new Set(
@@ -1734,10 +1795,23 @@ async function commitOnly(
   const head = new Set(
     (await git(dir, ["ls-tree", "-r", "-z", "--name-only", "HEAD"])).split("\0").filter(Boolean),
   );
-  const paths = [...new Set(files)].filter((f) => known.has(f) || deleted.has(f) || head.has(f));
-  if (!paths.length) throw new Error("Aucun des fichiers choisis n'a de modification.");
+  const unique = [...new Set(files)];
+  const paths = unique.filter((f) => known.has(f) || deleted.has(f) || head.has(f));
+  if (!paths.length) {
+    // A deletion already committed on this branch is neither on disk nor in HEAD anymore:
+    // treat it like an already-committed modification so push / PR can proceed.
+    if (await hasBranchChangesFor(dir, unique, base, baseBranch)) return undefined;
+    throw new Error("Aucun des fichiers choisis n'a de modification.");
+  }
+  // Paths present only in HEAD (e.g. the old path of `git mv` or a `git rm` deletion) are already
+  // staged as deleted in the index and would make `git add -A` exit 128 ("did not match any files").
+  const addPaths = paths.filter((f) => known.has(f) || deleted.has(f));
+  if (addPaths.length) {
+    await withPathspecFile(addPaths, async (addList) => {
+      await git(dir, ["--literal-pathspecs", "add", "-A", ...pathspecArgs(addList)]);
+    });
+  }
   return withPathspecFile(paths, async (list) => {
-    await git(dir, ["--literal-pathspecs", "add", "-A", ...pathspecArgs(list)]);
     // Only these paths go in, whatever else the agent had staged.
     const staged = (
       await git(dir, ["diff", "--cached", "--name-only", "-z", "--no-renames", "HEAD", "--"])
@@ -2063,6 +2137,8 @@ export async function mergeForecast(dir: string, target: string): Promise<MergeF
  * undone, so the folder is never left half merged. Returns the new start of the branch.
  */
 export async function syncWithBranch(dir: string, target: string, message: string) {
+  const unfinished = await unfinishedWork(dir, "avant de synchroniser");
+  if (unfinished) throw new Error(unfinished);
   // The merge is a commit, and so is the work it keeps aside: both need someone to sign them.
   const merged = await gitCode(
     dir,
@@ -2070,7 +2146,10 @@ export async function syncWithBranch(dir: string, target: string, message: strin
     await commitIdentity(dir),
   );
   if (merged.code !== 0) {
-    await gitCode(dir, ["merge", "--abort"]);
+    const mergeHead = await gitCode(dir, ["rev-parse", "--git-path", "MERGE_HEAD"]);
+    if (mergeHead.code === 0 && existsSync(path.resolve(dir, mergeHead.stdout.trim()))) {
+      await gitCode(dir, ["merge", "--abort"]);
+    }
     throw new Error(
       whoSigns(merged.stderr.trim()) || "La fusion n'a pas abouti : rien n'a changé.",
     );

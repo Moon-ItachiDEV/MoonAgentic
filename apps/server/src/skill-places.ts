@@ -95,7 +95,7 @@ const real = (p: string): string | undefined => {
 /** Whether `inner` is `outer` or inside it. */
 export const within = (outer: string, inner: string): boolean => {
   const rel = path.relative(outer, inner);
-  return !rel || (!rel.startsWith("..") && !path.isAbsolute(rel));
+  return !rel || (rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
 };
 
 const hasSkill = (dir: string): boolean => {

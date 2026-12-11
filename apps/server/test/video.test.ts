@@ -255,4 +255,29 @@ describe("server video inspection and fallback extraction", () => {
     });
     expect(said(without)).toContain("n'est pas installé");
   });
+
+  it("stops probing and skips frame extraction when AbortSignal is aborted (#368)", async () => {
+    const dir = cleanup.dir("moonagentic-video-abort-");
+    const attachments = new Attachments(dir);
+    const pending = attachments.add(MP4, "long.mp4");
+    const [bound] = attachments.bind("fil-abort", [pending.id]);
+    const ac = new AbortController();
+    const extractFrame = vi.fn(async () => JPEG);
+    let sawSignal: AbortSignal | undefined;
+    setVideoBackendForTest({
+      hasFfmpeg: async () => true,
+      probe: async (_file, signal) => {
+        sawSignal = signal;
+        ac.abort();
+        return { duration: 120, width: 1920, height: 1080, hasAudio: true };
+      },
+      extractFrame,
+    });
+
+    const result = await ensureVideoFrames(attachments, "fil-abort", [bound!], ac.signal);
+    expect(sawSignal).toBe(ac.signal);
+    expect(sawSignal?.aborted).toBe(true);
+    expect(extractFrame).not.toHaveBeenCalled();
+    expect(result[0]?.frames ?? []).toEqual([]);
+  });
 });

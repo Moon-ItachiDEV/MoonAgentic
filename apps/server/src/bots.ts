@@ -388,7 +388,7 @@ const scheduleOf = (job: CronJob): string => {
 export function readJobs(home: string): CronJob[] {
   const file = path.join(home, "cron", "jobs.json");
   if (!existsSync(file)) return [];
-  const data: unknown = JSON.parse(readFileSync(file, "utf8"));
+  const data: unknown = JSON.parse(readFileSync(file, "utf8").replace(/^\uFEFF/, ""));
   const raw =
     data && typeof data === "object" && !Array.isArray(data)
       ? (data as { jobs?: unknown }).jobs
@@ -615,7 +615,14 @@ export function fileInside(folder: string, relative: string): string | undefined
     const root = realpathSync(folder);
     const real = realpathSync(path.join(folder, relative));
     const inside = path.relative(root, real);
-    if (!inside || inside.startsWith("..") || path.isAbsolute(inside)) return undefined;
+    if (
+      !inside ||
+      inside === ".." ||
+      inside.startsWith(`..${path.sep}`) ||
+      path.isAbsolute(inside)
+    ) {
+      return undefined;
+    }
     return statSync(real).isFile() ? real : undefined;
   } catch {
     return undefined;
@@ -1571,11 +1578,11 @@ export class Bots {
   async pollRoutines(): Promise<void> {
     if (this.polling || this.closed || !this.host.runner()) return;
     this.polling = true;
+    // What this reading moved on, bot by bot: a bot made or deleted meanwhile keeps its own.
+    const read = new Map<string, number>();
+    const first = new Set<string>();
     try {
       const seen = { ...this.host.getSetting<Record<string, number>>(SEEN_SETTING, {}) };
-      // What this reading moved on, bot by bot: a bot made or deleted meanwhile keeps its own.
-      const read = new Map<string, number>();
-      const first = new Set<string>();
       for (const bot of this.saved()) {
         if (bot.setup || this.closed) continue;
         let home: string;
@@ -1592,8 +1599,14 @@ export class Bots {
           continue;
         }
         if (!existsSync(out)) continue;
+        let jobDirs: string[];
+        try {
+          jobDirs = readdirSync(out);
+        } catch {
+          continue;
+        }
         const runs: { jobId: string; file: string; at: number }[] = [];
-        for (const jobId of readdirSync(out)) {
+        for (const jobId of jobDirs) {
           const dir = path.join(out, jobId);
           let files: string[];
           try {
@@ -1616,8 +1629,15 @@ export class Bots {
         if (!runs.length) continue;
         runs.sort((a, b) => a.at - b.at);
         if (runs.some((r) => !this.jobNames.has(`${bot.id}/${r.jobId}`))) {
-          for (const job of readJobs(home)) {
-            this.jobNames.set(`${bot.id}/${job.id}`, job.name?.trim() || job.id);
+          try {
+            for (const job of readJobs(home)) {
+              this.jobNames.set(`${bot.id}/${job.id}`, job.name?.trim() || job.id);
+            }
+          } catch (error) {
+            console.error(
+              `Routines du bot ${bot.name} (jobs.json) :`,
+              error instanceof Error ? error.message : error,
+            );
           }
         }
         for (const run of runs) {
@@ -1643,19 +1663,23 @@ export class Bots {
         }
         this.changed(bot);
       }
-      if (read.size || first.size) {
-        const now = { ...this.host.getSetting<Record<string, number>>(SEEN_SETTING, {}) };
-        for (const [id, at] of read) {
-          if (this.get(id)) now[id] = Math.max(now[id] ?? 0, at);
-        }
-        for (const id of first) {
-          if (this.get(id) && now[id] === undefined) now[id] = Date.now();
-        }
-        this.host.setSetting(SEEN_SETTING, now);
-      }
     } catch (error) {
       console.error("Routines des bots :", error instanceof Error ? error.message : error);
     } finally {
+      if (read.size || first.size) {
+        try {
+          const now = { ...this.host.getSetting<Record<string, number>>(SEEN_SETTING, {}) };
+          for (const [id, at] of read) {
+            if (this.get(id)) now[id] = Math.max(now[id] ?? 0, at);
+          }
+          for (const id of first) {
+            if (this.get(id) && now[id] === undefined) now[id] = Date.now();
+          }
+          this.host.setSetting(SEEN_SETTING, now);
+        } catch (error) {
+          console.error("Routines des bots :", error instanceof Error ? error.message : error);
+        }
+      }
       this.polling = false;
     }
   }

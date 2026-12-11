@@ -2311,4 +2311,40 @@ describe("a project", () => {
     await act(env, { type: "thread.setModel", threadId: own, model: back || other.id });
     expect(hub.snapshot().coordinator.routes.default?.model).toBe(other.id);
   }, 90_000);
+
+  it("allows delegate_step on a non-isolated thread without a worktree (#367)", async () => {
+    const env = await coordinated();
+    const { hub, store, projectId } = env;
+    // Keep parent turn open on a supervised permission so delegate_step runs while parent is active.
+    const parentId = mkThread(env, "Corrige le fichier partagé", {
+      projectId,
+      isolated: false,
+      permissionMode: "supervised",
+    });
+    await soon(() => th(env, parentId).status).toBe("waiting");
+    expect(th(env, parentId).workspace).toBeUndefined();
+
+    const [bridge] = hub.coordinators.coordinatorServer(th(env, parentId));
+    const envVars = bridge?.transport.type === "stdio" ? bridge.transport.env : [];
+    const parentToken = hub.coordinators.coordinatorExchange(
+      envVars.find((e) => e.name === BRIDGE_BOOTSTRAP_ENV)!.value,
+    );
+    await hub.coordinatorCall(parentToken, "delegate_step", {
+      agent: "demo",
+      task: "Vérifie le dossier partagé.",
+    });
+    const helper = store.listThreads().find((t) => t.parentId === parentId)!;
+    expect(helper).toBeTruthy();
+    expect(helper.worksIn).toBeUndefined();
+    // Helper inherits parent's permissionMode; switch parent to full so both finish cleanly.
+    hub.setPermissionMode(parentId, "full");
+    await soon(() => th(env, helper.id).archived).toBe(true);
+    await hub.whenIdle(parentId);
+    expect(th(env, helper.id).status).toBe("idle");
+    expect(
+      items(env, parentId).some(
+        (i) => i.kind === "user" && i.from === "threads" && i.text.includes("Son rapport"),
+      ),
+    ).toBe(true);
+  }, 90_000);
 });

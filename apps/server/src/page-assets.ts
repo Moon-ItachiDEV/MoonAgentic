@@ -137,7 +137,15 @@ export async function pageAssets(entry: string, root: string): Promise<PageAsset
           .relative(root, path.resolve(path.dirname(file), local))
           .split(path.sep)
           .join("/");
-        if (!rel || rel.startsWith("..") || path.isAbsolute(rel) || kept.has(rel)) continue;
+        if (
+          !rel ||
+          rel === ".." ||
+          rel.startsWith("../") ||
+          path.isAbsolute(rel) ||
+          kept.has(rel)
+        ) {
+          continue;
+        }
         if (!servedType(rel)) continue;
         const real = resolveInside(root, rel);
         if (!real || seen.has(real)) continue;

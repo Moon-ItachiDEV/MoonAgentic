@@ -742,10 +742,17 @@ export class Store {
     if (this.db.isTransaction) return false;
     const count = Math.max(1, Math.floor(pages));
     try {
+      const before = freePages(this.db);
+      if (before <= 0) {
+        this.db.exec("PRAGMA shrink_memory");
+        return false;
+      }
       this.db.exec(`PRAGMA incremental_vacuum(${count})`);
-      const remaining = freePages(this.db) > 0;
+      const after = freePages(this.db);
       this.db.exec("PRAGMA shrink_memory");
-      return remaining;
+      // When auto_vacuum is not INCREMENTAL, incremental_vacuum is a no-op and `after` stays equal
+      // to `before`: stop instead of looping forever in callers that drain `shrink()` in a while loop.
+      return after > 0 && after < before;
     } catch {
       // Held by another program, or a full disk: it is given back with the next removal.
       return false;

@@ -92,7 +92,7 @@ const rootPath = (place: SkillPlace, root: string) =>
 /** Whether `inner` is `outer` or inside it. */
 const within = (outer: string, inner: string) => {
   const rel = path.relative(outer, inner);
-  return !rel || (!rel.startsWith("..") && !path.isAbsolute(rel));
+  return !rel || (rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
 };
 
 interface Copy {
@@ -444,6 +444,16 @@ export function parseSkillSource(
   return undefined;
 }
 
+/** True when a repo-relative subpath is clean and does not target `.git` or traverse upward. */
+function safeRepoSubpath(rel: string): boolean {
+  if (!rel) return true;
+  return (
+    !path.isAbsolute(rel) &&
+    !rel.includes("\\") &&
+    rel.split("/").every((part) => part !== "" && part !== "." && part !== ".." && part !== ".git")
+  );
+}
+
 function valid<T extends { owner: string; name: string; ref?: string; path?: string }>(
   r: T,
 ): T | undefined {
@@ -451,10 +461,21 @@ function valid<T extends { owner: string; name: string; ref?: string; path?: str
   if (!/^[A-Za-z0-9._-]{1,100}$/.test(r.name) || r.name === "." || r.name === "..")
     return undefined;
   if (r.ref !== undefined && !SKILL_REF.test(r.ref)) return undefined;
-  if (r.path !== undefined && r.path.split("/").some((p) => p === ".." || p === "."))
-    return undefined;
+  if (r.path !== undefined && !safeRepoSubpath(r.path)) return undefined;
   return r;
 }
+
+/** Hidden top-level agent directories that repositories commonly store skills under. */
+const HIDDEN_SKILL_DIRS = new Set([
+  ".agent",
+  ".agents",
+  ".claude",
+  ".codex",
+  ".cursor",
+  ".gemini",
+  ".hermes",
+  ".opencode",
+]);
 
 /**
  * The skills a cloned repository holds (under one of its folders when given), its root
@@ -462,6 +483,7 @@ function valid<T extends { owner: string; name: string; ref?: string; path?: str
  */
 export function skillsIn(dir: string, repoName: string, under = ""): FoundSkill[] {
   const out: FoundSkill[] = [];
+  if (under && !safeRepoSubpath(under)) return out;
   const start = under ? path.join(dir, ...under.split("/")) : dir;
   const root = safeReal(dir);
   if (!root) return out;
@@ -482,7 +504,8 @@ export function skillsIn(dir: string, repoName: string, under = ""): FoundSkill[
       return;
     }
     for (const e of entries) {
-      if (!e.isDirectory() || e.name.startsWith(".") || e.name === "node_modules") continue;
+      if (!e.isDirectory() || e.name === "node_modules") continue;
+      if (e.name.startsWith(".") && !HIDDEN_SKILL_DIRS.has(e.name)) continue;
       walk(path.join(d, e.name), rel ? `${rel}/${e.name}` : e.name, depth + 1);
     }
   };
@@ -589,7 +612,12 @@ export function installFromRepo(
   // All of them are checked before anything is written: they are installed together, or none.
   const asked = new Map<string, { name: string; from: string; already?: Found; dests: string[] }>();
   for (const rel of paths) {
-    const skill = found.find((f) => f.path === rel);
+    // Reject traversal or `.git` before probing a direct subpath outside the default walk.
+    const skill =
+      found.find((f) => f.path === rel) ??
+      (rel && safeRepoSubpath(rel)
+        ? skillsIn(repoDir, repoName, rel).find((f) => f.path === rel)
+        : undefined);
     if (!skill) throw new SkillError(`Pas de skill dans ${rel || "la racine du dépôt"}.`);
     const name = options.name ?? skill.name;
     if (asked.has(name.toLowerCase())) {

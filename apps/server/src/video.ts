@@ -30,8 +30,13 @@ export interface ExtractedFrame {
 
 export interface VideoBackend {
   hasFfmpeg(): Promise<boolean>;
-  probe(file: string): Promise<VideoProbe | undefined>;
-  extractFrame(file: string, atSec: number, maxSide?: number): Promise<Buffer | undefined>;
+  probe(file: string, signal?: AbortSignal): Promise<VideoProbe | undefined>;
+  extractFrame(
+    file: string,
+    atSec: number,
+    maxSide?: number,
+    signal?: AbortSignal,
+  ): Promise<Buffer | undefined>;
 }
 
 let cachedFfmpeg: Promise<boolean> | undefined;
@@ -97,13 +102,21 @@ export function probeFromFfprobe(stdout: string): VideoProbe {
 }
 
 /** Reads duration, dimensions, and audio track presence via ffprobe when available. */
-export async function probeVideoFile(file: string): Promise<VideoProbe | undefined> {
-  if (!(await hasFfprobe())) return undefined;
+export async function probeVideoFile(
+  file: string,
+  signal?: AbortSignal,
+): Promise<VideoProbe | undefined> {
+  if (signal?.aborted || !(await hasFfprobe()) || signal?.aborted) return undefined;
   try {
     const { stdout } = await execFileAsync(
       "ffprobe",
       ["-v", "error", "-print_format", "json", "-show_format", "-show_streams", file],
-      { timeout: PROBE_TIMEOUT_MS, maxBuffer: 1024 * 1024, windowsHide: true },
+      {
+        timeout: PROBE_TIMEOUT_MS,
+        maxBuffer: 1024 * 1024,
+        windowsHide: true,
+        ...(signal ? { signal } : {}),
+      },
     );
     return probeFromFfprobe(stdout);
   } catch {
@@ -119,8 +132,9 @@ export async function extractFrameWithFfmpeg(
   file: string,
   atSec: number,
   maxSide: number = DEFAULT_MAX_SIDE,
+  signal?: AbortSignal,
 ): Promise<Buffer | undefined> {
-  if (!(await hasFfmpeg())) return undefined;
+  if (signal?.aborted || !(await hasFfmpeg()) || signal?.aborted) return undefined;
   const sec = Math.max(0, Number.isFinite(atSec) ? atSec : 0);
   const scale = `scale='min(${maxSide},iw)':'min(${maxSide},ih)':force_original_aspect_ratio=decrease`;
   try {
@@ -151,6 +165,7 @@ export async function extractFrameWithFfmpeg(
         maxBuffer: MAX_FRAME_BUFFER,
         timeout: EXTRACT_TIMEOUT_MS,
         windowsHide: true,
+        ...(signal ? { signal } : {}),
       },
     );
     return stdout.length > 0 && sniffImage(stdout) === "image/jpeg" ? stdout : undefined;
@@ -228,14 +243,17 @@ async function frameShownAt(
   file: string,
   at: number,
   maxSide: number,
+  signal?: AbortSignal,
 ): Promise<Buffer | undefined> {
+  if (signal?.aborted) return undefined;
   const asked = Date.now();
-  const bytes = await backend.extractFrame(file, at, maxSide);
-  if (bytes || at <= 0 || Date.now() - asked > STEP_BACK_WITHIN_MS) return bytes;
+  const bytes = await backend.extractFrame(file, at, maxSide, signal);
+  if (bytes || signal?.aborted || at <= 0 || Date.now() - asked > STEP_BACK_WITHIN_MS) return bytes;
   for (const back of STEP_BACK_SEC) {
+    if (signal?.aborted) return undefined;
     const earlier = Math.max(0, Math.round((at - back) * 100) / 100);
-    const again = await backend.extractFrame(file, earlier, maxSide);
-    if (again || earlier === 0) return again;
+    const again = await backend.extractFrame(file, earlier, maxSide, signal);
+    if (again || signal?.aborted || earlier === 0) return again;
   }
   return undefined;
 }
@@ -245,11 +263,14 @@ export async function extractVideoFrames(
   file: string,
   timestamps: readonly number[],
   maxSide: number = DEFAULT_MAX_SIDE,
+  signal?: AbortSignal,
 ): Promise<ExtractedFrame[]> {
+  if (signal?.aborted) return [];
   const backend = activeBackend;
   const list = timestamps.slice(0, MAX_VIDEO_FRAMES);
   const results = await eachAtMost(list, EXTRACT_CONCURRENCY, async (at) => {
-    const bytes = await frameShownAt(backend, file, at, maxSide);
+    if (signal?.aborted) return undefined;
+    const bytes = await frameShownAt(backend, file, at, maxSide, signal);
     return bytes ? { at, bytes } : undefined;
   });
   return results.filter((f): f is ExtractedFrame => !!f);
@@ -263,14 +284,19 @@ export async function ensureVideoFrames(
   attachments: Attachments,
   threadId: string,
   refs: readonly ImageRef[],
+  signal?: AbortSignal,
 ): Promise<ImageRef[]> {
   const missing = refs.filter((r) => isVideoMime(r.mime) && !r.frames?.length);
-  if (!missing.length || !(await activeBackend.hasFfmpeg())) return [...refs];
+  if (!missing.length || signal?.aborted || !(await activeBackend.hasFfmpeg()) || signal?.aborted) {
+    return [...refs];
+  }
   const updated = new Map<string, ImageRef>();
   for (const ref of missing) {
+    if (signal?.aborted) break;
     const found = attachments.find(threadId, ref.id);
     if (!found) continue;
-    const probe = await activeBackend.probe(found.file);
+    const probe = await activeBackend.probe(found.file, signal);
+    if (signal?.aborted) break;
     const duration = probe?.duration ?? found.image.duration;
     if (probe) attachments.updateMeta(ref.id, probe, threadId);
     const stamps = pickTimestamps(
@@ -279,7 +305,8 @@ export async function ensureVideoFrames(
       4,
       duration,
     );
-    const frames = await extractVideoFrames(found.file, stamps, DEFAULT_MAX_SIDE);
+    const frames = await extractVideoFrames(found.file, stamps, DEFAULT_MAX_SIDE, signal);
+    if (signal?.aborted) break;
     let latest = attachments.find(threadId, ref.id)?.image ?? ref;
     for (let i = 0; i < frames.length; i++) {
       const f = frames[i]!;

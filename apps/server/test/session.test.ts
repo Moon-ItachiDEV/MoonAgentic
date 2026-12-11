@@ -12,6 +12,7 @@ import {
   PROMPT_QUIET_MS,
   settingOptions,
 } from "../src/session.ts";
+import { AgentPool } from "../src/sessions.ts";
 import { useCleanup } from "./helpers.ts";
 
 const cleanup = useCleanup();
@@ -479,5 +480,67 @@ describe("prompt inactivity watchdog", () => {
     expect(Date.now() - answeredAt).toBeGreaterThanOrEqual(180);
     expect(closeSpy).toHaveBeenCalledTimes(1);
     await stuck.exitPromise;
+  });
+
+  it("aborts in-flight starts (#370) and serializes concurrent open() behind closing sessions (#391) in AgentPool.stop", async () => {
+    const steps = new Set<Promise<void>>();
+    const pool = new AgentPool({
+      idleMs: 60_000,
+      maxLiveAgents: 4,
+      busy: () => false,
+      running: () => false,
+      closed: () => false,
+      steps,
+    });
+
+    // #370: stop() aborts an in-flight open() immediately via its AbortSignal.
+    let startSignal: AbortSignal | undefined;
+    let releaseStart!: () => void;
+    const pendingOpen = pool.open(
+      "t-starting",
+      (signal) =>
+        new Promise((_resolve, reject) => {
+          startSignal = signal;
+          signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+          releaseStart = () => reject(new Error("timeout"));
+        }),
+    );
+    await Promise.resolve();
+    expect(startSignal?.aborted).toBe(false);
+    await pool.stop("t-starting");
+    expect(startSignal?.aborted).toBe(true);
+    await expect(pendingOpen).rejects.toThrow("aborted");
+    releaseStart();
+
+    // #391: stop() retires an active session into `pausing` so a concurrent open() waits for close().
+    let releaseClose!: () => void;
+    let closedDone = false;
+    const events: string[] = [];
+    const fake1 = {
+      dead: false,
+      close: () =>
+        new Promise<void>((resolve) => {
+          events.push("close-start");
+          releaseClose = () => {
+            closedDone = true;
+            events.push("close-end");
+            resolve();
+          };
+        }),
+    } as unknown as AgentSession;
+    const fake2 = { dead: false, close: async () => undefined } as unknown as AgentSession;
+
+    await pool.open("t-swap", async () => fake1);
+    const stopping = pool.stop("t-swap");
+    const reopening = pool.open("t-swap", async () => {
+      events.push(closedDone ? "open2-after-close" : "open2-BEFORE-close");
+      return fake2;
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(events).toEqual(["close-start"]);
+    releaseClose();
+    await Promise.all([stopping, reopening]);
+    expect(events).toEqual(["close-start", "close-end", "open2-after-close"]);
+    await pool.closeAll();
   });
 });

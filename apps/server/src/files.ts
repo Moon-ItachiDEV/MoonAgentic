@@ -196,7 +196,14 @@ export function resolveInside(dir: string, rel: string): string | undefined {
     const root = realpathSync(dir);
     const real = realpathSync(path.resolve(dir, rel));
     const inside = path.relative(root, real);
-    if (!inside || inside.startsWith("..") || path.isAbsolute(inside)) return undefined;
+    if (
+      !inside ||
+      inside === ".." ||
+      inside.startsWith(`..${path.sep}`) ||
+      path.isAbsolute(inside)
+    ) {
+      return undefined;
+    }
     return statSync(real).isFile() ? real : undefined;
   } catch {
     return undefined;
