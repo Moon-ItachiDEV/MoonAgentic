@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, utimesSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, utimesSync } from "node:fs";
 import path from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import { MAX_IMAGE_BYTES, MAX_IMAGES_PER_MESSAGE, MAX_VIDEO_FRAMES } from "@moonagentic/protocol";
@@ -103,6 +103,10 @@ describe("images sent with a message", () => {
     expect(status(() => images.bind("fil-1", tooMany))).toBe(400);
     expect(existsSync(path.join(dir, "fil-1"))).toBe(false);
 
+    // A failure in the middle of moving the second file must restore both uploads.
+    mkdirSync(path.join(dir, "blocked", `${two.id}.json`), { recursive: true });
+    expect(() => images.bind("blocked", [one.id, two.id])).toThrow();
+    expect(images.find("blocked", one.id)).toBeUndefined();
     expect(images.bind("fil-1", [one.id, two.id])).toEqual([one, two]);
     expect(images.find("fil-1", one.id)).toMatchObject({ image: one });
     expect(images.find("fil-2", one.id)).toBeUndefined();
@@ -220,6 +224,12 @@ describe("images sent with a message", () => {
     expect(status(() => images.addFrame(streamed.id, JPEG, { kind: "key", at: 15 }))).toBe(400);
     expect(status(() => images.addFrame(streamed.id, GIF, { kind: "poster" }))).toBe(415);
 
+    expect(() =>
+      images.bindForMessage("failed", [streamed.id], () => {
+        throw new Error("écriture");
+      }),
+    ).toThrow("écriture");
+    expect(images.findFrame("failed", streamed.id, "poster")).toBeUndefined();
     // Bind moves video + .frames folder cleanly to thread directory.
     const [bound] = images.bind("fil-vid", [streamed.id]);
     expect(bound!.frames?.length).toBe(MAX_VIDEO_FRAMES + 2);

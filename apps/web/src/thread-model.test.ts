@@ -60,6 +60,55 @@ describe("thread model transitions", () => {
     expect(next).toMatchObject({ key: "model:gpt" });
   });
 
+  it("waits through long turns and reports an unconfirmed step after its own timeout", async () => {
+    vi.useFakeTimers();
+    vi.resetModules();
+    let current = thread();
+    let advance = () => {};
+    const notify = vi.fn();
+    const send = vi.fn(() => true);
+    const unsubscribe = vi.fn();
+    vi.doMock("./connection.ts", () => ({
+      connection: {
+        getState: () => ({ threads: [current] }),
+        send,
+        notify,
+        subscribe: (listener: () => void) => {
+          advance = listener;
+          return unsubscribe;
+        },
+      },
+    }));
+    try {
+      const { setThreadModel } = await import("./thread-model.ts");
+      setThreadModel("t", { agentId: "other", model: "opus", settings: { effort: "high" } });
+      current = thread({ agentId: "other", status: "running" });
+      advance();
+      vi.advanceTimersByTime(120_000);
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(notify).not.toHaveBeenCalled();
+      current = { ...current, status: "idle" };
+      advance();
+      expect(send).toHaveBeenLastCalledWith({
+        type: "thread.setModel",
+        threadId: "t",
+        model: "opus",
+      });
+      vi.advanceTimersByTime(59_000);
+      current = { ...current, model: "opus" };
+      advance();
+      vi.advanceTimersByTime(2_000);
+      expect(send).toHaveBeenCalledTimes(3);
+      expect(notify).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(58_000);
+      expect(notify).toHaveBeenCalledOnce();
+      expect(unsubscribe).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+      vi.doUnmock("./connection.ts");
+    }
+  });
+
   it("lets go of what setThreadModel could not send while offline", async () => {
     vi.resetModules();
     const listeners: (() => void)[] = [];

@@ -28,6 +28,8 @@ export type ThreadQuota =
   | {
       state: "relief";
       from: FavoriteRef;
+      /** Original settings across fallback chains and server restarts. */
+      originalSettings?: Record<string, string>;
       to: FavoriteRef;
       since: number;
       back?: number;

@@ -43,6 +43,7 @@ export function mergePlan(
       // The model it was handed to stays named on the step with the same words only: a place
       // says nothing sure of which step it is, and another step must never wear its name.
       ...(old?.by && sameWords ? { by: old.by } : {}),
+      ...(old?.helperId && sameWords ? { helperId: old.helperId } : {}),
     };
   });
 }

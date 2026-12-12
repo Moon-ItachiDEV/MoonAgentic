@@ -8,7 +8,7 @@ import {
   type Thread,
   type ThreadQuota,
 } from "@moonagentic/protocol";
-import type { AgentCatalog } from "../catalog.ts";
+import { type AgentCatalog, PlanUnavailable } from "../catalog.ts";
 import type { Coordinators } from "../coordinator.ts";
 import {
   GIVE_UP_AFTER_MS,
@@ -38,8 +38,9 @@ export interface QuotaReliefHost {
   asEnded(thread: Thread): Thread;
   lastTurn(threadId: string): Item[];
   requireLiveThread(threadId: string): Thread;
-  switchAgent(threadId: string, agentId: string): Promise<void>;
+  switchAgent(threadId: string, agentId: string, model?: string): Promise<void>;
   setModel(threadId: string, model: string): Promise<void>;
+  setSetting(threadId: string, id: string, value: string): Promise<void>;
   resumeFallback(threadId: string): void;
   cancel(threadId: string): Promise<void>;
   resumeAuto(threadId: string): void;
@@ -199,6 +200,7 @@ export class QuotaRelief {
         this.host.store.getAgentModels(ref.agentId)
           ? this.host.catalog.settingsFor(ref.agentId, ref.model || undefined)
           : undefined,
+        thread.pendingPlan,
       ).kind !== "lost";
     const options = {
       tried: relief ? [relief.from, ...tried] : [],
@@ -262,6 +264,9 @@ export class QuotaRelief {
           console.error("Quota :", error);
         if (!this.host.isClosed() && !this.host.turns.has(threadId)) {
           try {
+            if (error instanceof PlanUnavailable && this.host.store.getThread(threadId)) {
+              this.host.updateThread(threadId, { status: "error", error: error.message });
+            }
             const thread = this.host.store.getThread(threadId);
             const openedBy = thread?.openedBy;
             if (openedBy) {
@@ -285,12 +290,29 @@ export class QuotaRelief {
   private async putOn(threadId: string, ref: FavoriteRef): Promise<void> {
     const thread = this.host.requireLiveThread(threadId);
     if (thread.agentId !== ref.agentId) {
-      await this.host.switchAgent(threadId, ref.agentId);
-      // The new agent starts on it: its models may not be known before its first start.
-      if (ref.model) this.host.updateThread(threadId, { model: ref.model });
+      await this.host.switchAgent(threadId, ref.agentId, ref.model || undefined);
     } else if (ref.model && thread.model !== ref.model) {
       await this.host.setModel(threadId, ref.model);
     }
+  }
+
+  /** Restore effort from the original model, including after several fallback hops. */
+  private async restoreOriginal(threadId: string, own: FavoriteRef): Promise<void> {
+    const quota = this.host.requireLiveThread(threadId).quota;
+    const saved = quota?.state === "relief" ? quota.originalSettings : undefined;
+    await this.putOn(threadId, own);
+    if (!saved) return;
+    const effort = this.host.catalog
+      .settingsFor(own.agentId, own.model)
+      .find((s) => s.kind === "effort");
+    if (!effort) return;
+    const value = saved[effort.id];
+    if (
+      value &&
+      this.host.requireLiveThread(threadId).settings?.[effort.id] !== value &&
+      effort.choices.some((c) => c.id === value)
+    )
+      await this.host.setSetting(threadId, effort.id, value);
   }
 
   /** The fallback takes over, and the agent goes on where the quota stopped it. */
@@ -303,12 +325,16 @@ export class QuotaRelief {
     byRole = false,
     wantsBack = byRole,
   ): Promise<void> {
+    const before = this.host.requireLiveThread(threadId);
+    const originalSettings =
+      before.quota?.state === "relief" ? before.quota.originalSettings : before.settings;
     await this.putOn(threadId, to);
     // Noted even when the server stops meanwhile (it waits for this step): the note is all
     // that remembers the thread's own model, and the next start brings it back to it.
     this.setThreadQuota(threadId, {
       state: "relief",
       from: own,
+      ...(originalSettings ? { originalSettings } : {}),
       to,
       since: Date.now(),
       ...(back ? { back } : {}),
@@ -326,7 +352,7 @@ export class QuotaRelief {
     own: FavoriteRef,
     until: number | undefined,
   ): Promise<void> {
-    await this.putOn(threadId, own);
+    await this.restoreOriginal(threadId, own);
     if (this.host.isClosed()) return;
     this.setThreadQuota(threadId, {
       state: "wait",
@@ -343,7 +369,7 @@ export class QuotaRelief {
 
   /** Back on its own model, with nothing more to do about the quota. */
   private async putBack(threadId: string, own: FavoriteRef): Promise<void> {
-    await this.putOn(threadId, own);
+    await this.restoreOriginal(threadId, own);
     this.setThreadQuota(threadId, null);
   }
 

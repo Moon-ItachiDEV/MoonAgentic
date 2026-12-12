@@ -651,6 +651,15 @@ export class Attachments {
    * own. All of them or none: one that is missing leaves the others waiting.
    */
   bind(threadId: string, ids: readonly string[]): ImageRef[] {
+    return this.bindForMessage(threadId, ids, (images) => images);
+  }
+
+  /** Move files and persist the message synchronously, undoing moves on either failure. */
+  bindForMessage<T>(
+    threadId: string,
+    ids: readonly string[],
+    persist: (images: ImageRef[]) => T,
+  ): T {
     if (ids.length > MAX_IMAGES_PER_MESSAGE) {
       throw new AttachmentRefused(`${MAX_IMAGES_PER_MESSAGE} fichiers au plus par message.`);
     }
@@ -663,17 +672,33 @@ export class Attachments {
       }
       return image;
     });
-    if (!images.length) return [];
+    if (!images.length) return persist(images);
     const to = this.folder(threadId);
     mkdirSync(to, { recursive: true, mode: 0o700 });
-    for (const image of images) {
-      const waiting = this.files(from, image.id, image.mime);
-      const kept = this.files(to, image.id, image.mime);
-      renameSync(waiting.about, kept.about);
-      renameSync(waiting.bytes, kept.bytes);
-      if (existsSync(waiting.framesDir)) renameSync(waiting.framesDir, kept.framesDir);
+    const moved: [string, string][] = [];
+    const move = (waiting: string, kept: string) => {
+      renameSync(waiting, kept);
+      moved.push([waiting, kept]);
+    };
+    try {
+      for (const image of images) {
+        const waiting = this.files(from, image.id, image.mime);
+        const kept = this.files(to, image.id, image.mime);
+        move(waiting.about, kept.about);
+        move(waiting.bytes, kept.bytes);
+        if (existsSync(waiting.framesDir)) move(waiting.framesDir, kept.framesDir);
+      }
+      return persist(images);
+    } catch (error) {
+      for (const [waiting, kept] of moved.reverse()) {
+        try {
+          renameSync(kept, waiting);
+        } catch (rollbackError) {
+          console.error("Restauration de la pièce jointe impossible", rollbackError);
+        }
+      }
+      throw error;
     }
-    return images;
   }
 
   /** An attachment of the thread and the file that holds it, if it is there. */

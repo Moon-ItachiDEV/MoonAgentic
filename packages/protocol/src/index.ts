@@ -752,6 +752,9 @@ export const MAX_QUEUED_MESSAGES = 20;
  */
 export interface QueuedMessage {
   id: string;
+  /** A direct submission received during a configuration change. */
+  sentId?: string;
+  images?: ImageRef[];
   text: string;
   /**
    * Left by the project's coordinator, sent by the user through Hermes on Discord, or sent by
@@ -783,6 +786,8 @@ export interface Thread {
    * or left out by a resumed session. Changing another setting of a stopped agent leaves it.
    */
   settingsApplied?: boolean;
+  /** Keep a plan-mode handoff constrained until the live session confirms it. */
+  pendingPlan?: true;
   /** Hidden when the agent does not report it. */
   usage?: ContextUsage;
   /** True when the agent offers a /compact command to shrink its context. */
@@ -839,6 +844,8 @@ export interface Thread {
   openedBy?: string;
   /** The coordinator's own name for the subject: asked again, it gets this thread back. */
   taskKey?: string;
+  /** Analysis thread whose findings this independent verifier checks. */
+  verifies?: string;
   /**
    * The brief it gets once a place is free: its coordinator already has as many threads
    * at work as it may run at once, so this one waits in line.
@@ -997,6 +1004,8 @@ export interface PlanEntry {
   tools?: string[];
   /** The model another agent ran this step on, when the thread handed it over (« Sonnet 5.5 »). */
   by?: string;
+  /** Identity of the active delegation, independent of the model's display name. */
+  helperId?: string;
 }
 
 export type ToolContent =
@@ -1122,6 +1131,8 @@ export type Item =
       id: string;
       kind: "agent";
       text: string;
+      /** Model running when this answer began. Older answers may have no attribution. */
+      model?: string;
       /** A bot's answer that went to the bot that asked (« Envoyé à … »). */
       sentTo?: string;
       /** What a bot's routine wrote when it ran (see `BotRoutine`). */

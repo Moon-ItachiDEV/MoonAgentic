@@ -376,11 +376,17 @@ export class HubLifecycle {
    * go to an agent that has none, or whose settings could not be learnt: an error says so and
    * the thread stays as it was.
    */
-  async switchAgent(threadId: string, agentId: string, planRequired = false): Promise<void> {
+  async switchAgent(
+    threadId: string,
+    agentId: string,
+    planRequired = false,
+    model?: string,
+    effort?: Record<string, string>,
+  ): Promise<void> {
     const thread = this.host.requireLiveThread(threadId);
     if (thread.agentId === agentId) return;
     this.host.agents.launch(agentId);
-    const first = await this.planCarryTo(thread, agentId);
+    const first = await this.planCarryTo(thread, agentId, model);
     if (planRequired && (first.kind === "lost" || first.kind === "unknown")) {
       throw planLostError(this.agentName(agentId), first.kind === "unknown");
     }
@@ -390,7 +396,8 @@ export class HubLifecycle {
       const carry = planCarry(
         this.host.catalog.settingsFor(live.agentId, live.model),
         live.settings,
-        this.knownSettings(agentId),
+        this.knownSettings(agentId, model),
+        live.pendingPlan,
       );
       if (planRequired && (carry.kind === "lost" || carry.kind === "unknown")) {
         throw planLostError(this.agentName(agentId), carry.kind === "unknown");
@@ -411,13 +418,13 @@ export class HubLifecycle {
       }
       const resumed = this.host.store.getAgentSession(threadId, agentId)?.sessionId ?? null;
       this.host.store.setSessionId(threadId, resumed);
-      // The new agent offers its own models and settings, so its defaults apply: all but plan
-      // mode, which holds every write until the user has read the plan.
+      const settings = carry.kind === "carry" ? carry.settings : undefined;
       this.host.updateThread(threadId, {
         agentId,
-        model: undefined,
-        settings: carry.kind === "carry" ? carry.settings : undefined,
-        settingsApplied: carry.kind === "carry" ? false : undefined,
+        model,
+        settings: effort ? { ...settings, ...effort } : settings,
+        settingsApplied: settings || effort ? false : undefined,
+        pendingPlan: settings ? true : undefined,
         usage: undefined,
         canCompact: undefined,
         commands: undefined,
@@ -447,18 +454,23 @@ export class HubLifecycle {
    * What becomes of the thread's plan mode on `agentId`. When the thread is in plan mode and
    * nothing is known yet of that agent's settings, it is started briefly to learn them.
    */
-  async planCarryTo(thread: Thread, agentId: string): Promise<PlanCarry> {
+  async planCarryTo(thread: Thread, agentId: string, model?: string): Promise<PlanCarry> {
     const from = this.host.catalog.settingsFor(thread.agentId, thread.model);
-    const carry = planCarry(from, thread.settings, this.knownSettings(agentId));
+    const carry = planCarry(
+      from,
+      thread.settings,
+      this.knownSettings(agentId, model),
+      thread.pendingPlan,
+    );
     if (carry.kind !== "unknown") return carry;
     await this.host.catalog.discover(agentId, this.host.store.getProject(thread.projectId)?.path);
-    return planCarry(from, thread.settings, this.knownSettings(agentId));
+    return planCarry(from, thread.settings, this.knownSettings(agentId, model), thread.pendingPlan);
   }
 
   /** The agent's settings, or undefined when it was never started here. */
-  private knownSettings(agentId: string) {
+  private knownSettings(agentId: string, model?: string) {
     return this.host.store.getAgentModels(agentId)
-      ? this.host.catalog.settingsFor(agentId)
+      ? this.host.catalog.settingsFor(agentId, model)
       : undefined;
   }
 

@@ -9,6 +9,7 @@ import {
   MEMORY_GLOBAL,
   ORIGIN_MARK,
   REPLY_MARK,
+  RESUME_TEXT,
   ROLE_OF_KIND,
   rolePick,
   routeFor,
@@ -269,6 +270,7 @@ export interface CoordinatorHost extends Pick<
   outsideProjects(projectId: string): boolean;
   /** Whether a turn is running on the thread. */
   running(threadId: string): boolean;
+  changing(threadId: string): boolean;
   /** The thread leaves its quota fallback for good: a model was chosen for it. */
   dropRelief(threadId: string): void;
   /**
@@ -478,8 +480,8 @@ export class Coordinators {
   }
 
   /**
-   * What the user asked the coordinator since it last opened a thread: every message, not
-   * only the last one, since a "continue" after a stop is not the request itself.
+   * Keep the current request, including an explicit continuation after a stop. A reply
+   * to an earlier, independent user question is a boundary too.
    */
   private askedSince(coordinatorId: string): string | undefined {
     const items = this.store.listItems(coordinatorId);
@@ -489,12 +491,21 @@ export class Coordinators {
       const item = items[i]!;
       // A thread opened by the coordinator before the message being answered closes what came before it.
       if (item.kind === "opened" && !item.byThread && asked.length) break;
+      if (
+        item.kind === "agent" &&
+        asked.length &&
+        asked[0] !== RESUME_TEXT &&
+        !/^(?:continue|reprends|poursuis|vas-y|go|resume)[.!… ]*$/i.test(asked[0]!.trim())
+      )
+        break;
       // What the user planned in the Planner is theirs as much as what they typed.
-      if (item.kind === "user" && (!item.from || item.from === "planner") && !item.byTeam)
+      if (item.kind === "user" && (!item.from || item.from === "planner") && !item.byTeam) {
         asked.unshift(item.text);
+        if (asked.length === ASKED_MESSAGES) break;
+      }
     }
     if (!asked.length) return undefined;
-    return asked.slice(-ASKED_MESSAGES).join("\n\n");
+    return asked.join("\n\n");
   }
 
   /** The project's coordinator, which follows the threads its threads open. */
@@ -774,6 +785,8 @@ export class Coordinators {
           picked = this.modelAsked(agentId, asked.model);
         }
       } else if (agentId === thread.agentId) picked = thread.model;
+      // Use the advertised default explicitly, including on a parked session.
+      else if (context === "message") picked = this.host.catalog.defaultModel(agentId);
       // Never an orchestrator: the thread goes on doing the work.
       const model = this.workerModel(agentId, picked);
       const effectiveModel = model ?? this.host.catalog.defaultModel(agentId);
@@ -805,6 +818,43 @@ export class Coordinators {
     }
   }
 
+  private checkReassignment(thread: Thread, to: Retarget): void {
+    if (thread.verifies)
+      this.checkVerifier(this.store.getThread(thread.verifies), to.agentId, to.model);
+    for (const verifier of this.store.verifiersOf(thread)) {
+      this.checkVerifier(to, verifier.agentId, verifier.model);
+    }
+  }
+
+  private checkVerifier(
+    liveChecked: Pick<Thread, "agentId" | "model"> | undefined,
+    agentId: string,
+    model?: string,
+  ): void {
+    if (!liveChecked) throw new Error("Le fil à vérifier n'existe plus.");
+    const agents = this.host.catalog.list();
+    const resolved = (agent: string, asked: string | undefined) =>
+      asked ?? this.host.catalog.defaultModel(agent);
+    const family = (agent: string, asked: string | undefined) => {
+      const id = resolved(agent, asked);
+      const name = id
+        ? agents.find((a) => a.id === agent)?.models?.find((m) => m.id === id)?.name
+        : undefined;
+      return modelFamily(agent, id, name);
+    };
+    const sameFamily = family(agentId, model) === family(liveChecked.agentId, liveChecked.model);
+    // On a multi-model agent whose effective default model is still unknown, reusing the
+    // same agent cannot guarantee a different model family: fail closed.
+    const unknownSameAgent =
+      agentId === liveChecked.agentId &&
+      (!resolved(agentId, model) || !resolved(liveChecked.agentId, liveChecked.model));
+    if (sameFamily || unknownSameAgent) {
+      throw new Error(
+        `Le fil vérifié tourne sur ${liveChecked.model ?? liveChecked.agentId} : un vérificateur doit être d'une autre famille de modèles (par exemple Claude pour vérifier Gemini, et inversement). Choisis agent et model avec list_agents.`,
+      );
+    }
+  }
+
   /**
    * Puts the thread on `to` between two turns: another agent takes it over with its
    * conversation, then the model, then the effort. A thread still in line starts on it.
@@ -813,27 +863,40 @@ export class Coordinators {
     const otherAgent = to.agentId !== thread.agentId;
     const effort = to.effort ? { [to.effort.setting.id]: to.effort.choice.id } : {};
     if (thread.held) {
-      // Another agent starts on its own settings, but in plan mode when the thread was in it.
-      const carried = otherAgent ? await this.planCarried(thread, to.agentId) : thread.settings;
-      const kept = { ...carried, ...effort };
+      const settings = otherAgent
+        ? await this.planCarried(thread, to.agentId, to.model)
+        : thread.settings;
+      if (!this.host.requireThread(thread.id).held) {
+        throw new Error("Le fil vient de démarrer. Réessaie le changement à la fin de son tour.");
+      }
+      const kept = { ...settings, ...effort };
       this.host.updateThread(thread.id, {
         agentId: to.agentId,
         model: to.model,
         settings: Object.keys(kept).length ? kept : undefined,
-        settingsApplied: undefined,
+        ...(otherAgent ? { pendingPlan: settings ? (true as const) : undefined } : {}),
+        settingsApplied: to.effort ? false : undefined,
       });
       return;
     }
     if (otherAgent) {
-      await this.host.switchAgent(thread.id, to.agentId);
-      // Its models may not be listed before its first start: it starts on this one.
-      if (to.model) this.host.updateThread(thread.id, { model: to.model });
+      await this.host.switchAgent(
+        thread.id,
+        to.agentId,
+        true,
+        to.model,
+        to.effort ? effort : undefined,
+      );
     } else if (to.model && to.model !== thread.model) {
-      await this.host.setModel(thread.id, to.model);
-    }
-    if (to.effort) await this.host.setSetting(thread.id, to.effort.setting.id, to.effort.choice.id);
+      await this.host.setModel(
+        thread.id,
+        to.model,
+        to.effort ? { id: to.effort.setting.id, value: to.effort.choice.id } : undefined,
+      );
+    } else if (to.effort)
+      await this.host.setSetting(thread.id, to.effort.setting.id, to.effort.choice.id);
     // The user's own choice, through the coordinator: no quota fallback to come back from.
-    this.host.dropRelief(thread.id);
+    if (otherAgent || (to.model && to.model !== thread.model)) this.host.dropRelief(thread.id);
   }
 
   /**
@@ -843,8 +906,9 @@ export class Coordinators {
   private async planCarried(
     thread: Thread,
     agentId: string,
+    model?: string,
   ): Promise<Record<string, string> | undefined> {
-    const carry = await this.host.planCarryTo(thread, agentId);
+    const carry = await this.host.planCarryTo(thread, agentId, model);
     if (carry.kind === "lost" || carry.kind === "unknown") {
       const name = this.host.catalog.list().find((a) => a.id === agentId)?.name ?? agentId;
       throw planLostError(name, carry.kind === "unknown");
@@ -920,6 +984,24 @@ export class Coordinators {
       ...(t.model ? { model: t.model } : {}),
       agent_name: this.speaker(t),
       ...this.effortShown(t),
+      ...(t.quota
+        ? {
+            quota:
+              t.quota.state === "wait"
+                ? {
+                    state: "wait",
+                    note: "Le fil attend son quota et reprendra automatiquement.",
+                    until: t.quota.until,
+                  }
+                : {
+                    state: "relief",
+                    note: "Modèle de secours actif",
+                    from: t.quota.from,
+                    to: t.quota.to,
+                    back: t.quota.back,
+                  },
+          }
+        : {}),
       ...(asking ? { waits_on: "une réponse de l'utilisateur" } : {}),
       ...(t.error ? { error: t.error } : {}),
       ...(t.pr
@@ -1547,33 +1629,7 @@ export class Coordinators {
         // An effort asked for is the agent's level of that name, or no thread at all.
         const effort = askedEffort && this.effortAsked(agentId, model, askedEffort);
         const settings = effort ? { ...routed, [effort.setting.id]: effort.choice.id } : routed;
-        if (checked) {
-          // Refresh `checked` after any async wait (e.g. probeModel) and compare
-          // effective models (explicit or agent default).
-          const liveChecked = this.store.getThread(checked.id) ?? checked;
-          const agents = this.host.catalog.list();
-          const resolved = (agent: string, asked: string | undefined) =>
-            asked ?? this.host.catalog.defaultModel(agent);
-          const family = (agent: string, asked: string | undefined) => {
-            const id = resolved(agent, asked);
-            const name = id
-              ? agents.find((a) => a.id === agent)?.models?.find((m) => m.id === id)?.name
-              : undefined;
-            return modelFamily(agent, id, name);
-          };
-          const sameFamily =
-            family(agentId, model) === family(liveChecked.agentId, liveChecked.model);
-          // On a multi-model agent whose effective default model is still unknown, reusing the
-          // same agent cannot guarantee a different model family: fail closed.
-          const unknownSameAgent =
-            agentId === liveChecked.agentId &&
-            (!resolved(agentId, model) || !resolved(liveChecked.agentId, liveChecked.model));
-          if (sameFamily || unknownSameAgent) {
-            throw new Error(
-              `Le fil vérifié tourne sur ${liveChecked.model ?? liveChecked.agentId} : un vérificateur doit être d'une autre famille de modèles (par exemple Claude pour vérifier Gemini, et inversement). Choisis agent et model avec list_agents.`,
-            );
-          }
-        }
+        if (checked) this.checkVerifier(this.store.getThread(checked.id), agentId, model);
         // Checked last, once nothing else refuses the thread: it asks GitHub.
         // A pull request opened elsewhere: the thread works on its branch. One already on it
         // is given back, for message_thread.
@@ -1636,6 +1692,7 @@ export class Coordinators {
             : withOrigin(brief, this.askedSince(activeCoordinator.id), kind, !!checked),
           openedBy: activeCoordinator.id,
           taskKey,
+          ...(checked ? { verifies: checked.id } : {}),
           ...(kind ? { work: kind as WorkKind } : {}),
           // Its plan is there before its agent starts: the agent keeps it from then on.
           ...(steps.length
@@ -1772,6 +1829,7 @@ export class Coordinators {
                       ? {
                           ...e,
                           by,
+                          helperId: id,
                           status: "in_progress" as const,
                           startedAt: e.startedAt ?? Date.now(),
                         }
@@ -1817,8 +1875,9 @@ export class Coordinators {
             throw new Error("Ce fil est résolu : l'utilisateur doit le rouvrir.");
           // Said before anything is cut or changed: a thread in plan mode does not go to an
           // agent that has none.
-          if (to.agentId !== thread.agentId) await this.planCarried(thread, to.agentId);
+          if (to.agentId !== thread.agentId) await this.planCarried(thread, to.agentId, to.model);
         }
+        if (to) this.checkReassignment(thread, to);
         const nowOn = to
           ? {
               now_on: `${this.speakerOf(to.agentId, to.model)}${
@@ -1843,12 +1902,16 @@ export class Coordinators {
           throw new Error(
             "Ce fil travaille : son modèle ne change qu'entre deux tours. Avec mode steer, son tour est coupé, puis il repart sur ce modèle avec ton message ; sinon renvoie ce changement quand MoonAgentic te dira qu'il a fini.",
           );
+        if (!to && this.host.changing(thread.id)) {
+          this.host.queueMessage(thread.id, text!, "coordinator");
+          return { queued_for: thread.title, delivered: "après le changement de réglage" };
+        }
         if (!this.host.running(thread.id) && !helped) {
           if (to) await this.putOn(thread, to);
           if (text) this.sendFromCoordinator(thread.id, text);
           return { ...(text ? { sent_to: thread.title } : { changed: thread.title }), ...nowOn };
         }
-        if (helped && !this.host.running(thread.id)) {
+        if (helped) {
           this.host.queueMessage(thread.id, text!, "coordinator");
           return {
             queued_for: thread.title,
@@ -1864,7 +1927,20 @@ export class Coordinators {
         await this.host.cancel(thread.id);
         await this.host.whenIdle(thread.id);
         stillInTurn();
-        if (to) await this.putOn(this.host.requireThread(thread.id), to);
+        if (to) {
+          try {
+            const current = this.host.requireThread(thread.id);
+            this.checkReassignment(current, to);
+            await this.putOn(current, to);
+          } catch (error) {
+            if (!text) throw error;
+            this.host.queueMessage(thread.id, text, "coordinator");
+            throw new Error(
+              `${error instanceof Error ? error.message : String(error)} Le message est conservé sur la configuration précédente.`,
+              { cause: error },
+            );
+          }
+        }
         if (text) this.sendFromCoordinator(thread.id, text);
         return {
           ...(text ? { sent_to: thread.title } : { changed: thread.title }),

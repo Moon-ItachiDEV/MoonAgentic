@@ -12,8 +12,14 @@ import type {
   McpServerInfo,
   McpServerInput,
   ServerMessage,
+  Thread,
 } from "@moonagentic/protocol";
-import { agentSettingsFor, DEFAULT_MASCOTS, orderedFavorites } from "@moonagentic/protocol";
+import {
+  agentSettingsFor,
+  DEFAULT_MASCOTS,
+  inPlanMode,
+  orderedFavorites,
+} from "@moonagentic/protocol";
 import type { Agents, CustomAgent } from "./agents.ts";
 import { mcpInfo, RESERVED_MCP_NAME, type McpServerRecord } from "./mcp.ts";
 import {
@@ -23,9 +29,15 @@ import {
   type McpSecretStore,
   stripMcpSecrets,
 } from "./mcp-secrets.ts";
-import { AgentSession, describe, type ModelOption, needsSignIn } from "./session.ts";
+import { AgentSession, describe, LEGACY_MODE, type ModelOption, needsSignIn } from "./session.ts";
 import { isRecord, type Store } from "./store.ts";
 import { isOrchestrator } from "./worker-model.ts";
+
+export class PlanUnavailable extends Error {
+  constructor() {
+    super("Changement interrompu. Cet agent ne confirme pas le mode plan pour ce modèle.");
+  }
+}
 
 const DISCOVERY_TIMEOUT_MS = 30_000;
 /** How long a model whose probe learnt nothing is left alone before the agent is started for it again. */
@@ -178,6 +190,14 @@ export class AgentCatalog {
       this.store.getAgentModels(agentId),
       model ?? this.defaultModel(agentId),
     );
+  }
+
+  planning(thread: Thread): boolean {
+    if (thread.pendingPlan) return true;
+    const settings = this.settingsFor(thread.agentId, thread.model);
+    if (settings.some((s) => s.kind === "mode")) return inPlanMode(settings, thread.settings);
+    // A held thread can have a saved mode before the first discovery.
+    return (thread.settings?.mode ?? thread.settings?.[LEGACY_MODE])?.toLowerCase() === "plan";
   }
 
   /**

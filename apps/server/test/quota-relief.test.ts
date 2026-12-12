@@ -208,6 +208,31 @@ function setup(readers: Record<string, () => Promise<QuotaReading>> = {}) {
 }
 
 describe("a thread whose quota runs out", () => {
+  it("preserves planning through a cross-agent fallback, return and next prompt", async () => {
+    const { hub, store, spend, fallback, start, waitReply, waitClear } = setup();
+    await fallback([{ agentId: "demo-2", model: "precis" }]);
+    const id = start();
+    await hub.whenIdle(id);
+    await hub.setSetting(id, "mode", "plan");
+    await hub.setSetting(id, "effort", "haut");
+    spend("rapide");
+    hub.send(id, "Continue le plan");
+    expect(await waitReply(id, "Mode plan (modèle precis")).toMatchObject({
+      agentId: "demo-2",
+      settings: { mode: "plan" },
+      quota: { state: "relief" },
+    });
+    spend();
+    await hub.quotaTick(Date.now() + 3 * HOUR);
+    expect(await waitClear(id)).toMatchObject({
+      agentId: "demo",
+      settings: { mode: "plan", effort: "haut" },
+    });
+    hub.send(id, "Et la suite ?");
+    await hub.whenIdle(id);
+    expect(replies(store.listItems(id)).at(-1)).toContain("Mode plan (modèle rapide, effort haut");
+  }, 30_000);
+
   it("falls back, rejects quotaCancel on relief, returns on reset/archive/8-day expiry, and switches to wait", async () => {
     const { hub, store, client, spend, fallback, start, waitState, waitClear, waitReply } = setup();
     spend("rapide");
