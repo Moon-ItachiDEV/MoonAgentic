@@ -439,14 +439,14 @@ describe("Hermes · accès, réglages et outils", () => {
     });
     await soon(() => q.store.getThread(q.cid)!.queue?.length ?? 0).toBe(1);
     await q.send({ type: "coordinator.archive", requestId: "arch1", projectId: q.projectId });
-    has(await race(qCall), { message_queued: true });
+    const outQ = await race(qCall);
+    has(outQ, { waited_for_previous_turn: true });
+    expect((outQ as { answer?: string }).answer).toContain("Ce projet a 1 fil.");
     const next = q.store
       .listThreads()
       .find((t) => t.projectId === q.projectId && t.kind === "coordinator")!;
-    eq(
-      next.queue?.map((m) => m.text),
-      ["/fils"],
-    );
+    await q.hub.whenIdle(next.id);
+    eq(q.store.getThread(next.id)?.queue ?? [], []);
     const a = await withHermes();
     a.hub.hermes.connect();
     const aCall = a.hub.hermes.call(a.token(), "ask_coordinator", {

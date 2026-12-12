@@ -63,6 +63,8 @@ export const LONG_ASKS_MS: Readonly<Record<string, number>> = {
   "skills.update": 6 * 60_000,
   // GitHub is asked about each repository, and each one that moved is cloned again.
   "skills.checkUpdates": 15 * 60_000,
+  // Checkpoint, worktree removal on Windows, and deleting a merged branch on GitHub.
+  "thread.setArchived": 3 * 60_000,
 };
 /** How long the page waits for the answer to a request of this type. */
 export const askTimeoutFor = (type: string, usual: number = ASK_TIMEOUT_MS): number =>
@@ -297,7 +299,10 @@ type Pending = {
   /** Its connection died before the answer: it is asked again on the next one. */
   again?: boolean;
 };
-type Request = Extract<ClientMessage, { requestId: string }>;
+type OptionalRequest = Extract<ClientMessage, { type: "thread.send" | "thread.setArchived" }> & {
+  requestId: string;
+};
+type Request = Extract<ClientMessage, { requestId: string }> | OptionalRequest;
 /** What the server answers to each kind of request. */
 type ReplyTo<T extends Request["type"]> = T extends "files.search"
   ? Extract<ServerMessage, { type: "files" }>
@@ -735,36 +740,51 @@ export class Connection {
     timeoutMs: number = askTimeoutFor(message.type, this.askTimeoutMs),
   ): Promise<ReplyTo<T["type"]>> {
     return new Promise((resolve, reject) => {
+      const toSend =
+        KEPT_UNTIL_CONFIRMED.has(message.type) && !("sendId" in message && message.sendId)
+          ? ({ ...message, sendId: newId() } as T)
+          : message;
+      const sendId = "sendId" in toSend ? toSend.sendId : undefined;
       const timer = setTimeout(() => {
-        const pending = this.pending.get(message.requestId);
+        const pending = this.pending.get(toSend.requestId);
         if (!pending) return;
-        this.pending.delete(message.requestId);
+        this.pending.delete(toSend.requestId);
+        if (sendId) {
+          this.unconfirmed = this.unconfirmed.filter((m) => m.sendId !== sendId);
+        }
         reject(
           new Error(
             pending.again ? LOST_UNKNOWN : "Le serveur MoonAgentic n'a pas répondu à temps.",
           ),
         );
       }, timeoutMs);
-      this.pending.set(message.requestId, {
+      this.pending.set(toSend.requestId, {
         resolve: (reply) => resolve(reply as ReplyTo<T["type"]>),
         reject,
         timer,
-        message,
+        message: toSend,
         epoch: this.epoch,
       });
       let sent = false;
       try {
-        sent = this.send(message);
+        sent = this.send(toSend);
       } catch (error) {
         clearTimeout(timer);
-        this.pending.delete(message.requestId);
+        this.pending.delete(toSend.requestId);
         reject(error instanceof Error ? error : new Error(String(error)));
         return;
       }
       if (!sent) {
         clearTimeout(timer);
-        this.pending.delete(message.requestId);
-        reject(new Error(refusedText(message) ?? NOT_SENT));
+        this.pending.delete(toSend.requestId);
+        const reason =
+          refusedText(toSend) ??
+          (this.socket?.readyState === WebSocket.OPEN &&
+          KEPT_UNTIL_CONFIRMED.has(toSend.type) &&
+          this.unconfirmed.length >= MAX_KEPT
+            ? TOO_MANY_WAITING
+            : NOT_SENT);
+        reject(new Error(reason));
       }
     });
   }
@@ -1123,7 +1143,13 @@ export class Connection {
         socket.send(JSON.stringify(this.opening(threadId)));
       // What the user did on the connection that died, unknown to have arrived, goes again:
       // the server does each once, by its id.
-      for (const message of this.unconfirmed) socket.send(JSON.stringify(message));
+      for (const message of this.unconfirmed) {
+        socket.send(JSON.stringify(message));
+        if ("requestId" in message && message.requestId) {
+          const p = this.pending.get(message.requestId);
+          if (p) p.again = false;
+        }
+      }
       this.confirm(socket);
     };
     socket.onmessage = (event) => {
@@ -1158,7 +1184,31 @@ export class Connection {
           clearTimeout(pending.timer);
           this.pending.delete(requestId);
           if (message.type === "error") pending.reject(new Error(message.message));
-          else pending.resolve(message);
+          else {
+            if (pending.message.type === "thread.send") {
+              forgetDrafts([pending.message.threadId]);
+            }
+            pending.resolve(message);
+          }
+        }
+      }
+      if (
+        message.type === "item" &&
+        message.item.kind === "user" &&
+        message.item.id.startsWith("user:sent-")
+      ) {
+        // The server commits and broadcasts our own `thread.send` item before sending `done`: drop
+        // the saved draft before the message bubble renders so an immediate reload cannot restore it.
+        for (const p of this.pending.values()) {
+          if (
+            p.message.type === "thread.send" &&
+            p.message.threadId === message.threadId &&
+            p.message.sendId &&
+            message.item.id.endsWith(`-${p.message.sendId}`)
+          ) {
+            forgetDrafts([message.threadId]);
+            break;
+          }
         }
       }
       if (message.type === "threadRemoved") {

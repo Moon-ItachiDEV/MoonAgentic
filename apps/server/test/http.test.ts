@@ -684,43 +684,70 @@ describe("the HTTP server", () => {
     for (const { ticket: old } of tickets) expect(await s4.ws(`/ws?ticket=${old}`)).toBe(401);
   });
 
-  it("delivers an ordered action's error before a pipelined ping's pong, and runs setArchived before send", async () => {
+  it("runs setArchived before send without blocking a pipelined ping's pong behind slow archiving (#365, #379)", async () => {
     let archived = true;
     const order: string[] = [];
+    let finishArchive!: () => void;
+    const archiveGate = new Promise<void>((r) => (finishArchive = r));
     const s = await serve({
       handle: async (client, m) => {
         if (m.type === "ping") return client.send({ type: "pong" });
         if (m.type === "thread.setArchived") {
-          await sleep(30);
+          await archiveGate;
           archived = m.archived;
           order.push(`archived:${String(archived)}`);
+          if (m.requestId) client.send({ type: "done", requestId: m.requestId });
         } else if (m.type === "thread.send") {
           if (m.text === "boom") throw new Error("Disque plein");
           if (archived) throw new Error("Ce fil est résolu.");
           order.push(`send:${m.text}`);
+          if (m.requestId) client.send({ type: "done", requestId: m.requestId });
         }
       },
     });
     const ws = await s.openWs();
-    const got: { type: string; message?: string }[] = [];
+    const got: { type: string; requestId?: string; message?: string }[] = [];
     ws.on("message", (d) => {
-      const m = JSON.parse(String(d)) as { type: string; message?: string };
+      const m = JSON.parse(String(d)) as { type: string; requestId?: string; message?: string };
       if (m.type !== "ws.ticket") got.push(m);
     });
     const send = (m: object) => ws.send(JSON.stringify(m));
-    send({ type: "thread.send", threadId: "t1", text: "boom", sendId: "s-1" });
-    send({ type: "ping" });
-    await expect.poll(() => got.length).toBe(2);
-    expect(got.map((m) => m.type)).toEqual(["error", "pong"]);
-    expect(got[0]!.message).toBe("Disque plein");
 
-    got.length = 0;
-    send({ type: "thread.setArchived", threadId: "t1", archived: false, sendId: "s-2" });
-    send({ type: "thread.send", threadId: "t1", text: "ok", sendId: "s-3" });
+    // A slow thread.setArchived does NOT starve ping/pong (#379), while thread.send still waits for it.
+    send({
+      type: "thread.setArchived",
+      requestId: "r-arch",
+      threadId: "t1",
+      archived: false,
+      sendId: "s-2",
+    });
+    send({
+      type: "thread.send",
+      requestId: "r-send",
+      threadId: "t1",
+      text: "ok",
+      sendId: "s-3",
+    });
     send({ type: "ping" });
+    await expect.poll(() => got.map((m) => m.type)).toEqual(["pong"]);
+    expect(order).toEqual([]);
+    finishArchive();
+    await expect.poll(() => order).toEqual(["archived:false", "send:ok"]);
+    await expect
+      .poll(() => got.filter((m) => m.type === "done").map((m) => m.requestId))
+      .toEqual(["r-arch", "r-send"]);
+
+    // A failing thread.send with requestId returns a correlated error (#365).
+    got.length = 0;
+    send({
+      type: "thread.send",
+      requestId: "r-boom",
+      threadId: "t1",
+      text: "boom",
+      sendId: "s-1",
+    });
     await expect.poll(() => got.length).toBe(1);
-    expect(got.map((m) => m.type)).toEqual(["pong"]);
-    expect(order).toEqual(["archived:false", "send:ok"]);
+    expect(got[0]).toEqual({ type: "error", requestId: "r-boom", message: "Disque plein" });
     ws.terminate();
   });
 

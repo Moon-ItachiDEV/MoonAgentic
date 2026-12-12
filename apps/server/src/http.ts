@@ -1752,12 +1752,14 @@ export function createHttpServer(options: {
     ws.send(JSON.stringify({ type: "ws.ticket", ticket, ttlMs: spareTtlMs }), { compress: false });
   };
   /**
-   * Actions whose order matters to the client (`setArchived` before `send`, or a failure
-   * reported before the trailing `ping`'s `pong`): serialized per socket without blocking
-   * behind slow read requests (`artifacts.list`, `workspace.review`, `agent.discover`…).
+   * Actions whose order matters to the client (`setArchived` before `send`): serialized per
+   * socket without blocking behind slow read requests (`artifacts.list`, `workspace.review`…).
+   * `ping` is intentionally excluded so a slow ordered action (such as resolving a thread with a
+   * worktree on Windows) never starves the client's liveness/confirm `pong`; because WebSocket
+   * frames arrive in TCP order, every action sent before a `ping` is already received and queued
+   * when `ping` is answered.
    */
   const ORDERED_ON_SOCKET = new Set([
-    "ping",
     "thread.send",
     "thread.setArchived",
     "thread.cancel",

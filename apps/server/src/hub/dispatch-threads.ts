@@ -136,6 +136,7 @@ export async function handleThreadMessage(
         message.attachments,
         message.sendId && sentItemId(client, message.sendId),
       );
+      if (message.requestId) client.send({ type: "done", requestId: message.requestId });
       return;
     case "thread.queue":
       host.queueMessage(message.threadId, message.text);
@@ -227,6 +228,7 @@ export async function handleThreadMessage(
       }
       // Resolved after its pull request was merged: its branch has no more use.
       if (message.archived) await host.prService.deleteMergedBranch(message.threadId);
+      if (message.requestId) client.send({ type: "done", requestId: message.requestId });
       return;
     case "thread.delete":
       await host.deleteThread(message.threadId);

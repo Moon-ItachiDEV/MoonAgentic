@@ -1960,8 +1960,17 @@ describe("a project's coordinator", () => {
     await archive(e2, "a");
     const [next] = activeCoords(e2.store, e2.projectId);
     expect(next!.id).not.toBe(e2.coordinatorId);
-    expect(next!.queue?.map((m) => m.text)).toEqual(["Message en file"]);
     expect(th(e2, e2.coordinatorId).archived).toBe(true);
+    expect(
+      e2.store
+        .listItems(e2.coordinatorId)
+        .some((i) => i.kind === "user" && i.text === "Message en file"),
+    ).toBe(false);
+    expect(th(e2, next!.id).queue ?? []).toEqual([]);
+    expect(
+      e2.store.listItems(next!.id).some((i) => i.kind === "user" && i.text === "Message en file"),
+    ).toBe(true);
+    await e2.hub.cancel(next!.id);
 
     const e3 = await coordinated();
     e3.hub.locks.setPin("123456");

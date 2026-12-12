@@ -2998,4 +2998,129 @@ describe("sendId deduplication, project pause, and project routes", () => {
       store.updateThread(tid, { status: "idle" });
     }
   });
+
+  it("acknowledges thread.send/setArchived requestIds, relays uncorrelated setArchived failures to other clients, and drains coordinator queues after archive (#365, #379, #387)", async () => {
+    const env = setup();
+    const { hub, store, projectId, client } = env;
+
+    // 1. thread.send with requestId replies `done` on success and on duplicate sendId (#365).
+    const tid = hub.createThread({
+      projectId,
+      agentId: "demo",
+      permissionMode: "full",
+      text: "Premier tour",
+    });
+    await hub.whenIdle(tid);
+    await hub.handle(client, {
+      type: "thread.send",
+      requestId: "req-send-1",
+      threadId: tid,
+      text: "Deuxième tour",
+      sendId: "dup-send-1",
+    });
+    expect(client.messages.some((m) => m.type === "done" && m.requestId === "req-send-1")).toBe(
+      true,
+    );
+    await hub.whenIdle(tid);
+    // Replaying the same sendId with a requestId still replies `done` without duplicating the item.
+    await hub.handle(client, {
+      type: "thread.send",
+      requestId: "req-send-dup",
+      threadId: tid,
+      text: "Deuxième tour",
+      sendId: "dup-send-1",
+    });
+    expect(client.messages.some((m) => m.type === "done" && m.requestId === "req-send-dup")).toBe(
+      true,
+    );
+    expect(
+      store.listItems(tid).filter((i) => i.kind === "user" && i.text === "Deuxième tour"),
+    ).toHaveLength(1);
+
+    // 2. Uncorrelated thread.setArchived failure relays ONLY when the requesting socket disconnected
+    //    and ONLY to another socket of the same device (#379).
+    const coordId = hub.openCoordinator(projectId, "demo");
+    const disconnected = new TestClient();
+    const sameDevice = new TestClient();
+    const otherDevice = new TestClient("phone-2");
+    const dropSame = hub.connect(sameDevice);
+    const dropOther = hub.connect(otherDevice);
+    try {
+      await expect(
+        hub.handle(disconnected, {
+          type: "thread.setArchived",
+          threadId: coordId,
+          archived: true,
+        }),
+      ).rejects.toThrow("Le coordinateur ne se résout pas");
+      expect(
+        sameDevice.messages.some(
+          (m) => m.type === "error" && m.message.includes("Le coordinateur ne se résout pas"),
+        ),
+      ).toBe(true);
+      expect(otherDevice.messages.some((m) => m.type === "error")).toBe(false);
+    } finally {
+      dropSame();
+      dropOther();
+    }
+
+    // 3. Correlated thread.setArchived replies `done` on success (#379).
+    await hub.handle(client, {
+      type: "thread.setArchived",
+      requestId: "req-arch-1",
+      threadId: tid,
+      archived: true,
+    });
+    expect(client.messages.some((m) => m.type === "done" && m.requestId === "req-arch-1")).toBe(
+      true,
+    );
+    expect(store.getThread(tid)?.archived).toBe(true);
+
+    // 4. Archiving a coordinator with a queued message while the project is PAUSED keeps the queue
+    //    until unpaused, then drains it on unpause; unpaused archive drains immediately (#387).
+    await hub.handle(client, { type: "project.setPaused", projectId, paused: true });
+    store.updateThread(coordId, {
+      queue: [{ id: "q-paused", text: "Après pause", at: Date.now() }],
+    });
+    await hub.handle(client, {
+      type: "coordinator.archive",
+      requestId: "req-coord-arch-paused",
+      projectId,
+    });
+    const pausedCoord = store
+      .listThreads()
+      .find((t) => t.projectId === projectId && t.kind === "coordinator")!;
+    expect(pausedCoord.id).not.toBe(coordId);
+    expect(store.getThread(pausedCoord.id)?.queue?.map((m) => m.text)).toEqual(["Après pause"]);
+    expect(store.listItems(pausedCoord.id)).toEqual([]);
+
+    // Unpausing immediately drains the inherited queue onto the new coordinator.
+    await hub.handle(client, { type: "project.setPaused", projectId, paused: false });
+    expect(store.getThread(pausedCoord.id)?.queue ?? []).toEqual([]);
+    expect(
+      store.listItems(pausedCoord.id).some((i) => i.kind === "user" && i.text === "Après pause"),
+    ).toBe(true);
+    await hub.cancel(pausedCoord.id);
+
+    // Archiving an unpaused coordinator drains its inherited queue immediately.
+    store.updateThread(pausedCoord.id, {
+      queue: [{ id: "q1", text: "Message en attente", at: Date.now() }],
+    });
+    await hub.handle(client, {
+      type: "coordinator.archive",
+      requestId: "req-coord-arch",
+      projectId,
+    });
+    const nextCoord = store
+      .listThreads()
+      .find((t) => t.projectId === projectId && t.kind === "coordinator")!;
+    expect(nextCoord.id).not.toBe(pausedCoord.id);
+    expect(store.getThread(nextCoord.id)?.queue ?? []).toEqual([]);
+    expect(
+      store
+        .listItems(nextCoord.id)
+        .some((i) => i.kind === "user" && i.text === "Message en attente"),
+    ).toBe(true);
+    await hub.cancel(nextCoord.id);
+  });
 });
