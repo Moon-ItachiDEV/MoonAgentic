@@ -40,6 +40,8 @@ export interface AgentModels {
   settings?: AgentSetting[];
   /** Settings observed per model id, when choices (such as reasoning effort) vary by model. */
   modelSettings?: Record<string, AgentSetting[]>;
+  /** When this model list was last confirmed from a live session. */
+  updatedAt?: number;
 }
 
 interface ThreadRow {
@@ -1134,6 +1136,9 @@ export class Store {
           current: saved.current,
           ...(settings ? { settings } : {}),
           ...(perModel ? { modelSettings: perModel } : {}),
+          ...(typeof saved.updatedAt === "number" && Number.isFinite(saved.updatedAt)
+            ? { updatedAt: saved.updatedAt }
+            : {}),
         };
       })
     );

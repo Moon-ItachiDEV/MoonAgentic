@@ -1661,6 +1661,29 @@ html[data-dev="touch"] .mpr .st {
   font-weight: 400;
   font-size: 12px;
 }
+.mpg .mpref {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  color: var(--muted);
+  transition:
+    background-color 140ms var(--out),
+    color 140ms var(--out);
+}
+.mpg .mpref:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--fg);
+}
+.mpg .mpref:disabled {
+  opacity: 0.7;
+  cursor: default;
+}
+.mpg .mpref.busy svg {
+  animation: spin 0.9s linear infinite;
+}
 .mpn {
   padding: 2px 12px 6px;
   font-size: 12px;

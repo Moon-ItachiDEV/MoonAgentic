@@ -1345,14 +1345,16 @@ function FallbackPane(props: {
               <span className="sp" />
               {reading(agent) ? (
                 <span className="ppill" role="status">
-                  Lecture des modèles…
+                  {agent.models ? "Actualisation…" : "Lecture des modèles…"}
                 </span>
               ) : (
-                !agent.models && (
-                  <button className="lk" onClick={() => discover(agent)}>
-                    {agent.modelsError ? "Réessayer" : "Lire ses modèles"}
-                  </button>
-                )
+                <button className="lk" onClick={() => discover(agent)}>
+                  {agent.models
+                    ? "Actualiser"
+                    : agent.modelsError
+                      ? "Réessayer"
+                      : "Lire ses modèles"}
+                </button>
               )}
             </div>
             {agent.models && (

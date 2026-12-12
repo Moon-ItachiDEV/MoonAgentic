@@ -137,7 +137,9 @@ export class AgentCatalog {
       return {
         ...agent,
         models: known.models,
+        ...(known.updatedAt !== undefined ? { modelsAt: known.updatedAt } : {}),
         ...(defaultModel ? { defaultModel } : {}),
+        ...(modelsError ? { modelsError } : {}),
         // An empty list says the agent has none; a missing one, from an older cache, is unknown.
         ...(known.settings ? { settings: known.settings } : {}),
         ...(known.modelSettings ? { modelSettings: known.modelSettings } : {}),
@@ -258,7 +260,7 @@ export class AgentCatalog {
       nextSettings = [...normalized, ...preserved];
     }
 
-    const next = {
+    const core = {
       models: nextModels,
       current: nextCurrent,
       settings: nextSettings,
@@ -266,8 +268,14 @@ export class AgentCatalog {
         ? { modelSettings: nextModelSettings }
         : {}),
     };
-    if (JSON.stringify(before) === JSON.stringify(next)) return;
-    this.store.setAgentModels(agentId, next);
+    const { updatedAt: beforeAt, ...beforeCore } = before ?? {};
+    const changed = !before || JSON.stringify(beforeCore) !== JSON.stringify(core);
+    const now = Date.now();
+    // Refresh the cache timestamp on every real change, once on legacy caches lacking one, or on a
+    // fresh session / manual refresh once at least a minute has passed (avoiding broadcast churn).
+    const stamp = changed || beforeAt === undefined || (fresh && now - beforeAt >= 60_000);
+    if (!stamp) return;
+    this.store.setAgentModels(agentId, { ...core, updatedAt: now });
     this.broadcastAgents();
   }
 
@@ -285,16 +293,17 @@ export class AgentCatalog {
     /** A check the user asked for is always recorded, so its time moves on. */
     asked = false,
   ): void {
+    const checks = this.store.getSetting<Record<string, AgentCheck>>("agentChecks", {});
+    const before = checks[agentId];
+    const at = asked && before ? Math.max(Date.now(), before.at + 1) : Date.now();
     const check: AgentCheck = result.ok
-      ? { at: Date.now(), ok: true, ...(result.version ? { version: result.version } : {}) }
+      ? { at, ok: true, ...(result.version ? { version: result.version } : {}) }
       : {
-          at: Date.now(),
+          at,
           ok: false,
           error: describe(result.error),
           ...(needsSignIn(result.error) ? { signInNeeded: true } : {}),
         };
-    const checks = this.store.getSetting<Record<string, AgentCheck>>("agentChecks", {});
-    const before = checks[agentId];
     // A thread starting again and again only tells something when the answer changes.
     if (!asked && before?.ok && check.ok && before.version === check.version) return;
     this.store.setSetting("agentChecks", { ...checks, [agentId]: check });
@@ -340,7 +349,6 @@ export class AgentCatalog {
       .then(
         async (session) => {
           try {
-            this.recordCheck(agentId, { ok: true, version: session.agentVersion }, true);
             this.learn(agentId, session.model, session.settings, session.fresh);
             const wanted = this.defaultModel(agentId);
             if (
@@ -357,6 +365,8 @@ export class AgentCatalog {
                 // Switching during discovery is best effort; keep what the initial model reported.
               }
             }
+            // Recorded last so UI refresh states that watch `check.at` settle after models arrive.
+            this.recordCheck(agentId, { ok: true, version: session.agentVersion }, true);
           } finally {
             await session.close();
           }
