@@ -4,16 +4,21 @@ import { modelLabel } from "./model-label.ts";
 /**
  * The name shown above an agent's answer and on its working line: the model that answers
  * (« Gemini 3 Pro »), not the program that runs it (« Antigravity »). The agent's icon
- * stays beside it. An answer from before a handoff was written by another agent, whose
- * model is not on record: that one keeps its agent's name, as does an agent whose model is
- * not known yet.
+ * stays beside it. Only a live working line can fall back to the current default.
  */
 export function speakerName(
   agent: Pick<AgentInfo, "id" | "name" | "models" | "defaultModel"> | undefined,
   thread: Pick<Thread, "agentId" | "model">,
 ): string {
+  return answerSpeaker(
+    agent,
+    agent?.id === thread.agentId ? (thread.model ?? agent.defaultModel) : undefined,
+  );
+}
+
+/** Historical answers use only their own model. Old items show the agent alone. */
+export function answerSpeaker(agent: Parameters<typeof speakerName>[0], model?: string): string {
   if (!agent) return "Agent retiré";
-  const model = agent.id === thread.agentId ? (thread.model ?? agent.defaultModel) : undefined;
   if (!model) return agent.name;
   const choice = agent.models?.find((m) => m.id === model);
   if (!choice) return model;

@@ -56,7 +56,7 @@ import { ensureVideoFrames, inspectVideoForThread } from "./video.ts";
 import { backupBeforeUpdate } from "./backups.ts";
 import { Bots } from "./bots.ts";
 import { type BranchOwner, eachAtMost } from "./branches.ts";
-import { AgentCatalog, agentCommands } from "./catalog.ts";
+import { AgentCatalog, agentCommands, PlanUnavailable } from "./catalog.ts";
 import { Coordinators } from "./coordinator.ts";
 import type { AgentProcessRef, DiagnosticsMonitor } from "./diagnostics.ts";
 import { calledSkills, findSkills, mentionedFiles, promptLinks } from "./files.ts";
@@ -227,6 +227,7 @@ import {
 } from "./hub/memory-artifacts.ts";
 import { HubPermissions } from "./hub/permissions.ts";
 import { HubPullRequests } from "./hub/pull-requests.ts";
+import { quotaStopped } from "./quota-relief.ts";
 import { QuotaRelief } from "./hub/quota-relief.ts";
 import {
   finishPendingRestores,
@@ -369,6 +370,8 @@ export class Hub {
    * what to answer a message or another such step meanwhile.
    */
   private readonly busy = new Map<string, string>();
+  private readonly changing = new Set<string>();
+  private readonly queuedDuringChange = new Set<string>();
   /** Threads currently mid-Hub.send() before `turns.set()`, guarded against synchronous re-entry. */
   private readonly startingTurns = new Set<string>();
   /** Whether each project's folder is in a git repository, checked once. */
@@ -800,9 +803,10 @@ export class Hub {
       outsideProjects: (id) => this.isDiscussions(id),
       running: (id) => this.turns.has(id),
       dropRelief: (id) => this.dropRelief(id),
-      switchAgent: (id, agentId) => this.switchAgent(id, agentId, true),
-      planCarryTo: (thread, agentId) => this.planCarryTo(thread, agentId),
-      setModel: (id, model) => this.setModel(id, model),
+      changing: (id) => this.changing.has(id),
+      switchAgent: (...args) => this.switchAgent(...args),
+      planCarryTo: (...args) => this.planCarryTo(...args),
+      setModel: (...args) => this.setModel(...args),
       setSetting: (id, settingId, value) => this.setSetting(id, settingId, value),
       turnOf: (id) => this.turnIds.get(id),
       approvePlan: (id) => this.approvePlan(id),
@@ -947,8 +951,10 @@ export class Hub {
       asEnded: (thread) => this.asEnded(thread),
       lastTurn: (threadId) => this.lastTurn(threadId),
       requireLiveThread: (threadId) => this.requireLiveThread(threadId),
-      switchAgent: (threadId, agentId) => this.switchAgent(threadId, agentId, true),
-      setModel: (threadId, model) => this.setModel(threadId, model),
+      switchAgent: (threadId, agentId, model, effort) =>
+        this.switchAgent(threadId, agentId, true, model, effort),
+      setModel: (threadId, model, effort) => this.setModel(threadId, model, effort),
+      setSetting: (threadId, id, value) => this.setSetting(threadId, id, value),
       resumeFallback: (threadId) => this.sendAutoResume(threadId),
       cancel: (threadId) => this.cancel(threadId),
       resumeAuto: (threadId) => this.resumeAuto(threadId),
@@ -1402,7 +1408,11 @@ export class Hub {
   private doneBefore(client: Client, message: ClientMessage): boolean {
     if (message.type !== "thread.send" && message.type !== "thread.resume") return false;
     if (!message.sendId) return false;
-    return !!this.store.getItem(message.threadId, sentItemId(client, message.sendId));
+    const sentId = sentItemId(client, message.sendId);
+    return (
+      !!this.store.getItem(message.threadId, sentId) ||
+      !!this.store.getThread(message.threadId)?.queue?.some((m) => m.sentId === sentId)
+    );
   }
 
   /** Does what a screen asks. A write the database refuses is said in the user's words. */
@@ -1728,6 +1738,7 @@ export class Hub {
     /** The coordinator that opened it. */
     openedBy?: string | undefined;
     taskKey?: string | undefined;
+    verifies?: string | undefined;
     work?: WorkKind | undefined;
     /** Its plan from the start, laid down by its coordinator. */
     plan?: Thread["plan"] | undefined;
@@ -1785,6 +1796,7 @@ export class Hub {
       ...(taken ? { pr: threadPullRequest(taken) } : {}),
       ...(input.openedBy ? { openedBy: input.openedBy } : {}),
       ...(input.taskKey ? { taskKey: input.taskKey } : {}),
+      ...(input.verifies ? { verifies: input.verifies } : {}),
       ...(input.work ? { work: input.work } : {}),
       ...(input.plan?.entries.length ? { plan: input.plan } : {}),
       ...(input.held && input.text ? { held: input.text } : {}),
@@ -2402,7 +2414,12 @@ export class Hub {
     attachments?: readonly string[],
     /** The message's id when a screen named the action, see `doneBefore`. */
     sentId?: string,
+    boundImages?: ImageRef[],
   ): void {
+    if (this.changing.has(threadId)) {
+      this.queueMessage(threadId, text, undefined, undefined, undefined, { sentId, attachments });
+      return;
+    }
     // Written to by hand, a thread waiting in line starts now, its brief first.
     const held = this.store.getThread(threadId)?.held;
     this.bots.userSpoke(threadId);
@@ -2418,6 +2435,8 @@ export class Hub {
       attachments,
       undefined,
       sentId,
+      undefined,
+      boundImages,
     );
     // Only once it is sent: a refusal keeps the brief where it was, and the coordinator's
     // budgets as they were.
@@ -2477,11 +2496,17 @@ export class Hub {
     from?: "coordinator" | "hermes" | "bot",
     fromBot?: string,
     mission?: string,
+    submission?: { sentId?: string; attachments?: readonly string[] },
   ): string | undefined {
     const thread = this.requireLiveThread(threadId);
     const queue = thread.queue ?? [];
     const id = randomUUID();
-    if (!this.turns.has(threadId) && !this.helping(threadId) && queue.length === 0) {
+    if (
+      !this.changing.has(threadId) &&
+      !this.turns.has(threadId) &&
+      !this.helping(threadId) &&
+      queue.length === 0
+    ) {
       this.sendQueued(threadId, {
         id,
         text,
@@ -2494,27 +2519,29 @@ export class Hub {
     if (queue.length >= MAX_QUEUED_MESSAGES) {
       throw new Error(`${MAX_QUEUED_MESSAGES} messages attendent déjà : retires-en un d'abord.`);
     }
-    this.updateThread(threadId, {
-      queue: [
-        ...queue,
-        {
-          id,
-          text,
-          ...(from ? { from } : {}),
-          ...(fromBot ? { fromBot } : {}),
-          ...(mission ? { mission } : {}),
-          at: Date.now(),
-        },
-      ],
-    });
+    this.attachments.bindForMessage(threadId, submission?.attachments ?? [], (images) =>
+      this.updateThread(threadId, {
+        queue: [
+          ...queue,
+          {
+            id,
+            text,
+            ...(submission?.sentId ? { sentId: submission.sentId } : {}),
+            ...(images.length ? { images } : {}),
+            ...(from ? { from } : {}),
+            ...(fromBot ? { fromBot } : {}),
+            ...(mission ? { mission } : {}),
+            at: Date.now(),
+          },
+        ],
+      }),
+    );
+    if (this.changing.has(threadId)) this.queuedDuringChange.add(threadId);
     return id;
   }
 
   /** Sends a message that waited as what it is: the user's own, the coordinator's, a bot's. */
-  private sendQueued(
-    threadId: string,
-    message: Pick<QueuedMessage, "id" | "text" | "from" | "fromBot" | "mission"> & { at?: number },
-  ): void {
+  private sendQueued(threadId: string, message: Omit<QueuedMessage, "at"> & { at?: number }): void {
     // Written while the coordinator was still answering, the user's message cannot be their
     // go to the plan it showed at the end of that answer: they had not read it yet. Its turn
     // shows the plan again, and the message after it answers.
@@ -2545,7 +2572,7 @@ export class Hub {
         undefined,
         message.mission,
       );
-    } else this.sendByUser(threadId, message.text);
+    } else this.sendByUser(threadId, message.text, undefined, message.sentId, message.images);
   }
 
   /**
@@ -2646,6 +2673,12 @@ export class Hub {
       ? queue.map((m) => (m.id === id ? { ...m, text: text.trim() } : m))
       : queue.filter((m) => m.id !== id);
     this.updateThread(threadId, { queue: next });
+    const removed = !text.trim() && queue.find((m) => m.id === id)?.images;
+    if (removed)
+      this.attachments.remove(
+        threadId,
+        removed.map((i) => i.id),
+      );
   }
 
   /**
@@ -2678,11 +2711,11 @@ export class Hub {
     }
     // Another agent does one of its steps: it stops, and the message leaves after it.
     const helper = this.helping(threadId);
-    if (helper && !this.turns.has(threadId)) {
+    if (helper) {
       this.stopHelper(helper, true).catch((error: unknown) =>
         console.error("File de messages :", error),
       );
-      return;
+      if (!this.turns.has(threadId)) return;
     }
     if (!this.turns.has(threadId)) {
       this.sendNextQueued(threadId);
@@ -2702,7 +2735,14 @@ export class Hub {
     const thread = this.store.getThread(threadId);
     const queue = thread?.queue ?? [];
     const first = queue[0];
-    if (!thread || !first || thread.archived || this.turns.has(threadId)) return false;
+    if (
+      !thread ||
+      !first ||
+      thread.archived ||
+      this.turns.has(threadId) ||
+      this.changing.has(threadId)
+    )
+      return false;
     // They wait for the helper's report, which goes first.
     if (this.helping(threadId)) return false;
     if (afterError && first.from !== "coordinator") return false;
@@ -2737,6 +2777,7 @@ export class Hub {
     sentId?: string,
     /** For a bot's mission: its card in the sending bot's conversation. */
     mission?: string,
+    boundImages?: ImageRef[],
   ): void {
     const thread = this.requireLiveThread(threadId);
     if (this.turns.has(threadId) || this.startingTurns.has(threadId)) {
@@ -2752,33 +2793,46 @@ export class Hub {
     }
     const busy = this.busy.get(threadId);
     if (busy) throw new Error(busy);
-    // From here the images are the thread's own; one that is missing stops the message.
-    const images = attachments?.length ? this.attachments.bind(threadId, attachments) : [];
-    // A step back left over from a failure must never replay over the turns that follow.
-    if (pendingRestores(this.store)[threadId]) setPendingRestore(this.store, threadId, undefined);
     const itemId = sentId ?? `user:${randomUUID()}`;
+    const byUser = !byTeam && !auto && (!from || from === "hermes");
     this.startingTurns.add(threadId);
     try {
-      this.putItem(threadId, {
-        id: itemId,
-        kind: "user",
-        text,
-        ...(images.length ? { images } : {}),
-        ...(byTeam ? { byTeam: true as const } : {}),
-        ...(from ? { from } : {}),
-        ...(from === "bot" && fromBot ? { fromBot } : {}),
-        ...(from === "bot" && fromBot && mission ? { mission } : {}),
-        at: Date.now(),
-      });
-      const byUser = !byTeam && !auto && (!from || from === "hermes");
-      this.updateThread(threadId, {
-        status: "running",
-        error: null,
-        // Writing in the conversation reads it too.
-        ...(byUser && thread.unread ? { unread: false } : {}),
-        // A turn on its way: nothing waits for the quota any more.
-        ...(thread.quota?.state === "wait" ? { quota: null } : {}),
-      });
+      this.flushText(threadId);
+      if (this.heldIn(threadId)) throw new StorageRefused(this.storageDown ?? "Base de données");
+      // A user item is also an acknowledgement to the composer. Publish only after commit.
+      const { item, seq, saved, images } = this.attachments.bindForMessage(
+        threadId,
+        attachments ?? [],
+        (uploads) =>
+          this.store.transaction(() => {
+            const images = boundImages ?? uploads;
+            if (pendingRestores(this.store)[threadId])
+              setPendingRestore(this.store, threadId, undefined);
+            const item: Item = {
+              id: itemId,
+              kind: "user",
+              text,
+              ...(images.length ? { images } : {}),
+              ...(byTeam ? { byTeam: true as const } : {}),
+              ...(from ? { from } : {}),
+              ...(from === "bot" && fromBot ? { fromBot } : {}),
+              ...(from === "bot" && fromBot && mission ? { mission } : {}),
+              at: Date.now(),
+            };
+            const seq = this.store.putItem(threadId, item);
+            const saved = this.store.updateThread(threadId, {
+              status: "running",
+              error: null,
+              // Writing in the conversation reads it too.
+              ...(byUser && thread.unread ? { unread: false } : {}),
+              // A turn on its way: nothing waits for the quota any more.
+              ...(thread.quota?.state === "wait" ? { quota: null } : {}),
+            });
+            return { item, seq, saved, images };
+          }),
+      );
+      this.publishItem(threadId, item, seq);
+      this.publishThread(saved, { status: "running" });
       if (thread.quota?.state === "wait") this.quotaRelief.clearRetry(threadId);
       // This turn's own end is the one that counts from here.
       this.unsettled.delete(threadId);
@@ -3036,19 +3090,25 @@ export class Hub {
     if (!parent || parent.helper !== helper.id) return;
     const by = this.modelName(helper.agentId, helper.model);
     const entries = parent.plan?.entries;
-    const at = entries?.findIndex((e) => e.by === by && e.status === "in_progress") ?? -1;
-    const done = !cancelled && !failed;
+    const at = entries?.findIndex((e) => e.helperId === helper.id) ?? -1;
+    const ended = this.asEnded(helper);
+    const helperError = ended.status === "error" ? ended.error : undefined;
+    const turn = this.lastTurn(helper.id);
+    const said = this.lastReply(helper.id).trim();
+    const quotaAnswer = turn.some((i) => i.kind === "tool") ? undefined : said;
+    const quota = quotaStopped(helperError, quotaAnswer);
+    const done = !cancelled && !failed && !quota && stopped === undefined;
     // Done, the step is; stopped by the user, it is the thread's again, as it was before.
     const step = (e: PlanEntry): PlanEntry => {
-      if (done) return { ...e, status: "completed", endedAt: Date.now() };
-      if (stopped === undefined) return e;
-      const { by: _by, startedAt: _startedAt, ...rest } = e;
+      const { helperId: _helperId, by: _by, endedAt: _endedAt, ...active } = e;
+      if (done) return { ...active, by, status: "completed", endedAt: Date.now() };
+      const { startedAt: _startedAt, ...rest } = active;
       return { ...rest, status: "pending" };
     };
     this.wrote(() =>
       this.updateThread(parent.id, {
         helper: null,
-        ...(entries && at >= 0 && (done || stopped !== undefined)
+        ...(entries && at >= 0
           ? {
               plan: {
                 ...parent.plan!,
@@ -3063,13 +3123,14 @@ export class Hub {
       return;
     }
     const named = at >= 0 ? ` l'étape « ${entries![at]!.content} »` : "";
-    const said = this.lastReply(helper.id).trim();
     const now = this.store.getThread(helper.id);
-    const text = cancelled
-      ? `${by} s'est arrêté avant la fin de${named || " son travail"}. Reprends toi-même ce qui reste.`
-      : failed
-        ? `${by} s'est arrêté sur une erreur${named ? ` pendant${named}` : ""} : ${now?.error ?? "sans message"}. Reprends toi-même ce qui reste.`
-        : `${by} a fini${named || " ce que tu lui as confié"}, dans ton dossier et sur ta branche. Son rapport :\n\n${said || "(aucun mot)"}\n\nVérifie ce qu'il a fait, puis continue ton plan.`;
+    const text = quota
+      ? `${by} a épuisé son quota avant la fin de${named || " son travail"}. Reprends toi-même ce qui reste.`
+      : cancelled
+        ? `${by} s'est arrêté avant la fin de${named || " son travail"}. Reprends toi-même ce qui reste.`
+        : failed
+          ? `${by} s'est arrêté sur une erreur${named ? ` pendant${named}` : ""} : ${now?.error ?? "sans message"}. Reprends toi-même ce qui reste.`
+          : `${by} a fini${named || " ce que tu lui as confié"}, dans ton dossier et sur ta branche. Son rapport :\n\n${said || "(aucun mot)"}\n\nVérifie ce qu'il a fait, puis continue ton plan.`;
     // A thread put away meanwhile is not woken: it is no longer at work, that is all.
     if (!parent.archived) this.tellHelped(parent.id, text);
   }
@@ -3379,7 +3440,15 @@ export class Hub {
   }
 
   /** Switches the thread's model between turns: now if its agent is running, otherwise when it next starts. */
-  async setModel(threadId: string, model: string): Promise<void> {
+  setModel(threadId: string, model: string, effort?: { id: string; value: string }): Promise<void> {
+    return this.changeConfiguration(threadId, () => this.changeModel(threadId, model, effort));
+  }
+
+  private async changeModel(
+    threadId: string,
+    model: string,
+    effort?: { id: string; value: string },
+  ): Promise<void> {
     const thread = this.requireLiveThread(threadId);
     // Many agents mishandle a settings change in the middle of a prompt.
     if (this.turns.has(threadId))
@@ -3393,9 +3462,58 @@ export class Hub {
       const listed = !!session?.settings.length;
       let switched = false;
       if (session?.model) {
-        if (await this.frozeOnSetting(threadId, session, (s) => s.setModel(model))) {
-          session = undefined;
-        } else {
+        const previousModel = session.model.current;
+        const previousSettings = settingValues(session.settings);
+        try {
+          if (await this.frozeOnSetting(threadId, session, (s) => s.setModel(model))) {
+            session = undefined;
+          } else {
+            if (session.model?.current !== model)
+              throw new Error("Le modèle n'a pas été confirmé.");
+            if (effort) {
+              if (settingValues(session.settings)?.[effort.id] !== effort.value)
+                await session.setSetting(effort.id, effort.value);
+            }
+            if (this.catalog.planning(thread) && !inPlanMode(session.settings, undefined)) {
+              const mode = planModes(session.settings);
+              if (!mode) throw new PlanUnavailable();
+              await session.setSetting(mode.setting.id, mode.plan);
+              if (!inPlanMode(session.settings, undefined)) throw new PlanUnavailable();
+            }
+            if (effort && settingValues(session.settings)?.[effort.id] !== effort.value)
+              throw new Error("L'effort n'a pas été confirmé.");
+          }
+        } catch (error) {
+          // An outright refusal leaves a usable session. If the model already moved,
+          // restore it and its settings before releasing the lock. A failed rollback
+          // discards the live session so the next start reapplies the saved choices.
+          if (session && !session.closed) {
+            try {
+              if (session.model?.current !== previousModel) await session.setModel(previousModel);
+              for (const [id, value] of Object.entries(previousSettings ?? {})) {
+                if (settingValues(session.settings)?.[id] !== value)
+                  await session.setSetting(id, value);
+              }
+              const restored = settingValues(session.settings);
+              if (
+                session.model?.current !== previousModel ||
+                Object.entries(previousSettings ?? {}).some(
+                  ([id, value]) => restored?.[id] !== value,
+                )
+              ) {
+                await this.pool.stop(threadId);
+              }
+            } catch {
+              await this.pool.stop(threadId);
+            }
+          }
+          if (error instanceof PlanUnavailable) throw error;
+          throw new Error(
+            `Changement refusé. Le fil conserve son modèle et ses réglages précédents. ${describe(error)}`,
+            { cause: error },
+          );
+        }
+        if (session) {
           switched = true;
           // A new model can bring other effort levels, for the picker too. The values are this
           // thread's own, carried over the switch: never the new model's defaults.
@@ -3415,6 +3533,10 @@ export class Hub {
           ? // Another model, for the next start: its settings are not confirmed on it yet.
             { settingsApplied: false }
           : {};
+      if (!session && effort) {
+        patch.settings = { ...saved.settings, [effort.id]: effort.value };
+        patch.settingsApplied = false;
+      }
       this.updateThread(threadId, { model: session?.model?.current ?? model, ...patch });
     });
   }
@@ -3446,7 +3568,11 @@ export class Hub {
   }
 
   /** Changes one of the agent's settings, such as its mode, between turns. */
-  async setSetting(threadId: string, settingId: string, value: string): Promise<void> {
+  setSetting(threadId: string, settingId: string, value: string): Promise<void> {
+    return this.changeConfiguration(threadId, () => this.changeSetting(threadId, settingId, value));
+  }
+
+  private async changeSetting(threadId: string, settingId: string, value: string): Promise<void> {
     const thread = this.requireLiveThread(threadId);
     if (this.turns.has(threadId))
       throw new Error("Attends la fin de la réponse pour changer ce réglage.");
@@ -3466,6 +3592,10 @@ export class Hub {
       }
       // One change can move others, so a running agent's own values win.
       const confirmed = session && settingValues(session.settings);
+      if (session && setting.kind === "effort" && confirmed?.[settingId] !== value) {
+        await this.pool.stop(threadId);
+        throw new Error("L'agent n'a pas confirmé l'effort demandé.");
+      }
       const saved = this.requireThread(threadId).settings;
       const settings = confirmed ?? { ...saved, [settingId]: value };
       // The flag is what the coordinator is told of the effort: picking again the level the
@@ -3473,6 +3603,7 @@ export class Hub {
       const effortMoved = setting.kind === "effort" && saved?.[settingId] !== value;
       this.updateThread(threadId, {
         settings,
+        ...(setting.kind === "mode" ? { pendingPlan: undefined } : {}),
         ...(confirmed ? { settingsApplied: true } : effortMoved ? { settingsApplied: false } : {}),
       });
     });
@@ -3612,17 +3743,39 @@ export class Hub {
     return this.ourFolder(dir) !== undefined;
   }
 
-  /**
-   * Hands the thread to another agent between turns; it gets the conversation so far, and
-   * keeps plan mode when the new agent has one. `planRequired`: see `HubLifecycle.switchAgent`.
-   */
-  switchAgent(threadId: string, agentId: string, planRequired = false): Promise<void> {
-    return this.lifecycle.switchAgent(threadId, agentId, planRequired);
+  /** Hands the thread to another agent between turns; it gets the conversation so far. */
+  switchAgent(
+    threadId: string,
+    agentId: string,
+    planRequired = false,
+    model?: string,
+    effort?: Record<string, string>,
+  ): Promise<void> {
+    return this.changeConfiguration(threadId, () =>
+      this.lifecycle.switchAgent(threadId, agentId, planRequired, model, effort),
+    );
   }
 
-  /** What becomes of the thread's plan mode if it goes to `agentId`. */
-  planCarryTo(thread: Thread, agentId: string): Promise<PlanCarry> {
-    return this.lifecycle.planCarryTo(thread, agentId);
+  /** What becomes of the thread's plan mode if it goes to this model. */
+  planCarryTo(thread: Thread, agentId: string, model?: string): Promise<PlanCarry> {
+    return this.lifecycle.planCarryTo(thread, agentId, model);
+  }
+
+  /** Let the initiating command send its follow-up first. If it started no turn, drain
+   * the messages that arrived while its agent or settings were changing. */
+  private async changeConfiguration(threadId: string, change: () => Promise<void>): Promise<void> {
+    if (this.changing.has(threadId)) throw new Error("Un changement de réglage est en cours.");
+    this.changing.add(threadId);
+    try {
+      await change();
+    } finally {
+      this.changing.delete(threadId);
+      if (this.queuedDuringChange.delete(threadId)) {
+        setImmediate(() => {
+          if (!this.closed) this.wrote(() => this.sendNextQueued(threadId));
+        });
+      }
+    }
   }
 
   /** The project's rules for a quota that runs out, once set. */
@@ -4778,11 +4931,15 @@ export class Hub {
           permissionMode: current.permissionMode,
           ...(current.model ? { model: current.model } : {}),
           ...(current.settings ? { settings: current.settings } : {}),
+          ...(current.pendingPlan ? { pendingPlan: true as const } : {}),
           kind: "coordinator",
           createdAt: now,
           updatedAt: now,
         };
-        const changed = this.store.handOverCoordinator(old.id, next);
+        const queuedImages = (current.queue ?? []).flatMap((m) => m.images ?? []);
+        const changed = this.attachments.transferForHandover(old.id, next.id, queuedImages, () =>
+          this.store.handOverCoordinator(old.id, next),
+        );
         this.unsettled.delete(old.id);
         this.permissions.clearGrants(old.id);
         this.quotaRelief.move(old.id, next.id, !!changed[0]!.quota);
@@ -4815,6 +4972,16 @@ export class Hub {
   ): Promise<AgentSession> {
     // Until the thread's own model and settings are applied, the agent's are not news.
     let ready = false;
+    // Learning a new session can replace the catalog's previous mode choices.
+    const planning = this.catalog.planning(thread);
+    const requestedEffort =
+      thread.settingsApplied === false && thread.settings
+        ? this.catalog
+            .settingsFor(thread.agentId, thread.model)
+            .find(
+              (s) => s.kind === "effort" && s.choices.some((c) => c.id === thread.settings?.[s.id]),
+            )?.id
+        : undefined;
     const coordinatorMcp = this.coordinators.coordinatorServer(thread);
     const catalogMcp = mcpServersFor(await this.catalog.mcpServers(), thread);
     const userMcp = coordinatorMcp.length
@@ -4864,7 +5031,7 @@ export class Hub {
         },
         // Told from the agent's connection, which keeps an error to itself.
         onConfig: ({ model, settings }) => {
-          if (!ready) return;
+          if (!ready || this.changing.has(thread.id)) return;
           this.wrote(() => {
             this.catalog.learn(thread.agentId, model, settings, false);
             const current = this.store.getThread(thread.id);
@@ -4954,7 +5121,7 @@ export class Hub {
         }
       }
       // After the model, which can change the effort levels on offer.
-      await this.applySettings(thread.id, session);
+      await this.applySettings(thread.id, session, planning, requestedEffort);
       this.catalog.learn(thread.agentId, session.model, session.settings, false);
     } catch (error) {
       // An agent that started but could not be set up is stopped, not left running unseen.
@@ -4977,9 +5144,19 @@ export class Hub {
   }
 
   /** Gives a starting agent the mode and effort the thread asked for. */
-  private async applySettings(threadId: string, session: AgentSession): Promise<void> {
+  private async applySettings(
+    threadId: string,
+    session: AgentSession,
+    planning: boolean,
+    requestedEffort?: string,
+  ): Promise<void> {
     const thread = this.store.getThread(threadId);
-    const wanted = thread?.settings ?? {};
+    const wanted = { ...thread?.settings };
+    if (planning) {
+      const mode = planModes(session.settings);
+      if (!mode) throw new PlanUnavailable();
+      wanted[mode.setting.id] = mode.plan;
+    }
     for (const setting of session.settings) {
       const chosen = Object.hasOwn(wanted, setting.id) ? wanted[setting.id] : undefined;
       // A coordinator routes and answers briefly: it starts on the agent's low effort, and
@@ -4993,9 +5170,25 @@ export class Hub {
         await session.setSetting(setting.id, value);
       }
     }
+    if (planning && !inPlanMode(session.settings, undefined)) throw new PlanUnavailable();
     const values = settingValues(session.settings);
+    const liveEffort = requestedEffort
+      ? session.settings.find((s) => s.id === requestedEffort)
+      : undefined;
+    if (
+      requestedEffort &&
+      liveEffort?.choices.some((c) => c.id === wanted[requestedEffort]) &&
+      values &&
+      values[requestedEffort] !== wanted[requestedEffort]
+    ) {
+      throw new Error("L'agent n'a pas confirmé l'effort demandé sur ce modèle.");
+    }
     if (values) {
-      this.updateThread(threadId, { settings: values, settingsApplied: true });
+      this.updateThread(threadId, {
+        settings: values,
+        settingsApplied: true,
+        pendingPlan: undefined,
+      });
     } else if (thread?.settings && Object.keys(thread.settings).length > 0) {
       // The session reported no settings on this start (e.g. session/load omitted configOptions):
       // keep the saved values, but report honestly that they were not confirmed live.
@@ -5098,7 +5291,14 @@ export class Hub {
       // where it is, not from what the database holds of it.
       const last = this.lastItemOf(threadId);
       if (last?.kind !== kind) {
-        const item: TextItem = { id: `${kind}:${randomUUID()}`, kind, text, at: Date.now() };
+        const model = kind === "agent" ? this.store.getThread(threadId)?.model : undefined;
+        const item: TextItem = {
+          id: `${kind}:${randomUUID()}`,
+          kind,
+          text,
+          at: Date.now(),
+          ...(model ? { model } : {}),
+        };
         this.putItem(threadId, item, true);
         const held = this.unsaved.get(item.id);
         // Refused: the text is the stream's own from here, written with its next words.
@@ -5605,6 +5805,10 @@ export class Hub {
         seq = this.hold(threadId, item);
       }
     }
+    this.publishItem(threadId, item, seq);
+  }
+
+  private publishItem(threadId: string, item: Item, seq: number): void {
     const rev = this.log(threadId).touch(item.id);
     this.sendToViewers(threadId, { type: "item", threadId, item: light(item), seq, rev });
   }
@@ -5676,7 +5880,11 @@ export class Hub {
   }
 
   private updateThread(threadId: string, patch: Parameters<Store["updateThread"]>[1]): void {
-    const saved = this.store.updateThread(threadId, patch);
+    this.publishThread(this.store.updateThread(threadId, patch), patch);
+  }
+
+  private publishThread(saved: Thread, patch: Parameters<Store["updateThread"]>[1]): void {
+    const threadId = saved.id;
     if (patch.archived === true) this.pendingHelperReports.delete(threadId);
     // A state written now replaces the end that waited to be written.
     if (patch.status) this.unsettled.delete(threadId);

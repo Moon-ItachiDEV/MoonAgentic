@@ -72,7 +72,7 @@ import {
 import { ImageDraft } from "./ImageDraft.tsx";
 import { Mascot } from "./Mascot.tsx";
 import { mascotExpression } from "../mascot.ts";
-import { speakerName } from "../speaker.ts";
+import { answerSpeaker, speakerName } from "../speaker.ts";
 import type { GlyphKind } from "../glyphs.ts";
 
 /** The working line's verb, when the agent's name stands before it. */
@@ -927,7 +927,7 @@ const FeedItem = memo(function FeedItem({
     case "agent":
       return (
         <div className="a">
-          {showBy && <Who agent={agent} thread={thread} />}
+          {showBy && <Who agent={agent} model={item.model} />}
           {thread.kind === "coordinator" && <ThreadCount text={item.text} />}
           {clamp ? (
             <Clamp>
@@ -1052,8 +1052,8 @@ function ThreadCount({ text }: { text: string }) {
 }
 
 /** Who answers: the agent, then the model it runs when that says more. */
-function Who({ agent, thread }: { agent: AgentInfo | undefined; thread: Thread }) {
-  const speaker = speakerName(agent, thread);
+function Who({ agent, model }: { agent: AgentInfo | undefined; model?: string }) {
+  const speaker = answerSpeaker(agent, model);
   return (
     <div className="who">
       {agent?.name ?? speaker}

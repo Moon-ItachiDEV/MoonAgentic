@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { speakerName } from "./speaker.ts";
+import { answerSpeaker, speakerName } from "./speaker.ts";
 
 const agy = {
   id: "antigravity",
@@ -12,6 +12,11 @@ const agy = {
 };
 
 describe("speakerName", () => {
+  it("uses the recorded answer model, keeping old answers without a model unattributed", () => {
+    expect(answerSpeaker(agy, "claude-opus")).toBe("Claude Opus 5.5");
+    expect(answerSpeaker(agy, "gemini-3-pro")).toBe("Gemini 3 Pro");
+    expect(answerSpeaker(agy)).toBe("Antigravity");
+  });
   it("picks model label, default model, id fallback, handoff/missing agent, and skips generic default labels", () => {
     const claude = {
       id: "claude",

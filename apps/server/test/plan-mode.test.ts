@@ -112,6 +112,48 @@ createInterface({ input: process.stdin }).on("line", (line) => {
 }
 
 describe("plan mode", () => {
+  it("keeps plan mode on a cold handoff and a return to the original agent", async () => {
+    const { openThread, store, hub, say } = await served();
+    const id = await openThread("demo", "full", "Bonjour");
+    await hub.setSetting(id, "mode", "plan");
+    for (const agentId of ["demo-2", "demo"]) {
+      await hub.switchAgent(id, agentId);
+      expect(store.getThread(id)).toMatchObject({
+        agentId,
+        settings: { mode: "plan" },
+        settingsApplied: false,
+      });
+      expect(await say(id, "Et ensuite ?")).toContain("Mode plan");
+      expect(store.getThread(id)).toMatchObject({
+        settings: { mode: "plan" },
+        settingsApplied: true,
+      });
+    }
+  });
+
+  it("translates the choice by meaning across mode identifiers and checks the live settings", async () => {
+    const { openThread, store, hub, say } = await served();
+    const id = await openThread("demo", "full", "Bonjour");
+    await hub.setSetting(id, "mode", "plan");
+    store.setAgentModels("demo-2", {
+      models: [],
+      current: "",
+      settings: [
+        {
+          id: "workflow",
+          kind: "mode",
+          current: "work",
+          choices: [
+            { id: "work", name: "Work" },
+            { id: "preview", name: "Plan" },
+          ],
+        },
+      ],
+    });
+    await hub.switchAgent(id, "demo-2");
+    expect(store.getThread(id)?.settings).toEqual({ workflow: "preview" });
+    expect(await say(id, "Et ensuite ?")).toContain("Mode plan");
+  });
   it("detects inPlanMode and gates coordinator open_thread/update_plan/switch_mode on user go", async () => {
     const settings = [
       {

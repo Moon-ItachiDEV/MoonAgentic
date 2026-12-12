@@ -76,6 +76,8 @@ type ThreadExtra = Pick<
   | "kind"
   | "openedBy"
   | "taskKey"
+  | "verifies"
+  | "pendingPlan"
   | "work"
   | "held"
   | "queue"
@@ -116,6 +118,8 @@ const extraOf = (thread: ThreadExtra): string | null => {
     ...(thread.kind ? { kind: thread.kind } : {}),
     ...(thread.openedBy ? { openedBy: thread.openedBy } : {}),
     ...(thread.taskKey ? { taskKey: thread.taskKey } : {}),
+    ...(thread.verifies ? { verifies: thread.verifies } : {}),
+    ...(thread.pendingPlan ? { pendingPlan: true } : {}),
     ...(thread.work ? { work: thread.work } : {}),
     ...(thread.held ? { held: thread.held } : {}),
     ...(thread.queue?.length ? { queue: thread.queue } : {}),
@@ -1239,6 +1243,17 @@ export class Store {
     return rows.flatMap((row) => this.readable(`le fil ${row.id}`, () => toThread(row)) ?? []);
   }
 
+  /** A change to the analyser must also keep its active verifiers independent. */
+  verifiersOf(thread: Thread): Pick<Thread, "agentId" | "model">[] {
+    const rows = this.sql(
+      `SELECT agent_id, model FROM threads
+         WHERE project_id = ? AND CASE WHEN json_valid(extra)
+          THEN json_extract(extra, '$.verifies') = ?
+           AND COALESCE(json_extract(extra, '$.archived'), 0) != 1 END`,
+    ).all(thread.projectId, thread.id) as { agent_id: string; model: string | null }[];
+    return rows.map(({ agent_id, model }) => ({ agentId: agent_id, model: model ?? undefined }));
+  }
+
   /**
    * Unarchived threads with an open, draft or freshly opened pull request: avoids reading and
    * parsing every thread row on each PR-watch tick. `CASE` guards `json_extract` against damaged
@@ -1369,6 +1384,7 @@ export class Store {
         | "workspace"
         | "settings"
         | "settingsApplied"
+        | "pendingPlan"
         | "usage"
         | "canCompact"
         | "commands"

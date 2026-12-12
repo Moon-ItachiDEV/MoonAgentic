@@ -108,7 +108,11 @@ interface MockAgentSpec {
   defaultEffort?: string;
   effortOnModel?: Record<string, string>;
   failSet?: string;
+  refuseEffortOn?: string;
+  answer?: string;
+  tool?: boolean;
   loadEmpty?: boolean;
+  loadedModel?: string;
   sessionId?: string;
   reply?: "model" | "model-effort" | "ok" | "prompt";
 }
@@ -133,10 +137,14 @@ const send = (m) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...m }
 readline.createInterface({ input: process.stdin }).on("line", (line) => {
   if (!line.trim()) return;
   const { id, method, params } = JSON.parse(line);
-  if (method === "initialize") send({ id, result: { protocolVersion: 1, agentCapabilities: S.loadEmpty ? { loadSession: true } : {}, agentInfo: { name: "mock", version: "1.0.0" } } });
+  if (method === "initialize") send({ id, result: { protocolVersion: 1, agentCapabilities: S.loadEmpty || S.loadedModel ? { loadSession: true } : {}, agentInfo: { name: "mock", version: "1.0.0" } } });
   else if (method === "session/new") send({ id, result: { sessionId: S.sessionId ?? "s1", configOptions: opts() } });
-  else if (method === "session/load") send({ id, result: S.loadEmpty ? {} : { configOptions: opts() } });
+  else if (method === "session/load") {
+    if (S.loadedModel) model = S.loadedModel;
+    send({ id, result: S.loadEmpty ? {} : { configOptions: opts() } });
+  }
   else if (method === "session/set_config_option") {
+    if (params.configId === "effort" && S.refuseEffortOn === model) return send({id,error:{code:-32000,message:"Effort refused"}});
     if (S.failSet) return send({ id, error: { code: -32000, message: S.failSet } });
     if (params.configId === "model") { model = params.value; if (S.effortOnModel) effort = S.effortOnModel[model] ?? "medium"; }
     else if (params.configId === "effort") effort = params.value;
@@ -151,7 +159,10 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
         : S.reply === "model-effort"
           ? "ran:" + model + ":" + effort
           : "ran:" + model;
-    send({ method: "session/update", params: { sessionId: params.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: out } } } });
+    if (S.tool) {
+      send({ method: "session/update", params: { sessionId: params.sessionId, update: { sessionUpdate: "tool_call", toolCallId: "t1", title: "Vérification", status: "completed" } } });
+    }
+    send({ method: "session/update", params: { sessionId: params.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: S.answer ?? out } } } });
     send({ id, result: { stopReason: "end_turn" } });
     if (text.includes("EXIT_AFTER")) setTimeout(() => process.exit(0), 25);
   }
@@ -475,6 +486,116 @@ describe("a project's coordinator", () => {
     await soon(() => th(env, first.id).status).not.toBe("idle");
     await cancelAndWait(hub, first.id);
   }, 30_000);
+
+  it("queues steer behind a helper and stops both active turns for Send now", async () => {
+    const env = await coordinated();
+    const { hub, store, coordinatorId } = env;
+    await env.say("/ouvre Lot 1 = Dis bonjour");
+    const parent = openedBy(store, coordinatorId);
+    await soon(() => th(env, parent.id).status).toBe("waiting");
+    const [bridge] = hub.coordinators.coordinatorServer(th(env, parent.id));
+    const vars = bridge?.transport.type === "stdio" ? bridge.transport.env : [];
+    const token = hub.coordinators.coordinatorExchange(
+      vars.find((v) => v.name === BRIDGE_BOOTSTRAP_ENV)!.value,
+    );
+    await hub.coordinatorCall(token, "delegate_step", { task: "Dis bonjour" });
+    const helper = th(env, parent.id).helper!;
+    await soon(() => th(env, helper).status).toBe("waiting");
+    await arm(env);
+    const response = await env.call("message_thread", {
+      thread_id: parent.id,
+      mode: "steer",
+      text: "Plus tard",
+    });
+    expect(response.result).toMatchObject({ queued_for: parent.title });
+    expect(th(env, parent.id).status).toBe("waiting");
+    const next = hub.queueMessage(parent.id, "Maintenant");
+    hub.sendQueuedNow(parent.id, next);
+    await soon(() => th(env, helper).archived).toBe(true);
+    await soon(() => items(env, parent.id).findLast((i) => i.kind === "user")?.text).toBe(
+      "Maintenant",
+    );
+    expect(th(env, parent.id).queue?.[0]?.text).toBe("Plus tard");
+    await cancelAndWait(hub, parent.id);
+  }, 30000);
+
+  it("identifies each delegation by helper id, including a quota response and a newly discovered model", async () => {
+    const env = await coordinated();
+    const { hub, store, coordinatorId } = env;
+    const limited = addMockAgent(hub, "Limité", {
+      answer: "You've hit your limit · resets 3pm",
+    }).id;
+    const fresh = addMockAgent(hub, "Nouveau", {
+      models: [{ value: "worker", name: "Worker" }],
+    }).id;
+    const quotedAfterTool = addMockAgent(hub, "Outillé", {
+      models: [{ value: "tool-worker", name: "Tool Worker" }],
+      tool: true,
+      answer: "Corrigé le test 'You've hit your limit'.",
+    }).id;
+    await env.say("/ouvre Lot 1 = Dis bonjour");
+    const parent = openedBy(store, coordinatorId);
+    await soon(() => th(env, parent.id).status).toBe("waiting");
+    store.updateThread(parent.id, {
+      plan: {
+        entries: ["A", "B", "C"].map((content) => ({ content, status: "pending" })),
+        from: "tool",
+      },
+    });
+    const [bridge] = hub.coordinators.coordinatorServer(th(env, parent.id));
+    const vars = bridge?.transport.type === "stdio" ? bridge.transport.env : [];
+    const token = hub.coordinators.coordinatorExchange(
+      vars.find((v) => v.name === BRIDGE_BOOTSTRAP_ENV)!.value,
+    );
+    const delegate = async (agent: string, step: string) => {
+      await hub.coordinatorCall(token, "delegate_step", { agent, step, task: "Vérifie" });
+      const id = th(env, parent.id).helper!;
+      expect(th(env, parent.id).plan?.entries.find((e) => e.content === step)?.helperId).toBe(id);
+      await soon(() => th(env, parent.id).helper).toBeUndefined();
+    };
+    await delegate(limited, "A");
+    expect(th(env, parent.id).plan?.entries[0]).toEqual({ content: "A", status: "pending" });
+    await delegate(fresh, "B");
+    await delegate(quotedAfterTool, "C");
+    expect(th(env, parent.id).plan?.entries).toMatchObject([
+      { content: "A", status: "pending" },
+      { content: "B", status: "completed", by: "Worker" },
+      { content: "C", status: "completed", by: "Tool Worker" },
+    ]);
+    await cancelAndWait(hub, parent.id);
+  }, 30000);
+
+  it("does not brick a thread after an offline model switch when the new model lacks the carried-over effort", async () => {
+    const env = await coordinated();
+    const { hub } = env;
+    const agentId = addMockAgent(hub, "Mixte", {
+      models: [
+        { value: "wide", name: "Wide", efforts: ["medium", "high", "xhigh"] },
+        { value: "narrow", name: "Narrow", efforts: ["low", "medium", "high"] },
+      ],
+      reply: "model-effort",
+    }).id;
+    const tid = mkThread(env, "EXIT_AFTER", { agentId, model: "wide" });
+    await hub.whenIdle(tid);
+    await hub.setSetting(tid, "effort", "xhigh");
+    // Wait for the agent process to exit so the model switch happens offline.
+    await new Promise((r) => setTimeout(r, 80));
+    await hub.setModel(tid, "narrow");
+    expect(th(env, tid)).toMatchObject({
+      model: "narrow",
+      settings: { effort: "xhigh" },
+      settingsApplied: false,
+    });
+    await send(env, tid, "Suite");
+    await hub.whenIdle(tid);
+    expect(th(env, tid)).toMatchObject({
+      status: "idle",
+      model: "narrow",
+      settings: { effort: "medium" },
+      settingsApplied: true,
+    });
+    expect(items(env, tid).findLast((i) => i.kind === "agent")?.text).toBe("ran:narrow:medium");
+  }, 30000);
 
   it("keeps a thread to one helper, holds messages for its report, and stops it with the thread", async () => {
     const env = await coordinated();
@@ -969,6 +1090,23 @@ describe("a project's coordinator", () => {
       agent: "demo-2",
       verifies: analyser,
     });
+    const reassigned = await env.call("message_thread", {
+      thread_id: verifier,
+      agent: "demo",
+      model: "rapide",
+      mode: "steer",
+      text: "Vérifie",
+    });
+    expect(reassigned.error).toMatch(/autre famille de modèles/);
+    expect(th(env, verifier)).toMatchObject({ agentId: "demo-2", verifies: analyser });
+    const reversed = await env.call("message_thread", {
+      thread_id: analyser,
+      agent: "demo-2",
+      mode: "steer",
+      text: "Reprends l'analyse",
+    });
+    expect(reversed.error).toMatch(/autre famille de modèles/);
+    expect(th(env, analyser)).toMatchObject({ agentId: "demo", model: "rapide" });
     const brief = items(env, verifier).find((i) => i.kind === "user");
     expect(brief?.kind === "user" && brief.text).toContain("CONFIRMÉ (le test échoue), RÉFUTÉ");
 
@@ -1118,14 +1256,26 @@ describe("a project's coordinator", () => {
     expect(wake()).toBeUndefined();
   });
 
-  it("joins every message of the user since the last thread it opened, not only the last", async () => {
+  it("retains the request behind an explicit continuation after stopping", async () => {
+    const env = await coordinated();
+    await arm(env);
+    await env.release();
+    await send(env, env.coordinatorId, "Continue");
+    await soon(() => th(env, env.coordinatorId).status).toBe("waiting");
+    const request = items(env, await openId(env, "suite"))[0];
+    expect(request?.kind === "user" && request.text).toContain("> Regarde\n> \n> Continue");
+    expect(request?.kind === "user" && request.text).not.toContain("/fils");
+  });
+
+  it("keeps earlier answered questions out of the origin of each newly opened thread", async () => {
     const env = await coordinated();
     await env.say("/fils");
     await env.say("/fils");
     await env.hold();
     for (const key of ["un", "deux"]) {
       const item = items(env, await openId(env, key))[0];
-      expect(item?.kind === "user" && item.text).toContain("> /fils\n> \n> /fils\n> \n> Regarde");
+      expect(item?.kind === "user" && item.text).toContain("> Regarde");
+      expect(item?.kind === "user" && item.text).not.toContain("/fils");
     }
     await env.release();
     await env.hold();
@@ -1272,6 +1422,65 @@ describe("a project's coordinator", () => {
     await cancelAndWait(env.hub, held);
   }, 90_000);
 
+  it("blocks repeated starts if an agent no longer offers the plan mode it advertised", async () => {
+    const env = await coordinated();
+    const { hub, store } = env;
+    const id = mkThread(env, "Début");
+    await hub.whenIdle(id);
+    await hub.setSetting(id, "mode", "plan");
+    const target = addMockAgent(hub, "Mode disparu", {}).id;
+    store.setAgentModels(target, {
+      models: [],
+      current: "",
+      settings: [
+        {
+          id: "workflow",
+          kind: "mode",
+          current: "go",
+          choices: [
+            { id: "go", name: "Go" },
+            { id: "preview", name: "Plan" },
+          ],
+        },
+      ],
+    });
+    const previousAnswers = items(env, id).filter((i) => i.kind === "agent");
+    await hub.switchAgent(id, target);
+    for (const text of ["Suite", "Relance"]) {
+      await send(env, id, text);
+      await hub.whenIdle(id);
+      expect(th(env, id)).toMatchObject({
+        status: "error",
+        pendingPlan: true,
+        error: expect.stringMatching(/mode plan/i),
+      });
+    }
+    expect(items(env, id).filter((i) => i.kind === "agent")).toEqual(previousAnswers);
+    // Going back after a failed handoff must not silently release the user's plan constraint.
+    await hub.switchAgent(id, "demo", true);
+    expect(th(env, id).settings?.mode).toBe("plan");
+  });
+
+  it("keeps plan mode through message_thread and refuses an incompatible handoff before sending", async () => {
+    const env = await coordinated();
+    const { hub, store } = env;
+    const bare = addMockAgent(hub, "Sans mode", {}).id;
+    const id = mkThread(env, "Prépare le plan");
+    await hub.whenIdle(id);
+    await hub.setSetting(id, "mode", "plan");
+    await arm(env);
+    const change = (agent: string) =>
+      env.call("message_thread", { thread_id: id, agent, text: "Continue le plan" });
+    const before = store.listItems(id);
+    expect((await change(bare)).error).toContain("mode plan");
+    expect(store.listItems(id)).toEqual(before);
+    expect(store.getThread(id)).toMatchObject({ agentId: "demo", settings: { mode: "plan" } });
+    expect((await change("demo-2")).error).toBeUndefined();
+    await hub.whenIdle(id);
+    expect(store.getThread(id)).toMatchObject({ agentId: "demo-2", settings: { mode: "plan" } });
+    expect(store.listItems(id).findLast((i) => i.kind === "agent")?.text).toContain("Mode plan");
+  });
+
   it("carries an open thread on to the model and effort asked, in the same thread, then sends the follow-up", async () => {
     // 2026-12-10: « fait les tests avec opus en high, dans le même fil » got « mes outils ne
     // permettent pas de changer le modèle d'un fil déjà ouvert », and the user changed it himself.
@@ -1327,11 +1536,29 @@ describe("a project's coordinator", () => {
       text: "ran:opus:high",
     });
 
+    // An effort change on a fallback leaves its return destination intact.
+    const from = { agentId: "demo", model: "rapide" };
+    const quota = {
+      state: "relief" as const,
+      from,
+      to: { agentId: claude, model: "opus" },
+      since: Date.now(),
+    };
+    store.updateThread(tid, { quota });
+    const listed = async () =>
+      (await env.call<Shown[]>("list_threads")).result?.find((t) => t.id === tid);
+    expect(await listed()).toMatchObject({ quota: { state: "relief", from } });
     // The same agent, another effort only, without a message: nothing is sent.
     const effortOnly = await env.call<{ changed?: string; now_on?: string }>("message_thread", {
       thread_id: tid,
       effort: "xhigh",
     });
+    expect(th(env, tid).quota).toEqual(quota);
+    store.updateThread(tid, {
+      quota: { state: "wait", agentId: claude, model: "opus", since: 1, until: 500 },
+    });
+    expect(await listed()).toMatchObject({ quota: { state: "wait", until: 500 } });
+    store.updateThread(tid, { quota: null });
     expect(effortOnly.result).toMatchObject({
       changed: expect.any(String),
       now_on: "Opus 5.5 · Xhigh (UltraMoon)",
@@ -1350,6 +1577,63 @@ describe("a project's coordinator", () => {
       () => (items(env, tid).findLast((i) => i.kind === "agent") as { text?: string })?.text,
     ).toBe("ran:opus:xhigh");
   }, 90_000);
+
+  it("uses the announced default and effort when returning to an agent with a parked session", async () => {
+    const env = await coordinated();
+    const { hub } = env;
+    const agentId = addMockAgent(hub, "Reprise", {
+      models: [
+        { value: "sonnet", name: "Sonnet", efforts: ["medium", "high"] },
+        { value: "opus", name: "Opus", efforts: ["medium"] },
+      ],
+      loadedModel: "opus",
+      reply: "model-effort",
+    }).id;
+    const id = mkThread(env, "Début", { agentId, model: "opus" });
+    await hub.whenIdle(id);
+    expect(th(env, id).model).toBe("opus");
+    await hub.switchAgent(id, "demo");
+    await arm(env);
+    const back = await env.call("message_thread", {
+      thread_id: id,
+      agent: agentId,
+      effort: "high",
+      text: "Reprends",
+    });
+    expect(back.error).toBeUndefined();
+    expect(back.result).toMatchObject({ now_on: "Sonnet · High (UltraMoon)" });
+    await hub.whenIdle(id);
+    expect(th(env, id)).toMatchObject({ model: "sonnet", settings: { effort: "high" } });
+    expect(items(env, id).findLast((i) => i.kind === "agent")?.text).toBe("ran:sonnet:high");
+  });
+
+  it("restores the live model after the agent accepts a model and refuses its effort", async () => {
+    const env = await coordinated();
+    const { hub } = env;
+    const agentId = addMockAgent(hub, "Refus", {
+      models: [
+        { value: "one", name: "One", efforts: ["medium"] },
+        { value: "two", name: "Two", efforts: ["medium", "high"] },
+      ],
+      reply: "model-effort",
+      refuseEffortOn: "two",
+    }).id;
+    const tid = mkThread(env, "Début", { agentId, model: "one" });
+    await hub.whenIdle(tid);
+    await arm(env);
+    const res = await env.call("message_thread", {
+      thread_id: tid,
+      model: "two",
+      effort: "high",
+      text: "Non envoyé",
+    });
+    expect(res.error).toContain("conserve");
+    expect(th(env, tid)).toMatchObject({ model: "one", settings: { effort: "medium" } });
+    expect(items(env, tid).filter((i) => i.kind === "user")).toHaveLength(1);
+    await send(env, tid, "Suite");
+    await hub.whenIdle(tid);
+    expect(items(env, tid).findLast((i) => i.kind === "agent")?.text).toBe("ran:one:medium");
+  });
 
   it("refuses a model or effort the agent lacks, leaving the thread as it was and its message unsent", async () => {
     const env = await coordinated();

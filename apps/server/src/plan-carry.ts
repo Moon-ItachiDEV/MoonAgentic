@@ -22,8 +22,10 @@ export function planCarry(
   from: AgentSetting[],
   values: Record<string, string> | undefined,
   to: AgentSetting[] | undefined,
+  // An unconfirmed handoff stays constrained even if the agent has stopped advertising a mode.
+  pendingPlan = false,
 ): PlanCarry {
-  if (!inPlanMode(from, values)) return { kind: "none" };
+  if (!pendingPlan && !inPlanMode(from, values)) return { kind: "none" };
   if (to === undefined) return { kind: "unknown" };
   const modes = planModes(to);
   if (!modes) return { kind: "lost" };

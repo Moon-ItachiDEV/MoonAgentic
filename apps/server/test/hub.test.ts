@@ -697,6 +697,12 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     expect(agentTexts(store, swId).some((t) => t.includes("« Un » (modèle rapide)"))).toBe(true);
     expect(agentTexts(store, swId).some((t) => t.includes("« Deux » (modèle precis)"))).toBe(true);
     expect(store.getThread(swId)?.model).toBe("precis");
+    const models = store
+      .listItems(swId)
+      .filter((i) => i.kind === "agent")
+      .map((i) => i.model);
+    expect(models[0]).toBe("rapide");
+    expect(models.at(-1)).toBe("precis");
 
     // 3. Mid-turn crash keeps partial work, allows offline model change, and resumes cleanly.
     const crashId = mkThread(env, "/crash", { model: "rapide" });
@@ -1561,6 +1567,12 @@ describe("Composer: files, skills, images, commands, pins, move, and sessions", 
     );
 
     const first = hub.attachments.add(PNG, "capture.png");
+    const count = store.listThreads().length;
+    vi.spyOn(store, "putItem").mockImplementationOnce(() => {
+      throw new Error("Échec momentané");
+    });
+    expect(() => mkThread(env, "", { attachments: [first.id] })).toThrow("Échec momentané");
+    expect(store.listThreads()).toHaveLength(count);
     const tImg = mkThread(env, "", { attachments: [first.id] });
     await hub.whenIdle(tImg);
     expect(store.getThread(tImg)?.title).toBe("Image");
@@ -1572,10 +1584,23 @@ describe("Composer: files, skills, images, commands, pins, move, and sessions", 
     expect(hub.attachments.find(tImg, first.id)?.image).toEqual(first);
 
     const beforeItems = store.listItems(tImg).length;
+    const second = hub.attachments.add(PNG, "autre.png");
+    vi.spyOn(store, "updateThread").mockImplementationOnce(() => {
+      throw new Error("Échec du statut");
+    });
+    const retry = () =>
+      hub.send(tImg, "Encore", undefined, undefined, undefined, undefined, [second.id]);
+    expect(retry).toThrow("Échec du statut");
+    expect(store.listItems(tImg)).toHaveLength(beforeItems);
+    expect(hub.attachments.find(tImg, second.id)).toBeUndefined();
+    retry();
+    await hub.whenIdle(tImg);
+    expect(hub.attachments.find(tImg, second.id)?.image).toEqual(second);
+    const afterRetry = store.listItems(tImg).length;
     expect(() =>
       hub.send(tImg, "Et celle-ci ?", undefined, undefined, undefined, undefined, ["absente"]),
     ).toThrow("n'est plus là");
-    expect(store.listItems(tImg)).toHaveLength(beforeItems);
+    expect(store.listItems(tImg)).toHaveLength(afterRetry);
     expect(store.getThread(tImg)?.status).toBe("idle");
     const beforeThreads = store.listThreads().length;
     expect(() => mkThread(env, "Regarde", { attachments: ["absente"] })).toThrow("n'est plus là");
@@ -2410,6 +2435,65 @@ describe("messages written while the agent works", () => {
 });
 
 describe("sendId deduplication, project pause, and project routes", () => {
+  it("drains a direct submission with its files exactly once after a handoff", async () => {
+    const env = setup();
+    const { hub, store } = env;
+    const id = mkThread(env, "Un");
+    await hub.whenIdle(id);
+    const image = hub.attachments.add(PNG);
+    const next = hub.switchAgent(id, "demo-2");
+    const msg = {
+      type: "thread.send" as const,
+      threadId: id,
+      text: "Deux",
+      attachments: [image.id],
+      sendId: "durable",
+    };
+    await act(env, msg);
+    await act(env, msg);
+    await next;
+    await expect.poll(() => userTexts(store, id)).toEqual(["Un", "Deux"]);
+    await hub.whenIdle(id);
+    expect(store.getThread(id)?.queue).toBeUndefined();
+    expect(store.listItems(id).findLast((i) => i.kind === "user")).toMatchObject({
+      images: [image],
+    });
+    expect(hub.attachments.find(id, image.id)?.image).toEqual(image);
+  });
+
+  it("transfers queued attachment files to the successor coordinator during archiveCoordinator", async () => {
+    const env = setup();
+    const { hub, store, projectId } = env;
+    const oldId = hub.openCoordinator(projectId, "demo");
+    const image = hub.attachments.add(PNG, "coord-queue.png");
+    await act(env, { type: "project.setPaused", projectId, paused: true });
+    hub.attachments.bindForMessage(oldId, [image.id], (images) =>
+      store.updateThread(oldId, {
+        queue: [{ id: "q-img", text: "Dis bonjour avec capture", images, at: Date.now() }],
+      }),
+    );
+    expect(hub.attachments.find(oldId, image.id)?.image).toEqual(image);
+    await act(env, {
+      type: "coordinator.archive",
+      requestId: "req-coord-img",
+      projectId,
+    });
+    const nextId = store
+      .listThreads()
+      .find((t) => t.projectId === projectId && t.kind === "coordinator" && !t.archived)!.id;
+    expect(nextId).not.toBe(oldId);
+    expect(hub.attachments.find(nextId, image.id)?.image).toEqual(image);
+    expect(hub.attachments.find(oldId, image.id)).toBeUndefined();
+    await act(env, { type: "project.setPaused", projectId, paused: false });
+    await expect.poll(() => userTexts(store, nextId)).toContain("Dis bonjour avec capture");
+    expect(store.listItems(nextId).findLast((i) => i.kind === "user")).toMatchObject({
+      images: [image],
+    });
+    expect(hub.attachments.blocks(nextId, [image], true).length).toBeGreaterThan(0);
+    await hub.cancel(nextId);
+    await hub.whenIdle(nextId);
+  });
+
   it("deduplicates sendIds per device, does not burn failed sendIds, and makes permission.respond idempotent", async () => {
     const env = setup({ storageRetryMs: 20 });
     const { hub, store, client } = env;
@@ -2442,10 +2526,13 @@ describe("sendId deduplication, project pause, and project routes", () => {
       throw diskFullError();
     });
     const recovered = client.next((m) => m.type === "storage" && m.error === null);
-    const retry1 = { ...send, text: "Disque", sendId: "envoi-disque" };
+    const image = hub.attachments.add(PNG, "capture.png");
+    const retry1 = { ...send, text: "Disque", sendId: "envoi-disque", attachments: [image.id] };
     await expect(act(env, retry1)).rejects.toThrow("Disque plein");
     await recovered;
+    expect(hub.attachments.find(tid, image.id)).toBeUndefined();
     await sendWait(retry1);
+    expect(hub.attachments.find(tid, image.id)?.image).toEqual(image);
 
     await hub.setArchived(tid, true);
     const retry2 = { ...send, text: "Archivé", sendId: "envoi-archive" };

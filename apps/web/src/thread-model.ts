@@ -3,7 +3,7 @@ import { connection } from "./connection.ts";
 import type { Route } from "./v2/ModelChip.tsx";
 
 /** A model asked for a thread, and the changes already sent on the way to it. */
-type Pending = Route & { sent: string[]; at: number };
+type Pending = Route & { sent: string[]; timer?: ReturnType<typeof setTimeout> };
 
 /** A change asked for that never comes about (refused, the thread gone) is let go after this. */
 const GIVE_UP_MS = 60_000;
@@ -58,16 +58,31 @@ const pending = new Map<string, Pending>();
 let unsubscribe: (() => void) | undefined;
 
 function advance(): void {
-  const now = Date.now();
+  // Each command has its own acknowledgement deadline. Busy turns have none.
   for (const [threadId, want] of pending) {
     const thread = connection.getState().threads.find((t) => t.id === threadId);
-    const step =
-      thread && now - want.at < GIVE_UP_MS ? nextModelStep(thread, want, want.sent) : "done";
+    const step = thread ? nextModelStep(thread, want, want.sent) : "done";
+    const busy = thread?.status === "running" || thread?.status === "waiting";
+    if (step === "wait" && !busy && want.timer !== undefined) continue;
+    clearTimeout(want.timer);
+    want.timer = undefined;
     if (step === "done") pending.delete(threadId);
     else if (step !== "wait") {
       want.sent.push(step.key);
-      // Offline, the send says why not: nothing is left waiting for it.
-      if (!connection.send(step.send)) pending.delete(threadId);
+      if (!connection.send(step.send)) {
+        pending.delete(threadId);
+        continue;
+      }
+    }
+    if (!busy && pending.get(threadId) === want && want.timer === undefined) {
+      want.timer = setTimeout(() => {
+        if (pending.get(threadId) !== want) return;
+        pending.delete(threadId);
+        connection.notify(
+          "Le changement de modèle ou de réglage n'a pas été confirmé. Vérifie les réglages du fil.",
+        );
+        advance();
+      }, GIVE_UP_MS);
     }
   }
   if (!pending.size) {
@@ -78,7 +93,8 @@ function advance(): void {
 
 /** Takes the thread to that model and reflection, step by step, as its changes come back. */
 export function setThreadModel(threadId: string, route: Route): void {
-  pending.set(threadId, { ...route, sent: [], at: Date.now() });
+  clearTimeout(pending.get(threadId)?.timer);
+  pending.set(threadId, { ...route, sent: [] });
   unsubscribe ??= connection.subscribe(advance);
   advance();
 }

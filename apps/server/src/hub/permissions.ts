@@ -2,7 +2,6 @@
 import { randomUUID } from "node:crypto";
 import type * as acp from "@agentclientprotocol/sdk";
 import {
-  inPlanMode,
   type Item,
   type PendingQuestion,
   type PendingRequest,
@@ -151,10 +150,7 @@ export class HubPermissions {
       const thread = this.host.store.getThread(pending.threadId);
       if (!thread) continue;
       if (pending.allowInFull) {
-        const planning = inPlanMode(
-          this.host.catalog.settingsFor(thread.agentId, thread.model),
-          thread.settings,
-        );
+        const planning = this.host.catalog.planning(thread);
         if (!planning && thread.permissionMode === "full") {
           this.respondToPermission(pending.threadId, itemId, "allow", undefined, true);
         }
@@ -362,10 +358,7 @@ export class HubPermissions {
     folder?: string,
   ): string | undefined {
     const threadId = thread.id;
-    const planning = inPlanMode(
-      this.host.catalog.settingsFor(thread.agentId, thread.model),
-      thread.settings,
-    );
+    const planning = this.host.catalog.planning(thread);
     // Leaving plan mode is approving its plan: the user put the agent there to read the plan
     // first, so it waits for them even in « Accès complet ». Unless the user just said go to
     // the plan their coordinator showed: asking them again would be asking twice.
