@@ -143,6 +143,8 @@ export function nextFallback(
   options: {
     tried?: FavoriteRef[];
     installed: (agentId: string) => boolean;
+    /** Whether this fallback may take the thread over at all (plan mode kept). */
+    usable?: (ref: FavoriteRef) => boolean;
     quota: (agentId: string) => AgentQuota | undefined;
     names: ModelNames;
     now?: number;
@@ -154,6 +156,7 @@ export function nextFallback(
   const skip = [spent, ...(options.tried ?? [])];
   return fallback.models.find((m) => {
     if (skip.some((s) => same(s, m)) || !options.installed(m.agentId)) return false;
+    if (options.usable && !options.usable(m)) return false;
     const left = spentUntil(
       options.quota(m.agentId),
       options.names(m.agentId, m.model),

@@ -9,6 +9,7 @@ import { SHRINK_PAGES } from "../checkpoints.ts";
 import type { Coordinators } from "../coordinator.ts";
 import { dropRefs, matchesCheckpoint, removeWorktree, saveCheckpoint } from "../git.ts";
 import { plainLabel } from "../labels.ts";
+import { type PlanCarry, planCarry, planLostError } from "../plan-carry.ts";
 import type { ProjectLocks } from "../locks.ts";
 import type { PrReviews } from "../pr-review.ts";
 import type { PublishedArtifacts } from "../published-artifacts.ts";
@@ -368,12 +369,32 @@ export class HubLifecycle {
     }
   }
 
-  /** Hands the thread to another agent between turns, parking the previous agent's session. */
-  async switchAgent(threadId: string, agentId: string): Promise<void> {
+  /**
+   * Hands the thread to another agent between turns, parking the previous agent's session.
+   * A thread in plan mode stays in it when the new agent has one. With `planRequired` (a change
+   * the user did not make: a quota fallback, the coordinator), a thread in plan mode does not
+   * go to an agent that has none, or whose settings could not be learnt: an error says so and
+   * the thread stays as it was.
+   */
+  async switchAgent(threadId: string, agentId: string, planRequired = false): Promise<void> {
     const thread = this.host.requireLiveThread(threadId);
     if (thread.agentId === agentId) return;
     this.host.agents.launch(agentId);
+    const first = await this.planCarryTo(thread, agentId);
+    if (planRequired && (first.kind === "lost" || first.kind === "unknown")) {
+      throw planLostError(this.agentName(agentId), first.kind === "unknown");
+    }
     await this.host.exclusive(threadId, "Attends la fin du changement d'agent.", async () => {
+      // Read again: the user may have left plan mode meanwhile.
+      const live = this.host.requireLiveThread(threadId);
+      const carry = planCarry(
+        this.host.catalog.settingsFor(live.agentId, live.model),
+        live.settings,
+        this.knownSettings(agentId),
+      );
+      if (planRequired && (carry.kind === "lost" || carry.kind === "unknown")) {
+        throw planLostError(this.agentName(agentId), carry.kind === "unknown");
+      }
       await this.host.parkSession(threadId);
       this.host.flushText(threadId);
       // Preserve any legacy acp_session_id for the outgoing agent, then switch the active pointer
@@ -390,12 +411,13 @@ export class HubLifecycle {
       }
       const resumed = this.host.store.getAgentSession(threadId, agentId)?.sessionId ?? null;
       this.host.store.setSessionId(threadId, resumed);
-      // The new agent offers its own models and settings, so its defaults apply.
+      // The new agent offers its own models and settings, so its defaults apply: all but plan
+      // mode, which holds every write until the user has read the plan.
       this.host.updateThread(threadId, {
         agentId,
         model: undefined,
-        settings: undefined,
-        settingsApplied: undefined,
+        settings: carry.kind === "carry" ? carry.settings : undefined,
+        settingsApplied: carry.kind === "carry" ? false : undefined,
         usage: undefined,
         canCompact: undefined,
         commands: undefined,
@@ -419,6 +441,29 @@ export class HubLifecycle {
         });
       }
     });
+  }
+
+  /**
+   * What becomes of the thread's plan mode on `agentId`. When the thread is in plan mode and
+   * nothing is known yet of that agent's settings, it is started briefly to learn them.
+   */
+  async planCarryTo(thread: Thread, agentId: string): Promise<PlanCarry> {
+    const from = this.host.catalog.settingsFor(thread.agentId, thread.model);
+    const carry = planCarry(from, thread.settings, this.knownSettings(agentId));
+    if (carry.kind !== "unknown") return carry;
+    await this.host.catalog.discover(agentId, this.host.store.getProject(thread.projectId)?.path);
+    return planCarry(from, thread.settings, this.knownSettings(agentId));
+  }
+
+  /** The agent's settings, or undefined when it was never started here. */
+  private knownSettings(agentId: string) {
+    return this.host.store.getAgentModels(agentId)
+      ? this.host.catalog.settingsFor(agentId)
+      : undefined;
+  }
+
+  private agentName(agentId: string): string {
+    return this.host.catalog.list().find((a) => a.id === agentId)?.name ?? agentId;
   }
 
   /**

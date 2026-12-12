@@ -107,6 +107,7 @@ import { defaultParent, findClones, usualRoots } from "./local-clones.ts";
 import { ProjectLocks } from "./locks.ts";
 import { mcpServersFor, RESERVED_MCP_NAME } from "./mcp.ts";
 import { MemoryBook, type MemoryContext } from "./memory.ts";
+import type { PlanCarry } from "./plan-carry.ts";
 import { mergePlan, noteTool } from "./plan-steps.ts";
 import { diffText, PrReviews, reviewPrompt, reviewStatus } from "./pr-review.ts";
 import {
@@ -799,7 +800,8 @@ export class Hub {
       outsideProjects: (id) => this.isDiscussions(id),
       running: (id) => this.turns.has(id),
       dropRelief: (id) => this.dropRelief(id),
-      switchAgent: (id, agentId) => this.switchAgent(id, agentId),
+      switchAgent: (id, agentId) => this.switchAgent(id, agentId, true),
+      planCarryTo: (thread, agentId) => this.planCarryTo(thread, agentId),
       setModel: (id, model) => this.setModel(id, model),
       setSetting: (id, settingId, value) => this.setSetting(id, settingId, value),
       turnOf: (id) => this.turnIds.get(id),
@@ -945,7 +947,7 @@ export class Hub {
       asEnded: (thread) => this.asEnded(thread),
       lastTurn: (threadId) => this.lastTurn(threadId),
       requireLiveThread: (threadId) => this.requireLiveThread(threadId),
-      switchAgent: (threadId, agentId) => this.switchAgent(threadId, agentId),
+      switchAgent: (threadId, agentId) => this.switchAgent(threadId, agentId, true),
       setModel: (threadId, model) => this.setModel(threadId, model),
       resumeFallback: (threadId) => this.sendAutoResume(threadId),
       cancel: (threadId) => this.cancel(threadId),
@@ -3579,9 +3581,17 @@ export class Hub {
     return this.ourFolder(dir) !== undefined;
   }
 
-  /** Hands the thread to another agent between turns; it gets the conversation so far. */
-  switchAgent(threadId: string, agentId: string): Promise<void> {
-    return this.lifecycle.switchAgent(threadId, agentId);
+  /**
+   * Hands the thread to another agent between turns; it gets the conversation so far, and
+   * keeps plan mode when the new agent has one. `planRequired`: see `HubLifecycle.switchAgent`.
+   */
+  switchAgent(threadId: string, agentId: string, planRequired = false): Promise<void> {
+    return this.lifecycle.switchAgent(threadId, agentId, planRequired);
+  }
+
+  /** What becomes of the thread's plan mode if it goes to `agentId`. */
+  planCarryTo(thread: Thread, agentId: string): Promise<PlanCarry> {
+    return this.lifecycle.planCarryTo(thread, agentId);
   }
 
   /** The project's rules for a quota that runs out, once set. */
