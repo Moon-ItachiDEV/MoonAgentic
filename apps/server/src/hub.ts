@@ -1482,7 +1482,7 @@ export class Hub {
     }
   }
 
-  private dispatchHost(): DispatchHost {
+  private dispatchHost(client: Client): DispatchHost {
     return {
       store: this.store,
       agents: this.agents,
@@ -1573,7 +1573,7 @@ export class Hub {
         this.respondToPermission(threadId, itemId, optionId, followUp),
       respondToQuestion: (threadId, itemId, answers) =>
         this.respondToQuestion(threadId, itemId, answers),
-      discover: (agentId, projectId) => this.discover(agentId, projectId),
+      discover: (agentId, projectId) => this.discoverForClient(client, agentId, projectId),
       setMascot: (agentId, mascot) => this.setMascot(agentId, mascot),
       reorderFavorites: (order) => this.reorderFavorites(order),
       projectOrder: () => this.projectOrder(),
@@ -1602,7 +1602,7 @@ export class Hub {
   }
 
   private runMessage(client: Client, message: ClientMessage): Promise<void> {
-    return dispatchClientMessage(this.dispatchHost(), client, message);
+    return dispatchClientMessage(this.dispatchHost(client), client, message);
   }
 
   /**
@@ -3456,8 +3456,18 @@ export class Hub {
     // A message sent meanwhile waits: the agent never gets a prompt in the middle of it.
     await this.exclusive(threadId, "Attends la fin du changement de modèle.", async () => {
       let session = await this.pool.get(threadId)?.catch(() => undefined);
-      const choices = session?.model?.choices ?? this.store.getAgentModels(thread.agentId)?.models;
-      if (!choices?.some((c) => c.id === model)) throw new Error("Modèle inconnu.");
+      if (!session?.model?.choices.some((c) => c.id === model)) {
+        const known = this.store.getAgentModels(thread.agentId);
+        if (!known?.models.some((c) => c.id === model)) throw new Error("Modèle inconnu.");
+        if (session?.model) {
+          // A separate discovery can offer models the running process never saw. Keep
+          // its saved session/history and reopen between turns before confirming the choice.
+          await this.parkSession(threadId);
+          session = await this.session(this.requireLiveThread(threadId));
+          if (!session.model?.choices.some((c) => c.id === model))
+            throw new Error("Ce modèle n’est pas disponible dans cette session.");
+        }
+      }
       // A session that never listed its settings says nothing about them by listing none.
       const listed = !!session?.settings.length;
       let switched = false;
@@ -3969,6 +3979,35 @@ export class Hub {
   /** Answers a question the agent holds its turn on; the turn goes on with it. */
   respondToQuestion(threadId: string, itemId: string, answers: QuestionAnswer[]): void {
     this.permissions.respondToQuestion(threadId, itemId, answers);
+  }
+
+  /** A global menu in the same window can refresh the last project catalogue it requested. */
+  private readonly modelProjects = new WeakMap<Client, Map<string, string>>();
+
+  private async discoverForClient(
+    client: Client,
+    agentId: string,
+    projectId?: string,
+  ): Promise<void> {
+    const projects = this.modelProjects.get(client);
+    if (!projectId) {
+      const last = projects?.get(agentId);
+      if (
+        last &&
+        !this.removingProjects.has(last) &&
+        !this.locks.isLocked(last) &&
+        this.store.getProject(last)
+      ) {
+        return this.discover(agentId, last);
+      }
+      projects?.delete(agentId);
+      return this.discover(agentId);
+    }
+    await this.discover(agentId, projectId);
+    if (!this.agents.has(agentId)) return;
+    const current = this.modelProjects.get(client) ?? new Map<string, string>();
+    current.set(agentId, projectId);
+    this.modelProjects.set(client, current);
   }
 
   /** Lists the agent's models before its first thread, from the project's folder if given. */
@@ -4988,7 +5027,9 @@ export class Hub {
       ? catalogMcp.filter((s) => s.name.trim().toLowerCase() !== RESERVED_MCP_NAME)
       : catalogMcp;
     const startedAt = Date.now();
+    const catalogRevision = this.catalog.revision(thread.agentId);
     const session = await AgentSession.start({
+      catalogRevision,
       launch: this.launchFor(thread),
       cwd,
       previousSessionId: this.store.getSessionId(thread.id),
@@ -5064,7 +5105,9 @@ export class Hub {
       this.wrote(() =>
         this.catalog.recordCheck(thread.agentId, { ok: true, version: session.agentVersion }),
       );
-      this.catalog.learn(thread.agentId, session.model, session.settings, session.fresh);
+      if (catalogRevision === this.catalog.revision(thread.agentId)) {
+        this.catalog.learn(thread.agentId, session.model, session.settings, session.fresh);
+      }
       const model = session.model;
       if (model) {
         // A continued session already runs the model it was left on.

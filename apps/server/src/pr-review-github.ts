@@ -204,8 +204,11 @@ export function pickAutoReviewTeam(
   agents: AgentInfo[],
   favorites: Favorites,
 ): { reviewers: AgentChoice[]; judge?: AgentChoice } {
+  // A refresh warning does not invalidate a previously usable catalogue.
+  const usable = (agent: AgentInfo) =>
+    agent.available && (!agent.modelsError || !!agent.models?.length);
   const isAvailable = (choice: AgentChoice | null | undefined): choice is AgentChoice =>
-    !!choice && agents.some((a) => a.id === choice.agentId && a.available && !a.modelsError);
+    !!choice && agents.some((a) => a.id === choice.agentId && usable(a));
 
   const saved = settings.review;
   const reviewers: AgentChoice[] = [];
@@ -226,7 +229,7 @@ export function pickAutoReviewTeam(
   }
   if (!reviewers.length) {
     // Fallback for environments without the three named vendors (e.g. demo/custom agents).
-    const first = agents.find((a) => a.available && !a.modelsError && !isOrchestrator(a.id));
+    const first = agents.find((a) => usable(a) && !isOrchestrator(a.id));
     if (first) {
       const model = first.models?.find((m) => !isOrchestratorModel(m))?.id ?? first.defaultModel;
       reviewers.push({ agentId: first.id, ...(model ? { model } : {}) });

@@ -93,6 +93,17 @@ const sel = (
   options: values.map((value) => ({ value, name: value[0]!.toUpperCase() + value.slice(1) })),
 });
 
+it("keeps the age of the model list when a notification only changes the settings", () => {
+  const { store, catalog } = setupCatalog();
+  const updatedAt = Date.now() - 7 * 3_600_000;
+  store.setAgentModels("demo", { models: [{ id: "m", name: "M" }], current: "m", updatedAt });
+  catalog.learn("demo", undefined, [modeSetting("plan")], false);
+  expect(store.getAgentModels("demo")).toMatchObject({
+    updatedAt,
+    settings: [modeSetting("plan")],
+  });
+});
+
 describe("agentSettingsFor", () => {
   it("returns model-specific settings when observed, even when a model omits effort", () => {
     const mode = modeSetting();
@@ -325,5 +336,100 @@ describe("AgentCatalog per-model settings", () => {
       store.setAgentModels = orig;
       process.off("unhandledRejection", onUnhandled);
     }
+  });
+
+  it("tracks modelsAt on learn, keeps modelsError visible alongside cached models, and advances check.at after models arrive", async () => {
+    const dir = cleanup.dir("moonagentic-catalog-refresh-");
+    const store = new Store(path.join(dir, "state.sqlite"));
+    const broadcasts: {
+      agents: {
+        id: string;
+        models?: { id: string }[];
+        modelsAt?: number;
+        check?: { at: number };
+      }[];
+    }[] = [];
+    const catalog = new AgentCatalog(
+      store,
+      new Agents({ demo: false }),
+      (msg) => {
+        if (msg.type === "agents") broadcasts.push(msg);
+      },
+      dir,
+    );
+    cleanup.first(async () => {
+      await catalog.close();
+      store.close();
+    });
+    const modelsFile = path.join(dir, "models.json");
+    writeFileSync(modelsFile, JSON.stringify([{ value: "m1", name: "Model 1" }]));
+    const script = path.join(dir, "refresh-agent.mjs");
+    writeFileSync(
+      script,
+      `
+import { readFileSync } from "node:fs";
+import readline from "node:readline";
+const send = (m) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...m }) + "\\n");
+readline.createInterface({ input: process.stdin }).on("line", (line) => {
+  if (!line.trim()) return;
+  const { id, method } = JSON.parse(line);
+  if (method === "initialize") {
+    send({ id, result: { protocolVersion: 1, agentCapabilities: {}, agentInfo: { name: "mock", version: "1.0.0" } } });
+  } else if (method === "session/new") {
+    const options = JSON.parse(readFileSync(${JSON.stringify(modelsFile)}, "utf8"));
+    send({
+      id,
+      result: {
+        sessionId: "s1",
+        configOptions: [
+          { id: "model", name: "Modèle", category: "model", type: "select", currentValue: options[0].value, options },
+        ],
+      },
+    });
+  }
+});
+`,
+    );
+    const id = catalog.addCustomAgent({
+      name: "Refreshable",
+      command: process.execPath,
+      args: [script],
+    });
+    await catalog.discover(id);
+    const first = catalog.list().find((a) => a.id === id);
+    expect(first?.models?.map((m) => m.id)).toEqual(["m1"]);
+    expect(typeof first?.modelsAt).toBe("number");
+    const firstCheckAt = first?.check?.at;
+    expect(typeof firstCheckAt).toBe("number");
+
+    // Simulate a new model becoming available and re-discovering.
+    writeFileSync(
+      modelsFile,
+      JSON.stringify([
+        { value: "m1", name: "Model 1" },
+        { value: "gpt-6.3-astra", name: "GPT-6.3 Astra" },
+      ]),
+    );
+    broadcasts.length = 0;
+    await catalog.discover(id);
+    const second = catalog.list().find((a) => a.id === id);
+    expect(second?.models?.map((m) => m.id)).toEqual(["m1", "gpt-6.3-astra"]);
+    expect(second!.check!.at).toBeGreaterThan(firstCheckAt!);
+    // When check.at advances in the broadcast, the newly learned model is already present.
+    const checkBroadcast = broadcasts.find(
+      (b) => (b.agents.find((a) => a.id === id)?.check?.at ?? 0) > firstCheckAt!,
+    );
+    expect(checkBroadcast?.agents.find((a) => a.id === id)?.models?.map((m) => m.id)).toEqual([
+      "m1",
+      "gpt-6.3-astra",
+    ]);
+
+    // If a subsequent refresh fails, cached models remain usable while modelsError is surfaced.
+    writeFileSync(modelsFile, "{not-json");
+    await catalog.discover(id);
+    const failed = catalog.list().find((a) => a.id === id);
+    expect(failed?.models?.map((m) => m.id)).toEqual(["m1", "gpt-6.3-astra"]);
+    expect(failed?.modelsError).toBeTruthy();
+    expect(failed!.check!.at).toBeGreaterThan(second!.check!.at);
   });
 });

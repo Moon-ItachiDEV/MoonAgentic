@@ -38,6 +38,10 @@ describe("a quota that runs out", () => {
       const fast = byBtn(dialog, "Démo rapide").first();
       await fast.click();
       await poll(() => fast.getAttribute("aria-pressed")).toBe("true");
+      const refresh = byBtn(dialog.locator(".gl2", { hasText: /^Agent de démo/ }), "Actualiser");
+      await refresh.click();
+      await refresh.waitFor();
+      await poll(() => fast.getAttribute("aria-pressed")).toBe("true");
       await shot(page, "secours-reglage");
       await byBtn(dialog, "Général", true).first().click();
       await byBtn(dialog, /^Modèle de secours.*Démo rapide/).waitFor();

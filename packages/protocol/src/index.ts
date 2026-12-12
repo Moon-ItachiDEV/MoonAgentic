@@ -161,9 +161,11 @@ export interface AgentInfo {
   hint?: string;
   /** Models the agent offered the last time one of its sessions started; absent until then. */
   models?: ModelChoice[];
+  /** When the cached model list was last confirmed from a live session. */
+  modelsAt?: number;
   /** The model a new thread gets when the user picks none. */
   defaultModel?: string;
-  /** Why the agent could not list its models, while it has none on record. */
+  /** Why the agent could not list or refresh its models. */
   modelsError?: string;
   /** Other settings the agent offers, such as its mode (plan, agent…) or reasoning effort. */
   settings?: AgentSetting[];

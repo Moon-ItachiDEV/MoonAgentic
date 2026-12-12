@@ -51,7 +51,13 @@ describe("default models", () => {
       model: "gemini-4-hydrogen",
     });
     expect(DM.looseDefault([claude, { ...agy, available: false }])).toBeUndefined();
-    expect(DM.looseDefault([claude, { ...agy, modelsError: "agy est parti" }])).toBeUndefined();
+    expect(DM.looseDefault([claude, { ...agy, modelsError: "lecture impossible" }])).toEqual({
+      agentId: agy.id,
+      model: "gemini-4-hydrogen",
+    });
+    expect(
+      DM.looseDefault([agent("antigravity", { modelsError: "lecture impossible" })]),
+    ).toBeUndefined();
     expect(DM.findModel([agent("antigravity")], () => true)).toBeUndefined();
   });
 

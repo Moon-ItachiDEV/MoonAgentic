@@ -25,6 +25,11 @@ import { Sheet } from "../v2/Sheet.tsx";
 import { useMouse, useScreen } from "../v2/use-screen.ts";
 import { isPageHidden, onPageVisibility } from "../visibility.ts";
 
+/** How long cached models stay fresh before opening the picker refreshes the active agent once. */
+const MODELS_STALE_MS = 6 * 60 * 60 * 1000;
+/** Per-agent cooldown for background auto-refresh so failures or unchanged lists never loop. */
+const autoRefreshedAt = new Map<string, number>();
+
 /** Height of one wheel line; the wheel shows three, the middle one is the pick. */
 const LINE = 52;
 /** A scroll that rests this long settles on the line in the middle. */
@@ -69,6 +74,8 @@ export function Picker(props: {
   const desk = useMouse();
   const [all, setAll] = useState(false);
   const [sliding, setSliding] = useState(false);
+  // The check timestamp each agent had when refresh was asked: over once check.at advances.
+  const [asked, setAsked] = useState<Record<string, number | null>>({});
   // Each opening starts on the first page.
   useEffect(() => {
     if (!open) return;
@@ -76,21 +83,63 @@ export function Picker(props: {
     setSliding(false);
   }, [open]);
 
+  const refreshing = (a: AgentInfo | undefined) =>
+    !!a && asked[a.id] !== undefined && asked[a.id] === (a.check?.at ?? null);
+
   // Settings missing from an older cache (or before per-model settings existed) are learned the same way.
   const asking = (a: AgentInfo | undefined) =>
-    !!a?.available &&
-    (!a.models || !a.settings || (a.models.length > 0 && !a.modelSettings)) &&
-    !a.modelsError &&
-    !!props.projectId;
-  const discover = (a: AgentInfo | undefined) => {
-    if (a && props.projectId)
-      connection.send({ type: "agent.discover", agentId: a.id, projectId: props.projectId });
+    refreshing(a) ||
+    (!!a?.available &&
+      (!a.models || !a.settings || (a.models.length > 0 && !a.modelSettings)) &&
+      !a.modelsError &&
+      !!props.projectId);
+  const discover = (a: AgentInfo | undefined, track = true): boolean => {
+    if (!a) return false;
+    const sent = connection.send({
+      type: "agent.discover",
+      agentId: a.id,
+      ...(props.projectId ? { projectId: props.projectId } : {}),
+    });
+    if (!sent) {
+      if (track) connection.notify("Pas de connexion au serveur MoonAgentic.");
+      return false;
+    }
+    autoRefreshedAt.set(a.id, Date.now());
+    if (track) setAsked((was) => ({ ...was, [a.id]: a.check?.at ?? null }));
+    return true;
   };
 
-  // The model list comes from the agent itself; the server starts it once to learn it.
+  // The model list comes from the agent itself; the server starts it once to learn it, and
+  // refreshes the active agent in the background when its cached list is stale.
+  const needsInitial =
+    !!agent?.available &&
+    (!agent.models || !agent.settings || (agent.models.length > 0 && !agent.modelSettings)) &&
+    !agent.modelsError &&
+    !!props.projectId;
   useEffect(() => {
-    if (open && asking(agent)) discover(agent);
-  }, [open, agent?.id, asking(agent), props.projectId]);
+    if (!open || !agent?.available) return;
+    if (needsInitial) {
+      if (!refreshing(agent)) discover(agent, false);
+      return;
+    }
+    // A cached list is still refreshable after an error. The cooldown bounds retries.
+    if (!agent.models) return;
+    const now = Date.now();
+    const stale = agent.modelsAt === undefined || now - agent.modelsAt >= MODELS_STALE_MS;
+    const lastTry = autoRefreshedAt.get(agent.id);
+    if (stale && (lastTry === undefined || now - lastTry >= MODELS_STALE_MS)) {
+      discover(agent, false);
+    }
+  }, [
+    open,
+    agent?.id,
+    agent?.available,
+    agent?.models,
+    agent?.modelsAt,
+    agent?.modelsError,
+    needsInitial,
+    props.projectId,
+  ]);
 
   const toggleStar = (a: AgentInfo, id: string) => {
     const starred = favorites[a.id] ?? [];
@@ -185,7 +234,8 @@ export function Picker(props: {
               favorites={favorites}
               quotas={quotas}
               canDiscover={!!props.projectId}
-              asking={(a) => a.id === agent?.id && asking(a)}
+              asking={(a) => (a.id === agent?.id && asking(a)) || refreshing(a)}
+              refreshing={refreshing}
               onDiscover={discover}
               onStar={toggleStar}
               onPick={pickIn}
@@ -228,7 +278,8 @@ export function Picker(props: {
               model={a.id === agent?.id ? props.model : undefined}
               starred={favorites[a.id] ?? []}
               canDiscover={!!props.projectId}
-              asking={a.id === agent?.id && asking(a)}
+              asking={(a.id === agent?.id && asking(a)) || refreshing(a)}
+              refreshing={refreshing(a)}
               onDiscover={() => discover(a)}
               onStar={(id) => toggleStar(a, id)}
               onPick={(id) => pickIn(a, id)}
@@ -633,6 +684,7 @@ function AllModels(props: {
   quotas: AgentQuota[];
   canDiscover: boolean;
   asking: (a: AgentInfo) => boolean;
+  refreshing: (a: AgentInfo) => boolean;
   onDiscover: (a: AgentInfo) => void;
   onStar: (a: AgentInfo, id: string) => void;
   onPick: (a: AgentInfo, id: string) => void;
@@ -671,6 +723,7 @@ function AllModels(props: {
     const open = q || current || unfolded[a.id];
     const shown = open ? matching : matching.slice(0, FOLDED);
     const starred = props.favorites[a.id] ?? [];
+    const busy = props.refreshing(a);
     const note = !a.available
       ? a.hint
       : !a.models && !props.canDiscover
@@ -686,14 +739,25 @@ function AllModels(props: {
         <div className="mpg">
           <span className="an">{a.name}</span>
           {a.available && <AgentQuotaTag quota={props.quotas.find((x) => x.agentId === a.id)} />}
+          {a.available && a.models && (
+            <button
+              className={`mpref${busy ? " busy" : ""}`}
+              disabled={busy}
+              title={busy ? "Actualisation des modèles…" : "Actualiser les modèles"}
+              aria-label={`Actualiser les modèles de ${a.name}`}
+              onClick={() => props.onDiscover(a)}
+            >
+              <I n="refresh" s={13} />
+            </button>
+          )}
         </div>
         {note && !q && <p className="mpn">{note}</p>}
-        {!q && a.available && !a.models && a.modelsError && (
+        {!q && a.available && a.modelsError && !busy && (
           <div className="mpr ro">
             <span className="nm erx" title={a.modelsError}>
               Modèles illisibles
             </span>
-            {props.canDiscover && (
+            {(props.canDiscover || !!a.models) && (
               <button className="mpm in" onClick={() => props.onDiscover(a)}>
                 Réessayer
               </button>
@@ -875,6 +939,7 @@ function AgentModels(props: {
   starred: string[];
   canDiscover: boolean;
   asking: boolean;
+  refreshing: boolean;
   onDiscover: () => void;
   onStar: (id: string) => void;
   onPick: (id: string) => void;
@@ -922,21 +987,30 @@ function AgentModels(props: {
     <>
       <div className="gl2">
         {agent.name}
-        {note && (
+        <span className="sp" />
+        {props.refreshing ? (
+          <span className="ppill" role="status">
+            {models ? "Actualisation…" : "Lecture des modèles…"}
+          </span>
+        ) : (
           <>
-            <span className="sp" />
-            <span className="ppill">{note}</span>
+            {note && <span className="ppill">{note}</span>}
+            {agent.available && models && (
+              <button className="lk" onClick={props.onDiscover}>
+                Actualiser
+              </button>
+            )}
           </>
         )}
       </div>
-      {agent.available && !models && agent.modelsError && (
+      {agent.available && agent.modelsError && !props.refreshing && (
         <div className="ins">
           <div className="it ro">
             <span className="tx">
               Modèles illisibles
               <small className="erx">{agent.modelsError}</small>
             </span>
-            {props.canDiscover && (
+            {(props.canDiscover || !!models) && (
               <button className="b2 soft press" onClick={props.onDiscover}>
                 Réessayer
               </button>

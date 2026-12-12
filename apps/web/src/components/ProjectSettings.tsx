@@ -175,6 +175,7 @@ export function ProjectSettings(props: {
         <Back label="Général" onBack={() => setSub(null)} />
         <h2>Modèle de secours</h2>
         <FallbackPane
+          projectId={projectId}
           agents={props.agents}
           fallback={project.quota?.fallback ?? NO_FALLBACK}
           onChange={(fallback) =>
@@ -1286,16 +1287,24 @@ type Change = (message: SetupRequest) => Promise<void>;
  * that one's quota is reset, unless told not to.
  */
 function FallbackPane(props: {
+  projectId: string;
   agents: AgentInfo[];
   fallback: { on: boolean; back: boolean; models: FavoriteRef[] };
   onChange: (next: { on: boolean; back: boolean; models: FavoriteRef[] }) => void;
 }) {
   const { agents, fallback, onChange } = props;
-  const ready = agents.filter((a) => a.available && a.models?.length !== 0);
+  const ready = agents.filter((a) => a.available);
+  // Keep the user's ranking and let them free a slot even after a model disappeared.
+  const missing = fallback.models.filter((ref) => {
+    const agent = ready.find((a) => a.id === ref.agentId);
+    return !agent?.models?.some((m) => m.id === ref.model);
+  });
   // The check each agent had when « Lire ses modèles » was pressed: over once it has another.
   const [asked, setAsked] = useState<Record<string, number | null>>({});
   const discover = (agent: AgentInfo) => {
-    if (!connection.send({ type: "agent.discover", agentId: agent.id })) {
+    if (
+      !connection.send({ type: "agent.discover", agentId: agent.id, projectId: props.projectId })
+    ) {
       connection.notify("Pas de connexion au serveur MoonAgentic.");
       return;
     }
@@ -1338,6 +1347,32 @@ function FallbackPane(props: {
         </div>
       </div>
       <div className={fallback.on ? "" : "fboff"}>
+        {missing.length > 0 && (
+          <>
+            <div className="gl2">Hors catalogue</div>
+            <div className="ins">
+              {missing.map(({ agentId, model }) => {
+                const name = agents.find((a) => a.id === agentId)?.name ?? agentId;
+                return (
+                  <button
+                    key={JSON.stringify([agentId, model])}
+                    className="it fva"
+                    disabled={!fallback.on}
+                    aria-label={`Retirer ${model} de ${name} des modèles de secours`}
+                    onClick={() => toggle(agentId, model)}
+                  >
+                    <span className="tx">
+                      {model}
+                      <small>{name}</small>
+                    </span>
+                    <span className="fvr">{rankOf(agentId, model) + 1}</span>
+                    <span className="lk">Retirer</span>
+                  </button>
+                );
+              })}
+            </div>
+          </>
+        )}
         {ready.map((agent) => (
           <div key={agent.id}>
             <div className="gl2">
@@ -1345,17 +1380,28 @@ function FallbackPane(props: {
               <span className="sp" />
               {reading(agent) ? (
                 <span className="ppill" role="status">
-                  Lecture des modèles…
+                  {agent.models ? "Actualisation…" : "Lecture des modèles…"}
                 </span>
               ) : (
-                !agent.models && (
-                  <button className="lk" onClick={() => discover(agent)}>
-                    {agent.modelsError ? "Réessayer" : "Lire ses modèles"}
-                  </button>
-                )
+                <button className="lk" onClick={() => discover(agent)}>
+                  {agent.models
+                    ? "Actualiser"
+                    : agent.modelsError
+                      ? "Réessayer"
+                      : "Lire ses modèles"}
+                </button>
               )}
             </div>
-            {agent.models && (
+            {agent.modelsError && !reading(agent) && (
+              <p className="snone mer" role="alert">
+                {agent.models ? "Échec de l’actualisation. Liste en cache." : "Modèles illisibles."}{" "}
+                {agent.modelsError}
+              </p>
+            )}
+            {agent.models?.length === 0 && !agent.modelsError && (
+              <p className="snone">Pas de choix de modèle</p>
+            )}
+            {!!agent.models?.length && (
               <div className="ins">
                 {agent.models.map((m) => {
                   const rank = rankOf(agent.id, m.id);

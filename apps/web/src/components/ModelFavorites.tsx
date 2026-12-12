@@ -284,17 +284,15 @@ export function ModelFavorites(props: { agents: AgentInfo[]; favorites: Favorite
                   <span className="sp" />
                   {reading(agent) ? (
                     <span className="ppill" role="status">
-                      Lecture des modèles…
+                      {models ? "Actualisation…" : "Lecture des modèles…"}
                     </span>
                   ) : (
-                    !models && (
-                      <button className="lk" onClick={() => discover(agent)}>
-                        {agent.modelsError ? "Réessayer" : "Lire ses modèles"}
-                      </button>
-                    )
+                    <button className="lk" onClick={() => discover(agent)}>
+                      {models ? "Actualiser" : agent.modelsError ? "Réessayer" : "Lire ses modèles"}
+                    </button>
                   )}
                 </div>
-                {!models && agent.modelsError && !reading(agent) && (
+                {agent.modelsError && !reading(agent) && (
                   <div className="ins">
                     <div className="it ro">
                       <span className="tx">

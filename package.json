@@ -23,5 +23,10 @@
     "prettier": "^3.10.1",
     "typescript": "^7.0.2",
     "vitest": "^5.1.1"
+  },
+  "pnpm": {
+    "overrides": {
+      "@openai/codex": "0.177.3"
+    }
   }
 }

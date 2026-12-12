@@ -92,6 +92,8 @@ export class AgentCatalog {
   private readonly probes = new Map<string, { done: Promise<void>; stop: AbortController }>();
   /** Probes that learnt nothing, by the same key: why, and when, so the next call does not start the agent again. */
   private readonly probeFailures = new Map<string, { at: number; why: string }>();
+  /** A process started before a refresh may still report its old choices on every setting change. */
+  private readonly revisions = new Map<string, number>();
   /** Why listing an agent's models failed, until a retry succeeds. */
   private readonly discoveryErrors = new Map<string, string>();
 
@@ -149,12 +151,18 @@ export class AgentCatalog {
       return {
         ...agent,
         models: known.models,
+        ...(known.updatedAt !== undefined ? { modelsAt: known.updatedAt } : {}),
         ...(defaultModel ? { defaultModel } : {}),
+        ...(modelsError ? { modelsError } : {}),
         // An empty list says the agent has none; a missing one, from an older cache, is unknown.
         ...(known.settings ? { settings: known.settings } : {}),
         ...(known.modelSettings ? { modelSettings: known.modelSettings } : {}),
       };
     });
+  }
+
+  revision(agentId: string): number {
+    return this.revisions.get(agentId) ?? 0;
   }
 
   private broadcastAgents(): void {
@@ -213,6 +221,9 @@ export class AgentCatalog {
     authoritative = fresh,
     modelOnly = false,
   ): void {
+    // Previous processes still own their thread settings, not the refreshed catalogue.
+    if (model?.catalogRevision !== undefined && model.catalogRevision !== this.revision(agentId))
+      return;
     const before = this.store.getAgentModels(agentId);
     if (!fresh && !model && (!before || !settings.length)) return;
     const keep = !fresh && before;
@@ -278,7 +289,7 @@ export class AgentCatalog {
       nextSettings = [...normalized, ...preserved];
     }
 
-    const next = {
+    const core = {
       models: nextModels,
       current: nextCurrent,
       settings: nextSettings,
@@ -286,9 +297,23 @@ export class AgentCatalog {
         ? { modelSettings: nextModelSettings }
         : {}),
     };
-    if (JSON.stringify(before) === JSON.stringify(next)) return;
-    this.store.setAgentModels(agentId, next);
-    this.broadcastAgents();
+    const { updatedAt: beforeAt, ...beforeCore } = before ?? {};
+    const changed = !before || JSON.stringify(beforeCore) !== JSON.stringify(core);
+    const now = Date.now();
+    // A mode/effort update may reuse old choices or contain no model selector at all.
+    // Only a new session or an actual change in the list confirms its freshness.
+    const listChanged = !!model && JSON.stringify(before?.models) !== JSON.stringify(nextModels);
+    const confirmed = fresh || listChanged;
+    const stamp = confirmed && (listChanged || beforeAt === undefined || now - beforeAt >= 60_000);
+    if (changed || stamp) {
+      const updatedAt = stamp ? now : beforeAt;
+      this.store.setAgentModels(agentId, {
+        ...core,
+        ...(updatedAt !== undefined ? { updatedAt } : {}),
+      });
+    }
+    const recovered = confirmed && this.discoveryErrors.delete(agentId);
+    if (changed || stamp || recovered) this.broadcastAgents();
   }
 
   rememberCommands(agentId: string, commands: AgentCommand[]): void {
@@ -305,16 +330,19 @@ export class AgentCatalog {
     /** A check the user asked for is always recorded, so its time moves on. */
     asked = false,
   ): void {
+    // A thread starting concurrently is not the answer to an outstanding discovery.
+    if (!asked && this.discoveries.has(agentId)) return;
+    const checks = this.store.getSetting<Record<string, AgentCheck>>("agentChecks", {});
+    const before = checks[agentId];
+    const at = asked && before ? Math.max(Date.now(), before.at + 1) : Date.now();
     const check: AgentCheck = result.ok
-      ? { at: Date.now(), ok: true, ...(result.version ? { version: result.version } : {}) }
+      ? { at, ok: true, ...(result.version ? { version: result.version } : {}) }
       : {
-          at: Date.now(),
+          at,
           ok: false,
           error: describe(result.error),
           ...(needsSignIn(result.error) ? { signInNeeded: true } : {}),
         };
-    const checks = this.store.getSetting<Record<string, AgentCheck>>("agentChecks", {});
-    const before = checks[agentId];
     // A thread starting again and again only tells something when the answer changes.
     if (!asked && before?.ok && check.ok && before.version === check.version) return;
     this.store.setSetting("agentChecks", { ...checks, [agentId]: check });
@@ -357,37 +385,46 @@ export class AgentCatalog {
         onExit: () => undefined,
       },
     })
-      .then(
-        async (session) => {
-          try {
-            this.recordCheck(agentId, { ok: true, version: session.agentVersion }, true);
-            this.learn(agentId, session.model, session.settings, session.fresh);
-            const wanted = this.defaultModel(agentId);
-            if (
-              !stop.signal.aborted &&
-              wanted &&
-              session.model &&
-              wanted !== session.model.current &&
-              session.model.choices.some((c) => c.id === wanted)
-            ) {
-              try {
-                await session.setModel(wanted);
-                this.learn(agentId, session.model, session.settings, false, true);
-              } catch {
-                // Switching during discovery is best effort; keep what the initial model reported.
-              }
+      .then(async (session) => {
+        try {
+          if (stop.signal.aborted) return;
+          this.learn(agentId, session.model, session.settings, session.fresh);
+          this.revisions.set(agentId, this.revision(agentId) + 1);
+          const wanted = this.defaultModel(agentId);
+          if (
+            !stop.signal.aborted &&
+            wanted &&
+            session.model &&
+            wanted !== session.model.current &&
+            session.model.choices.some((c) => c.id === wanted)
+          ) {
+            try {
+              await session.setModel(wanted);
+              if (stop.signal.aborted) return;
+              this.learn(agentId, session.model, session.settings, false, true);
+            } catch {
+              // Switching during discovery is best effort; keep what the initial model reported.
             }
-          } finally {
-            await session.close();
           }
+        } finally {
+          await session.close();
+        }
+        return session.agentVersion;
+      })
+      // Stop coalescing before publishing completion. A click from that broadcast
+      // must start a new discovery, even if the previous process took time to close.
+      .then(
+        (version) => {
+          this.discoveries.delete(agentId);
+          if (!stop.signal.aborted) this.recordCheck(agentId, { ok: true, version }, true);
         },
         (error: unknown) => {
+          this.discoveries.delete(agentId);
           if (stop.signal.aborted) return;
           this.discoveryErrors.set(agentId, describe(error));
           this.recordCheck(agentId, { ok: false, error }, true);
         },
-      )
-      .finally(() => this.discoveries.delete(agentId));
+      );
     this.discoveries.set(agentId, { done, stop });
     return done;
   }
@@ -436,6 +473,7 @@ export class AgentCatalog {
       }
       const stop = new AbortController();
       const done = AgentSession.start({
+        catalogRevision: this.revision(agentId),
         launch,
         cwd: cwd ?? this.homeDir,
         previousSessionId: null,
@@ -534,6 +572,7 @@ export class AgentCatalog {
       if (key.startsWith(prefix)) this.probeFailures.delete(key);
     }
     this.discoveryErrors.delete(agentId);
+    this.revisions.delete(agentId);
     this.saveCustomAgents(agents.filter((a) => a.id !== agentId));
   }
 
