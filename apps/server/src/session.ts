@@ -77,6 +77,8 @@ const isConfigOption = (value: unknown): value is acp.SessionConfigOption =>
       )));
 
 export interface ModelOption {
+  /** Local catalogue revision at process launch. Never sent to the agent. */
+  catalogRevision?: number;
   /** The config option to set, or LEGACY_MODEL for agents still on `session/set_model`. */
   configId: string;
   current: string;
@@ -163,6 +165,7 @@ function legacyModes(response: unknown): acp.SessionModeState | undefined {
 }
 
 interface SessionState {
+  catalogRevision: number | undefined;
   options: acp.SessionConfigOption[];
   legacy: LegacyModels | undefined;
   modes: acp.SessionModeState | undefined;
@@ -266,8 +269,12 @@ export class UnreadableAnswer extends Error {
 function modelOf(state: SessionState): ModelOption | undefined {
   const fromOptions = modelOption(state.options);
   const legacy = state.legacy;
-  if (fromOptions || !legacy) return fromOptions;
+  const revision =
+    state.catalogRevision === undefined ? {} : { catalogRevision: state.catalogRevision };
+  if (fromOptions) return { ...fromOptions, ...revision };
+  if (!legacy) return undefined;
   return {
+    ...revision,
     configId: LEGACY_MODEL,
     current: legacy.currentModelId,
     choices: legacy.availableModels.map((m) => ({
@@ -650,6 +657,7 @@ export class AgentSession {
 
   static async start(options: {
     launch: AgentLaunch;
+    catalogRevision?: number;
     cwd: string;
     /** A session to continue, from an earlier run of this thread. */
     previousSessionId: string | null;
@@ -737,7 +745,12 @@ export class AgentSession {
     });
 
     let sessionId: string | null = null;
-    const state: SessionState = { options: [], legacy: undefined, modes: undefined };
+    const state: SessionState = {
+      catalogRevision: options.catalogRevision,
+      options: [],
+      legacy: undefined,
+      modes: undefined,
+    };
     // session/load replays the history as updates; the timeline already holds it.
     let replaying = false;
     // Updates can arrive in the same read as the reply that names the session, before

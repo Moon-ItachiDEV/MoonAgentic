@@ -122,7 +122,8 @@ export function Picker(props: {
       if (!refreshing(agent)) discover(agent, false);
       return;
     }
-    if (!agent.models || agent.modelsError) return;
+    // A cached list is still refreshable after an error. The cooldown bounds retries.
+    if (!agent.models) return;
     const now = Date.now();
     const stale = agent.modelsAt === undefined || now - agent.modelsAt >= MODELS_STALE_MS;
     const lastTry = autoRefreshedAt.get(agent.id);

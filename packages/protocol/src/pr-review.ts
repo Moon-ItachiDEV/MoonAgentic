@@ -225,7 +225,7 @@ export function slotReviewer(
   favorites: Favorites,
 ): AgentChoice | undefined {
   const agent = agents.find((a) => a.id === slot.agentId);
-  if (!agent?.available || agent.modelsError) return undefined;
+  if (!agent?.available || (agent.modelsError && !agent.models?.length)) return undefined;
   const model =
     firstMatching(agent, slot.prefer) ??
     (favorites[agent.id] ?? []).find((m) => {

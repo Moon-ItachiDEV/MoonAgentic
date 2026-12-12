@@ -93,6 +93,17 @@ const sel = (
   options: values.map((value) => ({ value, name: value[0]!.toUpperCase() + value.slice(1) })),
 });
 
+it("keeps the age of the model list when a notification only changes the settings", () => {
+  const { store, catalog } = setupCatalog();
+  const updatedAt = Date.now() - 7 * 3_600_000;
+  store.setAgentModels("demo", { models: [{ id: "m", name: "M" }], current: "m", updatedAt });
+  catalog.learn("demo", undefined, [modeSetting("plan")], false);
+  expect(store.getAgentModels("demo")).toMatchObject({
+    updatedAt,
+    settings: [modeSetting("plan")],
+  });
+});
+
 describe("agentSettingsFor", () => {
   it("returns model-specific settings when observed, even when a model omits effort", () => {
     const mode = modeSetting();

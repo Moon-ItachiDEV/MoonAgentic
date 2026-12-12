@@ -355,7 +355,8 @@ const cfg = () => JSON.parse(fs.readFileSync(path.join(dir, "cfg.json"), "utf8")
 const stateFile = path.join(dir, "state.json");
 const load = () => { try { return JSON.parse(fs.readFileSync(stateFile, "utf8")); } catch { return {}; } };
 const save = (s) => fs.writeFileSync(stateFile, JSON.stringify(s));
-const MODELS = ["sonnet", "opus", "haiku", "nano"];
+// A process keeps the list it read at startup, even when another process refreshes it.
+const MODELS = cfg().models ?? ["sonnet", "opus", "haiku", "nano"];
 const EFFORTS = { sonnet: ["low", "medium", "high"], opus: ["low", "medium", "high", "max"] };
 const sel = (id, name, category, current, options) => ({
   id, name, category, type: "select", currentValue: current,
@@ -375,6 +376,7 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
   if (method === "initialize") {
     send({ id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true }, agentInfo: { name: "mock", version: "1" } } });
   } else if (method === "session/new") {
+    if (c.failNew) return send({ id, error: { code: -32603, message: "Catalogue indisponible" } });
     const sid = "s-" + Math.random().toString(36).slice(2, 8);
     sessions[sid] = { model: "sonnet", effort: "medium", mode: "default" };
     const all = load(); all[sid] = sessions[sid]; save(all);
@@ -395,6 +397,7 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
     send({ id, result: { configOptions: opts(st) } });
   } else if (method === "session/prompt") {
     const st = sessions[params.sessionId];
+    if (c.quota === st.model) return send({ id, error: { code: -32000, message: "Quota exceeded" } });
     const text = params.prompt.map((b) => (b.type === "text" ? b.text : "")).join(" ");
     send({ method: "session/update", params: { sessionId: params.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "ran:" + st.model + ":" + st.effort + ":" + st.mode } } } });
     send({ id, result: { stopReason: "end_turn" } });

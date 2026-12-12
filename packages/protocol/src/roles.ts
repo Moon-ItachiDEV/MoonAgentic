@@ -71,7 +71,7 @@ export function findWanted(
   agents: readonly AgentInfo[],
   wanted: Wanted[],
 ): AgentChoice | undefined {
-  const ready = agents.filter((a) => a.available && !a.modelsError && a.models?.length);
+  const ready = agents.filter((a) => a.available && a.models?.length);
   for (const want of wanted) {
     const ordered = [
       ...ready.filter((a) => a.id === want.agentId),

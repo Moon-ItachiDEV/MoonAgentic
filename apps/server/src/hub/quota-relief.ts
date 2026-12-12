@@ -204,7 +204,11 @@ export class QuotaRelief {
       tried: relief ? [relief.from, ...tried] : [],
       installed: (agentId: string) =>
         !!this.host.catalog.list().find((a) => a.id === agentId && a.available),
-      usable,
+      usable: (ref: FavoriteRef) => {
+        const known = this.host.store.getAgentModels(ref.agentId);
+        if (ref.model && known && !known.models.some((m) => m.id === ref.model)) return false;
+        return usable(ref);
+      },
       quota: (agentId: string) => this.host.quotas.get(agentId),
       names: (agentId: string, model: string) => this.modelNames(agentId, model),
       now,
