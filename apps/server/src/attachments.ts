@@ -701,6 +701,49 @@ export class Attachments {
     }
   }
 
+  /**
+   * Moves already-bound queued attachments from an archived coordinator to its successor while
+   * running `persist` synchronously, undoing moves if either the filesystem move or DB write fails.
+   */
+  transferForHandover<T>(
+    fromThreadId: string,
+    toThreadId: string,
+    images: readonly ImageRef[],
+    persist: () => T,
+  ): T {
+    if (!images.length || fromThreadId === toThreadId) return persist();
+    const from = this.folder(fromThreadId);
+    const to = this.folder(toThreadId);
+    const seen = new Set<string>();
+    const unique = images.filter((image) => !seen.has(image.id) && (seen.add(image.id), true));
+    mkdirSync(to, { recursive: true, mode: 0o700 });
+    const moved: [string, string][] = [];
+    const moveIfPresent = (src: string, dst: string) => {
+      if (!existsSync(src)) return;
+      renameSync(src, dst);
+      moved.push([src, dst]);
+    };
+    try {
+      for (const image of unique) {
+        const src = this.files(from, image.id, image.mime);
+        const dst = this.files(to, image.id, image.mime);
+        moveIfPresent(src.about, dst.about);
+        moveIfPresent(src.bytes, dst.bytes);
+        moveIfPresent(src.framesDir, dst.framesDir);
+      }
+      return persist();
+    } catch (error) {
+      for (const [src, dst] of moved.reverse()) {
+        try {
+          renameSync(dst, src);
+        } catch (rollbackError) {
+          console.error("Restauration de la pièce jointe impossible", rollbackError);
+        }
+      }
+      throw error;
+    }
+  }
+
   /** An attachment of the thread and the file that holds it, if it is there. */
   find(threadId: string, id: string): { image: ImageRef; file: string } | undefined {
     if (threadId === PENDING) return undefined;

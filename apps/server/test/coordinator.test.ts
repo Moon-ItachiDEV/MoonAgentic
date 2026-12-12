@@ -110,6 +110,7 @@ interface MockAgentSpec {
   failSet?: string;
   refuseEffortOn?: string;
   answer?: string;
+  tool?: boolean;
   loadEmpty?: boolean;
   loadedModel?: string;
   sessionId?: string;
@@ -158,6 +159,9 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
         : S.reply === "model-effort"
           ? "ran:" + model + ":" + effort
           : "ran:" + model;
+    if (S.tool) {
+      send({ method: "session/update", params: { sessionId: params.sessionId, update: { sessionUpdate: "tool_call", toolCallId: "t1", title: "Vérification", status: "completed" } } });
+    }
     send({ method: "session/update", params: { sessionId: params.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: S.answer ?? out } } } });
     send({ id, result: { stopReason: "end_turn" } });
     if (text.includes("EXIT_AFTER")) setTimeout(() => process.exit(0), 25);
@@ -524,12 +528,17 @@ describe("a project's coordinator", () => {
     const fresh = addMockAgent(hub, "Nouveau", {
       models: [{ value: "worker", name: "Worker" }],
     }).id;
+    const quotedAfterTool = addMockAgent(hub, "Outillé", {
+      models: [{ value: "tool-worker", name: "Tool Worker" }],
+      tool: true,
+      answer: "Corrigé le test 'You've hit your limit'.",
+    }).id;
     await env.say("/ouvre Lot 1 = Dis bonjour");
     const parent = openedBy(store, coordinatorId);
     await soon(() => th(env, parent.id).status).toBe("waiting");
     store.updateThread(parent.id, {
       plan: {
-        entries: ["A", "B"].map((content) => ({ content, status: "pending" })),
+        entries: ["A", "B", "C"].map((content) => ({ content, status: "pending" })),
         from: "tool",
       },
     });
@@ -547,11 +556,45 @@ describe("a project's coordinator", () => {
     await delegate(limited, "A");
     expect(th(env, parent.id).plan?.entries[0]).toEqual({ content: "A", status: "pending" });
     await delegate(fresh, "B");
+    await delegate(quotedAfterTool, "C");
     expect(th(env, parent.id).plan?.entries).toMatchObject([
       { content: "A", status: "pending" },
       { content: "B", status: "completed", by: "Worker" },
+      { content: "C", status: "completed", by: "Tool Worker" },
     ]);
     await cancelAndWait(hub, parent.id);
+  }, 30000);
+
+  it("does not brick a thread after an offline model switch when the new model lacks the carried-over effort", async () => {
+    const env = await coordinated();
+    const { hub } = env;
+    const agentId = addMockAgent(hub, "Mixte", {
+      models: [
+        { value: "wide", name: "Wide", efforts: ["medium", "high", "xhigh"] },
+        { value: "narrow", name: "Narrow", efforts: ["low", "medium", "high"] },
+      ],
+      reply: "model-effort",
+    }).id;
+    const tid = mkThread(env, "EXIT_AFTER", { agentId, model: "wide" });
+    await hub.whenIdle(tid);
+    await hub.setSetting(tid, "effort", "xhigh");
+    // Wait for the agent process to exit so the model switch happens offline.
+    await new Promise((r) => setTimeout(r, 80));
+    await hub.setModel(tid, "narrow");
+    expect(th(env, tid)).toMatchObject({
+      model: "narrow",
+      settings: { effort: "xhigh" },
+      settingsApplied: false,
+    });
+    await send(env, tid, "Suite");
+    await hub.whenIdle(tid);
+    expect(th(env, tid)).toMatchObject({
+      status: "idle",
+      model: "narrow",
+      settings: { effort: "medium" },
+      settingsApplied: true,
+    });
+    expect(items(env, tid).findLast((i) => i.kind === "agent")?.text).toBe("ran:narrow:medium");
   }, 30000);
 
   it("keeps a thread to one helper, holds messages for its report, and stops it with the thread", async () => {

@@ -951,8 +951,9 @@ export class Hub {
       asEnded: (thread) => this.asEnded(thread),
       lastTurn: (threadId) => this.lastTurn(threadId),
       requireLiveThread: (threadId) => this.requireLiveThread(threadId),
-      switchAgent: (threadId, agentId, model) => this.switchAgent(threadId, agentId, true, model),
-      setModel: (threadId, model) => this.setModel(threadId, model),
+      switchAgent: (threadId, agentId, model, effort) =>
+        this.switchAgent(threadId, agentId, true, model, effort),
+      setModel: (threadId, model, effort) => this.setModel(threadId, model, effort),
       setSetting: (threadId, id, value) => this.setSetting(threadId, id, value),
       resumeFallback: (threadId) => this.sendAutoResume(threadId),
       cancel: (threadId) => this.cancel(threadId),
@@ -3090,8 +3091,12 @@ export class Hub {
     const by = this.modelName(helper.agentId, helper.model);
     const entries = parent.plan?.entries;
     const at = entries?.findIndex((e) => e.helperId === helper.id) ?? -1;
+    const ended = this.asEnded(helper);
+    const helperError = ended.status === "error" ? ended.error : undefined;
+    const turn = this.lastTurn(helper.id);
     const said = this.lastReply(helper.id).trim();
-    const quota = quotaStopped(helper.error, said);
+    const quotaAnswer = turn.some((i) => i.kind === "tool") ? undefined : said;
+    const quota = quotaStopped(helperError, quotaAnswer);
     const done = !cancelled && !failed && !quota && stopped === undefined;
     // Done, the step is; stopped by the user, it is the thread's again, as it was before.
     const step = (e: PlanEntry): PlanEntry => {
@@ -3502,6 +3507,7 @@ export class Hub {
               await this.pool.stop(threadId);
             }
           }
+          if (error instanceof PlanUnavailable) throw error;
           throw new Error(
             `Changement refusé. Le fil conserve son modèle et ses réglages précédents. ${describe(error)}`,
             { cause: error },
@@ -4925,11 +4931,15 @@ export class Hub {
           permissionMode: current.permissionMode,
           ...(current.model ? { model: current.model } : {}),
           ...(current.settings ? { settings: current.settings } : {}),
+          ...(current.pendingPlan ? { pendingPlan: true as const } : {}),
           kind: "coordinator",
           createdAt: now,
           updatedAt: now,
         };
-        const changed = this.store.handOverCoordinator(old.id, next);
+        const queuedImages = (current.queue ?? []).flatMap((m) => m.images ?? []);
+        const changed = this.attachments.transferForHandover(old.id, next.id, queuedImages, () =>
+          this.store.handOverCoordinator(old.id, next),
+        );
         this.unsettled.delete(old.id);
         this.permissions.clearGrants(old.id);
         this.quotaRelief.move(old.id, next.id, !!changed[0]!.quota);
@@ -5162,7 +5172,15 @@ export class Hub {
     }
     if (planning && !inPlanMode(session.settings, undefined)) throw new PlanUnavailable();
     const values = settingValues(session.settings);
-    if (requestedEffort && values && values[requestedEffort] !== wanted[requestedEffort]) {
+    const liveEffort = requestedEffort
+      ? session.settings.find((s) => s.id === requestedEffort)
+      : undefined;
+    if (
+      requestedEffort &&
+      liveEffort?.choices.some((c) => c.id === wanted[requestedEffort]) &&
+      values &&
+      values[requestedEffort] !== wanted[requestedEffort]
+    ) {
       throw new Error("L'agent n'a pas confirmé l'effort demandé sur ce modèle.");
     }
     if (values) {

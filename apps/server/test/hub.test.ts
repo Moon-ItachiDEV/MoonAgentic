@@ -2461,6 +2461,39 @@ describe("sendId deduplication, project pause, and project routes", () => {
     expect(hub.attachments.find(id, image.id)?.image).toEqual(image);
   });
 
+  it("transfers queued attachment files to the successor coordinator during archiveCoordinator", async () => {
+    const env = setup();
+    const { hub, store, projectId } = env;
+    const oldId = hub.openCoordinator(projectId, "demo");
+    const image = hub.attachments.add(PNG, "coord-queue.png");
+    await act(env, { type: "project.setPaused", projectId, paused: true });
+    hub.attachments.bindForMessage(oldId, [image.id], (images) =>
+      store.updateThread(oldId, {
+        queue: [{ id: "q-img", text: "Dis bonjour avec capture", images, at: Date.now() }],
+      }),
+    );
+    expect(hub.attachments.find(oldId, image.id)?.image).toEqual(image);
+    await act(env, {
+      type: "coordinator.archive",
+      requestId: "req-coord-img",
+      projectId,
+    });
+    const nextId = store
+      .listThreads()
+      .find((t) => t.projectId === projectId && t.kind === "coordinator" && !t.archived)!.id;
+    expect(nextId).not.toBe(oldId);
+    expect(hub.attachments.find(nextId, image.id)?.image).toEqual(image);
+    expect(hub.attachments.find(oldId, image.id)).toBeUndefined();
+    await act(env, { type: "project.setPaused", projectId, paused: false });
+    await expect.poll(() => userTexts(store, nextId)).toContain("Dis bonjour avec capture");
+    expect(store.listItems(nextId).findLast((i) => i.kind === "user")).toMatchObject({
+      images: [image],
+    });
+    expect(hub.attachments.blocks(nextId, [image], true).length).toBeGreaterThan(0);
+    await hub.cancel(nextId);
+    await hub.whenIdle(nextId);
+  });
+
   it("deduplicates sendIds per device, does not burn failed sendIds, and makes permission.respond idempotent", async () => {
     const env = setup({ storageRetryMs: 20 });
     const { hub, store, client } = env;

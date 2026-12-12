@@ -237,6 +237,19 @@ describe("images sent with a message", () => {
     expect(images.findFrame("fil-vid", bound!.id, "sheet")?.mime).toBe("image/jpeg");
     expect(images.findFrame("fil-vid", bound!.id, "../evil")).toBeUndefined();
 
+    // Handover transfer rolls back video + frames if persistence throws, and moves them on success.
+    expect(() =>
+      images.transferForHandover("fil-vid", "fil-next", [bound!], () => {
+        throw new Error("handover-fail");
+      }),
+    ).toThrow("handover-fail");
+    expect(images.findFrame("fil-vid", bound!.id, "poster")?.mime).toBe("image/jpeg");
+    expect(images.find("fil-next", bound!.id)).toBeUndefined();
+    images.transferForHandover("fil-vid", "fil-next", [bound!], () => undefined);
+    expect(images.find("fil-vid", bound!.id)).toBeUndefined();
+    expect(images.findFrame("fil-next", bound!.id, "poster")?.mime).toBe("image/jpeg");
+    images.transferForHandover("fil-next", "fil-vid", [bound!], () => undefined);
+
     // Adaptive blocks: image-only agent receives link + context text + sheet + keyframes.
     const standard = images.blocks("fil-vid", [bound!], true, {
       nativeVideo: false,

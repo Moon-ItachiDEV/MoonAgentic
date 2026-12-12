@@ -233,6 +233,139 @@ describe("a thread whose quota runs out", () => {
     expect(replies(store.listItems(id)).at(-1)).toContain("Mode plan (modèle rapide, effort haut");
   }, 30_000);
 
+  it("skips same-family fallbacks for verifiers, propagates PlanUnavailable on same-agent fallback, and restores effort atomically when own.model is empty", async () => {
+    const { hub, store, projectId, spend, fallback, start, waitReply, waitClear, reopen } = setup();
+    // 1. Verifier separation: analyzer on claude-sonnet; verifier on demo/rapide must skip claude fallback and pick openai fallback.
+    const mockModelAgent = (label: string, modelId: string, modelName: string) => {
+      const script = path.join(cleanup.dir(`moonagentic-qr-${modelId}-`), "agent.mjs");
+      writeFileSync(
+        script,
+        `import readline from "node:readline";
+const send = (m) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...m }) + "\\n");
+const opts = [{ id: "model", name: "Model", category: "model", type: "select", currentValue: ${JSON.stringify(modelId)}, options: [{ value: ${JSON.stringify(modelId)}, name: ${JSON.stringify(modelName)} }] }];
+readline.createInterface({ input: process.stdin }).on("line", (line) => {
+  if (!line.trim()) return;
+  const { id, method, params } = JSON.parse(line);
+  if (method === "initialize") send({ id, result: { protocolVersion: 1, agentCapabilities: {}, agentInfo: { name: "mock", version: "1.0.0" } } });
+  else if (method === "session/new") send({ id, result: { sessionId: "s1", configOptions: opts } });
+  else if (method === "session/prompt") {
+    send({ method: "session/update", params: { sessionId: params.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "ok:" + ${JSON.stringify(modelId)} } } } });
+    send({ id, result: { stopReason: "end_turn" } });
+  }
+});`,
+      );
+      const id = hub.addCustomAgent({ name: label, command: process.execPath, args: [script] });
+      store.setAgentModels(id, {
+        current: modelId,
+        models: [{ id: modelId, name: modelName }],
+      });
+      return id;
+    };
+    const claudeId = mockModelAgent("Claude Mock", "claude-sonnet", "Claude Sonnet");
+    const openaiId = mockModelAgent("OpenAI Mock", "gpt-5", "GPT-5");
+    const analyzerId = "analyzer-thread";
+    store.addThread({
+      id: analyzerId,
+      projectId,
+      title: "Analyse",
+      agentId: claudeId,
+      model: "claude-sonnet",
+      status: "idle",
+      permissionMode: "full",
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    });
+    await fallback([
+      { agentId: claudeId, model: "claude-sonnet" },
+      { agentId: openaiId, model: "gpt-5" },
+    ]);
+    spend("rapide");
+    const verifierId = start({ verifies: analyzerId });
+    expect(await waitReply(verifierId, "ok:gpt-5")).toMatchObject({
+      agentId: openaiId,
+      quota: { state: "relief", to: { agentId: openaiId, model: "gpt-5" } },
+    });
+    spend();
+
+    // 2. Implicit own.model (""): atomic restore returns to original agent with saved effort after restart.
+    const implicitId = start({ model: undefined });
+    await hub.whenIdle(implicitId);
+    await hub.setSetting(implicitId, "effort", "haut");
+    store.updateThread(implicitId, {
+      agentId: "demo-2",
+      model: "precis",
+      settings: { effort: "bas" },
+      quota: {
+        state: "relief",
+        from: { agentId: "demo", model: "" },
+        originalSettings: { effort: "haut" },
+        to: { agentId: "demo-2", model: "precis" },
+        since: Date.now() - HOUR,
+        back: Date.now() - 1_000,
+      },
+    });
+    const again = reopen();
+    await again.recovered;
+    await again.quotaTick(Date.now() + 3 * HOUR);
+    expect(await waitClear(implicitId, again)).toMatchObject({
+      agentId: "demo",
+      settings: { effort: "haut" },
+    });
+
+    // 3. Same-agent fallback onto a model that drops plan mode propagates PlanUnavailable to thread.status="error".
+    const noPlanScript = path.join(cleanup.dir("moonagentic-qr-noplan-"), "agent.mjs");
+    writeFileSync(
+      noPlanScript,
+      `import readline from "node:readline";
+let model = "with-plan";
+let mode = "agent";
+const opts = () => {
+  const out = [{ id: "model", name: "Model", category: "model", type: "select", currentValue: model, options: [
+    { value: "with-plan", name: "With Plan" },
+    { value: "no-plan", name: "No Plan" },
+  ] }];
+  if (model === "with-plan") out.push({ id: "mode", name: "Mode", category: "mode", type: "select", currentValue: mode, options: [
+    { value: "agent", name: "Agent" },
+    { value: "plan", name: "Plan" },
+  ] });
+  return out;
+};
+const send = (m) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...m }) + "\\n");
+readline.createInterface({ input: process.stdin }).on("line", (line) => {
+  if (!line.trim()) return;
+  const { id, method, params } = JSON.parse(line);
+  if (method === "initialize") send({ id, result: { protocolVersion: 1, agentCapabilities: {}, agentInfo: { name: "mock", version: "1.0.0" } } });
+  else if (method === "session/new") send({ id, result: { sessionId: "s1", configOptions: opts() } });
+  else if (method === "session/set_config_option") {
+    if (params.configId === "model") model = params.value;
+    else if (params.configId === "mode") mode = params.value;
+    send({ id, result: { configOptions: opts() } });
+  } else if (method === "session/prompt") {
+    const text = params.prompt.map((b) => (b.type === "text" ? b.text : "")).join(" ");
+    const out = text.includes("QUOTA") ? "You've hit your limit · resets 3pm" : "ok";
+    send({ method: "session/update", params: { sessionId: params.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: out } } } });
+    send({ id, result: { stopReason: "end_turn" } });
+  }
+});`,
+    );
+    const noPlanAgent = hub.addCustomAgent({
+      name: "SameAgentPlanDrop",
+      command: process.execPath,
+      args: [noPlanScript],
+    });
+    await fallback([{ agentId: noPlanAgent, model: "no-plan" }]);
+    const planId = start({ agentId: noPlanAgent, model: "with-plan", text: "Init" });
+    await hub.whenIdle(planId);
+    await hub.setSetting(planId, "mode", "plan");
+    hub.send(planId, "QUOTA");
+    await expect
+      .poll(() => store.getThread(planId), { timeout: 15_000 })
+      .toMatchObject({
+        status: "error",
+        error: expect.stringMatching(/mode plan/i),
+      });
+  }, 45_000);
+
   it("falls back, rejects quotaCancel on relief, returns on reset/archive/8-day expiry, and switches to wait", async () => {
     const { hub, store, client, spend, fallback, start, waitState, waitClear, waitReply } = setup();
     spend("rapide");

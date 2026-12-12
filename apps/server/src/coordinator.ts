@@ -818,9 +818,21 @@ export class Coordinators {
     }
   }
 
-  private checkReassignment(thread: Thread, to: Retarget): void {
-    if (thread.verifies)
-      this.checkVerifier(this.store.getThread(thread.verifies), to.agentId, to.model);
+  /** Whether assigning `thread` to `(agentId, model)` preserves verifier/analyzer family separation. */
+  allowsModel(thread: Thread, agentId: string, model?: string): boolean {
+    try {
+      this.checkReassignment(thread, { agentId, model });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private checkReassignment(thread: Thread, to: Pick<Retarget, "agentId" | "model">): void {
+    if (thread.verifies) {
+      const verified = this.store.getThread(thread.verifies);
+      if (verified) this.checkVerifier(verified, to.agentId, to.model);
+    }
     for (const verifier of this.store.verifiersOf(thread)) {
       this.checkVerifier(to, verifier.agentId, verifier.model);
     }

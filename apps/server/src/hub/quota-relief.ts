@@ -38,8 +38,13 @@ export interface QuotaReliefHost {
   asEnded(thread: Thread): Thread;
   lastTurn(threadId: string): Item[];
   requireLiveThread(threadId: string): Thread;
-  switchAgent(threadId: string, agentId: string, model?: string): Promise<void>;
-  setModel(threadId: string, model: string): Promise<void>;
+  switchAgent(
+    threadId: string,
+    agentId: string,
+    model?: string,
+    effort?: Record<string, string>,
+  ): Promise<void>;
+  setModel(threadId: string, model: string, effort?: { id: string; value: string }): Promise<void>;
   setSetting(threadId: string, id: string, value: string): Promise<void>;
   resumeFallback(threadId: string): void;
   cancel(threadId: string): Promise<void>;
@@ -192,16 +197,27 @@ export class QuotaRelief {
     // holds every write until the user has read the plan. One never started here is learnt
     // when the thread goes to it, and the change is refused there if it has none.
     const fromSettings = this.host.catalog.settingsFor(thread.agentId, thread.model);
-    const usable = (ref: FavoriteRef) =>
-      ref.agentId === thread.agentId ||
-      planCarry(
-        fromSettings,
-        thread.settings,
-        this.host.store.getAgentModels(ref.agentId)
-          ? this.host.catalog.settingsFor(ref.agentId, ref.model || undefined)
-          : undefined,
-        thread.pendingPlan,
-      ).kind !== "lost";
+    const usable = (ref: FavoriteRef) => {
+      const model = ref.model || undefined;
+      if (!this.host.coordinators.allowsModel(thread, ref.agentId, model)) return false;
+      const targetKnown = this.host.store.getAgentModels(ref.agentId);
+      if (ref.agentId === thread.agentId) {
+        if (
+          !model ||
+          !targetKnown?.modelSettings ||
+          !Object.hasOwn(targetKnown.modelSettings, model)
+        )
+          return true;
+      }
+      return (
+        planCarry(
+          fromSettings,
+          thread.settings,
+          targetKnown ? this.host.catalog.settingsFor(ref.agentId, model) : undefined,
+          thread.pendingPlan,
+        ).kind !== "lost"
+      );
+    };
     const options = {
       tried: relief ? [relief.from, ...tried] : [],
       installed: (agentId: string) =>
@@ -287,32 +303,41 @@ export class QuotaRelief {
   }
 
   /** Puts the thread on a model, changing agent when it is another one's. */
-  private async putOn(threadId: string, ref: FavoriteRef): Promise<void> {
+  private async putOn(
+    threadId: string,
+    ref: FavoriteRef,
+    effort?: { id: string; value: string },
+  ): Promise<void> {
     const thread = this.host.requireLiveThread(threadId);
+    const model = ref.model || undefined;
     if (thread.agentId !== ref.agentId) {
-      await this.host.switchAgent(threadId, ref.agentId, ref.model || undefined);
-    } else if (ref.model && thread.model !== ref.model) {
-      await this.host.setModel(threadId, ref.model);
+      await this.host.switchAgent(
+        threadId,
+        ref.agentId,
+        model,
+        effort ? { [effort.id]: effort.value } : undefined,
+      );
+    } else if (model && thread.model !== model) {
+      await this.host.setModel(threadId, model, effort);
+    } else if (effort && thread.settings?.[effort.id] !== effort.value) {
+      await this.host.setSetting(threadId, effort.id, effort.value);
     }
   }
 
-  /** Restore effort from the original model, including after several fallback hops. */
+  /** Restore effort from the original model atomically, including after several fallback hops. */
   private async restoreOriginal(threadId: string, own: FavoriteRef): Promise<void> {
     const quota = this.host.requireLiveThread(threadId).quota;
     const saved = quota?.state === "relief" ? quota.originalSettings : undefined;
-    await this.putOn(threadId, own);
-    if (!saved) return;
-    const effort = this.host.catalog
-      .settingsFor(own.agentId, own.model)
-      .find((s) => s.kind === "effort");
-    if (!effort) return;
-    const value = saved[effort.id];
-    if (
-      value &&
-      this.host.requireLiveThread(threadId).settings?.[effort.id] !== value &&
-      effort.choices.some((c) => c.id === value)
-    )
-      await this.host.setSetting(threadId, effort.id, value);
+    const model = own.model || undefined;
+    const effortSetting = saved
+      ? this.host.catalog.settingsFor(own.agentId, model).find((s) => s.kind === "effort")
+      : undefined;
+    const value = effortSetting ? saved?.[effortSetting.id] : undefined;
+    const effort =
+      effortSetting && value && effortSetting.choices.some((c) => c.id === value)
+        ? { id: effortSetting.id, value }
+        : undefined;
+    await this.putOn(threadId, own, effort);
   }
 
   /** The fallback takes over, and the agent goes on where the quota stopped it. */
