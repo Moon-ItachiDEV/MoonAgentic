@@ -236,7 +236,11 @@ function forgetRemoved(): boolean {
     localStorage.setItem(REMOVED_KEY, "1");
     for (let i = localStorage.length - 1; i >= 0; i--) {
       const k = localStorage.key(i);
-      if (k?.startsWith("moonagentic.note.") || k?.startsWith("moonagentic.offline."))
+      if (
+        k?.startsWith("moonagentic.view.") ||
+        k?.startsWith("moonagentic.note.") ||
+        k?.startsWith("moonagentic.offline.")
+      )
         localStorage.removeItem(k);
     }
     if (

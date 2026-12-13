@@ -178,3 +178,8 @@
 .search-tools > button:is(:focus-visible, :hover) {
   background: var(--press);
 }
+.view-filters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(126px, 100%), 1fr));
+  gap: 10px;
+}

@@ -498,3 +498,39 @@ it("transfers exactly revision one of a published artifact when revision two exi
     });
   });
 });
+
+it("restores a saved search after reloading and imports only sharable criteria into a second device", () =>
+  withPage(env, { ...DESK, path: "/t/report-1" }, async (page) => {
+    const open = async (p: typeof page) => {
+      await p.locator('[data-item="a1"]').waitFor();
+      await p.keyboard.press("Control+k");
+      await byBtn(p, "Vues filtrées").click();
+      return byDlg(p, "Vues de recherche");
+    };
+    const views = await open(page);
+    await views.getByRole("combobox", { name: "Agent" }).selectOption("demo");
+    await views.getByRole("combobox", { name: "État" }).selectOption("idle");
+    await views.getByLabel("Mots du titre · privés").fill("Dossier 9");
+    await views.getByLabel("Nom local de la vue").fill("Confidentiel");
+    await byBtn(views, "Enregistrer", true).click();
+    await page.reload();
+    await open(page);
+    await views.getByLabel("Vue enregistrée").selectOption({ label: "Confidentiel" });
+    await views.getByText("1 discussion", { exact: true }).waitFor();
+    await views.getByText("Partager ou importer une définition").click();
+    await byBtn(views, "Créer le code").click();
+    await views.getByText(/Définition prête/).waitFor();
+    const code = await views.getByLabel("Code de la vue").inputValue();
+    expect(code).not.toMatch(/Dossier|Confidentiel|demo|report/);
+    await withPage(env, { ...IPHONE, path: "/t/report-2" }, async (phone) => {
+      const other = await open(phone);
+      await other.getByText("Partager ou importer une définition").click();
+      await other.getByLabel("Code de la vue").fill(code);
+      await byBtn(other, "Importer le code").click();
+      await other.getByText(/Critères importés/).waitFor();
+      await other.getByText("10 discussions", { exact: true }).waitFor();
+      expect(await other.getByLabel("Mots du titre · privés").inputValue()).toBe("");
+    });
+    await byBtn(views, /Dossier 9 ·/).click();
+    await page.waitForURL(/\/t\/report-9$/);
+  }));

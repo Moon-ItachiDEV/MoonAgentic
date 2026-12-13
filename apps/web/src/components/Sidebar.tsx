@@ -660,6 +660,9 @@ function ProjectRow(props: {
 }
 
 /** The search, in place of the menu: conversations, projects, actions, and every message. */
+const SearchViews = lazy(() =>
+  import("../reading/SearchViews.tsx").then((m) => ({ default: m.SearchViews })),
+);
 const ResumeReading = lazy(() =>
   import("../reading/ResumeReading.tsx").then((m) => ({ default: m.ResumeReading })),
 );
@@ -671,6 +674,7 @@ function DrawerSearch(props: {
   onPickProject: (id: string) => void;
 }) {
   const { state } = props;
+  const [views, showViews] = useState(false);
   const [relays, showRelays] = useState(false);
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
@@ -788,6 +792,22 @@ function DrawerSearch(props: {
         <button className="press" onClick={() => showRelays(true)}>
           Reprendre une lecture
         </button>
+        <button className="press" onClick={() => showViews(true)}>
+          Vues filtrées
+        </button>
+        {views && (
+          <Suspense fallback={null}>
+            <SearchViews
+              projects={state.projects}
+              threads={state.threads}
+              onClose={() => showViews(false)}
+              onOpen={(id) => {
+                props.onClose();
+                props.onOpenThread(id);
+              }}
+            />
+          </Suspense>
+        )}
         {relays && (
           <Suspense fallback={null}>
             <ResumeReading
