@@ -94,11 +94,16 @@ export function ReadingControls() {
         <button className="b2 soft press" onClick={() => edit(defaults)}>
           {tr("defaults")}
         </button>
-        {previous && (
-          <button className="b2 soft press" onClick={() => save(previous, true)}>
-            {tr("restoreDisplay")}
-          </button>
-        )}
+        {/* Keep the former focus target in the accessibility tree. If it is
+            removed as focus moves, Orca can treat the receipt as a replacement
+            and suppress the actual focus announcement. */}
+        <button
+          className="b2 soft press"
+          disabled={!previous}
+          onClick={() => previous && save(previous, true)}
+        >
+          {tr("restoreDisplay")}
+        </button>
         <button className="b2 ink press" disabled={!draft} onClick={() => save(next)}>
           {tr("applyDisplay")}
         </button>

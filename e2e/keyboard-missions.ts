@@ -170,10 +170,15 @@ export async function missions(
   await press("Enter");
   await page.locator("html[data-reading='150']").waitFor();
   await focus(".display-status");
-  await tab(button("Rétablir l’affichage précédent"), true);
+  const restore = button("Rétablir l’affichage précédent");
+  await tab(restore, true);
+  const control = await restore.elementHandle();
   await press("Enter");
   await page.locator("html[data-reading='100']").waitFor();
   await focus(".display-status");
+  if (!(await control.evaluate((el) => el.isConnected && el.matches("button:disabled"))))
+    throw Error("The control must remain in the accessibility tree after undo");
+  await control.dispose();
   note("recover-display");
   return completed;
 }
