@@ -1042,12 +1042,29 @@ export interface QueuedMessage {
 
 /** Compare a queue preview without retransmitting anyone's text. */
 export function queueRevision(
-  thread: Pick<Thread, "agentId" | "model" | "helper" | "queue">,
+  thread: Pick<
+    Thread,
+    | "id"
+    | "projectId"
+    | "agentId"
+    | "model"
+    | "helper"
+    | "queue"
+    | "status"
+    | "permissionMode"
+    | "suspension"
+  >,
 ): string {
   return JSON.stringify([
+    thread.id,
+    thread.projectId,
     thread.agentId,
     thread.model,
     thread.helper,
+    // A previously harmless "send" may now interrupt another turn.
+    thread.status,
+    thread.permissionMode,
+    thread.suspension?.id,
     thread.queue?.map((row) => [row.id, row.revision]),
   ]);
 }
@@ -1055,11 +1072,6 @@ export function queueRevision(
 /** Recipient as seen when a user checks a message. Never include the draft or queue text. */
 export function recipientRevision(t: Thread): string {
   return JSON.stringify([
-    t.projectId,
-    t.id,
-    t.status,
-    t.permissionMode,
-    t.suspension?.id,
     t.workspace?.branch,
     queueRevision(t),
     Object.entries(t.settings ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),

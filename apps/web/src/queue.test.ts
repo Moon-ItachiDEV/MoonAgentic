@@ -13,13 +13,30 @@ describe("messages that wait", () => {
           const messages = queue(4);
           messages[0]!.from = from;
           messages[1]!.from = "coordinator";
-          const t = { helper, agentId, queue: messages };
+          const t = {
+            id: "thread",
+            projectId: "p",
+            status: "idle" as const,
+            permissionMode: "full" as const,
+            helper,
+            agentId,
+            queue: messages,
+          };
           expect(queueTurns(messages)).toEqual(
             from === "coordinator" ? [1, 1, 2, 3] : [1, 2, 3, 4],
           );
           expect(queueRevision(t)).not.toBe(queueRevision({ ...t, model: "new" }));
           expect(queueRevision(t)).not.toBe(queueRevision({ ...t, agentId: "next" }));
           expect(queueRevision(t)).not.toBe(queueRevision({ ...t, queue: messages.toReversed() }));
+          expect(queueRevision(t)).not.toBe(queueRevision({ ...t, status: "running" }));
+          expect(queueRevision(t)).not.toBe(queueRevision({ ...t, projectId: "another" }));
+          expect(queueRevision(t)).not.toBe(queueRevision({ ...t, permissionMode: "supervised" }));
+          expect(queueRevision(t)).not.toBe(
+            queueRevision({
+              ...t,
+              suspension: { id: "stop", at: 1, resume: "queue", state: "requested" },
+            }),
+          );
           expect(queueRevision(t)).not.toContain("Message ");
         }
   });

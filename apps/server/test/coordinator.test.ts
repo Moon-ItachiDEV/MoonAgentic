@@ -4,6 +4,8 @@ import { fileURLToPath } from "node:url";
 import {
   ORIGIN_MARK,
   REPLY_MARK,
+  queueRevision,
+  queueTurns,
   type ClientMessage,
   type Item,
   threadGroup,
@@ -2726,6 +2728,84 @@ describe("one-place priority", () => {
         expect(items(env, id).filter((i) => i.kind === "user")).toHaveLength(
           id === c && outcome === "archived" ? 0 : 1,
         );
+    },
+    60_000,
+  );
+});
+
+describe("queue preview against actual turns", () => {
+  const sources = [undefined, "bot", "hermes"] as const;
+  const paths = ["wait", "switch", "interrupt", "delegate"] as const;
+  it.each(paths.flatMap((mode) => sources.map((from) => ({ mode, from }))))(
+    "dispatches the announced groups for $mode and $from",
+    async ({ mode, from }) => {
+      const env = await coordinated();
+      const { hub, store, coordinatorId } = env;
+      let id: string;
+      let helper: string | undefined;
+      if (mode === "delegate") {
+        await env.say("/ouvre Lot 1 = Dis bonjour");
+        id = openedBy(store, coordinatorId).id;
+        await soon(() => th(env, id).status).toBe("waiting");
+        const [bridge] = hub.coordinators.coordinatorServer(th(env, id));
+        const vars = bridge?.transport.type === "stdio" ? bridge.transport.env : [];
+        const token = hub.coordinators.coordinatorExchange(
+          vars.find((v) => v.name === BRIDGE_BOOTSTRAP_ENV)!.value,
+        );
+        await hub.coordinatorCall(token, "delegate_step", { task: "Dis bonjour" });
+        helper = th(env, id).helper!;
+        await soon(() => th(env, helper!).status).toBe("waiting");
+      } else {
+        id = mkThread(env, "Prépare", { permissionMode: "supervised" });
+        await soon(() => th(env, id).status).toBe("waiting");
+      }
+      hub.queueMessage(id, "Alpha", "coordinator");
+      hub.queueMessage(id, "Bravo", from, from === "bot" ? "assistant" : undefined);
+      hub.queueMessage(id, "Charlie", "coordinator");
+      const read = () => th(env, id);
+      const old = queueRevision(read());
+      if (mode === "switch") {
+        await cancelAndWait(hub, id);
+        expect(() => hub.sendQueuedNow(id, undefined, old)).toThrow("a changé");
+        const paused = queueRevision(read());
+        await hub.switchAgent(id, "demo-2");
+        expect(() => hub.sendQueuedNow(id, undefined, paused)).toThrow("a changé");
+        expect(read().agentId).toBe("demo-2");
+      }
+      const row = read().queue![1]!;
+      const position = from === "bot" ? 0 : 2;
+      hub.editQueued(id, row.id, "Bravo corrigé", queueRevision(read()), position);
+      const preview = read();
+      const order = preview.queue!;
+      const groups = queueTurns(order);
+      expect(groups).toEqual(position === 0 ? [1, 2, 2] : [1, 1, 2]);
+      const predicted = [1, 2].map((n) => {
+        const batch = order.filter((_, index) => groups[index] === n);
+        return { text: batch.map((r) => r.text).join("\n\n"), from: batch[0]!.from };
+      });
+      const offset = items(env, id).length;
+      const actual = () =>
+        items(env, id)
+          .slice(offset)
+          .filter((item) => item.kind === "user")
+          .map(({ text, from }) => ({ text, from }));
+      expect(actual()).toEqual([]);
+      if (mode !== "wait") {
+        hub.sendQueuedNow(id, order[0]!.id, queueRevision(preview));
+        await soon(actual).toEqual(predicted.slice(0, 1));
+        if (helper) expect(th(env, helper).archived).toBe(true);
+      }
+      hub.setPermissionMode(id, "full");
+      await soon(actual).toEqual(predicted);
+      await soon(() => read().status).toBe("idle");
+      const answerIds = items(env, id)
+        .slice(offset)
+        .filter((item) => item.kind === "agent")
+        .map((item) => item.agentId);
+      expect(new Set(answerIds)).toEqual(new Set([preview.agentId]));
+      expect(actual()).toEqual(predicted);
+      expect(read().queue).toBeUndefined();
+      expect(() => hub.sendQueuedNow(id)).toThrow("déjà parti");
     },
     60_000,
   );

@@ -2,6 +2,8 @@ import { queueRevision, queueTurns, type QueuedMessage, type Thread } from "@moo
 import { useLayoutEffect, useRef, useState } from "react";
 import { connection, newId } from "../connection.ts";
 import { queueState } from "../queue.ts";
+import { tr } from "../i18n/text.ts";
+import { q } from "../i18n/messages/queue.ts";
 import { I } from "../v2/I.tsx";
 
 interface Edit {
@@ -38,6 +40,12 @@ export function MessageQueue({ thread, agent }: { thread: Thread; agent: string 
   const place = edited ? queue.indexOf(edited) : -1;
   const preview = queue.filter((row) => row !== edited);
   if (edited && edit?.text.trim()) preview.splice(edit.position, 0, { ...edited, text: edit.text });
+  const newTurns = queueTurns(preview);
+  const effect = (index: number) => {
+    if (thread.suspension) return q("blocked");
+    if (index > 0) return turns[index] === 1 ? q("together") : q("later");
+    return paused ? q("resume") : q(thread.helper ? "assistant" : "active");
+  };
   const change = async (action: "edit" | "remove" | "send", row: QueuedMessage) => {
     if (saving || stale) return;
     setSaving(true);
@@ -46,7 +54,7 @@ export function MessageQueue({ thread, agent }: { thread: Thread; agent: string 
     try {
       if (action === "send") {
         await connection.request({ ...ref, type: "thread.queueSend" });
-        connection.notify("Demande de départ acceptée. La réponse de l’agent reste à venir.");
+        connection.notify(q("accepted"));
       } else {
         await connection.request({
           ...ref,
@@ -54,11 +62,10 @@ export function MessageQueue({ thread, agent }: { thread: Thread; agent: string 
           text: action === "remove" ? "" : edit!.text,
           ...(action === "edit" ? { position: edit!.position } : {}),
         });
-        setReceipt(
-          action === "remove" || !edit?.text.trim()
-            ? "Retrait confirmé"
-            : "Nouvel ordre confirmé par le serveur",
-        );
+        if (action === "remove" || !edit?.text.trim()) {
+          if (count === 1) connection.notify(q("removed"));
+          else setReceipt(q("removed"));
+        } else setReceipt(q("confirmed"));
         setEdit(undefined);
       }
     } catch (error) {
@@ -67,14 +74,7 @@ export function MessageQueue({ thread, agent }: { thread: Thread; agent: string 
       setSaving(false);
     }
   };
-  const source = (row: QueuedMessage) =>
-    row.from === "coordinator"
-      ? " du coordinateur"
-      : row.from === "hermes"
-        ? " venu de Discord"
-        : row.from === "bot"
-          ? " du bot"
-          : "";
+  const source = (row: QueuedMessage) => (row.from ? q(row.from) : "");
   const editor = edit && (
     <div className="cqm ed" key={edit.id}>
       <textarea
@@ -82,7 +82,7 @@ export function MessageQueue({ thread, agent }: { thread: Thread; agent: string 
         className="cqe"
         autoFocus
         rows={2}
-        aria-label={place >= 0 ? `Message ${place + 1} en file` : "Texte à récupérer"}
+        aria-label={place >= 0 ? q("editing", place + 1) : q("recover")}
         value={edit.text}
         readOnly={saving}
         onChange={(e) => setEdit({ ...edit, text: e.target.value })}
@@ -102,25 +102,25 @@ export function MessageQueue({ thread, agent }: { thread: Thread; agent: string 
         <div role="alert">
           {edited ? (
             <>
-              La file a changé. Texte actuel de la consigne <q>{edited.text}</q>{" "}
+              {q("conflict")} <q>{edited.text}</q>{" "}
               <button
                 className="b2 soft press"
                 onClick={() => setEdit({ ...edit, expected, position: place })}
               >
-                Réexaminer avec mon texte
+                {q("review")}
               </button>
             </>
           ) : (
-            "Cette consigne a quitté la file. Copie ton texte avant de fermer."
+            q("left")
           )}
         </div>
       ) : (
         <>
           {count > 1 && edit.text.trim() && (
             <label>
-              Position prévue{" "}
+              {q("position")}{" "}
               <select
-                aria-label="Position prévue"
+                aria-label={q("position")}
                 value={edit.position}
                 disabled={saving}
                 onChange={(e) => setEdit({ ...edit, position: Number(e.target.value) })}
@@ -135,12 +135,14 @@ export function MessageQueue({ thread, agent }: { thread: Thread; agent: string 
           )}
           <div className="queue-preview">
             <strong>
-              {agent} ·{" "}
-              {edit.text.trim() ? "Ordre après confirmation" : "Retrait après confirmation"}
+              {agent} · {q(edit.text.trim() ? "preview" : "withdraw")}
             </strong>
             <ol>
-              {preview.map((row) => (
-                <li key={row.id}>{row.text}</li>
+              {preview.map((row, i) => (
+                <li key={row.id}>
+                  {q("turn", newTurns[i])}
+                  {source(row)} · {row.text.trim()}
+                </li>
               ))}
             </ol>
           </div>
@@ -148,7 +150,7 @@ export function MessageQueue({ thread, agent }: { thread: Thread; agent: string 
       )}
       <div className="cqa">
         <button className="cqx press" disabled={saving} onClick={() => setEdit(undefined)}>
-          Annuler
+          {tr("cancel")}
         </button>
         {edited && (
           <button
@@ -156,14 +158,14 @@ export function MessageQueue({ thread, agent }: { thread: Thread; agent: string 
             disabled={stale || saving}
             onClick={() => void change("edit", edited)}
           >
-            Enregistrer
+            {q("save")}
           </button>
         )}
       </div>
     </div>
   );
   return (
-    <section className="cq" aria-label="Messages en file">
+    <section className="cq" aria-label={q("list")}>
       <div className="cqh">
         <span className="ppill" role="status">
           <I n="clock" s={13} />
@@ -180,31 +182,23 @@ export function MessageQueue({ thread, agent }: { thread: Thread; agent: string 
             <span className="cqn">{index + 1}</span>
             <div className="queue-content">
               <small>
-                {agent} · Tour prévu {turns[index]}
+                {agent} · {q("turn", turns[index])}
                 {source(message)}
               </small>
               <button
                 className="cqt"
                 disabled={!!edit || saving}
-                title="Modifier ce message"
-                aria-label={`Modifier le message ${index + 1}${source(message)} : ${message.text}`}
+                title={q("change")}
+                aria-label={q("name", index + 1, source(message), message.text)}
                 onClick={() => begin(message, index)}
               >
                 {message.text}
               </button>
-              {index === 0 && (
-                <small>
-                  {paused
-                    ? "En pause. Envoie pour reprendre."
-                    : thread.helper
-                      ? "Attend la délégation. Envoyer maintenant l’interrompt."
-                      : "Attend la fin du tour. Envoyer maintenant l’interrompt."}
-                </small>
-              )}
+              <small>{effect(index)}</small>
             </div>
             <button
               className="cqb press"
-              aria-label="Modifier"
+              aria-label={tr("edit")}
               disabled={!!edit || saving}
               onClick={() => begin(message, index)}
             >
@@ -212,21 +206,19 @@ export function MessageQueue({ thread, agent }: { thread: Thread; agent: string 
             </button>
             <button
               className="cqb press"
-              aria-label={`Retirer le message ${index + 1} de la file`}
-              title="Retirer de la file"
+              aria-label={q("removeLabel", index + 1)}
+              title={q("remove")}
               disabled={!!edit || saving}
               onClick={() => void change("remove", message)}
             >
               <I n="x" s={15} />
             </button>
-            {index === 0 && (
+            {index === 0 && !thread.suspension && (
               <button
                 className="cqb ink press"
                 disabled={!!edit || saving}
-                aria-label={paused ? "Envoyer" : "Envoyer maintenant"}
-                title={
-                  paused ? "Envoie ce message à l'agent" : "Arrête l'agent et envoie ce message"
-                }
+                aria-label={paused ? tr("send") : q("now")}
+                title={q(paused ? "start" : "interrupt")}
                 onClick={() => void change("send", message)}
               >
                 <I n="up" s={15} />

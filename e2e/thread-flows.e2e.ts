@@ -253,6 +253,91 @@ describe("thread flows", () => {
   });
 
   describe("message queue", () => {
+    it(
+      "reconciles an edit on two screens and waits for the server receipt",
+      () =>
+        withProjectThread("queue-collision", {}, async (first) => {
+          await say(first, "Corrige la réponse");
+          await byBtn(card(first), "Autoriser cette fois").waitFor();
+          for (const msg of ["Alpha", "Bravo", "Charlie"]) await say(first, msg);
+          const a = byRegion(first, "Messages en file");
+          await poll(() => a.locator(".cqt").count()).toBe(3);
+          const other = await first.context().newPage();
+          try {
+            await other.setViewportSize({ width: 320, height: 640 });
+            let release: (() => void) | undefined;
+            let hold = false;
+            await other.routeWebSocket(/\/ws\b/, (socket) => {
+              const upstream = socket.connectToServer();
+              upstream.onMessage((data) => {
+                if (hold && String(data).includes('"done"')) {
+                  hold = false;
+                  release = () => socket.send(data);
+                } else socket.send(data);
+              });
+            });
+            await other.goto(first.url());
+            const b = byRegion(other, "Messages en file");
+            await byBtn(b, /^Modifier le message 2/).click();
+            const field = b.getByRole("textbox");
+            const text = "Deuxième avec mon texte " + "x".repeat(90);
+            await field.fill(text);
+            const select = b.getByRole("combobox", { name: "Position prévue" });
+            await select.selectOption("0");
+            const preview = b.locator(".queue-preview li");
+            expect(await preview.allTextContents()).toEqual([
+              `Tour prévu 1 · ${text}`,
+              "Tour prévu 2 · Alpha",
+              "Tour prévu 3 · Charlie",
+            ]);
+            expect(await other.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+            await byBtn(a, /^Modifier le message 2/).click();
+            const firstField = a.getByRole("textbox");
+            await firstField.fill("Changé ailleurs");
+            await firstField.press("Enter");
+            await b.getByText("Changé ailleurs", { exact: true }).waitFor();
+            expect(await field.inputValue()).toBe(text);
+            const save = byBtn(b, "Enregistrer", true);
+            expect(await save.isDisabled()).toBe(true);
+            await byBtn(b, "Réexaminer avec mon texte").click();
+            await select.selectOption("0");
+            hold = true;
+            await save.click();
+            await poll(() => !!release).toBe(true);
+            await poll(() => a.locator(".cqt").allTextContents()).toEqual([
+              text,
+              "Alpha",
+              "Charlie",
+            ]);
+            const receipt = b.getByText("Nouvel ordre confirmé par le serveur");
+            expect(await receipt.count()).toBe(0);
+            release!();
+            await receipt.waitFor();
+            await poll(() => b.locator(".cqt").allTextContents()).toEqual([
+              text,
+              "Alpha",
+              "Charlie",
+            ]);
+            await byBtn(b, /^Modifier le message 1/).click();
+            await field.fill("À récupérer");
+            for (let i = 0; i < 3; i++) {
+              await byBtn(a, "Retirer le message 1 de la file").click();
+              await poll(() => a.locator(".cqt").count()).toBe(2 - i);
+            }
+            await b.getByText(/Cette consigne a quitté/).waitFor();
+            expect(await field.inputValue()).toBe("À récupérer");
+            expect(await save.count()).toBe(0);
+            expect(await first.locator(".uw").count()).toBe(1);
+            await byBtn(b, "Annuler").click();
+            await gone(b);
+          } finally {
+            await other.close();
+            await stopTrailingTurn(first);
+          }
+        }),
+      60_000,
+    );
+
     it("keeps what is written during a turn, lets it be changed, and sends it at the end", () =>
       withProjectThread("file", { "README.md": "# Démo\n" }, async (page, composer) => {
         const queue = byRegion(page, "Messages en file");

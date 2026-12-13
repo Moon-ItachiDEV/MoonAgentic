@@ -2186,6 +2186,16 @@ kbd {
   align-self: center;
 }
 
+.cw .cq {
+  max-height: max(130px, min(34dvh, calc(100dvh - var(--kb, 0px) - 232px)));
+  grid-auto-rows: max-content;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 2px;
+}
+.cq .cqa {
+  flex-wrap: wrap;
+}
 .cqh {
   flex-wrap: wrap;
   gap: 8px;
@@ -2213,9 +2223,7 @@ kbd {
   margin-top: 3px;
 }
 .queue-preview li {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  white-space: pre-wrap;
   list-style-position: inside;
 }
 .cqm.ed {

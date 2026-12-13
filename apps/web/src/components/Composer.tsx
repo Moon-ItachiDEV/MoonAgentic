@@ -1302,63 +1302,62 @@ export function Composer(props: {
         setFocused(false);
       }}
     >
-      {!suggesting && (
-        <div className="dcw">
-          {thread && <JourneyLauncher compact />}
-          {thread?.quota && <QuotaBar thread={thread} quota={thread.quota} />}
-          {trayQuota && !voice && !thread?.quota && (
-            <div className={`updb glass qw ${trayQuota.level}`} role="status">
-              <span className="tx" title={roomy ? undefined : trayQuota.text}>
-                {roomy ? trayQuota.text : trayQuota.brief}
-                {trayQuota.when && <small>{trayQuota.when}</small>}
-              </span>
-              {trayQuota.roomier && trayQuota.onSwitch ? (
-                <button
-                  className="b2 soft press"
-                  aria-label={tr("switchToAgent", trayQuota.roomier.name)}
-                  onClick={trayQuota.onSwitch}
-                >
-                  <span className="wo">{tr("switchTo")} </span>
-                  <span className="nm">{trayQuota.roomier.name}</span>
-                </button>
-              ) : (
-                trayQuota.onLimits && (
-                  <button className="b2 soft press" onClick={trayQuota.onLimits}>
-                    {tr("limits")}
-                  </button>
-                )
-              )}
-              <button
-                className="gbt press"
-                aria-label={tr("hideWarning")}
-                onClick={trayQuota.onDismiss}
-              >
-                <I n="x" s={14} />
-              </button>
-            </div>
-          )}
-          {localOnly && (
-            <span role="alert" className="ppill">
-              {tr("draftUnsaved")}
+      {/* Hiding suggestions must not discard an edit in a queue open on another screen. */}
+      <div className="dcw" style={suggesting ? { display: "none" } : undefined}>
+        {thread && <JourneyLauncher compact />}
+        {thread?.quota && <QuotaBar thread={thread} quota={thread.quota} />}
+        {trayQuota && !voice && !thread?.quota && (
+          <div className={`updb glass qw ${trayQuota.level}`} role="status">
+            <span className="tx" title={roomy ? undefined : trayQuota.text}>
+              {roomy ? trayQuota.text : trayQuota.brief}
+              {trayQuota.when && <small>{trayQuota.when}</small>}
             </span>
-          )}
-          {draftOf && (
-            <DraftVersions
-              thread={draftOf}
-              current={draftValue}
-              writer={writer}
-              restore={(value) => {
-                previousDraft.current = "";
-                setWriter(newId());
-                const restored = takePrLinks(value);
-                setPrs(restored.links);
-                putText(restored.text, restored.text.length);
-              }}
-            />
-          )}
-          {thread && <MessageQueue thread={thread} agent={agentLabel} />}
-        </div>
-      )}
+            {trayQuota.roomier && trayQuota.onSwitch ? (
+              <button
+                className="b2 soft press"
+                aria-label={tr("switchToAgent", trayQuota.roomier.name)}
+                onClick={trayQuota.onSwitch}
+              >
+                <span className="wo">{tr("switchTo")} </span>
+                <span className="nm">{trayQuota.roomier.name}</span>
+              </button>
+            ) : (
+              trayQuota.onLimits && (
+                <button className="b2 soft press" onClick={trayQuota.onLimits}>
+                  {tr("limits")}
+                </button>
+              )
+            )}
+            <button
+              className="gbt press"
+              aria-label={tr("hideWarning")}
+              onClick={trayQuota.onDismiss}
+            >
+              <I n="x" s={14} />
+            </button>
+          </div>
+        )}
+        {localOnly && (
+          <span role="alert" className="ppill">
+            {tr("draftUnsaved")}
+          </span>
+        )}
+        {draftOf && (
+          <DraftVersions
+            thread={draftOf}
+            current={draftValue}
+            writer={writer}
+            restore={(value) => {
+              previousDraft.current = "";
+              setWriter(newId());
+              const restored = takePrLinks(value);
+              setPrs(restored.links);
+              putText(restored.text, restored.text.length);
+            }}
+          />
+        )}
+        {thread && <MessageQueue key={thread.id} thread={thread} agent={agentLabel} />}
+      </div>
       <div
         className={`cmp${open ? " open" : ""}${focused && !full ? " focus" : ""}${full ? " full" : ""}${hasImages ? " hasatt" : ""}${voice ? " voice" : ""}${dropping ? " drop" : ""}`}
         id="cmp"

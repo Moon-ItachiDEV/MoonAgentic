@@ -2976,6 +2976,7 @@ export class Hub {
     if (expected !== undefined && expected !== queueRevision(thread))
       throw new Error("La file ou le destinataire a changé. Vérifie le nouvel ordre.");
     const queue = thread.queue ?? [];
+    if (!queue.length) throw new Error("Ce message est déjà parti.");
     const busy = this.busy.get(threadId);
     if (busy) throw new Error(busy);
     if (id) {
@@ -2994,7 +2995,7 @@ export class Hub {
       if (!this.turns.has(threadId)) return;
     }
     if (!this.turns.has(threadId)) {
-      this.sendNextQueued(threadId);
+      if (!this.sendNextQueued(threadId)) throw new Error("La file n’a pas pu repartir.");
       return;
     }
     this.sendAfterStop.add(threadId);
