@@ -1111,6 +1111,10 @@ describe("git, review, project settings, artifacts, images, and on-demand screen
                         expected ? "confirmed" : "inspected",
                         expected ?? fingerprint,
                       );
+                      if (expected)
+                        await new Promise<void>((done) => {
+                          window.addEventListener("finish-share", () => done(), { once: true });
+                        });
                       return {
                         fingerprint,
                         text: "Texte reçu",
@@ -1171,7 +1175,16 @@ describe("git, review, project settings, artifacts, images, and on-demand screen
           });
           try {
             await byBtn(panel, "Placer dans le brouillon").click();
+            await panel.getByText("Vérification en cours…").waitFor();
+            // The desktop process may spend time rechecking the files. Do not
+            // allow edits or attachment removals that would then be ignored.
+            const changing = [
+              await text.isEditable(),
+              await panel.getByLabel("Inclure cette image").isEnabled(),
+            ];
+            await page.evaluate(() => window.dispatchEvent(new Event("finish-share")));
             await gone(panel);
+            expect(changing).toEqual([false, false]);
             await poll(() => composerOf(page).inputValue()).toBe("Révisé avant envoi");
             await byBtn(page, /^Agent : Agent de démo/).waitFor();
             await drafts(page).getByRole("img", { name: "dessin.png" }).waitFor();

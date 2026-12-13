@@ -253,6 +253,7 @@ export function NativeInbox({
                       <label className="check-line">
                         <input
                           type="checkbox"
+                          disabled={busy}
                           checked={!exclude.includes(f.name)}
                           onChange={(e) =>
                             remove(
@@ -273,6 +274,7 @@ export function NativeInbox({
                 <textarea
                   rows={7}
                   maxLength={45000}
+                  readOnly={busy}
                   value={text}
                   onChange={(e) => write(e.target.value)}
                 />
