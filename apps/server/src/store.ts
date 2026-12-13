@@ -522,6 +522,9 @@ export const MIGRATIONS: ((db: DatabaseSync) => void)[] = [
       WHERE t.acp_session_id IS NOT NULL;
     `);
   },
+  (db) => {
+    db.exec("ALTER TABLE devices ADD COLUMN expires_at INTEGER");
+  },
 ];
 
 /** How many messages the search's index takes in one write. */
@@ -669,6 +672,7 @@ export interface DeviceRow {
   tokenHash: string;
   createdAt: number;
   lastSeen?: number;
+  expiresAt?: number;
 }
 
 /** Pages copied per step of a backup, between which the server's own queries run. */
@@ -835,13 +839,14 @@ export class Store {
   listDevices(): DeviceRow[] {
     return (
       this.sql(
-        `SELECT id, name, token_hash, created_at, last_seen FROM devices ORDER BY created_at, id`,
+        `SELECT id, name, token_hash, created_at, last_seen,expires_at FROM devices ORDER BY created_at, id`,
       ).all() as {
         id: string;
         name: string;
         token_hash: string;
         created_at: number;
         last_seen: number | null;
+        expires_at: number | null;
       }[]
     ).map((r) => ({
       id: r.id,
@@ -849,15 +854,26 @@ export class Store {
       tokenHash: r.token_hash,
       createdAt: r.created_at,
       ...(r.last_seen !== null ? { lastSeen: r.last_seen } : {}),
+      ...(r.expires_at !== null ? { expiresAt: r.expires_at } : {}),
     }));
   }
 
   addDevice(device: DeviceRow): void {
     this.sql(
-      `INSERT INTO devices (id, name, token_hash, created_at, last_seen) VALUES (?, ?, ?, ?, ?)`,
-    ).run(device.id, device.name, device.tokenHash, device.createdAt, device.lastSeen ?? null);
+      `INSERT INTO devices (id, name, token_hash, created_at, last_seen,expires_at) VALUES (?, ?, ?, ?, ?,?)`,
+    ).run(
+      device.id,
+      device.name,
+      device.tokenHash,
+      device.createdAt,
+      device.lastSeen ?? null,
+      device.expiresAt ?? null,
+    );
   }
 
+  setDeviceExpiry(id: string, at: number | null): void {
+    this.sql("UPDATE devices SET expires_at=? WHERE id=?").run(at, id);
+  }
   touchDevice(id: string, at: number): void {
     this.sql(`UPDATE devices SET last_seen = ? WHERE id = ?`).run(at, id);
   }

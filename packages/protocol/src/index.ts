@@ -1,4 +1,10 @@
-export type { PairedDevice, RemoteAccess, RemoteAddress } from "./remote.ts";
+export type {
+  PairedDevice,
+  RemoteAccess,
+  RemoteAddress,
+  DeviceReport,
+  Revocation,
+} from "./remote.ts";
 export type { ServerJournal } from "./journal.ts";
 export {
   nextRepeat,
@@ -1988,6 +1994,7 @@ export type ServerMessage =
   | { type: "accessComparison"; requestId: string; agents: AccessComparison[] }
   | { type: "requests"; requests: PendingRequest[] }
   /** Sent by the host once the pending call has been resolved. Not an execution result. */
+  | { type: "device.removed"; receipt: string }
   | { type: "permission.received"; threadId: string; itemId: string; optionId: string }
   /** Every question an agent holds its turn on, after one is asked or answered. */
   | { type: "questions"; questions: PendingQuestion[] }

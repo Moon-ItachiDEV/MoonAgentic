@@ -505,9 +505,22 @@ describe("Réglages → Accès distant", () => {
           await ready(tab);
           expect(await byHeading(tab, "Appairer cet appareil").count()).toBe(0);
           await tab.close();
+          await phone.evaluate(() => {
+            localStorage.setItem("moonagentic.drafts", JSON.stringify({ d: "Fictif" }));
+            localStorage.setItem("moonagentic.draftVersion.test", "incomplete");
+          });
           await revoke.click();
           await byBtn(byAlert(page), "Révoquer").click();
           await gone(revoke);
+          await byBtn(page, "Accès, expirations et reçus de retrait").click();
+          await page.getByText(/Effacement local signalé/).waitFor();
+          expect(
+            await phone.evaluate(() =>
+              ["moonagentic.token", "moonagentic.drafts", "moonagentic.draftVersion.test"].map(
+                (key) => localStorage.getItem(key),
+              ),
+            ),
+          ).toEqual([null, null, null]);
           await byHeading(phone, "Appairer cet appareil").waitFor();
           expect(await phone.getByText("il a expiré").count()).toBe(0);
           await phone.getByText("Cet appareil a été retiré depuis l'ordinateur").waitFor();

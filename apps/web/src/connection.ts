@@ -4,6 +4,7 @@ import {
   MAX_FRAME_BYTES,
   MAX_MESSAGE_CHARS,
   type PairedDevice,
+  type DeviceReport,
   type RemoteAccess,
   type ActivityPage,
   type ServerJournal,
@@ -11,6 +12,7 @@ import {
   TOO_BIG_TO_SEND,
   tooLongText,
 } from "@moonagentic/protocol";
+import { DRAFT_VERSION_PREFIX } from "./draft-history.ts";
 import { clearAllDrafts, forgetDrafts, writeDraft } from "./drafts.ts";
 import { nextFrame } from "./frame.ts";
 import { deviceName } from "./remote.ts";
@@ -227,13 +229,21 @@ function storedToken(): string | null {
 }
 
 /** The token was taken from this device: it is forgotten, and why is remembered. */
-function forgetRemoved(): void {
+function forgetRemoved(): boolean {
   clearAllDrafts();
   try {
     localStorage.removeItem(TOKEN_KEY);
     localStorage.setItem(REMOVED_KEY, "1");
+    if (
+      localStorage.getItem(TOKEN_KEY) !== null ||
+      localStorage.getItem("moonagentic.drafts") !== null
+    )
+      return false;
+    for (let i = 0; i < localStorage.length; i++)
+      if (localStorage.key(i)?.startsWith(DRAFT_VERSION_PREFIX)) return false;
+    return true;
   } catch {
-    // private mode: nothing was kept
+    return false;
   }
 }
 
@@ -828,6 +838,12 @@ export class Connection {
    * The paired devices, or `null` on a device itself: only the computer MoonAgentic runs on
    * pairs and revokes them.
    */
+  deviceReport(): Promise<DeviceReport> {
+    return this.api("/api/devices", "GET");
+  }
+  setExpiry(id: string, expiresAt: number | null): Promise<DeviceReport> {
+    return this.api("/api/devices/expiry", "POST", { id, expiresAt });
+  }
   async devices(): Promise<PairedDevice[] | null> {
     try {
       return (await this.api<{ devices: PairedDevice[] }>("/api/devices", "GET")).devices;
@@ -1037,6 +1053,7 @@ export class Connection {
   private async open(): Promise<void> {
     const attempt = ++this.attempt;
     // The ticket the server gave for this, if still good: no request goes before it.
+    const usedToken = this.token;
     const spare = this.spare;
     this.spare = undefined;
     let ticket: string | null = spare && spare.until > Date.now() ? spare.ticket : null;
@@ -1051,7 +1068,6 @@ export class Connection {
         this.hurry = true;
         abort.abort();
       }, TICKET_TIMEOUT_MS);
-      const usedToken = this.token;
       try {
         const response = await fetch("/api/ws-ticket", {
           method: "POST",
@@ -1176,6 +1192,25 @@ export class Connection {
       // Any message is a sign of life.
       clearTimeout(this.pongTimer);
       this.pongTimer = undefined;
+      if (message.type === "device.removed") {
+        // A different token could have been paired in a second tab while this
+        // old socket was closing. Never purge or acknowledge that new session.
+        if (
+          this.state.pairedDevice &&
+          usedToken &&
+          storedToken() === usedToken &&
+          this.token === usedToken &&
+          forgetRemoved()
+        ) {
+          void fetch("/api/revocation/ack", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ receipt: message.receipt }),
+            keepalive: true,
+          }).catch(() => undefined);
+        }
+        return;
+      }
       if (message.type === "permission.received") {
         this.notify("Réponse transmise à l’agent. L’exécution reste à vérifier.");
         return;

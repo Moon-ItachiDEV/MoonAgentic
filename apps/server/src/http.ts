@@ -23,6 +23,7 @@ import { ARTIFACTS_PATH } from "./artifacts.ts";
 import { COORDINATOR_PATH } from "./coordinator-tools.ts";
 import { HERMES_PATH } from "./hermes-tools.ts";
 import { WIDGET_PATH } from "./widget.ts";
+import { Revocations } from "./revocations.ts";
 import { Devices } from "./devices.ts";
 import type { DiagnosticsMonitor } from "./diagnostics.ts";
 import { type Client, CoordinatorRefused, HermesRefused, type Hub } from "./hub.ts";
@@ -840,6 +841,65 @@ export function createHttpServer(options: {
   };
   const ofDevice = (id: string) => (who: Who) => !who.owner && who.deviceId === id;
 
+  const revoked = new Revocations();
+  const activeWindows = (id: string) =>
+    [...sockets].filter(([ws, who]) => ofDevice(id)(who) && ws.readyState === ws.OPEN);
+  const report = () => ({
+    devices: devices.list().map((d) => ({ ...d, sessions: activeWindows(d.id).length })),
+    revocations: revoked.report(),
+  });
+  const revoke = (id: string, expired: boolean) => {
+    const device = devices.list().find((d) => d.id === id);
+    if (!device || !devices.revoke(id)) return false;
+    const windows = activeWindows(id);
+    const receipts = revoked.start(device.name, expired, windows.length);
+    try {
+      windows.forEach(([ws], i) =>
+        sendOrCut(
+          ws,
+          JSON.stringify({ type: "device.removed", receipt: receipts[i] }),
+          maxBuffered,
+        ),
+      );
+    } finally {
+      shutOut(ofDevice(id), DEVICE_REVOKED, "device revoked");
+    }
+    hub.activity.device({ state: "revoked", id, name: device.name });
+    return true;
+  };
+  let expiryTimer: ReturnType<typeof setTimeout> | undefined;
+  let nextExpiry = Infinity;
+  const scheduleExpiry = () => {
+    clearTimeout(expiryTimer);
+    nextExpiry = Infinity;
+    for (const device of devices.list()) {
+      if (device.expiresAt === undefined) continue;
+      if (device.expiresAt > Date.now()) {
+        nextExpiry = Math.min(nextExpiry, device.expiresAt);
+        continue;
+      }
+      try {
+        revoke(device.id, true);
+      } catch (e) {
+        // Authentication also checks the persistent deadline. Closing sockets
+        // does not depend on being able to delete a row on a full disk.
+        shutOut(ofDevice(device.id), DEVICE_REVOKED, "device expired");
+        hub.storageFailed(e);
+        nextExpiry = Math.min(nextExpiry, Date.now() + 10_000);
+      }
+    }
+    if (Number.isFinite(nextExpiry)) {
+      expiryTimer = setTimeout(
+        scheduleExpiry,
+        Math.max(1, Math.min(2_000_000_000, nextExpiry - Date.now())),
+      );
+      expiryTimer.unref();
+    }
+  };
+  const checkExpiry = () => {
+    if (Date.now() >= nextExpiry) scheduleExpiry();
+  };
+
   const json = (res: ServerResponse, status: number, body: unknown) => {
     res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" });
     res.end(JSON.stringify(body));
@@ -862,6 +922,7 @@ export function createHttpServer(options: {
       res.end("Ce nom ne désigne pas ce serveur MoonAgentic.");
       return;
     }
+    checkExpiry();
     const given = bearerToken(req.headers.authorization);
     const remoteIp = req.socket.remoteAddress ?? "unknown";
     const clientKey = rateKey(req);
@@ -914,6 +975,28 @@ export function createHttpServer(options: {
       json(res, 415, { message });
       return false;
     };
+    if (req.url === "/api/revocation/ack") {
+      if (crossSite) {
+        dropRest(req);
+        res.writeHead(403).end();
+        return;
+      }
+      if (!requireJsonPost("Reçu attendu.")) return;
+      const limit = apiLimiter.take(clientKey);
+      if (!limit.ok) {
+        dropRest(req);
+        tooMany(res, limit.retryAfterSec);
+        return;
+      }
+      void readJson(req, MAX_PAIR_BODY)
+        .then((body) => {
+          if (typeof body?.receipt === "string" && body.receipt.length === 43)
+            revoked.confirm(body.receipt);
+          res.writeHead(204).end();
+        })
+        .catch(() => res.writeHead(400).end());
+      return;
+    }
     if (req.url === "/api/auth") {
       if (!authGate()) return;
       res.writeHead(204).end();
@@ -1264,18 +1347,24 @@ export function createHttpServer(options: {
         return json(res, 200, devices.startPairing());
       }
       if (req.url === "/api/devices" && req.method === "GET") {
-        return json(res, 200, { devices: devices.list() });
+        return json(res, 200, report());
       }
-      if (req.url === "/api/devices/revoke" && req.method === "POST") {
+      if (
+        (req.url === "/api/devices/expiry" || req.url === "/api/devices/revoke") &&
+        req.method === "POST"
+      ) {
         void readJson(req, MAX_PAIR_BODY)
           .then((body) => {
             const id = typeof body?.id === "string" ? body.id : "";
-            const name = devices.list().find((d) => d.id === id)?.name;
-            if (!devices.revoke(id))
+            if (req.url === "/api/devices/expiry") {
+              const at = body?.expiresAt;
+              if ((at !== null && typeof at !== "number") || !devices.setExpiry(id, at))
+                return json(res, 400, { message: "Appareil inconnu ou expiration invalide." });
+            } else if (!revoke(id, false)) {
               return json(res, 404, { message: "Cet appareil n'est plus là." });
-            shutOut(ofDevice(id), DEVICE_REVOKED, "device revoked");
-            hub.activity.device({ state: "revoked", id, name: name ?? "Appareil" });
-            json(res, 200, { devices: devices.list() });
+            }
+            scheduleExpiry();
+            json(res, 200, report());
           })
           .catch((error: unknown) => {
             hub.storageFailed(error);
@@ -1283,7 +1372,12 @@ export function createHttpServer(options: {
           });
         return;
       }
-      const known = ["/api/pair/start", "/api/devices", "/api/devices/revoke"];
+      const known = [
+        "/api/pair/start",
+        "/api/devices",
+        "/api/devices/expiry",
+        "/api/devices/revoke",
+      ];
       res.writeHead(known.includes(req.url ?? "") ? 405 : 404).end();
       return;
     }
@@ -1819,6 +1913,7 @@ export function createHttpServer(options: {
         );
         return;
       }
+      checkExpiry();
       const who =
         consumeWsTicket(url.searchParams.get("ticket")) ??
         identify(bearerToken(req.headers.authorization));
@@ -1900,6 +1995,7 @@ export function createHttpServer(options: {
         ws.on("message", (data) => {
           // Shut out (device revoked, token renewed), it is closing: `ws` still hands over what
           // arrives until the other side answers the close, up to 30 s, and none of it is done.
+          checkExpiry();
           if (!sockets.has(ws)) return;
           const decoded = decode(data.toString());
           if ("error" in decoded) {
@@ -1915,8 +2011,13 @@ export function createHttpServer(options: {
           ) {
             return;
           }
-          const run = () =>
-            hub
+          const run = () => {
+            checkExpiry();
+            if (!sockets.has(ws)) {
+              if (requestId) requests.done(whose, requestId);
+              return Promise.resolve();
+            }
+            return hub
               .handle(client, message)
               .catch((error: unknown) => {
                 client.send({
@@ -1928,6 +2029,7 @@ export function createHttpServer(options: {
               .finally(() => {
                 if (requestId) requests.done(whose, requestId);
               });
+          };
           if (ORDERED_ON_SOCKET.has(message.type)) ordered = ordered.then(run);
           else void run();
         });
@@ -1939,6 +2041,7 @@ export function createHttpServer(options: {
   });
   // A coordinator's bridge runs on this machine: it reaches the server on the loopback.
   server.on("listening", () => {
+    scheduleExpiry();
     const address = server.address();
     if (typeof address === "object" && address) {
       // Listening on the IPv6 loopback alone, nothing answers on 127.0.0.1.
@@ -1954,6 +2057,7 @@ export function createHttpServer(options: {
   });
   server.on("close", () => {
     clearInterval(heartbeat);
+    clearTimeout(expiryTimer);
     wsTickets.clear();
     compressedAssets.clear();
     wss.close();

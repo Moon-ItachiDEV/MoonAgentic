@@ -328,6 +328,13 @@ export function RemoteAccess({ hermes }: { hermes?: HermesStatus | null }) {
               ) : undefined
             }
           >
+            <button
+              className="it"
+              onClick={() => navigate({ name: "settings", section: "privacy" })}
+            >
+              <span className="tx">Accès, expirations et reçus de retrait</span>
+              <I n="right" s={15} />
+            </button>
             {devices.length === 0 && (
               <div className="it ro">
                 <span className="tx">
@@ -337,7 +344,10 @@ export function RemoteAccess({ hermes }: { hermes?: HermesStatus | null }) {
               </div>
             )}
             {devices.map((d) => {
-              const online = !!d.lastSeen && seenAt - d.lastSeen < ONLINE_MS;
+              const online =
+                d.sessions !== undefined
+                  ? d.sessions > 0
+                  : !!d.lastSeen && seenAt - d.lastSeen < ONLINE_MS;
               return (
                 <button
                   key={d.id}
@@ -355,6 +365,9 @@ export function RemoteAccess({ hermes }: { hermes?: HermesStatus | null }) {
                   <span className="tx">
                     {d.name}
                     <small>
+                      {d.expiresAt && (
+                        <>Expire le {new Date(d.expiresAt).toLocaleDateString("fr-FR")} · </>
+                      )}
                       Appairé le{" "}
                       {new Date(d.createdAt).toLocaleDateString("fr-FR", {
                         day: "numeric",

@@ -5,6 +5,7 @@ import {
   type HermesStatus,
   MAX_PAGE_ITEMS,
   type PairedDevice,
+  type Revocation,
   type Project,
   type RemoteAccess,
 } from "@moonagentic/protocol";
@@ -105,12 +106,15 @@ function Locking(props: {
 
 /** The device this page is open on, then the paired ones and Hermes. */
 function Devices(props: {
+  projects: Project[];
   hermes: HermesStatus | null;
   ready: boolean;
   pairedDevice: boolean;
   confirm: (confirm: Confirmation) => void;
 }) {
   // `null` on a paired device, which cannot see or change the others.
+  const [reports, setReports] = useState<Revocation[]>([]);
+  const [sending, setSending] = useState<string>();
   const [devices, setDevices] = useState<PairedDevice[] | null | undefined>(undefined);
   const [error, setError] = useState<string | null>(null);
   const mounted = useRef(true);
@@ -128,9 +132,12 @@ function Devices(props: {
       return;
     }
     setError(null);
-    connection.devices().then(
+    connection.deviceReport().then(
       (list) => {
-        if (mounted.current) setDevices(list);
+        if (mounted.current) {
+          setDevices(list.devices);
+          setReports(list.revocations ?? []);
+        }
       },
       (e: unknown) => {
         if (mounted.current) setError(reason(e));
@@ -138,6 +145,14 @@ function Devices(props: {
     );
   }, [props.ready, props.pairedDevice]);
   useEffect(load, [load]);
+  useEffect(() => {
+    if (!props.ready || props.pairedDevice) return;
+    const refresh = () => {
+      if (document.visibilityState === "visible") load();
+    };
+    const timer = setInterval(refresh, 10_000);
+    return () => clearInterval(timer);
+  }, [load, props.ready, props.pairedDevice]);
   const now = Date.now();
   const here = deviceName(userAgent());
   const revokeAll = async () => {
@@ -151,6 +166,7 @@ function Devices(props: {
     let firstError: unknown;
     for (const device of current) {
       try {
+        setSending(device.name);
         left = await connection.revokeDevice(device.id);
         if (mounted.current) setDevices(left);
       } catch (e) {
@@ -167,6 +183,8 @@ function Devices(props: {
       }
     }
     if (mounted.current) setDevices(left);
+    setSending(undefined);
+    load();
     if (firstError) throw firstError;
   };
   return (
@@ -212,6 +230,7 @@ function Devices(props: {
           </button>
         </PrefRow>
       )}
+      {sending && <PrefRow title={`Retrait demandé · ${sending}`} text="En attente de l’hôte" />}
       {devices?.map((d) => (
         <div key={d.id} className="it ro pfr pvd">
           <span className="pvi">
@@ -220,6 +239,55 @@ function Devices(props: {
           <span className="tx">
             {d.name}
             <small>{deviceLine(d, now)}</small>
+            <details className="access-preview">
+              <summary>{d.sessions ?? 0} sessions · Accès et expiration</summary>
+              <small>
+                Projets accessibles, hors verrouillage ·{" "}
+                {props.projects
+                  .filter((p) => !p.locked)
+                  .map((p) => p.name)
+                  .join(", ") || "Aucun"}
+              </small>
+              <small>
+                {d.expiresAt
+                  ? `Expire le ${new Date(d.expiresAt).toLocaleString("fr-FR")}`
+                  : "Sans expiration programmée"}
+                . Les sessions devront être jumelées à nouveau après retrait.
+              </small>
+              <label>
+                Échéance
+                <select
+                  aria-label={`Expiration de ${d.name}`}
+                  value=""
+                  onChange={(event) => {
+                    const days = Number(event.target.value);
+                    props.confirm({
+                      title: days
+                        ? `Retirer l’accès dans ${days} jours ?`
+                        : "Retirer la date d’expiration ?",
+                      text: d.name,
+                      action: "Confirmer",
+                      run: async () => {
+                        const list = await connection.setExpiry(
+                          d.id,
+                          days ? Date.now() + days * 86400000 : null,
+                        );
+                        setDevices(list.devices);
+                        setReports(list.revocations ?? []);
+                      },
+                    });
+                  }}
+                >
+                  <option value="" disabled>
+                    Choisir…
+                  </option>
+                  <option value="1">Dans 24 h</option>
+                  <option value="7">Dans 7 jours</option>
+                  <option value="30">Dans 30 jours</option>
+                  {d.expiresAt && <option value="0">Sans expiration</option>}
+                </select>
+              </label>
+            </details>
           </span>
           <span className="pfc">
             <button
@@ -230,7 +298,15 @@ function Devices(props: {
                   title: `Révoquer « ${d.name} » ?`,
                   text: "Il devra être appairé à nouveau",
                   action: "Révoquer",
-                  run: async () => setDevices(await connection.revokeDevice(d.id)),
+                  run: async () => {
+                    setSending(d.name);
+                    try {
+                      setDevices(await connection.revokeDevice(d.id));
+                    } finally {
+                      setSending(undefined);
+                      load();
+                    }
+                  },
                 })
               }
             >
@@ -239,6 +315,25 @@ function Devices(props: {
           </span>
         </div>
       ))}
+      {devices && reports.length > 0 && (
+        <>
+          <PrefRow
+            title="Retraits des dix dernières minutes"
+            text="Un reçu concerne le jeton et les brouillons de l’application. Les fichiers téléchargés restent sur l’appareil."
+          >
+            <button className="pfb press" onClick={load}>
+              Actualiser
+            </button>
+          </PrefRow>
+          {reports.map((r, i) => (
+            <PrefRow
+              key={i}
+              title={`${r.name} · ${r.expired ? "Accès expiré" : "Accès retiré"}`}
+              text={`${new Date(r.at).toLocaleTimeString("fr-FR")} · ${r.sessions} sessions à renouveler. ${r.cleared ? `Effacement local signalé par ${r.cleared} session(s).` : r.sessions ? "Effacement local non confirmé." : "Appareil hors ligne, effacement non confirmé."}`}
+            />
+          ))}
+        </>
+      )}
       {props.hermes?.connected && (
         <button
           className="it pfr pvd"
@@ -499,6 +594,7 @@ export function Privacy(props: {
         pairedDevice={pairedDevice}
       />
       <Devices
+        projects={props.projects}
         hermes={props.hermes}
         ready={ready}
         pairedDevice={pairedDevice}
