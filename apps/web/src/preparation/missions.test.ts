@@ -92,6 +92,23 @@ describe("project dictation review", () => {
     }
     expect({ before, after, total }).toEqual({ before: 15, after: 0, total: 30 });
   });
+  it("resolves composed and decomposed accents at the original offsets, never within a reference", () => {
+    const { words, errors } = parseLexicon("dépôt = repo\nde\u0301po\u0302t = autre\napp = app.ts");
+    expect(errors).toHaveLength(1);
+    const s = "🙂 DE\u0301PO\u0302T puis dépôt, @src/app, @\u0022mon app.ts\u0022 et app.ts";
+    const terms = suggestTerms(s, words);
+    expect(terms.map((t) => [s.slice(t.from, t.to), t.target])).toEqual([
+      ["DE\u0301PO\u0302T", "repo"],
+      ["dépôt", "repo"],
+    ]);
+  });
+  it("offers only relative local paths as references and rejects hidden mention tokens", () => {
+    const { words, errors } = parseLexicon(
+      "app = src/app.ts\nwin = C:\\projet\\file.ts\nlien = https://example.test/a.ts\nnom = garde @dossier\nagent = lance $action\nexterne = ../dossier",
+    );
+    expect(words.filter((w) => w.path).map((w) => w.target)).toEqual(["src/app.ts"]);
+    expect(errors).toHaveLength(2);
+  });
   it("quotes metacharacters, matches whole words and prefers specific names", () => {
     const { words, errors } = parseLexicon(
       "source = root\nSOURCE app = src/app\nC++ = cpp\nsource = double\nwrong",

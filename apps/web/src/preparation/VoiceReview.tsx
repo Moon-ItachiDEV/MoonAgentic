@@ -7,6 +7,7 @@ import { inertSpeech, parseLexicon, suggestTerms } from "./lexicon.ts";
 
 export default function VoiceReview({
   project,
+  bot,
   mode,
   transcript,
   onClose,
@@ -14,6 +15,7 @@ export default function VoiceReview({
   onInsert,
 }: {
   project: string;
+  bot?: boolean;
   mode: "guide" | "terms" | "review";
   transcript: string;
   onClose: () => void;
@@ -34,7 +36,9 @@ export default function VoiceReview({
         mode === "guide"
           ? "Avant de dicter"
           : mode === "terms"
-            ? "Lexique du projet"
+            ? bot
+              ? "Lexique du bot"
+              : "Lexique du projet"
             : "Relire la dictée"
       }
       onClose={onClose}
@@ -63,7 +67,7 @@ export default function VoiceReview({
                     <button className="b2 soft press" onClick={() => accept(t.target)}>
                       Remplacer
                     </button>
-                    {t.path && (
+                    {t.path && !bot && (
                       <button className="b2 soft press" onClick={() => accept(mention(t.target))}>
                         Insérer comme référence @
                       </button>
@@ -86,7 +90,13 @@ export default function VoiceReview({
               <pre>{inertSpeech(text)}</pre>
             </div>
             <div className="detail-actions">
-              <button className="b2 soft press" onClick={() => setText(transcript)}>
+              <button
+                className="b2 soft press"
+                onClick={() => {
+                  setText(transcript);
+                  setRefused([]);
+                }}
+              >
                 Rétablir la dictée
               </button>
               <button
@@ -101,8 +111,9 @@ export default function VoiceReview({
         ) : mode === "guide" ? (
           <>
             <p>
-              La transcription peut se tromper. Vérifie le texte avant l’envoi. Tu peux définir tes
-              propres termes dans « Ajouter », « Plus », puis « Lexique du projet ».
+              {bot
+                ? "La transcription peut se tromper. Avant de l’envoyer, relis-la et insère-la dans le brouillon. Pour tes termes personnels, ouvre « Ajouter » puis « Lexique du bot »."
+                : "La transcription peut se tromper. Vérifie le texte avant l’envoi. Tu peux définir tes propres termes dans « Ajouter », « Plus », puis « Lexique du projet »."}
             </p>
             <button className="b2 ink press" disabled={!supported} onClick={onStart}>
               Démarrer la reconnaissance
@@ -130,8 +141,10 @@ export default function VoiceReview({
               />
             </label>
             <small>
-              Un chemin ne devient une référence de fichier qu’à ta demande. Efface le lexique et
-              enregistre pour désactiver les suggestions.
+              {bot
+                ? "Ce lexique est réservé à ce bot sur cet appareil."
+                : "Un chemin ne devient une référence de fichier qu’à ta demande."}{" "}
+              Efface le lexique et enregistre pour désactiver les suggestions.
             </small>
             {errors.slice(0, 5).map((s) => (
               <p key={s}>{s}</p>

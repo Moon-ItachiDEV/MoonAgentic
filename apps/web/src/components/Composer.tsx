@@ -549,7 +549,7 @@ export function Composer(props: {
   const voiceEndedAt = useRef(0);
   const focusAfterVoice = useRef(false);
   const startVoice = () => {
-    if (!canDictate || voiceRef.current) return;
+    if (!canDictate || voiceRef.current || appLock.locked()) return;
     setPlusOpen(false);
     setMenu(false);
     const typed = text;
@@ -609,7 +609,19 @@ export function Composer(props: {
     };
   }, [!!voice]);
   // Leaving the thread or the page stops listening.
-  useEffect(() => () => dictation.current?.dispose(), [thread?.id]);
+  useLayoutEffect(() => {
+    if (locked) {
+      dictation.current?.cancel();
+      return;
+    }
+    const cancel = () => dictation.current?.cancel();
+    window.addEventListener("pagehide", cancel);
+    return () => {
+      window.removeEventListener("pagehide", cancel);
+      if (appLock.locked()) cancel();
+      else dictation.current?.dispose();
+    };
+  }, [project?.id, thread?.id, locked]);
 
   // The skills and project commands of the folder the thread works in.
   const projectId = project?.id;

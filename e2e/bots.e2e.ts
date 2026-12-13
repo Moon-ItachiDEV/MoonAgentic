@@ -358,6 +358,95 @@ describe("Bots", () => {
       expect(seen.table).toBeLessThan(60);
     }));
 
+  for (const leave of [false, true])
+    it(
+      leave
+        ? "cancels the bot microphone before navigating to the profile"
+        : "never submits a dictated bot command before the editable review",
+      () =>
+        withBotPage(IPHONE, async (page) => {
+          const sent: string[] = [];
+          page.on("websocket", (socket) =>
+            socket.on("framesent", ({ payload }) => {
+              const type = (JSON.parse(String(payload)) as { type: string }).type;
+              if (type === "thread.send" || type === "thread.queue") sent.push(type);
+            }),
+          );
+          await page.addInitScript(() => {
+            const w = window as unknown as {
+              SpeechRecognition: unknown;
+              ended: () => void;
+              cancelled: boolean;
+            };
+            w.cancelled = false;
+            w.SpeechRecognition = class {
+              onresult?: (event: unknown) => void;
+              onend?: () => void;
+              start() {
+                w.ended = () => this.onend?.();
+                queueMicrotask(() =>
+                  this.onresult?.({
+                    resultIndex: 0,
+                    results: [{ isFinal: true, 0: { transcript: "/lock dictée" } }],
+                  }),
+                );
+              }
+              stop() {
+                this.onend?.();
+              }
+              abort() {
+                w.cancelled = true;
+                this.onend?.();
+              }
+            };
+          });
+          const view = shown(page);
+          await page.goto(routeUrl("/bots"));
+          await createBot(page, leave ? "Micro mobile" : "Micro relecture");
+          await view.locator(".bzsetup").waitFor({ state: "detached" });
+          await byBtn(view, /^Parler/).click();
+          const guide = byDlg(page, "Avant de dicter");
+          await guide.getByText(/ne conserve aucun enregistrement/).waitFor();
+          expect(await page.evaluate(() => "ended" in window)).toBe(false);
+          await byBtn(guide, "Démarrer la reconnaissance").click();
+          await view.locator(".bzrec", { hasText: "/lock dictée" }).waitFor();
+          if (leave) {
+            await view.locator(".bzwho").click();
+            await page.waitForURL(/\/profil$/);
+          }
+          const cancelled = await page.evaluate(() => {
+            const w = window as unknown as { ended: () => void; cancelled: boolean };
+            w.ended();
+            return w.cancelled;
+          });
+          if (leave) expect(cancelled).toBe(true);
+          else {
+            const review = byDlg(page, "Relire la dictée");
+            await poll(async () => sent.length > 0 || (await review.isVisible())).toBe(true);
+            expect(sent).toEqual([]);
+            await review.getByRole("textbox").fill("/lock relire");
+            await byBtn(review, "Insérer la dictée").click();
+            expect(await view.getByRole("textbox", { name: "Message" }).inputValue()).toBe(
+              "Dictée — /lock relire",
+            );
+            await byBtn(view, "Ajouter", true).click();
+            await byBtn(view, "Lexique du bot").click();
+            const dict = byDlg(page, "Lexique du bot");
+            await dict.getByRole("textbox").fill("dictée = src/app.ts");
+            await byBtn(dict, "Enregistrer le lexique").click();
+            await byBtn(view, "Dicter", true).click();
+            await byBtn(view, "Arrêter la dictée").click();
+            await byBtn(review, "Remplacer", true).click();
+            expect(await review.getByRole("textbox").inputValue()).toBe("/lock src/app.ts");
+            await byBtn(review, "Annuler").click();
+            expect(await view.getByRole("textbox", { name: "Message" }).inputValue()).toBe(
+              "Dictée — /lock relire",
+            );
+          }
+          expect(sent).toEqual([]);
+        }),
+    );
+
   it("on a phone, goes back by a swipe from the edge, and opens a bot's menu by a long press", () =>
     withBotPage(IPHONE, async (page) => {
       const view = shown(page);

@@ -1,3 +1,5 @@
+import { messageTokens } from "../commands.ts";
+
 export interface Term {
   heard: string;
   target: string;
@@ -9,7 +11,7 @@ export function parseLexicon(text: string) {
   for (const [index, line] of text.split("\n").entries()) {
     if (!line.trim()) continue;
     const eq = line.indexOf("=");
-    const heard = line.slice(0, eq).trim(),
+    const heard = line.slice(0, eq).trim().normalize("NFC"),
       target = line.slice(eq + 1).trim();
     if (
       eq < 1 ||
@@ -17,18 +19,18 @@ export function parseLexicon(text: string) {
       !target ||
       heard.length > 120 ||
       target.length > 256 ||
-      /^\s*[@$]/.test(target) ||
+      /(?:^|[\s(])[@$]/.test(target) ||
       words.some((w) => w.heard.toLowerCase() === heard.toLowerCase())
     ) {
       errors.push(
-        `Ligne ${index + 1} à corriger. Il faut une expression unique et une écriture sans préfixe @ ou $.`,
+        `Ligne ${index + 1} à corriger. Il faut une expression unique et une écriture sans mention @ ou $.`,
       );
     } else {
       words.push({
         heard,
         target,
         path:
-          !/^[/\\]|["<>]|(^|[/\\])\.\.([/\\]|$)/.test(target) && /[/\\]|\.\w{1,12}$/.test(target),
+          !/^[/\\]|[:"<>]|(^|[/\\])\.\.([/\\]|$)/.test(target) && /[/\\]|\.\w{1,12}$/.test(target),
       });
     }
   }
@@ -38,19 +40,29 @@ export function parseLexicon(text: string) {
 export function suggestTerms(text: string, terms: Term[]) {
   const hits: (Term & { from: number; to: number; original: string })[] = [];
   const choices = new Map(terms.map((term) => [term.heard.toLowerCase(), term]));
-  const escaped = [...choices.keys()]
+  // Match both normalization forms in place. Normalizing the whole input
+  // would move the caret and replace the wrong substring after an accent.
+  const escaped = [...new Set([...choices.keys()].flatMap((k) => [k, k.normalize("NFD")]))]
     .sort((a, b) => b.length - a.length)
     .map((s) => s.replace(/[.*+?^\x24{}()|[\]\\]/g, "\\$&"));
   if (!escaped.length) return hits;
   const pattern = new RegExp(
-    `(?<![\\p{L}\\p{N}_@$])(?:${escaped.join("|")})(?![\\p{L}\\p{N}_])`,
+    `(?<![\\p{L}\\p{N}\\p{M}_@$])(?:${escaped.join("|")})(?![\\p{L}\\p{N}\\p{M}_])`,
     "giu",
   );
-  for (const hit of text.matchAll(pattern)) {
-    const term = choices.get(hit[0].toLowerCase());
-    if (term && term.target !== hit[0])
-      hits.push({ ...term, from: hit.index, to: hit.index + hit[0].length, original: hit[0] });
-    if (hits.length === 50) break;
+  let offset = 0;
+  for (const token of messageTokens(text)) {
+    if (!token.kind)
+      for (const hit of token.text.matchAll(pattern)) {
+        const term = choices.get(hit[0].normalize("NFC").toLowerCase());
+        if (!term || term.target === hit[0]) continue;
+        const from = offset + hit.index;
+        // An accepted expansion (app → app.ts) must not grow with each click.
+        if (term.target.length > hit[0].length && text.startsWith(term.target, from)) continue;
+        hits.push({ ...term, from, to: from + hit[0].length, original: hit[0] });
+        if (hits.length === 50) return hits;
+      }
+    offset += token.text.length;
   }
   return hits;
 }
