@@ -1,3 +1,4 @@
+import { assignmentPath } from "@moonagentic/protocol";
 import { realpath } from "node:fs/promises";
 import type { ClientMessage, FileAssignment, MissionFiles } from "@moonagentic/protocol";
 import { observePaths } from "../git.ts";
@@ -7,13 +8,8 @@ import { section } from "./mission-notes.ts";
 type Host = Pick<DispatchHost, "store" | "folderOf" | "lockedThread">;
 type Request = Extract<ClientMessage, { type: "thread.missionFiles" }>;
 const normalize = (p: string) => {
-  const name = p.replaceAll("\\", "/").replace(/^\.\//, "");
-  if (
-    /^[a-z]:/i.test(name) ||
-    [...name].some((c) => c.charCodeAt(0) < 32) ||
-    name.split("/").some((part) => !part || part === ".." || part === ".")
-  )
-    throw new Error("Indique un chemin relatif au dossier du projet par ligne.");
+  const name = assignmentPath(p);
+  if (!name) throw new Error("Indique un chemin relatif au dossier du projet par ligne.");
   return name;
 };
 export async function missionFiles(

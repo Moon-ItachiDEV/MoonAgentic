@@ -365,3 +365,45 @@ it("loses the stop receipt over WebSocket and waits for host confirmation before
     await desk.getByRole("checkbox", { name: /routine1/ }).waitFor();
     expect(await scrollWidth(page)).toBeLessThanOrEqual(IPHONE.viewport.width);
   }));
+it.each(["Budget", "Fichiers"])(
+  "protects the pending edit during a refresh of %s from another screen",
+  (tab) =>
+    withPage(env, { ...DESK, path: "/t/task2" }, async (page) => {
+      const budget = tab === "Budget";
+      const second = await page.context().newPage();
+      try {
+        await second.goto(page.url());
+        const a = await board(page);
+        const b = await board(second);
+        const field = (desk: typeof a) =>
+          budget
+            ? desk.getByLabel("Plafond", { exact: true })
+            : desk.getByRole("textbox", { name: /Chemins prévus/ }).first();
+        const save = (desk: typeof a) =>
+          byBtn(desk, budget ? "Enregistrer le budget" : "Revoir la répartition", true);
+        for (const desk of [a, b]) {
+          await byBtn(desk, tab, true).click();
+          if (!budget)
+            await desk.getByRole("combobox", { name: "Comparer avec" }).selectOption("owner");
+          await field(desk).fill(
+            desk === a ? (budget ? "500" : "src/local.ts") : budget ? "600" : "src/new.ts",
+          );
+        }
+        await save(b).click();
+        if (!budget) await byBtn(b, "Confirmer la répartition", true).click();
+        await b.getByText(budget ? /Budget enregistré/ : /Répartition enregistrée/).waitFor();
+        await byBtn(a, budget ? "Actualiser les relevés" : "Actualiser les dossiers", true).click();
+        await a
+          .getByText(budget ? /Plafond suivi .*600/ : /src\/new.ts/)
+          .first()
+          .waitFor();
+        expect(await save(a).isDisabled()).toBe(true);
+        expect(await field(a).inputValue()).toBe(budget ? "500" : "src/local.ts");
+        await byBtn(a, "Utiliser la version reçue", true).click();
+        expect(await field(a).inputValue()).toBe(budget ? "600" : "src/new.ts");
+      } finally {
+        await second.close();
+      }
+    }),
+  60_000,
+);

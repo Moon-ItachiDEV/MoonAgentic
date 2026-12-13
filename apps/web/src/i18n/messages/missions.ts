@@ -1,6 +1,28 @@
 import { translator } from "../text.ts";
 
 export const messages = {
+  root: ["racine", "root"],
+  invalidFiles: [
+    "Saisis au plus 80 chemins relatifs par mission, de 400 caractères au maximum chacun. Les chemins absolus, vides ou qui remontent un dossier ne sont pas acceptés.",
+    "Enter up to 80 relative paths per mission, with at most 400 characters each. Absolute paths, empty components and parent directories are not allowed.",
+  ],
+  incompleteObservation: [
+    "Des fichiers n’ont pas pu être comparés. Vérifie les chemins avant de répartir le travail.",
+    "Some files could not be compared. Check the paths before assigning work.",
+  ],
+  changedAssignment: [
+    "La répartition a changé ailleurs. Vérifie la version reçue avant de continuer.",
+    "The assignment changed elsewhere. Review the incoming version before continuing.",
+  ],
+  changedBudget: [
+    "Le budget a changé ailleurs. Vérifie la version reçue avant de continuer.",
+    "The budget changed elsewhere. Review the incoming version before continuing.",
+  ],
+  keepDraft: ["Revoir avec mon brouillon", "Review with my draft"],
+  takeLatest: ["Utiliser la version reçue", "Use incoming version"],
+  changesAllowed: ["Modifications possibles", "Changes allowed"],
+  noFiles: ["Aucun chemin déclaré", "No paths declared"],
+
   helperOnly: [
     "Agent d’appoint. Contrôle depuis le fil parent.",
     "Helper agent. Manage it from the parent thread.",

@@ -272,6 +272,19 @@ export interface MissionChecklist {
   artifacts: Artifact[];
   capped: boolean;
 }
+/** Same relative names for the comparison shown before an assignment and the saved record. */
+export function assignmentPath(value: string): string | undefined {
+  const relative = value.trim().replaceAll("\\", "/").replace(/^\.\//, "");
+  if (
+    value.trim().length > 400 ||
+    /^[a-z]:/i.test(relative) ||
+    [...relative].some((c) => c.charCodeAt(0) < 32) ||
+    relative.split("/").some((part) => !part || part === ".." || part === ".")
+  )
+    return;
+  return relative;
+}
+
 export interface FileAssignment {
   paths: string[];
   readOnly: boolean;

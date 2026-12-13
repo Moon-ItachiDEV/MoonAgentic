@@ -21,4 +21,18 @@ it("separates shared writes, neighboring paths, read-only plans and isolated bra
   expect(check({ omitted: 7 }).partial).toBe(true);
   expect(check({ unavailable: true }).partial).toBe(true);
   expect(check({ paths: ["SRC/X.ts"] }).caseRisk).toBe(true);
+  for (const path of ["./src/x.ts", "src\\x.ts", "  ./src/x.ts  "])
+    expect(check({ paths: [path] }).common).toEqual(["src/x.ts"]);
+  for (const path of [
+    "./",
+    "//server/file",
+    "C:\\src",
+    "src/../file",
+    "src//x.ts",
+    "a".repeat(401),
+  ])
+    expect(check({ paths: [path] }).invalid).toBe(true);
+  expect(check({ paths: Array(81).fill("a") }).invalid).toBe(true);
+  expect(check({ paths: ["other/root"], omitted: 1 }).reason).toContain("pas pu être comparés");
+  expect(check({ paths: ["other/root"] }).reason).toContain("Aucun chemin commun");
 });

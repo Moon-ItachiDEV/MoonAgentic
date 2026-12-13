@@ -13,7 +13,7 @@ import { useMissionData } from "./useMissionData.ts";
 
 const fmt = (n: number) => n.toLocaleString(region(), { maximumFractionDigits: 8 });
 const date = (v: number) => stamp(v);
-type Draft = Omit<MissionBudgetRule, "limit"> & { value: string };
+type Draft = Omit<MissionBudgetRule, "limit"> & { value: string; expected: string };
 type Change = { expected: string; rule: MissionBudgetRule | null };
 const tag = (unit: string) => (unit === "tokens" ? missionsText("tokens") : unit);
 export function Budget({ thread, threads }: { thread: Thread; threads: Thread[] }) {
@@ -35,7 +35,9 @@ export function Budget({ thread, threads }: { thread: Thread; threads: Thread[] 
   const [size, showMore] = useState(25);
   const [confirmation, setConfirmation] = useState("");
   const rule = data?.rule;
+  const stale = !!edit && !!data && edit.expected !== data.revision;
   const draft = edit ?? {
+    expected: data?.revision ?? "",
     value: rule ? String(rule.limit) : "",
     unit: rule?.unit ?? "tokens",
     include: rule?.include ?? [],
@@ -55,9 +57,9 @@ export function Budget({ thread, threads }: { thread: Thread; threads: Thread[] 
     setConfirmation("");
   }
   const save = async (remove = false) => {
-    if (!data) return;
-    const { value: _value, ...pick } = draft;
-    if (await run({ expected: data.revision, rule: remove ? null : { ...pick, limit } })) {
+    if (!data || stale || busy) return;
+    const { value: _value, expected, ...pick } = draft;
+    if (await run({ expected, rule: remove ? null : { ...pick, limit } })) {
       setEdit(undefined);
       setConfirmation(remove ? missionsText("removed") : missionsText("saved"));
     }
@@ -134,12 +136,39 @@ export function Budget({ thread, threads }: { thread: Thread; threads: Thread[] 
         </button>
       </section>
       {error && <p role="alert">{error}</p>}
-      {confirmation && <p role="status">{confirmation}</p>}
+      {confirmation && !stale && <p role="status">{confirmation}</p>}
+      {stale && data && (
+        <section className="detail-card">
+          <p role="alert">{missionsText("changedBudget")}</p>
+          <div className="detail-actions">
+            <button
+              type="button"
+              className="b2 soft press"
+              disabled={busy}
+              onClick={() => setEdit(undefined)}
+            >
+              {missionsText("takeLatest")}
+            </button>
+            <button
+              type="button"
+              className="b2 soft press"
+              disabled={busy}
+              onClick={() => patch({ expected: data.revision })}
+            >
+              {missionsText("keepDraft")}
+            </button>
+          </div>
+        </section>
+      )}
       <section className="detail-card">
         <strong>{missionsText("define")}</strong>
         <label>
           {missionsText("unit")}
-          <select value={draft.unit} onChange={(e) => patch({ unit: e.target.value })}>
+          <select
+            disabled={!data || busy}
+            value={draft.unit}
+            onChange={(e) => patch({ unit: e.target.value })}
+          >
             {[
               ...new Set([
                 "tokens",
@@ -160,6 +189,7 @@ export function Budget({ thread, threads }: { thread: Thread; threads: Thread[] 
           <input
             type="text"
             inputMode="decimal"
+            disabled={!data || busy}
             maxLength={22}
             value={draft.value}
             onChange={(e) => patch({ value: e.target.value })}
@@ -168,6 +198,7 @@ export function Budget({ thread, threads }: { thread: Thread; threads: Thread[] 
         <label className="check-line">
           <input
             type="checkbox"
+            disabled={!data || busy}
             checked={draft.descendants}
             onChange={(e) => patch({ descendants: e.target.checked })}
           />
@@ -184,6 +215,7 @@ export function Budget({ thread, threads }: { thread: Thread; threads: Thread[] 
             <label key={t.id} className="check-line">
               <input
                 type="checkbox"
+                disabled={!data || busy}
                 checked={scope.includes(t.id)}
                 onChange={(e) =>
                   patch({
@@ -210,7 +242,7 @@ export function Budget({ thread, threads }: { thread: Thread; threads: Thread[] 
           <button
             type="button"
             className="b2 ink press"
-            disabled={!data || !valid || busy}
+            disabled={!data || !valid || busy || stale}
             onClick={() => void save()}
           >
             {missionsText("save")}
@@ -219,7 +251,7 @@ export function Budget({ thread, threads }: { thread: Thread; threads: Thread[] 
             <button
               type="button"
               className="b2 soft press"
-              disabled={busy}
+              disabled={busy || stale}
               onClick={() => void save(true)}
             >
               {missionsText("remove")}

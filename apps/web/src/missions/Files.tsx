@@ -29,7 +29,7 @@ export function Files({ thread, threads }: Props) {
     </>
   );
 }
-type Draft = { paths: string; readOnly: boolean; note: string };
+type Draft = { expected: string; paths: string; readOnly: boolean; note: string };
 function Pair({ left, right }: { left: Thread; right: Thread }) {
   const { data, busy, error, run } = useMissionData<MissionFiles, Change>(
     async (change) =>
@@ -46,7 +46,7 @@ function Pair({ left, right }: { left: Thread; right: Thread }) {
   );
   const [edited, edit] = useState<Record<string, Draft>>({});
   const [saved, mark] = useState(false);
-  const [confirm, review] = useState(false);
+  const [confirmed, review] = useState("");
   if (!data)
     return (
       <>
@@ -56,6 +56,9 @@ function Pair({ left, right }: { left: Thread; right: Thread }) {
         </button>
       </>
     );
+  const conflicts = data.sides.filter((s) => edited[s.id] && edited[s.id]!.expected !== s.expected);
+  const snapshot = JSON.stringify(data.sides.map((s) => [s.id, s.expected]));
+  const confirm = confirmed === snapshot && !conflicts.length;
   const sides = data.sides.map((s) => ({
     ...s,
     ...edited[s.id],
@@ -67,8 +70,9 @@ function Pair({ left, right }: { left: Thread; right: Thread }) {
   }));
   const risk = compareFiles({ ...data, sides });
   const write = async () => {
+    if (busy || risk.invalid || conflicts.length) return;
     if (!confirm) {
-      review(true);
+      review(snapshot);
       return;
     }
     if (
@@ -85,7 +89,7 @@ function Pair({ left, right }: { left: Thread; right: Thread }) {
       edit({});
       mark(true);
     }
-    review(false);
+    review("");
   };
   return (
     <>
@@ -109,7 +113,7 @@ function Pair({ left, right }: { left: Thread; right: Thread }) {
         )}
         {!!risk.close.length && !risk.common.length && (
           <p>
-            {missionsText("nearby")} {risk.close.map((d) => d || "racine").join(", ")}
+            {missionsText("nearby")} {risk.close.map((d) => d || missionsText("root")).join(", ")}
           </p>
         )}
         {data.shared && <p>{missionsText("origin")}</p>}
@@ -117,11 +121,16 @@ function Pair({ left, right }: { left: Thread; right: Thread }) {
       </section>
       {sides.map((s, i) => {
         const t = i ? right : left;
-        const d = edited[s.id] ?? { paths: s.paths.join("\n"), readOnly: s.readOnly, note: s.note };
+        const d = edited[s.id] ?? {
+          expected: s.expected,
+          paths: s.paths.join("\n"),
+          readOnly: s.readOnly,
+          note: s.note,
+        };
         const patch = (delta: Partial<Draft>) => {
           edit({ ...edited, [s.id]: { ...d, ...delta } });
           mark(false);
-          review(false);
+          review("");
         };
         return (
           <section className="detail-card" key={s.id}>
@@ -176,6 +185,49 @@ function Pair({ left, right }: { left: Thread; right: Thread }) {
           </section>
         );
       })}
+      {risk.invalid && <p role="alert">{missionsText("invalidFiles")}</p>}
+      {conflicts.map((current) => (
+        <section className="detail-card" key={"conflict:" + current.id}>
+          <p role="alert">{missionsText("changedAssignment")}</p>
+          <strong>
+            {current.id === left.id ? left.title : right.title} · {current.id.slice(-6)}
+          </strong>
+          <pre>{current.paths.join("\n") || missionsText("noFiles")}</pre>
+          <p>
+            {current.readOnly ? missionsText("readOnly") : missionsText("changesAllowed")} ·{" "}
+            {current.note}
+          </p>
+          <div className="detail-actions">
+            <button
+              className="b2 soft press"
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                const next = { ...edited };
+                delete next[current.id];
+                edit(next);
+                review("");
+              }}
+            >
+              {missionsText("takeLatest")}
+            </button>
+            <button
+              className="b2 soft press"
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                edit({
+                  ...edited,
+                  [current.id]: { ...edited[current.id]!, expected: current.expected },
+                });
+                review("");
+              }}
+            >
+              {missionsText("keepDraft")}
+            </button>
+          </div>
+        </section>
+      ))}
       {error && <p role="alert">{error}</p>}
       {saved && <p role="status">{missionsText("assigned")}</p>}
       {confirm && (
@@ -189,7 +241,7 @@ function Pair({ left, right }: { left: Thread; right: Thread }) {
           className="b2 soft press"
           disabled={busy}
           onClick={() => {
-            review(false);
+            review("");
             void run();
           }}
         >
@@ -198,7 +250,7 @@ function Pair({ left, right }: { left: Thread; right: Thread }) {
         <button
           type="button"
           className="b2 ink press"
-          disabled={busy || !Object.keys(edited).length}
+          disabled={busy || risk.invalid || !!conflicts.length || !Object.keys(edited).length}
           onClick={() => void write()}
         >
           {confirm ? missionsText("confirmAssignment") : missionsText("reviewAssignment")}
