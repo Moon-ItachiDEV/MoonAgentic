@@ -16,6 +16,7 @@ import {
 import {
   type Bot,
   digestNotice,
+  displayNotice,
   finishedTag,
   localTime,
   type Notice,
@@ -249,6 +250,7 @@ export class Push {
   private readonly onError: (error: unknown) => void;
   private readonly quiet: (projectId: string) => boolean;
   private readonly archived: (projectId: string) => boolean;
+  private readonly hasPin: () => boolean;
   private readonly cancelled: (threadId: string) => boolean;
   private readonly bots: () => readonly Bot[];
   private readonly now: () => number;
@@ -272,6 +274,8 @@ export class Push {
       onError?: (error: unknown) => void;
       /** A project nothing is said of for now: one locked with /lock. */
       quiet?: (projectId: string) => boolean;
+      /** No window may be open to tell us whether this device is locked. */
+      hasPin?: () => boolean;
       /** A project archived by the user: excluded from the daily digest. */
       archived?: (projectId: string) => boolean;
       /** Whether a thread's current turn was cancelled: suppresses « Fil terminé ». */
@@ -302,6 +306,7 @@ export class Push {
         return res;
       });
     this.onError = options.onError ?? (() => undefined);
+    this.hasPin = options.hasPin ?? (() => false);
     this.quiet = options.quiet ?? (() => false);
     this.archived = options.archived ?? (() => false);
     this.cancelled = options.cancelled ?? (() => false);
@@ -523,7 +528,7 @@ export class Push {
     if (projectId && this.quiet(projectId)) return;
     const settings = this.settings();
     if (notice.kind !== "digest" && onComputer(settings, notice.kind)) {
-      this.onComputerNotice?.(notice, mutedAs);
+      this.onComputerNotice?.(this.presentation(notice), mutedAs);
       this.deliver(notice, mutedAs, (s) => !s.deviceId).catch((error: unknown) =>
         console.error("Notifications :", error instanceof Error ? error.message : error),
       );
@@ -540,6 +545,10 @@ export class Push {
     }
   }
 
+  private presentation(notice: Notice) {
+    return displayNotice(notice, this.hasPin() || !!this.settings().hideContent);
+  }
+
   /** Sends one notice to every browser that asked, but those quiet about its project. */
   async deliver(
     notice: Notice,
@@ -551,9 +560,11 @@ export class Push {
       .filter((s) => match(s) && !s.muted.includes(projectId));
     if (!subs.length) return;
     this.keys ??= vapidKeys(this.storage);
+    // Resolve privacy at delivery time, including digests and held notices.
+    const shown = this.presentation(notice);
     const message: PushMessage = {
-      title: notice.title,
-      body: notice.body.length > MAX_BODY ? `${notice.body.slice(0, MAX_BODY - 1)}…` : notice.body,
+      title: shown.title,
+      body: shown.body.length > MAX_BODY ? `${shown.body.slice(0, MAX_BODY - 1)}…` : shown.body,
       tag: notice.tag,
       threadId: notice.threadId,
     };

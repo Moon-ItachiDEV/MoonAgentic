@@ -54,6 +54,7 @@ import {
   type DesktopNotice,
   MAX_MUTED_PROJECTS,
   readNotice,
+  screenNotice,
   readNotificationPrefs,
 } from "./notices.ts";
 import { ServerProcess, type ServerState } from "./server-process.ts";
@@ -461,6 +462,7 @@ function openBlackBox(): void {
   });
   powerMonitor.on("lock-screen", () => {
     systemLocked = true;
+    for (const tag of notices.keys()) closeDesktopNotice(tag);
     updateTray();
     blackBox.note("Session verrouillée.");
   });
@@ -774,8 +776,7 @@ async function showDesktopNotice(notice: DesktopNotice): Promise<NoticeResult> {
   try {
     notices.get(notice.tag)?.close();
     const shown = new Notification({
-      title: notice.title,
-      body: notice.body,
+      ...screenNotice(notice, systemLocked || interfaceLocked),
       icon: path.join(assets, "icon.png"),
     });
     notices.set(notice.tag, shown);
@@ -889,6 +890,7 @@ ipcMain.handle(
 ipcMain.on("moonagentic.interface.locked", (event, value: unknown) => {
   if (!fromInterface(event) || typeof value !== "boolean") return;
   interfaceLocked = value;
+  if (value) for (const tag of notices.keys()) closeDesktopNotice(tag);
   updateTray();
 });
 ipcMain.on("moonagentic.notice.prefs", (event, value: unknown) => {

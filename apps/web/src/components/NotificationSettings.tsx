@@ -207,6 +207,15 @@ export function NotificationSettings() {
             </PrefRow>
           ))}
         </PrefSection>
+        <PrefSection title={tr("privacy")}>
+          <PrefRow title={tr("hideNoticeContent")} text={tr("hideNoticeHint")}>
+            <Toggle
+              label={tr("hideNoticeContent")}
+              on={!!settings.hideContent}
+              onChange={(on) => save({ hideContent: on })}
+            />
+          </PrefRow>
+        </PrefSection>
         <PrefSection title={tr("quietHours")}>
           <PrefRow title={tr("quietPhone")} text={tr("quietHint")}>
             <Toggle

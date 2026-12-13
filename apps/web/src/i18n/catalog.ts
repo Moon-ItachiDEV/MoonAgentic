@@ -1,5 +1,10 @@
 /** French and English UI copy, in that order. Numbered fields are interpolated as plain text. */
 export const catalog = {
+  hideNoticeContent: ["Masquer le contenu des alertes", "Hide notification content"],
+  hideNoticeHint: [
+    "Sur tous les appareils, garde les titres et les messages dans l’app. Un code de verrouillage masque aussi les nouvelles alertes.",
+    "Keep titles and messages in the app on all devices. A lock code also hides new notification details.",
+  ],
   prChanged: [
     "La révision ou les contrôles ont changé. Relis la PR avant de confirmer.",
     "The revision or checks changed. Review the pull request before confirming.",

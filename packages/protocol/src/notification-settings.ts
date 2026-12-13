@@ -24,6 +24,8 @@ export const CLOCK = /^([01]\d|2[0-3]):[0-5]\d$/;
  */
 export interface NotificationSettings {
   channels: Record<NoticeKind, NoticeChannel>;
+  /** Keep titles and details inside the unlocked application. */
+  hideContent?: boolean;
   /** Phone notices of the night wait for its end; those that still hold are sent then. */
   quiet: { on: boolean; from: string; to: string };
   /** Once a day, on the phone: what waits for the user. */
@@ -82,6 +84,7 @@ export function readNotificationSettings(value: unknown): NotificationSettings {
   const clock = (t: unknown): t is string => typeof t === "string" && CLOCK.test(t);
   return {
     channels,
+    ...(v.hideContent === true ? { hideContent: true } : {}),
     quiet:
       q && typeof q.on === "boolean" && clock(q.from) && clock(q.to)
         ? { on: q.on, from: q.from, to: q.to }

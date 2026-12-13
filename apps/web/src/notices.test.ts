@@ -82,6 +82,14 @@ describe("thread, PR, and bot notifications", () => {
     expect(P.settledTags([done], [done])).toEqual([]);
   });
 
+  it("round trips only explicit notification privacy preferences", () => {
+    const initial = P.DEFAULT_NOTIFICATION_SETTINGS;
+    expect(P.readNotificationSettings({ ...initial, hideContent: true }).hideContent).toBe(true);
+    expect(
+      P.readNotificationSettings({ ...initial, hideContent: "false" }).hideContent,
+    ).toBeFalsy();
+    expect(P.readNotificationSettings(initial)).toEqual(initial);
+  });
   it("handles bot notifications/titles, daily digest, settings routing, and quiet hours", () => {
     const nova = makeBot({ id: "b1", name: "Nova", profile: "nova", threadId: "t1" });
     const chat = (over: Partial<Thread> = {}) =>

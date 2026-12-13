@@ -63,6 +63,7 @@ export {
   botNotices,
   botTitle,
   digestNotice,
+  displayNotice,
   failedTag,
   finishedTag,
   greenToMerge,

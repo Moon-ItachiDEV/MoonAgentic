@@ -5,6 +5,7 @@ import { inbox } from "./decisions.ts";
 import {
   type Notice,
   noticesFor,
+  displayNotice,
   onComputer,
   onPhone,
   settledTags,
@@ -115,15 +116,21 @@ export async function showNotice(notice: Notice): Promise<boolean> {
 }
 
 /** A native acknowledgement confirms acceptance. The system may still silence the notice. */
-export async function requestNotice(notice: Notice): Promise<DesktopNoticeResult | "sent"> {
-  const options = {
-    body: notice.body,
-    tag: notice.tag,
-    icon: "/icon-192.png",
-    data: { threadId: notice.threadId },
-  };
+export async function requestNotice(source: Notice): Promise<DesktopNoticeResult | "sent"> {
   const desktop = desktopShell();
   try {
+    const sw = desktop ? undefined : await registration();
+    const state = connection.getState();
+    const notice = displayNotice(
+      source,
+      appLock.locked() || state.lockPin || !!state.notifications.hideContent,
+    );
+    const options = {
+      body: notice.body,
+      tag: notice.tag,
+      icon: "/icon-192.png",
+      data: { threadId: notice.threadId },
+    };
     if (desktop) {
       return await desktop.notify({
         title: notice.title,
@@ -132,7 +139,6 @@ export async function requestNotice(notice: Notice): Promise<DesktopNoticeResult
         threadId: notice.threadId,
       });
     }
-    const sw = await registration();
     if (sw) {
       await sw.showNotification(notice.title, options);
       return "sent";

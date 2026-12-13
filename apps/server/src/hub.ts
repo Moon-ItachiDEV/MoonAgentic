@@ -605,6 +605,7 @@ export class Hub {
       noteToolName: (threadId, update) => this.noteToolName(threadId, update),
     });
     this.push = new Push(store, {
+      hasPin: () => this.locks.hasPin(),
       // A bot's conversation notifies as its bot asks.
       bots: () => this.bots?.list() ?? [],
       ...(options.pushSend ? { send: options.pushSend } : {}),

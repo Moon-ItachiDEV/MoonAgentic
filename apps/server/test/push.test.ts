@@ -383,6 +383,43 @@ describe("Réglages › Notifications", () => {
     expect(closed).toContain("t1:waiting");
   });
 
+  it("hides private titles and errors in the native relay and encrypted payload, keeping a working target", async () => {
+    for (const byPin of [false, true]) {
+      const relayed: unknown[] = [];
+      const { push, svc, phone } = setup(DAY, {
+        hasPin: () => byPin,
+        onComputerNotice: (notice) => relayed.push(notice),
+      });
+      push.setSettings(cfg({ hideContent: !byPin }));
+      push.know([thread()]);
+      push.threadChanged(
+        thread({ status: "error", title: "Dossier privé", error: "Trace privée" }),
+      );
+      await settle();
+      expect(relayed).toHaveLength(1);
+      expect(svc.sent).toHaveLength(1);
+      for (const notice of [relayed[0], JSON.parse(phone.decrypt(svc.sent[0]!.body))]) {
+        expect(notice).toMatchObject({ title: "MoonAgentic", threadId: "t1", tag: "t1:failed" });
+        expect(JSON.stringify(notice)).not.toContain("privé");
+      }
+    }
+  });
+  it("honours a privacy change while an alert is waiting for the end of quiet hours", async () => {
+    const { push, at, phone, svc } = setup(NIGHT);
+    const quiet = { on: true, from: "22:00", to: "08:00" };
+    push.setSettings(cfg({ quiet }));
+    push.know([thread()]);
+    push.threadChanged(thread({ status: "waiting", title: "Dossier privé" }));
+    expect(push.heldNotices()).toHaveLength(1);
+    push.setSettings(cfg({ quiet, hideContent: true }));
+    at(MORNING);
+    push.tick();
+    await settle();
+    expect(svc.sent).toHaveLength(1);
+    const notice = JSON.parse(phone.decrypt(svc.sent[0]!.body));
+    expect(notice).toMatchObject({ title: "MoonAgentic", threadId: "t1", tag: "t1:waiting" });
+    expect(JSON.stringify(notice)).not.toContain("Dossier privé");
+  });
   it("holds quiet-hours notices, flushes on morning or disable, and drops locked/deleted threads", async () => {
     const { push, titles, at } = setup(NIGHT);
     push.setSettings(cfg({ quiet: { on: true, from: "22:00", to: "08:00" } }));

@@ -16,6 +16,20 @@ export interface Notice {
   kind: NoticeKind | "digest";
 }
 
+/** Only presentation changes. The same tag still replaces and settles the
+ * alert, and its click still opens the intended thread after unlock. */
+export function displayNotice(notice: Notice, hideContent: boolean): Notice {
+  return hideContent
+    ? {
+        kind: notice.kind,
+        threadId: notice.threadId,
+        tag: notice.tag,
+        title: "MoonAgentic",
+        body: "Ouvre l’application pour consulter l’alerte.",
+      }
+    : notice;
+}
+
 /**
  * A pull request that only waits for the user's merge, its checks all run and green: one
  * without any check is not said, nothing having been tested.

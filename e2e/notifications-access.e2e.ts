@@ -211,6 +211,23 @@ describe("PWA, browser notifications, and Web Push", () => {
         expect(await waiting()).toEqual([]);
         await other.close();
         await openNotificationSettings(page);
+        const privacy = bySwitch(page, "Masquer le contenu des alertes");
+        await privacy.click();
+        await poll(() => checked(privacy)).toBe("true");
+        await byBtn(page, "Fermer les réglages").click();
+        await newAndSay("Corrige le dossier confidentiel");
+        await allow.waitFor();
+        const privateAlert = async () =>
+          (await shownNotifications(page)).filter((n) => n.tag.endsWith(":waiting"));
+        await poll(privateAlert, { timeout: 20_000 }).toMatchObject([
+          { title: "MoonAgentic", body: "Ouvre l’application pour consulter l’alerte." },
+        ]);
+        await allow.click();
+        await poll(privateAlert).toEqual([]);
+        await openNotificationSettings(page);
+        expect(await checked(privacy)).toBe("true");
+        await privacy.click();
+        await poll(() => checked(privacy)).toBe("false");
         await toggle.click();
         await poll(() => checked(toggle)).toBe("false");
         await page.reload();

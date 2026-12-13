@@ -7,6 +7,13 @@ export interface DesktopNotice {
   threadId: string;
 }
 
+/** The OS can lock independently of the web view, even while it is unloaded. */
+export function screenNotice(notice: DesktopNotice, locked: boolean) {
+  return locked
+    ? { title: "MoonAgentic", body: "Ouvre l’application pour consulter l’alerte." }
+    : { title: notice.title, body: notice.body };
+}
+
 const text = (value: unknown, max: number) =>
   typeof value === "string" ? value.slice(0, max) : undefined;
 

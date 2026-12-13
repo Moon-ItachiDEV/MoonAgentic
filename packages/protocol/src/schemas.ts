@@ -61,6 +61,7 @@ const clockSchema = z.string().regex(CLOCK);
 const channelSchema = z.enum(NOTICE_CHANNELS);
 /** Where each kind of notice goes, the quiet hours and the summary of the day. */
 export const notificationSettingsSchema = z.object({
+  hideContent: z.boolean().optional(),
   channels: z.object({
     waiting: channelSchema,
     prReady: channelSchema,
