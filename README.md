@@ -247,8 +247,11 @@ pnpm lint                                 # Oxlint + Prettier
 pnpm typecheck                            # vérification TypeScript sur les 4 paquets
 pnpm build                                # build de production Vite (apps/web/dist)
 pnpm e2e                                  # suite Playwright complète (après pnpm build)
+pnpm perf                                 # cinq parcours instrumentés (après pnpm build)
 pnpm --filter @moonagentic/desktop dev    # lancer l'app bureau Electron depuis le clone
 ```
+
+Le [protocole de performance](bench/performance/README.md) détaille les comparaisons entre versions, les témoins et la simulation de latence.
 
 ### Publier une version bureau
 
