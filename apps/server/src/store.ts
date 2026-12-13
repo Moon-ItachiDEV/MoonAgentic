@@ -527,6 +527,18 @@ export const MIGRATIONS: ((db: DatabaseSync) => void)[] = [
   (db) => {
     db.exec("ALTER TABLE devices ADD COLUMN expires_at INTEGER");
   },
+  // Attempt ids are the actual prompt ids. A rewind/deletion removes their receipts too.
+  (db) => {
+    db.exec(`CREATE TABLE mission_attempts (
+    thread_id TEXT NOT NULL, user_id TEXT NOT NULL, agent TEXT NOT NULL, model TEXT,
+    ended INTEGER, state TEXT, error TEXT, helper_receipt TEXT,
+    PRIMARY KEY (thread_id,user_id), FOREIGN KEY(thread_id,user_id) REFERENCES items(thread_id,id) ON DELETE CASCADE
+   );
+   CREATE TABLE mission_notes(
+    thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+    section TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(thread_id,section)
+   );`);
+  },
 ];
 
 /** How many messages the search's index takes in one write. */
@@ -1743,6 +1755,41 @@ export class Store {
       `SELECT data FROM items WHERE thread_id = ? AND seq >= ? ORDER BY seq`,
     ).all(threadId, seq ?? 0) as { data: string }[];
     return rows.flatMap((r) => this.readItem(r.data) ?? []);
+  }
+
+  beginAttempt(t: Thread, userId: string, agent: string) {
+    this.sql("INSERT INTO mission_attempts(thread_id,user_id,agent,model) VALUES (?,?,?,?)").run(
+      t.id,
+      userId,
+      agent,
+      t.model ?? null,
+    );
+  }
+  endAttempt(t: Thread, userId: string, cancelled: boolean) {
+    const state = cancelled
+      ? "cancelled"
+      : t.status === "error"
+        ? "failed"
+        : t.status === "idle"
+          ? "idle"
+          : "unknown";
+    this.sql(
+      "UPDATE mission_attempts SET ended=?,state=?,model=?,error=? WHERE thread_id=? AND user_id=?",
+    ).run(
+      Date.now(),
+      state,
+      t.model ?? null,
+      state === "failed" ? (t.error?.slice(0, 400) ?? null) : null,
+      t.id,
+      userId,
+    );
+  }
+  linkHelper(threadId: string, userId: string, receipt: string) {
+    this.sql("UPDATE mission_attempts SET helper_receipt=? WHERE thread_id=? AND user_id=?").run(
+      receipt,
+      threadId,
+      userId,
+    );
   }
 
   listItems(threadId: string): Item[] {

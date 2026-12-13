@@ -292,6 +292,7 @@ export class Hub {
   private readonly stoppedHelpers = new Map<string, boolean>();
   /** Helper report waiting for its parent's current turn to finish before being sent. */
   private readonly pendingHelperReports = new Map<string, string>();
+  private readonly helperSources = new Map<string, { threadId: string; userId: string }[]>();
   /** Turns started by a coordinator, a review or a planned task that wait for a place. */
   private readonly line = new TurnLine();
   /** Kills the agent of each thread asked to stop, if its turn has not ended in time. */
@@ -2971,6 +2972,11 @@ export class Hub {
               at: Date.now(),
             };
             const seq = this.store.putItem(threadId, item);
+            this.store.beginAttempt(
+              thread,
+              itemId,
+              this.agents.name(thread.agentId) ?? thread.agentId,
+            );
             const saved = this.store.updateThread(threadId, {
               status: "running",
               error: null,
@@ -3009,7 +3015,7 @@ export class Hub {
             error: `${refused} : ce tour n'a pas pu aller au bout.`,
           });
         })
-        .finally(() => this.afterTurn(threadId));
+        .finally(() => this.afterTurn(threadId, itemId));
       this.turns.set(threadId, turn);
     } finally {
       this.startingTurns.delete(threadId);
@@ -3022,8 +3028,13 @@ export class Hub {
    * database refuses (see `wrote`) keeps neither the next from being tried nor the thread
    * from going on.
    */
-  private afterTurn(threadId: string): void {
+  private afterTurn(threadId: string, userId: string): void {
     const cancelled = this.cancelled.has(threadId);
+    if (!this.closed)
+      this.wrote(() => {
+        const now = this.store.getThread(threadId);
+        if (now) this.store.endAttempt(this.asEnded(now), userId, cancelled);
+      });
     const cancelledByUser = this.userCancelled.delete(threadId);
     const prompted = this.promptedTurns.delete(threadId);
     const byUser = this.userTurns.delete(threadId);
@@ -3192,6 +3203,7 @@ export class Hub {
     if (pendingReport !== undefined) {
       const live = this.store.getThread(threadId);
       if (!live || live.archived) {
+        this.helperSources.delete(threadId);
         this.pendingHelperReports.delete(threadId);
       } else if (!cancelled && !this.helping(threadId)) {
         this.pendingHelperReports.delete(threadId);
@@ -3283,7 +3295,15 @@ export class Hub {
           ? `${by} s'est arrêté sur une erreur${named ? ` pendant${named}` : ""} : ${now?.error ?? "sans message"}. Reprends toi-même ce qui reste.`
           : `${by} a fini${named || " ce que tu lui as confié"}, dans ton dossier et sur ta branche. Son rapport :\n\n${said || "(aucun mot)"}\n\nVérifie ce qu'il a fait, puis continue ton plan.`;
     // A thread put away meanwhile is not woken: it is no longer at work, that is all.
-    if (!parent.archived) this.tellHelped(parent.id, text);
+    if (!parent.archived) {
+      const source = turn.findLast((i) => i.kind === "user");
+      if (source)
+        this.helperSources.set(parent.id, [
+          ...(this.helperSources.get(parent.id) ?? []),
+          { threadId: helper.id, userId: source.id },
+        ]);
+      this.tellHelped(parent.id, text);
+    }
   }
 
   /** The helper's report goes to its thread once that one is free: after a turn the user asked. */
@@ -3298,12 +3318,31 @@ export class Hub {
       return;
     }
     this.pendingHelperReports.delete(threadId);
+    const receipt = "user:" + randomUUID();
     try {
-      this.send(threadId, all, HELPER_CONTEXT, undefined, "threads");
+      this.send(
+        threadId,
+        all,
+        HELPER_CONTEXT,
+        undefined,
+        "threads",
+        undefined,
+        undefined,
+        undefined,
+        receipt,
+      );
     } catch (error) {
       this.pendingHelperReports.set(threadId, all);
       if (!this.storageFailed(error)) console.error("Retour d'un agent d'appoint :", error);
+      return;
     }
+    const sources = this.helperSources.get(threadId);
+    this.helperSources.delete(threadId);
+    if (sources)
+      this.wrote(() => {
+        for (const source of sources)
+          this.store.linkHelper(source.threadId, source.userId, receipt);
+      });
   }
 
   /** A model's name as its messages are signed (« Sonnet 5.5 »), else its agent's. */
@@ -3353,6 +3392,7 @@ export class Hub {
     this.wrote(() => {
       this.putItem(coordinatorId, {
         id: `result:${threadId}:${asked.id}`,
+        attemptId: asked.id,
         kind: "result",
         threadId,
         title: thread.title,
@@ -3391,6 +3431,7 @@ export class Hub {
     const error = to.thread.error ?? "";
     this.putItem(to.coordinatorId, {
       id: `result:${threadId}:${to.turn}`,
+      attemptId: to.turn,
       kind: "result",
       threadId,
       title: to.thread.title,
@@ -6127,6 +6168,7 @@ export class Hub {
     for (const [id, held] of this.unsaved) if (held.threadId === threadId) this.unsaved.delete(id);
     this.unsettled.delete(threadId);
     this.pendingHelperReports.delete(threadId);
+    this.helperSources.delete(threadId);
     this.stoppedHelpers.delete(threadId);
   }
 
@@ -6136,7 +6178,10 @@ export class Hub {
 
   private publishThread(saved: Thread, patch: Parameters<Store["updateThread"]>[1]): void {
     const threadId = saved.id;
-    if (patch.archived === true) this.pendingHelperReports.delete(threadId);
+    if (patch.archived === true) {
+      this.pendingHelperReports.delete(threadId);
+      this.helperSources.delete(threadId);
+    }
     // A state written now replaces the end that waited to be written.
     if (patch.status) this.unsettled.delete(threadId);
     // A turn's end that waits to be written still shows over a change of anything else.

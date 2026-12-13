@@ -1,6 +1,8 @@
 import type { MissionOrder, Thread } from "@moonagentic/protocol";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { connection, newId } from "../connection.ts";
+import { Journal } from "./Journal.tsx";
+import { appLock } from "../app-lock.ts";
 import { Sheet } from "../v2/Sheet.tsx";
 import type { SelectedMission } from "./open.ts";
 
@@ -14,9 +16,21 @@ export default function MissionDesk({
   onClose: () => void;
 }) {
   const state = useSyncExternalStore(connection.subscribe, connection.getState);
+  const locked = useSyncExternalStore(appLock.subscribe, appLock.locked);
   const threads = state.threads.filter((t) => t.projectId === selection.projectId);
   const owner = threads.find((t) => t.kind === "coordinator" && !t.archived);
-  const active = threads.find((t) => t.id === selection.threadId) ?? owner ?? threads.at(0);
+  const [picked, pick] = useState(selection.threadId);
+  const active = threads.find((t) => t.id === picked) ?? owner ?? threads.at(0);
+  const [tab, select] = useState(
+    selection.threadId && threads.find((t) => t.id === selection.threadId)?.held
+      ? "order"
+      : owner &&
+          selection.threadId === owner.id &&
+          threads.some((t) => t.openedBy === owner.id && t.held)
+        ? "order"
+        : "journal",
+  );
+  if (locked) return null;
   return (
     <Sheet
       open
@@ -26,11 +40,46 @@ export default function MissionDesk({
     >
       <div className="detail-page">
         {!active && <p>Aucune mission pour ce projet.</p>}
-        {owner ? (
-          <Order key={owner.id} owner={owner} threads={threads} onOpen={onOpen} />
-        ) : (
-          <p>Le projet n’a pas de coordinateur actif.</p>
+        {active && (
+          <>
+            <div className="detail-actions">
+              {[
+                ["journal", "Tentatives"],
+                ["order", "File"],
+              ].map(([id, title]) => (
+                <button
+                  type="button"
+                  className={`b2 ${tab === id ? "ink" : "soft"} press`}
+                  aria-pressed={tab === id}
+                  key={id}
+                  onClick={() => select(id!)}
+                >
+                  {title}
+                </button>
+              ))}
+            </div>
+            {tab !== "order" && (
+              <label>
+                Mission
+                <select value={active.id} onChange={(e) => pick(e.target.value)}>
+                  {threads.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.archived ? "Archivé · " : ""}
+                      {t.title} · {t.id.slice(-6)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            {tab === "journal" && <Journal thread={active} key={active.id} onOpen={onOpen} />}
+          </>
         )}
+        {tab === "order" &&
+          (owner ? (
+            <Order key={owner.id} owner={owner} threads={threads} onOpen={onOpen} />
+          ) : (
+            <p>Le projet n’a pas de coordinateur actif.</p>
+          ))}
       </div>
     </Sheet>
   );
@@ -49,6 +98,7 @@ function Order({
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
   const serial = useRef(0);
+  const writing = useRef(false);
   const key = threads
     .filter((t) => t.openedBy === owner.id)
     .map((t) => [t.id, t.status, !!t.held, !!t.archived])
@@ -56,8 +106,12 @@ function Order({
   const status = useSyncExternalStore(connection.subscribe, () => connection.getState().status);
   const id = owner.id;
   async function ask(change?: { next: string | null; expected: string }) {
+    if (writing.current) return;
     const n = ++serial.current;
-    if (change) setPending(true);
+    if (change) {
+      writing.current = true;
+      setPending(true);
+    }
     try {
       const { order: line } = await connection.ask({
         type: "thread.missionOrder",
@@ -75,20 +129,23 @@ function Order({
         setError(e instanceof Error ? e.message : "File indisponible.");
       }
     } finally {
-      if (change) setPending(false);
+      if (change) {
+        writing.current = false;
+        setPending(false);
+      }
     }
   }
   useEffect(() => {
-    if (status !== "open" || pending) return;
+    if (status !== "open") return;
     void ask();
     const interval = setInterval(() => {
       if (!document.hidden) void ask();
     }, 15000);
     return () => {
       clearInterval(interval);
-      serial.current++;
+      if (!writing.current) serial.current++;
     };
-  }, [key, id, status, pending]);
+  }, [key, id, status]);
   const online = status === "open";
   const unavailable = !!(
     order?.next && !threads.some((t) => t.id === order.next && t.held && !t.archived)

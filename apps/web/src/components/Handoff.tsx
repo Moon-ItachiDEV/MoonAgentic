@@ -6,7 +6,8 @@ import {
   type Thread,
   type McpServerInfo,
 } from "@moonagentic/protocol";
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
+import { appLock } from "../app-lock.ts";
 import { mcpInProject } from "../mcp-scope.ts";
 import { compareRoute, confirmHandoff, type ProposedRoute } from "../thread-model.ts";
 import { Sheet } from "../v2/Sheet.tsx";
@@ -41,6 +42,7 @@ export default function Handoff({
   servers: McpServerInfo[];
   onClose: () => void;
 }) {
+  const locked = useSyncExternalStore(appLock.subscribe, appLock.locked);
   const [before] = useState(thread);
   const [preview] = useState(() => compareRoute(thread, proposal.route, agents));
   const { from, to, model, effort, settings, planning, offered } = preview;
@@ -94,6 +96,7 @@ export default function Handoff({
       setConsent("");
     }
   }
+  if (locked) return null;
   return (
     <Sheet open onClose={onClose} title="Vérifier la passation" sub={thread.title}>
       <div className="detail-page">

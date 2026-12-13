@@ -208,6 +208,31 @@ export interface MissionOrder {
   revision: string;
   note?: string;
 }
+export type AttemptState = "idle" | "running" | "waiting" | "failed" | "cancelled" | "unknown";
+export interface AttemptReport {
+  threadId: string;
+  itemId: string;
+  at: number;
+  failed: boolean;
+  summary: string;
+}
+export interface MissionAttempt {
+  id: string;
+  start: number;
+  end?: number;
+  agent?: string;
+  model?: string;
+  state: AttemptState;
+  error?: string;
+  events: { itemId: string; at: number; label: string }[];
+  reports: AttemptReport[];
+}
+export interface MissionJournal {
+  attempts: MissionAttempt[];
+  unlinked: AttemptReport[];
+  before?: number;
+  partial: boolean;
+}
 export interface AgentInfo {
   id: AgentId;
   name: string;
@@ -1343,6 +1368,7 @@ export type Item =
       id: string;
       kind: "result";
       threadId: string;
+      attemptId?: string;
       title: string;
       /** The start of the thread's last answer: its first sentences, without Markdown. */
       summary: string;
@@ -2084,6 +2110,7 @@ export type ServerMessage =
   | { type: "quotaPreview"; requestId: string; lines: QuotaScenario[]; at: number }
   | { type: "handoffReceipt"; requestId: string; receipt: HandoffReceipt }
   | { type: "missionOrder"; requestId: string; order: MissionOrder }
+  | { type: "missionJournal"; requestId: string; journal: MissionJournal }
   | { type: "accessComparison"; requestId: string; agents: AccessComparison[] }
   | { type: "requests"; requests: PendingRequest[] }
   /** Sent by the host once the pending call has been resolved. Not an execution result. */

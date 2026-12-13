@@ -352,6 +352,7 @@ export function reduce(state: State, message: ServerMessage): State {
     case "quotaPreview":
     case "handoffReceipt":
     case "missionOrder":
+    case "missionJournal":
     case "accessComparison":
     case "device.removed":
     case "permission.received":

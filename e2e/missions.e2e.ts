@@ -1,0 +1,112 @@
+import { mkdirSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { afterAll, beforeAll, expect, it } from "vitest";
+import type { Page } from "playwright";
+import type { Thread } from "@moonagentic/protocol";
+import { Store } from "../apps/server/src/store.ts";
+import { startE2e, type E2eEnv } from "./harness.ts";
+import { byBtn, byDlg, byItem, IPHONE, DESK, poll, scrollWidth, withPage } from "./ui.ts";
+let env: E2eEnv;
+beforeAll(async () => {
+  env = await startE2e({
+    prefix: "moon-missions-",
+    prepare: ({ dir, dataDir }) => {
+      mkdirSync(dataDir, { recursive: true });
+      const store = new Store(path.join(dataDir, "state.sqlite"));
+      const folder = path.join(dir, "workspace");
+      mkdirSync(path.join(folder, "src"), { recursive: true });
+      writeFileSync(path.join(folder, "src", "demo.ts"), "const demo = 1;");
+      store.addProject({ id: "project", path: folder, name: "Relecture", createdAt: 1 });
+      for (const id of ["owner", "task", "task2", "helper"]) {
+        const row: Thread = {
+          id,
+          projectId: "project",
+          title: id === "owner" ? "Coordination" : "Lecture " + id,
+          agentId: "demo",
+          permissionMode: "supervised",
+          status: "idle",
+          createdAt: 100,
+          updatedAt: 200,
+          ...(id === "owner"
+            ? { kind: "coordinator" }
+            : id === "helper"
+              ? { parentId: "task", role: "helper", archived: true }
+              : { openedBy: "owner" }),
+        };
+        store.addThread(row);
+        if (id !== "owner") {
+          for (let k = 0; k < 3; k++) {
+            const key = "user:" + k;
+            store.putItem(id, {
+              id: key,
+              at: 1 + k,
+              kind: "user",
+              text: "Relecture " + k,
+              from: "coordinator",
+            });
+            store.beginAttempt(row, key, "Pilote " + k);
+            store.putItem(id, {
+              id: "answer:" + k,
+              at: 10 + k,
+              kind: "agent",
+              text: "Résultat de la tentative " + k,
+              agentId: "demo",
+              authorName: "Pilote " + k,
+            });
+            store.endAttempt(
+              { ...row, status: k === 0 ? "error" : "idle", error: "Erreur de vérification" },
+              key,
+              k === 1,
+            );
+          }
+        }
+      }
+      for (const id of ["result:task:user:0", "result:task:user:2", "missing"])
+        store.putItem("owner", {
+          id,
+          kind: "result",
+          threadId: "task",
+          title: "Lecture task",
+          summary: id === "missing" ? "Non attribué" : "Retour " + id,
+          failed: id.endsWith("0"),
+          files: [],
+          at: 100,
+        });
+      store.close();
+    },
+  });
+});
+afterAll(() => env?.stop());
+async function board(page: Page) {
+  await byBtn(page, "Ajouter", true).click();
+  await byItem(page, "Plus", true).click();
+  await byBtn(byDlg(page, "Ajouter"), "Suivi des missions").click();
+  const desk = byDlg(page, "Suivi des missions");
+  await desk.waitFor();
+  return desk;
+}
+it("keeps the failed, interrupted and successful attempts separate and opens evidence", () =>
+  withPage(env, { ...IPHONE, path: "/t/task" }, async (page, errors) => {
+    const desk = await board(page);
+    await desk.getByText("Erreur de vérification").waitFor();
+    expect(await byBtn(desk, /Lien inconnu/).count()).toBe(1);
+    expect(await byBtn(desk, /Rapport d’échec/).count()).toBe(1);
+    expect(await desk.getByText(/Interrompu · Pilote 1/).count()).toBe(1);
+    expect(await scrollWidth(page)).toBeLessThanOrEqual(IPHONE.viewport.width);
+    await byBtn(desk, /Réponse ·/)
+      .last()
+      .click();
+    await page.getByText("Résultat de la tentative 0").waitFor();
+    expect(errors).toEqual([]);
+  }));
+it("shows the live cap and the same project after navigating between missions", () =>
+  withPage(env, { ...DESK, path: "/t/task2" }, async (page) => {
+    const desk = await board(page);
+    await byBtn(desk, "File", true).click();
+    await desk.getByText(/places occupées/).waitFor();
+    await byBtn(desk, "Tentatives", true).click();
+    await desk.getByRole("combobox", { name: "Mission", exact: true }).selectOption("task");
+    await byBtn(desk, /Lien inconnu/).waitFor();
+    await byBtn(desk, /Rapport d’échec/).click();
+    await poll(() => new URL(page.url()).pathname).toContain("project");
+  }));
