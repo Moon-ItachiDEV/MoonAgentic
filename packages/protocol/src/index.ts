@@ -722,7 +722,7 @@ export interface McpServerInfo {
   name: string;
   enabled: boolean;
   transport: "stdio" | "http";
-  /** stdio: the command line that starts the server. http: its URL. */
+  /** Masked placeholder for older clients. URLs and process arguments stay on the host. */
   target: string;
   /** Names of the environment variables (stdio) or headers (http) it is given. */
   secretNames: string[];

@@ -1313,7 +1313,7 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
       transport: {
         type: "stdio",
         command: "npx",
-        args: ["-y", "mcp fichiers"],
+        args: ["-y", "mcp fichiers", "ARGUMENT-LOCAL-MCP"],
         env: [{ name: "TOKEN", value: "s3cret" }],
       },
     });
@@ -1340,11 +1340,13 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
     await hub.whenIdle(tid);
     expect(agentTexts(store, tid)[0]).toContain("Serveurs MCP reçus : fichiers.");
     expect(hub.snapshot().mcpServers).toMatchObject([
-      { name: "fichiers", enabled: true, target: 'npx -y "mcp fichiers"', secretNames: ["TOKEN"] },
-      { name: "web", transport: "http", secretNames: ["Authorization"] },
+      { name: "fichiers", enabled: true, target: "••••", secretNames: ["TOKEN"] },
+      { name: "web", transport: "http", target: "••••", secretNames: ["Authorization"] },
       { name: "coupé", enabled: false },
     ]);
     expect(JSON.stringify([hub.snapshot(), client.messages])).not.toContain("s3cret");
+    expect(JSON.stringify([hub.snapshot(), client.messages])).not.toContain("ARGUMENT-LOCAL-MCP");
+    expect(JSON.stringify([hub.snapshot(), client.messages])).not.toContain("mcp.example.com");
     await act(env, { type: "mcp.remove", id: off });
     expect(hub.snapshot().mcpServers.map((m) => m.name)).toEqual(["fichiers", "web"]);
     const count = client.messages.length;

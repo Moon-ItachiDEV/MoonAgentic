@@ -618,6 +618,19 @@ describe("Réglages · Mémoire et serveurs MCP par projet", () => {
       await byBtn(matrix, "Appliquer cette portée").click();
       await gone(matrix);
       await poll(sub).toBe("Tous les projets · relecteurs compris");
+      // Undo and redo via the very same preview. Neither proposal may widen
+      // the actual scope until it has been confirmed.
+      for (const [before, after] of [
+        ["Tous les projets · relecteurs compris", "Alpha"],
+        ["Alpha", "Tous les projets · relecteurs compris"],
+      ] as const) {
+        await byBtn(sheet, "Préparer le retour").click();
+        await byBtn(matrix, "Appliquer cette portée").waitFor();
+        expect(await sub()).toBe(before);
+        await byBtn(matrix, "Appliquer cette portée").click();
+        await gone(matrix);
+        await poll(sub).toBe(after);
+      }
       await byBtn(sheet, "Fermer", true).click();
       await closeSettings(page);
       const again = await askMcp(page, "Beta", "Trois");
@@ -641,7 +654,17 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
   process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: m.id, result }) + "\\n");
 });`,
     );
-    return withPage(env, undefined, async (page) => {
+    return withPage(env, { raw: true }, async (page) => {
+      // Inspect replies too: hiding a value in JSX would still send it to the phone.
+      const metadata: string[] = [];
+      page.on("websocket", (ws) =>
+        ws.on("framereceived", ({ payload }) => {
+          const msg = JSON.parse(String(payload));
+          if (msg.type === "mcpServers" || msg.type === "mcpTools") metadata.push(String(payload));
+          if (msg.type === "snapshot") metadata.push(JSON.stringify(msg.snapshot.mcpServers));
+        }),
+      );
+      await page.goto(env.url);
       const list = await openServers(page);
       await byBtn(list, "Ajouter un serveur").click();
       const add = byDlg(page, "Ajouter un serveur");
@@ -672,6 +695,10 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
       await matrix.getByText(/champs annoncés · target/).waitFor();
       expect(await matrix.innerText()).not.toContain("VALEUR-PRIVEE");
       expect(await matrix.innerText()).not.toContain(script);
+      expect(metadata.join(" ")).toContain("browser_click");
+      expect(metadata.join(" ")).toContain("navigateur");
+      expect(metadata.join(" ")).not.toContain("outils.cjs");
+      expect(metadata.join(" ")).not.toContain("VALEUR-PRIVEE");
       expect(existsSync(script + ".seen")).toBe(true);
       await byBtn(matrix, "Appliquer cette portée").click();
       await gone(matrix);

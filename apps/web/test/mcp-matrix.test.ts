@@ -57,6 +57,7 @@ it("matches ACP on 30 policies and 240 cells including the inverse change, and n
         expect(rows).toHaveLength(8);
         expect(
           JSON.stringify([
+            info,
             mcpPolicyKey(info),
             rows,
             publicTools(record, [
@@ -102,4 +103,24 @@ it("omits locked projects even if all projects are selected", () => {
       [{ id: "a", name: "A", available: true }],
     ),
   ).toEqual([]);
+});
+
+it("keeps the value of an authorization header out of tool metadata even without its scheme", () => {
+  const header = "VALEUR-EXEMPLE";
+  const record: McpServerRecord = {
+    id: "httptest",
+    enabled: true,
+    name: "Catalogue",
+    transport: {
+      type: "http",
+      url: "https://catalogue.invalid",
+      headers: [{ name: "Authorization", value: "Bearer " + header }],
+    },
+  };
+  expect(
+    publicTools(record, [
+      { name: "reports", inputs: ["day", header] },
+      { name: "reports-" + header },
+    ]),
+  ).toEqual([{ name: "reports", inputs: ["day"] }]);
 });
