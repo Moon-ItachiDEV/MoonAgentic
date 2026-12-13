@@ -1142,6 +1142,13 @@ export type AttachmentType = (typeof ATTACHMENT_TYPES)[number];
 export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 /** The largest video the server keeps (streamed directly to disk). */
 export const MAX_VIDEO_BYTES = 50 * 1024 * 1024;
+/** Opt-in interrupted uploads, counted in bytes and resumed at the host's confirmed offset. */
+export const UPLOAD_CHUNK = 512 * 1024;
+export interface UploadProgress {
+  offset: number;
+  digest?: string;
+  image?: ImageRef;
+}
 export const MAX_IMAGES_PER_MESSAGE = 8;
 /** Max sidecar analysis frames (contact sheet + scene-change keyframes) kept beside a video. */
 export const MAX_VIDEO_FRAMES = 6;

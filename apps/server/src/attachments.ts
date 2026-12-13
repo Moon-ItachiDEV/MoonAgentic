@@ -1,9 +1,11 @@
 // The images and videos sent with a message: kept on this machine, each with the thread it
 // was sent in. Videos stream directly to disk and keep lightweight pre-extracted frames beside
 // them so every agent (Claude, Codex, Antigravity) can inspect them fast without extra deps.
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import {
   createWriteStream,
+  appendFileSync,
+  createReadStream,
   existsSync,
   mkdirSync,
   readdirSync,
@@ -17,6 +19,8 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   ATTACHMENT_TYPES,
+  UPLOAD_CHUNK,
+  type UploadProgress,
   type AttachmentType,
   IMAGE_TYPES,
   type ImageRef,
@@ -45,6 +49,13 @@ const MAX_PLAYBACK_TICKETS = 256;
 
 /** Where attachments wait until the message they go with is sent. */
 const PENDING = "pending";
+interface Receipt {
+  mime: AttachmentType;
+  name: string;
+  total: number;
+  digest: string;
+  expires: number;
+}
 /** The ids this module makes, and the thread ids it files attachments under: never a path. */
 const SAFE_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,199}$/;
 
@@ -296,6 +307,120 @@ export class Attachments {
       };
     } catch {
       return undefined;
+    }
+  }
+
+  // Include device identity in the storage key. Neither a URL nor the file's digest is
+  // a capability for another paired device. The receipt outlives binding to a thread.
+  private transferPaths(device: string, key: string) {
+    if (!/^[a-f0-9-]{32,40}$/.test(key))
+      throw new AttachmentRefused("Identifiant de transfert invalide.");
+    const id = createHash("sha256")
+      .update(JSON.stringify([device, key]))
+      .digest("hex");
+    const dir = path.join(this.dir, PENDING);
+    return {
+      dir,
+      id,
+      receipt: path.join(dir, id + ".receipt.json"),
+      part: path.join(dir, id + ".part"),
+    };
+  }
+  private readonly finalizing = new Set<string>();
+
+  transferStatus(device: string, key: string): UploadProgress {
+    const { dir, id, receipt, part } = this.transferPaths(device, key);
+    if (!existsSync(receipt)) return { offset: 0 };
+    const m = JSON.parse(readFileSync(receipt, "utf8")) as Receipt;
+    if (m.expires <= this.now()) throw new AttachmentRefused("Transfert expiré.", 410);
+    const image = this.about(dir, id);
+    if (image) return { offset: image.size, image, digest: m.digest };
+    if (!existsSync(part)) throw new AttachmentRefused("Pièce expirée ou déjà envoyée.", 410);
+    return { offset: statSync(part).size, digest: m.digest };
+  }
+  cancelTransfer(device: string, key: string) {
+    const { part, id } = this.transferPaths(device, key);
+    if (this.finalizing.has(id)) throw new AttachmentRefused("Vérification en cours.", 409);
+    rmSync(part, { force: true });
+    this.discard(id);
+  }
+
+  async receiveChunk(
+    device: string,
+    key: string,
+    options: { total: number; offset: number; name: string; digest: string },
+    bytes: Buffer,
+  ): Promise<UploadProgress> {
+    const { total, offset, name, digest } = options;
+    const { dir, id, receipt, part } = this.transferPaths(device, key);
+    if (
+      !Number.isSafeInteger(offset) ||
+      offset < 0 ||
+      !Number.isSafeInteger(total) ||
+      total <= 0 ||
+      total > MAX_VIDEO_BYTES ||
+      offset + bytes.length > total ||
+      bytes.length > UPLOAD_CHUNK ||
+      !/^([a-f0-9]{64})$/.test(digest)
+    ) {
+      throw new AttachmentRefused("Position ou volume du transfert invalide.");
+    }
+    if (this.finalizing.has(id)) throw new AttachmentRefused("Vérification en cours.", 409);
+    const progress = this.transferStatus(device, key);
+    if (progress.digest && digest !== progress.digest)
+      throw new AttachmentRefused("Le fichier a changé.", 409);
+    if (progress.image) return progress;
+    if (progress.offset !== offset)
+      throw new AttachmentRefused(
+        "Le transfert a avancé sur un autre appareil. Vérifie sa position.",
+        409,
+      );
+    if (bytes.length !== Math.min(total - offset, UPLOAD_CHUNK))
+      throw new AttachmentRefused("Fragment incomplet.");
+    let m: Receipt;
+    if (existsSync(receipt)) {
+      m = JSON.parse(readFileSync(receipt, "utf8")) as Receipt;
+      if (m.total !== total) throw new AttachmentRefused("Taille du fichier modifiée.", 409);
+    } else {
+      const mime = sniffAttachment(bytes);
+      if (!mime) throw new AttachmentRefused("Image ou vidéo non reconnue.", 415);
+      if (total > maxBytesFor(mime)) throw tooLargeError(mime);
+      this.sweep();
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      if (this.pendingCount(dir) >= MAX_PENDING)
+        throw new AttachmentRefused("Trop de fichiers en attente.", 429);
+      m = {
+        mime,
+        digest,
+        total,
+        name: cleanName(name, mime),
+        expires: this.now() + PENDING_TTL_MS,
+      };
+      writeFileSync(receipt, JSON.stringify(m), { flag: "wx", mode: 0o600 });
+      writeFileSync(part, Buffer.alloc(0), { flag: "wx", mode: 0o600 });
+    }
+    if (bytes.length) appendFileSync(part, bytes);
+    if (offset + bytes.length < total) return { offset: offset + bytes.length, digest };
+
+    // Keep only a chunk in RAM, even during the last digest check. A crash before promotion
+    // resumes at offset=total with an empty last fragment.
+    this.finalizing.add(id);
+    try {
+      const hash = createHash("sha256");
+      for await (const chunk of createReadStream(part)) hash.update(chunk);
+      if (hash.digest("hex") !== digest) {
+        rmSync(part, { force: true });
+        throw new AttachmentRefused(
+          "Copie incomplète. Retire le fichier et sélectionne-le à nouveau.",
+          422,
+        );
+      }
+      const paths = this.files(dir, id, m.mime);
+      writeFileSync(paths.about, JSON.stringify({ name: m.name, mime: m.mime }), { mode: 0o600 });
+      renameSync(part, paths.bytes);
+      return { offset: total, digest, image: { id, name: m.name, mime: m.mime, size: total } };
+    } finally {
+      this.finalizing.delete(id);
     }
   }
 

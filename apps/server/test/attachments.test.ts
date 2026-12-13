@@ -1,7 +1,13 @@
-import { existsSync, mkdirSync, readdirSync, utimesSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { readFileSync, existsSync, mkdirSync, readdirSync, utimesSync } from "node:fs";
 import path from "node:path";
 import { PassThrough, Readable } from "node:stream";
-import { MAX_IMAGE_BYTES, MAX_IMAGES_PER_MESSAGE, MAX_VIDEO_FRAMES } from "@moonagentic/protocol";
+import {
+  UPLOAD_CHUNK,
+  MAX_IMAGE_BYTES,
+  MAX_IMAGES_PER_MESSAGE,
+  MAX_VIDEO_FRAMES,
+} from "@moonagentic/protocol";
 import { describe, expect, it } from "vitest";
 import {
   AttachmentRefused,
@@ -291,5 +297,68 @@ describe("images sent with a message", () => {
     images.forget("fil-vid");
     expect(images.resolveTicket(tFresh.ticket)).toBeUndefined();
     expect(images.findFrame("fil-vid", bound!.id, "poster")).toBeUndefined();
+  });
+});
+
+describe("interrupted transfers", () => {
+  it("resumes a file at the committed offset across restart, single receipt after a lost response", async () => {
+    const { dir, images } = setup();
+    const key = randomUUID();
+    const source = Buffer.concat([PNG, Buffer.alloc(UPLOAD_CHUNK + 48, 5)]);
+    const meta = {
+      name: "témoin.png",
+      offset: 0,
+      total: source.length,
+      digest: createHash("sha256").update(source).digest("hex"),
+    };
+    const part = source.subarray(0, UPLOAD_CHUNK),
+      end = source.subarray(UPLOAD_CHUNK);
+    await expect(images.receiveChunk("one", key, meta, part)).resolves.toMatchObject({
+      offset: UPLOAD_CHUNK,
+    });
+    const recovered = new Attachments(dir);
+    expect(recovered.transferStatus("two", key)).toEqual({ offset: 0 });
+    expect(recovered.transferStatus("one", key)).toEqual({
+      offset: UPLOAD_CHUNK,
+      digest: meta.digest,
+    });
+    await expect(recovered.receiveChunk("one", key, meta, part)).rejects.toMatchObject({
+      status: 409,
+    });
+    const last = { ...meta, offset: UPLOAD_CHUNK };
+    const progress = await recovered.receiveChunk("one", key, last, end);
+    expect(progress.image?.size).toBe(source.length);
+    expect(recovered.transferStatus("one", key)).toEqual(progress);
+    expect(await recovered.receiveChunk("one", key, last, end)).toEqual(progress);
+    const id = progress.image!.id;
+    const bound = recovered.bind("thread", [id]);
+    expect(bound[0]?.id).toBe(id);
+    expect(readFileSync(recovered.find("thread", id)!.file).equals(source)).toBe(true);
+    expect(() => recovered.transferStatus("one", key)).toThrow("déjà envoyée");
+    recovered.cancelTransfer("one", key);
+    expect(recovered.find("thread", id)?.image.id).toBe(id);
+  });
+  it("rejects incomplete or damaged fragments, expires unfinished files and never overwrites a different transfer", async () => {
+    let now = Date.now();
+    const { images } = setup(() => now);
+    const key = randomUUID();
+    const opts = { name: "demo", offset: 0, total: PNG.length, digest: "0".repeat(64) };
+    await expect(images.receiveChunk("a", key, opts, PNG.subarray(1))).rejects.toThrow("incomplet");
+    await expect(images.receiveChunk("a", key, opts, PNG)).rejects.toMatchObject({ status: 422 });
+    expect(() => images.transferStatus("a", key)).toThrow("expirée");
+    const waiting = randomUUID();
+    await images.receiveChunk(
+      "a",
+      waiting,
+      { ...opts, total: UPLOAD_CHUNK + 12 },
+      Buffer.concat([PNG, Buffer.alloc(UPLOAD_CHUNK - PNG.length)]),
+    );
+    await expect(
+      images.receiveChunk("a", waiting, { ...opts, digest: "a".repeat(64) }, PNG),
+    ).rejects.toMatchObject({ status: 409 });
+    now += PENDING_TTL_MS;
+    expect(() => images.transferStatus("a", waiting)).toThrow("expiré");
+    images.cancelTransfer("a", waiting);
+    expect(() => images.transferStatus("a", "not-a-transfer")).toThrow("invalide");
   });
 });

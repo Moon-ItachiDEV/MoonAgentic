@@ -73,6 +73,7 @@ import { QuotaBar } from "./QuotaBar.tsx";
 import { type Suggestion, Suggestions } from "./Suggestions.tsx";
 
 const Picker = lazy(() => import("./Picker.tsx").then((m) => ({ default: m.Picker })));
+const PendingFiles = lazy(() => import("../preparation/PendingFiles.tsx"));
 const Scenario = lazy(() => import("../preparation/Scenario.tsx"));
 const MissionForm = lazy(() => import("../preparation/MissionForm.tsx"));
 const VoiceReview = lazy(() => import("../preparation/VoiceReview.tsx"));
@@ -192,8 +193,10 @@ export function Composer(props: {
   }, [draftOf, draftValue, writer]);
   const [menu, setMenu] = useState(false);
   const [review, setReview] = useState(false);
+  const [alternative, setAlternative] = useState<string>();
+  const recipient = alternative && !thread ? agents.find((a) => a.id === alternative) : undefined;
   const [prep, setPrep] = useState<{
-    tool: "mission" | "terms" | "guide" | "review" | "scenario";
+    tool: "mission" | "terms" | "guide" | "review" | "scenario" | "pending";
     source?: string;
   }>();
   const locked = useSyncExternalStore(appLock.subscribe, appLock.locked);
@@ -799,6 +802,11 @@ export function Composer(props: {
   const submit = async (to?: string, reviewed?: { text: string; expected?: string }) => {
     const typed = withPrLinks(text.trim(), prs);
     if ((!typed && !images.drafts.length) || busy) return;
+    if (!reviewed && images.drafts.some((d) => d.recovered)) {
+      setAlternative(to);
+      setReview(true);
+      return;
+    }
     // MoonAgentic's own commands run here, even while the agent works; the rest of the line
     // stays in the composer.
     const submission = reviewed
@@ -1572,7 +1580,14 @@ export function Composer(props: {
       )}
       {!!prep && project && !locked && (
         <Suspense fallback={null}>
-          {prep.tool === "scenario" ? (
+          {prep.tool === "pending" ? (
+            <PendingFiles
+              images={images}
+              project={project.id}
+              thread={thread?.id}
+              onClose={() => setPrep(undefined)}
+            />
+          ) : prep.tool === "scenario" ? (
             <Scenario
               existing={images.drafts.length}
               onClose={() => setPrep(undefined)}
@@ -1620,10 +1635,10 @@ export function Composer(props: {
           <SendPreview
             thread={thread}
             project={project}
-            agent={agent}
-            model={model}
+            agent={alternative ? recipient : agent}
+            model={alternative ? recipient?.defaultModel : model}
             mode={mode}
-            settings={settings}
+            settings={alternative ? {} : settings}
             images={images}
             running={running}
             isolated={isolated}
@@ -1633,7 +1648,7 @@ export function Composer(props: {
             onClose={() => setReview(false)}
             onSend={(copy) => {
               setReview(false);
-              void submit(undefined, copy);
+              void submit(alternative, copy);
             }}
           />
         </Suspense>
@@ -1675,6 +1690,7 @@ export function Composer(props: {
             onMcp={openMcp}
             onReviewSend={() => {
               setPlusOpen(false);
+              setAlternative(undefined);
               setReview(true);
             }}
             onMore={() => {

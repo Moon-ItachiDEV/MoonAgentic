@@ -4,6 +4,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { Item, Thread } from "@moonagentic/protocol";
 import { beforeAll, afterAll, expect, it } from "vitest";
+import { png } from "./png.ts";
 import { recordClip } from "./clip.ts";
 import { Store } from "../apps/server/src/store.ts";
 import { composerOf, startE2e, type E2eEnv } from "./harness.ts";
@@ -40,6 +41,16 @@ beforeAll(async () => {
           });
         }
       }
+      store.addThread({
+        id: "submit-check",
+        projectId: "p0",
+        agentId: "demo",
+        permissionMode: "supervised",
+        status: "idle",
+        updatedAt: 10,
+        createdAt: 10,
+        title: "Soumission vérifiée",
+      });
       store.putItem("right0", {
         kind: "user",
         text: "Détails CODE_CONFIDENTIEL_320",
@@ -436,3 +447,138 @@ for (let i = 0; i < (process.env.MOON_CHECK_VIDEO ? 10 : 1); i++)
       }),
     50000,
   );
+
+for (let i = 0; i < (process.env.MOON_CHECK_FILES ? 10 : 1); i++)
+  it(
+    `resumes an opted-in file after three mobile interruptions without silent uploads · ${i}`,
+    () =>
+      withPage(env, { ...IPHONE, path: "/t/right0" }, async (page, errors, context) => {
+        const c = composerOf(page);
+        await c.fill("Brouillon interrompu " + i);
+        const buffer = png(480 + i, 480, "noise");
+        const file = { name: "piece" + i + ".png", mimeType: "image/png", buffer };
+        const requests: number[] = [],
+          accepted: number[] = [];
+        let image = "";
+        await page.route("**/api/attachments/resume", async (r) => {
+          if (r.request().method() !== "POST") return r.continue();
+          const offset = Number(r.request().headers()["x-upload-offset"]);
+          requests.push(offset);
+          if (requests.length > 1) {
+            const res = await r.fetch();
+            if (res.ok()) {
+              accepted.push(offset);
+              const info = await res.json();
+              if (info.image) image = info.image.id;
+            } else return r.fulfill({ response: res });
+          }
+          await r.abort("internetdisconnected");
+        });
+        const title = "File de pièces jointes";
+        const open = () => prepare(page, title);
+        const sheet = await open();
+        const picker = sheet.getByLabel("Ajouter à la file locale");
+        await picker.setInputFiles(file);
+        const later = byBtn(sheet, "Transférer ou reprendre");
+        await later.waitFor();
+        expect(await sheet.getByText(/Stockage local · \d+ Kio/).count()).toBe(1);
+        await picker.setInputFiles(file);
+        await sheet.getByText(/Doublon détecté/).waitFor();
+        expect(await later.count()).toBe(1);
+        for (let n = 1; n <= 3; n++) {
+          await later.click();
+          await poll(() => requests.length).toBe(n);
+          await sheet.getByText(/Connexion interrompue/).waitFor();
+          await context.setOffline(true);
+          await context.setOffline(false);
+          if (n === 2) {
+            await page.reload();
+            await c.waitFor();
+            await open();
+          }
+          await poll(() => later.isEnabled()).toBe(true);
+          expect(requests).toHaveLength(n);
+          expect(data("right0").user).toHaveLength(1);
+        }
+        expect(accepted).toEqual([0, 524288]);
+        expect(requests).toEqual([0, 0, 524288]);
+        await later.click();
+        await sheet.getByText(/Jointe au brouillon\. Tu peux/).waitFor();
+        expect(requests).toHaveLength(3);
+        const bytes = readFileSync(
+          path.join(env.dataDir, "attachments", "pending", image + ".png"),
+        );
+        expect(buffer.equals(bytes)).toBe(true);
+        await byBtn(sheet, "Revenir au brouillon").click();
+        expect(await c.inputValue()).toBe("Brouillon interrompu " + i);
+        await byBtn(page, "Envoyer", true).click();
+        const preview = byDlg(page, "Vérifier l’envoi");
+        await preview.waitFor();
+        expect(await byBtn(preview, "Envoyer cette copie").isDisabled()).toBe(true);
+        expect(data("right0").user).toHaveLength(1);
+        await byBtn(preview, "Annuler", true).click();
+        await byBtn(page, "Retirer " + file.name, true).click();
+        await open();
+        await sheet.getByText(/Stockage local · 0 o/).waitFor();
+        if (i === 0) {
+          await picker.setInputFiles(file);
+          await later.waitFor();
+          await byBtn(sheet, "Revenir au brouillon").click();
+          await page.evaluate(
+            () =>
+              new Promise<void>((ok, fail) => {
+                const db = indexedDB.open("moonagentic.local-media");
+                db.onsuccess = () => {
+                  const tx = db.result.transaction("pending", "readwrite");
+                  const storage = tx.objectStore("pending");
+                  const rows = storage.getAll();
+                  rows.onsuccess = () => {
+                    for (const r of rows.result) storage.put({ ...r, expires: Date.now() - 1 });
+                  };
+                  tx.oncomplete = () => {
+                    db.result.close();
+                    ok();
+                  };
+                  tx.onabort = () => fail(tx.error);
+                };
+              }),
+          );
+          await open();
+          await sheet.getByText("Pièce expirée").waitFor();
+          expect(await later.count()).toBe(0);
+          expect(requests).toHaveLength(3);
+        }
+        expect(errors).toEqual([]);
+      }),
+    50000,
+  );
+
+it("binds a recovered attachment once on approval and removes its local copy", () =>
+  withPage(env, { ...IPHONE, path: "/t/submit-check" }, async (page, errors) => {
+    const c = composerOf(page);
+    await c.fill("Examine cette pièce");
+    const open = () => prepare(page, "File de pièces jointes");
+    const sheet = await open();
+    await sheet.getByLabel("Ajouter à la file locale").setInputFiles({
+      name: "lecture.png",
+      mimeType: "image/png",
+      buffer: png(45, 34, [6, 8, 7]),
+    });
+    await byBtn(sheet, "Transférer ou reprendre").click();
+    await sheet.getByText(/Jointe au brouillon\. Tu peux/).waitFor();
+    await byBtn(sheet, "Revenir au brouillon").click();
+    await byBtn(page, "Envoyer", true).click();
+    const check = byDlg(page, "Vérifier l’envoi");
+    expect(data("submit-check").user).toHaveLength(0);
+    await check.getByLabel("J’ai vérifié la destination et le contenu").check();
+    await byBtn(check, "Envoyer cette copie").click();
+    await poll(() => data("submit-check").user[0]?.images?.map((img) => img.name)).toEqual([
+      "lecture.png",
+    ]);
+    await poll(() => c.inputValue()).toBe("");
+    await open();
+    await sheet.getByText(/Stockage local · 0 o/).waitFor();
+    expect(await byBtn(sheet, "Transférer ou reprendre").count()).toBe(0);
+    expect(data("submit-check").user).toHaveLength(1);
+    expect(errors).toEqual([]);
+  }));

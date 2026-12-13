@@ -12,6 +12,7 @@ import {
   MAX_FRAME_BYTES,
   MAX_IMAGE_BYTES,
   MAX_VIDEO_BYTES,
+  UPLOAD_CHUNK,
   type RemoteAccess,
   type ServerMessage,
   tooLongText,
@@ -1532,6 +1533,59 @@ export function createHttpServer(options: {
         if (error instanceof AttachmentRefused) json(res, error.status, { message: error.message });
         else json(res, 500, { message: error instanceof Error ? error.message : String(error) });
       };
+
+      if (parts.length === 1 && parts[0] === "resume") {
+        const device = who.owner ? "owner" : who.deviceId;
+        const key = String(req.headers["x-upload-key"] ?? "");
+        try {
+          if (req.method === "GET")
+            return json(res, 200, hub.attachments.transferStatus(device, key));
+          if (req.method === "DELETE") {
+            hub.attachments.cancelTransfer(device, key);
+            res.writeHead(204).end();
+            return;
+          }
+          if (req.method !== "POST") {
+            res.writeHead(405).end();
+            return;
+          }
+          const length = Number(req.headers["content-length"]);
+          if (length > UPLOAD_CHUNK) throw new AttachmentRefused("Fragment trop grand.", 413);
+          const options = {
+            name: decodeURIComponent(String(req.headers["x-file-name"] ?? "")),
+            total: Number(req.headers["x-upload-total"]),
+            offset: Number(req.headers["x-upload-offset"]),
+            digest: String(req.headers["x-upload-sha256"] ?? ""),
+          };
+          const chunks: Buffer[] = [];
+          let size = 0;
+          const keep = (chunk: Buffer) => {
+            size += chunk.length;
+            if (size <= UPLOAD_CHUNK) {
+              chunks.push(chunk);
+              return;
+            }
+            chunks.length = 0;
+            req.off("data", keep);
+            refused(new AttachmentRefused("Fragment trop grand.", 413));
+            dropRest(req);
+          };
+          req.on("data", keep);
+          req.on("error", () => undefined);
+          req.on("end", () => {
+            if (size > UPLOAD_CHUNK) return;
+            void hub.attachments
+              .receiveChunk(device, key, options, Buffer.concat(chunks))
+              .then((progress) => {
+                if (!res.writableEnded && !res.destroyed) json(res, 200, progress);
+              }, refused);
+          });
+        } catch (error) {
+          dropRest(req);
+          refused(error);
+        }
+        return;
+      }
 
       if (parts.length === 0 && req.method === "POST") {
         const rawLength = req.headers["content-length"];
