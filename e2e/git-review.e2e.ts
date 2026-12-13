@@ -1001,6 +1001,99 @@ describe("git, review, project settings, artifacts, images, and on-demand screen
         : 0;
     };
 
+    it(
+      "previews a desktop selection and rechecks it before filling a new thread",
+      () =>
+        run(undefined, async (page, errors) => {
+          const repo = path.join(env.dir, "selection-demo");
+          initE2eGitRepo(repo, { "document.md": "# Titre" });
+          await addProject(page, repo);
+          await page.addInitScript(
+            (bytes) => {
+              let current = true;
+              const offer = { id: "test-1", source: "files", count: 2, until: Date.now() + 300000 };
+              Object.assign(window, {
+                moonDesktop: {
+                  notify: async () => "unsupported",
+                  close: () => {},
+                  onOpen: () => {},
+                  share: {
+                    subscribe: () => () => {},
+                    peek: async () => (current ? offer : undefined),
+                    cancel: (id: string) => {
+                      if (id === offer.id) current = false;
+                    },
+                    read: async (id: string, projectId: string, expected?: string) => {
+                      if (id !== offer.id || !current) throw Error();
+                      const fingerprint = projectId + "-1";
+                      sessionStorage.setItem(
+                        expected ? "confirmed" : "inspected",
+                        expected ?? fingerprint,
+                      );
+                      return {
+                        fingerprint,
+                        text: "Texte reçu",
+                        files: [
+                          { name: "document.md", type: "text/markdown", size: 9 },
+                          {
+                            name: "dessin.png",
+                            type: "image/png",
+                            size: bytes.length,
+                            image: Uint8Array.from(bytes),
+                          },
+                        ],
+                      };
+                    },
+                  },
+                },
+              });
+            },
+            Array.from(png(38, 28, [10, 20, 140])),
+          );
+          const sent: string[] = [];
+          page.on("websocket", (ws) =>
+            ws.on("framesent", ({ payload }) => {
+              if (
+                String(payload).includes("Texte reçu") ||
+                String(payload).includes("Révisé avant envoi")
+              )
+                sent.push(String(payload).slice(0, 20));
+            }),
+          );
+          await page.reload();
+          const panel = byDlg(page, "Brouillon du bureau");
+          await panel.getByLabel("Projet destinataire").selectOption({ label: "selection-demo" });
+          await panel.getByLabel("Agent destinataire").selectOption({ label: "Agent de démo" });
+          await byBtn(panel, "Charger l’aperçu").click();
+          await poll(() =>
+            panel
+              .getByRole("img", { name: "dessin.png" })
+              .evaluate((img: HTMLImageElement) => img.naturalWidth),
+          ).toBe(38);
+          const text = panel.getByLabel("Texte du brouillon");
+          expect(await text.inputValue()).toBe("Texte reçu");
+          await text.fill("Révisé avant envoi");
+          const count = waiting();
+          await byBtn(panel, "Placer dans le brouillon").click();
+          await gone(panel);
+          await poll(() => composerOf(page).inputValue()).toBe("Révisé avant envoi");
+          await byBtn(page, /^Agent : Agent de démo/).waitFor();
+          await drafts(page).getByRole("img", { name: "dessin.png" }).waitFor();
+          await poll(waiting).toBe(count + 1);
+          const [before, after] = await page.evaluate(() => [
+            sessionStorage.getItem("inspected"),
+            sessionStorage.getItem("confirmed"),
+          ]);
+          expect(after).toBeTruthy();
+          expect(after).toBe(before);
+          expect(sent).toEqual([]);
+          await byBtn(page, "Retirer dessin.png").click();
+          await poll(waiting).toBe(count);
+          expect(errors).toEqual([]);
+        }),
+      45000,
+    );
+
     it("joins images to a message, shows them in the thread and gives them to the agent", () => {
       const repo = path.join(env.dir, "images-demo");
       initE2eGitRepo(repo, { "README.md": "# Démo\n" });

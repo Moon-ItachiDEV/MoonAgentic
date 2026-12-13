@@ -29,6 +29,8 @@ import { Presence } from "./components/Presence.tsx";
 import { type Confirmation, ConfirmDialog } from "./components/ConfirmDialog.tsx";
 import { AppUpdateHostOnDemand } from "./components/UpdateBar.tsx";
 import { TopRight, UpdCap } from "./components/UpdateCapsule.tsx";
+import { desktopShell, type DesktopDraft, type NativeOffer } from "./desktop.ts";
+import { appLock } from "./app-lock.ts";
 import { Home } from "./components/Home.tsx";
 import { LockSheet } from "./components/LockSheet.tsx";
 import { ErrorBoundary } from "./components/ErrorBoundary.tsx";
@@ -133,6 +135,9 @@ const ReviewDialog = onDemand(() =>
 // there, where a screen fetched at the tap answers a third of a second late.
 const NewProjectDialog = onDemand(() =>
   import("./components/NewProjectDialog.tsx").then((m) => m.NewProjectDialog),
+);
+const NativeInbox = onDemand(() =>
+  import("./components/NativeInbox.tsx").then((m) => m.NativeInbox),
 );
 const GettingStarted = onDemand(() =>
   import("./start/GettingStarted.tsx").then((m) => m.GettingStarted),
@@ -258,6 +263,59 @@ export function App({ restored }: { restored?: WindowView } = {}) {
   // The layout follows the window's width: phone, iPad, computer.
   const screen = useScreen();
   const flags = useScrFlags();
+  const share = desktopShell()?.share;
+  const [offer, openDraft] = useState<NativeOffer>();
+  const [incoming, stage] = useState<DesktopDraft>();
+  useEffect(() => {
+    if (!share || state.status !== "open" || !state.ready) {
+      openDraft(undefined);
+      stage(undefined);
+      return;
+    }
+    let current = 0;
+    const update = () => {
+      const seq = ++current;
+      if (appLock.locked()) {
+        openDraft(undefined);
+        stage(undefined);
+        return;
+      }
+      void share
+        .peek()
+        .then((item) => {
+          if (seq === current) openDraft(item);
+        })
+        .catch(() => undefined);
+    };
+    const off = share.subscribe(update);
+    const unlock = appLock.subscribe(update);
+    update();
+    return () => {
+      current++;
+      off();
+      unlock();
+    };
+  }, [share, state.status, state.ready]);
+  useEffect(() => {
+    if (!share || !offer) return;
+    const timeout = setTimeout(
+      () => {
+        share.cancel(offer.id);
+        openDraft((current) => (current?.id === offer.id ? undefined : current));
+        connection.notify("Sélection expirée. Rouvre le partage depuis le bureau.");
+      },
+      Math.max(0, offer.until - Date.now()),
+    );
+    return () => clearTimeout(timeout);
+  }, [share, offer]);
+  useEffect(() => {
+    if (!incoming) return;
+    const timeout = setTimeout(() => {
+      stage(undefined);
+      connection.notify("Aucun éditeur disponible. Reprends le partage depuis le bureau.");
+    }, 5000);
+    return () => clearTimeout(timeout);
+  }, [incoming]);
   const [intro, start] = useState(false);
   const [creatingProject, setCreatingProject] = useState(false);
   const [reviewOpen, setReviewOpen] = useState(!!restored?.review);
@@ -993,6 +1051,8 @@ export function App({ restored }: { restored?: WindowView } = {}) {
       {t && !t.archived && renderDecisionCard(t, t.kind === "coordinator")}
       <Composer
         key={t?.id ?? "new"}
+        incoming={incoming}
+        onDraftTaken={() => stage(undefined)}
         agents={state.agents}
         favorites={state.favorites}
         thread={t}
@@ -1962,6 +2022,35 @@ export function App({ restored }: { restored?: WindowView } = {}) {
         )}
         <div className="veil" id="veil" onClick={() => setDrawer(false)} />
       </section>
+      {share && offer && state.ready && state.status === "open" && !appLock.locked() && (
+        <LazyOverlay
+          open
+          retry={NativeInbox.retry}
+          resetKey={offer.id}
+          onClose={() => {
+            share.cancel(offer.id);
+            openDraft(undefined);
+          }}
+        >
+          <NativeInbox
+            key={offer.id}
+            offer={offer}
+            share={share}
+            projects={codeProjects}
+            agents={state.agents}
+            threads={state.threads}
+            initial={project?.id}
+            onClose={() => openDraft(undefined)}
+            onDone={(draft) => {
+              openDraft(undefined);
+              start(false);
+              go(draft.threadId ? { name: "thread", threadId: draft.threadId } : { name: "home" });
+              pickProject(draft.projectId);
+              stage(draft);
+            }}
+          />
+        </LazyOverlay>
+      )}
       {intro && (
         <LazyOverlay
           open

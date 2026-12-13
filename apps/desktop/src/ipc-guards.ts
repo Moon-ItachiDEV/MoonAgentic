@@ -42,6 +42,7 @@ export type ServerIpcMessage =
   | { moon: "hello" }
   | { moon: "check" }
   | { moon: "install"; version: string }
+  | { moon: "share.scope"; nonce: string; root?: string }
   | TrayData
   | { moon: "settings"; openAtLogin?: boolean; preventSleep?: boolean; sleepPolicy?: SleepPolicy }
   | { moon: "notice.show"; notice: DesktopNotice; mutedAs: string }
@@ -59,6 +60,13 @@ export function parseServerIpcMessage(message: unknown): ServerIpcMessage | unde
       return activityOf(m);
     case "hello":
       return { moon: "hello" };
+    case "share.scope":
+      if (typeof m.nonce !== "string" || m.nonce.length > 80) return;
+      return {
+        moon: "share.scope",
+        nonce: m.nonce,
+        ...(typeof m.root === "string" && m.root.length <= 32768 ? { root: m.root } : {}),
+      };
     case "check":
       return { moon: "check" };
     case "install":

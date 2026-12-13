@@ -35,6 +35,7 @@ export type ToShell =
   | { moon: "hello" }
   | { moon: "check" }
   | { moon: "install"; version: string }
+  | { moon: "share.scope"; nonce: string; root?: string }
   | {
       moon: "settings";
       openAtLogin?: boolean;

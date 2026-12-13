@@ -1038,6 +1038,26 @@ export class Hub {
     });
     if (options.shell?.desktop) {
       const shell = options.shell;
+      // Private process IPC only. A renderer cannot choose a directory, and gets
+      // no further access once the project becomes locked, archived or removed.
+      shell.onMessage((message) => {
+        if (this.closed || !message || typeof message !== "object") return;
+        const { moon, nonce, projectId } = message as Record<string, unknown>;
+        if (
+          moon !== "share.project" ||
+          typeof nonce !== "string" ||
+          nonce.length > 80 ||
+          typeof projectId !== "string" ||
+          projectId.length > 200
+        )
+          return;
+        const p = this.store.getProject(projectId);
+        shell.send({
+          moon: "share.scope",
+          nonce,
+          ...(p && !p.archived && !this.locks.isLocked(projectId) ? { root: p.path } : {}),
+        });
+      });
       this.desktopActivity = new DesktopActivity(
         (p) => this.locks.isLocked(p),
         () => [...this.pendingRequests(), ...this.pendingQuestions()],

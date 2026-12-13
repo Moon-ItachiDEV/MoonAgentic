@@ -191,6 +191,7 @@ describe("desktop IPC guards", () => {
       "onPower",
       "onVisible",
       "saveView",
+      "share",
       "syncNotifications",
       "takeView",
     ]);

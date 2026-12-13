@@ -1,3 +1,5 @@
+import { trackEditor } from "../native-inbox.ts";
+import { desktopShell, type DesktopDraft } from "../desktop.ts";
 import { setThreadModel } from "../thread-model.ts";
 import { turnUnderWay } from "../queue.ts";
 import {
@@ -130,6 +132,8 @@ export function enterSends(): boolean {
 const FILE_SEARCH_DELAY_MS = 60;
 
 export function Composer(props: {
+  incoming?: DesktopDraft;
+  onDraftTaken?: () => void;
   agents: AgentInfo[];
   favorites: Favorites;
   thread: Thread | undefined;
@@ -298,6 +302,47 @@ export function Composer(props: {
     (agents.find((a) => a.id === pickedAgentId && a.available) ?? agents.find((a) => a.available))
       ?.id;
   const agent = agents.find((a) => a.id === agentId);
+  const applied = useRef<string | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (!desktopShell()?.share) return;
+    return trackEditor(writer, {
+      project: project?.id,
+      thread: thread?.id,
+      length: draftValue.length,
+      images: images.drafts.length,
+      busy,
+    });
+  }, [writer, project?.id, thread?.id, draftValue, images.drafts.length, busy]);
+  useEffect(() => {
+    const d = props.incoming;
+    if (
+      !d ||
+      applied.current === d.id ||
+      d.threadId !== thread?.id ||
+      d.projectId !== project?.id ||
+      props.loose
+    )
+      return;
+    applied.current = d.id;
+    props.onDraftTaken?.();
+    if (
+      project.locked ||
+      project.archived ||
+      thread?.archived ||
+      (thread && thread.agentId !== d.agentId) ||
+      !agents.some((a) => a.id === d.agentId && a.available)
+    ) {
+      connection.notify("Destination modifiée. Reprends le partage depuis le bureau.");
+      return;
+    }
+    if (!thread) {
+      setPickedAgentId(d.agentId);
+      setAlternative(undefined);
+    }
+    if (d.text) setText((value) => (value ? value + "\n\n" + d.text : d.text));
+    if (d.files.length) images.add(d.files);
+    input.current?.focus();
+  }, [props.incoming, props.loose, project, thread, agents]);
   const mode = thread?.permissionMode ?? newMode;
   const pickedModel = agent && (modelPicks[agent.id] ?? readPref(`model.${agent.id}`));
   // A thread handed to another agent has no model until that agent starts: its default.
@@ -973,11 +1018,17 @@ export function Composer(props: {
     window.addEventListener("dragenter", enter);
     window.addEventListener("dragleave", leave);
     window.addEventListener("dragover", hover);
+    const clearDrop = () => {
+      over = 0;
+      setDropping(false);
+    };
+    window.addEventListener("moonagentic.drop-end", clearDrop);
     window.addEventListener("drop", drop);
     return () => {
       window.removeEventListener("dragenter", enter);
       window.removeEventListener("dragleave", leave);
       window.removeEventListener("dragover", hover);
+      window.removeEventListener("moonagentic.drop-end", clearDrop);
       window.removeEventListener("drop", drop);
     };
   }, [canTake]);

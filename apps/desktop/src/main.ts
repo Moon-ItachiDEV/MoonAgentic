@@ -1,5 +1,7 @@
 // MoonAgentic's desktop shell: it runs the same server as `pnpm start` and shows the same
 // interface in a window, with an icon by the clock so that it keeps running once closed.
+import { randomUUID } from "node:crypto";
+import { NativeDraft, sharedPaths } from "./native-draft.ts";
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync, statfsSync } from "node:fs";
 import os from "node:os";
@@ -9,6 +11,7 @@ import {
   app,
   BaseWindow,
   BrowserWindow,
+  clipboard,
   dialog,
   ipcMain,
   type IpcMainEvent,
@@ -104,6 +107,50 @@ let window: BrowserWindow | undefined;
 let sessionSentinel: BaseWindow | undefined;
 let tray: Tray | undefined;
 let quitting = false;
+const draftSlot = new NativeDraft();
+const scopes = new Map<string, (dir?: string) => void>();
+function shareScope(projectId: string) {
+  return new Promise<string | undefined>((resolve) => {
+    if (server.state.kind !== "ready" || systemLocked || interfaceLocked || scopes.size >= 4) {
+      resolve(undefined);
+      return;
+    }
+    const nonce = randomUUID();
+    const timer = setTimeout(() => {
+      scopes.delete(nonce);
+      resolve(undefined);
+    }, 5000);
+    timer.unref();
+    scopes.set(nonce, (root) => {
+      clearTimeout(timer);
+      scopes.delete(nonce);
+      resolve(root);
+    });
+    server.send({ moon: "share.project", nonce, projectId });
+  });
+}
+function offerShare() {
+  if (!app.isReady() || !tray) return;
+  showWindow();
+  if (window && !window.isDestroyed() && isServerPage(window.webContents.getURL()))
+    window.webContents.send("moonagentic.share.ready");
+}
+function shareFiles(paths: string[]) {
+  draftSlot.files(paths);
+  offerShare();
+}
+let openingFiles: string[] = [];
+let openingTimer: ReturnType<typeof setTimeout> | undefined;
+app.on("open-file", (event, file) => {
+  event.preventDefault();
+  if (openingFiles.length < 9) openingFiles.push(file);
+  clearTimeout(openingTimer);
+  openingTimer = setTimeout(() => {
+    const paths = openingFiles;
+    openingFiles = [];
+    shareFiles(paths);
+  }, 100);
+});
 const sleepLease = new SleepLease();
 let onBattery: boolean | undefined;
 let trayData: TrayData | undefined;
@@ -123,7 +170,13 @@ if (!app.requestSingleInstanceLock()) {
   // MoonAgentic is already running: the one already open shows itself instead.
   app.quit();
 } else {
-  app.on("second-instance", () => showWindow());
+  const files = sharedPaths(process.argv, app.isPackaged);
+  if (files) draftSlot.files(files);
+  app.on("second-instance", (_event, argv) => {
+    const next = sharedPaths(argv, app.isPackaged);
+    if (next) shareFiles(next);
+    else showWindow();
+  });
   void app.whenReady().then(start);
 }
 
@@ -213,6 +266,9 @@ function fromServer(message: unknown): void {
   const parsed = parseServerIpcMessage(message);
   if (!parsed) return;
   switch (parsed.moon) {
+    case "share.scope":
+      scopes.get(parsed.nonce)?.(parsed.root);
+      return;
     case "activity":
       trayData = parsed;
       applySleepSetting();
@@ -353,7 +409,7 @@ function start(): void {
   // the server relays notifications directly over IPC so renderer/GPU stay unloaded.
   // On first hidden launch after upgrading from a build that hadn't synced notification prefs yet,
   // load hidden once so localStorage syncs to settings.json, then hibernate.
-  if (!openedAtLogin) {
+  if (!openedAtLogin || draftSlot.offer()) {
     createWindow(true);
   } else if (settings.notificationsEnabled === undefined) {
     createWindow(false);
@@ -793,6 +849,43 @@ ipcMain.handle("moonagentic.view.take", (event) => {
   viewBeforeSleep = undefined;
   return view && view.origin === currentOrigin() ? view.value : undefined;
 });
+ipcMain.handle("moonagentic.share.peek", (event) =>
+  fromInterface(event) && !systemLocked && !interfaceLocked ? draftSlot.offer() : undefined,
+);
+ipcMain.on("moonagentic.share.drop", (event, files: unknown) => {
+  if (
+    !fromInterface(event) ||
+    systemLocked ||
+    interfaceLocked ||
+    !Array.isArray(files) ||
+    files.length > 9 ||
+    !files.every((f) => typeof f === "string")
+  )
+    return;
+  shareFiles(files);
+});
+ipcMain.on("moonagentic.share.cancel", (event, id: unknown) => {
+  if (fromInterface(event) && typeof id === "string") draftSlot.clear(id);
+});
+ipcMain.handle(
+  "moonagentic.share.read",
+  async (event, id: unknown, projectId: unknown, expected: unknown) => {
+    if (
+      !fromInterface(event) ||
+      systemLocked ||
+      interfaceLocked ||
+      typeof id !== "string" ||
+      typeof projectId !== "string" ||
+      projectId.length > 200 ||
+      (expected !== undefined && typeof expected !== "string")
+    )
+      return { error: "Sélection inaccessible." };
+    const result = await draftSlot.inspect(id, projectId, shareScope, expected);
+    if (!fromInterface(event) || systemLocked || interfaceLocked)
+      return { error: "Session verrouillée." };
+    return result;
+  },
+);
 ipcMain.on("moonagentic.interface.locked", (event, value: unknown) => {
   if (!fromInterface(event) || typeof value !== "boolean") return;
   interfaceLocked = value;
@@ -1012,6 +1105,34 @@ function updateTray(): void {
   tray.setContextMenu(
     Menu.buildFromTemplate([
       { label: "Ouvrir MoonAgentic", click: () => showWindow() },
+      {
+        label: "Préparer un brouillon",
+        enabled: ready && !systemLocked && !interfaceLocked,
+        submenu: [
+          {
+            label: "À partir de fichiers…",
+            click: async () => {
+              if (systemLocked || interfaceLocked) return;
+              const result = await dialog.showOpenDialog({
+                title: "Fichiers du projet",
+                properties: ["openFile", "multiSelections"],
+              });
+              if (!result.canceled && !systemLocked && !interfaceLocked)
+                shareFiles(result.filePaths);
+            },
+          },
+          {
+            label: "Avec le texte du presse-papiers",
+            click: async () => {
+              if (systemLocked || interfaceLocked) return;
+              const content = await clipboard.readText().catch(() => "");
+              if (systemLocked || interfaceLocked) return;
+              draftSlot.text(content);
+              offerShare();
+            },
+          },
+        ],
+      },
       { label, enabled: false },
       ...(ready ? activityItems() : []),
       { type: "separator" },
