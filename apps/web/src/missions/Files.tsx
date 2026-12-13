@@ -1,3 +1,4 @@
+import { missionsText } from "../i18n/messages/missions.ts";
 import { stamp } from "../i18n/locale.ts";
 import type { ClientMessage, MissionFiles, Thread } from "@moonagentic/protocol";
 import { useState } from "react";
@@ -11,12 +12,11 @@ export function Files({ thread, threads }: Props) {
   const choices = threads.filter((t) => t.id !== thread.id && !t.archived);
   const [selected, select] = useState("");
   const other = choices.find((t) => t.id === selected) ?? choices[0];
-  if (thread.archived || !other)
-    return <p>Choisis deux missions non archivées pour comparer leurs fichiers.</p>;
+  if (thread.archived || !other) return <p>{missionsText("choose")}</p>;
   return (
     <>
       <label>
-        Comparer avec
+        {missionsText("compare")}
         <select value={other.id} onChange={(e) => select(e.target.value)}>
           {choices.map((t) => (
             <option key={t.id} value={t.id}>
@@ -50,9 +50,9 @@ function Pair({ left, right }: { left: Thread; right: Thread }) {
   if (!data)
     return (
       <>
-        <p role="status">{error || "Lecture des deux dossiers…"}</p>
+        <p role="status">{error || missionsText("reading")}</p>
         <button className="b2 soft press" type="button" disabled={busy} onClick={() => void run()}>
-          Actualiser les dossiers
+          {missionsText("refreshFiles")}
         </button>
       </>
     );
@@ -92,30 +92,28 @@ function Pair({ left, right }: { left: Thread; right: Thread }) {
       <section className="detail-card">
         <strong>
           {data.shared
-            ? "Dossier partagé"
+            ? missionsText("shared")
             : sides.some((s) => s.unavailable)
-              ? "Isolation à vérifier"
-              : "Dossiers séparés"}
+              ? missionsText("isolation")
+              : missionsText("separate")}
         </strong>
-        <span>Observation du {stamp(data.at)}</span>
+        <span>
+          {missionsText("observation")} {stamp(data.at)}
+        </span>
         <p role="status">{risk.reason}</p>
-        {risk.partial && (
+        {risk.partial && <p>{missionsText("partial")}</p>}
+        {risk.common.length > 0 && (
           <p>
-            Vue partielle. Des chemins peuvent manquer. Aucun constat d’absence de conflit n’est
-            possible.
+            {missionsText("common")} {risk.common.join(", ")}
           </p>
         )}
-        {risk.common.length > 0 && <p>Chemins communs · {risk.common.join(", ")}</p>}
         {!!risk.close.length && !risk.common.length && (
-          <p>Dossiers voisins · {risk.close.map((d) => d || "racine").join(", ")}</p>
+          <p>
+            {missionsText("nearby")} {risk.close.map((d) => d || "racine").join(", ")}
+          </p>
         )}
-        {data.shared && (
-          <p>Les changements observés appartiennent au dossier. Leur auteur est inconnu.</p>
-        )}
-        <p>
-          Cette répartition sert à la coordination humaine. Aucun message, changement Git ou arrêt
-          de tâche.
-        </p>
+        {data.shared && <p>{missionsText("origin")}</p>}
+        <p>{missionsText("allocationHelp")}</p>
       </section>
       {sides.map((s, i) => {
         const t = i ? right : left;
@@ -128,21 +126,27 @@ function Pair({ left, right }: { left: Thread; right: Thread }) {
         return (
           <section className="detail-card" key={s.id}>
             <strong>
-              {t.title} · {t.id.slice(-6)} · {s.branch || "Dossier de travail"}
+              {t.title} · {t.id.slice(-6)} · {s.branch || missionsText("directory")}
             </strong>
             {s.unavailable ? (
-              <p>État Git indisponible.</p>
+              <p>{missionsText("unavailableGit")}</p>
             ) : (
               <details>
-                <summary>Changements observés · {s.changes.length}</summary>
+                <summary>
+                  {missionsText("changes")} {s.changes.length}
+                </summary>
                 {s.changes.map((p) => (
                   <div key={p}>{p}</div>
                 ))}
               </details>
             )}
-            {!!s.omitted && <p>{s.omitted} chemin(s) omis</p>}
+            {!!s.omitted && (
+              <p>
+                {s.omitted} {missionsText("omitted")}
+              </p>
+            )}
             <label>
-              Chemins prévus · un par ligne
+              {missionsText("planned")}
               <textarea
                 rows={3}
                 disabled={busy}
@@ -157,15 +161,15 @@ function Pair({ left, right }: { left: Thread; right: Thread }) {
                 checked={d.readOnly}
                 onChange={(e) => patch({ readOnly: e.target.checked })}
               />
-              Lecture seule prévue
+              {missionsText("readOnly")}
             </label>
             <label>
-              Répartition ou décalage
+              {missionsText("split")}
               <input
                 maxLength={400}
                 disabled={busy}
                 value={d.note}
-                placeholder="Ex. Attendre la fin des tests"
+                placeholder={missionsText("example")}
                 onChange={(e) => patch({ note: e.target.value })}
               />
             </label>
@@ -173,11 +177,10 @@ function Pair({ left, right }: { left: Thread; right: Thread }) {
         );
       })}
       {error && <p role="alert">{error}</p>}
-      {saved && <p role="status">Répartition enregistrée pour les deux missions.</p>}
+      {saved && <p role="status">{missionsText("assigned")}</p>}
       {confirm && (
         <p>
-          Enregistrer pour « {left.title} » ({left.id.slice(-6)}) et « {right.title} » (
-          {right.id.slice(-6)}) ?
+          {missionsText("both", left.title, left.id.slice(-6), right.title, right.id.slice(-6))}
         </p>
       )}
       <div className="detail-actions">
@@ -190,7 +193,7 @@ function Pair({ left, right }: { left: Thread; right: Thread }) {
             void run();
           }}
         >
-          Actualiser les dossiers
+          {missionsText("refreshFiles")}
         </button>
         <button
           type="button"
@@ -198,7 +201,7 @@ function Pair({ left, right }: { left: Thread; right: Thread }) {
           disabled={busy || !Object.keys(edited).length}
           onClick={() => void write()}
         >
-          {confirm ? "Confirmer la répartition" : "Revoir la répartition"}
+          {confirm ? missionsText("confirmAssignment") : missionsText("reviewAssignment")}
         </button>
       </div>
     </>

@@ -1,3 +1,5 @@
+import { tr } from "../i18n/text.ts";
+import { missionsText } from "../i18n/messages/missions.ts";
 import { stamp } from "../i18n/locale.ts";
 import type {
   ClientMessage,
@@ -14,11 +16,21 @@ import { useMissionData } from "./useMissionData.ts";
 
 type Change = NonNullable<Extract<ClientMessage, { type: "thread.missionCriteria" }>["change"]>;
 const labels = {
-  missing: "Preuve absente",
-  changed: "À revoir · preuve modifiée",
-  review: "À vérifier",
-  refused: "Résultat refusé",
-  accepted: "Validé explicitement",
+  get missing() {
+    return missionsText("evidence");
+  },
+  get changed() {
+    return missionsText("revised");
+  },
+  get review() {
+    return missionsText("review");
+  },
+  get refused() {
+    return missionsText("rejected");
+  },
+  get accepted() {
+    return missionsText("approved");
+  },
 };
 const date = (v: number) => stamp(v);
 function ref(e: MissionEvidence) {
@@ -26,7 +38,9 @@ function ref(e: MissionEvidence) {
 }
 function title(e: MissionEvidence) {
   return [
-    e.kind === "artifact" ? "Livrable v" + e.version : "Réponse " + e.version.slice(0, 7),
+    e.kind === "artifact"
+      ? missionsText("artifact") + e.version
+      : missionsText("answer") + e.version.slice(0, 7),
     e.label,
     date(e.at),
   ].join(" · ");
@@ -75,7 +89,7 @@ export function Criteria({
         }
       >
         {title(e)}
-        {!visible ? " · Indisponible" : ""}
+        {!visible ? missionsText("unavailable") : ""}
       </button>
     );
   }
@@ -83,12 +97,9 @@ export function Criteria({
     data ? run({ expected: data.revision, action }) : Promise.resolve(false);
   return (
     <>
-      <p>
-        Les critères du demandeur restent indépendants des étapes du plan. Seule ta décision valide
-        une version précise.
-      </p>
+      <p>{missionsText("independent")}</p>
       <label>
-        Nouveau critère
+        {missionsText("criterion")}
         <input value={text} maxLength={500} onChange={(e) => setText(e.target.value)} />
       </label>
       <div className="detail-actions">
@@ -100,19 +111,14 @@ export function Criteria({
             if (await apply({ type: "add", text })) setText((x) => (x === text ? "" : x));
           }}
         >
-          Ajouter le critère
+          {missionsText("add")}
         </button>
         <button type="button" className="b2 soft press" disabled={busy} onClick={() => void run()}>
-          Actualiser les preuves
+          {missionsText("refreshEvidence")}
         </button>
       </div>
       {error && <p role="alert">{error}</p>}
-      {data?.capped && (
-        <p>
-          Les 50 dernières réponses et les 50 derniers livrables sont proposés en plus des preuves
-          déjà utilisées.
-        </p>
-      )}
+      {data?.capped && <p>{missionsText("last")}</p>}
       {data?.criteria.map((c) => {
         const current = c.history[0];
         const selected = data.choices.find(
@@ -148,12 +154,12 @@ export function Criteria({
               </>
             )}
             <label>
-              Preuve à examiner
+              {missionsText("reviewEvidence")}
               <select
                 value={selected ? ref(selected) : ""}
                 onChange={(e) => choose({ ...choices, [c.id]: e.target.value })}
               >
-                <option value="">Choisir une version</option>
+                <option value="">{missionsText("version")}</option>
                 {data.choices.map((e) => (
                   <option key={ref(e)} value={ref(e)}>
                     {title(e)}
@@ -169,7 +175,7 @@ export function Criteria({
                 disabled={busy || !selected}
                 onClick={() => void vote("review")}
               >
-                Relier sans valider
+                {missionsText("link")}
               </button>
               <button
                 type="button"
@@ -177,7 +183,7 @@ export function Criteria({
                 disabled={busy || !selected}
                 onClick={() => void vote("refused")}
               >
-                Refuser
+                {tr("decline")}
               </button>
               <button
                 type="button"
@@ -185,12 +191,12 @@ export function Criteria({
                 disabled={busy || !selected}
                 onClick={() => void vote("accepted")}
               >
-                Valider cette version
+                {missionsText("approve")}
               </button>
             </div>
             {c.history.length > 1 && (
               <details>
-                <summary>Décisions précédentes · 30 dernières conservées</summary>
+                <summary>{missionsText("history")}</summary>
                 {c.history.slice(1).map((v, i) => (
                   <div key={i}>
                     <p>
@@ -211,11 +217,11 @@ export function Criteria({
                   else setRemove(c.id);
                 }}
               >
-                {remove === c.id ? "Confirmer la suppression du critère" : "Retirer ce critère"}
+                {remove === c.id ? missionsText("confirmDelete") : missionsText("removeCriterion")}
               </button>
               {remove === c.id && (
                 <button type="button" className="b2 soft press" onClick={() => setRemove("")}>
-                  Conserver
+                  {missionsText("keep")}
                 </button>
               )}
             </div>

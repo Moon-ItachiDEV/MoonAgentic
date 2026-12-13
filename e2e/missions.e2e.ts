@@ -133,6 +133,48 @@ it("finds the exact failure or an unknown link in one click on the original repo
       await desk.waitFor({ state: "hidden" });
     }
   }));
+it.each([false, true])(
+  "keeps all six tabs accessible on narrow English screens with expanded labels %s",
+  (expand) =>
+    withPage(
+      env,
+      { ...IPHONE, raw: true, viewport: { width: 320, height: 680 } },
+      async (page, errors) => {
+        await page.addInitScript((grow) => {
+          localStorage.setItem("moonagentic.language", "en");
+          localStorage.setItem("moonagentic.region", "en-GB");
+          localStorage.setItem("moonagentic.pseudo", grow ? "1" : "");
+        }, expand);
+        const url = new URL(env.url);
+        url.pathname = "/t/task";
+        await page.goto(url.href);
+        await byBtn(page, /^Attempt log/).click();
+        const desk = byDlg(page, /^Mission tracking/);
+        await desk.getByText(/Failure .*Pilote 0/).waitFor();
+        await desk.getByText("Erreur de vérification", { exact: true }).waitFor();
+        for (const [tab, proof] of [
+          ["Criteria", /Add criterion/],
+          ["Files", /Compare with/],
+          ["Budget", /101 tokens/],
+          ["Queue", /Coordinator queue/],
+          ["Activity", /Last observed/],
+          ["Attempts", /Unknown link/],
+        ] as const) {
+          await byBtn(desk, new RegExp("^" + tab + "(?: élargi.*| é.*)?$"))
+            .first()
+            .click();
+          await desk.getByText(proof).first().waitFor();
+          expect(await scrollWidth(page)).toBeLessThanOrEqual(320);
+          expect(await desk.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(
+            1,
+          );
+        }
+        expect(errors).toEqual([]);
+      },
+    ),
+  60_000,
+);
+
 it("keeps the failed, interrupted and successful attempts separate and opens evidence", () =>
   withPage(env, { ...IPHONE, path: "/t/task" }, async (page, errors) => {
     const desk = await board(page);

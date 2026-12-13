@@ -1,3 +1,5 @@
+import { missionsText } from "../i18n/messages/missions.ts";
+import { count } from "../i18n/text.ts";
 import { region, stamp } from "../i18n/locale.ts";
 import {
   missionScope,
@@ -13,7 +15,7 @@ const fmt = (n: number) => n.toLocaleString(region(), { maximumFractionDigits: 8
 const date = (v: number) => stamp(v);
 type Draft = Omit<MissionBudgetRule, "limit"> & { value: string };
 type Change = { expected: string; rule: MissionBudgetRule | null };
-const tag = (unit: string) => (unit === "tokens" ? "jetons" : unit);
+const tag = (unit: string) => (unit === "tokens" ? missionsText("tokens") : unit);
 export function Budget({ thread, threads }: { thread: Thread; threads: Thread[] }) {
   const source = threads.map((t) => [t.id, t.status, t.openedBy, t.parentId]).join("|");
   const { data, run, busy, error } = useMissionData<MissionBudget, Change>(
@@ -57,7 +59,7 @@ export function Budget({ thread, threads }: { thread: Thread; threads: Thread[] 
     const { value: _value, ...pick } = draft;
     if (await run({ expected: data.revision, rule: remove ? null : { ...pick, limit } })) {
       setEdit(undefined);
-      setConfirmation(remove ? "Budget retiré." : "Budget enregistré.");
+      setConfirmation(remove ? missionsText("removed") : missionsText("saved"));
     }
   };
   const candidates = threads.filter(
@@ -71,52 +73,52 @@ export function Budget({ thread, threads }: { thread: Thread; threads: Thread[] 
   return (
     <>
       <section className="detail-card">
-        <strong>Budget de la mission · {data?.ids.length ?? "…"} fil(s)</strong>
-        <p>
-          Depuis le début de la mission. Les agents communiquent leur usage en fin de tour, parfois
-          avec retard. Les alertes à 80 % et 100 % ne suspendent aucun travail.
-        </p>
+        <strong>
+          {missionsText("title")} {data ? count("threads", data.ids.length) : "…"}
+        </strong>
+        <p>{missionsText("budgetHelp")}</p>
         {data && (
           <>
             <p>
-              Consulté le {date(data.at)} ·{" "}
-              {data.last ? "Dernier relevé le " + date(data.last) : "Aucun relevé"}
+              {missionsText("checked")} {date(data.at)} ·{" "}
+              {data.last ? missionsText("latest", date(data.last)) : missionsText("empty")}
             </p>
             <p>
               {data.records
-                ? fmt(data.tokens) + " jetons · " + data.records + " relevés"
-                : "Jetons inconnus"}
+                ? count("tokens", data.tokens) + " · " + count("records", data.records)
+                : missionsText("unknownTokens")}
             </p>
             {data.costs.map((c) => (
               <span key={c.currency}>
-                {fmt(c.amount)} {c.currency} · {c.records} relevé(s)
+                {fmt(c.amount)} {c.currency} · {count("records", c.records)}
               </span>
             ))}
             <p>
               {data.records
-                ? "Coûts connus pour " +
-                  (data.records - data.unpriced) +
-                  " / " +
-                  data.records +
-                  " relevés. "
+                ? missionsText(
+                    "priced",
+                    fmt(data.records - data.unpriced),
+                    count("records", data.records),
+                  ) + " "
                 : ""}
-              {(!data.records || !!data.unpriced) && "Des coûts sont inconnus."}
+              {(!data.records || !!data.unpriced) && missionsText("missing")}
             </p>
             {rule && (
               <strong>
-                Plafond suivi · {fmt(rule.limit)} {tag(rule.unit)} ·{" "}
+                {missionsText("cap")} {fmt(rule.limit)} {tag(rule.unit)} ·{" "}
                 {used === undefined
-                  ? "Consommation inconnue"
-                  : fmt((100 * used) / rule.limit) + " % relevés"}
+                  ? missionsText("usage")
+                  : missionsText("measured", fmt((100 * used) / rule.limit))}
               </strong>
             )}
             {data.crossed.length > 0 && (
               <p role="status">
-                Seuils atteints · {data.crossed.map((n) => n + " %").join(" et ")}
+                {missionsText("thresholds")}{" "}
+                {data.crossed.map((n) => n + " %").join(missionsText("and"))}
               </p>
             )}
             <details>
-              <summary>Fils comptabilisés</summary>
+              <summary>{missionsText("counted")}</summary>
               {threads
                 .filter((t) => data.ids.includes(t.id))
                 .map((t) => (
@@ -128,15 +130,15 @@ export function Budget({ thread, threads }: { thread: Thread; threads: Thread[] 
           </>
         )}
         <button className="b2 soft press" type="button" disabled={busy} onClick={() => void run()}>
-          Actualiser les relevés
+          {missionsText("refreshUsage")}
         </button>
       </section>
       {error && <p role="alert">{error}</p>}
       {confirmation && <p role="status">{confirmation}</p>}
       <section className="detail-card">
-        <strong>Définir l’enveloppe</strong>
+        <strong>{missionsText("define")}</strong>
         <label>
-          Unité
+          {missionsText("unit")}
           <select value={draft.unit} onChange={(e) => patch({ unit: e.target.value })}>
             {[
               ...new Set([
@@ -154,7 +156,7 @@ export function Budget({ thread, threads }: { thread: Thread; threads: Thread[] 
           </select>
         </label>
         <label>
-          Plafond
+          {missionsText("limit")}
           <input
             type="text"
             inputMode="decimal"
@@ -169,16 +171,13 @@ export function Budget({ thread, threads }: { thread: Thread; threads: Thread[] 
             checked={draft.descendants}
             onChange={(e) => patch({ descendants: e.target.checked })}
           />
-          Inclure les délégations actuelles et futures
+          {missionsText("delegates")}
         </label>
-        <p>
-          {scope.length} fil(s) sélectionné(s) dont la mission principale. Chaque fil est compté une
-          seule fois. Décocher un fil laisse ses sous-tâches sélectionnables.
-        </p>
+        <p>{missionsText("scope", count("threads", scope.length))}</p>
         <details>
-          <summary>Modifier le périmètre</summary>
+          <summary>{missionsText("editScope")}</summary>
           <label>
-            Rechercher un fil
+            {missionsText("search")}
             <input value={filter} onChange={(e) => search(e.target.value)} />
           </label>
           {candidates.slice(0, size).map((t) => (
@@ -202,16 +201,11 @@ export function Budget({ thread, threads }: { thread: Thread; threads: Thread[] 
           ))}
           {candidates.length > size && (
             <button type="button" className="b2 soft press" onClick={() => showMore(size + 25)}>
-              Voir plus de fils
+              {missionsText("more")}
             </button>
           )}
         </details>
-        {!valid && !!draft.value && (
-          <p>
-            Indique un plafond positif, entier pour les jetons. Limite de 500 ajouts et 500
-            exclusions.
-          </p>
-        )}
+        {!valid && !!draft.value && <p>{missionsText("positive")}</p>}
         <div className="detail-actions">
           <button
             type="button"
@@ -219,7 +213,7 @@ export function Budget({ thread, threads }: { thread: Thread; threads: Thread[] 
             disabled={!data || !valid || busy}
             onClick={() => void save()}
           >
-            Enregistrer le budget
+            {missionsText("save")}
           </button>
           {rule && (
             <button
@@ -228,7 +222,7 @@ export function Budget({ thread, threads }: { thread: Thread; threads: Thread[] 
               disabled={busy}
               onClick={() => void save(true)}
             >
-              Retirer le budget
+              {missionsText("remove")}
             </button>
           )}
         </div>

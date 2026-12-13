@@ -145,6 +145,14 @@ export const plurals = {
       ", including its {1} conversations and their working copies",
     ],
   ],
+  records: [
+    ["{1} relevé", "{1} relevés"],
+    ["{1} record", "{1} records"],
+  ],
+  tokens: [
+    ["{1} jeton", "{1} jetons"],
+    ["{1} token", "{1} tokens"],
+  ],
   threads: [
     ["{1} fil", "{1} fils"],
     ["{1} thread", "{1} threads"],

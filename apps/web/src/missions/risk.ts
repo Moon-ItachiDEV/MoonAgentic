@@ -1,8 +1,9 @@
+import { missionsText } from "../i18n/messages/missions.ts";
 import type { MissionFiles } from "@moonagentic/protocol";
 // Shared changes belong to the folder. They do not prove which agent wrote them.
 export function compareFiles({ sides, shared }: MissionFiles) {
   const [a, b] = sides;
-  if (!a || !b) throw new Error("Deux missions sont nécessaires.");
+  if (!a || !b) throw new Error(missionsText("two"));
   const partial = sides.some((s) => s.unavailable || s.omitted > 0);
   const directory = (p: string) => p.split("/").slice(0, -1).join("/");
   const paths = (side: typeof a) => [...new Set([...side.paths, ...(shared ? [] : side.changes)])];
@@ -16,17 +17,17 @@ export function compareFiles({ sides, shared }: MissionFiles) {
   );
   const readOnly = a.readOnly || b.readOnly;
   const reason = readOnly
-    ? "Lecture seule déclarée. Une écriture reste possible si le plan change."
+    ? missionsText("mayWrite")
     : common.length
       ? shared
-        ? "Même fichier et dossier partagé. Les écritures peuvent se remplacer."
-        : "Même chemin dans des dossiers séparés. Une fusion pourra nécessiter une résolution."
+        ? missionsText("sameFile")
+        : missionsText("samePath")
       : caseRisk
-        ? "Certains noms ne diffèrent que par la casse. Selon le disque, ils peuvent désigner le même fichier."
+        ? missionsText("case")
         : close.length
-          ? "Fichiers voisins. Vérifie les dépendances dans le même dossier."
+          ? missionsText("neighbours")
           : !left.length || !right.size
-            ? "Périmètre incomplet. Renseigne les chemins envisagés."
-            : "Aucun chemin commun observé sur ce périmètre.";
+            ? missionsText("incomplete")
+            : missionsText("clear");
   return { common, close, partial, caseRisk, reason };
 }

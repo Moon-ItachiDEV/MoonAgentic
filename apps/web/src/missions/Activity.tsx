@@ -1,3 +1,5 @@
+import { tr } from "../i18n/text.ts";
+import { missionsText } from "../i18n/messages/missions.ts";
 import { stamp } from "../i18n/locale.ts";
 import type { ActivityPanel, ActivityRow, ClientMessage, Thread } from "@moonagentic/protocol";
 import { useEffect, useState } from "react";
@@ -5,14 +7,39 @@ import { newId, connection } from "../connection.ts";
 import { useMissionData } from "./useMissionData.ts";
 
 const states = {
-  active: "En cours",
-  queued: "En file",
-  waiting: "Attend une réponse",
-  requested: "Arrêt demandé",
-  confirmed: "Arrêt confirmé sur l’hôte",
-  unknown: "État inconnu",
+  get active() {
+    return tr("ongoing");
+  },
+  get queued() {
+    return tr("queued");
+  },
+  get waiting() {
+    return missionsText("waiting");
+  },
+  get requested() {
+    return missionsText("requested");
+  },
+  get confirmed() {
+    return missionsText("confirmed");
+  },
+  get unknown() {
+    return missionsText("unknown");
+  },
 };
-const kinds = { thread: "Fil", helper: "Délégation", plan: "Planner", external: "Routine externe" };
+const kinds = {
+  get thread() {
+    return tr("termThread");
+  },
+  get helper() {
+    return missionsText("delegation");
+  },
+  get plan() {
+    return tr("planner");
+  },
+  get external() {
+    return missionsText("external");
+  },
+};
 type Action = NonNullable<Extract<ClientMessage, { type: "project.controlActivity" }>["action"]>;
 export function Activity({
   projectId,
@@ -92,16 +119,13 @@ export function Activity({
   };
   return (
     <>
-      <p>
-        Cette commande agit sur les travaux cochés. Elle laisse les autres tâches et les nouvelles
-        missions indépendantes. Les processus externes peuvent continuer après l’arrêt du fil.
-      </p>
-      {data && <span>Dernière observation · {stamp(data.at)}</span>}
-      {pausedMode && (
-        <p>
-          Le projet est en pause globale. Sa réactivation laisse en pause les missions arrêtées ici.
-        </p>
+      <p>{missionsText("scopeHelp")}</p>
+      {data && (
+        <span>
+          {missionsText("observed")} {stamp(data.at)}
+        </span>
       )}
+      {pausedMode && <p>{missionsText("hold")}</p>}
       {error && <p role="alert">{error}</p>}
       {warnings.map((w, i) => (
         <p key={i} role="alert">
@@ -119,7 +143,7 @@ export function Activity({
               clear();
             }}
           >
-            Suspendre
+            {missionsText("suspend")}
           </button>
           <button
             type="button"
@@ -130,7 +154,7 @@ export function Activity({
               clear();
             }}
           >
-            Reprendre
+            {tr("resume")}
           </button>
           <button
             type="button"
@@ -141,7 +165,7 @@ export function Activity({
               void run();
             }}
           >
-            Actualiser
+            {tr("refresh")}
           </button>
         </div>
       )}
@@ -161,16 +185,15 @@ export function Activity({
             )
           }
         >
-          Sélectionner les travaux compatibles · 100 maximum
+          {missionsText("eligible")}
         </button>
       )}
       {review && (
         <strong>
-          Vérifier la sélection ({selected.length}) avant{" "}
-          {mode === "stop" ? "la suspension" : "la reprise"}
+          {missionsText(mode === "stop" ? "approvePause" : "approveResume", selected.length)}
         </strong>
       )}
-      {data && !rows.length && online && <p>Aucun travail à contrôler actuellement.</p>}
+      {data && !rows.length && online && <p>{missionsText("none")}</p>}
       {(review ? selected : rows).map((t) => {
         const live = threads.find((v) => v.id === t.threadId);
         const uncertain =
@@ -210,11 +233,11 @@ export function Activity({
           </section>
         );
       })}
-      {stale && <p role="alert">La sélection a changé. Vérifie à nouveau les tâches.</p>}
+      {stale && <p role="alert">{missionsText("changed")}</p>}
       <div className="detail-actions">
         {(review || stale) && (
           <button type="button" className="b2 soft press" onClick={clear}>
-            Annuler
+            {tr("cancel")}
           </button>
         )}
         <button
@@ -225,9 +248,9 @@ export function Activity({
         >
           {review
             ? mode === "stop"
-              ? "Confirmer la suspension"
-              : "Confirmer la reprise"
-            : "Vérifier la sélection"}
+              ? missionsText("confirmStop")
+              : missionsText("confirmResume")
+            : missionsText("check")}
         </button>
       </div>
     </>

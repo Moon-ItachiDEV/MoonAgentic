@@ -1,15 +1,29 @@
+import { tr } from "../i18n/text.ts";
+import { missionsText } from "../i18n/messages/missions.ts";
 import { stamp } from "../i18n/locale.ts";
 import type { AttemptState, AttemptReport, Thread, MissionJournal } from "@moonagentic/protocol";
 import { useEffect, useState } from "react";
 import { connection, newId } from "../connection.ts";
 
 const states: Record<AttemptState, string> = {
-  idle: "Tour achevé",
-  running: "En cours",
-  waiting: "En attente",
-  failed: "Échec",
-  cancelled: "Interrompu",
-  unknown: "Fin non documentée",
+  get idle() {
+    return missionsText("completed");
+  },
+  get running() {
+    return tr("ongoing");
+  },
+  get waiting() {
+    return tr("pending");
+  },
+  get failed() {
+    return tr("failure");
+  },
+  get cancelled() {
+    return missionsText("interrupted");
+  },
+  get unknown() {
+    return missionsText("undocumented");
+  },
 };
 const date = (v: number) => stamp(v);
 export function Journal({
@@ -43,7 +57,7 @@ export function Journal({
           if (active) setJournal(r.journal);
         },
         () => {
-          if (active) setError("Journal indisponible. Réessaie une fois connecté.");
+          if (active) setError(missionsText("journalError"));
         },
       );
     return () => {
@@ -58,18 +72,18 @@ export function Journal({
         key={r.itemId}
         onClick={() => onOpen(r.threadId, r.itemId)}
       >
-        {unlinked ? "Lien inconnu · " : ""}
-        {r.failed ? "Rapport d’échec" : "Rapport"} · {date(r.at)} · {r.summary}
+        {unlinked ? missionsText("unlinked") : ""}
+        {r.failed ? missionsText("failure") : missionsText("report")} · {date(r.at)} · {r.summary}
       </button>
     );
   }
   return (
     <>
       <div className="detail-actions">
-        <strong>Journal des tentatives</strong>
+        <strong>{tr("attemptLog")}</strong>
         {focus && (
           <button className="b2 soft press" type="button" onClick={() => setFocus(undefined)}>
-            Toutes les tentatives
+            {missionsText("all")}
           </button>
         )}
         <button
@@ -80,27 +94,23 @@ export function Journal({
             refresh((n) => n + 1);
           }}
         >
-          Actualiser
+          {tr("refresh")}
         </button>
       </div>
       {error && <p role="alert">{error}</p>}
-      {thread.held && <p>En file · La mission n’a pas encore démarré.</p>}
-      {journal?.partial && (
-        <p role="status">
-          Extrait limité aux événements et rapports disponibles. Ouvre le fil pour le détail.
-        </p>
-      )}
+      {thread.held && <p>{missionsText("held")}</p>}
+      {journal?.partial && <p role="status">{missionsText("excerpt")}</p>}
       {journal?.unlinked.map((r) => evidence(r, true))}
       {journal && !thread.held && !journal.attempts.length && !journal.unlinked.length && (
-        <p>Aucun départ enregistré.</p>
+        <p>{missionsText("noStart")}</p>
       )}
       {journal?.attempts.map((a) => (
         <section className="detail-card" key={a.id}>
           <strong>
-            {states[a.state]} · {a.agent ?? "Agent non documenté"} {a.model && "· " + a.model}
+            {states[a.state]} · {a.agent ?? missionsText("noAgent")} {a.model && "· " + a.model}
           </strong>
           <button type="button" className="detail-link" onClick={() => onOpen(thread.id, a.id)}>
-            Départ · {date(a.start)} {a.end ? "→ " + date(a.end) : ""}
+            {missionsText("start")} {date(a.start)} {a.end ? "→ " + date(a.end) : ""}
           </button>
           {a.error && <p>{a.error}</p>}
           {a.reports.map((r) => evidence(r))}
@@ -111,14 +121,18 @@ export function Journal({
               key={e.itemId}
               onClick={() => onOpen(thread.id, e.itemId)}
             >
-              {e.label} · {date(e.at)}
+              {e.kind
+                ? missionsText(e.kind === "artifact" ? "deliverable" : e.kind) +
+                  (e.detail ? " · " + e.detail : "")
+                : e.label}{" "}
+              · {date(e.at)}
             </button>
           ))}
         </section>
       ))}
       {journal?.before && (
         <button type="button" className="b2 soft press" onClick={() => setBefore(journal.before)}>
-          Tentatives précédentes
+          {missionsText("previous")}
         </button>
       )}
     </>

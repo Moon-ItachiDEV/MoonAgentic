@@ -1,3 +1,4 @@
+import { missionsText } from "../i18n/messages/missions.ts";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { connection } from "../connection.ts";
 
@@ -24,9 +25,7 @@ export function useMissionData<T, C>(fetch: (change?: C) => Promise<T>, source: 
       return true;
     } catch (e) {
       if (serial.current === n)
-        setError(
-          e instanceof Error ? e.message : "Aucune confirmation. Actualise avant de réessayer.",
-        );
+        setError(e instanceof Error ? e.message : missionsText("noConfirmation"));
       return false;
     } finally {
       if (change) saving.current = false;
@@ -44,6 +43,6 @@ export function useMissionData<T, C>(fetch: (change?: C) => Promise<T>, source: 
     run,
     busy: pending || !online,
     online,
-    error: online ? error : "Hors connexion. Données à reconfirmer.",
+    error: online ? error : missionsText("offline"),
   };
 }

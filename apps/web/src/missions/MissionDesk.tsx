@@ -1,3 +1,5 @@
+import { tr } from "../i18n/text.ts";
+import { missionsText } from "../i18n/messages/missions.ts";
 import type { MissionOrder, Thread } from "@moonagentic/protocol";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { connection, newId } from "../connection.ts";
@@ -43,21 +45,21 @@ export default function MissionDesk({
     <Sheet
       open
       onClose={onClose}
-      title="Suivi des missions"
+      title={tr("trackMissions")}
       sub={state.projects.find((p) => p.id === selection.projectId)?.name}
     >
       <div className="detail-page">
-        {!active && <p>Aucune mission pour ce projet.</p>}
+        {!active && <p>{missionsText("noMission")}</p>}
         {active && (
           <>
             <div className="detail-actions">
               {[
-                ["journal", "Tentatives"],
-                ["criteria", "Critères"],
-                ["files", "Fichiers"],
-                ["budget", "Budget"],
-                ["order", "File"],
-                ["activity", "Activité"],
+                ["journal", missionsText("attempts")],
+                ["criteria", missionsText("criteria")],
+                ["files", tr("files")],
+                ["budget", missionsText("budget")],
+                ["order", missionsText("order")],
+                ["activity", tr("activity")],
               ].map(([id, title]) => (
                 <button
                   type="button"
@@ -72,11 +74,11 @@ export default function MissionDesk({
             </div>
             {tab !== "order" && tab !== "activity" && (
               <label>
-                Mission
+                {missionsText("mission")}
                 <select value={active.id} onChange={(e) => pick(e.target.value)}>
                   {threads.map((t) => (
                     <option key={t.id} value={t.id}>
-                      {t.archived ? "Archivé · " : ""}
+                      {t.archived ? missionsText("archived") : ""}
                       {t.title} · {t.id.slice(-6)}
                     </option>
                   ))}
@@ -107,7 +109,7 @@ export default function MissionDesk({
           (owner ? (
             <Order key={owner.id} owner={owner} threads={threads} onOpen={onOpen} />
           ) : (
-            <p>Le projet n’a pas de coordinateur actif.</p>
+            <p>{missionsText("inactive")}</p>
           ))}
       </div>
     </Sheet>
@@ -155,7 +157,7 @@ function Order({
     } catch (e) {
       if (serial.current === n) {
         setOrder(undefined);
-        setError(e instanceof Error ? e.message : "File indisponible.");
+        setError(e instanceof Error ? e.message : missionsText("queueError"));
       }
     } finally {
       if (change) {
@@ -181,20 +183,17 @@ function Order({
   );
   return (
     <section className="detail-card">
-      <strong>File du coordinateur</strong>
-      {(!online || error) && (
-        <p role="alert">{online ? error : "Connexion interrompue. Ordre à reconfirmer."}</p>
-      )}
+      <strong>{missionsText("queue")}</strong>
+      {(!online || error) && <p role="alert">{online ? error : missionsText("disconnected")}</p>}
       {order && online && (
         <>
           <p>
-            {order.active} / {order.limit} places occupées · {order.order.length} en attente
+            {order.active} / {order.limit} {missionsText("occupied")} {order.order.length}{" "}
+            {missionsText("pending")}
           </p>
-          <p>
-            Le choix vaut pour une seule place. Les autres missions gardent leur ordre d’arrivée.
-          </p>
+          <p>{missionsText("once")}</p>
           {order.note && <p role="status">{order.note}</p>}
-          {unavailable && <p>La mission choisie n’est plus disponible.</p>}
+          {unavailable && <p>{missionsText("gone")}</p>}
           {order.order.map((key, i) => {
             const t = threads.find((t) => t.id === key && t.held && !t.archived);
             if (!t) return null;
@@ -210,7 +209,7 @@ function Order({
                   disabled={pending || unavailable}
                   onClick={() => void ask({ next: picked ? null : key, expected: order.revision })}
                 >
-                  {picked ? "Annuler la priorité" : "À la prochaine place"}
+                  {picked ? missionsText("cancelPriority") : missionsText("next")}
                 </button>
               </div>
             );
@@ -223,7 +222,7 @@ function Order({
         disabled={!online || pending}
         onClick={() => void ask()}
       >
-        Actualiser la file
+        {missionsText("refreshQueue")}
       </button>
     </section>
   );
