@@ -26,15 +26,17 @@ export default function MissionDesk({
   const [picked, pick] = useState(selection.threadId);
   const active = threads.find((t) => t.id === picked) ?? owner ?? threads.at(0);
   const [tab, select] = useState(
-    selection.activity || !active
-      ? "activity"
-      : selection.threadId && threads.find((t) => t.id === selection.threadId)?.held
-        ? "order"
-        : owner &&
-            selection.threadId === owner.id &&
-            threads.some((t) => t.openedBy === owner.id && t.held)
+    selection.reportId
+      ? "journal"
+      : selection.activity || !active
+        ? "activity"
+        : selection.threadId && threads.find((t) => t.id === selection.threadId)?.held
           ? "order"
-          : "journal",
+          : owner &&
+              selection.threadId === owner.id &&
+              threads.some((t) => t.openedBy === owner.id && t.held)
+            ? "order"
+            : "journal",
   );
   if (locked) return null;
   return (
@@ -81,7 +83,14 @@ export default function MissionDesk({
                 </select>
               </label>
             )}
-            {tab === "journal" && <Journal thread={active} key={active.id} onOpen={onOpen} />}
+            {tab === "journal" && (
+              <Journal
+                thread={active}
+                key={active.id}
+                onOpen={onOpen}
+                reportId={selection.threadId === active.id ? selection.reportId : undefined}
+              />
+            )}
             {tab === "budget" && <Budget thread={active} key={active.id} threads={threads} />}
             {tab === "files" && <Files thread={active} key={active.id} threads={threads} />}
             {tab === "criteria" && <Criteria thread={active} key={active.id} onOpen={onOpen} />}

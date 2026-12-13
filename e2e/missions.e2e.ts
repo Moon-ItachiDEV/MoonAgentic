@@ -110,6 +110,29 @@ async function board(page: Page) {
   await desk.waitFor();
   return desk;
 }
+it("finds the exact failure or an unknown link in one click on the original report", () =>
+  withPage(env, { ...IPHONE, path: "/t/owner" }, async (page) => {
+    for (const [text, known] of [
+      ["Retour result:task:user:0", true],
+      ["Non attribué", false],
+    ] as const) {
+      const result = page.locator(".rsl", { hasText: text });
+      await byBtn(result, "Origine du rapport").click();
+      const desk = byDlg(page, "Suivi des missions");
+      if (known) {
+        await desk.getByText("Erreur de vérification").waitFor();
+        expect(await desk.getByText(/Échec · Pilote 0/).count()).toBe(1);
+        expect(await desk.getByText(/Pilote [12]/).count()).toBe(0);
+      } else {
+        await byBtn(desk, /Lien inconnu/).waitFor();
+        expect(await desk.getByText(/Pilote /).count()).toBe(0);
+      }
+      await byBtn(desk, "Toutes les tentatives").click();
+      await desk.getByText(/Interrompu · Pilote 1/).waitFor();
+      await byBtn(desk, "Fermer", true).click();
+      await desk.waitFor({ state: "hidden" });
+    }
+  }));
 it("keeps the failed, interrupted and successful attempts separate and opens evidence", () =>
   withPage(env, { ...IPHONE, path: "/t/task" }, async (page, errors) => {
     const desk = await board(page);

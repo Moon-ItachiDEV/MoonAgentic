@@ -695,6 +695,16 @@ function Conversation({
     >
       <div className={`feed${working ? " working" : ""}`} ref={feed}>
         {showIntro && intro}
+        {(thread.openedBy || thread.parentId) && !thread.held && !thread.prReview && (
+          <button
+            type="button"
+            className="hook"
+            onClick={() => openMissionDesk(thread.projectId, thread.id)}
+          >
+            <I n="clock" s={16} className="hk" />
+            <span className="t">{tr("attemptLog")}</span>
+          </button>
+        )}
         {thread.suspension && (
           <button
             className="hook"
@@ -1183,6 +1193,16 @@ function ResultCard({
         {title}
       </button>
       <p>{lead}</p>
+      {done && (
+        <button
+          className="rmore"
+          type="button"
+          onClick={() => openMissionDesk(done.projectId, done.id, false, item.id)}
+        >
+          {tr("reportOrigin")}
+          <I n="right" s={13} />
+        </button>
+      )}
       {(item.report || files) && (
         <button
           className="rmore"

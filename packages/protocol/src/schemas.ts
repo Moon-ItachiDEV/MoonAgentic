@@ -536,6 +536,7 @@ export const ClientMessage = z.discriminatedUnion("type", [
   z
     .object({
       type: z.literal("thread.missionJournal"),
+      reportId: id.optional(),
       requestId: id,
       threadId: id,
       before: z.number().int().positive().safe().optional(),

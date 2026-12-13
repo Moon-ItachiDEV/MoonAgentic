@@ -14,21 +14,30 @@ const states: Record<AttemptState, string> = {
 const date = (v: number) => stamp(v);
 export function Journal({
   thread,
+  reportId,
   onOpen,
 }: {
   thread: Thread;
+  reportId?: string;
   onOpen: (threadId: string, itemId?: string) => void;
 }) {
   const [journal, setJournal] = useState<MissionJournal>();
   const [error, setError] = useState("");
   const [before, setBefore] = useState<number>();
+  const [focus, setFocus] = useState(reportId);
   const [version, refresh] = useState(0);
   useEffect(() => {
     let active = true;
     setError("");
     setJournal(undefined);
     void connection
-      .ask({ type: "thread.missionJournal", threadId: thread.id, requestId: newId(), before })
+      .ask({
+        type: "thread.missionJournal",
+        threadId: thread.id,
+        requestId: newId(),
+        before,
+        reportId: focus,
+      })
       .then(
         (r) => {
           if (active) setJournal(r.journal);
@@ -40,7 +49,7 @@ export function Journal({
     return () => {
       active = false;
     };
-  }, [thread.id, thread.status, before, version]);
+  }, [thread.id, thread.status, before, focus, version]);
   function evidence(r: AttemptReport, unlinked = false) {
     return (
       <button
@@ -58,6 +67,11 @@ export function Journal({
     <>
       <div className="detail-actions">
         <strong>Journal des tentatives</strong>
+        {focus && (
+          <button className="b2 soft press" type="button" onClick={() => setFocus(undefined)}>
+            Toutes les tentatives
+          </button>
+        )}
         <button
           type="button"
           className="b2 soft press"
@@ -77,7 +91,9 @@ export function Journal({
         </p>
       )}
       {journal?.unlinked.map((r) => evidence(r, true))}
-      {journal && !thread.held && !journal.attempts.length && <p>Aucun départ enregistré.</p>}
+      {journal && !thread.held && !journal.attempts.length && !journal.unlinked.length && (
+        <p>Aucun départ enregistré.</p>
+      )}
       {journal?.attempts.map((a) => (
         <section className="detail-card" key={a.id}>
           <strong>

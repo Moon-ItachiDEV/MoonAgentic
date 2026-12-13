@@ -230,7 +230,13 @@ export interface MissionAttempt {
   model?: string;
   state: AttemptState;
   error?: string;
-  events: { itemId: string; at: number; label: string }[];
+  events: {
+    itemId: string;
+    at: number;
+    label: string;
+    kind?: "permission" | "handoff" | "cancelled" | "restarted" | "artifact" | "agent";
+    detail?: string;
+  }[];
   reports: AttemptReport[];
 }
 export interface MissionJournal {

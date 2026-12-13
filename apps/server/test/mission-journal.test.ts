@@ -89,6 +89,9 @@ describe("the delegation journal", () => {
           ["Nom 0", "failed", ["n0"]],
         ]);
         expect(journal.attempts.at(-1)?.error).toBe("Échec attendu");
+        const disputed = missionJournal(s, "t", undefined, "result:t:user:" + i + ":1");
+        expect(disputed.attempts).toHaveLength(0);
+        expect(disputed.unlinked[0]?.summary).toBe("contradiction");
         expect(journal.unlinked.map((r) => r.summary)).toEqual(["contradiction", "n9"]);
         expect(JSON.stringify(journal)).not.toContain("secret prompt");
         s.removeItemsFrom("t", "user:" + i + ":2");
@@ -99,6 +102,65 @@ describe("the delegation journal", () => {
       }
     },
   );
+  it("opens a result older than both limits and never includes the next attempt's events", () => {
+    const s = setup();
+    try {
+      for (let i = 0; i < 285; i++) {
+        const key = "user:" + i;
+        s.putItem("t", { id: key, kind: "user", at: 1, text: "secret" });
+        s.putItem("t", {
+          id: "answer:" + i,
+          kind: "agent",
+          at: 1,
+          text: "secret",
+          authorName: "Nom " + i,
+        });
+        s.putItem("owner", {
+          id: "result:t:" + key,
+          kind: "result",
+          threadId: "t",
+          at: 2,
+          title: "Retour",
+          files: [],
+          summary: "R" + i,
+          failed: i === 1,
+        });
+      }
+      const focus = missionJournal(s, "t", undefined, "result:t:user:1");
+      expect(focus.attempts).toHaveLength(1);
+      expect(focus.attempts[0]).toMatchObject({
+        id: "user:1",
+        agent: "Nom 1",
+        state: "failed",
+        events: [{ itemId: "answer:1" }],
+        reports: [{ summary: "R1" }],
+      });
+      expect(JSON.stringify(focus)).not.toContain("secret");
+      const newest = missionJournal(s, "t");
+      expect(newest.attempts[0]?.reports[0]?.summary).toBe("R284");
+      let page = newest;
+      const all = new Set<string>();
+      while (true) {
+        for (const a of page.attempts) {
+          expect(a.reports).toHaveLength(1);
+          all.add(a.reports[0]!.summary);
+        }
+        if (!page.before) break;
+        page = missionJournal(s, "t", page.before);
+      }
+      expect(all.size).toBe(285);
+      s.addThread(mission("sibling"));
+      expect(() => missionJournal(s, "sibling", undefined, "result:t:user:1")).toThrow(
+        "introuvable",
+      );
+      s.removeItemsFrom("t", "user:1");
+      const lost = missionJournal(s, "t", undefined, "result:t:user:1");
+      expect(lost.unlinked[0]?.summary).toBe("R1");
+      expect(lost.attempts).toEqual([]);
+    } finally {
+      s.close();
+    }
+  });
   it("paginates without duplicating equal timestamps, labels old incomplete attempts and never crosses projects", () => {
     const s = setup();
     try {
@@ -125,6 +187,8 @@ describe("the delegation journal", () => {
       expect(last.before).toBeUndefined();
       expect(last.attempts[0]?.state).toBe("unknown");
       expect(first.unlinked).toHaveLength(0);
+      expect(first.attempts[0]?.state).toBe("unknown");
+      expect(() => missionJournal(s, "u", undefined, "missing")).toThrow("introuvable");
     } finally {
       s.close();
     }

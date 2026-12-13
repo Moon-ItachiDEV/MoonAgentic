@@ -316,7 +316,7 @@ export async function handleThreadMessage(
       client.send({
         type: "missionJournal",
         requestId: message.requestId,
-        journal: missionJournal(host.store, message.threadId, message.before),
+        journal: missionJournal(host.store, message.threadId, message.before, message.reportId),
       });
       return;
     }

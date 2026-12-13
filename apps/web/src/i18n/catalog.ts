@@ -1,5 +1,7 @@
 /** French and English UI copy, in that order. Numbered fields are interpolated as plain text. */
 export const catalog = {
+  attemptLog: ["Journal des tentatives", "Attempt log"],
+  reportOrigin: ["Origine du rapport", "Report origin"],
   plannerHere: ["ici", "here"],
   plannerSlotsBusy: ["Capacité de l’hôte atteinte", "Host capacity reached"],
   plannerCoordinatorBusy: ["Coordinateur déjà sollicité", "Coordinator already busy"],

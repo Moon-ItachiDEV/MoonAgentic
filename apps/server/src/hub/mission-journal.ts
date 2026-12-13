@@ -24,7 +24,7 @@ interface Event {
   seq: number;
   id: string;
   at: number;
-  kind: string;
+  kind: NonNullable<MissionAttempt["events"][number]["kind"]>;
   author?: string;
   model?: string;
   source?: string;
@@ -39,24 +39,67 @@ interface Result {
   turn?: string;
 }
 
+/** Only exact keys from the same thread. A contradiction cannot be resolved by date or title. */
+function receiptKey(threadId: string, id: string, declared?: string) {
+  const prefix = "result:" + threadId + ":";
+  const legacy = id.startsWith(prefix) ? id.slice(prefix.length) : undefined;
+  return declared && legacy && declared !== legacy ? undefined : (declared ?? legacy);
+}
+
 // Read only metadata. In particular no attachments, tool output, prompts or raw provider traces.
 export function missionJournal(
   store: Store,
   threadId: string,
   before = Number.MAX_SAFE_INTEGER,
+  reportId?: string,
 ): MissionJournal {
   const t = store.getThread(threadId);
   if (!t) throw new Error("Mission introuvable.");
   const db = store.db;
+  const parentId = t.parentId ?? t.openedBy;
+  const parent = parentId && store.getThread(parentId);
+  const owner = parent && parent.projectId === t.projectId ? parent.id : undefined;
+  let focus: string | null = null;
+  if (reportId) {
+    // A coordinator card can be much older than the most recent page. Bound
+    // both ends of that one attempt even when several share the same date.
+    const r = owner && !t.parentId ? store.getItem(owner, reportId) : undefined;
+    if (!owner || r?.kind !== "result" || r.threadId !== threadId)
+      throw new Error("Rapport introuvable.");
+    const key = receiptKey(threadId, r.id, r.attemptId);
+    if (!key || store.getItem(threadId, key)?.kind !== "user")
+      return {
+        attempts: [],
+        partial: false,
+        unlinked: [
+          {
+            threadId: owner,
+            itemId: r.id,
+            summary: r.summary.slice(0, 300),
+            at: r.at,
+            failed: !!r.failed,
+          },
+        ],
+      };
+    focus = key;
+    const next = db
+      .prepare(
+        `SELECT min(seq) AS seq FROM items WHERE thread_id=?
+      AND seq>(SELECT seq FROM items WHERE thread_id=? AND id=?)
+      AND json_valid(data) AND json_extract(data,'$.kind')='user'`,
+      )
+      .get(threadId, threadId, key) as { seq: number | null };
+    before = next.seq ?? Number.MAX_SAFE_INTEGER;
+  }
   const rows = db
     .prepare(
       `SELECT i.seq,i.id,json_extract(i.data,'$.at') AS start,
  a.agent,a.model,a.ended,a.state,a.error,a.helper_receipt AS receipt
  FROM items i LEFT JOIN mission_attempts a ON i.thread_id=a.thread_id AND i.id=a.user_id
- WHERE i.thread_id=? AND i.seq<? AND json_valid(i.data) AND json_extract(i.data,'$.kind')='user'
+ WHERE i.thread_id=? AND i.seq<? AND (? IS NULL OR i.id=?) AND json_valid(i.data) AND json_extract(i.data,'$.kind')='user'
  ORDER BY i.seq DESC LIMIT ?`,
     )
-    .all(threadId, before, PAGE + 1) as unknown as Start[];
+    .all(threadId, before, focus, focus, PAGE + 1) as unknown as Start[];
   const earlier = rows.length > PAGE ? rows[PAGE - 1]!.seq : undefined;
   const starts = rows.slice(0, PAGE).reverse();
   const events = db
@@ -72,9 +115,6 @@ export function missionJournal(
   const attempts = new Map<string, MissionAttempt>();
   const unlinked: AttemptReport[] = [];
   let cursor = 0;
-  const parentId = t.parentId ?? t.openedBy;
-  const parent = parentId && store.getThread(parentId);
-  const owner = parent && parent.projectId === t.projectId ? parent.id : undefined;
   for (const [index, start] of starts.entries()) {
     const isCurrent = before === Number.MAX_SAFE_INTEGER && index === starts.length - 1;
     const state =
@@ -82,7 +122,7 @@ export function missionJournal(
       (isCurrent
         ? t.status === "error"
           ? "failed"
-          : t.status === "idle" && start.agent
+          : t.status === "idle"
             ? "unknown"
             : t.status
         : "unknown");
@@ -117,7 +157,13 @@ export function missionJournal(
                 : e.kind === "artifact"
                   ? "Livrable · " + e.title
                   : "Réponse";
-      attempt.events.push({ at: e.at, itemId: e.id, label });
+      attempt.events.push({
+        at: e.at,
+        itemId: e.id,
+        label,
+        kind: e.kind,
+        detail: e.kind === "handoff" ? e.source + " → " + e.target : (e.title ?? undefined),
+      });
     }
     if (owner && start.receipt) {
       const report = store.getItem(owner, start.receipt);
@@ -133,15 +179,28 @@ export function missionJournal(
     attempts.set(start.id, attempt);
   }
   if (owner && !t.parentId) {
+    const keys = JSON.stringify([...attempts.keys()]);
+    const prefix = "result:" + threadId + ":";
+    // Put exact matches for this page ahead of unlinked legacy reports.
     const results = db
       .prepare(
         `SELECT id,json_extract(data,'$.at') AS at,json_extract(data,'$.failed') AS failed,substr(json_extract(data,'$.summary'),1,300) AS summary,
    json_extract(data,'$.attemptId') as turn FROM items WHERE thread_id=? AND json_valid(data)
-   AND json_extract(data,'$.kind')='result' AND json_extract(data,'$.threadId')=? ORDER BY seq DESC LIMIT ?`,
+   AND json_extract(data,'$.kind')='result' AND json_extract(data,'$.threadId')=?
+   AND (? IS NULL OR id=?)
+   ORDER BY (turn IN (SELECT value FROM json_each(?)) OR id IN (SELECT ? || value FROM json_each(?))) DESC, seq DESC LIMIT ?`,
       )
-      .all(owner, t.id, REPORTS + 1) as unknown as Result[];
+      .all(
+        owner,
+        t.id,
+        reportId ?? null,
+        reportId ?? null,
+        keys,
+        prefix,
+        keys,
+        REPORTS + 1,
+      ) as unknown as Result[];
     partial ||= results.length > REPORTS;
-    const prefix = "result:" + threadId + ":";
     for (const r of results.slice(0, REPORTS)) {
       const report = {
         threadId: owner,
@@ -150,14 +209,16 @@ export function missionJournal(
         failed: !!r.failed,
         summary: r.summary,
       };
-      // Exact same-thread key only, never attach on the basis of title, date or position.
-      const legacy = r.id.startsWith(prefix) ? r.id.slice(prefix.length) : undefined;
-      const key = r.turn && legacy && r.turn !== legacy ? undefined : (r.turn ?? legacy);
+      const key = receiptKey(threadId, r.id, r.turn);
       const attempt = key ? attempts.get(key) : undefined;
       if (attempt) {
         attempt.reports.push(report);
         if (attempt.state === "unknown") attempt.state = report.failed ? "failed" : "idle";
-      } else if (!key || store.getItem(t.id, key)?.kind !== "user") unlinked.push(report);
+      } else if (
+        before === Number.MAX_SAFE_INTEGER &&
+        (!key || store.getItem(t.id, key)?.kind !== "user")
+      )
+        unlinked.push(report);
     }
   }
   return { attempts: [...attempts.values()].reverse(), unlinked, partial, before: earlier };
