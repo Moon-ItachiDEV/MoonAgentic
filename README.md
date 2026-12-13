@@ -199,6 +199,21 @@ Utilisables via `pnpm start -- <options>` ou `node apps/server/src/bin.ts <optio
 - **Garde-fous mémoire et anti-blocage.** Veille automatique des agents inactifs, pool borné, plafond global de tours simultanés réglable dans **Réglages → Coordinateur**, réglages mémoire & diagnostic en direct (`/log`), arrêt forcé des agents figés, compactage SQLite progressif et détection automatique des mises à jour sans écran blanc.
 - **Laisser tourner un mini-PC.** Le plus simple est l'**app de bureau** avec **Lancer avec Windows / Ouvrir à la connexion** et **Empêcher la mise en veille** activés. Sur un serveur Linux sans interface, un service utilisateur `systemd` avec `loginctl enable-linger` tourne sans session ouverte.
 
+### Mise en veille du bureau
+
+Dans le menu près de l’horloge, **Empêcher la mise en veille** sert d’interrupteur général. Décoche-le pour laisser la machine dormir sans perdre le mode choisi. Sous **Quand empêcher la veille**, sélectionne la période qui convient. Pour retrouver le comportement initial, sélectionne **Tant que l’application est ouverte** et rétablis la position initiale de l’interrupteur.
+
+| Période                            | Quand le bureau demande de rester éveillé                                                                                        |
+| ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| Tant que l’application est ouverte | Même fenêtre fermée, tant que MoonAgentic tourne.                                                                                |
+| Pendant le travail                 | Au moins un fil est en cours d’exécution. Une demande qui attend ta réponse ou un travail planifié pour plus tard ne suffit pas. |
+| Sur secteur uniquement             | La machine signale une alimentation secteur, même sans mission.                                                                  |
+| Pendant le travail sur secteur     | Un fil est actif et le secteur est confirmé.                                                                                     |
+
+Les deux modes liés au secteur laissent la veille possible quand la source d’alimentation est inconnue. Un changement de source conserve le mode choisi. Le menu indique la raison de l’état actuel lorsque la session est déverrouillée. Quitter MoonAgentic libère sa demande. La fermeture du capot, une batterie faible ou une politique système peuvent toujours provoquer une mise en veille.
+
+Sur **Windows**, le bureau demande aussi de garder l’écran allumé pour couvrir la veille moderne. Cela peut peser sur l’autonomie. Pour une mise à jour en mode permanent, un relais Windows peut maintenir cette demande pendant quinze minutes, le temps de remplacer l’application. Sur **macOS**, le bureau demande d’empêcher la suspension de l’application et l’écran peut s’éteindre. Une exécution de développement sous Linux utilise la même demande Electron et dépend du gestionnaire d’énergie de la session.
+
 ---
 
 ## Sécurité et confidentialité

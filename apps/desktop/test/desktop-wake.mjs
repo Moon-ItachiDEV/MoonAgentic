@@ -1,6 +1,7 @@
 // Started by scripts/electron.ts --verify-recovery, never from the installed app.
 // Real preload, server and renderer. Native events are injected, the host stays awake.
-import { app, BrowserWindow, powerMonitor, session } from "electron";
+import { app, BrowserWindow, powerMonitor, powerSaveBlocker, session } from "electron";
+import { SleepLease, shouldStayAwake } from "../dist/keep-awake.js";
 import { setTimeout as wait } from "node:timers/promises";
 import assert from "node:assert/strict";
 import { join } from "node:path";
@@ -28,8 +29,56 @@ const until = async (check, message, timeout = 20000) => {
   } while (Date.now() < deadline);
   throw Error(message);
 };
+// Only the job count and power source are simulated. Exercise the platform's
+// actual Electron resource without changing the user or system preferences.
+function checkSleepLease() {
+  const handles = new Set();
+  const driver = {
+    start(kind) {
+      assert.equal(handles.size, 0);
+      const id = powerSaveBlocker.start(kind);
+      handles.add(id);
+      assert.ok(powerSaveBlocker.isStarted(id));
+      return id;
+    },
+    stop(id) {
+      assert.ok(handles.has(id));
+      powerSaveBlocker.stop(id);
+      assert.ok(!powerSaveBlocker.isStarted(id));
+      handles.delete(id);
+    },
+  };
+  const lease = new SleepLease();
+  const check = (jobs, onBattery, expected, enabled = true) => {
+    lease.update(
+      shouldStayAwake(enabled, "work-ac", jobs > 0, onBattery),
+      driver,
+      process.platform,
+    );
+    assert.equal(handles.size, expected);
+    for (const id of handles) assert.ok(powerSaveBlocker.isStarted(id));
+  };
+  try {
+    check(1, undefined, 0);
+    check(1, false, 1);
+    const first = [...handles];
+    check(2, false, 1);
+    check(1, false, 1);
+    assert.deepEqual([...handles], first);
+    check(1, true, 0);
+    check(1, false, 1);
+    check(0, false, 0);
+    check(2, false, 1);
+    check(2, false, 0, false);
+  } finally {
+    for (const id of handles) powerSaveBlocker.stop(id);
+  }
+  console.log("Desktop sleep policy passed", process.platform, "no blocker left");
+}
+
 async function run() {
   await app.whenReady();
+  checkSleepLease();
   let tickets = 0;
   session.defaultSession.webRequest.onCompleted(
     { urls: ["http://127.0.0.1/*", "http://localhost/*"] },
