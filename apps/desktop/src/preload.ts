@@ -24,6 +24,7 @@ contextBridge.exposeInMainWorld("moonDesktop", {
   close: (tag: string) => ipcRenderer.send("moonagentic.notice.close", tag),
   syncNotifications: (prefs: { enabled: boolean; mutedProjects: string[] }) =>
     ipcRenderer.send("moonagentic.notice.prefs", prefs),
+  locked: (locked: boolean) => ipcRenderer.send("moonagentic.interface.locked", locked),
   onOpen: (listener: (threadId: string) => void) => {
     openListeners.add(listener);
     return () => {

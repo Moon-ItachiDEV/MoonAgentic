@@ -58,6 +58,7 @@ export interface AppInfo {
   openAtLogin?: boolean;
   /** Desktop app only: keeps the computer awake while it runs. */
   preventSleep?: boolean;
+  sleepPolicy?: "always" | "work" | "ac" | "work-ac";
   update: AppUpdate;
 }
 

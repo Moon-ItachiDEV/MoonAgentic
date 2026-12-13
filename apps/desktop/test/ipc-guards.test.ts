@@ -168,26 +168,30 @@ describe("desktop IPC guards", () => {
         threadId: string;
       }) => Promise<string>;
       close: (tag: string) => void;
+      locked: (locked: boolean) => void;
       syncNotifications: (p: { enabled: boolean; mutedProjects: string[] }) => void;
       onOpen: (fn: (id: string) => void) => () => void;
       onVisible: (fn: (v: boolean) => void) => () => void;
     };
     expect(Object.keys(api).sort()).toEqual([
       "close",
+      "locked",
       "notify",
       "onOpen",
       "onVisible",
       "syncNotifications",
     ]);
 
-    // Outbound methods map strictly to the three whitelisted notification channels.
+    // The lock state can only update the privacy of the menu.
     const notice = { title: "Alerte", body: "Détail", tag: "t1", threadId: "t1" };
     await expect(api.notify(notice)).resolves.toBe("unsupported");
     api.close("t1");
+    api.locked(true);
     api.syncNotifications({ enabled: true, mutedProjects: ["p1"] });
     expect(sent).toEqual([
       ["moonagentic.notice.show", notice],
       ["moonagentic.notice.close", "t1"],
+      ["moonagentic.interface.locked", true],
       ["moonagentic.notice.prefs", { enabled: true, mutedProjects: ["p1"] }],
     ]);
 

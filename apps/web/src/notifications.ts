@@ -1,3 +1,4 @@
+import { appLock } from "./app-lock.ts";
 import { inbox } from "./decisions.ts";
 // Browser notifications, on this device only: asked for in the settings, then shown when a
 // thread starts waiting for the user or its pull request is ready, while MoonAgentic stays open in a tab.
@@ -257,7 +258,10 @@ export function startNotifications(): void {
   // service worker serves only browsers.
   const desktop = desktopShell();
   if (desktop) {
-    desktop.onOpen(openThread);
+    desktop.onOpen((id) => (id === "/planner" ? navigate({ name: "planner" }) : openThread(id)));
+    const syncLock = () => desktop.locked?.(appLock.locked());
+    syncLock();
+    appLock.subscribe(syncLock);
     syncDesktopNotificationPrefs();
   } else if (notificationsOn()) void registration();
   // A touch on a notification shown by the service worker comes back as a message.

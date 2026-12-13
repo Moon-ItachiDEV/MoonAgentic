@@ -1162,6 +1162,7 @@ export const ClientMessage = z.discriminatedUnion("type", [
     notify: z.boolean().optional(),
     openAtLogin: z.boolean().optional(),
     preventSleep: z.boolean().optional(),
+    sleepPolicy: z.enum(["always", "work", "ac", "work-ac"]).optional(),
   }),
   /**
    * Lists the artifacts agents published and those of the threads' own branches, of one

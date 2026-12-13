@@ -1,3 +1,5 @@
+import { activityOf, type TrayData } from "./tray-state.ts";
+import { sleepPolicy, type SleepPolicy } from "./keep-awake.ts";
 // Pure IPC sender and payload guards shared by Electron's main process and tests.
 import { type DesktopNotice, readNotice } from "./notices.ts";
 import { isServerOrigin } from "./window-policy.ts";
@@ -40,7 +42,8 @@ export type ServerIpcMessage =
   | { moon: "hello" }
   | { moon: "check" }
   | { moon: "install" }
-  | { moon: "settings"; openAtLogin?: boolean; preventSleep?: boolean }
+  | TrayData
+  | { moon: "settings"; openAtLogin?: boolean; preventSleep?: boolean; sleepPolicy?: SleepPolicy }
   | { moon: "notice.show"; notice: DesktopNotice; mutedAs: string }
   | { moon: "notice.close"; tag: string };
 
@@ -52,6 +55,8 @@ export function parseServerIpcMessage(message: unknown): ServerIpcMessage | unde
   if (!message || typeof message !== "object" || Array.isArray(message)) return undefined;
   const m = message as Record<string, unknown>;
   switch (m.moon) {
+    case "activity":
+      return activityOf(m);
     case "hello":
       return { moon: "hello" };
     case "check":
@@ -63,6 +68,7 @@ export function parseServerIpcMessage(message: unknown): ServerIpcMessage | unde
       const preventSleep = typeof m.preventSleep === "boolean" ? m.preventSleep : undefined;
       return {
         moon: "settings",
+        ...(sleepPolicy(m.sleepPolicy) ? { sleepPolicy: sleepPolicy(m.sleepPolicy) } : {}),
         ...(openAtLogin !== undefined ? { openAtLogin } : {}),
         ...(preventSleep !== undefined ? { preventSleep } : {}),
       };

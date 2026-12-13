@@ -740,6 +740,7 @@ export function AppUpdateSettings(props: {
     notify?: boolean;
     openAtLogin?: boolean;
     preventSleep?: boolean;
+    sleepPolicy?: AppInfo["sleepPolicy"];
   }) => connection.send({ type: "app.settings", ...patch });
   const where =
     app.kind === "windows"
@@ -838,13 +839,31 @@ export function AppUpdateSettings(props: {
             {app.preventSleep !== undefined && (
               <Row
                 title="Empêcher la veille"
-                text="L'ordinateur reste éveillé tant que MoonAgentic est ouvert"
+                text="La veille peut suspendre les missions et les connexions. Consulte l’icône du bureau pour voir si l’anti-veille est active."
               >
                 <Toggle
                   label="Empêcher la veille"
                   on={app.preventSleep}
                   onChange={(on) => set({ preventSleep: on })}
                 />
+              </Row>
+            )}
+            {app.sleepPolicy && (
+              <Row
+                title="Période d’activité"
+                text="Sur Windows, l’écran peut rester allumé. Le mode secteur attend une alimentation confirmée."
+              >
+                <select
+                  className="ppbt"
+                  aria-label="Quand empêcher la veille"
+                  value={app.sleepPolicy}
+                  onChange={(e) => set({ sleepPolicy: e.target.value as AppInfo["sleepPolicy"] })}
+                >
+                  <option value="always">App ouverte</option>
+                  <option value="work">Travail en cours</option>
+                  <option value="ac">Sur secteur</option>
+                  <option value="work-ac">Travail sur secteur</option>
+                </select>
               </Row>
             )}
           </div>

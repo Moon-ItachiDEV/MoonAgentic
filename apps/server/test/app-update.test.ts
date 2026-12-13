@@ -19,7 +19,7 @@ import { git, initGitRepo, useCleanup } from "./helpers.ts";
 const cleanup = useCleanup();
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
-const ready = (over: Partial<DesktopReport["update"]> = {}): unknown => ({
+const ready = (over: Partial<DesktopReport["update"]> = {}) => ({
   moon: "desktop",
   desktop: {
     platform: "win32",
@@ -140,6 +140,23 @@ describe("AppUpdates", () => {
     expect(t.told).toHaveLength(2);
     t.app.setSettings({ preventSleep: true });
     expect(t.toShell.at(-1)).toEqual({ moon: "settings", preventSleep: true });
+    t.app.setSettings({ preventSleep: false, sleepPolicy: "work-ac" });
+    expect(t.toShell.at(-1)).toEqual({
+      moon: "settings",
+      preventSleep: false,
+      sleepPolicy: "work-ac",
+    });
+    const report = ready();
+    t.report({
+      ...report,
+      desktop: { ...report.desktop, preventSleep: false, sleepPolicy: "work-ac" },
+    });
+    expect(t.app.info()).toMatchObject({ preventSleep: false, sleepPolicy: "work-ac" });
+    t.report({
+      ...report,
+      desktop: { ...report.desktop, preventSleep: false, sleepPolicy: "prototype" },
+    });
+    expect(t.app.info().sleepPolicy).toBeUndefined();
     t.report({
       moon: "desktop",
       desktop: { platform: "darwin", version: "0.1.5", packaged: true, update: { state: "none" } },

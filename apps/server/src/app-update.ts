@@ -24,15 +24,22 @@ export interface DesktopReport {
   packaged: boolean;
   openAtLogin?: boolean;
   preventSleep?: boolean;
+  sleepPolicy?: AppInfo["sleepPolicy"];
   update: Omit<AppUpdate, "install" | "working" | "phase" | "behind">;
 }
 
 /** What the server asks of the desktop app. */
 export type ToShell =
+  | import("./desktop-activity.ts").TrayData
   | { moon: "hello" }
   | { moon: "check" }
   | { moon: "install" }
-  | { moon: "settings"; openAtLogin?: boolean; preventSleep?: boolean }
+  | {
+      moon: "settings";
+      openAtLogin?: boolean;
+      preventSleep?: boolean;
+      sleepPolicy?: AppInfo["sleepPolicy"];
+    }
   | {
       moon: "notice.show";
       notice: { title: string; body: string; tag: string; threadId: string };
@@ -42,6 +49,7 @@ export type ToShell =
 
 /** The desktop app's channel: the IPC one, through the supervisor. */
 export interface ShellChannel {
+  desktop?: boolean;
   send(message: ToShell): void;
   onMessage(listener: (message: unknown) => void): void;
 }
@@ -137,6 +145,12 @@ export function readReport(message: unknown): DesktopReport | undefined {
     packaged: d.packaged,
     ...(openAtLogin !== undefined ? { openAtLogin } : {}),
     ...(preventSleep !== undefined ? { preventSleep } : {}),
+    ...(d.sleepPolicy === "always" ||
+    d.sleepPolicy === "work" ||
+    d.sleepPolicy === "ac" ||
+    d.sleepPolicy === "work-ac"
+      ? { sleepPolicy: d.sleepPolicy }
+      : {}),
     update,
   };
 }
@@ -333,6 +347,7 @@ export class AppUpdates {
       notify,
       ...(d?.openAtLogin !== undefined ? { openAtLogin: d.openAtLogin } : {}),
       ...(d?.preventSleep !== undefined ? { preventSleep: d.preventSleep } : {}),
+      ...(d?.sleepPolicy ? { sleepPolicy: d.sleepPolicy } : {}),
       update: this.update(),
     };
   }
@@ -381,6 +396,7 @@ export class AppUpdates {
     notify?: boolean;
     openAtLogin?: boolean;
     preventSleep?: boolean;
+    sleepPolicy?: AppInfo["sleepPolicy"];
   }): void {
     const current = this.settings();
     const next = {
@@ -389,12 +405,13 @@ export class AppUpdates {
     };
     this.options.settings.setSetting(SETTINGS, next);
     this.cachedSettings = next;
-    if (patch.openAtLogin !== undefined || patch.preventSleep !== undefined) {
+    if (patch.openAtLogin !== undefined || patch.preventSleep !== undefined || patch.sleepPolicy) {
       if (!this.desktop) throw new Error("Ce réglage n'existe que dans l'app de bureau.");
       this.options.shell?.send({
         moon: "settings",
         ...(patch.openAtLogin !== undefined ? { openAtLogin: patch.openAtLogin } : {}),
         ...(patch.preventSleep !== undefined ? { preventSleep: patch.preventSleep } : {}),
+        ...(patch.sleepPolicy ? { sleepPolicy: patch.sleepPolicy } : {}),
       });
     }
     this.changed();

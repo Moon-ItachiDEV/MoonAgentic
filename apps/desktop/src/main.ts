@@ -38,7 +38,15 @@ import {
   parseServerIpcMessage,
   validateNoticeCloseTag,
 } from "./ipc-guards.ts";
-import { keepAwakeSpawn, sleepBlockerKind } from "./keep-awake.ts";
+import { trayRows, type TrayData } from "./tray-state.ts";
+import {
+  keepAwakeSpawn,
+  SleepLease,
+  shouldStayAwake,
+  sleepPolicies,
+  sleepReason,
+  type SleepPolicy,
+} from "./keep-awake.ts";
 import {
   type DesktopNotice,
   MAX_MUTED_PROJECTS,
@@ -96,7 +104,12 @@ let window: BrowserWindow | undefined;
 let sessionSentinel: BaseWindow | undefined;
 let tray: Tray | undefined;
 let quitting = false;
-let sleepBlocker: number | undefined;
+const sleepLease = new SleepLease();
+let onBattery: boolean | undefined;
+let trayData: TrayData | undefined;
+let systemLocked = false,
+  interfaceLocked = false;
+
 /** The interface is shown, or on its way: the status page no longer replaces it. */
 let appLoaded = false;
 /** Last in-app path and bounds, restored when reopening after tray hibernation. */
@@ -189,6 +202,7 @@ function report(): void {
         ? { openAtLogin: app.getLoginItemSettings(loginItemOptions()).openAtLogin }
         : {}),
       preventSleep: settings.preventSleep,
+      sleepPolicy: settings.sleepPolicy ?? "always",
       update: updater.state,
     },
   });
@@ -199,6 +213,11 @@ function fromServer(message: unknown): void {
   const parsed = parseServerIpcMessage(message);
   if (!parsed) return;
   switch (parsed.moon) {
+    case "activity":
+      trayData = parsed;
+      applySleepSetting();
+      updateTray();
+      return;
     case "hello":
       report();
       return;
@@ -213,7 +232,8 @@ function fromServer(message: unknown): void {
       if (parsed.openAtLogin !== undefined && loginItemSupported()) {
         app.setLoginItemSettings({ openAtLogin: parsed.openAtLogin, ...loginItemOptions() });
       }
-      if (parsed.preventSleep !== undefined) setPreventSleep(parsed.preventSleep);
+      if (parsed.preventSleep !== undefined || parsed.sleepPolicy)
+        setPreventSleep(parsed.preventSleep ?? settings.preventSleep, parsed.sleepPolicy);
       updateTray();
       report();
       return;
@@ -287,7 +307,12 @@ async function installUpdate(): Promise<void> {
  * keeps it awake until the new version has started and holds it again itself.
  */
 function keepAwakeDuringUpdate(): void {
-  if (process.platform !== "win32" || !settings.preventSleep) return;
+  if (
+    process.platform !== "win32" ||
+    !settings.preventSleep ||
+    (settings.sleepPolicy ?? "always") !== "always"
+  )
+    return;
   try {
     const { file, args, options } = keepAwakeSpawn();
     const awake = spawn(file, args, options);
@@ -320,6 +345,12 @@ function start(): void {
     scheduleHibernate();
   }
   openBlackBox();
+  try {
+    systemLocked = powerMonitor.getSystemIdleState(1) === "locked";
+  } catch {
+    /* Platform does not report lock state. */
+  }
+  readPower();
   applySleepSetting();
   createTray();
   if (settings.mutedOverflow) warnMuteLimit();
@@ -343,11 +374,34 @@ function openBlackBox(): void {
   // initial window creation and server boot.
   blackBox.run(undefined, 5_000);
   powerMonitor.on("suspend", () => blackBox.note("L'ordinateur se met en veille.", true));
-  powerMonitor.on("resume", () => blackBox.note("L'ordinateur sort de veille."));
-  powerMonitor.on("lock-screen", () => blackBox.note("Session verrouillée."));
-  powerMonitor.on("unlock-screen", () => blackBox.note("Session déverrouillée."));
-  powerMonitor.on("on-battery", () => blackBox.note("Alimentation : passage sur batterie."));
-  powerMonitor.on("on-ac", () => blackBox.note("Alimentation : branché sur secteur."));
+  powerMonitor.on("resume", () => {
+    readPower();
+    applySleepSetting();
+    updateTray();
+    blackBox.note("L'ordinateur sort de veille.");
+  });
+  powerMonitor.on("lock-screen", () => {
+    systemLocked = true;
+    updateTray();
+    blackBox.note("Session verrouillée.");
+  });
+  powerMonitor.on("unlock-screen", () => {
+    systemLocked = false;
+    updateTray();
+    blackBox.note("Session déverrouillée.");
+  });
+  powerMonitor.on("on-battery", () => {
+    onBattery = true;
+    applySleepSetting();
+    updateTray();
+    blackBox.note("Alimentation sur batterie.");
+  });
+  powerMonitor.on("on-ac", () => {
+    onBattery = false;
+    applySleepSetting();
+    updateTray();
+    blackBox.note("Alimentation sur secteur.");
+  });
   powerMonitor.on("thermal-state-change", (details) => {
     if (details.state === "fair" || details.state === "serious" || details.state === "critical") {
       blackBox.note(`État thermique système : ${details.state}.`);
@@ -699,6 +753,11 @@ ipcMain.on("moonagentic.notice.close", (event, tag: unknown) => {
   closeDesktopNotice(validTag);
 });
 
+ipcMain.on("moonagentic.interface.locked", (event, value: unknown) => {
+  if (!fromInterface(event) || typeof value !== "boolean") return;
+  interfaceLocked = value;
+  updateTray();
+});
 ipcMain.on("moonagentic.notice.prefs", (event, value: unknown) => {
   if (!fromInterface(event)) return;
   const prefs = readNotificationPrefs(value);
@@ -749,7 +808,12 @@ function showStatus(state: ServerState): void {
 
 function showWindow(threadId?: string): void {
   cancelHibernate();
-  const threadPath = threadId ? `/t/${encodeURIComponent(threadId)}` : undefined;
+  const threadPath =
+    threadId === "/planner"
+      ? "/planner"
+      : threadId
+        ? `/t/${encodeURIComponent(threadId)}`
+        : undefined;
   if (!window || window.isDestroyed()) {
     createWindow(true, threadPath);
     return;
@@ -781,6 +845,11 @@ function backgroundHint(): void {
 }
 
 function stateChanged(state: ServerState): void {
+  if (state.kind !== "ready") {
+    trayData = undefined;
+    applySleepSetting();
+  }
+
   if (state.kind === "ready") {
     const nextOrigin = serverOriginOf(state, PORT);
     if (nextOrigin && nextOrigin !== activeOrigin) {
@@ -823,20 +892,38 @@ function saveDesktopSettings(): void {
     });
 }
 
-function setPreventSleep(on: boolean): void {
+function setPreventSleep(on: boolean, policy?: SleepPolicy): void {
+  if (policy) settings.sleepPolicy = policy;
   settings.preventSleep = on;
   saveDesktopSettings();
   applySleepSetting();
 }
 
-function applySleepSetting(): void {
-  if (settings.preventSleep && sleepBlocker === undefined) {
-    // On Windows this keeps the screen on: the only request modern standby gives way to.
-    sleepBlocker = powerSaveBlocker.start(sleepBlockerKind(process.platform));
-  } else if (!settings.preventSleep && sleepBlocker !== undefined) {
-    powerSaveBlocker.stop(sleepBlocker);
-    sleepBlocker = undefined;
+function readPower() {
+  try {
+    onBattery = powerMonitor.isOnBatteryPower();
+  } catch {
+    onBattery = undefined;
   }
+}
+function applySleepSetting(): void {
+  const needed =
+    !quitting &&
+    shouldStayAwake(settings.preventSleep, settings.sleepPolicy, !!trayData?.active, onBattery);
+  sleepLease.update(needed, powerSaveBlocker, process.platform);
+}
+
+function activityItems(): MenuItemConstructorOptions[] {
+  const rows = trayRows(trayData, systemLocked || interfaceLocked);
+  return rows.map(({ label, target }, index) => ({
+    label,
+    enabled: !!target,
+    click: () => {
+      // A native menu may have been open while the server resolved the decision.
+      const current = trayRows(trayData, systemLocked || interfaceLocked)[index];
+      if (target && current?.target === target && server.state.kind === "ready") showWindow(target);
+    },
+  }));
 }
 
 function trayImage() {
@@ -885,6 +972,7 @@ function updateTray(): void {
     Menu.buildFromTemplate([
       { label: "Ouvrir MoonAgentic", click: () => showWindow() },
       { label, enabled: false },
+      ...(ready ? activityItems() : []),
       { type: "separator" },
       {
         label: "Ouvrir dans le navigateur",
@@ -917,10 +1005,37 @@ function updateTray(): void {
         checked: settings.preventSleep,
         click: (item) => {
           setPreventSleep(item.checked);
+          updateTray();
           report();
         },
       },
       { type: "separator" },
+      {
+        label: "Quand empêcher la veille",
+        submenu: (Object.keys(sleepPolicies) as SleepPolicy[]).map((policy) => ({
+          label: sleepPolicies[policy],
+          type: "radio" as const,
+          checked: policy === (settings.sleepPolicy ?? "always"),
+          click: () => {
+            setPreventSleep(settings.preventSleep, policy);
+            updateTray();
+            report();
+          },
+        })),
+      },
+      ...(!systemLocked && !interfaceLocked
+        ? [
+            {
+              label: sleepReason(
+                settings.preventSleep,
+                settings.sleepPolicy,
+                !!trayData?.active,
+                onBattery,
+              ),
+              enabled: false,
+            },
+          ]
+        : []),
       { label: "Redémarrer le serveur", click: () => void server.restart() },
       { label: "Ouvrir le dossier des journaux", click: () => void shell.openPath(logDir) },
       { type: "separator" },
@@ -958,6 +1073,7 @@ app.on("before-quit", (event) => {
   blackBox.stop("MoonAgentic quitté");
   const stopping = quitting;
   quitting = true;
+  applySleepSetting();
   if (server.state.kind === "stopped") return;
   // Agents are stopped before the app ends, so none is left running unseen.
   event.preventDefault();

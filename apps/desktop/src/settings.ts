@@ -1,3 +1,4 @@
+import { sleepPolicy, type SleepPolicy } from "./keep-awake.ts";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -7,6 +8,7 @@ import { readNotificationPrefs } from "./notices.ts";
 export interface DesktopSettings {
   /** Keeps the computer from sleeping while MoonAgentic runs, so that it answers at night. */
   preventSleep: boolean;
+  sleepPolicy?: SleepPolicy;
   /** Said once that closing the window leaves MoonAgentic running. */
   backgroundHintShown: boolean;
   /** Synced from the interface so notifications keep working while the window is hibernated. */
@@ -27,6 +29,7 @@ export function readSettings(file: string): DesktopSettings {
     return {
       preventSleep:
         typeof saved.preventSleep === "boolean" ? saved.preventSleep : DEFAULTS.preventSleep,
+      ...(sleepPolicy(saved.sleepPolicy) ? { sleepPolicy: sleepPolicy(saved.sleepPolicy) } : {}),
       backgroundHintShown: saved.backgroundHintShown === true,
       ...(typeof saved.notificationsEnabled === "boolean"
         ? { notificationsEnabled: saved.notificationsEnabled }

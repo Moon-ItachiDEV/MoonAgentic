@@ -1,3 +1,4 @@
+import { DesktopActivity } from "./desktop-activity.ts";
 import {
   checkReview,
   replaySelection,
@@ -415,6 +416,7 @@ export class Hub {
     string,
     { item: TextItem; dirty: boolean; timer?: NodeJS.Timeout }
   >();
+  private desktopActivity?: DesktopActivity;
   private closed = false;
   private indexTimer: ReturnType<typeof setTimeout> | undefined;
   /**
@@ -1033,6 +1035,15 @@ export class Hub {
       forgetWait: (threadId) => this.forgetWait(threadId),
       broadcast: (message) => this.broadcast(message),
     });
+    if (options.shell?.desktop) {
+      const shell = options.shell;
+      this.desktopActivity = new DesktopActivity(
+        (p) => this.locks.isLocked(p),
+        () => [...this.pendingRequests(), ...this.pendingQuestions()],
+        (data) => shell.send(data),
+      );
+      this.desktopActivity.reset(store.listThreads(), this.planner.list());
+    }
     this.recovered = this.finishRestores();
     void this.recovered.then(() => {
       if (this.closed) return;
@@ -1386,6 +1397,7 @@ export class Hub {
 
   /** Every window gets the whole state again, as /lock now lets it out. */
   private sendSnapshots(): void {
+    this.desktopActivity?.reset(this.store.listThreads(), this.planner.list());
     const owner = packSnapshot(this.snapshot(false));
     let paired: Snapshot | undefined;
     for (const client of this.clients) {
@@ -4431,6 +4443,7 @@ export class Hub {
    */
   async close(): Promise<void> {
     this.closed = true;
+    this.desktopActivity?.close();
     for (const stop of this.catchingUp.values()) stop();
     const deadline = Date.now() + CLOSE_LIMIT_MS;
     const upTo = (work: Promise<unknown>) => within(work, deadline - Date.now());
@@ -6601,6 +6614,7 @@ export class Hub {
   }
 
   private broadcast(message: ServerMessage): void {
+    this.desktopActivity?.update(message);
     if (message.type === "thread") {
       this.push.threadChanged(message.thread);
       this.activity?.threadChanged(message.thread);

@@ -11,6 +11,7 @@ export interface DesktopShell {
   }): Promise<DesktopNoticeResult>;
   close(tag: string): void;
   syncNotifications?(prefs: { enabled: boolean; mutedProjects: string[] }): void;
+  locked?(locked: boolean): void;
   onOpen(listener: (threadId: string) => void): (() => void) | void;
   onVisible?(listener: (visible: boolean) => void): (() => void) | void;
 }
