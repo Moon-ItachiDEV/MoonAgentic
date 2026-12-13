@@ -4,6 +4,8 @@ import { trackDiff } from "../DesktopSession.tsx";
 import { desktopShell } from "../desktop.ts";
 import {
   fileMarks,
+  readCommitBatch,
+  writeCommitBatch,
   rememberReview,
   resumeReview,
   type Marks,
@@ -267,9 +269,9 @@ export function ReviewPanel({
   const [confirm, setConfirm] = useState<Confirmation | null>(null);
   // Defaults apply only until the first manual choice. After that, a refresh must not
   // silently add a newly arrived or renamed path to the commit.
-  const [selection, setSelection] = useState<ReadonlySet<string> | null>(
-    initialView ? new Set() : null,
-  );
+  const [before] = useState(() => initialView ?? readCommitBatch(thread.id));
+  const [selection, setSelection] = useState<ReadonlySet<string> | null>(before ? new Set() : null);
+  const manual = selection !== null;
   useEffect(() => {
     if (!files) return;
     const available = new Set(files.map((f) => f.path));
@@ -310,15 +312,16 @@ export function ReviewPanel({
     setError(null);
   }, [open]);
 
-  const resume = useRef(initialView);
+  const resume = useRef(before);
+  const choose = (next: ReadonlySet<string>) => {
+    // A user action wins over an older asynchronous fingerprint comparison.
+    resume.current = undefined;
+    setSelection(next);
+  };
   const [wakeNote, explainWake] = useState<string>();
   const [stamps, mark] = useState<{ files: ReviewFile[]; values: Marks }>();
   useEffect(() => {
-    if (!open) {
-      resume.current = undefined;
-      return;
-    }
-    if (!files || !desktopShell()?.saveView) return;
+    if (!open || !files || (!manual && !desktopShell()?.saveView)) return;
     let current = true;
     void fileMarks(files)
       .catch(() => [])
@@ -335,7 +338,21 @@ export function ReviewPanel({
     return () => {
       current = false;
     };
-  }, [files, open]);
+  }, [files, open, manual]);
+  useEffect(() => {
+    if (!open || !files || !selection || resume.current) return;
+    const marks = stamps?.files === files ? stamps.values : [];
+    writeCommitBatch(
+      thread.id,
+      rememberReview(
+        "changes",
+        null,
+        files.filter((f) => selection.has(f.path)),
+        marks,
+        false,
+      ),
+    );
+  }, [open, thread.id, selection, files, stamps]);
   useEffect(() => {
     if (!open || !desktopShell()?.saveView) return;
     return trackDiff(
@@ -436,6 +453,8 @@ export function ReviewPanel({
       });
       connection.send({ type: "workspace.review", threadId: thread.id });
       // The pull request has its card in the thread: the sheet has nothing more to say.
+      writeCommitBatch(thread.id);
+      setSelection(null);
       connection.notify(pr ? changesText("pushedRequest") : changesText("pushed"));
       onClose();
     } catch (e) {
@@ -721,13 +740,14 @@ export function ReviewPanel({
                         className={`tick${on ? " on" : ""}`}
                         role="checkbox"
                         aria-checked={on}
+                        disabled={busy}
                         aria-label={changesText("send", f.path)}
                         title={on ? changesText("included") : changesText("excluded")}
                         onClick={() => {
                           const next = new Set(picked.map((p) => p.path));
                           if (on) next.delete(f.path);
                           else next.add(f.path);
-                          setSelection(next);
+                          choose(next);
                         }}
                       >
                         {on && <I n="check" s={13} />}
@@ -763,9 +783,10 @@ export function ReviewPanel({
               {files.length > 1 && (
                 <button
                   className="rvw"
+                  disabled={busy}
                   onClick={() => {
                     const all = picked.length < files.length;
-                    setSelection(new Set(all ? files.map((f) => f.path) : []));
+                    choose(new Set(all ? files.map((f) => f.path) : []));
                   }}
                 >
                   {picked.length < files.length
@@ -781,6 +802,21 @@ export function ReviewPanel({
                 <div className="dbar in">{sendBar}</div>
               ) : (
                 <div className="dship">
+                  <details className="commit-batch">
+                    <summary>{changesText("batch", picked.length, files.length)}</summary>
+                    <ul>
+                      {picked.map((f) => (
+                        <li key={f.path}>
+                          {f.from && (
+                            <>
+                              <bdi>{f.from}</bdi> →{" "}
+                            </>
+                          )}
+                          <bdi>{f.path}</bdi>
+                        </li>
+                      ))}
+                    </ul>
+                  </details>
                   {selection && <small className="pcw">{changesText("sendWarning")}</small>}
                   {running && (
                     <span className="ppill">
@@ -790,6 +826,7 @@ export function ReviewPanel({
                   )}
                   <input
                     className="rni"
+                    disabled={busy}
                     aria-label={changesText("message")}
                     placeholder={changesText("message")}
                     value={message}

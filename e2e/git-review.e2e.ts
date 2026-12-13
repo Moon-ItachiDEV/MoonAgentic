@@ -2,7 +2,7 @@ import { recordClip } from "./clip.ts";
 // Git, review, project settings, artifacts, image attachments, and on-demand screen loading
 // against the built app and a real demo server.
 import { execFileSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { png } from "./png.ts";
 import type { Page } from "playwright";
@@ -503,6 +503,38 @@ describe("git, review, project settings, artifacts, images, and on-demand screen
       expect(await page.locator(".uw").count()).toBe(1);
     }));
   describe("review remarks & sync against main", () => {
+    // Observe the actual request without committing or publishing any files.
+    const captureBatch = async (page: Page) => {
+      await page.evaluate(() => {
+        const send = WebSocket.prototype.send;
+        WebSocket.prototype.send = function (data) {
+          if (typeof data === "string") {
+            const msg = JSON.parse(data);
+            if (msg.type === "workspace.ship") {
+              sessionStorage.setItem("capturedBatch", JSON.stringify(msg.files));
+              queueMicrotask(() =>
+                this.dispatchEvent(
+                  new MessageEvent("message", {
+                    data: JSON.stringify({
+                      type: "error",
+                      requestId: msg.requestId,
+                      message: "Lot vérifié localement",
+                    }),
+                  }),
+                ),
+              );
+              return;
+            }
+          }
+          return send.call(this, data);
+        };
+      });
+      const panel = byDlg(page, "Modifications");
+      await byBtn(panel, "Commit et push", true).click();
+      await panel.getByText("Lot vérifié localement").waitFor();
+      return page.evaluate(() => JSON.parse(sessionStorage.getItem("capturedBatch")!));
+    };
+
     it("keeps a manually narrowed commit selection closed to new files", () =>
       withWorktree("review-selection", async ({ page, folder }) => {
         writeFileSync(path.join(folder, "alpha.md"), "A\n");
@@ -520,8 +552,64 @@ describe("git, review, project settings, artifacts, images, and on-demand screen
         expect(await tick("alpha.md").isChecked()).toBe(true);
         expect(await tick("beta.md").isChecked()).toBe(false);
         expect(await tick("arrive.md").isChecked()).toBe(false);
+        expect(await captureBatch(page)).toEqual(["alpha.md"]);
         await tick("arrive.md").click();
         expect(await tick("arrive.md").isChecked()).toBe(true);
+      }));
+
+    it("retains a manual batch across closing and changing projects, and drops a missing path", () =>
+      withWorktree("review-return", async ({ page, folder }) => {
+        const original = page.url();
+        const alpha = path.join(folder, "alpha.md");
+        writeFileSync(alpha, "A\n");
+        writeFileSync(path.join(folder, "beta.md"), "B\n");
+        const panel = byDlg(page, "Modifications");
+        const tick = (name: string) =>
+          panel.getByRole("checkbox", { name: `Envoyer ${name}`, exact: true });
+        const open = () => byBtn(page, /^Modifications/).click();
+        const close = async () => {
+          await byBtn(panel, "Fermer", true).click();
+          await gone(panel);
+        };
+        await open();
+        await byBtn(panel, "Tout décocher", true).click();
+        await tick("alpha.md").click();
+        await close();
+        await open();
+        await poll(() => tick("alpha.md").isChecked()).toBe(true);
+        expect(await tick("beta.md").isChecked()).toBe(false);
+        await close();
+        const second = path.join(env.dir, "review-other");
+        initE2eGitRepo(second, { "readme.txt": "Autre projet" });
+        await page.goto(new URL("/", env.url).href);
+        await addProject(page, second, false);
+        writeFileSync(path.join(folder, "late.md"), "C\n");
+        await page.goto(original);
+        await open();
+        await poll(() => tick("alpha.md").isChecked()).toBe(true);
+        expect(await tick("beta.md").isChecked()).toBe(false);
+        expect(await tick("late.md").isChecked()).toBe(false);
+        const summary = panel.locator("details.commit-batch");
+        await summary.locator("summary").click();
+        expect(await summary.locator("li").allTextContents()).toEqual(["alpha.md"]);
+        const moved = path.join(folder, "renamed.md");
+        const refresh = async () => {
+          await ui.byTab(panel, "Fichiers").click();
+          await ui.byTab(panel, /^Modifications/).click();
+        };
+        renameSync(alpha, moved);
+        await refresh();
+        await tick("renamed.md").waitFor();
+        expect(await tick("renamed.md").isChecked()).toBe(false);
+        expect(await byBtn(panel, "Commit et push", true).isDisabled()).toBe(true);
+        renameSync(moved, alpha);
+        await refresh();
+        await tick("alpha.md").waitFor();
+        expect(await tick("alpha.md").isChecked()).toBe(false);
+        await byBtn(panel, /^Tout cocher/).click();
+        await byBtn(panel, "Tout décocher", true).waitFor();
+        for (const name of ["alpha.md", "beta.md", "late.md"])
+          expect(await tick(name).isChecked()).toBe(true);
       }));
 
     it("keeps excluded changes unticked when Git detects a rename", () =>
@@ -538,6 +626,11 @@ describe("git, review, project settings, artifacts, images, and on-demand screen
         await ui.byTab(panel, /^Modifications/).click();
         await panel.getByTitle("notes.md → dossier.md", { exact: true }).waitFor();
         expect(await tick("dossier.md").isChecked()).toBe(false);
+        await tick("dossier.md").click();
+        const summary = panel.locator("details.commit-batch");
+        await summary.locator("summary").click();
+        expect(await summary.locator("li").allTextContents()).toEqual(["notes.md → dossier.md"]);
+        expect(await captureBatch(page)).toEqual(["dossier.md", "notes.md"]);
       }));
 
     it("still lets the author read and remove saved remarks after the last diff disappears", () =>

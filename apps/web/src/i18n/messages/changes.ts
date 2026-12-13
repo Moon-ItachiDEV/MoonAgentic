@@ -185,6 +185,7 @@ export const messages = {
   binaryShort: ["binaire", "binary"],
   selectAll: ["Tout cocher · {1} sur {2}", "Select all · {1} of {2}"],
   deselectAll: ["Tout décocher", "Deselect all"],
+  batch: ["Chemins du commit · {1} sur {2}", "Commit paths · {1} of {2}"],
   sendWarning: [
     "Le commit prendra le contenu des fichiers cochés au moment de l’envoi. Vérifie les changements récents.",
     "The commit will use the contents of the selected files at the time of sending. Check recent changes.",

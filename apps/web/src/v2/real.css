@@ -1077,6 +1077,24 @@ a.b2 {
 .dship {
   margin-top: 14px;
 }
+.commit-batch {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+}
+.commit-batch summary {
+  cursor: pointer;
+  padding-block: 10px;
+}
+.commit-batch ul {
+  padding-inline-start: 1.5em;
+  max-block-size: 12em;
+  overflow-y: auto;
+  margin: 0;
+}
+.commit-batch bdi {
+  white-space: pre-wrap;
+}
 .dship .ppill {
   justify-self: start;
 }

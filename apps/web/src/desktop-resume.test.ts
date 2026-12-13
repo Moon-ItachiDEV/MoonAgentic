@@ -1,11 +1,13 @@
 import type { Project, ReviewFile, Thread } from "@moonagentic/protocol";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import {
   checkpoint,
   parseView,
   restore,
   fileMarks,
   rememberReview,
+  readCommitBatch,
+  writeCommitBatch,
   resumeReview,
 } from "./desktop-resume.ts";
 const thread = {
@@ -74,4 +76,54 @@ it("reopens the current patch without reselecting a file silently changed, renam
   const intact = resumeReview(prior, await fileMarks([file]));
   expect([...intact.selection]).toEqual([file.path]);
   expect(intact.message).toBeUndefined();
+});
+
+it("keeps only checked fingerprints in the same tab, scoped to the thread", async () => {
+  const values = new Map<string, string>();
+  const set = vi.fn((k: string, v: string) => values.set(k, v));
+  vi.stubGlobal("sessionStorage", {
+    setItem: set,
+    removeItem: (k: string) => values.delete(k),
+    getItem: (k: string) => values.get(k) ?? null,
+  });
+  try {
+    const file: ReviewFile = {
+      path: "drafts/private-note.txt",
+      added: 1,
+      removed: 0,
+      status: "modified",
+      patch: "@@ private-change",
+    };
+    const other = { ...file, path: "drafts/other.txt" };
+    const marks = await fileMarks([file, other]);
+    const prior = rememberReview("files", file.path, [file], marks, true);
+    expect(readCommitBatch("a")).toBeUndefined();
+    writeCommitBatch("a", prior);
+    const raw = [...values.values()][0]!;
+    expect(raw).not.toMatch(/drafts|private|shown|reader|files/);
+    const saved = readCommitBatch("a")!;
+    expect(saved).toEqual({ tab: "changes", selected: prior.selected, incomplete: false });
+    expect([...resumeReview(saved, marks).selection]).toEqual([file.path]);
+    expect(readCommitBatch("b")).toBeUndefined();
+    // A failed reduction of the batch must not restore a broader old choice.
+    set.mockImplementationOnce(() => {
+      throw Error("full");
+    });
+    writeCommitBatch("a", { tab: "changes", selected: [] });
+    expect(readCommitBatch("a")).toEqual({ tab: "changes", selected: [], incomplete: true });
+    const key = [...values.keys()][0]!;
+    for (const broken of [
+      "{",
+      "null",
+      JSON.stringify({ selected: [file.path] }),
+      "0".repeat(40001),
+    ]) {
+      values.set(key, broken);
+      expect(readCommitBatch("a")).toEqual({ tab: "changes", selected: [], incomplete: true });
+    }
+    writeCommitBatch("a");
+    expect(readCommitBatch("a")).toBeUndefined();
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

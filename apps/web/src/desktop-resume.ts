@@ -45,6 +45,50 @@ export function checkpoint(
 const count = (n: unknown) => typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
 const key = (id: unknown) => typeof id === "string" && id.length > 0 && id.length <= 200;
 const digest = (s: unknown) => typeof s === "string" && /^[a-f0-9]{64}$/.test(s);
+// Only manual batches are kept in this tab, independently for each thread.
+// The same fingerprints as desktop resume exclude changed or renamed files.
+// No file names, code, message or authority to push are persisted.
+const batchKey = (thread: string) => "moonagentic.commit-batch." + thread;
+const emptyBatch = (): ReviewView => ({ tab: "changes", selected: [], incomplete: true });
+export function readCommitBatch(thread: string): ReviewView | undefined {
+  try {
+    const raw = sessionStorage.getItem(batchKey(thread));
+    if (raw === null) return;
+    if (raw.length > 40000) return emptyBatch();
+    const batch = JSON.parse(raw);
+    if (
+      !Array.isArray(batch?.selected) ||
+      batch.selected.length > 500 ||
+      !batch.selected.every(digest)
+    )
+      return emptyBatch();
+    return { tab: "changes", selected: batch.selected, incomplete: batch.incomplete === true };
+  } catch {
+    // When storage is blocked do not silently select everything.
+    return emptyBatch();
+  }
+}
+export function writeCommitBatch(thread: string, batch?: ReviewView) {
+  try {
+    if (!batch) sessionStorage.removeItem(batchKey(thread));
+    else
+      sessionStorage.setItem(
+        batchKey(thread),
+        JSON.stringify({
+          selected: batch.selected.filter(digest).slice(0, 500),
+          incomplete: !!batch.incomplete,
+        }),
+      );
+  } catch {
+    // Never leave an older, larger batch in storage if this write failed.
+    try {
+      sessionStorage.setItem(batchKey(thread), "[]");
+    } catch {
+      /* Storage is disabled. */
+    }
+  }
+}
+
 export function parseView(raw: unknown): Before | undefined {
   if (typeof raw !== "string" || raw.length > 65536) return;
   try {
