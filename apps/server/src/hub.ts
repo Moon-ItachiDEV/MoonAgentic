@@ -1631,7 +1631,8 @@ export class Hub {
       pullRequestRemarks: (threadId) => this.pullRequestRemarks(threadId),
       settleRemark: (threadId, remarkId) => this.settleRemark(threadId, remarkId),
       sendRemarks: (threadId, ids) => this.sendRemarks(threadId, ids),
-      mergePullRequest: (threadId, number, head) => this.mergePullRequest(threadId, number, head),
+      mergePullRequest: (threadId, number, head, allowUntested) =>
+        this.mergePullRequest(threadId, number, head, allowUntested),
       pullRequestAt: (url) => this.pullRequestAt(url),
       restorePreview: ({ threadId, source }) =>
         previewRestore(this.restoreHost(), threadId, source),
@@ -4026,8 +4027,9 @@ export class Hub {
     threadId: string,
     number: number,
     head: string,
+    allowUntested?: boolean,
   ): Promise<PullRequestInfo | undefined> {
-    return this.prService.mergePullRequest(threadId, number, head);
+    return this.prService.mergePullRequest(threadId, number, head, allowUntested);
   }
 
   /** The pull request at this github.com address, for a link that shows its state. */

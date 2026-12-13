@@ -8,6 +8,7 @@ const pr = (patch: Partial<NonNullable<Thread["pr"]>> = {}): NonNullable<Thread[
   url: "https://github.com/moon/demo/pull/42",
   number: 42,
   state: "open",
+  checkedHead: "a".repeat(40),
   checks: "passed",
   ...patch,
 });
@@ -112,5 +113,5 @@ it("keeps automatic retries out of human decisions and explains what a coordinat
   expect(ids(threads, "fix")).toEqual(["plain"]);
   expect(ids(threads, "answer")).toEqual(["ask"]);
   expect(projectFocus([makeProject()], threads, "answer")[0]?.reason).toMatch(/réponse/i);
-  expect(projectFocus([makeProject()], threads, "ready")[0]?.reason).toMatch(/inconnu/i);
+  expect(ids(threads, "ready")).toEqual([]);
 });

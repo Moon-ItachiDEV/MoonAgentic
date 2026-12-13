@@ -6,6 +6,7 @@ import { reducedMotion } from "../access/reading.ts";
 // the agenda of a day on the right (one at a time on a phone).
 import {
   plannerRevision,
+  canConfirmMerge,
   type Bot,
   type BotRoutine,
   type PlannerInput,
@@ -86,6 +87,9 @@ const kinds = (): [PnKind, string][] => [
   ["routine", tr("botRoutines")],
 ];
 const CHECKS_LABEL = {
+  get verify() {
+    return tr("prToVerify");
+  },
   get merged() {
     return tr("mergedLower");
   },
@@ -453,9 +457,16 @@ export function PlannerView(props: {
     mergingRef.current.add(threadId);
     setMerging(new Set(mergingRef.current));
     void (async () => {
-      // What is merged is the commit GitHub shows now, as on the thread's own card.
+      // Re-reading must not silently retarget an action opened before a push.
       const seen = await connection.ask({ type: "workspace.pr", requestId: newId(), threadId });
       if (!seen.pr) throw new Error(seen.error ?? tr("missingPr"));
+      if (
+        !x.pr ||
+        seen.pr.number !== x.pr.number ||
+        seen.pr.head !== x.pr.head ||
+        !canConfirmMerge(seen.pr)
+      )
+        throw new Error(tr("prChanged"));
       const done = await connection.ask({
         type: "workspace.mergePr",
         requestId: newId(),
@@ -1322,11 +1333,13 @@ export function PlannerView(props: {
         x.why ??
         (x.ask === "merge"
           ? tr("prMergeReady")
-          : x.ask === "permission"
-            ? (requestOf(x)?.title ?? tr("approval"))
-            : x.ask === "question"
-              ? tr("questionTitle")
-              : "");
+          : x.ask === "checks"
+            ? tr("prToVerify")
+            : x.ask === "permission"
+              ? (requestOf(x)?.title ?? tr("approval"))
+              : x.ask === "question"
+                ? tr("questionTitle")
+                : "");
       says = (
         <>
           {label}
@@ -1381,7 +1394,7 @@ export function PlannerView(props: {
               open(x);
             }}
           >
-            {tr("answer")}
+            {x.ask === "checks" ? tr("openThread") : tr("answer")}
           </button>
         ) : null
       ) : (x.st === "fail" || x.st === "miss") && x.task ? (

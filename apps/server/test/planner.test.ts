@@ -336,7 +336,20 @@ describe("Planner : après une autre, sans date", () => {
     expect(w.sent).toHaveLength(1);
     w.ends("fil", {
       summary: "PR ouverte.",
-      pr: { url: "u", number: 146, state: "open", checks: "passed" },
+      pr: { url: "u", number: 146, state: "open", checks: "none" },
+    });
+    for (const pr of [
+      { checks: "none" as const },
+      { checks: "passed" as const },
+      { checks: "passed" as const, checkedHead: "a".repeat(40), blocked: true as const },
+    ]) {
+      w.set("fil", { pr: { url: "u", number: 146, state: "open", ...pr } });
+      expect(w.one(first.id)).toMatchObject({ state: "wait", ask: "checks" });
+      expect(w.one(second.id).state).toBe("next");
+      expect(w.sent).toHaveLength(1);
+    }
+    w.set("fil", {
+      pr: { url: "u", number: 146, state: "open", checks: "passed", checkedHead: "a".repeat(40) },
     });
     expect(w.one(first.id)).toMatchObject({ state: "wait", ask: "merge" });
     expect(w.sent).toHaveLength(2);
@@ -417,7 +430,9 @@ describe("Planner : ce que fait le fil", () => {
       state: "fail",
       why: "Les vérifications de la PR #7 ont échoué",
     });
-    w.set("fil", { pr: { url: "u", number: 7, state: "open", checks: "passed" } });
+    w.set("fil", {
+      pr: { url: "u", number: 7, state: "open", checks: "passed", checkedHead: "a".repeat(40) },
+    });
     expect(w.one(id)).toMatchObject({ state: "wait", ask: "merge" });
     expect(w.one(id).why).toBeUndefined();
     w.set("fil", { pr: { url: "u", number: 7, state: "merged", checks: "passed" } });

@@ -121,6 +121,8 @@ export function threadLine(thread: Thread, members: readonly Thread[] = []): str
     if (pr.conflicts) return tr("prConflict", pr.number);
     if (pr.checks === "failed") return tr("prFailed", pr.number);
     if (prReady(pr)) return tr("prMergeNow", pr.number);
+    if (pr.checks === "none" || (pr.checks === "passed" && !pr.checkedHead))
+      return `PR #${pr.number} · ${tr("unknownChecks")}`;
   }
   return thread.summary ?? "";
 }

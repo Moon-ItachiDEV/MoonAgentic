@@ -57,7 +57,7 @@ function Step({ step }: { step: PrStep }) {
 
 /** Asks before the merge: what goes where, and what GitHub said of it. */
 export function MergeSheet(props: {
-  open: boolean;
+  target: PullRequestInfo | null;
   pr: PullRequestInfo;
   onMerge: () => Promise<void>;
   onClose: () => void;
@@ -65,9 +65,18 @@ export function MergeSheet(props: {
   const { pr } = props;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const { target } = props;
   useEffect(() => {
-    if (props.open) setError(null);
-  }, [props.open]);
+    if (target) setError(null);
+  }, [target]);
+  const changed =
+    target &&
+    (target.url !== pr.url ||
+      target.head !== pr.head ||
+      target.base !== pr.base ||
+      !canMerge(pr) ||
+      target.checks.some((c) => c.state === "passed") !==
+        pr.checks.some((c) => c.state === "passed"));
   const passed = pr.checks.filter((c) => c.state === "passed").length;
   const merge = async () => {
     setBusy(true);
@@ -83,7 +92,7 @@ export function MergeSheet(props: {
   };
   return (
     <Sheet
-      open={props.open}
+      open={!!target}
       onClose={() => !busy && props.onClose()}
       title={tr("mergePrNumber", pr.number)}
       modal={busy}
@@ -111,17 +120,29 @@ export function MergeSheet(props: {
             </div>
           )}
           <div className="mgk">
+            <code title={pr.head}>{pr.head.slice(0, 12)}</code>
             {passed > 0 && (
               <span className="okp">
-                {passed} {passed > 1 ? "checks verts" : "check vert"}
+                {passed > 1 ? tr("manyChecksPassed", passed) : tr("oneCheckPassed", passed)}
               </span>
             )}
             {pr.conflicts === false && <span className="okp">{tr("noConflict")}</span>}
           </div>
         </div>
-        {error && <p className="pcw t-err">{error}</p>}
+        {changed ? (
+          <p className="pcw t-err" role="alert">
+            {tr("prChanged")}
+          </p>
+        ) : (
+          !passed && <p className="pcw">{tr("untestedMerge")}</p>
+        )}
+        {error && !changed && <p className="pcw t-err">{error}</p>}
         <div className="mga">
-          <button className="b2 ink press" disabled={busy} onClick={() => void merge()}>
+          <button
+            className="b2 ink press"
+            disabled={busy || !!changed || !target}
+            onClick={() => void merge()}
+          >
             {busy ? <span className="t2-spin" /> : <I n="merge" s={17} />}
             {busy ? tr("merging") : tr("merge")}
           </button>
@@ -274,7 +295,7 @@ export function PrCard({ thread }: { thread: Thread }) {
     `${running}:${workspace?.prUrl ?? ""}:${workspace?.prOpened ?? ""}`,
   );
   const { pr } = pull;
-  const [merging, setMerging] = useState(false);
+  const [merging, setMerging] = useState<PullRequestInfo | null>(null);
   const [remarks, setRemarks] = useState(false);
   const [loaded, setLoaded] = useState<Remarks | null>(null);
   const [remarksError, setRemarksError] = useState<string | null>(null);
@@ -459,14 +480,14 @@ export function PrCard({ thread }: { thread: Thread }) {
             </button>
           )}
           {canMerge(pr) && (
-            <button className="b2 ink press" onClick={() => setMerging(true)}>
+            <button className="b2 ink press" onClick={() => setMerging(pr)}>
               <I n="merge" s={17} />
               {tr("merge")}
             </button>
           )}
         </div>
       )}
-      <MergeSheet open={merging} pr={pr} onMerge={pull.merge} onClose={() => setMerging(false)} />
+      <MergeSheet target={merging} pr={pr} onMerge={pull.merge} onClose={() => setMerging(null)} />
       <RemarksSheet
         open={remarks}
         pr={pr}

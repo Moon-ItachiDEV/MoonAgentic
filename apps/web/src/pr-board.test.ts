@@ -7,6 +7,7 @@ const pr = (number: number, patch: Partial<ThreadPullRequest> = {}): ThreadPullR
   url: `https://github.com/o/r/pull/${number}`,
   number,
   state: "open",
+  checkedHead: "a".repeat(40),
   checks: "passed",
   ...patch,
 });
@@ -26,7 +27,7 @@ const info = (patch: Partial<PullRequestInfo> = {}): PullRequestInfo => ({
   url: "https://github.com/o/r/pull/9",
   title: "Une PR",
   state: "open",
-  head: "claude/x",
+  head: "b".repeat(40),
   base: "main",
   conflicts: false,
   blocked: false,
@@ -35,13 +36,29 @@ const info = (patch: Partial<PullRequestInfo> = {}): PullRequestInfo => ({
 });
 
 describe("PR board helpers", () => {
+  it("keeps untested, skipped and legacy checks out of the green count, with a manual path", () => {
+    const legacy = pr(2);
+    delete legacy.checkedHead;
+    const board = prBoard([thr("no-ci", pr(1, { checks: "none" })), thr("old", legacy)]);
+    expect(board.green).toBe(0);
+    for (const row of board.rows) {
+      expect(row).toMatchObject({ kind: "unknown", note: "Contrôles inconnus", tone: "warn" });
+      expect(row.order).toBeUndefined();
+    }
+    for (const checks of [[], [{ name: "Docs", state: "skipped" as const }]]) {
+      const current = info({ checks });
+      expect(prSteps(current).map((x) => x.label)).toContain("Contrôles inconnus");
+      expect(canMerge(current)).toBe(true);
+    }
+  });
+
   it("handles prKind, prBoard ordering/dedup/archive, prSteps, canMerge, and fixCiRequest", () => {
     const kinds: [Partial<ThreadPullRequest>, string][] = [
       [{ checks: "failed", conflicts: true }, "failed"],
       [{ conflicts: true }, "conflict"],
       [{ checks: "pending" }, "pending"],
       [{ state: "draft", checks: "failed" }, "draft"],
-      [{ checks: "none" }, "ready"],
+      [{ checks: "none" }, "unknown"],
     ];
     for (const [p, exp] of kinds) expect(prKind(pr(1, p))).toBe(exp);
     const ws = { path: "/w", branch: "b", baseBranch: "develop" } as Thread["workspace"];

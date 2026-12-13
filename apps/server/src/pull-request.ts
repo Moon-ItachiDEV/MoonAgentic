@@ -635,19 +635,13 @@ function flatten(node: unknown): unknown {
     revision && isRecord(revision.statusCheckRollup)
       ? revision.statusCheckRollup.contexts
       : undefined;
-  const rollup =
-    isRecord(commit) &&
-    isRecord(commit.commit) &&
-    (!commit.commit.oid || commit.commit.oid === rest.headRefOid) &&
-    isRecord(commit.commit.statusCheckRollup)
-      ? nodes(commit.commit.statusCheckRollup.contexts)
-      : [];
+  const current = !!text(revision?.oid) && revision?.oid === rest.headRefOid;
+  const rollup = current ? nodes(source) : [];
+  const truncated =
+    isRecord(source) && typeof source.totalCount === "number" && source.totalCount > rollup.length;
   return {
     ...rest,
-    ...((revision?.oid && revision.oid !== rest.headRefOid) ||
-    (isRecord(source) && typeof source.totalCount === "number" && source.totalCount > rollup.length)
-      ? { mergeStateStatus: "BLOCKED" }
-      : {}),
+    ...(!current || truncated ? { mergeStateStatus: "BLOCKED" } : {}),
     statusCheckRollup: rollup.map((check) => {
       if (!isRecord(check) || check.__typename !== "CheckRun") return check;
       const { checkSuite, ...run } = check;

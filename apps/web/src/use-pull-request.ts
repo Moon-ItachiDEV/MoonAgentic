@@ -93,6 +93,7 @@ export function usePullRequest(thread: Thread, stamp: unknown) {
       threadId: thread.id,
       number: pr.number,
       head: pr.head,
+      ...(!pr.checks.some((c) => c.state === "passed") ? { allowUntested: true as const } : {}),
     });
     if (request !== generation.current) return;
     if (reply.error) {

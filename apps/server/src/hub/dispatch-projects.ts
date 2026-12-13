@@ -193,7 +193,12 @@ export async function handleProjectMessage(
         message.type === "workspace.pr"
           ? host.pullRequest(message.threadId)
           : message.type === "workspace.mergePr"
-            ? host.mergePullRequest(message.threadId, message.number, message.head)
+            ? host.mergePullRequest(
+                message.threadId,
+                message.number,
+                message.head,
+                message.allowUntested,
+              )
             : host.pullRequestAt(message.url);
       client.send(
         await asked.then(

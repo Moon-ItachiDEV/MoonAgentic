@@ -10,6 +10,7 @@ import {
   type PlannerRepeat,
   type PlannerTask,
   plannerTitle,
+  prReady,
   plannerForecast,
   type Thread,
 } from "@moonagentic/protocol";
@@ -19,7 +20,7 @@ export type PnState =
   "todo" | "next" | "pause" | "work" | "wait" | "fail" | "miss" | "done" | "merged";
 
 /** How the checks of a task's pull request stand. */
-export type PnChecks = "ok" | "run" | "fail" | "merged";
+export type PnChecks = "ok" | "run" | "fail" | "merged" | "verify";
 
 export interface PnItem {
   /** Its own name on the page: a task, a later day of a repeated task, a run of a routine. */
@@ -54,7 +55,7 @@ export interface PnItem {
   late?: string;
   startedAt?: number;
   endedAt?: number;
-  pr?: { number: number; checks: PnChecks };
+  pr?: { number: number; checks: PnChecks; head?: string };
 }
 
 export const DAY_MS = 86_400_000;
@@ -186,8 +187,10 @@ function checksOf(thread: Thread | undefined): PnItem["pr"] {
         ? "fail"
         : pr.checks === "pending"
           ? "run"
-          : "ok";
-  return { number: pr.number, checks };
+          : prReady(pr)
+            ? "ok"
+            : "verify";
+  return { number: pr.number, checks, ...(pr.checkedHead ? { head: pr.checkedHead } : {}) };
 }
 
 /** How far the Planner looks ahead and behind, in days. */

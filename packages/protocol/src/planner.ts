@@ -85,7 +85,7 @@ export interface PlannerTask {
   /** The thread the coordinator opened for it. */
   threadId?: string;
   /** What it waits for the user on, for `wait`. */
-  ask?: "permission" | "question" | "merge";
+  ask?: "permission" | "question" | "merge" | "checks";
   /** Why, for `fail`, `miss` and `paused`: one short line. */
   why?: string;
   /** What came back, in one line: the start of the last answer. */

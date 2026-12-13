@@ -20,8 +20,7 @@ export interface Notice {
  * A pull request that only waits for the user's merge, its checks all run and green: one
  * without any check is not said, nothing having been tested.
  */
-export const greenToMerge = (pr: ThreadPullRequest | undefined): boolean =>
-  !!pr && prReady(pr) && pr.checks === "passed";
+export const greenToMerge = (pr: ThreadPullRequest | undefined): boolean => !!pr && prReady(pr);
 
 /** The tag of the notice that says a thread's pull request is ready to merge. */
 export const prReadyTag = (threadId: string) => `${threadId}:pr`;

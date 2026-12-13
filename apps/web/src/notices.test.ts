@@ -9,6 +9,7 @@ const pr = (over: Partial<NonNullable<Thread["pr"]>> = {}): NonNullable<Thread["
   url: "https://github.com/o/r/pull/7",
   number: 7,
   state: "open",
+  checkedHead: "a".repeat(40),
   checks: "pending",
   ...over,
 });
@@ -49,6 +50,7 @@ describe("thread, PR, and bot notifications", () => {
       { checks: "passed" as const, conflicts: true as const },
       { checks: "passed" as const, blocked: true as const },
       { checks: "none" as const },
+      { checks: "passed" as const, checkedHead: "" },
     ]) {
       expect(P.noticesFor([thr({ pr: pr() })], [thr({ pr: pr(over) })])).toEqual([]);
     }

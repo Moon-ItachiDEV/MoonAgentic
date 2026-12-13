@@ -630,7 +630,14 @@ export class Planner {
             : `Les vérifications de la PR #${pr.number} ont échoué`,
         });
       }
-      if (prReady(pr)) return this.save({ ...rest, ...result, state: "wait", ask: "merge" });
+      // Do not release dependent tasks if a required check vanished or the PR is blocked.
+      if (pr.state === "open")
+        return this.save({
+          ...rest,
+          ...result,
+          state: "wait",
+          ask: prReady(pr) ? "merge" : "checks",
+        });
     }
     this.save({ ...rest, ...result, state: "done" });
   }

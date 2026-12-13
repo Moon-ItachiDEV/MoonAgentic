@@ -1412,6 +1412,8 @@ export const ClientMessage = z.discriminatedUnion("type", [
    */
   z.object({
     type: z.literal("workspace.mergePr"),
+    /** User saw that no checks ran before confirming this merge. */
+    allowUntested: z.literal(true).optional(),
     requestId: id,
     threadId: id,
     number: z.number().int().positive(),

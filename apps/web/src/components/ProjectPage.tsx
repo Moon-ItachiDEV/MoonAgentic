@@ -2,6 +2,7 @@ import { tr } from "../i18n/text.ts";
 import { PrPeek } from "./PrPeek.tsx";
 import {
   type AgentInfo,
+  prReady,
   type Artifact,
   type CoordinatorSettings,
   DEFAULT_PARALLEL,
@@ -429,7 +430,8 @@ function prWord(pr: NonNullable<Thread["pr"]>): string {
   if (pr.checks === "pending") return tr("runningChecks");
   if (pr.state === "draft") return tr("draft");
   if (pr.blocked) return tr("awaitingReview");
-  return pr.checks === "passed" ? tr("readyToMerge") : tr("prOpen");
+  if (pr.mergePending) return tr("checking");
+  return prReady(pr) ? tr("readyToMerge") : tr("unknownChecks");
 }
 
 function prTone(pr: NonNullable<Thread["pr"]>): string {

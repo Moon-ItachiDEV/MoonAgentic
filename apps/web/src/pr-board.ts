@@ -1,6 +1,7 @@
 import { tr } from "./i18n/text.ts";
 // The side bar's « Pull requests » block: what GitHub last said of each thread's pull
 // request, put in the order the user deals with them. Pure, so it is easy to test.
+import { canConfirmMerge, prReady } from "@moonagentic/protocol";
 import type {
   PullRequestCheck,
   PullRequestInfo,
@@ -9,7 +10,7 @@ import type {
 } from "@moonagentic/protocol";
 
 /** What a pull request waits for, most pressing first. */
-export type PrKind = "failed" | "conflict" | "blocked" | "pending" | "ready" | "draft";
+export type PrKind = "failed" | "conflict" | "blocked" | "pending" | "unknown" | "ready" | "draft";
 
 export interface PrRow {
   thread: Thread;
@@ -27,8 +28,9 @@ const RANK: Record<PrKind, number> = {
   conflict: 1,
   blocked: 2,
   pending: 3,
-  ready: 4,
-  draft: 5,
+  unknown: 4,
+  ready: 5,
+  draft: 6,
 };
 
 export function prKind(pr: ThreadPullRequest): PrKind {
@@ -36,16 +38,13 @@ export function prKind(pr: ThreadPullRequest): PrKind {
   if (pr.checks === "failed") return "failed";
   if (pr.conflicts) return "conflict";
   if (pr.blocked) return "blocked";
-  if (pr.checks === "pending") return "pending";
-  return "ready";
+  if (pr.checks === "pending" || pr.mergePending) return "pending";
+  return prReady(pr) ? "ready" : "unknown";
 }
 
 /** The branch a thread's pull request goes into, as its workspace knows it. */
 const baseOf = (t: Thread) => t.workspace?.baseBranch ?? "main";
 
-function prStatus(pr: ThreadPullRequest) {
-  return pr.checks === "none" ? tr("unknownChecks") : tr("passedChecks");
-}
 function note(kind: PrKind, t: Thread): Pick<PrRow, "note" | "tone"> {
   switch (kind) {
     case "failed":
@@ -59,7 +58,9 @@ function note(kind: PrKind, t: Thread): Pick<PrRow, "note" | "tone"> {
     case "draft":
       return { note: tr("draft"), tone: "" };
     case "ready":
-      return { note: prStatus(t.pr!), tone: "ok" };
+      return { note: tr("passedChecks"), tone: "ok" };
+    case "unknown":
+      return { note: tr("unknownChecks"), tone: "warn" };
   }
 }
 
@@ -148,6 +149,7 @@ export function prSteps(pr: PullRequestInfo): PrStep[] {
     steps.push({ key: "merge", label: tr("closedUnmerged"), state: "next" });
     return steps;
   }
+  if (!checks.length) steps.push({ key: "checks", label: tr("unknownChecks"), state: "next" });
   if (pr.conflicts) {
     steps.push({
       key: "conflicts",
@@ -180,8 +182,7 @@ export function prSteps(pr: PullRequestInfo): PrStep[] {
  * the conflicts (null), it cannot: the button waits for the answer.
  */
 export function canMerge(pr: PullRequestInfo): boolean {
-  if (pr.state !== "open" || pr.conflicts !== false || pr.blocked) return false;
-  return !pr.checks.some((c) => c.state === "failed" || c.state === "pending");
+  return canConfirmMerge(pr, true);
 }
 
 /** What the thread's agent is asked when the CI of its pull request is red. */

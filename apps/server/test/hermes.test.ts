@@ -6,7 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { Agents } from "../src/agents.ts";
-import { discordNotices, discordWebhook, sameEntry } from "../src/hermes.ts";
+import { discordNotices, discordWebhook, sameEntry, stateOf } from "../src/hermes.ts";
 import * as HC from "../src/hermes-cli.ts";
 import { HERMES_PATH, HERMES_TOOLS } from "../src/hermes-tools.ts";
 import { createHttpServer } from "../src/http.ts";
@@ -233,6 +233,21 @@ describe("Hermes · helpers purs", () => {
     eq(dn({ status: "idle", kind: "coordinator" }), []);
     eq(dn({ status: "idle", parentId: "x" }), []);
     eq(dn({ status: "idle" }, { ...all, done: false }), []);
+    const status = (checks: "none" | "passed", checkedHead = "") =>
+      ({
+        ...(base as object),
+        status: "idle",
+        pr: { number: 7, state: "open", checks, checkedHead, url: "https://github.com/o/r/pull/7" },
+      }) as never;
+    const green = status("passed", "a".repeat(40));
+    for (const unknown of [status("none", "a".repeat(40)), status("passed")]) {
+      eq(stateOf(unknown), "PR ouverte");
+      eq(discordNotices(status("none"), unknown, all, "Site"), []);
+      eq(discordNotices(unknown, green, all, "Site"), [
+        "**PR #7 prête à fusionner** · Site\nFormulaire de contact\n<https://github.com/o/r/pull/7>",
+      ]);
+    }
+    eq(discordNotices(green, green, all, "Site"), []);
     const want = {
       command: "C:\\App\\MoonAgentic.exe",
       args: [

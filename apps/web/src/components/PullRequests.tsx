@@ -1,6 +1,6 @@
 import { tr } from "../i18n/text.ts";
 import { openDelivery } from "../delivery/open.ts";
-import type { Thread } from "@moonagentic/protocol";
+import type { Thread, PullRequestInfo } from "@moonagentic/protocol";
 import { lazy, Suspense, useState } from "react";
 import { connection } from "../connection.ts";
 import {
@@ -23,7 +23,7 @@ function Card(props: { row: PrRow; onOpenThread: (id: string) => void }) {
   const { row } = props;
   const { thread } = row;
   const { pr, error, merge } = usePullRequest(thread, thread.pr);
-  const [merging, setMerging] = useState(false);
+  const [merging, setMerging] = useState<PullRequestInfo | null>(null);
   const [mergeSeen, setMergeSeen] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
   const busy = thread.status === "running";
@@ -51,6 +51,8 @@ function Card(props: { row: PrRow; onOpenThread: (id: string) => void }) {
           </span>
         ) : row.kind === "ready" ? (
           <span className="okp">{tr("readyToMerge")}</span>
+        ) : row.kind === "unknown" ? (
+          <span className="ppill">{tr("prToVerify")}</span>
         ) : row.kind === "failed" ? (
           <span className="errp">{tr("checksFailed")}</span>
         ) : row.kind === "conflict" ? (
@@ -60,7 +62,9 @@ function Card(props: { row: PrRow; onOpenThread: (id: string) => void }) {
         ) : row.kind === "pending" ? (
           <span className="wkp">
             <i className="t2-spin" />
-            {tr("runningChecks")}
+            {row.pr.mergePending && row.pr.checks !== "pending"
+              ? tr("checking")
+              : tr("runningChecks")}
           </span>
         ) : (
           <span className="ppill">{tr("draft")}</span>
@@ -118,7 +122,7 @@ function Card(props: { row: PrRow; onOpenThread: (id: string) => void }) {
             className="b2 ink press"
             onClick={() => {
               setMergeSeen(true);
-              setMerging(true);
+              setMerging(pr);
             }}
           >
             {tr("merge")}
@@ -127,7 +131,7 @@ function Card(props: { row: PrRow; onOpenThread: (id: string) => void }) {
       </div>
       {pr && mergeSeen && (
         <Suspense fallback={null}>
-          <MergeSheet open={merging} pr={pr} onMerge={merge} onClose={() => setMerging(false)} />
+          <MergeSheet target={merging} pr={pr} onMerge={merge} onClose={() => setMerging(null)} />
         </Suspense>
       )}
     </div>

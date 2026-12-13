@@ -1,5 +1,16 @@
 /** French and English UI copy, in that order. Numbered fields are interpolated as plain text. */
 export const catalog = {
+  prChanged: [
+    "La révision ou les contrôles ont changé. Relis la PR avant de confirmer.",
+    "The revision or checks changed. Review the pull request before confirming.",
+  ],
+  untestedMerge: [
+    "Aucun contrôle validé pour cette révision. Tu peux confirmer la fusion manuellement.",
+    "No checks passed for this revision. You can confirm the merge manually.",
+  ],
+  oneCheckPassed: ["{1} contrôle réussi", "{1} check passed"],
+  manyChecksPassed: ["{1} contrôles réussis", "{1} checks passed"],
+  prToVerify: ["Pull request à vérifier", "Review pull request"],
   attemptLog: ["Journal des tentatives", "Attempt log"],
   reportOrigin: ["Origine du rapport", "Report origin"],
   plannerHere: ["ici", "here"],

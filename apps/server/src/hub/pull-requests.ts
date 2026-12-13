@@ -6,6 +6,8 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import {
   PR_WATCH_TRIES,
+  canConfirmMerge,
+  prReady,
   threadPullRequest,
   type Item,
   type Project,
@@ -804,7 +806,7 @@ export class HubPullRequests {
     )
       return;
     const green = (p: Thread["pr"] | undefined): p is NonNullable<Thread["pr"]> =>
-      !!p && (p.state === "open" || p.state === "draft") && p.checks === "passed" && !p.conflicts;
+      !!p && prReady(p);
     if (!green(pr)) return;
     let told = this.greenTold.get(coordinatorId);
     if (!told) {
@@ -952,6 +954,7 @@ export class HubPullRequests {
     threadId: string,
     number: number,
     head: string,
+    allowUntested?: boolean,
   ): Promise<PullRequestInfo | undefined> {
     const on = await this.branchOnGithub(threadId);
     if (!on) throw new Error(NO_GITHUB("merger depuis MoonAgentic"));
@@ -968,6 +971,11 @@ export class HubPullRequests {
     if (pr.head !== head)
       throw new Error("La branche a reçu de nouveaux commits : relis l'état avant de merger.");
     if (pr.conflicts) throw new Error("Cette pull request a des conflits avec sa branche de base.");
+    if (!canConfirmMerge(pr, allowUntested)) {
+      throw new Error(
+        "Les contrôles ou les conditions de fusion ont changé. Vérifie à nouveau la PR.",
+      );
+    }
     this.host.activity().hint(threadId, "toi", "merge");
     try {
       await on.github.merge(on.repo, number, head);

@@ -1267,6 +1267,8 @@ export interface ThreadPullRequest {
   conflicts?: true;
   /** The repository's rules hold the merge back. */
   blocked?: true;
+  /** GitHub hasn't evaluated whether the head conflicts with its base. */
+  mergePending?: true;
   /** Once merged, the commit GitHub merged: its branch still on it is merged. */
   mergedHead?: string;
   /** Lines it adds and removes, as GitHub counts them. */
@@ -1290,6 +1292,7 @@ export function threadPullRequest(pr: PullRequestInfo): ThreadPullRequest {
           ? "passed"
           : "none",
     ...(pr.conflicts ? { conflicts: true as const } : {}),
+    ...(pr.conflicts === null ? { mergePending: true as const } : {}),
     ...(pr.blocked ? { blocked: true as const } : {}),
     ...(pr.state === "merged" && pr.head ? { mergedHead: pr.head } : {}),
     ...(pr.additions !== undefined ? { additions: pr.additions } : {}),
@@ -1325,7 +1328,11 @@ export function threadGroup(thread: Thread, members: readonly Thread[] = []): Th
     return "running";
   if (thread.status === "error" || thread.prReview?.phase === "failed") return "waiting";
   const pr = thread.pr;
-  if (pr?.state === "open" && (pr.checks === "failed" || pr.conflicts || prReady(pr)))
+  // An untested PR still needs the user's inspection, separately from confirmed green ones.
+  if (
+    pr?.state === "open" &&
+    (pr.checks === "failed" || pr.conflicts || (!pr.blocked && !pr.mergePending))
+  )
     return "waiting";
   return "idle";
 }
@@ -1337,13 +1344,22 @@ export function threadGroup(thread: Thread, members: readonly Thread[] = []): Th
 const checksAtWork = (pr: ThreadPullRequest | undefined): boolean =>
   (pr?.state === "open" || pr?.state === "draft") && pr.checks === "pending";
 
-/** An open pull request nothing holds back: only the user's merge is missing. */
+/** Never promote legacy summaries (no checked revision) or a skipped suite to green. */
 export const prReady = (pr: ThreadPullRequest): boolean =>
   pr.state === "open" &&
   !pr.conflicts &&
+  !pr.mergePending &&
   !pr.blocked &&
-  pr.checks !== "pending" &&
-  pr.checks !== "failed";
+  !!pr.checkedHead &&
+  pr.checks === "passed";
+
+/** An explicit merge without checks is possible for a repository with no CI. Both
+ * clients and the server must check the same conditions on the revision they see. */
+export function canConfirmMerge(pr: PullRequestInfo, allowUntested = false): boolean {
+  if (!pr.head || pr.conflicts !== false || pr.blocked || pr.state !== "open") return false;
+  const summary = threadPullRequest(pr);
+  return prReady(summary) || (allowUntested && summary.checks === "none");
+}
 
 export type ToolStatus = "pending" | "in_progress" | "completed" | "failed";
 

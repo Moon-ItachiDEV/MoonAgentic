@@ -176,6 +176,7 @@ export interface DispatchHost {
     threadId: string,
     number: number,
     head: string,
+    allowUntested?: boolean,
   ): Promise<PullRequestInfo | undefined>;
   pullRequestAt(url: string): Promise<PullRequestInfo | undefined>;
   restore(threadId: string, itemId: string, expected: string): Promise<void>;

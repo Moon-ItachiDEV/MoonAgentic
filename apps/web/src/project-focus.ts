@@ -1,5 +1,5 @@
 import { tr } from "./i18n/text.ts";
-import { threadGroup, type Project, type Thread } from "@moonagentic/protocol";
+import { threadGroup, prReady, type Project, type Thread } from "@moonagentic/protocol";
 import { isDiscussionsProject } from "./default-models.ts";
 import { childThreads, membersByParent } from "./project-threads.ts";
 
@@ -61,10 +61,7 @@ function reasonFor(
     return filter === "fix"
       ? `PR #${pr.number} · ${pr.conflicts ? tr("conflictShort") : tr("failedChecks")}`
       : undefined;
-  if (filter !== "ready") return;
-  return pr.checks === "none"
-    ? `PR #${pr.number} · ${tr("unknownChecks")}`
-    : tr("inspectPr", pr.number);
+  if (filter === "ready" && prReady(pr)) return tr("inspectPr", pr.number);
 }
 
 /** Visible project order from the grid, then oldest update first. Never surface hidden
