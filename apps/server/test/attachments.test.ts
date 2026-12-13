@@ -362,3 +362,50 @@ describe("interrupted transfers", () => {
     expect(() => images.transferStatus("a", "not-a-transfer")).toThrow("invalide");
   });
 });
+
+describe("drafts removed before the browser obtains the attachment id", () => {
+  it("takes back a completed upload by its own device key and never a bound message", async () => {
+    const { images, dir } = setup();
+    const key = randomUUID();
+    const a = await images.addDraftStream("device-a", key, Readable.from([PNG]));
+    const b = await images.addDraftStream("device-b", key, Readable.from([JPEG]));
+    expect(b.id).not.toBe(a.id);
+    images.cancelDraft("device-b", key);
+    images.cancelDraft("device-b", key);
+    expect(readdirSync(path.join(dir, "pending")).sort()).toEqual([a.id + ".json", a.id + ".png"]);
+    images.bind("fil", [a.id]);
+    images.cancelDraft("device-a", key);
+    expect(images.find("fil", a.id)?.image).toMatchObject({ id: a.id });
+  });
+  it("honours cancellation before, during and immediately after an upload", async () => {
+    const { images, dir } = setup();
+    const early = randomUUID();
+    images.cancelDraft("owner", early);
+    await expect(images.addDraftStream("owner", early, Readable.from([PNG]))).rejects.toMatchObject(
+      { status: 409 },
+    );
+    const inFlight = randomUUID();
+    const stream = new PassThrough();
+    const pending = images.addDraftStream("owner", inFlight, stream);
+    stream.write(MP4);
+    images.cancelDraft("owner", inFlight);
+    stream.end();
+    await expect(pending).rejects.toMatchObject({ status: 409 });
+    expect(readdirSync(path.join(dir, "pending"))).toEqual([]);
+    const late = randomUUID();
+    await images.addDraftStream("owner", late, Readable.from([PNG]));
+    images.cancelDraft("owner", late);
+    expect(readdirSync(path.join(dir, "pending"))).toEqual([]);
+  });
+  it("rejects collisions and clears temporary keys after the acknowledgement window", async () => {
+    let now = 1000;
+    const { images } = setup(() => now);
+    const key = randomUUID();
+    const upload = () => images.addDraftStream("owner", key, Readable.from([PNG]));
+    expect(() => images.cancelDraft("owner", "invalid")).toThrow(AttachmentRefused);
+    const first = await upload();
+    await expect(upload()).rejects.toMatchObject({ status: 409 });
+    now += 120001;
+    expect((await upload()).id).not.toBe(first.id);
+  });
+});

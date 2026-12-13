@@ -1079,20 +1079,45 @@ describe("git, review, project settings, artifacts, images, and on-demand screen
           expect(await text.inputValue()).toBe("Texte reçu");
           await text.fill("Révisé avant envoi");
           const count = waiting();
-          await byBtn(panel, "Placer dans le brouillon").click();
-          await gone(panel);
-          await poll(() => composerOf(page).inputValue()).toBe("Révisé avant envoi");
-          await byBtn(page, /^Agent : Agent de démo/).waitFor();
-          await drafts(page).getByRole("img", { name: "dessin.png" }).waitFor();
-          await poll(waiting).toBe(count + 1);
-          const [before, after] = await page.evaluate(() => [
-            sessionStorage.getItem("inspected"),
-            sessionStorage.getItem("confirmed"),
-          ]);
-          expect(after).toBeTruthy();
-          expect(after).toBe(before);
-          expect(sent).toEqual([]);
-          await byBtn(page, "Retirer dessin.png").click();
+          // The server can have the bytes before the renderer learns the pending
+          // attachment id. Remove the image in exactly that window.
+          let stored = false;
+          let release!: () => void;
+          const hold = new Promise<void>((resolve) => {
+            release = resolve;
+          });
+          await page.route("**/api/attachments", async (route) => {
+            if (route.request().method() !== "POST") return route.continue();
+            const response = await route.fetch();
+            stored = response.status() === 201;
+            await hold;
+            await route.fulfill({ response }).catch(() => undefined);
+          });
+          try {
+            await byBtn(panel, "Placer dans le brouillon").click();
+            await gone(panel);
+            await poll(() => composerOf(page).inputValue()).toBe("Révisé avant envoi");
+            await byBtn(page, /^Agent : Agent de démo/).waitFor();
+            await drafts(page).getByRole("img", { name: "dessin.png" }).waitFor();
+            await poll(waiting).toBe(count + 1);
+            const [before, after] = await page.evaluate(() => [
+              sessionStorage.getItem("inspected"),
+              sessionStorage.getItem("confirmed"),
+            ]);
+            expect(after).toBeTruthy();
+            expect(after).toBe(before);
+            expect(sent).toEqual([]);
+            await poll(() => stored).toBe(true);
+            expect(
+              await drafts(page)
+                .filter({ has: page.locator("img") })
+                .count(),
+            ).toBe(1);
+            await byBtn(page, "Retirer dessin.png").click();
+            await poll(() => drafts(page).count()).toBe(0);
+          } finally {
+            release();
+          }
           await poll(waiting).toBe(count);
           expect(errors).toEqual([]);
         }),

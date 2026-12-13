@@ -1587,6 +1587,17 @@ export function createHttpServer(options: {
         return;
       }
 
+      const draftKey = req.headers["x-draft-key"];
+      const device = who.owner ? "owner" : who.deviceId;
+      if (parts.length === 0 && req.method === "DELETE" && typeof draftKey === "string") {
+        try {
+          hub.attachments.cancelDraft(device, draftKey);
+          res.writeHead(204).end();
+        } catch (error) {
+          refused(error);
+        }
+        return;
+      }
       if (parts.length === 0 && req.method === "POST") {
         const rawLength = req.headers["content-length"];
         const contentLength = rawLength !== undefined ? Number(rawLength) : undefined;
@@ -1610,7 +1621,11 @@ export function createHttpServer(options: {
         } catch {
           // A name that cannot be read: one is made up from the kind of file.
         }
-        hub.attachments.addStream(req, { name, contentLength }).then(
+        const upload =
+          typeof draftKey === "string"
+            ? hub.attachments.addDraftStream(device, draftKey, req, { name, contentLength })
+            : hub.attachments.addStream(req, { name, contentLength });
+        upload.then(
           (ref) => {
             if (!res.writableEnded && !res.destroyed) json(res, 201, ref);
           },

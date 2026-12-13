@@ -43,6 +43,12 @@ export const MAX_SIDECAR_FRAME_BYTES = 2 * 1024 * 1024;
 export const PENDING_TTL_MS = 24 * 60 * 60 * 1000;
 /** How many attachments may wait for their message at once. */
 export const MAX_PENDING = 64;
+const DRAFT_CANCEL_MS = 2 * 60_000;
+interface DraftTransfer {
+  cancelled: boolean;
+  expires: number;
+  id?: string;
+}
 /** How long a short-lived playback ticket works for `<video>` streaming. */
 export const PLAYBACK_TICKET_TTL_MS = 10 * 60_000;
 const MAX_PLAYBACK_TICKETS = 256;
@@ -327,6 +333,60 @@ export class Attachments {
     };
   }
   private readonly finalizing = new Set<string>();
+
+  // Only for the race between removing a preview and learning its pending id.
+  // Never reuse a client key as a filename, nor cancel a bound attachment.
+  private readonly drafts = new Map<string, DraftTransfer>();
+  private draftKey(device: string, key: string) {
+    if (!/^[a-f0-9-]{32,40}$/.test(key))
+      throw new AttachmentRefused("Identifiant de pièce jointe invalide.");
+    const k = JSON.stringify([device, key]);
+    const now = this.now();
+    for (const [name, entry] of this.drafts) if (entry.expires <= now) this.drafts.delete(name);
+    if (!this.drafts.has(k) && this.drafts.size >= MAX_PENDING * 4) {
+      const oldest = [...this.drafts].find(([, e]) => Number.isFinite(e.expires));
+      if (!oldest) throw new AttachmentRefused("Trop de transferts simultanés.", 429);
+      this.drafts.delete(oldest[0]);
+    }
+    return k;
+  }
+  cancelDraft(device: string, key: string) {
+    const k = this.draftKey(device, key);
+    const entry = this.drafts.get(k);
+    if (entry) {
+      entry.cancelled = true;
+      if (entry.id) this.discard(entry.id);
+    } else {
+      // The cancellation may reach the server first on another connection.
+      this.drafts.set(k, { cancelled: true, expires: this.now() + DRAFT_CANCEL_MS });
+    }
+  }
+  async addDraftStream(
+    device: string,
+    key: string,
+    source: NodeJS.ReadableStream,
+    options: { name?: string; contentLength?: number } = {},
+  ) {
+    const k = this.draftKey(device, key);
+    if (this.drafts.has(k))
+      throw new AttachmentRefused("Ce transfert est déjà connu ou annulé.", 409);
+    const entry: DraftTransfer = {
+      cancelled: false,
+      expires: Infinity,
+    };
+    this.drafts.set(k, entry);
+    try {
+      const image = await this.addStream(source, options);
+      entry.id = image.id;
+      if (entry.cancelled) {
+        this.discard(image.id);
+        throw new AttachmentRefused("Envoi annulé.", 409);
+      }
+      return image;
+    } finally {
+      entry.expires = this.now() + DRAFT_CANCEL_MS;
+    }
+  }
 
   transferStatus(device: string, key: string): UploadProgress {
     const { dir, id, receipt, part } = this.transferPaths(device, key);
