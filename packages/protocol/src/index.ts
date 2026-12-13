@@ -139,6 +139,10 @@ export {
   synthesize,
   type PrReview,
   type PrReviewPublished,
+  reviewRoles,
+  reviewDisputed,
+  reviewBlocks,
+  type ReviewEvidence,
   type PrReviewer,
   type PrReviewPhase,
   type ReviewFinding,
@@ -2242,6 +2246,7 @@ export type ServerMessage =
   | { type: "missionThreshold"; threadId: string; levels: number[]; unit: string }
   | { type: "activityControl"; requestId: string; panel: ActivityPanel }
   | { type: "deliveryRecord"; requestId: string; record: import("./delivery.ts").DeliveryRecord }
+  | { type: "reviewProofSaved"; requestId: string; threadId: string }
   | { type: "accessComparison"; requestId: string; agents: AccessComparison[] }
   | { type: "requests"; requests: PendingRequest[] }
   /** Sent by the host once the pending call has been resolved. Not an execution result. */

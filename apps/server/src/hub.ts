@@ -1,3 +1,10 @@
+import {
+  checkReview,
+  replaySelection,
+  reviewForDisplay,
+  withEvidence,
+  type ReviewAction,
+} from "./review-evidence.ts";
 import { activityRows, selectActivity, type Control } from "./hub/control-activity.ts";
 import { budgetAlerts } from "./hub/mission-budget.ts";
 import { verifyHandoff, type Handoff } from "./hub/handoff.ts";
@@ -88,6 +95,7 @@ import {
   pathsOverlap,
   removeWorktree,
   restoreCheckpoint,
+  nothingPast,
   reviewChanges,
   samePath,
   saveCheckpoint,
@@ -1248,7 +1256,7 @@ export class Hub {
       agents: this.catalog.list(),
       projects: this.store.listProjects().map((p) => this.withGit(p, projectSettings)),
       projectOrder: this.projectOrder(),
-      threads: this.store.listThreads().map((t) => this.asEnded(t)),
+      threads: this.store.listThreads().map((t) => reviewForDisplay(this.asEnded(t))),
       quotas: this.quotas.list(),
       ...(this.locks.hasPin() ? { lockPin: true } : {}),
       ...(pairedDevice ? { pairedDevice: true } : {}),
@@ -1586,6 +1594,7 @@ export class Hub {
       quotaPreview: (id, at, thread, unknown) => this.quotaRelief.preview(id, at, thread, unknown),
       handoff: (message) => this.handoff(message),
       controlActivity: (client, message) => this.controlActivity(client, message),
+      reviewProof: (message) => this.reviewProof(message),
       switchAgent: (threadId, agentId) => this.switchAgent(threadId, agentId),
       quotaRules: (projectId) => this.quotaRules(projectId),
       setThreadQuota: (threadId, quota) => this.setThreadQuota(threadId, quota),
@@ -2027,6 +2036,7 @@ export class Hub {
    * goes wrong while the pull request is fetched is kept on it.
    */
   startPrReview(input: {
+    replay?: import("@moonagentic/protocol").PrReview["replay"];
     projectId: string;
     pr: string;
     reviewers: { agentId: string; model?: string | undefined }[];
@@ -2072,6 +2082,7 @@ export class Hub {
         repo: at?.repo ?? "",
         number,
         reviewers,
+        ...(input.replay ? { replay: input.replay } : {}),
         ...(input.judge
           ? {
               judge: {
@@ -2088,6 +2099,38 @@ export class Hub {
     });
     this.prepareInBackground(id, project, number, at?.repo);
     return id;
+  }
+
+  private async reviewProof(message: ReviewAction) {
+    const thread = this.requireLiveThread(message.threadId);
+    const review = thread.prReview;
+    checkReview(review, message);
+    if (this.publishingReviews.has(thread.id)) throw new Error("Publication en cours.");
+    if (message.choice.kind === "record") {
+      this.updateThread(thread.id, { prReview: withEvidence(review, message) });
+      return thread.id;
+    }
+    const replay = replaySelection(review, message);
+    const github = await this.pullRequests();
+    const live = await github?.find(review.repo, String(review.number));
+    if (
+      !live ||
+      live.repo.toLowerCase() !== review.repo.toLowerCase() ||
+      live.number !== review.number ||
+      live.head === review.head
+    )
+      throw new Error("Aucune nouvelle révision disponible pour cette PR.");
+    const current = this.requireLiveThread(thread.id);
+    checkReview(current.prReview, message);
+    if (this.locks.isLocked(thread.projectId)) throw new Error("Projet verrouillé.");
+    return this.startPrReview({
+      projectId: thread.projectId,
+      pr: `https://github.com/${review.repo}/pull/${review.number}`,
+      reviewers: review.reviewers,
+      judge: review.judge,
+      supervised: true,
+      replay,
+    });
   }
 
   /** Fetches the pull request, then starts the reviewers; what goes wrong is kept on the review. */
@@ -2157,7 +2200,11 @@ export class Hub {
     if (!github) throw new Error(NO_GITHUB("lire la PR"));
     const pr = await github.find(repo, String(number));
     if (!pr) throw new Error(`La PR #${number} n'existe pas dans ${repo}.`);
+    const previous = this.store.getThread(threadId)?.prReview?.replay;
+    if (previous && previous.head === pr.head)
+      throw new Error("Aucune révision plus récente à relire.");
     const { head, mergeBase } = await fetchPullRequest(project.path, number, pr.head, pr.base);
+    if (head !== pr.head) throw new Error("La tête de la PR a changé pendant la récupération.");
     if (this.closed) return;
     const start = await worktreeStart(project.path);
     // The folder starts at the pull request's last commit; its changes are counted from
@@ -2181,7 +2228,8 @@ export class Hub {
     };
     let changes: Awaited<ReturnType<typeof reviewChanges>>;
     try {
-      changes = await reviewChanges(workspace.path, mergeBase);
+      changes = await reviewChanges(workspace.path, mergeBase, true);
+      if (changes.revision !== head) throw new Error("Révision de départ différente ou modifiée.");
     } catch (error) {
       await drop();
       throw error;
@@ -2224,6 +2272,7 @@ export class Hub {
       base: pr.base,
       head,
       diff: diffText(changes),
+      ...(review.replay ? { replay: review.replay } : {}),
       others: review.reviewers.length - 1,
     });
     this.reviews.start(threadId, prompt);
@@ -2252,6 +2301,14 @@ export class Hub {
       if (!github?.setCommitStatus || !github.upsertComment) {
         throw new Error(NO_GITHUB("publier la revue sur GitHub"));
       }
+      const live = await github.find(review.repo, String(review.number));
+      if (
+        !live ||
+        live.head !== review.head ||
+        live.number !== review.number ||
+        live.repo.toLowerCase() !== review.repo.toLowerCase()
+      )
+        throw new Error("La PR a changé. Relis sa révision courante avant publication.");
       const comment = await github.upsertComment(
         review.repo,
         review.number,
@@ -2469,7 +2526,7 @@ export class Hub {
       agents: this.catalog.list(),
       quotas: this.quotas.list(),
       projects: this.store.listProjects(),
-      threads: this.store.listThreads().map((t) => this.asEnded(t)),
+      threads: this.store.listThreads().map((t) => reviewForDisplay(this.asEnded(t))),
       requests: this.pendingRequests(),
       questions: this.pendingQuestions(),
       hermes: this.hermes.status(),
@@ -3042,7 +3099,23 @@ export class Hub {
    * database refuses (see `wrote`) keeps neither the next from being tried nor the thread
    * from going on.
    */
-  private afterTurn(threadId: string, userId: string): void {
+  private async afterTurn(threadId: string, userId: string): Promise<void> {
+    let reviewed = true;
+    // Keep the turn occupied until the checkout has been verified, before the next phase.
+    if (!this.closed) {
+      const ended = this.store.getThread(threadId);
+      if (ended?.role === "reviewer" && ended.parentId) {
+        const owner = this.store.getThread(ended.parentId);
+        const revision = owner?.prReview?.head;
+        if (owner?.prReview && reviewAtWork(owner.prReview)) {
+          reviewed = !!(
+            revision &&
+            owner.workspace &&
+            (await nothingPast(owner.workspace.path, revision))
+          );
+        }
+      }
+    }
     const cancelled = this.cancelled.has(threadId);
     if (!this.closed)
       this.wrote(() => {
@@ -3105,7 +3178,7 @@ export class Hub {
     // Last, so the review can give the thread its next message. A server stopping leaves
     // its reviews as they are, for the next start to find them cut short.
     try {
-      if (!this.closed) this.reviews.turnEnded(threadId, cancelled);
+      if (!this.closed) this.reviews.turnEnded(threadId, cancelled, reviewed);
     } catch (error) {
       console.error("Revue :", error);
     }
@@ -6533,6 +6606,7 @@ export class Hub {
       this.activity?.threadChanged(message.thread);
       this.hermes.threadChanged(message.thread);
       this.threadClock.threadChanged(message.thread);
+      message = { ...message, thread: reviewForDisplay(message.thread) };
     } else if (message.type === "threadRemoved") {
       this.push.threadRemoved(message.threadId);
       this.activity?.threadRemoved(message.threadId);

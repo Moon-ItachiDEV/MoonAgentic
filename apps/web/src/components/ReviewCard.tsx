@@ -9,6 +9,7 @@ import {
   type Thread,
 } from "@moonagentic/protocol";
 import { useState } from "react";
+import { ReviewProof } from "./ReviewProof.tsx";
 import { connection, newId } from "../connection.ts";
 import { modelNameOf } from "../model-label.ts";
 import { useTick } from "../use-tick.ts";
@@ -216,6 +217,8 @@ export function shownPoints(
 
 /** What the reviewers said of a point in the confrontation, in a few words. */
 export function pointStanding(point: ReviewPoint, reviewers: number, judge?: string): string {
+  if (point.evidence)
+    return point.evidence.decision === "keep" ? "Retenu après examen" : "Écarté après examen";
   if (point.ruling)
     return judge ? `Tranché par ${judge}` : `Tranché : ${point.ruling.real ? "réel" : "écarté"}`;
   if (point.outcome === "withdrawn") return "Retiré par son auteur";
@@ -389,6 +392,7 @@ export function ReviewCard({
   const [only, setOnly] = useState<number | null>(null);
   const [hover, setHover] = useState<number[] | null>(null);
   const [publishing, setPublishing] = useState(false);
+  const [proof, setProof] = useState(false);
   const modelName = (r: { agentId: string; model?: string | undefined }) => {
     const agent = agents.find((a) => a.id === r.agentId);
     return modelNameOf(agent?.models, r.model) ?? "Modèle par défaut";
@@ -479,12 +483,29 @@ export function ReviewCard({
             {review.title && <span className="t">{review.title}</span>}
           </span>
         </div>
+        <div className="search-tools">
+          <button className="press" onClick={() => setProof(true)}>
+            Avis et preuves
+          </button>
+          {review.head && <small className="mono">{review.head.slice(0, 10)}</small>}
+        </div>
+        {proof && (
+          <ReviewProof
+            threadId={thread.id}
+            review={review}
+            onClose={() => setProof(false)}
+            onOpen={onOpenThread}
+          />
+        )}
         {review.error && <p className="pcw t-err vfer">{review.error}</p>}
 
         <div className="vfrs">
           {review.reviewers.map((r, i) => {
             const t = own(r);
-            const state = reviewerState(r, t, review);
+            const state =
+              reading && r.status === "done"
+                ? { text: "Avis remis · contenu masqué", tone: "" as const }
+                : reviewerState(r, t, review);
             const look = rowLook(state.tone, !!r.findings?.some((f) => f.severity !== "minor"));
             const plan = plans[i];
             const failed = (r.status === "failed" || r.status === "stopped") && !!t;
@@ -553,7 +574,7 @@ export function ReviewCard({
                   </button>
                 )}
                 {/* Its thread stays at hand when it failed: what happened is there. */}
-                {t && (
+                {t && !reading && (
                   <button
                     type="button"
                     className="vfo press"
@@ -646,7 +667,7 @@ export function ReviewCard({
             <div className="vflb">
               <span className="lb">
                 {reading
-                  ? "Derniers points"
+                  ? "Avis masqués pendant la lecture"
                   : review.phase === "done"
                     ? "Points retenus"
                     : "Points en débat"}
@@ -666,13 +687,15 @@ export function ReviewCard({
             <div className="vfl">
               {listed.length === 0 && (
                 <div className="vfe">
-                  {goneListed.length
-                    ? "Rien de retenu"
-                    : anyDone && only === null
-                      ? "Aucun problème relevé"
-                      : review.reviewers[only ?? -1]?.status === "done"
-                        ? "Rien relevé"
-                        : "Rien pour l'instant"}
+                  {reading
+                    ? "En attente des autres avis"
+                    : goneListed.length
+                      ? "Rien de retenu"
+                      : anyDone && only === null
+                        ? "Aucun problème relevé"
+                        : review.reviewers[only ?? -1]?.status === "done"
+                          ? "Rien relevé"
+                          : "Rien pour l'instant"}
                 </div>
               )}
               {listed.map((p) => {

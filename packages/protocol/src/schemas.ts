@@ -625,6 +625,36 @@ export const ClientMessage = z.discriminatedUnion("type", [
       ]),
     })
     .strict(),
+  z
+    .object({
+      type: z.literal("thread.reviewProof"),
+      requestId: id,
+      threadId: id,
+      head: z.string().regex(/^[a-f0-9]{40,64}$/),
+      version: z.number().int().nonnegative(),
+      choice: z.discriminatedUnion("kind", [
+        z
+          .object({
+            kind: z.literal("record"),
+            point: z.number().int().min(0).max(999),
+            decision: z.enum(["keep", "dismiss"]),
+            reason: z.string().trim().min(12).max(2000),
+            test: z.string().trim().max(512).optional(),
+            log: z
+              .url({ protocol: /^https$/ })
+              .max(2048)
+              .optional(),
+          })
+          .strict(),
+        z
+          .object({
+            kind: z.literal("replay"),
+            points: z.array(z.number().int().min(0).max(999)).min(1).max(120),
+          })
+          .strict(),
+      ]),
+    })
+    .strict(),
   z.object({ type: z.literal("thread.compareAccess"), threadId: id, requestId: id }),
   z.object({
     type: z.literal("thread.setPermissionMode"),

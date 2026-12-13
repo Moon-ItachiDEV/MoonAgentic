@@ -341,6 +341,7 @@ type ReplyTypes = {
   "thread.missionBudget": "missionBudget";
   "project.controlActivity": "activityControl";
   "project.delivery": "deliveryRecord";
+  "thread.reviewProof": "reviewProofSaved";
   "reading.share": "readingPoints";
   "reading.list": "readingPoints";
   "reading.resume": "readingPlace";

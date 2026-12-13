@@ -199,6 +199,7 @@ export interface DispatchHost {
     client: Client,
     message: Extract<ClientMessage, { type: "project.controlActivity" }>,
   ): Promise<import("@moonagentic/protocol").ActivityPanel>;
+  reviewProof(message: Extract<ClientMessage, { type: "thread.reviewProof" }>): Promise<string>;
   quotaRules(projectId: string): ProjectQuotaRules | undefined;
   setThreadQuota(threadId: string, quota: ThreadQuota | null): void;
   dropRelief(threadId: string): void;
@@ -290,6 +291,7 @@ const ROUTES: Record<ClientMessage["type"], "projects" | "threads" | "integratio
   "thread.missionCriteria": "threads",
   "thread.missionFiles": "threads",
   "thread.missionBudget": "threads",
+  "thread.reviewProof": "threads",
   "thread.compareAccess": "threads",
   "thread.setPermissionMode": "threads",
   "thread.setModel": "threads",

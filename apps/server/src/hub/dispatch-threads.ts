@@ -56,6 +56,7 @@ export type ThreadClientMessage = Extract<
       | "thread.missionCriteria"
       | "thread.missionFiles"
       | "thread.missionBudget"
+      | "thread.reviewProof"
       | "thread.compareAccess"
       | "thread.setPermissionMode"
       | "thread.setModel"
@@ -331,6 +332,11 @@ export async function handleThreadMessage(
         requestId: message.requestId,
         budget: missionBudget(host.store, message.threadId, message.change),
       });
+      return;
+    }
+    case "thread.reviewProof": {
+      const threadId = await host.reviewProof(message);
+      client.send({ type: "reviewProofSaved", requestId: message.requestId, threadId });
       return;
     }
     case "thread.compareAccess":
