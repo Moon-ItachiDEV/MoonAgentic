@@ -102,6 +102,7 @@ export default function MissionDesk({
           <Activity
             projectId={selection.projectId}
             threads={threads}
+            plans={state.planner.filter((t) => t.projectId === selection.projectId)}
             paused={!!state.projects.find((p) => p.id === selection.projectId)?.paused}
           />
         )}

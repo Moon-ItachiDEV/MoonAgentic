@@ -259,6 +259,68 @@ it("keeps currencies and missing prices visible across a reconfigured budget", (
     expect(await scrollWidth(page)).toBeLessThanOrEqual(IPHONE.viewport.width);
   }));
 
+it(
+  "withdraws a confirmed pause when another device resumes during review",
+  () =>
+    withPage(env, { ...DESK, path: "/t/task" }, async (page) => {
+      let hold = false;
+      let release: (() => void) | undefined;
+      await page.routeWebSocket(/\/ws\b/, (socket) => {
+        const upstream = socket.connectToServer();
+        upstream.onMessage((data) => {
+          if (hold && String(data).includes('"activityControl"')) {
+            release = () => socket.send(data);
+            return;
+          }
+          socket.send(data);
+        });
+      });
+      const second = await page.context().newPage();
+      try {
+        await second.goto(page.url());
+        const b = await board(second);
+        await byBtn(b, "Activité", true).click();
+        const choose = async (desk: typeof b) => {
+          await desk.getByRole("checkbox", { name: /routine1/ }).check();
+          await byBtn(desk, "Vérifier la sélection").click();
+        };
+        await choose(b);
+        await byBtn(b, "Confirmer la suspension").click();
+        const known = (desk: typeof b) =>
+          desk.getByText("Arrêt confirmé sur l’hôte", { exact: true });
+        await known(b).waitFor();
+        await page.reload();
+        const a = await board(page);
+        await byBtn(a, "Activité", true).click();
+        await known(a).waitFor();
+        for (const desk of [a, b]) {
+          await byBtn(desk, "Reprendre", true).click();
+          await choose(desk);
+        }
+        const resume = (desk: typeof b) => byBtn(desk, "Confirmer la reprise", true);
+        expect(await resume(a).isEnabled()).toBe(true);
+        hold = true;
+        await resume(b).click();
+        await b
+          .locator("section.detail-card", { hasText: "routine1" })
+          .getByText("En file", { exact: true })
+          .waitFor();
+        expect(await known(b).count()).toBe(0);
+        await poll(() => known(a).count()).toBe(0);
+        await poll(() => !!release).toBe(true);
+        expect(await resume(a).isDisabled()).toBe(true);
+        hold = false;
+        release!();
+        await a.getByText(/La sélection a changé/).waitFor();
+        expect(await resume(a).isDisabled()).toBe(true);
+        await byBtn(a, "Annuler", true).click();
+        expect(await known(a).count()).toBe(0);
+      } finally {
+        await second.close();
+      }
+    }),
+  60000,
+);
 it("loses the stop receipt over WebSocket and waits for host confirmation before letting one routine resume", () =>
   withPage(env, { ...IPHONE, path: "/t/task" }, async (page) => {
     let armed = false,

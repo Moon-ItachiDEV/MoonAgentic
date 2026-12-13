@@ -46,23 +46,23 @@ export function activityRows(
         : state === "confirmed"
           ? "resume"
           : "stop";
-    const detail = helperOf
-      ? "Agent d’appoint. Contrôle depuis le fil parent."
+    const hint: ActivityRow["hint"] = helperOf
+      ? "helperOnly"
       : busy
-        ? "Opération en cours. Actualise avant d’agir."
+        ? "operation"
         : t.archived
-          ? "Mission archivée."
+          ? "archivedMission"
           : helper
-            ? "Arrête aussi l’agent d’appoint. La reprise se fait dans le fil parent."
+            ? "alsoHelper"
             : t.held
-              ? "Le brief attend une place dans la file."
+              ? "briefWaiting"
               : t.queue?.length
-                ? `${t.queue.length} message(s) en attente. La reprise enverra la file dans l’ordre.`
+                ? "queuedMessages"
                 : t.quota?.state === "wait"
-                  ? "La reprise réactive l’attente du quota."
+                  ? "resumeQuota"
                   : t.inLine
-                    ? "Attend une place sur l’hôte."
-                    : "La reprise demandera à l’agent de continuer.";
+                    ? "hostSlot"
+                    : "requestContinuation";
     rows.push({
       id: "t:" + t.id,
       threadId: t.id,
@@ -82,7 +82,8 @@ export function activityRows(
       name: t.title,
       state,
       action,
-      detail,
+      hint,
+      waiting: t.queue?.length,
       at: held?.at,
     });
   }
@@ -97,10 +98,7 @@ export function activityRows(
       category: "plan",
       state: paused ? "confirmed" : waiting ? "queued" : "unknown",
       action: paused ? "resume" : waiting ? "stop" : undefined,
-      detail:
-        waiting || paused
-          ? "Contrôle de la prochaine échéance. Une exécution lancée se traite dans son fil."
-          : "Échéance engagée. Vérifie le fil de travail.",
+      hint: waiting || paused ? "planNext" : "planRunning",
       threadId: p.threadId,
     });
   }

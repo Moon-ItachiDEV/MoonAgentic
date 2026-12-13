@@ -5270,9 +5270,7 @@ export class Hub {
             category: "external",
             state: "unknown",
             name: bot.name + " · " + r.name,
-            detail:
-              (r.active ? "Calendrier actif" : "Calendrier inactif") +
-              ". Exécution externe non vérifiable depuis ce projet.",
+            hint: r.active ? "externalOn" : "externalOff",
           });
       } catch {
         warnings.push("Calendrier du bot indisponible. État inconnu.");

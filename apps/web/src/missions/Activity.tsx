@@ -1,7 +1,14 @@
 import { tr } from "../i18n/text.ts";
 import { missionsText } from "../i18n/messages/missions.ts";
 import { stamp } from "../i18n/locale.ts";
-import type { ActivityPanel, ActivityRow, ClientMessage, Thread } from "@moonagentic/protocol";
+import {
+  plannerRevision,
+  type PlannerTask,
+  type ActivityPanel,
+  type ActivityRow,
+  type ClientMessage,
+  type Thread,
+} from "@moonagentic/protocol";
 import { useEffect, useState } from "react";
 import { newId, connection } from "../connection.ts";
 import { useMissionData } from "./useMissionData.ts";
@@ -44,10 +51,12 @@ type Action = NonNullable<Extract<ClientMessage, { type: "project.controlActivit
 export function Activity({
   projectId,
   threads,
+  plans,
   paused,
 }: {
   projectId: string;
   threads: Thread[];
+  plans: PlannerTask[];
   paused: boolean;
 }) {
   const [mode, setMode] = useState<Action["mode"]>("stop");
@@ -55,18 +64,23 @@ export function Activity({
   const [review, confirm] = useState(false);
   const [tick, refresh] = useState(0);
   const [warnings, setWarnings] = useState<string[]>([]);
-  const source =
-    threads
-      .map((t) => [
-        t.id,
-        t.status,
-        t.suspension?.state,
-        t.queue?.length,
-        t.helper,
-        !!t.held,
-        t.archived,
-      ])
-      .join("|") + tick;
+  const byThread = new Map(threads.map((t) => [t.id, t]));
+  const byPlan = new Map(plans.map((t) => ["p:" + t.id, t]));
+  const source = JSON.stringify([
+    tick,
+    paused,
+    threads.map((t) => [
+      t.id,
+      t.status,
+      t.suspension?.id,
+      t.suspension?.state,
+      t.queue?.length,
+      t.helper,
+      !!t.held,
+      t.archived,
+    ]),
+    plans.map(plannerRevision),
+  ]);
   const { data, busy, online, run, error } = useMissionData<ActivityPanel, Action>(
     async (action) =>
       (
@@ -96,8 +110,27 @@ export function Activity({
     if (data?.warnings.length) setWarnings(data.warnings);
   }, [data]);
   const pausedMode = mode === "resume" && paused;
+  // Snapshots arrive independently of the control panel receipt. A confirmed
+  // pause must stop being actionable as soon as the live work disagrees.
+  function changed(t: ActivityRow) {
+    if (t.category === "plan") {
+      const plan = byPlan.get(t.id);
+      if (!plan) return true;
+      if (t.state === "confirmed") return plan.state !== "paused";
+      if (t.state === "queued") return plan.state !== "next";
+      return false;
+    }
+    if (t.state !== "confirmed") return false;
+    const live = t.threadId ? byThread.get(t.threadId) : undefined;
+    return (
+      live?.suspension?.state !== "confirmed" ||
+      !!live.helper ||
+      live.status === "running" ||
+      live.status === "waiting"
+    );
+  }
   function available(t: ActivityRow) {
-    return t.action === mode && !pausedMode;
+    return t.action === mode && !pausedMode && !changed(t);
   }
   const selected = rows.filter((t) => available(t) && picked[t.id] === t.revision);
   const stale = selected.length !== Object.keys(picked).length;
@@ -195,17 +228,7 @@ export function Activity({
       )}
       {data && !rows.length && online && <p>{missionsText("none")}</p>}
       {(review ? selected : rows).map((t) => {
-        const live = threads.find((v) => v.id === t.threadId);
-        const uncertain =
-          !online ||
-          !!error ||
-          (busy && t.state === "confirmed") ||
-          (t.category !== "plan" &&
-            t.state === "confirmed" &&
-            (!live?.suspension ||
-              !!live.helper ||
-              live.status === "running" ||
-              live.status === "waiting"));
+        const uncertain = !online || !!error || changed(t) || (busy && t.state === "confirmed");
         return (
           <section className="detail-card" key={t.id}>
             {available(t) && !review ? (
@@ -229,7 +252,11 @@ export function Activity({
               </strong>
             )}
             <span role="status">{uncertain ? states.unknown : states[t.state]}</span>
-            <p>{t.detail}</p>
+            <p>
+              {t.hint === "queuedMessages"
+                ? missionsText("queuedMessages", t.waiting)
+                : t.hint && missionsText(t.hint)}
+            </p>
           </section>
         );
       })}

@@ -1,6 +1,50 @@
 import { translator } from "../text.ts";
 
 export const messages = {
+  helperOnly: [
+    "Agent d’appoint. Contrôle depuis le fil parent.",
+    "Helper agent. Manage it from the parent thread.",
+  ],
+  operation: [
+    "Opération en cours. Actualise avant d’agir.",
+    "Operation in progress. Refresh before acting.",
+  ],
+  archivedMission: ["Mission archivée.", "Archived mission."],
+  alsoHelper: [
+    "Arrête aussi l’agent d’appoint. La reprise se fait dans le fil parent.",
+    "Also stops the helper. Resume in the parent thread.",
+  ],
+  briefWaiting: [
+    "La consigne attend une place dans la file.",
+    "The brief is waiting for a slot in the queue.",
+  ],
+  queuedMessages: [
+    "Messages en attente · {1}. La reprise enverra la file dans l’ordre.",
+    "Queued messages · {1}. Resuming will send them in order.",
+  ],
+  resumeQuota: ["La reprise réactive l’attente du quota.", "Resuming restarts the wait for quota."],
+  hostSlot: ["Attend une place sur l’hôte.", "Waiting for a slot on the host."],
+  requestContinuation: [
+    "La reprise demandera à l’agent de continuer.",
+    "Resuming will ask the agent to continue.",
+  ],
+  planNext: [
+    "Contrôle de la prochaine échéance. Une exécution lancée se traite dans son fil.",
+    "Controls the next scheduled run. Manage an active run in its thread.",
+  ],
+  planRunning: [
+    "Échéance engagée. Vérifie le fil de travail.",
+    "Run started. Check the working thread.",
+  ],
+  externalOn: [
+    "Calendrier actif. Exécution externe non vérifiable depuis ce projet.",
+    "Schedule enabled. This project cannot verify external execution.",
+  ],
+  externalOff: [
+    "Calendrier inactif. Exécution externe non vérifiable depuis ce projet.",
+    "Schedule disabled. This project cannot verify external execution.",
+  ],
+
   approvePause: [
     "Vérifier la sélection ({1}) avant la suspension",
     "Review selection ({1}) before pausing",

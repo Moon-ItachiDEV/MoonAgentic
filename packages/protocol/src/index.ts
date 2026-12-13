@@ -346,7 +346,21 @@ export interface ActivityRow {
   name: string;
   category: "thread" | "helper" | "plan" | "external";
   state: "active" | "queued" | "requested" | "confirmed" | "unknown" | "waiting";
-  detail: string;
+  hint:
+    | "helperOnly"
+    | "operation"
+    | "archivedMission"
+    | "alsoHelper"
+    | "briefWaiting"
+    | "queuedMessages"
+    | "resumeQuota"
+    | "hostSlot"
+    | "requestContinuation"
+    | "planNext"
+    | "planRunning"
+    | "externalOn"
+    | "externalOff";
+  waiting?: number;
   action?: "stop" | "resume";
   at?: number;
 }
