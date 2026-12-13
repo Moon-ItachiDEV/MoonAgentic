@@ -262,6 +262,13 @@ for (const [device, options] of [
         const desk = await board(page);
         const budget = byBtn(desk, "Budget", true);
         await poll(() => !!deliver).toBe(true);
+        // Keep the journal withheld until the sheet's own entrance has
+        // finished. A stable hover frame can still be mid-transition on CI.
+        await poll(() => desk.evaluate((el) => el.classList.contains("on"))).toBe(true);
+        await desk.evaluate(async (el) => {
+          await Promise.allSettled(el.getAnimations().map((a) => a.finished));
+          await document.fonts.ready;
+        });
         await budget.hover();
         const at = await budget.boundingBox();
         if (!at) throw Error("Bouton Budget introuvable");
