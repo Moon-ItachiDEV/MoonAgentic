@@ -162,6 +162,19 @@ function draw(root: HTMLElement, was: Part[], blocks: string[]): { parts: Part[]
     }
     // Its tables, read on a phone too: what each cell is, which columns hold figures.
     for (const table of within<HTMLTableElement>(nodes, "table")) shapeTable(table);
+    // Expose text checklists to assistive technology after sanitization. Keep the
+    // literal marker available for copying without creating interactive controls.
+    for (const li of within<HTMLElement>(nodes, "li")) {
+      const node =
+        li.firstElementChild?.tagName === "P" ? li.firstElementChild.firstChild : li.firstChild;
+      if (!(node instanceof Text) || !/^\[[ x]\] /.test(node.data)) continue;
+      const marker = document.createElement("span");
+      marker.setAttribute("role", "img");
+      marker.setAttribute("aria-label", node.data[1] === "x" ? "Terminée" : "À faire");
+      marker.textContent = node.data.slice(0, 3);
+      node.deleteData(0, 3);
+      node.before(marker);
+    }
     const prs = within<HTMLElement>(nodes, PR_LINK).map((link) => link.dataset.pr ?? "");
     parts.push({ html, nodes, prs });
   }

@@ -9,6 +9,18 @@ import { localFiles } from "./local-files.ts";
 let cut: string[] = [];
 
 const marked = new Marked(localFiles, highlights, {
+  // Mark only parsed links. Rewriting the raw answer changes code examples.
+  walkTokens(token) {
+    if (token.type === "link" && /^fil:[\w-]{1,80}$/.test(token.href)) {
+      token.href = "#" + token.href;
+    }
+  },
+  // Answers cannot add controls. Keep the two task states as copyable text.
+  renderer: {
+    checkbox({ checked }) {
+      return checked ? "[x] " : "[ ] ";
+    },
+  },
   hooks: {
     // The HTML is written block by block, after all that is done to the answer as a whole:
     // the links it defines further down, the files of the computer it names.
@@ -67,8 +79,7 @@ function byBlock(tokens: Token[], options?: MarkedOptions): string[] {
 export function answerBlocks(text: string): string[] {
   cut = [];
   try {
-    // `fil:` is no address the cleaner keeps: the link is marked as one of the page's own.
-    marked.parse(text.replace(/\]\(fil:/g, "](#fil:"), { async: false, gfm: true, breaks: true });
+    marked.parse(text, { async: false, gfm: true, breaks: true });
     return cut;
   } catch {
     // Marked reads a quote in a quote by calling itself: thousands of « > » in a row fill the

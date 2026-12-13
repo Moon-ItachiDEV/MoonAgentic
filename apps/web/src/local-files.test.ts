@@ -53,6 +53,23 @@ describe("local files in answers", () => {
     expect(refName("file:///C:/a/b.png?x=1")).toBe("b.png");
   });
 
+  it("keeps explicitly different image paths with the same basename", () => {
+    for (const [image, file] of [
+      ["avant/page.png", "apres/page.png"],
+      ["C:/a/page.png", "C:/b/page.png"],
+      ["C:\\a\\page.png", "C:\\b\\page.png"],
+      ["/a/Page.png", "/a/page.png"],
+      ["https://example.com/page.png", "apres/page.png"],
+      ["https://example.com/page.png", "page.png"],
+    ] as const) {
+      const out = brk(`![A](<${image}>)\n\nAprès : [page.png](<${file}>)`);
+      expect(out, file).toContain("Après");
+      expect(out, file).toContain(encodeURIComponent(file));
+    }
+    const duplicate = "![A](avant/page.png)\n\nFichier : [page.png](avant/page.png)";
+    expect(brk(duplicate)).not.toContain("Fichier");
+  });
+
   it("promotes sole linked local image and drops lines repeating an already-shown image", () => {
     const alone = gfm("Voici l'image :\n\n[naruto_1795.jpg](naruto_1795.jpg)");
     expect(alone).toContain('<img src="#moon-file:naruto_1795.jpg" alt="naruto_1795.jpg"');

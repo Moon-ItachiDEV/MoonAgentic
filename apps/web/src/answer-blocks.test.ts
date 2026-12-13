@@ -3,9 +3,13 @@ import { describe, expect, it } from "vitest";
 import { answerBlocks } from "./answer-blocks.ts";
 import { localFiles, markedRef } from "./local-files.ts";
 
-const marked = new Marked(localFiles);
-const inOnePiece = (text: string) =>
-  marked.parse(text.replace(/\]\(fil:/g, "](#fil:"), { async: false, gfm: true, breaks: true });
+const marked = new Marked(localFiles, {
+  renderer: { checkbox: ({ checked }) => (checked ? "[x] " : "[ ] ") },
+  walkTokens(token) {
+    if (token.type === "link" && token.href.startsWith("fil:")) token.href = "#" + token.href;
+  },
+});
+const inOnePiece = (text: string) => marked.parse(text, { async: false, gfm: true, breaks: true });
 
 const WRITTEN =
   "# Titre\n\n" +
@@ -28,6 +32,29 @@ const WITH_HTML =
   "Avant.\n\n<details>\n<summary>Voir</summary>\n\nDedans, avec du **gras**.\n\n</details>\n\nAprès.";
 
 describe("an answer cut into blocks", () => {
+  it("shows task states without creating controls, including mixed and nested lists", () => {
+    const text = "- [x] Compiler\n- [ ] Relire\n- [X] Tester\n  - [ ] Vérifier\n- Ordinaire";
+    const html = answerBlocks(text).join("");
+    expect(html).not.toContain("<input");
+    expect(html).toContain("[x] Compiler");
+    expect(html).toContain("[ ] Relire");
+    expect(html).toContain("[x] Tester");
+    expect(html).toContain("[ ] Vérifier");
+    expect(html).toContain("<li>Ordinaire</li>");
+  });
+
+  it("rewrites thread links after parsing, never examples in code", () => {
+    const literal = "[thread](fil:abc-123)";
+    const examples = ["`" + literal + "`", "```md\n" + literal + "\n```", "    " + literal];
+    for (const code of examples) {
+      const text = code + "\n\n" + literal;
+      const html = answerBlocks(text).join("");
+      expect(html.replace(/<code[^>]*>/g, "<code>")).toContain("<code>" + literal);
+      expect(html).toContain('href="#fil:abc-123"');
+      expect(html).not.toContain("[thread](#fil:");
+    }
+  });
+
   it("matches full-document HTML at every streaming prefix and only mutates the last block", () => {
     for (const text of [WRITTEN, AS_A_WHOLE, WITH_HTML, `${WRITTEN}\n\n${AS_A_WHOLE}`]) {
       for (let len = 0; len <= text.length; len++) {

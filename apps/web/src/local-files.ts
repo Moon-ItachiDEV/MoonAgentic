@@ -69,7 +69,7 @@ function plainText(tokens: Token[]): string | undefined {
  * holds nothing but a short label and a link to an image the answer shows is left out.
  */
 function dropLinksToShownImages(all: Token[], images: Tokens.Image[]): void {
-  const shown = images.map(writtenRef);
+  const shown = images.map(writtenRef).filter(isLocalRef);
   for (const token of all) {
     if (token.type !== "paragraph") continue;
     const inline = (token as Tokens.Paragraph).tokens;
@@ -80,7 +80,10 @@ function dropLinksToShownImages(all: Token[], images: Tokens.Image[]): void {
     // Its text names the file, as the agent wrote it: not a sentence the link is part of.
     const named = link.text.trim() === ref || sameFile(link.text, ref);
     if (!isLocalRef(ref) || !isImageRef(ref) || !named) continue;
-    if (!shown.some((image) => sameFile(image, ref))) continue;
+    // A bare filename may repeat the image above it. Explicitly different paths
+    // are separate destinations, even when their last component is the same.
+    const bare = refName(ref) === ref;
+    if (!shown.some((image) => image === ref || (bare && sameFile(image, ref)))) continue;
     const rest = plainText(inline.filter((t) => t !== link));
     if (rest === undefined || (rest !== "" && !/^.{1,40}:$/.test(rest))) continue;
     const gone = token as unknown as Record<string, unknown>;
