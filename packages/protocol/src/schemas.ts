@@ -741,6 +741,10 @@ export const ClientMessage = z.discriminatedUnion("type", [
     type: z.literal("thread.setPermissionMode"),
     threadId: id,
     permissionMode: z.enum(PERMISSION_MODES),
+    revision: z
+      .string()
+      .regex(/^[0-9a-f]{64}$/)
+      .optional(),
   }),
   z.object({ type: z.literal("thread.setModel"), threadId: id, model: id }),
   z.object({ type: z.literal("thread.setSetting"), threadId: id, settingId: id, value: id }),

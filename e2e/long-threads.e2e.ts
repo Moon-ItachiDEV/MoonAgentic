@@ -118,6 +118,64 @@ describe("longs fils", () => {
         await menu.getByRole("radio", { name: /Accès complet/ }).getAttribute("aria-checked"),
       ).toBe("true");
     }));
+  it("attaches the reviewed access revision to the profile change on a narrow phone", () =>
+    withPage(
+      env,
+      { ...IPHONE, raw: true, viewport: { width: 320, height: 640 } },
+      async (page, errors) => {
+        await page.addInitScript(() => {
+          localStorage.setItem("moonagentic.language", "en");
+          localStorage.setItem("moonagentic.pseudo", "1");
+        });
+        const changes: unknown[] = [];
+        let revision: string | undefined;
+        await page.routeWebSocket(/\/ws\b/, (socket) => {
+          const host = socket.connectToServer();
+          host.onMessage((bytes) => {
+            const m = JSON.parse(String(bytes));
+            if (m.type === "accessComparison") revision = m.revision;
+            socket.send(bytes);
+          });
+          socket.onMessage((bytes) => {
+            const m = JSON.parse(String(bytes));
+            if (m.type === "thread.setPermissionMode") changes.push(m);
+            else host.send(bytes);
+          });
+        });
+        const url = new URL(env.url);
+        url.pathname = "/t/archive-fil";
+        await page.goto(url.href);
+        await page.locator('[data-item="h3000"]').waitFor();
+        await composerOf(page).tap();
+        await byBtn(page, /^Full access/)
+          .first()
+          .tap();
+        const menu = page.getByRole("dialog", { name: /^Add/ });
+        await menu.getByText(/Compare access before choosing/).tap();
+        await menu.getByText(/View Git history/).waitFor();
+        await menu
+          .getByText(/Uncertain/)
+          .first()
+          .waitFor();
+        await menu.getByLabel(/Profile to compare/).selectOption("edits");
+        expect(
+          await menu.locator(".access-preview").evaluate((el) => el.scrollWidth - el.clientWidth),
+        ).toBeLessThan(2);
+        expect(changes).toEqual([]);
+        expect(revision).toMatch(/^[a-f0-9]{64}$/);
+        await byBtn(menu, /Apply Auto edits/).tap();
+        await poll(() => changes).toEqual([
+          {
+            type: "thread.setPermissionMode",
+            threadId: "archive-fil",
+            permissionMode: "edits",
+            revision,
+          },
+        ]);
+        expect(errors).toEqual([]);
+      },
+    ));
+
   it("reduces the same media journey while a live permission stays actionable", async () => {
     const runs: { save: boolean; bytes: number; media: number; delay: number }[] = [];
     for (const save of [false, true]) {

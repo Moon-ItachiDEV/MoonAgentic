@@ -347,10 +347,19 @@ export async function handleThreadMessage(
       client.send({
         type: "accessComparison",
         requestId: message.requestId,
-        agents: host.compareAccess(message.threadId),
+        ...host.compareAccess(message.threadId),
       });
       return;
     case "thread.setPermissionMode": {
+      // Only a choice made from the comparison binds to its preview. Check it
+      // synchronously, before any changes to the profile or pending requests.
+      if (
+        message.revision !== undefined &&
+        host.compareAccess(message.threadId).revision !== message.revision
+      )
+        throw new Error(
+          "Les demandes ou les accès ont changé. Relis la comparaison avant d’appliquer le profil.",
+        );
       host.setPermissionMode(message.threadId, message.permissionMode);
       const updated = host.store.getThread(message.threadId);
       if (updated?.kind === "coordinator") {

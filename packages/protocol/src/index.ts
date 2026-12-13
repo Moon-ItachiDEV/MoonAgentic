@@ -944,14 +944,23 @@ export type ThreadStatus = "idle" | "running" | "waiting" | "error";
 export const PERMISSION_MODES = ["supervised", "edits", "full"] as const;
 export type PermissionMode = (typeof PERMISSION_MODES)[number];
 
+export interface AccessReport {
+  /** Fingerprint of the preview and the pending operations it would affect. */
+  revision: string;
+  agents: AccessComparison[];
+}
+export type AccessExample =
+  "read" | "edit" | "outside" | "history" | "tests" | "connector" | "pending";
 export interface AccessComparison {
   threadId: string;
   agentId: string;
   current: PermissionMode;
   planning: boolean;
   actions: {
-    title: string;
-    rule: string;
+    example: AccessExample;
+    /** Original label for a real operation. Leave the agent's wording intact. */
+    title?: string;
+    rule: AccessExample | "plan" | "role" | "granted";
     result: Record<PermissionMode, "ask" | "automatic" | "unknown">;
   }[];
 }
@@ -2412,7 +2421,7 @@ export type ServerMessage =
     }
   | { type: "mcpScopeApplied"; requestId: string }
   | { type: "firstResult"; requestId: string; result: FirstRunResult }
-  | { type: "accessComparison"; requestId: string; agents: AccessComparison[] }
+  | ({ type: "accessComparison"; requestId: string } & AccessReport)
   | { type: "requests"; requests: PendingRequest[] }
   /** Sent by the host once the pending call has been resolved. Not an execution result. */
   | { type: "device.removed"; receipt: string }

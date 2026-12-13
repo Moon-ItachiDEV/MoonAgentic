@@ -210,7 +210,7 @@ export interface DispatchHost {
   dropRelief(threadId: string): void;
   waitInsteadOfFallback(threadId: string): Promise<void>;
   moveThread(threadId: string, projectId: string): Promise<void>;
-  compareAccess(threadId: string): import("@moonagentic/protocol").AccessComparison[];
+  compareAccess(threadId: string): import("@moonagentic/protocol").AccessReport;
   setPermissionMode(threadId: string, permissionMode: PermissionMode): void;
   noteCoordinatorAccess(projectId: string, permissionMode: PermissionMode): void;
   syncCoordinatorsAccess(permissionMode: PermissionMode): void;

@@ -961,12 +961,13 @@ export function Composer(props: {
     }
   };
 
-  const setMode = (next: PermissionMode) => {
+  const setMode = (next: PermissionMode, revision?: string) => {
     if (thread)
       connection.send({
         type: "thread.setPermissionMode",
         threadId: thread.id,
         permissionMode: next,
+        ...(revision ? { revision } : {}),
       });
     else {
       setDefault({ permissionMode: next });

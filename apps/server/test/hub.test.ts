@@ -411,7 +411,7 @@ describe("Hub with the demo agent", () => {
     expect(store.getThread(t2)).toMatchObject({ status: "idle" });
   });
 
-  it("compares actual access checks on 40 operations without making the comparison an authorization", async () => {
+  it("compares actual access checks on 120 operations without making the comparison an authorization", async () => {
     const env = setup();
     const { hub, store, client } = env;
     const cases = [
@@ -427,8 +427,9 @@ describe("Hub with the demo agent", () => {
     store.addProject({ id: "test-second", name: "Second", path: other, createdAt: Date.now() });
     let count = 0;
     for (const projectId of projects)
-      for (const review of [false, true])
-        for (const mode of ["edits", "full"] as const) {
+      for (const job of ["normal", "reviewer", "coordinator", "plan"] as const)
+        for (const mode of ["supervised", "edits", "full"] as const) {
+          const review = job === "reviewer";
           const id = `comparison-${count}`;
           store.addThread({
             id,
@@ -439,6 +440,8 @@ describe("Hub with the demo agent", () => {
             status: "idle",
             agentId: review ? "review-model" : "demo",
             permissionMode: mode,
+            ...(job === "coordinator" ? { kind: "coordinator" as const } : {}),
+            ...(job === "plan" ? { settings: { mode: "plan" } } : {}),
             ...(review ? { role: "reviewer" as const } : {}),
           });
           expect(store.getThread(id)?.role).toBe(review ? "reviewer" : undefined);
@@ -448,13 +451,28 @@ describe("Hub with the demo agent", () => {
             requestId: `compare-${count}`,
           });
           const comparison = client.last("accessComparison").agents[0]!;
+          expect(comparison.planning).toBe(job === "plan");
+          expect(comparison.actions.map((a) => a.example)).toEqual([
+            "read",
+            "edit",
+            "outside",
+            "history",
+            "tests",
+            "connector",
+          ]);
           expect(openPerms(store, id)).toEqual([]);
           expect(comparison.actions.at(-1)?.result[mode]).toBe("unknown");
           for (const [i, sample] of cases.entries()) {
             const answer = askPerm(hub, id, {
               ...sample,
               toolCallId: `run-${count}`,
-              title: comparison.actions[i]!.title,
+              title: [
+                "Lire README.md",
+                "Modifier README.md",
+                "Modifier un fichier hors projet",
+                "Consulter le journal Git",
+                "Exécuter les tests du projet",
+              ][i]!,
             });
             const ask = openPerms(store, id)[0];
             expect(comparison.actions[i]!.result[mode]).toBe(ask ? "ask" : "automatic");
@@ -466,7 +484,46 @@ describe("Hub with the demo agent", () => {
             count++;
           }
         }
-    expect(count).toBe(40);
+    expect(count).toBe(120);
+  });
+
+  it("rejects a stale access comparison before a newly arrived request can be auto-approved", async () => {
+    const env = setup();
+    const { hub, store, client } = env;
+    const threadId = mkThread(env, "", { permissionMode: "supervised" });
+    let n = 0;
+    const read = async () => {
+      await act(env, { type: "thread.compareAccess", threadId, requestId: "access-" + ++n });
+      return client.last("accessComparison");
+    };
+    const ask = () =>
+      askPerm(hub, threadId, {
+        toolCallId: "demo",
+        kind: "edit",
+        title: "Écrire",
+        rawInput: { path: "app.ts" },
+      });
+    const apply = (revision: string) =>
+      act(env, { type: "thread.setPermissionMode", threadId, permissionMode: "full", revision });
+    const initial = await read();
+    const first = ask();
+    await expect(apply(initial.revision)).rejects.toThrow(/comparaison/);
+    expect(store.getThread(threadId)?.permissionMode).toBe("supervised");
+    const entry = openPerms(store, threadId)[0]!;
+    const seen = await read();
+    hub.respondToPermission(threadId, entry.id, "reject");
+    await first;
+    const second = ask();
+    const next = await read();
+    expect(next.agents).toEqual(seen.agents);
+    expect(next.revision).not.toEqual(seen.revision);
+    await expect(apply(seen.revision)).rejects.toThrow(/comparaison/);
+    expect(openPerms(store, threadId)).toHaveLength(1);
+    expect(store.getThread(threadId)?.permissionMode).toBe("supervised");
+    await apply(next.revision);
+    expect((await second).outcome).toEqual({ outcome: "selected", optionId: "allow" });
+    expect(store.getThread(threadId)?.permissionMode).toBe("full");
+    await expect(apply(next.revision)).rejects.toThrow(/comparaison/);
   });
 
   it("never converts a thread-only choice into a provider-wide permission and rejects stale answers", async () => {

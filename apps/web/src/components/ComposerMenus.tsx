@@ -217,7 +217,7 @@ export function PlusSheet(
     open: boolean;
     onClose: () => void;
     mode: PermissionMode;
-    onMode: (mode: PermissionMode) => void;
+    onMode: (mode: PermissionMode, revision?: string) => void;
     thread?: Thread;
     agentName?: string;
     /** A new conversation in a git project: whether the agent gets its own branch. */
