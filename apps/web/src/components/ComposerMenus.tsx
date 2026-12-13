@@ -219,7 +219,7 @@ export function PlusSheet(
     onInsert: (word: "@" | "$" | "/") => void;
     onWhere: () => void;
     onMcp: () => void;
-    onPrepare: (tool: "mission" | "terms") => void;
+    onPrepare: (tool: "mission" | "terms" | "scenario") => void;
   },
 ) {
   const code = codeProjectOf(props.project);
@@ -339,6 +339,12 @@ export function PlusSheet(
                   <I n="mic" s={18} />
                 </span>
                 <span className="tx">Lexique du projet</span>
+              </button>
+              <button className="it" onClick={then(() => props.onPrepare("scenario"))}>
+                <span className="ic">
+                  <I n="image" s={18} />
+                </span>
+                <span className="tx">Scénario vidéo</span>
               </button>
             </div>
           </>

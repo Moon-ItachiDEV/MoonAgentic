@@ -73,6 +73,7 @@ import { QuotaBar } from "./QuotaBar.tsx";
 import { type Suggestion, Suggestions } from "./Suggestions.tsx";
 
 const Picker = lazy(() => import("./Picker.tsx").then((m) => ({ default: m.Picker })));
+const Scenario = lazy(() => import("../preparation/Scenario.tsx"));
 const MissionForm = lazy(() => import("../preparation/MissionForm.tsx"));
 const VoiceReview = lazy(() => import("../preparation/VoiceReview.tsx"));
 const SendPreview = lazy(() => import("../sharing/SendPreview.tsx"));
@@ -192,7 +193,7 @@ export function Composer(props: {
   const [menu, setMenu] = useState(false);
   const [review, setReview] = useState(false);
   const [prep, setPrep] = useState<{
-    tool: "mission" | "terms" | "guide" | "review";
+    tool: "mission" | "terms" | "guide" | "review" | "scenario";
     source?: string;
   }>();
   const locked = useSyncExternalStore(appLock.subscribe, appLock.locked);
@@ -1571,7 +1572,18 @@ export function Composer(props: {
       )}
       {!!prep && project && !locked && (
         <Suspense fallback={null}>
-          {prep.tool === "mission" ? (
+          {prep.tool === "scenario" ? (
+            <Scenario
+              existing={images.drafts.length}
+              onClose={() => setPrep(undefined)}
+              onAdd={(files, body) => {
+                const next = text.trim() ? text + "\n\n" + body : body;
+                setPrep(undefined);
+                images.add(files);
+                putText(next, next.length);
+              }}
+            />
+          ) : prep.tool === "mission" ? (
             <MissionForm
               source={prep.source ?? text}
               fromMessage={prep.source !== undefined}

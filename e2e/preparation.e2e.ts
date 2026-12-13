@@ -4,6 +4,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { Item, Thread } from "@moonagentic/protocol";
 import { beforeAll, afterAll, expect, it } from "vitest";
+import { recordClip } from "./clip.ts";
 import { Store } from "../apps/server/src/store.ts";
 import { composerOf, startE2e, type E2eEnv } from "./harness.ts";
 import { byBtn, byItem, byDlg, byOpt, IPHONE, withPage, poll } from "./ui.ts";
@@ -338,4 +339,100 @@ if (process.env.MOON_FORM_SWEEP)
         expect(errors).toEqual([]);
       }),
     120000,
+  );
+
+for (let i = 0; i < (process.env.MOON_CHECK_VIDEO ? 10 : 1); i++)
+  it(
+    `checks video selection, mask and local-only cancellation · ${i}`,
+    () =>
+      withPage(env, { ...IPHONE, path: "/t/right0" }, async (page, errors) => {
+        const dataSent: { type: string; name: string }[] = [];
+        const persisted: Promise<{ id: string; name: string }>[] = [];
+        page.on("response", (response) => {
+          if (
+            response.request().method() === "POST" &&
+            new URL(response.url()).pathname === "/api/attachments"
+          )
+            persisted.push(response.json());
+        });
+        page.on("request", (r) => {
+          if (r.method() === "POST" && new URL(r.url()).pathname.startsWith("/api/attachments"))
+            dataSent.push({
+              type: r.headers()["content-type"]!,
+              name: decodeURIComponent(r.headers()["x-file-name"] ?? ""),
+            });
+        });
+        const dir = process.env.MOON_CHECK_VIDEO;
+        const buffer = dir ? readFileSync(path.join(dir, `demo${i}.webm`)) : await recordClip(page);
+        const choose = async () => {
+          const sheet = await prepare(page, "Scénario vidéo");
+          await sheet
+            .getByLabel("Vidéo locale")
+            .setInputFiles({ name: "local.webm", mimeType: "video/webm", buffer });
+          await poll(() => byBtn(sheet, "Aller à cet instant").isEnabled()).toBe(true);
+          return sheet;
+        };
+        if (i === 0) {
+          const sheet = await choose();
+          await byBtn(sheet, "Retenir · Début").click();
+          await sheet.getByRole("img").waitFor();
+          await byBtn(sheet, "Annuler", true).click();
+          expect(dataSent).toHaveLength(0);
+          expect(await page.locator("video").count()).toBe(0);
+        }
+        const sheet = await choose();
+        const when = sheet.getByLabel("Instant en secondes");
+        const video = sheet.locator("video");
+        const duration = Number(await when.getAttribute("max"));
+        const event = dir ? Number((0.6 + i * 0.4).toFixed(2)) : duration * 0.4;
+        const times = [0, event, dir ? 4.7 : duration * 0.9];
+        for (const [j, label] of ["Début", "Geste", "Résultat attendu"].entries()) {
+          await sheet.getByLabel(label, { exact: true }).fill("Étape " + (j + 1));
+          await when.fill(String(times[j]));
+          await byBtn(sheet, "Retenir · " + label).click();
+          await sheet.getByRole("img", { name: "Image retenue · " + label }).waitFor();
+        }
+        await byBtn(sheet, "Revenir à").nth(1).click();
+        await poll(() =>
+          video.evaluate((v: HTMLVideoElement, t) => Math.abs(v.currentTime - t), event),
+        ).toBeLessThan(0.25);
+        await byBtn(sheet, "Masquer une zone").first().click();
+        await byBtn(sheet, "Appliquer le masque").click();
+        const images = await sheet
+          .getByRole("img")
+          .evaluateAll((els) => els.map((el) => (el as HTMLImageElement).src.split(",")[1]));
+        expect(dataSent).toHaveLength(0);
+        const button = byBtn(sheet, "Transférer les images");
+        expect(await button.isDisabled()).toBe(true);
+        await sheet.getByLabel("J’ai vérifié les images et les masques appliqués").check();
+        await button.click();
+        await poll(() => page.locator(".att .th:not(.sending)").count()).toBe(3);
+        const draft = await composerOf(page).inputValue();
+        expect(dataSent).toHaveLength(3);
+        for (const [j, b64] of images.entries()) {
+          const sent = dataSent.find((r) => r.name.startsWith("etape-" + (j + 1) + "-"));
+          expect(sent?.type).toBe("image/png");
+          const saved = (await Promise.all(persisted)).find((x) => x.name === sent?.name);
+          const bytes = readFileSync(
+            path.join(env.dataDir, "attachments", "pending", saved!.id + ".png"),
+          );
+          expect(bytes.equals(Buffer.from(b64!, "base64"))).toBe(true);
+          expect(draft).toContain(sent!.name);
+        }
+        const pixel = await page.evaluate(async (base64) => {
+          const img = new Image();
+          img.src = "data:image/png;base64," + base64;
+          await img.decode();
+          const c = document.createElement("canvas");
+          c.width = img.width;
+          c.height = img.height;
+          const ctx = c.getContext("2d")!;
+          ctx.drawImage(img, 0, 0);
+          return Array.from(ctx.getImageData(img.width * 0.25, img.height * 0.25, 1, 1).data);
+        }, images[0]!);
+        expect(pixel).toEqual([16, 18, 22, 255]);
+        expect(data("right0").user).toHaveLength(1);
+        expect(errors).toEqual([]);
+      }),
+    50000,
   );

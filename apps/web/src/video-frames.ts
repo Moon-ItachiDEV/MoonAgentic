@@ -158,7 +158,7 @@ export function selectSheetTimestamps(
     .slice(0, cap);
 }
 
-function fitSize(
+export function fitSize(
   width: number,
   height: number,
   maxSide: number,
@@ -178,7 +178,7 @@ function fitSize(
  * it lands on a key image nearby, up to seconds away. Enough to compare images along the clip,
  * never for an image that is kept: that one is shown with its time, which must be its own.
  */
-function seekVideo(
+export function seekVideo(
   video: HTMLVideoElement,
   atSec: number,
   signal?: AbortSignal,
@@ -263,7 +263,10 @@ function detectAudio(video: HTMLVideoElement): boolean | undefined {
   return undefined;
 }
 
-async function resolveDuration(video: HTMLVideoElement, signal?: AbortSignal): Promise<number> {
+export async function resolveDuration(
+  video: HTMLVideoElement,
+  signal?: AbortSignal,
+): Promise<number> {
   if (Number.isFinite(video.duration) && video.duration > 0) return video.duration;
   if (video.duration !== Infinity) return 0;
   // Streaming / MediaRecorder WebM containers omit header duration until seeked past the end.

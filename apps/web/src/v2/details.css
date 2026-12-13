@@ -213,3 +213,13 @@
 html[data-dev="touch"] .ucf .uact {
   min-height: 44px;
 }
+
+.story-picture {
+  display: block;
+  width: 100%;
+  border-radius: 12px;
+}
+video.story-picture {
+  max-height: 40dvh;
+  background: black;
+}
