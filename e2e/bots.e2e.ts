@@ -1,6 +1,6 @@
 // The bots' pages in the built app, on a computer and on a phone, with a stand-in for Hermes
 // Agent: its profiles are folders, its cron jobs a file, and its `acp` is the demo agent.
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { Locator, Page } from "playwright";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -45,7 +45,7 @@ else if (a === "cron" && b === "create") {
   const id = "job" + (jobs().length + 1), name = args[args.indexOf("--name") + 1];
   keep([...jobs(), { id, name, prompt: args[3], schedule: { kind: "cron", expr: c }, schedule_display: c, enabled: true }]);
   said("Created job: " + id + "\\n");
-} else if (a === "cron" && (b === "pause" || b === "resume")) { keep(jobs().map((j) => (j.id === c ? { ...j, enabled: b === "resume" } : j))); said(""); }
+} else if (a === "cron" && (b === "pause" || b === "resume")) { keep(jobs().map((j) => (j.id === args.at(-1) ? { ...j, enabled: b === "resume" } : j))); said(""); }
 else if (a === "cron" && b === "remove") { keep(jobs().filter((j) => j.id !== c)); said(""); }
 else if (a === "cron" && b === "run") said("");
 else { process.stderr.write("Commande inconnue de la doublure : " + args.join(" ") + "\\n"); process.exitCode = 1; }
@@ -161,7 +161,7 @@ describe("Bots", () => {
         prompt: "Résume les nouvelles du jour.",
         schedule: { kind: "cron", expr: "0 7 * * *" },
         schedule_display: "0 7 * * *",
-        enabled: true,
+        enabled: false,
       };
       writeFileSync(path.join(cron, "jobs.json"), JSON.stringify({ jobs: [job] }));
       await row.click();
@@ -171,6 +171,27 @@ describe("Bots", () => {
       await page.waitForURL(/\/profil$/);
       await byBtn(view, /Routines/).click();
       await page.waitForURL(/\/routines$/);
+      const toggler = view.getByRole("switch", { name: "Veille du matin" });
+      const jobsFile = path.join(cron, "jobs.json");
+      const current = () => JSON.parse(readFileSync(jobsFile, "utf8")).jobs[0].enabled;
+      await toggler.click();
+      const lab = byDlg(page, "Simulation des routines");
+      const simulate = byBtn(lab, "Simuler sans envoi");
+      const activate = byBtn(lab, "Activer dans Hermes");
+      expect(await activate.count()).toBe(0);
+      await simulate.click();
+      await lab.getByText("7 étapes fictives sur sept jours").waitFor();
+      expect(current()).toBe(false);
+      expect(await activate.isDisabled()).toBe(true);
+      await lab.getByLabel("Déclencher ensuite").selectOption({ index: 1 });
+      expect(await activate.count()).toBe(0);
+      await simulate.click();
+      await lab.getByText(/Boucle arrêtée/).waitFor();
+      await lab.getByLabel(/J’ai vérifié cet essai/).check();
+      expect(current()).toBe(false);
+      await activate.click();
+      await poll(current).toBe(true);
+      await gone(lab);
       await view.getByText("Veille du matin").click();
       await page.waitForURL(/\/routines\/job1$/);
       await view.getByText("Résume les nouvelles du jour.").waitFor();

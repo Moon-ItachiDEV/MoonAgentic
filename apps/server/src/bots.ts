@@ -16,7 +16,7 @@
 // and its routines without a restart), toolsets.py and tools_config.py (`platform_toolsets`),
 // agent/skill_utils.py (`skills.external_dirs`) and agent/review_signals.py (the review).
 // Hermes writes its files as text: under Windows their lines end with « \r\n ».
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -529,6 +529,21 @@ export function readRuns(home: string, jobId: string, max = MAX_RUNS): BotRoutin
 }
 
 /** A job as the routines' pages show it. */
+function revisionOfJob(job: CronJob) {
+  return createHash("sha256")
+    .update(
+      JSON.stringify([
+        job.id,
+        job.name,
+        job.schedule,
+        job.prompt,
+        job.enabled,
+        job.state,
+        job.paused_at,
+      ]),
+    )
+    .digest("hex");
+}
 export function routineOf(home: string, job: CronJob): BotRoutine {
   const schedule = scheduleOf(job);
   const paused = job.enabled === false || job.state === "paused" || !!job.paused_at;
@@ -1473,7 +1488,10 @@ export class Bots {
     if (!bot) throw new Error("Ce bot n'existe plus.");
     if (bot.setup) return [];
     const home = await this.home(bot.profile);
-    const routines = readJobs(home).map((job) => routineOf(home, job));
+    const routines = readJobs(home).map((job) => ({
+      ...routineOf(home, job),
+      revision: revisionOfJob(job),
+    }));
     for (const r of routines) this.jobNames.set(`${bot.id}/${r.id}`, r.name);
     return routines;
   }
@@ -1521,13 +1539,17 @@ export class Bots {
     routineId: string,
     input: { name?: string; schedule?: string; instruction?: string; active?: boolean },
     card = true,
+    expected?: string,
   ): Promise<BotRoutine> {
     const bot = this.get(botId);
     if (!bot) throw new Error("Ce bot n'existe plus.");
     const home = await this.home(bot.profile);
-    if (!readJobs(home).some((j) => j.id === routineId)) {
+    const saved = readJobs(home).find((j) => j.id === routineId);
+    if (!saved) {
       throw new Error("Cette routine n'existe plus.");
     }
+    if (expected && expected !== revisionOfJob(saved))
+      throw new Error("Routine modifiée. Relis ses horaires et recommence la simulation.");
     const edit: string[] = [];
     if (input.schedule) edit.push(`--schedule=${input.schedule}`);
     if (input.instruction) edit.push(`--prompt=${input.instruction}`);

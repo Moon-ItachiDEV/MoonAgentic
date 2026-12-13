@@ -276,11 +276,14 @@ export async function handleIntegrationMessage(
       return;
     }
     case "bot.routineActive":
+      if (message.active && !message.expected)
+        throw new Error("Simule cette routine avant de l’activer.");
       await host.bots.updateRoutine(
         message.botId,
         message.routineId,
         { active: message.active },
         false,
+        message.expected,
       );
       client.send({ type: "done", requestId: message.requestId });
       return;

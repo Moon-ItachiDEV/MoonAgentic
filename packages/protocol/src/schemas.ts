@@ -1066,6 +1066,10 @@ export const ClientMessage = z.discriminatedUnion("type", [
   /** Turns a routine on or off. */
   z.object({
     type: z.literal("bot.routineActive"),
+    expected: z
+      .string()
+      .regex(/^[a-f0-9]{64}$/)
+      .optional(),
     requestId: id,
     botId: id,
     routineId: id,

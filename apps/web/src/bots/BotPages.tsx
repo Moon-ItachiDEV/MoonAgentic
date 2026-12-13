@@ -6,7 +6,8 @@ import { modelNameOf } from "../model-label.ts";
 import { I } from "../v2/I.tsx";
 import { BotMascot } from "./BotMascot.tsx";
 import { fromOf, shareBot } from "./BotMenu.tsx";
-import { askCompose, dropRoutine, setRoutineActive, useRoutines } from "./data.ts";
+import { RoutinePreview, RoutineSwitch } from "./RoutineLab.tsx";
+import { askCompose, dropRoutine, useRoutines } from "./data.ts";
 import { botById, type BotsEnv, hermesAgent, threadOf } from "./env.ts";
 import { BackIcon, Bzi, GalleryIcon, HelpIcon, SearchIcon, SentIcon } from "./icons.tsx";
 import { type BotRow, botList, nextRun, routinesLine, rowLine, rowTime } from "./model.ts";
@@ -400,16 +401,7 @@ export function BotRoutines(props: { env: BotsEnv; view: BotPageView; current: b
                       <small>{r.when}</small>
                     </span>
                   </button>
-                  <button
-                    className="bzsw"
-                    role="switch"
-                    aria-checked={r.active}
-                    aria-label={r.name}
-                    onClick={() => {
-                      navigator.vibrate?.(5);
-                      setRoutineActive(bot.id, r.id, !r.active);
-                    }}
-                  />
+                  <RoutineSwitch env={env} botId={bot.id} routine={r} label={r.name} />
                 </div>
               ))}
             </div>
@@ -425,6 +417,7 @@ export function BotRoutines(props: { env: BotsEnv; view: BotPageView; current: b
               Nouvelle routine
             </button>
           </div>
+          <RoutinePreview env={env} botId={bot.id} />
           {now?.error && <p className="bzrts-note">{now.error}</p>}
         </div>
       </div>
@@ -465,16 +458,7 @@ export function BotRoutine(props: {
             <div className="bzcard rl">
               <div className="bzra">
                 Actif
-                <button
-                  className="bzsw"
-                  role="switch"
-                  aria-checked={routine.active}
-                  aria-label="Actif"
-                  onClick={() => {
-                    navigator.vibrate?.(5);
-                    setRoutineActive(bot.id, routine.id, !routine.active);
-                  }}
-                />
+                <RoutineSwitch env={env} botId={bot.id} routine={routine} label="Actif" />
               </div>
             </div>
             <div className="bzlab rl">Instruction</div>

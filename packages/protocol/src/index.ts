@@ -1997,6 +1997,8 @@ export interface Bot {
 
 /** A routine of a bot: a Hermes cron job of its profile. */
 export interface BotRoutine {
+  /** Digest of the activation inputs at the last read. */
+  revision?: string;
   /** Hermes's id of the job. */
   id: string;
   name: string;

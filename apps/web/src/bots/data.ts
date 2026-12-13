@@ -24,11 +24,11 @@ const subscribeRoutines = (l: () => void) => {
   return () => void routineListeners.delete(l);
 };
 
-function loadRoutines(botId: string, rev: number): void {
+export function loadRoutines(botId: string, rev: number): Promise<void> {
   const was = routines.get(botId);
   routines.set(botId, { ...was, rev, loading: true });
   changed();
-  void connection
+  return connection
     .whenOpen()
     .then(() => connection.ask({ type: "bot.routines", requestId: newId(), botId }))
     .then(
@@ -65,13 +65,25 @@ export function useRoutines(botId: string | undefined, rev: number): RoutinesNow
     if (!botId) return;
     const was = routines.get(botId);
     if (was && was.rev === rev && (was.loading || was.routines)) return;
-    loadRoutines(botId, rev);
+    void loadRoutines(botId, rev);
   }, [botId, rev]);
   return now;
 }
 
+/** A simulation takes a snapshot. Reading it never starts a refresh. */
+export function cachedRoutines(botId: string, rev: number) {
+  const result = routines.get(botId);
+  return result && result.rev === rev && !result.loading && !result.error
+    ? result.routines
+    : undefined;
+}
 /** Turns a routine on or off: shown at once, put back if the server refuses. */
-export function setRoutineActive(botId: string, routineId: string, active: boolean): void {
+export function setRoutineActive(
+  botId: string,
+  routineId: string,
+  active: boolean,
+  expected?: string,
+): void {
   const was = routines.get(botId);
   const patch = (on: boolean) => {
     const now = routines.get(botId);
@@ -84,7 +96,7 @@ export function setRoutineActive(botId: string, routineId: string, active: boole
   };
   if (was?.routines) patch(active);
   connection
-    .ask({ type: "bot.routineActive", requestId: newId(), botId, routineId, active })
+    .ask({ type: "bot.routineActive", requestId: newId(), botId, routineId, active, expected })
     .catch((error: unknown) => {
       patch(!active);
       connection.notify(error instanceof Error ? error.message : String(error));
