@@ -1102,6 +1102,26 @@ export const ClientMessage = z.discriminatedUnion("type", [
     model: z.string().trim().min(1).max(300).optional(),
     access: z.enum(PLANNER_ACCESSES),
   }),
+  /** A procedure only references earlier stages of the same request. */
+  z.object({
+    type: z.literal("planner.procedure"),
+    requestId: id,
+    projectId: id,
+    at: plannerAt,
+    stages: z
+      .array(
+        z
+          .object({
+            text: z.string().trim().min(1).max(PLANNER_TEXT_MAX),
+            after: z.number().int().min(0).optional(),
+            pause: z.boolean(),
+            agentId: id.optional(),
+          })
+          .strict(),
+      )
+      .min(1)
+      .max(30),
+  }),
   /** Changes a task that has not left yet; `null` takes a value out. */
   z.object({
     type: z.literal("planner.update"),

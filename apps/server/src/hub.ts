@@ -863,6 +863,10 @@ export class Hub {
     this.planner = new Planner({
       tasks: () => store.listPlannerTasks(),
       put: (task) => store.putPlannerTask(task),
+      putPlan: (tasks) =>
+        store.transaction(() => {
+          for (const task of tasks) store.putPlannerTask(task);
+        }),
       drop: (id) => store.deletePlannerTask(id),
       project: (id) => store.getProject(id),
       closed: (id) =>

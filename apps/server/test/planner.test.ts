@@ -48,6 +48,9 @@ function world(initial: PlannerTask[] = []) {
   const host: PlannerHost = {
     tasks: () => [...rows.values()],
     put: (task) => void rows.set(task.id, structuredClone(task)),
+    putPlan: (tasks) => {
+      for (const t of tasks) rows.set(t.id, structuredClone(t));
+    },
     drop: (id) => void rows.delete(id),
     project: (id) => (id === "p" ? project : undefined),
     closed: () => state.closed,
@@ -925,4 +928,55 @@ it("rejects links back to a distant descendant and pre-existing loops without wr
       legacy.planner.add({ projectId: "p", text: "Fin", access: "ask", after: "0" }),
     ).toThrow();
   }
+});
+
+describe("planner procedures", () => {
+  const stages = Array.from({ length: 7 }, (_, i) => ({
+    text: `Step ${i + 1}`,
+    pause: i === 2 || i === 6,
+    ...(i ? { after: i - 1 } : {}),
+  }));
+  it("uses fresh private edges, pauses and supervised access in all three projects", () => {
+    const w = world();
+    w.host.project = (id) => ({ id, name: id }) as Project;
+    for (const projectId of ["a", "b", "c"]) {
+      const tasks = w.planner.procedure({ at: T0 + MIN, projectId, stages });
+      expect(tasks.map((t) => t.state)).toEqual([
+        "next",
+        "next",
+        "paused",
+        "next",
+        "next",
+        "next",
+        "paused",
+      ]);
+      tasks.forEach((t, i) => {
+        expect(t.projectId).toBe(projectId);
+        expect(t.after).toBe(tasks[i - 1]?.id);
+        expect(t.access).toBe("ask");
+        expect(t.threadId).toBeUndefined();
+      });
+    }
+    expect(w.rows.size).toBe(21);
+    expect(w.told).toHaveLength(3);
+    expect(w.sent).toEqual([]);
+  });
+  it("validates the last binding before writing anything and only publishes committed work", () => {
+    const w = world();
+    const plan = { at: T0 + MIN, projectId: "p", stages };
+    expect(() =>
+      w.planner.procedure({
+        ...plan,
+        stages: [...stages, { text: "cycle", after: 7, pause: true }],
+      }),
+    ).toThrow("précédente");
+    expect(() => w.planner.procedure({ ...plan, at: T0 })).toThrow("venir");
+    w.host.putPlan = () => {
+      throw new Error("storage");
+    };
+    expect(() => w.planner.procedure(plan)).toThrow("storage");
+    expect(w.rows.size).toBe(0);
+    expect(w.told).toEqual([]);
+    expect(w.planner.list()).toEqual([]);
+  });
 });

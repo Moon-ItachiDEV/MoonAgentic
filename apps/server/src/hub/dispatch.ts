@@ -390,6 +390,7 @@ const ROUTES: Record<ClientMessage["type"], "projects" | "threads" | "integratio
   "permission.respond": "threads",
   "question.respond": "threads",
   "planner.add": "integrations",
+  "planner.procedure": "integrations",
   "planner.update": "integrations",
   "planner.run": "integrations",
   "planner.delete": "integrations",

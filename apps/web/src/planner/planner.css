@@ -3033,3 +3033,14 @@ html[data-dev="desk"] .scr.wide .pnok {
   display: block;
   color: var(--muted);
 }
+
+.pn-procedure {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  color: var(--accent);
+  font-weight: 600;
+  font-size: 14px;
+  min-height: 44px;
+  margin-inline-start: auto;
+}

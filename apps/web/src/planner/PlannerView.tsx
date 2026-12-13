@@ -22,6 +22,7 @@ import { I } from "../v2/I.tsx";
 import { Masc } from "../v2/Masc.tsx";
 import { scrRoot } from "../v2/scr.ts";
 import { Sheet } from "../v2/Sheet.tsx";
+import { Procedure } from "./ProcedureSheet.tsx";
 import { TaskInspector } from "./TaskInspector.tsx";
 import { Pi } from "./icons.tsx";
 import {
@@ -268,6 +269,7 @@ export function PlannerView(props: {
   const closePop = useCallback(() => setPop(null), []);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [busy, setBusy] = useState(false);
+  const [procedure, showProcedure] = useState(false);
   const [inspected, inspect] = useState<string>();
   const [merging, setMerging] = useState<ReadonlySet<string>>(() => new Set());
   const mergingRef = useRef<Set<string>>(new Set());
@@ -1177,6 +1179,9 @@ export function PlannerView(props: {
         </button>
       </label>
       {hero()}
+      <button className="pn-procedure press" onClick={() => showProcedure(true)}>
+        <I n="plus" s={16} /> Procédures
+      </button>
       {projectCards()}
       {list()}
     </>
@@ -1767,6 +1772,22 @@ export function PlannerView(props: {
           </>
         )}
       </div>
+      {procedure && (
+        <Procedure
+          projects={pickable.filter((p) =>
+            state.threads.some(
+              (t) => t.projectId === p.id && t.kind === "coordinator" && !t.archived,
+            ),
+          )}
+          agents={state.agents}
+          onClose={() => showProcedure(false)}
+          onCreated={(projectId) => {
+            showProcedure(false);
+            setUi((u) => ({ ...u, query: "", projectId, kind: "all" }));
+            notify("Procédure enregistrée dans le Planner");
+          }}
+        />
+      )}
       {inspected && (
         <TaskInspector
           key={inspected}

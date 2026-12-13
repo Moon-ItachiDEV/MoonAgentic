@@ -242,4 +242,37 @@ describe("Planner", () => {
       await page.waitForURL(/\/planner$/);
       expect(errors.map(String)).toEqual([]);
     }));
+
+  it("previews a seven-stage procedure before one confirmed request and never saves bindings", () =>
+    ui.withPage(env, { ...IPHONE, path: "/planner", raw: true }, async (page, errors) => {
+      const sent: string[] = [],
+        received: string[] = [];
+      page.on("websocket", (s) => {
+        s.on("framesent", (f) => sent.push(String(f.payload)));
+        s.on("framereceived", (f) => received.push(String(f.payload)));
+      });
+      const dest = new URL(env.url);
+      dest.pathname = "/planner";
+      await page.goto(dest.href);
+      await byBtn(page, "Procédures", true).click();
+      const form = byDlg(page, "Procédures", true);
+      await form.getByLabel("Projet destinataire").selectOption({ index: 1 });
+      await form.getByLabel("Objectif commun").fill("Livraison privée Z-987");
+      await byBtn(form, "Enregistrer le modèle 1", true).click();
+      await form.getByText("Modèle 1 enregistré sur cet appareil.").waitFor();
+      const local = await page.evaluate(() =>
+        localStorage.getItem("moonagentic.planner.procedures"),
+      );
+      expect(local).toBeTruthy();
+      expect(local).not.toContain("Z-987");
+      await byBtn(form, "Prévisualiser la procédure").click();
+      const preview = byDlg(page, "Aperçu de la procédure", true);
+      await poll(() => preview.getByText(/Pause manuelle/).count()).toBe(2);
+      expect(sent.some((x) => x.includes("planner.procedure"))).toBe(false);
+      await byBtn(preview, "Créer les 7 tâches").click();
+      await gone(preview);
+      await poll(() => received.some((x) => x.includes("Z-987"))).toBe(true);
+      expect(sent.filter((x) => x.includes("planner.procedure"))).toHaveLength(1);
+      expect(errors.map(String)).toEqual([]);
+    }));
 });

@@ -7,6 +7,8 @@ import { summaryOf } from "./hub/helpers.ts";
 import {
   nextRepeat,
   PLANNER_KEEP_MS,
+  PLANNER_TEXT_MAX,
+  type ClientMessage,
   PLANNER_LATE_MS,
   PLANNER_MAX_TASKS,
   plannerActive,
@@ -33,6 +35,7 @@ const RESULT_CLIP = 220;
 export interface PlannerHost {
   tasks(): PlannerTask[];
   put(task: PlannerTask): void;
+  putPlan(tasks: readonly PlannerTask[]): void;
   drop(id: string): void;
   project(id: string): Project | undefined;
   /** Why nothing may be written to the project now (locked, being removed), if so. */
@@ -140,6 +143,48 @@ export class Planner {
       this.save(task);
       this.due();
       return this.all.get(task.id) ?? task;
+    });
+  }
+
+  /** Validate all edges before committing. Do not expose a partial plan, even when storage fails. */
+  procedure({
+    projectId,
+    at,
+    stages,
+  }: Omit<
+    Extract<ClientMessage, { type: "planner.procedure" }>,
+    "type" | "requestId"
+  >): PlannerTask[] {
+    return this.act(() => {
+      const now = this.host.now();
+      if (!this.host.project(projectId) || this.host.closed(projectId))
+        throw new Error("Projet indisponible.");
+      if (!Number.isSafeInteger(at) || at <= now) throw new Error("Choisis un départ à venir.");
+      const waiting = this.list().filter((t) => plannerWaiting(t) || plannerActive(t)).length;
+      if (!stages.length || stages.length > 30 || waiting + stages.length > PLANNER_MAX_TASKS)
+        throw new Error("Nombre d’étapes incompatible avec la capacité du Planner.");
+      const plan: PlannerTask[] = [];
+      for (const { text, after, pause, agentId } of stages) {
+        if (!text.trim() || text.length > PLANNER_TEXT_MAX)
+          throw new Error("Étape vide ou trop longue.");
+        const parent = after === undefined ? undefined : plan[after];
+        if (after !== undefined && (!Number.isInteger(after) || !parent))
+          throw new Error("La dépendance doit viser une étape précédente.");
+        plan.push({
+          id: randomUUID(),
+          projectId,
+          text: text.trim(),
+          access: "ask",
+          state: pause ? "paused" : "next",
+          createdAt: now,
+          ...(parent ? { after: parent.id } : { at }),
+          ...(agentId ? { agentId } : {}),
+        });
+      }
+      this.host.putPlan(plan);
+      for (const task of plan) this.all.set(task.id, task);
+      this.dirty = true;
+      return plan;
     });
   }
 
