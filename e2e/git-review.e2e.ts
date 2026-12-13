@@ -133,6 +133,54 @@ describe("git, review, project settings, artifacts, images, and on-demand screen
     });
   });
 
+  it("transfers the selected worktree line and refuses a changed file", () =>
+    withWorktree("relay-read", async ({ page, folder }) => {
+      writeFileSync(
+        path.join(folder, "lines.txt"),
+        Array.from({ length: 200 }, (_, i) => "Ligne " + (i + 1)).join("\n"),
+      );
+      await byBtn(page, /^Modifications/).click();
+      await ui.byTab(byDlg(page, "Modifications"), "Fichiers").click();
+      await byBtn(page, /^lines\.txt/).click();
+      await byBtn(page, "Relayer la lecture").click();
+      await page.getByLabel("Ligne à afficher").fill("143");
+      await byBtn(page, "Rendre disponible 10 minutes").click();
+      await page.getByText(/Repère .* disponible jusqu/).waitFor();
+      const receive = () =>
+        ui.withPage(env, ui.IPHONE, async (phone) => {
+          await composerOf(phone).waitFor();
+          await phone.keyboard.press("Control+k");
+          await byBtn(phone, "Reprendre une lecture").click();
+          await byBtn(phone, /Fichier · /)
+            .first()
+            .click();
+          const dialog = byDlg(phone, "Reprendre une lecture");
+          await dialog.getByText("lines.txt · ligne 143").waitFor();
+          await poll(() =>
+            dialog
+              .getByRole("row")
+              .nth(142)
+              .evaluate(
+                (el) =>
+                  el === document.activeElement &&
+                  el.getBoundingClientRect().top > 0 &&
+                  el.getBoundingClientRect().top < innerHeight,
+              ),
+          ).toBe(true);
+        });
+      await receive();
+      writeFileSync(path.join(folder, "lines.txt"), "autre contenu");
+      await ui.withPage(env, ui.IPHONE, async (phone) => {
+        await composerOf(phone).waitFor();
+        await phone.keyboard.press("Control+k");
+        await byBtn(phone, "Reprendre une lecture").click();
+        await byBtn(phone, /Fichier · /)
+          .first()
+          .click();
+        await phone.getByText(/Lecture indisponible/).waitFor();
+        expect(await phone.getByText(/autre contenu/).count()).toBe(0);
+      });
+    }));
   describe("review remarks & sync against main", () => {
     it("keeps a manually narrowed commit selection closed to new files", () =>
       withWorktree("review-selection", async ({ page, folder }) => {

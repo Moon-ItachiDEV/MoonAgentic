@@ -150,7 +150,38 @@ export const McpServerInput = z.object({
 });
 export type McpServerInput = z.infer<typeof McpServerInput>;
 
+const readingTarget = z.discriminatedUnion("kind", [
+  z
+    .object({
+      kind: z.literal("message"),
+      itemId: id,
+      section: z.number().int().min(0).max(10000).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal("file"),
+      path: z.string().min(1).max(4096),
+      line: z.number().int().min(1).max(5000),
+    })
+    .strict(),
+  z
+    .object({ kind: z.literal("artifact"), artifactId: id, version: z.number().int().min(1) })
+    .strict(),
+]);
+export type ReadingTarget = z.infer<typeof readingTarget>;
+
 export const ClientMessage = z.discriminatedUnion("type", [
+  z
+    .object({
+      type: z.literal("reading.share"),
+      requestId: id,
+      threadId: id,
+      target: readingTarget,
+    })
+    .strict(),
+  z.object({ type: z.literal("reading.list"), requestId: id }),
+  z.object({ type: z.literal("reading.resume"), requestId: id, id }),
   /** Asks for a `pong`: a connection that gets none back is dead, whatever the browser says. */
   z.object({ type: z.literal("ping") }),
   z.object({

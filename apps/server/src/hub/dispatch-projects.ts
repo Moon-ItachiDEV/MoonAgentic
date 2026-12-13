@@ -1,4 +1,5 @@
 // ClientMessage handlers for projects, workspaces, git/GitHub, local files, and artifacts.
+import { relayReading } from "./reading.ts";
 import { stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -81,6 +82,9 @@ export type ProjectClientMessage = Extract<
       | "artifacts.list"
       | "artifacts.delete"
       | "artifacts.setLibraries"
+      | "reading.share"
+      | "reading.list"
+      | "reading.resume"
       | "artifacts.open"
       | "file.open"
       | "project.branches"
@@ -443,6 +447,11 @@ export async function handleProjectMessage(
     case "artifacts.setLibraries":
       host.store.setSetting(ARTIFACT_LIBRARIES, message.on);
       host.broadcast({ type: "artifactLibraries", on: message.on });
+      return;
+    case "reading.list":
+    case "reading.resume":
+    case "reading.share":
+      await relayReading(host, client, message);
       return;
     case "artifacts.open": {
       if (message.artifactId) {

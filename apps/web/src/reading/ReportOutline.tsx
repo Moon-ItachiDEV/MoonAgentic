@@ -11,6 +11,20 @@ export function ReportOutline({ body, expand }: { body: string; expand: () => vo
   const [canReturn, setReturn] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
+    const item = root.current?.closest("[data-item]");
+    if (!item) return;
+    const seek = (e: Event) => {
+      const s = list[(e as CustomEvent<number>).detail];
+      if (!s) return;
+      const view = root.current?.closest<HTMLElement>(".view");
+      if (view) previous.current = { view, top: view.scrollTop };
+      expand();
+      setJump(s);
+    };
+    item.addEventListener("reader:seek", seek);
+    return () => item.removeEventListener("reader:seek", seek);
+  }, [expand, list]);
+  useLayoutEffect(() => {
     if (!jump) return;
     const frame = requestAnimationFrame(() => {
       const md = root.current?.nextElementSibling;
@@ -22,7 +36,12 @@ export function ReportOutline({ body, expand }: { body: string; expand: () => vo
       }
       node.tabIndex = -1;
       node.focus({ preventScroll: true });
-      node.scrollIntoView({ block: "center" });
+      const view = node.closest<HTMLElement>(".view");
+      if (view) {
+        const { top, height } = node.getBoundingClientRect();
+        // Keep the side drawer in place during its closing transition.
+        view.scrollTop += top - view.getBoundingClientRect().top + (height - view.clientHeight) / 2;
+      } else node.scrollIntoView({ block: "center" });
       setReturn(true);
     });
     return () => cancelAnimationFrame(frame);

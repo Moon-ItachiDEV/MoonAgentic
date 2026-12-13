@@ -2231,6 +2231,8 @@ export type ServerMessage =
   | { type: "usage"; requestId: string; rows: UsageRow[]; since?: number }
   /** An item whole, with what its copy in the timeline left out. */
   | { type: "itemRevisions"; requestId: string; projectId: string; revisions: (string | null)[] }
+  | { type: "readingPoints"; requestId: string; points: ReadingPoint[] }
+  | { type: "readingPlace"; requestId: string; threadId?: string; place?: ReadingPlace }
   | { type: "fullItem"; requestId: string; threadId: string; item: Item }
   | {
       type: "shipped";
@@ -2315,4 +2317,14 @@ export function tooLongText(max: number): string {
 export const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 export const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 
-export type { ClientMessage, McpServerInput } from "./schemas.ts";
+export type ReadingPoint = {
+  id: string;
+  kind: import("./schemas.ts").ReadingTarget["kind"];
+  createdAt: number;
+  until: number;
+};
+export type ReadingPlace =
+  | { kind: "message"; itemId: string; section?: number }
+  | { kind: "file"; path: string; text: string; line: number }
+  | { kind: "artifact"; artifact: Artifact; version: number };
+export type { ClientMessage, McpServerInput, ReadingTarget } from "./schemas.ts";

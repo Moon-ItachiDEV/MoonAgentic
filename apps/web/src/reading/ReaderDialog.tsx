@@ -1,3 +1,4 @@
+import { ShareReading } from "./ShareReading.tsx";
 import { OfflineCopy } from "./OfflineCopy.tsx";
 import { SaveNote } from "./Notebook.tsx";
 import { useSyncExternalStore } from "react";
@@ -33,6 +34,7 @@ export function ReaderDialog({
       <div className="detail-page">
         <ReadAloud body={body} threadId={threadId} />
         <SaveNote body={body} threadId={threadId} itemId={itemId} />
+        <ShareReading threadId={threadId} target={{ kind: "message", itemId }} body={body} />
         <OfflineCopy body={body} threadId={threadId} />
       </div>
     </Sheet>

@@ -2,9 +2,10 @@
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { PublishedArtifacts } from "../apps/server/src/published-artifacts.ts";
 import { Store } from "../apps/server/src/store.ts";
 import { type E2eEnv, startE2e } from "./harness.ts";
-import { DESK, IPHONE, byBtn, byDlg, byItem, byOpt, withPage, poll } from "./ui.ts";
+import { DESK, IPHONE, byChoice, byBtn, byDlg, byItem, byOpt, withPage, poll } from "./ui.ts";
 
 let env: E2eEnv;
 beforeAll(async () => {
@@ -415,3 +416,85 @@ it("reads exactly five protected snapshots in airplane mode, erases expired copi
     expect(ws).toEqual([]);
     expect(errors).toEqual([]);
   }));
+
+it(
+  "relays exact message sections in both directions between two authorized screens",
+  () =>
+    withPage(env, { ...DESK, path: "/t/report-1" }, async (desktop) =>
+      withPage(env, { ...IPHONE, path: "/t/report-2" }, async (mobile) => {
+        for (let i = 0; i < (process.env.MOON_RELAY_SWEEP ? 20 : 2); i++) {
+          const from = i % 2 ? mobile : desktop;
+          const to = i % 2 ? desktop : mobile;
+          const id = "report-" + (1 + (i % 10));
+          await from.goto(new URL("/t/" + id, env.url).href);
+          await byBtn(from.locator('[data-item="a3"]'), "Options de lecture").click();
+          await byBtn(from, "Relayer la lecture", true).click();
+          const panel = byDlg(from, "Relayer la lecture", true);
+          await panel.getByLabel("Section").selectOption("2");
+          await byBtn(panel, "Rendre disponible 10 minutes").click();
+          const notice = panel.getByText(/Repère .* disponible jusqu/);
+          await notice.waitFor();
+          const code = (await notice.innerText()).split(" ")[1]!;
+          await to.goto(new URL("/t/report-" + (1 + ((i + 1) % 10)), env.url).href);
+          await to.locator('[data-item="a1"]').waitFor();
+          await to.keyboard.press("Control+k");
+          await byBtn(to, "Reprendre une lecture").click();
+          await byBtn(to, new RegExp("Message · " + code)).click();
+          await to.waitForURL(new RegExp("/t/" + id + "$"));
+          const heading = to.locator('[data-item="a3"] .md h2').nth(1);
+          await poll(() =>
+            heading.evaluate(
+              (el) =>
+                document.activeElement === el &&
+                el.getBoundingClientRect().top >= 0 &&
+                el.getBoundingClientRect().top < innerHeight,
+            ),
+          ).toBe(true);
+          console.info("relay", i + 1, id);
+        }
+      }),
+    ),
+  120000,
+);
+
+it("transfers exactly revision one of a published artifact when revision two exists", async () => {
+  const published = new PublishedArtifacts(path.join(env.dataDir, "artifacts"));
+  const source = {
+    threadId: "report-6",
+    title: "Atlas urbain",
+    name: "atlas.html",
+    kind: "html" as const,
+    ext: ".html",
+    bytes: Buffer.from("<p>Première carte</p>"),
+  };
+  const v1 = await published.publish(source);
+  await published.publish({
+    ...source,
+    id: v1.artifact.id,
+    bytes: Buffer.from("<p>Deuxième carte</p>"),
+  });
+  await withPage(env, { ...DESK, path: "/artefacts" }, async (page) => {
+    await byBtn(page, /^Atlas urbain/)
+      .first()
+      .click();
+    const panel = byDlg(page, "Atlas urbain");
+    await byBtn(panel, "Version").click();
+    await byChoice(page, /^Version 1/).click();
+    await panel.frameLocator("iframe").getByText("Première carte").waitFor();
+    await byBtn(panel, "Relayer la lecture").click();
+    await byBtn(page, "Rendre disponible 10 minutes").click();
+    await page.getByText(/Repère .* disponible jusqu/).waitFor();
+    await withPage(env, { ...IPHONE, path: "/t/report-3" }, async (phone) => {
+      await phone.locator('[data-item="a1"]').waitFor();
+      await phone.keyboard.press("Control+k");
+      await byBtn(phone, "Reprendre une lecture").click();
+      await byBtn(phone, /Artefact · /)
+        .first()
+        .click();
+      await byDlg(phone, "Atlas urbain")
+        .frameLocator("iframe")
+        .getByText("Première carte")
+        .waitFor();
+    });
+  });
+});

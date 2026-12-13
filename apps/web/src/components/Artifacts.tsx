@@ -33,6 +33,7 @@ import { Sheet } from "../v2/Sheet.tsx";
 import "../v2/artefacts.css";
 import { scrRoot } from "../v2/scr.ts";
 import { useExit } from "../v2/use-exit.ts";
+import { ShareReading } from "../reading/ShareReading.tsx";
 import { ArtifactPreview, useArtifactUrl, useSeen } from "./ArtifactThumb.tsx";
 import { type Confirmation, ConfirmDialog } from "./ConfirmDialog.tsx";
 
@@ -179,6 +180,13 @@ function Preview({
             <I n="ext" s={16} />
             Nouvel onglet
           </a>
+        )}
+        {artifact.id && versions && url && (
+          <ShareReading
+            key={versions.shown}
+            threadId={artifact.threadId}
+            target={{ kind: "artifact", artifactId: artifact.id, version: versions.shown }}
+          />
         )}
         {onDelete && (
           <button

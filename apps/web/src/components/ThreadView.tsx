@@ -360,10 +360,17 @@ function Conversation({
   const [reveal, setReveal] = useState<string>();
   const revealing = useRef<string>(undefined);
   // A distant match can be fetched on its own, without displacing the live timeline.
+  const sectionTarget = useRef<{ id: string; section: number }>(undefined);
   const seeking = useRef<{ id: string; asked: boolean }>(undefined);
   useLayoutEffect(() => {
     if (!items) return;
-    const taken = takeFocus(thread.id);
+    const requested = takeFocus(thread.id);
+    const taken = requested?.itemId;
+    if (requested)
+      sectionTarget.current =
+        requested.section === undefined
+          ? undefined
+          : { id: requested.itemId, section: requested.section };
     if (taken) seeking.current = undefined;
     const itemId = taken ?? revealing.current ?? seeking.current?.id;
     revealing.current = undefined;
@@ -437,6 +444,11 @@ function Conversation({
     // Restarts the highlight when the same message is picked twice.
     void el.offsetWidth;
     el.classList.add("flash");
+    if (sectionTarget.current?.id === itemId) {
+      const section = sectionTarget.current.section;
+      sectionTarget.current = undefined;
+      el.dispatchEvent(new CustomEvent("reader:seek", { detail: section }));
+    }
   }, [items, earlier, thread.id, focusTick, reveal, undrawn, excerpt, reader, simple]);
 
   const goToLatest = () => {
@@ -650,6 +662,11 @@ function Conversation({
       className="view"
       id="view"
       ref={view}
+      onFocusCapture={(e) => {
+        // An intermediate scroll can reach the old end before the whole
+        // report is rendered. The actual section focus takes precedence.
+        if (e.target.matches(".md :is(h1,h2,h3,h4,h5,h6)[tabindex]")) pinned.current = false;
+      }}
       onClickCapture={(e) => {
         // Expanding a report can resize the feed before a keyboard jump
         // has produced any scroll event. Stop following immediately.

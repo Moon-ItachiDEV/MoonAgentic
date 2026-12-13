@@ -1,5 +1,6 @@
 import { orderProjects, type Project, type Thread } from "@moonagentic/protocol";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { focusItem } from "../focus.ts";
 import { connection, type State } from "../connection.ts";
 import { isDiscussionsProject } from "../default-models.ts";
 import { prBoard } from "../pr-board.ts";
@@ -659,6 +660,9 @@ function ProjectRow(props: {
 }
 
 /** The search, in place of the menu: conversations, projects, actions, and every message. */
+const ResumeReading = lazy(() =>
+  import("../reading/ResumeReading.tsx").then((m) => ({ default: m.ResumeReading })),
+);
 function DrawerSearch(props: {
   state: Pick<State, "status" | "projects" | "threads">;
   actions: QuickAction[];
@@ -667,6 +671,7 @@ function DrawerSearch(props: {
   onPickProject: (id: string) => void;
 }) {
   const { state } = props;
+  const [relays, showRelays] = useState(false);
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
   const list = useRef<HTMLDivElement>(null);
@@ -778,6 +783,23 @@ function DrawerSearch(props: {
         <button className="gb glass press" aria-label="Fermer la recherche" onClick={props.onClose}>
           <I n="x" s={18} />
         </button>
+      </div>
+      <div className="search-tools">
+        <button className="press" onClick={() => showRelays(true)}>
+          Reprendre une lecture
+        </button>
+        {relays && (
+          <Suspense fallback={null}>
+            <ResumeReading
+              onClose={() => showRelays(false)}
+              onOpen={(id, itemId, section) => {
+                focusItem(id, itemId, section);
+                props.onClose();
+                props.onOpenThread(id);
+              }}
+            />
+          </Suspense>
+        )}
       </div>
       {tooLong ? (
         <p className="nores" role="status">
