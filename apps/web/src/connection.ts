@@ -234,6 +234,11 @@ function forgetRemoved(): boolean {
   try {
     localStorage.removeItem(TOKEN_KEY);
     localStorage.setItem(REMOVED_KEY, "1");
+    for (let i = localStorage.length - 1; i >= 0; i--) {
+      const k = localStorage.key(i);
+      if (k?.startsWith("moonagentic.note.") || k?.startsWith("moonagentic.offline."))
+        localStorage.removeItem(k);
+    }
     if (
       localStorage.getItem(TOKEN_KEY) !== null ||
       localStorage.getItem("moonagentic.drafts") !== null
@@ -317,7 +322,11 @@ type OptionalRequest = Extract<ClientMessage, { type: "thread.send" | "thread.se
 };
 type Request = Extract<ClientMessage, { requestId: string }> | OptionalRequest;
 /** What the server answers to each kind of request. */
-type ReplyTo<T extends Request["type"]> = T extends "thread.compareAccess"
+type ReplyTypes = { "item.revisions": "itemRevisions" };
+type ReplyTo<T extends Request["type"]> = T extends keyof ReplyTypes
+  ? Extract<ServerMessage, { type: ReplyTypes[T] }>
+  : OtherReply<T>;
+type OtherReply<T extends Request["type"]> = T extends "thread.compareAccess"
   ? Extract<ServerMessage, { type: "accessComparison" }>
   : T extends "files.search"
     ? Extract<ServerMessage, { type: "files" }>

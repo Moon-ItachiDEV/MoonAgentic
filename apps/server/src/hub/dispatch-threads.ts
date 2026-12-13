@@ -1,4 +1,5 @@
 // ClientMessage handlers for threads, turns, reviews, coordinators, permissions, questions, and search.
+import { createHash } from "node:crypto";
 import {
   ROLE_OF_KIND,
   type AgentChoice,
@@ -32,6 +33,7 @@ export type ThreadClientMessage = Extract<
       | "thread.quotaWait"
       | "thread.quotaCancel"
       | "item.get"
+      | "item.revisions"
       | "thread.restore"
       | "thread.switchAgent"
       | "thread.compareAccess"
@@ -204,6 +206,24 @@ export async function handleThreadMessage(
       }
       host.setThreadQuota(message.threadId, null);
       if (thread.openedBy) host.coordinators.drainLine(thread.openedBy);
+      return;
+    }
+    case "item.revisions": {
+      // Only identifiers cross the wire. The project is checked by the lock
+      // gate on input and reply. Never look up text across project boundaries.
+      const { projectId, requestId, refs } = message;
+      const revisions = refs.map(({ threadId, itemId }) => {
+        try {
+          if (host.requireThread(threadId).projectId !== projectId) return null;
+          const item = host.itemOf(threadId, itemId);
+          return item?.kind === "agent"
+            ? createHash("sha256").update(item.text).digest("hex")
+            : null;
+        } catch {
+          return null;
+        }
+      });
+      client.send({ type: "itemRevisions", requestId, projectId, revisions });
       return;
     }
     case "item.get": {

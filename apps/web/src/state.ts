@@ -359,6 +359,7 @@ export function reduce(state: State, message: ServerMessage): State {
     case "searched":
     case "activity":
     case "usage":
+    case "itemRevisions":
     case "fullItem":
     case "github":
     case "githubRepos":

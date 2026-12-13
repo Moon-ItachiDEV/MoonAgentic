@@ -4,7 +4,7 @@ import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { Store } from "../apps/server/src/store.ts";
 import { type E2eEnv, startE2e } from "./harness.ts";
-import { DESK, IPHONE, byBtn, byDlg, withPage, poll } from "./ui.ts";
+import { DESK, IPHONE, byBtn, byDlg, byItem, byOpt, withPage, poll } from "./ui.ts";
 
 let env: E2eEnv;
 beforeAll(async () => {
@@ -39,7 +39,7 @@ beforeAll(async () => {
             const text =
               j === 3
                 ? `# Essai ${i}\n\n~~~md\n## Faux titre\n~~~\n\n${"Un paragraphe de contrôle. ".repeat(800)}\n\n## Résultats\n\nPremière partie.\n\n## Résultats\n\nSection répétée.\n\n## Limites\n\n${"Observations. ".repeat(160)}`
-                : `Conclusion ${i} · ${j}.\n\nUn second paragraphe.`;
+                : `Conclusion ${i} · ${j}.\n\nUn second paragraphe. Balise${i}repere${j}.`;
             store.putItem(id, { id: `a${j}`, kind: "agent", text, at: j * 2 + 1 });
           }
         }
@@ -100,6 +100,134 @@ describe("reading a report", () => {
           }
         }));
     }
+  it("adds a private excerpt, checks the source, edits the note, returns to the message and removes only the note", () =>
+    withPage(env, { ...DESK, raw: true }, async (page, errors) => {
+      const sent: string[] = [];
+      await page.routeWebSocket(/\/ws\b/, (socket) => {
+        const server = socket.connectToServer();
+        socket.onMessage((data) => {
+          sent.push(String(data));
+          server.send(data);
+        });
+      });
+      const url = new URL(env.url);
+      url.pathname = "/t/report-2";
+      await page.goto(url.href);
+      await byBtn(page.locator('[data-item="a1"]'), "Options de lecture").click();
+      const modal = byDlg(page, "Lecture de la réponse", true);
+      await modal.getByText("Ajouter au carnet du projet").click();
+      await modal.getByLabel(/Repérer toute/).uncheck();
+      await modal.getByLabel("Citation exacte").fill("second paragraphe");
+      await modal.getByLabel("Note privée").fill("privée-carnet");
+      await byBtn(modal, "Ajouter le repère").click();
+      await modal.getByText(/Repère ajouté/).waitFor();
+      const open = async () => {
+        await page.goto(new URL("/p/reading", env.url).href);
+        await byBtn(page, /^Projet Rapports/)
+          .first()
+          .click();
+        await byItem(page, "Carnet du projet").click();
+        const book = byDlg(page, "Carnet du projet");
+        await book.getByText("Source identique").waitFor();
+        return book;
+      };
+      const book = await open();
+      await book.getByText("privée-carnet").waitFor();
+      await book.getByText("second paragraphe", { exact: true }).waitFor();
+      await byBtn(book, "Modifier").click();
+      await book.getByLabel("Modifier la note").fill("privée-carnet 2");
+      await byBtn(book, "Enregistrer").click();
+      await book.getByText("privée-carnet 2").waitFor();
+      await byBtn(book, "Voir la source").click();
+      await page.locator('[data-item="a1"].flash').waitFor();
+      await open();
+      await book.getByText("privée-carnet 2").waitFor();
+      await byBtn(book, "Retirer").click();
+      await byBtn(book, "Confirmer le retrait").click();
+      await book.getByText(/premier repère/).waitFor();
+      await page.goto(new URL("/t/report-2", env.url).href);
+      await page
+        .locator('[data-item="a1"]')
+        .getByText(/Balise2repere1/)
+        .waitFor();
+      expect(sent.some((m) => m.includes("privée-carnet") || m.includes("thread.send"))).toBe(
+        false,
+      );
+      expect(errors).toEqual([]);
+    }));
+  it("filters thirty bookmarks in ten threads and compares lookup with Ctrl K", () =>
+    withPage(env, { ...IPHONE, path: "/p/reading" }, async (page) => {
+      await byBtn(page, /^Projet Rapports/)
+        .first()
+        .waitFor();
+      await page.evaluate(async () => {
+        for (let i = 1; i <= 10; i++)
+          for (let j = 1; j <= 3; j++) {
+            const quote = `Balise${i}repere${j}`;
+            const body = `Conclusion ${i} · ${j}.\n\nUn second paragraphe. ${quote}.`;
+            const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(body));
+            const id = `${i}-${j}`;
+            localStorage.setItem(
+              "moonagentic.note." + id,
+              JSON.stringify({
+                id,
+                projectId: "reading",
+                threadId: `report-${i}`,
+                itemId: `a${j}`,
+                created: i * 10 + j,
+                quote,
+                whole: false,
+                memo: "Fiche " + id,
+                revision: Array.from(new Uint8Array(hash), (b) =>
+                  b.toString(16).padStart(2, "0"),
+                ).join(""),
+              }),
+            );
+          }
+        localStorage.setItem(
+          "moonagentic.note.absent",
+          JSON.stringify({
+            id: "absent",
+            projectId: "reading",
+            threadId: "report-1",
+            itemId: "missing",
+            created: 500,
+            quote: "absent",
+            whole: false,
+            memo: "autre",
+            revision: "0".repeat(64),
+          }),
+        );
+      });
+      await byBtn(page, /^Projet Rapports/)
+        .first()
+        .click();
+      await byItem(page, "Carnet du projet").click();
+      const book = byDlg(page, "Carnet du projet");
+      await book.getByText("Source indisponible").waitFor();
+      await book.getByText("Source modifiée").first().waitFor();
+      const data = [2, 4, 6, 8, 10].map((i) => `Balise${i}repere1`);
+      const input = book.getByRole("searchbox");
+      for (const text of data) {
+        const start = Date.now();
+        await input.fill(text);
+        await poll(() => book.locator("article").count()).toBe(1);
+        await book.getByText(text, { exact: true }).waitFor();
+        console.info("carnet", text, Date.now() - start);
+        await book.getByText("Source identique").waitFor();
+      }
+      await page.goto(new URL("/t/report-2", env.url).href);
+      await page.locator('[data-item="a1"]').waitFor();
+      await page.keyboard.press("Control+k");
+      const search = page.getByRole("combobox", { name: "Rechercher" });
+      await search.waitFor();
+      for (const text of data) {
+        const start = Date.now();
+        await search.fill(text);
+        await byOpt(page, new RegExp(text)).first().waitFor();
+        console.info("recherche", text, Date.now() - start);
+      }
+    }));
   for (const local of [false, true])
     it(`requires a verified local voice (available=${local}) and stops on lock`, () =>
       withPage(env, { ...IPHONE, raw: true }, async (page) => {
@@ -146,3 +274,60 @@ describe("reading a report", () => {
         await poll(async () => (await counts()).cancelled).toBe(2);
       }));
 });
+
+it("hides notebook content when a real project lock arrives", () =>
+  withPage(env, { ...DESK, raw: true }, async (page) => {
+    let send: (msg: object) => void = () => {
+      throw new Error("offline");
+    };
+    const replies = new Map<string, string>();
+    await page.routeWebSocket(/\/ws\b/, (socket) => {
+      const server = socket.connectToServer();
+      server.onMessage((data) => {
+        const message = JSON.parse(String(data));
+        if (message.requestId) replies.set(message.requestId, message.type);
+        socket.send(data);
+      });
+      send = (msg) => server.send(JSON.stringify(msg));
+    });
+    const call = async (type: string, rest: object = {}) => {
+      send({ type, requestId: type, ...rest });
+      await poll(() => replies.get(type)).toBe("done");
+    };
+    const url = new URL(env.url);
+    url.pathname = "/p/reading";
+    await page.goto(url.href);
+    await byBtn(page, /^Projet Rapports/)
+      .first()
+      .waitFor();
+    await page.evaluate(() =>
+      localStorage.setItem(
+        "moonagentic.note.local",
+        JSON.stringify({
+          id: "local",
+          projectId: "reading",
+          threadId: "report-2",
+          itemId: "a1",
+          memo: "secret du carnet",
+          quote: "passage privé",
+          revision: "0".repeat(64),
+          whole: false,
+          created: 1,
+        }),
+      ),
+    );
+    await call("lock.setPin", { pin: "561930" });
+    try {
+      await byBtn(page, /^Projet Rapports/)
+        .first()
+        .click();
+      await byItem(page, "Carnet du projet").click();
+      await page.getByText("secret du carnet").waitFor();
+      await call("lock.project", { projectId: "reading" });
+      await poll(() => page.getByText(/secret du carnet|passage privé/).count()).toBe(0);
+      await page.keyboard.press("Control+k");
+      expect(await page.getByText(/secret du carnet|passage privé/).count()).toBe(0);
+    } finally {
+      await call("lock.reset");
+    }
+  }));

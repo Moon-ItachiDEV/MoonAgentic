@@ -2230,6 +2230,7 @@ export type ServerMessage =
    */
   | { type: "usage"; requestId: string; rows: UsageRow[]; since?: number }
   /** An item whole, with what its copy in the timeline left out. */
+  | { type: "itemRevisions"; requestId: string; projectId: string; revisions: (string | null)[] }
   | { type: "fullItem"; requestId: string; threadId: string; item: Item }
   | {
       type: "shipped";

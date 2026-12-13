@@ -73,6 +73,9 @@ import { screenClasses, useScreen } from "./v2/use-screen.ts";
 export { ErrorBoundary };
 
 // Opened now and then: its editors stay out of the first load.
+const Notebook = lazy(() =>
+  import("./reading/Notebook.tsx").then((m) => ({ default: m.Notebook })),
+);
 const ProjectMenu = lazy(() =>
   import("./components/ProjectMenu.tsx").then((m) => ({ default: m.ProjectMenu })),
 );
@@ -305,6 +308,7 @@ export function App() {
   const [projectSetupSeen, setProjectSetupSeen] = useState(false);
   if (projectSetup && !projectSetupSeen) setProjectSetupSeen(true);
   /** The project's menu, dropped from its name in the header. */
+  const [notebook, setNotebook] = useState<string>();
   const [projectMenu, setProjectMenu] = useState(false);
   const [projectMenuSeen, setProjectMenuSeen] = useState(false);
   if (projectMenu && !projectMenuSeen) setProjectMenuSeen(true);
@@ -534,6 +538,7 @@ export function App() {
     setTabPop(null);
     setThreadMenu(false);
     setProjectMenu(false);
+    setNotebook(undefined);
     setRenamingProject(false);
     setThreadSetup(false);
     setReviewOpen(false);
@@ -1744,6 +1749,22 @@ export function App() {
             )}
           </div>
         )}
+        {route.name === "project" &&
+          routeProject &&
+          !routeProject.locked &&
+          notebook === routeProject.id && (
+            <Suspense fallback={null}>
+              <Notebook
+                projectId={routeProject.id}
+                onClose={() => setNotebook(undefined)}
+                onOpen={(id, itemId) => {
+                  setNotebook(undefined);
+                  focusItem(id, itemId);
+                  openThread(id);
+                }}
+              />
+            </Suspense>
+          )}
         {route.name === "project" && routeProject && !routeProject.locked && projectMenuSeen && (
           <Suspense fallback={null}>
             <ProjectMenu
@@ -1758,6 +1779,7 @@ export function App() {
               onClose={() => setProjectMenu(false)}
               onRename={() => setRenamingProject(true)}
               onSettings={() => setProjectSetup(true)}
+              onNotebook={() => setNotebook(routeProject.id)}
               onLock={() => lockOne(routeProject)}
               onRemove={() => askRemoveProject(routeProject.id)}
             />

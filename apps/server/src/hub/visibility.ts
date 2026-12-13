@@ -146,6 +146,7 @@ export function filterServerMessage(
       return { ...message, artifacts: message.artifacts.filter((a) => !locked(a.projectId)) };
     case "searched":
       return { ...message, hits: message.hits.filter((h) => free(h.threadId)) };
+    case "itemRevisions":
     case "projectSetup":
       return locked(message.projectId) ? null : message;
     case "skills":

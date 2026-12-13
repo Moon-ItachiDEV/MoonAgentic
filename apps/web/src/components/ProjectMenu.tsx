@@ -34,6 +34,7 @@ export function ProjectMenu(props: {
   onClose: () => void;
   onRename: () => void;
   onSettings: () => void;
+  onNotebook: () => void;
   onLock: () => void;
   onRemove: () => void;
 }) {
@@ -91,6 +92,7 @@ export function ProjectMenu(props: {
             }),
           ),
         },
+        { label: "Carnet du projet", icon: "book", run: close(props.onNotebook) },
         ...(props.unread
           ? [
               {

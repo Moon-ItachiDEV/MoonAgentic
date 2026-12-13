@@ -385,6 +385,15 @@ export const ClientMessage = z.discriminatedUnion("type", [
   /** Puts the files back as they were before this message and forgets what came after. */
   z.object({ type: z.literal("thread.restore"), requestId: id, threadId: id, itemId: id }),
   /** Asks for an item whole: a tool's large result, when its line is opened. */
+  z.object({
+    type: z.literal("item.revisions"),
+    requestId: id,
+    projectId: id,
+    refs: z
+      .array(z.object({ threadId: id, itemId: id }))
+      .min(1)
+      .max(40),
+  }),
   z.object({ type: z.literal("item.get"), requestId: id, threadId: id, itemId: id }),
   /** Hands the thread to another agent, which gets the conversation so far. */
   z.object({ type: z.literal("thread.switchAgent"), threadId: id, agentId: id }),

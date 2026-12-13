@@ -259,6 +259,7 @@ const ROUTES: Record<ClientMessage["type"], "projects" | "threads" | "integratio
   "thread.resume": "threads",
   "thread.quotaWait": "threads",
   "thread.quotaCancel": "threads",
+  "item.revisions": "threads",
   "item.get": "threads",
   "thread.restore": "threads",
   "thread.switchAgent": "threads",
