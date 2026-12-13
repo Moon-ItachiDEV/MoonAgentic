@@ -130,13 +130,11 @@ it("follows a linked project through GitHub reads and rejects two old successful
       );
     });
     for (const sha of ["a", "b", "d"]) {
-      await desk
-        .getByLabel("Relevé JSON")
-        .setInputFiles({
-          name: sha + ".json",
-          mimeType: "application/json",
-          buffer: Buffer.from(JSON.stringify(response(sha.repeat(40)))),
-        });
+      await desk.getByLabel("Relevé JSON").setInputFiles({
+        name: sha + ".json",
+        mimeType: "application/json",
+        buffer: Buffer.from(JSON.stringify(response(sha.repeat(40)))),
+      });
     }
     await desk.getByText("Bureau · Réussi").waitFor();
     for (const name of ["b.json", "a.json"]) {
