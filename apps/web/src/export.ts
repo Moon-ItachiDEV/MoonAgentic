@@ -49,7 +49,12 @@ export function threadMarkdown(thread: Thread, items: Item[], agents: AgentInfo[
         }
         return;
       case "agent":
-        lines.push(`## ${name(authors[i] ?? thread.agentId)}`, "", item.text, "");
+        lines.push(
+          `## ${item.authorName ?? name(item.agentId ?? authors[i] ?? thread.agentId)}`,
+          "",
+          item.text,
+          "",
+        );
         return;
       case "plan":
         lines.push(

@@ -167,7 +167,7 @@ function Conversation({
     for (let i = (items?.length ?? 0) - 1; i >= 0; i--) {
       const item = items?.[i];
       if (item?.kind === "handoff") author = item.from;
-      out[i] = author;
+      out[i] = item?.kind === "agent" ? (item.agentId ?? author) : author;
     }
     return out;
   }, [items, thread.agentId]);
@@ -1092,7 +1092,7 @@ const FeedItem = memo(function FeedItem({
       return (
         <div className="a">
           <div className="answer-heading">
-            {showBy && <Who agent={agent} model={item.model} />}
+            {showBy && <Who agent={agent} name={item.authorName} model={item.model} />}
             <ReadingOptions threadId={thread.id} itemId={item.id} body={item.text} />
           </div>
           {thread.kind === "coordinator" && <ThreadCount text={item.text} />}
@@ -1258,12 +1258,21 @@ function ReadingOptions({
 }
 
 /** Who answers: the agent, then the model it runs when that says more. */
-function Who({ agent, model }: { agent: AgentInfo | undefined; model?: string }) {
+function Who({
+  agent,
+  model,
+  name,
+}: {
+  agent: AgentInfo | undefined;
+  model?: string;
+  name?: string;
+}) {
   const speaker = answerSpeaker(agent, model);
   return (
     <div className="who">
-      {agent?.name ?? speaker}
+      {name ?? agent?.name ?? speaker}
       {agent && speaker !== agent.name && <span className="m">{speaker}</span>}
+      {!agent && name && model && <span className="m">{model}</span>}
     </div>
   );
 }

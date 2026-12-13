@@ -475,6 +475,23 @@ export const ClientMessage = z.discriminatedUnion("type", [
       unknown: z.boolean().optional(),
     })
     .strict(),
+  z
+    .object({
+      type: z.literal("thread.handoff"),
+      requestId: id,
+      threadId: id,
+      agentId: id,
+      expected: z.string().max(16000),
+      targetName: id,
+      model: id.optional(),
+      settings: z
+        .record(id, id)
+        .refine((r) => Object.keys(r).length <= 20)
+        .optional(),
+      planning: z.boolean(),
+      confirmHistory: z.boolean(),
+    })
+    .strict(),
   z.object({ type: z.literal("thread.compareAccess"), threadId: id, requestId: id }),
   z.object({
     type: z.literal("thread.setPermissionMode"),

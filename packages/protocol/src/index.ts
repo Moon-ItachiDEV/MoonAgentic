@@ -179,6 +179,26 @@ export interface QuotaScenario {
   resume: boolean;
   returnAt?: number;
 }
+export function handoffRevision(t: Thread): string {
+  return JSON.stringify([
+    recipientRevision(t),
+    t.updatedAt,
+    t.pendingPlan,
+    t.settingsApplied,
+    t.archived,
+    !!t.held,
+  ]);
+}
+export interface HandoffReceipt {
+  phase: "agent" | "model" | "mode" | "effort" | "done";
+  changed: boolean;
+  agentId: string;
+  model?: string;
+  settings?: Record<string, string>;
+  live: boolean;
+  planning: boolean;
+  error?: string;
+}
 export interface AgentInfo {
   id: AgentId;
   name: string;
@@ -1247,6 +1267,9 @@ export type Item =
       id: string;
       kind: "agent";
       text: string;
+      /** Stable across profile renames and timeline excerpts without a handoff marker. */
+      agentId?: AgentId;
+      authorName?: string;
       /** Model running when this answer began. Older answers may have no attribution. */
       model?: string;
       /** A bot's answer that went to the bot that asked (« Envoyé à … »). */
@@ -2050,6 +2073,7 @@ export type ServerMessage =
   | { type: "hermes"; hermes: HermesStatus }
   /** Every permission request still waiting, after one is added or answered. */
   | { type: "quotaPreview"; requestId: string; lines: QuotaScenario[]; at: number }
+  | { type: "handoffReceipt"; requestId: string; receipt: HandoffReceipt }
   | { type: "accessComparison"; requestId: string; agents: AccessComparison[] }
   | { type: "requests"; requests: PendingRequest[] }
   /** Sent by the host once the pending call has been resolved. Not an execution result. */

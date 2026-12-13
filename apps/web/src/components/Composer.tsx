@@ -1,3 +1,4 @@
+import { setThreadModel } from "../thread-model.ts";
 import { turnUnderWay } from "../queue.ts";
 import {
   agentSettingsFor,
@@ -215,12 +216,6 @@ export function Composer(props: {
   const [sheet, setSheet] = useState<"plus" | "where" | null>(null);
   const [ctxOpen, setCtxOpen] = useState(false);
   /** Messages typed while the agent works: sent one by one once it is done. */
-  // A favorite of another agent picked in a thread: its model, once that agent has the thread.
-  const [handoffModel, setHandoffModel] = useState<{
-    threadId: string;
-    agentId: string;
-    model: string;
-  }>();
   const [busy, setBusy] = useState(false);
   const [pickedAgentId, setPickedAgentId] = useState(() => readPref("agent"));
   /** The agent and model picked in a conversation outside any project, for it only. */
@@ -351,8 +346,8 @@ export function Composer(props: {
   const roomier = warning && agent ? roomiest(quotas, agents, agent.id) : undefined;
   const pickAgent = (id: string) => {
     if (thread) {
-      if (id !== thread.agentId)
-        connection.send({ type: "thread.switchAgent", threadId: thread.id, agentId: id });
+      setMenu(false);
+      if (id !== thread.agentId) setThreadModel(thread.id, { agentId: id });
       return;
     }
     if (props.loose) {
@@ -372,15 +367,6 @@ export function Composer(props: {
   if (pickerOpen && !pickerSeen) setPickerSeen(true);
   if (sheet === "plus" && !plusSheetSeen) setPlusSheetSeen(true);
   if (sheet === "where" && !whereSheetSeen) setWhereSheetSeen(true);
-
-  useEffect(() => {
-    if (!handoffModel) return;
-    if (thread?.id !== handoffModel.threadId) return setHandoffModel(undefined);
-    if (thread.agentId !== handoffModel.agentId || running) return;
-    setHandoffModel(undefined);
-    if (thread.model !== handoffModel.model)
-      connection.send({ type: "thread.setModel", threadId: thread.id, model: handoffModel.model });
-  }, [handoffModel, thread?.id, thread?.agentId, running]);
 
   // What is written while the agent works waits on the server, which sends it when the turn
   // ends: every window sees the same messages, and they outlive this page.
@@ -1745,13 +1731,8 @@ export function Composer(props: {
             onPickAgent={pickAgent}
             onPickAgentModel={(id, model, stay) => {
               if (thread) {
-                // The model is set once the new agent has the thread: the server takes one change at a time.
-                if (model) setHandoffModel({ threadId: thread.id, agentId: id, model });
-                connection.send({
-                  type: "thread.switchAgent",
-                  threadId: thread.id,
-                  agentId: id,
-                });
+                if (stay) return;
+                setThreadModel(thread.id, { agentId: id, model });
               } else if (props.loose) {
                 setLoosePick({ agentId: id, ...(model ? { model } : {}) });
               } else {
@@ -1767,9 +1748,10 @@ export function Composer(props: {
               input.current?.focus();
             }}
             onPickModel={(id, stay) => {
-              if (thread)
-                connection.send({ type: "thread.setModel", threadId: thread.id, model: id });
-              else if (agent && props.loose) setLoosePick({ agentId: agent.id, model: id });
+              if (thread) {
+                if (stay) return;
+                setThreadModel(thread.id, { agentId: thread.agentId, model: id });
+              } else if (agent && props.loose) setLoosePick({ agentId: agent.id, model: id });
               else if (agent) {
                 setModelPicks((p) => ({ ...p, [agent.id]: id }));
                 writePref(`model.${agent.id}`, id);

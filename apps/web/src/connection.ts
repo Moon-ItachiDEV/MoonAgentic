@@ -333,6 +333,7 @@ type ReplyTypes = {
   "thread.restorePreview": "restorePreview";
   "item.revisions": "itemRevisions";
   "project.quotaPreview": "quotaPreview";
+  "thread.handoff": "handoffReceipt";
   "reading.share": "readingPoints";
   "reading.list": "readingPoints";
   "reading.resume": "readingPlace";

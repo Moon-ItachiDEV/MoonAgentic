@@ -1,3 +1,4 @@
+import { verifyHandoff, type Handoff } from "./hub/handoff.ts";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, statSync, lstatSync, rmSync } from "node:fs";
 import os from "node:os";
@@ -21,6 +22,7 @@ import {
   type ActivityPage,
   type Artifact,
   type ClientMessage,
+  type HandoffReceipt,
   type CoordinatorSettings,
   type CustomAgentInput,
   type Defaults,
@@ -374,6 +376,7 @@ export class Hub {
    */
   private readonly busy = new Map<string, string>();
   private readonly changing = new Set<string>();
+  private readonly verifying = new Set<string>();
   private readonly queuedDuringChange = new Set<string>();
   /** Threads currently mid-Hub.send() before `turns.set()`, guarded against synchronous re-entry. */
   private readonly startingTurns = new Set<string>();
@@ -495,7 +498,11 @@ export class Hub {
     this.pool = new AgentPool({
       idleMs: options.idleMs,
       maxLiveAgents: options.maxLiveAgents,
-      busy: (id) => this.turns.has(id) || this.busy.has(id) || this.permissions.hasWaiting(id),
+      busy: (id) =>
+        this.turns.has(id) ||
+        this.busy.has(id) ||
+        this.verifying.has(id) ||
+        this.permissions.hasWaiting(id),
       running: (id) => this.turns.has(id),
       closed: () => this.closed,
       steps: this.steps,
@@ -1572,6 +1579,7 @@ export class Hub {
       deleteThread: (threadId) => this.deleteThread(threadId),
       removeProject: (projectId) => this.removeProject(projectId),
       quotaPreview: (id, at, thread, unknown) => this.quotaRelief.preview(id, at, thread, unknown),
+      handoff: (message) => this.handoff(message),
       switchAgent: (threadId, agentId) => this.switchAgent(threadId, agentId),
       quotaRules: (projectId) => this.quotaRules(projectId),
       setThreadQuota: (threadId, quota) => this.setThreadQuota(threadId, quota),
@@ -2619,6 +2627,8 @@ export class Hub {
     mission?: string,
     submission?: { sentId?: string; attachments?: readonly string[] },
   ): string | undefined {
+    if (this.verifying.has(threadId))
+      throw new Error("Passation en cours. Vérifie la destination avant de renvoyer ce message.");
     const thread = this.requireLiveThread(threadId);
     const queue = thread.queue ?? [];
     const id = randomUUID();
@@ -2918,6 +2928,8 @@ export class Hub {
     mission?: string,
     boundImages?: ImageRef[],
   ): void {
+    if (this.verifying.has(threadId))
+      throw new Error("Passation en cours. Vérifie la destination avant de renvoyer ce message.");
     const thread = this.requireLiveThread(threadId);
     if (this.turns.has(threadId) || this.startingTurns.has(threadId)) {
       throw new Error("L'agent travaille encore sur ce fil.");
@@ -3890,6 +3902,47 @@ export class Hub {
   /** Only folders MoonAgentic made for a thread are ever removed. */
   private isOurWorktree(dir: string): boolean {
     return this.ourFolder(dir) !== undefined;
+  }
+
+  private async handoff(message: Handoff): Promise<HandoffReceipt> {
+    const id = message.threadId;
+    if (
+      this.turns.has(id) ||
+      this.startingTurns.has(id) ||
+      this.helping(id) ||
+      this.busy.has(id) ||
+      this.permissions.hasWaiting(id)
+    )
+      throw new Error("Attends la fin du travail en cours.");
+    let receipt: HandoffReceipt | undefined;
+    await this.changeConfiguration(id, async () => {
+      this.verifying.add(id);
+      const read = () => this.requireLiveThread(id);
+      const report = (session: AgentSession) => ({
+        model: session.model?.current,
+        settings: session.settings,
+      });
+      try {
+        receipt = await verifyHandoff(message, {
+          read,
+          name: (key) => this.agents.name(key),
+          allows: (t, a, m) => this.coordinators.allowsModel(t, a, m),
+          planning: (t) => this.catalog.planning(t),
+          switch: () => this.lifecycle.switchAgent(id, message.agentId, true, message.model),
+          open: async () => report(await this.session(read())),
+          current: async () => {
+            const live = await this.pool.get(id)?.catch(() => undefined);
+            return live && !live.closed ? report(live) : undefined;
+          },
+          model: (m) => this.changeModel(id, m),
+          setting: (k, v) => this.changeSetting(id, k, v),
+        });
+      } finally {
+        this.verifying.delete(id);
+      }
+    });
+    if (!receipt) throw new Error("Passation non confirmée.");
+    return receipt;
   }
 
   /** Hands the thread to another agent between turns; it gets the conversation so far. */
@@ -5476,10 +5529,17 @@ export class Hub {
       // where it is, not from what the database holds of it.
       const last = this.lastItemOf(threadId);
       if (last?.kind !== kind) {
-        const model = kind === "agent" ? this.store.getThread(threadId)?.model : undefined;
+        const source = kind === "agent" ? this.store.getThread(threadId) : undefined;
+        const model = source?.model;
         const item: TextItem = {
           id: `${kind}:${randomUUID()}`,
           kind,
+          ...(source
+            ? {
+                agentId: source.agentId,
+                authorName: this.agents.name(source.agentId) ?? source.agentId,
+              }
+            : {}),
           text,
           at: Date.now(),
           ...(model ? { model } : {}),

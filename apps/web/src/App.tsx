@@ -73,6 +73,8 @@ import { screenClasses, useScreen } from "./v2/use-screen.ts";
 export { ErrorBoundary };
 
 // Opened now and then: its editors stay out of the first load.
+import { onHandoff, type ProposedRoute } from "./thread-model.ts";
+const Handoff = lazy(() => import("./components/Handoff.tsx"));
 const ShareCheck = lazy(() => import("./sharing/ShareCheck.tsx"));
 const RestoreSheet = lazy(() =>
   import("./components/RestoreSheet.tsx").then((m) => ({ default: m.RestoreSheet })),
@@ -449,6 +451,17 @@ export function App() {
       return changed ? next : cur;
     });
   }, [state.threads, state.status]);
+  const [handoff, setHandoff] = useState<ProposedRoute>();
+  useEffect(() => onHandoff(setHandoff), []);
+  const changingTo =
+    handoff &&
+    state.status !== "unauthorized" &&
+    state.threads.find(
+      (t) => t.id === handoff.threadId && openProjects.some((p) => p.id === t.projectId),
+    );
+  useEffect(() => {
+    if (!changingTo) setHandoff(undefined);
+  }, [changingTo]);
   const [exportCopy, setExportCopy] = useState<{ thread: Thread; source: string }>();
   const exporting =
     state.status !== "unauthorized" &&
@@ -1918,6 +1931,18 @@ export function App() {
             onOpenMcp={openMcp}
           />
         </LazyOverlay>
+      )}
+      {handoff && changingTo && (
+        <Suspense fallback={null}>
+          <Handoff
+            key={handoff.key}
+            thread={changingTo}
+            proposal={handoff}
+            agents={state.agents}
+            servers={state.mcpServers}
+            onClose={() => setHandoff(undefined)}
+          />
+        </Suspense>
       )}
       {exportCopy && exporting && (
         <Suspense fallback={null}>

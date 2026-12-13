@@ -476,7 +476,14 @@ describe("thread flows", () => {
         await byChoice(page, /Démo rapide/)
           .first()
           .click();
-        await page.keyboard.press("Escape");
+        const choice = page.getByRole("dialog", { name: "Vérifier la passation" });
+        await choice
+          .getByText(/Effort /)
+          .first()
+          .waitFor();
+        await byBtn(choice, "Appliquer et vérifier").click();
+        await choice.getByText("Terminé", { exact: true }).waitFor();
+        await byBtn(choice, "Revenir au fil").click();
         await composer.click();
         await poll(() => chip.textContent()).toContain("Démo rapide");
         await byBtn(alert, "Reprendre").click();

@@ -46,6 +46,7 @@ export type ThreadClientMessage = Extract<
       | "thread.restoreFiles"
       | "thread.restore"
       | "thread.switchAgent"
+      | "thread.handoff"
       | "thread.compareAccess"
       | "thread.setPermissionMode"
       | "thread.setModel"
@@ -283,6 +284,15 @@ export async function handleThreadMessage(
       // The user's own choice: no fallback to come back from.
       host.dropRelief(message.threadId);
       return;
+    case "thread.handoff": {
+      const receipt = await host.handoff(message);
+      if (receipt.phase === "done" || receipt.changed) {
+        host.coordinators.keepChoice(message.threadId);
+        host.dropRelief(message.threadId);
+      }
+      client.send({ type: "handoffReceipt", requestId: message.requestId, receipt });
+      return;
+    }
     case "thread.compareAccess":
       client.send({
         type: "accessComparison",

@@ -192,6 +192,9 @@ export interface DispatchHost {
     thread?: string,
     unknown?: boolean,
   ): import("@moonagentic/protocol").QuotaScenario[];
+  handoff(
+    message: Extract<ClientMessage, { type: "thread.handoff" }>,
+  ): Promise<import("@moonagentic/protocol").HandoffReceipt>;
   quotaRules(projectId: string): ProjectQuotaRules | undefined;
   setThreadQuota(threadId: string, quota: ThreadQuota | null): void;
   dropRelief(threadId: string): void;
@@ -277,6 +280,7 @@ const ROUTES: Record<ClientMessage["type"], "projects" | "threads" | "integratio
   "thread.restoreFiles": "threads",
   "thread.restore": "threads",
   "thread.switchAgent": "threads",
+  "thread.handoff": "threads",
   "thread.compareAccess": "threads",
   "thread.setPermissionMode": "threads",
   "thread.setModel": "threads",
