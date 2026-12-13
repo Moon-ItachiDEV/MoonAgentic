@@ -403,6 +403,89 @@ describe("the update's capsule and card, once reviewed", () => {
       (page) => told(page),
     ));
 
+  it("withdraws an interruption confirmation when the set of active jobs changes", async () => {
+    shell.say({ ...LATER, state: "ready" });
+    let job: (id: string, status: "idle" | "running") => void = () => {
+      throw new Error("offline");
+    };
+    const installs: string[] = [];
+    await withDesk(
+      async (page, errors) => {
+        await capsule(page).click();
+        const card = byDlg(page, "Mise à jour 0.1.17");
+        job("work-1", "running");
+        const now = byBtn(card, "Maintenant", true);
+        const approve = byBtn(card, "Confirmer l’arrêt", true);
+        await now.click();
+        await approve.waitFor();
+        job("work-2", "running");
+        await card.getByText(/Travaux actifs · 2/).waitFor();
+        await now.waitFor({ timeout: 3000 });
+        await now.click();
+        await approve.waitFor();
+        job("work-1", "idle");
+        job("work-3", "running");
+        await now.waitFor({ timeout: 3000 });
+        expect(installs).toEqual([]);
+        await now.click();
+        await approve.click();
+        await poll(() => installs).toEqual(["0.1.17"]);
+        expect(errors).toEqual([]);
+      },
+      async (page) => {
+        await told(page);
+        await page.routeWebSocket(/\/ws\b/, (socket) => {
+          const host = socket.connectToServer();
+          job = (id, status) =>
+            socket.send(
+              JSON.stringify({
+                type: "thread",
+                thread: {
+                  id,
+                  projectId: "active",
+                  agentId: "demo",
+                  title: "Test",
+                  permissionMode: "supervised",
+                  status,
+                  createdAt: 100,
+                  updatedAt: 101,
+                },
+              }),
+            );
+          socket.onMessage((data) => {
+            const m = JSON.parse(String(data));
+            if (m.type === "app.install") installs.push(m.version);
+            else host.send(data);
+          });
+        });
+      },
+    );
+  });
+
+  it("refreshes the pre-install inventory when drafts change in another tab without displaying their content", () =>
+    withPhoneCard({ reducedMotion: "reduce" }, async (context, page, card) => {
+      const other = await context.newPage();
+      await other.goto(url);
+      await composerOf(other).waitFor();
+      await page.bringToFront();
+      const tally = (n: number) => card.getByText("Brouillons enregistrés ici · " + n);
+      await tally(0).waitFor();
+      await settled(page);
+      await other.evaluate(() =>
+        localStorage.setItem(
+          "moonagentic.drafts",
+          JSON.stringify({
+            one: { text: "perso-non-transmis", at: Date.now() },
+            two: { text: "confidentiel", at: Date.now() },
+          }),
+        ),
+      );
+      await tally(2).waitFor({ timeout: 3000 });
+      expect(await card.innerText()).not.toMatch(/perso-non-transmis|confidentiel/);
+      await other.evaluate(() => localStorage.removeItem("moonagentic.drafts"));
+      await tally(0).waitFor({ timeout: 3000 });
+    }));
+
   it("reopens at once after a brisk pull-down on a phone with reduced motion", () =>
     withPhoneCard({ reducedMotion: "reduce" }, async (context, page, card) => {
       const grabY = async () => (await card.locator(".grab").boundingBox())?.y ?? 999;

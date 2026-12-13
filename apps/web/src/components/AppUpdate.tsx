@@ -15,7 +15,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { readPref, writePref } from "../prefs.ts";
-import { draftTally } from "../drafts.ts";
+import { draftTally, onDraftChange } from "../drafts.ts";
 import { useTick } from "../use-tick.ts";
 import {
   cardState,
@@ -64,6 +64,13 @@ export function useApp() {
 const runningThreads = () =>
   connection.getState().threads.filter((t) => t.status === "running").length;
 
+// Receipts and timeouts may arrive without changing the displayed thread.
+// Refresh this number only while the pre-install inventory is visible.
+function Outstanding() {
+  useTick(1000);
+  return <>{connection.outstanding()}</>;
+}
+
 function PrepareUpdate({ app, active }: { app: AppInfo; active: number }) {
   const u = app.update;
   const [time, choose] = useState("");
@@ -74,7 +81,13 @@ function PrepareUpdate({ app, active }: { app: AppInfo; active: number }) {
     return s.requests.length + s.questions.length;
   });
   const queued = threads.reduce((n, t) => n + (t.queue?.length ?? 0), 0);
-  const drafts = draftTally();
+  const [drafts, setDrafts] = useState(draftTally);
+  useEffect(() => {
+    const refresh = () => setDrafts(draftTally());
+    const stop = onDraftChange(refresh);
+    refresh();
+    return stop;
+  }, []);
   const later = () => {
     const at = new Date(time).getTime();
     if (!Number.isFinite(at) || at <= Date.now() || at > Date.now() + 30 * 86400000) {
@@ -91,8 +104,7 @@ function PrepareUpdate({ app, active }: { app: AppInfo; active: number }) {
         Travaux actifs · {active} · Décisions · {pending} · Messages en file · {queued}
       </p>
       <p>
-        Brouillons enregistrés ici · {drafts.saved} · Opérations à confirmer ·{" "}
-        {connection.outstanding()}
+        Brouillons enregistrés ici · {drafts.saved} · Opérations à confirmer · <Outstanding />
       </p>
       {drafts.temporary > 0 && (
         <p role="alert">
@@ -333,6 +345,17 @@ function Version(props: { from: string; to: string }) {
   );
 }
 
+// An equal job count can hide a completely different set of threads.
+// Never carry the first press of “stop and install now” over to them.
+function workToInterrupt() {
+  return JSON.stringify(
+    connection
+      .getState()
+      .threads.filter((t) => t.status === "running" || t.status === "waiting")
+      .map((t) => [t.id, t.status]),
+  );
+}
+
 /**
  * The card. `memo` once the version it tells of is in: the card then says what it brought.
  * `connected`: the screen still hears the server.
@@ -349,17 +372,20 @@ function Card(props: {
   const { app, memo } = props;
   const u = app.update;
   const look: Look = memo ? "done" : cardState(app);
-  const [approving, approve] = useState<string>();
+  const jobs = useSyncExternalStore(connection.subscribe, workToInterrupt);
+  const review = JSON.stringify([u.version, u.install?.at, u.working, look, jobs]);
+  const [approved, approve] = useState<string>();
+  const approving = approved === review && props.connected;
   const interrupt = () => {
-    if (!u.version) return;
-    if (approving !== u.version) {
-      approve(u.version);
+    if (!u.version || !props.connected || jobs !== workToInterrupt()) return;
+    if (!approving) {
+      approve(review);
       return;
     }
-    connection.send({ type: "app.install", when: "now", version: approving });
+    connection.send({ type: "app.install", when: "now", version: u.version });
     approve(undefined);
   };
-  useEffect(() => approve(undefined), [u.install?.at, u.version, look]);
+  useEffect(() => approve(undefined), [review, props.connected]);
   const send = (message: Parameters<typeof connection.send>[0]) => connection.send(message);
   const root = useRef<HTMLDivElement>(null);
 

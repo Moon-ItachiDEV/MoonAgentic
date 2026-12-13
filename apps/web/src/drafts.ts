@@ -50,6 +50,7 @@ function save(
   entries: [string, { text: string; at: number }][],
   changed: Record<string, { text: string; at: number } | null>,
 ): void {
+  if (observers.size) queueMicrotask(draftsChanged);
   memory = Object.fromEntries(entries);
   // Drop the oldest drafts if storage is nearly full, so the latest one still saves.
   for (let kept = entries.length; kept >= Math.min(1, entries.length); kept -= 1) {
@@ -72,7 +73,24 @@ function save(
   for (const [id, draft] of Object.entries(changed)) unsaved.set(id, draft);
 }
 
-/** The draft of a thread, or "" when there is none. */
+const observers = new Set<() => void>();
+function draftsChanged() {
+  for (const listener of observers) listener();
+}
+
+/** Storage events arrive only in the other tabs. Also listen to this page's
+ * writes, including drafts which cannot be stored on disk. */
+export function onDraftChange(listener: () => void) {
+  const receive = (event: StorageEvent) => {
+    if (event.key === DRAFTS_KEY || event.key === null) listener();
+  };
+  observers.add(listener);
+  if (typeof window !== "undefined") window.addEventListener("storage", receive);
+  return () => {
+    observers.delete(listener);
+    if (typeof window !== "undefined") window.removeEventListener("storage", receive);
+  };
+}
 export function draftTally() {
   const drafts = load();
   return {
@@ -81,6 +99,7 @@ export function draftTally() {
   };
 }
 
+/** The draft of a thread, or "" when there is none. */
 export function readDraft(threadId: string): string {
   return load()[threadId]?.text ?? "";
 }
@@ -155,6 +174,7 @@ export function clearAllDrafts(): void {
   } catch {
     // private mode
   }
+  draftsChanged();
 }
 
 /** For tests: forgets what this page holds, so the next read goes to the storage. */

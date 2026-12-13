@@ -84,6 +84,31 @@ describe("a thread's draft", () => {
     ]);
   });
 
+  it("counts private and saved drafts until a write, erasure or revocation and detaches its observer", async () => {
+    const counts: ReturnType<typeof D.draftTally>[] = [];
+    const stop = D.onDraftChange(() => counts.push(D.draftTally()));
+    try {
+      stubLimited((v) => v.includes("secret"));
+      D.writeDraft("one", "public");
+      await Promise.resolve();
+      D.writeDraft("two", "secret");
+      await Promise.resolve();
+      D.writeDraft("two", "");
+      await Promise.resolve();
+      D.clearAllDrafts();
+    } finally {
+      stop();
+    }
+    D.writeDraft("three", "later");
+    await Promise.resolve();
+    expect(counts).toEqual([
+      { saved: 1, temporary: 0 },
+      { saved: 1, temporary: 1 },
+      { saved: 1, temporary: 0 },
+      { saved: 0, temporary: 0 },
+    ]);
+  });
+
   it("evicts oldest on quota, retains unsaved drafts in memory across full/private storage, and flushes later", () => {
     vi.useFakeTimers();
     stubLimited((v) => v.length > 180);
