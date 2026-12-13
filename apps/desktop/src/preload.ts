@@ -25,6 +25,15 @@ contextBridge.exposeInMainWorld("moonDesktop", {
   syncNotifications: (prefs: { enabled: boolean; mutedProjects: string[] }) =>
     ipcRenderer.send("moonagentic.notice.prefs", prefs),
   locked: (locked: boolean) => ipcRenderer.send("moonagentic.interface.locked", locked),
+  saveView: (value: string | null) => ipcRenderer.send("moonagentic.view.save", value),
+  takeView: () => ipcRenderer.invoke("moonagentic.view.take"),
+  onPower: (listener: (phase: "suspend" | "resume") => void) => {
+    const emit = (_event: unknown, value: unknown) => {
+      if (value === "suspend" || value === "resume") listener(value);
+    };
+    ipcRenderer.on("moonagentic.power", emit);
+    return () => ipcRenderer.removeListener("moonagentic.power", emit);
+  },
   onOpen: (listener: (threadId: string) => void) => {
     openListeners.add(listener);
     return () => {

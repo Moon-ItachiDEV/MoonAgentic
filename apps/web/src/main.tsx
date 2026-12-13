@@ -16,6 +16,8 @@ import { watchKeyboard } from "./v2/keyboard.ts";
 import { watchTabs } from "./v2/tab-slide.ts";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
+import { DesktopSession } from "./DesktopSession.tsx";
+import { desktopShell } from "./desktop.ts";
 import { App } from "./App.tsx";
 import { AppFailed, ErrorBoundary } from "./components/ErrorBoundary.tsx";
 import { startUpdateBanner } from "./components/UpdateBanner.tsx";
@@ -34,10 +36,15 @@ watchTabs();
 watchKeyboard();
 watchPageVisibility();
 
+const shell = desktopShell();
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <ErrorBoundary fallback={(error, reload) => <AppFailed error={error} reload={reload} />}>
-      <App />
+      {shell?.onPower ? (
+        <DesktopSession shell={shell}>{(view) => <App restored={view} />}</DesktopSession>
+      ) : (
+        <App />
+      )}
     </ErrorBoundary>
   </StrictMode>,
 );

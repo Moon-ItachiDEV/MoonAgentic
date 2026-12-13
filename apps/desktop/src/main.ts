@@ -373,8 +373,16 @@ function openBlackBox(): void {
   // Defer the first system/network telemetry sample slightly so it does not compete with
   // initial window creation and server boot.
   blackBox.run(undefined, 5_000);
-  powerMonitor.on("suspend", () => blackBox.note("L'ordinateur se met en veille.", true));
+  const powerEvent = (phase: "suspend" | "resume") => {
+    if (window && !window.isDestroyed() && isServerPage(window.webContents.getURL()))
+      window.webContents.send("moonagentic.power", phase);
+  };
+  powerMonitor.on("suspend", () => {
+    powerEvent("suspend");
+    blackBox.note("L'ordinateur se met en veille.", true);
+  });
   powerMonitor.on("resume", () => {
+    powerEvent("resume");
     readPower();
     applySleepSetting();
     updateTray();
@@ -753,6 +761,23 @@ ipcMain.on("moonagentic.notice.close", (event, tag: unknown) => {
   closeDesktopNotice(validTag);
 });
 
+// Single-use view data for the main window. Never filesystem paths, web storage,
+// arbitrary navigation or commands. Do not retain it across a server change.
+let viewBeforeSleep: { origin: string; value: string } | undefined;
+ipcMain.on("moonagentic.view.save", (event, value: unknown) => {
+  if (!fromInterface(event)) return;
+  const origin = currentOrigin();
+  viewBeforeSleep =
+    origin && typeof value === "string" && value.length <= 64 * 1024
+      ? { origin, value }
+      : undefined;
+});
+ipcMain.handle("moonagentic.view.take", (event) => {
+  if (!fromInterface(event)) return;
+  const view = viewBeforeSleep;
+  viewBeforeSleep = undefined;
+  return view && view.origin === currentOrigin() ? view.value : undefined;
+});
 ipcMain.on("moonagentic.interface.locked", (event, value: unknown) => {
   if (!fromInterface(event) || typeof value !== "boolean") return;
   interfaceLocked = value;
@@ -847,6 +872,7 @@ function backgroundHint(): void {
 function stateChanged(state: ServerState): void {
   if (state.kind !== "ready") {
     trayData = undefined;
+    viewBeforeSleep = undefined;
     applySleepSetting();
   }
 

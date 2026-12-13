@@ -343,15 +343,15 @@ describe("Connection heartbeat, wake, and notices", () => {
   });
 });
 
+const create = {
+  type: "thread.create" as const,
+  requestId: "req-1",
+  projectId: "p",
+  agentId: "demo",
+  permissionMode: "full" as const,
+  text: "Corrige le bug et pousse",
+};
 describe("Connection requests, epochs, limits, and timelines", () => {
-  const create = {
-    type: "thread.create" as const,
-    requestId: "req-1",
-    projectId: "p",
-    agentId: "demo",
-    permissionMode: "full" as const,
-    text: "Corrige le bug et pousse",
-  };
   const creates = (s: FakeWebSocket) => sentOn(s).filter((m) => m.type === "thread.create");
 
   it("refcounts thread.open/leave and handles default, injectable, per-call, and long ask timeouts", async () => {
@@ -546,6 +546,37 @@ describe("Connection requests, epochs, limits, and timelines", () => {
 
 // Audit of 2026-11-25, N25.
 describe("silent drops, frame byte limits, and confirmation tracking", () => {
+  it("uses a fresh ticket after every desktop wake and never replays requests, decisions or text", async () => {
+    const { conn, socket, env } = await openConn();
+    let live = socket;
+    for (let i = 0; i < 30; i++) {
+      live.emit(snap("same"));
+      live.emit({ type: "ws.ticket", ticket: "cached", ttlMs: 600000 });
+      expect(sendText(conn, "pending " + i)).toBe(true);
+      expect(
+        conn.send({ type: "permission.respond", threadId: "t", itemId: "r", optionId: "allow" }),
+      ).toBe(true);
+      const rejected = expect(conn.request(create)).rejects.toThrow(C.LOST_UNKNOWN);
+      expect(conn.desktopSleep()).toBe(3);
+      await rejected;
+      live.closeNow();
+      env.emitWin("focus");
+      await tick(2000);
+      expect(lastWs()).toBe(live);
+      expect(st(conn).ready).toBe(false);
+      conn.desktopResume();
+      await tick();
+      const next = lastWs();
+      expect(next).not.toBe(live);
+      expect(next.url).not.toContain("cached");
+      next.open();
+      next.emit(snap("same"));
+      expect(sentTypes(next)).toEqual([]);
+      expect(st(conn).ready).toBe(true);
+      live = next;
+    }
+  });
+
   it("replays single or 120 unconfirmed actions identically on the next connection", async () => {
     const { conn, socket } = await openConn();
     expect(sendText(conn, "Bonjour")).toBe(true);

@@ -138,6 +138,11 @@ describe("desktop IPC guards", () => {
           list.push(listener);
           handlers.set(channel, list);
         },
+        removeListener: (channel: string, listener: unknown) =>
+          handlers.set(
+            channel,
+            (handlers.get(channel) ?? []).filter((fn) => fn !== listener),
+          ),
         invoke: async (channel: string, payload: unknown) => {
           sent.push([channel, payload]);
           return "unsupported";
@@ -168,6 +173,7 @@ describe("desktop IPC guards", () => {
         threadId: string;
       }) => Promise<string>;
       close: (tag: string) => void;
+      onPower: (fn: (phase: string) => void) => () => void;
       locked: (locked: boolean) => void;
       syncNotifications: (p: { enabled: boolean; mutedProjects: string[] }) => void;
       onOpen: (fn: (id: string) => void) => () => void;
@@ -178,8 +184,11 @@ describe("desktop IPC guards", () => {
       "locked",
       "notify",
       "onOpen",
+      "onPower",
       "onVisible",
+      "saveView",
       "syncNotifications",
+      "takeView",
     ]);
 
     // The lock state can only update the privacy of the menu.
@@ -199,6 +208,14 @@ describe("desktop IPC guards", () => {
     const emit = (channel: string, payload: unknown) => {
       for (const fn of handlers.get(channel) ?? []) fn({}, payload);
     };
+    const power: string[] = [];
+    const offPower = api.onPower((phase) => power.push(phase));
+    emit("moonagentic.power", "suspend");
+    emit("moonagentic.power", "anything");
+    emit("moonagentic.power", "resume");
+    offPower();
+    emit("moonagentic.power", "suspend");
+    expect(power).toEqual(["suspend", "resume"]);
     const seenOpen: string[] = [];
     const offOpen = api.onOpen((id) => seenOpen.push(id));
     emit("moonagentic.open", 42);

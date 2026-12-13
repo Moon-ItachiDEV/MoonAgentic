@@ -179,7 +179,10 @@ function ThreadDecisionCard(props: {
   );
 }
 
-export function App() {
+import { trackWindow } from "./DesktopSession.tsx";
+import type { WindowView } from "./desktop-resume.ts";
+
+export function App({ restored }: { restored?: WindowView } = {}) {
   const state = useShellState();
   const route = useRoute();
   const [drawer, setDrawer] = useState(false);
@@ -225,9 +228,9 @@ export function App() {
     return () => clearTimeout(timer);
   }, [threadMenuOut]);
   /** The open thread's plan, opened from its pill at the top of the page. */
-  const [planOpen, setPlanOpenNow] = useState(false);
+  const [planOpen, setPlanOpenNow] = useState(!!restored?.plan);
   /** Opened once: its panel is loaded, and stays on the page for its closing. */
-  const [planLoaded, setPlanLoaded] = useState(false);
+  const [planLoaded, setPlanLoaded] = useState(!!restored?.plan);
   const setPlanOpen = (on: boolean) => {
     if (on) setPlanLoaded(true);
     setPlanOpenNow(on);
@@ -253,7 +256,11 @@ export function App() {
   const screen = useScreen();
   const flags = useScrFlags();
   const [creatingProject, setCreatingProject] = useState(false);
-  const [reviewOpen, setReviewOpen] = useState(false);
+  const [reviewOpen, setReviewOpen] = useState(!!restored?.review);
+  const reviewOnWake = useRef(restored?.review);
+  useEffect(() => {
+    if (!reviewOpen) reviewOnWake.current = undefined;
+  }, [reviewOpen]);
   const [usageOpen, setUsageOpen] = useState(false);
   const [pickedProjectId, setPickedProjectId] = useState(() => readPref("project"));
   /** « Nouvelle discussion » outside any project: a question or a search, in « Discussions ». */
@@ -303,15 +310,22 @@ export function App() {
   // Retain the choice on the way back from a thread, but never save it across sessions.
   const [projectFilter, setProjectFilter] = useState<ProjectFilter>("all");
   /** On a narrow screen, what the project's page shows: the coordinator or the threads. */
-  const [projectTab, setProjectTab] = useState<"chat" | "overview">("chat");
+  const [projectTab, setProjectTab] = useState<"chat" | "overview">(
+    restored?.overview ? "overview" : "chat",
+  );
   /**
    * On a computer's wide screen the project's page is split: the coordinator on the left,
    * the « Vue d'ensemble » on the right, where a thread opens too.
    */
-  const [pane, setPane] = useState<{ open: boolean; threadId?: string }>({ open: true });
-  const [projectSetup, setProjectSetupNow] = useState(false);
+  const [pane, setPane] = useState<{ open: boolean; threadId?: string }>({
+    open: restored?.pane ?? true,
+    threadId: restored?.side,
+  });
+  const [projectSetup, setProjectSetupNow] = useState(!!restored?.settings);
   /** The section the project's settings open on. */
-  const [projectSection, setProjectSection] = useState<ProjectSection>("general");
+  const [projectSection, setProjectSection] = useState<ProjectSection>(
+    restored?.settings ?? "general",
+  );
   const setProjectSetup = (on: boolean, section: ProjectSection = "general") => {
     if (on) setProjectSection(section);
     setProjectSetupNow(on);
@@ -329,7 +343,7 @@ export function App() {
   const [renamingProject, setRenamingProject] = useState(false);
   /** The open conversation's settings: a window, or on a phone a menu from its button. */
   const [recovery, setRecovery] = useState<string>();
-  const [threadSetup, setThreadSetup] = useState(false);
+  const [threadSetup, setThreadSetup] = useState(!!restored?.threadSettings);
   const [threadSetupSeen, setThreadSetupSeen] = useState(false);
   if (threadSetup && !threadSetupSeen) setThreadSetupSeen(true);
   const threadGear = useRef<HTMLButtonElement>(null);
@@ -500,9 +514,32 @@ export function App() {
   // Every hook is above: an early return before one of them breaks the page when the state changes.
   // Before any early return, as every hook. Leaving the thread drops a rename left open there, unsaved.
   const routeThreadId = route.name === "thread" ? route.threadId : undefined;
+  const firstView = useRef(true);
+  useLayoutEffect(() => {
+    trackWindow({
+      thread: routeThreadId,
+      project: pageProjectId,
+      pane: pane.open,
+      side: pageProjectId ? pane.threadId : undefined,
+      overview: projectTab === "overview",
+      plan: planOpen,
+      settings: projectSetup ? projectSection : undefined,
+      threadSettings: threadSetup,
+    });
+  }, [
+    routeThreadId,
+    pageProjectId,
+    pane,
+    projectTab,
+    planOpen,
+    projectSetup,
+    projectSection,
+    threadSetup,
+  ]);
   useEffect(() => {
     setRenaming((was) => (was && was.id !== routeThreadId ? null : was));
-    setPlanOpenNow(false);
+    if (firstView.current) firstView.current = false;
+    else setPlanOpenNow(false);
   }, [routeThreadId, pane.threadId]);
   if (state.status === "unauthorized") return <PairGate />;
 
@@ -1452,6 +1489,7 @@ export function App() {
       id="scr"
       className={`scr${screenClasses(screen)}${drawerOpen ? " open" : ""}${route.name === "home" ? " tabs" : ""}${tabPop && route.name === "home" ? " tp" : ""}${threadMenu ? " tm" : ""}${split && !pane.open ? " pclosed" : ""}${flags ? ` ${flags}` : ""}`}
       data-s={screenName}
+      data-connected={state.ready && state.status === "open" ? "yes" : "no"}
     >
       <Sprite />
       <aside className="drawer" id="drawer" aria-label="Menu" inert={!screen.wide && !drawerOpen}>
@@ -1932,6 +1970,7 @@ export function App() {
             open={reviewing}
             thread={thread}
             review={state.reviews[thread.id]}
+            initialView={thread.id === restored?.thread ? reviewOnWake.current : undefined}
             onClose={() => setReviewOpen(false)}
           />
         </LazyOverlay>

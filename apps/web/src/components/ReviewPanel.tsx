@@ -1,3 +1,12 @@
+import { trackDiff } from "../DesktopSession.tsx";
+import { desktopShell } from "../desktop.ts";
+import {
+  fileMarks,
+  rememberReview,
+  resumeReview,
+  type Marks,
+  type ReviewView,
+} from "../desktop-resume.ts";
 import type { ReviewFile, Thread } from "@moonagentic/protocol";
 import { useStudy, EvidenceBadge, StudyView } from "../changes/Study.tsx";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -209,11 +218,13 @@ export function ReviewPanel({
   open,
   thread,
   review,
+  initialView,
   onClose,
 }: {
   open: boolean;
   thread: Thread;
   review: Review | undefined;
+  initialView?: ReviewView;
   onClose: () => void;
 }) {
   const files = review?.files;
@@ -229,7 +240,7 @@ export function ReviewPanel({
   const running = thread.status === "running" || thread.status === "waiting";
   const [message, setMessage] = useState(thread.title);
   /** The tab shown: the branch's changes, or every file of its folder. */
-  const [tab, setTab] = useState<"changes" | "files">("changes");
+  const [tab, setTab] = useState<"changes" | "files">(initialView?.tab ?? "changes");
   /** The changed file whose diff is open, by path. */
   const [shown, setShown] = useState<string | null>(null);
   /** The file of the folder being read, by path. */
@@ -239,7 +250,9 @@ export function ReviewPanel({
   const [confirm, setConfirm] = useState<Confirmation | null>(null);
   // Defaults apply only until the first manual choice. After that, a refresh must not
   // silently add a newly arrived or renamed path to the commit.
-  const [selection, setSelection] = useState<ReadonlySet<string> | null>(null);
+  const [selection, setSelection] = useState<ReadonlySet<string> | null>(
+    initialView ? new Set() : null,
+  );
   useEffect(() => {
     if (!files) return;
     const available = new Set(files.map((f) => f.path));
@@ -280,6 +293,45 @@ export function ReviewPanel({
     setError(null);
   }, [open]);
 
+  const resume = useRef(initialView);
+  const [wakeNote, explainWake] = useState<string>();
+  const [stamps, mark] = useState<{ files: ReviewFile[]; values: Marks }>();
+  useEffect(() => {
+    if (!open) {
+      resume.current = undefined;
+      return;
+    }
+    if (!files || !desktopShell()?.saveView) return;
+    let current = true;
+    void fileMarks(files)
+      .catch(() => [])
+      .then((values) => {
+        if (!current) return;
+        mark({ files, values });
+        if (!resume.current) return;
+        const restored = resumeReview(resume.current, values);
+        resume.current = undefined;
+        setSelection(restored.selection);
+        setShown(restored.shown);
+        explainWake(restored.message);
+      });
+    return () => {
+      current = false;
+    };
+  }, [files, open]);
+  useEffect(() => {
+    if (!open || !desktopShell()?.saveView) return;
+    return trackDiff(
+      thread.id,
+      rememberReview(
+        tab,
+        shown,
+        picked,
+        stamps && stamps.files === files ? stamps.values : [],
+        !!reading,
+      ),
+    );
+  });
   // The server holds the files; ask on opening, once the branch exists, whenever a
   // turn starts or ends, and on each change of tab: files written meanwhile show up.
   useEffect(() => {
@@ -500,6 +552,11 @@ export function ReviewPanel({
       ) : file ? (
         <>
           <div className="sbody dfb">
+            {wakeNote && (
+              <p role="status" className="pcw">
+                {wakeNote}
+              </p>
+            )}
             {studyLink}
             {looksSecret(file.path) && <p className="pcw t-err">Peut contenir un secret</p>}
             <FileDiff
@@ -543,6 +600,11 @@ export function ReviewPanel({
         </>
       ) : (
         <div className="sbody">
+          {wakeNote && (
+            <p role="status" className="pcw">
+              {wakeNote}
+            </p>
+          )}
           {workspace && !reading && (
             <div className="dsum">
               <span className="mono">{workspace.branch}</span>

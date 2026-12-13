@@ -313,3 +313,37 @@ video.story-picture {
   box-shadow: 0 0 0 4px #fff;
   background: #ed68352b;
 }
+
+.wake-check {
+  display: grid;
+  place-items: center;
+  min-height: 100dvh;
+  color: var(--fg);
+  background: var(--bg);
+  font-size: 15px;
+}
+.wake-report {
+  position: fixed;
+  z-index: 180;
+  inset: auto auto calc(16px + env(safe-area-inset-bottom)) 16px;
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  max-width: min(410px, calc(100vw - 32px));
+  max-height: 40dvh;
+  overflow: auto;
+  padding: 14px;
+  background: var(--bg);
+  color: var(--fg);
+  border: 1px solid var(--track);
+  box-shadow: 0 6px 26px rgb(0 0 0 / 12%);
+  border-radius: 16px;
+  font-size: 13px;
+}
+.wake-report p {
+  margin: 4px 0 0;
+  line-height: 1.45;
+}
+.wake-report button {
+  min-height: 44px;
+}

@@ -12,6 +12,9 @@ export interface DesktopShell {
   close(tag: string): void;
   syncNotifications?(prefs: { enabled: boolean; mutedProjects: string[] }): void;
   locked?(locked: boolean): void;
+  saveView?(value: string | null): void;
+  takeView?(): Promise<string | undefined>;
+  onPower?(listener: (phase: "suspend" | "resume") => void): () => void;
   onOpen(listener: (threadId: string) => void): (() => void) | void;
   onVisible?(listener: (visible: boolean) => void): (() => void) | void;
 }

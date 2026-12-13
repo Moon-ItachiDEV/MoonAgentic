@@ -47,6 +47,90 @@ describe("git, review, project settings, artifacts, images, and on-demand screen
       return out;
     });
 
+  it(
+    "rechecks a sleeping desktop diff, restores its selection and explains a missing file",
+    () =>
+      withWorktree("wake-desktop", async ({ page, folder }) => {
+        const note = path.join(folder, "notes.md");
+        writeFileSync(note, "Relire ce passage.\n");
+        writeFileSync(path.join(folder, "autre.md"), "Exclure ce fichier.\n");
+        await page.addInitScript(() => {
+          const on = (event: string, f: (value: unknown) => void) => {
+            const receive = (e: Event) => f((e as CustomEvent).detail);
+            window.addEventListener(event, receive);
+            return () => window.removeEventListener(event, receive);
+          };
+          Object.assign(window, {
+            moonDesktop: {
+              notify: async () => "unsupported",
+              close: () => {},
+              onOpen: () => {},
+              onPower: (f: (s: unknown) => void) => on("power", f),
+              onVisible: (f: (s: unknown) => void) => on("shown", f),
+              saveView: (value: string | null) => {
+                if (value) sessionStorage.setItem("view-test", value);
+                else sessionStorage.removeItem("view-test");
+              },
+              takeView: async () => {
+                const v = sessionStorage.getItem("view-test");
+                sessionStorage.removeItem("view-test");
+                return v;
+              },
+            },
+          });
+        });
+        await page.reload();
+        const panel = byDlg(page, "Modifications"),
+          file = byDlg(page, "notes.md");
+        const tick = (name: string) =>
+          panel.getByRole("checkbox", { name: "Envoyer " + name, exact: true });
+        const power = (detail: string) =>
+          page.evaluate(
+            (detail) => window.dispatchEvent(new CustomEvent("power", { detail })),
+            detail,
+          );
+        await byBtn(page, /^Modifications/).click();
+        await tick("autre.md").uncheck();
+        await byBtn(panel, /^notes\.md/).click();
+        await file.getByRole("row").filter({ hasText: "Relire ce passage." }).waitFor();
+        const returned = async () => {
+          await page.getByText(/Aucune action rejouée/).waitFor();
+          await byBtn(page, "Compris", true).click();
+        };
+        for (const event of ["suspend", "hibernate"]) {
+          if (event === "suspend") {
+            await power("suspend");
+            await page.getByText("Fenêtre en veille").waitFor();
+            expect(await page.evaluate(() => sessionStorage.getItem("view-test"))).not.toMatch(
+              /\.md|passage|Exclure/,
+            );
+            await power("resume");
+          } else {
+            await page.evaluate(() =>
+              window.dispatchEvent(new CustomEvent("shown", { detail: false })),
+            );
+            await page.reload();
+          }
+          await returned();
+          await file.getByRole("row").filter({ hasText: "Relire ce passage." }).waitFor();
+          await byBtn(file, "Retour", true).click();
+          expect(await tick("autre.md").isChecked()).toBe(false);
+          expect(await tick("notes.md").isChecked()).toBe(true);
+          await byBtn(panel, /^notes\.md/).click();
+          await file.getByRole("row").filter({ hasText: "Relire ce passage." }).waitFor();
+        }
+        await power("suspend");
+        await page.getByText("Fenêtre en veille").waitFor();
+        git(folder, "restore", "--", "notes.md");
+        await power("resume");
+        await returned();
+        await panel.getByText(/Fichier déplacé/).waitFor();
+        expect(await tick("autre.md").isChecked()).toBe(false);
+        expect(await tick("notes.md").count()).toBe(0);
+      }),
+    90000,
+  );
+
   describe("cleaning a project's branches", () => {
     it("deletes the merged moon/* branch after asking, and keeps the other", () => {
       const repo = path.join(env.dir, "branches-demo");

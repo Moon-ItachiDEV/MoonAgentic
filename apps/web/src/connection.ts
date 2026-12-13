@@ -624,6 +624,54 @@ export class Connection {
     void this.open();
   }
 
+  outstanding() {
+    return new Set([
+      ...this.unconfirmed.map((m) => ("requestId" in m && m.requestId) || m.sendId),
+      ...this.pending.keys(),
+    ]).size;
+  }
+
+  /** A native suspend is not an ordinary network retry. Recheck access and never
+   * reissue pre-suspend requests or decisions, even if they had a sendId. */
+  private sleeping = false;
+  desktopSleep(): number {
+    if (this.state.status === "unauthorized") return 0;
+    this.sleeping = true;
+    const uncertain = this.outstanding();
+    this.attempt++;
+    this.ticketAbort?.abort();
+    this.ticketAbort = undefined;
+    this.spare = undefined;
+    clearTimeout(this.retryTimer);
+    this.retryTimer = undefined;
+    this.stopHeartbeat();
+    const previous = this.socket;
+    this.socket = null;
+    try {
+      previous?.close();
+    } catch {
+      /* Already disconnected. */
+    }
+    this.unconfirmed = [];
+    this.failPending(LOST_UNKNOWN);
+    this.set({
+      ...this.state,
+      ready: false,
+      status: "connecting",
+      requests: [],
+      questions: [],
+      reviews: {},
+    });
+    return uncertain;
+  }
+  desktopResume() {
+    if (this.state.status === "unauthorized") return;
+    if (!this.sleeping) this.desktopSleep();
+    this.sleeping = false;
+    this.retry = 0;
+    void this.open();
+  }
+
   /** Checks the connection now: pinged if it looks open, opened again at once if it waits. */
   wake(forceTicketRetry = true): void {
     if (this.state.status === "unauthorized") return;
@@ -1091,6 +1139,7 @@ export class Connection {
   }
 
   private async open(): Promise<void> {
+    if (this.sleeping) return;
     const attempt = ++this.attempt;
     // The ticket the server gave for this, if still good: no request goes before it.
     const usedToken = this.token;

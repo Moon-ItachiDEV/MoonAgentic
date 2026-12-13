@@ -1,0 +1,143 @@
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { routeOfPath } from "./router.ts";
+import { connection } from "./connection.ts";
+import { type DesktopShell } from "./desktop.ts";
+import { appLock, shouldLock } from "./app-lock.ts";
+import {
+  checkpoint,
+  parseView,
+  restore,
+  type Before,
+  type WindowView,
+  type ReviewView,
+  type Restored,
+} from "./desktop-resume.ts";
+
+let windowView: WindowView = { pane: true, overview: false, plan: false };
+let diff: { thread: string; view: ReviewView } | undefined;
+export function trackWindow(view: WindowView) {
+  windowView = view;
+}
+export function trackDiff(thread: string, view: ReviewView) {
+  const current = { thread, view };
+  diff = current;
+  return () => {
+    if (diff === current) diff = undefined;
+  };
+}
+function capture() {
+  const state = connection.getState();
+  const review = diff?.thread === windowView.thread ? diff?.view : undefined;
+  return checkpoint(state, { ...windowView, review }, connection.outstanding());
+}
+const health = () => {
+  const s = connection.getState();
+  return s.status === "unauthorized"
+    ? "denied"
+    : s.ready && s.status === "open"
+      ? "ready"
+      : "checking";
+};
+export function DesktopSession({
+  shell,
+  children,
+}: {
+  shell: DesktopShell;
+  children: (restored?: WindowView) => ReactNode;
+}) {
+  const access = useSyncExternalStore(connection.subscribe, health);
+  const locked = useSyncExternalStore(appLock.subscribe, appLock.locked);
+  const [phase, setPhase] = useState<"opening" | "sleeping" | "checking" | "open">("opening");
+  const [status, setStatus] = useState<Restored>();
+  const [dismissed, dismiss] = useState(false);
+  const before = useRef<Before | undefined>(undefined);
+  const load = useRef<Promise<string | undefined> | undefined>(undefined);
+  useEffect(() => {
+    let active = true,
+      loaded = false,
+      started = false;
+    const remember = () => {
+      if (!connection.getState().ready) return;
+      before.current = capture();
+      shell.saveView?.(JSON.stringify(before.current));
+    };
+    const offPower = shell.onPower?.((event) => {
+      started = true;
+      if (event === "suspend") {
+        remember();
+        connection.desktopSleep();
+        setPhase("sleeping");
+      } else {
+        if (!before.current) remember();
+        shell.saveView?.(null);
+        setPhase("checking");
+        connection.desktopResume();
+      }
+    });
+    load.current ??= Promise.resolve()
+      .then(() => shell.takeView?.())
+      .catch(() => undefined);
+    void load.current.then((raw) => {
+      if (!active || started) return;
+      loaded = true;
+      before.current = parseView(raw);
+      setPhase(raw ? "checking" : "open");
+    });
+    const offVisible = shell.onVisible?.((visible) => {
+      if (!loaded && !started) return;
+      if (!visible) remember();
+      else if (connection.getState().ready) {
+        before.current = undefined;
+        shell.saveView?.(null);
+      }
+    });
+    return () => {
+      active = false;
+      offPower?.();
+      offVisible?.();
+    };
+  }, [shell]);
+  useEffect(() => {
+    if (phase !== "checking" || access === "checking") return;
+    const prior = before.current;
+    before.current = undefined;
+    const s = connection.getState();
+    if (access === "ready") {
+      if (prior && s.lockPin && shouldLock(appLock.after(), Date.now(), prior.at, prior.at))
+        appLock.lock();
+      const route = routeOfPath(location.pathname);
+      setStatus(
+        restore(
+          prior,
+          s,
+          route.name === "thread" ? route.threadId : undefined,
+          route.name === "project" ? route.projectId : undefined,
+        ),
+      );
+      dismiss(false);
+    } else setStatus(undefined);
+    setPhase("open");
+  }, [access, phase]);
+  if (phase !== "open")
+    return (
+      <div className="wake-check" role="status">
+        {phase === "sleeping" ? "Fenêtre en veille" : "Vérification des accès…"}
+      </div>
+    );
+  return (
+    <>
+      {children(status?.view)}
+      {status && !dismissed && !locked && access === "ready" && (
+        <aside className="wake-report" aria-label="Retour de veille">
+          <div role="status">
+            <strong>Retour de veille</strong>
+            <p>{status.message}</p>
+          </div>
+          <button className="b2 soft press" onClick={() => dismiss(true)}>
+            Compris
+          </button>
+        </aside>
+      )}
+    </>
+  );
+}
