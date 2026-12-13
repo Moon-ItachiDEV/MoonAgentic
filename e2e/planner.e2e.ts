@@ -113,6 +113,7 @@ describe("Planner", () => {
       await byBtn(todo, "Actions").click();
       const menu = page.getByRole("menu", { name: "/ouvre Ranger les branches" });
       expect(await menu.getByRole("menuitem").allInnerTexts()).toEqual([
+        "Horaires et dépendances",
         "Lancer maintenant",
         "Choisir une date",
         "Priorité haute",
@@ -172,10 +173,20 @@ describe("Planner", () => {
       await byBtn(card, "Actions").click();
       const menu = page.getByRole("menu", { name: "Lance les tests et corrige ce qui échoue" });
       expect(await menu.getByRole("menuitem").allInnerTexts()).toEqual([
+        "Horaires et dépendances",
         "Lancer maintenant",
         "Mettre en pause",
         "Supprimer la série",
       ]);
+      await byItem(menu, "Horaires et dépendances").click();
+      const plan = page.getByRole("dialog", { name: "Horaires et dépendances" });
+      await plan.getByText(/Calendrier de l’hôte/).waitFor();
+      expect(await plan.getByText(/ici.*sur l’hôte/).count()).toBe(5);
+      await byBtn(plan, "Liste", true).click();
+      await plan.getByText("Aucune tâche bloquante").waitFor();
+      await byBtn(plan, "Fermer", true).click();
+      await gone(plan);
+      await byBtn(card, "Actions").click();
       await byItem(menu, "Mettre en pause").click();
       await card.getByText("En pause").waitFor();
       await byBtn(card, "Reprendre", true).click();

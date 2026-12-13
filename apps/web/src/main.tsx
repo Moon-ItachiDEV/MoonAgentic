@@ -3,6 +3,7 @@ import "@fontsource-variable/geist-mono";
 import "@fontsource-variable/newsreader/opsz.css";
 import "./v2/tokens.css";
 import "./v2/app.css";
+import "./v2/details.css";
 import "./v2/wide.css";
 import "./v2/real.css";
 import "./v2/thread.css";

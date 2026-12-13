@@ -22,6 +22,7 @@ import { I } from "../v2/I.tsx";
 import { Masc } from "../v2/Masc.tsx";
 import { scrRoot } from "../v2/scr.ts";
 import { Sheet } from "../v2/Sheet.tsx";
+import { TaskInspector } from "./TaskInspector.tsx";
 import { Pi } from "./icons.tsx";
 import {
   byHour,
@@ -208,6 +209,7 @@ export function PlannerView(props: {
   state: Pick<
     State,
     | "planner"
+    | "coordinator"
     | "threads"
     | "projects"
     | "bots"
@@ -266,6 +268,7 @@ export function PlannerView(props: {
   const closePop = useCallback(() => setPop(null), []);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [busy, setBusy] = useState(false);
+  const [inspected, inspect] = useState<string>();
   const [merging, setMerging] = useState<ReadonlySet<string>>(() => new Set());
   const mergingRef = useRef<Set<string>>(new Set());
   const [born, setBorn] = useState<string | null>(null);
@@ -692,6 +695,16 @@ export function PlannerView(props: {
     return (
       <>
         {head}
+        {x.task && (
+          <Mi
+            icon={<I n="branch" s={20} />}
+            label="Horaires et dépendances"
+            onClick={() => {
+              setPop(null);
+              inspect(x.task!.id);
+            }}
+          />
+        )}
         {body}
       </>
     );
@@ -1254,7 +1267,7 @@ export function PlannerView(props: {
       says = x.waitsAfter
         ? `Après « ${x.afterTitle ?? ""} »`
         : x.repeat
-          ? REPEAT_LABEL[x.repeat]
+          ? REPEAT_LABEL[x.repeat] + (x.estimated ? " · estimation" : "")
           : "À venir";
     } else {
       const why =
@@ -1754,6 +1767,19 @@ export function PlannerView(props: {
           </>
         )}
       </div>
+      {inspected && (
+        <TaskInspector
+          key={inspected}
+          tasks={state.planner}
+          id={inspected}
+          now={now}
+          projects={projects}
+          threads={state.threads}
+          maxTurns={state.coordinator.maxTurns}
+          onInspect={inspect}
+          onClose={() => inspect(undefined)}
+        />
+      )}
       <Sheet
         open={draft !== null}
         onClose={() => {

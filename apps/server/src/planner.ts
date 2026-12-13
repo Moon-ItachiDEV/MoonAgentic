@@ -11,6 +11,7 @@ import {
   PLANNER_MAX_TASKS,
   plannerActive,
   plannerTitle,
+  dependencyProblem,
   plannerWaiting,
   prReady,
   RESUME_TEXT,
@@ -369,25 +370,10 @@ export class Planner {
 
   /** A task may wait for one that has not finished, and never for itself, even far down. */
   private checkAfter(id: string, afterId: string): void {
-    let seen = this.all.get(afterId);
-    if (
-      !seen ||
-      seen.endedAt !== undefined ||
-      seen.state === "done" ||
-      seen.state === "miss" ||
-      seen.state === "todo"
-    ) {
-      throw new Error("La tâche à attendre n'est plus en cours.");
-    }
-    if (seen.repeat) {
-      throw new Error("Une tâche ne peut pas attendre une tâche répétée.");
-    }
-    const closed = this.host.closed(seen.projectId);
+    const problem = dependencyProblem(this.all, id, afterId);
+    if (problem) throw new Error(problem);
+    const closed = this.host.closed(this.need(afterId).projectId);
     if (closed) throw new Error(`${closed}.`);
-    for (let i = 0; seen && i < 50; i++) {
-      if (seen.id === id) throw new Error("Deux tâches ne peuvent pas s'attendre l'une l'autre.");
-      seen = seen.after ? this.all.get(seen.after) : undefined;
-    }
   }
 
   /** What reached its hour leaves; what passed it for too long is missed. */

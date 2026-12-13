@@ -2,6 +2,10 @@ export type { PairedDevice, RemoteAccess, RemoteAddress } from "./remote.ts";
 export type { ServerJournal } from "./journal.ts";
 export {
   nextRepeat,
+  plannerForecast,
+  plannerCalendar,
+  plannerChain,
+  dependencyProblem,
   PLANNER_ACCESSES,
   PLANNER_KEEP_MS,
   PLANNER_LATE_MS,

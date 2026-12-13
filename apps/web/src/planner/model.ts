@@ -8,7 +8,7 @@ import {
   type PlannerRepeat,
   type PlannerTask,
   plannerTitle,
-  repeatsOn,
+  plannerForecast,
   type Thread,
 } from "@moonagentic/protocol";
 
@@ -26,6 +26,7 @@ export interface PnItem {
   task?: PlannerTask;
   /** A later day of a repeated task: it stands for the task that repeats. */
   later?: true;
+  estimated?: boolean;
   botId?: string;
   routineId?: string;
   projectId?: string;
@@ -218,9 +219,22 @@ export function plannerItems(source: PnSource): PnItem[] {
     items.push(item);
     // A repeated task is planned once, for its next hour: the days after show it too.
     if (task.repeat && task.at !== undefined && (st === "next" || st === "pause")) {
-      for (let o = Math.max(0, dayOf(task.at, now)) + 1; o <= SPAN_DAYS; o++) {
-        if (!repeatsOn(task, dayStart(now, o))) continue;
-        items.push({ ...item, key: `${task.id}@${o}`, later: true, day: o });
+      const times = task.calendar?.times ?? plannerForecast(task, now) ?? [];
+      const seen = new Set<number>([dayOf(task.at, now)]);
+      for (const value of times.slice(1)) {
+        const day = dayOf(value, now);
+        if (day < 0 || day > SPAN_DAYS) continue;
+        const key = seen.has(day) ? `${task.id}@${day}-${value}` : `${task.id}@${day}`;
+        seen.add(day);
+        items.push({
+          ...item,
+          key,
+          later: true,
+          day,
+          time: clock(value),
+          min: minOf(value),
+          estimated: !task.calendar || st === "pause",
+        });
       }
     }
   }

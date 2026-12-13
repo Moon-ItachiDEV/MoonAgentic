@@ -14,6 +14,7 @@ import {
   MOONAGENTIC_REVIEW_MARKER,
   packSnapshot,
   planModes,
+  plannerCalendar,
   RESUME_TEXT,
   reviewAtWork,
   threadPullRequest,
@@ -893,7 +894,8 @@ export class Hub {
           : this.pendingQuestions().some((q) => q.threadId === id)
             ? "question"
             : undefined,
-      changed: (tasks) => this.broadcast({ type: "planner", tasks }),
+      changed: (tasks) =>
+        this.broadcast({ type: "planner", tasks: plannerCalendar(tasks, Date.now()) }),
       now: () => Date.now(),
     });
     store.recoverAfterRestart();
@@ -1215,7 +1217,7 @@ export class Hub {
     const mcpSecretsError = this.catalog.mcpSecretsError();
     const defaults = this.store.getSetting<Defaults | null>(DEFAULTS, null, "object");
     const bots = this.bots.list();
-    const planner = this.planner.list();
+    const planner = plannerCalendar(this.planner.list(), Date.now());
     const projectSettings = this.projectSettings();
     return {
       coordinator: this.coordinators.coordinatorSettings(),

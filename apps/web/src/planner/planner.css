@@ -3004,3 +3004,32 @@ html[data-dev="desk"] .scr.wide .pnok {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+.detail-page .pn-chain {
+  list-style: none;
+  padding: 0;
+  display: grid;
+  gap: 4px;
+}
+.pn-chain li {
+  text-align: center;
+}
+.pn-chain li button {
+  border: 1px solid var(--track);
+  border-radius: 14px;
+  padding: 8px 12px;
+  width: 100%;
+  text-align: center;
+  text-decoration: none;
+  background: var(--surface);
+}
+.pn-chain li:last-child button {
+  background: var(--fg);
+  color: var(--bg);
+  opacity: 1;
+}
+.pn-chain li + li:before {
+  content: "↓";
+  display: block;
+  color: var(--muted);
+}

@@ -900,3 +900,29 @@ describe("Planner dans le serveur", () => {
     expect(w2.one(legacy.id).after).toBeUndefined();
   });
 });
+
+it("rejects links back to a distant descendant and pre-existing loops without writing", () => {
+  for (const size of [2, 49, 50, 51, 52, 200, 400]) {
+    const tasks = Array.from({ length: size }, (_, i): PlannerTask => ({
+      id: String(i),
+      text: "Étape " + i,
+      projectId: "p",
+      state: "next",
+      access: "ask",
+      createdAt: T0,
+      ...(i ? { after: String(i - 1) } : { at: T0 + HOUR }),
+    }));
+    const w = world(tasks);
+    expect(() => w.planner.update("0", { after: String(size - 1) })).toThrow(/attendre/);
+    expect(w.planner.get("0")?.at).toBe(T0 + HOUR);
+    w.at(T0 + HOUR);
+    expect(w.sent).toHaveLength(1);
+    const legacy = world([
+      { ...tasks[0]!, at: undefined, after: String(size - 1) },
+      ...tasks.slice(1),
+    ]);
+    expect(() =>
+      legacy.planner.add({ projectId: "p", text: "Fin", access: "ask", after: "0" }),
+    ).toThrow();
+  }
+});
