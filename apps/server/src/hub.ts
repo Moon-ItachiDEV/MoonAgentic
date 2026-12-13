@@ -1,3 +1,4 @@
+import { budgetAlerts } from "./hub/mission-budget.ts";
 import { verifyHandoff, type Handoff } from "./hub/handoff.ts";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, statSync, lstatSync, rmSync } from "node:fs";
@@ -4713,7 +4714,7 @@ export class Hub {
     const thread = this.store.getThread(threadId);
     if (!used || !thread) return;
     // Lost with a database that refuses it: a count, not the user's work.
-    this.wrote(() =>
+    const recorded = this.wrote(() =>
       this.store.recordUsage({
         at: Date.now(),
         projectId: thread.projectId,
@@ -4723,6 +4724,10 @@ export class Hub {
         ...used,
       }),
     );
+    if (recorded)
+      this.wrote(() => {
+        for (const alert of budgetAlerts(this.store, thread)) this.broadcast(alert);
+      });
   }
 
   /**

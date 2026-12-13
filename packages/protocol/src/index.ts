@@ -277,6 +277,50 @@ export interface MissionFiles {
     expected: string;
   })[];
 }
+export interface BudgetScope {
+  descendants: boolean;
+  include: string[];
+  exclude: string[];
+}
+export interface MissionBudgetRule extends BudgetScope {
+  unit: string;
+  limit: number;
+}
+export interface MissionBudget {
+  revision: string;
+  rule?: MissionBudgetRule;
+  ids: string[];
+  last?: number;
+  at: number;
+  tokens: number;
+  records: number;
+  unpriced: number;
+  costs: { currency: string; amount: number; records: number }[];
+  crossed: number[];
+}
+/** Treat selections as sets of thread ids, even when two roots share descendants.
+ * Exclusions apply to individual threads, never silently excluding their children. */
+export function missionScope(threads: Thread[], root: string, selection: BudgetScope) {
+  const project = threads.find((t) => t.id === root)?.projectId;
+  const available = threads.filter((t) => t.projectId === project);
+  const include = new Set([root, ...selection.include]);
+  const exclude = new Set(selection.exclude);
+  if (selection.descendants) {
+    const links = new Map<string, string[]>();
+    for (const t of available)
+      for (const parent of [t.parentId, t.openedBy])
+        if (parent) {
+          const ids = links.get(parent) ?? [];
+          ids.push(t.id);
+          links.set(parent, ids);
+        }
+    for (const id of include) for (const child of links.get(id) ?? []) include.add(child);
+  }
+  return available
+    .filter((t) => include.has(t.id) && (t.id === root || !exclude.has(t.id)))
+    .map((t) => t.id)
+    .sort();
+}
 export interface AgentInfo {
   id: AgentId;
   name: string;
@@ -2157,6 +2201,8 @@ export type ServerMessage =
   | { type: "missionJournal"; requestId: string; journal: MissionJournal }
   | { type: "missionChecklist"; requestId: string; checklist: MissionChecklist }
   | { type: "missionFiles"; requestId: string; comparison: MissionFiles }
+  | { type: "missionBudget"; requestId: string; budget: MissionBudget }
+  | { type: "missionThreshold"; threadId: string; levels: number[]; unit: string }
   | { type: "accessComparison"; requestId: string; agents: AccessComparison[] }
   | { type: "requests"; requests: PendingRequest[] }
   /** Sent by the host once the pending call has been resolved. Not an execution result. */

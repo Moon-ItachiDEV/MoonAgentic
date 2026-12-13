@@ -72,6 +72,20 @@ beforeAll(async () => {
           files: [],
           at: 100,
         });
+      for (const row of [
+        { threadId: "task", total: 60, cost: { amount: 4, currency: "EUR" } },
+        { threadId: "helper", total: 40, cost: { amount: 3, currency: "USD" } },
+        { threadId: "task", total: 1 },
+      ])
+        store.recordUsage({
+          ...row,
+          input: row.total,
+          output: 0,
+          cached: 0,
+          at: 1,
+          agentId: "demo",
+          projectId: "project",
+        });
       store.close();
     },
   });
@@ -148,5 +162,23 @@ it("compares changed plans and confirms allocation of the two named missions", (
     await desk.getByText(/Enregistrer pour .*Lecture task.*Lecture task2/).waitFor();
     await byBtn(desk, "Confirmer la répartition").click();
     await desk.getByText(/Répartition enregistrée/).waitFor();
+    expect(await scrollWidth(page)).toBeLessThanOrEqual(IPHONE.viewport.width);
+  }));
+
+it("keeps currencies and missing prices visible across a reconfigured budget", () =>
+  withPage(env, { ...IPHONE, path: "/t/task" }, async (page) => {
+    const desk = await board(page);
+    await byBtn(desk, "Budget", true).click();
+    await desk.getByText(/101 jetons/).waitFor();
+    await desk.getByText(/4 EUR/).waitFor();
+    await desk.getByText(/3 USD/).waitFor();
+    await desk.getByText(/2 \/ 3 relevés/).waitFor();
+    await desk.getByLabel("Plafond").fill("100");
+    await byBtn(desk, "Enregistrer le budget").click();
+    await desk.getByText(/80 % et 100 %$/).waitFor();
+    await desk.getByRole("checkbox", { name: /Inclure les délégations/ }).uncheck();
+    await byBtn(desk, "Enregistrer le budget").click();
+    await desk.getByText(/61 jetons/).waitFor();
+    expect(await desk.getByText(/Seuils atteints/).count()).toBe(0);
     expect(await scrollWidth(page)).toBeLessThanOrEqual(IPHONE.viewport.width);
   }));

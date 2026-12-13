@@ -539,6 +539,10 @@ export const MIGRATIONS: ((db: DatabaseSync) => void)[] = [
     section TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(thread_id,section)
    );`);
   },
+  (db) =>
+    db.exec(
+      "CREATE INDEX IF NOT EXISTS turn_usage_project_thread ON turn_usage(project_id,thread_id)",
+    ),
 ];
 
 /** How many messages the search's index takes in one write. */

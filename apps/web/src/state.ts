@@ -346,6 +346,14 @@ export function reduce(state: State, message: ServerMessage): State {
       }
       return { ...state, skillRuns };
     }
+    case "missionThreshold": {
+      const t = state.threads.find((t) => t.id === message.threadId);
+      if (!t) return state;
+      return {
+        ...state,
+        notice: `Budget de « ${t.title} » · ${message.levels.map((l) => l + " %").join(" puis ")} atteints (${message.unit === "tokens" ? "jetons" : message.unit}). Les missions continuent.`,
+      };
+    }
     case "error":
       return message.requestId ? state : { ...state, notice: message.message };
     case "created":
@@ -355,6 +363,7 @@ export function reduce(state: State, message: ServerMessage): State {
     case "missionJournal":
     case "missionChecklist":
     case "missionFiles":
+    case "missionBudget":
     case "accessComparison":
     case "device.removed":
     case "permission.received":

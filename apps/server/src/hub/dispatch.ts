@@ -285,6 +285,7 @@ const ROUTES: Record<ClientMessage["type"], "projects" | "threads" | "integratio
   "thread.missionJournal": "threads",
   "thread.missionCriteria": "threads",
   "thread.missionFiles": "threads",
+  "thread.missionBudget": "threads",
   "thread.compareAccess": "threads",
   "thread.setPermissionMode": "threads",
   "thread.setModel": "threads",

@@ -557,6 +557,29 @@ export const ClientMessage = z.discriminatedUnion("type", [
         .optional(),
     })
     .strict(),
+  z
+    .object({
+      type: z.literal("thread.missionBudget"),
+      requestId: id,
+      threadId: id,
+      change: z
+        .object({
+          expected: id,
+          rule: z
+            .object({
+              descendants: z.boolean(),
+              include: z.array(id).max(500),
+              exclude: z.array(id).max(500),
+              limit: z.number().positive().finite().max(1e15),
+              unit: z.string().regex(/^(?:tokens|[A-Z]{3})$/),
+            })
+            .strict()
+            .nullable(),
+        })
+        .strict()
+        .optional(),
+    })
+    .strict(),
   z.object({ type: z.literal("thread.compareAccess"), threadId: id, requestId: id }),
   z.object({
     type: z.literal("thread.setPermissionMode"),
