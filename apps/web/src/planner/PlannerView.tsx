@@ -1,5 +1,6 @@
 import { clockLabel, date as calendarDate, region } from "../i18n/locale.ts";
 import { tr, count as plural } from "../i18n/text.ts";
+import { keyboardActive } from "../access/focus.ts";
 import { reducedMotion } from "../access/reading.ts";
 // The Planner: what is planned, what works, what waits for him. The home page on the left,
 // the agenda of a day on the right (one at a time on a phone).
@@ -276,6 +277,14 @@ export function PlannerView(props: {
   }));
   kept = { today, day: ui.day, week: ui.week };
   const [pop, setPop] = useState<PopSpec | null>(null);
+  // Focus the newly selected date after its accessible state has been committed.
+  const dayRow = useRef<HTMLDivElement>(null);
+  const focusDay = useRef(false);
+  useLayoutEffect(() => {
+    if (!focusDay.current) return;
+    focusDay.current = false;
+    dayRow.current?.querySelector<HTMLButtonElement>('[aria-checked="true"]')?.focus();
+  }, [ui.day, pop]);
   const closePop = useCallback(() => setPop(null), []);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [busy, setBusy] = useState(false);
@@ -1205,7 +1214,8 @@ export function PlannerView(props: {
 
   /* ----- Agenda: hours on the left, a coloured thread, the day's cards ----- */
 
-  const showDay = (day: number) => {
+  const showDay = (day: number, moveFocus = false) => {
+    focusDay.current = moveFocus;
     setPop(null);
     setUi((u) => ({
       ...u,
@@ -1222,11 +1232,12 @@ export function PlannerView(props: {
     }
   };
   const showWeek = (by: number) => {
+    focusDay.current = keyboardActive();
     setPop(null);
     setUi((u) => {
       const week = Math.max(-WEEKS, Math.min(WEEKS, u.week + by));
       const a = weekStart(now, week);
-      const day = week === 0 ? 0 : a + ((((u.day - weekStart(now)) % 7) + 7) % 7);
+      const day = a + (u.day - weekStart(now, u.week));
       return { ...u, week, day, from: by > 0 ? "in-r" : "in-l" };
     });
   };
@@ -1557,7 +1568,11 @@ export function PlannerView(props: {
                         onClick={() => showWeek(-1)}
                       />
                     )}
-                    <Mi icon={<Pi n="cal" />} label={tr("today")} onClick={() => showDay(0)} />
+                    <Mi
+                      icon={<Pi n="cal" />}
+                      label={tr("today")}
+                      onClick={() => showDay(0, keyboardActive())}
+                    />
                     {ui.week < WEEKS && (
                       <Mi
                         icon={<I n="right" s={20} />}
@@ -1582,7 +1597,7 @@ export function PlannerView(props: {
             <I n="dots" s={18} />
           </button>
         </div>
-        <div className="pnwk" role="radiogroup" aria-label={tr("day")}>
+        <div ref={dayRow} className="pnwk" role="radiogroup" aria-label={tr("day")}>
           {Array.from({ length: 7 }, (_, i) => {
             const o = a + i;
             const d = new Date(dayStart(now, o));
@@ -1599,7 +1614,7 @@ export function PlannerView(props: {
                 aria-checked={o === ui.day}
                 aria-current={o === 0 ? "date" : undefined}
                 tabIndex={o === ui.day ? 0 : -1}
-                aria-description={
+                aria-label={
                   fullDay(d, true) +
                   (ring ? (done === n ? tr("suffixDone") : ", " + plural("progress", done, n)) : "")
                 }
@@ -1608,10 +1623,7 @@ export function PlannerView(props: {
                   const next = nextWeekday(i, event.key);
                   if (next === undefined) return;
                   event.preventDefault();
-                  const target =
-                    event.currentTarget.parentElement?.querySelectorAll("button")[next];
-                  target?.focus();
-                  target?.click();
+                  if (next !== i) showDay(a + next, true);
                 }}
                 onClick={() => showDay(o)}
               >

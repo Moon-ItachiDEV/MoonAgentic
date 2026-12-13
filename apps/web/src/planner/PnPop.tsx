@@ -1,3 +1,4 @@
+import { useFocusScope } from "../access/focus.ts";
 import { reducedMotion } from "../access/reading.ts";
 // The Planner's menus: anchored to the button that opens them, same skin as the thread's « … ».
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -62,6 +63,11 @@ function Menu({
   onClose: () => void;
 }) {
   const el = useRef<HTMLDivElement>(null);
+  useFocusScope(el, !leaving, {
+    modal: false,
+    opener: spec.anchor,
+    initial: '[role="menuitem"]:not(:disabled)',
+  });
   const host = spec.top ? scrRoot() : (document.getElementById("main") ?? scrRoot());
   const place = useRef<React.CSSProperties | null>(null);
   const [, redraw] = useState(0);
@@ -112,6 +118,43 @@ function Menu({
         ref={el}
         className={`pnpop${spec.top ? " top" : ""}`}
         role="menu"
+        tabIndex={-1}
+        onKeyDown={(event) => {
+          if (
+            event.altKey ||
+            event.ctrlKey ||
+            event.metaKey ||
+            event.shiftKey ||
+            !(event.target instanceof HTMLElement && event.target.matches('[role="menuitem"]'))
+          )
+            return;
+          const items = [
+            ...event.currentTarget.querySelectorAll<HTMLElement>(
+              '[role="menuitem"]:not(:disabled)',
+            ),
+          ];
+          const i = items.indexOf(event.target);
+          if (i < 0) return;
+          let next;
+          switch (event.key) {
+            case "Home":
+              next = 0;
+              break;
+            case "End":
+              next = items.length - 1;
+              break;
+            case "ArrowUp":
+              next = (i + items.length - 1) % items.length;
+              break;
+            case "ArrowDown":
+              next = (i + 1) % items.length;
+              break;
+            default:
+              return;
+          }
+          event.preventDefault();
+          items[next]?.focus();
+        }}
         aria-label={spec.label}
         inert={leaving}
         style={{

@@ -54,6 +54,12 @@ describe("Planner", () => {
         const days = week.getByRole("radio");
         await poll(() => days.count()).toBe(7);
         const selected = week.getByRole("radio", { checked: true });
+        await week.evaluate((group) => {
+          group.addEventListener("focusin", (event) => {
+            if ((event.target as Element).matches(':focus-visible:not([aria-checked="true"])'))
+              group.dataset.earlyFocus = "1";
+          });
+        });
         await selected.focus();
         for (const [key, index] of [
           ["Home", 0],
@@ -80,8 +86,34 @@ describe("Planner", () => {
             }, index),
           ).toBe(true);
         }
-        await days.nth(3).click();
-        await poll(() => days.nth(3).getAttribute("aria-checked")).toBe("true");
+        // Pick a weekday other than today and keep it through a return to this week.
+        const index = (await days.nth(3).getAttribute("aria-current")) ? 4 : 3;
+        await days.nth(index).click();
+        await poll(() => days.nth(index).getAttribute("aria-checked")).toBe("true");
+        const original = await selected.getAttribute("aria-label");
+        const trigger = page.locator(".pnmb");
+        const focused = (target: Locator) =>
+          poll(() => target.evaluate((t) => t === document.activeElement)).toBe(true);
+        for (const dir of ["suivante", "précédente"] as const) {
+          await trigger.focus();
+          await page.keyboard.press("Enter");
+          await focused(byItem(page, "Semaine précédente"));
+          await page.keyboard.press(dir === "suivante" ? "End" : "Home");
+          await focused(byItem(page, `Semaine ${dir}`));
+          await page.keyboard.press("Enter");
+          await focused(days.nth(index));
+          expect(await days.nth(index).getAttribute("aria-checked")).toBe("true");
+          const day = await selected.getAttribute("aria-label");
+          expect(day).toMatch(/\d{4}/);
+          expect(day === original).toBe(dir === "précédente");
+        }
+        await trigger.focus();
+        await page.keyboard.press("Enter");
+        await page.keyboard.press("ArrowDown");
+        await focused(byItem(page, "Aujourd'hui"));
+        await page.keyboard.press("Escape");
+        await focused(trigger);
+        expect(await week.getAttribute("data-early-focus")).toBeNull();
         expect(errors).toEqual([]);
       }),
   );
