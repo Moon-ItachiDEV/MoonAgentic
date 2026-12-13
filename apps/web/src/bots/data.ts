@@ -14,7 +14,7 @@ export interface RoutinesNow {
   loading: boolean;
 }
 
-const routines = new Map<string, RoutinesNow>();
+const routines = new Map<string, RoutinesNow & { pending?: symbol }>();
 const routineListeners = new Set<() => void>();
 const changed = () => {
   for (const l of routineListeners) l();
@@ -26,14 +26,16 @@ const subscribeRoutines = (l: () => void) => {
 
 export function loadRoutines(botId: string, rev: number): Promise<void> {
   const was = routines.get(botId);
-  routines.set(botId, { ...was, rev, loading: true });
+  // A manual refresh can supersede an earlier read of the very same revision.
+  const pending = Symbol();
+  routines.set(botId, { ...was, rev, loading: true, pending });
   changed();
   return connection
     .whenOpen()
     .then(() => connection.ask({ type: "bot.routines", requestId: newId(), botId }))
     .then(
       (reply) => {
-        if (routines.get(botId)?.rev !== rev) return;
+        if (routines.get(botId)?.pending !== pending) return;
         routines.set(botId, {
           routines: reply.routines,
           ...(reply.error ? { error: reply.error } : {}),
@@ -43,7 +45,7 @@ export function loadRoutines(botId: string, rev: number): Promise<void> {
         changed();
       },
       (error: unknown) => {
-        if (routines.get(botId)?.rev !== rev) return;
+        if (routines.get(botId)?.pending !== pending) return;
         const now = routines.get(botId);
         routines.set(botId, {
           ...(now?.routines ? { routines: now.routines } : {}),
@@ -85,20 +87,20 @@ export function setRoutineActive(
   expected?: string,
 ): void {
   const was = routines.get(botId);
-  const patch = (on: boolean) => {
+  const original = was?.routines?.find((r) => r.id === routineId);
+  const tentative = original && { ...original, active };
+  function replace(from: BotRoutine, to: BotRoutine) {
     const now = routines.get(botId);
-    if (!now?.routines) return;
-    routines.set(botId, {
-      ...now,
-      routines: now.routines.map((r) => (r.id === routineId ? { ...r, active: on } : r)),
-    });
+    if (!now?.routines?.includes(from)) return;
+    routines.set(botId, { ...now, routines: now.routines.map((r) => (r === from ? to : r)) });
     changed();
-  };
-  if (was?.routines) patch(active);
+  }
+  if (original && tentative) replace(original, tentative);
   connection
     .ask({ type: "bot.routineActive", requestId: newId(), botId, routineId, active, expected })
     .catch((error: unknown) => {
-      patch(!active);
+      // Only roll back our own optimistic row, never a later read or toggle.
+      if (original && tentative) replace(tentative, original);
       connection.notify(error instanceof Error ? error.message : String(error));
     });
 }

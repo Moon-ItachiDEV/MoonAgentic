@@ -528,21 +528,10 @@ export function readRuns(home: string, jobId: string, max = MAX_RUNS): BotRoutin
     });
 }
 
-/** A job as the routines' pages show it. */
+/** Pin all of the job we read. A recipient, time zone or delivery option can
+ * change independently of the prompt and the schedule displayed by the app. */
 function revisionOfJob(job: CronJob) {
-  return createHash("sha256")
-    .update(
-      JSON.stringify([
-        job.id,
-        job.name,
-        job.schedule,
-        job.prompt,
-        job.enabled,
-        job.state,
-        job.paused_at,
-      ]),
-    )
-    .digest("hex");
+  return createHash("sha256").update(JSON.stringify(job)).digest("hex");
 }
 export function routineOf(home: string, job: CronJob): BotRoutine {
   const schedule = scheduleOf(job);

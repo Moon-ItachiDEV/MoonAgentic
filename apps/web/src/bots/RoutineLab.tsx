@@ -143,6 +143,14 @@ function RoutineLab({
     </option>
   ));
   const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const clock = new Intl.DateTimeFormat(region(), {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    timeZoneName: "shortOffset",
+  });
   return (
     <Sheet
       open
@@ -272,11 +280,7 @@ function RoutineLab({
             {rows.slice(0, limit).map((r, i) => (
               <section className="detail-card" key={i}>
                 <small>
-                  {new Date(r.at).toLocaleString(region(), {
-                    dateStyle: "short",
-                    timeStyle: "short",
-                  })}{" "}
-                  · {r.from ?? "Horaire"}
+                  {clock.format(r.at)} · {r.from ?? "Horaire"}
                 </small>
                 <h4>
                   {r.job} → {r.recipient}

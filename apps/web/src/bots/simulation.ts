@@ -37,6 +37,28 @@ function field(s: string, lo: number, hi: number) {
   return result;
 }
 const minute = 60_000;
+
+// Date.parse normalizes 31 February and nonexistent local clock readings.
+// Only project a one-shot if its declared calendar date and time are real.
+function instant(raw: string) {
+  const match =
+    /^(\d{4}-\d\d-\d\d)[t ]([01]\d|2[0-3]):([0-5]\d)(?::[0-5]\d(?:\.\d+)?)?(z|[+-]\d\d:?\d\d)?$/.exec(
+      raw,
+    );
+  if (!match) return;
+  const at = new Date(raw.replace(" ", "t"));
+  if (!Number.isFinite(at.getTime())) return;
+  const date = new Date(match[1] + "T00:00:00Z");
+  if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== match[1]) return;
+  if (
+    !match[4] &&
+    (localDay(at) !== match[1] ||
+      at.getHours() !== Number(match[2]) ||
+      at.getMinutes() !== Number(match[3]))
+  )
+    return;
+  return at.getTime();
+}
 function times(job: ScenarioJob, start: number, stop: number, warn: (s: string) => void) {
   const raw = job.schedule.trim().toLowerCase();
   const every = /^(?:every\s+)?(\d{1,6})\s*(m|min|mins|minutes?|h|hrs?|hours?|d|days?)$/.exec(raw);
@@ -53,10 +75,8 @@ function times(job: ScenarioJob, start: number, stop: number, warn: (s: string) 
       when.push(at);
     return when;
   }
-  if (/^\d{4}-\d\d-\d\d[t ]/.test(raw) && Number.isFinite(Date.parse(raw))) {
-    const at = Date.parse(raw);
-    return at >= start && at < stop ? [at] : [];
-  }
+  const at = instant(raw);
+  if (at !== undefined) return at >= start && at < stop ? [at] : [];
   const fields = raw.length <= 128 ? raw.split(/\s+/) : [];
   if (fields.length === 5) {
     const [mins, hours, days, months, weeks] = fields.map((f, i) =>
@@ -109,6 +129,10 @@ export function simulateWeek(
       (label) => label + " · Profil absent ou horaires non chargés. Aucun événement supposé.",
     ),
   );
+  if (start.getTimezoneOffset() !== end.getTimezoneOffset())
+    warnings.add(
+      "Changement d’heure cette semaine. Une heure locale peut être absente ou se répéter. Vérifie le décalage UTC indiqué.",
+    );
   const indexed = new Map(jobs.map((job) => [job.key, job]));
   const rows: Projection[] = [];
   const label = (job: ScenarioJob) => job.owner + " · " + job.name;
@@ -157,9 +181,10 @@ export function simulateWeek(
   };
   if (seed) {
     const chosen = indexed.get(seed.key);
-    const at = Date.parse(day + "T" + seed.time);
-    if (!chosen || !Number.isFinite(at) || localDay(new Date(at)) !== day)
-      throw new Error("Vérifie l’événement fictif.");
+    const at = instant(day + "t" + seed.time);
+    if (!chosen || !/^\d\d:\d\d$/.test(seed.time)) throw new Error("Vérifie l’événement fictif.");
+    if (at === undefined)
+      throw new Error("Cette heure n’existe pas ce jour-là dans le fuseau de l’appareil.");
     emit(chosen, at, "Événement fictif");
   }
   for (const job of jobs.slice(0, 120)) {

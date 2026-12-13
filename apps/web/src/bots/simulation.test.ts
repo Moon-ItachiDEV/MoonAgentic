@@ -61,3 +61,16 @@ it("bounds long chains and dense inputs, and reports blocked links", () => {
     ),
   ).toBe(true);
 });
+
+it("rejects normalized calendar dates and does not invent an occurrence for invalid hours", () => {
+  const base = { ...jobs[0]!, next: undefined, follow: undefined };
+  for (const schedule of ["2026-02-31T07:00:00Z", "2026-02-29 12:00", "2026-03-01T24:00"]) {
+    const trial = simulateWeek([{ ...base, schedule }], "2026-02-28");
+    expect(trial.rows).toHaveLength(0);
+    expect(trial.warnings.length).toBeGreaterThan(0);
+  }
+  expect(
+    simulateWeek([{ ...base, schedule: "2026-03-03T02:05:06.789+01:00" }], "2026-02-28").rows[0]
+      ?.at,
+  ).toBe(Date.parse("2026-03-03T01:05:06.789Z"));
+});

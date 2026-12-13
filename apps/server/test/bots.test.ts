@@ -667,6 +667,44 @@ describe("routines", () => {
   const addR = (b: B.Bots, id: string, n: string, s: string, i: string, ann?: boolean) =>
     b.createRoutine(id, { name: n, schedule: s, instruction: i }, ann);
 
+  it("requires another simulation after only a recipient, fallback schedule or time zone changes", async () => {
+    const { bots, cli } = botsWith();
+    const bot = await madeBot(bots);
+    const home = cli.homeOf(bot.profile);
+    const job = {
+      id: "check",
+      name: "Bilan",
+      enabled: false,
+      prompt: "Résumé.",
+      schedule_display: "0 7 * * *",
+      deliver: "Équipe",
+      timezone: "Europe/Paris",
+    };
+    writeJobs(home, [job]);
+    const [snapshot] = await bots.routines(bot.id);
+    expect(snapshot?.revision).toBeTruthy();
+    for (const delta of [
+      { deliver: "Projet" },
+      { timezone: "Europe/London" },
+      { schedule_display: "0 20 * * *" },
+    ]) {
+      writeJobs(home, [{ ...job, ...delta }]);
+      await expect(
+        bots.updateRoutine(bot.id, job.id, { active: true }, false, snapshot!.revision),
+      ).rejects.toThrow("modifiée");
+    }
+    expect(cli.calls.filter((call) => call.includes("resume"))).toHaveLength(0);
+    writeJobs(home, [job]);
+    const active = await bots.updateRoutine(
+      bot.id,
+      job.id,
+      { active: true },
+      false,
+      snapshot!.revision,
+    );
+    expect(active.active).toBe(true);
+  });
+
   it("creates, pauses, edits, deletes routines, and passes values safely past --", async () => {
     const { bots, cli, items, bc } = botsWith();
     const bot = await madeBot(bots);

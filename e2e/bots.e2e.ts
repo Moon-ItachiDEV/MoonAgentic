@@ -70,7 +70,10 @@ beforeAll(async () => {
 afterAll(() => env?.stop());
 
 const shown = (page: Page) => page.locator(".bzpg:not(.gh):not(.under)");
-const withBotPage = (opts: typeof DESK | typeof IPHONE, fn: (page: Page) => Promise<void>) =>
+const withBotPage = (
+  opts: (typeof DESK | typeof IPHONE) & { timezoneId?: string },
+  fn: (page: Page) => Promise<void>,
+) =>
   ui.withPage(env, opts, async (page, errors) => {
     await page.locator("h1", { hasText: "Chargement…" }).waitFor({ state: "detached" });
     await fn(page);
@@ -93,7 +96,7 @@ const rightAction = async (target: Locator, page: Page, bot: string, item: strin
 
 describe("Bots", () => {
   it("makes a bot, talks with it, hides it, opens its pages and deletes it", () =>
-    withBotPage(DESK, async (page) => {
+    withBotPage({ ...DESK, timezoneId: "Europe/Paris" }, async (page) => {
       const view = shown(page);
       const entry = page.locator(".drawer .ni", { hasText: "Bots" });
       await entry.click();
@@ -159,8 +162,8 @@ describe("Bots", () => {
         id: "job1",
         name: "Veille du matin",
         prompt: "Résume les nouvelles du jour.",
-        schedule: { kind: "cron", expr: "0 7 * * *" },
-        schedule_display: "0 7 * * *",
+        schedule: { kind: "cron", expr: "30 2 * * *" },
+        schedule_display: "30 2 * * *",
         enabled: false,
       };
       writeFileSync(path.join(cron, "jobs.json"), JSON.stringify({ jobs: [job] }));
@@ -179,6 +182,27 @@ describe("Bots", () => {
       const simulate = byBtn(lab, "Simuler sans envoi");
       const activate = byBtn(lab, "Activer dans Hermes");
       expect(await activate.count()).toBe(0);
+      const startDay = lab.getByLabel("Premier jour", { exact: true });
+      await startDay.fill("2026-03-29");
+      await simulate.click();
+      await lab.getByText("6 étapes fictives sur sept jours").waitFor();
+      const seed = lab.getByLabel("Événement fictif du premier jour");
+      await seed.selectOption({ index: 1 });
+      await lab.getByLabel("Heure de l’événement").fill("02:30");
+      await simulate.click();
+      expect(await lab.getByRole("alert").allTextContents()).toEqual([
+        expect.stringContaining("n’existe pas"),
+      ]);
+      expect(await activate.count()).toBe(0);
+      await seed.selectOption({ index: 0 });
+      await startDay.fill("2026-10-25");
+      await simulate.click();
+      await lab.getByText("8 étapes fictives sur sept jours").waitFor();
+      const times = await lab.locator("section small").allTextContents();
+      expect(times[0]).toContain("02:30");
+      expect(times[1]).toContain("02:30");
+      expect(times[0]).not.toBe(times[1]);
+      await startDay.fill("2026-12-01");
       await simulate.click();
       await lab.getByText("7 étapes fictives sur sept jours").waitFor();
       expect(current()).toBe(false);
