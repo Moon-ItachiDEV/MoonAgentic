@@ -6,7 +6,15 @@ import type {
   Project,
   Thread,
 } from "@moonagentic/protocol";
-import { type CSSProperties, useCallback, useEffect, useRef, useState } from "react";
+import {
+  lazy,
+  Suspense,
+  type CSSProperties,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { createPortal } from "react-dom";
 import {
   type ArtifactFilter,
@@ -39,6 +47,7 @@ import { type Confirmation, ConfirmDialog } from "./ConfirmDialog.tsx";
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
+const Studio = lazy(() => import("../studio/Studio.tsx"));
 /** The versions of a published artifact, the latest first: one picked is shown. */
 function VersionMenu(props: {
   shown: number;
@@ -124,6 +133,7 @@ function Preview({
   /** The version shown first; the latest when none. */
   version?: number | undefined;
 }) {
+  const [studio, show] = useState(false);
   const [version, setVersion] = useState<number | undefined>(first);
   const { url, error, load, versions } = useArtifactUrl(artifact, true, online, version);
   const name = artifactName(artifact);
@@ -180,6 +190,24 @@ function Preview({
             <I n="ext" s={16} />
             Nouvel onglet
           </a>
+        )}
+        {url && (
+          <>
+            <button className="b2 soft press" onClick={() => show(true)}>
+              Atelier visuel
+            </button>
+            {studio && (
+              <Suspense fallback={null}>
+                <Studio
+                  key={versions?.shown}
+                  artifact={artifact}
+                  url={url}
+                  version={versions?.shown}
+                  onClose={() => show(false)}
+                />
+              </Suspense>
+            )}
+          </>
         )}
         {artifact.id && versions && url && (
           <ShareReading

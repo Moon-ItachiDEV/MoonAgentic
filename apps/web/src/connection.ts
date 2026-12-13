@@ -14,6 +14,7 @@ import {
 } from "@moonagentic/protocol";
 import { DRAFT_VERSION_PREFIX } from "./draft-history.ts";
 import { purgePending, expirePending } from "./preparation/file-store.ts";
+import { purgeStudio } from "./studio/storage.ts";
 import { clearAllDrafts, forgetDrafts, writeDraft } from "./drafts.ts";
 import { nextFrame } from "./frame.ts";
 import { deviceName } from "./remote.ts";
@@ -232,6 +233,7 @@ function storedToken(): string | null {
 /** The token was taken from this device: it is forgotten, and why is remembered. */
 function forgetRemoved(): boolean {
   purgePending();
+  purgeStudio();
   clearAllDrafts();
   try {
     localStorage.removeItem(TOKEN_KEY);
