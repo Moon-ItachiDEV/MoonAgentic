@@ -420,6 +420,21 @@ describe("Réglages › Notifications", () => {
     expect(notice).toMatchObject({ title: "MoonAgentic", threadId: "t1", tag: "t1:waiting" });
     expect(JSON.stringify(notice)).not.toContain("Dossier privé");
   });
+  it("uses the current thread label at dawn instead of a superseded title", async () => {
+    const { push, svc, phone, at } = setup(NIGHT);
+    push.setSettings(cfg({ quiet: { on: true, from: "22:00", to: "08:00" } }));
+    push.know([thread()]);
+    push.threadChanged(thread({ status: "waiting", title: "Ancien libellé" }));
+    push.threadChanged(thread({ status: "waiting", title: "Nouveau libellé" }));
+    at(MORNING);
+    push.tick();
+    await settle();
+    expect(svc.sent).toHaveLength(1);
+    expect(JSON.parse(phone.decrypt(svc.sent[0]!.body))).toMatchObject({
+      body: "Nouveau libellé",
+      tag: "t1:waiting",
+    });
+  });
   it("holds quiet-hours notices, flushes on morning or disable, and drops locked/deleted threads", async () => {
     const { push, titles, at } = setup(NIGHT);
     push.setSettings(cfg({ quiet: { on: true, from: "22:00", to: "08:00" } }));

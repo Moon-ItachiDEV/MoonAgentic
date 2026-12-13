@@ -64,6 +64,7 @@ export {
   botTitle,
   digestNotice,
   displayNotice,
+  currentThreadNotice,
   failedTag,
   finishedTag,
   greenToMerge,

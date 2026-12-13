@@ -17,6 +17,7 @@ import {
   type Bot,
   digestNotice,
   displayNotice,
+  currentThreadNotice,
   finishedTag,
   localTime,
   type Notice,
@@ -361,19 +362,19 @@ export class Push {
     for (const h of held) {
       let projectId = h.projectId;
       let mutedAs = h.mutedAs;
+      let notice = h.notice;
       if (h.notice.threadId) {
         const current = this.seen.get(h.notice.threadId);
-        if (!current || current.archived) continue;
-        if (h.notice.kind === "waiting" && current.status !== "waiting") continue;
-        if (h.notice.kind === "failed" && current.status !== "error") continue;
-        if (h.notice.kind === "finished" && current.status !== "idle") continue;
-        if (current.bot && !this.bots().find((b) => b.id === current.bot)?.notify) continue;
+        if (!current) continue;
+        const latest = currentThreadNotice(h.notice, current, current.bot ? this.bots() : []);
+        if (!latest) continue;
+        notice = latest;
         projectId = current.projectId;
         mutedAs = current.bot ? BOTS_MUTE_KEY : current.projectId;
       }
-      if (projectId && this.quiet(projectId)) continue;
+      if (projectId && (this.quiet(projectId) || this.archived(projectId))) continue;
       if (h.notice.kind !== "digest" && !onPhone(settings, h.notice.kind)) continue;
-      this.deliver(h.notice, mutedAs, (s) => !!s.deviceId).catch((error: unknown) =>
+      this.deliver(notice, mutedAs, (s) => !!s.deviceId).catch((error: unknown) =>
         console.error("Notifications :", error instanceof Error ? error.message : error),
       );
     }
@@ -525,7 +526,7 @@ export class Push {
    * quiet hours of the night.
    */
   private tell(notice: Notice, projectId: string, mutedAs = projectId): void {
-    if (projectId && this.quiet(projectId)) return;
+    if (projectId && (this.quiet(projectId) || this.archived(projectId))) return;
     const settings = this.settings();
     if (notice.kind !== "digest" && onComputer(settings, notice.kind)) {
       this.onComputerNotice?.(this.presentation(notice), mutedAs);

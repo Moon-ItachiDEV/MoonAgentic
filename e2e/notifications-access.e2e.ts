@@ -224,6 +224,34 @@ describe("PWA, browser notifications, and Web Push", () => {
         ]);
         await allow.click();
         await poll(privateAlert).toEqual([]);
+
+        // Hold the browser arbitration after the initial snapshot. The user
+        // answers on screen before the waiting alert is cleared for display.
+        await page.evaluate(() => {
+          const locks = navigator.locks;
+          const request = locks.request.bind(locks);
+          Object.defineProperty(locks, "request", {
+            configurable: true,
+            value: (name: string, opts: LockOptions, callback: LockGrantedCallback) => {
+              if (!name.endsWith(":waiting")) return request(name, opts, callback);
+              return request(name, opts, async (lock) => {
+                await new Promise<void>((resolve) => {
+                  document.body.dataset.held = "yes";
+                  window.addEventListener("release-waiting", () => resolve(), { once: true });
+                });
+                await callback(lock);
+                document.body.dataset.delivered = "yes";
+              });
+            },
+          });
+        });
+        await newAndSay("Corrige avant l’alerte");
+        await page.locator("body[data-held=yes]").waitFor();
+        await allow.click();
+        await gone(allow);
+        await page.evaluate(() => window.dispatchEvent(new Event("release-waiting")));
+        await page.locator("body[data-delivered=yes]").waitFor();
+        expect(await privateAlert()).toEqual([]);
         await openNotificationSettings(page);
         expect(await checked(privacy)).toBe("true");
         await privacy.click();

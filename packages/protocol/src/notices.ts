@@ -110,6 +110,21 @@ export function noticesFor(
   return notices;
 }
 
+/** Re-project a specific deferred alert from the latest state. Never reuse
+ * old titles, a bot's previous message, or approval of a superseded PR. */
+export function currentThreadNotice(
+  held: Pick<Notice, "tag" | "kind" | "threadId">,
+  thread: Thread | undefined,
+  bots: readonly Bot[] = [],
+) {
+  if (!thread || thread.id !== held.threadId || thread.archived) return;
+  // A neutral baseline reuses the normal eligibility checks for each kind.
+  const baseline: Thread = { ...thread, status: "running", unread: false, pr: undefined };
+  return noticesFor([baseline], [thread], bots).find(
+    (n) => n.tag === held.tag && n.kind === held.kind,
+  );
+}
+
 /** The tag of the notice that says a thread waits for an answer. */
 export const waitingTag = (threadId: string) => `${threadId}:waiting`;
 

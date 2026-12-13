@@ -1,5 +1,6 @@
 import { appLock } from "./app-lock.ts";
 import { inbox } from "./decisions.ts";
+import { localNotices } from "./local-notices.ts";
 // Browser notifications, on this device only: asked for in the settings, then shown when a
 // thread starts waiting for the user or its pull request is ready, while MoonAgentic stays open in a tab.
 import {
@@ -100,6 +101,7 @@ export async function enableNotifications(): Promise<NotificationPermission> {
 }
 
 export function disableNotifications(): void {
+  deferred.clear();
   writePref("notifications", "false");
   syncDesktopNotificationPrefs();
 }
@@ -110,19 +112,19 @@ const openThread = (threadId: string) => {
   if (threadId) navigate({ name: "thread", threadId });
 };
 
-export async function showNotice(notice: Notice): Promise<boolean> {
-  const result = await requestNotice(notice);
-  return result === "shown" || result === "sent";
-}
-
 /** A native acknowledgement confirms acceptance. The system may still silence the notice. */
-export async function requestNotice(source: Notice): Promise<DesktopNoticeResult | "sent"> {
+export async function requestNotice(
+  source: Notice,
+  validate?: () => Notice | undefined,
+): Promise<DesktopNoticeResult | "sent"> {
   const desktop = desktopShell();
   try {
     const sw = desktop ? undefined : await registration();
+    const latest = validate ? validate() : source;
+    if (!latest) return "failed";
     const state = connection.getState();
     const notice = displayNotice(
-      source,
+      latest,
       appLock.locked() || state.lockPin || !!state.notifications.hideContent,
     );
     const options = {
@@ -221,25 +223,40 @@ function wantedHere(notice: Notice): boolean {
     : onComputer(state.notifications, notice.kind);
 }
 
-/**
- * Shows a notice unless the user already sees MoonAgentic, in this tab or another: the
- * sidebar's pills tell them there. Of several tabs in the background, one shows it.
- */
-async function notify(notice: Notice): Promise<void> {
-  // Where the user sent this kind: not to this device, or only in the app.
-  if (!wantedHere(notice)) return;
-  const desktop = desktopShell();
-  // The desktop app has a single window and no Web Push: notify right away without cross-tab waits.
-  if (desktop) {
-    if (inFront()) return;
-    await showNotice(notice);
+const deferred = localNotices();
+let timer: ReturnType<typeof setTimeout> | undefined;
+function flush() {
+  if (!deferred.waiting()) return;
+  if (!notificationsOn() || readPref("notifications.push") === "true") {
+    deferred.clear();
     return;
   }
-  // The server sends it through Web Push, which shows it even with the app closed.
-  if (readPref("notifications.push") === "true") return;
-  if (inFront() || (await anotherTabInFront())) return;
-  if (!("locks" in navigator)) {
-    await showNotice(notice);
+  for (const item of deferred.pending(connection.getState(), Date.now())) void notify(item);
+  schedule();
+}
+function schedule() {
+  if (!timer && deferred.waiting())
+    timer = setTimeout(() => {
+      timer = undefined;
+      flush();
+    }, 30_000);
+}
+
+/** Arbitrate across tabs, and never deliver an alert from a previous session. */
+async function notify(notice: Notice): Promise<void> {
+  const desktop = desktopShell();
+  const token = connection.getToken();
+  const check = () => {
+    if (token !== connection.getToken() || !notificationsOn() || inFront()) return;
+    if (!desktop && readPref("notifications.push") === "true") return;
+    const current = deferred.check(notice, connection.getState(), projectMuted, Date.now());
+    schedule();
+    return current;
+  };
+  if (!check()) return;
+  if (!desktop && (await anotherTabInFront())) return;
+  if (desktop || !("locks" in navigator)) {
+    await requestNotice(notice, check);
     return;
   }
   await navigator.locks.request(
@@ -248,7 +265,7 @@ async function notify(notice: Notice): Promise<void> {
     async (lock) => {
       // Another tab took it: the notice is its to show.
       if (!lock) return;
-      await showNotice(notice);
+      if ((await requestNotice(notice, check)) === "failed") return;
       // Held a moment, so a tab that was slower to hear of the change finds it taken.
       await new Promise((resolve) => setTimeout(resolve, HOLD_MS));
     },
@@ -288,6 +305,7 @@ export function startNotifications(): void {
     const state = connection.getState();
     if (session !== connection.getToken() || state.status === "unauthorized") {
       inbox.clear();
+      deferred.clear();
       session = connection.getToken();
     }
     if (state.ready && state.status === "open") inbox.update(state, projectMuted);
@@ -298,9 +316,14 @@ export function startNotifications(): void {
   });
   let before: Thread[] | undefined;
   let lastApp: unknown;
+  let lastSettings: unknown;
   connection.subscribe(() => {
     const state = connection.getState();
     record();
+    if (state.ready && state.status === "open" && lastSettings !== state.notifications) {
+      lastSettings = state.notifications;
+      flush();
+    }
     // A newer version of MoonAgentic, once per version on this device.
     if (state.ready && state.app !== lastApp) {
       lastApp = state.app;
@@ -315,11 +338,10 @@ export function startNotifications(): void {
     before = state.threads;
     if (!was || !notificationsOn()) return;
     // An answer given in the app takes the notification about it away.
-    for (const tag of settledTags(was, state.threads)) void closeNotice(tag);
-    for (const notice of noticesFor(was, state.threads, state.bots)) {
-      const thread = state.threads.find((t) => t.id === notice.threadId);
-      // A bot says in its profile whether it notifies: its conversation's project is not asked.
-      if (!thread || thread.bot || !projectMuted(thread.projectId)) void notify(notice);
+    for (const tag of settledTags(was, state.threads)) {
+      deferred.forget(tag);
+      void closeNotice(tag);
     }
+    for (const notice of noticesFor(was, state.threads, state.bots)) void notify(notice);
   });
 }
