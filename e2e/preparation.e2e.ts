@@ -408,8 +408,21 @@ for (let i = 0; i < (process.env.MOON_CHECK_VIDEO ? 10 : 1); i++)
         await poll(() =>
           video.evaluate((v: HTMLVideoElement, t) => Math.abs(v.currentTime - t), event),
         ).toBeLessThan(0.25);
+        // A rounded preview could hide private pixels that the PNG still includes.
+        const first = sheet.getByRole("img").first();
+        expect.soft(await first.evaluate((el) => getComputedStyle(el).borderRadius)).toBe("0px");
         await byBtn(sheet, "Masquer une zone").first().click();
+        expect.soft(await byBtn(sheet, "Masquer une zone").first().isDisabled()).toBe(true);
+        expect.soft(await byBtn(sheet, "Remplacer · Début").isDisabled()).toBe(true);
+        expect
+          .soft(
+            await sheet.getByLabel("J’ai vérifié les images et les masques appliqués").isDisabled(),
+          )
+          .toBe(true);
         await byBtn(sheet, "Appliquer le masque").click();
+        await byBtn(sheet, "Masquer une zone").nth(1).click();
+        expect.soft(await byBtn(sheet, "Annuler le dernier masque").isDisabled()).toBe(true);
+        await byBtn(sheet, "Abandonner la zone").click();
         const images = await sheet
           .getByRole("img")
           .evaluateAll((els) => els.map((el) => (el as HTMLImageElement).src.split(",")[1]));

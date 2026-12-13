@@ -50,9 +50,11 @@ function Picture({
   replace,
   go,
   editing,
+  pending,
   edit,
 }: {
   editing: boolean;
+  pending: boolean;
   edit: (on: boolean) => void;
   still: Still;
   index: number;
@@ -86,17 +88,21 @@ function Picture({
         <button className="detail-link" onClick={go}>
           Revenir à {formatVideoTime(still.at, true)}
         </button>
-        <button className="detail-link" onClick={() => replace(undefined)}>
+        <button className="detail-link" disabled={pending} onClick={() => replace(undefined)}>
           Retirer l’image
         </button>
       </div>
       {!editing ? (
         <div className="detail-actions">
-          <button className="b2 soft press" onClick={() => edit(true)}>
+          <button className="b2 soft press" disabled={pending} onClick={() => edit(true)}>
             Masquer une zone
           </button>
           {still.boxes.length > 0 && (
-            <button className="detail-link" onClick={() => apply(still.boxes.slice(0, -1))}>
+            <button
+              className="detail-link"
+              disabled={pending}
+              onClick={() => apply(still.boxes.slice(0, -1))}
+            >
               Annuler le dernier masque
             </button>
           )}
@@ -242,6 +248,7 @@ export default function Scenario({
           <input
             type="file"
             accept="video/*"
+            disabled={editing !== undefined}
             onChange={(e) => {
               const f = e.target.files?.[0];
               if (!f) return;
@@ -307,7 +314,7 @@ export default function Scenario({
                   </label>
                   <button
                     className="b2 soft press"
-                    disabled={!timeOk || busy}
+                    disabled={!timeOk || busy || editing !== undefined}
                     onClick={() => void go(Number(time), i)}
                   >
                     {frame ? "Remplacer" : "Retenir"} · {title}
@@ -316,6 +323,7 @@ export default function Scenario({
                     <Picture
                       key={frame.at}
                       editing={editing === i}
+                      pending={busy || editing !== undefined}
                       edit={(on) => {
                         setAgreed(false);
                         setEditing(on ? i : undefined);
@@ -342,6 +350,7 @@ export default function Scenario({
             <label className="check-line">
               <input
                 type="checkbox"
+                disabled={busy || editing !== undefined || !files}
                 checked={agreed}
                 onChange={(e) => setAgreed(e.target.checked)}
               />
