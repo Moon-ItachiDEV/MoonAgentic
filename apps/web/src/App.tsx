@@ -449,6 +449,17 @@ export function App() {
       return changed ? next : cur;
     });
   }, [state.threads, state.status]);
+  const [exportCopy, setExportCopy] = useState<{ thread: Thread; source: string }>();
+  const exporting =
+    state.status !== "unauthorized" &&
+    exportCopy &&
+    state.threads.some(
+      (t) => t.id === exportCopy.thread.id && t.projectId === exportCopy.thread.projectId,
+    ) &&
+    openProjects.some((p) => p.id === exportCopy.thread.projectId);
+  useEffect(() => {
+    if (!exporting) setExportCopy(undefined);
+  }, [exporting]);
   // Every hook is above: an early return before one of them breaks the page when the state changes.
   // Before any early return, as every hook. Leaving the thread drops a rename left open there, unsaved.
   const routeThreadId = route.name === "thread" ? route.threadId : undefined;
@@ -583,16 +594,6 @@ export function App() {
   openThreadRef.current = openThread;
   const togglePin = (id: string, pinned: boolean) =>
     connection.send({ type: "thread.setPinned", threadId: id, pinned });
-  const [exportCopy, setExportCopy] = useState<{ thread: Thread; source: string }>();
-  const exporting =
-    exportCopy &&
-    state.threads.some(
-      (t) => t.id === exportCopy.thread.id && t.projectId === exportCopy.thread.projectId,
-    ) &&
-    openProjects.some((p) => p.id === exportCopy.thread.projectId);
-  useEffect(() => {
-    if (!exporting) setExportCopy(undefined);
-  }, [exporting]);
   const exportThread = (t: Thread | undefined = spoken) => {
     const liveState = connection.getState();
     const items = t && liveState.items[t.id];

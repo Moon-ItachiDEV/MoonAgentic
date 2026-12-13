@@ -11,7 +11,7 @@
     "build": "pnpm --filter @moonagentic/web build",
     "start": "pnpm --filter @moonagentic/server start",
     "typecheck": "pnpm -r typecheck",
-    "lint": "oxlint . && prettier --check .",
+    "lint": "oxlint . && oxlint --react-plugin -A all -D react/rules-of-hooks apps/web/src && prettier --check .",
     "format": "prettier --write .",
     "test": "vitest run",
     "e2e": "vitest run --config vitest.e2e.config.ts"
