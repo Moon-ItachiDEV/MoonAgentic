@@ -568,6 +568,48 @@ describe("Réglages → Accès distant", () => {
   });
   afterAll(() => env?.stop());
 
+  it("keeps a device paired after the bulk removal confirmation was opened", async () => {
+    const separate = await startE2e({ prefix: "moon-revoke-batch-" });
+    try {
+      const headers = {
+        "content-type": "application/json",
+        authorization: "Bearer " + separate.token,
+      };
+      const pair = async (name: string) => {
+        const start = await fetch(separate.origin + "/api/pair/start", {
+          method: "POST",
+          headers,
+          body: "{}",
+        });
+        expect(start.status).toBe(200);
+        const { code } = (await start.json()) as { code: string };
+        const paired = await fetch(separate.origin + "/api/pair", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ name, code }),
+        });
+        expect(paired.status).toBe(200);
+      };
+      await pair("Bureau");
+      await pair("Tablette");
+      await ui.withPage(separate, { path: "/reglages/privacy" }, async (page, errors) => {
+        await byBtn(page, "Révoquer tout").click();
+        const confirm = byAlert(page);
+        await confirm.getByText("Révoquer les 2 appareils ?").waitFor();
+        await pair("Nouveau téléphone");
+        await byBtn(confirm, "Tout révoquer").click();
+        await gone(confirm);
+        const response = await fetch(separate.origin + "/api/devices", { headers });
+        const list = (await response.json()) as { devices: { name: string }[] };
+        expect(list.devices.map((d) => d.name)).toEqual(["Nouveau téléphone"]);
+        await byBtn(page, "Révoquer Nouveau téléphone").waitFor();
+        expect(errors).toEqual([]);
+      });
+    } finally {
+      await separate.stop();
+    }
+  });
+
   it("pairs a phone with a one-time code, renews the computer's token, and revokes the phone", () => {
     const opened = new URL(env.url);
     const view = { width: 390, height: 800 };
@@ -644,6 +686,9 @@ describe("Réglages → Accès distant", () => {
             localStorage.setItem("moonagentic.drafts", JSON.stringify({ d: "Fictif" }));
             localStorage.setItem("moonagentic.draftVersion.test", "incomplete");
           });
+          // A receipt on the open channel is authoritative. Even if the
+          // secondary HTTP probe cannot reach the server, retire this session.
+          await phone.route("**/api/auth", (route) => route.abort());
           await revoke.click();
           await byBtn(byAlert(page), "Révoquer").click();
           await gone(revoke);

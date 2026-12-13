@@ -126,6 +126,8 @@ function Devices(props: {
 }) {
   // `null` on a paired device, which cannot see or change the others.
   const [reports, setReports] = useState<Revocation[]>([]);
+  // An old poll must not put a device back after a removal or an expiry change.
+  const revision = useRef(0);
   const [sending, setSending] = useState<string>();
   const [devices, setDevices] = useState<PairedDevice[] | null | undefined>(undefined);
   const [error, setError] = useState<string | null>(null);
@@ -137,22 +139,23 @@ function Devices(props: {
     };
   }, []);
   const load = useCallback(() => {
-    if (!props.ready) return;
-    if (props.pairedDevice) {
-      setDevices(null);
+    const request = ++revision.current;
+    if (!props.ready || props.pairedDevice) {
+      setDevices(props.pairedDevice ? null : undefined);
+      setReports([]);
       setError(null);
       return;
     }
-    setError(null);
     connection.deviceReport().then(
       (list) => {
-        if (mounted.current) {
+        if (mounted.current && request === revision.current) {
           setDevices(list.devices);
           setReports(list.revocations ?? []);
+          setError(null);
         }
       },
       (e: unknown) => {
-        if (mounted.current) setError(reason(e));
+        if (mounted.current && request === revision.current) setError(reason(e));
       },
     );
   }, [props.ready, props.pairedDevice]);
@@ -163,12 +166,18 @@ function Devices(props: {
       if (document.visibilityState === "visible") load();
     };
     const timer = setInterval(refresh, 10_000);
-    return () => clearInterval(timer);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      document.removeEventListener("visibilitychange", refresh);
+      clearInterval(timer);
+    };
   }, [load, props.ready, props.pairedDevice]);
   const now = Date.now();
   const here = deviceName(userAgent());
-  const revokeAll = async () => {
-    // Re-read the live list so retrying after a partial failure never hits already-revoked IDs.
+  const revokeAll = async (selected: PairedDevice[]) => {
+    // Retry only devices still present from the set shown at confirmation.
+    // A pairing created in the meantime is outside this user's choice.
+    const reviewed = new Set(selected.map((d) => d.id));
     const current = await connection.devices();
     if (!current) {
       if (mounted.current) setDevices(null);
@@ -177,6 +186,7 @@ function Devices(props: {
     let left: PairedDevice[] = current;
     let firstError: unknown;
     for (const device of current) {
+      if (!reviewed.has(device.id)) continue;
       try {
         setSending(device.name);
         left = await connection.revokeDevice(device.id);
@@ -212,7 +222,7 @@ function Devices(props: {
                 title: `Révoquer les ${devices.length} appareils ?`,
                 text: "Ils devront être appairés à nouveau",
                 action: "Tout révoquer",
-                run: revokeAll,
+                run: () => revokeAll(devices),
               })
             }
           >
@@ -235,8 +245,13 @@ function Devices(props: {
           )}
         </span>
       </div>
-      {error && devices === undefined && (
-        <PrefRow title="Appareils appairés" text={<span className="mer">{error}</span>}>
+      {error && (
+        <PrefRow
+          title={
+            devices ? "Dernière liste connue · actualisation impossible" : "Appareils appairés"
+          }
+          text={<span className="mer">{error}</span>}
+        >
           <button className="pfb press" onClick={load}>
             Réessayer
           </button>
@@ -252,7 +267,9 @@ function Devices(props: {
             {d.name}
             <small>{deviceLine(d, now)}</small>
             <details className="access-preview">
-              <summary>{d.sessions ?? 0} sessions · Accès et expiration</summary>
+              <summary>
+                {d.sessions ?? 0} session{(d.sessions ?? 0) > 1 ? "s" : ""} · Accès et expiration
+              </summary>
               <small>
                 Projets accessibles, hors verrouillage ·{" "}
                 {props.projects
@@ -273,7 +290,9 @@ function Devices(props: {
                     const days = Number(event.target.value);
                     props.confirm({
                       title: days
-                        ? `Retirer l’accès dans ${days} jours ?`
+                        ? days === 1
+                          ? "Retirer l’accès dans 24 h ?"
+                          : `Retirer l’accès dans ${days} jours ?`
                         : "Retirer la date d’expiration ?",
                       text: d.name,
                       action: "Confirmer",
@@ -282,8 +301,10 @@ function Devices(props: {
                           d.id,
                           days ? Date.now() + days * 86400000 : null,
                         );
+                        revision.current++;
                         setDevices(list.devices);
                         setReports(list.revocations ?? []);
+                        setError(null);
                       },
                     });
                   }}
@@ -339,7 +360,7 @@ function Devices(props: {
             <PrefRow
               key={i}
               title={`${r.name} · ${r.expired ? "Accès expiré" : "Accès retiré"}`}
-              text={`${new Date(r.at).toLocaleTimeString(region())} · ${r.sessions} sessions à renouveler. ${r.cleared ? `Effacement local signalé par ${r.cleared} session(s).` : r.sessions ? "Effacement local non confirmé." : "Appareil hors ligne, effacement non confirmé."}`}
+              text={`${new Date(r.at).toLocaleTimeString(region())} · ${r.sessions} session${r.sessions > 1 ? "s" : ""} à renouveler. ${r.cleared ? `Effacement local signalé par ${r.cleared} sur ${r.sessions}.${r.cleared < r.sessions ? " Les autres sessions restent à vérifier." : ""}` : r.sessions ? "Effacement local non confirmé." : "Appareil hors ligne, effacement non confirmé."}`}
             />
           ))}
         </>

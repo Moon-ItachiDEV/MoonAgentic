@@ -1304,22 +1304,7 @@ export class Connection {
       clearTimeout(this.pongTimer);
       this.pongTimer = undefined;
       if (message.type === "device.removed") {
-        // A different token could have been paired in a second tab while this
-        // old socket was closing. Never purge or acknowledge that new session.
-        if (
-          this.state.pairedDevice &&
-          usedToken &&
-          storedToken() === usedToken &&
-          this.token === usedToken &&
-          forgetRemoved()
-        ) {
-          void fetch("/api/revocation/ack", {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({ receipt: message.receipt }),
-            keepalive: true,
-          }).catch(() => undefined);
-        }
+        if (this.state.pairedDevice && usedToken) this.removed(socket, usedToken, message.receipt);
         return;
       }
       if (message.type === "permission.received") {
@@ -1394,8 +1379,60 @@ export class Connection {
     };
     socket.onclose = (event) => {
       clearTimeout(notOpened);
-      this.lost(socket, opened, event.code);
+      if (event.code === DEVICE_REVOKED) this.removed(socket, usedToken);
+      else this.lost(socket, opened, event.code);
     };
+  }
+
+  /** The authenticated socket already confirmed the revocation. A second
+   * HTTP request could fail offline, leaving the old screen and its outbox
+   * available. Retire both before accepting a new pairing from another tab. */
+  private removed(socket: WebSocket, usedToken: string | null, receipt?: string) {
+    if (this.socket !== socket) return;
+    this.socket = null;
+    this.attempt++;
+    clearTimeout(this.retryTimer);
+    this.retryTimer = undefined;
+    this.stopHeartbeat();
+    this.failPending(LOST_UNKNOWN);
+    this.unconfirmed = [];
+    this.confirmedAt.clear();
+    this.spare = undefined;
+    this.epoch = undefined;
+    this.untried = null;
+    this.openThreadIds.clear();
+    this.shownBy.clear();
+    this.recentThreads.length = 0;
+    this.journey.clear(undefined, false);
+    if (socket.readyState === WebSocket.OPEN) socket.close();
+
+    const saved = storedToken();
+    const next =
+      wellFormed(saved) && saved !== usedToken
+        ? saved
+        : this.token !== usedToken
+          ? this.token
+          : null;
+    if (wellFormed(next)) {
+      this.token = next;
+      this.pairError = null;
+      this.set({ ...initialState, status: "connecting" });
+      void this.open();
+      return;
+    }
+
+    this.token = null;
+    this.pairError = DEVICE_REMOVED;
+    this.set({ ...initialState, status: "unauthorized" });
+    const cleared = forgetRemoved();
+    if (receipt && cleared && usedToken && saved === usedToken) {
+      void fetch("/api/revocation/ack", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ receipt }),
+        keepalive: true,
+      }).catch(() => undefined);
+    }
   }
 
   private scheduleRetry(): void {
@@ -1447,16 +1484,15 @@ export class Connection {
     // A request written may have been read and done: it is asked again of the same server,
     // which answers it without doing it twice. Until then, or its wait over, it waits.
     for (const p of this.pending.values()) p.again = true;
-    if (code === DEVICE_REVOKED) this.failPending(LOST_UNKNOWN);
-    // Access renewed or taken back: the ticket given on this connection went with it.
-    if (code === TOKEN_RENEWED || code === DEVICE_REVOKED) this.spare = undefined;
+    // Renewal invalidates the ticket bound to the previous access.
+    if (code === TOKEN_RENEWED) this.spare = undefined;
     this.set({ ...this.state, status: "closed" });
     const attempt = this.attempt;
     // A refused upgrade looks like any other failure; ask the server whether the token is the cause.
     // After a renewal the old token is refused too, so it is asked again, with the new one
     // on the device that renewed it.
     const check = Promise.resolve(this.renewal).then(async () => {
-      if (wasOpen && code !== TOKEN_RENEWED && code !== DEVICE_REVOKED) {
+      if (wasOpen && code !== TOKEN_RENEWED) {
         return { accepted: true, usedToken: this.token };
       }
       const usedToken = this.token;
@@ -1469,10 +1505,6 @@ export class Connection {
       // Renewed in another tab (before or during /api/auth): go on with the token kept now.
       if (this.token !== usedToken || this.tokenChanged(storedToken())) {
         return this.scheduleRetry();
-      }
-      if (code === DEVICE_REVOKED) {
-        forgetRemoved();
-        this.pairError = DEVICE_REMOVED;
       }
       this.failPending(LOST_UNKNOWN);
       this.unconfirmed = [];

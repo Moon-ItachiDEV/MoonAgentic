@@ -778,6 +778,75 @@ describe("tickets, revocation, renewal, drafts, and initial page load", () => {
   });
 
   // Audit of 2026-11-25, N30.
+  it.each(["receipt", "close"] as const)(
+    "ends a confirmed revocation immediately even if the network fails after %s",
+    async (signal) => {
+      const { conn, socket, env } = await openConn(
+        {},
+        {
+          token: "device-1",
+          storage: { [DRAFT_KEY]: JSON.stringify({ d: { text: "confidentiel", at: 1 } }) },
+          fetch: async (u) => {
+            if (u === "/api/ws-ticket") return okTicket("device-1");
+            throw new Error("offline");
+          },
+        },
+      );
+      socket.emit(snap("epoch", { pairedDevice: true, threads: [makeThread({ id: "work" })] }));
+      sendText(conn, "pending");
+      if (signal === "receipt") socket.emit({ type: "device.removed", receipt: "x".repeat(43) });
+      else socket.closeNow(4003);
+      await tick(50);
+      expect(st(conn).status).toBe("unauthorized");
+      expect(conn.getToken()).toBe("");
+      expect(st(conn).threads).toEqual([]);
+      expect(conn.outstanding()).toBe(0);
+      expect(env.local.has(TOK_KEY)).toBe(false);
+      expect(env.local.has(DRAFT_KEY)).toBe(false);
+      expect(
+        env.fetchMock.mock.calls.filter(([url]) => url === "/api/revocation/ack"),
+      ).toHaveLength(signal === "receipt" ? 1 : 0);
+      await tick(30000);
+      expect(FakeWebSocket.instances).toHaveLength(1);
+    },
+  );
+
+  it("never acknowledges a cleanup when local storage retains a draft or an old version", async () => {
+    for (const key of [DRAFT_KEY, "moonagentic.draftVersion.pending"]) {
+      const { conn, socket, env } = await openConn(
+        {},
+        { token: "live-phone", storage: { [key]: "stuck" } },
+      );
+      socket.emit(snap("epoch", { pairedDevice: true }));
+      vi.spyOn(localStorage, "removeItem").mockImplementation((item) => {
+        if (item !== key) env.local.delete(item);
+      });
+      socket.emit({ type: "device.removed", receipt: "x".repeat(43) });
+      expect(st(conn).status).toBe("unauthorized");
+      expect(env.local.has(key)).toBe(true);
+      expect(env.fetchMock.mock.calls.some(([url]) => url === "/api/revocation/ack")).toBe(false);
+    }
+  });
+
+  it("never resends the revoked connection's actions under another tab's new token", async () => {
+    const { conn, socket, env } = await openConn({}, { token: "old-device", withWindow: true });
+    socket.emit(snap("epoch", { pairedDevice: true }));
+    sendText(conn, "pending on old device");
+    env.local.set(TOK_KEY, "fresh-device");
+    env.local.set(DRAFT_KEY, JSON.stringify({ x: { text: "fresh draft", at: 2 } }));
+    env.emitWin("storage", { key: TOK_KEY, newValue: "fresh-device" });
+    socket.emit({ type: "device.removed", receipt: "y".repeat(43) });
+    socket.closeNow(4003);
+    await tick(1500);
+    expect(lastWs()).not.toBe(socket);
+    lastWs().open();
+    expect(sends(lastWs())).toEqual([]);
+    expect(conn.getToken()).toBe("fresh-device");
+    expect(env.local.get(TOK_KEY)).toBe("fresh-device");
+    expect(env.local.get(DRAFT_KEY)).toContain("fresh draft");
+    expect(env.fetchMock.mock.calls.some(([url]) => url === "/api/revocation/ack")).toBe(false);
+  });
+
   it("revokes on 4003 (persisting across reload, clearing drafts/pending) and adopts renewed tokens", async () => {
     const revEnv: EnvOptions = {
       token: "phone-token",
