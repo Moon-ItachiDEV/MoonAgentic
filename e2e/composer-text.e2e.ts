@@ -35,7 +35,9 @@ for (const [device, opts] of [
         const before = "Relis ";
         const after = "sans publier.";
         await c.fill(before + after);
-        await c.press("Home");
+        // Home alone targets a visual line. The narrow composer can wrap during
+        // the resize from the desktop setup, so start at the document boundary.
+        await c.press("Control+Home");
         for (let i = 0; i < before.length; i++) await c.press("ArrowRight");
         expect(await c.evaluate((e) => (e as HTMLTextAreaElement).selectionStart)).toBe(
           before.length,
