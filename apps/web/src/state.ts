@@ -369,6 +369,7 @@ export function reduce(state: State, message: ServerMessage): State {
     case "activityControl":
     case "deliveryRecord":
     case "reviewProofSaved":
+    case "skillComparison":
     case "accessComparison":
     case "device.removed":
     case "permission.received":

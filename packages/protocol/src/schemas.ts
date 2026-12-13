@@ -655,6 +655,14 @@ export const ClientMessage = z.discriminatedUnion("type", [
       ]),
     })
     .strict(),
+  z
+    .object({
+      type: z.literal("skills.previewUpdate"),
+      requestId: id,
+      name: skillName,
+      projectId: id.optional(),
+    })
+    .strict(),
   z.object({ type: z.literal("thread.compareAccess"), threadId: id, requestId: id }),
   z.object({
     type: z.literal("thread.setPermissionMode"),
@@ -817,6 +825,10 @@ export const ClientMessage = z.discriminatedUnion("type", [
   /** Installs a skill from GitHub again, from where it came. */
   z.object({
     type: z.literal("skills.update"),
+    expected: z
+      .string()
+      .regex(/^[a-f0-9]{64}$/)
+      .optional(),
     requestId: id,
     name: skillName,
     projectId: id.optional(),

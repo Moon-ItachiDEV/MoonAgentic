@@ -391,6 +391,7 @@ const ROUTES: Record<ClientMessage["type"], "projects" | "threads" | "integratio
   "skills.list": "integrations",
   "skills.find": "integrations",
   "skills.install": "integrations",
+  "skills.previewUpdate": "integrations",
   "skills.update": "integrations",
   "skills.checkUpdates": "integrations",
   "skills.setAgents": "integrations",

@@ -7,6 +7,7 @@ import { COMPUTER_ACTOR } from "../locks.ts";
 import { probeMcpTools } from "../mcp-probe.ts";
 import {
   checkUpdate,
+  compareSkill,
   installFromRepo,
   moveSkill,
   parseSkillSource,
@@ -78,6 +79,7 @@ export type IntegrationClientMessage = Extract<
       | "skills.list"
       | "skills.find"
       | "skills.install"
+      | "skills.previewUpdate"
       | "skills.update"
       | "skills.checkUpdates"
       | "skills.setAgents"
@@ -496,29 +498,59 @@ export async function handleIntegrationMessage(
       client.send(host.skillsReply(message.requestId));
       return;
     }
+    case "skills.previewUpdate":
     case "skills.update": {
-      const place = host.skillPlace(message.projectId);
+      host.skillPlace(message.projectId);
       const record = host.skillRecords.get(message.name, message.projectId);
       if (record?.source?.kind !== "github") {
         throw new SkillError("Seule une skill venue de GitHub se met à jour d'ici.");
       }
       const { repo, path: at, ref } = record.source;
-      // Read again from GitHub, not from a clone kept from before.
-      host.skillRepos.forget(repo, ref);
-      const dir = await host.skillRepos.get(repo, ref);
-      // Under its own name and for its own agents, even when its source renamed it.
-      installFromRepo(place, dir, repo.split("/")[1] ?? repo, [at], ["claude"], {
-        replace: true,
-        name: message.name,
-      });
-      const rev = await revisionOf(dir, at);
-      const { latest: _seen, ...kept } = record;
-      const { commit: _c, tree: _t, ...from } = record.source;
-      host.skillRecords.set({
-        ...kept,
-        source: { ...from, ...(rev ? { commit: rev.commit, tree: rev.tree } : {}) },
-        installedAt: Date.now(),
-      });
+      const dir = await host.skillRepos.fresh(repo, ref);
+      try {
+        const rev = await revisionOf(dir, at);
+        const place = host.skillPlace(message.projectId);
+        const checked = host.skillRecords.get(message.name, message.projectId);
+        if (
+          checked?.installedAt !== record.installedAt ||
+          JSON.stringify(checked?.source) !== JSON.stringify(record.source)
+        ) {
+          throw new SkillError("Installation modifiée entre-temps. Recommence la comparaison.");
+        }
+        if (message.type === "skills.previewUpdate" || message.expected) {
+          if (!rev) throw new SkillError("La révision Git de cette skill reste inconnue.");
+          const comparison = compareSkill(place, message.name, dir, at, rev.commit);
+          if (message.type === "skills.previewUpdate") {
+            client.send({
+              type: "skillComparison",
+              requestId: message.requestId,
+              projectId: message.projectId,
+              commit: rev.commit,
+              from: record.source.commit ?? "locale",
+              ...comparison,
+            });
+            return;
+          }
+          if (comparison.fingerprint !== message.expected)
+            throw new SkillError(
+              "Version modifiée depuis la comparaison. Recommence l’essai avant l’installation.",
+            );
+        }
+        // Under its own name and for its own agents, even when its source renamed it.
+        installFromRepo(place, dir, repo.split("/")[1] ?? repo, [at], ["claude"], {
+          replace: true,
+          name: message.name,
+        });
+        const { latest: _seen, ...kept } = record;
+        const { commit: _c, tree: _t, ...from } = record.source;
+        host.skillRecords.set({
+          ...kept,
+          source: { ...from, ...(rev ? { commit: rev.commit, tree: rev.tree } : {}) },
+          installedAt: Date.now(),
+        });
+      } finally {
+        rmSync(path.dirname(dir), { recursive: true, force: true });
+      }
       client.send(host.skillsReply(message.requestId));
       return;
     }

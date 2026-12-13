@@ -2247,6 +2247,15 @@ export type ServerMessage =
   | { type: "activityControl"; requestId: string; panel: ActivityPanel }
   | { type: "deliveryRecord"; requestId: string; record: import("./delivery.ts").DeliveryRecord }
   | { type: "reviewProofSaved"; requestId: string; threadId: string }
+  | {
+      type: "skillComparison";
+      requestId: string;
+      projectId?: string;
+      trial: import("./skill-contract.ts").SkillTrial;
+      commit: string;
+      from: string;
+      fingerprint: string;
+    }
   | { type: "accessComparison"; requestId: string; agents: AccessComparison[] }
   | { type: "requests"; requests: PendingRequest[] }
   /** Sent by the host once the pending call has been resolved. Not an execution result. */

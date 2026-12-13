@@ -1,3 +1,4 @@
+import { DraftBench } from "../configuration/SkillBench.tsx";
 import { openMissionDesk } from "../missions/open.ts";
 import { QuotaForecast } from "./QuotaForecast.tsx";
 import {
@@ -1607,6 +1608,7 @@ function Editor(props: {
   draft: Draft;
   /** Why the name typed cannot be kept, or nothing. */
   problemFor: (name: string) => string | undefined;
+  bench?: boolean;
   descriptionNeeded?: boolean;
   textLabel: string;
   textHint: string;
@@ -1667,6 +1669,13 @@ function Editor(props: {
           onChange={(e) => setDraft({ ...draft, text: e.target.value })}
         />
       </label>
+      {props.bench && (
+        <DraftBench
+          installed={props.draft.text}
+          draft={draft.text}
+          setDraft={(text) => setDraft({ ...draft, text })}
+        />
+      )}
       {!fits(draft.text) && <p className="snone mer">Texte trop long</p>}
       {error && <p className="snone mer">{error}</p>}
       <div className="cfa">
@@ -1790,6 +1799,7 @@ function SkillsTab(props: {
         label={editing.skill ? `Modifier ${editing.skill.name}` : "Nouvelle skill"}
         draft={editing.draft}
         problemFor={(name) => skillProblem(name, skills, editing.skill)}
+        bench
         descriptionNeeded
         textLabel="Instructions"
         textHint="Ce que l'agent suit quand tu l'appelles avec $ ou quand elle sert."

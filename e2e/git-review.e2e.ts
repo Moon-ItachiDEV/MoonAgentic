@@ -548,7 +548,9 @@ describe("git, review, project settings, artifacts, images, and on-demand screen
         await byBtn(dialog, "Nouvelle skill").click();
         await dialog.getByLabel("Nom", { exact: true }).fill("tests-vitest");
         await dialog.getByLabel("Description").fill("Écrire des tests avec Vitest");
-        await dialog.getByLabel("Instructions").fill("Lance pnpm test.");
+        await dialog
+          .getByLabel("Instructions")
+          .fill("Lance pnpm test.\nRépondre avec la clé resultat.");
         await save();
         const row = byBtn(dialog, /^tests-vitest/);
         await row.waitFor();
@@ -559,7 +561,27 @@ describe("git, review, project settings, artifacts, images, and on-demand screen
         await row.click();
         const pop = byDlg(page, "tests-vitest");
         await byBtn(pop, "Modifier").click();
-        await dialog.getByLabel("Instructions").fill("Lance pnpm test, puis pnpm lint.");
+        await dialog
+          .getByLabel("Instructions")
+          .fill("Lance pnpm test, puis pnpm lint.\nRépondre avec la clé total.");
+        const snapshot = readFileSync(claudeSkill, "utf8");
+        await byBtn(dialog, "Tester la skill hors ligne").click();
+        const bench = byDlg(page, "Banc d’essai de la skill");
+        await byBtn(bench, "Charger un exemple fictif").click();
+        const requests: string[] = [];
+        const track = (request: { url: () => string }) => requests.push(request.url());
+        page.on("request", track);
+        await byBtn(bench, "Simuler sans envoi").click();
+        await bench.getByText("1 rupture(s) sur 1", { exact: false }).waitFor();
+        page.off("request", track);
+        expect(requests).toEqual([]);
+        expect(readFileSync(claudeSkill, "utf8")).toBe(snapshot);
+        await byBtn(bench, "Joindre les exemples au brouillon").click();
+        await gone(bench);
+        expect(readFileSync(claudeSkill, "utf8")).toBe(snapshot);
+        expect(await dialog.getByLabel("Instructions").inputValue()).toContain(
+          "moonagentic-examples",
+        );
         await save();
         await row.waitFor();
         expect(readFileSync(claudeSkill, "utf8")).toContain("pnpm lint");

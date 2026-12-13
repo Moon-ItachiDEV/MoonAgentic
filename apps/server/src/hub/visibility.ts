@@ -149,6 +149,8 @@ export function filterServerMessage(
     case "itemRevisions":
     case "projectSetup":
       return locked(message.projectId) ? null : message;
+    case "skillComparison":
+      return message.projectId && locked(message.projectId) ? null : message;
     case "skills":
       return {
         ...message,
