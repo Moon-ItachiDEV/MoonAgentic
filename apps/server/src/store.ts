@@ -1792,6 +1792,19 @@ export class Store {
         from,
         from - PAGE_TURN_REACH,
       ) ?? from;
+    // A hit near the start can otherwise leave a couple of messages just beyond
+    // the observer margin, depending on measured row heights. Include that short prefix.
+    if (
+      reach &&
+      from > 0 &&
+      seqOf(
+        "SELECT seq FROM items WHERE thread_id=? AND seq<? ORDER BY seq LIMIT 1 OFFSET ?",
+        threadId,
+        from,
+        PAGE_BEFORE_REACHED,
+      ) === undefined
+    )
+      from = 0;
     const rows = this.sql(
       `SELECT seq, data FROM items WHERE thread_id = ? AND seq >= ? AND seq < ? ORDER BY seq`,
     ).all(threadId, from, before) as { seq: number; data: string }[];

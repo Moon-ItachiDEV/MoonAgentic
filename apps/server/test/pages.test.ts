@@ -98,6 +98,9 @@ describe("a timeline read by pages", () => {
     expect(store.pageItems("t", 1)).toEqual({ items: [], first: 1, earlier: 0 });
 
     // Reach jumps back past target item's turn; items already in page or absent keep normal boundary.
+    const short = longThread(600, 2).pageItems("t", 241, "m13");
+    expect(short).toMatchObject({ first: 1, earlier: 0 });
+    expect(ids(short.items)).toEqual(range(1, 240));
     const reached = store.pageItems("t", 381, "m207");
     expect(ids(reached.items)).toEqual(range(191, 380));
     expect(reached).toMatchObject({ first: 191, earlier: 190 });

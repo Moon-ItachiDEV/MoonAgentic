@@ -1432,7 +1432,8 @@ function UserMessage({
   const [explore, show] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const idle = thread.status === "idle" || thread.status === "error";
-  const canRestore = !!item.checkpoint && !!thread.workspace && !thread.archived && idle;
+  const hasRestore = !!item.checkpoint && !!thread.workspace && !thread.archived;
+  const canRestore = hasRestore && idle;
   // A turn started meanwhile closes the confirmation for good.
   if (confirming && !canRestore) setConfirming(false);
 
@@ -1491,9 +1492,8 @@ function UserMessage({
           !item.byTeam &&
           !thread.bot &&
           !thread.parentId &&
-          thread.kind !== "coordinator" &&
-          idle && (
-            <button className="uact" onClick={() => show(true)}>
+          thread.kind !== "coordinator" && (
+            <button disabled={!idle} className="uact" onClick={() => show(true)}>
               Explorer une variante
             </button>
           )}
@@ -1502,8 +1502,8 @@ function UserMessage({
             <Explore thread={thread} item={item} onClose={() => show(false)} onOpen={onOpen} />
           </Suspense>
         )}
-        {canRestore &&
-          (confirming ? (
+        {hasRestore &&
+          (confirming && canRestore ? (
             <Suspense fallback={null}>
               <RestoreSheet
                 thread={thread}
@@ -1516,6 +1516,7 @@ function UserMessage({
           ) : (
             <button
               className="uact"
+              disabled={!canRestore}
               title="Remettre les fichiers comme avant ce message et reprendre d'ici"
               onClick={() => setConfirming(true)}
             >

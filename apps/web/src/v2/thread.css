@@ -99,6 +99,11 @@
 html[data-dev="touch"] .uact {
   opacity: 1;
 }
+/* Finishing a turn changes every previous message at once. Keep their height
+   while the actions cannot be used so the viewport stays on the same line. */
+.ucf .uact:disabled {
+  visibility:hidden;
+}
 .uact:hover {
   color: var(--fg2);
 }
@@ -2240,7 +2245,7 @@ kbd {
   justify-content: space-between;
   gap: 8px;
   width: 100%;
-  min-height: 44px;
+  min-height: 48px;
   color: var(--muted);
   font-size: 13px;
   text-align: left;
