@@ -229,6 +229,54 @@ describe("reading a report", () => {
         console.info("recherche", text, Date.now() - start);
       }
     }));
+  it("finds late local voices even when the browser misses voiceschanged and groups large lists", () =>
+    withPage(env, { ...IPHONE, raw: true }, async (page) => {
+      await page.addInitScript(() => {
+        let checks = 0;
+        const seen: string[] = [];
+        Object.assign(window, { seen });
+        const voices = Array.from({ length: 15000 }, (_, i) => ({
+          name: "Essai " + i,
+          localService: true,
+          lang: i >= 14900 ? "fr-FR" : "test-" + Math.floor(i / 100),
+          voiceURI: "local:" + i,
+        }));
+        Object.defineProperty(window, "speechSynthesis", {
+          value: Object.assign(new EventTarget(), {
+            getVoices: () => {
+              if (++checks <= 2) {
+                return [];
+              }
+              return [{ ...voices[14900], name: "Distant", localService: false }, ...voices];
+            },
+            speak: (s: SpeechSynthesisUtterance) => seen.push(s.voice!.name),
+            cancel: () => {},
+          }),
+        });
+        Object.defineProperty(window, "SpeechSynthesisUtterance", { value: class {} });
+      });
+      const url = new URL(env.url);
+      url.pathname = "/t/report-1";
+      await page.goto(url.href);
+      await byBtn(page.locator('[data-item="a1"]'), "Options de lecture").click();
+      const modal = byDlg(page, "Lecture de la réponse", true);
+      const voices = modal.getByLabel("Voix locale", { exact: true });
+      await poll(() => voices.locator("option").count(), { timeout: 3000 }).toBe(100);
+      expect(await modal.locator("option").count()).toBeLessThan(275);
+      expect(await voices.getByText("Distant").count()).toBe(0);
+      await byBtn(modal, "Écouter", true).click();
+      expect(await page.evaluate(() => (window as unknown as { seen: string[] }).seen)).toEqual([
+        "Essai 14900",
+      ]);
+      await byBtn(modal, "Arrêter", true).click();
+      await modal.getByLabel("Langue de la voix").selectOption("test-4");
+      await voices.selectOption({ index: 3 });
+      await byBtn(modal, "Écouter", true).click();
+      expect(await page.evaluate(() => (window as unknown as { seen: string[] }).seen)).toEqual([
+        "Essai 14900",
+        "Essai 403",
+      ]);
+    }));
   for (const local of [false, true])
     it(`requires a verified local voice (available=${local}) and stops on lock`, () =>
       withPage(env, { ...IPHONE, raw: true }, async (page) => {

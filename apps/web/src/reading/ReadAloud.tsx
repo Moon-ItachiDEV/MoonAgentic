@@ -1,4 +1,5 @@
-import { region } from "../i18n/locale.ts";
+import { tr } from "../i18n/text.ts";
+import { region, useLocale } from "../i18n/locale.ts";
 import { useEffect, useMemo, useState } from "react";
 import { appLock } from "../app-lock.ts";
 import { connection } from "../connection.ts";
@@ -11,6 +12,20 @@ function localVoices() {
     return [];
   }
 }
+function sameVoice(a: SpeechSynthesisVoice, b: SpeechSynthesisVoice) {
+  return a.voiceURI === b.voiceURI && a.name === b.name && a.lang === b.lang;
+}
+
+function voiceLanguage(lang: string, names?: Intl.DisplayNames) {
+  if (!lang) return tr("voiceUnknown");
+  try {
+    return names?.of(lang) ?? lang;
+  } catch {
+    // Voice engines sometimes return private names instead of valid language tags.
+    return lang;
+  }
+}
+
 function valid(threadId: string) {
   const state = connection.getState();
   const thread = state.threads.find((t) => t.id === threadId);
@@ -24,10 +39,57 @@ function valid(threadId: string) {
 }
 export function ReadAloud({ body, threadId }: { body: string; threadId: string }) {
   const [voices, setVoices] = useState(localVoices);
-  const [chosen, setChosen] = useState<string>();
+  const { language, region: tag } = useLocale();
+  const [chosen, setChosen] = useState<SpeechSynthesisVoice>();
+  // Some local engines expose thousands of variants. Mount only one language at a time.
+  const groups = useMemo(() => {
+    const byLanguage = new Map<string, SpeechSynthesisVoice[]>();
+    for (const v of voices) {
+      const row = byLanguage.get(v.lang);
+      if (row) row.push(v);
+      else byLanguage.set(v.lang, [v]);
+    }
+    return byLanguage;
+  }, [voices]);
+  const languages = useMemo(() => {
+    const names =
+      typeof Intl.DisplayNames === "function"
+        ? new Intl.DisplayNames(language, { type: "language" })
+        : undefined;
+    return [...groups.keys()]
+      .map((lang) => ({ lang, label: voiceLanguage(lang, names) }))
+      .sort((a, b) => a.label.localeCompare(b.label, language));
+  }, [groups, language]);
   const voice = chosen
-    ? voices.find((v) => v.voiceURI === chosen)
-    : (voices.find((v) => /^fr/i.test(v.lang)) ?? voices[0]);
+    ? groups.get(chosen.lang)?.find((v) => sameVoice(v, chosen))
+    : (tag.startsWith(language + "-") && groups.get(tag)?.[0]) ||
+      voices.find((v) => v.lang?.toLowerCase().split(/[-_]/)[0] === language) ||
+      voices[0];
+  const selectedLanguage =
+    chosen && groups.has(chosen.lang) ? chosen.lang : (voice?.lang ?? languages[0]?.lang ?? "");
+  const variants = groups.get(selectedLanguage) ?? [];
+  useEffect(() => {
+    const synth = window.speechSynthesis;
+    if (!synth) return;
+    const fresh = () => {
+      const found = localVoices();
+      setVoices((prev) =>
+        prev.length === found.length && prev.every((v, i) => sameVoice(v, found[i]!))
+          ? prev
+          : found,
+      );
+    };
+    synth.addEventListener?.("voiceschanged", fresh);
+    fresh();
+    return () => synth.removeEventListener?.("voiceschanged", fresh);
+  }, []);
+  // Some engines provide voices asynchronously without emitting voiceschanged.
+  // Stop looking once they appear or after two attempts. Manual retry stays available.
+  useEffect(() => {
+    if (voices.length || !window.speechSynthesis) return;
+    const timers = [300, 1500].map((ms) => window.setTimeout(() => setVoices(localVoices()), ms));
+    return () => timers.forEach((id) => window.clearTimeout(id));
+  }, [voices.length]);
   const [rate, setRate] = useState(1);
   const [technical, setTechnical] = useState(false);
   const lines = useMemo(() => paragraphs(body, technical), [body, technical]);
@@ -41,9 +103,7 @@ export function ReadAloud({ body, threadId }: { body: string; threadId: string }
         lines,
         {
           speak(text, end, fail) {
-            const verified =
-              voice &&
-              localVoices().find((v) => v.voiceURI === voice.voiceURI && v.name === voice.name);
+            const verified = voice && localVoices().find((v) => sameVoice(v, voice));
             if (!verified || !valid(threadId)) {
               fail();
               return;
@@ -63,21 +123,18 @@ export function ReadAloud({ body, threadId }: { body: string; threadId: string }
     [lines, voice, threadId, rate],
   );
   useEffect(() => {
-    const fresh = () => setVoices(localVoices());
     const check = () => {
       if (!valid(threadId)) reader.stop();
     };
     const stop = () => reader.stop();
     const unlock = appLock.subscribe(check);
     const unwatch = connection.subscribe(check);
-    window.speechSynthesis?.addEventListener("voiceschanged", fresh);
     window.addEventListener("pagehide", stop);
     update({ index: 0, status: "idle" });
     return () => {
       reader.dispose();
       unlock();
       unwatch();
-      window.speechSynthesis?.removeEventListener("voiceschanged", fresh);
       window.removeEventListener("pagehide", stop);
     };
   }, [reader, threadId]);
@@ -85,21 +142,47 @@ export function ReadAloud({ body, threadId }: { body: string; threadId: string }
     <section className="detail-card">
       <h3>Écouter sur cet appareil</h3>
       {!voices.length ? (
-        <p>
-          Aucune voix locale vérifiée. Installe une voix hors ligne dans les réglages de l’appareil.
-          Aucun texte n’a été envoyé.
-        </p>
+        <>
+          <p>
+            Aucune voix locale vérifiée. Installe une voix hors ligne dans les réglages de
+            l’appareil. Aucun texte n’a été envoyé.
+          </p>
+          <button type="button" className="b2 soft press" onClick={() => setVoices(localVoices())}>
+            {tr("retryVoices")}
+          </button>
+        </>
       ) : (
         <>
+          {languages.length > 1 && (
+            <label>
+              {tr("voiceLanguage")}
+              <select
+                aria-label={tr("voiceLanguage")}
+                value={selectedLanguage}
+                onChange={(event) => setChosen(groups.get(event.target.value)?.[0])}
+              >
+                {languages.map(({ lang, label }) => (
+                  <option key={lang} value={lang}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           <label>
-            Voix locale
+            {tr("voiceLocal")}
             <select
-              onChange={(event) => setChosen(event.target.value)}
-              value={voice?.voiceURI ?? ""}
+              aria-label={tr("voiceLocal")}
+              onChange={(event) => setChosen(variants[Number(event.target.value)])}
+              value={voice ? variants.indexOf(voice) : -1}
             >
-              {!voice && <option value="">Choisir une voix</option>}
-              {voices.map((v, i) => (
-                <option value={v.voiceURI} key={i}>
+              {!voice && (
+                <option value={-1} disabled>
+                  Choisir une voix
+                </option>
+              )}
+              {variants.map((v, i) => (
+                <option value={i} key={i}>
                   {v.name} · {v.lang}
                 </option>
               ))}
