@@ -2216,3 +2216,20 @@ kbd {
 .cqm.ed {
   overflow-wrap: anywhere;
 }
+
+.md .manual-media,
+.u-imgs .manual-media {
+  display: inline-flex;
+  align-items: center;
+  text-align: left;
+  min-height: 44px;
+  max-width: 100%;
+  border: 1px solid var(--track);
+  border-radius: 12px;
+  background: var(--group);
+  color: var(--fg);
+  font-size: 14px;
+  padding: 8px 12px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}

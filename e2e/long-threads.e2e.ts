@@ -1,5 +1,5 @@
 // Long threads in the built app, against a real server: what is heavy comes when asked for.
-import { mkdirSync, readFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import type { Page } from "playwright";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -32,18 +32,24 @@ function seedLongThread(dir: string, dataDir: string): void {
     updatedAt: 3,
     ...base,
   });
+  copyFileSync(path.resolve("apps/desktop/assets/tray.png"), path.join(folder, "sample.png"));
   store.transaction(() => {
     for (let n = 1; n <= 3000; n++) {
       store.putItem("archive-fil", {
         id: `h${n}`,
         kind: "user",
-        text: n === 1500 ? "Opaline étincelante" : `Archive ${n}`,
+        text:
+          n === 1500
+            ? "Opaline étincelante"
+            : n === 700
+              ? "Aigue-marine illustrée"
+              : `Archive ${n}`,
         at: n * 2,
       });
       store.putItem("archive-fil", {
         id: `b${n}`,
         kind: "agent",
-        text: `Réponse ${n}`,
+        text: `Réponse ${n}` + (n === 700 ? "\n\n![Aperçu de test](sample.png)" : ""),
         at: n * 2 + 1,
       });
     }
@@ -97,6 +103,103 @@ const openLong = async (page: Page) => {
 };
 
 describe("longs fils", () => {
+  it("reduces the same media journey while a live permission stays actionable", async () => {
+    const runs: { save: boolean; bytes: number; media: number; delay: number }[] = [];
+    for (const save of [false, true]) {
+      await withPage(env, { ...IPHONE, raw: true }, async (page) => {
+        await page.addInitScript(
+          (flag) => localStorage.setItem("moonagentic.media", JSON.stringify({ save: flag })),
+          save,
+        );
+        let emit: (message: object) => void = () => {
+          throw new Error("Missing test transport");
+        };
+        let bytes = 0,
+          media = 0;
+        await page.routeWebSocket(/\/ws\b/, (socket) => {
+          const server = socket.connectToServer();
+          server.onMessage((data) => {
+            const msg = JSON.parse(String(data));
+            if (msg.type === "page" || msg.type === "fileLink") bytes += Buffer.byteLength(data);
+            socket.send(data);
+          });
+          emit = (msg) => socket.send(JSON.stringify(msg));
+        });
+        page.on("response", (response) => {
+          if (new URL(response.url()).pathname.startsWith("/api/artifacts/"))
+            media += Number(response.headers()["content-length"] ?? 0);
+        });
+        const url = new URL(env.url);
+        url.pathname = "/t/archive-fil";
+        await page.goto(url.href);
+        await page.locator('[data-item="h3000"]').waitFor();
+        await page.keyboard.press("Control+k");
+        await page.getByRole("combobox", { name: "Rechercher" }).fill("Aigue-marine");
+        await byOpt(page, /Aigue-marine/).click();
+        const hit = page.locator('[data-item="h700"]');
+        const loading = byBtn(page, /Charger Aperçu de test/);
+        const decoded = () =>
+          page
+            .locator(".md img[data-local]")
+            .evaluateAll((images) =>
+              images.some((img) => (img as HTMLImageElement).naturalWidth > 0),
+            );
+        if (save) await loading.waitFor();
+        else await poll(decoded).toBe(true);
+        expect(await messages(page)()).toBe(save ? 156 : 240);
+        const position = () => hit.evaluate((el) => el.getBoundingClientRect().top);
+        const from = await position();
+        emit({
+          type: "item",
+          threadId: "archive-fil",
+          item: { id: "live-extra", kind: "agent", text: "Tout juste arrivé", at: 8000 },
+          seq: 6001,
+          rev: 6001,
+        });
+        await page.getByText("Tout juste arrivé", { exact: true }).waitFor({ state: "attached" });
+        expect(Math.abs((await position()) - from)).toBeLessThan(3);
+        await page.evaluate(() => {
+          performance.mark("asked");
+          const observer = new MutationObserver(() => {
+            if (!document.querySelector(".dc h3")) return;
+            observer.disconnect();
+            requestAnimationFrame(() => performance.mark("presented"));
+          });
+          observer.observe(document.body, { childList: true, subtree: true });
+        });
+        emit({
+          type: "requests",
+          requests: [
+            {
+              threadId: "archive-fil",
+              itemId: "validate-media",
+              at: 99000,
+              title: "Vérifier la photo",
+              options: [
+                { optionId: "yes", name: "Autoriser", kind: "allow_once" },
+                { optionId: "no", name: "Refuser", kind: "reject_once" },
+              ],
+            },
+          ],
+        });
+        await page.locator(".dc h3", { hasText: "Vérifier la photo" }).waitFor();
+        await page.waitForFunction(() => performance.getEntriesByName("presented").length > 0);
+        const delay = await page.evaluate(() =>
+          Math.round(performance.measure("permission", "asked", "presented").duration),
+        );
+        runs.push({ save, bytes, media, delay });
+        emit({ type: "requests", requests: [] });
+        await page.locator(".dc").waitFor({ state: "detached" });
+        if (save) {
+          expect(media).toBe(0);
+          await loading.click();
+          await poll(decoded).toBe(true);
+        }
+      });
+    }
+    console.info("media-results", JSON.stringify(runs));
+    expect(runs[1]!.bytes).toBeLessThan(runs[0]!.bytes * 0.6);
+  });
   it("jumps to a detached range of 120, expands both gaps and returns to the live tail", () =>
     withPage(env, { ...DESK, path: "/t/archive-fil" }, async (page) => {
       await page.locator('[data-item="h3000"]').waitFor();

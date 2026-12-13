@@ -116,6 +116,7 @@ export async function handleThreadMessage(
           thread.id,
           message.before,
           message.excerpt,
+          message.size,
         );
         client.send({
           type: "page",

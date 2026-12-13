@@ -11,6 +11,7 @@ import "./v2/projet.css";
 import "./v2/fenetres.css";
 import "./v2/parametres.css";
 import "./v2/maj.css";
+import { measureMedia } from "./transfers.ts";
 import { watchKeyboard } from "./v2/keyboard.ts";
 import { watchTabs } from "./v2/tab-slide.ts";
 import { StrictMode } from "react";
@@ -26,6 +27,7 @@ import { watchDevice } from "./v2/use-screen.ts";
 import { watchPageVisibility } from "./visibility.ts";
 
 installGlobalErrorHandlers();
+measureMedia();
 applyTheme();
 watchDevice();
 watchTabs();

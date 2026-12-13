@@ -15,6 +15,7 @@ import {
 import { answerBlocks } from "../answer-blocks.ts";
 import { highlightClass, SHORT_HIGHLIGHT } from "../highlight.ts";
 import { fileLink, forgetFileLink, knownLink, markedRef, refName } from "../local-files.ts";
+import { deferMedia, mediaPrefs, sizeLabel } from "../transfers.ts";
 import { shapeTable } from "../md-table.ts";
 import { prStates } from "../pr-states.ts";
 import { pullRequestUrl } from "../pull-request.ts";
@@ -215,7 +216,12 @@ function paint(link: HTMLElement) {
  * An image of the computer the answer names: asked for, then shown from its address, for as
  * long as the answer is `here` and the image in it.
  */
-function showImage(img: HTMLImageElement, threadId: string | undefined, here: RefObject<boolean>) {
+function showImage(
+  img: HTMLImageElement,
+  threadId: string | undefined,
+  here: RefObject<boolean>,
+  confirmed = false,
+) {
   const ref = img.dataset.local ?? "";
   const gone = () => {
     if (!here.current || !img.isConnected) return;
@@ -230,10 +236,28 @@ function showImage(img: HTMLImageElement, threadId: string | undefined, here: Re
     gone();
     return;
   }
+  const defer = (size?: number) => {
+    if (confirmed || !deferMedia(mediaPrefs(), size)) return false;
+    const load = document.createElement("button");
+    load.type = "button";
+    load.className = "manual-media";
+    load.textContent = `Charger ${img.alt || refName(ref)}${size === undefined ? "" : ` · ${sizeLabel(size)}`}`;
+    const box = img.parentElement?.classList.contains("md-img-box") ? img.parentElement : img;
+    load.onclick = (e) => {
+      e.stopPropagation();
+      load.replaceWith(img);
+      img.classList.remove("waiting");
+      showImage(img, threadId, here, true);
+    };
+    box.replaceWith(load);
+    return true;
+  };
+  if (defer()) return;
   boxed(img, ref);
   const ask = () =>
     fileLink(threadId, ref).then((link) => {
       if (!here.current || !img.isConnected) return;
+      if (defer(link.size)) return;
       img.classList.remove("waiting");
       img.src = link.url;
     }, gone);
@@ -246,6 +270,7 @@ function showImage(img: HTMLImageElement, threadId: string | undefined, here: Re
   };
   const known = knownLink(threadId, ref);
   if (known) {
+    if (defer(known.size)) return;
     img.src = known.url;
     return;
   }

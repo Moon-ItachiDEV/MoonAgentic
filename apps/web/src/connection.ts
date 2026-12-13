@@ -1,3 +1,4 @@
+import { receivedMessage } from "./transfers.ts";
 import {
   type ClientMessage,
   MAX_FRAME_BYTES,
@@ -1161,7 +1162,9 @@ export class Connection {
       if (this.socket !== socket) return;
       let message: ServerMessage;
       try {
-        const parsed: unknown = JSON.parse(String(event.data));
+        const frame = String(event.data);
+        receivedMessage(frame);
+        const parsed: unknown = JSON.parse(frame);
         if (!parsed || typeof parsed !== "object") return;
         message = parsed as ServerMessage;
       } catch (error) {

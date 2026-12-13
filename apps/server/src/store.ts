@@ -1787,7 +1787,13 @@ export class Store {
 
   /** A bounded read even when the target is thousands of messages away.
    * Sequence numbers are opaque: imported histories can have holes. */
-  excerptItems(threadId: string, before: number, section: { focus: string } | { after: number }) {
+  excerptItems(
+    threadId: string,
+    before: number,
+    section: { focus: string } | { after: number },
+    requested = PAGE_ITEMS,
+  ) {
+    const size = Math.min(PAGE_ITEMS, Math.max(1, requested));
     let from: number;
     if ("focus" in section) {
       const target = this.getItemAt(threadId, section.focus);
@@ -1796,12 +1802,12 @@ export class Store {
         (
           this.sql(
             `SELECT seq FROM items WHERE thread_id=? AND seq<=? ORDER BY seq DESC LIMIT 1 OFFSET ?`,
-          ).get(threadId, target.seq, Math.floor(PAGE_ITEMS / 2)) as { seq: number } | undefined
+          ).get(threadId, target.seq, Math.floor(size / 2)) as { seq: number } | undefined
         )?.seq ?? 0;
     } else from = section.after + 1;
     const rows = this.sql(
       `SELECT seq,data FROM items WHERE thread_id=? AND seq>=? AND seq<? ORDER BY seq LIMIT ?`,
-    ).all(threadId, from, before, PAGE_ITEMS) as { seq: number; data: string }[];
+    ).all(threadId, from, before, size) as { seq: number; data: string }[];
     const first = rows[0]?.seq ?? before;
     const last = rows.at(-1)?.seq ?? before - 1;
     const { n: earlier } = this.sql(

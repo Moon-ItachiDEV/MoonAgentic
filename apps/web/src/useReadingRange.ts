@@ -1,5 +1,6 @@
 import type { Item } from "@moonagentic/protocol";
 import { useMemo, useRef, useState } from "react";
+import { mediaPrefs } from "./transfers.ts";
 import { connection, newId } from "./connection.ts";
 import type { Held } from "./state.ts";
 
@@ -44,6 +45,7 @@ export function useReadingRange(threadId: string, held: Held | undefined, end: I
         requestId: newId(),
         threadId,
         apart: true,
+        ...(mediaPrefs().save ? { size: 36 } : {}),
         before: action === "previous" ? range!.first : held.first,
         ...(action === "previous"
           ? {}

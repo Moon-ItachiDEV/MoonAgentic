@@ -9,6 +9,7 @@ import {
   type RemoteAccess,
 } from "@moonagentic/protocol";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { changeMedia, resetTotals, sessionTotals, sizeLabel, useMediaPrefs } from "../transfers.ts";
 import { appLock, LOCK_AFTER, type LockAfter } from "../app-lock.ts";
 import { connection, newId } from "../connection.ts";
 import { archiveName, downloadZip, exportArchiveParts, ExportCancelled } from "../data-export.ts";
@@ -417,6 +418,66 @@ function LibrariesRow() {
   );
 }
 
+function Transfers() {
+  const [usage, setUsage] = useState(sessionTotals);
+  const prefs = useMediaPrefs();
+  useEffect(() => {
+    const period = setInterval(() => setUsage(sessionTotals()), 1500);
+    return () => clearInterval(period);
+  }, []);
+  return (
+    <PrefSection
+      title="Transferts sur cet appareil"
+      text="Depuis l’ouverture de la page. Les messages incluent les événements reçus. Les médias correspondent aux fichiers réseau mesurés par le navigateur, hors cache."
+    >
+      <PrefRow
+        title="Économiseur de données"
+        text="Extraits de recherche plus courts, médias sur demande. Les décisions arrivent en direct."
+      >
+        <Toggle
+          label="Économiseur de données"
+          on={prefs.save}
+          onChange={(save) => changeMedia({ save })}
+        />
+      </PrefRow>
+      {!prefs.save && (
+        <PrefRow title="Vignettes automatiques">
+          <Toggle
+            label="Vignettes automatiques"
+            on={!prefs.manual}
+            onChange={(on) => changeMedia({ manual: !on })}
+          />
+        </PrefRow>
+      )}
+      {!prefs.save && !prefs.manual && (
+        <PrefRow
+          title="Demander avant de charger 1 Mio ou plus"
+          text="Pour les aperçus des messages"
+        >
+          <Toggle
+            label="Demander avant de charger 1 Mio ou plus"
+            on={prefs.large}
+            onChange={(large) => changeMedia({ large })}
+          />
+        </PrefRow>
+      )}
+      <PrefRow
+        title="Volume reçu"
+        text={`Messages · ${sizeLabel(usage.messages)} — Médias · ${sizeLabel(usage.media)}`}
+      >
+        <button
+          className="b2 soft press"
+          onClick={() => {
+            resetTotals();
+            setUsage(sessionTotals());
+          }}
+        >
+          Remettre à zéro
+        </button>
+      </PrefRow>
+    </PrefSection>
+  );
+}
 export function Privacy(props: {
   projects: Project[];
   lockPin: boolean;
@@ -450,6 +511,7 @@ export function Privacy(props: {
       >
         <LibrariesRow />
       </PrefSection>
+      <Transfers />
       <PrefSection title="Données">
         <ExportRow />
         {owner && (
