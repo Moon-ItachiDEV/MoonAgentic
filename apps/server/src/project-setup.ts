@@ -343,7 +343,9 @@ export async function readSetup(
   };
 }
 
-export function saveRules(dir: string, text: string): void {
+export function saveRules(dir: string, text: string, expected?: string): void {
+  if (expected !== undefined && projectRules(dir).rules.text !== expected)
+    throw new SetupError("AGENTS.md a changé. Relis les consignes avant de les modifier.");
   const file = resolveInside(dir, RULES_FILE);
   if (file && statSync(file).size > MAX_SETUP_FILE) {
     throw new SetupError(`${RULES_FILE} est trop gros pour être modifié ici.`);

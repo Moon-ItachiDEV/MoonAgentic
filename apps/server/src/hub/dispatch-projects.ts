@@ -438,7 +438,7 @@ export async function handleProjectMessage(
       const dir = project.path;
       switch (message.type) {
         case "project.saveRules":
-          saveRules(dir, message.text);
+          saveRules(dir, message.text, message.expected);
           break;
         case "project.saveMemory": {
           const before = host.memory.text(project.id);

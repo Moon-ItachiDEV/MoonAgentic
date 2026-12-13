@@ -1,3 +1,4 @@
+import { RuleReview, ConfirmInstructions } from "../configuration/RuleReview.tsx";
 import { ProjectProfiles } from "../configuration/Profiles.tsx";
 import { DraftBench } from "../configuration/SkillBench.tsx";
 import { openMissionDesk } from "../missions/open.ts";
@@ -209,6 +210,8 @@ export function ProjectSettings(props: {
   } else if (section === "memory") {
     body = (
       <Memory
+        key={projectId}
+        refresh={setSetup}
         projectId={projectId}
         setup={setup}
         loadError={loadError}
@@ -648,16 +651,22 @@ function TextSetting(props: {
   disabled: boolean;
   placeholder: string;
   max: number;
+  confirmRules?: boolean;
   onSave: (text: string) => Promise<void>;
 }) {
   const [text, setText] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
+  const initial = useRef(props.saved);
   const now = text ?? props.saved;
   const bytes = utf8Bytes(now);
   const dirty = text !== undefined && text.replace(/\r\n/g, "\n").trim() !== props.saved.trim();
   const save = async () => {
     if (text === undefined || busy || bytes > props.max) return;
+    if (props.confirmRules && initial.current !== props.saved) {
+      setError("Consignes modifiées entre-temps. Relis le texte actuel avant de valider.");
+      return;
+    }
     setBusy(true);
     setError(undefined);
     try {
@@ -682,7 +691,10 @@ function TextSetting(props: {
         disabled={props.disabled}
         placeholder={props.placeholder}
         spellCheck={false}
-        onChange={(e) => setText(e.target.value)}
+        onChange={(e) => {
+          if (text === undefined) initial.current = props.saved;
+          setText(e.target.value);
+        }}
       />
       <div className="ppct">
         {error && <span className="mer">{error}</span>}
@@ -694,14 +706,25 @@ function TextSetting(props: {
             <button type="button" className="ppbt sm" onClick={() => setText(undefined)}>
               Annuler
             </button>
-            <button
-              type="button"
-              className="ppbt sm on"
-              disabled={busy || bytes > props.max}
-              onClick={() => void save()}
-            >
-              Enregistrer
-            </button>
+            {props.confirmRules ? (
+              <ConfirmInstructions
+                before={props.saved}
+                after={now}
+                enabled={bytes <= props.max}
+                busy={busy}
+                save={save}
+                error={error}
+              />
+            ) : (
+              <button
+                type="button"
+                className="ppbt sm on"
+                disabled={busy || bytes > props.max}
+                onClick={() => void save()}
+              >
+                Enregistrer
+              </button>
+            )}
           </>
         )}
       </div>
@@ -710,6 +733,7 @@ function TextSetting(props: {
 }
 
 function Memory(props: {
+  refresh: (setup: ProjectSetup) => void;
   projectId: string;
   setup: ProjectSetup | undefined;
   loadError: string | undefined;
@@ -736,6 +760,7 @@ function Memory(props: {
   return (
     <>
       {roomy && <h2>Mémoire</h2>}
+      {setup && <RuleReview projectId={projectId} refresh={props.refresh} />}
       {setup?.rules.tooBig ? (
         <>
           <h4>Consignes pour les agents</h4>
@@ -751,13 +776,20 @@ function Memory(props: {
               AGENTS.md
             </span>
           }
+          confirmRules
           label="Contenu de AGENTS.md"
           saved={setup?.rules.text ?? ""}
           disabled={!setup}
           placeholder={setup ? "AGENTS.md" : waiting}
           max={MAX_SETUP_FILE}
           onSave={(text) =>
-            change({ type: "project.saveRules", requestId: newId(), projectId, text })
+            change({
+              type: "project.saveRules",
+              requestId: newId(),
+              projectId,
+              text,
+              expected: setup?.rules.text,
+            })
           }
         />
       )}

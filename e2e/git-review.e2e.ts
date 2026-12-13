@@ -520,6 +520,8 @@ describe("git, review, project settings, artifacts, images, and on-demand screen
         await byBtn(byNav(dialog, "Sections"), "Mémoire").click();
         await dialog.getByLabel("Contenu de AGENTS.md").fill("## Projet\n- Lance les tests.\n");
         await save();
+        expect(existsSync(path.join(repo, "AGENTS.md"))).toBe(false);
+        await byBtn(byDlg(page, "Valider les consignes"), "Confirmer la modification").click();
         await dialog.getByText("Pas encore commité").waitFor();
         expect(readFileSync(path.join(repo, "AGENTS.md"), "utf8")).toBe(
           "## Projet\n- Lance les tests.\n",
@@ -647,6 +649,58 @@ describe("git, review, project settings, artifacts, images, and on-demand screen
           skills: [],
           commands: [],
         });
+        expect(errors).toEqual([]);
+      }));
+
+    it("reviews 20 rules, dismisses a hypothesis and checks both removals at the source", () =>
+      run(undefined, async (page, errors) => {
+        const repo = path.join(env.dir, "regles");
+        const instructions = (format: string) =>
+          Array.from(
+            { length: 10 },
+            (_, n) => "- Format0" + n + " exige la sortie " + format + " uniquement.",
+          ).join("\n") + "\n";
+        initE2eGitRepo(repo, { "AGENTS.md": instructions("JSON") });
+        await addProject(page, repo, false);
+        await byBtn(page, "Paramètres du projet").click();
+        const panel = byDlg(page, "Paramètres du projet");
+        await byBtn(byNav(panel, "Sections"), "Mémoire").click();
+        const notes = panel.getByLabel("Mémoire partagée du projet");
+        await notes.fill(instructions("CSV"));
+        await byBtn(panel, "Enregistrer").click();
+        await gone(byBtn(panel, "Enregistrer"));
+        await byBtn(panel, "Examiner les règles du projet").click();
+        const review = byDlg(page, "Origine des règles");
+        await review.getByText("10 contradiction(s) possible(s)").waitFor();
+        await review.getByText("20 règles et notes").waitFor();
+        const pair = review.locator("details").filter({ hasText: "format00" });
+        const expand = () => pair.locator("summary").click();
+        await expand();
+        await byBtn(pair, "Écarter cette hypothèse").click();
+        await review.getByText("9 contradiction(s) possible(s)").waitFor();
+        await byBtn(review, "Revoir les hypothèses écartées ici").click();
+        await expand();
+        await byBtn(pair, "Examiner le retrait").first().click();
+        await byBtn(review, "Confirmer le retrait").click();
+        await review.getByText("9 contradiction(s) possible(s)").waitFor();
+        await byBtn(review, "Relire les sources").click();
+        await review.getByText("19 règles et notes").waitFor();
+        expect(await pair.count()).toBe(0);
+        const file = path.join(repo, "AGENTS.md");
+        const first = review
+          .locator(":scope article, :scope section")
+          .filter({ hasText: "AGENTS.md · ligne 1 ·" })
+          .last();
+        await byBtn(first, "Examiner le retrait").click();
+        await review.getByText("Modification des consignes partagées du dépôt").waitFor();
+        await review
+          .getByText("Format00 exige la sortie JSON uniquement.", { exact: true })
+          .waitFor();
+        expect(readFileSync(file, "utf8")).toContain("Format00");
+        await byBtn(review, "Confirmer le retrait").click();
+        await review.getByText("18 règles et notes").waitFor();
+        expect(readFileSync(file, "utf8")).not.toContain("Format00");
+        expect(await notes.inputValue()).not.toContain("Format00");
         expect(errors).toEqual([]);
       }));
 

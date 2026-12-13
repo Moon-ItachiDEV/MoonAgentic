@@ -913,6 +913,7 @@ export const ClientMessage = z.discriminatedUnion("type", [
   /** Writes `AGENTS.md` at the project's root. */
   z.object({
     type: z.literal("project.saveRules"),
+    expected: setupText.optional(),
     requestId: id,
     projectId: id,
     text: setupText,
