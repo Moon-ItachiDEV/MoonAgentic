@@ -568,7 +568,30 @@ describe("Réglages · Mémoire et serveurs MCP par projet", () => {
     const answer = page.getByText(`Tu m'as demandé : « ${text} »`);
     await answer.waitFor();
     await page.getByText("Modifier src/app.ts").first().waitFor();
-    return { servers, answer: (await answer.textContent()) ?? "" };
+    // A tool follows the last fragment. Compare the rendered message with
+    // the committed demo reply before testing both inclusion and exclusion:
+    // a prefix alone would incorrectly pass the exclusion assertion.
+    const id = await page
+      .locator(".feed [data-item]")
+      .filter({ has: answer })
+      .getAttribute("data-item");
+    expect(id).toBeTruthy();
+    const db = new DatabaseSync(path.join(env.dataDir, "state.sqlite"), { readOnly: true });
+    try {
+      // Another thread may already be asking to modify the same file.
+      // Only a subsequent item in this reply's own thread seals the text.
+      const reply = db.prepare(`SELECT json_extract(a.data, '$.text') AS text
+        FROM items a WHERE a.id = ? AND json_extract(a.data, '$.kind')='agent'
+        AND EXISTS (SELECT 1 FROM items b WHERE b.thread_id=a.thread_id AND b.seq>a.seq
+          AND json_extract(b.data, '$.kind') IN ('tool','permission'))`);
+      await poll(() => reply.get(id!)?.text).toBeTruthy();
+      const full = String(reply.get(id!)!.text).trim();
+      expect(full).toContain(`Tu m'as demandé : « ${text} »`);
+      await poll(async () => (await answer.textContent())?.trim()).toBe(full);
+      return { servers, answer: full };
+    } finally {
+      db.close();
+    }
   }
   const openServers = async (page: Page) => {
     await byBtn(page, "Réglages").click();

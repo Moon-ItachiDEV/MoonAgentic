@@ -589,7 +589,13 @@ function Conversation({
           // A coordinator speaks alone in its conversation: no name above each answer.
           showBy={thread.kind !== "coordinator" && (showBy ?? startsAgentBlock(items!, i))}
           openQuestion={openQuestion}
-          live={working && i > lastUser}
+          // A permission or a tool can follow the last text fragment in the
+          // very same frame. Show the complete explanation before the decision.
+          live={
+            working &&
+            i > lastUser &&
+            (item.kind !== "agent" || (thread.status === "running" && i === items!.length - 1))
+          }
           ask={item.kind === "plan" ? lastUserTextBefore(items!, i) : undefined}
           clamp={clamp}
           threads={item.kind === "opened" || item.kind === "result" ? threads : NO_THREADS}
