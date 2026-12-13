@@ -3214,7 +3214,7 @@
   background: var(--hover);
 }
 .mdl .ef {
-  color: var(--faint);
+  color: var(--muted);
   font-weight: 400;
 }
 .accp {
@@ -3525,6 +3525,7 @@
     background-color 200ms var(--out),
     color 200ms var(--out);
 }
+.seg button[aria-checked="true"],
 .seg button[aria-pressed="true"] {
   background: var(--surface);
   color: var(--fg);

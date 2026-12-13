@@ -80,7 +80,7 @@ export function PlanPill({
     <button
       type="button"
       className="ttl glass plp press"
-      aria-label={`${thread.title}, plan : ${done} étapes faites sur ${total}`}
+      aria-label={`${thread.title} ${done}/${total}, plan : ${done} étapes faites sur ${total}`}
       aria-haspopup="dialog"
       aria-expanded={open}
       onClick={onOpen}

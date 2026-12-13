@@ -1,3 +1,4 @@
+import { archiveWindow, type ArchiveReader } from "../archive-window.ts";
 import { splitVerdict } from "../review-verdict.ts";
 import { ArtifactCard } from "./ArtifactCard.tsx";
 import { HERMES_AVATAR } from "../hermes.ts";
@@ -216,15 +217,26 @@ function Conversation({
       initialDrawing.current = { threadId: thread.id, from: computedInitialFrom };
     }
   }, [items, computedInitialFrom, thread.id]);
-  const undrawn = Math.max(0, from ? blocks.findIndex((b) => blockKey(b) === from) : 0);
-  const drawAbove = (count: number) =>
-    setDrawing({ threadId: thread.id, from: blockKey(blocks[Math.max(0, undrawn - count)]) });
+  const [reader, setReader] = useState<ArchiveReader>();
+  const simple =
+    !reviewer && items && blocks.length === items.length && !thread.prReview && !thread.plan;
+  const excerpt = useMemo(
+    () =>
+      simple && reader?.threadId === thread.id && items ? archiveWindow(items, reader) : undefined,
+    [simple, reader, thread.id, items],
+  );
+  const undrawn =
+    excerpt?.start ?? Math.max(0, from ? blocks.findIndex((b) => blockKey(b) === from) : 0);
+  const drawAbove = (count: number) => {
+    if (excerpt) setReader((r) => (r ? { ...r, before: r.before + count } : r));
+    else setDrawing({ threadId: thread.id, from: blockKey(blocks[Math.max(0, undrawn - count)]) });
+  };
   const drawer = useRef(drawAbove);
   useLayoutEffect(() => {
     drawer.current = drawAbove;
   });
   useEffect(() => {
-    if (!undrawn) return;
+    if (!undrawn || excerpt) return;
     const more = () => drawer.current(DRAWN_STEP);
     if (typeof requestIdleCallback === "function") {
       const asked = requestIdleCallback(more, { timeout: 200 });
@@ -232,7 +244,7 @@ function Conversation({
     }
     const timer = setTimeout(more, 30);
     return () => clearTimeout(timer);
-  }, [undrawn, thread.id]);
+  }, [undrawn, thread.id, excerpt]);
   /** The thread a page is being asked for: one at a time. */
   const asking = useRef<string>(undefined);
   /** Asks for the page before what is held, back to the item `reach` if given. */
@@ -341,7 +353,25 @@ function Conversation({
       if (!itemId) return;
       if (items.some((i) => i.id === itemId)) {
         seeking.current = undefined;
-        // Held but not drawn yet: all of it is drawn, then it is shown.
+        // Render around a distant result, retaining the live tail and all data in memory.
+        if (simple && items.length >= 1000 && (!excerpt || reader?.focus !== itemId)) {
+          const jump: ArchiveReader = { threadId: thread.id, focus: itemId, before: 0, after: 0 };
+          const next = archiveWindow(items, jump);
+          if (next) {
+            pinned.current = false;
+            revealing.current = itemId;
+            const liveFrom = items[next.tail]?.id;
+            setReader(liveFrom ? { ...jump, liveFrom } : jump);
+            return;
+          }
+          if (excerpt) {
+            revealing.current = itemId;
+            setReader(undefined);
+            setDrawing({ threadId: thread.id, from: "" });
+            return;
+          }
+        }
+        // Complex timelines retain their normal folding and reveal logic.
         if (undrawn) {
           revealing.current = itemId;
           drawAbove(undrawn);
@@ -374,7 +404,7 @@ function Conversation({
     // Restarts the highlight when the same message is picked twice.
     void el.offsetWidth;
     el.classList.add("flash");
-  }, [items, earlier, thread.id, focusTick, reveal, undrawn]);
+  }, [items, earlier, thread.id, focusTick, reveal, undrawn, excerpt, reader, simple]);
 
   // Keep following new output while the reader is at the bottom: at once for a new message
   // or another thread...
@@ -612,24 +642,43 @@ function Conversation({
             </span>
           </button>
         )}
-        {earlier > 0 && (
-          <button
-            ref={more}
-            className="evt earlier"
-            disabled={pagingState === "busy"}
-            // What is held is drawn first; then the page before it is asked for.
-            onClick={() => (undrawn ? drawAbove(undrawn) : void loadEarlier())}
-          >
-            {pagingState === "busy"
-              ? "Chargement des messages précédents…"
-              : pagingState === "failed"
-                ? "Les messages précédents ne sont pas arrivés. Réessayer"
-                : "Afficher les messages précédents"}
+        {excerpt && undrawn > 0 ? (
+          <button className="archive-gap" type="button" onClick={() => drawAbove(120)}>
+            Lire plus haut · {undrawn} messages masqués
           </button>
+        ) : (
+          earlier > 0 && (
+            <button
+              ref={more}
+              className="evt earlier"
+              disabled={pagingState === "busy"}
+              // What is held is drawn first; then the page before it is asked for.
+              onClick={() => (undrawn ? drawAbove(undrawn) : void loadEarlier())}
+            >
+              {pagingState === "busy"
+                ? "Chargement des messages précédents…"
+                : pagingState === "failed"
+                  ? "Les messages précédents ne sont pas arrivés. Réessayer"
+                  : "Afficher les messages précédents"}
+            </button>
+          )
         )}
         <div ref={top} className="feed-top" />
         {blocks.map((block, b) => {
           if (b < undrawn) return null;
+          if (excerpt && b >= excerpt.gap && b < excerpt.tail) {
+            if (b !== excerpt.gap) return null;
+            return (
+              <button
+                key="read-next"
+                className="archive-gap"
+                type="button"
+                onClick={() => setReader((r) => (r ? { ...r, after: r.after + 120 } : r))}
+              >
+                Lire la suite · {excerpt.tail - excerpt.gap} messages masqués avant les plus récents
+              </button>
+            );
+          }
           const card = cardAfter.get(b);
           const drawn = drawBlock(block, b);
           return card ? (

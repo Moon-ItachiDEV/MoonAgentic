@@ -94,7 +94,7 @@
 .pfc .then {
   font-size: 13px;
   font-weight: 400;
-  color: var(--faint);
+  color: var(--muted);
 }
 
 /* Le menu en pastille : la valeur, puis un chevron ; fin, sans ombre, comme la capture de référence */

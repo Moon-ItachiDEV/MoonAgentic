@@ -269,7 +269,7 @@ export function Picker(props: {
       }
     >
       {all ? (
-        <div className="sbody" role="menu" aria-label="Tous les modèles">
+        <div className="sbody" role="group" aria-label="Tous les modèles">
           {props.agents.map((a) => (
             <AgentModels
               key={a.id}
@@ -286,7 +286,7 @@ export function Picker(props: {
             />
           ))}
           <div className="gl2">{props.agentsTitle}</div>
-          <div className="ins">
+          <div className="ins" role="menu" aria-label={props.agentsTitle}>
             {props.agents.map((a) => (
               <button
                 key={a.id}
@@ -774,35 +774,41 @@ function AllModels(props: {
               Voir ses modèles
             </button>
           )}
-        {shown.map((m) => {
-          const on = current && m.id === props.model;
-          const star = starred.includes(m.id);
-          return (
-            <div
-              key={m.id}
-              className={`mpr${on ? " c" : ""}`}
-              role="menuitemradio"
-              aria-checked={on}
-              tabIndex={-1}
-              title={m.description}
-              onClick={() => props.onPick(a, m.id)}
-            >
-              <span className="nm">{modelLabel(m)}</span>
-              <span className="ck">{on && <I n="check" s={17} />}</span>
-              <button
-                className={`st${star ? " on" : ""}`}
-                aria-label={star ? "Retirer des favoris" : "Ajouter aux favoris"}
-                aria-pressed={star}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  props.onStar(a, m.id);
-                }}
-              >
-                <I n={star ? "starf" : "star"} s={16} />
-              </button>
-            </div>
-          );
-        })}
+        {shown.length > 0 && (
+          <div role="menu" aria-label={a.name} onKeyDown={moveModelFocus}>
+            {shown.map((m) => {
+              const on = current && m.id === props.model;
+              const star = starred.includes(m.id);
+              return (
+                <div key={m.id} className={`mpr${on ? " c" : ""}`}>
+                  <button
+                    type="button"
+                    className="mpchoose"
+                    role="menuitemradio"
+                    aria-checked={on}
+                    tabIndex={-1}
+                    title={m.description}
+                    onClick={() => props.onPick(a, m.id)}
+                  >
+                    <span className="nm">{modelLabel(m)}</span>
+                    <span className="ck">{on && <I n="check" s={17} />}</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitemcheckbox"
+                    className={`st${star ? " on" : ""}`}
+                    aria-label={`Favori · ${modelLabel(m)}`}
+                    title={star ? "Retirer des favoris" : "Ajouter aux favoris"}
+                    aria-checked={star}
+                    onClick={() => props.onStar(a, m.id)}
+                  >
+                    <I n={star ? "starf" : "star"} s={16} />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        )}
         {shown.length < matching.length && (
           <button className="mpm" onClick={() => setUnfolded((u) => ({ ...u, [a.id]: true }))}>
             {matching.length - shown.length}{" "}
@@ -841,7 +847,7 @@ function AllModels(props: {
       <div
         ref={list}
         className="mpl"
-        role="menu"
+        role="group"
         aria-label="Tous les modèles"
         onKeyDown={(e) => {
           const all = rows();
@@ -932,6 +938,36 @@ function AllModels(props: {
 }
 
 /** Every model of one agent, with its star; an agent not set up says what to do. */
+/** Two sibling controls per model. The list still handles up/down across agents. */
+function moveModelFocus(event: React.KeyboardEvent<HTMLDivElement>) {
+  const target = event.target;
+  if (!(target instanceof HTMLElement) || event.altKey || event.ctrlKey || event.metaKey) return;
+  const row = target.parentElement;
+  const peer =
+    event.key === "ArrowRight"
+      ? "[role=menuitemcheckbox]"
+      : event.key === "ArrowLeft"
+        ? "[role=menuitemradio]"
+        : null;
+  let next = peer ? row?.querySelector<HTMLElement>(peer) : null;
+  const star = target.getAttribute("role") === "menuitemcheckbox";
+  if (
+    (star || row?.classList.contains("mrow")) &&
+    (event.key === "ArrowDown" || event.key === "ArrowUp")
+  ) {
+    const matches = Array.from(
+      event.currentTarget.querySelectorAll<HTMLElement>(
+        star ? "[role=menuitemcheckbox]" : "[role=menuitemradio]",
+      ),
+    );
+    next = matches[matches.indexOf(target) + (event.key === "ArrowDown" ? 1 : -1)] ?? null;
+  }
+  if (!next || next === target) return;
+  event.preventDefault();
+  event.stopPropagation();
+  next.focus();
+}
+
 function AgentModels(props: {
   agent: AgentInfo;
   current: boolean;
@@ -965,8 +1001,10 @@ function AgentModels(props: {
         </button>
         <button
           className={`mstar${star ? " on" : ""}`}
-          aria-label={star ? "Retirer des favoris" : "Ajouter aux favoris"}
-          aria-pressed={star}
+          role="menuitemcheckbox"
+          aria-label={`Favori · ${modelLabel(m)}`}
+          title={star ? "Retirer des favoris" : "Ajouter aux favoris"}
+          aria-checked={star}
           onClick={() => props.onStar(m.id)}
         >
           <I n="star" s={18} />
@@ -1025,7 +1063,11 @@ function AgentModels(props: {
           </button>
         </div>
       )}
-      {agent.available && !!models?.length && <div className="ins">{models.map(row)}</div>}
+      {agent.available && !!models?.length && (
+        <div className="ins" role="menu" aria-label={agent.name} onKeyDown={moveModelFocus}>
+          {models.map(row)}
+        </div>
+      )}
     </>
   );
 }
@@ -1389,7 +1431,6 @@ function SettingRow(props: {
             key={c.id}
             role="radio"
             aria-checked={c.id === props.value}
-            aria-pressed={c.id === props.value}
             title={c.description}
             onClick={() => props.onPick(c.id)}
           >

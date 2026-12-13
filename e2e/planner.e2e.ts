@@ -46,6 +46,46 @@ const note = (scope: Locator | import("playwright").Page) =>
   scope.getByLabel("Ce qu'il faut faire");
 
 describe("Planner", () => {
+  it.each([DESK, { viewport: { width: 320, height: 692 }, hasTouch: true, isMobile: true }])(
+    "selects one day by keyboard and keeps it visible at $viewport.width px",
+    (size) =>
+      ui.withPage(env, { ...size, path: "/planner/agenda" }, async (page, errors) => {
+        const week = page.getByRole("radiogroup", { name: "Jour" });
+        const days = week.getByRole("radio");
+        await poll(() => days.count()).toBe(7);
+        const selected = week.getByRole("radio", { checked: true });
+        await selected.focus();
+        for (const [key, index] of [
+          ["Home", 0],
+          ["ArrowLeft", 6],
+          ["ArrowRight", 0],
+          ["ArrowDown", 1],
+          ["ArrowUp", 0],
+          ["End", 6],
+        ] as const) {
+          await page.keyboard.press(key);
+          await poll(() =>
+            days.evaluateAll((elements, i) => {
+              const el = elements[i]!;
+              const { left, right } = el.getBoundingClientRect();
+              return (
+                el === document.activeElement &&
+                left >= 0 &&
+                right <= innerWidth &&
+                el.getAttribute("aria-checked") === "true" &&
+                el.tabIndex === 0 &&
+                elements.filter((x) => x.getAttribute("aria-checked") === "true").length === 1 &&
+                elements.filter((x) => x.tabIndex === 0).length === 1
+              );
+            }, index),
+          ).toBe(true);
+        }
+        await days.nth(3).click();
+        await poll(() => days.nth(3).getAttribute("aria-checked")).toBe("true");
+        expect(errors).toEqual([]);
+      }),
+  );
+
   it("keeps a task without a date, then sends it to the coordinator, which opens its thread", () =>
     ui.withPage(env, { ...DESK, path: "/planner" }, async (page, errors) => {
       // The menu names the page; the page itself never writes its own name.

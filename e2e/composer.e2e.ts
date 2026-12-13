@@ -300,6 +300,47 @@ describe("composer", () => {
       await shot(page, "c8-mobile-liste");
     }));
 
+  it("fits the models heading and multiline installation hints at 320px", () =>
+    run(
+      { ...PHONE, viewport: { width: 320, height: 692 }, reducedMotion: "reduce" },
+      async (page) => {
+        await composerOf(page).click();
+        await pill(page).click();
+        await byBtn(byDlg(page, "Modèle", true), "Plus", true).click();
+        const all = byDlg(page, "Tous les modèles");
+        await all.waitFor();
+        await page.evaluate(() => document.fonts.ready);
+        await poll(() =>
+          all.evaluate((sheet) => {
+            const text = (el: Element) => {
+              const range = document.createRange();
+              range.selectNodeContents(el);
+              return range.getBoundingClientRect();
+            };
+            const heading = text(sheet.querySelector(".shd h3")!);
+            const left = sheet.querySelector(".shd .x")!.getBoundingClientRect();
+            const right = sheet.querySelector(".shd .hmore")!.getBoundingClientRect();
+            const hints = [...sheet.querySelectorAll(".gl2 .ppill")];
+            return (
+              heading.width > 0 &&
+              heading.left > left.right &&
+              heading.right < right.left &&
+              hints.every((hint) => {
+                const t = text(hint),
+                  b = hint.getBoundingClientRect();
+                return (
+                  t.top >= b.top - 1 &&
+                  t.bottom <= b.bottom + 1 &&
+                  t.left >= b.left - 1 &&
+                  t.right <= b.right + 1
+                );
+              })
+            );
+          }),
+        ).toBe(true);
+      },
+    ));
+
   it("opens the model sheet inside a phone screen, with or without favorites", () =>
     run(PHONE, async (page) => {
       const [wheel, all] = [byDlg(page, "Modèle", true), byDlg(page, "Tous les modèles")];
@@ -315,10 +356,15 @@ describe("composer", () => {
       await byBtn(wheel, "Plus", true).click();
       await poll(() => inside(all)).toBe(true);
       await byChoice(all, /^Agent de démo/).click();
-      const star = byBtn(all, "Ajouter aux favoris").first();
+      const star = all
+        .getByRole("menuitemcheckbox", { name: /^Favori · /, checked: false })
+        .first();
       await star.waitFor({ timeout: 30_000 });
       await star.click();
-      await byBtn(all, "Retirer des favoris").first().waitFor();
+      await all
+        .getByRole("menuitemcheckbox", { name: /^Favori · /, checked: true })
+        .first()
+        .waitFor();
       await byBtn(all, "Favoris", true).click();
       await wheel.getByRole("listbox", { name: "Modèles favoris" }).waitFor();
       await poll(() => inside(wheel)).toBe(true);
@@ -327,8 +373,11 @@ describe("composer", () => {
       await openSheet();
       await shot(page, "c11-modele-mobile-favori");
       await byBtn(wheel, "Plus", true).click();
-      await byBtn(all, "Retirer des favoris").first().click();
-      await gone(byBtn(all, "Retirer des favoris"));
+      await all
+        .getByRole("menuitemcheckbox", { name: /^Favori · /, checked: true })
+        .first()
+        .click();
+      await gone(all.getByRole("menuitemcheckbox", { name: /^Favori · /, checked: true }));
     }));
 
   it("opens the model menu above its button on a computer, a list to click", () =>
@@ -355,8 +404,15 @@ describe("composer", () => {
       const precise = byChoice(all, /^Démo précis/).first();
       await precise.waitFor({ timeout: 30_000 });
       expect(await byChoice(all, /^Démo rapide/).count()).toBe(0);
-      await byBtn(precise, "Ajouter aux favoris").click();
-      await byBtn(precise, "Retirer des favoris").waitFor();
+      const star = all.getByRole("menuitemcheckbox", { name: /^Favori · Démo précis/ }).first();
+      await precise.focus();
+      expect(await precise.locator("button").count()).toBe(0);
+      await page.keyboard.press("ArrowRight");
+      await poll(() => star.evaluate((el) => document.activeElement === el)).toBe(true);
+      await page.keyboard.press("Space");
+      await poll(() => star.getAttribute("aria-checked")).toBe("true");
+      await page.keyboard.press("ArrowLeft");
+      await poll(() => precise.evaluate((el) => document.activeElement === el)).toBe(true);
       await shot(page, "c13-tous-bureau");
       await byBtn(all, "Favoris", true).click();
       const optPrecis = ui.byOpt(list, /^Démo précis/).first();
@@ -392,8 +448,11 @@ describe("composer", () => {
       // Restore favorites for later tests.
       await pill(page).click();
       await byBtn(modelMenu, "Tous les modèles", true).click();
-      await byBtn(all, "Retirer des favoris").first().click();
-      await gone(byBtn(all, "Retirer des favoris"));
+      await all
+        .getByRole("menuitemcheckbox", { name: /^Favori · /, checked: true })
+        .first()
+        .click();
+      await gone(all.getByRole("menuitemcheckbox", { name: /^Favori · /, checked: true }));
     }));
 
   it("puts the agent in plan mode from the model menu, without a « /plan »", () =>

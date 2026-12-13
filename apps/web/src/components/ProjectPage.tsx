@@ -528,6 +528,7 @@ export function CoordinatorStart(props: {
                   <ChoiceRow
                     title="Modèle"
                     label="Modèle du coordinateur"
+                    showLabel
                     value={value}
                     shown={choices.find((c) => c.value === value)?.label ?? ""}
                     choices={choices}

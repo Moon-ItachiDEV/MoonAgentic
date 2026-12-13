@@ -1151,3 +1151,35 @@ html[data-dev="desk"] .scr.wide .nip .niadd {
 .scr.wide[data-s="projects"] .view {
   padding-inline: max(28px, calc(50% - 400px));
 }
+
+.pjfocuslist {
+  grid-template-columns: minmax(0, 1fr);
+}
+.pjfocus {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.pjfocus button,
+.pjmore {
+  min-height: 44px;
+  padding: 0 10px;
+  font-size: 13px;
+  font-weight: 500;
+  border-radius: 12px;
+  background: var(--group);
+}
+.pjrow .pjt {
+  grid-template-columns: minmax(0, 1fr);
+}
+.pjrow small {
+  overflow-wrap: anywhere;
+}
+.pjfocus button:focus-visible,
+.pjmore:focus-visible,
+.pjrow:focus-visible {
+  outline: 2px solid var(--fg);
+  outline-offset: 2px;
+}

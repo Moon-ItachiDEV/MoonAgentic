@@ -722,12 +722,12 @@
 }
 .pnwk {
   display: grid;
-  grid-template-columns: repeat(7, 1fr);
+  grid-template-columns: repeat(7, minmax(0, 1fr));
   margin: -12px -6px 0;
 }
 .pnwk button {
   justify-self: center;
-  width: 46px;
+  width: min(46px, 100%);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -739,6 +739,10 @@
     background-color 240ms var(--out),
     color 240ms var(--out),
     transform 200ms var(--out);
+}
+.pnwk button:focus-visible {
+  outline: 2px solid var(--fg);
+  outline-offset: 2px;
 }
 .pnwk span {
   font-size: 11.5px;
@@ -753,15 +757,15 @@
   font-variant-numeric: tabular-nums;
   letter-spacing: -0.01em;
 }
-.pnwk button.td:not([aria-pressed="true"]) b {
+.pnwk button.td:not([aria-checked="true"]) b {
   color: var(--accent);
 }
-.pnwk button[aria-pressed="true"] {
+.pnwk button[aria-checked="true"] {
   background: linear-gradient(165deg, #263a50, #111c2a 85%);
   color: #fff;
   box-shadow: 0 8px 14px -10px rgba(13, 26, 41, 0.7);
 }
-.pnwk button[aria-pressed="true"] span {
+.pnwk button[aria-checked="true"] span {
   color: rgba(255, 255, 255, 0.72);
 }
 
@@ -1151,7 +1155,7 @@ html[data-dev="desk"] .scr.wide .pnmb {
     background: rgba(255, 255, 255, 0.12);
     color: #fff;
   }
-  .pnwk button:not([aria-pressed="true"]):hover,
+  .pnwk button:not([aria-checked="true"]):hover,
   .pnmb:hover,
   .pnfb:not(.on):hover {
     background: var(--hover);
@@ -1161,7 +1165,7 @@ html[data-dev="desk"] .scr.wide .pnmb {
   }
 }
 :root[data-theme="dark"] .pnpj[aria-pressed="true"],
-:root[data-theme="dark"] .pnwk button[aria-pressed="true"] {
+:root[data-theme="dark"] .pnwk button[aria-checked="true"] {
   background: linear-gradient(160deg, #2f4a66, #182838 75%);
   box-shadow:
     inset 0 0 0 0.5px rgba(255, 255, 255, 0.14),
@@ -2089,10 +2093,10 @@ html[data-dev="desk"] .scr.wide .pnprb {
   stroke: var(--fg);
   stroke-linecap: round;
 }
-.pnwk button[aria-pressed="true"] b svg circle {
+.pnwk button[aria-checked="true"] b svg circle {
   stroke: rgba(255, 255, 255, 0.24);
 }
-.pnwk button[aria-pressed="true"] b svg circle.a {
+.pnwk button[aria-checked="true"] b svg circle.a {
   stroke: #fff;
 }
 .pnwk button.rg b {

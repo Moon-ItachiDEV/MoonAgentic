@@ -167,6 +167,24 @@ const onKey = (event: React.KeyboardEvent<HTMLElement>): void => {
   event.currentTarget.click();
 };
 
+/** Roving focus for the seven visible days. The week menu changes the week. */
+function nextWeekday(index: number, key: string): number | undefined {
+  switch (key) {
+    case "ArrowLeft":
+    case "ArrowUp":
+      return (index + 6) % 7;
+    case "ArrowRight":
+    case "ArrowDown":
+      return (index + 1) % 7;
+    case "Home":
+      return 0;
+    case "End":
+      return 6;
+    default:
+      return undefined;
+  }
+}
+
 function Dot({ st }: { st: PnState }) {
   return (
     <span className={`pndt ${st}`}>
@@ -896,7 +914,7 @@ export function PlannerView(props: {
         className="pnhero h1 press"
         role="button"
         tabIndex={0}
-        aria-label={`${date}, ${n ? `${count}, ` : ""}${says}. Voir l'agenda`}
+        aria-description={`${n ? `${count}. ` : ""}Voir l'agenda`}
         onClick={() => showDay(0)}
         onKeyDown={onKey}
       >
@@ -1524,7 +1542,7 @@ export function PlannerView(props: {
             <I n="dots" s={18} />
           </button>
         </div>
-        <div className="pnwk" role="tablist" aria-label="Jour">
+        <div className="pnwk" role="radiogroup" aria-label="Jour">
           {Array.from({ length: 7 }, (_, i) => {
             const o = a + i;
             const d = new Date(dayStart(now, o));
@@ -1537,8 +1555,21 @@ export function PlannerView(props: {
               <button
                 key={o}
                 className={`press${o === 0 ? " td" : ""}${ring ? " rg" : ""}`}
-                aria-pressed={o === ui.day}
-                aria-label={`${WEEKDAY[d.getDay()]} ${d.getDate()}${ring ? (done === n ? ", tout est terminé" : `, ${done} terminée${done > 1 ? "s" : ""} sur ${n}`) : ""}`}
+                role="radio"
+                aria-checked={o === ui.day}
+                aria-current={o === 0 ? "date" : undefined}
+                tabIndex={o === ui.day ? 0 : -1}
+                aria-description={`${WEEKDAY[d.getDay()]} ${d.getDate()} ${MONTH[d.getMonth()]} ${d.getFullYear()}${ring ? (done === n ? ", tout est terminé" : `, ${done} terminée${done > 1 ? "s" : ""} sur ${n}`) : ""}`}
+                onKeyDown={(event) => {
+                  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+                  const next = nextWeekday(i, event.key);
+                  if (next === undefined) return;
+                  event.preventDefault();
+                  const target =
+                    event.currentTarget.parentElement?.querySelectorAll("button")[next];
+                  target?.focus();
+                  target?.click();
+                }}
                 onClick={() => showDay(o)}
               >
                 <span>{cap(WEEKDAY_SHORT[d.getDay()] ?? "")}</span>

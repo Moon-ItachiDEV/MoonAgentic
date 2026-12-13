@@ -1687,7 +1687,22 @@ html[data-dev="touch"] .mpr .st {
 .mpn {
   padding: 2px 12px 6px;
   font-size: 12px;
-  color: var(--faint);
+  color: var(--muted);
+}
+.mpr .mpchoose {
+  display: flex;
+  align-items: center;
+  text-align: left;
+  min-width: 0;
+  min-height: 32px;
+  flex: 1;
+  gap: 10px;
+}
+.mpr .mpchoose:focus-visible,
+.mpr .st:focus-visible {
+  outline: 2px solid var(--fg);
+  outline-offset: 1px;
+  border-radius: 6px;
 }
 .mpm {
   width: 100%;
@@ -1876,4 +1891,51 @@ html.page-hidden *,
 html.page-hidden *::before,
 html.page-hidden *::after {
   animation-play-state: paused !important;
+}
+
+/* Installation hints can span several lines. Each agent keeps its own space. */
+.sheet.mpk .gl2:has(.ppill) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+  padding-bottom: 16px;
+  overflow-wrap: anywhere;
+}
+.sheet.mpk .gl2:has(.ppill) .sp {
+  display: none;
+}
+.sheet.mpk .gl2 .ppill {
+  min-height: 28px;
+  height: auto;
+  padding-block: 6px;
+}
+@media (max-width: 380px) {
+  .sheet.mpk .shd {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    column-gap: 8px;
+  }
+  .sheet.mpk .shd .grab {
+    grid-column: 1 / -1;
+  }
+  .sheet.mpk .shd h3 {
+    grid-column: 2;
+    grid-row: 2;
+    text-align: center;
+    height: auto;
+    min-height: 44px;
+  }
+  .sheet.mpk .shd .x,
+  .sheet.mpk .shd .hmore {
+    position: static;
+    grid-row: 2;
+    align-self: center;
+  }
+  .sheet.mpk .shd .x {
+    grid-column: 1;
+  }
+  .sheet.mpk .shd .hmore {
+    grid-column: 3;
+    padding-inline: 12px;
+  }
 }

@@ -37,6 +37,7 @@ import { ProjectRequests, projectRequests } from "./components/ProjectRequests.t
 import { PairGate } from "./components/PairGate.tsx";
 import { ProjectIcon } from "./components/ProjectIcon.tsx";
 import type { ProjectSection } from "./components/ProjectSettings.tsx";
+import type { ProjectFilter } from "./project-focus.ts";
 import { ProjectsPage } from "./components/ProjectsPage.tsx";
 import { PullRequests } from "./components/PullRequests.tsx";
 import { steady, useSame } from "./steady.tsx";
@@ -284,6 +285,8 @@ export function App() {
     return () => document.removeEventListener("keydown", lock);
   }, []);
 
+  // Retain the choice on the way back from a thread, but never save it across sessions.
+  const [projectFilter, setProjectFilter] = useState<ProjectFilter>("all");
   /** On a narrow screen, what the project's page shows: the coordinator or the threads. */
   const [projectTab, setProjectTab] = useState<"chat" | "overview">("chat");
   /**
@@ -1036,7 +1039,7 @@ export function App() {
           <button
             ref={threadTitle}
             className="phb"
-            aria-label={`${thread.title}, actions du fil`}
+            aria-label={`${thread.title}${looseThread ? "" : ` ${threadAgent?.name ?? "Agent retiré"}`}, actions du fil`}
             aria-haspopup="menu"
             aria-expanded={threadMenu}
             onClick={openThreadMenuWide}
@@ -1281,7 +1284,7 @@ export function App() {
                     ? {
                         role: "button",
                         tabIndex: 0,
-                        "aria-label": `${thread.title}, actions du fil`,
+                        "aria-label": `${thread.title} ${threadAgent?.name ?? "Agent retiré"}, actions du fil`,
                         "aria-haspopup": "menu" as const,
                         "aria-expanded": threadMenu,
                         onClick: () => setThreadMenu(!threadMenu),
@@ -1566,6 +1569,9 @@ export function App() {
           )
         ) : route.name === "projects" ? (
           <ProjectsPage
+            filter={projectFilter}
+            onFilter={setProjectFilter}
+            onOpenThread={openThread}
             projects={state.projects}
             threads={state.threads}
             onPickProject={(id) => {
