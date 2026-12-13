@@ -79,14 +79,35 @@ it(
       await byBtn(desk, /Annoter · 1/).click();
       const original = desk.getByRole("textbox", { name: "Remarque", exact: true });
       expect(await original.inputValue()).toMatch(/Chevauchement/);
+      // Deliver the next IndexedDB commit only after the user has started a new note.
+      await page.evaluate(() => {
+        const proto = IDBTransaction.prototype;
+        const desc = Object.getOwnPropertyDescriptor(proto, "oncomplete")!;
+        Object.defineProperty(proto, "oncomplete", {
+          ...desc,
+          set(this: IDBTransaction, cb: EventListener) {
+            if (this.mode !== "readwrite" || !this.objectStoreNames.contains("boards"))
+              return desc.set!.call(this, cb);
+            Object.defineProperty(proto, "oncomplete", desc);
+            desc.set!.call(this, (e: Event) => {
+              window.addEventListener("release-pin", () => cb.call(this, e), { once: true });
+              document.documentElement.dataset.pinSaved = "yes";
+            });
+          },
+        });
+      });
       await original.fill("Zone de départ");
       await byBtn(desk, "Épingler sur la cible").click();
-      await desk.getByText("Zone de départ").waitFor();
+      await page.locator("html[data-pin-saved=yes]").waitFor();
+      await original.fill("Zone conservée 1");
+      await page.evaluate(() => window.dispatchEvent(new Event("release-pin")));
+      await desk.getByLabel("Zone de départ", { exact: true }).waitFor();
+      expect(await original.inputValue()).toBe("Zone conservée 1");
       for (let n = 1; n < 20; n++) {
         await desk.getByLabel("Haut", { exact: true }).fill(String(20 * n));
-        await original.fill("Zone conservée " + n);
+        if (n > 1) await original.fill("Zone conservée " + n);
         await byBtn(desk, "Épingler sur la cible").click();
-        await desk.getByText("Zone conservée " + n, { exact: true }).waitFor();
+        await desk.getByLabel("Zone conservée " + n, { exact: true }).waitFor();
       }
       await poll(() => desk.getByRole("checkbox").count()).toBe(20);
       expect(await scrollWidth(page)).toBeLessThanOrEqual(IPHONE.viewport.width);

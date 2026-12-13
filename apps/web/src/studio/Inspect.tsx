@@ -139,7 +139,7 @@ export function Inspect({ board, target, save, busy, valid }: Props) {
     width: Math.floor(target.width / 4),
     height: Math.floor(target.height / 5),
   });
-  const [text, change] = useState(""),
+  const [text, setText] = useState(""),
     [prior, copy] = useState("");
   const [confirmed, confirm] = useState(false);
   const [chosen, pick] = useState(new Set<string>());
@@ -151,7 +151,15 @@ export function Inspect({ board, target, save, busy, valid }: Props) {
     edit(bounded(r, target));
     confirm(false);
   };
+  // IndexedDB may still be committing the last pin when the next note is typed.
+  // Only reset the exact draft we submitted, even for two identical messages.
+  const revision = useRef(0);
+  const change = (value: string) => {
+    revision.current++;
+    setText(value);
+  };
   const savePin = async () => {
+    const submitted = revision.current;
     setError("");
     try {
       await save(
@@ -168,6 +176,7 @@ export function Inspect({ board, target, save, busy, valid }: Props) {
           confirmed,
         ),
       );
+      if (submitted !== revision.current) return;
       change("");
       copy("");
       confirm(false);
