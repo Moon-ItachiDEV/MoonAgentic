@@ -1,3 +1,4 @@
+import { tr } from "../i18n/text.ts";
 import { region, stamp } from "../i18n/locale.ts";
 import { formatKey, useKeymap } from "../access/keys.ts";
 // Réglages › Confidentialité: what /lock hides, the devices that can open MoonAgentic, the
@@ -546,44 +547,35 @@ function Transfers() {
     return () => clearInterval(period);
   }, []);
   return (
-    <PrefSection
-      title="Transferts sur cet appareil"
-      text="Depuis l’ouverture de la page. Les messages incluent les événements reçus. Les médias correspondent aux fichiers réseau mesurés par le navigateur, hors cache."
-    >
-      <PrefRow
-        title="Économiseur de données"
-        text="Extraits de recherche plus courts, médias sur demande. Les décisions arrivent en direct."
-      >
+    <PrefSection title={tr("transferTitle")} text={tr("transferAbout")}>
+      <PrefRow title={tr("transferSaver")} text={tr("transferHelp")}>
         <Toggle
-          label="Économiseur de données"
+          label={tr("transferSaver")}
           on={prefs.save}
           onChange={(save) => changeMedia({ save })}
         />
       </PrefRow>
       {!prefs.save && (
-        <PrefRow title="Vignettes automatiques">
+        <PrefRow title={tr("transferAuto")}>
           <Toggle
-            label="Vignettes automatiques"
+            label={tr("transferAuto")}
             on={!prefs.manual}
             onChange={(on) => changeMedia({ manual: !on })}
           />
         </PrefRow>
       )}
       {!prefs.save && !prefs.manual && (
-        <PrefRow
-          title="Demander avant de charger 1 Mio ou plus"
-          text="Pour les aperçus des messages"
-        >
+        <PrefRow title={tr("transferHeavy")} text={tr("transferPreview")}>
           <Toggle
-            label="Demander avant de charger 1 Mio ou plus"
+            label={tr("transferHeavy")}
             on={prefs.large}
             onChange={(large) => changeMedia({ large })}
           />
         </PrefRow>
       )}
       <PrefRow
-        title="Volume reçu"
-        text={`Messages · ${sizeLabel(usage.messages)} — Médias · ${sizeLabel(usage.media)}`}
+        title={tr("transferAmount")}
+        text={tr("transferTotal", sizeLabel(usage.messages), sizeLabel(usage.media))}
       >
         <button
           className="b2 soft press"
@@ -592,7 +584,7 @@ function Transfers() {
             setUsage(sessionTotals());
           }}
         >
-          Remettre à zéro
+          {tr("transferReset")}
         </button>
       </PrefRow>
     </PrefSection>

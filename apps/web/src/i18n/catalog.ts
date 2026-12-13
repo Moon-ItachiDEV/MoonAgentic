@@ -1,5 +1,22 @@
 /** French and English UI copy, in that order. Numbered fields are interpolated as plain text. */
 export const catalog = {
+  transferTitle: ["Transferts sur cet appareil", "Transfers on this device"],
+  transferAbout: [
+    "Depuis l’ouverture de la page. Les messages incluent les événements reçus. Les médias correspondent aux fichiers réseau mesurés par le navigateur, hors cache.",
+    "Since you opened this page. Messages include incoming events. Media counts files measured by your browser, excluding cached content.",
+  ],
+  transferSaver: ["Économiseur de données", "Data saver"],
+  transferHelp: [
+    "Extraits de recherche plus courts, médias sur demande. Les décisions arrivent en direct.",
+    "Shorter search results and on-demand media. Decisions arrive live.",
+  ],
+  transferAuto: ["Vignettes automatiques", "Automatic thumbnails"],
+  transferHeavy: ["Demander avant de charger 1 Mio ou plus", "Ask before loading 1 MiB or more"],
+  transferPreview: ["Pour les aperçus des messages", "For message previews"],
+  transferAmount: ["Volume reçu", "Data received"],
+  transferTotal: ["Messages · {1} — Médias · {2}", "Messages · {1} — Media · {2}"],
+  transferReset: ["Remettre à zéro", "Reset counters"],
+  transferLoad: ["Charger {1}", "Load {1}"],
   decisionNew: ["Nouvelle entrée", "New alert"],
   decisionBack: ["De nouveau en attente", "Pending again"],
   decisionUpdate: ["Demande actualisée", "Request updated"],

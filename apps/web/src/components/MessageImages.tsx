@@ -2,6 +2,7 @@ import { type ImageRef, isVideoMime } from "@moonagentic/protocol";
 import { useEffect, useRef, useState } from "react";
 import { fetchPlaybackUrl, useAttachedImage } from "../attachments.ts";
 import { deferMedia, useMediaPrefs, sizeLabel } from "../transfers.ts";
+import { tr } from "../i18n/text.ts";
 import { formatDuration } from "../images.ts";
 import { I } from "../v2/I.tsx";
 import { Viewer } from "../v2/Viewer.tsx";
@@ -25,7 +26,7 @@ export function MessageImages(props: { threadId: string; images: ImageRef[] }) {
       {props.images.map((image) =>
         deferMedia(prefs, image.size) ? (
           <button key={image.id} className="manual-media" onClick={() => setShown(image)}>
-            Charger {image.name} · {sizeLabel(image.size)}
+            {tr("transferLoad", image.name)} · {sizeLabel(image.size)}
           </button>
         ) : isVideoMime(image.mime) ? (
           <VideoThumbnail

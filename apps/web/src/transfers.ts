@@ -1,4 +1,4 @@
-import { region } from "./i18n/locale.ts";
+import { english, region } from "./i18n/locale.ts";
 import { useSyncExternalStore } from "react";
 import { readPref, writePref } from "./prefs.ts";
 
@@ -15,28 +15,39 @@ function load(): MediaPrefs {
 }
 let prefs = load();
 export const mediaPrefs = () => prefs;
-export function changeMedia(change: Partial<MediaPrefs>) {
-  prefs = { ...prefs, ...change };
-  writePref(key, JSON.stringify(prefs));
+function apply(next: MediaPrefs) {
+  if (next.save === prefs.save && next.manual === prefs.manual && next.large === prefs.large)
+    return;
+  prefs = next;
   for (const listener of listeners) listener();
 }
+if (typeof window !== "undefined")
+  window.addEventListener("storage", (e) => {
+    if (!e.key || e.key === `moonagentic.${key}`) apply(load());
+  });
+export function changeMedia(change: Partial<MediaPrefs>) {
+  const next = { ...prefs, ...change };
+  writePref(key, JSON.stringify(next));
+  apply(next);
+}
+function subscribe(cb: () => void) {
+  listeners.add(cb);
+  return () => {
+    listeners.delete(cb);
+  };
+}
 export function useMediaPrefs() {
-  return useSyncExternalStore((cb) => {
-    listeners.add(cb);
-    return () => {
-      listeners.delete(cb);
-    };
-  }, mediaPrefs);
+  return useSyncExternalStore(subscribe, mediaPrefs);
 }
 export function deferMedia(pref: MediaPrefs, size?: number) {
   return pref.save || pref.manual || (pref.large && size !== undefined && size >= 1024 * 1024);
 }
 export const sizeLabel = (bytes: number) =>
   bytes < 1024
-    ? `${bytes} o`
+    ? `${bytes} ${english() ? "B" : "o"}`
     : bytes < 1024 * 1024
-      ? `${Math.ceil(bytes / 1024)} Kio`
-      : `${(bytes / (1024 * 1024)).toLocaleString(region(), { maximumFractionDigits: 2 })} Mio`;
+      ? `${Math.ceil(bytes / 1024)} ${english() ? "KiB" : "Kio"}`
+      : `${(bytes / (1024 * 1024)).toLocaleString(region(), { maximumFractionDigits: 2 })} ${english() ? "MiB" : "Mio"}`;
 
 // Only counts survive the event. Never keep addresses, ticket values or content.
 let messages = 0,

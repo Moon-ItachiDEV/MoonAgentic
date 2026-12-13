@@ -256,7 +256,9 @@ function showImage(
     const load = document.createElement("button");
     load.type = "button";
     load.className = "manual-media";
-    load.textContent = `Charger ${img.alt || refName(ref)}${size === undefined ? "" : ` · ${sizeLabel(size)}`}`;
+    load.textContent =
+      tr("transferLoad", img.alt || refName(ref)) +
+      (size === undefined ? "" : ` · ${sizeLabel(size)}`);
     const box = img.parentElement?.classList.contains("md-img-box") ? img.parentElement : img;
     load.onclick = (e) => {
       e.stopPropagation();
