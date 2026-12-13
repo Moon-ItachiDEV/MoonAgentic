@@ -22,6 +22,7 @@ import ShareCheck from "../sharing/ShareCheck.tsx";
 import { MemorySettings } from "./MemorySettings.tsx";
 import "../v2/preferences.css";
 import { setDefault, useDefaults } from "../defaults.ts";
+import { BenchLauncher } from "../agent-bench/Launcher.tsx";
 import { JourneyLauncher } from "../journey/Launcher.tsx";
 import { copyDiagnosticText, downloadDiagnosticText } from "../diagnostics.ts";
 import type { SettingsSection } from "../router.ts";
@@ -483,6 +484,7 @@ function AgentsPage({ agents, settings }: { agents: AgentInfo[]; settings: Coord
           <span className="tx">{tr("addAgent")}</span>
         </button>
       </div>
+      <BenchLauncher />
       <AgentSheet
         agent={agent}
         checking={!!agent && checks.checking(agent)}

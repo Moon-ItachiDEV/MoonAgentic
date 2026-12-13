@@ -15,7 +15,8 @@
     "format": "prettier --write .",
     "test": "vitest run",
     "e2e": "vitest run --config vitest.e2e.config.ts",
-    "perf": "vitest run --config vitest.perf.config.ts"
+    "perf": "vitest run --config vitest.perf.config.ts",
+    "agents:bench": "node bench/agents/compare.ts"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

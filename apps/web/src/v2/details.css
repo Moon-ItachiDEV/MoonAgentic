@@ -420,3 +420,38 @@ video.story-picture {
   padding-inline-start: 6px;
   border-inline-start: 2px solid var(--track);
 }
+
+.bench-view {
+  overflow-wrap: anywhere;
+}
+.bench-view code {
+  user-select: all;
+  font-size: 12px;
+}
+.bench-view input[hidden] {
+  display: none;
+}
+.bench-view :is(button.b2, summary, select, input:not([type="checkbox"])) {
+  min-height: 44px;
+}
+.bench-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(224px, 100%), 1fr));
+  gap: 12px;
+}
+.bench-score {
+  align-content: start;
+  font-size: 14px;
+}
+.bench-score progress {
+  accent-color: var(--accent);
+  max-width: 100%;
+  width: 100%;
+  height: 8px;
+}
+.bench-view :is(label, select, option) {
+  max-width: 100%;
+}
+.bench-view .detail-actions button {
+  max-width: 100%;
+}
