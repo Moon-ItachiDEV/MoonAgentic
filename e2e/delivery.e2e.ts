@@ -193,3 +193,80 @@ it("does not turn a closed issue into a green test", () =>
     expect(await summary.inputValue()).toBe("À examiner ensemble");
     expect(errors).toEqual([]);
   }));
+
+it.each([false, true])(
+  "keeps all four English GitHub views readable with expanded labels %s",
+  (expand) =>
+    withPage(
+      env,
+      { ...IPHONE, raw: true, viewport: { width: 320, height: 680 } },
+      async (page, errors) => {
+        await page.addInitScript((grow) => {
+          localStorage.setItem("moonagentic.language", "en");
+          localStorage.setItem("moonagentic.region", "en-GB");
+          localStorage.setItem("moonagentic.pseudo", grow ? "1" : "");
+        }, expand);
+        const address = new URL(env.url);
+        address.pathname = "/pull-requests";
+        await page.goto(address.href);
+        await byBtn(page, /^Dependencies and releases/).click();
+        const desk = byDlg(page, /^GitHub tracking/);
+        await desk.getByText(/^Import a GitHub snapshot/).click();
+        const read = async (data: unknown, match: RegExp) => {
+          await desk.getByLabel(/^JSON snapshot/).setInputFiles({
+            name: "local.json",
+            mimeType: "application/json",
+            buffer: Buffer.from(
+              JSON.stringify({ repository: { nameWithOwner: repo, ...(data as object) } }),
+            ),
+          });
+          const report = desk.locator(".delivery-report");
+          await report.getByText(match).first().waitFor();
+          expect(await report.textContent()).toContain("Nouvelle branche");
+          expect(await scrollWidth(page)).toBeLessThanOrEqual(320);
+          expect(
+            await desk.locator(".detail-page").evaluate((el) => el.scrollWidth - el.clientWidth),
+          ).toBeLessThanOrEqual(1);
+        };
+        await read(
+          {
+            pullRequests: { totalCount: 1, nodes: [{ ...pr, mergeable: "UNKNOWN" }] },
+            recent: { nodes: [] },
+          },
+          /Check mergeability/,
+        );
+        await byBtn(desk, /^Checks for #42/).click();
+        await read(response(head).data.repository, /Bureau · Passed/);
+        await byBtn(desk, /^Release/).click();
+        await desk.getByLabel(/^Pull request number/).fill("42");
+        await desk.getByLabel("Tag", { exact: true }).fill("v1");
+        await read(
+          {
+            pullRequest: {
+              ...pr,
+              state: "MERGED",
+              mergeCommit: { oid: head },
+              mergedAt: "2026-02-11T12:15:00Z",
+            },
+          },
+          /Tag or commit not found/,
+        );
+        await desk.getByText(/11 Feb 2026/).waitFor();
+        await byBtn(desk, /^Fix evidence/).click();
+        await desk.getByLabel(/^Issue number/).fill("42");
+        await read(
+          {
+            issue: {
+              ...pr,
+              state: "CLOSED",
+              closedAt: "2026-02-11T12:15:00Z",
+              timelineItems: { totalCount: 0, nodes: [] },
+            },
+          },
+          /No linked change/,
+        );
+        expect(errors).toEqual([]);
+      },
+    ),
+  60000,
+);

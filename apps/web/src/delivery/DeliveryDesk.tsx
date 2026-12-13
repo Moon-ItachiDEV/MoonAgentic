@@ -1,3 +1,6 @@
+import { stamp } from "../i18n/locale.ts";
+import { tr } from "../i18n/text.ts";
+import { deliveryText } from "../i18n/messages/delivery.ts";
 import type { ClientMessage, Project, Thread } from "@moonagentic/protocol";
 import { deliveryQueries, readDelivery, type DeliveryRecord } from "@moonagentic/protocol/delivery";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
@@ -17,10 +20,18 @@ interface Props {
   onClose: () => void;
 }
 const labels: Record<View, string> = {
-  map: "Dépendances",
-  checks: "Contrôles",
-  release: "Livraison",
-  issue: "Dossier de correction",
+  get map() {
+    return tr("dependencies");
+  },
+  get checks() {
+    return deliveryText("checks");
+  },
+  get release() {
+    return deliveryText("release");
+  },
+  get issue() {
+    return deliveryText("repair");
+  },
 };
 function queryFor(view: View, n: string, tag: string): Query | undefined {
   if (view === "map") return { view };
@@ -45,11 +56,17 @@ export default function DeliveryDesk(props: Props) {
   }, [locked, project, projectId, props.onClose]);
   if (locked || (!project && projectId)) return null;
   return (
-    <Sheet open tall onClose={props.onClose} title="Suivi GitHub" sub="Lecture seule">
+    <Sheet
+      open
+      tall
+      onClose={props.onClose}
+      title={deliveryText("title")}
+      sub={deliveryText("readOnly")}
+    >
       <div className="detail-page">
         {props.projects.length > 0 && (
           <label>
-            Projet
+            {tr("project")}
             <select value={projectId} onChange={(e) => pick(e.target.value)}>
               {props.projects.map((p) => (
                 <option key={p.id} value={p.id}>
@@ -110,7 +127,7 @@ function Desk({
     setError("");
     setSnap(undefined);
     try {
-      if (file && file.size > 6 * 1024 * 1024) throw new Error("Limite de 6 Mio par fichier.");
+      if (file && file.size > 6 * 1024 * 1024) throw new Error(deliveryText("sizeLimit"));
       const data = file
         ? readDelivery(JSON.parse(await file.text()), input.view, Date.now(), { ...input, repo })
         : (
@@ -127,16 +144,16 @@ function Desk({
         (repo && data.repo.toLowerCase() !== repo.toLowerCase()) ||
         (input.view !== "map" && !("number" in data && data.number === input.number))
       )
-        throw new Error("Ce relevé concerne une autre sélection.");
+        throw new Error(deliveryText("differentSelection"));
       setSnap({ data, sequence, source: file ? "file" : "live" });
     } catch (e) {
       if (serial.current === sequence)
         setError(
           file
-            ? "Relevé JSON invalide ou incompatible avec la sélection."
+            ? deliveryText("badJson")
             : e instanceof Error
               ? e.message
-              : "Lecture impossible.",
+              : deliveryText("unreadable"),
         );
     } finally {
       if (serial.current === sequence) setLoading(false);
@@ -181,7 +198,7 @@ function Desk({
       </div>
       {view !== "map" && (
         <label>
-          {view === "issue" ? "Numéro de l’issue" : "Numéro de la PR"}
+          {view === "issue" ? deliveryText("issueNumber") : deliveryText("prNumber")}
           <input
             inputMode="numeric"
             maxLength={9}
@@ -217,18 +234,18 @@ function Desk({
           disabled={!projectId || !query || loading}
           onClick={() => query && void load(query, undefined, baseline.repo)}
         >
-          {loading ? "Lecture…" : snap?.source === "live" ? "Actualiser" : "Lire sur GitHub"}
+          {loading
+            ? deliveryText("reading")
+            : snap?.source === "live"
+              ? tr("refresh")
+              : deliveryText("read")}
         </button>
       </div>
       <details className="detail-card">
-        <summary>Importer un relevé GitHub</summary>
-        <p>
-          Choisis la réponse JSON de cette requête GraphQL, avec les variables du dépôt et de la
-          sélection. Pour une livraison, « ref » vaut refs/tags/ suivi du tag. Lecture locale
-          uniquement.
-        </p>
+        <summary>{deliveryText("importSnapshot")}</summary>
+        <p>{deliveryText("help")}</p>
         <label>
-          Relevé JSON
+          {deliveryText("json")}
           <input
             type="file"
             accept=".json,application/json"
@@ -241,7 +258,7 @@ function Desk({
           />
         </label>
         <details>
-          <summary>Requête à reproduire</summary>
+          <summary>{deliveryText("query")}</summary>
           <pre>{deliveryQueries[view]}</pre>
         </details>
       </details>
@@ -249,8 +266,9 @@ function Desk({
       {snap && data && (
         <div key={snap.sequence} className="delivery-report">
           <small>
-            {data.repo} · {snap.source === "file" ? "Import local non vérifié du " : "Lecture du "}
-            {new Date(data.at).toLocaleString()}
+            {data.repo} ·{" "}
+            {snap.source === "file" ? deliveryText("imported") : deliveryText("readAt")}
+            {stamp(data.at)}
           </small>
           {data.view !== "map" && (
             <h3>
@@ -259,7 +277,7 @@ function Desk({
               </Link>
             </h3>
           )}
-          {data.partial && <p>Relevé partiel · certaines informations sont inconnues.</p>}
+          {data.partial && <p>{deliveryText("partial")}</p>}
           {data.view === "map" && (
             <Branches
               data={data}
@@ -284,16 +302,10 @@ function Desk({
               </p>
               <code>{data.head}</code>
               {mismatch ? (
-                <p role="alert">
-                  La révision a changé. Contrôles de la tête courante inconnus. Actualise la PR.
-                </p>
+                <p role="alert">{deliveryText("stale")}</p>
               ) : (
                 <>
-                  <p>
-                    {data.rules
-                      ? "Obligations de branche accessibles sur le relevé."
-                      : "Liste des obligations de branche inconnue. Seuls les contrôles retournés sont décrits."}
-                  </p>
+                  <p>{data.rules ? deliveryText("rules") : deliveryText("rulesUnknown")}</p>
                   <Checks checks={data.checks} head={data.head} />
                 </>
               )}

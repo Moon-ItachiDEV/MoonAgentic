@@ -1,3 +1,6 @@
+import { stamp } from "../i18n/locale.ts";
+import { tr } from "../i18n/text.ts";
+import { deliveryText } from "../i18n/messages/delivery.ts";
 import type { RepairCase, ReleaseSummary } from "@moonagentic/protocol/delivery";
 import { useState } from "react";
 import { connection, newId } from "../connection.ts";
@@ -18,16 +21,16 @@ function TestRecord({
     <section className="detail-card">
       <h4>{title}</h4>
       <label>
-        Révision dans le journal
+        {deliveryText("logRevision")}
         <input
           autoCapitalize="off"
-          placeholder="SHA complet"
+          placeholder={deliveryText("sha")}
           value={value.sha}
           onChange={(e) => onEdit({ ...value, sha: e.target.value })}
         />
       </label>
       <label>
-        Journal du test
+        {deliveryText("log")}
         <input
           type="url"
           placeholder="https://…"
@@ -36,7 +39,7 @@ function TestRecord({
         />
       </label>
       <label>
-        Heure locale du test
+        {deliveryText("localTime")}
         <input
           type="datetime-local"
           step="1"
@@ -78,10 +81,10 @@ function EvidenceForm({
         query: { view: "release", number: Number(number), tag, includes: change.merge },
       });
       if (record.view !== "release" || record.repo.toLowerCase() !== issue.repo.toLowerCase())
-        throw new Error("Dépôt différent.");
+        throw new Error(deliveryText("differentRepo"));
       setRelease(record);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Livraison inaccessible.");
+      setError(e instanceof Error ? e.message : deliveryText("noAccess"));
     } finally {
       setBusy(false);
     }
@@ -92,34 +95,35 @@ function EvidenceForm({
       {change && (
         <>
           <section className="detail-card">
-            <Link url={change.url}>Examiner le changement</Link>
-            <p>Base · {change.base || "inconnue"}</p>
-            <p>Changement · {change.head || "inconnu"}</p>
+            <Link url={change.url}>{deliveryText("examine")}</Link>
+            <p>Base · {change.base || deliveryText("missing")}</p>
             <p>
-              Dernier commit ·{" "}
-              {change.changedAt ? new Date(change.changedAt).toLocaleString() : "date inconnue"}
+              {deliveryText("change")} {change.head || deliveryText("absent")}
             </p>
-            <p>Fusion · {change.merge || "inconnue"}</p>
+            <p>
+              {deliveryText("latest")}{" "}
+              {change.changedAt ? stamp(change.changedAt) : deliveryText("noDate")}
+            </p>
+            <p>
+              {deliveryText("merge")} {change.merge || deliveryText("missing")}
+            </p>
             <label>
-              Reproduction sur la base
+              {deliveryText("repro")}
               <textarea value={repro} onChange={(e) => setRepro(e.target.value)} />
             </label>
             <label>
-              Nom du même test avant et après
+              {deliveryText("testName")}
               <input value={test} onChange={(e) => setTest(e.target.value)} />
             </label>
-            <small>
-              Journaux renseignés manuellement. Vérifie leur contenu. Les révisions et les dates
-              sont comparées ici.
-            </small>
+            <small>{deliveryText("manual")}</small>
           </section>
-          <TestRecord title="Avant · test en échec" value={before} onEdit={setBefore} />
-          <TestRecord title="Après · test réussi" value={after} onEdit={setAfter} />
+          <TestRecord title={deliveryText("red")} value={before} onEdit={setBefore} />
+          <TestRecord title={deliveryText("green")} value={after} onEdit={setAfter} />
           {projectId && change.merge && (
             <section className="detail-card">
-              <h4>Comparer la fusion avec un tag</h4>
+              <h4>{deliveryText("compare")}</h4>
               <label>
-                PR de livraison
+                {deliveryText("releasePr")}
                 <input
                   disabled={busy}
                   inputMode="numeric"
@@ -131,7 +135,7 @@ function EvidenceForm({
                 />
               </label>
               <label>
-                Tag publié
+                {deliveryText("tag")}
                 <input
                   disabled={busy}
                   value={tag}
@@ -146,13 +150,15 @@ function EvidenceForm({
                 disabled={busy || !tag || !/^[1-9]\d{0,8}$/.test(number)}
                 onClick={verify}
               >
-                {busy ? "Vérification…" : "Vérifier la livraison"}
+                {busy ? tr("checking") : deliveryText("verifyRelease")}
               </button>
               {error && <p role="alert">{error}</p>}
               {release && (
                 <p>
-                  {release.includes === change.merge ? "Fusion incluse" : "Inclusion non confirmée"}{" "}
-                  · {release.commit ?? "tag absent"}
+                  {release.includes === change.merge
+                    ? deliveryText("included")
+                    : deliveryText("unconfirmed")}{" "}
+                  · {release.commit ?? deliveryText("noTag")}
                 </p>
               )}
             </section>
@@ -162,7 +168,9 @@ function EvidenceForm({
       <article className="detail-card" aria-live="polite">
         {gaps.length ? (
           <>
-            <h4>Preuves manquantes · {gaps.length}</h4>
+            <h4>
+              {deliveryText("gaps")} {gaps.length}
+            </h4>
             <ul>
               {gaps.map((gap) => (
                 <li key={gap}>{gap}</li>
@@ -170,10 +178,10 @@ function EvidenceForm({
             </ul>
           </>
         ) : (
-          <h4>Dossier renseigné · à relire</h4>
+          <h4>{deliveryText("filled")}</h4>
         )}
       </article>
-      <small>La synthèse est recalculée si tu modifies les preuves.</small>
+      <small>{deliveryText("recalculated")}</small>
       <Synthesis text={summary} key={summary} />
     </>
   );
@@ -185,16 +193,14 @@ export function Repair({ issue, projectId }: { issue: RepairCase; projectId?: st
     <>
       <details className="detail-card">
         <summary>
-          {issue.closed
-            ? "Issue close le " + new Date(issue.closed).toLocaleString()
-            : "Issue ouverte ou clôture inconnue"}
+          {issue.closed ? deliveryText("closed") + stamp(issue.closed) : deliveryText("noClosure")}
         </summary>
         <pre>{issue.body}</pre>
       </details>
       <label>
-        Changement à associer
+        {deliveryText("associate")}
         <select value={url} onChange={(e) => setUrl(e.target.value)}>
-          <option value="">Aucune association confirmée</option>
+          <option value="">{deliveryText("unlinked")}</option>
           {issue.changes.map((c) => (
             <option key={c.url} value={c.url}>
               {c.number ? "#" + c.number + " · " + c.title : c.head}
@@ -203,10 +209,8 @@ export function Repair({ issue, projectId }: { issue: RepairCase; projectId?: st
         </select>
       </label>
       <small>
-        {issue.changes.length
-          ? "Suggestions issues de l’historique GitHub."
-          : "Aucun changement lié dans le relevé."}{" "}
-        Sélection temporaire, sans modification de l’issue.
+        {issue.changes.length ? deliveryText("suggested") : deliveryText("none")}{" "}
+        {deliveryText("temporary")}
       </small>
       <EvidenceForm key={url} issue={issue} projectId={projectId} change={change} />
     </>

@@ -35,7 +35,7 @@ export interface BranchNode {
   omitted: number;
   depends: number[];
   fork: boolean;
-  blocked?: string;
+  blocked?: "draft" | "conflicts" | "merge" | "rules" | "checks";
 }
 export interface BranchGraph extends Metadata {
   view: "map";
@@ -397,15 +397,15 @@ export function readDelivery(
         omitted: Math.max(0, p.files.totalCount - p.files.nodes.length),
         depends: declaredDependencies(p.body),
         blocked: p.isDraft
-          ? "Brouillon"
+          ? "draft"
           : p.mergeable === "CONFLICTING"
-            ? "Conflits"
+            ? "conflicts"
             : p.mergeable !== "MERGEABLE"
-              ? "Fusion à vérifier"
+              ? "merge"
               : p.mergeStateStatus !== "CLEAN"
-                ? "Conditions de fusion à vérifier"
+                ? "rules"
                 : state !== "SUCCESS"
-                  ? "Contrôles en attente, absents ou en échec"
+                  ? "checks"
                   : undefined,
       };
     });

@@ -76,7 +76,7 @@ describe("ordre des PR", () => {
     [[node(2, [], { base: "b1" }), node(1, [2])], [], [], true],
     [[node(8, [], { files: ["x"] }), node(6, [], { files: ["x"] })], [], [6, 8]],
     [[node(1, [99]), node(2, [1])], [], []],
-    [[node(1, [], { blocked: "CI" }), node(2, [1]), node(3, [4])], [4], [3]],
+    [[node(1, [], { blocked: "checks" }), node(2, [1]), node(3, [4])], [4], [3]],
     [[node(1, [], { fork: true }), node(2, [], { base: "b1" })], [], [1, 2]],
     [[node(1, [1]), node(2)], [], [], true],
     [[node(1)], [], [], false, true],

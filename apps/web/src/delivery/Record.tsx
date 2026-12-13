@@ -1,3 +1,6 @@
+import { english, stamp, number as formatNumber } from "../i18n/locale.ts";
+import { tr } from "../i18n/text.ts";
+import { deliveryText } from "../i18n/messages/delivery.ts";
 import type { BranchGraph, ControlLine, ReleaseSummary } from "@moonagentic/protocol/delivery";
 import { useState, type ReactNode } from "react";
 import { planMerges, releaseState } from "./planner.ts";
@@ -14,7 +17,7 @@ export function Synthesis({ text }: { text: string }) {
   return (
     <section className="detail-card">
       <label>
-        Synthèse modifiable
+        {deliveryText("summary")}
         <textarea
           value={edit}
           rows={8}
@@ -31,13 +34,13 @@ export function Synthesis({ text }: { text: string }) {
           onClick={async () => {
             try {
               await navigator.clipboard.writeText(edit);
-              setNote("Copiée");
+              setNote(deliveryText("copied"));
             } catch {
-              setNote("Sélectionne le texte pour le copier.");
+              setNote(deliveryText("select"));
             }
           }}
         >
-          Copier la synthèse
+          {deliveryText("copy")}
         </button>
         <button
           className="b2 soft press"
@@ -47,10 +50,10 @@ export function Synthesis({ text }: { text: string }) {
             setNote("");
           }}
         >
-          Revenir au relevé
+          {deliveryText("reset")}
         </button>
       </div>
-      <small role="status">{note || "Brouillon temporaire. Aucune publication."}</small>
+      <small role="status">{note || deliveryText("note")}</small>
     </section>
   );
 }
@@ -67,19 +70,19 @@ export function Branches({
       <div className="detail-card">
         {plan.cycles.length ? (
           <>
-            <h3>Cycle · suggestions suspendues</h3>
+            <h3>{deliveryText("cycle")}</h3>
             {plan.cycles.map((line, i) => (
               <p key={i}>{line.map((n) => "#" + n).join(" → ")}</p>
             ))}
           </>
         ) : plan.suspend ? (
-          <h3>Carte incomplète ou incohérente · suggestions suspendues</h3>
+          <h3>{deliveryText("incomplete")}</h3>
         ) : plan.next.length ? (
           <>
-            <h3>À examiner en premier · #{plan.next[0]!.number}</h3>
+            <h3>{deliveryText("first", plan.next[0]!.number)}</h3>
             {plan.next.length > 1 && (
               <p>
-                Autres possibilités indépendantes ·{" "}
+                {deliveryText("others")}{" "}
                 {plan.next
                   .slice(1)
                   .map((n) => "#" + n.number)
@@ -88,16 +91,14 @@ export function Branches({
             )}
           </>
         ) : (
-          <p>{data.open.length ? "Aucune PR indépendante prête." : "Aucune PR ouverte."}</p>
+          <p>{data.open.length ? deliveryText("noCandidate") : deliveryText("noOpen")}</p>
         )}
-        <small>
-          Ordre proposé selon les liens connus. Actualise après une fusion. Les fichiers communs
-          indiquent un risque de conflit.
-        </small>
+        <small>{deliveryText("order")}</small>
         <details>
-          <summary>Déclarer un lien</summary>Dans la description GitHub de la PR, sur une ligne
-          séparée, écris <code>Dépend de #12, #18</code>. Les fusions hors des 60 dernières PR
-          fusionnées restent à vérifier.
+          <summary>{deliveryText("link")}</summary>
+          {deliveryText("instructions")}{" "}
+          <code>{english() ? "Depends on #12, #18" : "Dépend de #12, #18"}</code>
+          {deliveryText("older")}
         </details>
       </div>
       {plan.order.map((p) => (
@@ -109,26 +110,36 @@ export function Branches({
           </h4>
           <p>
             {p.branch} → {p.base}
-            {p.fork ? " · dépôt externe" : ""}
+            {p.fork ? deliveryText("fork") : ""}
           </p>
-          {p.blocked && <b>{p.blocked}</b>}
+          {p.blocked && <b>{deliveryText(`blocked_${p.blocked}`)}</b>}
           {plan.links.get(p.number)?.map((e) => (
             <p key={e.kind + e.number}>
-              {e.kind === "declared" ? "Dépendance déclarée" : "Branche empilée"} · #{e.number} ·{" "}
-              {e.unknown ? "état inconnu" : e.merged ? "fusion confirmée" : "à fusionner d’abord"}
+              {e.kind === "declared" ? deliveryText("declared") : deliveryText("stack")} · #
+              {e.number} ·{" "}
+              {e.unknown
+                ? deliveryText("unknownState")
+                : e.merged
+                  ? deliveryText("merged")
+                  : deliveryText("before")}
             </p>
           ))}
           {[...(plan.risks.get(p.number) ?? [])].map(([n, paths]) => (
             <details key={n}>
               <summary>
-                Risque avec #{n} · {paths.length} en commun
+                {deliveryText("risk", n)} · {formatNumber(paths.length)} {deliveryText("shared")}
               </summary>
               <pre>{paths.join("\n")}</pre>
             </details>
           ))}
-          {!!p.omitted && <small>Comparaison partielle · {p.omitted} fichiers hors relevé</small>}
+          {!!p.omitted && (
+            <small>
+              {deliveryText("limited")} {formatNumber(p.omitted)}{" "}
+              {deliveryText(p.omitted === 1 ? "omittedOne" : "omitted")}
+            </small>
+          )}
           <button className="b2 soft press" onClick={() => onCheck(p.number, p.head)}>
-            Contrôles de #{p.number}
+            {deliveryText("checksOf", p.number)}
           </button>
         </article>
       ))}
@@ -136,15 +147,35 @@ export function Branches({
   );
 }
 const status = {
-  unknown: "Inconnu",
-  waiting: "En cours",
-  success: "Réussi",
-  failure: "Échec",
-  skipped: "Ignoré",
+  get unknown() {
+    return deliveryText("unknown");
+  },
+  get waiting() {
+    return tr("ongoing");
+  },
+  get success() {
+    return deliveryText("passed");
+  },
+  get failure() {
+    return tr("failure");
+  },
+  get skipped() {
+    return deliveryText("skipped");
+  },
 };
-const rule = { unknown: "Obligation inconnue", required: "Obligatoire", optional: "Facultatif" };
+const rule = {
+  get unknown() {
+    return deliveryText("unknownRule");
+  },
+  get required() {
+    return deliveryText("required");
+  },
+  get optional() {
+    return deliveryText("optional");
+  },
+};
 export function Checks({ checks, head }: { checks: ControlLine[]; head?: string }) {
-  if (!checks.length) return <p>Contrôles inconnus · aucune tentative disponible.</p>;
+  if (!checks.length) return <p>{deliveryText("noChecks")}</p>;
   return (
     <>
       {checks.map((c, i) => (
@@ -156,12 +187,16 @@ export function Checks({ checks, head }: { checks: ControlLine[]; head?: string 
             {rule[c.obligation]}
             {c.provider ? " · " + c.provider : ""}
           </span>
-          <code>{c.head || "Révision inconnue"}</code>
+          <code>{c.head || deliveryText("noRevision")}</code>
           <small>
-            {c.attempt ? "Essai " + c.attempt : "Essai inconnu"}
-            {c.at ? " · " + new Date(c.at).toLocaleString() : ""}
+            {c.attempt ? deliveryText("attempt", c.attempt) : deliveryText("noAttempt")}
+            {c.at ? " · " + stamp(c.at) : ""}
           </small>
-          {c.url ? <Link url={c.url}>Voir le journal</Link> : <small>Journal indisponible</small>}
+          {c.url ? (
+            <Link url={c.url}>{deliveryText("logs")}</Link>
+          ) : (
+            <small>{deliveryText("noLog")}</small>
+          )}
         </article>
       ))}
     </>
@@ -172,8 +207,8 @@ export function Release({ data }: { data: ReleaseSummary }) {
   const summary = [
     data.tag + " · " + data.title,
     data.url,
-    data.commit || "Tag sans révision confirmée",
-    gaps.length ? "À vérifier · " + gaps.join(" / ") : "Installateurs disponibles",
+    data.commit || deliveryText("noTaggedCommit"),
+    gaps.length ? deliveryText("verify") + gaps.join(" / ") : deliveryText("available"),
     ...platforms.flatMap((p) =>
       p.files.map(
         (f) => p.label + " · " + f.name + " · " + f.url + (f.digest ? " · " + f.digest : ""),
@@ -187,19 +222,21 @@ export function Release({ data }: { data: ReleaseSummary }) {
     <>
       <section className="detail-card">
         <h3>
-          {data.tag} · {gaps.length ? "À vérifier" : "Livraison complète"}
+          {data.tag} · {gaps.length ? deliveryText("toReview") : deliveryText("complete")}
         </h3>
-        <p>Branche · {data.head}</p>
         <p>
-          Fusion · {data.merge || "inconnue"}{" "}
-          {data.merged && new Date(data.merged).toLocaleString()}
+          {deliveryText("branch")} {data.head}
         </p>
-        <p>Tag · {data.commit || "introuvable"}</p>
+        <p>
+          {deliveryText("merge")} {data.merge || deliveryText("missing")}{" "}
+          {data.merged && stamp(data.merged)}
+        </p>
+        <p>Tag · {data.commit || deliveryText("notFound")}</p>
         {data.page && (
           <Link url={data.page}>
             {data.published
-              ? "Publication du " + new Date(data.published).toLocaleString()
-              : "Page de version"}
+              ? deliveryText("published") + stamp(data.published)
+              : deliveryText("releasePage")}
           </Link>
         )}
         {!!gaps.length && (
@@ -213,22 +250,26 @@ export function Release({ data }: { data: ReleaseSummary }) {
       {platforms.map((p) => (
         <article className="detail-card" key={p.label}>
           <h4>
-            {p.label} · {p.files.length ? "fichier répertorié" : "absent"}
+            {p.label} ·{" "}
+            {p.files.length
+              ? deliveryText(p.files.length === 1 ? "listed" : "listedMany")
+              : deliveryText("missingFile")}
           </h4>
           {p.files.map((f) => (
             <div key={f.url}>
-              <Link url={f.url}>{f.name}</Link> · {f.size.toLocaleString()} octets
+              <Link url={f.url}>{f.name}</Link> · {formatNumber(f.size)}{" "}
+              {deliveryText(f.size === 1 ? "byte" : "bytes")}
               <br />
-              <small>{f.digest ?? "Empreinte inconnue"}</small>
+              <small>{f.digest ?? deliveryText("noDigest")}</small>
             </div>
           ))}
         </article>
       ))}
-      <small>
-        Empreintes déclarées par GitHub. Les fichiers n’ont pas été téléchargés pour vérification.
-      </small>
+      <small>{deliveryText("digest")}</small>
       <details>
-        <summary>Contrôles du tag · {data.checks.length}</summary>
+        <summary>
+          {deliveryText("tagChecks")} {data.checks.length}
+        </summary>
         <Checks head={data.commit} checks={data.checks} />
       </details>
       <Synthesis text={summary} />

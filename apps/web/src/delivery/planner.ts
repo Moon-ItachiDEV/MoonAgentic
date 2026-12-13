@@ -1,3 +1,4 @@
+import { deliveryText } from "../i18n/messages/delivery.ts";
 import type {
   BranchGraph,
   BranchNode,
@@ -77,20 +78,20 @@ export function planMerges(graph: BranchGraph) {
 }
 export function releaseState(doc: ReleaseSummary) {
   const gaps: string[] = [];
-  if (!doc.merged || !doc.merge) gaps.push("Fusion non confirmée");
-  if (!doc.tag.trim() || !doc.commit) gaps.push("Tag ou commit introuvable");
-  else if (doc.merge !== doc.commit) gaps.push("Le tag pointe sur une autre révision");
-  if (doc.draft || !doc.published || !doc.page) gaps.push("Version non publiée");
+  if (!doc.merged || !doc.merge) gaps.push(deliveryText("noMerge"));
+  if (!doc.tag.trim() || !doc.commit) gaps.push(deliveryText("unresolved"));
+  else if (doc.merge !== doc.commit) gaps.push(deliveryText("mismatch"));
+  if (doc.draft || !doc.published || !doc.page) gaps.push(deliveryText("unpublished"));
   if (doc.published && doc.merged && doc.published < doc.merged)
-    gaps.push("Publication antérieure à la fusion");
-  if (doc.preview) gaps.push("Préversion");
+    gaps.push(deliveryText("chronology"));
+  if (doc.preview) gaps.push(deliveryText("preview"));
   const platforms = (["windows", "mac"] as const).map((system) => ({
     label: system === "windows" ? "Windows" : "Mac",
     files: doc.assets.filter((a) => a.system === system && a.size > 0),
   }));
   for (const entry of platforms)
-    if (!entry.files.length) gaps.push("Installateur " + entry.label + " absent");
-  if (doc.partial) gaps.push("Relevé incomplet");
+    if (!entry.files.length) gaps.push(deliveryText("installer", entry.label));
+  if (doc.partial) gaps.push(deliveryText("partialReport"));
   if (
     !doc.checks.some((c) => c.status === "success") ||
     doc.checks.some(
@@ -100,7 +101,7 @@ export function releaseState(doc: ReleaseSummary) {
         (c.status !== "success" && (c.status !== "skipped" || c.obligation === "required")),
     )
   )
-    gaps.push("Contrôles incomplets, en cours ou en échec");
+    gaps.push(deliveryText("invalidChecks"));
   return { platforms, gaps };
 }
 
@@ -158,8 +159,8 @@ export function assemble(
   const gaps: string[] = [],
     lines = [`#${issue.number} · ${issue.title}`, issue.url];
   if (!change || !issue.changes.includes(change)) change = undefined;
-  if (!change?.base || !proof.repro.trim()) gaps.push("Reproduction sur la base");
-  else lines.push("Reproduction sur " + change.base + " · " + proof.repro.trim());
+  if (!change?.base || !proof.repro.trim()) gaps.push(deliveryText("repro"));
+  else lines.push(deliveryText("reproOn") + change.base + " · " + proof.repro.trim());
   const start = change?.changedAt;
   const before = journalTime(proof.before.when),
     after = journalTime(proof.after.when);
@@ -168,12 +169,12 @@ export function assemble(
       `${title} · ${proof.test.trim()} · ${e.sha.trim()} · ${new Date(e.when).toISOString()} · ${e.url}`,
     );
   if (proof.test.trim() && checked(proof.before, change?.base) && start && before < start)
-    evidence("Échec avant correction", proof.before);
-  else gaps.push("Test en échec sur la base avant la correction");
-  if (change?.head && start) lines.push(`Changement · ${change.head} · ${change.url}`);
-  else gaps.push("Changement daté et révision");
-  if (change?.merge && change.at) lines.push("Fusion · " + change.merge);
-  else if (change?.number) gaps.push("Fusion confirmée");
+    evidence(deliveryText("redTitle"), proof.before);
+  else gaps.push(deliveryText("noRed"));
+  if (change?.head && start) lines.push(deliveryText("changeLine", change.head, change.url));
+  else gaps.push(deliveryText("missingChange"));
+  if (change?.merge && change.at) lines.push(deliveryText("mergeLine") + change.merge);
+  else if (change?.number) gaps.push(deliveryText("mergeConfirmed"));
   const onHead = checked(proof.after, change?.head) && start && after >= start;
   const onMerge =
     checked(proof.after, change?.merge) &&
@@ -186,8 +187,8 @@ export function assemble(
     proof.after.sha.trim().toLowerCase() !== change?.base?.toLowerCase() &&
     journalUrl(proof.before.url) !== journalUrl(proof.after.url)
   )
-    evidence("Réussite après correction", proof.after);
-  else gaps.push("Test réussi sur la révision corrigée après le changement");
+    evidence(deliveryText("greenTitle"), proof.after);
+  else gaps.push(deliveryText("noGreen"));
   if (
     release &&
     release.repo.toLowerCase() === issue.repo.toLowerCase() &&
@@ -198,9 +199,9 @@ export function assemble(
     release.published >= change.at &&
     !releaseState(release).gaps.length
   )
-    lines.push(`Livraison · ${release.tag} · ${release.commit} · ${release.page}`);
-  else gaps.push("Livraison vérifiée de la fusion");
-  if (issue.partial) gaps.push("Historique complet");
-  if (gaps.length) lines.push("À compléter · " + gaps.join(" / "));
+    lines.push(deliveryText("deliveryLine", release.tag, release.commit, release.page));
+  else gaps.push(deliveryText("verified"));
+  if (issue.partial) gaps.push(deliveryText("history"));
+  if (gaps.length) lines.push(deliveryText("fillIn") + gaps.join(" / "));
   return { gaps, summary: lines.join("\n\n") };
 }
