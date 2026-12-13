@@ -34,7 +34,7 @@ import {
   triggerAt,
   userSkills,
 } from "../commands.ts";
-import { onFillComposer, onOpenComposerPicker } from "../composer-fill.ts";
+import { onFillComposer, onOpenComposerPicker, takeFiles } from "../composer-fill.ts";
 import {
   type Dictation,
   type Heard,
@@ -249,6 +249,11 @@ export function Composer(props: {
     }, 350);
   };
   const images = useImageDrafts();
+  useEffect(() => {
+    if (!draftOf) return;
+    const files = takeFiles(draftOf);
+    if (files.length) images.add(files);
+  }, [draftOf, images]);
   const filePicker = useRef<HTMLInputElement>(null);
   const camera = useRef<HTMLInputElement>(null);
   /** Files are being dragged over the page: the composer shows it takes them. */

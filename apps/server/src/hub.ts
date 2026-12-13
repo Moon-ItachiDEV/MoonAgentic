@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, statSync, lstatSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type * as acp from "@agentclientprotocol/sdk";
@@ -996,6 +996,7 @@ export class Hub {
       exclusive: (threadId, reason, work, allowDuringTurn) =>
         this.exclusive(threadId, reason, work, allowDuringTurn),
       prepareWorkspace: (threadId, project) => this.prepareWorkspace(threadId, project),
+      removeBlankVariant: (id) => this.removeBlankVariant(id),
       releaseFolder: (threadId, places) => this.releaseFolder(threadId, places),
       parkSession: (threadId) => this.parkSession(threadId),
       forgetSession: (threadId) => this.forgetSession(threadId),
@@ -1529,6 +1530,7 @@ export class Hub {
       skillPlace: (projectId) => this.skillPlace(projectId),
       skillsReply: (requestId) => this.skillsReply(requestId),
       allSkills: () => this.allSkills(),
+      createVariant: (msg) => this.createVariant(msg),
       createThread: (input) => this.createThread(input),
       startPrReview: (input) => this.startPrReview(input),
       restartPrReview: (threadId) => this.restartPrReview(threadId),
@@ -1729,6 +1731,112 @@ export class Hub {
     const id = this.createProject("Discussions", folder);
     this.store.setSetting("discussionsProjectId", id);
     return id;
+  }
+
+  /** Scratch work for projects with no repository. Never fall back to the
+   * project when the separate folder is no longer available. */
+  private blankVariant(id: string, making = false) {
+    if (!/^[a-f0-9-]{36}$/.test(id)) throw new Error("Variante introuvable.");
+    const root = path.join(path.dirname(this.worktreesDir), "variantes");
+    const dir = path.join(root, id);
+    if (making) mkdirSync(root, { recursive: true });
+    const parent = lstatSync(root, { throwIfNoEntry: false });
+    if (!parent?.isDirectory() || parent.isSymbolicLink())
+      throw new Error("Dossier des variantes indisponible.");
+    if (making) mkdirSync(dir);
+    const st = lstatSync(dir, { throwIfNoEntry: false });
+    if (!st?.isDirectory() || st.isSymbolicLink())
+      throw new Error("Le dossier isolé de cette variante n’est plus disponible.");
+    return dir;
+  }
+
+  private removeBlankVariant(id: string) {
+    let folder: string;
+    try {
+      folder = this.blankVariant(id);
+    } catch {
+      return;
+    }
+    rmSync(folder, { recursive: true, force: true });
+  }
+
+  private async createVariant(message: Extract<ClientMessage, { type: "thread.variant" }>) {
+    const { threadId, itemId, base } = message;
+    const source = this.requireThread(threadId);
+    const project = this.store.getProject(source.projectId);
+    const item = this.itemOf(threadId, itemId);
+    if (
+      !project ||
+      this.lockedThread(threadId) ||
+      source.bot ||
+      source.parentId ||
+      source.kind === "coordinator" ||
+      item?.kind !== "user" ||
+      item.byTeam ||
+      item.from
+    )
+      throw new Error("Le message de départ n’est plus disponible.");
+    if (base === "checkpoint" && !item.checkpoint)
+      throw new Error("Aucun point de retour pour ce message.");
+    if (base !== "blank" && !this.withGit(project).git)
+      throw new Error("Ce projet n’a pas de dépôt Git. Choisis un dossier vide.");
+    this.agents.launch(source.agentId);
+    const id = randomUUID();
+    const title = titleFrom(message.title);
+    return this.exclusive(threadId, "Préparation de la variante en cours.", async () => {
+      let ws: Workspace | undefined;
+      let made = false;
+      try {
+        if (base === "blank") {
+          this.blankVariant(id, true);
+          made = true;
+        } else {
+          const start = await worktreeStart(project.path);
+          const branch = await this.newBranch(project.path, title, id);
+          const origin =
+            base === "checkpoint" && source.workspace?.base ? source.workspace.base : start.base;
+          ws = { ...start, base: origin, path: this.ownWorkspace(title, id).path, branch };
+          await ensureWorktree(project.path, ws.path, branch, origin);
+          made = true;
+          if (base === "checkpoint") await restoreCheckpoint(ws.path, item.checkpoint!);
+        }
+        const now = Date.now();
+        const current = this.store.getItem(threadId, itemId);
+        if (
+          this.closed ||
+          this.locks.isLocked(project.id) ||
+          this.removingProjects.has(project.id) ||
+          this.deletingThreads.has(threadId) ||
+          this.store.projectOfThread(threadId) !== project.id ||
+          current?.kind !== "user" ||
+          current.text !== item.text ||
+          current.checkpoint !== item.checkpoint
+        )
+          throw new Error("Le point de départ n’est plus disponible.");
+        const variant: Thread = {
+          id,
+          title,
+          projectId: project.id,
+          agentId: source.agentId,
+          status: "idle",
+          permissionMode: "supervised",
+          createdAt: now,
+          updatedAt: now,
+          variant: { threadId, itemId, base },
+          ...(ws ? { workspace: ws } : {}),
+        };
+        this.store.addThread(variant);
+        made = false;
+        this.broadcast({ type: "thread", thread: variant });
+        return id;
+      } catch (e) {
+        if (made) {
+          if (ws) await removeWorktree(project.path, ws.path).catch(() => undefined);
+          else this.removeBlankVariant(id);
+        }
+        throw e;
+      }
+    });
   }
 
   createThread(input: {
@@ -4463,6 +4571,7 @@ export class Hub {
     if (!threadId) return project.path;
     const thread = this.requireThread(threadId);
     if (thread.projectId !== projectId) throw new Error("Ce fil n'est pas dans ce projet.");
+    if (thread.variant?.base === "blank") return this.blankVariant(thread.id);
     const botFolder = this.botFolder(thread);
     if (botFolder) return botFolder;
     if (thread.worksIn) {
@@ -4665,7 +4774,9 @@ export class Hub {
 
   /** Makes the thread's worktree on first use; returns the folder the agent works in. */
   private async prepareWorkspace(threadId: string, project: Project): Promise<string> {
-    const worksIn = this.store.getThread(threadId)?.worksIn;
+    const source = this.store.getThread(threadId);
+    if (source?.variant?.base === "blank") return this.blankVariant(threadId);
+    const worksIn = source?.worksIn;
     if (worksIn) return this.borrowedFolder(worksIn);
     let workspace = this.store.getThread(threadId)?.workspace;
     if (!workspace) return project.path;

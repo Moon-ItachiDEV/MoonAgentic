@@ -60,6 +60,8 @@ import { Markdown } from "./Markdown.tsx";
 import { MessageImages } from "./MessageImages.tsx";
 import { isReviewerThread, reviewerFeed } from "../reviewer-feed.ts";
 
+const Explore = lazy(() => import("./Variants.tsx").then((m) => ({ default: m.Explore })));
+const Variants = lazy(() => import("./Variants.tsx").then((m) => ({ default: m.Variants })));
 const PrCard = lazy(() => import("./PrCard.tsx").then((m) => ({ default: m.PrCard })));
 const ReviewCard = lazy(() => import("./ReviewCard.tsx").then((m) => ({ default: m.ReviewCard })));
 import {
@@ -685,6 +687,11 @@ function Conversation({
     >
       <div className={`feed${working ? " working" : ""}`} ref={feed}>
         {showIntro && intro}
+        {(thread.variant || threads.some((t) => t.variant?.threadId === thread.id)) && (
+          <Suspense fallback={null}>
+            <Variants key={thread.id} thread={thread} onOpen={onOpenThread} />
+          </Suspense>
+        )}
         {thread.prReview && (
           <Suspense fallback={null}>
             <ReviewCard
@@ -1011,7 +1018,7 @@ const FeedItem = memo(function FeedItem({
 }) {
   switch (item.kind) {
     case "user":
-      return <UserMessage item={item} thread={thread} />;
+      return <UserMessage item={item} thread={thread} onOpen={onOpenThread} />;
     case "opened": {
       // The thread as it is now, not as it was when it was opened.
       const opened = threads.find((t) => t.id === item.threadId);
@@ -1413,7 +1420,16 @@ const ActivityDetail = memo(function ActivityDetail({
 const RestoreSheet = lazy(() =>
   import("./RestoreSheet.tsx").then((m) => ({ default: m.RestoreSheet })),
 );
-function UserMessage({ item, thread }: { item: Extract<Item, { kind: "user" }>; thread: Thread }) {
+function UserMessage({
+  item,
+  thread,
+  onOpen,
+}: {
+  item: Extract<Item, { kind: "user" }>;
+  thread: Thread;
+  onOpen: (id: string) => void;
+}) {
+  const [explore, show] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const idle = thread.status === "idle" || thread.status === "error";
   const canRestore = !!item.checkpoint && !!thread.workspace && !thread.archived && idle;
@@ -1470,27 +1486,44 @@ function UserMessage({ item, thread }: { item: Extract<Item, { kind: "user" }>; 
           )}
         </div>
       )}
-      {canRestore &&
-        (confirming ? (
+      <div className="ucf">
+        {!item.from &&
+          !item.byTeam &&
+          !thread.bot &&
+          !thread.parentId &&
+          thread.kind !== "coordinator" &&
+          idle && (
+            <button className="uact" onClick={() => show(true)}>
+              Explorer une variante
+            </button>
+          )}
+        {explore && (
           <Suspense fallback={null}>
-            <RestoreSheet
-              thread={thread}
-              itemId={item.id}
-              beforeMove={item.beforeMove}
-              onClose={() => setConfirming(false)}
-              onRestore={restore}
-            />
+            <Explore thread={thread} item={item} onClose={() => show(false)} onOpen={onOpen} />
           </Suspense>
-        ) : (
-          <button
-            className="uact"
-            title="Remettre les fichiers comme avant ce message et reprendre d'ici"
-            onClick={() => setConfirming(true)}
-          >
-            <I n="back" s={13} />
-            Revenir ici
-          </button>
-        ))}
+        )}
+        {canRestore &&
+          (confirming ? (
+            <Suspense fallback={null}>
+              <RestoreSheet
+                thread={thread}
+                itemId={item.id}
+                beforeMove={item.beforeMove}
+                onClose={() => setConfirming(false)}
+                onRestore={restore}
+              />
+            </Suspense>
+          ) : (
+            <button
+              className="uact"
+              title="Remettre les fichiers comme avant ce message et reprendre d'ici"
+              onClick={() => setConfirming(true)}
+            >
+              <I n="back" s={13} />
+              Revenir ici
+            </button>
+          ))}
+      </div>
     </div>
   );
 }

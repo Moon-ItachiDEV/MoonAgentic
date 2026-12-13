@@ -17,6 +17,7 @@ export type ThreadClientMessage = Extract<
   ClientMessage,
   {
     type:
+      | "thread.variant"
       | "thread.create"
       | "thread.leave"
       | "thread.setUnread"
@@ -70,6 +71,11 @@ export async function handleThreadMessage(
   message: ThreadClientMessage,
 ): Promise<void> {
   switch (message.type) {
+    case "thread.variant": {
+      const id = await host.createVariant(message);
+      client.send({ type: "created", requestId: message.requestId, id });
+      return;
+    }
     case "thread.create": {
       const { pullRequest: ref, ...rest } = message;
       const pullRequest = ref

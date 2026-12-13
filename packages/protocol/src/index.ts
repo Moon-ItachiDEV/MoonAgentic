@@ -826,6 +826,8 @@ export function queueTurns(queue: readonly QueuedMessage[]) {
 }
 
 export interface Thread {
+  /** A separate exploration, with no inherited session, approval or draft. */
+  variant?: { threadId: string; itemId: string; base: "checkpoint" | "head" | "blank" };
   id: string;
   projectId: string;
   title: string;

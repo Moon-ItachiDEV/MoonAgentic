@@ -85,6 +85,7 @@ export interface DispatchHost {
   skillPlace(projectId: string | undefined): SkillPlace;
   skillsReply(requestId: string): Extract<ServerMessage, { type: "skills" }>;
   allSkills(): InstalledSkill[];
+  createVariant(message: Extract<ClientMessage, { type: "thread.variant" }>): Promise<string>;
   createThread(input: {
     projectId: string;
     agentId: string;
@@ -247,6 +248,7 @@ const ROUTES: Record<ClientMessage["type"], "projects" | "threads" | "integratio
   "workspace.settleRemark": "projects",
   "workspace.sendRemarks": "projects",
   "github.repos": "projects",
+  "thread.variant": "threads",
   "thread.create": "threads",
   "thread.leave": "threads",
   "thread.setUnread": "threads",

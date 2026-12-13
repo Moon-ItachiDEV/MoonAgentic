@@ -848,3 +848,79 @@ describe("checkpoint previews and per-file recovery", () => {
     });
   }
 });
+
+describe("independent variants", () => {
+  for (let i = 0; i < (process.env.MOON_VARIANTS_SWEEP ? 12 : 1); i++) {
+    it(`creates two unsent variants, isolates files at the third request, and deletes only one (#${i + 1})`, async () => {
+      const { hub, open, ws, store, repo, root } = repository();
+      const id = await open("Un");
+      const dir = ws(id).path;
+      const client = new H.TestClient();
+      hub.send(id, "Deux");
+      await hub.whenIdle(id);
+      const bytes = Buffer.from([0x00, 0x04, 0xff, i]);
+      wr(j(dir, "version.bin"), bytes);
+      hub.send(id, "Trois");
+      await hub.whenIdle(id);
+      hub.send(id, "Quatre");
+      await hub.whenIdle(id);
+      const items = store.listItems(id);
+      const source = items.filter((t) => t.kind === "user")[2]!;
+      expect(source.checkpoint).toBeTruthy();
+      const create = async (
+        title: string,
+        base: "blank" | "checkpoint" = "checkpoint",
+        itemId = source.id,
+      ) => {
+        await hub.handle(client, {
+          type: "thread.variant",
+          threadId: id,
+          itemId,
+          requestId: title,
+          title,
+          base,
+        });
+        const result = client.messages.at(-1)!;
+        if (result.type !== "created") throw new Error(result.type);
+        const v = store.getThread(result.id)!;
+        expect(v.variant).toEqual({ threadId: id, itemId: source.id, base });
+        expect([
+          v.permissionMode,
+          v.status,
+          store.getSessionId(v.id),
+          store.listItems(v.id),
+        ]).toEqual(["supervised", "idle", null, []]);
+        return v;
+      };
+      wr(j(dir, "version.bin"), "version 4");
+      H.git(dir, "add", "version.bin");
+      wr(j(dir, "version.bin"), "état local");
+      wr(j(repo, "intact"), "personnel");
+      const index = H.git(dir, "write-tree");
+      const a = await create("A");
+      const b = await create("B");
+      const cwdA = ws(a.id).path,
+        cwdB = ws(b.id).path;
+      eq(new Set([cwdA, cwdB, dir, repo]).size, 4);
+      eq(fs.readFileSync(j(cwdA, "version.bin")), bytes);
+      eq(fs.readFileSync(j(cwdB, "version.bin")), bytes);
+      wr(j(cwdA, "version.bin"), "A");
+      wr(j(cwdB, "version.bin"), "B");
+      await hub.deleteThread(a.id);
+      eq(store.getThread(a.id), undefined);
+      eq(rd(cwdB, "version.bin"), "B");
+      eq(store.listItems(id), items);
+      eq(rd(dir, "version.bin"), "état local");
+      eq(rd(repo, "intact"), "personnel");
+      eq(index, H.git(dir, "write-tree"));
+      await rej(create("missing", "checkpoint", "missing"), "départ");
+      const blank = await create("C", "blank");
+      const folder = j(root, "variantes", blank.id);
+      eq(fs.readdirSync(folder), []);
+      wr(j(folder, "intact"), "autre");
+      await hub.deleteThread(blank.id);
+      eq(ex(folder), false);
+      eq(rd(repo, "intact"), "personnel");
+    });
+  }
+});

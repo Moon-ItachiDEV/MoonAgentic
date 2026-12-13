@@ -183,3 +183,33 @@
   grid-template-columns: repeat(auto-fit, minmax(min(126px, 100%), 1fr));
   gap: 10px;
 }
+
+.variant-links {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 14px;
+}
+.variant-links small {
+  color: var(--muted);
+  font-size: 13px;
+}
+.variant-links button {
+  color: var(--accent);
+  min-height: 44px;
+  padding-inline: 8px;
+  white-space: normal;
+  text-align: left;
+}
+.variant-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(224px, 100%), 1fr));
+  gap: 10px;
+}
+.variant-grid .detail-card {
+  align-content: start;
+}
+html[data-dev="touch"] .ucf .uact {
+  min-height: 44px;
+}

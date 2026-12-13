@@ -63,6 +63,7 @@ interface ThreadRow {
 
 type ThreadExtra = Pick<
   Thread,
+  | "variant"
   | "settings"
   | "settingsApplied"
   | "usage"
@@ -105,6 +106,7 @@ export type ThreadPlace = Pick<
 
 const extraOf = (thread: ThreadExtra): string | null => {
   const extra: ThreadExtra = {
+    ...(thread.variant ? { variant: thread.variant } : {}),
     ...(thread.settings ? { settings: thread.settings } : {}),
     ...(thread.settingsApplied !== undefined ? { settingsApplied: thread.settingsApplied } : {}),
     ...(thread.usage ? { usage: thread.usage } : {}),

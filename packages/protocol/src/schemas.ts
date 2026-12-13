@@ -349,6 +349,16 @@ export const ClientMessage = z.discriminatedUnion("type", [
     apart: z.literal(true).optional(),
   }),
   /** The window no longer shows the thread: what its agent says next is unread. */
+  z
+    .object({
+      type: z.literal("thread.variant"),
+      requestId: id,
+      threadId: id,
+      itemId: id,
+      title: z.string().trim().min(1).max(100),
+      base: z.enum(["checkpoint", "head", "blank"]),
+    })
+    .strict(),
   z.object({ type: z.literal("thread.leave"), threadId: id }),
   z.object({ type: z.literal("thread.setUnread"), threadId: id, unread: z.boolean() }),
   /** Marks every thread of the project as read. */

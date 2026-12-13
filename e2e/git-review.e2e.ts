@@ -221,6 +221,39 @@ describe("git, review, project settings, artifacts, images, and on-demand screen
       await byBtn(preview, "Fermer", true).click();
       await message.getByText(/Corrige la réponse/).waitFor();
     }));
+  it("compares two supervised drafts, returns to the original and deletes only one variant", () =>
+    withWorktree("variant-page", async ({ page, folder }) => {
+      const initial = page.url();
+      writeFileSync(path.join(folder, "perso.txt"), "reste ici");
+      const create = async (suffix: string) => {
+        const first = page.locator(".uw").first();
+        await first.hover();
+        await byBtn(first, "Explorer une variante").click();
+        const dialog = byDlg(page, "Explorer une variante", true);
+        await dialog.getByLabel("Nom de la variante").fill("Option " + suffix);
+        await dialog.getByLabel("Consigne à retravailler").fill("Brouillon " + suffix);
+        await byBtn(dialog, "Créer le brouillon isolé").click();
+        await poll(() => composerOf(page).inputValue()).toBe("Brouillon " + suffix);
+        expect(await page.locator(".uw").count()).toBe(0);
+        expect(page.url()).not.toBe(initial);
+        await byBtn(page, "Revenir au message d’origine").click();
+        await page.locator(".item.flash .uw").waitFor();
+        await poll(() => page.url()).toBe(initial);
+      };
+      await create("A");
+      await create("B");
+      await byBtn(page, /Comparer les variantes \(2\)/).click();
+      const compare = byDlg(page, "Comparer les variantes");
+      await compare.getByText(/Brouillon A/).waitFor();
+      await compare.getByText(/Brouillon B/).waitFor();
+      const a = compare.locator("section").filter({ hasText: "Option A" });
+      await byBtn(a, "Supprimer cette variante").click();
+      await byBtn(a, "Confirmer la suppression").click();
+      await gone(a);
+      await compare.getByText(/Brouillon B/).waitFor();
+      expect(readFileSync(path.join(folder, "perso.txt"), "utf8")).toBe("reste ici");
+      expect(await page.locator(".uw").count()).toBe(1);
+    }));
   describe("review remarks & sync against main", () => {
     it("keeps a manually narrowed commit selection closed to new files", () =>
       withWorktree("review-selection", async ({ page, folder }) => {
