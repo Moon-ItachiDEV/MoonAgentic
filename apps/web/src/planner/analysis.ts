@@ -1,6 +1,17 @@
 import { tr } from "../i18n/text.ts";
 import { plannerChain, plannerActive, type PlannerTask, type Thread } from "@moonagentic/protocol";
 
+export function localValue(at: number) {
+  const d = new Date(at);
+  return new Date(at - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+}
+
+/** Date.parse silently advances through nonexistent wall times at a daylight saving transition. */
+export function missingLocalTime(input: string) {
+  const at = Date.parse(input);
+  return input !== "" && (!Number.isFinite(at) || localValue(at) !== input);
+}
+
 export function dependencies(tasks: readonly PlannerTask[], id: string, after?: string) {
   const map = new Map(tasks.map((t) => [t.id, t]));
   const chain = plannerChain(map, id, after);

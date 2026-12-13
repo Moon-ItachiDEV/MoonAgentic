@@ -1,6 +1,8 @@
 import { stamp } from "../i18n/locale.ts";
 import type { AgentInfo, Project } from "@moonagentic/protocol";
-import { useState } from "react";
+import { useLayoutEffect, useState } from "react";
+import { tr } from "../i18n/text.ts";
+import { localValue, missingLocalTime } from "./analysis.ts";
 import { connection, newId } from "../connection.ts";
 import { readPref, writePref } from "../prefs.ts";
 import { Sheet } from "../v2/Sheet.tsx";
@@ -17,8 +19,7 @@ function loadSlots(): (Phase[] | undefined)[] {
   return [];
 }
 function start() {
-  const d = new Date(Date.now() + 3600000);
-  return new Date(+d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+  return localValue(Date.now() + 3600000);
 }
 export function Procedure({
   projects,
@@ -52,10 +53,18 @@ export function Procedure({
   };
   const plans = bindPlan(phases, objective, roles, evidence);
   const project = projects.find((p) => p.id === projectId);
+  const withdrawn = !!projectId && !project;
+  // Don't leave a stale preview exposed if the other screen locks the project.
+  useLayoutEffect(() => {
+    if (withdrawn) onClose();
+  }, [withdrawn, onClose]);
+  if (withdrawn) return null;
   const at = Date.parse(when);
+  const invalidTime = missingLocalTime(when);
   const ready =
     !!project &&
     !!objective.trim() &&
+    !invalidTime &&
     at > Date.now() &&
     plans.every((p) => !p.agentId || agents.some((a) => a.id === p.agentId && a.available));
   const save = () => {
@@ -72,6 +81,10 @@ export function Procedure({
   };
   const create = async () => {
     if (!preview || !ready || busy) return;
+    if (at <= Date.now()) {
+      setError("Choisis un départ à venir.");
+      return;
+    }
     setBusy(true);
     try {
       await connection.ask({
@@ -177,8 +190,14 @@ export function Procedure({
               <select
                 value={projectId}
                 onChange={(e) => {
+                  if (projectId) {
+                    setObjective("");
+                    setEvidence("");
+                    setWhen(start());
+                    setRoles({});
+                    setError("");
+                  }
                   setProject(e.target.value);
-                  setRoles({});
                 }}
               >
                 <option value="">Choisir un projet</option>
@@ -189,13 +208,22 @@ export function Procedure({
                 ))}
               </select>
             </label>
+            {projectId && projects.length > 1 && (
+              <small>Un changement de projet efface les paramètres du lancement.</small>
+            )}
             {!projects.length && (
               <p>Ouvre un projet et choisis son coordinateur pour utiliser une procédure.</p>
             )}
             <label>
               Départ sur cet appareil
-              <input type="datetime-local" value={when} onChange={(e) => setWhen(e.target.value)} />
+              <input
+                type="datetime-local"
+                value={when}
+                aria-invalid={invalidTime}
+                onChange={(e) => setWhen(e.target.value)}
+              />
             </label>
+            {invalidTime && <p role="alert">{tr("plannerInvalidTime")}</p>}
             <label>
               Objectif commun
               <textarea

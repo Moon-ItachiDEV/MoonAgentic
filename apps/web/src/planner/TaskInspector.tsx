@@ -14,7 +14,7 @@ import {
 import { useState } from "react";
 import { Sheet } from "../v2/Sheet.tsx";
 import { connection, newId } from "../connection.ts";
-import { dependencies, projectLoad } from "./analysis.ts";
+import { dependencies, localValue, projectLoad, missingLocalTime } from "./analysis.ts";
 
 const fmt = (zone?: string) =>
   new Intl.DateTimeFormat(region(), {
@@ -25,11 +25,6 @@ const fmt = (zone?: string) =>
     minute: "2-digit",
     timeZone: zone,
   });
-
-function localValue(at: number) {
-  const d = new Date(at);
-  return new Date(at - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
-}
 
 export function TaskInspector({
   id,
@@ -99,7 +94,7 @@ export function TaskInspector({
     /* An older browser may not support the host zone. */
   }
   const at = Date.parse(date);
-  const invalidTime = date !== "" && (!Number.isFinite(at) || localValue(at) !== date);
+  const invalidTime = missingLocalTime(date);
   const move = !invalidTime && at > now && date !== localValue(task.at ?? now);
   const load = (change: boolean) => {
     const rows = projectLoad(tasks, threads, maxTurns, now, change ? { id, at } : undefined);
