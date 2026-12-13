@@ -112,7 +112,7 @@ export function matchCommands(commands: ComposerCommand[], typed: string): Compo
 
 /** The message a command and what follows it stand for. */
 export function fillTemplate(template: string, args: string): string {
-  if (template.includes("$ARGUMENTS")) return template.replaceAll("$ARGUMENTS", args).trim();
+  if (template.includes("$ARGUMENTS")) return template.replaceAll("$ARGUMENTS", () => args).trim();
   return args ? `${template}\n\n${args}` : template;
 }
 
@@ -143,8 +143,9 @@ export interface Trigger {
 
 export function triggerAt(text: string, caret: number): Trigger | null {
   const before = text.slice(0, caret);
-  const start =
-    Math.max(before.lastIndexOf(" "), before.lastIndexOf("\n"), before.lastIndexOf("\t")) + 1;
+  // Match the same Unicode whitespace as the word's right edge and messageTokens.
+  let start = before.length;
+  while (start && !/\s/.test(before[start - 1]!)) start--;
   const word = before.slice(start);
   const kind = word[0];
   if (kind !== "/" && kind !== "@" && kind !== "$") return null;

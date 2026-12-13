@@ -119,6 +119,8 @@ const answered = (waitId: string): boolean => {
   return false;
 };
 
+const draftKey = (w: Wait) => JSON.stringify([w.threadId, w.id, w.at, w.kind]);
+
 const fresh = (id: string): Progress => ({
   id,
   hi: 0,
@@ -174,7 +176,16 @@ export function DecisionCard(props: {
     if (on) setRoomAnyway(false);
     else if (squeezed) setRoomAnyway(true);
   };
-  const [progress, setProgress] = useState<Progress>(fresh(""));
+  const [drafts, setDrafts] = useState(() => new Map<string, Progress>());
+  const [permission, setPermission] = useState<Progress>(fresh(""));
+  // A question answered or withdrawn elsewhere must not leave a draft behind.
+  useEffect(() => {
+    const pending = new Set(props.waits.filter((w) => w.kind === "question").map(draftKey));
+    setDrafts((all) => {
+      const kept = [...all].filter(([key]) => pending.has(key));
+      return kept.length === all.size ? all : new Map(kept);
+    });
+  }, [props.waits]);
   const narrow = useNarrow();
   const card = useRef<HTMLElement>(null);
   const rowList = useRef<HTMLDivElement>(null);
@@ -191,7 +202,15 @@ export function DecisionCard(props: {
     waits.findIndex((w) => w.id === current),
   );
   const wait = waits[page];
-  const p = wait && progress.id === wait.id ? progress : fresh(wait?.id ?? "");
+  // Only questions have drafts. Permissions keep their single, transient row selection.
+  const key = wait?.kind === "question" ? draftKey(wait) : undefined;
+  const progress = key ? drafts.get(key) : permission;
+  const p = wait && progress?.id === wait.id ? progress : fresh(wait?.id ?? "");
+  const setProgress = (next: Progress) => {
+    if (!key) return setPermission(next);
+    if (permission.id) setPermission(fresh(""));
+    setDrafts((all) => new Map(all).set(key, next));
+  };
   const set = (change: Partial<Progress>) => setProgress({ ...p, ...change });
 
   const question = wait?.kind === "question" ? wait.questions[p.step] : undefined;
@@ -217,7 +236,13 @@ export function DecisionCard(props: {
       answeredWaits.delete(oldest);
     }
     // If the server refuses the answer and the wait comes back after SETTLE_MS, start fresh.
-    setProgress(fresh(""));
+    if (key) {
+      setDrafts((all) => {
+        const next = new Map(all);
+        next.delete(key);
+        return next;
+      });
+    } else setPermission(fresh(""));
     tick((n) => n + 1);
   };
 

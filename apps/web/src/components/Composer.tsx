@@ -16,6 +16,7 @@ import {
   Suspense,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -196,13 +197,24 @@ export function Composer(props: {
   /** Settings picked for a new thread, by `<agent>.<setting>`. */
   const [settingPicks, setSettingPicks] = useState<Record<string, string>>({});
   const [caret, setCaret] = useState(0);
+  // Controlled replacements have no native undo entry. Keep the menu trigger
+  // and the final pick as a single edit until the next keystroke.
+  const insertion = useRef<{
+    before: string;
+    after: string;
+    start: number;
+    end: number;
+    at: number;
+    folder: string;
+    undone?: boolean;
+  }>(undefined);
+  const selectionEnd = useRef<number | null>(null);
+  const [fileRetry, retryFile] = useState(0);
   /** Where the `/`, `@` or `$` word starts that the user closed the list for with Escape. */
   const [dismissed, setDismissed] = useState<number | null>(null);
   const [active, setActive] = useState(0);
   /** Files found for a `@` word, with the folder and the word they were searched for. */
-  const [found, setFound] = useState<{ folder: string; query: string; files: string[] } | null>(
-    null,
-  );
+  const [found, setFound] = useState<{ request: object; files?: string[] }>();
   const [catalog, setCatalog] = useState<{
     folder: string;
     skills: Skill[];
@@ -540,6 +552,10 @@ export function Composer(props: {
   const trigger = rawTrigger && rawTrigger.start !== dismissed ? rawTrigger : null;
   const fileQuery = trigger?.kind === "@" ? trigger.query : null;
 
+  const fileRequest = useMemo(
+    () => ({ projectId, threadId, fileQuery, fileRetry }),
+    [projectId, threadId, fileQuery, fileRetry],
+  );
   // Files come from the server, which searches the thread's folder.
   useEffect(() => {
     if (fileQuery === null || !projectId) return;
@@ -558,18 +574,21 @@ export function Composer(props: {
           (reply) =>
             current &&
             currentFolder.current === asked &&
-            setFound({ folder: asked, query: fileQuery, files: reply.files }),
+            setFound({ request: fileRequest, files: reply.files }),
         )
-        .catch(() => undefined);
+        .catch(() => {
+          if (current && currentFolder.current === asked) setFound({ request: fileRequest });
+        });
     }, FILE_SEARCH_DELAY_MS);
     return () => {
       current = false;
       clearTimeout(timer);
     };
-  }, [fileQuery, projectId, threadId]);
+  }, [fileRequest]);
 
-  // Only the answer to what is typed now, so Enter never picks a file from an earlier word.
-  const files = found?.folder === folder && found.query === fileQuery ? found.files : null;
+  const fileResult = found?.request === fileRequest ? found : null;
+  const files = fileResult?.files ?? null;
+  const fileFailed = !!fileResult && !files;
   const suggestions: Suggestion[] = !trigger
     ? []
     : trigger.kind === "/"
@@ -588,7 +607,9 @@ export function Composer(props: {
     trigger?.kind === "@"
       ? files
         ? "Aucun fichier ne correspond."
-        : "Je cherche dans le projet…"
+        : fileFailed
+          ? "Recherche impossible. Entrée pour réessayer, Échap pour quitter."
+          : "Je cherche dans le projet…"
       : trigger?.kind === "$"
         ? known.skills.length
           ? "Aucun skill ne correspond."
@@ -630,12 +651,29 @@ export function Composer(props: {
     }
   };
 
+  const insertMention = (value: string, at: number, fromMenu = false) => {
+    const el = input.current;
+    const previous = insertion.current;
+    insertion.current =
+      !fromMenu && previous?.after === text && previous.folder === folder && !previous.undone
+        ? { ...previous, after: value, at }
+        : {
+            before: text,
+            start: el?.selectionStart ?? caret,
+            end: el?.selectionEnd ?? caret,
+            after: value,
+            at,
+            folder,
+          };
+    setDismissed(null);
+    putText(value, at);
+  };
   const pick = (item: Suggestion) => {
     if (!trigger) return;
     if (item.type === "file" || item.type === "skill") {
       const word = item.type === "file" ? mention(item.path) : `$${item.skill.name}`;
       const next = replaceTrigger(text, trigger, word);
-      putText(next.text, next.caret);
+      insertMention(next.text, next.caret);
       return;
     }
     const command = item.command;
@@ -681,7 +719,8 @@ export function Composer(props: {
     if (at === null || !el) return;
     nextCaret.current = null;
     el.focus();
-    el.setSelectionRange(at, at);
+    el.setSelectionRange(at, selectionEnd.current ?? at);
+    selectionEnd.current = null;
   }, [text]);
 
   useLayoutEffect(() => {
@@ -980,7 +1019,11 @@ export function Composer(props: {
     }
     const before = text.slice(0, caret);
     const space = before && !/\s$/.test(before) ? " " : "";
-    putText(before + space + word + text.slice(caret), before.length + space.length + word.length);
+    // A word inserted from the menu is new, even just before an existing word.
+    // Leave the following text outside the range replaced by a suggestion.
+    const left = before + space + word;
+    const after = text.slice(input.current?.selectionEnd ?? caret);
+    insertMention(left + (/^\S/.test(after) ? " " : "") + after, left.length, true);
   };
   const openMcp = () => {
     setPlusOpen(false);
@@ -1258,6 +1301,7 @@ export function Composer(props: {
               suggesting && suggestions.length ? `sg-${highlighted}` : undefined
             }
             onChange={(e) => {
+              insertion.current = undefined;
               setText(e.target.value);
               setCaret(e.target.selectionStart);
               setActive(0);
@@ -1303,6 +1347,29 @@ export function Composer(props: {
               loadCatalog();
             }}
             onKeyDown={(e) => {
+              const change = insertion.current;
+              if (
+                change &&
+                change.folder === folder &&
+                !e.nativeEvent.isComposing &&
+                (e.ctrlKey || e.metaKey) &&
+                !e.altKey &&
+                e.key.toLowerCase() === "z"
+              ) {
+                if (!e.shiftKey && !change.undone && change.after === text) {
+                  e.preventDefault();
+                  change.undone = true;
+                  selectionEnd.current = change.end;
+                  putText(change.before, change.start);
+                  return;
+                }
+                if (e.shiftKey && change.undone && change.before === text) {
+                  e.preventDefault();
+                  change.undone = false;
+                  putText(change.after, change.at);
+                  return;
+                }
+              }
               if (suggesting && !e.nativeEvent.isComposing) {
                 const count = suggestions.length;
                 if (e.key === "ArrowDown" && count) {
@@ -1313,6 +1380,19 @@ export function Composer(props: {
                 if (e.key === "ArrowUp" && count) {
                   e.preventDefault();
                   setActive((highlighted - 1 + count) % count);
+                  return;
+                }
+                // Enter must not send a partial file mention while the search is in flight.
+                // Escape still dismisses the list. Touch keyboards keep their newline.
+                if (
+                  e.key === "Enter" &&
+                  !e.shiftKey &&
+                  fileQuery !== null &&
+                  files === null &&
+                  enterSends()
+                ) {
+                  e.preventDefault();
+                  if (fileFailed) retryFile((n) => n + 1);
                   return;
                 }
                 if ((e.key === "Enter" || e.key === "Tab") && !e.shiftKey && count) {

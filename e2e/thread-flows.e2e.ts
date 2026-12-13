@@ -297,6 +297,34 @@ describe("thread flows", () => {
   describe("decision card", () => {
     let thread: string;
 
+    it("keeps question drafts separate when paging and when another tab answers", () =>
+      withProjectThread("draft-a", {}, async (a) => {
+        const dc = card(a);
+        const next = byBtn(dc, "Demande suivante");
+        const field = dc.getByLabel("Ta réponse");
+        await say(a, "/choix");
+        await byHeading(dc, "Quelle file de messages ?").waitFor();
+        await withProjectThread("draft-b", {}, async (b) => {
+          await say(b, "/choix");
+          await next.waitFor();
+          for (const draft of ["Brouillon A", "Brouillon B"]) {
+            await byBtn(dc, /Autre chose/).click();
+            await field.fill(draft);
+            await next.click();
+          }
+          await poll(() => field.inputValue()).toBe("Brouillon A");
+          await next.click();
+          await poll(() => field.inputValue()).toBe("Brouillon B");
+          await byBtn(card(b), /SQS/).click();
+          await b.getByText("Compris : SQS.").waitFor();
+          await gone(next);
+          await poll(() => field.inputValue()).toBe("Brouillon A");
+          await field.press("Enter");
+          await a.getByText("Compris : Brouillon A.").waitFor();
+          await gone(dc);
+        });
+      }));
+
     it("asks above the composer and takes the answer from the keyboard", () =>
       withProjectThread(
         "decision",
