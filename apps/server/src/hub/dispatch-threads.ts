@@ -28,6 +28,7 @@ export type ThreadClientMessage = Extract<
   ClientMessage,
   {
     type:
+      | "journey"
       | "thread.variant"
       | "thread.create"
       | "thread.leave"
@@ -184,6 +185,9 @@ export async function handleThreadMessage(
       });
       return;
     }
+    case "journey":
+      host.journey(client, message);
+      return;
     case "thread.send":
       host.sendByUser(
         message.threadId,

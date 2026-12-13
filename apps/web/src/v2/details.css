@@ -393,3 +393,30 @@ video.story-picture {
   display: grid;
   gap: 12px;
 }
+
+.journey-badge.mini {
+  align-self: center;
+  min-height: 44px;
+  white-space: normal;
+  max-width: 100%;
+}
+.journey-view :is(input, button.b2, summary) {
+  min-height: 44px;
+}
+.path-code {
+  font: 600 18px/1.5 var(--mono, monospace);
+  letter-spacing: 0.04em;
+  user-select: all;
+}
+.journey-view .path-events {
+  display: grid;
+  gap: 12px;
+  list-style: decimal;
+}
+.path-events li::marker {
+  color: var(--muted);
+}
+.path-events li {
+  padding-inline-start: 6px;
+  border-inline-start: 2px solid var(--track);
+}

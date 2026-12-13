@@ -374,6 +374,7 @@ export function reduce(state: State, message: ServerMessage): State {
     case "mcpScopeApplied":
     case "firstResult":
     case "accessComparison":
+    case "journey":
     case "device.removed":
     case "permission.received":
     case "done":

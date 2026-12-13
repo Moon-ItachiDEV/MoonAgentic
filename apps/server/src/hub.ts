@@ -9,6 +9,7 @@ import {
 } from "./review-evidence.ts";
 import { activityRows, selectActivity, type Control } from "./hub/control-activity.ts";
 import { budgetAlerts } from "./hub/mission-budget.ts";
+import { Journeys } from "./hub/journeys.ts";
 import { verifyHandoff, type Handoff } from "./hub/handoff.ts";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, statSync, lstatSync, rmSync } from "node:fs";
@@ -417,6 +418,7 @@ export class Hub {
     string,
     { item: TextItem; dirty: boolean; timer?: NodeJS.Timeout }
   >();
+  private readonly journeys = new Journeys();
   private desktopActivity?: DesktopActivity;
   private closed = false;
   private indexTimer: ReturnType<typeof setTimeout> | undefined;
@@ -1260,7 +1262,10 @@ export class Hub {
     const send = client.send.bind(client);
     client.send = (message) => {
       const shown = this.shown(message);
-      if (shown && !this.heldBack(client, shown)) send(shown);
+      if (shown && !this.heldBack(client, shown)) {
+        this.journeys.forwarding(client, shown);
+        send(shown);
+      }
     };
     this.clients.add(client);
     this.quotas.onClientConnect();
@@ -1268,7 +1273,10 @@ export class Hub {
     // Sent at each connection, a phone's return to the screen included: each list of `/`
     // commands goes once, not once per thread.
     client.send({ type: "snapshot", snapshot: packSnapshot(this.snapshot(!!client.deviceId)) });
-    return () => this.clients.delete(client);
+    return () => {
+      this.journeys.disconnect(client);
+      this.clients.delete(client);
+    };
   }
 
   snapshot(pairedDevice = false): Snapshot {
@@ -1418,6 +1426,7 @@ export class Hub {
 
   /** Every window gets the whole state again, as /lock now lets it out. */
   private sendSnapshots(): void {
+    this.journeys.removeHidden((threadId) => this.lockedThread(threadId));
     this.desktopActivity?.reset(this.store.listThreads(), this.planner.list());
     const owner = packSnapshot(this.snapshot(false));
     let paired: Snapshot | undefined;
@@ -1518,6 +1527,8 @@ export class Hub {
       throw new Error(ONLY_ON_COMPUTER);
     }
     if (this.refuseLocked(message)) return;
+    if (message.type === "thread.send" && message.sendId)
+      this.journeys.begin(client, message.threadId, message.sendId);
     const sent = this.sendKey(client, message);
     const ackDuplicate = () => {
       if (
@@ -1538,7 +1549,11 @@ export class Hub {
     }
     try {
       await this.runMessage(client, message);
+      if (message.type === "thread.send" && message.sendId)
+        this.journeys.complete(client, message.threadId, message.sendId, false);
     } catch (error) {
+      if (message.type === "thread.send" && message.sendId)
+        this.journeys.complete(client, message.threadId, message.sendId, true);
       if (sent) this.sends.get(sent.actor)?.delete(sent.key);
       throw error;
     }
@@ -1592,6 +1607,7 @@ export class Hub {
       openCoordinator: (projectId, agentId, model) =>
         this.openCoordinator(projectId, agentId, model),
       admit: () => this.admit(),
+      journey: (screen, message) => this.journeys.control(screen, message),
       sendByUser: (threadId, msg, attachments, sentId) =>
         this.sendByUser(threadId, msg, attachments, sentId),
       resume: (threadId, sentId) => this.resume(threadId, sentId),
@@ -3391,6 +3407,7 @@ export class Hub {
     const quotaAnswer = turn.some((i) => i.kind === "tool") ? undefined : said;
     const quota = quotaStopped(helperError, quotaAnswer);
     const done = !cancelled && !failed && !quota && stopped === undefined;
+    this.journeys.helperEnded(parent.id, helper.id, done);
     // Done, the step is; stopped by the user, it is the thread's again, as it was before.
     const step = (e: PlanEntry): PlanEntry => {
       const { helperId: _helperId, by: _by, endedAt: _endedAt, ...active } = e;
@@ -4473,6 +4490,7 @@ export class Hub {
    */
   async close(): Promise<void> {
     this.closed = true;
+    this.journeys.close();
     this.desktopActivity?.close();
     for (const stop of this.catchingUp.values()) stop();
     const deadline = Date.now() + CLOSE_LIMIT_MS;
@@ -4726,6 +4744,7 @@ export class Hub {
       const hasInspectTool =
         !!this.coordinatorUrl && (!bot || !!bot.main || bot.accesses.includes("moonagentic"));
       const prompt = context ? `${context}\n\n${said}` : said;
+      this.journeys.prompt(thread.id, itemId);
       const stopReason = await session.prompt(prompt, preamble, [
         ...this.linksFor(session, text),
         ...this.attachments.blocks(thread.id, readyImages, !!session.promptCapabilities.image, {
@@ -6059,6 +6078,7 @@ export class Hub {
    * writes pass again, and the screens get it now: the thread does not look at work for good.
    */
   private settleTurn(threadId: string, end: TurnEnd): void {
+    this.journeys.settled(threadId, end.status === "error", this.cancelled.has(threadId));
     if (this.wrote(() => this.updateThread(threadId, end))) {
       this.unsettled.delete(threadId);
       return;
@@ -6509,6 +6529,7 @@ export class Hub {
   }
 
   private sendToViewers(threadId: string, message: ServerMessage): void {
+    if (message.type === "item") this.journeys.item(threadId, message.item.id, message.item.kind);
     for (const client of this.clients)
       if (client.openThreadIds?.has(threadId)) client.send(message);
   }
@@ -6646,12 +6667,15 @@ export class Hub {
   private broadcast(message: ServerMessage): void {
     this.desktopActivity?.update(message);
     if (message.type === "thread") {
+      this.journeys.status(message.thread);
       this.push.threadChanged(message.thread);
       this.activity?.threadChanged(message.thread);
       this.hermes.threadChanged(message.thread);
       this.threadClock.threadChanged(message.thread);
       message = { ...message, thread: reviewForDisplay(message.thread) };
     } else if (message.type === "threadRemoved") {
+      const removedId = message.threadId;
+      this.journeys.removeHidden((threadId) => threadId === removedId);
       this.push.threadRemoved(message.threadId);
       this.activity?.threadRemoved(message.threadId);
       this.hermes.threadRemoved(message.threadId);

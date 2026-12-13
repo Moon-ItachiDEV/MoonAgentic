@@ -48,6 +48,7 @@ import type { Client, TextItem } from "./helpers.ts";
 import type { HubPullRequests } from "./pull-requests.ts";
 
 export interface DispatchHost {
+  journey(client: Client, message: Extract<ClientMessage, { type: "journey" }>): void;
   readonly store: Store;
   readonly agents: Agents;
   readonly catalog: AgentCatalog;
@@ -272,6 +273,7 @@ const ROUTES: Record<ClientMessage["type"], "projects" | "threads" | "integratio
   "project.markRead": "projects",
   "thread.open": "threads",
   "thread.page": "threads",
+  journey: "threads",
   "thread.send": "threads",
   "thread.queue": "threads",
   "thread.queueEdit": "threads",

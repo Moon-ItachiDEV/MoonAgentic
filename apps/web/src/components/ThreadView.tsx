@@ -670,6 +670,7 @@ function Conversation({
     <div
       className="view"
       id="view"
+      data-journey-thread={thread.id}
       ref={view}
       onFocusCapture={(e) => {
         // An intermediate scroll can reach the old end before the whole

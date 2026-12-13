@@ -1,3 +1,4 @@
+import { JourneyLauncher } from "../journey/Launcher.tsx";
 import { tr } from "../i18n/text.ts";
 import { trackEditor } from "../native-inbox.ts";
 import { desktopShell, type DesktopDraft } from "../desktop.ts";
@@ -865,6 +866,7 @@ export function Composer(props: {
     const attachmentIds = images.ready.map((i) => i.id);
     const attachments = attachmentIds.length ? { attachments: attachmentIds } : {};
     if (thread) {
+      const observed = connection.journey.submit(thread.id);
       setBusy(true);
       images.hold(attachmentIds);
       let succeeded = false;
@@ -881,6 +883,7 @@ export function Composer(props: {
         await connection.request(
           {
             type: "thread.send",
+            ...(observed ? { sendId: observed } : {}),
             ...(reviewed?.expected ? { expected: reviewed.expected } : {}),
             requestId: newId(),
             threadId: thread.id,
@@ -898,6 +901,7 @@ export function Composer(props: {
         // The message and attachments stay in the composer, with the reason shown as a notice.
         connection.notify(e instanceof Error ? e.message : String(e));
       } finally {
+        if (observed) connection.journey.acknowledged(observed, succeeded);
         if (!succeeded) images.release(attachmentIds);
         setBusy(false);
       }
@@ -1300,6 +1304,7 @@ export function Composer(props: {
     >
       {!suggesting && (
         <div className="dcw">
+          {thread && <JourneyLauncher compact />}
           {thread?.quota && <QuotaBar thread={thread} quota={thread.quota} />}
           {trayQuota && !voice && !thread?.quota && (
             <div className={`updb glass qw ${trayQuota.level}`} role="status">
@@ -1431,6 +1436,7 @@ export function Composer(props: {
               suggesting && suggestions.length ? `sg-${highlighted}` : undefined
             }
             onChange={(e) => {
+              if (thread) connection.journey.typing(thread.id);
               insertion.current = undefined;
               setText(e.target.value);
               setCaret(e.target.selectionStart);

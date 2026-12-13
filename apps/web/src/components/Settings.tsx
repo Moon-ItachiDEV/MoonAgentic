@@ -22,6 +22,7 @@ import ShareCheck from "../sharing/ShareCheck.tsx";
 import { MemorySettings } from "./MemorySettings.tsx";
 import "../v2/preferences.css";
 import { setDefault, useDefaults } from "../defaults.ts";
+import { JourneyLauncher } from "../journey/Launcher.tsx";
 import { copyDiagnosticText, downloadDiagnosticText } from "../diagnostics.ts";
 import type { SettingsSection } from "../router.ts";
 import { mcpAgentsLabel, mcpScopeLabel, scopeOf } from "../mcp-scope.ts";
@@ -355,6 +356,9 @@ function DiagnosticsGroup() {
         <small>{tr("diagnosticsHint")}</small>
       </div>
       <div className="ins">
+        <Row title={tr("pathTitle")} text={tr("pathInfo")}>
+          <JourneyLauncher />
+        </Row>
         <Row
           title={tr("diagnosticReport")}
           text={error ? <span className="erx">{error}</span> : tr("checkReport")}

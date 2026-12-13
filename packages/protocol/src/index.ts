@@ -2258,7 +2258,51 @@ export const ARTIFACT_LIBRARY_HOSTS = {
   fonts: ["https://fonts.gstatic.com"],
 } as const;
 
+export type JourneyStage =
+  | "accepted"
+  | "duplicate"
+  | "rejected"
+  | "queued"
+  | "saved"
+  | "prompt"
+  | "waiting"
+  | "resumed"
+  | "delegate"
+  | "delegatedDone"
+  | "delegatedStopped"
+  | "answer"
+  | "done"
+  | "cancelled"
+  | "failed"
+  | "detached"
+  | "attached"
+  | "closedThread"
+  | "reopened"
+  | "sentUser"
+  | "receivedUser"
+  | "shownUser"
+  | "sentAnswer"
+  | "receivedAnswer"
+  | "shownAnswer"
+  | "cut";
+
+export interface JourneyEvent {
+  stage: JourneyStage;
+  /** Server observation time relative to the action, on one monotonic clock. */
+  ms: number;
+  /** Receiver's own interval from reception to the document, when available. */
+  renderMs?: number;
+}
+
+export type JourneyUpdate =
+  | { kind: "listen"; code: string }
+  | { kind: "paired" }
+  | { kind: "track"; events: JourneyEvent[] }
+  | { kind: "end"; reason: "expired" | "invalid" | "full" | "stopped" | "unavailable" }
+  | { kind: "expect"; itemId: string; generation: number; target: "user" | "answer" };
+
 export type ServerMessage =
+  | { type: "journey"; nonce: string; update: JourneyUpdate; threadId?: string }
   | { type: "snapshot"; snapshot: Snapshot }
   | { type: "agents"; agents: AgentInfo[] }
   | { type: "favorites"; favorites: Favorites; order?: FavoriteRef[] }

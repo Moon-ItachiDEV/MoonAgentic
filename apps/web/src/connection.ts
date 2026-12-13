@@ -1,3 +1,4 @@
+import { JourneyClient } from "./journey/client.ts";
 import { receivedMessage } from "./transfers.ts";
 import {
   type ClientMessage,
@@ -457,6 +458,11 @@ type BotReplyTo<T extends Request["type"]> = T extends "bot.routines"
           : ServerMessage;
 
 export class Connection {
+  readonly journey = new JourneyClient((frame) => {
+    if (this.socket?.readyState !== WebSocket.OPEN) return false;
+    this.socket.send(JSON.stringify(frame));
+    return true;
+  });
   private state: State = initialState;
   private readonly listeners = new Set<() => void>();
   private readonly pending = new Map<string, Pending>();
@@ -638,6 +644,7 @@ export class Connection {
   desktopSleep(): number {
     if (this.state.status === "unauthorized") return 0;
     this.sleeping = true;
+    this.journey.disconnect();
     const uncertain = this.outstanding();
     this.attempt++;
     this.ticketAbort?.abort();
@@ -1131,6 +1138,7 @@ export class Connection {
         return false;
       }
       this.socket.send(frame);
+      if (kept.type === "thread.send" && kept.sendId) this.journey.socket(kept.sendId);
       this.unconfirmed.push(kept as ClientMessage & { sendId: string });
       this.confirm(this.socket);
       return true;
@@ -1252,12 +1260,14 @@ export class Connection {
       });
       this.stopHeartbeat();
       if (this.pingMs > 0) this.pingTimer = setInterval(() => this.ping(), this.pingMs);
+      this.journey.resume();
       for (const threadId of this.openThreadIds)
         socket.send(JSON.stringify(this.opening(threadId)));
       // What the user did on the connection that died, unknown to have arrived, goes again:
       // the server does each once, by its id.
       for (const message of this.unconfirmed) {
         socket.send(JSON.stringify(message));
+        if (message.type === "thread.send") this.journey.socket(message.sendId, true);
         if ("requestId" in message && message.requestId) {
           const p = this.pending.get(message.requestId);
           if (p) p.again = false;
@@ -1279,6 +1289,7 @@ export class Connection {
         console.warn("Trame WebSocket invalide ignorée :", error);
         return;
       }
+      this.journey.receive(message);
       // Any message is a sign of life.
       clearTimeout(this.pongTimer);
       this.pongTimer = undefined;
@@ -1411,6 +1422,7 @@ export class Connection {
     // Once only, whether the heartbeat or the browser noticed first.
     if (this.socket !== which) return;
     this.socket = null;
+    this.journey.disconnect();
     this.stopHeartbeat();
     // A request written may have been read and done: it is asked again of the same server,
     // which answers it without doing it twice. Until then, or its wait over, it waits.
@@ -1465,6 +1477,8 @@ export class Connection {
   }
 
   private set(next: State): void {
+    if (next.status === "unauthorized" && this.journey.get().mode !== "off")
+      this.journey.clear(undefined, false);
     // When the host confirms a lock or project removal, retract any
     // offline copies that this browser can now reach. No replay on reconnect.
     if (next.status === "open" && next.ready && next.projects !== this.state.projects) {

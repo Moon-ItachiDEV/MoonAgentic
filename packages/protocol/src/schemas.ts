@@ -180,6 +180,39 @@ export type ReadingTarget = z.infer<typeof readingTarget>;
 export const ClientMessage = z.discriminatedUnion("type", [
   z
     .object({
+      type: z.literal("journey"),
+      nonce: z.string().regex(/^[0-9a-f]{32}$/),
+      operation: z.discriminatedUnion("kind", [
+        z.object({ kind: z.literal("listen") }).strict(),
+        z
+          .object({
+            kind: z.literal("pair"),
+            code: z.string().regex(/^[0-9A-F]{12}$/),
+            action: sendId,
+          })
+          .strict(),
+        z.object({ kind: z.literal("resume") }).strict(),
+        z.object({ kind: z.literal("stop") }).strict(),
+        z
+          .object({
+            kind: z.literal("received"),
+            generation: z.number().int().min(1).max(64),
+            target: z.enum(["user", "answer"]),
+          })
+          .strict(),
+        z
+          .object({
+            kind: z.literal("shown"),
+            generation: z.number().int().min(1).max(64),
+            target: z.enum(["user", "answer"]),
+            renderMs: z.number().int().min(0).max(600000).optional(),
+          })
+          .strict(),
+      ]),
+    })
+    .strict(),
+  z
+    .object({
       type: z.literal("reading.share"),
       requestId: id,
       threadId: id,
