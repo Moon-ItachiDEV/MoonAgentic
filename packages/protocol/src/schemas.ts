@@ -691,6 +691,16 @@ export const ClientMessage = z.discriminatedUnion("type", [
       expected: z.string().min(1).max(150000),
     })
     .strict(),
+  z
+    .object({
+      type: z.literal("first.check"),
+      requestId: id,
+      step: z.enum(["folder", "agent", "session", "access"]),
+      agentId: id.optional(),
+      projectId: id.optional(),
+      confirmSession: z.boolean().optional(),
+    })
+    .strict(),
   z.object({ type: z.literal("thread.compareAccess"), threadId: id, requestId: id }),
   z.object({
     type: z.literal("thread.setPermissionMode"),

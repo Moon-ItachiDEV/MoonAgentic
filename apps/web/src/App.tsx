@@ -134,6 +134,9 @@ const ReviewDialog = onDemand(() =>
 const NewProjectDialog = onDemand(() =>
   import("./components/NewProjectDialog.tsx").then((m) => m.NewProjectDialog),
 );
+const GettingStarted = onDemand(() =>
+  import("./start/GettingStarted.tsx").then((m) => m.GettingStarted),
+);
 const ReviewPanel = onDemand(() =>
   import("./components/ReviewPanel.tsx").then((m) => m.ReviewPanel),
 );
@@ -255,6 +258,7 @@ export function App({ restored }: { restored?: WindowView } = {}) {
   // The layout follows the window's width: phone, iPad, computer.
   const screen = useScreen();
   const flags = useScrFlags();
+  const [intro, start] = useState(false);
   const [creatingProject, setCreatingProject] = useState(false);
   const [reviewOpen, setReviewOpen] = useState(!!restored?.review);
   const reviewOnWake = useRef(restored?.review);
@@ -1580,7 +1584,7 @@ export function App({ restored }: { restored?: WindowView } = {}) {
             </Suspense>
           </ErrorBoundary>
         ) : route.name === "home" || route.name === "settings" ? (
-          <Home loading={!state.ready} />
+          <Home loading={!state.ready} onStart={() => start(true)} />
         ) : route.name === "thread" ? (
           thread ? (
             <ThreadView
@@ -1958,6 +1962,28 @@ export function App({ restored }: { restored?: WindowView } = {}) {
         )}
         <div className="veil" id="veil" onClick={() => setDrawer(false)} />
       </section>
+      {intro && (
+        <LazyOverlay
+          open
+          retry={GettingStarted.retry}
+          resetKey="intro"
+          onClose={() => start(false)}
+        >
+          <GettingStarted
+            projects={codeProjects}
+            agents={state.agents}
+            onClose={() => start(false)}
+            onAgents={() => {
+              start(false);
+              openAgents();
+            }}
+            onNewProject={() => {
+              start(false);
+              setCreatingProject(true);
+            }}
+          />
+        </LazyOverlay>
+      )}
       {thread?.workspace && !thread.archived && (
         <LazyOverlay
           open={reviewing}

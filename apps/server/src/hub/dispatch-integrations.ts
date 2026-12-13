@@ -81,6 +81,7 @@ export type IntegrationClientMessage = Extract<
       | "skills.find"
       | "skills.install"
       | "skills.previewUpdate"
+      | "first.check"
       | "mcp.applyScope"
       | "skills.update"
       | "skills.checkUpdates"
@@ -503,6 +504,11 @@ export async function handleIntegrationMessage(
         });
       });
       client.send(host.skillsReply(message.requestId));
+      return;
+    }
+    case "first.check": {
+      const result = await host.firstCheck(message);
+      client.send({ type: "firstResult", requestId: message.requestId, result });
       return;
     }
     case "mcp.applyScope": {

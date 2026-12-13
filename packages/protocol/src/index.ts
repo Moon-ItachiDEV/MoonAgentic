@@ -348,6 +348,18 @@ export interface ActivityPanel {
   at: number;
   warnings: string[];
 }
+export type FirstRunResult =
+  | "ok"
+  | "no-project"
+  | "not-directory"
+  | "missing"
+  | "unreadable"
+  | "read-only"
+  | "no-agent"
+  | "unavailable"
+  | "consent"
+  | "sign-in"
+  | "session-failed";
 export interface AgentInfo {
   id: AgentId;
   name: string;
@@ -2289,6 +2301,7 @@ export type ServerMessage =
       rulesUpdatedAt?: number;
     }
   | { type: "mcpScopeApplied"; requestId: string }
+  | { type: "firstResult"; requestId: string; result: FirstRunResult }
   | { type: "accessComparison"; requestId: string; agents: AccessComparison[] }
   | { type: "requests"; requests: PendingRequest[] }
   /** Sent by the host once the pending call has been resolved. Not an execution result. */

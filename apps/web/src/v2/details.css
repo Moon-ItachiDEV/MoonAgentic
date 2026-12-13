@@ -347,3 +347,49 @@ video.story-picture {
 .wake-report button {
   min-height: 44px;
 }
+
+.practice-start {
+  min-height: 44px;
+  font-size: 13px;
+  background: var(--bg);
+  border: 1px solid var(--track);
+  color: var(--fg);
+  max-width: 100%;
+  padding: 9px 16px;
+  border-radius: 24px;
+}
+.practice-start:hover {
+  border-color: var(--accent);
+}
+.practice-stack {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+}
+.practice-stack .practice-code {
+  color: var(--fg);
+  padding: 12px;
+  border: 1px solid var(--track);
+  border-radius: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  line-height: 1.55;
+  user-select: text;
+}
+.practice-stack .practice-steps {
+  font-size: 14px;
+  line-height: 1.6;
+  color: var(--muted);
+}
+.practice-stack .practice-steps [aria-current] {
+  color: var(--fg);
+  font-weight: 600;
+}
+.practice-stack .practice-steps button {
+  min-height: 44px;
+}
+.practice-stack form {
+  display: grid;
+  gap: 12px;
+}

@@ -14,7 +14,7 @@ import {
 } from "../src/server-process.ts";
 import { DEFAULTS, readSettings, writeSettings } from "../src/settings.ts";
 import { mergePaths, pathFromShell } from "../src/shell-path.ts";
-import { stateLabel, statusPage } from "../src/status-page.ts";
+import { stateLabel, statusPage, startupAdvice } from "../src/status-page.ts";
 
 const held = vi.hoisted(() => ({ ms: 0 }));
 vi.mock("node:child_process", async (importOriginal) => {
@@ -121,6 +121,18 @@ describe("readLine, restartDelay, PATH, settings, statusPage, and renameImports"
     expect(readSettings(file)).toEqual(DEFAULTS);
 
     expect(stateLabel({ kind: "ready", url: "x" }, 4747)).toBe("En marche, port 4747");
+    for (const [cause, advice] of [
+      ["EACCES", "Accès"],
+      ["ENOSPC", "Stockage"],
+      ["EADDRINUSE", "Adresse"],
+      ["ENOENT", "introuvable"],
+      ["SQLITE_CORRUPT", "copie"],
+      ["SQLITE_BUSY", "occupée"],
+    ] as const) {
+      const result = startupAdvice(cause + " /private/secret");
+      expect(result).toContain(advice);
+      expect(result).not.toContain("secret");
+    }
     const page = statusPage({ kind: "restarting", reason: "<b>port</b>" }, "C:\\logs");
     expect(page).toContain("MoonAgentic redémarre");
     expect(page).not.toContain("<b>port</b>");

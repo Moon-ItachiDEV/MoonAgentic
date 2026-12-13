@@ -1,3 +1,4 @@
+import { firstCheck } from "./first-run.ts";
 import { DesktopActivity } from "./desktop-activity.ts";
 import {
   checkReview,
@@ -1607,6 +1608,15 @@ export class Hub {
       handoff: (message) => this.handoff(message),
       controlActivity: (client, message) => this.controlActivity(client, message),
       reviewProof: (message) => this.reviewProof(message),
+      firstCheck: (message) =>
+        firstCheck(message, {
+          agents: this.agents,
+          catalog: this.catalog,
+          project: (id) => {
+            const p = this.store.getProject(id);
+            return p && !p.archived && !this.locks.isLocked(id) ? p.path : undefined;
+          },
+        }),
       switchAgent: (threadId, agentId) => this.switchAgent(threadId, agentId),
       quotaRules: (projectId) => this.quotaRules(projectId),
       setThreadQuota: (threadId, quota) => this.setThreadQuota(threadId, quota),

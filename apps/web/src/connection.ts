@@ -347,6 +347,7 @@ type ReplyTypes = {
   "skills.previewUpdate": "skillComparison";
   "project.profile": "profilePreview";
   "mcp.applyScope": "mcpScopeApplied";
+  "first.check": "firstResult";
   "reading.share": "readingPoints";
   "reading.list": "readingPoints";
   "reading.resume": "readingPlace";

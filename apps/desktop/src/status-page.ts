@@ -20,6 +20,22 @@ export function stateLabel(state: ServerState, port: number): string {
   }
 }
 
+export function startupAdvice(reason: string) {
+  if (/EADDRINUSE|port.*(?:pris|utilisé|occupé)/i.test(reason))
+    return "Adresse locale occupée. Vérifie si une autre fenêtre MoonAgentic est déjà ouverte.";
+  if (/ENOSPC|disque.*plein|disk is full/i.test(reason))
+    return "Stockage saturé. Libère de l’espace sur le disque des données.";
+  if (/EACCES|EPERM|permission|accès refusé|read.only/i.test(reason))
+    return "Accès au dossier refusé. Vérifie que le compte courant peut lire et modifier le dossier de données.";
+  if (/SQLITE_BUSY|locked|verrouill/i.test(reason))
+    return "Base occupée. Ferme l’autre instance qui utilise ce profil.";
+  if (/SQLITE_CORRUPT|malformed|corromp/i.test(reason))
+    return "La base ne peut pas être lue. Garde une copie du profil avant de vérifier les sauvegardes.";
+  if (/ENOENT|introuvable/i.test(reason))
+    return "Élément introuvable. Vérifie que le disque des données est branché et l’application complète.";
+  return "Consulte le journal local pour identifier l’étape interrompue.";
+}
+
 /** The page the window shows until the server first answers. */
 export function statusPage(state: ServerState, logDir: string): string {
   const title =
@@ -47,6 +63,7 @@ export function statusPage(state: ServerState, logDir: string): string {
 <body><main>
   <h1>${escape(title)}</h1>
   <p>${escape(detail)}</p>
+  ${state.kind === "failed" || state.kind === "restarting" ? `<p>${escape(startupAdvice(detail))}</p><p>Une fois le problème corrigé, choisis « Redémarrer le serveur » dans le menu de l’icône MoonAgentic.</p>` : ""}
   <p>Journal : <code>${escape(logDir)}</code></p>
 </main></body></html>`;
 }

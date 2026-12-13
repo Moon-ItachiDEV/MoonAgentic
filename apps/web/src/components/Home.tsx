@@ -35,7 +35,7 @@ export const greetLine = (hour: number, pick: number): string => {
 };
 
 /** The home page: the mark and a line, above the composer. */
-export function Home({ loading }: { loading?: boolean }) {
+export function Home({ loading, onStart }: { loading?: boolean; onStart?: () => void }) {
   const [pick] = useState(() => Math.floor(Math.random() * 3));
   return (
     <div className="view" id="view">
@@ -43,6 +43,11 @@ export function Home({ loading }: { loading?: boolean }) {
         <div className="greet gp on">
           <MoonMark className="mk" />
           <h1>{loading ? "Chargement…" : greetLine(new Date().getHours(), pick)}</h1>
+          {onStart && (
+            <button className="practice-start press" onClick={onStart}>
+              Premiers pas · démo sans compte
+            </button>
+          )}
         </div>
       </div>
       <div className="end" />

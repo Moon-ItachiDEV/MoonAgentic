@@ -200,6 +200,9 @@ export interface DispatchHost {
     message: Extract<ClientMessage, { type: "project.controlActivity" }>,
   ): Promise<import("@moonagentic/protocol").ActivityPanel>;
   reviewProof(message: Extract<ClientMessage, { type: "thread.reviewProof" }>): Promise<string>;
+  firstCheck(
+    message: Extract<ClientMessage, { type: "first.check" }>,
+  ): Promise<import("@moonagentic/protocol").FirstRunResult>;
   quotaRules(projectId: string): ProjectQuotaRules | undefined;
   setThreadQuota(threadId: string, quota: ThreadQuota | null): void;
   dropRelief(threadId: string): void;
@@ -393,6 +396,7 @@ const ROUTES: Record<ClientMessage["type"], "projects" | "threads" | "integratio
   "skills.find": "integrations",
   "skills.install": "integrations",
   "skills.previewUpdate": "integrations",
+  "first.check": "integrations",
   "mcp.applyScope": "integrations",
   "skills.update": "integrations",
   "skills.checkUpdates": "integrations",
