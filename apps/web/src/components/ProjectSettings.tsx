@@ -1,3 +1,4 @@
+import { QuotaForecast } from "./QuotaForecast.tsx";
 import {
   type AgentInfo,
   type Artifact,
@@ -1293,6 +1294,7 @@ function FallbackPane(props: {
   onChange: (next: { on: boolean; back: boolean; models: FavoriteRef[] }) => void;
 }) {
   const { agents, fallback, onChange } = props;
+  const [simulate, setSimulate] = useState(false);
   const ready = agents.filter((a) => a.available);
   // Keep the user's ranking and let them free a slot even after a model disappeared.
   const missing = fallback.models.filter((ref) => {
@@ -1324,7 +1326,17 @@ function FallbackPane(props: {
   };
   return (
     <>
+      {simulate && (
+        <QuotaForecast
+          projectId={props.projectId}
+          agents={agents}
+          onClose={() => setSimulate(false)}
+        />
+      )}
       <div className="ins">
+        <button className="it" onClick={() => setSimulate(true)}>
+          <span className="tx">Simuler une limite</span>
+        </button>
         <div className="it ro">
           <span className="tx">Passer au secours</span>
           <button

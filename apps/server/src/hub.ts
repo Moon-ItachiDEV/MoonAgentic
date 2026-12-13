@@ -1571,6 +1571,7 @@ export class Hub {
       setArchived: (threadId, archived) => this.setArchived(threadId, archived),
       deleteThread: (threadId) => this.deleteThread(threadId),
       removeProject: (projectId) => this.removeProject(projectId),
+      quotaPreview: (id, at, thread, unknown) => this.quotaRelief.preview(id, at, thread, unknown),
       switchAgent: (threadId, agentId) => this.switchAgent(threadId, agentId),
       quotaRules: (projectId) => this.quotaRules(projectId),
       setThreadQuota: (threadId, quota) => this.setThreadQuota(threadId, quota),

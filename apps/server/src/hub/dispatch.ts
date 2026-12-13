@@ -186,6 +186,12 @@ export interface DispatchHost {
   deleteThread(threadId: string): Promise<void>;
   removeProject(projectId: string): Promise<void>;
   switchAgent(threadId: string, agentId: string): Promise<void>;
+  quotaPreview(
+    id: string,
+    at: number,
+    thread?: string,
+    unknown?: boolean,
+  ): import("@moonagentic/protocol").QuotaScenario[];
   quotaRules(projectId: string): ProjectQuotaRules | undefined;
   setThreadQuota(threadId: string, quota: ThreadQuota | null): void;
   dropRelief(threadId: string): void;
@@ -287,6 +293,7 @@ const ROUTES: Record<ClientMessage["type"], "projects" | "threads" | "integratio
   "project.setAutoPull": "projects",
   "project.setAutoReview": "projects",
   "project.setPaused": "projects",
+  "project.quotaPreview": "projects",
   "project.setQuotaRules": "projects",
   "project.setLook": "projects",
   "memory.list": "integrations",

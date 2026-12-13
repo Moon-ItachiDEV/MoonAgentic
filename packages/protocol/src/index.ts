@@ -161,6 +161,24 @@ export interface ModelChoice {
   description?: string;
 }
 
+export interface QuotaScenario {
+  label: string;
+  primary?: FavoriteRef;
+  unavailable?: string;
+  choices: {
+    ref: FavoriteRef;
+    via: "project" | "role";
+    reason?: string;
+    losses: string[];
+    quota: "unknown" | "spent" | "available";
+    reset?: number;
+    readAt?: number;
+    extra: string[];
+    back: boolean;
+  }[];
+  resume: boolean;
+  returnAt?: number;
+}
 export interface AgentInfo {
   id: AgentId;
   name: string;
@@ -2031,6 +2049,7 @@ export type ServerMessage =
   /** Hermes's state, after it changed or when asked with `hermes.get`. */
   | { type: "hermes"; hermes: HermesStatus }
   /** Every permission request still waiting, after one is added or answered. */
+  | { type: "quotaPreview"; requestId: string; lines: QuotaScenario[]; at: number }
   | { type: "accessComparison"; requestId: string; agents: AccessComparison[] }
   | { type: "requests"; requests: PendingRequest[] }
   /** Sent by the host once the pending call has been resolved. Not an execution result. */

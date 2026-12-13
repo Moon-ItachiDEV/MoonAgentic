@@ -69,6 +69,7 @@ export type ProjectClientMessage = Extract<
       | "project.setAutoPull"
       | "project.setAutoReview"
       | "project.setPaused"
+      | "project.quotaPreview"
       | "project.setQuotaRules"
       | "project.setLook"
       | "project.setup"
@@ -338,6 +339,13 @@ export async function handleProjectMessage(
       const project = host.store.getProject(message.projectId);
       if (!project) throw new Error("Ce projet n'existe plus.");
       await host.setPaused(project, message.paused);
+      return;
+    }
+    case "project.quotaPreview": {
+      const at = Date.now();
+      if (!host.store.getProject(message.projectId)) throw new Error("Projet introuvable.");
+      const lines = host.quotaPreview(message.projectId, at, message.threadId, message.unknown);
+      client.send({ type: "quotaPreview", requestId: message.requestId, at, lines });
       return;
     }
     case "project.setQuotaRules": {

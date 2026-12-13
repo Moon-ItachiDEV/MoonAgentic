@@ -332,6 +332,7 @@ type Request = Extract<ClientMessage, { requestId: string }> | OptionalRequest;
 type ReplyTypes = {
   "thread.restorePreview": "restorePreview";
   "item.revisions": "itemRevisions";
+  "project.quotaPreview": "quotaPreview";
   "reading.share": "readingPoints";
   "reading.list": "readingPoints";
   "reading.resume": "readingPlace";

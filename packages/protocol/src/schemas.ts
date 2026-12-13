@@ -466,6 +466,15 @@ export const ClientMessage = z.discriminatedUnion("type", [
   z.object({ type: z.literal("item.get"), requestId: id, threadId: id, itemId: id }),
   /** Hands the thread to another agent, which gets the conversation so far. */
   z.object({ type: z.literal("thread.switchAgent"), threadId: id, agentId: id }),
+  z
+    .object({
+      type: z.literal("project.quotaPreview"),
+      requestId: id,
+      projectId: id,
+      threadId: id.optional(),
+      unknown: z.boolean().optional(),
+    })
+    .strict(),
   z.object({ type: z.literal("thread.compareAccess"), threadId: id, requestId: id }),
   z.object({
     type: z.literal("thread.setPermissionMode"),
