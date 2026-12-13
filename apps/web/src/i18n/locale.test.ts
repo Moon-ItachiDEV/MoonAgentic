@@ -2,7 +2,7 @@ import { afterEach, expect, it } from "vitest";
 import { composerCommands } from "../commands.ts";
 import { modelLabel } from "../model-label.ts";
 import { formatPercent, quotaWarning } from "../quotas.ts";
-import { clockLabel, date, number, parseLocale, regions, setLocale } from "./locale.ts";
+import { clockLabel, time, date, number, parseLocale, regions, setLocale } from "./locale.ts";
 import { catalog } from "./catalog.ts";
 import { count, expand, form, formatMessage, plurals, tr } from "./text.ts";
 
@@ -53,6 +53,32 @@ it("selects plurals by language and formats by region", () => {
   expect(clockLabel("25:10")).toBe("25:10");
   expect(parseLocale("bad", "bad")).toEqual({ language: "fr", region: "fr-FR" });
   expect(parseLocale("en", undefined)).toEqual({ language: "en", region: "en-US" });
+});
+it("keeps literal schedules stable but follows the current zone for instants", () => {
+  const original = process.env.TZ;
+  const instant = Date.UTC(2026, 1, 14, 17, 30);
+  try {
+    for (const zone of [
+      "America/Los_Angeles",
+      "UTC",
+      "Asia/Kathmandu",
+      "Europe/Paris",
+      "Australia/Adelaide",
+    ]) {
+      process.env.TZ = zone;
+      for (const region of regions) {
+        setLocale({ language: "fr", region });
+        const options = { hour: "2-digit", minute: "2-digit" } as const;
+        expect(time(instant)).toBe(new Date(instant).toLocaleTimeString(region, options));
+        expect(clockLabel("17:30")).toBe(
+          new Date(instant).toLocaleTimeString(region, { ...options, timeZone: "UTC" }),
+        );
+      }
+    }
+  } finally {
+    if (original === undefined) delete process.env.TZ;
+    else process.env.TZ = original;
+  }
 });
 it("preserves identifiers, command templates, model names and opaque user text", () => {
   const tag = "Réglages /revue {1} $& $1 <i> 👁️";

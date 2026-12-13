@@ -44,18 +44,28 @@ export const date = (
   options: Intl.DateTimeFormatOptions = { day: "numeric", month: "short", year: "numeric" },
 ) => new Intl.DateTimeFormat(region(), options).format(at);
 const clocks = new Map<Region, Intl.DateTimeFormat>();
-export function time(at: number | Date) {
+// An Intl formatter captures its default zone at construction. Keep only the
+// region in the cache and read local clock fields afresh after a zone change.
+function wallTime(hour: number, minute: number) {
   let clock = clocks.get(region());
   if (!clock) {
-    clock = new Intl.DateTimeFormat(region(), { hour: "2-digit", minute: "2-digit" });
+    clock = new Intl.DateTimeFormat(region(), {
+      hour: "2-digit",
+      minute: "2-digit",
+      timeZone: "UTC",
+    });
     clocks.set(region(), clock);
   }
-  return clock.format(at);
+  return clock.format(Date.UTC(2000, 0, 1, hour, minute));
+}
+export function time(at: number | Date) {
+  const local = typeof at === "number" ? new Date(at) : at;
+  return wallTime(local.getHours(), local.getMinutes());
 }
 /** Localize a clock label only. Input values and stored schedules stay HH:MM. */
 export function clockLabel(raw: string) {
   if (!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(raw)) return raw;
-  return time(new Date(2026, 0, 15, Number(raw.slice(0, 2)), Number(raw.slice(3))));
+  return wallTime(Number(raw.slice(0, 2)), Number(raw.slice(3)));
 }
 export const stamp = (at: number | Date) => date(at) + " · " + time(at);
 const listeners = new Set<() => void>();
