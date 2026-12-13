@@ -101,6 +101,50 @@ describe("reading a report", () => {
           }
         }));
     }
+  it("returns to the same visible message position if earlier replies grow while the outline is open", () =>
+    withPage(env, { ...DESK, raw: true }, async (page, errors) => {
+      let append: (id: string, text: string) => void = () => {
+        throw new Error("offline");
+      };
+      await page.routeWebSocket(/\/ws\b/, (socket) => {
+        socket.connectToServer();
+        let rev = 6;
+        append = (itemId, text) =>
+          socket.send(
+            JSON.stringify({ type: "append", threadId: "report-1", itemId, text, rev: ++rev }),
+          );
+      });
+      const url = new URL(env.url);
+      url.pathname = "/t/report-1";
+      await page.goto(url.href);
+      const item = page.locator('[data-item="a3"]');
+      const menu = byBtn(item, /Sommaire/);
+      await menu.focus();
+      const position = () =>
+        item.evaluate(
+          (el) => el.getBoundingClientRect().top - el.closest(".view")!.getBoundingClientRect().top,
+        );
+      const before = await position();
+      await page.keyboard.press("Enter");
+      const section = byBtn(item, "3. Résultats (2)");
+      await section.waitFor();
+      // The late layout is measurable even on hosts that already loaded all fonts.
+      const prior = page.locator('[data-item="a1"]');
+      const height = await prior.evaluate((el) => el.getBoundingClientRect().height);
+      append("a1", "\n\n" + "Mesure en cours. ".repeat(48));
+      await poll(() => prior.evaluate((el) => el.getBoundingClientRect().height)).toBeGreaterThan(
+        height + 60,
+      );
+      await section.click();
+      const target = item.locator(".md h2").nth(1);
+      await poll(() => target.evaluate((el) => el === document.activeElement)).toBe(true);
+      append("a3", "\n\nFin reçue en direct.");
+      await item.getByText("Fin reçue en direct.", { exact: true }).waitFor({ state: "attached" });
+      await byBtn(item, "Reprendre ma lecture").click();
+      await poll(async () => Math.abs(before - (await position()))).toBeLessThan(3);
+      expect(await menu.evaluate((b) => b === document.activeElement)).toBe(true);
+      expect(errors).toEqual([]);
+    }));
   it("localizes reading controls independently of quotations and the selected region", () =>
     withPage(
       env,

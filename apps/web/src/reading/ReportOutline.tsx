@@ -3,13 +3,26 @@ import { readingText } from "../i18n/messages/reading.ts";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { sections, type Section } from "./report.ts";
 
+/** Earlier messages can finish layout or receive text during the jump. The
+ * sticky outline itself moves, so anchor the containing message in the view. */
+function remember(root: HTMLElement | null) {
+  const item = root?.closest<HTMLElement>("[data-item]");
+  const view = item?.closest<HTMLElement>(".view");
+  if (!item || !view) return;
+  const offset = () => item.getBoundingClientRect().top - view.getBoundingClientRect().top;
+  const top = offset();
+  return () => {
+    if (item.isConnected && view.contains(item)) view.scrollTop += offset() - top;
+  };
+}
+
 export function ReportOutline({ body, expand }: { body: string; expand: () => void }) {
   const list = useMemo(() => sections(body), [body]);
   const root = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
   const [jump, setJump] = useState<Section>();
   const [error, setError] = useState(false);
-  const previous = useRef<{ view: HTMLElement; top: number } | undefined>(undefined);
+  const previous = useRef<ReturnType<typeof remember>>(undefined);
   const [canReturn, setReturn] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
@@ -18,8 +31,7 @@ export function ReportOutline({ body, expand }: { body: string; expand: () => vo
     const seek = (e: Event) => {
       const s = list[(e as CustomEvent<number>).detail];
       if (!s) return;
-      const view = root.current?.closest<HTMLElement>(".view");
-      if (view) previous.current = { view, top: view.scrollTop };
+      previous.current = remember(root.current);
       expand();
       setJump(s);
     };
@@ -50,8 +62,7 @@ export function ReportOutline({ body, expand }: { body: string; expand: () => vo
   }, [jump]);
   if (!list.length) return null;
   const toggle = () => {
-    const view = root.current?.closest<HTMLElement>(".view");
-    if (view && !open) previous.current = { view, top: view.scrollTop };
+    if (!open) previous.current = remember(root.current);
     setError(false);
     setOpen(!open);
   };
@@ -68,7 +79,8 @@ export function ReportOutline({ body, expand }: { body: string; expand: () => vo
             setOpen(false);
             setReturn(false);
             trigger.current?.focus({ preventScroll: true });
-            if (prior) prior.view.scrollTop = prior.top;
+            prior?.();
+            previous.current = undefined;
           }}
         >
           {readingText("continueReading")}
