@@ -134,6 +134,69 @@ describe("git, review, project settings, artifacts, images, and on-demand screen
   });
 
   describe("review remarks & sync against main", () => {
+    it("keeps a manually narrowed commit selection closed to new files", () =>
+      withWorktree("review-selection", async ({ page, folder }) => {
+        writeFileSync(path.join(folder, "alpha.md"), "A\n");
+        writeFileSync(path.join(folder, "beta.md"), "B\n");
+        const panel = byDlg(page, "Modifications");
+        const tick = (name: string) =>
+          panel.getByRole("checkbox", { name: `Envoyer ${name}`, exact: true });
+        await byBtn(page, /^Modifications/).click();
+        await byBtn(panel, "Tout décocher", true).click();
+        await tick("alpha.md").click();
+        writeFileSync(path.join(folder, "arrive.md"), "C\n");
+        await ui.byTab(panel, "Fichiers").click();
+        await ui.byTab(panel, /^Modifications/).click();
+        await tick("arrive.md").waitFor();
+        expect(await tick("alpha.md").isChecked()).toBe(true);
+        expect(await tick("beta.md").isChecked()).toBe(false);
+        expect(await tick("arrive.md").isChecked()).toBe(false);
+        await tick("arrive.md").click();
+        expect(await tick("arrive.md").isChecked()).toBe(true);
+      }));
+
+    it("keeps excluded changes unticked when Git detects a rename", () =>
+      withWorktree("review-rename", async ({ page, folder }) => {
+        writeFileSync(path.join(folder, "notes.md"), "# Notes\n\nPremière ligne.\nFin\n");
+        const panel = byDlg(page, "Modifications");
+        const tick = (name: string) =>
+          panel.getByRole("checkbox", { name: `Envoyer ${name}`, exact: true });
+        await byBtn(page, /^Modifications/).click();
+        await tick("notes.md").click();
+        expect(await tick("notes.md").isChecked()).toBe(false);
+        git(folder, "mv", "notes.md", "dossier.md");
+        await ui.byTab(panel, "Fichiers").click();
+        await ui.byTab(panel, /^Modifications/).click();
+        await panel.getByTitle("notes.md → dossier.md", { exact: true }).waitFor();
+        expect(await tick("dossier.md").isChecked()).toBe(false);
+      }));
+
+    it("still lets the author read and remove saved remarks after the last diff disappears", () =>
+      withWorktree("review-empty", async ({ page, folder }) => {
+        const pathName = path.join(folder, "notes.md");
+        writeFileSync(pathName, "# Notes\n\nRelire ce passage.\n");
+        const panel = byDlg(page, "Modifications");
+        const file = byDlg(page, "notes.md");
+        await byBtn(page, /^Modifications/).click();
+        await byBtn(panel, /^notes\.md/).click();
+        await file.getByRole("row").filter({ hasText: "Relire ce passage." }).click();
+        await file.getByPlaceholder("Ce que l'agent doit changer ici").fill("Commentaire conservé");
+        await byBtn(file, "Ajouter", true).click();
+        await byBtn(file, /Commentaire conservé$/).waitFor();
+        await byBtn(file, "Fermer", true).click();
+        await gone(byDlg(page));
+        writeFileSync(pathName, "# Notes\n\nPremière ligne.\n");
+        await byBtn(page, /^Modifications/).click();
+        await panel.getByText("Rien n'a changé sur cette branche").waitFor();
+        expect(await panel.getByText("Commentaire conservé", { exact: false }).count()).toBe(1);
+        await byBtn(panel, "Retirer", true).click();
+        await gone(panel.getByText("Commentaire conservé", { exact: false }));
+        await page.reload();
+        await byBtn(page, /^Modifications/).click();
+        await panel.getByText("Rien n'a changé sur cette branche").waitFor();
+        expect(await panel.getByText("Commentaire conservé", { exact: false }).count()).toBe(0);
+      }));
+
     it("keeps a remark through closing the panel and loading the page again, until it is sent", () =>
       withWorktree("drafts-demo", async ({ page, folder }) => {
         writeFileSync(path.join(folder, "notes.md"), "# Notes\n\nLigne à revoir, plus longue.\n");

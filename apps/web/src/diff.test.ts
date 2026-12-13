@@ -89,3 +89,55 @@ describe("diff parsing, remarks, and anchoring", () => {
     ]);
   });
 });
+
+describe("review remarks after the file changes", () => {
+  const name = "src/foo.ts";
+  const code = "  return null;";
+  const files = [{ path: name, patch: "@@ -1 +1,3 @@\n header\n+// B\n+  return null;\n" }];
+  const a = com("a", name, 1, false, code, "A");
+  const b = com("b", name, 3, false, code, "B");
+
+  it("reserves the exact anchor before guessing which duplicate moved", () => {
+    for (const order of [
+      [a, b],
+      [b, a],
+    ]) {
+      const current = D.placeComments(files, order);
+      expect(current.rows.get(name)?.get(3)?.id).toBe("b");
+      expect(current.all.find((c) => c.id === "a")?.lost).toBe(true);
+      expect(current.all.find((c) => c.id === "b")?.lost).toBe(false);
+      expect(current.all.map((c) => c.id)).toEqual(order.map((c) => c.id));
+    }
+  });
+
+  it("leaves two guesses for the same row unresolved", () => {
+    const current = D.placeComments(files, [a, { ...b, line: 5 }]);
+    expect(current.rows.size).toBe(0);
+    expect(current.all.map((c) => c.lost)).toEqual([true, true]);
+  });
+
+  it("never treats a truncated patch as proof that a moved line is unique", () => {
+    const partial = [{ ...files[0]!, truncated: true }];
+    expect(D.placeComments(partial, [a]).all[0]?.lost).toBe(true);
+    expect(D.placeComments(partial, [b]).all[0]?.lost).toBe(false);
+  });
+
+  it.each([
+    "const url = `/users/${id}`;",
+    "select `group` from `table`",
+    "  const tick = '``';",
+    "```ts",
+    "`x`",
+    "````",
+  ])("quotes the exact code, including backticks, for %s", (source) => {
+    const txt = D.reviewMessage([{ ...a, code: source }]);
+    expect(txt).toContain(source);
+    const opening = txt.split("\n")[3]?.trim();
+    expect(opening).toMatch(/^`{3,}$/);
+    expect(opening!.length).toBeGreaterThan(
+      Math.max(...Array.from(source.matchAll(/`+/g), (m) => m[0].length)),
+    );
+    expect(txt.split("\n")[4]).toBe("  " + source);
+    expect(txt.split("\n")[5]?.trim()).toBe(opening);
+  });
+});

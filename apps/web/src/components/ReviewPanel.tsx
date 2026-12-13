@@ -60,7 +60,7 @@ function FileDiff(props: {
   const lines = useMemo(() => parsePatch(file.patch), [file.patch]);
   const [editing, setEditing] = useState<Editing | null>(null);
   // Found again on each render: a fresh diff moves the box with its line.
-  const editRow = editing ? findRow(lines, editing) : -1;
+  const editRow = editing ? findRow(lines, editing, file.truncated) : -1;
 
   const edit = (line: DiffLine, row: number, comment: LineComment | undefined) => {
     if (editRow === row) return setEditing(null);
@@ -207,8 +207,18 @@ export function ReviewPanel({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<Confirmation | null>(null);
-  /** Ticks the user changed, by path; the others follow `looksSecret`. */
-  const [ticks, setTicks] = useState<Record<string, boolean>>({});
+  // Defaults apply only until the first manual choice. After that, a refresh must not
+  // silently add a newly arrived or renamed path to the commit.
+  const [selection, setSelection] = useState<ReadonlySet<string> | null>(null);
+  useEffect(() => {
+    if (!files) return;
+    const available = new Set(files.map((f) => f.path));
+    setSelection((previous) => {
+      if (!previous) return previous;
+      const next = new Set([...previous].filter((path) => available.has(path)));
+      return next.size === previous.size ? previous : next;
+    });
+  }, [files]);
   // Kept on this device until they are sent: closing the sheet does not lose them.
   const [comments, setComments] = useState<LineComment[]>(() => readReviewDrafts(thread.id));
   useEffect(() => writeReviewDrafts(thread.id, comments), [thread.id, comments]);
@@ -223,7 +233,7 @@ export function ReviewPanel({
   /** Why the last merge or request to the agent did not go. */
   const [syncError, setSyncError] = useState<string | null>(null);
   const [asks, setAsks] = useState(0);
-  const ticked = (f: ReviewFile) => ticks[f.path] ?? !looksSecret(f.path);
+  const ticked = (f: ReviewFile) => selection?.has(f.path) ?? !looksSecret(f.path);
   const picked = files?.filter(ticked) ?? [];
   // Each remark found again on its file and line in the review as it is now.
   const placed = useMemo(() => placeComments(files, comments), [files, comments]);
@@ -396,6 +406,22 @@ export function ReviewPanel({
     </>
   );
 
+  const lostItems = lost.map((c) => (
+    <div key={c.id} className="dcm lost" role="status">
+      <span className="ppill">
+        Ligne changée · {baseName(c.path)}:{c.line}
+      </span>
+      {c.text}
+      <button
+        className="b2 soft press"
+        disabled={!!sending}
+        onClick={() => setComments((all) => all.filter((x) => x.id !== c.id))}
+      >
+        Retirer
+      </button>
+    </div>
+  ));
+
   const head = file
     ? { title: baseName(file.path), sub: dirName(file.path) || STATUS[file.status] }
     : reading
@@ -542,7 +568,10 @@ export function ReviewPanel({
               <span className="shimmer">Lecture des changements…</span>
             </p>
           ) : files.length === 0 ? (
-            <p className="pcw">Rien n'a changé sur cette branche</p>
+            <>
+              <p className="pcw">Rien n'a changé sur cette branche</p>
+              {lostItems}
+            </>
           ) : (
             <>
               <div className="ins">
@@ -558,7 +587,12 @@ export function ReviewPanel({
                         aria-checked={on}
                         aria-label={`Envoyer ${f.path}`}
                         title={on ? "Part avec le commit" : "Reste en dehors du commit"}
-                        onClick={() => setTicks((t) => ({ ...t, [f.path]: !on }))}
+                        onClick={() => {
+                          const next = new Set(picked.map((p) => p.path));
+                          if (on) next.delete(f.path);
+                          else next.add(f.path);
+                          setSelection(next);
+                        }}
                       >
                         {on && <I n="check" s={13} />}
                       </button>
@@ -595,7 +629,7 @@ export function ReviewPanel({
                   className="rvw"
                   onClick={() => {
                     const all = picked.length < files.length;
-                    setTicks(Object.fromEntries(files.map((f) => [f.path, all])));
+                    setSelection(new Set(all ? files.map((f) => f.path) : []));
                   }}
                 >
                   {picked.length < files.length
@@ -606,27 +640,19 @@ export function ReviewPanel({
               {!!review?.omitted && (
                 <p className="pcw">{review.omitted} autres fichiers non listés</p>
               )}
-              {lost.map((c) => (
-                <div key={c.id} className="dcm lost" role="status">
-                  <span className="ppill">
-                    Ligne changée · {baseName(c.path)}:{c.line}
-                  </span>
-                  {c.text}
-                  <button
-                    className="b2 soft press"
-                    disabled={!!sending}
-                    onClick={() => setComments((all) => all.filter((x) => x.id !== c.id))}
-                  >
-                    Retirer
-                  </button>
-                </div>
-              ))}
+              {lostItems}
               {sendError && <p className="pcw t-err">{sendError}</p>}
               {error && <p className="pcw t-err">{error}</p>}
               {sendBar ? (
                 <div className="dbar in">{sendBar}</div>
               ) : (
                 <div className="dship">
+                  {selection && (
+                    <small className="pcw">
+                      Le commit prendra le contenu des fichiers cochés au moment de l’envoi. Vérifie
+                      les changements récents.
+                    </small>
+                  )}
                   {running && (
                     <span className="ppill">
                       <Glyph />
