@@ -4,14 +4,32 @@ import { hash } from "../preparation/file-store.ts";
 import { mask, scan } from "../sharing/mask.ts";
 
 export function safeCopy(value: string) {
-  return mask(value, scan(value))
-    .replace(
-      /\b(?:https?|file|ftp|data|javascript|blob):\S+|(?:[a-z]:)?[\\/][^\s"']+|\bwww\.\S+/gi,
-      "[référence masquée]",
-    )
-    .replace(/[\p{Cc}\u202a-\u202e\u2066-\u2069]/gu, (ch) =>
+  // Mask whole quoted paths before applying word-based rules. A folder name can
+  // contain spaces, and a pasted directional mark must not split a sensitive key.
+  const hidden = "[référence masquée]";
+  const clean = value
+    .replace(/[\p{Cc}\u200b\u202a-\u202e\u2066-\u2069]/gu, (ch) =>
       ch === "\n" || ch === "\t" ? ch : "",
+    )
+    .replace(
+      /(["'`])([^\r\n]*?)\1|«([^»\r\n]*)»|“([^”\r\n]*)”/g,
+      (
+        span: string,
+        _quote: string | undefined,
+        plain?: string,
+        french?: string,
+        smart?: string,
+      ) =>
+        /^(?:(?:[a-z]:|~|\.\.?)?[\\/]|(?:file|smb):\/)/i.test(
+          (plain ?? french ?? smart ?? "").trim(),
+        )
+          ? hidden
+          : span,
     );
+  return mask(clean, scan(clean)).replace(
+    /\b(?:https?|file|ftp|data|javascript|blob):\S+|(?:[a-z]:)?[\\/][^\s"']+|\bwww\.\S+/gi,
+    hidden,
+  );
 }
 function escape(text: string) {
   return text

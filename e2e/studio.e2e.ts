@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, it, expect } from "vitest";
 import type { Page } from "playwright";
 import { PublishedArtifacts } from "../apps/server/src/published-artifacts.ts";
@@ -40,7 +41,10 @@ beforeAll(async () => {
       ext: ".html",
       bytes:
         Buffer.from(`<style>p{position:absolute;margin:0;top:10px;font:18px/1.5 sans-serif}#two{top:12px}</style>
-  <p>Choix ${i}</p><p id="two">Libellé</p><script>window.flag="private-mark";</script>`),
+  <p>Choix ${i}</p><p id="two">Libellé</p>
+  <div style="opacity:0"><p>Invisible</p></div>
+  <div style="position:relative;overflow:hidden;height:1px"><p>Masqué</p></div>
+  <script>window.flag="private-mark";</script>`),
     };
     const one = await published.publish(source);
     if (i === 1)
@@ -82,7 +86,10 @@ it(
       page.setDefaultTimeout(20000);
       const desk = await open(page, 1, true);
       await byBtn(desk, "Figer ce rendu").click();
-      await desk.getByText("1 chevauchement · débordement horizontal 0 px").waitFor();
+      const overlaps = desk.locator("summary").filter({ hasText: /chevauchement/ });
+      await overlaps.waitFor();
+      expect(await overlaps.innerText()).toContain("1 chevauchement · débordement horizontal 0 px");
+      expect(await desk.getByText(/Invisible|Masqué/).count()).toBe(0);
       await byBtn(desk, /Annoter · 1/).click();
       const original = desk.getByRole("textbox", { name: "Remarque", exact: true });
       expect(await original.inputValue()).toMatch(/Chevauchement/);
@@ -196,9 +203,18 @@ it(
       await desk.getByLabel(/Ajouter une pièce locale/).setInputFiles({
         name: "notes-personnelles.txt",
         mimeType: "text/plain",
-        buffer: Buffer.from("Compte rendu public"),
+        buffer: Buffer.from(
+          'Compte rendu public · "/Users/Projet test/Plan interne/Notes confidentielles.txt"',
+        ),
       });
       await byBtn(desk, /Retirer la pièce/).waitFor();
+      await desk.getByLabel(/Ajouter une pièce locale/).setInputFiles({
+        name: "a-retirer.txt",
+        mimeType: "text/plain",
+        buffer: Buffer.from("Marqueur à retirer"),
+      });
+      await byBtn(desk, /Retirer la pièce 2/).click();
+      expect(await byBtn(desk, /Retirer la pièce/).count()).toBe(1);
       await byBtn(desk, "Prévisualiser le dossier").click();
       const preview = desk.frameLocator('iframe[title="Dossier hors ligne"]');
       await preview.getByText("Compte rendu public").waitFor();
@@ -209,6 +225,12 @@ it(
       await (await file).saveAs(archivePath);
       const archive = unzip(readFileSync(archivePath));
       expect(archive.size).toBe(13);
+      for (const [name, bytes] of archive)
+        if (!name.endsWith(".png")) {
+          expect(bytes.toString()).not.toMatch(
+            /Plan interne|confidentielles|Notes privées|Marqueur à retirer|a-retirer/,
+          );
+        }
       const html = archive.get("index.html")!.toString();
       expect(html).toBe(exact);
       expect(html).not.toMatch(
@@ -232,9 +254,13 @@ it(
         reader.on("request", (r) => {
           if (/^https?:/.test(r.url())) outgoing.push(r.url());
         });
-        // Managed browsers can forbid file: navigation. Load the exact extracted file
-        // as the document of a fresh offline browser context, without an origin.
-        await reader.setContent(readFileSync(pathOut, "utf8"));
+        // Open the file itself on both CI platforms, including Windows paths.
+        // On managed workstations without file navigation, load its exact contents.
+        if (process.env.GITHUB_ACTIONS === "true" || process.env.MOON_TEST_LOCAL_FILE === "1") {
+          const local = pathToFileURL(pathOut).href;
+          await reader.goto(local);
+          expect(reader.url()).toBe(local);
+        } else await reader.setContent(readFileSync(pathOut, "utf8"));
         expect(
           await reader
             .locator("img")

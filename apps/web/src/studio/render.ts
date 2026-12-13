@@ -52,6 +52,54 @@ function staticMarkup(raw: string, spec: Specs) {
   return doc.documentElement;
 }
 
+/** A text range includes overflow outside a scrolling container. Crop the
+ * reported rectangles to visible pixels, including nested clipping boxes.
+ * Opacity, unlike visibility, is applied to an entire subtree. */
+function visibleLines(doc: Document, node: Node, width: number, height: number): Rect[] {
+  const view = doc.defaultView!;
+  const parent = node.parentElement!;
+  if (view.getComputedStyle(parent).visibility !== "visible") return [];
+  let left = 0,
+    top = 0,
+    right = width,
+    bottom = height;
+  let containing: Element | null | undefined;
+  for (let el: Element | null = parent; el; el = el.parentElement) {
+    const style = view.getComputedStyle(el);
+    if (style.opacity === "0" || style.contentVisibility === "hidden" || style.display === "none")
+      return [];
+    // An absolutely positioned element escapes intervening clipping boxes up
+    // to its containing block, but still inherits the opacity of its ancestors.
+    if (containing !== undefined && el !== containing) continue;
+    containing = undefined;
+    if (
+      style.display !== "contents" &&
+      style.display !== "inline" &&
+      (style.overflowX !== "visible" || style.overflowY !== "visible")
+    ) {
+      const r = el.getBoundingClientRect();
+      if (style.overflowX !== "visible") {
+        left = Math.max(left, r.left + el.clientLeft);
+        right = Math.min(right, r.left + el.clientLeft + el.clientWidth);
+      }
+      if (style.overflowY !== "visible") {
+        top = Math.max(top, r.top + el.clientTop);
+        bottom = Math.min(bottom, r.top + el.clientTop + el.clientHeight);
+      }
+      if (left >= right || top >= bottom) return [];
+    }
+    if (style.position === "absolute" || style.position === "fixed")
+      containing = (el as HTMLElement).offsetParent;
+  }
+  const range = doc.createRange();
+  range.selectNodeContents(node);
+  return Array.from(range.getClientRects(), (r) => {
+    const x = Math.max(left, r.left),
+      y = Math.max(top, r.top);
+    return { x, y, width: Math.min(right, r.right) - x, height: Math.min(bottom, r.bottom) - y };
+  }).filter((r) => r.width > 0 && r.height > 0);
+}
+
 /** The interactive preview stays opaque. Measure a separate scriptless document:
  * only the inert, reconstructed allowlist above is copied into its empty body. */
 async function measure(tree: HTMLElement, { width, height }: Specs) {
@@ -80,24 +128,7 @@ async function measure(tree: HTMLElement, { width, height }: Specs) {
       partial = false;
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
       if (!node.textContent?.trim() || !node.parentElement) continue;
-      const style = doc.defaultView.getComputedStyle(node.parentElement);
-      if (style.visibility !== "visible" || style.opacity === "0") continue;
-      const range = doc.createRange();
-      range.selectNodeContents(node);
-      const lines = Array.from(range.getClientRects(), (r) => ({
-        x: r.x,
-        y: r.y,
-        width: r.width,
-        height: r.height,
-      })).filter(
-        (r) =>
-          r.width > 0 &&
-          r.height > 0 &&
-          r.y < height &&
-          r.x < width &&
-          r.y + r.height > 0 &&
-          r.x + r.width > 0,
-      );
+      const lines = visibleLines(doc, node, width, height);
       if (!lines.length) continue;
       count += lines.length;
       if (count > 1000) {
