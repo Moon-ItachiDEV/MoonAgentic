@@ -1,3 +1,5 @@
+import { tr, count as plural } from "../i18n/text.ts";
+import { changesText } from "../i18n/messages/changes.ts";
 import type { ReviewFile } from "@moonagentic/protocol";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Review } from "../state.ts";
@@ -72,8 +74,14 @@ function Results({ tests }: { tests: Data["runs"] }) {
     <ul>
       {tests.slice(0, limit).map((t, i) => (
         <li key={i}>
-          <b>{t.status === "failed" ? "Échec" : t.status === "passed" ? "Réussi" : "Ignoré"}</b> ·{" "}
-          {t.name}
+          <b>
+            {t.status === "failed"
+              ? tr("failure")
+              : t.status === "passed"
+                ? changesText("passed")
+                : changesText("skipped")}
+          </b>{" "}
+          · {t.name}
           {t.file && <p>{t.file}</p>}
           {t.message && <pre>{t.message}</pre>}
         </li>
@@ -81,7 +89,7 @@ function Results({ tests }: { tests: Data["runs"] }) {
       {limit < tests.length && (
         <li>
           <button className="detail-link" onClick={() => more(limit + 40)}>
-            Résultats suivants
+            {changesText("nextResults")}
           </button>
         </li>
       )}
@@ -98,13 +106,7 @@ function Import({ s }: { s: Study }) {
     },
     [],
   );
-  if (!s.revision)
-    return (
-      <p>
-        Copie de travail · révision Git non confirmée. L’import de couverture est désactivé tant que
-        la copie diffère du commit.
-      </p>
-    );
+  if (!s.revision) return <p>{changesText("uncommitted")}</p>;
   const revision = s.revision;
   async function read(file: File) {
     const n = ++serial.current;
@@ -112,13 +114,13 @@ function Import({ s }: { s: Study }) {
     setLoading(true);
     s.setReport(undefined);
     try {
-      if (file.size > 12 * 1024 * 1024) throw new Error("Limite de 12 Mio par rapport.");
+      if (file.size > 12 * 1024 * 1024) throw new Error(changesText("reportLimit"));
       const report = readReport(JSON.parse(await file.text()), revision);
       if (n === serial.current) s.setReport(report);
     } catch (e) {
       if (n === serial.current)
         setError(
-          e instanceof Error && !(e instanceof SyntaxError) ? e.message : "Fichier JSON illisible.",
+          e instanceof Error && !(e instanceof SyntaxError) ? e.message : changesText("unreadable"),
         );
     } finally {
       if (n === serial.current) setLoading(false);
@@ -128,7 +130,7 @@ function Import({ s }: { s: Study }) {
     <div className="detail-card">
       <code>{revision}</code>
       <label>
-        Rapport de tests et couverture
+        {changesText("upload")}
         <input
           type="file"
           accept=".json,application/json"
@@ -139,32 +141,28 @@ function Import({ s }: { s: Study }) {
           }}
         />
       </label>
-      {loading && <p role="status">Lecture en cours…</p>}
+      {loading && <p role="status">{changesText("reading")}</p>}
       {error && <p role="alert">{error}</p>}
       {s.report && (
         <>
           <p>
-            {s.report.tests.filter((t) => t.status !== "skipped").length} tests exécutés ·{" "}
-            {s.report.covered ? "Couverture par ligne" : "Couverture absente"}
+            {plural("reviewTests", s.report.tests.filter((t) => t.status !== "skipped").length)} ·{" "}
+            {s.report.covered ? changesText("lines") : changesText("missingCoverage")}
           </p>
-          <small>
-            Relevé local pour les lignes ajoutées. Une ligne exécutée peut contenir un défaut.
-          </small>
+          <small>{changesText("reportNote")}</small>
           {!!s.report.tests.length && (
             <details>
-              <summary>Tous les résultats · {s.report.tests.length}</summary>
+              <summary>
+                {changesText("allResults")} {s.report.tests.length}
+              </summary>
               <Results tests={s.report.tests} />
             </details>
           )}
         </>
       )}
       <details>
-        <summary>Format du rapport local</summary>
-        <p>
-          Le champ revision doit identifier le commit testé. Chemins relatifs au dépôt. Le champ
-          coverage accepte aussi le texte LCOV avec chemins relatifs. Les résultats peuvent être
-          importés sans couverture, ou inversement.
-        </p>
+        <summary>{changesText("format")}</summary>
+        <p>{changesText("instructions")}</p>
         <pre>{example(revision)}</pre>
       </details>
     </div>
@@ -182,7 +180,7 @@ function Lines({
   if (!rows.length) return null;
   return (
     <section>
-      <h4>{after ? "Après" : "Avant"}</h4>
+      <h4>{after ? changesText("after") : changesText("before")}</h4>
       {rows.map((r) => (
         <button key={r.row} className="study-row" onClick={() => onRaw(r.row)}>
           <span>{after ? r.line.new : r.line.old}</span>
@@ -190,7 +188,7 @@ function Lines({
           {after && (
             <small>
               {lineState(r.data)}
-              {r.data?.hits !== undefined ? " · " + r.data.hits + " passages" : ""}
+              {r.data?.hits !== undefined ? " · " + plural("reviewHits", r.data.hits) : ""}
             </small>
           )}
         </button>
@@ -199,12 +197,11 @@ function Lines({
   );
 }
 function description(b: Block) {
-  if (!b.after.length)
-    return b.before.length ? "Suppression · couverture inconnue" : "Diff sans lignes";
+  if (!b.after.length) return b.before.length ? changesText("deletion") : changesText("noLines");
   return [
-    b.failed ? "Échec" : undefined,
-    b.missed ? b.missed + " sans couverture" : "Lignes couvertes",
-    b.partial ? "Diff partiel" : undefined,
+    b.failed ? tr("failure") : undefined,
+    b.missed ? changesText("missing", b.missed) : changesText("coveredLines"),
+    b.partial ? changesText("partial") : undefined,
   ]
     .filter(Boolean)
     .join(" · ");
@@ -262,24 +259,24 @@ export function StudyView({
         <>
           <div className="detail-actions">
             <button className="b2 soft press" onClick={() => select()}>
-              Tous les blocs
+              {changesText("all")}
             </button>
             <button
               className="b2 soft press"
               disabled={index <= 0}
               onClick={() => select(sequence[index - 1]?.id)}
             >
-              Précédent
+              {changesText("prev")}
             </button>
             <button
               className="b2 soft press"
               disabled={index < 0 || index >= sequence.length - 1}
               onClick={() => select(sequence[index + 1]?.id)}
             >
-              Suivant
+              {changesText("next")}
             </button>
           </div>
-          <small>{s.revision || "Copie de travail"}</small>
+          <small>{s.revision || changesText("worktree")}</small>
           <section className="detail-card">
             <h3>{focus.symbol}</h3>
             <p>{focus.path}</p>
@@ -289,8 +286,8 @@ export function StudyView({
             {focus.testPaths.map((path) => {
               const found = testFor(path);
               const kind = focus.tests.some((t) => t.file === path)
-                ? "Test associé"
-                : "Test possible";
+                ? changesText("linked")
+                : changesText("possible");
               return found ? (
                 <section key={path}>
                   <button className="detail-link" onClick={() => select(found.id)}>
@@ -298,7 +295,9 @@ export function StudyView({
                   </button>
                   {found.after.length > 0 && (
                     <>
-                      <small>Extrait du test · {found.header}</small>
+                      <small>
+                        {changesText("excerpt")} {found.header}
+                      </small>
                       <pre>
                         {found.after
                           .slice(0, 6)
@@ -310,12 +309,12 @@ export function StudyView({
                 </section>
               ) : (
                 <small key={path}>
-                  {kind} hors diff · {path}
+                  {kind} {changesText("outside")} {path}
                 </small>
               );
             })}
             <label>
-              Intention du bloc
+              {changesText("intent")}
               <input
                 value={overrides.get(focus.id) ?? focus.group}
                 maxLength={140}
@@ -333,10 +332,10 @@ export function StudyView({
                   if (filter === "left") select(sequence[index + 1]?.id);
                 }}
               >
-                {read.has(focus.id) ? "Remettre à relire" : "Marquer comme lu"}
+                {read.has(focus.id) ? changesText("again") : tr("markRead")}
               </button>
               <button className="b2 soft press" onClick={() => onRaw(focus)}>
-                Diff brut
+                {changesText("raw")}
               </button>
             </div>
           </section>
@@ -347,23 +346,21 @@ export function StudyView({
         <>
           <Import key={s.revision} s={s} />
           <h3>
-            {list.length - read.size} blocs à relire · {files.length} fichiers
+            {plural("reviewBlocks", list.length - read.size)} ·{" "}
+            {plural("reviewFiles", files.length)}
           </h3>
-          <small>
-            Suggestions par nom de fichier et test associé. Ouvre un bloc pour réviser son
-            intention. Ta progression reste dans cette revue.
-          </small>
-          {!!omitted && <p>{omitted} fichiers hors de ce relevé.</p>}
+          <small>{changesText("grouping")}</small>
+          {!!omitted && <p>{plural("reportSkipped", omitted)}</p>}
           <label>
-            Afficher les blocs
+            {changesText("filter")}
             <select value={filter} onChange={(e) => s.setFilter(e.target.value as Filter)}>
-              <option value="all">Tous</option>
-              <option value="left">À relire</option>
-              <option value="gap">Couverture manquante ou partielle</option>
-              <option value="failed">Avec échec</option>
+              <option value="all">{tr("all")}</option>
+              <option value="left">{changesText("pending")}</option>
+              <option value="gap">{changesText("gap")}</option>
+              <option value="failed">{changesText("failures")}</option>
             </select>
           </label>
-          {!sequence.length && <p>Aucun bloc pour ce filtre.</p>}
+          {!sequence.length && <p>{changesText("none")}</p>}
           {[...groups].map(([label, group]) => (
             <section className="detail-card" key={label}>
               <h4>{label}</h4>
@@ -375,7 +372,7 @@ export function StudyView({
                   onClick={() => select(b.id)}
                 >
                   <b>
-                    {read.has(b.id) ? "Lu · " : ""}
+                    {read.has(b.id) ? changesText("read") : ""}
                     {b.symbol}
                   </b>{" "}
                   · {b.path}

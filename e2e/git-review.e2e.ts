@@ -360,6 +360,75 @@ describe("git, review, project settings, artifacts, images, and on-demand screen
         expect(await phone.getByText(/autre contenu/).count()).toBe(0);
       });
     }));
+  it(
+    "recovers mixed line endings in an English restore preview, then reads a single covered line",
+    () =>
+      withWorktree(
+        "restore-endings",
+        async ({ page, folder }) => {
+          const file = path.join(folder, "notes.md");
+          const content = "Début\r\nFin\n";
+          writeFileSync(file, content);
+          await page.evaluate(() => {
+            localStorage.setItem("moonagentic.language", "en");
+            localStorage.setItem("moonagentic.region", "en-GB");
+            localStorage.setItem("moonagentic.pseudo", "1");
+          });
+          await page.reload();
+          const message = page.locator(".uw").first();
+          await message.hover();
+          await byBtn(message, /^Return here/).click();
+          const preview = byDlg(page, /^Restore preview/);
+          const mark = preview.getByRole("checkbox", { name: "notes.md" });
+          await mark.check();
+          await byBtn(preview, /^Restore selection/).click();
+          await preview.getByText(/^Selection restored/).waitFor();
+          expect(readFileSync(file, "utf8")).toContain("Original");
+          await preview.getByLabel(/^State to restore/).selectOption({ index: 1 });
+          await mark.check();
+          await page.setViewportSize({ width: 320, height: 680 });
+          await byBtn(preview, /^Restore selection/).click();
+          await preview.getByText(/^Selection restored/).waitFor();
+          expect(readFileSync(file, "utf8")).toBe(content);
+          expect(
+            await preview.locator(".detail-page").evaluate((el) => el.scrollWidth - el.clientWidth),
+          ).toBeLessThanOrEqual(1);
+          git(folder, "config", "core.safecrlf", "false");
+          writeFileSync(file, "Changement\n");
+          git(folder, "add", "--", "notes.md");
+          git(folder, "commit", "-qm", "One change");
+          const revision = git(folder, "rev-parse", "HEAD").trim();
+          await page.setViewportSize(DESK.viewport);
+          await page.reload();
+          await byBtn(page, /^Changes/)
+            .first()
+            .click();
+          await byBtn(byDlg(page, /^Changes/), /^Blocks, tests and coverage/).click();
+          const study = byDlg(page, /^Review by block/);
+          await page.setViewportSize({ width: 320, height: 680 });
+          await study.getByLabel(/^Tests and coverage report/).setInputFiles({
+            name: "report.json",
+            mimeType: "application/json",
+            buffer: Buffer.from(
+              JSON.stringify({
+                revision,
+                coverage: "SF:notes.md\nDA:1,1\nend_of_record",
+                tests: [{ name: "Exemple", source: "notes.md", status: "passed", lines: [1] }],
+              }),
+            ),
+          });
+          await study.getByText(/^1 test run\b/).waitFor();
+          await study.locator("[data-block]").filter({ hasText: "notes.md" }).first().click();
+          await study.getByText(/Covered .*1 hit\b/).waitFor();
+          await study.getByText("Changement", { exact: true }).waitFor();
+          expect(
+            await study.locator(".detail-page").evaluate((el) => el.scrollWidth - el.clientWidth),
+          ).toBeLessThanOrEqual(1);
+        },
+        { ".gitattributes": "*.md text eol=lf\n", "notes.md": "Original\n" },
+      ),
+    60000,
+  );
   it("previews the index, blocks a late edit, and recovers only the selected paths without pruning messages", () =>
     withWorktree("restore-partial", async ({ page, folder }) => {
       const src = path.join(folder, "notes.md");

@@ -1,3 +1,5 @@
+import { tr } from "../i18n/text.ts";
+import { changesText } from "../i18n/messages/changes.ts";
 interface Result {
   name: string;
   status: "passed" | "failed" | "skipped";
@@ -15,7 +17,7 @@ export interface Report {
   covered: boolean;
 }
 function required(ok: unknown): asserts ok {
-  if (!ok) throw new Error("Format invalide. Vérifie le modèle JSON et les chemins relatifs.");
+  if (!ok) throw new Error(changesText("invalid"));
 }
 function record(v: unknown): v is Record<string, unknown> {
   return !!v && typeof v === "object" && !Array.isArray(v);
@@ -36,7 +38,7 @@ function path(v: unknown) {
 export function readReport(raw: unknown, revision?: string): Report {
   required(record(raw));
   if (!revision || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(revision) || raw.revision !== revision)
-    throw new Error("Révision différente ou inconnue. Ce rapport est écarté.");
+    throw new Error(changesText("mismatch"));
   const byFile = new Map<string, Map<number, Data>>(),
     tests: Result[] = [];
   let total = 0,
@@ -109,10 +111,12 @@ export function readReport(raw: unknown, revision?: string): Report {
   return { revision, byFile, tests, covered };
 }
 export function lineState(data?: Data) {
-  if (data?.runs.some((t) => t.status === "failed")) return "Échec";
-  if (data?.hits === 0) return "Non couverte";
-  if (data?.hits) return "Couverte";
-  return data?.runs.some((t) => t.status === "passed") ? "Test sans couverture" : "Sans preuve";
+  if (data?.runs.some((t) => t.status === "failed")) return tr("failure");
+  if (data?.hits === 0) return changesText("uncovered");
+  if (data?.hits) return changesText("covered");
+  return data?.runs.some((t) => t.status === "passed")
+    ? changesText("executed")
+    : changesText("noProof");
 }
 export const example = (revision: string) =>
   JSON.stringify(

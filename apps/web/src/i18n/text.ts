@@ -44,6 +44,34 @@ export function translator<const T extends Record<string, readonly [string, stri
 export const tr = translator(catalog);
 
 export const plurals = {
+  reviewFiles: [
+    ["{1} fichier", "{1} fichiers"],
+    ["{1} file", "{1} files"],
+  ],
+  reviewTests: [
+    ["{1} test exécuté", "{1} tests exécutés"],
+    ["{1} test run", "{1} tests run"],
+  ],
+  reviewHits: [
+    ["{1} passage", "{1} passages"],
+    ["{1} hit", "{1} hits"],
+  ],
+  reviewBlocks: [
+    ["{1} bloc à relire", "{1} blocs à relire"],
+    ["{1} block to review", "{1} blocks to review"],
+  ],
+  affectedFiles: [
+    ["{1} fichier concerné", "{1} fichiers concernés"],
+    ["{1} file affected", "{1} files affected"],
+  ],
+  reportSkipped: [
+    ["{1} fichier hors de ce relevé.", "{1} fichiers hors de ce relevé."],
+    ["{1} file missing from this report.", "{1} files missing from this report."],
+  ],
+  otherFiles: [
+    ["{1} autre fichier non listé", "{1} autres fichiers non listés"],
+    ["{1} other file omitted", "{1} other files omitted"],
+  ],
   sections: [
     ["{1} section", "{1} sections"],
     ["{1} section", "{1} sections"],

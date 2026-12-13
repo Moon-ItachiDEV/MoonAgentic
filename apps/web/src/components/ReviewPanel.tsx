@@ -1,3 +1,5 @@
+import { tr, count as plural } from "../i18n/text.ts";
+import { changesText } from "../i18n/messages/changes.ts";
 import { trackDiff } from "../DesktopSession.tsx";
 import { desktopShell } from "../desktop.ts";
 import {
@@ -30,10 +32,16 @@ import { type Confirmation, ConfirmDialog } from "./ConfirmDialog.tsx";
 import { WorktreeFiles } from "./WorktreeFiles.tsx";
 
 const STATUS: Record<ReviewFile["status"], string | undefined> = {
-  added: "nouveau",
+  get added() {
+    return changesText("added");
+  },
   modified: undefined,
-  deleted: "supprimé",
-  renamed: "renommé",
+  get deleted() {
+    return changesText("deleted");
+  },
+  get renamed() {
+    return changesText("renamed");
+  },
 };
 
 /** Files that often hold secrets start unticked, so they never leave by accident. */
@@ -102,9 +110,18 @@ function FileDiff(props: {
   };
 
   if (!file.patch)
-    return <p className="pcw">{file.added === null ? "Fichier binaire" : "Rien à afficher"}</p>;
+    return (
+      <p className="pcw">
+        {file.added === null ? changesText("binaryFile") : changesText("empty")}
+      </p>
+    );
   return (
-    <div className="dfc" ref={anchor} role="table" aria-label={`Changements de ${file.path}`}>
+    <div
+      className="dfc"
+      ref={anchor}
+      role="table"
+      aria-label={changesText("changesFor", file.path)}
+    >
       {lines.map((line, i) => {
         const key = `${i}:${line.kind}:${line.text}`;
         if (line.kind === "hunk" || line.kind === "note")
@@ -129,7 +146,7 @@ function FileDiff(props: {
               className={`dl${kind}${editRow === i ? " sel" : ""}`}
               role="row"
               disabled={!props.canComment}
-              title={props.canComment ? "Commenter cette ligne" : undefined}
+              title={props.canComment ? changesText("comment") : undefined}
               onClick={() => edit(line, i, comment)}
             >
               <span className="dn mono">{line.new ?? line.old ?? ""}</span>
@@ -150,8 +167,8 @@ function FileDiff(props: {
                   className="rni dct"
                   autoFocus
                   rows={2}
-                  aria-label="Commentaire pour l'agent"
-                  placeholder="Ce que l'agent doit changer ici"
+                  aria-label={changesText("forAgent")}
+                  placeholder={changesText("changeHere")}
                   value={editing.text}
                   onChange={(e) => setEditing({ ...editing, text: e.target.value })}
                   onKeyDown={(e) => {
@@ -176,11 +193,11 @@ function FileDiff(props: {
                         setEditing(null);
                       }}
                     >
-                      Retirer
+                      {tr("remove")}
                     </button>
                   )}
                   <button className="b2 ink press" disabled={!editing.text.trim()} onClick={save}>
-                    {comment ? "Modifier" : "Ajouter"}
+                    {comment ? tr("edit") : tr("add")}
                   </button>
                 </div>
               </div>
@@ -189,7 +206,7 @@ function FileDiff(props: {
                 <button className="dcm" onClick={() => edit(line, i, comment)}>
                   <span className="ppill">
                     <I n="bubble" s={13} />
-                    Toi
+                    {tr("you")}
                   </span>
                   {comment.text}
                 </button>
@@ -202,7 +219,7 @@ function FileDiff(props: {
         <div className="dl hk">
           <span />
           <span />
-          <span className="dt mono">… diff coupé, trop long pour l'afficher</span>
+          <span className="dt mono">{changesText("clipped")}</span>
         </div>
       )}
     </div>
@@ -232,7 +249,7 @@ export function ReviewPanel({
   const studyLink = (
     <div className="search-tools">
       <button className="press" onClick={() => study.inspect()}>
-        Blocs, tests et couverture
+        {changesText("testsHeading")}
       </button>
     </div>
   );
@@ -383,7 +400,7 @@ export function ReviewPanel({
         text: conflictRequest(forecast),
       })
     )
-      setSyncError("Pas de connexion au serveur");
+      setSyncError(tr("noConnection"));
     else onClose();
   };
 
@@ -419,7 +436,7 @@ export function ReviewPanel({
       });
       connection.send({ type: "workspace.review", threadId: thread.id });
       // The pull request has its card in the thread: the sheet has nothing more to say.
-      connection.notify(pr ? "Branche poussée, pull request demandée" : "Branche poussée");
+      connection.notify(pr ? changesText("pushedRequest") : changesText("pushed"));
       onClose();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -447,7 +464,7 @@ export function ReviewPanel({
       text: reviewMessage(remarks),
     });
     if (!sent) {
-      setSendError("Pas de connexion au serveur : tes commentaires sont gardés");
+      setSendError(changesText("offline"));
       return;
     }
     setSending(remarks.map((c) => c.id));
@@ -455,7 +472,7 @@ export function ReviewPanel({
     // remarks stay here to send again.
     sendTimer.current = setTimeout(() => {
       setSending(null);
-      setSendError("L'agent n'a pas démarré : tes commentaires sont gardés");
+      setSendError(changesText("notStarted"));
     }, SEND_WAIT);
     onClose();
   };
@@ -475,15 +492,15 @@ export function ReviewPanel({
           setSendError(null);
         }}
       >
-        Effacer
+        {changesText("clear")}
       </button>
       <button
         className="b2 ink press"
         disabled={running || !!sending}
-        title={running ? "L'agent travaille encore" : undefined}
+        title={running ? changesText("working") : undefined}
         onClick={sendRemarks}
       >
-        {sending ? "Envoi…" : `Envoyer à l'agent · ${remarks.length}`}
+        {sending ? changesText("sending") : changesText("sendComments", remarks.length)}
       </button>
     </>
   );
@@ -491,7 +508,7 @@ export function ReviewPanel({
   const lostItems = lost.map((c) => (
     <div key={c.id} className="dcm lost" role="status">
       <span className="ppill">
-        Ligne changée · {baseName(c.path)}:{c.line}
+        {changesText("changedLine")} {baseName(c.path)}:{c.line}
       </span>
       {c.text}
       <button
@@ -499,21 +516,21 @@ export function ReviewPanel({
         disabled={!!sending}
         onClick={() => setComments((all) => all.filter((x) => x.id !== c.id))}
       >
-        Retirer
+        {tr("remove")}
       </button>
     </div>
   ));
 
   const head = study.active
     ? {
-        title: "Relecture par bloc",
-        sub: study.focus ? "Détail du changement" : "Intentions et tests",
+        title: changesText("reviewByBlock"),
+        sub: study.focus ? changesText("detail") : changesText("groups"),
       }
     : file
       ? { title: baseName(file.path), sub: dirName(file.path) || STATUS[file.status] }
       : reading
         ? { title: baseName(reading), sub: dirName(reading) }
-        : { title: "Modifications" };
+        : { title: tr("changes") };
 
   return (
     <Sheet
@@ -558,7 +575,7 @@ export function ReviewPanel({
               </p>
             )}
             {studyLink}
-            {looksSecret(file.path) && <p className="pcw t-err">Peut contenir un secret</p>}
+            {looksSecret(file.path) && <p className="pcw t-err">{changesText("secret")}</p>}
             <FileDiff
               study={study}
               key={file.path}
@@ -578,20 +595,20 @@ export function ReviewPanel({
               <div className="mga drj">
                 <button
                   className="b2 soft press"
-                  aria-label={`Annuler les changements de ${file.path}`}
+                  aria-label={changesText("revert", file.path)}
                   onClick={() =>
                     setConfirm({
                       title:
                         file.status === "added"
-                          ? "Supprimer ce nouveau fichier ?"
-                          : "Remettre ce fichier comme au départ de la branche ?",
-                      text: "Ses changements seront perdus, même ceux déjà commités.",
-                      action: "Annuler les changements",
+                          ? changesText("removeNew")
+                          : changesText("revertToBase"),
+                      text: changesText("loss"),
+                      action: changesText("cancelChanges"),
                       run: () => rejectFile(file),
                     })
                   }
                 >
-                  Annuler les changements
+                  {changesText("cancelChanges")}
                 </button>
               </div>
             )}
@@ -623,11 +640,11 @@ export function ReviewPanel({
                 aria-selected={tab === "changes"}
                 onClick={() => setTab("changes")}
               >
-                Modifications
+                {tr("changes")}
                 {!!files?.length && <span className="cnt">{files.length}</span>}
               </button>
               <button role="tab" aria-selected={tab === "files"} onClick={() => setTab("files")}>
-                Fichiers
+                {tr("files")}
               </button>
             </div>
           )}
@@ -645,19 +662,19 @@ export function ReviewPanel({
                   <button
                     className="b2 soft press"
                     disabled={running || syncing || busy}
-                    title={running ? "L'agent travaille encore" : undefined}
+                    title={running ? changesText("working") : undefined}
                     onClick={askMerge}
                   >
-                    Demander à l'agent
+                    {changesText("ask")}
                   </button>
                 ) : (
                   <button
                     className="b2 soft press"
                     disabled={running || syncing || busy}
-                    title={running ? "L'agent travaille encore" : undefined}
+                    title={running ? changesText("working") : undefined}
                     onClick={() => void sync()}
                   >
-                    {syncing ? "Synchronisation…" : "Synchroniser"}
+                    {syncing ? changesText("syncing") : changesText("sync")}
                   </button>
                 ))}
             </div>
@@ -677,16 +694,18 @@ export function ReviewPanel({
               }}
             />
           ) : !workspace?.base ? (
-            <p className="pcw">La branche sera créée au démarrage de l'agent</p>
+            <p className="pcw">{changesText("branch")}</p>
           ) : review?.error ? (
-            <p className="pcw t-err">Impossible de lire les changements : {review.error}</p>
+            <p className="pcw t-err">
+              {changesText("unreadableChanges")} {review.error}
+            </p>
           ) : !files ? (
             <p className="pcw">
-              <span className="shimmer">Lecture des changements…</span>
+              <span className="shimmer">{changesText("loading")}</span>
             </p>
           ) : files.length === 0 ? (
             <>
-              <p className="pcw">Rien n'a changé sur cette branche</p>
+              <p className="pcw">{changesText("unchanged")}</p>
               {lostItems}
             </>
           ) : (
@@ -702,8 +721,8 @@ export function ReviewPanel({
                         className={`tick${on ? " on" : ""}`}
                         role="checkbox"
                         aria-checked={on}
-                        aria-label={`Envoyer ${f.path}`}
-                        title={on ? "Part avec le commit" : "Reste en dehors du commit"}
+                        aria-label={changesText("send", f.path)}
+                        title={on ? changesText("included") : changesText("excluded")}
                         onClick={() => {
                           const next = new Set(picked.map((p) => p.path));
                           if (on) next.delete(f.path);
@@ -721,14 +740,14 @@ export function ReviewPanel({
                         <span className="tx">
                           {baseName(f.path)}
                           {looksSecret(f.path) ? (
-                            <small className="mer">Peut contenir un secret</small>
+                            <small className="mer">{changesText("secret")}</small>
                           ) : (
                             where && <small className="mono">{where}</small>
                           )}
                         </span>
                         {notes > 0 && <span className="cnt w">{notes}</span>}
                         {f.added === null ? (
-                          <span className="dfd">binaire</span>
+                          <span className="dfd">{changesText("binaryShort")}</span>
                         ) : (
                           <>
                             <span className="dpl">+{f.added}</span>
@@ -750,13 +769,11 @@ export function ReviewPanel({
                   }}
                 >
                   {picked.length < files.length
-                    ? `Tout cocher · ${picked.length} sur ${files.length}`
-                    : "Tout décocher"}
+                    ? changesText("selectAll", picked.length, files.length)
+                    : changesText("deselectAll")}
                 </button>
               )}
-              {!!review?.omitted && (
-                <p className="pcw">{review.omitted} autres fichiers non listés</p>
-              )}
+              {!!review?.omitted && <p className="pcw">{plural("otherFiles", review.omitted)}</p>}
               {lostItems}
               {sendError && <p className="pcw t-err">{sendError}</p>}
               {error && <p className="pcw t-err">{error}</p>}
@@ -764,22 +781,17 @@ export function ReviewPanel({
                 <div className="dbar in">{sendBar}</div>
               ) : (
                 <div className="dship">
-                  {selection && (
-                    <small className="pcw">
-                      Le commit prendra le contenu des fichiers cochés au moment de l’envoi. Vérifie
-                      les changements récents.
-                    </small>
-                  )}
+                  {selection && <small className="pcw">{changesText("sendWarning")}</small>}
                   {running && (
                     <span className="ppill">
                       <Glyph />
-                      L'agent travaille
+                      {tr("agentWorking")}
                     </span>
                   )}
                   <input
                     className="rni"
-                    aria-label="Message de commit"
-                    placeholder="Message de commit"
+                    aria-label={changesText("message")}
+                    placeholder={changesText("message")}
                     value={message}
                     onChange={(e) => setMessage(e.target.value)}
                   />
@@ -791,7 +803,7 @@ export function ReviewPanel({
                         disabled={!canShip}
                         onClick={() => void shipWith(false)}
                       >
-                        Commit et push sur la PR #{workspace.pullRequest}
+                        {changesText("pushTo", workspace.pullRequest)}
                       </button>
                     ) : (
                       <>
@@ -800,14 +812,14 @@ export function ReviewPanel({
                           disabled={!canShip}
                           onClick={() => void shipWith(false)}
                         >
-                          Commit et push
+                          {changesText("push")}
                         </button>
                         <button
                           className="b2 ink press"
                           disabled={!canShip}
                           onClick={() => void shipWith(true)}
                         >
-                          Commit et PR
+                          {changesText("pr")}
                         </button>
                       </>
                     )}

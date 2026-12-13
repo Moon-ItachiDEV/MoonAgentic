@@ -1,12 +1,13 @@
+import { tr, count as plural } from "../i18n/text.ts";
+import { changesText } from "../i18n/messages/changes.ts";
 import { stamp } from "../i18n/locale.ts";
 import type { RestorePreview, RestoreSource, Thread } from "@moonagentic/protocol";
 import { useEffect, useState } from "react";
 import { connection, newId } from "../connection.ts";
 import { Sheet } from "../v2/Sheet.tsx";
 const short = (v: string | null) =>
-  v ? `${v.split(":")[1]?.slice(0, 10)} (${v.split(":")[0]})` : "absent";
-const reason = (error: unknown) =>
-  error instanceof Error ? error.message : "La restauration n’a pas abouti.";
+  v ? `${v.split(":")[1]?.slice(0, 10)} (${v.split(":")[0]})` : changesText("absent");
+const reason = (error: unknown) => (error instanceof Error ? error.message : changesText("failed"));
 
 export function RestoreSheet({
   thread,
@@ -77,9 +78,7 @@ export function RestoreSheet({
           expected: stamp,
           paths: selected,
         });
-        tell(
-          "Sélection rétablie. Le fil reste entier. Une copie de récupération est disponible dans les actions du fil.",
-        );
+        tell(changesText("restored"));
         reload((n) => n + 1);
       }
     } catch (e) {
@@ -98,20 +97,18 @@ export function RestoreSheet({
       onClose={() => {
         if (!busy) onClose();
       }}
-      title={itemId ? "Aperçu de la restauration" : "Copies de récupération"}
+      title={itemId ? changesText("preview") : tr("recoveryCopies")}
       sub={thread.title}
     >
       <div className="detail-page">
         {!active ? (
-          <p role="status">Attends la fin du tour pour revenir aux fichiers.</p>
+          <p role="status">{changesText("blocked")}</p>
         ) : (
           <>
-            <small>Copie de travail isolée · {thread.workspace?.branch}</small>
-            <p>
-              Les modifications locales peuvent inclure tes propres changements. Avant toute
-              restauration, les fichiers et l’index sont sauvegardés dans ce dépôt, hors des
-              messages envoyés à l’agent. Les fichiers ignorés restent en dehors de la copie.
-            </p>
+            <small>
+              {changesText("isolated")} {thread.workspace?.branch}
+            </small>
+            <p>{changesText("warning")}</p>
             {note && <p role="status">{note}</p>}
             {error && <p role="alert">{error}</p>}
             <div className="detail-actions">
@@ -120,19 +117,19 @@ export function RestoreSheet({
                 disabled={busy}
                 onClick={() => reload((v) => v + 1)}
               >
-                Actualiser l’aperçu
+                {changesText("refresh")}
               </button>
               <button className="b2 soft press" disabled={busy} onClick={onClose}>
-                Annuler
+                {tr("cancel")}
               </button>
             </div>
             {!preview ? (
-              !error && <p role="status">Comparaison des fichiers et de l’index…</p>
+              !error && <p role="status">{changesText("comparing")}</p>
             ) : (
               <>
                 {preview.copies.length > 0 && (
                   <label>
-                    État à restaurer
+                    {changesText("goal")}
                     <select
                       disabled={busy}
                       value={preview.source?.kind === "copy" ? String(preview.source.at) : "turn"}
@@ -146,29 +143,25 @@ export function RestoreSheet({
                         );
                       }}
                     >
-                      {itemId && <option value="turn">Avant ce message</option>}
+                      {itemId && <option value="turn">{changesText("beforeMessage")}</option>}
                       {preview.copies.map((at) => (
                         <option key={at} value={at}>
-                          Copie du {stamp(at)}
+                          {changesText("copy")} {stamp(at)}
                         </option>
                       ))}
                     </select>
                   </label>
                 )}
                 {!preview.source ? (
-                  <p>Aucune copie de récupération disponible.</p>
+                  <p>{changesText("noCopies")}</p>
                 ) : (
                   <>
-                    <h3>
-                      {files.length} {files.length > 1 ? "fichiers concernés" : "fichier concerné"}
-                    </h3>
+                    <h3>{plural("affectedFiles", files.length)}</h3>
                     {files.length > 0 && (
                       <>
                         <small>
-                          Identifiants de contenu et modes Git.{" "}
-                          {recovery
-                            ? "Les chemins cochés retrouveront aussi leur index de l’époque, quand il est disponible."
-                            : "La restauration par fichier préserve l’index. Un retour complet remet aussi l’index au dernier commit."}
+                          {changesText("identifiers")}{" "}
+                          {recovery ? changesText("reinstate") : changesText("restoreHelp")}
                         </small>
                         {files.map((f) => (
                           <div key={f.path} className="detail-card">
@@ -190,26 +183,26 @@ export function RestoreSheet({
                             </label>
                             <strong>
                               {[
-                                f.inIndex && "Index modifié",
-                                f.local && "Modification locale",
-                                f.binary && "Binaire",
+                                f.inIndex && changesText("staged"),
+                                f.local && changesText("local"),
+                                f.binary && changesText("binary"),
                                 f.current !== f.proposed
                                   ? !f.current
-                                    ? "Recréation"
+                                    ? changesText("recreate")
                                     : !f.proposed
-                                      ? "Suppression"
-                                      : "Remplacement"
-                                  : "Index seul",
+                                      ? changesText("delete")
+                                      : changesText("replace")
+                                  : changesText("indexOnly"),
                               ]
                                 .filter(Boolean)
                                 .join(" · ")}
                             </strong>
                             <small>
-                              Maintenant · {short(f.current)}
+                              {changesText("now")} {short(f.current)}
                               <br />
-                              Après · {short(f.proposed)}
+                              {changesText("proposed")} {short(f.proposed)}
                               <br />
-                              Index · {short(f.staged)} → {short(f.nextIndex)}
+                              {changesText("index")} {short(f.staged)} → {short(f.nextIndex)}
                             </small>
                           </div>
                         ))}
@@ -218,27 +211,20 @@ export function RestoreSheet({
                           disabled={busy || !selected.length}
                           onClick={() => void apply(false)}
                         >
-                          Restaurer la sélection ({selected.length}) et garder le fil
+                          {changesText("restoreSelection", selected.length)}
                         </button>
                       </>
                     )}
                     {onRestore && !recovery && (
-                      <div className="detail-card" role="group" aria-label="Revenir à ce message">
-                        <p>
-                          {beforeMove
-                            ? "Fichiers du projet remis comme au déplacement, suite du fil effacée"
-                            : "Fichiers remis comme avant, suite du fil effacée"}
-                        </p>
-                        <small>
-                          Ce retour complet concerne tous les fichiers, quelle que soit la
-                          sélection. La copie de récupération conserve les fichiers uniquement.
-                        </small>
+                      <div className="detail-card" role="group" aria-label={changesText("backTo")}>
+                        <p>{beforeMove ? changesText("atMove") : changesText("rewind")}</p>
+                        <small>{changesText("allFiles")}</small>
                         <button
                           className="b2 red press"
                           disabled={busy}
                           onClick={() => void apply(true)}
                         >
-                          Revenir ici
+                          {tr("goBack")}
                         </button>
                       </div>
                     )}
