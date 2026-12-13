@@ -1,3 +1,4 @@
+import { useFocusScope } from "../access/focus.ts";
 import { reducedMotion } from "../access/reading.ts";
 import {
   type CSSProperties,
@@ -111,6 +112,7 @@ export function Pop(props: {
   const last = useRef<ReactNode>(null);
   if (props.open) last.current = props.children;
   const [place, setPlace] = useState<Place | null>(null);
+  useFocusScope(box, props.open && !!place, { opener: props.anchor, modal: false });
   useDismiss(props.open, box, props.anchor, props.onClose, ".ddm, .cfm", props.locked);
 
   useLayoutEffect(() => {
@@ -176,6 +178,7 @@ export function Pop(props: {
   return createPortal(
     <div
       ref={box}
+      tabIndex={-1}
       className={`skpop${props.className ? ` ${props.className}` : ""}${props.open && place ? " on" : ""}${props.open ? "" : " out"}${place?.up ? " up" : ""}`}
       role="dialog"
       aria-label={props.title}

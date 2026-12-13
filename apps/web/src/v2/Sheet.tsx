@@ -1,3 +1,4 @@
+import { useFocusScope } from "../access/focus.ts";
 import { reducedMotion } from "../access/reading.ts";
 import { Fragment, type ReactNode, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -47,6 +48,7 @@ export function Sheet(props: {
   if (open && !opening.current.open) opening.current.count += 1;
   opening.current.open = open;
   const sheet = useRef<HTMLDivElement>(null);
+  useFocusScope(sheet, open && mounted);
 
   useEffect(() => {
     if (open) {
@@ -136,6 +138,7 @@ export function Sheet(props: {
       />
       <div
         ref={sheet}
+        tabIndex={-1}
         className={`sheet${on ? " on" : ""}${props.tall ? " tall" : ""}${pull ? " pulled" : ""}${props.className ? ` ${props.className}` : ""}`}
         role="dialog"
         aria-modal

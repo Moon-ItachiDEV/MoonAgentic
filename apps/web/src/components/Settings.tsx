@@ -1,3 +1,7 @@
+import { KeySettings } from "../access/KeySettings.tsx";
+import { useRef, useLayoutEffect } from "react";
+import { keyboardActive } from "../access/focus.ts";
+import { useFocusScope } from "../access/focus.ts";
 import {
   type AgentInfo,
   type CoordinatorSettings,
@@ -607,6 +611,7 @@ function SectionBody(props: PageProps & GithubProps & { section: SettingsSection
             ))}
           </div>
           <ReadingControls />
+          <KeySettings />
         </>
       );
     case "agents":
@@ -721,7 +726,18 @@ export function SettingsLayer(
   const shown = new Set(matchSections(SECTIONS, query).map((s) => s.id));
   const title = SECTIONS.find((s) => s.id === props.section)?.label ?? "";
   const subIn = props.wide || !props.list;
+  const container = useRef<HTMLDivElement>(null);
+  const previous = useRef<HTMLElement | null>(null);
+  useFocusScope(container, true, { fallback: "#drawer .me" });
+  useLayoutEffect(() => {
+    if (!keyboardActive()) return;
+    if (!subIn && previous.current?.isConnected) previous.current.focus({ preventScroll: true });
+    else if (subIn)
+      container.current?.querySelector<HTMLElement>("#ssub h1.lt")?.focus({ preventScroll: true });
+  }, [subIn, props.section]);
   const pick = (section: SettingsSection) => {
+    previous.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
     sub.reset();
     props.onPick(section);
   };
@@ -749,7 +765,7 @@ export function SettingsLayer(
   );
 
   return (
-    <div className={`setl${on ? " on" : ""}`} id="setl">
+    <div ref={container} tabIndex={-1} className={`setl${on ? " on" : ""}`} id="setl">
       <div
         className={`spg root${subIn && !props.wide ? " back" : ""}${root.scrolled ? " sc" : ""}`}
         id="sroot"
@@ -848,7 +864,9 @@ export function SettingsLayer(
           <span className="sph" />
         </div>
         <div className="sscroll" key={props.section} onScroll={sub.onScroll}>
-          <h1 className="lt">{title}</h1>
+          <h1 className="lt" tabIndex={-1}>
+            {title}
+          </h1>
           {/* Every section in the « Préférences » style: fine cards, small controls, no blue. */}
           <div className="pf">
             {INTRO[props.section] && <p className="pfsub">{INTRO[props.section]}</p>}

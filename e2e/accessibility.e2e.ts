@@ -131,3 +131,60 @@ it(
     }),
   60000,
 );
+
+import { assignments, missions } from "./keyboard-missions.ts";
+it(
+  "completes ten missions using only keyboard input, including nested dialogs and return focus",
+  () =>
+    withPage(
+      env,
+      { viewport: { width: 1200, height: 840 }, reducedMotion: "reduce" },
+      async (page, errors) => {
+        await page.evaluate(
+          (map) => localStorage.setItem("moonagentic.shortcuts", JSON.stringify(map)),
+          assignments,
+        );
+        await page.reload();
+        page.setDefaultTimeout(7500);
+        const done = await missions(page, (name) => console.log("keyboard", name));
+        expect(done).toHaveLength(10);
+        expect(errors).toEqual([]);
+      },
+    ),
+  60000,
+);
+
+it(
+  "reports a duplicate binding and preserves the previous map until a valid local save",
+  () =>
+    withPage(
+      env,
+      { path: "/reglages/appearance", viewport: { width: 1024, height: 740 } },
+      async (page, errors) => {
+        const search = page.getByLabel("Rechercher dans les discussions", { exact: true });
+        const projects = page.getByLabel("Ouvrir les projets", { exact: true });
+        const save = byBtn(page, "Enregistrer les raccourcis", true);
+        await search.selectOption("Alt+Shift+K");
+        await projects.selectOption("Alt+Shift+K");
+        await page.getByRole("alert").filter({ hasText: "Raccourci en conflit" }).waitFor();
+        expect(await save.isDisabled()).toBe(true);
+        expect(await page.evaluate(() => localStorage.getItem("moonagentic.shortcuts"))).toBeNull();
+        await projects.selectOption("Alt+Shift+P");
+        await save.click();
+        await page.getByText("Raccourcis enregistrés sur cet appareil.").waitFor();
+        await page.reload();
+        await poll(() => projects.inputValue()).toBe("Alt+Shift+P");
+        await page.keyboard.press("Escape");
+        await page.waitForURL(/\/$/);
+        await page.keyboard.press("Control+k");
+        expect(await page.locator(".dsearch").count()).toBe(0);
+        await page.keyboard.press("Alt+Shift+K");
+        await page.locator(".dsearch input").waitFor();
+        await page.keyboard.press("Escape");
+        await page.keyboard.press("Alt+Shift+P");
+        await page.waitForURL(/\/projets$/);
+        expect(errors).toEqual([]);
+      },
+    ),
+  30000,
+);

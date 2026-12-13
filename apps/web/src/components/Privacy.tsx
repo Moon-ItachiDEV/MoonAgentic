@@ -1,3 +1,4 @@
+import { formatKey, useKeymap } from "../access/keys.ts";
 // Réglages › Confidentialité: what /lock hides, the devices that can open MoonAgentic, the
 // addresses it answers at, what the agents' pages may load from the internet, and the
 // discussions taken out of it. Every line is what the server or this device says right now.
@@ -47,7 +48,7 @@ function Locking(props: {
   owner: boolean;
   pairedDevice: boolean;
 }) {
-  const mac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
+  const keys = useKeymap();
   // A phone or a tablet has no keyboard shortcut to show.
   const touch = isHandheld(deviceName(userAgent()));
   const after = useSyncExternalStore(appLock.subscribe, appLock.after);
@@ -55,7 +56,7 @@ function Locking(props: {
   return (
     <>
       <PrefSection title="Verrouillage" text="Ton code se crée et se garde sur l'ordinateur.">
-        <PrefRow title="Verrouiller l'app" text={touch ? undefined : mac ? "⌘ ⇧ L" : "Ctrl Maj L"}>
+        <PrefRow title="Verrouiller l'app" text={touch ? undefined : formatKey(keys.lock)}>
           <button className="pfb press" onClick={() => lockApp(props.lockPin)}>
             <I n="lock" s={15} />
             Verrouiller

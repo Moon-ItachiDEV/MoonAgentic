@@ -1,3 +1,4 @@
+import { useFocusScope } from "../access/focus.ts";
 import {
   type ReactNode,
   type RefObject,
@@ -159,6 +160,7 @@ export function Dropdown(props: {
 
   // The keyboard starts on the chosen line, or the first one, once: placed again later (a
   // search narrowing the list, « Tous »), it stays where it is typed in.
+  useFocusScope(box, !!at, { modal: false, opener: anchor.current });
   const focused = useRef(false);
   useEffect(() => {
     if (!at || focused.current) return;
@@ -173,6 +175,7 @@ export function Dropdown(props: {
   return createPortal(
     <div
       ref={box}
+      tabIndex={-1}
       className={`ddm${at?.up ? " up" : ""}${props.className ? ` ${props.className}` : ""}`}
       role={props.role ?? "menu"}
       aria-label={props.label}

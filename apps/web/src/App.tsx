@@ -1,3 +1,5 @@
+import { ariaKey, titleKey, shortcut, useKeymap, type Command } from "./access/keys.ts";
+import { useFocusScope, panelOpen, keyboardActive } from "./access/focus.ts";
 import { reducedMotion } from "./access/reading.ts";
 import {
   type AgentInfo,
@@ -341,34 +343,50 @@ export function App({ restored }: { restored?: WindowView } = {}) {
   const reviewOnce = useRef(false);
   if (reviewPr !== null) reviewOnce.current = true;
 
-  // Ctrl K (⌘ K on a Mac) opens the quick search from anywhere, even while typing.
+  const keyActions = useRef<Partial<Record<Command, () => boolean>>>({});
+  const drawerRoot = useRef<HTMLElement>(null);
+  useFocusScope(drawerRoot, !screen.wide && drawer && !searching && route.name !== "settings", {
+    initial: "button.srch",
+    fallback: "[data-a=drawer]",
+  });
   useEffect(() => {
-    const open = (event: KeyboardEvent) => {
-      if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === "k") {
-        event.preventDefault();
-        setSearching((o) => !o);
-      }
-    };
-    document.addEventListener("keydown", open);
-    return () => document.removeEventListener("keydown", open);
-  }, []);
-  // Ctrl Maj L (⌘ ⇧ L) locks the whole app on this device, until the code is typed.
-  const lockShortcut = useRef<() => void>(() => undefined);
-  useEffect(() => {
-    const lock = (event: KeyboardEvent) => {
+    if (state.status !== "open") return;
+    const handle = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || appLock.locked()) return;
       if (
-        (event.ctrlKey || event.metaKey) &&
-        event.shiftKey &&
-        !event.altKey &&
-        event.key.toLowerCase() === "l"
+        event.key === "Escape" &&
+        drawer &&
+        !screen.wide &&
+        !searching &&
+        !document.querySelector("[role=dialog]:not([inert]),[role=menu],.ddm")
       ) {
         event.preventDefault();
-        lockShortcut.current();
+        setDrawer(false);
+        return;
       }
+      const command = shortcut(event);
+      if (!command) return;
+      if (
+        panelOpen() ||
+        document.querySelector(
+          "[role=dialog]:not([inert]),[role=menu]:not([inert]),[role=alertdialog]",
+        )
+      )
+        return;
+      if (keyActions.current[command]?.()) event.preventDefault();
     };
-    document.addEventListener("keydown", lock);
-    return () => document.removeEventListener("keydown", lock);
-  }, []);
+    document.addEventListener("keydown", handle);
+    return () => document.removeEventListener("keydown", handle);
+  }, [state.status, drawer, searching, screen.wide]);
+  const content = useRef<HTMLElement>(null);
+  const pageKey = JSON.stringify(route);
+  const previousPage = useRef(pageKey);
+  useLayoutEffect(() => {
+    if (previousPage.current === pageKey) return;
+    previousPage.current = pageKey;
+    if (route.name === "settings" || !keyboardActive() || appLock.locked()) return;
+    if (!panelOpen() && content.current) content.current.focus({ preventScroll: true });
+  }, [pageKey, route.name]);
 
   // Retain the choice on the way back from a thread, but never save it across sessions.
   const [projectFilter, setProjectFilter] = useState<ProjectFilter>("all");
@@ -651,7 +669,6 @@ export function App({ restored }: { restored?: WindowView } = {}) {
     lockProject(p, state.lockPin, () => {
       if (route.name === "thread" && thread?.projectId === p.id) go({ name: "home" });
     });
-  lockShortcut.current = () => lockApp(state.lockPin);
   const pickProject = (id: string) => {
     setLoose(false);
     setPickedProjectId(id);
@@ -712,6 +729,45 @@ export function App({ restored }: { restored?: WindowView } = {}) {
     settingsFrom.current = null;
     setSettingsList(false);
     navigateBack(from);
+  };
+  keyActions.current = {
+    search: () => {
+      setSearching(true);
+      return true;
+    },
+    lock: () => {
+      lockApp(state.lockPin);
+      return true;
+    },
+    settings: () => {
+      openSettings();
+      return true;
+    },
+    projects: () => {
+      go({ name: "projects" });
+      return true;
+    },
+    planner: () => {
+      go({ name: "planner" });
+      return true;
+    },
+    bots: () => {
+      go({ name: "bots" });
+      return true;
+    },
+    decisions: () => {
+      setDrawer(false);
+      openDecisions(true);
+      return true;
+    },
+    compose: () => {
+      const field = content.current?.querySelector<HTMLTextAreaElement>(
+        "#bottom textarea[role=combobox]:not(:disabled)",
+      );
+      if (!field || field.closest("[inert]") || !field.getClientRects().length) return false;
+      field.focus();
+      return document.activeElement === field;
+    },
   };
   const openAgents = () => go({ name: "settings", section: "agents" });
   const openMcp = () => go({ name: "settings", section: "mcp" });
@@ -1559,6 +1615,8 @@ export function App({ restored }: { restored?: WindowView } = {}) {
       <Sprite />
       <aside
         className="drawer"
+        ref={drawerRoot}
+        tabIndex={-1}
         id="drawer"
         aria-label="Menu"
         inert={route.name === "settings" || (!screen.wide && !drawerOpen)}
@@ -1620,7 +1678,26 @@ export function App({ restored }: { restored?: WindowView } = {}) {
           }}
         />
       )}
-      <section className="main" id="main" inert={route.name === "settings"}>
+      <section
+        className="main"
+        ref={content}
+        role="main"
+        tabIndex={-1}
+        aria-label={
+          pageTitle ??
+          (route.name === "home"
+            ? "Accueil"
+            : route.name === "planner"
+              ? route.view === "agenda"
+                ? "Agenda"
+                : "Planner"
+              : route.name === "bots"
+                ? "Bots"
+                : (routeProject?.name ?? thread?.title ?? "Discussion"))
+        }
+        id="main"
+        inert={route.name === "settings"}
+      >
         {botView ? (
           <ErrorBoundary key="bots" resetKey={viewKey(botView)}>
             <Suspense fallback={<div className="view" />}>
@@ -2405,6 +2482,7 @@ function HomeCapsule(props: {
   onLock?: () => void;
 }) {
   const quotas = useQuotas();
+  const keys = useKeymap();
   const worst = tightest(quotas.find((q) => q.agentId === props.agentId));
   const name = props.agents.find((a) => a.id === props.agentId)?.name;
   if (!worst && !props.onLock) return <TopRight />;
@@ -2421,7 +2499,8 @@ function HomeCapsule(props: {
       {props.onLock && (
         <button
           aria-label="Verrouiller l'app"
-          title="Verrouiller l'app (Ctrl Maj L)"
+          title={titleKey("Verrouiller l'app", keys.lock)}
+          aria-keyshortcuts={ariaKey(keys.lock)}
           onClick={props.onLock}
         >
           <I n="lock" s={20} />

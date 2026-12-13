@@ -1,3 +1,4 @@
+import { useFocusScope } from "../access/focus.ts";
 // Réglages › Mémoire: what the agents keep from one conversation to the next, grouped by
 // where it applies (everywhere, each project, Hermes and each bot); a note opens its card
 // beside the list: where it applies, how it was learned, the threads it was given to. « À
@@ -382,6 +383,8 @@ function NotePage(props: {
   children: ReactNode;
 }) {
   const [mounted, setMounted] = useState(props.open);
+  const root = useRef<HTMLDivElement>(null);
+  useFocusScope(root, props.open && mounted);
   const [shown, setShown] = useState(false);
   const last = useRef<ReactNode>(null);
   if (props.open) last.current = props.children;
@@ -425,6 +428,9 @@ function NotePage(props: {
   if (!mounted) return null;
   return createPortal(
     <div
+      ref={root}
+      tabIndex={-1}
+      inert={!props.open}
       className={`mempage${shown ? " in" : ""}`}
       role="dialog"
       aria-modal="true"

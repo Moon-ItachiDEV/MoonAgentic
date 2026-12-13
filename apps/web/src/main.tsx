@@ -1,3 +1,4 @@
+import { watchFocus } from "./access/focus.ts";
 import "@fontsource-variable/geist";
 import "@fontsource-variable/geist-mono";
 import "@fontsource-variable/newsreader/opsz.css";
@@ -34,6 +35,7 @@ installGlobalErrorHandlers();
 measureMedia();
 applyTheme();
 startDisplay();
+watchFocus();
 watchDevice();
 watchTabs();
 watchKeyboard();

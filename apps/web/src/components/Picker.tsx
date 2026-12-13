@@ -1,3 +1,4 @@
+import { useFocusScope } from "../access/focus.ts";
 import { useReducedMotion } from "../access/reading.ts";
 import {
   agentSettingsFor,
@@ -531,6 +532,7 @@ function ModelPop(props: {
   const { open, onClose } = props;
   const [out, setOut] = useState(false);
   const box = useRef<HTMLDivElement>(null);
+  useFocusScope(box, open, { modal: false });
   // Closing is known in the same render: the menu stays drawn, without a frame where it is gone
   // and then mounted again (which gave the search the focus back, and the user's typing with it).
   const [was, setWas] = useState(open);
@@ -590,6 +592,7 @@ function ModelPop(props: {
   return (
     <div
       ref={box}
+      tabIndex={-1}
       className={`mpop${props.wide ? " all" : ""}${open ? "" : " out"}`}
       role="dialog"
       aria-label={props.wide ? "Tous les modèles" : "Modèle"}

@@ -1,3 +1,4 @@
+import { ActionResult } from "./ActionResult.tsx";
 import { useState, useSyncExternalStore } from "react";
 import { PrefSection, PrefRow } from "../v2/Pref.tsx";
 import {
@@ -114,11 +115,7 @@ export function ReadingControls() {
           Appliquer l’affichage
         </button>
       </div>
-      {message && (
-        <div className="display-status" role="status">
-          {message}
-        </div>
-      )}
+      <ActionResult message={message} />
     </PrefSection>
   );
 }

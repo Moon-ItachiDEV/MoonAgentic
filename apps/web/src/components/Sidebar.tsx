@@ -1,3 +1,5 @@
+import { ariaKey, titleKey, useKeymap } from "../access/keys.ts";
+import { useFocusScope } from "../access/focus.ts";
 import { orderProjects, type Project, type Thread } from "@moonagentic/protocol";
 import { inbox } from "../decisions.ts";
 import {
@@ -84,6 +86,7 @@ export function Sidebar(props: {
   const [projectsOpen, setProjectsOpen] = useState(() => readPref("projectsOpen") !== "false");
   // Lists cut to their latest lines until asked, and the resolved ones folded away.
   const [unfolded, setUnfolded] = useState<ReadonlySet<string>>(new Set());
+  const keys = useKeymap();
   const drawerTop = useRef<HTMLDivElement>(null);
   const searchButton = useRef<HTMLButtonElement>(null);
   const projectList = useRef<HTMLDivElement>(null);
@@ -403,7 +406,8 @@ export function Sidebar(props: {
           ref={searchButton}
           className="gb glass srch"
           aria-label="Rechercher"
-          title="Rechercher (Ctrl K)"
+          title={titleKey("Rechercher", keys.search)}
+          aria-keyshortcuts={ariaKey(keys.search)}
           onClick={() => props.onSearching(true)}
         >
           <svg className="pr" viewBox="0 0 44 44" aria-hidden="true">
@@ -769,9 +773,29 @@ function DrawerSearch(props: {
     entry.run();
   };
 
+  const root = useRef<HTMLDivElement>(null);
+  useFocusScope(root, true, { fallback: "#drawer button.srch", initial: "input" });
   let group = "";
   return (
-    <div className="dsearch rise" role="dialog" aria-label="Recherche">
+    <div
+      ref={root}
+      tabIndex={-1}
+      onKeyDown={(e) => {
+        if (
+          e.key === "Escape" &&
+          !e.nativeEvent.isComposing &&
+          !e.defaultPrevented &&
+          !(e.target as HTMLElement).closest(".sheet,.ddm")
+        ) {
+          e.preventDefault();
+          e.stopPropagation();
+          props.onClose();
+        }
+      }}
+      className="dsearch rise"
+      role="dialog"
+      aria-label="Recherche"
+    >
       <div className="sfield">
         <label className="in glass">
           <I n="search" s={18} />
