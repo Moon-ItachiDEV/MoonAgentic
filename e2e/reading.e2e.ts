@@ -471,6 +471,72 @@ it("hides notebook content when a real project lock arrives", () =>
     }
   }));
 
+it("recovers from a full device and applies locale and lock changes in the standalone offline reader", () =>
+  withPage(env, { ...IPHONE, path: "/t/report-2" }, async (page, errors, context) => {
+    const phrase = "une phrase pour la copie";
+    await page.evaluate(() => {
+      const set = Storage.prototype.setItem;
+      Storage.prototype.setItem = function (key, value) {
+        if (key.startsWith("moonagentic.offline.")) {
+          Storage.prototype.setItem = set;
+          throw new DOMException("full", "QuotaExceededError");
+        }
+        set.call(this, key, value);
+      };
+    });
+    await byBtn(page.locator('[data-item="a1"]'), "Options de lecture").click();
+    const modal = byDlg(page, "Lecture de la réponse", true);
+    await modal.getByText("Garder une copie hors ligne").click();
+    const pass = modal.getByLabel("Phrase secrète de la copie");
+    await pass.fill(phrase);
+    await byBtn(modal, "Chiffrer et conserver").click();
+    await modal.getByText(/Copie impossible/).waitFor();
+    expect(await pass.inputValue()).toBe("");
+    expect(
+      await page.evaluate(() =>
+        Object.keys(localStorage).some((k) => k.startsWith("moonagentic.offline.")),
+      ),
+    ).toBe(false);
+    await pass.fill(phrase);
+    await byBtn(modal, "Chiffrer et conserver").click();
+    await modal.getByText(/Copie créée le/).waitFor();
+
+    const reader = await context.newPage();
+    await reader.setViewportSize({ width: 320, height: 610 });
+    await reader.goto(new URL("/lecture.html", env.url).href);
+    await byBtn(reader, "Ouvrir la copie 1").waitFor();
+    const regionalDate = await page.evaluate(() => {
+      localStorage.setItem("moonagentic.region", "fr-CA");
+      localStorage.setItem("moonagentic.language", "en");
+      const key = Object.keys(localStorage).find((k) => k.startsWith("moonagentic.offline."))!;
+      const { at } = JSON.parse(localStorage.getItem(key)!);
+      return new Date(at).toLocaleDateString("fr-CA", {
+        year: "numeric",
+        month: "short",
+        day: "numeric",
+      });
+    });
+    await poll(() => reader.locator("html").getAttribute("lang")).toBe("en");
+    expect(await reader.title()).toContain("Offline reader");
+    expect(await reader.locator("#list p").innerText()).toContain(regionalDate);
+    await reader.getByLabel("Copy passphrase").fill(phrase);
+    await byBtn(reader, "Open copy 1").click();
+    await reader.getByRole("heading", { name: "Dossier 2" }).waitFor();
+    expect(await reader.locator("pre").innerText()).toContain("Conclusion 2 · 1.");
+    expect(await reader.locator("#stamp").innerText()).toContain("Expires");
+    expect(await reader.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+    await page.evaluate(() => localStorage.setItem("moonagentic.appLocked", "1"));
+    await reader.getByText(/Unlock MoonAgentic/).waitFor();
+    expect(await reader.locator("pre").textContent()).toBe("");
+    expect(await reader.getByLabel("Copy passphrase").isDisabled()).toBe(true);
+    await page.evaluate(() => localStorage.removeItem("moonagentic.appLocked"));
+    await byBtn(reader, "Open copy 1").waitFor();
+    await byBtn(reader, "Erase", true).click();
+    await reader.getByText(/No valid copies/).waitFor();
+    await reader.close();
+    expect(errors).toEqual([]);
+  }));
+
 it("reads exactly five protected snapshots in airplane mode, erases expired copies and never queues a send", () =>
   withPage(env, { ...IPHONE, path: "/t/report-1" }, async (page, errors, context) => {
     const secret = "Exemple cinq copies 2026";

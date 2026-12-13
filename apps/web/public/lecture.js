@@ -12,8 +12,69 @@
     article = node("article");
   const decode = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
   const text = (s) => new TextEncoder().encode(s);
-  const stamp = (r) =>
-    `Copie du ${new Date(r.at).toLocaleString("fr-FR")} · Expiration le ${new Date(r.until).toLocaleString("fr-FR")}`;
+  // Keep the shell self-contained. Loading the application catalogue here
+  // would also require its module graph to be available in airplane mode.
+  const messages = {
+    title: ["Liseuse hors ligne", "Offline reader"],
+    info: [
+      "Copies figées sur cet appareil. Leur contenu a pu changer depuis. Chaque copie expire même si tu ne la lis pas.",
+      "These snapshots are stored on this device. The originals may have changed. Copies expire even if you leave them unread.",
+    ],
+    pass: ["Phrase secrète de la copie", "Copy passphrase"],
+    close: ["Verrouiller la lecture", "Lock reader"],
+    at: ["Copie du", "Copied on"],
+    until: ["Expiration le", "Expires on"],
+    opening: ["Déchiffrement…", "Decrypting…"],
+    failed: [
+      "Phrase incorrecte ou copie indisponible.",
+      "Incorrect passphrase or unavailable copy.",
+    ],
+    clear: ["Effacer toutes les copies", "Erase all copies"],
+    locked: [
+      "Déverrouille MoonAgentic sur cet appareil pour continuer.",
+      "Unlock MoonAgentic on this device to continue.",
+    ],
+    help: [
+      "Saisis la phrase puis choisis la copie à ouvrir.",
+      "Enter your passphrase, then choose a copy to open.",
+    ],
+    empty: ["Aucune copie valide sur cet appareil.", "No valid copies on this device."],
+    open: ["Ouvrir la copie", "Open copy"],
+    remove: ["Effacer", "Erase"],
+    confirm: ["Confirmer l’effacement", "Confirm erasure"],
+    unavailable: ["Stockage local indisponible.", "Local storage unavailable."],
+  };
+  let english = false,
+    region = "fr-FR";
+  const label = (id) => messages[id][english ? 1 : 0];
+  function localize() {
+    english = localStorage.getItem("moonagentic.language") === "en";
+    const selected = localStorage.getItem("moonagentic.region");
+    region = ["fr-FR", "fr-CA", "fr-BE", "fr-CH", "en-US", "en-GB", "en-CA", "en-AU"].includes(
+      selected,
+    )
+      ? selected
+      : english
+        ? "en-US"
+        : "fr-FR";
+    document.documentElement.lang = english ? "en" : "fr";
+    document.title = label("title") + " · MoonAgentic";
+    node("h1").textContent = label("title");
+    node("main > p").textContent = label("info");
+    node("label").textContent = label("pass");
+    node("#close").textContent = label("close");
+  }
+  function when(at) {
+    const date = new Date(at);
+    const day = date.toLocaleDateString(region, {
+      year: "numeric",
+      month: "short",
+      day: "numeric",
+    });
+    return day + " · " + date.toLocaleTimeString(region, { hour: "2-digit", minute: "2-digit" });
+  }
+  const stamp = (r) => `${label("at")} ${when(r.at)} · ${label("until")} ${when(r.until)}`;
+  const locked = () => localStorage.getItem("moonagentic.appLocked") === "1";
   let epoch = 0,
     timer;
   function read(k) {
@@ -44,11 +105,11 @@
   }
   async function open(r) {
     const run = ++epoch;
-    status.textContent = "Déchiffrement…";
+    status.textContent = label("opening");
     const value = phrase.value;
     phrase.value = "";
     try {
-      if (!value || !read(prefix + r.id)) throw Error();
+      if (!value || locked() || !read(prefix + r.id)) throw Error();
       const raw = await crypto.subtle.importKey("raw", text(value), "PBKDF2", false, ["deriveKey"]);
       const key = await crypto.subtle.deriveKey(
         { name: "PBKDF2", hash: "SHA-256", iterations: 600000, salt: decode(r.salt) },
@@ -69,7 +130,7 @@
       );
       if (run !== epoch || document.hidden) return;
       const current = read(prefix + r.id);
-      if (!current || JSON.stringify(current) !== JSON.stringify(r)) return render();
+      if (locked() || !current || JSON.stringify(current) !== JSON.stringify(r)) return render();
       const payload = JSON.parse(new TextDecoder().decode(bytes));
       new Uint8Array(bytes).fill(0);
       shelf.hidden = true;
@@ -80,7 +141,7 @@
       node("#close").focus();
     } catch {
       if (run === epoch) {
-        status.textContent = "Phrase incorrecte ou copie indisponible.";
+        status.textContent = label("failed");
         phrase.focus();
       }
     }
@@ -90,10 +151,11 @@
     clearTimeout(timer);
     list.replaceChildren();
     clear.hidden = true;
-    clear.textContent = "Effacer toutes les copies";
     try {
-      if (localStorage.getItem("moonagentic.appLocked") === "1") {
-        status.textContent = "Déverrouille MoonAgentic sur cet appareil pour continuer.";
+      localize();
+      clear.textContent = label("clear");
+      if (locked()) {
+        status.textContent = label("locked");
         phrase.disabled = true;
         return;
       }
@@ -106,9 +168,7 @@
         if (r) rows.push(r);
         else localStorage.removeItem(k);
       }
-      status.textContent = rows.length
-        ? "Saisis la phrase puis choisis la copie à ouvrir."
-        : "Aucune copie valide sur cet appareil.";
+      status.textContent = label(rows.length ? "help" : "empty");
       if (!rows.length) return;
       const expiry = Math.min(...rows.map((r) => r.until));
       timer = setTimeout(render, Math.max(1, expiry - Date.now() + 1));
@@ -116,30 +176,30 @@
         .sort((a, b) => b.at - a.at)
         .forEach((r, i) => {
           const card = document.createElement("section"),
-            label = document.createElement("p"),
+            dates = document.createElement("p"),
             unlock = document.createElement("button"),
             remove = document.createElement("button");
-          label.textContent = stamp(r);
-          unlock.textContent = `Ouvrir la copie ${i + 1}`;
+          dates.textContent = stamp(r);
+          unlock.textContent = `${label("open")} ${i + 1}`;
           unlock.onclick = () => void open(r);
-          remove.textContent = "Effacer";
+          remove.textContent = label("remove");
           remove.onclick = () => {
             localStorage.removeItem(prefix + r.id);
             render();
           };
-          card.append(label, unlock, remove);
+          card.append(dates, unlock, remove);
           list.append(card);
         });
       clear.hidden = false;
       clear.onclick = () => {
-        clear.textContent = "Confirmer l’effacement";
+        clear.textContent = label("confirm");
         clear.onclick = () => {
           for (const r of rows) localStorage.removeItem(prefix + r.id);
           render();
         };
       };
     } catch {
-      status.textContent = "Stockage local indisponible.";
+      status.textContent = label("unavailable");
     }
   }
   node("#close").onclick = () => {
@@ -153,7 +213,12 @@
   window.addEventListener("pageshow", render);
   document.addEventListener("visibilitychange", () => (document.hidden ? close() : render()));
   window.addEventListener("storage", (e) => {
-    if (!e.key || e.key.startsWith(prefix) || e.key === "moonagentic.appLocked") render();
+    if (
+      !e.key ||
+      e.key.startsWith(prefix) ||
+      ["moonagentic.appLocked", "moonagentic.language", "moonagentic.region"].includes(e.key)
+    )
+      render();
   });
   render();
 })();
