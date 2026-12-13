@@ -1,7 +1,14 @@
 // The desktop app's window: its shell shows notifications itself, through the system.
 
+export type DesktopNoticeResult = "unsupported" | "requested" | "shown" | "failed";
+
 export interface DesktopShell {
-  notify(notice: { title: string; body: string; tag: string; threadId: string }): void;
+  notify(notice: {
+    title: string;
+    body: string;
+    tag: string;
+    threadId: string;
+  }): Promise<DesktopNoticeResult>;
   close(tag: string): void;
   syncNotifications?(prefs: { enabled: boolean; mutedProjects: string[] }): void;
   onOpen(listener: (threadId: string) => void): (() => void) | void;

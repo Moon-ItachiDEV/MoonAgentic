@@ -118,7 +118,7 @@ describe("desktop IPC guards", () => {
     }
   });
 
-  it("preload exposes only the narrow moonDesktop bridge and filters inbound/outbound IPC", () => {
+  it("preload exposes only the narrow moonDesktop bridge and filters inbound/outbound IPC", async () => {
     const preloadPath = fileURLToPath(new URL("../src/preload.ts", import.meta.url));
     const code = stripTypeScriptTypes(readFileSync(preloadPath, "utf8"), { mode: "strip" });
 
@@ -137,6 +137,10 @@ describe("desktop IPC guards", () => {
           const list = handlers.get(channel) ?? [];
           list.push(listener);
           handlers.set(channel, list);
+        },
+        invoke: async (channel: string, payload: unknown) => {
+          sent.push([channel, payload]);
+          return "unsupported";
         },
         send: (channel: string, payload: unknown) => {
           sent.push([channel, payload]);
@@ -157,7 +161,12 @@ describe("desktop IPC guards", () => {
 
     expect([...exposed.keys()]).toEqual(["moonDesktop"]);
     const api = exposed.get("moonDesktop") as {
-      notify: (n: { title: string; body: string; tag: string; threadId: string }) => void;
+      notify: (n: {
+        title: string;
+        body: string;
+        tag: string;
+        threadId: string;
+      }) => Promise<string>;
       close: (tag: string) => void;
       syncNotifications: (p: { enabled: boolean; mutedProjects: string[] }) => void;
       onOpen: (fn: (id: string) => void) => () => void;
@@ -173,7 +182,7 @@ describe("desktop IPC guards", () => {
 
     // Outbound methods map strictly to the three whitelisted notification channels.
     const notice = { title: "Alerte", body: "Détail", tag: "t1", threadId: "t1" };
-    api.notify(notice);
+    await expect(api.notify(notice)).resolves.toBe("unsupported");
     api.close("t1");
     api.syncNotifications({ enabled: true, mutedProjects: ["p1"] });
     expect(sent).toEqual([

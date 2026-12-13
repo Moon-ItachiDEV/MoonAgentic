@@ -20,7 +20,7 @@ ipcRenderer.on("moonagentic.open", (_event, threadId: unknown) => {
 
 contextBridge.exposeInMainWorld("moonDesktop", {
   notify: (notice: { title: string; body: string; tag: string; threadId: string }) =>
-    ipcRenderer.send("moonagentic.notice.show", notice),
+    ipcRenderer.invoke("moonagentic.notice.show", notice),
   close: (tag: string) => ipcRenderer.send("moonagentic.notice.close", tag),
   syncNotifications: (prefs: { enabled: boolean; mutedProjects: string[] }) =>
     ipcRenderer.send("moonagentic.notice.prefs", prefs),

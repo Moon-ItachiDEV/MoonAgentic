@@ -15,7 +15,7 @@ import {
   notificationPermission,
   notificationSupport,
   notificationsOn,
-  showNotice,
+  requestNotice,
 } from "../notifications.ts";
 import { disablePush, enablePush, pushOn, pushReached, pushSupport } from "../push.ts";
 import type { PushSupport } from "../push-device.ts";
@@ -279,7 +279,18 @@ function NotificationsRow() {
   const support = notificationSupport();
   const [on, setOn] = useState(notificationsOn);
   const [permission, setPermission] = useState(notificationPermission);
-  const [tried, setTried] = useState<"sent" | "refused" | null>(null);
+  const [tried, setTried] = useState<Awaited<ReturnType<typeof requestNotice>> | "testing" | null>(
+    null,
+  );
+  const feedback = {
+    unsupported:
+      "Notifications indisponibles sur ce système. Vérifie les réglages de notification de l’ordinateur.",
+    requested: "Demande transmise au système. Affichage non confirmé.",
+    shown: "Le système a confirmé l’affichage de la notification.",
+    failed: "Échec de l’essai. Vérifie les autorisations de notification sur cet appareil.",
+    testing: "Essai en cours…",
+    sent: "Notification envoyée.",
+  };
   const text =
     support === "insecure"
       ? "HTTPS requis à cette adresse"
@@ -290,27 +301,31 @@ function NotificationsRow() {
           : undefined;
   return (
     <>
-      <PrefRow title="Notifications" text={text}>
+      <PrefRow title="Notifications" text={tried && on ? feedback[tried] : text}>
         {on && (
           <button
             className="mini press"
-            onClick={() =>
-              void showNotice({
+            disabled={tried === "testing"}
+            onClick={() => {
+              setTried("testing");
+              void requestNotice({
                 tag: "essai",
                 threadId: "",
                 title: "MoonAgentic",
                 body: "Les notifications marchent sur cet appareil.",
                 kind: "update",
-              }).then((shown) => setTried(shown ? "sent" : "refused"))
-            }
+              }).then((result) =>
+                setTried((current) => (current === "testing" ? result : current)),
+              );
+            }}
           >
-            {tried === "sent" ? "Envoyée" : tried === "refused" ? "Refusée" : "Essayer"}
+            {tried === "sent" ? "Envoyée" : tried && tried !== "testing" ? "Réessayer" : "Essayer"}
           </button>
         )}
         <Toggle
           label="Notifications"
           on={on}
-          disabled={support !== "ok"}
+          disabled={support !== "ok" || tried === "testing"}
           onChange={(next) => {
             setTried(null);
             if (!next) {

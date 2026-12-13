@@ -10,7 +10,7 @@ import {
 } from "@moonagentic/protocol";
 import { updateNotice } from "./app-update.ts";
 import { connection } from "./connection.ts";
-import { desktopShell } from "./desktop.ts";
+import { type DesktopNoticeResult, desktopShell } from "./desktop.ts";
 import { readPref, writePref } from "./prefs.ts";
 import { navigate } from "./router.ts";
 import { isPageHidden } from "./visibility.ts";
@@ -106,8 +106,13 @@ const openThread = (threadId: string) => {
   if (threadId) navigate({ name: "thread", threadId });
 };
 
-/** Shows one notification; a touch on it opens its thread. False when the browser refused. */
 export async function showNotice(notice: Notice): Promise<boolean> {
+  const result = await requestNotice(notice);
+  return result === "shown" || result === "sent";
+}
+
+/** Only an explicit native event confirms that Electron displayed the notification. */
+export async function requestNotice(notice: Notice): Promise<DesktopNoticeResult | "sent"> {
   const options = {
     body: notice.body,
     tag: notice.tag,
@@ -115,20 +120,19 @@ export async function showNotice(notice: Notice): Promise<boolean> {
     data: { threadId: notice.threadId },
   };
   const desktop = desktopShell();
-  if (desktop) {
-    desktop.notify({
-      title: notice.title,
-      body: notice.body,
-      tag: notice.tag,
-      threadId: notice.threadId,
-    });
-    return true;
-  }
   try {
+    if (desktop) {
+      return await desktop.notify({
+        title: notice.title,
+        body: notice.body,
+        tag: notice.tag,
+        threadId: notice.threadId,
+      });
+    }
     const sw = await registration();
     if (sw) {
       await sw.showNotification(notice.title, options);
-      return true;
+      return "sent";
     }
     const shown = new Notification(notice.title, options);
     plain.get(notice.tag)?.close();
@@ -137,9 +141,9 @@ export async function showNotice(notice: Notice): Promise<boolean> {
       shown.close();
       openThread(notice.threadId);
     };
-    return true;
+    return "sent";
   } catch {
-    return false;
+    return "failed";
   }
 }
 

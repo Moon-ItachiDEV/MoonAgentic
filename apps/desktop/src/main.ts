@@ -9,6 +9,7 @@ import {
   app,
   BaseWindow,
   BrowserWindow,
+  dialog,
   ipcMain,
   type IpcMainEvent,
   Menu,
@@ -38,7 +39,12 @@ import {
   validateNoticeCloseTag,
 } from "./ipc-guards.ts";
 import { keepAwakeSpawn, sleepBlockerKind } from "./keep-awake.ts";
-import { type DesktopNotice, readNotice, readNotificationPrefs } from "./notices.ts";
+import {
+  type DesktopNotice,
+  MAX_MUTED_PROJECTS,
+  readNotice,
+  readNotificationPrefs,
+} from "./notices.ts";
 import { ServerProcess, type ServerState } from "./server-process.ts";
 import { readSettings, writeSettings } from "./settings.ts";
 import { adoptLoginShellPath } from "./shell-path.ts";
@@ -216,7 +222,7 @@ function fromServer(message: unknown): void {
       if (window && !window.isDestroyed() && appLoaded) return;
       if (!settings.notificationsEnabled) return;
       if (parsed.mutedAs && settings.mutedProjects?.includes(parsed.mutedAs)) return;
-      showDesktopNotice(parsed.notice);
+      void showDesktopNotice(parsed.notice);
       return;
     }
     case "notice.close":
@@ -316,6 +322,7 @@ function start(): void {
   openBlackBox();
   applySleepSetting();
   createTray();
+  if (settings.mutedOverflow) warnMuteLimit();
 }
 
 /**
@@ -501,6 +508,9 @@ function createWindow(show: boolean, initialPath?: string): void {
     if (!isServerPage(url)) return;
     try {
       lastPath = new URL(url).pathname || "/";
+      // A load request can fail. The notification destination is consumed only
+      // when the main frame has actually navigated to the application.
+      pendingPath = undefined;
     } catch {
       // ignore malformed URL
     }
@@ -607,7 +617,7 @@ function createWindow(show: boolean, initialPath?: string): void {
     scheduleHibernate();
     backgroundHint();
   });
-  pendingPath = initialPath ?? lastPath;
+  pendingPath = initialPath ?? pendingPath ?? lastPath;
   showStatus(server.state);
 }
 
@@ -615,7 +625,7 @@ function createWindow(show: boolean, initialPath?: string): void {
 const notices = new Map<string, Notification>();
 
 /** Only the interface asks: its window's main frame, not a status page nor another site. */
-const fromInterface = (event: IpcMainEvent) =>
+const fromInterface = (event: Pick<IpcMainEvent, "senderFrame">) =>
   isTrustedInterfaceIpc({
     hasWindow: !!window,
     windowDestroyed: window?.isDestroyed() ?? true,
@@ -624,24 +634,52 @@ const fromInterface = (event: IpcMainEvent) =>
     serverOrigin: currentOrigin(),
   });
 
-function showDesktopNotice(notice: DesktopNotice): void {
-  if (!Notification.isSupported()) return;
-  notices.get(notice.tag)?.close();
-  const shown = new Notification({
-    title: notice.title,
-    body: notice.body,
-    icon: path.join(assets, "icon.png"),
-  });
-  notices.set(notice.tag, shown);
-  const forget = () => {
-    if (notices.get(notice.tag) === shown) notices.delete(notice.tag);
-  };
-  shown.on("click", () => {
-    forget();
-    showWindow(notice.threadId || undefined);
-  });
-  shown.on("close", forget);
-  shown.show();
+type NoticeResult = "unsupported" | "requested" | "shown" | "failed";
+
+async function showDesktopNotice(notice: DesktopNotice): Promise<NoticeResult> {
+  if (!Notification.isSupported()) return "unsupported";
+  try {
+    notices.get(notice.tag)?.close();
+    const shown = new Notification({
+      title: notice.title,
+      body: notice.body,
+      icon: path.join(assets, "icon.png"),
+    });
+    notices.set(notice.tag, shown);
+    const forget = () => {
+      if (notices.get(notice.tag) === shown) notices.delete(notice.tag);
+    };
+    return await new Promise<NoticeResult>((resolve) => {
+      // Some platforms never acknowledge show(). A request alone is no delivery receipt.
+      const timeout = setTimeout(() => resolve("requested"), 2000);
+      const finish = (result: NoticeResult) => {
+        clearTimeout(timeout);
+        resolve(result);
+      };
+      const failed = () => {
+        forget();
+        finish("failed");
+      };
+      shown.once("failed", failed);
+      shown.once("show", () => finish("shown"));
+      shown.once("close", () => {
+        forget();
+        finish("requested");
+      });
+      shown.once("click", () => {
+        forget();
+        finish("shown");
+        showWindow(notice.threadId || undefined);
+      });
+      try {
+        shown.show();
+      } catch {
+        failed();
+      }
+    });
+  } catch {
+    return "failed";
+  }
 }
 
 function closeDesktopNotice(tag: string): void {
@@ -649,10 +687,10 @@ function closeDesktopNotice(tag: string): void {
   notices.delete(tag);
 }
 
-ipcMain.on("moonagentic.notice.show", (event, value: unknown) => {
+ipcMain.handle("moonagentic.notice.show", (event, value: unknown) => {
   const notice = readNotice(value);
-  if (!notice || !fromInterface(event)) return;
-  showDesktopNotice(notice);
+  if (!notice || !fromInterface(event)) return "failed";
+  return showDesktopNotice(notice);
 });
 
 ipcMain.on("moonagentic.notice.close", (event, tag: unknown) => {
@@ -669,11 +707,30 @@ ipcMain.on("moonagentic.notice.prefs", (event, value: unknown) => {
   const sameMuted =
     prevMuted.length === prefs.mutedProjects.length &&
     prevMuted.every((id, i) => id === prefs.mutedProjects[i]);
-  if (settings.notificationsEnabled === prefs.enabled && sameMuted) return;
+  if (
+    settings.notificationsEnabled === prefs.enabled &&
+    sameMuted &&
+    settings.mutedOverflow === prefs.mutedOverflow
+  )
+    return;
   settings.notificationsEnabled = prefs.enabled;
   settings.mutedProjects = prefs.mutedProjects;
-  writeSettings(settingsFile, settings);
+  settings.mutedOverflow = prefs.mutedOverflow;
+  saveDesktopSettings();
+  if (prefs.mutedOverflow) warnMuteLimit();
+  updateTray();
 });
+
+function warnMuteLimit(): void {
+  void dialog
+    .showMessageBox({
+      type: "warning",
+      message: "Notifications en arrière-plan suspendues",
+      detail: `Le bureau accepte jusqu’à ${MAX_MUTED_PROJECTS} projets en sourdine. Réduis cette liste pour réactiver les notifications en arrière-plan.`,
+      buttons: ["Compris"],
+    })
+    .catch(() => undefined);
+}
 
 function showStatus(state: ServerState): void {
   // A server that cannot start any more says why in the window, even after the app showed.
@@ -682,7 +739,6 @@ function showStatus(state: ServerState): void {
   if (state.kind === "ready") {
     appLoaded = true;
     const target = pendingPath ?? lastPath;
-    pendingPath = undefined;
     void window.loadURL(appUrl(target) ?? state.url);
     return;
   }
@@ -695,7 +751,7 @@ function showWindow(threadId?: string): void {
   cancelHibernate();
   const threadPath = threadId ? `/t/${encodeURIComponent(threadId)}` : undefined;
   if (!window || window.isDestroyed()) {
-    createWindow(true, threadPath ?? lastPath);
+    createWindow(true, threadPath);
     return;
   }
   if (window.isMinimized()) window.restore();
@@ -705,6 +761,7 @@ function showWindow(threadId?: string): void {
     if (appLoaded && isServerPage(window.webContents.getURL())) {
       window.webContents.send("moonagentic.open", threadId);
     } else if (appLoaded && threadPath) {
+      pendingPath = threadPath;
       const target = appUrl(threadPath);
       if (target) void window.loadURL(target);
     } else {
@@ -716,7 +773,7 @@ function showWindow(threadId?: string): void {
 function backgroundHint(): void {
   if (settings.backgroundHintShown || !Notification.isSupported()) return;
   settings.backgroundHintShown = true;
-  writeSettings(settingsFile, settings);
+  saveDesktopSettings();
   new Notification({
     title: "MoonAgentic tourne toujours",
     body: "Tes agents continuent. L'icône près de l'horloge rouvre la fenêtre ou quitte MoonAgentic.",
@@ -739,9 +796,36 @@ function stateChanged(state: ServerState): void {
   updateTray();
 }
 
+let temporarySettings = false;
+let warningOpen = false;
+function saveDesktopSettings(): void {
+  const previous = temporarySettings;
+  temporarySettings = !writeSettings(settingsFile, settings);
+  if (previous !== temporarySettings) updateTray();
+  if (!temporarySettings || warningOpen) return;
+  warningOpen = true;
+  void dialog
+    .showMessageBox({
+      type: "warning",
+      message: "Réglages valables pour cette session seulement",
+      detail:
+        "Impossible d’enregistrer les réglages du bureau. Vérifie l’espace libre et les droits du dossier de profil, puis réessaie.",
+      buttons: ["Réessayer", "Plus tard"],
+      defaultId: 0,
+      cancelId: 1,
+    })
+    .then(({ response }) => {
+      warningOpen = false;
+      if (response === 0 && temporarySettings && !quitting) saveDesktopSettings();
+    })
+    .catch(() => {
+      warningOpen = false;
+    });
+}
+
 function setPreventSleep(on: boolean): void {
   settings.preventSleep = on;
-  writeSettings(settingsFile, settings);
+  saveDesktopSettings();
   applySleepSetting();
 }
 
@@ -811,6 +895,22 @@ function updateTray(): void {
         },
       },
       ...loginItemMenu(),
+      ...(temporarySettings
+        ? [
+            {
+              label: "Réglages temporaires · Réessayer d’enregistrer",
+              click: saveDesktopSettings,
+            },
+          ]
+        : []),
+      ...(settings.mutedOverflow
+        ? [
+            {
+              label: "Notifications en arrière-plan suspendues",
+              click: warnMuteLimit,
+            },
+          ]
+        : []),
       {
         label: "Empêcher la mise en veille",
         type: "checkbox",
