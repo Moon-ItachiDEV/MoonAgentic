@@ -1,3 +1,4 @@
+import { readingText } from "../i18n/messages/reading.ts";
 import { stamp } from "../i18n/locale.ts";
 import { useEffect, useRef, useState } from "react";
 import { connection } from "../connection.ts";
@@ -41,8 +42,7 @@ export function OfflineCopy({ body, threadId }: { body: string; threadId: string
     setError("");
     setBusy(true);
     try {
-      if (!supported || !(await registration()))
-        throw new Error("Lecture hors ligne indisponible sur cet appareil.");
+      if (!supported || !(await registration())) throw new Error(readingText("unsupported"));
       // Only the three static reader files are cached, never an app response.
       const cache = await caches.open(shellName);
       await cache.addAll(
@@ -64,7 +64,7 @@ export function OfflineCopy({ body, threadId }: { body: string; threadId: string
         !fresh.projects.some((p) => p.id === thread.projectId && !p.locked) ||
         !fresh.threads.some((t) => t.id === threadId && t.projectId === thread.projectId)
       )
-        throw new Error("Projet indisponible.");
+        throw new Error(readingText("missingProject"));
       purgeReports();
       localStorage.setItem(offlinePrefix + copy.id, JSON.stringify(copy));
       setSaved({ id: copy.id, at: copy.at, until: copy.until });
@@ -72,7 +72,7 @@ export function OfflineCopy({ body, threadId }: { body: string; threadId: string
       setError(
         e instanceof Error && !(e instanceof DOMException || e instanceof TypeError)
           ? e.message
-          : "Copie impossible. Vérifie la connexion et l’espace disponible.",
+          : readingText("unavailable"),
       );
     } finally {
       setBusy(false);
@@ -80,23 +80,14 @@ export function OfflineCopy({ body, threadId }: { body: string; threadId: string
   }
   return (
     <details className="detail-card">
-      <summary>Garder une copie hors ligne</summary>
-      <p>
-        Cette copie figée reste chiffrée sur cet appareil. La phrase secrète est indispensable pour
-        la lire. Sans réseau, un retrait d’accès ou un verrouillage distant ne peut pas l’effacer.
-      </p>
-      <small>
-        Ajoute la liseuse aux favoris avant de partir. Le navigateur peut libérer son stockage. La
-        liseuse affiche le texte brut sans ouvrir les liens ni charger les images et les pièces
-        jointes.
-      </small>
+      <summary>{readingText("keep")}</summary>
+      <p>{readingText("encryption")}</p>
+      <small>{readingText("readerAdd")}</small>
       {!supported ? (
-        <p>Un navigateur compatible et une adresse HTTPS ou locale sont nécessaires.</p>
+        <p>{readingText("readerNeeds")}</p>
       ) : saved ? (
         <>
-          <p role="status">
-            Copie créée le {stamp(saved.at)}. Expiration le {stamp(saved.until)}.
-          </p>
+          <p role="status">{readingText("copyDates", stamp(saved.at), stamp(saved.until))}</p>
           <button
             className="b2 soft press"
             onClick={() => {
@@ -104,43 +95,43 @@ export function OfflineCopy({ body, threadId }: { body: string; threadId: string
                 localStorage.removeItem(offlinePrefix + saved.id);
                 setSaved(undefined);
               } catch {
-                setError("Effacement impossible.");
+                setError(readingText("eraseFailed"));
               }
             }}
           >
-            Effacer la copie
+            {readingText("erase")}
           </button>
         </>
       ) : (
         <>
           <label>
-            Expiration
+            {readingText("expires")}
             <select value={minutes} onChange={(e) => setMinutes(Number(e.target.value))}>
-              <option value={15}>15 minutes</option>
-              <option value={60}>1 heure</option>
-              <option value={240}>4 heures</option>
-              <option value={480}>8 heures</option>
+              <option value={15}>{readingText("quarterHour")}</option>
+              <option value={60}>{readingText("hour")}</option>
+              <option value={240}>{readingText("fourHours")}</option>
+              <option value={480}>{readingText("eightHours")}</option>
             </select>
           </label>
           <label>
-            Phrase secrète de la copie
+            {readingText("pass")}
             <input
               autoComplete="new-password"
               type="password"
               ref={field}
               minLength={12}
               maxLength={256}
-              placeholder="12 caractères minimum"
+              placeholder={readingText("length")}
             />
           </label>
           <button className="b2 ink press" disabled={busy} onClick={() => void save()}>
-            {busy ? "Chiffrement…" : "Chiffrer et conserver"}
+            {busy ? readingText("encrypting") : readingText("encrypt")}
           </button>
         </>
       )}
       {error && <p role="alert">{error}</p>}
       <a className="detail-link" href={shelf} target="_blank" rel="noopener noreferrer">
-        Ouvrir la liseuse hors ligne
+        {readingText("offline")}
       </a>
     </details>
   );

@@ -1,14 +1,30 @@
+import { tr } from "../i18n/text.ts";
+import { readingText } from "../i18n/messages/reading.ts";
 import type { Project, Thread } from "@moonagentic/protocol";
 import { revision } from "./notes.ts";
 
 export const states = {
-  any: "Tous",
-  open: "Non résolus",
-  idle: "Au repos",
-  waiting: "En attente",
-  running: "En cours",
-  error: "En erreur",
-  archived: "Résolus",
+  get any() {
+    return tr("all");
+  },
+  get open() {
+    return readingText("open");
+  },
+  get idle() {
+    return readingText("idleView");
+  },
+  get waiting() {
+    return tr("pending");
+  },
+  get running() {
+    return tr("ongoing");
+  },
+  get error() {
+    return readingText("error");
+  },
+  get archived() {
+    return readingText("archived");
+  },
 };
 type Status = keyof typeof states;
 export interface Criteria {
@@ -84,7 +100,7 @@ export async function decodeView(code: string, visible: Thread[]): Promise<Crite
     !Object.hasOwn(states, status) ||
     [agent, branch].some((s) => s === undefined || (s && !/^[a-f0-9]{64}$/.test(s)))
   )
-    throw new Error("Définition inconnue.");
+    throw new Error(readingText("unknown"));
   const resolve = async (hash: string | undefined, key: string, values: string[]) => {
     if (!hash) return "";
     const candidates = [...new Set(values.filter(Boolean))];
@@ -94,7 +110,7 @@ export async function decodeView(code: string, visible: Thread[]): Promise<Crite
       const found = hashes.indexOf(hash);
       if (found >= 0) return rows[found]!;
     }
-    throw new Error("Critères indisponibles avec les accès actuels.");
+    throw new Error(readingText("inaccessible"));
   };
   return {
     agent: await resolve(

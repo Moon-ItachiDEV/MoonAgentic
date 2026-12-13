@@ -19,7 +19,12 @@ it("has a nonblank pair for every key with the same numbered fields, including p
     const length = Array.from(fr.replace(/\{\d+\}/g, "")).length;
     expect(Array.from(expand(fr)).length).toBe(Array.from(fr).length + Math.ceil(length * 0.4));
   };
-  for (const [fr, en] of Object.values(catalog)) verify(fr, en);
+  const bundles = import.meta.glob<{ messages: Record<string, readonly [string, string]> }>(
+    "./messages/*.ts",
+    { eager: true },
+  );
+  for (const messages of [catalog, ...Object.values(bundles).map((bundle) => bundle.messages)])
+    for (const [fr, en] of Object.values(messages)) verify(fr, en);
   for (const [fr, en] of Object.values(plurals)) {
     verify(fr[0], en[0]);
     verify(fr[1], en[1]);

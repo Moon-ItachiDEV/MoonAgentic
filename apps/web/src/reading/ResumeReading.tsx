@@ -1,3 +1,5 @@
+import { tr } from "../i18n/text.ts";
+import { readingText } from "../i18n/messages/reading.ts";
 import { region } from "../i18n/locale.ts";
 import type { ReadingPlace, ReadingPoint } from "@moonagentic/protocol";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
@@ -20,7 +22,7 @@ function FilePlace({ place }: { place: Extract<ReadingPlace, { kind: "file" }> }
   return (
     <div ref={ref} className="detail-page">
       <p>
-        {place.path} · ligne {place.line}
+        {place.path} · {readingText("atLine", place.line)}
       </p>
       <FileView
         read={{ text: place.text, path: place.path }}
@@ -111,28 +113,17 @@ export function ResumeReading({
       />
     );
   return (
-    <Sheet
-      open
-      tall={result?.place.kind === "file"}
-      title="Reprendre une lecture"
-      onClose={onClose}
-    >
+    <Sheet open tall={result?.place.kind === "file"} title={tr("resumeReading")} onClose={onClose}>
       {!unavailable && result?.place.kind === "file" ? (
         <FilePlace place={result.place} />
       ) : (
         <div className="detail-page">
           {unavailable ? (
-            <p role="status">
-              Lecture indisponible. Le repère a expiré, la source a changé ou elle n’est plus
-              accessible.
-            </p>
+            <p role="status">{readingText("invalid")}</p>
           ) : !points ? (
-            <p>Recherche des repères…</p>
+            <p>{readingText("checking")}</p>
           ) : !points.length ? (
-            <p>
-              Aucun repère actif. Utilise « Relayer la lecture » depuis une réponse, un fichier ou
-              un artefact publié.
-            </p>
+            <p>{readingText("inactive")}</p>
           ) : (
             points.map((p) => (
               <button
@@ -141,13 +132,13 @@ export function ResumeReading({
                 disabled={busy}
                 onClick={() => void open(p)}
               >
-                {{ message: "Message", file: "Fichier", artifact: "Artefact" }[p.kind]} ·{" "}
+                {{ message: tr("message"), file: tr("file"), artifact: tr("artifact") }[p.kind]} ·{" "}
                 {p.id.slice(-4)} · {new Date(p.createdAt).toLocaleTimeString(region())}
               </button>
             ))
           )}
           <button className="b2 soft press" disabled={busy} onClick={() => reload((v) => v + 1)}>
-            Actualiser les repères
+            {readingText("refresh")}
           </button>
         </div>
       )}

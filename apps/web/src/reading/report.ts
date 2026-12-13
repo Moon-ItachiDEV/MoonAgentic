@@ -1,3 +1,4 @@
+import { readingText } from "../i18n/messages/reading.ts";
 import { count, tr } from "../i18n/text.ts";
 import { marked, type Token } from "marked";
 
@@ -34,7 +35,7 @@ export function sections(body: string): Section[] {
     out: Section[] = [];
   for (const token of tokensOf(body)) {
     if (token.type !== "heading") continue;
-    const label = plain(token.tokens ?? []) || token.text || "Section";
+    const label = plain(token.tokens ?? []) || token.text || readingText("section");
     const ordinal = (seen.get(label) ?? 0) + 1;
     seen.set(label, ordinal);
     out.push({ depth: token.depth, label, ordinal, index: out.length });

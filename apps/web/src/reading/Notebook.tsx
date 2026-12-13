@@ -1,3 +1,5 @@
+import { tr } from "../i18n/text.ts";
+import { readingText } from "../i18n/messages/reading.ts";
 import { date as calendarDate } from "../i18n/locale.ts";
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { appLock } from "../app-lock.ts";
@@ -33,10 +35,9 @@ export function SaveNote({
     setSaved(false);
     try {
       const project = openProject(threadId);
-      if (!project || !crypto.subtle)
-        throw new Error("Connecte-toi au projet via HTTPS ou depuis l’hôte.");
+      if (!project || !crypto.subtle) throw new Error(readingText("secureConnection"));
       if (!whole && (!quote.trim() || quote.length > 4096 || !body.includes(quote)))
-        throw new Error("Choisis un extrait du texte de 4 096 caractères maximum.");
+        throw new Error(readingText("quoteMax"));
       const hash = await revision(body);
       if (project.id !== openProject(threadId)?.id) return;
       const n: Note = {
@@ -55,9 +56,7 @@ export function SaveNote({
       setMemo("");
     } catch (e) {
       setError(
-        e instanceof Error && !(e instanceof DOMException)
-          ? e.message
-          : "Stockage indisponible ou plein. La note n’a pas été conservée.",
+        e instanceof Error && !(e instanceof DOMException) ? e.message : readingText("noteLost"),
       );
     } finally {
       setBusy(false);
@@ -65,19 +64,16 @@ export function SaveNote({
   }
   return (
     <details className="detail-card">
-      <summary>Ajouter au carnet du projet</summary>
-      <small>
-        Note privée et citation sur ce navigateur. Seul cet appareil peut les retrouver dans le menu
-        du projet. Aucune note n’est envoyée à l’agent.
-      </small>
+      <summary>{readingText("saveBookmark")}</summary>
+      <small>{readingText("privateNote")}</small>
       <label className="check-line">
         <input type="checkbox" checked={whole} onChange={(e) => setWhole(e.target.checked)} />
-        Repérer toute la réponse avec un aperçu
+        {readingText("whole")}
       </label>
       {!whole && (
         <>
           <label>
-            Sélectionne le passage à conserver
+            {readingText("pickQuote")}
             <textarea
               readOnly
               value={body}
@@ -90,13 +86,13 @@ export function SaveNote({
             />
           </label>
           <label>
-            Citation exacte
+            {readingText("quote")}
             <textarea value={quote} maxLength={4096} onChange={(e) => setQuote(e.target.value)} />
           </label>
         </>
       )}
       <label>
-        Note privée
+        {readingText("note")}
         <textarea
           value={memo}
           maxLength={2000}
@@ -107,9 +103,9 @@ export function SaveNote({
         />
       </label>
       {error && <p role="alert">{error}</p>}
-      {saved && <p role="status">Repère ajouté au carnet du projet.</p>}
+      {saved && <p role="status">{readingText("savedNote")}</p>}
       <button className="b2 soft press" disabled={busy || saved} onClick={() => void save()}>
-        Ajouter le repère
+        {readingText("add")}
       </button>
     </details>
   );
@@ -170,7 +166,7 @@ export function Notebook({
             return next;
           });
         } catch {
-          if (!stale) fail("Vérification indisponible. Actualise le carnet pour réessayer.");
+          if (!stale) fail(readingText("refreshFailed"));
           return;
         }
       }
@@ -203,17 +199,15 @@ export function Notebook({
       reload((v) => v + 1);
     } catch (e) {
       fail(
-        e instanceof Error && !(e instanceof DOMException)
-          ? e.message
-          : "Modification impossible. Vérifie le stockage local.",
+        e instanceof Error && !(e instanceof DOMException) ? e.message : readingText("editFailed"),
       );
     }
   };
   return (
-    <Sheet open tall onClose={onClose} title="Carnet du projet" sub={project.name}>
+    <Sheet open tall onClose={onClose} title={tr("projectNotebook")} sub={project.name}>
       <div className="detail-page">
         <label>
-          Retrouver une note ou une citation
+          {readingText("find")}
           <input
             type="search"
             value={query}
@@ -225,7 +219,7 @@ export function Notebook({
         </label>
         <div className="detail-actions">
           <small>
-            {results.length} / {rows?.length ?? 0} sur cet appareil
+            {results.length} / {rows?.length ?? 0} {readingText("onDevice")}
           </small>
           <button
             className="b2 soft press"
@@ -235,15 +229,15 @@ export function Notebook({
               reload((v) => v + 1);
             }}
           >
-            Actualiser
+            {tr("refresh")}
           </button>
         </div>
         {!rows ? (
-          <p role="alert">Stockage local indisponible.</p>
+          <p role="alert">{readingText("noStorage")}</p>
         ) : rows.length === 0 ? (
-          <p>Dans les options de lecture d’une réponse, ajoute ton premier repère.</p>
+          <p>{readingText("empty")}</p>
         ) : (
-          !results.length && <p>Aucun repère ne correspond.</p>
+          !results.length && <p>{readingText("noMatch")}</p>
         )}
         {error && <p role="alert">{error}</p>}
         {shown.map((n) => {
@@ -252,12 +246,12 @@ export function Notebook({
           return (
             <article className="detail-card" key={n.id}>
               <small>
-                {thread?.title ?? "Discussion supprimée ou déplacée"} · {calendarDate(n.created)}
+                {thread?.title ?? readingText("moved")} · {calendarDate(n.created)}
               </small>
               {editing?.id === n.id ? (
                 <>
                   <label>
-                    Modifier la note
+                    {readingText("editNote")}
                     <textarea
                       value={draft}
                       maxLength={2000}
@@ -269,10 +263,10 @@ export function Notebook({
                       className="b2 ink press"
                       onClick={() => apply(editing, { ...editing, memo: draft.trim() })}
                     >
-                      Enregistrer
+                      {readingText("save")}
                     </button>
                     <button className="b2 soft press" onClick={() => edit(undefined)}>
-                      Annuler
+                      {tr("cancel")}
                     </button>
                   </div>
                 </>
@@ -293,7 +287,7 @@ export function Notebook({
                       if (openProject(n.threadId)?.id === projectId) onOpen(n.threadId, n.itemId);
                     }}
                   >
-                    Voir la source
+                    {readingText("source")}
                   </button>
                 )}
                 <button
@@ -304,13 +298,13 @@ export function Notebook({
                     confirm("");
                   }}
                 >
-                  Modifier
+                  {tr("edit")}
                 </button>
                 <button
                   className="b2 soft press"
                   onClick={() => (confirmed === n.id ? apply(n) : confirm(n.id))}
                 >
-                  {confirmed === n.id ? "Confirmer le retrait" : "Retirer"}
+                  {confirmed === n.id ? readingText("confirmRemove") : tr("remove")}
                 </button>
               </div>
             </article>
@@ -318,7 +312,7 @@ export function Notebook({
         })}
         {results.length > shown.length && (
           <button className="b2 soft press" onClick={() => more((v) => v + 20)}>
-            Afficher plus de repères
+            {readingText("more")}
           </button>
         )}
       </div>

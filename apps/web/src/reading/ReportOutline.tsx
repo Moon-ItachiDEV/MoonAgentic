@@ -1,3 +1,5 @@
+import { count } from "../i18n/text.ts";
+import { readingText } from "../i18n/messages/reading.ts";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { sections, type Section } from "./report.ts";
 
@@ -56,7 +58,7 @@ export function ReportOutline({ body, expand }: { body: string; expand: () => vo
   return (
     <div ref={root} className={`report-index${canReturn ? " back" : ""}`}>
       <button ref={trigger} className="press" aria-expanded={open} onClick={toggle}>
-        Sommaire · {list.length} {list.length === 1 ? "section" : "sections"}
+        {readingText("contents")} · {count("sections", list.length)}
       </button>
       {canReturn && (
         <button
@@ -69,12 +71,12 @@ export function ReportOutline({ body, expand }: { body: string; expand: () => vo
             if (prior) prior.view.scrollTop = prior.top;
           }}
         >
-          Reprendre ma lecture
+          {readingText("continueReading")}
         </button>
       )}
       {open && (
         <nav
-          aria-label="Sections de cette réponse"
+          aria-label={readingText("outlines")}
           onKeyDown={(e) => {
             if (e.key === "Escape") {
               e.preventDefault();
@@ -101,9 +103,7 @@ export function ReportOutline({ body, expand }: { body: string; expand: () => vo
           ))}
         </nav>
       )}
-      {error && (
-        <small role="alert">Ce titre a changé pendant la rédaction. Rouvre le sommaire.</small>
-      )}
+      {error && <small role="alert">{readingText("changed")}</small>}
     </div>
   );
 }

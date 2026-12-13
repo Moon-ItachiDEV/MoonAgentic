@@ -1,3 +1,4 @@
+import { readingText } from "../i18n/messages/reading.ts";
 /** The source stays on the host. A note, a short quotation and the digest of
  * what was read stay on this device. One key per note to isolate concurrent edits. */
 export interface Note {
@@ -54,11 +55,9 @@ export function updateNote(
     !valid(n) ||
     (next && (!valid(next) || n.id !== next.id || n.projectId !== next.projectId))
   )
-    throw new Error("Repère invalide.");
+    throw new Error(readingText("invalidBookmark"));
   if (storage.getItem(key(n)) !== (before ? JSON.stringify(before) : null))
-    throw new Error(
-      "Cette note a changé dans une autre fenêtre. Actualise le carnet avant de continuer.",
-    );
+    throw new Error(readingText("changedNote"));
   if (next) storage.setItem(key(n), JSON.stringify(next));
   else storage.removeItem(key(n));
 }
@@ -77,9 +76,9 @@ export async function revision(text: string) {
 }
 export const sourceState = (n: Note, current: string | null | undefined) =>
   current === undefined
-    ? "À vérifier"
+    ? readingText("toCheck")
     : current === null
-      ? "Source indisponible"
+      ? readingText("unavailableSource")
       : current === n.revision
-        ? "Source identique"
-        : "Source modifiée";
+        ? readingText("same")
+        : readingText("modified");

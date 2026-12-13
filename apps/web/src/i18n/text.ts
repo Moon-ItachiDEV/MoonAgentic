@@ -36,11 +36,22 @@ export function formatMessage(s: string, fields: readonly Value[], grow = false)
     String(fields[Number(n) - 1] ?? ""),
   );
 }
-export function tr<K extends Message>(key: K, ...fields: Fields<(typeof catalog)[K][0]>): string {
-  return formatMessage(catalog[key][locale().language === "fr" ? 0 : 1], fields, pseudo);
+/** Keep feature-specific messages in the same chunk as the screen using them. */
+export function translator<const T extends Record<string, readonly [string, string]>>(messages: T) {
+  return <K extends keyof T & string>(key: K, ...fields: Fields<T[K][0]>): string =>
+    formatMessage(messages[key]![locale().language === "fr" ? 0 : 1], fields, pseudo);
 }
+export const tr = translator(catalog);
 
 export const plurals = {
+  sections: [
+    ["{1} section", "{1} sections"],
+    ["{1} section", "{1} sections"],
+  ],
+  discussions: [
+    ["{1} discussion", "{1} discussions"],
+    ["{1} thread", "{1} threads"],
+  ],
   columns: [
     ["{1} colonne", "{1} colonnes"],
     ["{1} column", "{1} columns"],

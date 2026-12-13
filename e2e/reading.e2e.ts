@@ -101,6 +101,52 @@ describe("reading a report", () => {
           }
         }));
     }
+  it("localizes reading controls independently of quotations and the selected region", () =>
+    withPage(
+      env,
+      { ...IPHONE, raw: true, viewport: { width: 320, height: 700 } },
+      async (page, errors) => {
+        await page.addInitScript(() => {
+          localStorage.setItem("moonagentic.language", "en");
+          localStorage.setItem("moonagentic.region", "fr-CA");
+          Object.defineProperty(window, "speechSynthesis", {
+            value: Object.assign(new EventTarget(), {
+              getVoices: () =>
+                ["fr-FR", "en-CA"].map((lang) => ({
+                  name: lang,
+                  voiceURI: lang,
+                  localService: true,
+                  lang,
+                })),
+            }),
+          });
+        });
+        const url = new URL(env.url);
+        url.pathname = "/t/report-2";
+        await page.goto(url.href);
+        await byBtn(page.locator('[data-item="a3"]'), /Contents · 4 sections/).waitFor();
+        await byBtn(page.locator('[data-item="a1"]'), "Reading options").click();
+        const modal = byDlg(page, "Read reply", true);
+        await byBtn(modal, "Listen", true).waitFor();
+        expect(await modal.getByLabel("Voice language", { exact: true }).inputValue()).toBe(
+          "en-CA",
+        );
+        expect(
+          await modal.locator("select").nth(2).locator("option").first().innerText(),
+        ).toContain("0,75");
+        await modal.getByText("Conclusion 2 · 1.", { exact: true }).waitFor();
+        await modal.getByText("Add to the project notebook").click();
+        await modal.getByLabel(/Bookmark the entire/).uncheck();
+        await modal.getByLabel("Exact quote").fill("second paragraphe");
+        await byBtn(modal, "Add bookmark").click();
+        await modal.getByText(/Bookmark added/).waitFor();
+        await modal.getByText("Keep an offline copy").click();
+        await byBtn(modal, "Encrypt and save").waitFor();
+        await byBtn(modal, "Continue on another device").click();
+        await byBtn(page, "Make available for 10 minutes").waitFor();
+        expect(errors).toEqual([]);
+      },
+    ));
   it("adds a private excerpt, checks the source, edits the note, returns to the message and removes only the note", () =>
     withPage(env, { ...DESK, raw: true }, async (page, errors) => {
       const sent: string[] = [];

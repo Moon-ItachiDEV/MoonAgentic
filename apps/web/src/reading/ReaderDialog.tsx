@@ -1,3 +1,4 @@
+import { readingText } from "../i18n/messages/reading.ts";
 import { ShareReading } from "./ShareReading.tsx";
 import { OfflineCopy } from "./OfflineCopy.tsx";
 import { SaveNote } from "./Notebook.tsx";
@@ -30,7 +31,7 @@ export function ReaderDialog({
   )
     return null;
   return (
-    <Sheet open title="Lecture de la réponse" onClose={onClose}>
+    <Sheet open title={readingText("response")} onClose={onClose}>
       <div className="detail-page">
         <ReadAloud body={body} threadId={threadId} />
         <SaveNote body={body} threadId={threadId} itemId={itemId} />

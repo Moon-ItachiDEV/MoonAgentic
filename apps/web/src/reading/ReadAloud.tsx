@@ -1,3 +1,4 @@
+import { readingText } from "../i18n/messages/reading.ts";
 import { tr } from "../i18n/text.ts";
 import { region, useLocale } from "../i18n/locale.ts";
 import { useEffect, useMemo, useState } from "react";
@@ -140,13 +141,10 @@ export function ReadAloud({ body, threadId }: { body: string; threadId: string }
   }, [reader, threadId]);
   return (
     <section className="detail-card">
-      <h3>Écouter sur cet appareil</h3>
+      <h3>{readingText("title")}</h3>
       {!voices.length ? (
         <>
-          <p>
-            Aucune voix locale vérifiée. Installe une voix hors ligne dans les réglages de
-            l’appareil. Aucun texte n’a été envoyé.
-          </p>
+          <p>{readingText("missingVoice")}</p>
           <button type="button" className="b2 soft press" onClick={() => setVoices(localVoices())}>
             {tr("retryVoices")}
           </button>
@@ -178,7 +176,7 @@ export function ReadAloud({ body, threadId }: { body: string; threadId: string }
             >
               {!voice && (
                 <option value={-1} disabled>
-                  Choisir une voix
+                  {readingText("selectVoice")}
                 </option>
               )}
               {variants.map((v, i) => (
@@ -189,7 +187,7 @@ export function ReadAloud({ body, threadId }: { body: string; threadId: string }
             </select>
           </label>
           <label>
-            Vitesse
+            {readingText("speed")}
             <select value={rate} onChange={(e) => setRate(Number(e.target.value))}>
               {[0.75, 1, 1.25, 1.5, 2].map((n) => (
                 <option key={n} value={n}>
@@ -204,19 +202,19 @@ export function ReadAloud({ body, threadId }: { body: string; threadId: string }
               checked={technical}
               onChange={(e) => setTechnical(e.target.checked)}
             />
-            Lire aussi le code et les tableaux
+            {readingText("technical")}
           </label>
           {lines.length ? (
             <>
               <p role="status">
-                Paragraphe {current.index + 1} sur {lines.length} ·{" "}
+                {readingText("position", current.index + 1, lines.length)} ·{" "}
                 {
                   {
-                    idle: "À l’arrêt",
-                    paused: "En pause",
-                    playing: "Lecture",
-                    failed: "Voix locale indisponible",
-                    done: "Terminé",
+                    idle: readingText("idle"),
+                    paused: tr("paused"),
+                    playing: readingText("playing"),
+                    failed: readingText("failed"),
+                    done: readingText("ended"),
                   }[current.status]
                 }
               </p>
@@ -227,15 +225,15 @@ export function ReadAloud({ body, threadId }: { body: string; threadId: string }
                   disabled={!current.index}
                   onClick={() => reader.move(-1)}
                 >
-                  Précédent
+                  {readingText("previous")}
                 </button>
                 {current.status === "playing" ? (
                   <button className="b2 ink press" onClick={() => reader.pause()}>
-                    Pause
+                    {readingText("pause")}
                   </button>
                 ) : (
                   <button className="b2 ink press" disabled={!voice} onClick={() => reader.play()}>
-                    {current.status === "paused" ? "Reprendre" : "Écouter"}
+                    {current.status === "paused" ? tr("resume") : readingText("listen")}
                   </button>
                 )}
                 <button
@@ -243,18 +241,16 @@ export function ReadAloud({ body, threadId }: { body: string; threadId: string }
                   disabled={current.index + 1 >= lines.length}
                   onClick={() => reader.move(1)}
                 >
-                  Suivant
+                  {readingText("next")}
                 </button>
                 <button className="b2 soft press" onClick={() => reader.stop()}>
-                  Arrêter
+                  {tr("stop")}
                 </button>
               </div>
-              <small>
-                La reprise repart du début du paragraphe. Fermer cette fenêtre arrête la lecture.
-              </small>
+              <small>{readingText("restart")}</small>
             </>
           ) : (
-            <p>Aucun paragraphe à lire avec ces réglages.</p>
+            <p>{readingText("noText")}</p>
           )}
         </>
       )}

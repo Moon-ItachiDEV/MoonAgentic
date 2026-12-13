@@ -1,3 +1,4 @@
+import { readingText } from "../i18n/messages/reading.ts";
 import { region } from "../i18n/locale.ts";
 import type { ReadingPoint, ReadingTarget } from "@moonagentic/protocol";
 import { useState } from "react";
@@ -57,27 +58,26 @@ export function ShareReading({
           choose(-1);
         }}
       >
-        Relayer la lecture
+        {readingText("relay")}
       </button>
       {open && (
-        <Sheet open onClose={() => show(false)} title="Relayer la lecture">
+        <Sheet open onClose={() => show(false)} title={readingText("relay")}>
           <div className="detail-page">
             <section className="detail-card">
               {point ? (
                 <p role="status">
-                  Repère {point.id.slice(-4)} disponible jusqu’à{" "}
-                  {new Date(point.until).toLocaleTimeString(region())}. Sur l’autre appareil, ouvre
-                  la recherche puis « Reprendre une lecture ».
+                  {readingText(
+                    "relayPoint",
+                    point.id.slice(-4),
+                    new Date(point.until).toLocaleTimeString(region()),
+                  )}
                 </p>
               ) : (
                 <>
-                  <p>
-                    Les appareils autorisés pourront reprendre ici pendant dix minutes. Le repère
-                    disparaît au redémarrage de l’hôte. Aucun brouillon ni accord n’est transmis.
-                  </p>
+                  <p>{readingText("how")}</p>
                   {target.kind === "file" && (
                     <label>
-                      Ligne à afficher
+                      {readingText("line")}
                       <input
                         type="number"
                         min={1}
@@ -87,12 +87,14 @@ export function ShareReading({
                       />
                     </label>
                   )}
-                  {target.kind === "artifact" && <p>Version {target.version} de l’artefact</p>}
+                  {target.kind === "artifact" && (
+                    <p>{readingText("artifactVersion", target.version)}</p>
+                  )}
                   {titles.length > 0 && (
                     <label>
-                      Section
+                      {readingText("section")}
                       <select value={section} onChange={(e) => choose(Number(e.target.value))}>
-                        <option value={-1}>Message entier</option>
+                        <option value={-1}>{readingText("message")}</option>
                         {titles.map((s) => (
                           <option key={s.index} value={s.index}>
                             {s.index + 1}. {s.label}
@@ -101,11 +103,7 @@ export function ShareReading({
                       </select>
                     </label>
                   )}
-                  {error && (
-                    <p role="alert">
-                      Impossible de créer ce repère. Vérifie la connexion et la source.
-                    </p>
-                  )}
+                  {error && <p role="alert">{readingText("relayFailed")}</p>}
                   <button
                     className="b2 ink press"
                     disabled={
@@ -115,7 +113,7 @@ export function ShareReading({
                     }
                     onClick={() => void send()}
                   >
-                    Rendre disponible 10 minutes
+                    {readingText("publish")}
                   </button>
                 </>
               )}

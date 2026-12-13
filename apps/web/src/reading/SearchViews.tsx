@@ -1,3 +1,5 @@
+import { tr, count } from "../i18n/text.ts";
+import { readingText } from "../i18n/messages/reading.ts";
 import type { Project, Thread } from "@moonagentic/protocol";
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { appLock } from "../app-lock.ts";
@@ -83,25 +85,25 @@ export function SearchViews({
       } else {
         const entry: SavedView = { id: id || newId(), name: name.trim(), criteria: c };
         if (!entry.name) {
-          tell("Choisis un nom pour cette vue.");
+          tell(readingText("nameNeeded"));
           return;
         }
         localStorage.setItem(prefix + entry.id, JSON.stringify(entry));
         apply(entry);
       }
       refresh(load());
-      tell(remove ? "Vue retirée de cet appareil." : "Vue enregistrée sur cet appareil.");
+      tell(remove ? readingText("viewRemoved") : readingText("viewSaved"));
     } catch {
-      tell("Stockage local indisponible.");
+      tell(readingText("noStorage"));
     }
   };
   const share = async () => {
     try {
       const value = await encodeView(c);
       setCode(value);
-      tell("Définition prête. Copie le code à transmettre.");
+      tell(readingText("ready"));
     } catch {
-      tell("Une adresse HTTPS ou locale est nécessaire pour créer le code.");
+      tell(readingText("secure"));
     }
   };
   const receive = async () => {
@@ -119,21 +121,27 @@ export function SearchViews({
         throw new Error();
       apply();
       update(criteria);
-      tell("Critères importés. Vérifie les résultats avant d’enregistrer.");
+      tell(readingText("imported"));
     } catch {
-      tell("Définition invalide ou critères indisponibles avec les accès actuels.");
+      tell(readingText("badView"));
     }
   };
   const unavailable =
     (c.agent && !agents.includes(c.agent)) || (c.branch && !branches.includes(c.branch));
   return (
-    <Sheet open tall onClose={onClose} title="Vues de recherche" sub="Sur cet appareil">
+    <Sheet
+      open
+      tall
+      onClose={onClose}
+      title={readingText("searchViews")}
+      sub={readingText("device")}
+    >
       <div className="detail-page">
         <section className="detail-card">
           <label>
-            Vue enregistrée
+            {readingText("savedView")}
             <select value={id} onChange={(e) => apply(saved.find((v) => v.id === e.target.value))}>
-              <option value="">Nouvelle vue</option>
+              <option value="">{readingText("newView")}</option>
               {saved.map((v) => (
                 <option key={v.id} value={v.id}>
                   {v.name}
@@ -143,11 +151,11 @@ export function SearchViews({
           </label>
           <div className="view-filters">
             <label>
-              Agent
+              {tr("agent")}
               <select value={c.agent} onChange={(e) => edit({ agent: e.target.value })}>
-                <option value="">Tous</option>
+                <option value="">{tr("all")}</option>
                 {c.agent && !agents.includes(c.agent) && (
-                  <option value={c.agent}>Indisponible</option>
+                  <option value={c.agent}>{readingText("missing")}</option>
                 )}
                 {agents.map((a) => (
                   <option key={a} value={a}>
@@ -157,7 +165,7 @@ export function SearchViews({
               </select>
             </label>
             <label>
-              État
+              {readingText("status")}
               <select
                 value={c.status}
                 onChange={(e) => edit({ status: e.target.value as Criteria["status"] })}
@@ -171,11 +179,11 @@ export function SearchViews({
             </label>
           </div>
           <label>
-            Branche
+            {tr("branch")}
             <select value={c.branch} onChange={(e) => edit({ branch: e.target.value })}>
-              <option value="">Toutes</option>
+              <option value="">{readingText("all")}</option>
               {c.branch && !branches.includes(c.branch) && (
-                <option value={c.branch}>Indisponible</option>
+                <option value={c.branch}>{readingText("missing")}</option>
               )}
               {branches.map((b) => (
                 <option key={b} value={b}>
@@ -185,7 +193,7 @@ export function SearchViews({
             </select>
           </label>
           <label>
-            Mots du titre · privés
+            {readingText("terms")}
             <input
               type="search"
               value={c.words}
@@ -194,31 +202,27 @@ export function SearchViews({
             />
           </label>
           <label>
-            Nom local de la vue
+            {readingText("viewName")}
             <input value={name} maxLength={60} onChange={(e) => title(e.target.value)} />
           </label>
           <div className="detail-actions">
             <button className="b2 ink press" disabled={!name.trim()} onClick={() => store()}>
-              {id ? "Mettre à jour" : "Enregistrer"}
+              {id ? readingText("update") : readingText("save")}
             </button>
             {id && (
               <button className="b2 soft press" onClick={() => store(true)}>
-                Retirer
+                {tr("remove")}
               </button>
             )}
             <button className="b2 soft press" onClick={() => apply()}>
-              Réinitialiser
+              {readingText("reset")}
             </button>
           </div>
           <details>
-            <summary>Partager ou importer une définition</summary>
-            <small>
-              Seuls l’état et les empreintes des filtres agent et branche sont partagés. Chaque
-              appareil applique ses propres accès. Le nom, les mots du titre et les résultats
-              restent ici.
-            </small>
+            <summary>{readingText("sendView")}</summary>
+            <small>{readingText("viewDetails")}</small>
             <label>
-              Code de la vue
+              {readingText("code")}
               <textarea
                 value={code}
                 spellCheck={false}
@@ -236,19 +240,17 @@ export function SearchViews({
                 disabled={!!unavailable}
                 onClick={() => void share()}
               >
-                Créer le code
+                {readingText("create")}
               </button>
               <button className="b2 soft press" disabled={!code} onClick={() => void receive()}>
-                Importer le code
+                {readingText("importView")}
               </button>
             </div>
           </details>
           {status && <p role="status">{status}</p>}
         </section>
-        <h3>
-          {rows.length} {rows.length === 1 ? "discussion" : "discussions"}
-        </h3>
-        {unavailable && <p>Un critère est indisponible avec les droits actuels.</p>}
+        <h3>{count("discussions", rows.length)}</h3>
+        {unavailable && <p>{readingText("unavailableFilter")}</p>}
         {rows.slice(0, limit).map((t) => (
           <button key={t.id} className="b2 soft press" onClick={() => onOpen(t.id)}>
             {t.title} · {states[t.archived ? "archived" : t.status]}
@@ -256,7 +258,7 @@ export function SearchViews({
         ))}
         {rows.length > limit && (
           <button className="b2 soft press" onClick={() => more((v) => v + 30)}>
-            Afficher plus de résultats
+            {readingText("moreResults")}
           </button>
         )}
       </div>

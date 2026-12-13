@@ -1,3 +1,4 @@
+import { readingText } from "../i18n/messages/reading.ts";
 import { phraseKey } from "../privacy-key.ts";
 import { revision } from "./notes.ts";
 
@@ -17,11 +18,10 @@ export async function sealReport(
   at = Date.now(),
 ) {
   if (phrase.trim().length < 12 || phrase.length > 256)
-    throw new Error("Choisis une phrase de 12 à 256 caractères.");
-  if (![15, 60, 240, 480].includes(minutes)) throw new Error("Échéance invalide.");
+    throw new Error(readingText("choosePassword"));
+  if (![15, 60, 240, 480].includes(minutes)) throw new Error(readingText("invalidExpiry"));
   const bytes = encoder.encode(JSON.stringify({ title: source.title, body: source.body }));
-  if (bytes.byteLength > 512 * 1024)
-    throw new Error("Ce document dépasse la limite de 512 Kio par copie.");
+  if (bytes.byteLength > 512 * 1024) throw new Error(readingText("tooLarge"));
   const salt = crypto.getRandomValues(new Uint8Array(16));
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const key = await phraseKey(phrase, salt);
