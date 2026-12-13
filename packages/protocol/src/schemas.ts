@@ -1498,6 +1498,7 @@ export const ClientMessage = z.discriminatedUnion("type", [
   /** Changes a task that has not left yet; `null` takes a value out. */
   z.object({
     type: z.literal("planner.update"),
+    expected: z.string().max(4096).optional(),
     requestId: id,
     id,
     text: z.string().trim().min(1).max(PLANNER_TEXT_MAX).optional(),

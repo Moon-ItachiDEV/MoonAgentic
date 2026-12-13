@@ -172,6 +172,72 @@ describe("Planner", () => {
       await shot(page, "bureau-coordinateur", 300);
     }));
 
+  it(
+    "compares load without writing, rejecting a superseded move on the second screen",
+    () =>
+      ui.withPage(env, { ...DESK, path: "/planner" }, async (page) => {
+        const other = await page.context().newPage();
+        try {
+          await other.setViewportSize({ width: 320, height: 680 });
+          await other.goto(page.url());
+          const first = "Simulation de la charge";
+          const second = "Autre départ";
+          for (const [p, text] of [
+            [page, first],
+            [other, second],
+          ] as const) {
+            await byBtn(p, "Planifier une tâche").click();
+            const sheet = byDlg(p, "Nouvelle tâche", true);
+            await note(sheet).fill(text);
+            await byBtn(sheet, /^Jour/).click();
+            await byItem(p, "Demain").click();
+            await byBtn(sheet, "Planifier", true).click();
+            await gone(sheet);
+            await p.locator(".pnc", { hasText: text }).first().waitFor();
+          }
+          const inspect = async (p: typeof page) => {
+            await byBtn(p.locator(".pnc", { hasText: first }).first(), "Actions").click();
+            await byItem(p, "Horaires et dépendances").click();
+            const dlg = byDlg(p, "Horaires et dépendances", true);
+            await dlg.getByText("Comparer la charge", { exact: true }).waitFor();
+            const date = dlg.getByLabel("Autre horaire sur cet appareil");
+            const submit = byBtn(dlg, "Confirmer le déplacement");
+            return { dlg, date, submit };
+          };
+          const a = await inspect(page);
+          const b = await inspect(other);
+          const actual = await a.date.inputValue();
+          const day = actual.slice(0, 11);
+          await a.date.fill(day + "11:17");
+          await b.date.fill(day + "11:19");
+          for (const { dlg, submit } of [a, b]) {
+            await dlg.getByText(/Horaire proposé/).waitFor();
+            expect(await dlg.getByText(/Horaire actuel/).count()).toBe(1);
+            expect(await submit.isEnabled()).toBe(true);
+          }
+          expect(await other.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+          await a.submit.click();
+          await gone(a.dlg);
+          await b.dlg.getByText(/La tâche a changé sur un autre appareil/).waitFor();
+          expect(await b.submit.isDisabled()).toBe(true);
+          await byBtn(b.dlg, "Fermer", true).click();
+          await gone(b.dlg);
+          const reopened = await inspect(other);
+          expect(await reopened.date.inputValue()).toBe(day + "11:17");
+          await byBtn(reopened.dlg, "Fermer", true).click();
+          for (const title of [first, second]) {
+            const task = page.locator(".pnc", { hasText: title }).first();
+            await byBtn(task, "Actions").click();
+            await byItem(page, "Supprimer").click();
+            await gone(task);
+          }
+        } finally {
+          await other.close();
+        }
+      }),
+    60_000,
+  );
+
   it("plans a task at its hour, pauses it, takes it up again and deletes it", () =>
     ui.withPage(env, { ...IPAD, path: "/planner" }, async (page, errors) => {
       await byBtn(page, "Planifier une tâche").click();

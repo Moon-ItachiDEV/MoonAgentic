@@ -4,7 +4,13 @@ import { keyboardActive } from "../access/focus.ts";
 import { reducedMotion } from "../access/reading.ts";
 // The Planner: what is planned, what works, what waits for him. The home page on the left,
 // the agenda of a day on the right (one at a time on a phone).
-import type { Bot, BotRoutine, PlannerInput, Project } from "@moonagentic/protocol";
+import {
+  plannerRevision,
+  type Bot,
+  type BotRoutine,
+  type PlannerInput,
+  type Project,
+} from "@moonagentic/protocol";
 import {
   type CSSProperties,
   type ReactNode,
@@ -410,7 +416,17 @@ export function PlannerView(props: {
     >,
     said?: string,
   ) =>
-    x.task && ask({ type: "planner.update", requestId: newId(), id: x.task.id, ...change }, said);
+    x.task &&
+    ask(
+      {
+        type: "planner.update",
+        requestId: newId(),
+        id: x.task.id,
+        expected: plannerRevision(x.task),
+        ...change,
+      },
+      said,
+    );
   const remove = (x: PnItem) =>
     x.task && ask({ type: "planner.delete", requestId: newId(), id: x.task.id }, tr("deleted"));
   const requestOf = (x: PnItem) =>

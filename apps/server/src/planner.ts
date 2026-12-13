@@ -13,6 +13,7 @@ import {
   PLANNER_MAX_TASKS,
   plannerActive,
   plannerTitle,
+  plannerRevision,
   dependencyProblem,
   plannerWaiting,
   prReady,
@@ -218,7 +219,9 @@ export class Planner {
     this.act(() => {
       const task = this.need(id);
       if (!plannerWaiting(task)) throw new Error("Cette tâche est déjà partie.");
-      let next: PlannerTask = { ...task };
+      if (patch.expected !== undefined && patch.expected !== plannerRevision(task))
+        throw new Error("Cette tâche a changé depuis la simulation. Vérifie le nouvel horaire.");
+      let next: PlannerTask = { ...task, revision: randomUUID() };
       if (patch.text !== undefined) {
         const text = patch.text.trim();
         if (!text) throw new Error("Écris ce qu'il faut faire.");

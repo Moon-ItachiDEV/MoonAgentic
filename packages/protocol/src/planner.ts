@@ -49,6 +49,8 @@ export const PLANNER_MAX_TASKS = 400;
 export const PLANNER_KEEP_MS = 60 * 24 * 60 * 60_000;
 
 export interface PlannerTask {
+  /** Changes on edit so that another screen cannot confirm an old proposal. */
+  revision?: string;
   id: string;
   /** What to do, in the user's words: sent as it is to the coordinator. */
   text: string;
@@ -110,8 +112,23 @@ export interface PlannerInput {
   access: PlannerAccess;
 }
 
+/** Never duplicate prompt text or include the rolling forecast. */
+export function plannerRevision(t: PlannerTask) {
+  return JSON.stringify([
+    t.id,
+    t.projectId,
+    t.revision,
+    t.state,
+    t.at,
+    t.repeat,
+    t.after,
+    t.priority,
+  ]);
+}
+
 /** What can change on a task that has not left yet; `null` takes the value out. */
 export interface PlannerPatch {
+  expected?: string;
   text?: string;
   at?: number | null;
   repeat?: PlannerRepeat | null;

@@ -6,6 +6,7 @@ import {
   plannerForecast,
   plannerTitle,
   plannerWaiting,
+  plannerRevision,
   type PlannerTask,
   type Project,
   type Thread,
@@ -24,7 +25,7 @@ const fmt = (zone?: string) =>
     minute: "2-digit",
     timeZone: zone,
   });
-const local = fmt();
+
 function localValue(at: number) {
   const d = new Date(at);
   return new Date(at - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
@@ -49,6 +50,7 @@ export function TaskInspector({
   onInspect: (id: string) => void;
   onClose: () => void;
 }) {
+  const local = fmt();
   const map = new Map(tasks.map((t) => [t.id, t]));
   const task = map.get(id);
   const [linear, setLinear] = useState(false);
@@ -67,18 +69,20 @@ export function TaskInspector({
   const reason = after && dependencyProblem(map, id, after);
   const label = (t: PlannerTask) => plannerTitle(t.text);
   const chain = [...graph.parents.toReversed(), task];
-  const obsolete =
-    task.at !== initial?.at ||
-    task.after !== initial?.after ||
-    task.state !== initial?.state ||
-    task.repeat !== initial?.repeat;
+  const obsolete = !initial || plannerRevision(task) !== plannerRevision(initial);
   const mayEdit = plannerWaiting(task) && !obsolete && !busy;
   const write = async (patch: { at: number } | { after: string | null }) => {
     if (!mayEdit) return;
     setBusy(true);
     setError("");
     try {
-      await connection.ask({ type: "planner.update", id, requestId: newId(), ...patch });
+      await connection.ask({
+        type: "planner.update",
+        id,
+        requestId: newId(),
+        expected: plannerRevision(task),
+        ...patch,
+      });
       onClose();
     } catch (e) {
       setError(e instanceof Error ? e.message : tr("changeRefused"));
@@ -95,12 +99,14 @@ export function TaskInspector({
     /* An older browser may not support the host zone. */
   }
   const at = Date.parse(date);
-  const move = Number.isFinite(at) && at > now && date !== localValue(task.at ?? now);
+  const invalidTime = date !== "" && (!Number.isFinite(at) || localValue(at) !== date);
+  const move = !invalidTime && at > now && date !== localValue(task.at ?? now);
   const load = (change: boolean) => {
     const rows = projectLoad(tasks, threads, maxTurns, now, change ? { id, at } : undefined);
     const target = rows.find((row) => row.id === id);
     if (!target) return null;
-    const near = rows.filter((s) => Math.abs(s.at - target.at) < 3600000);
+    const near = rows.filter((s) => Math.abs(s.at - target.at) < 3600000 && !s.other);
+    const occupied = rows.filter((s) => s.other);
     const wait = (v: number) => Math.ceil(v / 60000);
     return (
       <div className="detail-card">
@@ -110,6 +116,20 @@ export function TaskInspector({
         <small>
           {near.length} {tr("startsSoon")} {maxTurns} {tr("sharedSlots")}
         </small>
+        {!!occupied.length && (
+          <details>
+            <summary>{tr("plannerWork", occupied.length)}</summary>
+            <ul>
+              {occupied.slice(0, 20).map((row) => (
+                <li key={row.id}>
+                  {row.agent} · {tr(row.other === "queued" ? "plannerQueued" : "plannerThread")}
+                  {row.reason && " · " + row.reason}
+                </li>
+              ))}
+            </ul>
+            {occupied.length > 20 && <small>{tr("plannerWorkLimit")}</small>}
+          </details>
+        )}
         <ul>
           {near.map((row) => (
             <li key={row.id + "-" + row.at}>
@@ -143,7 +163,7 @@ export function TaskInspector({
                 .slice(0, 5)
                 .map((t) => (
                   <li key={t}>
-                    {local.format(t)} ici
+                    {local.format(t)} {tr("plannerHere")}
                     {host && (
                       <>
                         {" "}
@@ -261,6 +281,7 @@ export function TaskInspector({
                     onChange={(e) => setDate(e.target.value)}
                   />
                 </label>
+                {invalidTime && <p role="alert">{tr("plannerInvalidTime")}</p>}
                 {move && load(true)}
                 <button
                   className="b2 ink press"

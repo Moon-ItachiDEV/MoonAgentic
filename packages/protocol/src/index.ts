@@ -22,6 +22,7 @@ export {
   PLANNER_STATES,
   PLANNER_TEXT_MAX,
   plannerActive,
+  plannerRevision,
   plannerTitle,
   plannerWaiting,
   repeatsOn,

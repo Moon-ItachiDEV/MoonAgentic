@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   nextRepeat,
   PLANNER_LATE_MS,
+  plannerRevision,
   repeatsOn,
   RESUME_TEXT,
   type Item,
@@ -127,6 +128,28 @@ const plan = (w: ReturnType<typeof world>, more: Partial<Parameters<Planner["add
   w.planner.add({ text: "Vérifie les quotas", projectId: "p", access: "full", ...more });
 
 describe("Planner : l'heure arrive", () => {
+  it("rejects stale move and dependency previews including edits that keep the same hour", () => {
+    const w = world();
+    const t = plan(w, { at: T0 + HOUR });
+    const next = plan(w, { at: T0 + 2 * HOUR });
+    const read = () => w.one(t.id);
+    for (const patch of [
+      { text: "Consigne revue" },
+      { at: T0 + 3 * HOUR },
+      { paused: true },
+      { paused: false },
+      { after: next.id },
+    ]) {
+      const expected = plannerRevision(read());
+      expect(expected).not.toContain(read().text);
+      w.planner.update(t.id, { ...patch, expected });
+      const changed = read();
+      expect(() => w.planner.update(t.id, { expected, at: T0 + 4 * HOUR })).toThrow("a changé");
+      expect(() => w.planner.update(t.id, { expected, after: null })).toThrow("a changé");
+      expect(read()).toEqual(changed);
+      expect(w.sent).toEqual([]);
+    }
+  });
   it("écrit la tâche au coordinateur à son heure, puis suit le fil qu'il ouvre", () => {
     const w = world();
     const task = plan(w, { at: T0 + HOUR });

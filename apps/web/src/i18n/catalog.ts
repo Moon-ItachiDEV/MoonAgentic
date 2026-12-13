@@ -1,5 +1,31 @@
 /** French and English UI copy, in that order. Numbered fields are interpolated as plain text. */
 export const catalog = {
+  plannerHere: ["ici", "here"],
+  plannerSlotsBusy: ["Capacité de l’hôte atteinte", "Host capacity reached"],
+  plannerCoordinatorBusy: ["Coordinateur déjà sollicité", "Coordinator already busy"],
+  plannerPrevious: [
+    "Un départ précédent reste à confirmer",
+    "An earlier start still needs confirmation",
+  ],
+  plannerQuota: [
+    "Quota en attente sur un fil de cet agent",
+    "This agent is waiting for quota on a thread",
+  ],
+  plannerHuman: ["Réponse humaine attendue", "Waiting for a human reply"],
+  plannerThread: ["Fil en cours", "Running thread"],
+  plannerQueued: ["Fil en file", "Queued thread"],
+  plannerWork: [
+    "Fils déjà actifs ou en file sur l’hôte visibles ici · {1}",
+    "Active or queued host threads visible here · {1}",
+  ],
+  plannerWorkLimit: [
+    "Détail limité aux 20 premiers fils. Tous participent au calcul.",
+    "Showing the first 20 threads. All are included in the calculation.",
+  ],
+  plannerInvalidTime: [
+    "Cet horaire local n’existe pas ce jour-là. Vérifie le changement d’heure.",
+    "This local time does not exist on that day. Check the daylight saving change.",
+  ],
   compareModels: ["Comparer les modèles", "Compare models"],
   compareModelsIntro: [
     "Compare jusqu’à trois modèles pour un rôle. Cette fiche utilise les déclarations déjà enregistrées sur l’hôte. Elle ne modifie aucun choix.",
@@ -1485,8 +1511,8 @@ export const catalog = {
   confirmLink: ["Confirmer le lien", "Confirm link"],
   compareLoad: ["Comparer la charge", "Compare load"],
   loadHint: [
-    "Simulation locale des départs visibles, dans l’ordre prévu. Une place par coordinateur. Durées d’après les tâches terminées du projet ou, à défaut, de 1 à 15 minutes. Les quotas et interventions humaines rendent les délais incertains.",
-    "Local simulation of visible start times in scheduled order. Each coordinator has one slot. Estimates use past task durations for this project or a range of 1 to 15 minutes. Quotas and human decisions can affect waiting times.",
+    "Simulation des tâches et des fils visibles. Un départ à la fois par coordinateur. Les fils en attente d’une réponse humaine libèrent une place sur l’hôte. Durées d’après les tâches terminées du projet ou, à défaut, de 1 à 15 minutes. Les quotas et interventions humaines rendent les délais incertains.",
+    "Simulation of visible tasks and threads. Each coordinator handles one start at a time. Threads waiting for a human reply free a host slot. Estimates use past task durations for this project or a range of 1 to 15 minutes. Quotas and human decisions can affect waiting times.",
   ],
   otherTime: ["Autre horaire sur cet appareil", "Another time on this device"],
   confirmMove: ["Confirmer le déplacement", "Confirm move"],
