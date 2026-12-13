@@ -255,7 +255,7 @@ function ChatBody(props: {
   // « + » opens from the field, over its left end as on the mockup's phone: wherever the field
   // is, in the middle of a wide screen or lifted by the keyboard, and it follows it there.
   const field = useRef<HTMLDivElement>(null);
-  const [addAt, setAddAt] = useState<{ left: number; bottom: number }>();
+  const [addAt, setAddAt] = useState<{ left: number; bottom: number; maxHeight: string }>();
   useLayoutEffect(() => {
     if (!add) return;
     const place = () => {
@@ -263,8 +263,21 @@ function ChatBody(props: {
       const page = field.current?.closest(".bzpg")?.getBoundingClientRect();
       if (box && page) {
         const left = Math.round(box.left - page.left);
-        const bottom = Math.round(page.bottom - box.bottom);
-        setAddAt((now) => (now?.left === left && now.bottom === bottom ? now : { left, bottom }));
+        // The soft keyboard can shrink just the visual viewport. Keep the
+        // bottom edge on the composer and let the five actions scroll above it.
+        const viewport = window.visualViewport;
+        const top = Math.max(page.top, viewport?.offsetTop ?? 0);
+        const edge = Math.min(
+          box.bottom,
+          viewport ? viewport.offsetTop + viewport.height : window.innerHeight,
+        );
+        const bottom = Math.round(page.bottom - edge);
+        const maxHeight = `calc(${Math.max(0, Math.floor(edge - top) - 6)}px - var(--st))`;
+        setAddAt((now) =>
+          now?.left === left && now.bottom === bottom && now.maxHeight === maxHeight
+            ? now
+            : { left, bottom, maxHeight },
+        );
       }
     };
     place();

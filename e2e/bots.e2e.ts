@@ -291,6 +291,7 @@ describe("Bots", () => {
         "Prendre une photo",
         "Scanner",
         "Choisir un fichier",
+        "Lexique du bot",
       ]);
       await poll(
         async () => {
@@ -356,6 +357,39 @@ describe("Bots", () => {
       expect(seen.shadowed).toBeGreaterThanOrEqual(232);
       expect(seen.writing).toBeLessThan(110);
       expect(seen.table).toBeLessThan(60);
+    }));
+
+  it("keeps all five add actions reachable when the keyboard reduces the available height", () =>
+    withBotPage(IPHONE, async (page) => {
+      const view = shown(page);
+      await page.goto(routeUrl("/bots"));
+      await createBot(page, "Lexique compact");
+      await view.locator(".bzsetup").waitFor({ state: "detached" });
+      await byBtn(view, "Ajouter", true).tap();
+      const menu = view.locator(".bzadd");
+      await menu.waitFor();
+      await page.setViewportSize({ width: 320, height: 225 });
+      await poll(
+        async () => {
+          const box = await menu.boundingBox();
+          return (
+            !!box &&
+            box.y >= 0 &&
+            box.x >= 0 &&
+            box.x + box.width <= 320 &&
+            box.y + box.height <= 225
+          );
+        },
+        { timeout: 3000 },
+      ).toBe(true);
+      for (const label of ["Photo ou vidéo", "Lexique du bot", "Photo ou vidéo"]) {
+        const choice = byBtn(menu, label, true);
+        await choice.scrollIntoViewIfNeeded();
+        await choice.tap({ trial: true, timeout: 3000 });
+      }
+      await byBtn(menu, "Lexique du bot").tap();
+      await page.setViewportSize({ width: 320, height: 640 });
+      await byDlg(page, "Lexique du bot").waitFor();
     }));
 
   for (const leave of [false, true])
