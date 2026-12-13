@@ -1,5 +1,15 @@
 import { orderProjects, type Project, type Thread } from "@moonagentic/protocol";
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { inbox } from "../decisions.ts";
+import {
+  useSyncExternalStore,
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { focusItem } from "../focus.ts";
 import { connection, type State } from "../connection.ts";
 import { isDiscussionsProject } from "../default-models.ts";
@@ -52,6 +62,7 @@ export function Sidebar(props: {
   onListActions: () => QuickAction[];
   onOpenProjects: () => void;
   onOpenBots: () => void;
+  onOpenDecisions: () => void;
   onOpenPlanner: () => void;
   onOpenArtifacts: () => void;
   onOpenPrs: () => void;
@@ -66,6 +77,9 @@ export function Sidebar(props: {
   onRenameThread: (thread: Thread) => void;
   onOpenSettings: () => void;
 }) {
+  const unreadDecisions = useSyncExternalStore(inbox.subscribe, inbox.get).filter(
+    (r) => r.active && r.unread > 0,
+  ).length;
   const { state } = props;
   const [projectsOpen, setProjectsOpen] = useState(() => readPref("projectsOpen") !== "false");
   // Lists cut to their latest lines until asked, and the resolved ones folded away.
@@ -439,6 +453,16 @@ export function Sidebar(props: {
             {props.unreadBots > 0 && (
               <span className="cnt w" role="img" aria-label={unreadBotsLabel(props.unreadBots)}>
                 {props.unreadBots}
+              </span>
+            )}
+          </button>
+          <button className="ni press" onClick={props.onOpenDecisions}>
+            <I n="bell" s={18} />
+            <span>Décisions</span>
+            <span className="sp" />
+            {unreadDecisions > 0 && (
+              <span className="cnt w" aria-label={unreadDecisions + " à relire"}>
+                {unreadDecisions}
               </span>
             )}
           </button>

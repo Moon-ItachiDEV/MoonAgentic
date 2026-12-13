@@ -50,6 +50,7 @@ import { connection, newId } from "./connection.ts";
 import { downloadMarkdown, exportFileName, threadMarkdown } from "./export.ts";
 import { isDiscussionsProject, isLooseHome, looseDefault } from "./default-models.ts";
 import { waits } from "./decision.ts";
+import { DecisionInbox } from "./components/DecisionInbox.tsx";
 import { focusItem } from "./focus.ts";
 import { askUnlock, lockProject } from "./lock.ts";
 import { AppLock, lockApp } from "./components/AppLock.tsx";
@@ -182,6 +183,7 @@ export function App() {
   const state = useShellState();
   const route = useRoute();
   const [drawer, setDrawer] = useState(false);
+  const [decisions, openDecisions] = useState(false);
   /** The list open above one of the phone's tabs, on the home page. */
   const [tabPop, setTabPop] = useState<TabPop>(null);
   /** The open thread's « … » menu. */
@@ -1468,6 +1470,10 @@ export function App() {
           onListActions={() => quickActions}
           onOpenProjects={() => go({ name: "projects" })}
           onOpenBots={() => go({ name: "bots" })}
+          onOpenDecisions={() => {
+            setDrawer(false);
+            openDecisions(true);
+          }}
           onOpenPlanner={() => go({ name: "planner" })}
           onOpenArtifacts={() => go({ name: "artifacts" })}
           onOpenPrs={() => go({ name: "prs" })}
@@ -1497,6 +1503,15 @@ export function App() {
           onOpenSettings={openSettings}
         />
       </aside>
+      {decisions && (
+        <DecisionInbox
+          close={() => openDecisions(false)}
+          go={(id, itemId) => {
+            if (itemId) focusItem(id, itemId);
+            go({ name: "thread", threadId: id });
+          }}
+        />
+      )}
       <section className="main" id="main">
         {botView ? (
           <ErrorBoundary key="bots" resetKey={viewKey(botView)}>

@@ -1,3 +1,4 @@
+import { inbox } from "./decisions.ts";
 // Browser notifications, on this device only: asked for in the settings, then shown when a
 // thread starts waiting for the user or its pull request is ready, while MoonAgentic stays open in a tab.
 import {
@@ -62,6 +63,7 @@ function syncDesktopNotificationPrefs(): void {
 
 export function setProjectMuted(projectId: string, muted: boolean): void {
   writePref(`notifications.muted.${projectId}`, String(muted));
+  inbox.update(connection.getState(), projectMuted, true);
   syncDesktopNotificationPrefs();
 }
 
@@ -271,10 +273,24 @@ export function startNotifications(): void {
       tabs.postMessage({ type: "in-front", ask: data.ask });
     }
   });
+  let session = connection.getToken();
+  function record() {
+    const state = connection.getState();
+    if (session !== connection.getToken() || state.status === "unauthorized") {
+      inbox.clear();
+      session = connection.getToken();
+    }
+    if (state.ready && state.status === "open") inbox.update(state, projectMuted);
+  }
+  record();
+  window.addEventListener("storage", (e) => {
+    if (e.key?.startsWith(MUTED_PREFIX)) inbox.update(connection.getState(), projectMuted, true);
+  });
   let before: Thread[] | undefined;
   let lastApp: unknown;
   connection.subscribe(() => {
     const state = connection.getState();
+    record();
     // A newer version of MoonAgentic, once per version on this device.
     if (state.ready && state.app !== lastApp) {
       lastApp = state.app;

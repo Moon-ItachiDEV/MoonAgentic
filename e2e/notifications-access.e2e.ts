@@ -171,7 +171,23 @@ describe("PWA, browser notifications, and Web Push", () => {
         await allow.waitFor();
         expect(await shownCount(page)).toBe(1);
         expect(await waiting()).toEqual([]);
+        const inbox = byDlg(page, "Centre de décisions");
+        const decisions = byBtn(page, /^Décisions/);
+        await decisions.click();
+        await byBtn(inbox, "Examiner la demande").waitFor();
+        expect(await inbox.getByRole("article").count()).toBe(1);
+        await byBtn(inbox, "Tout marquer comme lu").click();
+        await byBtn(inbox, "Examiner la demande").click();
+        await gone(inbox);
         await allow.click();
+        await decisions.click();
+        const history = byBtn(inbox, /Historique/);
+        await poll(() => history.textContent()).toBe("Historique (1)");
+        await history.click();
+        await inbox.getByText(/N’est plus en attente/).waitFor();
+        expect(await inbox.getByRole("article").getByRole("button").count()).toBe(0);
+        await byBtn(inbox, "Fermer", true).click();
+        await gone(inbox);
         await page.evaluate(
           () => ((window as unknown as { __inFront: boolean }).__inFront = false),
         );
