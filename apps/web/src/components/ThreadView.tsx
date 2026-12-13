@@ -40,6 +40,7 @@ import { useTick } from "../use-tick.ts";
 
 const NO_THREADS: Thread[] = [];
 import { openQuestion as askedQuestion } from "../decision.ts";
+import { ReportOutline } from "../reading/ReportOutline.tsx";
 import { answerHead } from "../long-answer.ts";
 import { filesLabel, readableLead } from "../result-lead.ts";
 import { hasFocus, onFocusRequest, takeFocus } from "../focus.ts";
@@ -649,6 +650,12 @@ function Conversation({
       className="view"
       id="view"
       ref={view}
+      onClickCapture={(e) => {
+        // Expanding a report can resize the feed before a keyboard jump
+        // has produced any scroll event. Stop following immediately.
+        if (e.target instanceof Element && e.target.closest(".report-index"))
+          pinned.current = false;
+      }}
       onScroll={(e) => {
         const el = e.currentTarget;
         // Back near the end, the reader follows again. Only going up leaves it: an answer
@@ -1060,7 +1067,10 @@ const FeedItem = memo(function FeedItem({
     case "agent":
       return (
         <div className="a">
-          {showBy && <Who agent={agent} model={item.model} />}
+          <div className="answer-heading">
+            {showBy && <Who agent={agent} model={item.model} />}
+            <ReadingOptions threadId={thread.id} itemId={item.id} body={item.text} />
+          </div>
           {thread.kind === "coordinator" && <ThreadCount text={item.text} />}
           {clamp ? (
             <Clamp>
@@ -1184,6 +1194,45 @@ function ThreadCount({ text }: { text: string }) {
   );
 }
 
+const ReaderDialog = lazy(() =>
+  import("../reading/ReaderDialog.tsx").then((m) => ({ default: m.ReaderDialog })),
+);
+function ReadingOptions({
+  threadId,
+  itemId,
+  body,
+}: {
+  threadId: string;
+  itemId: string;
+  body: string;
+}) {
+  const [snapshot, read] = useState<string>();
+  return (
+    <>
+      <button
+        className="answer-options press"
+        type="button"
+        aria-label="Options de lecture"
+        aria-haspopup="dialog"
+        title="Options de lecture"
+        onClick={() => read(body)}
+      >
+        <I n="book" s={16} />
+      </button>
+      {snapshot !== undefined && (
+        <Suspense fallback={null}>
+          <ReaderDialog
+            body={snapshot}
+            threadId={threadId}
+            itemId={itemId}
+            onClose={() => read(undefined)}
+          />
+        </Suspense>
+      )}
+    </>
+  );
+}
+
 /** Who answers: the agent, then the model it runs when that says more. */
 function Who({ agent, model }: { agent: AgentInfo | undefined; model?: string }) {
   const speaker = answerSpeaker(agent, model);
@@ -1211,6 +1260,7 @@ function Answer({ text, live, threadId }: { text: string; live: boolean; threadI
   );
   return (
     <>
+      {body.length >= 1500 && <ReportOutline body={body} expand={() => setWhole(true)} />}
       <Markdown text={head} threadId={threadId} />
       {left > 0 && (
         <button className="evt more-text" onClick={() => setWhole(true)}>

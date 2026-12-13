@@ -1,0 +1,90 @@
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { sections, type Section } from "./report.ts";
+
+export function ReportOutline({ body, expand }: { body: string; expand: () => void }) {
+  const list = useMemo(() => sections(body), [body]);
+  const root = useRef<HTMLDivElement>(null);
+  const [open, setOpen] = useState(false);
+  const [jump, setJump] = useState<Section>();
+  const [error, setError] = useState(false);
+  const previous = useRef<{ view: HTMLElement; top: number } | undefined>(undefined);
+  const [canReturn, setReturn] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    if (!jump) return;
+    const frame = requestAnimationFrame(() => {
+      const md = root.current?.nextElementSibling;
+      const node = md?.querySelectorAll<HTMLElement>(":scope > :is(h1,h2,h3,h4,h5,h6)")[jump.index];
+      setJump(undefined);
+      if (!node || node.tagName !== "H" + jump.depth) {
+        setError(true);
+        return;
+      }
+      node.tabIndex = -1;
+      node.focus({ preventScroll: true });
+      node.scrollIntoView({ block: "center" });
+      setReturn(true);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [jump]);
+  if (!list.length) return null;
+  const toggle = () => {
+    const view = root.current?.closest<HTMLElement>(".view");
+    if (view && !open) previous.current = { view, top: view.scrollTop };
+    setError(false);
+    setOpen(!open);
+  };
+  return (
+    <div ref={root} className={`report-index${canReturn ? " back" : ""}`}>
+      <button ref={trigger} className="press" aria-expanded={open} onClick={toggle}>
+        Sommaire · {list.length} {list.length === 1 ? "section" : "sections"}
+      </button>
+      {canReturn && (
+        <button
+          className="press"
+          onClick={() => {
+            const prior = previous.current;
+            setOpen(false);
+            setReturn(false);
+            trigger.current?.focus({ preventScroll: true });
+            if (prior) prior.view.scrollTop = prior.top;
+          }}
+        >
+          Reprendre ma lecture
+        </button>
+      )}
+      {open && (
+        <nav
+          aria-label="Sections de cette réponse"
+          onKeyDown={(e) => {
+            if (e.key === "Escape") {
+              e.preventDefault();
+              setOpen(false);
+              trigger.current?.focus();
+            }
+          }}
+        >
+          {list.map((s) => (
+            <button
+              type="button"
+              className="press"
+              key={s.index}
+              style={{ paddingInlineStart: Math.min(s.depth, 4) * 10 }}
+              onClick={() => {
+                setOpen(false);
+                expand();
+                setJump(s);
+              }}
+            >
+              {s.index + 1}. {s.label}
+              {s.ordinal > 1 ? ` (${s.ordinal})` : ""}
+            </button>
+          ))}
+        </nav>
+      )}
+      {error && (
+        <small role="alert">Ce titre a changé pendant la rédaction. Rouvre le sommaire.</small>
+      )}
+    </div>
+  );
+}
