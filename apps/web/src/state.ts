@@ -29,6 +29,7 @@ export type ConnectionStatus = "connecting" | "open" | "closed" | "unauthorized"
 
 /** What changed on a thread's branch, or why it could not be read. */
 export interface Review {
+  revision?: string;
   files: ReviewFile[];
   error?: string;
   /** Files left out because there are too many to list. */
@@ -232,6 +233,7 @@ export function reduce(state: State, message: ServerMessage): State {
           ...state.reviews,
           [message.threadId]: {
             files: message.files,
+            ...(message.revision ? { revision: message.revision } : {}),
             ...(message.error ? { error: message.error } : {}),
             ...(message.omitted ? { omitted: message.omitted } : {}),
           },

@@ -826,7 +826,8 @@ const pathspecArgs = (file: string) => [`--pathspec-from-file=${file}`, "--paths
 export function reviewChanges(
   dir: string,
   base: string,
-): Promise<{ files: ReviewFile[]; omitted?: number }> {
+  identify = false,
+): Promise<{ files: ReviewFile[]; omitted?: number; revision?: string }> {
   return withScratchIndex(dir, async (env) => {
     const untracked = (await git(dir, ["ls-files", "-z", "--others", "--exclude-standard"], env))
       .split("\0")
@@ -836,9 +837,28 @@ export function reviewChanges(
         git(dir, ["--literal-pathspecs", "add", "--intent-to-add", ...pathspecArgs(file)], env),
       );
     }
+    // Never stamp an uncommitted patch with the checks of HEAD. If clean, pin
+    // both reads to that commit, even if another process edits the tree meanwhile.
+    let revision: string | undefined;
+    if (identify && !untracked.length) {
+      const head = (await git(dir, ["rev-parse", "--verify", "HEAD"], env).catch(() => "")).trim();
+      if (
+        head &&
+        (await git(
+          dir,
+          ["diff", "--quiet", "--no-ext-diff", "--no-textconv", head, "--"],
+          env,
+        ).then(
+          () => true,
+          () => false,
+        ))
+      )
+        revision = head;
+    }
+    const compare = revision ? [base, revision, "--"] : [base];
     const numstat = await git(
       dir,
-      ["diff", "--numstat", "-z", "-M", "--submodule=short", base],
+      ["diff", "--numstat", "-z", "-M", "--submodule=short", ...compare],
       env,
     );
     // An external diff tool from the user's config would replace the unified diff, and a
@@ -857,7 +877,7 @@ export function reviewChanges(
         "--no-textconv",
         "-M",
         "--submodule=short",
-        base,
+        ...compare,
       ],
       env,
       (text) => patch.take(text),
@@ -865,7 +885,7 @@ export function reviewChanges(
     patch.end();
     const { files, total } = filesOf(numstat, patch.sections, MAX_REVIEW_FILES);
     const omitted = total - files.length;
-    return omitted > 0 ? { files, omitted } : { files };
+    return { files, ...(omitted > 0 ? { omitted } : {}), ...(revision ? { revision } : {}) };
   });
 }
 

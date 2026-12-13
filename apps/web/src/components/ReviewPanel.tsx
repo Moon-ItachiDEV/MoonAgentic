@@ -1,4 +1,5 @@
 import type { ReviewFile, Thread } from "@moonagentic/protocol";
+import { useStudy, EvidenceBadge, StudyView } from "../changes/Study.tsx";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { connection, newId, type Review } from "../connection.ts";
 import {
@@ -49,6 +50,7 @@ type Editing = { id?: string; line: number; removed: boolean; code: string; text
 
 /** One changed file's numbered diff: each line is open to a remark for the agent. */
 function FileDiff(props: {
+  study: ReturnType<typeof useStudy>;
   file: ReviewFile;
   canComment: boolean;
   /** This file's remarks, by row of its diff as it is now. */
@@ -56,7 +58,15 @@ function FileDiff(props: {
   onComment: (comment: LineComment) => void;
   onRemove: (id: string) => void;
 }) {
-  const { file } = props;
+  const { file, study } = props;
+  const anchor = useRef<HTMLDivElement>(null);
+  const jump = study.jump?.path === file.path ? study.jump.row : undefined;
+  useEffect(() => {
+    if (jump !== undefined)
+      anchor.current
+        ?.querySelector<HTMLElement>('[data-diff-row="' + jump + '"]')
+        ?.scrollIntoView({ block: "center" });
+  }, [jump, file]);
   const lines = useMemo(() => parsePatch(file.patch), [file.patch]);
   const [editing, setEditing] = useState<Editing | null>(null);
   // Found again on each render: a fresh diff moves the box with its line.
@@ -85,12 +95,18 @@ function FileDiff(props: {
   if (!file.patch)
     return <p className="pcw">{file.added === null ? "Fichier binaire" : "Rien à afficher"}</p>;
   return (
-    <div className="dfc" role="table" aria-label={`Changements de ${file.path}`}>
+    <div className="dfc" ref={anchor} role="table" aria-label={`Changements de ${file.path}`}>
       {lines.map((line, i) => {
         const key = `${i}:${line.kind}:${line.text}`;
         if (line.kind === "hunk" || line.kind === "note")
           return (
-            <div key={key} className="dl hk" role="row">
+            <div
+              key={key}
+              data-diff-row={i}
+              data-jump={jump === i || undefined}
+              className="dl hk"
+              role="row"
+            >
               <span />
               <span />
               <span className="dt mono">{line.text}</span>
@@ -99,7 +115,7 @@ function FileDiff(props: {
         const comment = props.comments?.get(i);
         const kind = line.kind === "add" ? " add" : line.kind === "del" ? " del" : "";
         return (
-          <div key={key} className="dlg">
+          <div key={key} data-diff-row={i} data-jump={jump === i || undefined} className="dlg">
             <button
               className={`dl${kind}${editRow === i ? " sel" : ""}`}
               role="row"
@@ -113,6 +129,12 @@ function FileDiff(props: {
               </span>
               <span className="dt mono">{line.text || " "}</span>
             </button>
+            {study.report && line.kind === "add" && line.new !== undefined && (
+              <EvidenceBadge
+                data={study.report.byFile.get(file.path)?.get(line.new)}
+                inspect={() => study.inspect(file.path, i)}
+              />
+            )}
             {editing && editRow === i ? (
               <div className="dce">
                 <textarea
@@ -195,6 +217,14 @@ export function ReviewPanel({
   onClose: () => void;
 }) {
   const files = review?.files;
+  const study = useStudy(review, thread.id, open);
+  const studyLink = (
+    <div className="search-tools">
+      <button className="press" onClick={() => study.inspect()}>
+        Blocs, tests et couverture
+      </button>
+    </div>
+  );
   const workspace = thread.workspace;
   const running = thread.status === "running" || thread.status === "waiting";
   const [message, setMessage] = useState(thread.title);
@@ -422,11 +452,16 @@ export function ReviewPanel({
     </div>
   ));
 
-  const head = file
-    ? { title: baseName(file.path), sub: dirName(file.path) || STATUS[file.status] }
-    : reading
-      ? { title: baseName(reading), sub: dirName(reading) }
-      : { title: "Modifications" };
+  const head = study.active
+    ? {
+        title: "Relecture par bloc",
+        sub: study.focus ? "Détail du changement" : "Intentions et tests",
+      }
+    : file
+      ? { title: baseName(file.path), sub: dirName(file.path) || STATUS[file.status] }
+      : reading
+        ? { title: baseName(reading), sub: dirName(reading) }
+        : { title: "Modifications" };
 
   return (
     <Sheet
@@ -434,9 +469,15 @@ export function ReviewPanel({
       onClose={onClose}
       title={head.title}
       {...(head.sub ? { sub: head.sub } : {})}
-      {...(file || reading
+      {...(file || reading || study.active
         ? {
             onBack: () => {
+              if (study.active) {
+                if (study.focus) study.setFocus(undefined);
+                else study.show(false);
+                return;
+              }
+              study.setJump(undefined);
               setShown(null);
               setReading(null);
             },
@@ -445,11 +486,24 @@ export function ReviewPanel({
       tall
       className="dsh"
     >
-      {file ? (
+      {study.active && files ? (
+        <StudyView
+          s={study}
+          files={files}
+          omitted={review?.omitted}
+          onRaw={(target) => {
+            study.show(false);
+            study.setJump({ path: target.path, row: target.row });
+            setShown(target.path);
+          }}
+        />
+      ) : file ? (
         <>
           <div className="sbody dfb">
+            {studyLink}
             {looksSecret(file.path) && <p className="pcw t-err">Peut contenir un secret</p>}
             <FileDiff
+              study={study}
               key={file.path}
               file={file}
               canComment={!thread.archived}
@@ -547,6 +601,7 @@ export function ReviewPanel({
             </div>
           )}
           {syncError && <p className="pcw t-err">{syncError}</p>}
+          {tab === "changes" && !!files?.length && studyLink}
           {tab === "files" && hasFiles ? (
             <WorktreeFiles
               thread={thread}

@@ -102,6 +102,132 @@ describe("git, review, project settings, artifacts, images, and on-demand screen
     });
   });
 
+  it("anchors 30 changed files and five coverage gaps to one revision and opens their failures", () =>
+    withWorktree("review-evidence", async ({ page, folder }) => {
+      const names = Array.from({ length: 30 }, (_, i) =>
+        i >= 25 ? `rule${i - 25}.test.ts` : `rule${i}.ts`,
+      );
+      names.forEach((name, i) =>
+        writeFileSync(
+          path.join(folder, name),
+          i >= 25
+            ? `test("calcul ${i - 25}",()=>{})\n`
+            : `export function total${i}(){ return ${i} }\n`,
+        ),
+      );
+      git(folder, "add", "--", ...names);
+      git(folder, "commit", "-qm", "Thirty changed files");
+      const revision = git(folder, "rev-parse", "HEAD").trim();
+      await byBtn(page, /^Modifications/).click();
+      const panel = byDlg(page, "Modifications"),
+        study = byDlg(page, "Relecture par bloc");
+      await byBtn(panel, "Blocs, tests et couverture").click();
+      await study.getByText(revision, { exact: true }).waitFor();
+      const upload = async (sha: string) =>
+        study.getByLabel("Rapport de tests et couverture").setInputFiles({
+          name: "coverage.json",
+          mimeType: "application/json",
+          buffer: Buffer.from(
+            JSON.stringify({
+              revision: sha,
+              coverage: names.map((file, i) => ({ file, line: 1, hits: i < 5 ? 0 : 1 })),
+              tests: names.slice(0, 5).map((source, i) => ({
+                source,
+                lines: [1],
+                name: "calcul " + i,
+                status: i === 0 ? "failed" : "passed",
+                file: names[25 + i],
+                message: "Rapport du test " + i,
+              })),
+            }),
+          ),
+        });
+      await upload("0".repeat(40));
+      await study.getByText(/Ce rapport est écarté/).waitFor();
+      expect(await study.getByText("Lignes couvertes", { exact: true }).count()).toBe(0);
+      await upload(revision);
+      await study.getByText(/5 tests exécutés/).waitFor();
+      await study.getByLabel("Afficher les blocs").selectOption("gap");
+      await poll(() => study.locator("[data-block]").count()).toBe(5);
+      for (let i = 0; i < 5; i++) {
+        await byBtn(study, new RegExp("total" + i + " ")).click();
+        await study.getByText("Rapport du test " + i).waitFor();
+        await byBtn(study, "Test associé · rule" + i + ".test.ts").click();
+        await study.getByText(`test("calcul ${i}",()=>{})`, { exact: true }).waitFor();
+        await byBtn(study, "Tous les blocs").click();
+      }
+      await byBtn(study, /total0/).click();
+      await study.getByLabel("Intention du bloc").fill("Recette");
+      await byBtn(study, "Marquer comme lu").click();
+      await byBtn(study, "Tous les blocs").click();
+      await study.getByText("Recette", { exact: true }).waitFor();
+      await byBtn(study, /Lu · total0/).click();
+      await byBtn(study, /export function total0/).click();
+      const raw = byDlg(page, "rule0.ts");
+      await raw
+        .locator("[data-jump]")
+        .getByText(/export function total0/)
+        .waitFor();
+      await byBtn(raw, /Échec · 1 tests?/).click();
+      await study.getByText("Rapport du test 0").waitFor();
+      await byBtn(study, "Fermer", true).click();
+      writeFileSync(path.join(folder, "rule0.ts"), "const stale = true\n");
+      await byBtn(page, /^Modifications/).click();
+      await byBtn(panel, "Blocs, tests et couverture").click();
+      await study.getByText(/Copie de travail · révision Git non confirmée/).waitFor();
+      expect(await study.getByLabel("Rapport de tests et couverture").count()).toBe(0);
+      expect(await git(folder, "rev-parse", "HEAD").trim()).toBe(revision);
+    }));
+  it("compares the same five cross-file changes and their tests with fewer screen switches", () =>
+    withWorktree("review-pairs", async ({ page, folder }) => {
+      const names = Array.from(
+        { length: 5 },
+        (_, i) => [`item${i}.ts`, `item${i}.test.ts`] as const,
+      );
+      for (const [i, [src, test]] of names.entries()) {
+        writeFileSync(path.join(folder, src), `export function sum${i}(){return ${i}}\n`);
+        writeFileSync(
+          path.join(folder, test),
+          `test("pair${i}",()=>expect(sum${i}()).toBe(${i}))\n`,
+        );
+      }
+      await byBtn(page, /^Modifications/).click();
+      const panel = byDlg(page, "Modifications"),
+        study = byDlg(page, "Relecture par bloc");
+      let raw = 0,
+        grouped = 0;
+      for (const [i, pair] of names.entries())
+        for (const [k, file] of pair.entries()) {
+          await panel.getByTitle(file, { exact: true }).click();
+          raw++;
+          const view = byDlg(page, file);
+          await view
+            .getByText(
+              k
+                ? `test("pair${i}",()=>expect(sum${i}()).toBe(${i}))`
+                : `export function sum${i}(){return ${i}}`,
+              { exact: true },
+            )
+            .waitFor();
+          await byBtn(view, "Retour", true).click();
+          raw++;
+        }
+      await byBtn(panel, "Blocs, tests et couverture").click();
+      grouped++;
+      for (const i of names.keys()) {
+        await byBtn(study, new RegExp("sum" + i + " ")).click();
+        grouped++;
+        await study.getByText(`export function sum${i}(){return ${i}}`, { exact: true }).waitFor();
+        await study
+          .getByText(`1  test("pair${i}",()=>expect(sum${i}()).toBe(${i}))`, { exact: true })
+          .waitFor();
+        await byBtn(study, "Tous les blocs").click();
+        grouped++;
+      }
+      await byBtn(study, "Retour", true).click();
+      grouped++;
+      expect(grouped).toBeLessThanOrEqual(raw * 0.75);
+    }));
   it("transfers the selected worktree line and refuses a changed file", () =>
     withWorktree("relay-read", async ({ page, folder }) => {
       writeFileSync(

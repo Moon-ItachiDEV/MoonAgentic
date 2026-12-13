@@ -276,10 +276,12 @@ export class HubPullRequests {
   }
 
   /** The thread's changes since its branch started, for review before shipping. */
-  async review(threadId: string): Promise<{ files: ReviewFile[]; omitted?: number }> {
+  async review(
+    threadId: string,
+  ): Promise<{ files: ReviewFile[]; omitted?: number; revision?: string }> {
     const workspace = this.host.requireLiveThread(threadId).workspace;
     if (!workspace?.base) return { files: [] };
-    return reviewChanges(workspace.path, workspace.base);
+    return reviewChanges(workspace.path, workspace.base, true);
   }
 
   /** Drops the changes to one file of the review, while the agent is not at work. */

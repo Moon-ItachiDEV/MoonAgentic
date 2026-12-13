@@ -3827,7 +3827,7 @@ export class Hub {
   }
 
   /** The thread's changes since its branch started, for review before shipping. */
-  review(threadId: string): Promise<{ files: ReviewFile[]; omitted?: number }> {
+  review(threadId: string): Promise<{ files: ReviewFile[]; omitted?: number; revision?: string }> {
     return this.prService.review(threadId);
   }
 

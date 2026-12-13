@@ -148,7 +148,7 @@ export interface DispatchHost {
   cancelByUser(threadId: string, client: Client): Promise<void>;
   setModel(threadId: string, model: string): Promise<void>;
   setSetting(threadId: string, settingId: string, value: string): Promise<void>;
-  review(threadId: string): Promise<{ files: ReviewFile[]; omitted?: number }>;
+  review(threadId: string): Promise<{ files: ReviewFile[]; omitted?: number; revision?: string }>;
   rejectFile(threadId: string, file: string, from?: string): Promise<void>;
   forecast(threadId: string): Promise<MergeForecast>;
   syncWithBase(threadId: string): Promise<void>;

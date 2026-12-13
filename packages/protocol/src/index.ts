@@ -2364,6 +2364,7 @@ export type ServerMessage =
   | {
       type: "review";
       threadId: string;
+      revision?: string;
       files: ReviewFile[];
       error?: string;
       /** Files left out of the list because there are too many to show. */

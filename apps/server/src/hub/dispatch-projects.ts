@@ -602,8 +602,9 @@ export async function handleProjectMessage(
       // The panel waits for this reply, so a failure is sent to it rather than thrown.
       client.send(
         await host.review(message.threadId).then(
-          ({ files, omitted }) => ({
+          ({ files, omitted, revision }) => ({
             type: "review",
+            ...(revision ? { revision } : {}),
             threadId: message.threadId,
             files,
             ...(omitted ? { omitted } : {}),
