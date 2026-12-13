@@ -238,6 +238,7 @@ function forgetRemoved(): boolean {
       const k = localStorage.key(i);
       if (
         k?.startsWith("moonagentic.view.") ||
+        k?.startsWith("moonagentic.preparation.") ||
         k?.startsWith("moonagentic.note.") ||
         k?.startsWith("moonagentic.offline.")
       )

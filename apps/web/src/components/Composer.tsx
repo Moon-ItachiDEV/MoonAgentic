@@ -34,7 +34,14 @@ import {
   triggerAt,
   userSkills,
 } from "../commands.ts";
-import { onFillComposer, onOpenComposerPicker, takeFiles } from "../composer-fill.ts";
+import { readTerms } from "../preparation/local.ts";
+import { appLock } from "../app-lock.ts";
+import {
+  onOpenMission,
+  onFillComposer,
+  onOpenComposerPicker,
+  takeFiles,
+} from "../composer-fill.ts";
 import {
   type Dictation,
   type Heard,
@@ -66,6 +73,8 @@ import { QuotaBar } from "./QuotaBar.tsx";
 import { type Suggestion, Suggestions } from "./Suggestions.tsx";
 
 const Picker = lazy(() => import("./Picker.tsx").then((m) => ({ default: m.Picker })));
+const MissionForm = lazy(() => import("../preparation/MissionForm.tsx"));
+const VoiceReview = lazy(() => import("../preparation/VoiceReview.tsx"));
 const SendPreview = lazy(() => import("../sharing/SendPreview.tsx"));
 const PlusPop = lazy(() => import("./ComposerMenus.tsx").then((m) => ({ default: m.PlusPop })));
 const PlusSheet = lazy(() => import("./ComposerMenus.tsx").then((m) => ({ default: m.PlusSheet })));
@@ -182,6 +191,21 @@ export function Composer(props: {
   }, [draftOf, draftValue, writer]);
   const [menu, setMenu] = useState(false);
   const [review, setReview] = useState(false);
+  const [prep, setPrep] = useState<{
+    tool: "mission" | "terms" | "guide" | "review";
+    source?: string;
+  }>();
+  const locked = useSyncExternalStore(appLock.subscribe, appLock.locked);
+  useEffect(() => {
+    setPrep(undefined);
+  }, [project?.id, thread?.id, locked]);
+  useEffect(
+    () =>
+      onOpenMission((id, source) => {
+        if (thread?.id === id && !locked) setPrep({ tool: "mission", source });
+      }),
+    [thread?.id, locked],
+  );
   const [plusOpen, setPlusOpenNow] = useState(false);
   /** The sheet open from the « + » menu: the rest of what it offers, or where to work. */
   const [sheet, setSheet] = useState<"plus" | "where" | null>(null);
@@ -501,7 +525,12 @@ export function Composer(props: {
         root.current?.style.removeProperty("--lv");
         setVoice(null);
         if (error) connection.notify(error);
-        if (kept) {
+        if (kept && !appLock.locked()) {
+          const said = joinDictation("", heard);
+          if (said && project && (readTerms(project.id) || /^\s*\//.test(said))) {
+            setPrep({ tool: "review", source: said });
+            return;
+          }
           const value = joinDictation(typed, heard);
           if (value !== typed) {
             putText(value, value.length);
@@ -1093,7 +1122,9 @@ export function Composer(props: {
         className={`cb${soft ? " soft" : ""} mic`}
         aria-label="Dicter"
         title="Dicter"
-        onClick={() => startVoice()}
+        onClick={() =>
+          readPref("dictationNotice") === "1" ? startVoice() : setPrep({ tool: "guide" })
+        }
       >
         <I n="mic" s={size} />
       </button>
@@ -1538,6 +1569,40 @@ export function Composer(props: {
           </button>
         </div>
       )}
+      {!!prep && project && !locked && (
+        <Suspense fallback={null}>
+          {prep.tool === "mission" ? (
+            <MissionForm
+              source={prep.source ?? text}
+              fromMessage={prep.source !== undefined}
+              project={project.id}
+              onClose={() => setPrep(undefined)}
+              onInsert={(body, replace) => {
+                const next = !replace && text.trim() ? text + "\n\n" + body : body;
+                setPrep(undefined);
+                putText(next, next.length);
+              }}
+            />
+          ) : (
+            <VoiceReview
+              mode={prep.tool}
+              transcript={prep.source ?? ""}
+              project={project.id}
+              onStart={() => {
+                writePref("dictationNotice", "1");
+                setPrep(undefined);
+                startVoice();
+              }}
+              onClose={() => setPrep(undefined)}
+              onInsert={(value) => {
+                const next = joinDictation(text, { final: value, interim: "" });
+                setPrep(undefined);
+                putText(next, next.length);
+              }}
+            />
+          )}
+        </Suspense>
+      )}
       {review && (
         <Suspense fallback={null}>
           <SendPreview
@@ -1704,6 +1769,7 @@ export function Composer(props: {
           <PlusSheet
             {...context}
             open={sheet === "plus"}
+            onPrepare={(tool) => setPrep({ tool })}
             onClose={() => setSheet(null)}
             mode={mode}
             onMode={setMode}

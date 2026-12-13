@@ -1014,6 +1014,7 @@ describe("composer", () => {
       // Folded state: a single dictation trigger button is exposed.
       await poll(() => byBtn(page, "Dicter", true).count()).toBe(1);
       await byBtn(page, "Dicter", true).click();
+      await byBtn(page, "Démarrer la reconnaissance").click();
 
       await page.locator(".cmp.voice.open").waitFor();
       await poll(() => page.locator(".cmp .vxp").textContent()).toContain("Bonjour le compositeur");

@@ -41,3 +41,15 @@ export function takeFiles(id: string) {
   waiting = undefined;
   return files;
 }
+
+type MissionListener = (threadId: string, text: string) => void;
+const missions = new Set<MissionListener>();
+export function openMission(threadId: string, text: string) {
+  for (const listener of missions) listener(threadId, text);
+}
+export function onOpenMission(listener: MissionListener) {
+  missions.add(listener);
+  return () => {
+    missions.delete(listener);
+  };
+}

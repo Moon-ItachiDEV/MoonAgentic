@@ -33,7 +33,7 @@ import {
 } from "react";
 import { messageTokens } from "../commands.ts";
 import { imageBlob } from "../attachments.ts";
-import { fillComposer, openComposerPicker } from "../composer-fill.ts";
+import { fillComposer, openComposerPicker, openMission } from "../composer-fill.ts";
 import { connection, newId } from "../connection.ts";
 import { isDiscussionsProject } from "../default-models.ts";
 import { useTick } from "../use-tick.ts";
@@ -1488,6 +1488,11 @@ function UserMessage({
         </div>
       )}
       <div className="ucf">
+        {item.text && !item.from && !thread.bot && !thread.parentId && (
+          <button className="uact" onClick={() => openMission(thread.id, item.text)}>
+            Créer un formulaire
+          </button>
+        )}
         {!item.from &&
           !item.byTeam &&
           !thread.bot &&

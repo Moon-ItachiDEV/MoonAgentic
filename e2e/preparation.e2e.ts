@@ -169,3 +169,173 @@ it("masks Markdown on a phone without changing the source", () =>
     expect(readFileSync(downloaded, "utf8")).not.toContain("CODE_CONFIDENTIEL_320");
     expect(data("right0").user[0]!.text).toContain("CODE_CONFIDENTIEL_320");
   }));
+
+async function prepare(page: import("playwright").Page, name: string) {
+  await byBtn(page, "Ajouter", true).click();
+  await byItem(page, "Plus", true).click();
+  await byBtn(byDlg(page, "Ajouter"), name).click();
+  const sheet = byDlg(page, name);
+  await sheet.waitFor();
+  return sheet;
+}
+it("turns an earlier message into a versioned form without running variables", () =>
+  withPage(env, { ...IPHONE, path: "/t/right0" }, async (page, errors) => {
+    const c = composerOf(page);
+    await c.fill("Brouillon initial");
+    await byBtn(page, "Créer un formulaire").click();
+    const editor = byDlg(page, "Formulaires de mission");
+    expect(await editor.getByLabel("Consigne").inputValue()).toContain("CODE_CONFIDENTIEL_320");
+    await editor.getByLabel("Consigne").fill("Évalue {{cible:branche}} pour {{ticket:entier}}.");
+    await editor.getByLabel("Nom de la mission").fill("Évaluer");
+    await editor.getByLabel("Livrable attendu").fill("Rapport {{référence}}");
+    await byBtn(editor, "Enregistrer la version 1").click();
+    await editor.getByLabel(/^cible ·/).fill("feat/demo");
+    await editor.getByLabel(/^ticket ·/).fill("bad");
+    await editor.getByText("Indique un entier valide.").waitFor();
+    const insert = byBtn(editor, "Insérer dans le brouillon");
+    expect(await insert.isEnabled()).toBe(false);
+    await editor.getByLabel(/^ticket ·/).fill("123");
+    await editor.getByLabel(/^référence ·/).fill("/lock");
+    const resolved = await editor.locator("pre").innerText();
+    await insert.click();
+    expect(await c.inputValue()).toBe("Brouillon initial\n\n" + resolved);
+    await c.fill("");
+    await prepare(page, "Formulaires de mission");
+    await editor.getByText(/Définir le modèle/).click();
+    await editor.getByLabel("Exclusions").fill("Ne modifie rien.");
+    await byBtn(editor, "Enregistrer la version 2").click();
+    expect(
+      await editor
+        .locator("option")
+        .filter({ hasText: /Évaluer · v/ })
+        .count(),
+    ).toBe(2);
+    await byBtn(editor, "Annuler").click();
+    expect(await c.inputValue()).toBe("");
+    expect(data("right0").user).toHaveLength(1);
+    expect(errors).toEqual([]);
+  }));
+it("checks voice guidance, refusal, file references and a dictated action on a phone", () =>
+  withPage(env, { ...IPHONE, raw: true }, async (page, errors) => {
+    await page.addInitScript(() => {
+      const w = window as unknown as { SpeechRecognition: unknown; phrase: string; heard: number };
+      w.phrase = "Compare source app point té esse et svelte kit";
+      w.heard = 0;
+      w.SpeechRecognition = class {
+        onresult?: (event: unknown) => void;
+        onend?: () => void;
+        start() {
+          w.heard++;
+          queueMicrotask(() =>
+            this.onresult?.({
+              resultIndex: 0,
+              results: [{ isFinal: true, 0: { transcript: w.phrase } }],
+            }),
+          );
+        }
+        stop() {
+          this.onend?.();
+        }
+        abort() {
+          this.onend?.();
+        }
+      };
+    });
+    const url = new URL(env.url);
+    url.pathname = "/t/right0";
+    await page.goto(url.href);
+    const c = composerOf(page);
+    await c.waitFor();
+    const lex = await prepare(page, "Lexique du projet");
+    await lex
+      .getByRole("textbox")
+      .fill("source app point té esse = src/app.ts\nsvelte kit = SvelteKit");
+    await byBtn(lex, "Enregistrer le lexique").click();
+    await byBtn(page, "Dicter", true).click();
+    await page.getByText(/ne conserve aucun enregistrement/).waitFor();
+    expect(await page.evaluate(() => (window as unknown as { heard: number }).heard)).toBe(0);
+    await byBtn(page, "Démarrer la reconnaissance").click();
+    await byBtn(page, "Terminer la dictée", true).click();
+    const review = byDlg(page, "Relire la dictée");
+    await byBtn(review, "Insérer comme référence").click();
+    await byBtn(review, "Ignorer ce terme").click();
+    await byBtn(review, "Insérer la dictée").click();
+    expect(await c.inputValue()).toBe("Compare @src/app.ts et svelte kit");
+    await c.fill("");
+    await page.evaluate(() => {
+      (window as unknown as { phrase: string }).phrase = "/lock";
+    });
+    await byBtn(page, "Dicter", true).click();
+    await byBtn(page, "Terminer la dictée", true).click();
+    await review.getByRole("textbox").fill("/lock relire");
+    await byBtn(review, "Insérer la dictée").click();
+    expect(await c.inputValue()).toBe("Dictée — /lock relire");
+    expect(data("right0").user).toHaveLength(1);
+    expect(errors).toEqual([]);
+  }));
+
+// Opt in for the measured comparison. The clock starts on the open template,
+// respectively a clipboard with a template and a focused composer. No typing delays.
+if (process.env.MOON_FORM_SWEEP)
+  it(
+    "measures 50 preparations with the same four substitutions",
+    () =>
+      withPage(env, { path: "/t/right0" }, async (page, errors) => {
+        const c = composerOf(page);
+        await c.waitFor();
+        await page.evaluate(() => {
+          const list = Array.from({ length: 5 }, (_, i) => ({
+            id: "m" + i,
+            version: 1,
+            saved: 1,
+            name: "Examen " + i,
+            body: "Relis {{branche:branche}} et teste {{ticket:entier}} dans {{fichier:chemin}}.",
+            needs: "",
+            exclude: "Ne pas publier",
+            result: "{{rapport}} sur {{branche:branche}}",
+          }));
+          localStorage.setItem("moonagentic.preparation.p0.versions", JSON.stringify(list));
+        });
+        const form: number[] = [],
+          paste: number[] = [];
+        for (let i = 0; i < 5; i++) {
+          const sheet = await prepare(page, "Formulaires de mission");
+          await sheet.getByLabel("Modèle et version").selectOption("m" + i + "-1");
+          const filled: string[] = [];
+          for (let n = 0; n < 10; n++) {
+            const values = ["feat/" + i + n, "1" + n, "src/app" + n + ".ts", "Preuve " + i + n];
+            const fields = sheet.locator("input[required]");
+            const start = performance.now();
+            for (const [j, value] of values.entries()) await fields.nth(j).fill(value);
+            const text = await sheet.locator("pre").innerText();
+            form.push(performance.now() - start);
+            expect(text).toContain(`"feat/${i}${n}"`);
+            filled.push(text);
+          }
+          await byBtn(sheet, "Annuler").click();
+          for (let n = 0; n < 10; n++) {
+            const blueprint = filled[n]!.replace(/"([^"]+)"/g, '"…"');
+            const values = [...filled[n]!.matchAll(/"([^"]+)"/g)].map((m) => m[1]!);
+            const start = performance.now();
+            await c.fill(blueprint);
+            for (const value of values) {
+              await c.evaluate((el) => {
+                const input = el as HTMLTextAreaElement;
+                const i = input.value.indexOf("…");
+                input.setSelectionRange(i, i + 1);
+              });
+              await page.keyboard.insertText(value);
+            }
+            const text = await c.inputValue();
+            paste.push(performance.now() - start);
+            expect(text).toEqual(filled[n]);
+          }
+          await c.fill("");
+        }
+        const median = (runs: number[]) => runs.sort((a, b) => a - b)[Math.floor(runs.length / 2)]!;
+        console.info("forms", form.length, median(form), "paste", paste.length, median(paste));
+        expect(data("right0").user).toHaveLength(1);
+        expect(errors).toEqual([]);
+      }),
+    120000,
+  );

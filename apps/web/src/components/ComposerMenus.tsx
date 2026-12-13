@@ -219,6 +219,7 @@ export function PlusSheet(
     onInsert: (word: "@" | "$" | "/") => void;
     onWhere: () => void;
     onMcp: () => void;
+    onPrepare: (tool: "mission" | "terms") => void;
   },
 ) {
   const code = codeProjectOf(props.project);
@@ -319,6 +320,25 @@ export function PlusSheet(
               >
                 <I n="folder" s={16} />
                 Dans ton dossier
+              </button>
+            </div>
+          </>
+        )}
+        {props.project && (
+          <>
+            <div className="gl2">Préparer le message</div>
+            <div className="ins">
+              <button className="it" onClick={then(() => props.onPrepare("mission"))}>
+                <span className="ic">
+                  <I n="file" s={18} />
+                </span>
+                <span className="tx">Formulaires de mission</span>
+              </button>
+              <button className="it" onClick={then(() => props.onPrepare("terms"))}>
+                <span className="ic">
+                  <I n="mic" s={18} />
+                </span>
+                <span className="tx">Lexique du projet</span>
               </button>
             </div>
           </>

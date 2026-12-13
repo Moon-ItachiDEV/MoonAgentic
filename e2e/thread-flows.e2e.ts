@@ -751,6 +751,7 @@ describe("thread flows", () => {
         // Start voice dictation while the turn waits on permission, stop dictation, and
         // immediately click the stop button now occupying the same slot: guarded!
         await byBtn(page, "Dicter", true).click();
+        await byBtn(page, "Démarrer la reconnaissance").click();
         await byBtn(page.locator(".cmp .bar"), "Terminer la dictée", true).click();
         await stop.waitFor();
         await stop.click();

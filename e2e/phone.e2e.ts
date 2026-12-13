@@ -281,6 +281,7 @@ describe("on a phone", () => {
       });
       await go(page, idle);
       await byBtn(page, "Dicter", true).tap();
+      await byBtn(page, "Démarrer la reconnaissance").tap();
       await page.locator(".cmp.voice").waitFor();
       await byBtn(page, "Terminer la dictée", true).tap();
       // The composer is the user's again: before, only starting the app again gave it back.
