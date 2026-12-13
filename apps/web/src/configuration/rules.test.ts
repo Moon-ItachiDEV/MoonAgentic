@@ -79,3 +79,25 @@ it("separates agreement, negation, language and an unknown revision", () => {
     ).truncated,
   ).toBe(true);
 });
+
+it("anchors only active lines, never suggests deleting examples, quotes or comments", () => {
+  const lines = [
+    "<!-- portable",
+    "Format00 exige X.",
+    "-->",
+    "````md",
+    "```",
+    "Format00 exige Y.",
+    "```",
+    "````",
+    "> Format00 exige Z.",
+    "    Format00 exige Q.",
+    "- Format00 exige A.",
+    "- Format00 exige B.",
+  ];
+  const text = lines.join("\r\n");
+  const rules = localRules("p", { ...setup, rules: { text, exists: true } }, overview([]));
+  expect(rules.map((r) => r.line)).toEqual([10, 11]);
+  expect(potentialConflicts(rules).pairs).toHaveLength(1);
+  expect(withoutRule(text, rules[1]!)).toBe(lines.slice(0, -1).join("\r\n"));
+});

@@ -1,4 +1,5 @@
 import type { MemoryOverview, ProjectSetup } from "@moonagentic/protocol";
+import { instructionLines } from "@moonagentic/protocol/project-profile";
 import { entrySource, writtenAt } from "../memory-view.ts";
 
 export interface Rule {
@@ -28,28 +29,17 @@ export function localRules(project: string, setup: ProjectSetup, memory: MemoryO
         canForget: e.source === "moon" && e.forget,
       });
     }
-  let fence = "";
-  setup.rules.text.split(/\r?\n/).forEach((raw, line) => {
-    const s = raw.trim();
-    if (fence) {
-      if (s.startsWith(fence)) fence = "";
-      return;
-    }
-    if (/^(?:```|~~~)/.test(s)) {
-      fence = s.slice(0, 3);
-      return;
-    }
-    if (!s || /^(?:#|<!--|@|\||---$)/.test(s)) return;
+  for (const { raw, line, text } of instructionLines(setup.rules.text).lines) {
     rules.push({
       id: "file-" + line,
       title: "AGENTS.md · ligne " + (line + 1),
       scope: "Dépôt partagé",
       at: setup.rulesUpdatedAt,
       line,
-      text: s.replace(/^[-*+] +/, ""),
+      text,
       quote: raw,
     });
-  });
+  }
   return rules;
 }
 function claim(text: string) {
@@ -124,6 +114,10 @@ export function withoutRule(before: string, rule: Rule) {
   const lines = before.split("\n");
   if (rule.line === undefined || lines[rule.line]?.replace(/\r$/, "") !== rule.quote)
     throw new Error("Cette ligne a changé. Recharge les règles.");
+  // Removing the final unterminated line also removes its separator, including
+  // the carriage return in CRLF files. Leave every other separator untouched.
+  if (rule.line === lines.length - 1 && rule.line > 0)
+    lines[rule.line - 1] = lines[rule.line - 1]!.replace(/\r$/, "");
   lines.splice(rule.line, 1);
   return lines.join("\n");
 }

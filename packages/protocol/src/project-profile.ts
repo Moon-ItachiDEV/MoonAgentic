@@ -111,9 +111,60 @@ export function parseProfile(raw: string): ProjectProfile {
     conventions: x.conventions as Convention[],
   };
 }
-export function knownConventions(text: string) {
-  const lines = new Set(text.split(/\r?\n/).map((s) => s.trim().replace(/^[-*] /, "")));
+/**
+ * A conservative shared view of AGENTS.md. Keep original line numbers for a
+ * confirmed edit. A quoted example or a comment is never itself a directive.
+ */
+export function instructionLines(text: string) {
+  const lines: { line: number; raw: string; text: string }[] = [];
+  let fence = "",
+    comment = false;
+  for (const [line, raw] of text.split(/\r?\n/).entries()) {
+    const s = raw.trim();
+    const indented = /^(?: {4}| {0,3}\t)/.test(raw);
+    if (fence) {
+      if (!indented && s.startsWith(fence) && /^(?:`+|~+)$/.test(s)) fence = "";
+      continue;
+    }
+    if (!comment) {
+      if (!s || indented || s.startsWith(">")) continue;
+      const marker = /^(`{3,}|~{3,})/.exec(s);
+      if (marker) {
+        fence = marker[0];
+        continue;
+      }
+    }
+    if (comment || s.includes("<!--")) {
+      // Don't offer to remove a whole line containing mixed prose and comments.
+      let from = 0;
+      while (from < s.length) {
+        if (!comment) {
+          const open = s.indexOf("<!--", from);
+          if (open < 0) break;
+          from = open + 4;
+          comment = true;
+        }
+        const close = s.indexOf("-->", from);
+        if (close < 0) break;
+        comment = false;
+        from = close + 3;
+      }
+      continue;
+    }
+    if (/^(?:#|@|\||---$)/.test(s)) continue;
+    const value = s.replace(/^[-*+] +/, "");
+    if (value.startsWith(">")) continue;
+    lines.push({ line, raw, text: value });
+  }
+  return { lines, canAppend: !fence && !comment };
+}
+
+function conventionsIn(instructions: ReturnType<typeof instructionLines>) {
+  const lines = new Set(instructions.lines.map((l) => l.text));
   return (Object.keys(CONVENTIONS) as Convention[]).filter((key) => lines.has(CONVENTIONS[key]));
+}
+export function knownConventions(text: string) {
+  return conventionsIn(instructionLines(text));
 }
 export function portableProfile(own: Routes, setup: ProjectSetup): ProjectProfile {
   const roles = ROUTE_KINDS.flatMap((role): ProfileRoute[] => {
@@ -189,11 +240,13 @@ export function planProfile(
     });
     routes[role] = next;
   }
-  const current = knownConventions(rules.text);
+  const instructions = instructionLines(rules.text);
+  const current = conventionsIn(instructions);
   for (const key of profile.conventions) {
     if (current.includes(key)) continue;
     if (
       rules.tooBig ||
+      !instructions.canAppend ||
       (key === "fr" && current.includes("en")) ||
       (key === "en" && current.includes("fr"))
     ) {

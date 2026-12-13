@@ -155,3 +155,52 @@ describe("project profiles", () => {
     expect(readFileSync(path.join(project.path, "AGENTS.md"), "utf8")).toBe("Modifié ailleurs.");
   });
 });
+
+it("keeps commented or quoted conventions out of exports and imports into active prose only", () => {
+  const project = folder("sample");
+  const sample = [
+    "<!-- Exemples",
+    "- Répondre en anglais.",
+    "-->",
+    "````md",
+    "```",
+    "- Répondre en français.",
+    "```",
+    "````",
+    "> Répondre en anglais.",
+    "    Répondre en français.",
+    "- Garder le typage strict.",
+  ].join("\r\n");
+  saveRules(project.path, sample);
+  const own: Routes = {};
+  const run = (expected?: string) =>
+    projectProfile(project, { ...ask(project.id), expected }, own, agents, (routes) =>
+      Object.assign(own, routes),
+    );
+  const preview = run();
+  expect(
+    portableProfile(own, {
+      rules: preview.rules,
+      commands: [],
+      skills: [],
+      memory: { text: "" },
+      claude: "missing",
+    }).conventions,
+  ).toEqual(["types"]);
+  expect(preview.changes.added).toEqual(["Répondre en français."]);
+  expect(run(preview.fingerprint).rules.text).toBe(sample + "\r\n- Répondre en français.\r\n");
+  expect(run().changes.added).toEqual([]);
+});
+it.each(["~~~text\nexemple", "<!-- brouillon\nà compléter", "````\n```\nfin de bloc absente"])(
+  "leaves an unfinished AGENTS.md untouched (%s)",
+  (text) => {
+    const project = folder("sample");
+    saveRules(project.path, text);
+    const run = (expected?: string) =>
+      projectProfile(project, { ...ask(project.id), expected }, {}, agents, vi.fn());
+    const preview = run();
+    expect(preview.changes.added).toEqual([]);
+    expect(preview.changes.skipped.join("\n")).toContain("AGENTS.md");
+    expect(run(preview.fingerprint).rules.text).toBe(text);
+  },
+);
