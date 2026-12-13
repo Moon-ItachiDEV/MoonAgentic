@@ -321,6 +321,28 @@ export function missionScope(threads: Thread[], root: string, selection: BudgetS
     .map((t) => t.id)
     .sort();
 }
+export interface WorkSuspension {
+  at: number;
+  id: string;
+  state: "requested" | "confirmed" | "unknown";
+  resume: "turn" | "queue" | "line" | "quota" | "parent";
+}
+export interface ActivityRow {
+  id: string;
+  threadId?: string;
+  revision: string;
+  name: string;
+  category: "thread" | "helper" | "plan" | "external";
+  state: "active" | "queued" | "requested" | "confirmed" | "unknown" | "waiting";
+  detail: string;
+  action?: "stop" | "resume";
+  at?: number;
+}
+export interface ActivityPanel {
+  rows: ActivityRow[];
+  at: number;
+  warnings: string[];
+}
 export interface AgentInfo {
   id: AgentId;
   name: string;
@@ -1001,6 +1023,7 @@ export function recipientRevision(t: Thread): string {
     t.id,
     t.status,
     t.permissionMode,
+    t.suspension?.id,
     t.workspace?.branch,
     queueRevision(t),
     Object.entries(t.settings ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
@@ -1017,6 +1040,8 @@ export function queueTurns(queue: readonly QueuedMessage[]) {
 }
 
 export interface Thread {
+  /** Selective stop barrier. Only a new explicit user action can lift it. */
+  suspension?: WorkSuspension;
   /** A separate exploration, with no inherited session, approval or draft. */
   variant?: { threadId: string; itemId: string; base: "checkpoint" | "head" | "blank" };
   id: string;
@@ -2203,6 +2228,7 @@ export type ServerMessage =
   | { type: "missionFiles"; requestId: string; comparison: MissionFiles }
   | { type: "missionBudget"; requestId: string; budget: MissionBudget }
   | { type: "missionThreshold"; threadId: string; levels: number[]; unit: string }
+  | { type: "activityControl"; requestId: string; panel: ActivityPanel }
   | { type: "accessComparison"; requestId: string; agents: AccessComparison[] }
   | { type: "requests"; requests: PendingRequest[] }
   /** Sent by the host once the pending call has been resolved. Not an execution result. */

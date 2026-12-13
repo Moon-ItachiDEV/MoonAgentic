@@ -580,6 +580,24 @@ export const ClientMessage = z.discriminatedUnion("type", [
         .optional(),
     })
     .strict(),
+  z
+    .object({
+      type: z.literal("project.controlActivity"),
+      requestId: id,
+      projectId: id,
+      action: z
+        .object({
+          confirm: z.literal(true),
+          mode: z.enum(["stop", "resume"]),
+          rows: z
+            .array(z.object({ id, revision: id }).strict())
+            .min(1)
+            .max(100),
+        })
+        .strict()
+        .optional(),
+    })
+    .strict(),
   z.object({ type: z.literal("thread.compareAccess"), threadId: id, requestId: id }),
   z.object({
     type: z.literal("thread.setPermissionMode"),

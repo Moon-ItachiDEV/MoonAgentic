@@ -1,3 +1,4 @@
+import { openMissionDesk } from "../missions/open.ts";
 import { QuotaForecast } from "./QuotaForecast.tsx";
 import {
   type AgentInfo,
@@ -1149,6 +1150,7 @@ function Advanced(props: {
   const { project, coordinator } = props;
   const { roomy } = useScreen();
   const [restarting, setRestarting] = useState(false);
+  const [confirmAll, askAll] = useState<boolean>();
   const [error, setError] = useState<string>();
   const atWork = props.threads.filter((t) => !t.archived && t.status === "running").length;
   const coordinatorBusy = coordinator?.status === "running" || coordinator?.status === "waiting";
@@ -1172,6 +1174,21 @@ function Advanced(props: {
       <div className="ppbox ppadv">
         <div className="ppi">
           <span className="ppii">
+            <I n="clock" s={16} />
+          </span>
+          <span className="ppit">
+            Activité des missions<small>Contrôler les arrêts et reprendre une sélection</small>
+          </span>
+          <button
+            type="button"
+            className="ppbt act"
+            onClick={() => openMissionDesk(project.id, undefined, true)}
+          >
+            Suivre
+          </button>
+        </div>
+        <div className="ppi">
+          <span className="ppii">
             <I n={project.paused ? "play" : "pause"} s={16} />
           </span>
           <span className="ppit">
@@ -1186,17 +1203,39 @@ function Advanced(props: {
           <button
             type="button"
             className={`ppbt act${project.paused ? " on" : ""}`}
-            onClick={() =>
-              connection.send({
-                type: "project.setPaused",
-                projectId: project.id,
-                paused: !project.paused,
-              })
-            }
+            onClick={() => askAll(!project.paused)}
           >
             {project.paused ? "Reprendre" : "Pause"}
           </button>
         </div>
+        {confirmAll === !project.paused && (
+          <div className="detail-card">
+            <p>
+              {confirmAll
+                ? "Demander l’arrêt global des fils actifs ? Les outils externes peuvent continuer. Consulte Activité pour le contrôle sélectif."
+                : "Réactiver le projet et les files automatiques ? Les suspensions individuelles restent en place."}
+            </p>
+            <div className="detail-actions">
+              <button type="button" className="b2 soft press" onClick={() => askAll(undefined)}>
+                Annuler
+              </button>
+              <button
+                type="button"
+                className="b2 ink press"
+                onClick={() => {
+                  connection.send({
+                    type: "project.setPaused",
+                    projectId: project.id,
+                    paused: confirmAll,
+                  });
+                  askAll(undefined);
+                }}
+              >
+                Confirmer
+              </button>
+            </div>
+          </div>
+        )}
         <div className="ppi">
           <span className="ppii">
             <I n="refresh" s={16} />

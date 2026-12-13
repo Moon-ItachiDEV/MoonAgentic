@@ -364,6 +364,7 @@ export function reduce(state: State, message: ServerMessage): State {
     case "missionChecklist":
     case "missionFiles":
     case "missionBudget":
+    case "activityControl":
     case "accessComparison":
     case "device.removed":
     case "permission.received":

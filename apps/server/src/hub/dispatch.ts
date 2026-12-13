@@ -195,6 +195,10 @@ export interface DispatchHost {
   handoff(
     message: Extract<ClientMessage, { type: "thread.handoff" }>,
   ): Promise<import("@moonagentic/protocol").HandoffReceipt>;
+  controlActivity(
+    client: Client,
+    message: Extract<ClientMessage, { type: "project.controlActivity" }>,
+  ): Promise<import("@moonagentic/protocol").ActivityPanel>;
   quotaRules(projectId: string): ProjectQuotaRules | undefined;
   setThreadQuota(threadId: string, quota: ThreadQuota | null): void;
   dropRelief(threadId: string): void;
@@ -303,6 +307,7 @@ const ROUTES: Record<ClientMessage["type"], "projects" | "threads" | "integratio
   "project.setAutoReview": "projects",
   "project.setPaused": "projects",
   "project.quotaPreview": "projects",
+  "project.controlActivity": "projects",
   "project.setQuotaRules": "projects",
   "project.setLook": "projects",
   "memory.list": "integrations",

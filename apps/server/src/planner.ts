@@ -188,6 +188,31 @@ export class Planner {
     });
   }
 
+  /** Install all selected barriers before processing any due date. Otherwise pausing
+   * the first overdue task would inadvertently start the second in the same selection. */
+  pauseSelection(projectId: string, ids: string[], paused: boolean): void {
+    if (!ids.length) return;
+    this.act(() => {
+      const now = this.host.now();
+      const tasks = ids.map((id): PlannerTask => {
+        const current = this.need(id);
+        if (current.projectId !== projectId || current.state !== (paused ? "next" : "paused"))
+          throw new Error("La sélection du Planner a changé.");
+        const task: PlannerTask = { ...current, state: paused ? "paused" : "next" };
+        if (!paused) {
+          delete task.why;
+          if (task.repeat && task.at !== undefined && task.at <= now)
+            task.at = nextRepeat(task.at, task.repeat, now);
+        }
+        return task;
+      });
+      this.host.putPlan(tasks);
+      for (const task of tasks) this.all.set(task.id, task);
+      this.dirty = true;
+      if (!paused) this.due();
+    });
+  }
+
   /** Changes a task that has not left yet. */
   update(id: string, patch: PlannerPatch): void {
     this.act(() => {

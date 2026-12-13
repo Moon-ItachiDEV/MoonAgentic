@@ -4,6 +4,7 @@ import { connection, newId } from "../connection.ts";
 import { Criteria } from "./Criteria.tsx";
 import { Files } from "./Files.tsx";
 import { Budget } from "./Budget.tsx";
+import { Activity } from "./Activity.tsx";
 import { Journal } from "./Journal.tsx";
 import { appLock } from "../app-lock.ts";
 import { Sheet } from "../v2/Sheet.tsx";
@@ -25,13 +26,15 @@ export default function MissionDesk({
   const [picked, pick] = useState(selection.threadId);
   const active = threads.find((t) => t.id === picked) ?? owner ?? threads.at(0);
   const [tab, select] = useState(
-    selection.threadId && threads.find((t) => t.id === selection.threadId)?.held
-      ? "order"
-      : owner &&
-          selection.threadId === owner.id &&
-          threads.some((t) => t.openedBy === owner.id && t.held)
+    selection.activity || !active
+      ? "activity"
+      : selection.threadId && threads.find((t) => t.id === selection.threadId)?.held
         ? "order"
-        : "journal",
+        : owner &&
+            selection.threadId === owner.id &&
+            threads.some((t) => t.openedBy === owner.id && t.held)
+          ? "order"
+          : "journal",
   );
   if (locked) return null;
   return (
@@ -52,6 +55,7 @@ export default function MissionDesk({
                 ["files", "Fichiers"],
                 ["budget", "Budget"],
                 ["order", "File"],
+                ["activity", "Activité"],
               ].map(([id, title]) => (
                 <button
                   type="button"
@@ -64,7 +68,7 @@ export default function MissionDesk({
                 </button>
               ))}
             </div>
-            {tab !== "order" && (
+            {tab !== "order" && tab !== "activity" && (
               <label>
                 Mission
                 <select value={active.id} onChange={(e) => pick(e.target.value)}>
@@ -82,6 +86,13 @@ export default function MissionDesk({
             {tab === "files" && <Files thread={active} key={active.id} threads={threads} />}
             {tab === "criteria" && <Criteria thread={active} key={active.id} onOpen={onOpen} />}
           </>
+        )}
+        {tab === "activity" && (
+          <Activity
+            projectId={selection.projectId}
+            threads={threads}
+            paused={!!state.projects.find((p) => p.id === selection.projectId)?.paused}
+          />
         )}
         {tab === "order" &&
           (owner ? (

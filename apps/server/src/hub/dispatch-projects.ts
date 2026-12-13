@@ -70,6 +70,7 @@ export type ProjectClientMessage = Extract<
       | "project.setAutoReview"
       | "project.setPaused"
       | "project.quotaPreview"
+      | "project.controlActivity"
       | "project.setQuotaRules"
       | "project.setLook"
       | "project.setup"
@@ -346,6 +347,11 @@ export async function handleProjectMessage(
       if (!host.store.getProject(message.projectId)) throw new Error("Projet introuvable.");
       const lines = host.quotaPreview(message.projectId, at, message.threadId, message.unknown);
       client.send({ type: "quotaPreview", requestId: message.requestId, at, lines });
+      return;
+    }
+    case "project.controlActivity": {
+      const panel = await host.controlActivity(client, message);
+      client.send({ type: "activityControl", requestId: message.requestId, panel });
       return;
     }
     case "project.setQuotaRules": {

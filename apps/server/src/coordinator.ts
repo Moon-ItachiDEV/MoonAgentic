@@ -637,7 +637,11 @@ export class Coordinators {
       .listThreads()
       .filter(
         (t) =>
-          t.projectId === owner.projectId && t.openedBy === coordinatorId && t.held && !t.archived,
+          t.projectId === owner.projectId &&
+          t.openedBy === coordinatorId &&
+          t.held &&
+          !t.archived &&
+          !t.suspension,
       )
       .sort((a, b) => a.createdAt - b.createdAt);
   }
@@ -710,7 +714,8 @@ export class Coordinators {
     for (const next of inOrder) {
       if (this.atWork(coordinatorId) >= this.parallel()) return;
       const current = this.store.getThread(next.id);
-      if (!current?.held || current.archived || this.host.running(next.id)) continue;
+      if (!current?.held || current.archived || current.suspension || this.host.running(next.id))
+        continue;
       try {
         if (this.host.changing(next.id)) throw new Error("Changement en cours");
         this.host.checkAgent(current.agentId);

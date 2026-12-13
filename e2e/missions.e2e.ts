@@ -86,6 +86,17 @@ beforeAll(async () => {
           agentId: "demo",
           projectId: "project",
         });
+      for (const id of ["routine1", "routine2"])
+        store.putPlannerTask({
+          id,
+          projectId: "project",
+          text: id,
+          state: "next",
+          access: "ask",
+          createdAt: Date.now(),
+          at: Date.now() + 86400000,
+          ...(id === "routine1" ? { repeat: "daily" as const } : {}),
+        });
       store.close();
     },
   });
@@ -180,5 +191,50 @@ it("keeps currencies and missing prices visible across a reconfigured budget", (
     await byBtn(desk, "Enregistrer le budget").click();
     await desk.getByText(/61 jetons/).waitFor();
     expect(await desk.getByText(/Seuils atteints/).count()).toBe(0);
+    expect(await scrollWidth(page)).toBeLessThanOrEqual(IPHONE.viewport.width);
+  }));
+
+it("loses the stop receipt over WebSocket and waits for host confirmation before letting one routine resume", () =>
+  withPage(env, { ...IPHONE, path: "/t/task" }, async (page) => {
+    let armed = false,
+      cut = false;
+    await page.routeWebSocket(/\/ws\b/, (socket) => {
+      if (cut) {
+        void socket.close({ code: 1011, reason: "interrompu" });
+        return;
+      }
+      const upstream = socket.connectToServer();
+      upstream.onMessage((data) => {
+        if (armed && String(data).includes('"activityControl"')) {
+          armed = false;
+          cut = true;
+          void socket.close({ code: 1011, reason: "réponse perdue" });
+          return;
+        }
+        if (!cut) socket.send(data);
+      });
+    });
+    await page.reload();
+    const desk = await board(page);
+    await byBtn(desk, "Activité", true).click();
+    const confirmed = desk.getByText("Arrêt confirmé sur l’hôte", { exact: true });
+    const unknown = desk.getByText("État inconnu", { exact: true });
+    for (const name of ["routine1", "routine2"])
+      await desk.getByRole("checkbox", { name: new RegExp(name) }).check();
+    await byBtn(desk, "Vérifier la sélection").click();
+    expect(await confirmed.count()).toBe(0);
+    armed = true;
+    await byBtn(desk, "Confirmer la suspension").click();
+    await poll(() => cut).toBe(true);
+    await poll(() => unknown.count()).toBe(2);
+    expect(await confirmed.count()).toBe(0);
+    cut = false;
+    await poll(() => confirmed.count(), { timeout: 20000 }).toBe(2);
+    await byBtn(desk, "Reprendre", true).click();
+    await desk.getByRole("checkbox", { name: /routine2/ }).check();
+    await byBtn(desk, "Vérifier la sélection").click();
+    await byBtn(desk, "Confirmer la reprise").click();
+    await poll(() => confirmed.count()).toBe(1);
+    await desk.getByRole("checkbox", { name: /routine1/ }).waitFor();
     expect(await scrollWidth(page)).toBeLessThanOrEqual(IPHONE.viewport.width);
   }));

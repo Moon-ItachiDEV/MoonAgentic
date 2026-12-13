@@ -688,6 +688,15 @@ function Conversation({
     >
       <div className={`feed${working ? " working" : ""}`} ref={feed}>
         {showIntro && intro}
+        {thread.suspension && (
+          <button
+            className="hook"
+            onClick={() => openMissionDesk(thread.projectId, thread.id, true)}
+          >
+            <I n="pause" s={16} className="hk" />
+            <span className="t">Contrôle de la mission · Vérifier l’arrêt ou reprendre</span>
+          </button>
+        )}
         {(thread.held ||
           (thread.kind === "coordinator" &&
             threads.some((t) => t.openedBy === thread.id && !t.archived && t.held))) && (

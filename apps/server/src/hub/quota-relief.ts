@@ -630,6 +630,7 @@ export class QuotaRelief {
       ) {
         continue;
       }
+      if (thread.suspension) continue;
       if (quota.state === "wait" && this.host.isProjectPaused(thread.projectId)) continue;
       if (
         quota.state === "relief" &&
@@ -665,6 +666,7 @@ export class QuotaRelief {
       if (
         !after ||
         after.archived ||
+        after.suspension ||
         JSON.stringify(after.quota) !== JSON.stringify(quota) ||
         this.host.turns.has(threadId) ||
         this.host.busy.has(threadId) ||

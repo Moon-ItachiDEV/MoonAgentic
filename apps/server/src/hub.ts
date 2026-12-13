@@ -1,3 +1,4 @@
+import { activityRows, selectActivity, type Control } from "./hub/control-activity.ts";
 import { budgetAlerts } from "./hub/mission-budget.ts";
 import { verifyHandoff, type Handoff } from "./hub/handoff.ts";
 import { randomUUID } from "node:crypto";
@@ -23,6 +24,7 @@ import {
   type ActivityPage,
   type Artifact,
   type ClientMessage,
+  type ActivityPanel,
   type HandoffReceipt,
   type CoordinatorSettings,
   type CustomAgentInput,
@@ -899,6 +901,7 @@ export class Hub {
         !this.busy.has(id) &&
         !this.storageDown &&
         !this.app.switching &&
+        !store.getThread(id)?.suspension &&
         !store.getThread(id)?.queue?.length,
       send: (threadId, text, itemId, note) => this.sendFromPlanner(threadId, text, itemId, note),
       items: (id) => this.items(id),
@@ -1582,6 +1585,7 @@ export class Hub {
       removeProject: (projectId) => this.removeProject(projectId),
       quotaPreview: (id, at, thread, unknown) => this.quotaRelief.preview(id, at, thread, unknown),
       handoff: (message) => this.handoff(message),
+      controlActivity: (client, message) => this.controlActivity(client, message),
       switchAgent: (threadId, agentId) => this.switchAgent(threadId, agentId),
       quotaRules: (projectId) => this.quotaRules(projectId),
       setThreadQuota: (threadId, quota) => this.setThreadQuota(threadId, quota),
@@ -2583,6 +2587,8 @@ export class Hub {
    */
   resume(threadId: string, sentId?: string): void {
     const thread = this.requireLiveThread(threadId);
+    if (thread.suspension)
+      throw new Error("Mission suspendue. Choisis sa reprise dans Suivi des missions.");
     if (this.turns.has(threadId)) throw new Error("L'agent travaille encore sur ce fil.");
     if (thread.queue?.length && this.sendNextQueued(threadId)) return;
     this.sendByUser(threadId, RESUME_TEXT, undefined, sentId);
@@ -2632,6 +2638,8 @@ export class Hub {
     if (this.verifying.has(threadId))
       throw new Error("Passation en cours. Vérifie la destination avant de renvoyer ce message.");
     const thread = this.requireLiveThread(threadId);
+    if (thread.suspension)
+      throw new Error("Mission suspendue. Choisis sa reprise dans Suivi des missions.");
     const queue = thread.queue ?? [];
     const id = randomUUID();
     if (
@@ -2848,6 +2856,8 @@ export class Hub {
    */
   sendQueuedNow(threadId: string, id?: string, expected?: string): void {
     const thread = this.requireLiveThread(threadId);
+    if (thread.suspension)
+      throw new Error("Mission suspendue. Choisis sa reprise dans Suivi des missions.");
     if (expected !== undefined && expected !== queueRevision(thread))
       throw new Error("La file ou le destinataire a changé. Vérifie le nouvel ordre.");
     const queue = thread.queue ?? [];
@@ -2888,6 +2898,7 @@ export class Hub {
     const first = queue[0];
     if (
       !thread ||
+      thread.suspension ||
       !first ||
       thread.archived ||
       this.turns.has(threadId) ||
@@ -2933,6 +2944,8 @@ export class Hub {
     if (this.verifying.has(threadId))
       throw new Error("Passation en cours. Vérifie la destination avant de renvoyer ce message.");
     const thread = this.requireLiveThread(threadId);
+    if (thread.suspension)
+      throw new Error("Mission suspendue. Choisis sa reprise dans Suivi des missions.");
     if (this.turns.has(threadId) || this.startingTurns.has(threadId)) {
       throw new Error("L'agent travaille encore sur ce fil.");
     }
@@ -3200,7 +3213,8 @@ export class Hub {
    */
   private goOn(threadId: string, cancelled: boolean, failed: boolean, atOnce: boolean): void {
     if (this.closed || this.turns.has(threadId)) return;
-    const pendingReport = this.pendingHelperReports.get(threadId);
+    const onHold = this.store.getThread(threadId)?.suspension;
+    const pendingReport = onHold ? undefined : this.pendingHelperReports.get(threadId);
     if (pendingReport !== undefined) {
       const live = this.store.getThread(threadId);
       if (!live || live.archived) {
@@ -3492,7 +3506,7 @@ export class Hub {
     if (coordinator.status !== "idle" || coordinator.held || coordinator.queue?.length) return;
     if (coordinator.quota?.state === "wait" || this.busy.has(coordinatorId)) return;
     // A project on hold starts nothing of its own: the news waits for it to go on.
-    if (this.paused(coordinator.projectId)) return;
+    if (coordinator.suspension || this.paused(coordinator.projectId)) return;
     if (this.storageDown || this.app.switching || this.removingProjects.has(coordinator.projectId))
       return;
     const wake = this.coordinators.news.take(
@@ -5077,6 +5091,188 @@ export class Hub {
           ...(autoReview ? { autoReview: true as const } : {}),
         }
       : project;
+  }
+
+  private readonly stoppingMissions = new Set<string>();
+
+  private async controlActivity(client: Client, message: Control): Promise<ActivityPanel> {
+    const { projectId, action } = message;
+    const project = () => {
+      if (
+        !this.store.getProject(projectId) ||
+        this.locks.isLocked(projectId) ||
+        this.removingProjects.has(projectId)
+      )
+        throw new Error("Projet inaccessible.");
+    };
+    project();
+    const threads = () => this.store.listThreads().filter((t) => t.projectId === projectId);
+    const rows = () =>
+      activityRows(
+        threads(),
+        this.planner.list().filter((t) => t.projectId === projectId),
+        (id) => ({
+          turn: this.turnIds.get(id),
+          active: this.turns.has(id) || this.startingTurns.has(id),
+          pending: this.stoppingMissions.has(id),
+          helper: this.helping(id),
+          busy: this.busy.has(id) || this.changing.has(id),
+        }),
+      );
+    const warnings: string[] = [];
+    const external: ActivityPanel["rows"] = [];
+    // An external scheduler gives the schedule, not proof that its process ended.
+    for (const bot of this.bots
+      .list()
+      .filter((b) => this.store.projectOfThread(b.threadId) === projectId)) {
+      try {
+        const routines = await this.bots.routines(bot.id);
+        for (const r of routines)
+          external.push({
+            id: "external:" + bot.id + ":" + r.id,
+            revision: "external",
+            category: "external",
+            state: "unknown",
+            name: bot.name + " · " + r.name,
+            detail:
+              (r.active ? "Calendrier actif" : "Calendrier inactif") +
+              ". Exécution externe non vérifiable depuis ce projet.",
+          });
+      } catch {
+        warnings.push("Calendrier du bot indisponible. État inconnu.");
+      }
+      project();
+    }
+    if (action) {
+      const selected = selectActivity(rows(), action);
+      if (action.mode === "resume" && this.paused(projectId))
+        throw new Error(
+          "Le projet est en pause globale. Réactive-le dans ses réglages avant la reprise sélective.",
+        );
+      const planIds = selected
+        .filter((row) => row.category === "plan")
+        .map((row) => row.id.slice(2));
+      if (action.mode === "stop") this.planner.pauseSelection(projectId, planIds, true);
+      const targets = selected.flatMap((row) =>
+        row.category === "thread" && row.threadId ? [this.requireLiveThread(row.threadId)] : [],
+      );
+      if (action.mode === "stop") {
+        // Reserve every selected thread before releasing even one slot. Stopping a
+        // parent also stops its helper, never the other way round.
+        const roots = targets.map((t) => ({ t, helper: this.helping(t.id), stamp: randomUUID() }));
+        const locked = this.store.transaction(() =>
+          roots.flatMap(({ t, helper, stamp }) => {
+            const ids = helper ? [t.id, helper] : [t.id];
+            return ids.map((id) => {
+              const live = this.requireLiveThread(id);
+              if (live.projectId !== projectId) throw new Error("Délégation indisponible.");
+              return this.store.updateThread(id, {
+                suspension: {
+                  id: stamp,
+                  state: "requested",
+                  at: Date.now(),
+                  resume:
+                    id === helper
+                      ? "parent"
+                      : live.held
+                        ? "line"
+                        : live.queue?.length
+                          ? "queue"
+                          : live.quota?.state === "wait"
+                            ? "quota"
+                            : "turn",
+                },
+              });
+            });
+          }),
+        );
+        for (const t of locked) this.stoppingMissions.add(t.id);
+        for (const t of locked) this.publishThread(t, { suspension: t.suspension });
+        for (const { t, helper, stamp } of roots) {
+          const stop = this.confirmStop(client, t.id, stamp, helper);
+          this.steps.add(stop);
+          void stop.then(
+            () => this.steps.delete(stop),
+            () => this.steps.delete(stop),
+          );
+        }
+      } else {
+        for (const t of targets) {
+          try {
+            this.releaseMission(t);
+          } catch (e) {
+            warnings.push(t.title + " · " + describe(e));
+          }
+        }
+      }
+      if (action.mode === "resume") {
+        try {
+          this.planner.pauseSelection(projectId, planIds, false);
+        } catch (e) {
+          warnings.push(describe(e));
+        }
+      }
+    }
+    return { rows: [...rows(), ...external], warnings, at: Date.now() };
+  }
+
+  private async confirmStop(client: Client, id: string, stamp: string, helper?: string) {
+    const ids = helper ? [helper, id] : [id];
+    let confirmed = false;
+    try {
+      await this.cancelByUser(id, client);
+      await Promise.all(ids.map((key) => this.whenIdle(key)));
+      confirmed = ids.every((key) => {
+        const t = this.store.getThread(key);
+        return (
+          !!t &&
+          t.suspension?.id === stamp &&
+          !this.turns.has(key) &&
+          !this.startingTurns.has(key) &&
+          !this.helping(key) &&
+          t.status !== "running" &&
+          t.status !== "waiting"
+        );
+      });
+    } catch {
+      /* Keep the hold in doubt. Only explicit verification can lift it. */
+    } finally {
+      for (const key of ids) this.stoppingMissions.delete(key);
+      if (!this.closed)
+        for (const key of ids) {
+          const hold = this.store.getThread(key)?.suspension;
+          if (hold?.id === stamp)
+            this.wrote(() =>
+              this.updateThread(key, {
+                suspension: { ...hold, state: confirmed ? "confirmed" : "unknown" },
+              }),
+            );
+        }
+    }
+  }
+
+  private releaseMission(t: Thread) {
+    const marker = t.suspension;
+    const live = this.requireLiveThread(t.id);
+    if (
+      !marker ||
+      marker.state !== "confirmed" ||
+      live.suspension?.id !== marker.id ||
+      this.turns.has(t.id) ||
+      this.helping(t.id)
+    )
+      throw new Error("Arrêt non confirmé.");
+    this.updateThread(t.id, { suspension: undefined });
+    try {
+      if (live.held && live.openedBy) this.coordinators.drainLine(live.openedBy);
+      else if (live.queue?.length) {
+        if (!this.sendNextQueued(t.id)) throw new Error("La file n’a pas pu repartir.");
+      } else if (live.quota?.state === "wait") void this.quotaRelief.tick();
+      else this.sendAutoResume(t.id);
+    } catch (e) {
+      if (!this.turns.has(t.id)) this.updateThread(t.id, { suspension: marker });
+      throw e;
+    }
   }
 
   /** Whether the project is on hold; see {@link Project.paused}. */

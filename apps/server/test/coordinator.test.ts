@@ -2730,3 +2730,104 @@ describe("one-place priority", () => {
     60_000,
   );
 });
+
+describe("selective interruption", () => {
+  it.each(Array.from({ length: process.env.MOON_INTERRUPT_SWEEP ? 20 : 1 }, (_, i) => i))(
+    "holds a parent, its helper and another thread through lost confirmations %i",
+    async (i) => {
+      const env = await coordinated();
+      const { hub, store, coordinatorId, projectId } = env;
+      await env.say("/ouvre Lot 1 = Dis bonjour");
+      const parent = openedBy(store, coordinatorId);
+      await soon(() => th(env, parent.id).status).toBe("waiting");
+      const [bridge] = hub.coordinators.coordinatorServer(th(env, parent.id));
+      const vars = bridge?.transport.type === "stdio" ? bridge.transport.env : [];
+      const token = hub.coordinators.coordinatorExchange(
+        vars.find((v) => v.name === BRIDGE_BOOTSTRAP_ENV)!.value,
+      );
+      await hub.coordinatorCall(token, "delegate_step", { task: "Dis bonjour" });
+      const helper = th(env, parent.id).helper!;
+      await soon(() => th(env, helper).status).toBe("waiting");
+      const other = mkThread(env, "Regarde", { permissionMode: "supervised" });
+      await soon(() => th(env, other).status).toBe("waiting");
+      hub.queueMessage(parent.id, "Mission reprise " + i);
+      const get = async () => {
+        const device = new TestClient("new");
+        await act(
+          env,
+          { type: "project.controlActivity", projectId, requestId: "observe" },
+          device,
+        );
+        const msg = device.messages.at(-1)!;
+        if (msg.type !== "activityControl") throw new Error(msg.type);
+        return msg.panel.rows;
+      };
+      const rows = await get();
+      expect(rows.find((r) => r.threadId === helper)).toMatchObject({
+        category: "helper",
+        action: undefined,
+      });
+      const selected = rows
+        .filter((r) => r.threadId === parent.id || r.threadId === other)
+        .map(({ id, revision }) => ({ id, revision }));
+      expect(selected).toHaveLength(2);
+      const stop = {
+        type: "project.controlActivity",
+        projectId,
+        requestId: "stop",
+        action: { mode: "stop", confirm: true, rows: selected },
+      } as const;
+      let release!: () => void;
+      const blocked = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const original = hub.cancelByUser.bind(hub);
+      const spy = vi.spyOn(hub, "cancelByUser").mockImplementation(async (id, client) => {
+        await blocked;
+        await original(id, client);
+      });
+      try {
+        // Drop the reply entirely. Observers reconnect to the actual Hub.
+        await act(env, stop, { send: () => {} });
+        const requested = await get();
+        for (const id of [parent.id, helper, other])
+          expect(requested.find((r) => r.threadId === id)?.state).toBe("requested");
+        await expect(act(env, stop)).rejects.toThrow("changé");
+      } finally {
+        release();
+      }
+      await soon(() => th(env, parent.id).suspension?.state).toBe("confirmed");
+      await soon(() => th(env, other).suspension?.state).toBe("confirmed");
+      spy.mockRestore();
+      const held = await get();
+      for (const id of [parent.id, helper, other]) {
+        expect(held.find((r) => r.threadId === id)?.state).toBe("confirmed");
+        expect(["running", "waiting"]).not.toContain(th(env, id).status);
+      }
+      expect(th(env, helper).archived).toBe(true);
+      expect(th(env, parent.id).queue?.length).toBe(1);
+      await expect(act(env, { type: "thread.resume", threadId: parent.id })).rejects.toThrow(
+        "suspendue",
+      );
+      const untouched = items(env, other);
+      const resume = held
+        .filter((r) => r.threadId === parent.id)
+        .map(({ id, revision }) => ({ id, revision }));
+      await act(env, {
+        ...stop,
+        requestId: "resume",
+        action: { mode: "resume", confirm: true, rows: resume },
+      });
+      await soon(() => th(env, parent.id).status).toBe("waiting");
+      expect(
+        items(env, parent.id).filter(
+          (it) => it.kind === "user" && it.text === "Mission reprise " + i,
+        ),
+      ).toHaveLength(1);
+      expect(items(env, other)).toEqual(untouched);
+      expect(th(env, other).suspension?.state).toBe("confirmed");
+      await cancelAndWait(hub, parent.id);
+    },
+    60_000,
+  );
+});

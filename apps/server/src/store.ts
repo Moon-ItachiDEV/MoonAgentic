@@ -63,6 +63,7 @@ interface ThreadRow {
 
 type ThreadExtra = Pick<
   Thread,
+  | "suspension"
   | "variant"
   | "settings"
   | "settingsApplied"
@@ -124,6 +125,7 @@ const extraOf = (thread: ThreadExtra): string | null => {
     ...(thread.taskKey ? { taskKey: thread.taskKey } : {}),
     ...(thread.verifies ? { verifies: thread.verifies } : {}),
     ...(thread.pendingPlan ? { pendingPlan: true } : {}),
+    ...(thread.suspension ? { suspension: thread.suspension } : {}),
     ...(thread.work ? { work: thread.work } : {}),
     ...(thread.held ? { held: thread.held } : {}),
     ...(thread.queue?.length ? { queue: thread.queue } : {}),
@@ -1424,6 +1426,7 @@ export class Store {
         | "settings"
         | "settingsApplied"
         | "pendingPlan"
+        | "suspension"
         | "usage"
         | "canCompact"
         | "commands"

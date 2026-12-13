@@ -339,6 +339,7 @@ type ReplyTypes = {
   "thread.missionCriteria": "missionChecklist";
   "thread.missionFiles": "missionFiles";
   "thread.missionBudget": "missionBudget";
+  "project.controlActivity": "activityControl";
   "reading.share": "readingPoints";
   "reading.list": "readingPoints";
   "reading.resume": "readingPlace";

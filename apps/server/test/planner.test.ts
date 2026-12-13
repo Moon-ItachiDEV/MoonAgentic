@@ -980,3 +980,18 @@ describe("planner procedures", () => {
     expect(w.planner.list()).toEqual([]);
   });
 });
+
+it("pauses a selection of two overdue dates atomically and resumes only the chosen one", () => {
+  const w = world();
+  const first = plan(w, { at: T0 + MIN, text: "premier" }),
+    second = plan(w, { at: T0 + MIN, text: "second" });
+  w.state.now = T0 + MIN;
+  expect(() => w.planner.pauseSelection("p", [first.id, "gone"], true)).toThrow();
+  expect(w.one(first.id).state).toBe("next");
+  w.planner.pauseSelection("p", [first.id, second.id], true);
+  w.at(T0 + 2 * MIN);
+  expect(w.sent).toHaveLength(0);
+  w.planner.pauseSelection("p", [second.id], false);
+  expect(w.sent.map((t) => t.text)).toEqual(["second"]);
+  expect(w.one(first.id).state).toBe("paused");
+});

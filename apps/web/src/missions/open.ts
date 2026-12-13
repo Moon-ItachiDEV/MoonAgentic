@@ -1,6 +1,7 @@
 export interface SelectedMission {
   projectId: string;
   threadId?: string;
+  activity?: boolean;
 }
 const listeners = new Set<(data: SelectedMission) => void>();
 export function onMissionDesk(listener: (data: SelectedMission) => void) {
@@ -9,6 +10,6 @@ export function onMissionDesk(listener: (data: SelectedMission) => void) {
     listeners.delete(listener);
   };
 }
-export function openMissionDesk(projectId: string, threadId?: string) {
-  for (const listener of listeners) listener({ projectId, threadId });
+export function openMissionDesk(projectId: string, threadId?: string, activity = false) {
+  for (const listener of listeners) listener({ projectId, threadId, activity });
 }
