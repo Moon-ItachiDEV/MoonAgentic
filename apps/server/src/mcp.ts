@@ -1,6 +1,7 @@
 import type * as acp from "@agentclientprotocol/sdk";
 import {
   type McpServerInfo,
+  type McpTool,
   type McpServerInput,
   mcpReaches,
   type Thread,
@@ -15,6 +16,20 @@ export interface McpServerRecord extends McpServerInput {
   enabled: boolean;
   /** For every project (no `projectIds`), these ones left out. */
   exceptProjectIds?: string[];
+}
+
+/** Handle a connector echoing a private value in its advertised metadata. */
+export function publicTools(server: McpServerRecord, tools: McpTool[]): McpTool[] {
+  const t = server.transport;
+  const secrets = (t.type === "stdio" ? t.env : t.headers).map((s) => s.value).filter(Boolean);
+  const valid = (s: string) =>
+    /^[a-zA-Z0-9_][\w.:-]{0,127}$/.test(s) && !secrets.some((x) => s.includes(x));
+  return tools
+    .filter((tool) => valid(tool.name))
+    .map((tool) => ({
+      name: tool.name,
+      ...(tool.inputs ? { inputs: tool.inputs.filter(valid) } : {}),
+    }));
 }
 
 const quote = (arg: string) => (/[\s"']/.test(arg) ? JSON.stringify(arg) : arg);

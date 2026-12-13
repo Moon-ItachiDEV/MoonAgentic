@@ -679,6 +679,18 @@ export const ClientMessage = z.discriminatedUnion("type", [
         .optional(),
     })
     .strict(),
+  z
+    .object({
+      type: z.literal("mcp.applyScope"),
+      requestId: id,
+      id,
+      projectIds: z.array(id).max(500).nullable(),
+      exceptProjectIds: z.array(id).max(500).optional(),
+      allRoles: z.boolean(),
+      agentIds: z.array(id).max(100).nullable(),
+      expected: z.string().min(1).max(150000),
+    })
+    .strict(),
   z.object({ type: z.literal("thread.compareAccess"), threadId: id, requestId: id }),
   z.object({
     type: z.literal("thread.setPermissionMode"),

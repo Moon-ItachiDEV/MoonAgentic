@@ -4,6 +4,7 @@ import path from "node:path";
 import type { ClientMessage, Defaults, RoleMascots } from "@moonagentic/protocol";
 import { artifactUrl, servedType } from "../artifacts.ts";
 import { COMPUTER_ACTOR } from "../locks.ts";
+import { publicTools } from "../mcp.ts";
 import { probeMcpTools } from "../mcp-probe.ts";
 import {
   checkUpdate,
@@ -80,6 +81,7 @@ export type IntegrationClientMessage = Extract<
       | "skills.find"
       | "skills.install"
       | "skills.previewUpdate"
+      | "mcp.applyScope"
       | "skills.update"
       | "skills.checkUpdates"
       | "skills.setAgents"
@@ -501,6 +503,11 @@ export async function handleIntegrationMessage(
       client.send(host.skillsReply(message.requestId));
       return;
     }
+    case "mcp.applyScope": {
+      host.catalog.applyMcpScope(message);
+      client.send({ type: "mcpScopeApplied", requestId: message.requestId });
+      return;
+    }
     case "skills.previewUpdate":
     case "skills.update": {
       host.skillPlace(message.projectId);
@@ -784,7 +791,12 @@ export async function handleIntegrationMessage(
     case "mcp.tools": {
       const server = (await host.catalog.mcpServers()).find((s) => s.id === message.id);
       if (!server) throw new Error("Ce serveur MCP n'existe plus.");
-      const tools = await probeMcpTools(server);
+      const tools = publicTools(
+        server,
+        await probeMcpTools(server).catch(() => {
+          throw new Error("Le connecteur n’a pas confirmé ses outils. Vérifie sa configuration.");
+        }),
+      );
       client.send({ type: "mcpTools", requestId: message.requestId, tools });
       return;
     }

@@ -346,6 +346,7 @@ type ReplyTypes = {
   "thread.reviewProof": "reviewProofSaved";
   "skills.previewUpdate": "skillComparison";
   "project.profile": "profilePreview";
+  "mcp.applyScope": "mcpScopeApplied";
   "reading.share": "readingPoints";
   "reading.list": "readingPoints";
   "reading.resume": "readingPlace";

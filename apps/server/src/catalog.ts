@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type * as acp from "@agentclientprotocol/sdk";
 import type {
   AgentCheck,
+  ClientMessage,
   AgentCommand,
   AgentInfo,
   AgentSetting,
@@ -16,6 +17,7 @@ import type {
 } from "@moonagentic/protocol";
 import {
   agentSettingsFor,
+  mcpPolicyKey,
   DEFAULT_MASCOTS,
   inPlanMode,
   orderedFavorites,
@@ -771,6 +773,33 @@ export class AgentCatalog {
     );
   }
 
+  /** Apply both axes at once. No temporary broader policy between two broadcasts. */
+  applyMcpScope(message: Extract<ClientMessage, { type: "mcp.applyScope" }>) {
+    const current = this.mcpServerInfos().find((s) => s.id === message.id);
+    if (!current || mcpPolicyKey(current) !== message.expected)
+      throw new Error("La portée a changé. Vérifie la matrice à nouveau.");
+    const projects = message.projectIds === null ? null : this.knownProjects(message.projectIds);
+    const exceptions =
+      message.projectIds === null ? this.knownProjects(message.exceptProjectIds ?? []) : [];
+    if (
+      (projects?.length ?? 0) !== (message.projectIds?.length ?? 0) ||
+      exceptions.length !== (message.exceptProjectIds?.length ?? 0)
+    )
+      throw new Error("Liste des projets périmée ou invalide.");
+    this.updateMcpServers((servers) =>
+      servers.map((s) => {
+        if (s.id !== message.id) return s;
+        const { projectIds: _p, exceptProjectIds: _e, allRoles: _r, agentIds: _a, ...base } = s;
+        return {
+          ...base,
+          ...(projects ? { projectIds: projects } : {}),
+          ...(exceptions.length ? { exceptProjectIds: exceptions } : {}),
+          ...(message.allRoles ? { allRoles: true } : {}),
+          ...(message.agentIds ? { agentIds: [...new Set(message.agentIds)] } : {}),
+        };
+      }),
+    );
+  }
   /** Says which agents get the server: `null` for every agent. */
   setMcpAgents(id: string, agentIds: string[] | null): void {
     if (!this.rawMcpServers().some((s) => s.id === id)) return;

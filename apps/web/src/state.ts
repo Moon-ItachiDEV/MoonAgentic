@@ -371,6 +371,7 @@ export function reduce(state: State, message: ServerMessage): State {
     case "reviewProofSaved":
     case "skillComparison":
     case "profilePreview":
+    case "mcpScopeApplied":
     case "accessComparison":
     case "device.removed":
     case "permission.received":

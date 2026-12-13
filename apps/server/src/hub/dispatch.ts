@@ -393,6 +393,7 @@ const ROUTES: Record<ClientMessage["type"], "projects" | "threads" | "integratio
   "skills.find": "integrations",
   "skills.install": "integrations",
   "skills.previewUpdate": "integrations",
+  "mcp.applyScope": "integrations",
   "skills.update": "integrations",
   "skills.checkUpdates": "integrations",
   "skills.setAgents": "integrations",

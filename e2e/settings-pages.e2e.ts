@@ -565,6 +565,13 @@ describe("Réglages · Mémoire et serveurs MCP par projet", () => {
       await byBtn(sheet, "Tous les projets", true).click();
       await bySwitch(sheet, /relecteurs et l'arbitre d'une revue/).click();
       const sub = () => row.locator("small").textContent();
+      const matrix = byDlg(page, "Matrice des accès MCP");
+      await byBtn(sheet, "Prévisualiser la portée").click();
+      await matrix.getByText(/accès ajoutés/).waitFor();
+      await matrix.getByText(/Connexion actuelle inconnue/).waitFor();
+      expect(await sub()).toBe("Alpha");
+      await byBtn(matrix, "Appliquer cette portée").click();
+      await gone(matrix);
       await poll(sub).toBe("Tous les projets · relecteurs compris");
       await byBtn(sheet, "Fermer", true).click();
       await closeSettings(page);
@@ -580,11 +587,12 @@ describe("Réglages · Mémoire et serveurs MCP par projet", () => {
     const script = path.join(env.dir, "outils.cjs");
     writeFileSync(
       script,
-      `require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
+      `require("node:fs").writeFileSync(__filename+".seen","probe");
+require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
   const m = JSON.parse(line); if (m.id === undefined) return;
   const result = m.method === "initialize"
     ? { protocolVersion: "2025-06-18", capabilities: {} }
-    : { tools: [{ name: "browser_click", description: "Clique" }, { name: "browser_type" }] };
+    : { tools: [{ name: "browser_click", description: "Clique",inputSchema:{properties:{target:{default:"VALEUR-PRIVEE"}}} }, { name: "browser_type" }] };
   process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: m.id, result }) + "\\n");
 });`,
     );
@@ -598,7 +606,14 @@ describe("Réglages · Mémoire et serveurs MCP par projet", () => {
       const row = byBtn(list, /^navigateur/);
       await row.click();
       const sheet = byDlg(page, "navigateur");
+      await byBtn(sheet, "Consulter la matrice").click();
+      const matrix = byDlg(page, "Matrice des accès MCP");
+      await matrix.getByText(/Outils inconnus/).waitFor();
+      await byBtn(matrix, "Retour", true).click();
+      await gone(matrix);
       await byBtn(sheet, /^Outils/).click();
+      expect(existsSync(script + ".seen")).toBe(false);
+      await byBtn(sheet, "Vérifier maintenant").click();
       const tools = sheet.getByLabel("Outils de navigateur");
       await tools.getByText("browser_click").waitFor({ timeout: 30_000 });
       await tools.getByText("browser_type").waitFor();
@@ -608,6 +623,18 @@ describe("Réglages · Mémoire et serveurs MCP par projet", () => {
       await demo.click();
       await poll(() => demo.getAttribute("aria-checked")).toBe("false");
       await shot(page, "s3-outils-agents");
+      await byBtn(sheet, "Prévisualiser la portée").click();
+      await matrix.getByText(/champs annoncés · target/).waitFor();
+      expect(await matrix.innerText()).not.toContain("VALEUR-PRIVEE");
+      expect(await matrix.innerText()).not.toContain(script);
+      expect(existsSync(script + ".seen")).toBe(true);
+      await byBtn(matrix, "Appliquer cette portée").click();
+      await gone(matrix);
+      await byBtn(sheet, "Préparer le retour").click();
+      await matrix.getByText(/accès ajoutés/).waitFor();
+      await byBtn(matrix, "Retour", true).click();
+      await gone(matrix);
+      await byBtn(sheet, "Annuler les modifications").click();
       await poll(() => row.locator("small").textContent()).not.toBe("Tous les projets");
       await byBtn(sheet, "Fermer", true).click();
       await closeSettings(page);

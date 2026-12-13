@@ -46,6 +46,8 @@ import {
   useAgentChecks,
   useGithubStatus,
 } from "./Connections.tsx";
+import { Matrix } from "../configuration/Matrix.tsx";
+import type { Catalog } from "../configuration/matrix.ts";
 import { McpAddSheet, McpServerSheet } from "./McpSheets.tsx";
 import { SkillsSettings } from "./Skills.tsx";
 import { NotificationSettings } from "./NotificationSettings.tsx";
@@ -398,6 +400,8 @@ function AgentsPage({ agents, settings }: { agents: AgentInfo[]; settings: Coord
 
 /** « Connexions et MCP »: the GitHub account, then the servers given to the agents. */
 function McpPage(props: PageProps & GithubProps) {
+  const [matrix, show] = useState(false);
+  const [catalog, remember] = useState<Catalog>({});
   const [opened, setOpened] = useState<string>();
   const [adding, setAdding] = useState(false);
   const { status, checking } = props.github;
@@ -435,6 +439,13 @@ function McpPage(props: PageProps & GithubProps) {
             </span>
           </div>
         )}
+        {props.mcpServers.length > 0 && (
+          <button className="it" onClick={() => show(true)}>
+            <span className="tx">
+              Matrice des accès MCP<small>Consulter sans vérifier les connexions</small>
+            </span>
+          </button>
+        )}
         {props.mcpServers.map((s) => (
           <button key={s.id} className="it" onClick={() => setOpened(s.id)}>
             <span className="tx">
@@ -465,7 +476,18 @@ function McpPage(props: PageProps & GithubProps) {
           </div>
         )}
       </PrefSection>
+      {matrix && (
+        <Matrix
+          servers={props.mcpServers}
+          projects={props.projects}
+          agents={props.agents}
+          catalog={catalog}
+          onClose={() => show(false)}
+        />
+      )}
       <McpServerSheet
+        catalog={catalog}
+        remember={(id, row) => remember((current) => ({ ...current, [id]: row }))}
         server={props.mcpServers.find((s) => s.id === opened)}
         projects={props.projects}
         agents={props.agents}

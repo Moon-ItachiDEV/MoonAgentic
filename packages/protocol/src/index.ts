@@ -690,8 +690,23 @@ export interface McpServerInfo {
   agentIds?: string[];
 }
 
+/** Compare only the policy, without ever serializing a URL or command. */
+export function mcpPolicyKey(s: McpServerInfo) {
+  const ids = (items?: string[]) => (items ? [...items].sort() : null);
+  return JSON.stringify([
+    s.id,
+    s.enabled,
+    ids(s.projectIds),
+    ids(s.exceptProjectIds) ?? [],
+    !!s.allRoles,
+    ids(s.agentIds),
+  ]);
+}
+
 /** A tool an MCP server offers, as it lists it. */
 export interface McpTool {
+  /** Names only. Never defaults, examples, argument values or output. */
+  inputs?: string[];
   name: string;
   description?: string;
 }
@@ -2272,6 +2287,7 @@ export type ServerMessage =
       rules: ProjectSetup["rules"];
       rulesUpdatedAt?: number;
     }
+  | { type: "mcpScopeApplied"; requestId: string }
   | { type: "accessComparison"; requestId: string; agents: AccessComparison[] }
   | { type: "requests"; requests: PendingRequest[] }
   /** Sent by the host once the pending call has been resolved. Not an execution result. */
