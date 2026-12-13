@@ -99,3 +99,45 @@ it(
     }),
   60000,
 );
+
+it("keeps the in-memory exercise and its diagnostics readable when the language changes on a 320px screen", () =>
+  withPage(
+    env,
+    { ...IPHONE, viewport: { width: 320, height: 640 } },
+    async (page, errors, context) => {
+      await page.evaluate(() => {
+        localStorage.setItem("moonagentic.language", "en");
+        localStorage.setItem("moonagentic.pseudo", "1");
+      });
+      await page.reload();
+      await byBtn(page, /First steps/).tap();
+      const desk = byDlg(page, /First steps/);
+      const fits = async () =>
+        expect(
+          await desk.locator(".detail-page").evaluate((el) => el.scrollWidth - el.clientWidth),
+        ).toBeLessThan(2);
+      const original = "Corrige le mot Énergie · " + "x".repeat(155);
+      await desk.getByLabel(/Practice instruction/).fill(original);
+      await byBtn(desk, /Send to the simulated/).tap();
+      await byBtn(desk, /Explain the request/).tap();
+      await desk.getByText(/Publishing makes files/).waitFor();
+      await fits();
+      await byBtn(desk, /Check setup/).tap();
+      const report = desk.locator("pre:visible");
+      await report.filter({ hasText: /startup diagnostics/ }).waitFor();
+      expect(await report.innerText()).not.toContain(original);
+      await fits();
+      await byBtn(desk, /Try the demo mission/).tap();
+      const other = await context.newPage();
+      await other.goto(page.url());
+      await other.evaluate(() => localStorage.setItem("moonagentic.language", "fr"));
+      const fr = byDlg(page, /Premiers pas/);
+      await fr.getByText(/Une publication rend/).waitFor();
+      expect(await fr.innerText()).toContain(original);
+      await byBtn(fr, /Refuser la publication/).tap();
+      await fr.getByText(/reponse = 42/).waitFor();
+      await byBtn(fr, "42", true).tap();
+      await fr.getByText(/Trois missions terminées/).waitFor();
+      expect(errors).toEqual([]);
+    },
+  ));

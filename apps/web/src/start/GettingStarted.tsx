@@ -1,42 +1,47 @@
+import { useLocale } from "../i18n/locale.ts";
+import { tr } from "../i18n/text.ts";
+import { startText } from "../i18n/messages/start.ts";
 import { useState, useRef } from "react";
 import type { AgentInfo, FirstRunResult, Project } from "@moonagentic/protocol";
 import { connection, newId } from "../connection.ts";
 import { Sheet } from "../v2/Sheet.tsx";
 import { Workshop } from "./Workshop.tsx";
 
-const checks = [
-  ["folder", "Dossier du projet", "Vérifier que le dossier existe encore."],
-  ["access", "Droits du projet", "Estimer la lecture et l’écriture sans modifier le dossier."],
-  ["agent", "Agent disponible", "Chercher le programme sans l’exécuter."],
-  ["session", "Session de l’agent", "Ouvrir une session de test sans envoyer de message."],
-] as const;
-type Step = (typeof checks)[number][0];
-const explanations: Record<FirstRunResult | "offline", string> = {
-  ok: "Vérifié",
-  "no-project": "Choisis un projet accessible ou ajoute un dossier.",
-  missing: "Dossier introuvable. Rebranche le disque ou ouvre le dossier à sa nouvelle adresse.",
-  "not-directory": "Cette cible est un fichier. Ajoute le dossier qui le contient.",
-  unreadable:
-    "Accès refusé ou disparu. Vérifie le dossier et les droits de lecture du compte qui lance MoonAgentic.",
-  "read-only": "Lecture seule. Choisis un dossier modifiable pour pouvoir y travailler.",
-  "no-agent": "Choisis un agent dans la liste ou ajoute-le dans Connexions.",
-  unavailable: "Programme introuvable. Vérifie le chemin de l’agent dans Connexions.",
-  "sign-in": "Identifie-toi avec l’outil de l’agent, puis reteste la session.",
-  "session-failed": "L’agent n’a pas ouvert de session. Vérifie sa configuration dans Connexions.",
-  consent: "Confirme le lancement pour tester la session.",
-  offline:
-    "Le serveur n’a pas répondu ou le projet n’est plus accessible. Vérifie la connexion et les accès.",
-};
+function steps() {
+  return [
+    ["folder", startText("folder"), startText("folderHint")],
+    ["access", startText("rights"), startText("rightsHint")],
+    ["agent", startText("agent"), startText("agentHint")],
+    ["session", startText("session"), startText("sessionHint")],
+  ] as const;
+}
+type Step = ReturnType<typeof steps>[number][0];
+const explanations = {
+  ok: "verified",
+  "no-project": "noProject",
+  missing: "missing",
+  "not-directory": "file",
+  unreadable: "unreadable",
+  "read-only": "readOnly",
+  "no-agent": "noAgent",
+  unavailable: "unavailable",
+  "sign-in": "login",
+  "session-failed": "failed",
+  consent: "consent",
+  offline: "offline",
+} as const satisfies Record<FirstRunResult | "offline", string>;
 type Results = Partial<Record<Step, FirstRunResult | "offline">>;
 export function safeSummary(results: Results) {
   return [
-    "MoonAgentic · diagnostic de démarrage",
-    ...checks.map(([id, label]) => {
+    startText("summary"),
+    ...steps().map(([id, label]) => {
       const code = results[id];
       return (
         label +
         " · " +
-        (code && Object.hasOwn(explanations, code) ? explanations[code] : "Non vérifié")
+        (code && Object.hasOwn(explanations, code)
+          ? startText(explanations[code])
+          : startText("unchecked"))
       );
     }),
   ].join("\n");
@@ -55,7 +60,7 @@ function Setup({ projects, agents, onAgents, onNewProject }: Props) {
   const [results, set] = useState<Results>({});
   const [busy, working] = useState<Step>();
   const [confirm, approve] = useState(false);
-  const [copied, mark] = useState("");
+  const [copied, mark] = useState<"copied" | "manual" | "">("");
   const lock = useRef(false);
   const project = projects.find((p) => !p.locked && p.id === chosenProject);
   const agent = agents.find((a) => a.id === chosenAgent);
@@ -105,9 +110,9 @@ function Setup({ projects, agents, onAgents, onNewProject }: Props) {
   return (
     <>
       <section className="detail-card">
-        <h4>Configurer un projet réel</h4>
+        <h4>{startText("setup")}</h4>
         <label>
-          Projet à vérifier
+          {startText("projectLabel")}
           <select
             disabled={!!busy}
             value={project?.id ?? ""}
@@ -116,7 +121,7 @@ function Setup({ projects, agents, onAgents, onNewProject }: Props) {
               reset("project");
             }}
           >
-            <option value="">Choisir un projet</option>
+            <option value="">{startText("chooseProject")}</option>
             {projects
               .filter((p) => !p.locked)
               .map((p) => (
@@ -127,7 +132,7 @@ function Setup({ projects, agents, onAgents, onNewProject }: Props) {
           </select>
         </label>
         <label>
-          Agent à vérifier
+          {startText("agentLabel")}
           <select
             disabled={!!busy}
             value={agent?.id ?? ""}
@@ -136,7 +141,7 @@ function Setup({ projects, agents, onAgents, onNewProject }: Props) {
               reset("agent");
             }}
           >
-            <option value="">Choisir un agent</option>
+            <option value="">{startText("chooseAgent")}</option>
             {agents.map((a) => (
               <option key={a.id} value={a.id}>
                 {a.name}
@@ -147,39 +152,41 @@ function Setup({ projects, agents, onAgents, onNewProject }: Props) {
         </label>
         <div className="detail-actions">
           <button className="b2 soft press" disabled={!!busy} onClick={onNewProject}>
-            Ajouter un dossier
+            {startText("newFolder")}
           </button>
           <button className="b2 soft press" disabled={!!busy} onClick={onAgents}>
-            Ouvrir Connexions
+            {startText("connections")}
           </button>
         </div>
       </section>
-      {checks.map(([id, label, why]) => {
+      {steps().map(([id, label, why]) => {
         const code = current[id];
         return (
           <section className="detail-card" key={id} aria-label={label}>
             <h4>{label}</h4>
             <small>{why}</small>
             <p role="status">
-              {busy === id ? "Vérification en cours…" : code ? explanations[code] : "Non vérifié"}
+              {busy === id
+                ? startText("checking")
+                : code
+                  ? startText(explanations[code])
+                  : startText("unchecked")}
             </p>
             {id === "session" && confirm ? (
               <div>
                 <p>
-                  MoonAgentic va lancer {agent?.name} dans un dossier temporaire vide. Ce programme
-                  peut contacter son fournisseur et actualiser la liste de modèles. Aucun projet ni
-                  message ne lui est transmis.
+                  {startText("launch")} {agent?.name} {startText("launchHint")}
                 </p>
                 <div className="detail-actions">
                   <button className="b2 soft press" onClick={() => approve(false)}>
-                    Annuler
+                    {tr("cancel")}
                   </button>
                   <button
                     className="b2 ink press"
                     disabled={!agent || !!busy}
                     onClick={() => void run("session")}
                   >
-                    Lancer le test de session
+                    {startText("test")}
                   </button>
                 </div>
               </div>
@@ -189,58 +196,56 @@ function Setup({ projects, agents, onAgents, onNewProject }: Props) {
                 disabled={!!busy || (id === "folder" || id === "access" ? !project : !agent)}
                 onClick={() => void run(id)}
               >
-                {code ? "Revérifier" : "Vérifier"} · {label}
+                {code ? startText("retry") : startText("verify")} · {label}
               </button>
             )}
           </section>
         );
       })}
       <section className="detail-card">
-        <h4>Diagnostic à partager</h4>
-        <small>
-          Uniquement les résultats de ces quatre étapes. Aucune adresse, commande, erreur brute ou
-          identité.
-        </small>
+        <h4>{startText("report")}</h4>
+        <small>{startText("redact")}</small>
         <pre className="practice-code">{summary}</pre>
         <button
           className="b2 soft press"
           onClick={async () => {
             try {
               await navigator.clipboard.writeText(summary);
-              mark("Diagnostic copié.");
+              mark("copied");
             } catch {
-              mark("Sélectionne le diagnostic pour le copier manuellement.");
+              mark("manual");
             }
           }}
         >
-          Copier le diagnostic
+          {tr("copyDiagnostic")}
         </button>
-        <p role="status">{copied}</p>
+        <p role="status">{copied && startText(copied)}</p>
       </section>
     </>
   );
 }
 
 export function GettingStarted(props: Props) {
+  useLocale();
   const [checking, show] = useState(false);
   const page = useRef<HTMLDivElement>(null);
   return (
-    <Sheet open tall onClose={props.onClose} title="Premiers pas">
+    <Sheet open tall onClose={props.onClose} title={startText("title")}>
       <div className="detail-page" ref={page}>
-        <div className="detail-actions" role="group" aria-label="Parcours">
+        <div className="detail-actions" role="group" aria-label={startText("section")}>
           <button
             className={checking ? "b2 soft press" : "b2 ink press"}
             aria-pressed={!checking}
             onClick={() => show(false)}
           >
-            Démo sans compte
+            {startText("demo")}
           </button>
           <button
             className={checking ? "b2 ink press" : "b2 soft press"}
             aria-pressed={checking}
             onClick={() => show(true)}
           >
-            Vérifier la configuration
+            {startText("config")}
           </button>
         </div>
         <div hidden={checking}>
@@ -261,7 +266,7 @@ export function GettingStarted(props: Props) {
               page.current?.scrollTo(0, 0);
             }}
           >
-            Essayer la mission de démo
+            {startText("try")}
           </button>
         )}
       </div>

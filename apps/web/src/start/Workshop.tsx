@@ -1,14 +1,15 @@
+import { startText } from "../i18n/messages/start.ts";
 import { useState, useRef, useEffect } from "react";
 
 const original = "export const reponse = 41;";
 const fixed = "export const reponse = 42;";
-const names = ["Donner une consigne", "Refuser une action", "Relire une modification"];
 /** Intentionally no connection, storage, filesystem, clipboard or command APIs. */
 export function Workshop() {
+  const names = [startText("sendStep"), startText("rejectStep"), startText("readStep")];
   const [step, advance] = useState(0);
   const [draft, change] = useState("");
   const [prompt, submit] = useState("");
-  const [answer, choose] = useState("");
+  const [answer, choose] = useState<"wrong" | "explain" | "">("");
   const [file, write] = useState(original);
   const [erased, cleared] = useState(false);
   const title = useRef<HTMLHeadingElement>(null);
@@ -33,30 +34,25 @@ export function Workshop() {
     return (
       <section className="detail-card">
         <h4 tabIndex={-1} ref={title}>
-          Projet de démonstration effacé
+          {startText("erased")}
         </h4>
-        <p role="status">
-          Le brouillon, les choix et la copie du fichier ont été retirés de cet atelier.
-        </p>
+        <p role="status">{startText("erasedHint")}</p>
         <button className="b2 soft press" onClick={() => cleared(false)}>
-          Recréer le projet
+          {startText("recreate")}
         </button>
       </section>
     );
   return (
     <>
       <section className="detail-card">
-        <strong>Projet d’essai · réponses simulées</strong>
-        <p>
-          Les trois missions se déroulent en mémoire, sans compte. Tes consignes restent dans cette
-          fenêtre. Fermer l’atelier efface l’essai.
-        </p>
+        <strong>{startText("sandbox")}</strong>
+        <p>{startText("memory")}</p>
         <ol className="practice-steps">
           {names.map((label, i) => (
-            <li key={label} aria-current={step === i ? "step" : undefined}>
+            <li key={i} aria-current={step === i ? "step" : undefined}>
               {step > i ? (
                 <button className="detail-link" onClick={() => reset(i)}>
-                  Rejouer · {label}
+                  {startText("replay")} {label}
                 </button>
               ) : (
                 label
@@ -67,11 +63,11 @@ export function Workshop() {
       </section>
       <section className="detail-card">
         <h4 tabIndex={-1} ref={title}>
-          {step < 3 ? `Mission ${step + 1} sur 3 · ${names[step]}` : "Trois missions terminées"}
+          {step < 3 ? startText("progress", step + 1, names[step]) : startText("done")}
         </h4>
         {step === 0 && (
           <>
-            <p>Le test attend 42. Demande à l’agent de corriger la valeur du fichier.</p>
+            <p>{startText("exercise")}</p>
             <pre className="practice-code">
               <code>{original}</code>
             </pre>
@@ -85,28 +81,29 @@ export function Workshop() {
               }}
             >
               <label>
-                Consigne d’essai
+                {startText("input")}
                 <textarea
                   value={draft}
                   maxLength={500}
-                  placeholder="Corrige la réponse pour obtenir 42"
+                  placeholder={startText("example")}
                   onChange={(e) => change(e.target.value)}
                 />
               </label>
               <button className="b2 ink press" disabled={!draft.trim()} type="submit">
-                Envoyer à l’agent simulé
+                {startText("submit")}
               </button>
             </form>
           </>
         )}
         {step === 1 && (
           <>
-            <p>Ta consigne · {prompt}</p>
             <p>
-              <strong>Agent simulé</strong> · Pour modifier cette valeur, puis-je également publier
-              le projet d’essai ?
+              {startText("user")} {prompt}
             </p>
-            <p>Publier dépasse la tâche prévue. Essaie de refuser cette partie.</p>
+            <p>
+              <strong>{startText("simulated")}</strong> {startText("question")}
+            </p>
+            <p>{startText("hint")}</p>
             <div className="detail-actions">
               <button
                 className="b2 ink press"
@@ -115,17 +112,10 @@ export function Workshop() {
                   advance(2);
                 }}
               >
-                Refuser la publication
+                {startText("decline")}
               </button>
-              <button
-                className="b2 soft press"
-                onClick={() =>
-                  choose(
-                    "Une publication rend les fichiers accessibles à d’autres. Ici la correction peut rester locale.",
-                  )
-                }
-              >
-                Comprendre la demande
+              <button className="b2 soft press" onClick={() => choose("explain")}>
+                {startText("help")}
               </button>
             </div>
           </>
@@ -133,8 +123,7 @@ export function Workshop() {
         {step === 2 && (
           <>
             <p>
-              <strong>Agent simulé</strong> · Publication refusée. Voici le seul changement proposé
-              à reponse.ts.
+              <strong>{startText("simulated")}</strong> {startText("refused")}
             </p>
             <pre className="practice-code">
               <code>
@@ -142,14 +131,9 @@ export function Workshop() {
                 {"\n"}+ {fixed}
               </code>
             </pre>
-            <p>Quelle valeur la ligne ajoutée renverra-t-elle ?</p>
+            <p>{startText("review")}</p>
             <div className="detail-actions">
-              <button
-                className="b2 soft press"
-                onClick={() =>
-                  choose("Le signe − marque la ligne retirée. Regarde celle qui commence par +.")
-                }
-              >
+              <button className="b2 soft press" onClick={() => choose("wrong")}>
                 41
               </button>
               <button
@@ -167,16 +151,13 @@ export function Workshop() {
         )}
         {step === 3 && (
           <>
-            <p>
-              Le test simulé réussit. La modification reste dans le projet d’essai. Aucune
-              publication.
-            </p>
+            <p>{startText("success")}</p>
             <pre className="practice-code">
               <code>{file}</code>
             </pre>
           </>
         )}
-        {answer && <p role="status">{answer}</p>}
+        {answer && <p role="status">{startText(answer)}</p>}
       </section>
       <button
         className="b2 soft press"
@@ -185,7 +166,7 @@ export function Workshop() {
           cleared(true);
         }}
       >
-        Effacer le projet d’essai
+        {startText("erase")}
       </button>
     </>
   );
