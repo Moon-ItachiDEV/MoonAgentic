@@ -1,7 +1,13 @@
 // Checkpoint step-back (restore) flow and crash-recovery replay for interrupted restores.
 import type { ServerMessage, Thread, Workspace } from "@moonagentic/protocol";
 import type { Attachments } from "../attachments.ts";
-import { dropCheckpoints, restoreCheckpoint, saveCheckpoint } from "../git.ts";
+import { protect } from "./restore-preview.ts";
+import {
+  dropCheckpoints,
+  restoreCheckpoint,
+  restoreSelectedPaths,
+  saveCheckpoint,
+} from "../git.ts";
 import { describe } from "../session.ts";
 import { isRecord, type Store } from "../store.ts";
 import { checkpointRef, undoneRef, type PendingRestore } from "./helpers.ts";
@@ -39,10 +45,24 @@ export async function finishRestore(
   host: RestoreHost,
   threadId: string,
   workspace: Workspace,
-  { itemId, tree }: PendingRestore,
+  { itemId, tree, checked }: PendingRestore,
 ): Promise<void> {
   host.flushText(threadId);
-  await restoreCheckpoint(workspace.path, tree);
+  if (checked) {
+    if (!checked.applied) {
+      await restoreSelectedPaths(
+        workspace.path,
+        { ...checked, target: tree },
+        checked.workPaths,
+        checked.indexPaths,
+      );
+      setPendingRestore(host.store, threadId, {
+        itemId,
+        tree,
+        checked: { ...checked, applied: true },
+      });
+    }
+  } else await restoreCheckpoint(workspace.path, tree);
   // The messages, the thread and the note of the step back change together, or not at all.
   const { removed, thread } = host.store.transaction(() => {
     const removed = host.store.removeItemsFrom(threadId, itemId);
@@ -129,6 +149,7 @@ export async function restoreThread(
   host: RestoreHost,
   threadId: string,
   itemId: string,
+  expected?: string,
 ): Promise<void> {
   const workspace = host.requireLiveThread(threadId).workspace;
   const item = host.store.getItem(threadId, itemId);
@@ -139,8 +160,24 @@ export async function restoreThread(
     await host.forgetSession(threadId);
     // What the step back takes away is kept first: the last turn's files and those put
     // there by hand since are in no message's checkpoint. Without it, no step back.
+    const pending: PendingRestore = { itemId, tree };
     try {
-      await saveCheckpoint(workspace.path, undoneRef(threadId, Date.now()));
+      if (expected !== undefined) {
+        const { work, index, nextIndex, files } = await protect(
+          host,
+          threadId,
+          workspace,
+          { kind: "turn", itemId },
+          expected,
+        );
+        pending.checked = {
+          work,
+          index,
+          nextIndex,
+          workPaths: files.filter((f) => f.current !== f.proposed).map((f) => f.path),
+          indexPaths: files.filter((f) => f.staged !== f.nextIndex).map((f) => f.path),
+        };
+      } else await saveCheckpoint(workspace.path, undoneRef(threadId, Date.now()));
     } catch (error) {
       throw new Error(
         `Retour en arrière annulé : les fichiers actuels n'ont pas pu être gardés d'abord (${describe(error)}).`,
@@ -148,9 +185,9 @@ export async function restoreThread(
     }
     // Files and messages go back together: written down first, a step back that a stop
     // cuts in half is finished when the server starts again.
-    setPendingRestore(host.store, threadId, { itemId, tree });
+    setPendingRestore(host.store, threadId, pending);
     try {
-      await finishRestore(host, threadId, workspace, { itemId, tree });
+      await finishRestore(host, threadId, workspace, pending);
     } catch (error) {
       // A failure the user sees is theirs to retry: it is not replayed at the next start.
       setPendingRestore(host.store, threadId, undefined);

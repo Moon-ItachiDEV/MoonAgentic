@@ -2294,6 +2294,7 @@ export class Store {
           changed.push(t.id);
         }
       }
+      this.deleteSetting("recoveryPaths:" + id);
       this.sql(`DELETE FROM threads WHERE id = ?`).run(id);
       return changed;
     });
@@ -2317,6 +2318,9 @@ export class Store {
    */
   deleteProject(id: string): void {
     this.transaction(() => {
+      this.sql(
+        `DELETE FROM settings WHERE key IN (SELECT 'recoveryPaths:' || id FROM threads WHERE project_id = ?)`,
+      ).run(id);
       this.deleteSetting(`${PROJECT_MEMORY_PREFIX}${id}`);
       this.deleteSetting(`${MEMORY_NOTES_PREFIX}${id}`);
       this.sql(`DELETE FROM projects WHERE id = ?`).run(id);

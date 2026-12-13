@@ -140,6 +140,7 @@ import { light, TimelineLog } from "./timeline.ts";
 import { TurnLine } from "./turn-line.ts";
 import { ThreadClock, type WidgetData, widgetData } from "./widget.ts";
 import { dropOldOrphans, sweepWorktrees } from "./worktree-sweep.ts";
+import { previewRestore, restoreFiles } from "./hub/restore-preview.ts";
 import { dispatchClientMessage, type DispatchHost } from "./hub/dispatch.ts";
 import {
   ARCHIVED_PROJECTS,
@@ -1561,7 +1562,10 @@ export class Hub {
       sendRemarks: (threadId, ids) => this.sendRemarks(threadId, ids),
       mergePullRequest: (threadId, number, head) => this.mergePullRequest(threadId, number, head),
       pullRequestAt: (url) => this.pullRequestAt(url),
-      restore: (threadId, itemId) => this.restore(threadId, itemId),
+      restorePreview: ({ threadId, source }) =>
+        previewRestore(this.restoreHost(), threadId, source),
+      restoreFiles: (message) => restoreFiles(this.restoreHost(), message),
+      restore: (threadId, itemId, expected) => this.restore(threadId, itemId, expected),
       setArchived: (threadId, archived) => this.setArchived(threadId, archived),
       deleteThread: (threadId) => this.deleteThread(threadId),
       removeProject: (projectId) => this.removeProject(projectId),
@@ -3739,8 +3743,8 @@ export class Hub {
     };
   }
 
-  restore(threadId: string, itemId: string): Promise<void> {
-    return restoreThread(this.restoreHost(), threadId, itemId);
+  restore(threadId: string, itemId: string, expected?: string): Promise<void> {
+    return restoreThread(this.restoreHost(), threadId, itemId, expected);
   }
 
   /** Finishes the steps back that were under way when the server stopped. */

@@ -1,0 +1,271 @@
+import { createHash } from "node:crypto";
+import { lstatSync } from "node:fs";
+import path from "node:path";
+import type {
+  ClientMessage,
+  RestoreFile,
+  RestorePreview,
+  RestoreSource,
+  Workspace,
+} from "@moonagentic/protocol";
+import { currentBranch, git, restoreSelectedPaths, workingTrees } from "../git.ts";
+import { undoneRef } from "./helpers.ts";
+import type { RestoreHost } from "./restore.ts";
+
+const indexRef = (id: string, at: number) => `refs/moonagentic/${id}/index-${at}`;
+const oid = /^[a-f0-9]{40,64}$/;
+function validFile(file: string) {
+  return (
+    !!file &&
+    !file.includes("\uFFFD") &&
+    !path.isAbsolute(file) &&
+    !file.split(/[\\/]/).some((s) => s === ".." || s === "." || s.toLowerCase() === ".git")
+  );
+}
+async function entries(dir: string, tree: string) {
+  if (!oid.test(tree)) throw new Error("Point de retour invalide.");
+  const files = new Map<string, string>();
+  for (const line of (await git(dir, ["ls-tree", "-r", "-z", tree])).split("\0")) {
+    if (!line) continue;
+    const hit = /^(\d+) (?:blob|commit) ([a-f0-9]+)\t(.+)$/s.exec(line);
+    if (!hit || !validFile(hit[3]!))
+      throw new Error("Un nom de fichier ne peut pas être représenté dans l’aperçu.");
+    files.set(hit[3]!, hit[1] + ":" + hit[2]);
+  }
+  return files;
+}
+function ensureAvailable(dir: string, file: string) {
+  // An ignored file is outside the saved tree. Never overwrite one or
+  // traverse a symlink in a parent directory to put a tracked file back.
+  let here = dir;
+  for (const part of file.split("/")) {
+    here = path.join(here, part);
+    const info = lstatSync(here, { throwIfNoEntry: false });
+    if (!info) break;
+    if (!info.isDirectory() || here === path.join(dir, file))
+      throw new Error(
+        "Un fichier ignoré ou un dossier bloque le retour de " +
+          file +
+          ". Mets-le à l’abri avant de réessayer.",
+      );
+  }
+}
+const stale = () =>
+  new Error("Le point de retour, les fichiers ou l’index ont changé. Actualise l’aperçu.");
+async function copiesOf(dir: string, id: string) {
+  const prefix = `refs/moonagentic/${id}/undone-`;
+  const refs = await git(dir, ["for-each-ref", "--format=%(refname)", `refs/moonagentic/${id}/`]);
+  return refs
+    .split(/\r?\n/)
+    .filter((s) => s.startsWith(prefix))
+    .map((s) => Number(s.slice(prefix.length)))
+    .filter((n) => Number.isSafeInteger(n) && n > 0)
+    .sort((a, b) => b - a);
+}
+type Target = { target: string; nextIndex: string; source: RestoreSource };
+async function goal(
+  host: RestoreHost,
+  id: string,
+  dir: string,
+  copies: number[],
+  headTree: string,
+  source?: RestoreSource,
+): Promise<Target | undefined> {
+  if (!source) {
+    if (!copies[0]) return;
+    source = { kind: "copy", at: copies[0] };
+  }
+  if (source.kind === "turn") {
+    const item = host.store.getItem(id, source.itemId);
+    if (item?.kind !== "user" || !item.checkpoint)
+      throw new Error("Ce message n’a plus de point de retour.");
+    return { target: item.checkpoint, nextIndex: headTree, source };
+  }
+  const at = source.at;
+  if (!copies.includes(at)) throw new Error("Cette copie n’existe plus.");
+  const resolve = (ref: string) =>
+    git(dir, ["rev-parse", "--verify", ref + "^{tree}"]).then((s) => s.trim());
+  // Old backups contain the working files only. Keep the index untouched.
+  const target = await resolve(undoneRef(id, at));
+  const nextIndex = await resolve(indexRef(id, at)).catch(() => "");
+  return { target, nextIndex, source };
+}
+function scopes(host: RestoreHost, id: string) {
+  return host.store.recordSetting(
+    "recoveryPaths:" + id,
+    (v): v is string[] => Array.isArray(v) && v.every((s) => typeof s === "string"),
+  );
+}
+const pathKey = (file: string) => createHash("sha256").update(file).digest("hex");
+async function inspect(host: RestoreHost, id: string, ws: Workspace, requested?: RestoreSource) {
+  const dir = ws.path;
+  const [branch, revision, copies] = await Promise.all([
+    currentBranch(dir),
+    git(dir, ["rev-parse", "HEAD", "HEAD^{tree}"]),
+    copiesOf(dir, id),
+  ]);
+  if (branch !== ws.branch)
+    throw new Error("La branche du dossier a changé. Reviens sur la branche du fil.");
+  const [head, tree] = revision.trim().split(/\r?\n/);
+  if (!head || !tree) throw new Error("Aucun commit de référence.");
+  const wanted = await goal(host, id, dir, copies, tree, requested);
+  if (!wanted) return { copies };
+  const { work, index } = await workingTrees(dir);
+  const { target, source } = wanted;
+  const nextIndex = wanted.nextIndex || index;
+  const expected = createHash("sha256")
+    .update(JSON.stringify([id, source, dir, head, branch, index, work, target, nextIndex]))
+    .digest("hex");
+  const cache = new Map<string, Promise<Map<string, string>>>();
+  const list = (key: string) => {
+    let files = cache.get(key);
+    if (!files) {
+      files = entries(dir, key);
+      cache.set(key, files);
+    }
+    return files;
+  };
+  const [base, disk, stage, goalFiles, goalIndex, stats, names] = await Promise.all([
+    list(tree),
+    list(work),
+    list(index),
+    list(target),
+    list(nextIndex),
+    git(dir, [
+      "diff",
+      "--no-ext-diff",
+      "--no-textconv",
+      "--numstat",
+      "--no-renames",
+      "-z",
+      work,
+      target,
+    ]),
+    git(dir, [
+      "diff",
+      "--no-ext-diff",
+      "--no-textconv",
+      "--name-status",
+      "--find-renames",
+      "-z",
+      work,
+      target,
+    ]),
+  ]);
+  const binary = new Set(
+    stats
+      .split("\0")
+      .filter((s) => s.startsWith("-\t-\t"))
+      .map((s) => s.slice(4)),
+  );
+  const moves = new Map<string, string>();
+  const parts = names.split("\0");
+  for (let i = 0; i < parts.length;) {
+    const change = parts[i++]!;
+    const from = parts[i++];
+    if (change.startsWith("R") && from) moves.set(parts[i++]!, from);
+  }
+  const files: RestoreFile[] = [];
+  // Undo only the paths the original operation touched. In particular a
+  // restored .gitignore can expose an unrelated, previously ignored file.
+  const allowed = source.kind === "copy" ? scopes(host, id)[source.at] : undefined;
+  const scope = allowed ? new Set(allowed) : undefined;
+  const all = new Set([...disk.keys(), ...goalFiles.keys(), ...stage.keys(), ...goalIndex.keys()]);
+  for (const file of all) {
+    const current = disk.get(file) ?? null,
+      proposed = goalFiles.get(file) ?? null;
+    const staged = stage.get(file) ?? null,
+      after = goalIndex.get(file) ?? null;
+    if (current === proposed && staged === after) continue;
+    if (scope && !scope.has(pathKey(file))) continue;
+    if (source.kind === "copy" && !scope && !proposed) continue;
+    if ([current, proposed, staged, after].some((f) => f?.startsWith("160000:")))
+      throw new Error("Un sous-module a changé. Rétablis-le séparément avant ce retour.");
+    if (!current && proposed) ensureAvailable(dir, file);
+    const from = moves.get(file);
+    files.push({
+      path: file,
+      ...(from ? { from } : {}),
+      current,
+      proposed,
+      staged,
+      nextIndex: after,
+      local: current !== staged,
+      inIndex: staged !== (base.get(file) ?? null),
+      binary: binary.has(file),
+    });
+    if (files.length > 1000)
+      throw new Error(
+        "Plus de 1 000 fichiers concernés. Réduis le périmètre avant la restauration.",
+      );
+  }
+  return { copies, source, files, expected, work, index, target, nextIndex, head };
+}
+
+export async function previewRestore(
+  host: RestoreHost,
+  threadId: string,
+  source?: RestoreSource,
+): Promise<RestorePreview> {
+  const thread = host.requireLiveThread(threadId);
+  if (!thread.workspace?.base || !["idle", "error"].includes(thread.status))
+    throw new Error("Attends la fin du tour dans la copie de travail.");
+  const plan = await inspect(host, threadId, thread.workspace, source);
+  if (!plan.source) return { copies: plan.copies, files: [] };
+  return { copies: plan.copies, source: plan.source, files: plan.files, expected: plan.expected };
+}
+/** Both hidden refs are kept before changing any path. Neither ref is
+ * pushed or displayed as a message. The thread's normal cleanup owns them. */
+export async function protect(
+  host: RestoreHost,
+  id: string,
+  ws: Workspace,
+  source: RestoreSource,
+  expected: string,
+  paths?: string[],
+) {
+  const plan = await inspect(host, id, ws, source);
+  if (!plan.expected || plan.expected !== expected) throw stale();
+  const at = Math.max(Date.now(), (plan.copies[0] ?? 0) + 1);
+  const affected = paths ?? plan.files.map((f) => f.path);
+  if (!affected.every((file) => plan.files.some((f) => f.path === file))) throw stale();
+  host.store.setSetting("recoveryPaths:" + id, {
+    ...scopes(host, id),
+    [at]: affected.map(pathKey),
+  });
+  await git(ws.path, ["update-ref", indexRef(id, at), plan.index, ""]);
+  await git(ws.path, ["update-ref", undoneRef(id, at), plan.work, ""]);
+  const now = await workingTrees(ws.path);
+  if (
+    now.work !== plan.work ||
+    now.index !== plan.index ||
+    (await currentBranch(ws.path)) !== ws.branch ||
+    (await git(ws.path, ["rev-parse", "HEAD"])).trim() !== plan.head
+  )
+    throw stale();
+  return plan;
+}
+export async function restoreFiles(
+  host: RestoreHost,
+  message: Extract<ClientMessage, { type: "thread.restoreFiles" }>,
+) {
+  const { threadId: id, source, paths, expected } = message;
+  const ws = host.requireLiveThread(id).workspace;
+  if (!ws?.base) throw new Error("Ce fil n’a pas de copie isolée.");
+  await host.exclusive(id, "Attends la fin de la restauration.", async () => {
+    await host.forgetSession(id);
+    const plan = await protect(host, id, ws, source, expected, paths);
+    const picked = new Set(paths);
+    const selected = plan.files.filter((f) => picked.has(f.path));
+    if (selected.length !== picked.size || !selected.length) throw stale();
+    const work = selected.filter((f) => f.current !== f.proposed).map((f) => f.path);
+    // A selected turn restores only working files. Reinstating a recovery
+    // copy can also restore its original staging on the selected paths.
+    const index =
+      source.kind === "copy"
+        ? selected.filter((f) => f.staged !== f.nextIndex).map((f) => f.path)
+        : [];
+    if (!work.length && !index.length) throw new Error("Rien à restaurer dans cette sélection.");
+    await restoreSelectedPaths(ws.path, plan, work, index);
+  });
+}

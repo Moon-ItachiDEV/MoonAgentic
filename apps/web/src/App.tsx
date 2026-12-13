@@ -73,6 +73,9 @@ import { screenClasses, useScreen } from "./v2/use-screen.ts";
 export { ErrorBoundary };
 
 // Opened now and then: its editors stay out of the first load.
+const RestoreSheet = lazy(() =>
+  import("./components/RestoreSheet.tsx").then((m) => ({ default: m.RestoreSheet })),
+);
 const Notebook = lazy(() =>
   import("./reading/Notebook.tsx").then((m) => ({ default: m.Notebook })),
 );
@@ -316,6 +319,7 @@ export function App() {
   /** The project's name, become a field in the header. */
   const [renamingProject, setRenamingProject] = useState(false);
   /** The open conversation's settings: a window, or on a phone a menu from its button. */
+  const [recovery, setRecovery] = useState<string>();
   const [threadSetup, setThreadSetup] = useState(false);
   const [threadSetupSeen, setThreadSetupSeen] = useState(false);
   if (threadSetup && !threadSetupSeen) setThreadSetupSeen(true);
@@ -713,6 +717,15 @@ export function App() {
               },
             ]),
         { label: "Exporter en Markdown", icon: "file", run: () => exportThread() },
+        ...(thread.workspace?.base && !thread.archived
+          ? [
+              {
+                label: "Copies de récupération",
+                icon: "back" as const,
+                run: () => setRecovery(thread.id),
+              },
+            ]
+          : []),
         {
           label: looseThread ? "Paramètres de la discussion" : "Paramètres du fil",
           icon: "gear",
@@ -1893,6 +1906,11 @@ export function App() {
             onOpenMcp={openMcp}
           />
         </LazyOverlay>
+      )}
+      {thread && recovery === thread.id && (
+        <Suspense fallback={null}>
+          <RestoreSheet thread={thread} onClose={() => setRecovery(undefined)} />
+        </Suspense>
       )}
       {thread && threadSetupSeen && (
         <LazyOverlay

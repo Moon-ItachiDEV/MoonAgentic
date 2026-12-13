@@ -327,6 +327,7 @@ type OptionalRequest = Extract<ClientMessage, { type: "thread.send" | "thread.se
 type Request = Extract<ClientMessage, { requestId: string }> | OptionalRequest;
 /** What the server answers to each kind of request. */
 type ReplyTypes = {
+  "thread.restorePreview": "restorePreview";
   "item.revisions": "itemRevisions";
   "reading.share": "readingPoints";
   "reading.list": "readingPoints";

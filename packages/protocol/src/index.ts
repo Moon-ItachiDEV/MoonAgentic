@@ -2233,6 +2233,7 @@ export type ServerMessage =
   | { type: "itemRevisions"; requestId: string; projectId: string; revisions: (string | null)[] }
   | { type: "readingPoints"; requestId: string; points: ReadingPoint[] }
   | { type: "readingPlace"; requestId: string; threadId?: string; place?: ReadingPlace }
+  | { type: "restorePreview"; requestId: string; threadId: string; preview: RestorePreview }
   | { type: "fullItem"; requestId: string; threadId: string; item: Item }
   | {
       type: "shipped";
@@ -2317,6 +2318,24 @@ export function tooLongText(max: number): string {
 export const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 export const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 
+export type { RestoreSource } from "./schemas.ts";
+export interface RestoreFile {
+  path: string;
+  from?: string;
+  current: string | null;
+  proposed: string | null;
+  staged: string | null;
+  nextIndex: string | null;
+  local: boolean;
+  inIndex: boolean;
+  binary: boolean;
+}
+export interface RestorePreview {
+  copies: number[];
+  source?: import("./schemas.ts").RestoreSource;
+  expected?: string;
+  files: RestoreFile[];
+}
 export type ReadingPoint = {
   id: string;
   kind: import("./schemas.ts").ReadingTarget["kind"];

@@ -34,6 +34,8 @@ export type ThreadClientMessage = Extract<
       | "thread.quotaCancel"
       | "item.get"
       | "item.revisions"
+      | "thread.restorePreview"
+      | "thread.restoreFiles"
       | "thread.restore"
       | "thread.switchAgent"
       | "thread.compareAccess"
@@ -238,8 +240,20 @@ export async function handleThreadMessage(
       });
       return;
     }
+    case "thread.restorePreview":
+      client.send({
+        type: "restorePreview",
+        requestId: message.requestId,
+        threadId: message.threadId,
+        preview: await host.restorePreview(message),
+      });
+      return;
+    case "thread.restoreFiles":
+      await host.restoreFiles(message);
+      client.send({ type: "done", requestId: message.requestId });
+      return;
     case "thread.restore":
-      await host.restore(message.threadId, message.itemId);
+      await host.restore(message.threadId, message.itemId, message.expected);
       client.send({ type: "done", requestId: message.requestId });
       return;
     case "thread.switchAgent":

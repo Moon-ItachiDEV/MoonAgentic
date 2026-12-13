@@ -732,3 +732,119 @@ describe("what a checkpoint, a step back and the review read", () => {
     eq(ex(wt), false);
   });
 });
+
+describe("checkpoint previews and per-file recovery", () => {
+  for (let i = 0; i < (process.env.MOON_RESTORE_SWEEP ? 12 : 1); i++) {
+    it(`keeps unselected bytes and staging intact, rechecks drift, restores renamed and binary files and recovers the index (#${i + 1})`, async () => {
+      const { hub, open, ws, store, userTexts } = repository();
+      const id = await open("Un");
+      const dir = ws(id).path;
+      const binary = Buffer.from([0, 5, 9, i, 13, 10, 9, 65, 255]);
+      const keep = Buffer.from([0, i, 128, 255, 1, 13, 10]);
+      wr(j(dir, "ancien nom.txt"), "exact\r\n");
+      wr(j(dir, "image.bin"), binary);
+      wr(j(dir, "index.txt"), "point de retour\n");
+      hub.send(id, "Deux");
+      await hub.whenIdle(id);
+      const item = store
+        .listItems(id)
+        .filter((m) => m.kind === "user")
+        .at(-1)!;
+      const source = { kind: "turn", itemId: item.id } as const;
+      const client = new H.TestClient();
+      const preview = async (turn = true) => {
+        await hub.handle(client, {
+          type: "thread.restorePreview",
+          threadId: id,
+          requestId: "p",
+          ...(turn ? { source } : {}),
+        });
+        const reply = client.messages.at(-1)!;
+        if (reply.type !== "restorePreview") throw new Error(reply.type);
+        return reply.preview;
+      };
+      const again = async (p: Awaited<ReturnType<typeof preview>>, paths: string[]) =>
+        hub.handle(client, {
+          type: "thread.restoreFiles",
+          threadId: id,
+          requestId: "s",
+          expected: p.expected!,
+          source: p.source!,
+          paths,
+        });
+      const read = (name: string) => fs.readFileSync(j(dir, name));
+      const index = () => H.git(dir, "write-tree");
+      fs.renameSync(j(dir, "ancien nom.txt"), j(dir, "nouveau nom.txt"));
+      wr(j(dir, "intact.bin"), keep);
+      wr(j(dir, "image.bin"), Buffer.from([0, 255, 1, 2]));
+      wr(j(dir, "index.txt"), "index\n");
+      H.git(dir, "add", "index.txt");
+      wr(j(dir, "index.txt"), "local\n");
+      const before = await preview();
+      expect(before.files.find((f) => f.path === "index.txt")).toMatchObject({
+        local: true,
+        inIndex: true,
+      });
+      expect(before.files.find((f) => f.path === "image.bin")?.binary).toBe(true);
+      expect(before.files.find((f) => f.path === "ancien nom.txt")?.from).toBe("nouveau nom.txt");
+      wr(j(dir, "tardif.txt"), "arrivé après l’aperçu\n");
+      await rej(again(before, ["image.bin"]), "changé");
+      const next = await preview();
+      H.git(dir, "add", "tardif.txt");
+      await rej(
+        hub.handle(client, {
+          type: "thread.restore",
+          threadId: id,
+          requestId: "stale",
+          expected: next.expected!,
+          itemId: item.id,
+        }),
+        "changé",
+      );
+      eq(userTexts(id), ["Un", "Deux"]);
+      const staged = index();
+      const paths = ["image.bin", "nouveau nom.txt", "ancien nom.txt", "index.txt"];
+      await again(await preview(), paths);
+      eq(read("image.bin"), binary);
+      eq(read("intact.bin"), keep);
+      eq(index(), staged);
+      eq(read("ancien nom.txt").toString(), "exact\r\n");
+      eq(ex(dir, "nouveau nom.txt"), false);
+      eq(rd(dir, "index.txt"), "point de retour\n");
+      eq(userTexts(id), ["Un", "Deux"]);
+      const recovery = await preview(false);
+      expect(recovery.source?.kind).toBe("copy");
+      await again(recovery, paths);
+      eq(read("intact.bin"), keep);
+      eq(read("image.bin"), Buffer.from([0, 255, 1, 2]));
+      eq(read("nouveau nom.txt").toString(), "exact\r\n");
+      eq(rd(dir, "index.txt"), "local\n");
+      eq(index(), staged);
+      wr(j(dir, ".gitignore"), "carnet.secret\n");
+      wr(j(dir, "carnet.secret"), "hors Git\n");
+      const full = await preview();
+      await hub.handle(client, {
+        type: "thread.restore",
+        threadId: id,
+        requestId: "r",
+        expected: full.expected!,
+        itemId: item.id,
+      });
+      eq(userTexts(id), ["Un"]);
+      eq(rd(dir, "carnet.secret"), "hors Git\n");
+      const copy = await preview(false);
+      expect(copy.files.map((f) => f.path)).not.toContain("carnet.secret");
+      expect(copy.files.find((f) => f.path === "index.txt")?.nextIndex).toContain(":");
+      await again(
+        copy,
+        copy.files.map((f) => f.path),
+      );
+      eq(rd(dir, "carnet.secret"), "hors Git\n");
+      eq(index(), staged);
+      eq(read("intact.bin"), keep);
+      eq(rd(dir, "index.txt"), "local\n");
+      eq(rd(dir, "tardif.txt"), "arrivé après l’aperçu\n");
+      eq(userTexts(id), ["Un"]);
+    });
+  }
+});

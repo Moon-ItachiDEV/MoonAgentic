@@ -181,6 +181,46 @@ describe("git, review, project settings, artifacts, images, and on-demand screen
         expect(await phone.getByText(/autre contenu/).count()).toBe(0);
       });
     }));
+  it("previews the index, blocks a late edit, and recovers only the selected paths without pruning messages", () =>
+    withWorktree("restore-partial", async ({ page, folder }) => {
+      const src = path.join(folder, "notes.md");
+      writeFileSync(src, "Staged\n");
+      git(folder, "add", "notes.md");
+      writeFileSync(src, "Brouillon privé\n");
+      const index = git(folder, "write-tree");
+      const message = page.locator(".uw").first();
+      await message.hover();
+      await byBtn(message, "Revenir ici").click();
+      const preview = byDlg(page, "Aperçu de la restauration");
+      const marked = preview.getByRole("checkbox", { name: "notes.md" });
+      await marked.check();
+      await preview
+        .getByText(/Index modifié · Modification locale/)
+        .first()
+        .waitFor();
+      writeFileSync(path.join(folder, "arrive.txt"), "autre\n");
+      await byBtn(preview, /Restaurer la sélection/).click();
+      await preview
+        .getByRole("alert")
+        .filter({ hasText: /changé/ })
+        .waitFor();
+      expect(readFileSync(src, "utf8")).toContain("Brouillon");
+      await byBtn(preview, "Actualiser l’aperçu").click();
+      await marked.check();
+      await byBtn(preview, /Restaurer la sélection/).click();
+      await preview.getByText(/Sélection rétablie/).waitFor();
+      expect(readFileSync(src, "utf8")).toContain("Première ligne");
+      expect(readdirSync(folder)).toContain("arrive.txt");
+      expect(git(folder, "write-tree")).toBe(index);
+      await preview.getByLabel("État à restaurer").selectOption({ index: 1 });
+      await marked.check();
+      await byBtn(preview, /Restaurer la sélection/).click();
+      await preview.getByText(/Sélection rétablie/).waitFor();
+      expect(readFileSync(src, "utf8")).toContain("Brouillon privé");
+      expect(git(folder, "write-tree")).toBe(index);
+      await byBtn(preview, "Fermer", true).click();
+      await message.getByText(/Corrige la réponse/).waitFor();
+    }));
   describe("review remarks & sync against main", () => {
     it("keeps a manually narrowed commit selection closed to new files", () =>
       withWorktree("review-selection", async ({ page, folder }) => {

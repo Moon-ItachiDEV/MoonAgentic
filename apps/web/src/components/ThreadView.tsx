@@ -1410,37 +1410,32 @@ const ActivityDetail = memo(function ActivityDetail({
 }, sameActivityDetail);
 
 /** The user's message, with a way back to the files as they were just before it. */
+const RestoreSheet = lazy(() =>
+  import("./RestoreSheet.tsx").then((m) => ({ default: m.RestoreSheet })),
+);
 function UserMessage({ item, thread }: { item: Extract<Item, { kind: "user" }>; thread: Thread }) {
   const [confirming, setConfirming] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const idle = thread.status === "idle" || thread.status === "error";
   const canRestore = !!item.checkpoint && !!thread.workspace && !thread.archived && idle;
   // A turn started meanwhile closes the confirmation for good.
   if (confirming && !canRestore) setConfirming(false);
 
-  const restore = async () => {
-    setBusy(true);
-    setError(null);
-    try {
-      // Its images are read before the message goes, to come back in the composer with it.
-      const files = await Promise.all(
-        (item.images ?? []).map(async (image) => {
-          const blob = await imageBlob(thread.id, image.id).catch(() => undefined);
-          return blob && new File([blob], image.name, { type: image.mime });
-        }),
-      ).then((read) => read.filter((file): file is File => !!file));
-      await connection.request({
-        type: "thread.restore",
-        requestId: newId(),
-        threadId: thread.id,
-        itemId: item.id,
-      });
-      fillComposer(thread.id, item.text, files);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-      setBusy(false);
-    }
+  const restore = async (expected: string) => {
+    // Its images are read before the message goes, to come back in the composer with it.
+    const files = await Promise.all(
+      (item.images ?? []).map(async (image) => {
+        const blob = await imageBlob(thread.id, image.id).catch(() => undefined);
+        return blob && new File([blob], image.name, { type: image.mime });
+      }),
+    ).then((read) => read.filter((file): file is File => !!file));
+    await connection.request({
+      type: "thread.restore",
+      expected,
+      requestId: newId(),
+      threadId: thread.id,
+      itemId: item.id,
+    });
+    fillComposer(thread.id, item.text, files);
   };
 
   return (
@@ -1477,19 +1472,15 @@ function UserMessage({ item, thread }: { item: Extract<Item, { kind: "user" }>; 
       )}
       {canRestore &&
         (confirming ? (
-          <div className="ucf" role="group" aria-label="Revenir à ce message">
-            <span className="ppill">
-              {item.beforeMove
-                ? "Fichiers du projet remis comme au déplacement, suite du fil effacée"
-                : "Fichiers remis comme avant, suite du fil effacée"}
-            </span>
-            <button className="b2 soft press" disabled={busy} onClick={() => setConfirming(false)}>
-              Annuler
-            </button>
-            <button className="b2 red press" disabled={busy} onClick={() => void restore()}>
-              Revenir ici
-            </button>
-          </div>
+          <Suspense fallback={null}>
+            <RestoreSheet
+              thread={thread}
+              itemId={item.id}
+              beforeMove={item.beforeMove}
+              onClose={() => setConfirming(false)}
+              onRestore={restore}
+            />
+          </Suspense>
         ) : (
           <button
             className="uact"
@@ -1500,11 +1491,6 @@ function UserMessage({ item, thread }: { item: Extract<Item, { kind: "user" }>; 
             Revenir ici
           </button>
         ))}
-      {error && (
-        <p className="uerr" role="alert">
-          {error}
-        </p>
-      )}
     </div>
   );
 }

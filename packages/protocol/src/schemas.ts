@@ -150,6 +150,12 @@ export const McpServerInput = z.object({
 });
 export type McpServerInput = z.infer<typeof McpServerInput>;
 
+const restoreSource = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("turn"), itemId: id }),
+  z.object({ kind: z.literal("copy"), at: z.number().int().positive().safe() }),
+]);
+const restoreStamp = z.string().regex(/^[0-9a-f]{64}$/);
+export type RestoreSource = z.infer<typeof restoreSource>;
 const readingTarget = z.discriminatedUnion("kind", [
   z
     .object({
@@ -414,7 +420,27 @@ export const ClientMessage = z.discriminatedUnion("type", [
     on: z.boolean(),
   }),
   /** Puts the files back as they were before this message and forgets what came after. */
-  z.object({ type: z.literal("thread.restore"), requestId: id, threadId: id, itemId: id }),
+  z.object({
+    type: z.literal("thread.restorePreview"),
+    requestId: id,
+    threadId: id,
+    source: restoreSource.optional(),
+  }),
+  z.object({
+    type: z.literal("thread.restoreFiles"),
+    requestId: id,
+    threadId: id,
+    source: restoreSource,
+    expected: restoreStamp,
+    paths: z.array(z.string().min(1).max(4096)).min(1).max(1000),
+  }),
+  z.object({
+    type: z.literal("thread.restore"),
+    requestId: id,
+    threadId: id,
+    itemId: id,
+    expected: restoreStamp,
+  }),
   /** Asks for an item whole: a tool's large result, when its line is opened. */
   z.object({
     type: z.literal("item.revisions"),

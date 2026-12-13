@@ -1096,8 +1096,12 @@ async function keepNewFilesAsTheyAre(
  * Writes again, as their bytes were kept, the files new to the branch that `git read-tree -u`
  * converted as it wrote them out, with the index `env` names.
  */
-async function writeNewFilesAsTheyAre(dir: string, env: NodeJS.ProcessEnv): Promise<void> {
-  const fresh = await newFiles(dir, env);
+async function writeNewFilesAsTheyAre(
+  dir: string,
+  env: NodeJS.ProcessEnv,
+  only?: ReadonlySet<string>,
+): Promise<void> {
+  const fresh = (await newFiles(dir, env)).filter((f) => !only || only.has(f.file));
   if (!fresh.length) return;
   await readBlobs(
     dir,
@@ -1255,6 +1259,57 @@ async function declaredSubmodules(dir: string): Promise<Set<string>> {
       .map((entry) => entry.slice(entry.indexOf("\n") + 1))
       .filter(Boolean),
   );
+}
+
+/** A restore preview never stages a file in the user's index. Refuse an
+ * unresolved index, whose three stages could not be saved in a single tree. */
+export async function workingTrees(dir: string) {
+  return withScratchIndex(dir, async (env) => {
+    const index = (await git(dir, ["write-tree"], env)).trim();
+    const work = await filesTree(dir, env, false);
+    return { work, index };
+  });
+}
+
+/** Change exactly the listed paths. The index used for the working copy
+ * knows about untracked files too. The user's staging stays separate. */
+export async function restoreSelectedPaths(
+  dir: string,
+  snapshot: { work: string; index: string; target: string; nextIndex: string },
+  workPaths: string[],
+  indexPaths: string[],
+) {
+  const stale = () => new Error("Les fichiers ont changé. Actualise l’aperçu.");
+  if (
+    ![snapshot.work, snapshot.index, snapshot.target, snapshot.nextIndex].every((hash) =>
+      /^[a-f0-9]{40,64}$/.test(hash),
+    ) ||
+    ![...workPaths, ...indexPaths].every((f) => safeRelative(f) && f !== "." && !f.endsWith("/"))
+  )
+    throw stale();
+  const restore = (files: string[], source: string, flags: string[], env?: NodeJS.ProcessEnv) =>
+    withPathspecFile(files, (list) =>
+      git(
+        dir,
+        ["--literal-pathspecs", "restore", ...flags, "--source=" + source, ...pathspecArgs(list)],
+        env,
+      ),
+    );
+  await withScratchIndex(dir, async (env) => {
+    if (
+      (await git(dir, ["write-tree"], env)).trim() !== snapshot.index ||
+      (await filesTree(dir, env, false)) !== snapshot.work
+    )
+      throw stale();
+    if (workPaths.length) {
+      await restore(workPaths, snapshot.target, ["--worktree", "--staged"], env);
+      await writeNewFilesAsTheyAre(dir, env, new Set(workPaths));
+    }
+    if (indexPaths.length) {
+      if ((await git(dir, ["write-tree"])).trim() !== snapshot.index) throw stale();
+      await restore(indexPaths, snapshot.nextIndex, ["--staged"]);
+    }
+  });
 }
 
 /** Whether the folder's files are still, one for one, those `saveCheckpoint` gave as `tree`. */

@@ -176,7 +176,11 @@ export interface DispatchHost {
     head: string,
   ): Promise<PullRequestInfo | undefined>;
   pullRequestAt(url: string): Promise<PullRequestInfo | undefined>;
-  restore(threadId: string, itemId: string): Promise<void>;
+  restore(threadId: string, itemId: string, expected: string): Promise<void>;
+  restorePreview(
+    message: Extract<ClientMessage, { type: "thread.restorePreview" }>,
+  ): Promise<import("@moonagentic/protocol").RestorePreview>;
+  restoreFiles(message: Extract<ClientMessage, { type: "thread.restoreFiles" }>): Promise<void>;
   setArchived(threadId: string, archived: boolean): Promise<void>;
   deleteThread(threadId: string): Promise<void>;
   removeProject(projectId: string): Promise<void>;
@@ -261,6 +265,8 @@ const ROUTES: Record<ClientMessage["type"], "projects" | "threads" | "integratio
   "thread.quotaCancel": "threads",
   "item.revisions": "threads",
   "item.get": "threads",
+  "thread.restorePreview": "threads",
+  "thread.restoreFiles": "threads",
   "thread.restore": "threads",
   "thread.switchAgent": "threads",
   "thread.compareAccess": "threads",
