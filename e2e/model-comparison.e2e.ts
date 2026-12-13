@@ -32,7 +32,11 @@ beforeAll(async () => {
           modelSettingsAt: { first: Date.UTC(2024, 5, 12, 12), second: Date.UTC(2025, 5, 12, 12) },
         });
         const set = (model: string) => ({ agentId: "demo", model });
+        // The runner may discover a new system agent while the picker is
+        // open. Start with an explicit chat selection and an actual favorite.
+        store.setSetting("favorites", { demo: ["second"] });
         store.setSetting("coordinator", {
+          loose: set("first"),
           routes: {},
           roles: {
             orchestrateur: { main: set("first"), backup: set("second") },
@@ -84,7 +88,7 @@ it.each([DESK, { ...IPHONE, viewport: { width: 320, height: 692 } }])(
           await modal.locator(".comparison").evaluate((el) => el.scrollWidth - el.clientWidth),
         ).toBeLessThanOrEqual(1);
       }
-      await candidate.selectOption({ index: 1 });
+      await candidate.selectOption({ label: "Agent de démo · Atlas" });
       await first.getByRole("heading", { name: "Atlas" }).waitFor();
       expect(new Set(await modal.locator("section h3").allTextContents()).size).toBe(3);
       await page.keyboard.press("Escape");
@@ -99,7 +103,15 @@ it.each([DESK, { ...IPHONE, viewport: { width: 320, height: 692 } }])(
 it.each([DESK, { ...IPHONE, viewport: { width: 320, height: 692 } }])(
   "returns to the same picker and favorite state at $viewport.width px",
   (size) =>
-    withPage(env, { ...size, reducedMotion: "reduce" }, async (page, errors) => {
+    withPage(env, { ...size, raw: true, reducedMotion: "reduce" }, async (page, errors) => {
+      const writes: string[] = [];
+      page.on("websocket", (socket) =>
+        socket.on("framesent", ({ payload }) => {
+          const { type } = JSON.parse(String(payload));
+          if (/^(coordinator\.|favorites\.|thread\.|defaults\.)/.test(type)) writes.push(type);
+        }),
+      );
+      await page.goto(env.url);
       const pill = byBtn(page, /^Agent : /);
       await page.getByRole("combobox", { name: /^Message/ }).click();
       await pill.click();
@@ -108,17 +120,26 @@ it.each([DESK, { ...IPHONE, viewport: { width: 320, height: 692 } }])(
         .click();
       const all = byDlg(page, "Tous les modèles", true);
       const button = byBtn(all, "Comparer les modèles", true);
-      const selection = () =>
-        all.locator("[aria-checked=true],button[aria-pressed=true]").allTextContents();
+      // On phones both models and installed agents are radio items. The
+      // latter include live quota labels, which are not selection state.
+      const options = all.getByRole("menu", { name: "Agent de démo", exact: true });
+      const selection = async () => ({
+        models: await options.getByRole("menuitemradio", { checked: true }).allTextContents(),
+        favorites: await all
+          .getByRole("menuitemcheckbox", { checked: true })
+          .evaluateAll((nodes) => nodes.map((el) => el.getAttribute("aria-label"))),
+      });
+      const expected = { models: ["Atlas"], favorites: ["Favori · Luna"] };
       await button.waitFor();
-      const before = await selection();
+      await poll(selection).toEqual(expected);
       await button.press("Enter");
       const modal = byDlg(page, "Comparer les modèles", true);
       await modal.getByLabel("Rôle à comparer").selectOption("reviewer");
       await modal.getByRole("heading", { name: "Zephyr", exact: true }).waitFor();
       await page.keyboard.press("Escape");
       await poll(() => button.evaluate((t) => t === document.activeElement)).toBe(true);
-      expect(await selection()).toEqual(before);
+      expect(await selection()).toEqual(expected);
+      expect(writes).toEqual([]);
       expect(errors).toEqual([]);
     }),
 );
