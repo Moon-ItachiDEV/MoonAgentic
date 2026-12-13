@@ -469,7 +469,7 @@ html[data-dev="touch"] .uact {
 .det .tm {
   margin-left: auto;
   font: 400 12px var(--mono);
-  color: var(--faint);
+  color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
 .det > .fold .tm {
@@ -581,7 +581,7 @@ details.fold {
 .tlh .tm {
   margin: 0;
   font: 400 12px var(--sans);
-  color: var(--faint);
+  color: var(--muted);
 }
 .tlb {
   display: grid;
@@ -2137,4 +2137,82 @@ kbd {
   :is(.dc, .dcg) .rows .opt .k {
     transition: none;
   }
+}
+
+.feed .archive-gap {
+  display: block;
+  align-self: center;
+  min-height: 44px;
+  max-width: 100%;
+  margin: 12px auto;
+  padding: 10px 14px;
+  color: var(--fg);
+  font-size: 14px;
+  border-radius: 14px;
+  background: var(--group);
+}
+.feed .archive-gap:focus-visible {
+  outline: 2px solid var(--fg);
+  outline-offset: 2px;
+}
+
+.draft-versions {
+  padding: 4px 20px 20px;
+  overflow: auto;
+  max-height: 72dvh;
+}
+.draft-versions pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 12rem;
+  overflow: auto;
+  line-height: 1.55;
+  font: inherit;
+}
+.draft-versions section {
+  border-top: 1px solid var(--track);
+  padding-block: 14px;
+}
+.draft-versions button {
+  margin: 4px 0;
+}
+.draft-alert {
+  max-width: 100%;
+  align-self: center;
+}
+
+.cqh {
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.queue-content {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+.queue-content small,
+.queue-preview {
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.queue-preview {
+  max-height: 7em;
+  overflow: auto;
+}
+.queue-preview ol {
+  padding-inline-start: 1.6em;
+  margin-top: 3px;
+}
+.queue-preview li {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  list-style-position: inside;
+}
+.cqm.ed {
+  overflow-wrap: anywhere;
 }

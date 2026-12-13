@@ -10,7 +10,7 @@ import {
   TOO_BIG_TO_SEND,
   tooLongText,
 } from "@moonagentic/protocol";
-import { clearAllDrafts, forgetDrafts } from "./drafts.ts";
+import { clearAllDrafts, forgetDrafts, writeDraft } from "./drafts.ts";
 import { nextFrame } from "./frame.ts";
 import { deviceName } from "./remote.ts";
 import { initialState, reduce, type State } from "./state.ts";
@@ -294,6 +294,8 @@ type Pending = {
   reject: (error: Error) => void;
   timer: ReturnType<typeof setTimeout>;
   message: Request;
+  /** Composer text before command expansion or trimming. Never sent to the server. */
+  draftText: string | undefined;
   /** The run of the server it was written to (`Snapshot.epoch`). */
   epoch: string | undefined;
   /** Its connection died before the answer: it is asked again on the next one. */
@@ -727,8 +729,8 @@ export class Connection {
   }
 
   /** Sends a request and resolves with what the server made: an id, or a link for a push. */
-  async request(message: Request): Promise<string> {
-    const reply = await this.ask(message);
+  async request(message: Request, draftText?: string): Promise<string> {
+    const reply = await this.ask(message, undefined, draftText);
     if (reply.type === "created") return reply.id;
     if (reply.type === "shipped") return reply.url ?? "";
     return "";
@@ -738,6 +740,7 @@ export class Connection {
   ask<T extends Request>(
     message: T,
     timeoutMs: number = askTimeoutFor(message.type, this.askTimeoutMs),
+    draftText?: string,
   ): Promise<ReplyTo<T["type"]>> {
     return new Promise((resolve, reject) => {
       const toSend =
@@ -763,6 +766,7 @@ export class Connection {
         reject,
         timer,
         message: toSend,
+        draftText,
         epoch: this.epoch,
       });
       let sent = false;
@@ -1186,7 +1190,7 @@ export class Connection {
           if (message.type === "error") pending.reject(new Error(message.message));
           else {
             if (pending.message.type === "thread.send") {
-              forgetDrafts([pending.message.threadId]);
+              writeDraft(pending.message.threadId, "", pending.draftText ?? pending.message.text);
             }
             pending.resolve(message);
           }
@@ -1206,7 +1210,7 @@ export class Connection {
             p.message.sendId &&
             message.item.id.endsWith(`-${p.message.sendId}`)
           ) {
-            forgetDrafts([message.threadId]);
+            writeDraft(message.threadId, "", p.draftText ?? p.message.text);
             break;
           }
         }

@@ -763,6 +763,8 @@ export const MAX_QUEUED_MESSAGES = 20;
  */
 export interface QueuedMessage {
   id: string;
+  /** Changes on edits, while the message id and delivery order stay stable. */
+  revision?: string;
   /** A direct submission received during a configuration change. */
   sentId?: string;
   images?: ImageRef[];
@@ -778,6 +780,27 @@ export interface QueuedMessage {
   mission?: string;
   /** When it was written. */
   at: number;
+}
+
+/** Compare a queue preview without retransmitting anyone's text. */
+export function queueRevision(
+  thread: Pick<Thread, "agentId" | "model" | "helper" | "queue">,
+): string {
+  return JSON.stringify([
+    thread.agentId,
+    thread.model,
+    thread.helper,
+    thread.queue?.map((row) => [row.id, row.revision]),
+  ]);
+}
+
+/** A run of coordinator messages is delivered together as one turn. */
+export function queueTurns(queue: readonly QueuedMessage[]) {
+  let turn = 0;
+  return queue.map((row, index) => {
+    if (row.from !== "coordinator" || queue[index - 1]?.from !== "coordinator") turn++;
+    return turn;
+  });
 }
 
 export interface Thread {

@@ -1,6 +1,6 @@
 // A bot's conversation: what the user and the bot said, the other bots' messages, the cards of
 // its missions and routines, and its field, which takes text, voice, photos and files.
-import type { Bot, Item, Thread } from "@moonagentic/protocol";
+import { queueRevision, type Bot, type Item, type Thread } from "@moonagentic/protocol";
 import {
   type CSSProperties,
   memo,
@@ -592,6 +592,7 @@ function ChatBody(props: {
                     connection
                       .ask({
                         type: "thread.queueEdit",
+                        expected: queueRevision(thread),
                         requestId: newId(),
                         threadId: thread.id,
                         id: q.id,

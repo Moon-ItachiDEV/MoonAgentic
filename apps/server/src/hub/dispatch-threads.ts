@@ -143,11 +143,17 @@ export async function handleThreadMessage(
       client.send({ type: "done", requestId: message.requestId });
       return;
     case "thread.queueEdit":
-      host.editQueued(message.threadId, message.id, message.text);
+      host.editQueued(
+        message.threadId,
+        message.id,
+        message.text,
+        message.expected,
+        message.position,
+      );
       client.send({ type: "done", requestId: message.requestId });
       return;
     case "thread.queueSend":
-      host.sendQueuedNow(message.threadId, message.id);
+      host.sendQueuedNow(message.threadId, message.id, message.expected);
       client.send({ type: "done", requestId: message.requestId });
       return;
     case "thread.watchPr":

@@ -134,9 +134,15 @@ export interface DispatchHost {
     fromBot?: string,
     mission?: string,
   ): string | undefined;
-  editQueued(threadId: string, id: string, text: string): void;
+  editQueued(
+    threadId: string,
+    id: string,
+    text: string,
+    expected?: string,
+    position?: number,
+  ): void;
   watchPr(threadId: string, on: boolean): void;
-  sendQueuedNow(threadId: string, id?: string): void;
+  sendQueuedNow(threadId: string, id?: string, expected?: string): void;
   cancel(threadId: string): Promise<void>;
   cancelByUser(threadId: string, client: Client): Promise<void>;
   setModel(threadId: string, model: string): Promise<void>;

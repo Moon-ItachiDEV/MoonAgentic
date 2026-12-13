@@ -7,6 +7,7 @@ import {
   DEFAULT_MAX_TURNS,
   inPlanMode,
   MAX_QUEUED_MESSAGES,
+  queueRevision,
   isVideoMime,
   MEMORY_GLOBAL,
   MOONAGENTIC_REVIEW_CONTEXT,
@@ -1534,9 +1535,9 @@ export class Hub {
       resume: (threadId, sentId) => this.resume(threadId, sentId),
       queueMessage: (threadId, msg, from, fromBot, mission) =>
         this.queueMessage(threadId, msg, from, fromBot, mission),
-      editQueued: (threadId, id, msg) => this.editQueued(threadId, id, msg),
+      editQueued: (...args) => this.editQueued(...args),
       watchPr: (threadId, on) => this.watchPr(threadId, on),
-      sendQueuedNow: (threadId, id) => this.sendQueuedNow(threadId, id),
+      sendQueuedNow: (...args) => this.sendQueuedNow(...args),
       cancel: (threadId) => this.cancel(threadId),
       cancelByUser: (threadId, client) => this.cancelByUser(threadId, client),
       setModel: (threadId, model) => this.setModel(threadId, model),
@@ -2665,13 +2666,28 @@ export class Hub {
   }
 
   /** Changes a message that waits; an empty text takes it out. */
-  editQueued(threadId: string, id: string, text: string): void {
-    const queue = this.requireThread(threadId).queue ?? [];
+  editQueued(
+    threadId: string,
+    id: string,
+    text: string,
+    expected?: string,
+    position?: number,
+  ): void {
+    const thread = this.requireThread(threadId);
+    if (expected !== undefined && expected !== queueRevision(thread))
+      throw new Error("La file ou le destinataire a changé. Vérifie le nouvel ordre.");
+    const queue = thread.queue ?? [];
     // Sent meanwhile: there is nothing left to change, and the screen already shows it.
     if (!queue.some((m) => m.id === id)) throw new Error("Ce message est déjà parti.");
     const next = text.trim()
-      ? queue.map((m) => (m.id === id ? { ...m, text: text.trim() } : m))
+      ? queue.map((m) => (m.id === id ? { ...m, text: text.trim(), revision: randomUUID() } : m))
       : queue.filter((m) => m.id !== id);
+    if (text.trim() && position !== undefined) {
+      if (!expected || position >= next.length)
+        throw new Error("Vérifie la position dans la file.");
+      const index = next.findIndex((row) => row.id === id);
+      next.splice(position, 0, next.splice(index, 1)[0]!);
+    }
     this.updateThread(threadId, { queue: next });
     const removed = !text.trim() && queue.find((m) => m.id === id)?.images;
     if (removed)
@@ -2698,8 +2714,11 @@ export class Hub {
    * named, which then goes first. A turn under way is stopped, and the message leaves as
    * soon as the agent has stopped.
    */
-  sendQueuedNow(threadId: string, id?: string): void {
-    const queue = this.requireLiveThread(threadId).queue ?? [];
+  sendQueuedNow(threadId: string, id?: string, expected?: string): void {
+    const thread = this.requireLiveThread(threadId);
+    if (expected !== undefined && expected !== queueRevision(thread))
+      throw new Error("La file ou le destinataire a changé. Vérifie le nouvel ordre.");
+    const queue = thread.queue ?? [];
     const busy = this.busy.get(threadId);
     if (busy) throw new Error(busy);
     if (id) {

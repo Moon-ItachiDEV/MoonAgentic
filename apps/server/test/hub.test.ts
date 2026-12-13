@@ -8,6 +8,7 @@ import {
   RESUME_TEXT,
   type ServerMessage,
   type Thread,
+  queueRevision,
 } from "@moonagentic/protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Agents } from "../src/agents.ts";
@@ -2335,6 +2336,61 @@ describe("messages written while the agent works", () => {
     await hub.whenIdle(tid);
   }, 30_000);
 
+  it("keeps the other device’s queue changes and rejects outdated sends and reorders", async () => {
+    const env = setup();
+    const { store, hub } = env;
+    const tid = mkThread(env, "Premier");
+    hub.queueMessage(tid, "Alpha");
+    hub.queueMessage(tid, "Bravo");
+    const start = store.getThread(tid)!;
+    const [a, b] = start.queue!;
+    const expected = queueRevision(start);
+    await act(env, {
+      type: "thread.queueEdit",
+      threadId: tid,
+      requestId: "B",
+      expected,
+      id: a!.id,
+      text: "Modifié sur B",
+    });
+    await expect(
+      act(env, {
+        type: "thread.queueEdit",
+        threadId: tid,
+        requestId: "stale",
+        id: a!.id,
+        text: "Modifié sur A",
+        expected,
+      }),
+    ).rejects.toThrow("a changé");
+    expect(() => hub.editQueued(tid, b!.id, "Bravo", expected, 0)).toThrow("a changé");
+    await expect(
+      act(env, {
+        type: "thread.queueSend",
+        threadId: tid,
+        requestId: "early",
+        id: a!.id,
+        expected,
+      }),
+    ).rejects.toThrow("a changé");
+    expect(waiting(store, tid)).toEqual(["Modifié sur B", "Bravo"]);
+    const revised = queueRevision(store.getThread(tid)!);
+    await act(env, {
+      type: "thread.queueEdit",
+      threadId: tid,
+      requestId: "move",
+      expected: revised,
+      id: b!.id,
+      text: "Bravo",
+      position: 0,
+    });
+    expect(waiting(store, tid)).toEqual(["Bravo", "Modifié sur B"]);
+    expect(() => hub.editQueued(tid, b!.id, "", revised)).toThrow("a changé");
+    await expect
+      .poll(() => userTexts(store, tid), { timeout: 20_000 })
+      .toEqual(["Premier", "Bravo", "Modifié sur B"]);
+    await hub.whenIdle(tid);
+  }, 30000);
   it("cuts in on queueSend, persists queue across stop and disk restart, and enforces queue cap/archived", async () => {
     // 1. queueSend urgent cuts in before earlier queued message.
     const e1 = setup();

@@ -973,5 +973,30 @@ describe("tickets, revocation, renewal, drafts, and initial page load", () => {
     expect(JSON.parse(e6.local.get(DRAFT_KEY)!)).toEqual({});
     s6.emit({ type: "done", requestId: "r-clear" });
     await expect(pOk).resolves.toBe("");
+
+    // A newer draft written after the bubble appears must survive the final acknowledgement.
+    const saveDraft = (text: string) =>
+      e6.local.set(DRAFT_KEY, JSON.stringify({ t1: { text, at: 3 } }));
+    const draft = () => JSON.parse(e6.local.get(DRAFT_KEY)!).t1?.text;
+    saveDraft("  A  ");
+    const third = c6.request(
+      { type: "thread.send", requestId: "r-late", threadId: "t1", text: "A" },
+      "  A  ",
+    );
+    const last = sentOn(s6)
+      .filter((m) => m.type === "thread.send")
+      .at(-1)!;
+    expect(last).not.toHaveProperty("draftText");
+    s6.emit({
+      type: "item",
+      threadId: "t1",
+      rev: 2,
+      item: { id: `user:sent-owner-${last.sendId}`, kind: "user", text: "A", at: 4 },
+    });
+    expect(draft()).toBeUndefined();
+    saveDraft("B");
+    s6.emit({ type: "done", requestId: "r-late" });
+    await expect(third).resolves.toBe("");
+    expect(draft()).toBe("B");
   });
 });

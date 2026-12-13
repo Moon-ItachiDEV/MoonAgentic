@@ -34,6 +34,7 @@ import {
   MAX_MESSAGE_CHARS,
   MAX_PAGE_ITEMS,
   MAX_PARALLEL,
+  MAX_QUEUED_MESSAGES,
   MAX_PROJECT_ICON,
   MAX_PROJECT_MEMORY,
   MAX_SETUP_FILE,
@@ -349,6 +350,13 @@ export const ClientMessage = z.discriminatedUnion("type", [
   /** Changes a message that waits; an empty text takes it out. */
   z.object({
     type: z.literal("thread.queueEdit"),
+    expected: z.string().max(12000).optional(),
+    position: z
+      .number()
+      .int()
+      .min(0)
+      .max(MAX_QUEUED_MESSAGES - 1)
+      .optional(),
     requestId: id,
     threadId: id,
     id,
@@ -360,6 +368,7 @@ export const ClientMessage = z.discriminatedUnion("type", [
    */
   z.object({
     type: z.literal("thread.queueSend"),
+    expected: z.string().max(12000).optional(),
     requestId: id,
     threadId: id,
     id: id.optional(),

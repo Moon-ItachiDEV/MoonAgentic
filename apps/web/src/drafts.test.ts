@@ -130,3 +130,65 @@ describe("a thread's draft", () => {
     expect(D.readDraft("a")).toBe("Gardé ici");
   });
 });
+
+describe("a composer clearing its own draft", () => {
+  it("does not erase different text saved by another tab, even on a second clear", () => {
+    D.writeDraft("a", "initial");
+    D.writeDraft("a", "more recent");
+    D.writeDraft("a", "", "initial");
+    D.writeDraft("a", "", "");
+    expect(reload("a")).toEqual(["more recent"]);
+    D.writeDraft("a", "", "more recent");
+    expect(reload("a")).toEqual([""]);
+  });
+  it("compares what could actually be saved, including a cut before an emoji", () => {
+    const value = "x".repeat(D.MAX_DRAFT_CHARS - 1) + "😀";
+    D.writeDraft("a", value);
+    D.writeDraft("a", "", value);
+    expect(reload("a")).toEqual([""]);
+  });
+  it("does not remove another tab's text on an empty or image-only send", () => {
+    D.writeDraft("a", "notes");
+    D.writeDraft("a", "", "");
+    expect(reload("a")).toEqual(["notes"]);
+    D.forgetDrafts(["a"]);
+    expect(reload("a")).toEqual([""]);
+  });
+});
+
+import { versionsFor, discardVersion } from "./draft-history.ts";
+import { takePrLinks } from "./pr-links.ts";
+describe("concurrent drafts", () => {
+  it("retains each writer separately across reloads, restores links and expires old versions", () => {
+    vi.useFakeTimers();
+    const a = "Revoir https://github.com/orion/project/pull/42";
+    D.writeDraft("one", a, "", "A");
+    D.writeDraft("one", "autre texte", "", "B");
+    D.writeDraft("one", "version B", "autre texte", "B");
+    reload("one");
+    const versions = versionsFor("one");
+    expect(versions).toHaveLength(2);
+    const remote = versions.find((v) => v.id === "A")!;
+    expect(takePrLinks(remote.text).links[0]?.number).toBe(42);
+    D.writeDraft("one", "révision", a, "A");
+    discardVersion(remote);
+    expect(
+      versionsFor("one")
+        .map((v) => v.text)
+        .sort(),
+    ).toEqual(["révision", "version B"]);
+    D.writeDraft("one", "", "version B");
+    expect(versionsFor("one").map((v) => v.text)).toEqual(["révision"]);
+    vi.advanceTimersByTime(15 * 86400_000);
+    expect(versionsFor("one")).toHaveLength(0);
+  });
+  it("purges every slot on removal or revocation", () => {
+    D.writeDraft("one", "Un", "", "A");
+    D.writeDraft("two", "Deux", "", "B");
+    D.forgetDrafts(["one"]);
+    expect(versionsFor("one")).toEqual([]);
+    expect(versionsFor("two")).toHaveLength(1);
+    D.clearAllDrafts();
+    expect(versionsFor("two")).toEqual([]);
+  });
+});

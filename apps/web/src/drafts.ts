@@ -1,3 +1,4 @@
+import { removeVersions, saveVersion } from "./draft-history.ts";
 import { cutAt } from "./text-cut.ts";
 
 // What is typed in a thread and not sent yet: kept for that thread, through another thread
@@ -76,19 +77,37 @@ export function readDraft(threadId: string): string {
   return load()[threadId]?.text ?? "";
 }
 
-/** Keeps what is typed in a thread; nothing typed forgets its draft. */
-export function writeDraft(threadId: string, text: string): void {
+const storedText = (text: string) => text.slice(0, cutAt(text, MAX_DRAFT_CHARS));
+
+/**
+ * Keeps what is typed in a thread. Pass the previous value when clearing a composer:
+ * another tab may already have saved a different draft in the same thread.
+ */
+export function writeDraft(
+  threadId: string,
+  text: string,
+  previous?: string,
+  writer?: string,
+): boolean | void {
   const drafts = { ...load() };
   if (!text.trim()) {
+    removeVersions(new Set([threadId]), previous === undefined ? undefined : storedText(previous));
     if (!(threadId in drafts)) return;
+    if (previous !== undefined && drafts[threadId]?.text !== storedText(previous)) return;
     delete drafts[threadId];
     return save(
       Object.entries(drafts).sort((a, b) => b[1].at - a[1].at),
       { [threadId]: null },
     );
   }
-  const clipped = text.slice(0, cutAt(text, MAX_DRAFT_CHARS));
+  const clipped = storedText(text);
   if (drafts[threadId]?.text === clipped) return;
+  const version = writer
+    ? saveVersion(
+        { id: writer, thread: threadId, text: clipped, at: Date.now() },
+        previous === undefined ? undefined : storedText(previous),
+      )
+    : true;
   delete drafts[threadId];
   const others = Object.entries(drafts)
     .sort((a, b) => b[1].at - a[1].at)
@@ -96,13 +115,16 @@ export function writeDraft(threadId: string, text: string): void {
   // Placed first so the draft just typed is never dropped on a same-millisecond tie.
   const draft = { text: clipped, at: Date.now() };
   save([[threadId, draft], ...others], { [threadId]: draft });
+  return version && !unsaved.has(threadId);
 }
 
 /** Forgets the draft of a removed thread (or of several threads when a project is removed). */
 export function forgetDrafts(threadIds: Iterable<string>): void {
   const drafts = { ...load() };
   const forgotten: Record<string, null> = {};
-  for (const id of threadIds) {
+  const ids = new Set(threadIds);
+  removeVersions(ids);
+  for (const id of ids) {
     if (id in drafts) {
       delete drafts[id];
       forgotten[id] = null;
@@ -117,6 +139,7 @@ export function forgetDrafts(threadIds: Iterable<string>): void {
 
 /** Forgets every draft kept on this device (when its access was revoked). */
 export function clearAllDrafts(): void {
+  removeVersions();
   memory = {};
   unsaved.clear();
   try {

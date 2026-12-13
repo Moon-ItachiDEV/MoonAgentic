@@ -45,6 +45,7 @@ import {
 } from "../dictation.ts";
 import { connection, newId } from "../connection.ts";
 import { carriesFiles, MEDIA_ACCEPT, pastedImages } from "../images.ts";
+import { DraftVersions } from "./DraftVersions.tsx";
 import { readDraft, writeDraft } from "../drafts.ts";
 import { useImageDrafts } from "../use-image-drafts.ts";
 import { type PrLink, prKey, takePrLinks, withPrLinks } from "../pr-links.ts";
@@ -168,9 +169,16 @@ export function Composer(props: {
   const draftState = useRef({ text, prs });
   draftState.current = { text, prs };
   const draftOf = thread?.id;
+  const previousDraft = useRef(withPrLinks(initialDraft.text, initialDraft.links));
+  const [writer, setWriter] = useState(newId);
+  const [localOnly, setLocalOnly] = useState(false);
+  const draftValue = withPrLinks(text, prs);
   useEffect(() => {
-    if (draftOf) writeDraft(draftOf, withPrLinks(text, prs));
-  }, [draftOf, text, prs]);
+    if (!draftOf || previousDraft.current === draftValue) return;
+    const saved = writeDraft(draftOf, draftValue, previousDraft.current, writer);
+    setLocalOnly(saved === false);
+    previousDraft.current = draftValue;
+  }, [draftOf, draftValue, writer]);
   const [menu, setMenu] = useState(false);
   const [plusOpen, setPlusOpenNow] = useState(false);
   /** The sheet open from the « + » menu: the rest of what it offers, or where to work. */
@@ -777,16 +785,18 @@ export function Composer(props: {
             archived: false,
           });
         }
-        await connection.request({
-          type: "thread.send",
-          requestId: newId(),
-          threadId: thread.id,
-          text: value,
-          ...attachments,
-        });
+        await connection.request(
+          {
+            type: "thread.send",
+            requestId: newId(),
+            threadId: thread.id,
+            text: value,
+            ...attachments,
+          },
+          withPrLinks(text, prs),
+        );
         succeeded = true;
-        // Clear localStorage directly too in case the composer unmounted while the request was in flight.
-        writeDraft(thread.id, "");
+        // The connection compares and clears the sent draft even if this composer unmounts.
         setText("");
         setPrs([]);
         images.sent(attachmentIds);
@@ -1221,7 +1231,26 @@ export function Composer(props: {
               </button>
             </div>
           )}
-          {thread && <MessageQueue thread={thread} />}
+          {localOnly && (
+            <span role="alert" className="ppill">
+              Stockage indisponible. Garde une copie du brouillon avant de fermer.
+            </span>
+          )}
+          {draftOf && (
+            <DraftVersions
+              thread={draftOf}
+              current={draftValue}
+              writer={writer}
+              restore={(value) => {
+                previousDraft.current = "";
+                setWriter(newId());
+                const restored = takePrLinks(value);
+                setPrs(restored.links);
+                putText(restored.text, restored.text.length);
+              }}
+            />
+          )}
+          {thread && <MessageQueue thread={thread} agent={agentLabel} />}
         </div>
       )}
       <div
@@ -1453,7 +1482,7 @@ export function Composer(props: {
                   ? "Cet agent n'est plus disponible : choisis-en un autre pour continuer"
                   : undefined
             }
-            aria-label={`Agent : ${agentLabel}${modelName ? `, ${modelName}` : ""}`}
+            aria-label={`Agent : ${[agentLabel, modelName, modeName, effortName].filter(Boolean).join(" ")}`}
             aria-haspopup="menu"
             aria-expanded={pickerOpen}
             onClick={() => {
@@ -1461,8 +1490,8 @@ export function Composer(props: {
               setMenu((m) => !m);
             }}
           >
-            <span className="mn">{modelName ?? agentLabel}</span>
-            {modeName && <span className="ef">{modeName}</span>}
+            <span className="mn">{modelName ?? agentLabel}</span>{" "}
+            {modeName && <span className="ef">{modeName}</span>}{" "}
             {effortName && <span className={`ef${galaxy ? " gx" : ""}`}>{effortName}</span>}
             <span className="cv">
               <I n="down" s={13} />
