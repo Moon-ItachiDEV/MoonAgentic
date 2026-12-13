@@ -410,6 +410,64 @@ describe("Hub with the demo agent", () => {
     expect(store.getThread(t2)).toMatchObject({ status: "idle" });
   });
 
+  it("compares actual access checks on 40 operations without making the comparison an authorization", async () => {
+    const env = setup();
+    const { hub, store, client } = env;
+    const cases = [
+      { kind: "read", rawInput: { path: "README.md" } },
+      { kind: "edit", rawInput: { path: "README.md" } },
+      { kind: "edit", rawInput: { path: "../notes.md" } },
+      { kind: "execute", rawInput: { command: "git log" } },
+      { kind: "execute", rawInput: { command: "pnpm test" } },
+    ];
+    const projects = [env.projectId, "test-second"];
+    const other = path.join(env.dir, "second");
+    mkdirSync(other);
+    store.addProject({ id: "test-second", name: "Second", path: other, createdAt: Date.now() });
+    let count = 0;
+    for (const projectId of projects)
+      for (const review of [false, true])
+        for (const mode of ["edits", "full"] as const) {
+          const id = `comparison-${count}`;
+          store.addThread({
+            id,
+            projectId,
+            title: "Comparatif",
+            createdAt: Date.now(),
+            updatedAt: Date.now(),
+            status: "idle",
+            agentId: review ? "review-model" : "demo",
+            permissionMode: mode,
+            ...(review ? { role: "reviewer" as const } : {}),
+          });
+          expect(store.getThread(id)?.role).toBe(review ? "reviewer" : undefined);
+          await act(env, {
+            type: "thread.compareAccess",
+            threadId: id,
+            requestId: `compare-${count}`,
+          });
+          const comparison = client.last("accessComparison").agents[0]!;
+          expect(openPerms(store, id)).toEqual([]);
+          expect(comparison.actions.at(-1)?.result[mode]).toBe("unknown");
+          for (const [i, sample] of cases.entries()) {
+            const answer = askPerm(hub, id, {
+              ...sample,
+              toolCallId: `run-${count}`,
+              title: comparison.actions[i]!.title,
+            });
+            const ask = openPerms(store, id)[0];
+            expect(comparison.actions[i]!.result[mode]).toBe(ask ? "ask" : "automatic");
+            if (ask) hub.respondToPermission(id, ask.id, "reject");
+            expect((await answer).outcome).toEqual({
+              outcome: "selected",
+              optionId: ask ? "reject" : "allow",
+            });
+            count++;
+          }
+        }
+    expect(count).toBe(40);
+  });
+
   it("never converts a thread-only choice into a provider-wide permission and rejects stale answers", async () => {
     const env = setup();
     const { hub, store } = env;

@@ -2,6 +2,7 @@
 import { randomUUID } from "node:crypto";
 import type * as acp from "@agentclientprotocol/sdk";
 import {
+  type AccessComparison,
   type Item,
   type PendingQuestion,
   type PendingRequest,
@@ -128,6 +129,115 @@ export class HubPermissions {
     this.host.broadcast({ type: "questions", questions: this.pendingQuestions() });
   }
 
+  /** Explain the same checks as a real agent call without submitting a tool,
+   * consuming plan approval, installing grants or resolving pending requests. */
+  compareAccess(threadId: string): AccessComparison[] {
+    const thread = this.host.requireThread(threadId);
+    const helper = thread.helper ? this.host.store.getThread(thread.helper) : undefined;
+    const people =
+      helper && !helper.archived && helper.projectId === thread.projectId
+        ? [thread, helper]
+        : [thread];
+    return people.map((person) => {
+      const planning = this.host.catalog.planning(person);
+      const actions: AccessComparison["actions"] = [];
+      const compare = (
+        title: string,
+        rule: string,
+        request?: acp.RequestPermissionRequest,
+        folder?: string,
+        allowFull = false,
+      ) => {
+        const evaluate = (permissionMode: PermissionMode) => {
+          if (allowFull) return !planning && permissionMode === "full" ? "automatic" : "ask";
+          if (!request || request.toolCall.kind === "switch_mode") return "unknown";
+          return this.passesOnItsOwn({ ...person, permissionMode }, request, folder)
+            ? "automatic"
+            : "ask";
+        };
+        actions.push({
+          title,
+          rule,
+          result: {
+            supervised: evaluate("supervised"),
+            edits: evaluate("edits"),
+            full: evaluate("full"),
+          },
+        });
+      };
+      for (const [title, kind, rawInput, rule] of [
+        ["Lire README.md", "read", { path: "README.md" }, "Lecture simple, sous réserve du rôle."],
+        [
+          "Modifier README.md",
+          "edit",
+          { path: "README.md" },
+          "Écriture dans le dossier du fil. Les éditions automatiques vérifient les chemins réels.",
+        ],
+        [
+          "Modifier un fichier hors projet",
+          "edit",
+          { path: "../notes.md" },
+          "Le profil Éditions auto se limite au dossier de travail.",
+        ],
+        [
+          "Consulter le journal Git",
+          "execute",
+          { command: "git log" },
+          "Commande de lecture reconnue, limitée pour le coordinateur.",
+        ],
+        [
+          "Exécuter les tests du projet",
+          "execute",
+          { command: "pnpm test" },
+          "Une commande peut écrire et ne relève pas des éditions automatiques.",
+        ],
+      ] as const) {
+        const request: acp.RequestPermissionRequest = {
+          sessionId: "comparison",
+          toolCall: { toolCallId: randomUUID(), title, kind, rawInput },
+          options: [{ name: "Autoriser", kind: "allow_once", optionId: "allow" }],
+        };
+        const restriction = this.readOnlyDenied(person, request);
+        const keys = grantKeys(request.toolCall);
+        const granted =
+          !!keys?.length && keys.every((k) => this.threadGrants.get(person.id)?.has(k));
+        compare(
+          title,
+          planning
+            ? "En mode plan, seules les lectures compatibles avec le rôle passent directement."
+            : restriction
+              ? "Le rôle de cette mission limite les opérations automatiques."
+              : granted
+                ? "Un accord pour ce fil couvre déjà cet exemple."
+                : rule,
+          request,
+        );
+      }
+      for (const [id, pending] of this.pendingPermissions) {
+        if (pending.threadId !== person.id) continue;
+        const item = this.host.itemOf(person.id, id);
+        if (item?.kind !== "permission" || item.outcome !== null) continue;
+        compare(
+          `En attente · ${item.title}`,
+          "La modification du profil réévalue immédiatement cette demande.",
+          pending.asked?.request,
+          pending.asked?.folder,
+          !!pending.allowInFull,
+        );
+      }
+      compare(
+        "Outils des connecteurs",
+        "Le serveur et l’agent contrôlent chaque appel. Leur disponibilité ne vaut pas autorisation.",
+      );
+      return {
+        threadId: person.id,
+        agentId: person.agentId,
+        current: person.permissionMode,
+        planning,
+        actions,
+      };
+    });
+  }
   setPermissionMode(threadId: string, permissionMode: PermissionMode): void {
     const thread = this.host.requireThread(threadId);
     this.host.updateThread(threadId, { permissionMode });

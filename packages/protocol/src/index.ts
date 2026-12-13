@@ -666,6 +666,18 @@ export type ThreadStatus = "idle" | "running" | "waiting" | "error";
 export const PERMISSION_MODES = ["supervised", "edits", "full"] as const;
 export type PermissionMode = (typeof PERMISSION_MODES)[number];
 
+export interface AccessComparison {
+  threadId: string;
+  agentId: string;
+  current: PermissionMode;
+  planning: boolean;
+  actions: {
+    title: string;
+    rule: string;
+    result: Record<PermissionMode, "ask" | "automatic" | "unknown">;
+  }[];
+}
+
 /** One agent and model, for a kind of work or a role in a review. */
 export interface AgentChoice {
   agentId: AgentId;
@@ -1973,6 +1985,7 @@ export type ServerMessage =
   /** Hermes's state, after it changed or when asked with `hermes.get`. */
   | { type: "hermes"; hermes: HermesStatus }
   /** Every permission request still waiting, after one is added or answered. */
+  | { type: "accessComparison"; requestId: string; agents: AccessComparison[] }
   | { type: "requests"; requests: PendingRequest[] }
   /** Sent by the host once the pending call has been resolved. Not an execution result. */
   | { type: "permission.received"; threadId: string; itemId: string; optionId: string }

@@ -1,6 +1,7 @@
 // What opens from the composer's « + »: the menu above it, the « Ajouter » sheet with the rest,
 // and where a new conversation is held.
-import type { McpServerInfo, PermissionMode, Project } from "@moonagentic/protocol";
+import { AccessMatrix } from "./AccessMatrix.tsx";
+import type { McpServerInfo, PermissionMode, Project, Thread } from "@moonagentic/protocol";
 import { isDiscussionsProject } from "../default-models.ts";
 import { mcpInProject } from "../mcp-scope.ts";
 import { useEffect, useRef, useState } from "react";
@@ -205,6 +206,8 @@ export function PlusSheet(
     onClose: () => void;
     mode: PermissionMode;
     onMode: (mode: PermissionMode) => void;
+    thread?: Thread;
+    agentName?: string;
     /** A new conversation in a git project: whether the agent gets its own branch. */
     isolated?: { on: boolean; onPick: (on: boolean) => void };
     onImage: (from: "files" | "camera") => void;
@@ -284,6 +287,12 @@ export function PlusSheet(
             Accès complet
           </button>
         </div>
+        <AccessMatrix
+          thread={props.thread}
+          current={props.mode}
+          apply={props.onMode}
+          name={props.agentName}
+        />
         {props.isolated && (
           <>
             <div className="gl2">L'agent travaille</div>

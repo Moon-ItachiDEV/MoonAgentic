@@ -186,6 +186,7 @@ export interface DispatchHost {
   dropRelief(threadId: string): void;
   waitInsteadOfFallback(threadId: string): Promise<void>;
   moveThread(threadId: string, projectId: string): Promise<void>;
+  compareAccess(threadId: string): import("@moonagentic/protocol").AccessComparison[];
   setPermissionMode(threadId: string, permissionMode: PermissionMode): void;
   noteCoordinatorAccess(projectId: string, permissionMode: PermissionMode): void;
   syncCoordinatorsAccess(permissionMode: PermissionMode): void;
@@ -261,6 +262,7 @@ const ROUTES: Record<ClientMessage["type"], "projects" | "threads" | "integratio
   "item.get": "threads",
   "thread.restore": "threads",
   "thread.switchAgent": "threads",
+  "thread.compareAccess": "threads",
   "thread.setPermissionMode": "threads",
   "thread.setModel": "threads",
   "thread.setSetting": "threads",

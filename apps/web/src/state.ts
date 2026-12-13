@@ -349,6 +349,7 @@ export function reduce(state: State, message: ServerMessage): State {
     case "error":
       return message.requestId ? state : { ...state, notice: message.message };
     case "created":
+    case "accessComparison":
     case "permission.received":
     case "done":
     case "shipped":

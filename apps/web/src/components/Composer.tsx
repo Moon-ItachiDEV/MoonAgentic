@@ -1656,6 +1656,8 @@ export function Composer(props: {
             onClose={() => setSheet(null)}
             mode={mode}
             onMode={setMode}
+            thread={thread}
+            agentName={agent?.name}
             {...(!thread && project?.git
               ? {
                   isolated: {

@@ -1571,6 +1571,7 @@ export class Hub {
       dropRelief: (threadId) => this.dropRelief(threadId),
       waitInsteadOfFallback: (threadId) => this.waitInsteadOfFallback(threadId),
       moveThread: (threadId, projectId) => this.moveThread(threadId, projectId),
+      compareAccess: (threadId) => this.permissions.compareAccess(threadId),
       setPermissionMode: (threadId, permissionMode) =>
         this.setPermissionMode(threadId, permissionMode),
       noteCoordinatorAccess: (projectId, permissionMode) =>

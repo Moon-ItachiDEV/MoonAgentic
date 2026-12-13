@@ -34,6 +34,7 @@ export type ThreadClientMessage = Extract<
       | "item.get"
       | "thread.restore"
       | "thread.switchAgent"
+      | "thread.compareAccess"
       | "thread.setPermissionMode"
       | "thread.setModel"
       | "thread.setSetting"
@@ -226,6 +227,13 @@ export async function handleThreadMessage(
       host.coordinators.keepChoice(message.threadId);
       // The user's own choice: no fallback to come back from.
       host.dropRelief(message.threadId);
+      return;
+    case "thread.compareAccess":
+      client.send({
+        type: "accessComparison",
+        requestId: message.requestId,
+        agents: host.compareAccess(message.threadId),
+      });
       return;
     case "thread.setPermissionMode": {
       host.setPermissionMode(message.threadId, message.permissionMode);

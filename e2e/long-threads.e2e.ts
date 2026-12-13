@@ -103,6 +103,21 @@ const openLong = async (page: Page) => {
 };
 
 describe("longs fils", () => {
+  it("shows host access comparisons without changing the thread", () =>
+    withPage(env, { ...DESK, path: "/t/archive-fil" }, async (page) => {
+      await page.locator('[data-item="h3000"]').waitFor();
+      await composerOf(page).click();
+      await byBtn(page, /^Accès complet/)
+        .first()
+        .click();
+      const menu = page.getByRole("dialog", { name: "Ajouter" });
+      await menu.getByText("Comparer les accès avant de choisir").click();
+      await menu.getByText("Consulter le journal Git").waitFor();
+      await menu.getByText("Incertain", { exact: false }).first().waitFor();
+      expect(
+        await menu.getByRole("radio", { name: /Accès complet/ }).getAttribute("aria-checked"),
+      ).toBe("true");
+    }));
   it("reduces the same media journey while a live permission stays actionable", async () => {
     const runs: { save: boolean; bytes: number; media: number; delay: number }[] = [];
     for (const save of [false, true]) {
