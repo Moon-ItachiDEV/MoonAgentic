@@ -57,6 +57,70 @@ for (const [device, opts] of [
   }
 }
 
+for (const [device, opts] of [
+  ["desktop", DESK],
+  ["phone", IPHONE],
+] as const) {
+  it(`keeps untouched text after a directly typed mention on ${device}`, () =>
+    withPage(env, { ...opts, viewport: DESK.viewport }, async (page) => {
+      await addProject(page, project("typed-" + device));
+      await page.setViewportSize(opts.viewport);
+      const c = composerOf(page);
+      for (const [left, query, target, word, right] of [
+        ["Relis ", "@app", "app.ts", "@src/app.ts", "sans publier."],
+        ["", "$aud", "audit", "$audit", "sans modifier."],
+        ["Relis ", "@app", "app.ts", "@src/app.ts", ", sans publier."],
+        ["Relis ", "$aud", "audit", "$audit", "\u202fencore."],
+        ["Relis ", "@app", "app.ts", "@src/app.ts", ""],
+      ] as const) {
+        await c.fill(left + right);
+        await c.press("Control+Home");
+        for (let i = 0; i < left.length; i++) await c.press("ArrowRight");
+        await c.pressSequentially(query);
+        expect(await c.inputValue()).toBe(left + query + right);
+        const choice = page
+          .locator("#composer-suggest [role=option]")
+          .filter({ hasText: target })
+          .first();
+        if (opts === IPHONE) await choice.tap();
+        else await choice.click();
+        const space = /^[\s,]/.test(right) ? "" : " ";
+        const inserted = left + word + space + right;
+        expect(await c.inputValue()).toBe(inserted);
+        await c.press("Control+z");
+        expect(await c.inputValue()).toBe(left + query + right);
+        await c.press("Control+Shift+z");
+        expect(await c.inputValue()).toBe(inserted);
+      }
+    }));
+}
+
+it("completes an existing word and inserts beside punctuation without losing the following path", () =>
+  withPage(env, DESK, async (page) => {
+    await addProject(page, project("next-word"));
+    const c = composerOf(page);
+    const choose = () =>
+      page.locator("#composer-suggest [role=option]").filter({ hasText: "app.ts" }).first().click();
+    await c.fill("Relis @app_old, sans publier.");
+    await c.press("Control+Home");
+    for (let i = 0; i < "Relis @app".length; i++) await c.press("ArrowRight");
+    await choose();
+    expect(await c.inputValue()).toBe("Relis @src/app.ts, sans publier.");
+    for (const [right, suffix] of [
+      [", sans publier.", ", sans publier."],
+      [".github/workflows", " .github/workflows"],
+      ["。確認", "。確認"],
+    ] as const) {
+      await c.fill("Relis " + right);
+      await c.press("Control+Home");
+      for (let i = 0; i < 6; i++) await c.press("ArrowRight");
+      await byBtn(page, "Ajouter", true).click();
+      await byItem(page, /Fichiers/).click();
+      await choose();
+      expect(await c.inputValue()).toBe("Relis @src/app.ts" + suffix);
+    }
+  }));
+
 it("replaces a selected word and undoes the entire menu operation", () =>
   withPage(env, DESK, async (page) => {
     await addProject(page, project("undo"));

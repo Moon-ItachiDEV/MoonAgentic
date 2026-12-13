@@ -33,6 +33,9 @@ import {
   fillTemplate,
   matchCommands,
   mention,
+  mentionSeparator,
+  typedMention,
+  type TypedMention,
   removeTrigger,
   replaceTrigger,
   resolveSubmission,
@@ -655,7 +658,8 @@ export function Composer(props: {
     projectCommands: known.commands,
     skills: known.skills,
   });
-  const rawTrigger = project ? triggerAt(text, caret) : null;
+  const [typed, setTyped] = useState<TypedMention>();
+  const rawTrigger = project ? triggerAt(text, caret, typed) : null;
   const trigger = rawTrigger && rawTrigger.start !== dismissed ? rawTrigger : null;
   const fileQuery = trigger?.kind === "@" ? trigger.query : null;
 
@@ -772,7 +776,7 @@ export function Composer(props: {
             at,
             folder,
           };
-    setDismissed(null);
+    setDismissed(fromMenu ? null : (triggerAt(value, at)?.start ?? null));
     putText(value, at);
   };
   const pick = (item: Suggestion) => {
@@ -1153,7 +1157,9 @@ export function Composer(props: {
     // Leave the following text outside the range replaced by a suggestion.
     const left = before + space + word;
     const after = text.slice(input.current?.selectionEnd ?? caret);
-    insertMention(left + (/^\S/.test(after) ? " " : "") + after, left.length, true);
+    const value = left + (after && !mentionSeparator(after) ? " " : "") + after;
+    setTyped({ source: value, start: left.length - 1, end: left.length });
+    insertMention(value, left.length, true);
   };
   const openMcp = () => {
     setPlusOpen(false);
@@ -1450,6 +1456,7 @@ export function Composer(props: {
             onChange={(e) => {
               if (thread) connection.journey.typing(thread.id);
               insertion.current = undefined;
+              setTyped(typedMention(text, e.target.value, e.target.selectionStart, typed));
               setText(e.target.value);
               setCaret(e.target.selectionStart);
               setActive(0);
