@@ -287,12 +287,14 @@ it(
       await desk.getByRole("combobox", { name: "Version retenue" }).selectOption({ index: 2 });
       await desk.getByLabel("Note de décision").fill("Conserver le panneau lisible");
       await byBtn(desk, "Enregistrer la décision et terminer").click();
-      await desk.getByText("Conserver le panneau lisible").waitFor();
+      // The textarea itself can match the note before IndexedDB has committed.
+      const saved = desk.locator("p").filter({ hasText: "Conserver le panneau lisible" });
+      await saved.waitFor();
       await page.reload();
       await open(page);
       await byBtn(desk, "Avis à l’aveugle").click();
       await byBtn(desk, /Révéler la synthèse · 5/).click();
-      await desk.getByText("Conserver le panneau lisible").waitFor();
+      await saved.waitFor();
       await desk.getByText("Abstentions · 1", { exact: true }).waitFor();
       expect(await desk.locator("summary").filter({ hasText: "Évaluateur" }).count()).toBe(5);
       expect(errors).toEqual([]);
