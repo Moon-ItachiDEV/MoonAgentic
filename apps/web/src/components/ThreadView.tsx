@@ -1,3 +1,4 @@
+import { useReadingRange } from "../useReadingRange.ts";
 import { archiveWindow, type ArchiveReader } from "../archive-window.ts";
 import { splitVerdict } from "../review-verdict.ts";
 import { ArtifactCard } from "./ArtifactCard.tsx";
@@ -134,13 +135,14 @@ function Conversation({
   );
   const cardsOn = useScreen().roomy && !loose && thread.kind !== "coordinator";
   const pillPlan = !cardsOn && !loose && thread.plan?.entries.length ? thread.plan.item : undefined;
-  const items = itemsProp ?? timeline.items;
+  const held = heldProp ?? timeline.held;
+  const reading = useReadingRange(thread.id, held, itemsProp ?? timeline.items);
+  const { items, range } = reading;
   const planItem = thread.plan?.item;
   const turns = useMemo(
     () => (cardsOn && items ? turnPlans(items, planItem) : undefined),
     [cardsOn, items, planItem],
   );
-  const held = heldProp ?? timeline.held;
   const parent = thread.parentId ? threads.find((t) => t.id === thread.parentId) : undefined;
   const view = useRef<HTMLDivElement>(null);
   const feed = useRef<HTMLDivElement>(null);
@@ -183,8 +185,8 @@ function Conversation({
 
   // A long thread comes by its end: the messages before it are fetched a page at a time,
   // when the reader goes up to them or asks for one of them.
-  const first = held?.first;
-  const earlier = (items && held?.earlier) || 0;
+  const first = range?.first ?? held?.first;
+  const earlier = (items && (range?.earlier ?? held?.earlier)) || 0;
   const [paging, setPaging] = useState<{ threadId: string; state: "busy" | "failed" }>();
   const pagingState = paging?.threadId === thread.id ? paging.state : undefined;
   const reviewer = isReviewerThread(thread);
@@ -225,8 +227,19 @@ function Conversation({
       simple && reader?.threadId === thread.id && items ? archiveWindow(items, reader) : undefined,
     [simple, reader, thread.id, items],
   );
-  const undrawn =
-    excerpt?.start ?? Math.max(0, from ? blocks.findIndex((b) => blockKey(b) === from) : 0);
+  const boundary = useMemo(
+    () =>
+      range?.missing
+        ? blocks.findIndex(
+            (block) =>
+              (block.kind === "item" ? block.index : block.indices[0]!) >= range.items.length,
+          )
+        : -1,
+    [range, blocks],
+  );
+  const undrawn = range
+    ? 0
+    : (excerpt?.start ?? Math.max(0, from ? blocks.findIndex((b) => blockKey(b) === from) : 0));
   const drawAbove = (count: number) => {
     if (excerpt) setReader((r) => (r ? { ...r, before: r.before + count } : r));
     else setDrawing({ threadId: thread.id, from: blockKey(blocks[Math.max(0, undrawn - count)]) });
@@ -320,7 +333,13 @@ function Conversation({
   useEffect(() => {
     // What is held is all drawn before more is asked for: a page coming in above blocks not
     // drawn yet would have them drawn all at once, out of place.
-    if (!earlier || undrawn || typeof IntersectionObserver === "undefined" || !more.current) {
+    if (
+      range ||
+      !earlier ||
+      undrawn ||
+      typeof IntersectionObserver === "undefined" ||
+      !more.current
+    ) {
       return;
     }
     const near = new IntersectionObserver(
@@ -331,7 +350,7 @@ function Conversation({
     );
     near.observe(more.current);
     return () => near.disconnect();
-  }, [first, earlier > 0, thread.id, undrawn > 0]);
+  }, [first, earlier > 0, thread.id, undrawn > 0, !!range]);
 
   // A message picked in the quick search is shown once the timeline is here.
   const [focusTick, setFocusTick] = useState(0);
@@ -339,7 +358,7 @@ function Conversation({
   // A message folded in a reviewer's detail opens it first, then is shown on the next pass.
   const [reveal, setReveal] = useState<string>();
   const revealing = useRef<string>(undefined);
-  // A message from before what is held is fetched first, with all that follows it.
+  // A distant match can be fetched on its own, without displacing the live timeline.
   const seeking = useRef<{ id: string; asked: boolean }>(undefined);
   useLayoutEffect(() => {
     if (!items) return;
@@ -381,6 +400,19 @@ function Conversation({
           revealing.current = itemId;
           setReveal(itemId);
         }
+      } else if (
+        (held?.earlier ?? 0) >= 800 &&
+        !reviewer &&
+        !thread.prReview &&
+        !seeking.current?.asked
+      ) {
+        pinned.current = false;
+        seeking.current = { id: itemId, asked: true };
+        void reading.fetch({ focus: itemId }).then((page) => {
+          if (seeking.current?.id !== itemId) return;
+          if (!page?.items.some((i) => i.id === itemId)) seeking.current = undefined;
+          else setFocusTick((t) => t + 1);
+        });
       } else if (earlier && !seeking.current?.asked) {
         // Not at the end while it is on its way: the page must not follow what is written.
         pinned.current = false;
@@ -406,6 +438,14 @@ function Conversation({
     el.classList.add("flash");
   }, [items, earlier, thread.id, focusTick, reveal, undrawn, excerpt, reader, simple]);
 
+  const goToLatest = () => {
+    pinned.current = true;
+    seeking.current = undefined;
+    revealing.current = undefined;
+    setReader(undefined);
+    reading.close();
+    if (view.current) view.current.scrollTop = view.current.scrollHeight;
+  };
   // Keep following new output while the reader is at the bottom: at once for a new message
   // or another thread...
   const count = items?.length;
@@ -642,7 +682,35 @@ function Conversation({
             </span>
           </button>
         )}
-        {excerpt && undrawn > 0 ? (
+        {reading.retry && (
+          <button
+            className="archive-gap"
+            onClick={() => {
+              const action = reading.retry!;
+              if (typeof action !== "string") seeking.current = { id: action.focus, asked: true };
+              void reading.fetch(action);
+            }}
+          >
+            Extrait indisponible · Réessayer
+          </button>
+        )}
+        {(range || excerpt) && (
+          <button className="archive-gap" type="button" onClick={goToLatest}>
+            Derniers messages
+          </button>
+        )}
+        {range ? (
+          earlier > 0 && (
+            <button
+              className="archive-gap"
+              type="button"
+              disabled={reading.busy}
+              onClick={() => void reading.fetch("previous")}
+            >
+              Lire plus haut · {earlier} messages masqués
+            </button>
+          )
+        ) : excerpt && undrawn > 0 ? (
           <button className="archive-gap" type="button" onClick={() => drawAbove(120)}>
             Lire plus haut · {undrawn} messages masqués
           </button>
@@ -680,7 +748,23 @@ function Conversation({
             );
           }
           const card = cardAfter.get(b);
-          const drawn = drawBlock(block, b);
+          const content = drawBlock(block, b);
+          const drawn =
+            b === boundary && range ? (
+              <Fragment key={`boundary-${blockKey(block)}`}>
+                <button
+                  type="button"
+                  className="archive-gap"
+                  disabled={reading.busy}
+                  onClick={() => void reading.fetch("next")}
+                >
+                  Lire la suite · {range.missing} messages masqués avant les plus récents
+                </button>
+                {content}
+              </Fragment>
+            ) : (
+              content
+            );
           return card ? (
             <Fragment key={`${blockKey(block)}:plan`}>
               {drawn}

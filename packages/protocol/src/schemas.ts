@@ -306,6 +306,8 @@ export const ClientMessage = z.discriminatedUnion("type", [
     threadId: id,
     before: seq,
     reach: id.optional(),
+    /** Non-contiguous search result, or the next section before the live tail. */
+    excerpt: z.union([z.object({ focus: id }), z.object({ after: seq })]).optional(),
     size: z.number().int().min(1).max(MAX_PAGE_ITEMS).optional(),
     apart: z.literal(true).optional(),
   }),

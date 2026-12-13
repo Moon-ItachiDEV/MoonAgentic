@@ -45,6 +45,28 @@ const range = (from: number, to: number) =>
   Array.from({ length: to - from + 1 }, (_, i) => `m${from + i}`);
 
 describe("a timeline read by pages", () => {
+  it("reads a bounded interval and fills the gap without duplicating the live tail", () => {
+    const store = longThread(6000, 2);
+    const end = store.pageItems("t");
+    const start = store.excerptItems("t", end.first, { focus: "m13" });
+    expect(ids(start.items)).toEqual(range(1, 120));
+    expect(start.excerpt.missing).toBe(5760);
+    const middle = store.excerptItems("t", end.first, { focus: "m3001" });
+    expect(middle.items).toHaveLength(120);
+    expect(middle.earlier).toBe(2940);
+    expect(middle.items[60]?.id).toBe("m3001");
+    const sequence = ids(start.items);
+    let at = start.excerpt;
+    while (at.missing) {
+      const page = store.excerptItems("t", end.first, { after: at.last });
+      expect(page.excerpt.missing).toBeLessThan(at.missing);
+      sequence.push(...ids(page.items));
+      at = page.excerpt;
+    }
+    expect([...sequence, ...ids(end.items)]).toEqual(range(1, 6000));
+    expect(() => store.excerptItems("other", end.first, { focus: "m13" })).toThrow();
+    expect(() => store.excerptItems("t", end.first, { focus: "m6000" })).toThrow();
+  });
   it("numbers items, keeps an item's seq on update, and handles short/empty timelines", () => {
     const store = longThread(3);
     expect(store.putItem("t", said(4))).toBe(4);

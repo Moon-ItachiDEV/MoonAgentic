@@ -2081,6 +2081,8 @@ export type ServerMessage =
       before: number;
       first: number;
       earlier: number;
+      /** Detached range. Never merge across a discontinuity in the live history. */
+      excerpt?: { last: number; missing: number };
       /** Asked for a use that is not shown: the screen keeps what it holds. */
       apart?: true;
     }

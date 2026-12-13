@@ -111,6 +111,23 @@ export async function handleThreadMessage(
       }
       // Bigger pages only for a use that is not shown: an export reads all of a long
       // thread by them, where one answer of all of it held the server for 0.7 s.
+      if (message.excerpt) {
+        const { items, ...range } = host.store.excerptItems(
+          thread.id,
+          message.before,
+          message.excerpt,
+        );
+        client.send({
+          type: "page",
+          requestId: message.requestId,
+          threadId: thread.id,
+          before: message.before,
+          ...range,
+          items: items.map(light),
+          apart: true,
+        });
+        return;
+      }
       const page = host.store.pageItems(
         message.threadId,
         message.before,

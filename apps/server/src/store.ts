@@ -1785,6 +1785,39 @@ export class Store {
     return { items: rows.flatMap((r) => this.readItem(r.data) ?? []), first, earlier: n };
   }
 
+  /** A bounded read even when the target is thousands of messages away.
+   * Sequence numbers are opaque: imported histories can have holes. */
+  excerptItems(threadId: string, before: number, section: { focus: string } | { after: number }) {
+    let from: number;
+    if ("focus" in section) {
+      const target = this.getItemAt(threadId, section.focus);
+      if (!target || target.seq >= before) throw new Error("Ce résultat n’est plus disponible.");
+      from =
+        (
+          this.sql(
+            `SELECT seq FROM items WHERE thread_id=? AND seq<=? ORDER BY seq DESC LIMIT 1 OFFSET ?`,
+          ).get(threadId, target.seq, Math.floor(PAGE_ITEMS / 2)) as { seq: number } | undefined
+        )?.seq ?? 0;
+    } else from = section.after + 1;
+    const rows = this.sql(
+      `SELECT seq,data FROM items WHERE thread_id=? AND seq>=? AND seq<? ORDER BY seq LIMIT ?`,
+    ).all(threadId, from, before, PAGE_ITEMS) as { seq: number; data: string }[];
+    const first = rows[0]?.seq ?? before;
+    const last = rows.at(-1)?.seq ?? before - 1;
+    const { n: earlier } = this.sql(
+      "SELECT count(*) AS n FROM items WHERE thread_id=? AND seq<?",
+    ).get(threadId, first) as { n: number };
+    const { n: missing } = this.sql(
+      "SELECT count(*) AS n FROM items WHERE thread_id=? AND seq>? AND seq<?",
+    ).get(threadId, last, before) as { n: number };
+    return {
+      first,
+      earlier,
+      items: rows.flatMap((row) => this.readItem(row.data) ?? []),
+      excerpt: { last, missing },
+    };
+  }
+
   getItem(threadId: string, id: string): Item | undefined {
     return this.getItemAt(threadId, id)?.item;
   }

@@ -25,6 +25,29 @@ function seedLongThread(dir: string, dataDir: string): void {
     status: "idle" as const,
     permissionMode: "full" as const,
   };
+  store.addThread({
+    id: "archive-fil",
+    title: "Grande archive",
+    createdAt: 3,
+    updatedAt: 3,
+    ...base,
+  });
+  store.transaction(() => {
+    for (let n = 1; n <= 3000; n++) {
+      store.putItem("archive-fil", {
+        id: `h${n}`,
+        kind: "user",
+        text: n === 1500 ? "Opaline étincelante" : `Archive ${n}`,
+        at: n * 2,
+      });
+      store.putItem("archive-fil", {
+        id: `b${n}`,
+        kind: "agent",
+        text: `Réponse ${n}`,
+        at: n * 2 + 1,
+      });
+    }
+  });
   store.addThread({ id: "long-fil", title: "Long fil", createdAt: 1, updatedAt: 1, ...base });
   store.db.exec("BEGIN");
   for (let n = 1; n <= TURNS; n++) {
@@ -74,6 +97,30 @@ const openLong = async (page: Page) => {
 };
 
 describe("longs fils", () => {
+  it("jumps to a detached range of 120, expands both gaps and returns to the live tail", () =>
+    withPage(env, { ...DESK, path: "/t/archive-fil" }, async (page) => {
+      await page.locator('[data-item="h3000"]').waitFor();
+      await page.keyboard.press("Control+k");
+      await page.getByRole("combobox", { name: "Rechercher" }).fill("Opaline");
+      await byOpt(page, /Opaline/).click();
+      const hit = page.locator('[data-item="h1500"]');
+      await poll(() => hit.evaluate((el) => el.classList.contains("flash"))).toBe(true);
+      await poll(messages(page)).toBe(240);
+      const position = () => hit.evaluate((el) => el.getBoundingClientRect().top);
+      const start = await position();
+      expect(start).toBeGreaterThan(0);
+      expect(start).toBeLessThan(820);
+      await byBtn(page, /Lire la suite/).dispatchEvent("click");
+      await poll(messages(page)).toBe(360);
+      await byBtn(page, /Lire plus haut/).dispatchEvent("click");
+      await poll(messages(page)).toBe(480);
+      expect(Math.abs((await position()) - start)).toBeLessThan(3);
+      await byBtn(page, "Derniers messages").click();
+      await poll(messages(page)).toBe(120);
+      await poll(() =>
+        page.locator(".view").evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight),
+      ).toBeLessThan(5);
+    }));
   it("leaves a tool's large result on the server until its line is opened", () =>
     withPage(env, { ...DESK, raw: true }, async (page) => {
       // What the server sends for the thread's timeline, as the page receives it.
