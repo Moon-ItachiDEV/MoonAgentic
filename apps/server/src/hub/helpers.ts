@@ -481,6 +481,7 @@ export type PendingRestore = {
     work: string;
     index: string;
     nextIndex: string;
+    bytes?: [string, string][];
     workPaths: string[];
     indexPaths: string[];
     applied?: boolean;

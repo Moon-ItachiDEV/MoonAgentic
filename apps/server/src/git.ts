@@ -7,6 +7,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   realpathSync,
   rmdirSync,
   rmSync,
@@ -1291,11 +1292,107 @@ export async function workingTrees(dir: string) {
   });
 }
 
+// A clean filter, text attributes or core.autocrlf can make different bytes produce
+// exactly the same Git tree. Pin the actual bytes of regular files in the preview.
+export async function workingBytes(
+  dir: string,
+  paths: string[],
+  write = false,
+): Promise<[string, string][]> {
+  const versions: [string, string][] = [];
+  for (const part of chunks(paths)) {
+    for (const file of part) {
+      if (!safeRelative(file)) throw new Error("Chemin de récupération invalide.");
+      let here = dir;
+      for (const token of file.split("/")) {
+        here = path.join(here, token);
+        const info = lstatSync(here, { throwIfNoEntry: false });
+        if (!info || (here === path.join(dir, file) ? !info.isFile() : !info.isDirectory()))
+          throw new Error("Les fichiers ont changé. Actualise l’aperçu.");
+      }
+    }
+    const hashes = (
+      await git(dir, ["hash-object", ...(write ? ["-w"] : []), "--no-filters", "--", ...part])
+    )
+      .trim()
+      .split(/\r?\n/);
+    if (
+      hashes.length !== part.length ||
+      !hashes.every((h) => /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(h))
+    )
+      throw new Error("La lecture des fichiers est incomplète.");
+    part.forEach((file, n) => versions.push([file, hashes[n]!]));
+  }
+  return versions;
+}
+async function checkBytes(dir: string, expected: [string, string][], write = false) {
+  const actual = await workingBytes(
+    dir,
+    expected.map(([file]) => file),
+    write,
+  );
+  if (actual.some(([, hash], i) => hash !== expected[i]![1]))
+    throw new Error("Les fichiers ont changé. Actualise l’aperçu.");
+}
+
+/** An extra tree of unfiltered blobs for the paths at risk. The normal tree
+ * still supplies the file modes, symlinks, deletions and checkout semantics. */
+export async function keepWorkingBytes(dir: string, ref: string, bytes: [string, string][]) {
+  if (!bytes.length) return undefined;
+  await checkBytes(dir, bytes, true);
+  return withScratchIndex(dir, async (env) => {
+    await git(dir, ["read-tree", "--empty"], env);
+    for (const part of chunks(bytes.map(([file, hash]) => `100644,${hash},${file}`))) {
+      await git(
+        dir,
+        ["update-index", "--add", ...part.flatMap((item) => ["--cacheinfo", item])],
+        env,
+      );
+    }
+    const tree = (await git(dir, ["write-tree"], env)).trim();
+    await git(dir, ["update-ref", ref, tree, ""]);
+    return tree;
+  });
+}
+
+async function restoreWorkingBytes(dir: string, files: [string, string][]) {
+  const actual = await workingBytes(
+    dir,
+    files.map(([file]) => file),
+  );
+  const changed = files.filter(([, hash], n) => actual[n]![1] !== hash);
+  if (!changed.length) return;
+  await readBlobs(
+    dir,
+    changed.map(([, hash]) => hash),
+    (i, bytes) => {
+      const target = path.join(dir, changed[i]![0]);
+      const info = lstatSync(target);
+      if (!info.isFile()) throw new Error("Le chemin de récupération a changé.");
+      // Replace a regular file, never follow or write through an existing link.
+      const temp = path.join(path.dirname(target), ".moon-recover-" + randomUUID());
+      try {
+        writeFileSync(temp, bytes, { flag: "wx", mode: info.mode });
+        renameSync(temp, target);
+      } finally {
+        rmSync(temp, { force: true });
+      }
+    },
+  );
+}
+
 /** Change exactly the listed paths. The index used for the working copy
  * knows about untracked files too. The user's staging stays separate. */
 export async function restoreSelectedPaths(
   dir: string,
-  snapshot: { work: string; index: string; target: string; nextIndex: string },
+  snapshot: {
+    work: string;
+    index: string;
+    target: string;
+    nextIndex: string;
+    bytes?: [string, string][];
+    exact?: [string, string][];
+  },
   workPaths: string[],
   indexPaths: string[],
 ) {
@@ -1321,9 +1418,16 @@ export async function restoreSelectedPaths(
       (await filesTree(dir, env, false)) !== snapshot.work
     )
       throw stale();
+    if (snapshot.bytes) await checkBytes(dir, snapshot.bytes);
     if (workPaths.length) {
       await restore(workPaths, snapshot.target, ["--worktree", "--staged"], env);
-      await writeNewFilesAsTheyAre(dir, env, new Set(workPaths));
+      const selected = new Set(workPaths);
+      await writeNewFilesAsTheyAre(dir, env, selected);
+      if (snapshot.exact)
+        await restoreWorkingBytes(
+          dir,
+          snapshot.exact.filter(([file]) => selected.has(file)),
+        );
     }
     if (indexPaths.length) {
       if ((await git(dir, ["write-tree"])).trim() !== snapshot.index) throw stale();

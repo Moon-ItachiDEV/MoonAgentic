@@ -163,7 +163,7 @@ export async function restoreThread(
     const pending: PendingRestore = { itemId, tree };
     try {
       if (expected !== undefined) {
-        const { work, index, nextIndex, files } = await protect(
+        const { work, index, nextIndex, files, bytes } = await protect(
           host,
           threadId,
           workspace,
@@ -172,6 +172,7 @@ export async function restoreThread(
         );
         pending.checked = {
           work,
+          bytes,
           index,
           nextIndex,
           workPaths: files.filter((f) => f.current !== f.proposed).map((f) => f.path),

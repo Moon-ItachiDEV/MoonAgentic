@@ -8,10 +8,18 @@ import type {
   RestoreSource,
   Workspace,
 } from "@moonagentic/protocol";
-import { currentBranch, git, restoreSelectedPaths, workingTrees } from "../git.ts";
+import {
+  currentBranch,
+  git,
+  restoreSelectedPaths,
+  workingTrees,
+  workingBytes,
+  keepWorkingBytes,
+} from "../git.ts";
 import { undoneRef } from "./helpers.ts";
 import type { RestoreHost } from "./restore.ts";
 
+const bytesRef = (id: string, at: number) => `refs/moonagentic/${id}/bytes-${at}`;
 const indexRef = (id: string, at: number) => `refs/moonagentic/${id}/index-${at}`;
 const oid = /^[a-f0-9]{40,64}$/;
 function validFile(file: string) {
@@ -62,7 +70,7 @@ async function copiesOf(dir: string, id: string) {
     .filter((n) => Number.isSafeInteger(n) && n > 0)
     .sort((a, b) => b - a);
 }
-type Target = { target: string; nextIndex: string; source: RestoreSource };
+type Target = { target: string; nextIndex: string; source: RestoreSource; raw?: string };
 async function goal(
   host: RestoreHost,
   id: string,
@@ -88,7 +96,14 @@ async function goal(
   // Old backups contain the working files only. Keep the index untouched.
   const target = await resolve(undoneRef(id, at));
   const nextIndex = await resolve(indexRef(id, at)).catch(() => "");
-  return { target, nextIndex, source };
+  // A legacy copy may have no index or raw snapshot. Never silently downgrade a
+  // newer one if a ref disappeared or was retargeted outside this process.
+  const scope = scopes(host, id)[at];
+  const saved = scope?.find((key) => key.startsWith("snapshot:"));
+  const raw = await resolve(bytesRef(id, at)).catch(() => "");
+  if (saved && saved !== snapshotKey(target, nextIndex, raw))
+    throw new Error("La copie de récupération est incomplète ou a changé.");
+  return { target, nextIndex, source, raw };
 }
 function scopes(host: RestoreHost, id: string) {
   return host.store.recordSetting(
@@ -96,6 +111,8 @@ function scopes(host: RestoreHost, id: string) {
     (v): v is string[] => Array.isArray(v) && v.every((s) => typeof s === "string"),
   );
 }
+const snapshotKey = (work: string, index: string, bytes = "") =>
+  `snapshot:${work}:${index}:${bytes}`;
 const pathKey = (file: string) => createHash("sha256").update(file).digest("hex");
 async function inspect(host: RestoreHost, id: string, ws: Workspace, requested?: RestoreSource) {
   const dir = ws.path;
@@ -113,9 +130,6 @@ async function inspect(host: RestoreHost, id: string, ws: Workspace, requested?:
   const { work, index } = await workingTrees(dir);
   const { target, source } = wanted;
   const nextIndex = wanted.nextIndex || index;
-  const expected = createHash("sha256")
-    .update(JSON.stringify([id, source, dir, head, branch, index, work, target, nextIndex]))
-    .digest("hex");
   const cache = new Map<string, Promise<Map<string, string>>>();
   const list = (key: string) => {
     let files = cache.get(key);
@@ -170,13 +184,14 @@ async function inspect(host: RestoreHost, id: string, ws: Workspace, requested?:
   // restored .gitignore can expose an unrelated, previously ignored file.
   const allowed = source.kind === "copy" ? scopes(host, id)[source.at] : undefined;
   const scope = allowed ? new Set(allowed) : undefined;
+  const unfiltered = wanted.raw ? await list(wanted.raw) : new Map<string, string>();
   const all = new Set([...disk.keys(), ...goalFiles.keys(), ...stage.keys(), ...goalIndex.keys()]);
   for (const file of all) {
     const current = disk.get(file) ?? null,
       proposed = goalFiles.get(file) ?? null;
     const staged = stage.get(file) ?? null,
       after = goalIndex.get(file) ?? null;
-    if (current === proposed && staged === after) continue;
+    if (current === proposed && staged === after && !unfiltered.has(file)) continue;
     if (scope && !scope.has(pathKey(file))) continue;
     if (source.kind === "copy" && !scope && !proposed) continue;
     if ([current, proposed, staged, after].some((f) => f?.startsWith("160000:")))
@@ -199,7 +214,53 @@ async function inspect(host: RestoreHost, id: string, ws: Workspace, requested?:
         "Plus de 1 000 fichiers concernés. Réduis le périmètre avant la restauration.",
       );
   }
-  return { copies, source, files, expected, work, index, target, nextIndex, head };
+  const bytes = await workingBytes(
+    dir,
+    files.filter((f) => /^100(?:644|755):/.test(f.current ?? "")).map((f) => f.path),
+  );
+  const exact: [string, string][] = [];
+  const now = new Map(bytes);
+  const changes = files.filter((f) => {
+    const goal = unfiltered.get(f.path);
+    if (!goal || !f.proposed) return true;
+    // Show physical blob ids on recovery so a change of line endings alone
+    // remains selectable, without misreporting a normal checkout as staged.
+    const blob = goal.split(":")[1]!;
+    exact.push([f.path, blob]);
+    f.proposed = f.proposed.split(":")[0] + ":" + blob;
+    if (f.current && now.has(f.path)) f.current = f.current.split(":")[0] + ":" + now.get(f.path);
+    return f.current !== f.proposed || f.staged !== f.nextIndex;
+  });
+  const expected = createHash("sha256")
+    .update(
+      JSON.stringify([
+        id,
+        source,
+        dir,
+        head,
+        branch,
+        index,
+        work,
+        target,
+        nextIndex,
+        bytes,
+        wanted.raw,
+      ]),
+    )
+    .digest("hex");
+  return {
+    copies,
+    source,
+    files: changes,
+    expected,
+    work,
+    index,
+    target,
+    nextIndex,
+    head,
+    bytes,
+    exact,
+  };
 }
 
 export async function previewRestore(
@@ -214,7 +275,7 @@ export async function previewRestore(
   if (!plan.source) return { copies: plan.copies, files: [] };
   return { copies: plan.copies, source: plan.source, files: plan.files, expected: plan.expected };
 }
-/** Both hidden refs are kept before changing any path. Neither ref is
+/** All recovery refs are kept before changing any path. No ref is
  * pushed or displayed as a message. The thread's normal cleanup owns them. */
 export async function protect(
   host: RestoreHost,
@@ -229,11 +290,17 @@ export async function protect(
   const at = Math.max(Date.now(), (plan.copies[0] ?? 0) + 1);
   const affected = paths ?? plan.files.map((f) => f.path);
   if (!affected.every((file) => plan.files.some((f) => f.path === file))) throw stale();
+  const selected = new Set(affected);
+  const bytes = await keepWorkingBytes(
+    ws.path,
+    bytesRef(id, at),
+    plan.bytes.filter(([file]) => selected.has(file)),
+  );
+  await git(ws.path, ["update-ref", indexRef(id, at), plan.index, ""]);
   host.store.setSetting("recoveryPaths:" + id, {
     ...scopes(host, id),
-    [at]: affected.map(pathKey),
+    [at]: [snapshotKey(plan.work, plan.index, bytes), ...affected.map(pathKey)],
   });
-  await git(ws.path, ["update-ref", indexRef(id, at), plan.index, ""]);
   await git(ws.path, ["update-ref", undoneRef(id, at), plan.work, ""]);
   const now = await workingTrees(ws.path);
   if (
