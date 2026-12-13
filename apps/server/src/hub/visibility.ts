@@ -147,6 +147,7 @@ export function filterServerMessage(
     case "searched":
       return { ...message, hits: message.hits.filter((h) => free(h.threadId)) };
     case "itemRevisions":
+    case "profilePreview":
     case "projectSetup":
       return locked(message.projectId) ? null : message;
     case "skillComparison":

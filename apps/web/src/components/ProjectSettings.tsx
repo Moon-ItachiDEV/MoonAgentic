@@ -1,3 +1,4 @@
+import { ProjectProfiles } from "../configuration/Profiles.tsx";
 import { DraftBench } from "../configuration/SkillBench.tsx";
 import { openMissionDesk } from "../missions/open.ts";
 import { QuotaForecast } from "./QuotaForecast.tsx";
@@ -197,6 +198,8 @@ export function ProjectSettings(props: {
   } else if (section === "general") {
     body = (
       <General
+        setup={setup}
+        onSetup={setSetup}
         {...props}
         onFallback={() => setSub("fallback")}
         onIcons={() => setSub("icon")}
@@ -384,6 +387,8 @@ function General(props: {
   agents: AgentInfo[];
   favorites: Favorites;
   settings: CoordinatorSettings;
+  setup?: ProjectSetup;
+  onSetup: (setup: ProjectSetup) => void;
   onFallback: () => void;
   onIcons: () => void;
   onConfirm: (confirm: Confirmation) => void;
@@ -559,6 +564,21 @@ function General(props: {
           <div className="gl2">Nom et icône</div>
           <NameField project={project} onIcons={props.onIcons} />
         </>
+      )}
+      {props.setup && !discussions && (
+        <ProjectProfiles
+          projectId={project.id}
+          agents={props.agents}
+          own={own}
+          setup={props.setup}
+          onChange={(current) =>
+            props.onSetup({
+              ...props.setup!,
+              rules: current.rules,
+              rulesUpdatedAt: current.rulesUpdatedAt,
+            })
+          }
+        />
       )}
       {models}
       {roomy ? (

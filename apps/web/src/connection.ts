@@ -345,6 +345,7 @@ type ReplyTypes = {
   "project.delivery": "deliveryRecord";
   "thread.reviewProof": "reviewProofSaved";
   "skills.previewUpdate": "skillComparison";
+  "project.profile": "profilePreview";
   "reading.share": "readingPoints";
   "reading.list": "readingPoints";
   "reading.resume": "readingPlace";

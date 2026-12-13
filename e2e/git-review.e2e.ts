@@ -601,6 +601,55 @@ describe("git, review, project settings, artifacts, images, and on-demand screen
       });
     });
 
+    it("previews substitutions and imports once on a phone", () =>
+      run(PHONE, async (page, errors) => {
+        const repo = path.join(env.dir, "profils");
+        initE2eGitRepo(repo, { "notes.md": "Notes" });
+        await byBtn(page, "Menu", true).first().click();
+        await addProject(page, repo, false);
+        await byBtn(page, "Projet profils").click();
+        await byItem(page, "Paramètres du projet").click();
+        const dialog = byDlg(page, "Paramètres du projet");
+        await byBtn(dialog, "Profils de projet").click();
+        const panel = byDlg(page, "Profils de projet");
+        const field = panel.getByLabel("Ou coller le JSON du profil");
+        const profile = {
+          version: 1,
+          roles: [{ role: "tests", agentId: "codex", model: "gpt-4" }],
+          commands: ["resume"],
+          skills: ["relecture"],
+          conventions: ["fr"],
+        };
+        await field.fill(JSON.stringify({ ...profile, permission: "always" }));
+        await panel.getByText(/Profil non reconnu/).waitFor();
+        await field.fill(JSON.stringify(profile));
+        await panel.getByLabel("Substitution tests").selectOption({ label: "demo" });
+        const preview = byBtn(panel, "Voir les différences");
+        await preview.click();
+        await panel.getByText(/Skill relecture · absente du projet/).waitFor();
+        const shared = path.join(repo, "AGENTS.md");
+        expect(existsSync(shared)).toBe(false);
+        await byBtn(panel, "Appliquer ces changements").click();
+        await panel.getByText("Profil appliqué").waitFor();
+        expect(readFileSync(shared, "utf8")).toBe("- Répondre en français.\n");
+        await preview.click();
+        await panel.getByText("Aucune modification").waitFor();
+        expect(await byBtn(panel, "Appliquer ces changements").count()).toBe(0);
+        await panel.getByText("Composer un profil à exporter").click();
+        const download = page.waitForEvent("download");
+        await byBtn(panel, "Télécharger le profil JSON").click();
+        const exportedPath = path.join(env.dir, "exported-profile.json");
+        await (await download).saveAs(exportedPath);
+        const exported = JSON.parse(readFileSync(exportedPath, "utf8"));
+        expect(exported).toMatchObject({
+          roles: [{ role: "tests", agentId: "demo" }],
+          conventions: ["fr"],
+          skills: [],
+          commands: [],
+        });
+        expect(errors).toEqual([]);
+      }));
+
     it("archives the project, out of the list until it is taken back out", () =>
       run(undefined, async (page) => {
         const menu = page.getByRole("complementary", { name: "Menu" });

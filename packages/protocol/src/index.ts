@@ -799,6 +799,8 @@ export interface ProjectSkill {
  * memory notes, its commands and skills.
  */
 export interface ProjectSetup {
+  /** Filesystem mtime when the shared instructions were read. */
+  rulesUpdatedAt?: number;
   /** `AGENTS.md` at the project's root; empty while there is none. */
   rules: {
     text: string;
@@ -2255,6 +2257,18 @@ export type ServerMessage =
       commit: string;
       from: string;
       fingerprint: string;
+    }
+  | {
+      type: "profilePreview";
+      requestId: string;
+      projectId: string;
+      changes: import("./project-profile.ts").ProfileChanges;
+      missingSkills: string[];
+      missingCommands: string[];
+      fingerprint: string;
+      applied: boolean;
+      rules: ProjectSetup["rules"];
+      rulesUpdatedAt?: number;
     }
   | { type: "accessComparison"; requestId: string; agents: AccessComparison[] }
   | { type: "requests"; requests: PendingRequest[] }

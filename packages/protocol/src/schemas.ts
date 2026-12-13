@@ -663,6 +663,22 @@ export const ClientMessage = z.discriminatedUnion("type", [
       projectId: id.optional(),
     })
     .strict(),
+  z
+    .object({
+      type: z.literal("project.profile"),
+      requestId: id,
+      projectId: id,
+      profile: z.string().min(2).max(32000),
+      choices: z.partialRecord(
+        z.enum(ROUTE_KINDS),
+        z.object({ agentId: id, model: id.optional() }).strict().nullable(),
+      ),
+      expected: z
+        .string()
+        .regex(/^[a-f0-9]{64}$/)
+        .optional(),
+    })
+    .strict(),
   z.object({ type: z.literal("thread.compareAccess"), threadId: id, requestId: id }),
   z.object({
     type: z.literal("thread.setPermissionMode"),

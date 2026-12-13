@@ -12,6 +12,7 @@ import { cloneGithubRepo, githubRepos, githubStatus, parseGithubRepo } from "../
 import { githubAccount } from "../github-account.ts";
 import { findClones } from "../local-clones.ts";
 import {
+  projectProfile,
   linkClaude,
   readSetup,
   removeCommand,
@@ -72,6 +73,7 @@ export type ProjectClientMessage = Extract<
       | "project.quotaPreview"
       | "project.controlActivity"
       | "project.delivery"
+      | "project.profile"
       | "project.setQuotaRules"
       | "project.setLook"
       | "project.setup"
@@ -358,6 +360,29 @@ export async function handleProjectMessage(
     case "project.delivery": {
       const record = await host.prService.delivery(message.projectId, message.query);
       client.send({ type: "deliveryRecord", requestId: message.requestId, record });
+      return;
+    }
+    case "project.profile": {
+      const project = host.store.getProject(message.projectId);
+      if (!project || host.locks.isLocked(project.id)) throw new Error("Projet indisponible.");
+      const settings = host.coordinators.coordinatorSettings();
+      const preview = projectProfile(
+        project,
+        message,
+        settings.projectRoutes?.[project.id] ?? {},
+        host.catalog.list(),
+        (routes) =>
+          host.coordinators.setCoordinatorSettings({
+            ...settings,
+            projectRoutes: { ...settings.projectRoutes, [project.id]: routes },
+          }),
+      );
+      client.send({
+        type: "profilePreview",
+        requestId: message.requestId,
+        projectId: project.id,
+        ...preview,
+      });
       return;
     }
     case "project.setQuotaRules": {

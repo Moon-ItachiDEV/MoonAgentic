@@ -15,7 +15,9 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { randomUUID } from "node:crypto";
+import { parseProfile, planProfile, type Routes } from "@moonagentic/protocol/project-profile";
+import type { AgentInfo, ClientMessage, Project } from "@moonagentic/protocol";
+import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import { MAX_SETUP_FILE, type ProjectSetup, type ProjectSkill } from "@moonagentic/protocol";
 import {
@@ -253,21 +255,86 @@ export async function uncommitted(dir: string): Promise<string[]> {
   return [...files].sort();
 }
 
-/** What the project gives its agents, as its settings show it. */
-export async function readSetup(
-  dir: string,
-  isGit: boolean,
-  memory: ProjectSetup["memory"] = { text: "" },
-): Promise<ProjectSetup> {
+export function projectRules(dir: string) {
   let rules: ProjectSetup["rules"] = { text: "", exists: false };
   const file = resolveInside(dir, RULES_FILE);
   if (file) {
     const text = readText(file);
     rules = text === undefined ? { text: "", exists: true, tooBig: true } : { text, exists: true };
   }
+  return { rules, ...(file ? { rulesUpdatedAt: statSync(file).mtimeMs } : {}) };
+}
+
+/** Preview and commit use the same local-only planner. No Git, bootstrap scripts,
+ * model discovery or skill installation. Recheck every input immediately before save. */
+export function projectProfile(
+  project: Project,
+  message: Extract<ClientMessage, { type: "project.profile" }>,
+  own: Routes,
+  agents: AgentInfo[],
+  save: (routes: Routes) => void,
+) {
+  const { path: dir } = project;
+  const profile = parseProfile(message.profile);
+  const current = projectRules(dir);
+  const plan = planProfile(profile, message.choices, own, current.rules, agents);
+  const skills = new Set(projectSkills(dir).map((s) => s.name));
+  const commands = new Set(findProjectCommands(dir).map((c) => c.name));
+  const missingSkills = profile.skills.filter((name) => !skills.has(name));
+  const missingCommands = profile.commands.filter((name) => !commands.has(name));
+  const { changes } = plan;
+  if (Buffer.byteLength(plan.text) > MAX_SETUP_FILE)
+    throw new SetupError("Texte trop long pour AGENTS.md.");
+  const fingerprint = createHash("sha256")
+    .update(
+      JSON.stringify([
+        project.id,
+        dir,
+        profile,
+        own,
+        current,
+        plan,
+        missingSkills,
+        missingCommands,
+      ]),
+    )
+    .digest("hex");
+  if (message.expected && fingerprint !== message.expected)
+    throw new SetupError("Le projet a changé. Vérifie les différences à nouveau.");
+  if (message.expected) {
+    const write = changes.added.length > 0;
+    if (write) saveRules(dir, plan.text);
+    try {
+      if (changes.routes.length) save(plan.routes);
+    } catch (e) {
+      // If settings could not be stored, undo only our own exact write.
+      if (write && projectRules(dir).rules.text === plan.text) {
+        if (current.rules.exists) saveRules(dir, current.rules.text);
+        else unlinkSync(writable(dir, RULES_FILE));
+      }
+      throw e;
+    }
+  }
+  return {
+    changes,
+    missingSkills,
+    missingCommands,
+    fingerprint,
+    applied: !!message.expected,
+    ...projectRules(dir),
+  };
+}
+
+/** What the project gives its agents, as its settings show it. */
+export async function readSetup(
+  dir: string,
+  isGit: boolean,
+  memory: ProjectSetup["memory"] = { text: "" },
+): Promise<ProjectSetup> {
+  const current = projectRules(dir);
   const pending = isGit ? await uncommitted(dir).catch(() => undefined) : undefined;
   return {
-    rules,
+    ...current,
     claude: claudeState(dir),
     memory,
     commands: findProjectCommands(dir),

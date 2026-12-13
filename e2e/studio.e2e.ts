@@ -86,8 +86,10 @@ it(
         Object.defineProperty(proto, "oncomplete", {
           ...desc,
           set(this: IDBTransaction, cb: EventListener) {
-            if (this.mode !== "readwrite" || !this.objectStoreNames.contains("boards"))
-              return desc.set!.call(this, cb);
+            if (this.mode !== "readwrite" || !this.objectStoreNames.contains("boards")) {
+              desc.set!.call(this, cb);
+              return;
+            }
             Object.defineProperty(proto, "oncomplete", desc);
             desc.set!.call(this, (e: Event) => {
               window.addEventListener("release-pin", () => cb.call(this, e), { once: true });
