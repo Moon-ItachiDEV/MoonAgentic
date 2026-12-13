@@ -44,11 +44,13 @@ export default function MissionDesk({
   return (
     <Sheet
       open
+      tall
       onClose={onClose}
       title={tr("trackMissions")}
       sub={state.projects.find((p) => p.id === selection.projectId)?.name}
     >
-      <div className="detail-page">
+      {/* The journal can arrive mid-click. Keep the tabs in place when it fills the sheet. */}
+      <div className="detail-page" style={{ scrollbarGutter: "stable" }}>
         {!active && <p>{missionsText("noMission")}</p>}
         {active && (
           <>

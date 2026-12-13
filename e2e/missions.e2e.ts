@@ -241,6 +241,48 @@ it("compares changed plans and confirms allocation of the two named missions", (
     expect(await scrollWidth(page)).toBeLessThanOrEqual(IPHONE.viewport.width);
   }));
 
+for (const [device, options] of [
+  ["phone", IPHONE],
+  ["desktop", DESK],
+] as const) {
+  it(
+    "keeps the budget button under the pointer during a late journal response on " + device,
+    () =>
+      withPage(env, { ...options, path: "/t/task" }, async (page, errors) => {
+        let deliver: (() => void) | undefined;
+        await page.routeWebSocket(/\/ws\b/, (socket) => {
+          const upstream = socket.connectToServer();
+          upstream.onMessage((data) => {
+            if (String(data).includes('"type":"missionJournal"')) {
+              deliver = () => socket.send(data);
+            } else socket.send(data);
+          });
+        });
+        await page.reload();
+        const desk = await board(page);
+        const budget = byBtn(desk, "Budget", true);
+        await poll(() => !!deliver).toBe(true);
+        await budget.hover();
+        const at = await budget.boundingBox();
+        if (!at) throw Error("Bouton Budget introuvable");
+        await page.mouse.down();
+        deliver!();
+        await desk.getByText("Erreur de vérification").waitFor();
+        const moved = await budget.boundingBox();
+        await page.mouse.up();
+        expect(moved).not.toBeNull();
+        // .press scales on pointer down. Only the centre must stay fixed.
+        expect(Math.abs(moved!.y + moved!.height / 2 - at.y - at.height / 2)).toBeLessThanOrEqual(
+          1,
+        );
+        expect(Math.abs(moved!.x + moved!.width / 2 - at.x - at.width / 2)).toBeLessThanOrEqual(1);
+        await desk.getByText(/101 jetons/).waitFor();
+        expect(errors).toEqual([]);
+      }),
+    60_000,
+  );
+}
+
 it("keeps currencies and missing prices visible across a reconfigured budget", () =>
   withPage(env, { ...IPHONE, path: "/t/task" }, async (page) => {
     const desk = await board(page);
