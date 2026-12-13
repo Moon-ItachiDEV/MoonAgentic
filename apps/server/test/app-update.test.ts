@@ -189,7 +189,7 @@ describe("AppUpdates", () => {
     expect([t.backups, t.up().phase, t.toShell.at(-1)]).toEqual([
       ["0.1.6"],
       "installing",
-      { moon: "install" },
+      { moon: "install", version: "0.1.6" },
     ]);
     expect(() => t.app.cancel()).toThrow(/déjà commencé/);
 
@@ -206,7 +206,7 @@ describe("AppUpdates", () => {
     expect([n.sent.at(-1)?.update.phase, n.installs()]).toEqual(["installing", 0]);
     left();
     await flush();
-    expect(n.toShell.at(-1)).toEqual({ moon: "install" });
+    expect(n.toShell.at(-1)).toEqual({ moon: "install", version: "0.1.6" });
 
     const c = setup();
     c.report(ready());
@@ -241,7 +241,7 @@ describe("AppUpdates", () => {
     t.app.requestInstall("now", "x");
     await flush();
     await flush();
-    expect(t.toShell.at(-1)).toEqual({ moon: "install" });
+    expect(t.toShell.at(-1)).toEqual({ moon: "install", version: "0.1.6" });
     t.advance(INSTALL_LIMIT_MS - 1_000);
     t.tick();
     expect(t.app.switching).toBe(true);
@@ -256,6 +256,103 @@ describe("AppUpdates", () => {
     t.app.requestInstall("idle", "x");
     expect(t.up()).toMatchObject({ state: "ready", install: { when: "idle" } });
     expect([t.up().error, t.sent.at(-1)?.update.error]).toEqual([undefined, undefined]);
+  });
+
+  it("survives fifteen scheduled upgrades with active work, low disk space or relaunch on the previous build", async () => {
+    for (let i = 0; i < 15; i++) {
+      const table = new Map<string, unknown>();
+      const settings: AppUpdatesOptions["settings"] = {
+        getSetting: <T>(k: string, fb: T) => (table.has(k) ? table.get(k) : fb) as T,
+        setSetting: (k, value) => void table.set(k, value),
+      };
+      const disk = i % 3 === 1,
+        launch = i % 3 === 2;
+      const t = setup({
+        settings,
+        ...(disk
+          ? {
+              backup: async () => {
+                throw Error("ENOSPC · espace insuffisant");
+              },
+            }
+          : {}),
+      });
+      t.report(ready());
+      const target = "0.1.6",
+        at = t.now() + (i + 1) * 60000;
+      t.setWorking(2);
+      expect(() => t.app.requestInstall("idle", "local", "other", at)).toThrow(/changé/);
+      expect(() => t.app.requestInstall("now", "local", target, at)).toThrow(/créneau/);
+      expect(t.installs()).toBe(0);
+      t.app.requestInstall("idle", "local", target, at);
+      expect(t.up().install).toMatchObject({ notBefore: at, until: at + 3600000 });
+      t.setWorking(0);
+      t.advance(at - t.now() - 1);
+      t.tick();
+      expect([t.paused(), t.installs()]).toEqual([0, 0]);
+      t.setWorking(1);
+      t.advance(1);
+      t.tick();
+      expect([t.paused(), t.installs()]).toEqual([0, 0]);
+      t.setWorking(0);
+      t.tick();
+      await flush();
+      expect(t.installs()).toBe(disk ? 0 : 1);
+      if (disk) expect(t.resumed()).toBe(1);
+      t.app.close();
+      const restarted = setup({ settings });
+      const info = ready({ state: "none" });
+      restarted.report({
+        ...info,
+        desktop: { ...info.desktop, version: disk || launch ? "0.1.5" : target },
+      });
+      expect(restarted.app.info().recovery).toMatchObject({
+        target,
+        from: "0.1.5",
+        ...(disk
+          ? { status: "failed", failure: "backup" }
+          : launch
+            ? { status: "failed", failure: "version" }
+            : { status: "resumed" }),
+      });
+      expect(restarted.installs()).toBe(0);
+    }
+  });
+
+  it("never substitutes a new version, exceeds the approved slot or interrupts a job that started during backup", async () => {
+    const late = setup();
+    late.report(ready());
+    late.app.requestInstall("idle", "local", "0.1.6", late.now() + 1000);
+    late.advance(3601000);
+    late.tick();
+    expect(late.app.info().recovery?.failure).toBe("late");
+    expect(late.installs()).toBe(0);
+    const changed = setup();
+    changed.report(ready());
+    changed.app.requestInstall("idle", "local", "0.1.6", changed.now() + 1000);
+    changed.report(ready({ version: "0.1.7" }));
+    changed.advance(1001);
+    changed.tick();
+    expect(changed.installs()).toBe(0);
+    expect(changed.app.info().recovery?.failure).toBe("changed");
+    for (const during of ["backup", "said"] as const) {
+      let finish = () => {};
+      const t = setup({
+        [during]: () =>
+          new Promise<void>((resolve) => {
+            finish = resolve;
+          }),
+      });
+      t.report(ready());
+      t.app.requestInstall("idle", "local");
+      await flush();
+      t.setWorking(1);
+      finish();
+      await flush();
+      expect(t.installs()).toBe(0);
+      expect(t.app.info().recovery?.failure).toBe("busy");
+      expect(t.resumed()).toBe(1);
+    }
   });
 
   it("schedules periodic, client-connect, and failed-fetch update checks without spamming", () => {

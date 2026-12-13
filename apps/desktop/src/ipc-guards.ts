@@ -41,7 +41,7 @@ export function validateNoticeCloseTag(value: unknown): string | undefined {
 export type ServerIpcMessage =
   | { moon: "hello" }
   | { moon: "check" }
-  | { moon: "install" }
+  | { moon: "install"; version: string }
   | TrayData
   | { moon: "settings"; openAtLogin?: boolean; preventSleep?: boolean; sleepPolicy?: SleepPolicy }
   | { moon: "notice.show"; notice: DesktopNotice; mutedAs: string }
@@ -62,7 +62,9 @@ export function parseServerIpcMessage(message: unknown): ServerIpcMessage | unde
     case "check":
       return { moon: "check" };
     case "install":
-      return { moon: "install" };
+      return typeof m.version === "string" && m.version.length > 0 && m.version.length <= 100
+        ? { moon: "install", version: m.version }
+        : undefined;
     case "settings": {
       const openAtLogin = typeof m.openAtLogin === "boolean" ? m.openAtLogin : undefined;
       const preventSleep = typeof m.preventSleep === "boolean" ? m.preventSleep : undefined;

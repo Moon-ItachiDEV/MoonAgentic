@@ -328,6 +328,13 @@
   margin: 18px 0 14px;
   flex: none;
 }
+.upw .ubody:has(.restart-check) {
+  overflow-y: auto;
+  touch-action: pan-y;
+}
+.upw .ubody:has(.restart-check) > * {
+  flex-shrink: 0;
+}
 .upw .ubody {
   display: flex;
   flex-direction: column;
@@ -794,4 +801,47 @@ html[data-dev="desk"] .upw .uft .b2 {
 /* While the app is replaced, the card says it reconnects: the page's own notice stays out. */
 .scr.upi .offp:not(.unsaved) {
   display: none;
+}
+
+.upw .restart-check {
+  margin: 0 0 12px;
+  border: 1px solid var(--track);
+  padding: 12px;
+  border-radius: 14px;
+  color: var(--fg);
+  font-size: 13px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.upw .restart-check p {
+  margin: 4px 0;
+}
+.upw .restart-check label {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  margin: 8px 0;
+}
+.upw .restart-check input {
+  min-width: 0;
+  width: 100%;
+  padding: 6px;
+  border: 1px solid var(--track);
+  background: var(--bg);
+  color: var(--fg);
+  border-radius: 8px;
+  font-size: 16px;
+  min-height: 44px;
+}
+.upw .restart-check summary {
+  cursor: pointer;
+  min-height: 44px;
+  line-height: 44px;
+  font-weight: 600;
+}
+.upw .restart-check button {
+  white-space: normal;
+  height: auto;
+  min-height: 44px;
+  padding-block: 6px;
 }

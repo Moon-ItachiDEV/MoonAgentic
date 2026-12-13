@@ -200,6 +200,20 @@ describe("a newer version of MoonAgentic", () => {
       await card.getByText("Fenêtre de mise à jour repensée").waitFor();
       await card.getByText("#197").first().waitFor();
       await card.getByText("actuelle 0.1.15").waitFor();
+      await card.getByText("Avant le redémarrage").waitFor();
+      await card.getByText(/Brouillons enregistrés ici/).waitFor();
+      await card.getByText("Choisir un créneau").click();
+      const scheduled = card.getByLabel("Début du créneau");
+      const time = new Date(Date.now() + 3600_000);
+      const local = new Date(time.getTime() - time.getTimezoneOffset() * 60000)
+        .toISOString()
+        .slice(0, 16);
+      await scheduled.fill(local);
+      await byBtn(card, /Installer à cette heure/).click();
+      await card.getByText(/Créneau local/).waitFor();
+      expect(shell.installs).toBe(0);
+      await byBtn(card, "Annuler", true).click();
+      await card.getByText(/Demande annulée/).waitFor();
       await shot(page, "carte-prete");
       await byBtn(card, "Plus tard").click();
       await poll(() => card.isVisible()).toBe(false);
@@ -214,6 +228,7 @@ describe("a newer version of MoonAgentic", () => {
       const done = byDlg(page, "MoonAgentic 0.1.16 installée");
       await done.waitFor({ timeout: 30_000 });
       await done.getByText("Mise à jour installée").waitFor();
+      await done.getByText(/Version 0.1.16 confirmée après 0.1.15/).waitFor();
       await done.getByText("était 0.1.15").waitFor();
       await done.getByText("Une note sans numéro").waitFor();
       await shot(page, "installee");

@@ -1152,7 +1152,12 @@ export const ClientMessage = z.discriminatedUnion("type", [
   /** Looks for a newer version of MoonAgentic now. */
   z.object({ type: z.literal("app.check") }),
   /** Installs the version downloaded: once no thread is at work, or at once. */
-  z.object({ type: z.literal("app.install"), when: z.enum(["idle", "now"]) }),
+  z.object({
+    type: z.literal("app.install"),
+    when: z.enum(["idle", "now"]),
+    version: z.string().min(1).max(100).optional(),
+    notBefore: z.number().int().positive().optional(),
+  }),
   /** Takes back an install that waits for the threads to finish. */
   z.object({ type: z.literal("app.cancel") }),
   /** Changes how the app looks for versions and runs; those not given stay. */

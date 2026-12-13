@@ -12,9 +12,12 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import { readPref, writePref } from "../prefs.ts";
+import { draftTally } from "../drafts.ts";
 import { useTick } from "../use-tick.ts";
 import {
   cardState,
+  recoveryText,
   closeUpdateCard,
   downloadPace,
   etaLabel,
@@ -59,6 +62,78 @@ export function useApp() {
 const runningThreads = () =>
   connection.getState().threads.filter((t) => t.status === "running").length;
 
+function PrepareUpdate({ app, active }: { app: AppInfo; active: number }) {
+  const u = app.update;
+  const [time, choose] = useState("");
+  const [error, warn] = useState("");
+  const threads = useSyncExternalStore(connection.subscribe, () => connection.getState().threads);
+  const pending = useSyncExternalStore(connection.subscribe, () => {
+    const s = connection.getState();
+    return s.requests.length + s.questions.length;
+  });
+  const queued = threads.reduce((n, t) => n + (t.queue?.length ?? 0), 0);
+  const drafts = draftTally();
+  const later = () => {
+    const at = new Date(time).getTime();
+    if (!Number.isFinite(at) || at <= Date.now() || at > Date.now() + 30 * 86400000) {
+      warn("Choisis un créneau futur dans les trente prochains jours.");
+      return;
+    }
+    if (!connection.send({ type: "app.install", when: "idle", notBefore: at, version: u.version }))
+      warn("Demande non transmise. Vérifie la connexion.");
+  };
+  return (
+    <section className="restart-check" aria-label="Avant le redémarrage">
+      <strong>Avant le redémarrage</strong>
+      <p>
+        Travaux actifs · {active} · Décisions · {pending} · Messages en file · {queued}
+      </p>
+      <p>
+        Brouillons enregistrés ici · {drafts.saved} · Opérations à confirmer ·{" "}
+        {connection.outstanding()}
+      </p>
+      {drafts.temporary > 0 && (
+        <p role="alert">
+          Brouillons en mémoire uniquement · {drafts.temporary}. Copie-les avant de fermer.
+        </p>
+      )}
+      {active > 0 && <p>Une installation immédiate interrompt les travaux en cours.</p>}
+      {u.install?.notBefore && u.install.until ? (
+        <p>
+          Créneau local · {new Date(u.install.notBefore).toLocaleString("fr-FR")} –{" "}
+          {new Date(u.install.until).toLocaleTimeString("fr-FR")}. Le serveur attend la fin des
+          travaux.
+        </p>
+      ) : (
+        !u.install && (
+          <details>
+            <summary>Choisir un créneau</summary>
+            <p>
+              Heure de cet appareil. L’application attend une heure au plus que les travaux se
+              terminent. Si elle est fermée, le créneau est annulé.
+            </p>
+            <label>
+              Début du créneau
+              <input
+                type="datetime-local"
+                value={time}
+                onChange={(e) => {
+                  choose(e.target.value);
+                  warn("");
+                }}
+              />
+            </label>
+            {error && <p role="alert">{error}</p>}
+            <button className="b2 soft press" disabled={!time} onClick={later}>
+              Installer à cette heure si disponible
+            </button>
+          </details>
+        )
+      )}
+    </section>
+  );
+}
+
 /** How many notes show before « n de plus ». */
 const NOTES_SHOWN = 6;
 /** How long the card's entrance plays: after it, only what changes moves. */
@@ -76,11 +151,11 @@ const STARS: [number, number, number][] = [
 ];
 
 /** What the version brings, ticked line by line. */
-function Notes(props: { notes: UpdateNote[]; all: boolean; onAll: () => void }) {
-  const { notes, all } = props;
+function Notes(props: { limit?: number; notes: UpdateNote[]; all: boolean; onAll: () => void }) {
+  const { notes, all, limit = NOTES_SHOWN } = props;
   if (!notes.length) return null;
-  const more = notes.length - NOTES_SHOWN;
-  const shown = all || more <= 0 ? notes : notes.slice(0, NOTES_SHOWN);
+  const more = notes.length - limit;
+  const shown = all || more <= 0 ? notes : notes.slice(0, limit);
   return (
     <>
       <div className="usec">
@@ -91,8 +166,8 @@ function Notes(props: { notes: UpdateNote[]; all: boolean; onAll: () => void }) 
           <div
             key={i}
             role="listitem"
-            className={`urow${i >= NOTES_SHOWN ? " new" : ""}`}
-            style={{ "--i": i >= NOTES_SHOWN ? i - NOTES_SHOWN : i } as React.CSSProperties}
+            className={`urow${i >= limit ? " new" : ""}`}
+            style={{ "--i": i >= limit ? i - limit : i } as React.CSSProperties}
           >
             <DrawnCheck />
             <span className="tx">{n.title}</span>
@@ -102,7 +177,7 @@ function Notes(props: { notes: UpdateNote[]; all: boolean; onAll: () => void }) 
         {!all && more > 0 && (
           <button
             className="umore"
-            style={{ "--i": NOTES_SHOWN } as React.CSSProperties}
+            style={{ "--i": limit } as React.CSSProperties}
             onClick={props.onAll}
           >
             {more} de plus
@@ -272,6 +347,17 @@ function Card(props: {
   const { app, memo } = props;
   const u = app.update;
   const look: Look = memo ? "done" : cardState(app);
+  const [approving, approve] = useState<string>();
+  const interrupt = () => {
+    if (!u.version) return;
+    if (approving !== u.version) {
+      approve(u.version);
+      return;
+    }
+    connection.send({ type: "app.install", when: "now", version: approving });
+    approve(undefined);
+  };
+  useEffect(() => approve(undefined), [u.install?.at, u.version, look]);
   const send = (message: Parameters<typeof connection.send>[0]) => connection.send(message);
   const root = useRef<HTMLDivElement>(null);
 
@@ -471,8 +557,8 @@ function Card(props: {
           Annuler
         </button>
         <span className="sp" />
-        <button className="b2 ink press" onClick={() => send({ type: "app.install", when: "now" })}>
-          Installer maintenant
+        <button className="b2 ink press" onClick={interrupt}>
+          {approving ? "Confirmer l’arrêt" : "Installer maintenant"}
         </button>
       </>
     ) : look === "done" ? (
@@ -510,14 +596,14 @@ function Card(props: {
       </>
     ) : working > 0 ? (
       <>
-        <button className="ulink" onClick={() => send({ type: "app.install", when: "now" })}>
+        <button className="ulink" onClick={interrupt}>
           <I n="bolt" s={15} />
-          Maintenant
+          {approving ? "Confirmer l’arrêt" : "Maintenant"}
         </button>
         <span className="sp" />
         <button
           className="b2 ink press"
-          onClick={() => send({ type: "app.install", when: "idle" })}
+          onClick={() => send({ type: "app.install", when: "idle", version: u.version })}
         >
           Quand rien ne tourne
         </button>
@@ -528,7 +614,7 @@ function Card(props: {
         <span className="sp" />
         <button
           className="b2 ink press"
-          onClick={() => send({ type: "app.install", when: "idle" })}
+          onClick={() => send({ type: "app.install", when: "idle", version: u.version })}
         >
           Installer
         </button>
@@ -618,10 +704,23 @@ function Card(props: {
         </div>
         <div className="uhr" />
         <div className="ubody uswap" key={stepped ? "steps" : "notes"}>
+          {recoveryText(app) && (look === "done" || app.recovery?.target === u.version) && (
+            <p className="restart-check" role="status">
+              {recoveryText(app)}
+            </p>
+          )}
+          {(look === "waiting" || look === "ready") && app.kind === "windows" && (
+            <PrepareUpdate app={app} active={working} key={u.version} />
+          )}
           {stepped ? (
             <Steps app={app} connected={props.connected} />
           ) : (
-            <Notes notes={notes} all={allNotes} onAll={() => setAllNotes(true)} />
+            <Notes
+              limit={look === "ready" && app.kind === "windows" ? 3 : NOTES_SHOWN}
+              notes={notes}
+              all={allNotes}
+              onAll={() => setAllNotes(true)}
+            />
           )}
           {look === "git" && (
             <div className="ucmd">
@@ -672,6 +771,18 @@ export function AppUpdateHost() {
     }
   }, [app, memo]);
   const fate = memoFate(memo, app, connected);
+  const lastReceipt = useRef<string>("");
+  useEffect(() => {
+    const r = app?.recovery;
+    if (!app || !r || !connected || !connection.getState().ready || app.update.phase) return;
+    const text = recoveryText(app);
+    if (!text) return;
+    const key = [r.target, r.at, r.status, r.failure].join("/");
+    if (lastReceipt.current === key || readPref("updates.seenRecovery") === key) return;
+    lastReceipt.current = key;
+    writePref("updates.seenRecovery", key);
+    if (fate !== "show" && r.failure !== "cancelled") connection.notify(text);
+  }, [app, connected, fate]);
   useEffect(() => {
     if (fate !== "drop") return;
     saveMemo(undefined);
@@ -779,6 +890,11 @@ export function AppUpdateSettings(props: {
             </button>
           )}
         </Row>
+        {recoveryText(app) && (
+          <Row title="Dernière reprise" text={recoveryText(app)}>
+            <span className="mono">{app.recovery?.target}</span>
+          </Row>
+        )}
         {updateShown(app) && (
           <Row
             title={app.kind === "git" ? "Nouvelle version sur main" : `MoonAgentic ${u.version}`}

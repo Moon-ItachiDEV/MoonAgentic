@@ -1,7 +1,7 @@
 // MoonAgentic's desktop shell: it runs the same server as `pnpm start` and shows the same
 // interface in a window, with an icon by the clock so that it keeps running once closed.
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statfsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -226,7 +226,7 @@ function fromServer(message: unknown): void {
       else report();
       return;
     case "install":
-      void installUpdate();
+      void installUpdate(parsed.version);
       return;
     case "settings":
       if (parsed.openAtLogin !== undefined && loginItemSupported()) {
@@ -256,8 +256,23 @@ function fromServer(message: unknown): void {
  * first: Windows keeps a running program's files locked, the installer could not write them.
  * The installer runs silent, in the same folder, and starts MoonAgentic again once done.
  */
-async function installUpdate(): Promise<void> {
+async function installUpdate(expected: string): Promise<void> {
   if (installing) return;
+  if (updater.state.state !== "ready" || updater.state.version !== expected) {
+    updater.fail("La version prête a changé. Vérifie la nouvelle version avant de confirmer.");
+    return;
+  }
+  try {
+    const fs = statfsSync(path.dirname(process.execPath));
+    if (fs.bavail * fs.bsize < (updater.state.size ?? 0)) {
+      updater.fail(
+        "Espace disque insuffisant pour déployer la mise à jour. Libère de la place et réessaie.",
+      );
+      return;
+    }
+  } catch {
+    /* No estimate on this volume. The backup and installer checks still apply. */
+  }
   // Held: a look that ends while the server stops must not remove it before it starts.
   const installer = process.platform === "win32" ? updater.hold() : undefined;
   if (!installer) {

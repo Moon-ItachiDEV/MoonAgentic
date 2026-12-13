@@ -73,6 +73,14 @@ function save(
 }
 
 /** The draft of a thread, or "" when there is none. */
+export function draftTally() {
+  const drafts = load();
+  return {
+    saved: Object.keys(drafts).filter((id) => !unsaved.has(id)).length,
+    temporary: [...unsaved.values()].filter(Boolean).length,
+  };
+}
+
 export function readDraft(threadId: string): string {
   return load()[threadId]?.text ?? "";
 }

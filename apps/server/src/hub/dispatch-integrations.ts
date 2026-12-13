@@ -418,6 +418,8 @@ export async function handleIntegrationMessage(
       host.app.requestInstall(
         message.when,
         client.deviceId ? `depuis ${device?.name ?? "un appareil jumelé"}` : "sur cet ordinateur",
+        message.version,
+        message.notBefore,
       );
       return;
     }

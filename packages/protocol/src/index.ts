@@ -48,6 +48,7 @@ export {
   type AppInfo,
   type AppKind,
   type AppUpdate,
+  type UpdateReceipt,
   MAX_UPDATE_NOTES,
   UPDATE_EVERY_MS,
   UPDATE_QUICK_MS,
