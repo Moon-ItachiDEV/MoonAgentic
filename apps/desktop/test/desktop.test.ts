@@ -328,6 +328,17 @@ describe("stripServerSrc", () => {
       path.join(stageMods, "@moonagentic", "protocol"),
     );
 
+    const staged = JSON.parse(
+      fs.readFileSync(path.join(stageMods, "@moonagentic", "protocol", "package.json"), "utf8"),
+    );
+    const initial = JSON.parse(
+      fs.readFileSync(path.join(repoRoot, "packages", "protocol", "package.json"), "utf8"),
+    );
+    expect(Object.keys(staged.exports)).toEqual(Object.keys(initial.exports));
+    for (const entry of Object.values(staged.exports) as string[]) {
+      expect(entry).toMatch(/\.js$/);
+      expect(fs.existsSync(path.join(stageMods, "@moonagentic", "protocol", entry))).toBe(true);
+    }
     // Link production runtime dependencies into staged hoisted node_modules (junction works unprivileged on Windows).
     const linkType = process.platform === "win32" ? "junction" : "dir";
     const linkDep = (fromBase: string, name: string) => {

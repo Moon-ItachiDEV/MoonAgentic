@@ -1,4 +1,3 @@
-import { z } from "zod";
 export { deliveryQueries } from "./delivery-queries.ts";
 
 type Metadata = { repo: string; at: number };
@@ -92,149 +91,170 @@ export interface RepairCase extends Metadata {
 }
 export type DeliveryRecord = ControlReport | BranchGraph | ReleaseSummary | RepairCase;
 
-const id = z.number().int().positive();
-const oid = z.string().regex(/^[0-9a-f]{40,64}$/i);
-const label = z.string().max(512);
-const when = z
-  .string()
-  .nullish()
-  .transform((s) => (s && Number.isFinite(Date.parse(s)) ? Date.parse(s) : undefined));
-const web = z
-  .url({ protocol: /^https$/ })
-  .max(2048)
-  .regex(/^https:\/\/[a-z\d][a-z\d.-]*(?::\d+)?(?:\/[^\s\\]*)?$/i);
-const maybeWeb = web.nullish().catch(undefined);
-const sha = z.object({ oid });
+// These same bounded fields are read in the desktop server and offline in the browser.
+// Never return unrecognised keys from a local import.
+type Field<T> = (value: unknown) => T;
+const invalid = (): never => {
+  throw new Error("Champ GitHub invalide.");
+};
+function record(v: unknown) {
+  if (v && typeof v === "object" && !Array.isArray(v)) return v as Record<string, unknown>;
+  return invalid();
+}
+function fields<T extends Record<string, Field<unknown>>>(read: T) {
+  const keys = Object.keys(read);
+  return (value: unknown) => {
+    const raw = record(value);
+    return Object.fromEntries(keys.map((k) => [k, read[k]!(raw[k])])) as {
+      [K in keyof T]: ReturnType<T[K]>;
+    };
+  };
+}
+function list<T>(read: Field<T>, limit: number) {
+  return (v: unknown): T[] => (Array.isArray(v) && v.length <= limit ? v.map(read) : invalid());
+}
+function maybe<T>(read: Field<T>) {
+  return (v: unknown) => (v == null ? undefined : read(v));
+}
+const flag = (v: unknown) => (typeof v === "boolean" ? v : invalid());
+const count = (v: unknown) =>
+  typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? v : invalid();
+const id = (v: unknown) => count(v) || invalid();
+const oid = (v: unknown) =>
+  typeof v === "string" && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(v) ? v : invalid();
+const label = (v: unknown) => (typeof v === "string" && v.length <= 512 ? v : invalid());
+const body = (v: unknown) => (typeof v === "string" && v.length <= 200000 ? v : invalid());
+const when = (v: unknown) =>
+  typeof v === "string" && Number.isFinite(Date.parse(v)) ? Date.parse(v) : undefined;
+const maybeWeb = (v: unknown) =>
+  typeof v === "string" &&
+  v.length <= 2048 &&
+  /^https:\/\/[a-z\d][a-z\d.-]*(?::\d+)?(?:\/[^\s\\]*)?$/i.test(v)
+    ? v
+    : undefined;
+const web = (v: unknown) => maybeWeb(v) ?? invalid();
+const sha = fields({ oid });
 const named = { number: id, url: web, title: label };
-const pull = z.object({
-  ...named,
-  headRefOid: oid,
-  state: label,
-  mergedAt: when,
-  mergeCommit: sha.nullish(),
-});
-const job = z.object({
+const pull = { ...named, headRefOid: oid, state: label, mergedAt: when, mergeCommit: maybe(sha) };
+const job = fields({
   __typename: label,
-  name: label.nullish(),
-  context: label.nullish(),
-  state: label.nullish(),
+  name: maybe(label),
+  context: maybe(label),
+  state: maybe(label),
   url: maybeWeb,
   detailsUrl: maybeWeb,
   targetUrl: maybeWeb,
-  status: label.nullish(),
-  conclusion: label.nullish(),
+  status: maybe(label),
+  conclusion: maybe(label),
   startedAt: when,
   completedAt: when,
   createdAt: when,
-  isRequired: z.boolean().nullish(),
-  commit: sha.nullish(),
-  checkSuite: z
-    .object({
-      app: z.object({ slug: label.nullish() }).nullish(),
-      commit: sha.nullish(),
-      workflowRun: z
-        .object({
-          databaseId: id.nullish(),
-          runAttempt: id.nullish(),
+  isRequired: maybe(flag),
+  commit: maybe(sha),
+  checkSuite: maybe(
+    fields({
+      app: maybe(fields({ slug: maybe(label) })),
+      commit: maybe(sha),
+      workflowRun: maybe(
+        fields({
+          databaseId: maybe(id),
+          runAttempt: maybe(id),
           url: maybeWeb,
-          workflow: z.object({ name: label }).nullish(),
-        })
-        .nullish(),
-    })
-    .nullish(),
+          workflow: maybe(fields({ name: label })),
+        }),
+      ),
+    }),
+  ),
 });
-const count = z.number().int().nonnegative();
-const rollup = z.object({
-  state: label.nullish(),
-  contexts: z.object({ nodes: z.array(job).max(100), totalCount: count }),
+function connection<T>(member: Field<T>, limit: number) {
+  return fields({ nodes: list(member, limit), totalCount: count });
+}
+const commit = fields({
+  oid,
+  statusCheckRollup: maybe(fields({ state: maybe(label), contexts: connection(job, 100) })),
 });
-const commit = z.object({ oid, statusCheckRollup: rollup.nullish() });
-const snapshot = pull.extend({
+const snapshot = fields({
+  ...pull,
   headRefName: label,
   baseRefName: label,
-  baseRef: z
-    .object({
-      branchProtectionRule: z
-        .object({ requiredStatusCheckContexts: z.array(label).max(500).nullish() })
-        .nullish(),
-    })
-    .nullish(),
-  commits: z.object({ nodes: z.array(z.object({ commit })).max(1) }),
+  baseRef: maybe(
+    fields({
+      branchProtectionRule: maybe(fields({ requiredStatusCheckContexts: maybe(list(label, 500)) })),
+    }),
+  ),
+  commits: fields({ nodes: list(fields({ commit }), 1) }),
 });
-const branch = z.object({
+const branch = fields({
   ...named,
   headRefName: label,
   headRefOid: oid,
   baseRefName: label,
-  isDraft: z.boolean(),
-  isCrossRepository: z.boolean(),
-  body: z.string().max(200000),
+  isDraft: flag,
+  isCrossRepository: flag,
+  body,
   mergeable: label,
   mergeStateStatus: label,
-  files: z.object({
-    totalCount: count,
-    nodes: z.array(z.object({ path: z.string().max(4096) })).max(100),
-  }),
-  commits: z.object({
-    nodes: z
-      .array(
-        z.object({
-          commit: sha.extend({ statusCheckRollup: z.object({ state: label }).nullish() }),
-        }),
-      )
-      .max(1),
+  files: connection(
+    fields({ path: (v: unknown) => (typeof v === "string" && v.length <= 4096 ? v : invalid()) }),
+    100,
+  ),
+  commits: fields({
+    nodes: list(
+      fields({ commit: fields({ oid, statusCheckRollup: maybe(fields({ state: label })) }) }),
+      1,
+    ),
   }),
 });
-const map = z.object({
-  defaultBranchRef: z.object({ name: label }).nullish(),
-  pullRequests: z.object({ totalCount: count, nodes: z.array(branch).max(50) }),
-  recent: z.object({ nodes: z.array(z.object({ number: id })).max(60) }),
+const map = fields({
+  defaultBranchRef: maybe(fields({ name: label })),
+  pullRequests: connection(branch, 50),
+  recent: fields({ nodes: list(fields({ number: id }), 60) }),
 });
-const change = pull.extend({
+const change = fields({
+  ...pull,
   baseRefOid: oid,
-  commits: z
-    .object({ nodes: z.array(z.object({ commit: sha.extend({ committedDate: when }) })).max(1) })
-    .optional(),
-  repository: z.object({ nameWithOwner: label }),
+  commits: maybe(
+    fields({ nodes: list(fields({ commit: fields({ oid, committedDate: when }) }), 1) }),
+  ),
+  repository: fields({ nameWithOwner: label }),
 });
-const issue = z.object({
+const closingCommit = fields({ oid, url: web, committedDate: when });
+function linked(v: unknown) {
+  if (v == null) return;
+  const c = record(v);
+  if ("number" in c) return change(c);
+  if ("oid" in c) return closingCommit(c);
+  if (Object.keys(c).length) invalid();
+}
+const issue = fields({
   ...named,
-  body: z.string().max(200000),
+  body,
   state: label,
   closedAt: when,
-  timelineItems: z.object({
-    totalCount: count,
-    nodes: z
-      .array(
-        z.object({
-          source: z.union([change, z.object({}).strict()]).nullish(),
-          closer: z
-            .union([change, sha.extend({ url: web, committedDate: when }), z.object({}).strict()])
-            .nullish(),
-        }),
-      )
-      .max(50),
-  }),
+  timelineItems: connection(fields({ source: linked, closer: linked }), 50),
 });
-const release = z.object({
-  pullRequest: pull,
-  ref: z.object({ name: label, target: z.union([commit, z.object({ target: commit })]) }).nullish(),
-  release: z
-    .object({
+const release = fields({
+  pullRequest: fields(pull),
+  ref: maybe(
+    fields({
+      name: label,
+      target: (v: unknown) => ("target" in record(v) ? fields({ target: commit })(v) : commit(v)),
+    }),
+  ),
+  release: maybe(
+    fields({
       tagName: label,
       url: web,
-      isDraft: z.boolean(),
-      isPrerelease: z.boolean(),
+      isDraft: flag,
+      isPrerelease: flag,
       publishedAt: when,
-      description: z.string().max(200000).nullish(),
-      releaseAssets: z.object({
-        totalCount: count,
-        nodes: z
-          .array(z.object({ name: label, size: count, digest: label.nullish(), downloadUrl: web }))
-          .max(100),
-      }),
-    })
-    .nullish(),
+      description: maybe(body),
+      releaseAssets: connection(
+        fields({ name: label, size: count, digest: maybe(label), downloadUrl: web }),
+        100,
+      ),
+    }),
+  ),
 });
 
 function status(raw: string | null | undefined): ControlLine["status"] {
@@ -263,7 +283,7 @@ function status(raw: string | null | undefined): ControlLine["status"] {
       return "unknown";
   }
 }
-function controls(head: string, source?: z.infer<typeof commit>, required: string[] = []) {
+function controls(head: string, source?: ReturnType<typeof commit>, required: string[] = []) {
   const contexts = source?.statusCheckRollup?.contexts;
   let partial = !contexts || contexts.totalCount !== contexts.nodes.length || source?.oid !== head;
   const lines = new Map<string, ControlLine>();
@@ -328,18 +348,12 @@ export function readDelivery(
   at = Date.now(),
   expected?: { repo?: string; number?: number; tag?: string },
 ): DeliveryRecord {
-  const outer = z
-    .object({ data: z.unknown().optional(), errors: z.array(z.unknown()).optional() })
-    .parse(raw);
-  if (outer.errors?.length) throw new Error("Une partie de la réponse GitHub est inaccessible.");
-  const { repository: r } = z
-    .object({
-      repository: z
-        .object({ nameWithOwner: z.string().regex(/^[a-z0-9_.-]+\/[a-z0-9_.-]+$/i) })
-        .passthrough(),
-    })
-    .parse(outer.data ?? raw);
-  const repo = r.nameWithOwner;
+  const outer = record(raw);
+  if (outer.errors != null && (!Array.isArray(outer.errors) || outer.errors.length))
+    throw new Error("Une partie de la réponse GitHub est inaccessible.");
+  const r = record(record(outer.data ?? raw).repository);
+  const repo = label(r.nameWithOwner);
+  if (!/^[a-z0-9_.-]+\/[a-z0-9_.-]+$/i.test(repo)) invalid();
   if (expected?.repo && repo.toLowerCase() !== expected.repo.toLowerCase())
     throw new Error("Dépôt différent.");
   const identity = (p: { number: number; title: string; url: string }) => {
@@ -347,7 +361,7 @@ export function readDelivery(
     return { repo, at, number: p.number, title: p.title, url: p.url };
   };
   if (view === "checks") {
-    const p = snapshot.parse(r.pullRequest);
+    const p = snapshot(r.pullRequest);
     const required = p.baseRef?.branchProtectionRule?.requiredStatusCheckContexts;
     return {
       view,
@@ -360,7 +374,7 @@ export function readDelivery(
     };
   }
   if (view === "map") {
-    const source = map.parse(r);
+    const source = map(r);
     const open = source.pullRequests.nodes.map((p): BranchNode => {
       const checked = p.commits.nodes[0]?.commit;
       const state = checked?.oid === p.headRefOid ? checked.statusCheckRollup?.state : undefined;
@@ -399,7 +413,7 @@ export function readDelivery(
     };
   }
   if (view === "issue") {
-    const i = issue.parse(r.issue);
+    const i = issue(r.issue);
     const changes = new Map<string, RepairCase["changes"][number]>();
     for (const node of i.timelineItems.nodes) {
       const c = node.closer ?? node.source;
@@ -435,7 +449,7 @@ export function readDelivery(
       changes: [...changes.values()],
     };
   }
-  const doc = release.parse(r),
+  const doc = release(r),
     p = doc.pullRequest,
     a = doc.release;
   const target = doc.ref?.target;
