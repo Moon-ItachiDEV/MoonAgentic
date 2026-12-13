@@ -133,3 +133,20 @@ it("only approves a criterion on explicit choice and keeps that version after re
     expect(await byBtn(desk, /Réponse .*Résultat de la tentative 2/).count()).toBe(2);
     expect(await scrollWidth(page)).toBeLessThanOrEqual(IPHONE.viewport.width);
   }));
+
+it("compares changed plans and confirms allocation of the two named missions", () =>
+  withPage(env, { ...IPHONE, path: "/t/task" }, async (page) => {
+    const desk = await board(page);
+    await byBtn(desk, "Fichiers", true).click();
+    await desk.getByRole("combobox", { name: "Comparer avec" }).selectOption("task2");
+    const fields = desk.getByRole("textbox", { name: /Chemins prévus/ });
+    for (const field of [fields.first(), fields.last()]) await field.fill("src/demo.ts");
+    await desk.getByText(/Même fichier et dossier partagé/).waitFor();
+    await desk.getByRole("checkbox").last().check();
+    await desk.getByText(/Lecture seule déclarée/).waitFor();
+    await byBtn(desk, "Revoir la répartition").click();
+    await desk.getByText(/Enregistrer pour .*Lecture task.*Lecture task2/).waitFor();
+    await byBtn(desk, "Confirmer la répartition").click();
+    await desk.getByText(/Répartition enregistrée/).waitFor();
+    expect(await scrollWidth(page)).toBeLessThanOrEqual(IPHONE.viewport.width);
+  }));

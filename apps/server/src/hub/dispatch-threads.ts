@@ -1,4 +1,5 @@
 // ClientMessage handlers for threads, turns, reviews, coordinators, permissions, questions, and search.
+import { missionFiles } from "./mission-files.ts";
 import { missionCriteria } from "./mission-criteria.ts";
 import { missionJournal } from "./mission-journal.ts";
 import { createHash } from "node:crypto";
@@ -52,6 +53,7 @@ export type ThreadClientMessage = Extract<
       | "thread.missionOrder"
       | "thread.missionJournal"
       | "thread.missionCriteria"
+      | "thread.missionFiles"
       | "thread.compareAccess"
       | "thread.setPermissionMode"
       | "thread.setModel"
@@ -314,6 +316,11 @@ export async function handleThreadMessage(
     case "thread.missionCriteria": {
       const checklist = await missionCriteria(host, client, message);
       client.send({ type: "missionChecklist", requestId: message.requestId, checklist });
+      return;
+    }
+    case "thread.missionFiles": {
+      const comparison = await missionFiles(host, message);
+      client.send({ type: "missionFiles", requestId: message.requestId, comparison });
       return;
     }
     case "thread.compareAccess":

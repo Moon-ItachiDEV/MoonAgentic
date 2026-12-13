@@ -260,6 +260,23 @@ export interface MissionChecklist {
   artifacts: Artifact[];
   capped: boolean;
 }
+export interface FileAssignment {
+  paths: string[];
+  readOnly: boolean;
+  note: string;
+}
+export interface MissionFiles {
+  at: number;
+  shared: boolean;
+  sides: (FileAssignment & {
+    id: string;
+    branch?: string;
+    changes: string[];
+    omitted: number;
+    unavailable: boolean;
+    expected: string;
+  })[];
+}
 export interface AgentInfo {
   id: AgentId;
   name: string;
@@ -2139,6 +2156,7 @@ export type ServerMessage =
   | { type: "missionOrder"; requestId: string; order: MissionOrder }
   | { type: "missionJournal"; requestId: string; journal: MissionJournal }
   | { type: "missionChecklist"; requestId: string; checklist: MissionChecklist }
+  | { type: "missionFiles"; requestId: string; comparison: MissionFiles }
   | { type: "accessComparison"; requestId: string; agents: AccessComparison[] }
   | { type: "requests"; requests: PendingRequest[] }
   /** Sent by the host once the pending call has been resolved. Not an execution result. */

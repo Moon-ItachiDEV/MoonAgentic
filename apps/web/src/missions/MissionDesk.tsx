@@ -2,6 +2,7 @@ import type { MissionOrder, Thread } from "@moonagentic/protocol";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { connection, newId } from "../connection.ts";
 import { Criteria } from "./Criteria.tsx";
+import { Files } from "./Files.tsx";
 import { Journal } from "./Journal.tsx";
 import { appLock } from "../app-lock.ts";
 import { Sheet } from "../v2/Sheet.tsx";
@@ -47,6 +48,7 @@ export default function MissionDesk({
               {[
                 ["journal", "Tentatives"],
                 ["criteria", "Critères"],
+                ["files", "Fichiers"],
                 ["order", "File"],
               ].map(([id, title]) => (
                 <button
@@ -74,6 +76,7 @@ export default function MissionDesk({
               </label>
             )}
             {tab === "journal" && <Journal thread={active} key={active.id} onOpen={onOpen} />}
+            {tab === "files" && <Files thread={active} key={active.id} threads={threads} />}
             {tab === "criteria" && <Criteria thread={active} key={active.id} onOpen={onOpen} />}
           </>
         )}

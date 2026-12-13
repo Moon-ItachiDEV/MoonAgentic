@@ -2487,6 +2487,39 @@ export async function changedPaths(dir: string, base: string): Promise<string[]>
   return [...new Set([...changed.split("\0"), ...added.split("\0")].filter(Boolean))];
 }
 
+/** A bounded, project-relative observation. Include deleted files and both sides of
+ * renames. No fetch, external diff, checkout, or index refresh. */
+export async function observePaths(dir: string, base: string, limit = 120) {
+  const changes = new Set<string>();
+  let omitted = 0;
+  const read = async (args: string[]) => {
+    let tail = "";
+    await gitStream(dir, args, { GIT_OPTIONAL_LOCKS: "0" }, (text) => {
+      const names = (tail + text).split("\0");
+      tail = names.pop()!;
+      for (const name of names) {
+        if (!name || changes.has(name)) continue;
+        if (changes.size >= limit || name.length > 400) omitted++;
+        else changes.add(name);
+      }
+    });
+    if (tail) omitted++;
+  };
+  await read([
+    "diff",
+    "--relative",
+    "--name-only",
+    "--no-renames",
+    "--no-ext-diff",
+    "-z",
+    base,
+    "--",
+    ".",
+  ]);
+  await read(["ls-files", "-z", "--others", "--exclude-standard", "--", "."]);
+  return { changes: [...changes].sort(), omitted };
+}
+
 /** A branch name GitHub gave, kept only when git could read it as nothing else. */
 export const safeBranch = (name: string) =>
   /^[A-Za-z0-9._/-]{1,200}$/.test(name) && !name.startsWith("-") && !name.includes("..")

@@ -337,6 +337,7 @@ type ReplyTypes = {
   "thread.missionOrder": "missionOrder";
   "thread.missionJournal": "missionJournal";
   "thread.missionCriteria": "missionChecklist";
+  "thread.missionFiles": "missionFiles";
   "reading.share": "readingPoints";
   "reading.list": "readingPoints";
   "reading.resume": "readingPlace";
