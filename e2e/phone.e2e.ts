@@ -169,7 +169,17 @@ describe("on a phone", () => {
       expect(await smallTargets(page)).toEqual([]);
       await byBtn(page, "Envoyer", true).tap();
       await poll(() => composer(page).inputValue()).toBe("");
-      await page.locator(".feed .item", { hasText: "Seconde ligne" }).waitFor();
+      // The demo agent quotes the user's words and can already have
+      // answered before the composer clears on a busy runner.
+      const sent = page.locator('.feed .item[data-item^="user:"]', { hasText: "Seconde ligne" });
+      await sent.waitFor();
+      expect(await sent.textContent()).toContain("Première ligne\nSeconde ligne");
+      // The quoted step folds away once the final answer is displayed.
+      await sent
+        .locator('xpath=following-sibling::*[starts-with(@data-item, "agent:")]')
+        .filter({ hasText: "C'est fait, la réponse vaut 42." })
+        .waitFor();
+      expect(await sent.count()).toBe(1);
     }));
 
   it("reads a table as a list, every word whole", async () => {
