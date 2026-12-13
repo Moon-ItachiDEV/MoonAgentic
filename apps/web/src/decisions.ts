@@ -1,4 +1,5 @@
 import { greenToMerge } from "@moonagentic/protocol";
+import { viewUpdates } from "./frame.ts";
 import type { State } from "./state.ts";
 
 export type DecisionState = Pick<State, "threads" | "projects" | "requests" | "questions" | "bots">;
@@ -10,11 +11,25 @@ interface Decision {
   itemId?: string;
   at: number;
   stamp: number;
+  subjectHash?: number;
+  optionsHash?: number;
+  titleHash?: number;
 }
+type Change =
+  | "decisionNew"
+  | "decisionBack"
+  | "decisionUpdate"
+  | "decisionRenamed"
+  | "decisionPrompt"
+  | "decisionChoices"
+  | "decisionError"
+  | "decisionPrChange"
+  | "decisionPastError"
+  | "decisionClosed";
 export interface DecisionRow extends Decision {
   active: boolean;
   unread: number;
-  changes: string[];
+  changes: Change[];
 }
 const hash = (text: string) => {
   let h = 0;
@@ -22,7 +37,9 @@ const hash = (text: string) => {
   return h;
 };
 export function visibleDecisions(state: DecisionState, muted: (id: string) => boolean) {
-  const hidden = new Set(state.projects.filter((p) => p.locked || p.archived).map((p) => p.id));
+  const allowedProjects = new Set(
+    state.projects.filter((p) => !p.locked && !p.archived).map((p) => p.id),
+  );
   const bots = new Set(state.bots.filter((bot) => bot.notify).map((bot) => bot.id));
   const waiting = new Map<string, Decision[]>();
   for (const [kind, items] of [
@@ -31,13 +48,26 @@ export function visibleDecisions(state: DecisionState, muted: (id: string) => bo
   ] as const)
     for (const item of items) {
       const list = waiting.get(item.threadId) ?? [];
+      // Timestamps and wire property order are not decision changes.
+      const subjectHash = hash(
+        "title" in item ? item.title : JSON.stringify(item.questions.map((q) => q.question)),
+      );
+      const optionsHash = hash(
+        JSON.stringify(
+          "options" in item
+            ? item.options.map((o) => [o.optionId, o.kind, o.name, o.scope])
+            : item.questions.map((q) => [q.options, !!q.multi, q.descriptions, q.previews]),
+        ),
+      );
       list.push({
         threadId: item.threadId,
         itemId: item.itemId,
         kind,
         at: item.at,
         key: JSON.stringify([item.threadId, item.itemId]),
-        stamp: hash(JSON.stringify(item)),
+        subjectHash,
+        optionsHash,
+        stamp: hash(JSON.stringify([kind, subjectHash, optionsHash])),
       });
       waiting.set(item.threadId, list);
     }
@@ -49,7 +79,11 @@ export function visibleDecisions(state: DecisionState, muted: (id: string) => bo
     return !mute.get(id);
   };
   for (const t of state.threads) {
-    if (t.archived || hidden.has(t.projectId) || (t.bot ? !bots.has(t.bot) : !allow(t.projectId)))
+    if (
+      t.archived ||
+      !allowedProjects.has(t.projectId) ||
+      (t.bot ? !bots.has(t.bot) : !allow(t.projectId))
+    )
       continue;
     visible.add(t.id);
     const basic = (kind: Kind, changes: string) => {
@@ -59,14 +93,22 @@ export function visibleDecisions(state: DecisionState, muted: (id: string) => bo
         kind,
         threadId: t.id,
         at: t.updatedAt,
+        titleHash: hash(t.title),
         stamp: hash(t.title + " " + changes),
       });
     };
     const rows = waiting.get(t.id);
     if (t.status === "waiting") {
       if (rows?.length)
-        for (const row of rows)
-          active.set(row.key, { ...row, stamp: hash(t.title + " " + row.stamp) });
+        for (const row of rows) {
+          const existing = active.get(row.key);
+          if (!existing || row.at >= existing.at)
+            active.set(row.key, {
+              ...row,
+              titleHash: hash(t.title),
+              stamp: hash(t.title + " " + row.stamp),
+            });
+        }
       else basic("waiting", "");
     }
     if (t.status === "error") basic("failed", t.error ?? "");
@@ -93,11 +135,21 @@ export function reconcile(
       next.push(old);
       continue;
     }
-    const change = !old
-      ? "Nouvelle entrée"
+    const change: Change = !old
+      ? "decisionNew"
       : !old.active
-        ? "De nouveau en attente"
-        : "Demande actualisée";
+        ? "decisionBack"
+        : old.optionsHash !== current.optionsHash
+          ? "decisionChoices"
+          : old.subjectHash !== current.subjectHash
+            ? "decisionPrompt"
+            : old.titleHash !== current.titleHash
+              ? "decisionRenamed"
+              : current.kind === "failed"
+                ? "decisionError"
+                : current.kind === "pr"
+                  ? "decisionPrChange"
+                  : "decisionUpdate";
     next.push({
       ...current,
       active: true,
@@ -125,7 +177,7 @@ export function reconcile(
       unread: old.unread + 1,
       changes: [
         ...old.changes.slice(-3),
-        old.kind === "failed" ? "Échec passé" : "N’est plus en attente",
+        old.kind === "failed" ? "decisionPastError" : "decisionClosed",
       ],
     });
   }
@@ -142,10 +194,13 @@ export function createInbox() {
   let previous: DecisionState | undefined;
   let detailed = new Set<string>();
   const listeners = new Set<() => void>();
-  const publish = (next: DecisionRow[]) => {
+  const render = viewUpdates(() => {
+    for (const listener of listeners) listener();
+  });
+  const publish = (next: DecisionRow[], burst = false) => {
     if (next.length === rows.length && next.every((v, i) => rows[i] === v)) return;
     rows = next;
-    for (const listener of listeners) listener();
+    if (listeners.size) render(burst ? "burst" : "now");
   };
   return {
     subscribe: (listener: () => void) => {
@@ -187,7 +242,7 @@ export function createInbox() {
         }
       }
       detailed = waiting;
-      publish(reconcile(rows, snapshot));
+      publish(reconcile(rows, snapshot), !force);
     },
     read(key?: string) {
       publish(

@@ -44,6 +44,14 @@ export function translator<const T extends Record<string, readonly [string, stri
 export const tr = translator(catalog);
 
 export const plurals = {
+  decisionEntries: [
+    ["{1} entrée", "{1} entrées"],
+    ["{1} entry", "{1} entries"],
+  ],
+  decisionChanges: [
+    ["{1} changement depuis lecture", "{1} changements depuis lecture"],
+    ["{1} change since reading", "{1} changes since reading"],
+  ],
   reviewFiles: [
     ["{1} fichier", "{1} fichiers"],
     ["{1} file", "{1} files"],

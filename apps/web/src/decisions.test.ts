@@ -46,7 +46,7 @@ it("replays 50 waits, 30 duplicate events and 20 resolutions without actionable 
   };
   inbox.update(changed, () => false);
   expect(inbox.get().filter((r) => r.unread)).toMatchObject([
-    { threadId: "fil25", unread: 1, changes: ["Demande actualisée"] },
+    { threadId: "fil25", unread: 1, changes: ["decisionRenamed"] },
   ]);
   const failed = {
     ...changed,
@@ -96,4 +96,66 @@ it("distinguishes two live item IDs and deactivates the first even with a late d
   );
   expect(inbox.get().some((r) => r.active)).toBe(false);
   expect(JSON.stringify(inbox.get())).not.toContain("prompt");
+});
+
+it("ignores timestamp-only repeats and names real changes without retaining prompts or choices", () => {
+  const inbox = createInbox();
+  const state = corpus(1);
+  state.threads[0]!.status = "waiting";
+  const request: PendingRequest = {
+    threadId: "fil0",
+    itemId: "r",
+    at: 1,
+    title: "Libellé privé",
+    options: [{ optionId: "1", name: "Accord confidentiel", kind: "allow_once" }],
+  };
+  const update = (...requests: PendingRequest[]) =>
+    inbox.update({ ...state, requests }, () => false);
+  update(request);
+  inbox.read();
+  const viewed = inbox.get();
+  for (let at = 2; at <= 31; at++) update({ ...request, at });
+  expect(inbox.get()).toBe(viewed);
+  const changed: PendingRequest = {
+    ...request,
+    at: 40,
+    options: [{ ...request.options[0]!, kind: "allow_always" }],
+  };
+  update(changed, request);
+  expect(inbox.get()).toMatchObject([{ active: true, unread: 1, changes: ["decisionChoices"] }]);
+  update(changed);
+  expect(inbox.get()[0]?.unread).toBe(1);
+  update({ ...changed, title: "Nouveau libellé privé" });
+  expect(inbox.get()[0]?.changes).toEqual(["decisionChoices", "decisionPrompt"]);
+  expect(JSON.stringify(inbox.get())).not.toMatch(/privé|confidentiel|allow_always/);
+  inbox.update({ ...state, requests: [request], projects: [] }, () => false);
+  expect(inbox.get()).toHaveLength(0);
+});
+
+it("keeps live errors first after a flood of resolutions, and separates a changed failure from a renamed thread", () => {
+  const inbox = createInbox();
+  const state = corpus(230);
+  const threads = state.threads.map((t, i): Thread =>
+    i === 0 ? { ...t, status: "error", error: "Trace privée" } : { ...t, status: "waiting" },
+  );
+  inbox.update({ ...state, threads }, () => false);
+  inbox.read();
+  inbox.update(
+    {
+      ...state,
+      threads: threads.map((t, i) =>
+        i === 0 ? { ...t, error: "Autre trace privée" } : { ...t, status: "idle" },
+      ),
+    },
+    () => false,
+  );
+  expect(inbox.get()).toHaveLength(201);
+  expect(inbox.get().filter((r) => r.active)).toEqual([inbox.get()[0]]);
+  expect(inbox.get()[0]).toMatchObject({
+    kind: "failed",
+    active: true,
+    unread: 1,
+    changes: ["decisionError"],
+  });
+  expect(JSON.stringify(inbox.get())).not.toContain("privée");
 });

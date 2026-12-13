@@ -4,6 +4,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { BrowserContext, Locator, Page } from "playwright";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { ServerMessage, PendingRequest, Thread } from "@moonagentic/protocol";
 import { composerOf, type E2eEnv, startE2e } from "./harness.ts";
 import { standIn } from "./stand-in.ts";
 import * as ui from "./ui.ts";
@@ -268,6 +269,79 @@ describe("PWA, browser notifications, and Web Push", () => {
       },
     ));
 
+  it("reconciles 100 incoming decision events, keeps failures in view and never offers actions for the 20 resolved items", () =>
+    ui.withPage(env, { raw: true, ...ui.DESK, reducedMotion: "reduce" }, async (page, errors) => {
+      await page.addInitScript(() => localStorage.setItem("moonagentic.language", "en"));
+      const events = Array.from({ length: 50 }, (_, i): Thread => ({
+        id: "audit-" + i,
+        projectId: "decisions",
+        title: "Mission " + i,
+        createdAt: 1,
+        updatedAt: 100 + i,
+        status: i === 49 ? "error" : "waiting",
+        agentId: "demo",
+        permissionMode: "supervised",
+        ...(i === 49 ? { error: "Diagnostic confidentiel" } : {}),
+      }));
+      const requests = events.slice(0, 49).map((t): PendingRequest => ({
+        threadId: t.id,
+        itemId: t.id + "-request",
+        at: t.updatedAt,
+        title: "Question confidentielle",
+        options: [],
+      }));
+      let send: (msg: ServerMessage) => void = () => {
+        throw new Error("not connected");
+      };
+      await page.routeWebSocket(/\/ws\b/, (socket) => {
+        const upstream = socket.connectToServer();
+        send = (msg) => socket.send(JSON.stringify(msg));
+        upstream.onMessage((data) => {
+          const msg: ServerMessage = JSON.parse(String(data));
+          if (msg.type !== "snapshot") return socket.send(data);
+          send({
+            type: "snapshot",
+            snapshot: {
+              ...msg.snapshot,
+              projects: [{ id: "decisions", name: "Exemple", path: "/projet", createdAt: 1 }],
+              threads: [],
+              requests,
+              questions: [],
+            },
+          });
+        });
+      });
+      await page.goto(env.url);
+      const entry = byBtn(page, /^Decisions/);
+      await entry.waitFor();
+      await page.getByText("Exemple", { exact: true }).first().waitFor();
+      for (const thread of events) send({ type: "thread", thread });
+      for (const thread of events.slice(0, 30))
+        send({ type: "thread", thread: { ...thread, updatedAt: thread.updatedAt + 100 } });
+      for (const thread of events.slice(0, 20))
+        send({
+          type: "thread",
+          thread: { ...thread, status: "idle", updatedAt: thread.updatedAt + 200 },
+        });
+      await entry.click();
+      const inbox = byDlg(page, "Decision center");
+      const articles = inbox.getByRole("article");
+      await byBtn(inbox, "Pending (30)").waitFor();
+      await poll(() => articles.count()).toBe(30);
+      expect(await articles.first().innerText()).toContain("Failure · Mission 49");
+      expect(await articles.getByText(/1 change since reading/).count()).toBe(30);
+      expect(await byBtn(inbox, "Review request").count()).toBe(29);
+      expect(await inbox.innerText()).not.toContain("confidentiel");
+      await page.setViewportSize({ width: 320, height: 690 });
+      await byBtn(inbox, "History (20)").click();
+      await poll(() => articles.count()).toBe(20);
+      expect(await articles.getByRole("button").count()).toBe(0);
+      expect(await scrollWidth(page)).toBeLessThanOrEqual(320);
+      await byBtn(inbox, "Mark all as read").click();
+      await byBtn(inbox, "Clear read history").click();
+      await byBtn(inbox, "History (0)").waitFor();
+      expect(errors).toEqual([]);
+    }));
   it("enables Web Push for the browser and displays pushes via the service worker", () =>
     withContext(
       env,

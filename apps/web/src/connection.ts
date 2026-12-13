@@ -17,7 +17,7 @@ import { DRAFT_VERSION_PREFIX } from "./draft-history.ts";
 import { purgePending, expirePending } from "./preparation/file-store.ts";
 import { purgeStudio } from "./studio/storage.ts";
 import { clearAllDrafts, forgetDrafts, writeDraft } from "./drafts.ts";
-import { nextFrame } from "./frame.ts";
+import { viewUpdates } from "./frame.ts";
 import { deviceName } from "./remote.ts";
 import { initialState, reduce, type State } from "./state.ts";
 import { isPageHidden, onPageVisibility } from "./visibility.ts";
@@ -465,6 +465,10 @@ export class Connection {
   });
   private state: State = initialState;
   private readonly listeners = new Set<() => void>();
+  private readonly transitions = new Set<() => void>();
+  private readonly render = viewUpdates(() => {
+    for (const listener of this.listeners) listener();
+  });
   private readonly pending = new Map<string, Pending>();
   private socket: WebSocket | null = null;
   private openThreadIds = new Set<string>();
@@ -484,8 +488,6 @@ export class Connection {
   private readonly askTimeoutMs: number;
   private readonly pingMs: number;
   /** The wait before the next try, while the connection is closed. */
-  /** Calls off the frame that waits to tell the page about text just written. */
-  private callOffFrame: (() => void) | undefined;
   private retryTimer: ReturnType<typeof setTimeout> | undefined;
   private pingTimer: ReturnType<typeof setInterval> | undefined;
   private pongTimer: ReturnType<typeof setTimeout> | undefined;
@@ -801,6 +803,13 @@ export class Connection {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
   };
+
+  /** Observe every discrete transition, even if several arrive between paints.
+   * Streaming text fragments do not change a decision and are excluded. */
+  onTransition(listener: () => void) {
+    this.transitions.add(listener);
+    return () => this.transitions.delete(listener);
+  }
 
   getState = () => this.state;
 
@@ -1369,8 +1378,18 @@ export class Connection {
       }
       const next = reduce(this.state, message);
       if (next === this.state) return;
-      if (message.type === "append") this.setSoon(next);
-      else this.set(next);
+      if (message.type === "append") {
+        this.state = next;
+        this.render("stream");
+      } else {
+        const burst =
+          message.type === "thread" ||
+          message.type === "requests" ||
+          message.type === "questions" ||
+          message.type === "item" ||
+          message.type === "changes";
+        this.set(next, burst);
+      }
     };
     socket.onclose = (event) => {
       clearTimeout(notOpened);
@@ -1476,7 +1495,7 @@ export class Connection {
     }
   }
 
-  private set(next: State): void {
+  private set(next: State, burst = false): void {
     if (next.status === "unauthorized" && this.journey.get().mode !== "off")
       this.journey.clear(undefined, false);
     // When the host confirms a lock or project removal, retract any
@@ -1499,22 +1518,8 @@ export class Connection {
       }
     }
     this.state = next;
-    this.callOffFrame?.();
-    this.callOffFrame = undefined;
-    for (const listener of this.listeners) listener();
-  }
-
-  /**
-   * Takes text an agent is writing: a fast model sends hundreds of pieces a second, and
-   * the screen only draws sixty times. The state is right at once; the page is told at
-   * the next frame, once for all the pieces that came meanwhile.
-   */
-  private setSoon(next: State): void {
-    this.state = next;
-    this.callOffFrame ??= nextFrame(() => {
-      this.callOffFrame = undefined;
-      for (const listener of this.listeners) listener();
-    });
+    for (const listener of this.transitions) listener();
+    this.render(burst ? "burst" : "now");
   }
 }
 

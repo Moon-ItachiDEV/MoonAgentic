@@ -1,5 +1,43 @@
 /** French and English UI copy, in that order. Numbered fields are interpolated as plain text. */
 export const catalog = {
+  decisionNew: ["Nouvelle entrée", "New alert"],
+  decisionBack: ["De nouveau en attente", "Pending again"],
+  decisionUpdate: ["Demande actualisée", "Request updated"],
+  decisionRenamed: ["Titre du fil modifié", "Thread renamed"],
+  decisionPrompt: ["Intitulé de la demande modifié", "Prompt updated"],
+  decisionChoices: ["Choix proposés modifiés", "Options changed"],
+  decisionError: ["Détail de l’échec modifié", "Failure details changed"],
+  decisionPrChange: ["Révision de la PR actualisée", "Pull request updated"],
+  decisionPastError: ["Échec passé", "Past failure"],
+  decisionClosed: ["N’est plus en attente", "No longer pending"],
+  decisionPermissions: ["Autorisation", "Permission"],
+  decisionPr: ["PR prête", "PR ready"],
+  decisionStale: [
+    "La demande a changé depuis sa lecture.",
+    "The request has changed since you last read it.",
+  ],
+  decisionCenter: ["Centre de décisions", "Decision center"],
+  decisionSub: [
+    "Activité de cette session sur cet appareil",
+    "Activity in this session on this device",
+  ],
+  decisionWaiting: [
+    "Reconnexion en cours. Les actions reprendront après vérification des demandes.",
+    "Reconnecting. Actions will be available once requests have been checked.",
+  ],
+  decisionExplain: [
+    "Les alertes de chaque demande sont regroupées ici, sans envoi supplémentaire. Les projets masqués et les bots silencieux sont exclus.",
+    "Alerts for the same request appear together here. Muted projects and bots are excluded. This list sends no additional alerts.",
+  ],
+  decisionActive: ["En cours ({1})", "Pending ({1})"],
+  decisionHistory: ["Historique ({1})", "History ({1})"],
+  decisionUnread: ["Seulement les changements non lus", "Unread changes only"],
+  decisionReset: ["Effacer l’historique lu", "Clear read history"],
+  decisionEmpty: ["Rien à afficher.", "Nothing to show."],
+  decisionDone: ["Terminée", "Closed"],
+  decisionView: ["Examiner la demande", "Review request"],
+  decisionMore: ["Voir la suite", "Show more"],
+  decisionRecent: ["Derniers changements", "Latest changes"],
   hideNoticeContent: ["Masquer le contenu des alertes", "Hide notification content"],
   hideNoticeHint: [
     "Sur tous les appareils, garde les titres et les messages dans l’app. Un code de verrouillage masque aussi les nouvelles alertes.",

@@ -544,6 +544,36 @@ describe("Connection requests, epochs, limits, and timelines", () => {
   });
 });
 
+it("tracks every decision during a burst, coalesces paints and flushes on project removal", async () => {
+  const { conn, socket } = await openConn();
+  socket.emit(snap("start"));
+  const thread = makeThread({ id: "pending" });
+  const transitions: string[] = [];
+  const views = vi.fn();
+  const off = conn.onTransition(() =>
+    transitions.push(st(conn).threads.find((t) => t.id === thread.id)?.status ?? "gone"),
+  );
+  conn.subscribe(views);
+  for (let i = 0; i < 50; i++) {
+    socket.emit({ type: "thread", thread: { ...thread, status: "waiting" } });
+    socket.emit({ type: "thread", thread: { ...thread, status: "idle" } });
+  }
+  expect(transitions).toEqual(Array.from({ length: 50 }, () => ["waiting", "idle"]).flat());
+  expect(views).toHaveBeenCalledTimes(1);
+  await tick(HIDDEN_FRAME_MS);
+  expect(views).toHaveBeenCalledTimes(2);
+  off();
+  socket.emit({ type: "thread", thread: { ...thread, status: "waiting" } });
+  socket.emit({ type: "thread", thread: { ...thread, status: "error" } });
+  expect(views).toHaveBeenCalledTimes(3);
+  socket.emit({ type: "projectRemoved", projectId: thread.projectId });
+  expect(views).toHaveBeenCalledTimes(4);
+  expect(st(conn).threads.some((t) => t.id === thread.id)).toBe(false);
+  await tick(HIDDEN_FRAME_MS * 2);
+  expect(views).toHaveBeenCalledTimes(4);
+  expect(transitions).toHaveLength(100);
+});
+
 // Audit of 2026-11-25, N25.
 describe("silent drops, frame byte limits, and confirmation tracking", () => {
   it("uses a fresh ticket after every desktop wake and never replays requests, decisions or text", async () => {

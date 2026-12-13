@@ -317,7 +317,7 @@ export function startNotifications(): void {
   let before: Thread[] | undefined;
   let lastApp: unknown;
   let lastSettings: unknown;
-  connection.subscribe(() => {
+  connection.onTransition(() => {
     const state = connection.getState();
     record();
     if (state.ready && state.status === "open" && lastSettings !== state.notifications) {

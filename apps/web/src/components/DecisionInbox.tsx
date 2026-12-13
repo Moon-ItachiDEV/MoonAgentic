@@ -1,4 +1,5 @@
-import { stamp } from "../i18n/locale.ts";
+import { tr, count } from "../i18n/text.ts";
+import { stamp, number } from "../i18n/locale.ts";
 import { useState, useSyncExternalStore } from "react";
 import { appLock } from "../app-lock.ts";
 import { connection } from "../connection.ts";
@@ -7,12 +8,12 @@ import { projectMuted } from "../notifications.ts";
 import { Sheet } from "../v2/Sheet.tsx";
 
 const label = {
-  request: "Autorisation",
-  question: "Question",
-  waiting: "Réponse attendue",
-  pr: "PR prête",
-  failed: "Échec",
-};
+  request: "decisionPermissions",
+  question: "question",
+  waiting: "needsAnswer",
+  pr: "decisionPr",
+  failed: "failure",
+} as const;
 
 export function DecisionInbox({
   close,
@@ -35,7 +36,7 @@ export function DecisionInbox({
     if (appLock.locked() || !current.ready || current.status !== "open") return;
     const live = visibleDecisions(current, projectMuted).active.get(row.key);
     if (!live || live.stamp !== row.stamp) {
-      tell("La demande a changé depuis sa lecture.");
+      tell(tr("decisionStale"));
       return;
     }
     inbox.read(row.key);
@@ -44,35 +45,38 @@ export function DecisionInbox({
   }
   if (locked) return null;
   return (
-    <Sheet
-      open
-      tall
-      onClose={close}
-      title="Centre de décisions"
-      sub="Activité de cette session sur cet appareil"
-    >
+    <Sheet open tall onClose={close} title={tr("decisionCenter")} sub={tr("decisionSub")}>
       <div className="detail-page">
         {!ready ? (
-          <p role="status">
-            Reconnexion en cours. Les actions reprendront après vérification des demandes.
-          </p>
+          <p role="status">{tr("decisionWaiting")}</p>
         ) : (
           <>
-            <p>
-              Les alertes de chaque demande sont regroupées ici, sans envoi supplémentaire. Les
-              projets masqués et les bots silencieux sont exclus.
-            </p>
+            <p>{tr("decisionExplain")}</p>
             <div className="detail-actions">
-              <button className="b2 soft press" aria-pressed={!past} onClick={() => setPast(false)}>
-                En cours ({all.filter((r) => r.active).length})
+              <button
+                className="b2 soft press"
+                aria-pressed={!past}
+                onClick={() => {
+                  setPast(false);
+                  tell("");
+                }}
+              >
+                {tr("decisionActive", number(all.filter((r) => r.active).length))}
               </button>
-              <button className="b2 soft press" aria-pressed={past} onClick={() => setPast(true)}>
-                Historique ({all.filter((r) => !r.active).length})
+              <button
+                className="b2 soft press"
+                aria-pressed={past}
+                onClick={() => {
+                  setPast(true);
+                  tell("");
+                }}
+              >
+                {tr("decisionHistory", number(all.filter((r) => !r.active).length))}
               </button>
             </div>
             <label className="check-line">
               <input type="checkbox" checked={unread} onChange={(e) => filter(e.target.checked)} />
-              Seulement les changements non lus
+              {tr("decisionUnread")}
             </label>
             <div className="detail-actions">
               <button
@@ -81,16 +85,17 @@ export function DecisionInbox({
                 disabled={!all.some((x) => x.unread)}
                 onClick={() => inbox.read()}
               >
-                Tout marquer comme lu
+                {tr("markAllRead")}
               </button>
               {past && (
                 <button type="button" className="detail-link" onClick={() => inbox.forgetRead()}>
-                  Effacer l’historique lu
+                  {tr("decisionReset")}
                 </button>
               )}
             </div>
             <p role="status">
-              {feedback || (!items.length ? "Rien à afficher." : items.length + " entrée(s)")}
+              {feedback ||
+                (!items.length ? tr("decisionEmpty") : count("decisionEntries", items.length))}
             </p>
             {items.slice(0, limit).map((r) => {
               const thread = state.threads.find((t) => t.id === r.threadId);
@@ -103,20 +108,22 @@ export function DecisionInbox({
               return (
                 <article className="detail-card" key={r.key}>
                   <h4>
-                    {label[r.kind]} · {thread.title}
+                    {tr(label[r.kind])} · {thread.title}
                   </h4>
                   <small>
-                    {r.active ? "En cours" : "Terminée"} · {stamp(r.at)}
+                    {r.active ? tr("ongoing") : tr("decisionDone")} · {stamp(r.at)}
                   </small>
                   {r.unread > 0 && (
                     <p>
-                      {r.unread} changement(s) depuis lecture · {r.changes.join(" → ")}
+                      {count("decisionChanges", r.unread)} ·{" "}
+                      {r.unread > r.changes.length && tr("decisionRecent") + " · "}
+                      {r.changes.map((c) => tr(c)).join(" → ")}
                     </p>
                   )}
                   {r.active && (
                     <div className="detail-actions">
                       <button type="button" className="b2 ink press" onClick={() => open(r)}>
-                        {r.itemId ? "Examiner la demande" : "Ouvrir le fil"}
+                        {r.itemId ? tr("decisionView") : tr("openThread")}
                       </button>
                       {!!r.unread && (
                         <button
@@ -124,7 +131,7 @@ export function DecisionInbox({
                           className="detail-link"
                           onClick={() => inbox.read(r.key)}
                         >
-                          Marquer comme lu
+                          {tr("markRead")}
                         </button>
                       )}
                     </div>
@@ -134,7 +141,7 @@ export function DecisionInbox({
             })}
             {items.length > limit && (
               <button type="button" className="b2 soft press" onClick={() => more(limit + 40)}>
-                Voir la suite
+                {tr("decisionMore")}
               </button>
             )}
           </>
