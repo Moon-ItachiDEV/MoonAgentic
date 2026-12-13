@@ -1,5 +1,7 @@
 import { useState } from "react";
 import {
+  formatExamples,
+  MAX_EXAMPLE_TEXT,
   readContract,
   skillExamples,
   readExamples,
@@ -34,8 +36,9 @@ export function DraftBench(props: {
           trial={{
             installed: readContract(props.installed),
             candidate: readContract(props.draft),
-            ...skillExamples(props.installed || props.draft),
+            ...skillExamples(props.installed),
           }}
+          draftExamples={skillExamples(props.draft)}
           versions="Enregistrée → brouillon"
           onAttach={(raw) => {
             props.setDraft(withExamples(props.draft, readExamples(raw)));
@@ -50,6 +53,7 @@ export function DraftBench(props: {
 export function SkillBench(props: {
   trial: SkillTrial;
   versions: string;
+  draftExamples?: ReturnType<typeof skillExamples>;
   onClose: () => void;
   onAttach?: (raw: string) => void;
   onApply?: () => void;
@@ -57,7 +61,11 @@ export function SkillBench(props: {
   error?: string;
 }) {
   const { trial } = props;
-  const [raw, setRaw] = useState(trial.examples ? JSON.stringify(trial.examples, null, 2) : "");
+  // An installed set remains the reference. Only a local editor may also
+  // recover examples just attached to its own draft, never a remote update.
+  const installed = trial.examples && formatExamples(trial.examples);
+  const draft = props.draftExamples?.examples && formatExamples(props.draftExamples.examples);
+  const [raw, setRaw] = useState(installed ?? (trial.invalidExamples ? "" : (draft ?? "")));
   const [accept, setAccept] = useState(false);
   const [report, setReport] = useState<ReturnType<typeof replaySkill>>();
   const [issue, setIssue] = useState("");
@@ -119,6 +127,18 @@ export function SkillBench(props: {
         {trial.invalidExamples && (
           <p role="alert">Exemples installés illisibles ou sensibles. Vérifie-les manuellement.</p>
         )}
+        {props.draftExamples?.invalidExamples && (
+          <p role="alert">
+            Les exemples du brouillon sont illisibles. Vérifie le bloc moonagentic-examples.
+          </p>
+        )}
+        {draft && draft !== installed && (
+          <p>
+            {raw === draft
+              ? "Exemples du brouillon local."
+              : "Le brouillon contient d’autres exemples."}
+          </p>
+        )}
         <label>
           Exemples JSON · données fictives uniquement
           <textarea
@@ -126,12 +146,22 @@ export function SkillBench(props: {
             spellCheck={false}
             autoCorrect="off"
             autoCapitalize="off"
-            maxLength={32000}
+            maxLength={MAX_EXAMPLE_TEXT}
             value={raw}
             onChange={(e) => setExamples(e.target.value)}
           />
         </label>
         <div className="detail-actions">
+          {installed && installed !== raw && (
+            <button type="button" className="b2 soft press" onClick={() => setExamples(installed)}>
+              Reprendre les exemples installés
+            </button>
+          )}
+          {draft && draft !== installed && draft !== raw && (
+            <button type="button" className="b2 soft press" onClick={() => setExamples(draft)}>
+              Charger les exemples du brouillon
+            </button>
+          )}
           {!raw && (
             <button
               type="button"
@@ -174,7 +204,17 @@ export function SkillBench(props: {
               </article>
             ))}
             {props.onAttach && (
-              <button type="button" className="b2 soft press" onClick={() => props.onAttach?.(raw)}>
+              <button
+                type="button"
+                className="b2 soft press"
+                onClick={() => {
+                  try {
+                    props.onAttach?.(raw);
+                  } catch (e) {
+                    setIssue((e as Error).message);
+                  }
+                }}
+              >
                 Joindre les exemples au brouillon
               </button>
             )}

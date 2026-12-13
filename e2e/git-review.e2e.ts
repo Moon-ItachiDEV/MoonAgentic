@@ -737,6 +737,13 @@ describe("git, review, project settings, artifacts, images, and on-demand screen
         expect(await dialog.getByLabel("Instructions").inputValue()).toContain(
           "moonagentic-examples",
         );
+        await byBtn(dialog, "Tester la skill hors ligne").click();
+        const reopened = await bench.getByLabel(/Exemples JSON/).inputValue();
+        expect(reopened).toContain('"resultat"');
+        await byBtn(bench, "Simuler sans envoi").click();
+        await bench.getByText("1 rupture(s) sur 1", { exact: false }).waitFor();
+        await page.keyboard.press("Escape");
+        await gone(bench);
         await save();
         await row.waitFor();
         expect(readFileSync(claudeSkill, "utf8")).toContain("pnpm lint");

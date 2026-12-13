@@ -38,11 +38,23 @@ function row(value: unknown): value is Row {
   const entries = Object.entries(value);
   return entries.length <= 20 && entries.every(([k, v]) => name(k) && scalar(v));
 }
+export const MAX_EXAMPLE_TEXT = 32_000;
+
+/** The editor and the embedded block must fit the same limit after a round trip. */
+export function formatExamples(examples: SkillExample[]): string {
+  const pretty = JSON.stringify(examples, null, 2);
+  if (pretty.length <= MAX_EXAMPLE_TEXT) return pretty;
+  const compact = JSON.stringify(examples);
+  if (compact.length > MAX_EXAMPLE_TEXT)
+    throw new Error("Les exemples dépassent 32 000 caractères une fois enregistrés.");
+  return compact;
+}
+
 export function readExamples(text: string): SkillExample[] {
   const invalid = new Error(
     "Attendu de 1 à 50 exemples JSON, avec version, input, mock (outil, retour) et expected. Utilise des valeurs simples et fictives, sans adresse, commande ni secret.",
   );
-  if (text.length > 32000) throw invalid;
+  if (text.length > MAX_EXAMPLE_TEXT) throw invalid;
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
@@ -51,7 +63,7 @@ export function readExamples(text: string): SkillExample[] {
   }
   const list: unknown[] = Array.isArray(parsed) ? parsed : [parsed];
   if (!list.length || list.length > 50) throw invalid;
-  return list.map((item) => {
+  const examples = list.map((item) => {
     if (
       !isObject(item) ||
       !scalar(item.version) ||
@@ -75,22 +87,51 @@ export function readExamples(text: string): SkillExample[] {
       expected: item.expected,
     };
   });
+  formatExamples(examples);
+  return examples;
 }
-const examplesBlock =
-  /^(?:```|~~~)moonagentic-examples[ \t]*\r?\n([\s\S]*?)^(?:```|~~~)[ \t]*\r?$/m;
+
+// A malformed declaration must not silently fall back to prose or to a sidecar.
+// Parse both kinds alike so the runner and the editor never disagree on extent.
+function block(markdown: string, kind: "contract" | "examples") {
+  const markers = [
+    ...markdown.matchAll(/^[ \t]{0,3}(`{3}|~{3})moonagentic-(examples|contract)\b([^\r\n]*)/gm),
+  ].filter((match) => match[2] === kind);
+  const marker = markers[0];
+  if (!marker) return undefined;
+  if (markers.length !== 1 || marker[3]?.trim()) return null;
+  const start = marker.index;
+  const inner = start + marker[0].length;
+  const close = /^[ \t]{0,3}(`{3}|~{3})[ \t]*(?=\r?$)/gm;
+  close.lastIndex = inner;
+  const end = close.exec(markdown);
+  if (!end || end[1] !== marker[1]) return null;
+  return {
+    start,
+    end: end.index + end[0].length,
+    content: markdown.slice(inner, end.index).trim(),
+  };
+}
+
 export function withExamples(markdown: string, examples: SkillExample[]) {
-  const block = "~~~moonagentic-examples\n" + JSON.stringify(examples, null, 2) + "\n~~~";
-  return examplesBlock.test(markdown)
-    ? markdown.replace(examplesBlock, () => block)
-    : markdown.trimEnd() + "\n\n" + block + "\n";
+  const existing = block(markdown, "examples");
+  if (existing === null)
+    throw new Error(
+      "Corrige les balises moonagentic-examples en double ou incomplètes dans le brouillon.",
+    );
+  const text = "~~~moonagentic-examples\n" + formatExamples(examples) + "\n~~~";
+  return existing
+    ? markdown.slice(0, existing.start) + text + markdown.slice(existing.end)
+    : markdown.trimEnd() + "\n\n" + text + "\n";
 }
 export function skillExamples(
   markdown: string,
   sidecar?: string,
 ): Pick<SkillTrial, "examples" | "invalidExamples"> {
-  const raw = examplesBlock.exec(markdown)?.[1] ?? sidecar;
-  if (raw === undefined)
-    return /^(?:```|~~~)moonagentic-examples/m.test(markdown) ? { invalidExamples: true } : {};
+  const embedded = block(markdown, "examples");
+  if (embedded === null) return { invalidExamples: true };
+  const raw = embedded?.content ?? sidecar;
+  if (raw === undefined) return {};
   try {
     return { examples: readExamples(raw) };
   } catch {
@@ -99,9 +140,9 @@ export function skillExamples(
 }
 /** A tiny projection grammar. Ambiguous prose must never imply compatibility. */
 export function readContract(markdown: string): SkillContract | undefined {
-  const marker = /^(?:```|~~~)moonagentic-contract[ \t]*\r?$/gm;
-  const blocks = markdown.match(marker);
-  if (!blocks) {
+  const declaration = block(markdown, "contract");
+  if (declaration === null) return;
+  if (!declaration) {
     const labels = [
       ...markdown.matchAll(
         /^[ \t]*Répondre avec la clé [`"']?([\p{L}_][\p{L}\d_-]*)[`"']?[ \t]*[.!]?[ \t]*\r?$/gimu,
@@ -111,11 +152,8 @@ export function readContract(markdown: string): SkillContract | undefined {
     if (labels.length === 1 && name(key)) return { inputs: [], outputs: { [key]: "mock.retour" } };
     return;
   }
-  if (blocks.length !== 1) return;
   try {
-    const raw = markdown.split(marker)[1]?.split(/^(?:```|~~~)[ \t]*\r?$/m);
-    if (!raw?.[0] || raw.length < 2) return;
-    const c: unknown = JSON.parse(raw[0]);
+    const c: unknown = JSON.parse(declaration.content);
     if (
       !isObject(c) ||
       Object.keys(c).some((k) => !["inputs", "tool", "outputs"].includes(k)) ||

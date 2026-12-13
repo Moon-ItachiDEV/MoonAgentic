@@ -38,6 +38,41 @@ describe("skill contract", () => {
       expect(readContract(bad)).toBeUndefined();
     }
   });
+  it("rejects ambiguous examples and mismatched contract fences", () => {
+    const examples = withExamples("intro", [ex]);
+    const one = contract(["nombre"]);
+    const fence = "```";
+    const mixed = examples.replace("~~~moonagentic-examples", fence + "moonagentic-examples");
+    for (const text of [examples + examples, mixed, "~~~moonagentic-examples bad\n{}\n~~~"]) {
+      expect(skillExamples(text, JSON.stringify(ex))).toEqual({ invalidExamples: true });
+      expect(() => withExamples(text, [ex])).toThrow();
+    }
+    expect(
+      readContract(one.replace("~~~moonagentic-contract", fence + "moonagentic-contract")),
+    ).toBeUndefined();
+    expect(
+      readContract(
+        one.replace("~~~moonagentic-contract", "~~~moonagentic-contract texte") +
+          "\nRépondre avec la clé resultat.",
+      ),
+    ).toBeUndefined();
+    expect(readContract(one.replaceAll("~~~", fence).replaceAll("\n", "\r\n"))).toEqual(
+      readContract(one),
+    );
+  });
+  it("reopens a valid fifty-example set when indentation would exceed the JSON field", () => {
+    const many = Array.from({ length: 50 }, (_, i) => ({
+      ...ex,
+      version: i,
+      input: { a: "x".repeat(150), b: "x".repeat(150), c: "x".repeat(140) },
+    }));
+    const compact = JSON.stringify(many);
+    expect(compact.length).toBeLessThan(32000);
+    expect(JSON.stringify(many, null, 2).length).toBeGreaterThan(32000);
+    const saved = withExamples("entête", readExamples(compact));
+    expect(skillExamples(saved).examples?.length).toBe(50);
+    expect(skillExamples(saved).examples?.at(-1)?.version).toBe(49);
+  });
   it("saves only public examples, without duplicating the block", () => {
     const input = JSON.stringify({ ...ex, path: "a", extra: "omit me" });
     const draft = withExamples("intro", readExamples(input));
