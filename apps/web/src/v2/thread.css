@@ -102,7 +102,7 @@ html[data-dev="touch"] .uact {
 /* Finishing a turn changes every previous message at once. Keep their height
    while the actions cannot be used so the viewport stays on the same line. */
 .ucf .uact:disabled {
-  visibility:hidden;
+  visibility: hidden;
 }
 .uact:hover {
   color: var(--fg2);

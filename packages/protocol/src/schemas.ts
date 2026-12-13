@@ -366,6 +366,7 @@ export const ClientMessage = z.discriminatedUnion("type", [
   z
     .object({
       type: z.literal("thread.send"),
+      expected: z.string().max(12000).optional(),
       requestId: id.optional(),
       threadId: id,
       text: messageText,
@@ -392,6 +393,7 @@ export const ClientMessage = z.discriminatedUnion("type", [
    */
   z.object({
     type: z.literal("thread.queue"),
+    expected: z.string().max(12000).optional(),
     requestId: id,
     threadId: id,
     text: messageText.trim().min(1),
@@ -1003,6 +1005,15 @@ export const ClientMessage = z.discriminatedUnion("type", [
     query: z.string().max(500),
     limit: z.number().int().min(1).max(MAX_FILE_RESULTS).optional(),
   }),
+  z
+    .object({
+      type: z.literal("composer.context"),
+      requestId: id,
+      projectId: id,
+      threadId: id.optional(),
+      words: z.array(z.string().max(512).regex(/^[@$]/)).max(100),
+    })
+    .strict(),
   /** Lists the skills and project commands of the thread's folder, or the project's. */
   z.object({
     type: z.literal("composer.catalog"),

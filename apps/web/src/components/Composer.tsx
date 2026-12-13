@@ -66,6 +66,7 @@ import { QuotaBar } from "./QuotaBar.tsx";
 import { type Suggestion, Suggestions } from "./Suggestions.tsx";
 
 const Picker = lazy(() => import("./Picker.tsx").then((m) => ({ default: m.Picker })));
+const SendPreview = lazy(() => import("../sharing/SendPreview.tsx"));
 const PlusPop = lazy(() => import("./ComposerMenus.tsx").then((m) => ({ default: m.PlusPop })));
 const PlusSheet = lazy(() => import("./ComposerMenus.tsx").then((m) => ({ default: m.PlusSheet })));
 const WhereSheet = lazy(() =>
@@ -180,6 +181,7 @@ export function Composer(props: {
     previousDraft.current = draftValue;
   }, [draftOf, draftValue, writer]);
   const [menu, setMenu] = useState(false);
+  const [review, setReview] = useState(false);
   const [plusOpen, setPlusOpenNow] = useState(false);
   /** The sheet open from the « + » menu: the rest of what it offers, or where to work. */
   const [sheet, setSheet] = useState<"plus" | "where" | null>(null);
@@ -354,7 +356,11 @@ export function Composer(props: {
 
   // What is written while the agent works waits on the server, which sends it when the turn
   // ends: every window sees the same messages, and they outlive this page.
-  const enqueue = (written = text, restore?: { text: string; prs: PrLink[] }) => {
+  const enqueue = (
+    written = text,
+    restore?: { text: string; prs: PrLink[] },
+    expected?: string,
+  ) => {
     const queued = written.trim();
     if (!thread || !queued) return;
     // Taken at once, so the next one can be written straight away: it comes back if the
@@ -362,7 +368,13 @@ export function Composer(props: {
     putText("", 0);
     setPrs([]);
     connection
-      .request({ type: "thread.queue", requestId: newId(), threadId: thread.id, text: queued })
+      .request({
+        type: "thread.queue",
+        requestId: newId(),
+        threadId: thread.id,
+        text: queued,
+        ...(expected ? { expected } : {}),
+      })
       .catch((e: unknown) => {
         connection.notify(e instanceof Error ? e.message : String(e));
         if (draftState.current.text || draftState.current.prs.length) return;
@@ -382,7 +394,11 @@ export function Composer(props: {
     if (!plusOpen && !ctxOpen) return;
     const close = (event: PointerEvent) => {
       const at = event.target as Element;
-      if (at.closest?.(".pmenu, .ddm, .ctxp, [data-a='pmenu'], .gz")) return;
+      if (
+        at.closest?.(".ddm,.gz") ||
+        (at.closest?.(".pmenu,.ctxp,[data-a='pmenu']") && root.current?.contains(at))
+      )
+        return;
       setPlusOpen(false);
       setCtxOpen(false);
     };
@@ -750,12 +766,14 @@ export function Composer(props: {
   }, [text]);
 
   /** Sends what is written; `to`: another agent than the one picked. */
-  const submit = async (to?: string) => {
+  const submit = async (to?: string, reviewed?: { text: string; expected?: string }) => {
     const typed = withPrLinks(text.trim(), prs);
     if ((!typed && !images.drafts.length) || busy) return;
     // MoonAgentic's own commands run here, even while the agent works; the rest of the line
     // stays in the composer.
-    const submission = resolveSubmission(typed, commands);
+    const submission = reviewed
+      ? { kind: "send" as const, text: reviewed.text }
+      : resolveSubmission(typed, commands);
     if (submission.kind === "action") {
       putText(submission.rest, submission.rest.length);
       setPrs([]);
@@ -768,7 +786,7 @@ export function Composer(props: {
         connection.notify("Une image part avec un message envoyé entre deux réponses.");
         return;
       }
-      enqueue(submission.text, { text, prs });
+      enqueue(submission.text, { text, prs }, reviewed?.expected);
       return;
     }
     const sendTo = to ?? agentId;
@@ -793,6 +811,7 @@ export function Composer(props: {
         await connection.request(
           {
             type: "thread.send",
+            ...(reviewed?.expected ? { expected: reviewed.expected } : {}),
             requestId: newId(),
             threadId: thread.id,
             text: value,
@@ -1519,6 +1538,29 @@ export function Composer(props: {
           </button>
         </div>
       )}
+      {review && (
+        <Suspense fallback={null}>
+          <SendPreview
+            thread={thread}
+            project={project}
+            agent={agent}
+            model={model}
+            mode={mode}
+            settings={settings}
+            images={images}
+            running={running}
+            isolated={isolated}
+            busy={busy}
+            canSend={canSend}
+            submission={resolveSubmission(withPrLinks(text.trim(), prs), commands)}
+            onClose={() => setReview(false)}
+            onSend={(copy) => {
+              setReview(false);
+              void submit(undefined, copy);
+            }}
+          />
+        </Suspense>
+      )}
       {(plusOpen || plusOut) && (
         <Suspense fallback={null}>
           <PlusPop
@@ -1554,6 +1596,10 @@ export function Composer(props: {
                 }
               : {})}
             onMcp={openMcp}
+            onReviewSend={() => {
+              setPlusOpen(false);
+              setReview(true);
+            }}
             onMore={() => {
               setPlusOpen(false);
               setSheet("plus");

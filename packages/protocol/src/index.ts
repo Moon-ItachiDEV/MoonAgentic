@@ -570,6 +570,24 @@ export const PROJECT_COLORS = [
 export type ProjectColor = (typeof PROJECT_COLORS)[number];
 /** At most this many characters for a project's icon: an emoji with its modifiers fits. */
 export const MAX_PROJECT_ICON = 16;
+/** Keep the same word boundaries as the host's automatic context. The rest of the draft stays local. */
+export function contextWords(text: string) {
+  const words = [];
+  const tokens = /(?<=^|[\s(])(?:@(?:"([^"\n]+)"|([^\s@]+))|\$([A-Za-z0-9][\w.:-]*))/g;
+  for (const hit of text.matchAll(tokens)) {
+    const name = hit[3]
+      ? "$" + hit[3].replace(/[.:-]+$/, "").toLowerCase()
+      : (hit[1] ?? hit[2] ?? "").replaceAll("\\", "/");
+    words.push({ raw: hit[0], name, from: hit.index, to: hit.index + hit[0].length });
+  }
+  return words;
+}
+export interface ContextTarget {
+  name: string;
+  canEmbed: boolean;
+  inline: boolean;
+}
+
 /** At most this many files in one answer to `files.search`. */
 export const MAX_FILE_RESULTS = 5000;
 /** At most this many bytes for a setup file edited from the app (AGENTS.md, a skill…). */
@@ -813,6 +831,19 @@ export function queueRevision(
     thread.model,
     thread.helper,
     thread.queue?.map((row) => [row.id, row.revision]),
+  ]);
+}
+
+/** Recipient as seen when a user checks a message. Never include the draft or queue text. */
+export function recipientRevision(t: Thread): string {
+  return JSON.stringify([
+    t.projectId,
+    t.id,
+    t.status,
+    t.permissionMode,
+    t.workspace?.branch,
+    queueRevision(t),
+    Object.entries(t.settings ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
   ]);
 }
 
@@ -2212,6 +2243,7 @@ export type ServerMessage =
   /** Project files matching what follows an `@`, best first. */
   | { type: "files"; requestId: string; files: string[] }
   /** What `$` and `/` can offer in a thread's folder, beyond the agent's own commands. */
+  | { type: "contextTargets"; requestId: string; targets: ContextTarget[] }
   | { type: "catalog"; requestId: string; skills: Skill[]; commands: ProjectCommand[] }
   | { type: "searched"; requestId: string; hits: SearchHit[]; indexing?: true }
   /**

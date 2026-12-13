@@ -43,6 +43,7 @@ export function PlusPop(
     where?: WhereChoices;
     onMcp: () => void;
     onMore: () => void;
+    onReviewSend: () => void;
   },
 ) {
   const code = codeProjectOf(props.project);
@@ -119,6 +120,10 @@ export function PlusPop(
       <button className="pi2" role="menuitem" style={at()} onClick={() => props.onInsert("/")}>
         <span className="pk">/</span>
         <span className="nm">Commandes</span>
+      </button>
+      <button className="pi2" role="menuitem" style={at()} onClick={props.onReviewSend}>
+        <I n="check" s={20} />
+        <span className="nm">Vérifier l’envoi</span>
       </button>
       <button className="pi2" role="menuitem" style={at()} onClick={props.onMore}>
         <I n="dots" s={20} />

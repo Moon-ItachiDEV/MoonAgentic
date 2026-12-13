@@ -73,6 +73,7 @@ import { screenClasses, useScreen } from "./v2/use-screen.ts";
 export { ErrorBoundary };
 
 // Opened now and then: its editors stay out of the first load.
+const ShareCheck = lazy(() => import("./sharing/ShareCheck.tsx"));
 const RestoreSheet = lazy(() =>
   import("./components/RestoreSheet.tsx").then((m) => ({ default: m.RestoreSheet })),
 );
@@ -582,12 +583,22 @@ export function App() {
   openThreadRef.current = openThread;
   const togglePin = (id: string, pinned: boolean) =>
     connection.send({ type: "thread.setPinned", threadId: id, pinned });
+  const [exportCopy, setExportCopy] = useState<{ thread: Thread; source: string }>();
+  const exporting =
+    exportCopy &&
+    state.threads.some(
+      (t) => t.id === exportCopy.thread.id && t.projectId === exportCopy.thread.projectId,
+    ) &&
+    openProjects.some((p) => p.id === exportCopy.thread.projectId);
+  useEffect(() => {
+    if (!exporting) setExportCopy(undefined);
+  }, [exporting]);
   const exportThread = (t: Thread | undefined = spoken) => {
     const liveState = connection.getState();
     const items = t && liveState.items[t.id];
     if (!t || !items) return;
     const save = (all: Item[]) =>
-      downloadMarkdown(exportFileName(t.title), threadMarkdown(t, all, state.agents));
+      setExportCopy({ thread: t, source: threadMarkdown(t, all, state.agents) });
     const held = liveState.held[t.id];
     if (!held?.earlier) return save(items);
     // Only the end of a long thread is here: what is before it is asked for, a page at a time.
@@ -1906,6 +1917,31 @@ export function App() {
             onOpenMcp={openMcp}
           />
         </LazyOverlay>
+      )}
+      {exportCopy && exporting && (
+        <Suspense fallback={null}>
+          <ShareCheck
+            key={exportCopy.thread.id}
+            source={[exportCopy.source]}
+            dest="Fichier Markdown sur cet appareil. Si la copie change, son nom devient discussion.md."
+            label="Télécharger le Markdown"
+            onClose={() => setExportCopy(undefined)}
+            onConfirm={(copies) => {
+              const t = exportCopy.thread;
+              const live = connection.getState();
+              if (
+                live.threads.some((row) => row.id === t.id && row.projectId === t.projectId) &&
+                live.projects.some((p) => p.id === t.projectId && !p.locked)
+              ) {
+                downloadMarkdown(
+                  copies[0] === exportCopy.source ? exportFileName(t.title) : "discussion.md",
+                  copies[0]!,
+                );
+              }
+              setExportCopy(undefined);
+            }}
+          />
+        </Suspense>
       )}
       {thread && recovery === thread.id && (
         <Suspense fallback={null}>

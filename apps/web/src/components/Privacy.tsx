@@ -13,7 +13,16 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "
 import { changeMedia, resetTotals, sessionTotals, sizeLabel, useMediaPrefs } from "../transfers.ts";
 import { appLock, LOCK_AFTER, type LockAfter } from "../app-lock.ts";
 import { connection, newId } from "../connection.ts";
-import { archiveName, downloadZip, exportArchiveParts, ExportCancelled } from "../data-export.ts";
+import ShareCheck from "../sharing/ShareCheck.tsx";
+import {
+  archiveName,
+  downloadZip,
+  buildArchiveFiles,
+  reviewedArchive,
+  zipParts,
+  ExportCancelled,
+  type ZipFile,
+} from "../data-export.ts";
 import { isDiscussionsProject } from "../default-models.ts";
 import { HERMES_AVATAR } from "../hermes.ts";
 import { lockSheet, toggleLock } from "../lock.ts";
@@ -430,6 +439,11 @@ function Exposure() {
 function ExportRow() {
   const threads = useSyncExternalStore(connection.subscribe, () => connection.getState().threads);
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
+  const [review, setReview] = useState<{ files: ZipFile[]; source: string[]; ids: Set<string> }>();
+  const available = !review || [...review.ids].every((id) => threads.some((t) => t.id === id));
+  useEffect(() => {
+    if (!available) setReview(undefined);
+  }, [available]);
   const running = useRef(false);
   const mounted = useRef(true);
   useEffect(() => {
@@ -449,7 +463,7 @@ function ExportRow() {
       return live.threads.some((t) => t.id === thread.id);
     };
     try {
-      const parts = await exportArchiveParts({
+      const parts = await buildArchiveFiles({
         threads: state.threads,
         projects: state.projects,
         agents: state.agents,
@@ -470,7 +484,15 @@ function ExportRow() {
           if (mounted.current) setProgress({ done, total });
         },
       });
-      if (!shouldStop()) downloadZip(archiveName(), parts);
+      if (!shouldStop() && parts.length > 1) {
+        const decoder = new TextDecoder();
+        const index = JSON.parse(decoder.decode(parts.at(-1)!.data)) as { id: string }[];
+        setReview({
+          files: parts,
+          source: parts.slice(0, -1).map((f) => decoder.decode(f.data)),
+          ids: new Set(index.map((row) => row.id)),
+        });
+      }
     } catch (e) {
       if (!(e instanceof ExportCancelled)) connection.notify(reason(e));
     } finally {
@@ -480,19 +502,46 @@ function ExportRow() {
   };
   const count = threads.length;
   return (
-    <PrefRow
-      title="Exporter mes discussions"
-      text={
-        count
-          ? `${count} ${count > 1 ? "fils" : "fil"}, chacun en Markdown, dans un ZIP`
-          : "Aucun fil"
-      }
-    >
-      <button className="pfb press" disabled={!!progress || !count} onClick={() => void run()}>
-        <I n="dl" s={15} />
-        {progress ? `${progress.done} / ${progress.total}` : "Exporter"}
-      </button>
-    </PrefRow>
+    <>
+      <PrefRow
+        title="Exporter mes discussions"
+        text={
+          count
+            ? `${count} ${count > 1 ? "fils" : "fil"}, chacun en Markdown, dans un ZIP`
+            : "Aucun fil"
+        }
+      >
+        <button className="pfb press" disabled={!!progress || !count} onClick={() => void run()}>
+          <I n="dl" s={15} />
+          {progress ? `${progress.done} / ${progress.total}` : "Exporter"}
+        </button>
+      </PrefRow>
+      {review && available && (
+        <ShareCheck
+          dest="Archive ZIP sur cet appareil. Sans modification, les titres et les noms de projets figurent aussi dans l’index et les chemins. Si tu modifies une copie, tous les fichiers sont numérotés et leurs métadonnées retirées."
+          source={review.source}
+          label="Télécharger le ZIP"
+          onClose={() => setReview(undefined)}
+          onConfirm={(copies) => {
+            const live = connection.getState();
+            if (
+              [...review.ids].every((id) =>
+                live.threads.some(
+                  (t) =>
+                    t.id === id && live.projects.some((p) => p.id === t.projectId && !p.locked),
+                ),
+              )
+            ) {
+              downloadZip(
+                archiveName(),
+                copies === review.source ? zipParts(review.files) : reviewedArchive(copies),
+              );
+            }
+            setReview(undefined);
+          }}
+        />
+      )}
+    </>
   );
 }
 

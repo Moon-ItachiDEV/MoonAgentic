@@ -245,6 +245,9 @@ samp {
   color: var(--err-tx);
 }
 .cw > .pmenu {
+  max-height: min(60dvh, 500px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   left: 0;
   bottom: calc(100% + 8px);
 }

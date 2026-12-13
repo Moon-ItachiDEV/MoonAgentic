@@ -424,6 +424,8 @@ describe("longs fils", () => {
       await page.keyboard.press("Control+k");
       await page.getByRole("combobox", { name: "Rechercher" }).fill("Exporter cette");
       await byOpt(page, /Exporter cette discussion/).click();
+      await page.getByLabel("J’ai vérifié la destination et le contenu").check();
+      await page.getByRole("button", { name: "Télécharger le Markdown" }).click();
       const file = path.join(env.dir, "export.md");
       await (await download).saveAs(file);
       const markdown = readFileSync(file, "utf8");

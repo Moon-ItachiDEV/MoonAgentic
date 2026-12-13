@@ -12,6 +12,7 @@ import {
 import { modelNameOf } from "../model-label.ts";
 import { type ReactNode, useEffect, useState, useSyncExternalStore } from "react";
 import { connection } from "../connection.ts";
+import ShareCheck from "../sharing/ShareCheck.tsx";
 import { MemorySettings } from "./MemorySettings.tsx";
 import "../v2/preferences.css";
 import { setDefault, useDefaults } from "../defaults.ts";
@@ -191,12 +192,30 @@ function DiagnosticsGroup() {
     return () => clearTimeout(timer);
   }, [done]);
 
+  const [review, setReview] = useState<{
+    text: string;
+    generatedAt: number;
+    action: "copy" | "download";
+  }>();
   const run = async (action: "copy" | "download") => {
     setBusy(action);
     setDone(null);
     setError(null);
     try {
-      const report = await connection.diagnostics();
+      setReview({ ...(await connection.diagnostics()), action });
+    } catch (e: unknown) {
+      setError(reason(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+  const save = async (text: string) => {
+    if (!review) return;
+    const { action } = review;
+    const report = { ...review, text };
+    setReview(undefined);
+    setBusy(action);
+    try {
       if (action === "copy") {
         const ok = await copyDiagnosticText(report.text);
         if (!ok) {
@@ -217,6 +236,19 @@ function DiagnosticsGroup() {
 
   return (
     <>
+      {review && (
+        <ShareCheck
+          source={[review.text]}
+          dest={
+            review.action === "copy"
+              ? "Presse-papiers de cet appareil. Un fichier sera proposé si la copie échoue."
+              : "Fichier de diagnostic sur cet appareil"
+          }
+          label={review.action === "copy" ? "Copier le diagnostic" : "Télécharger le diagnostic"}
+          onClose={() => setReview(undefined)}
+          onConfirm={(v) => void save(v[0]!)}
+        />
+      )}
       <div className="gl2">
         Diagnostic
         <small>Quand quelque chose cloche, ce rapport aide à comprendre pourquoi.</small>
@@ -228,7 +260,7 @@ function DiagnosticsGroup() {
             error ? (
               <span className="erx">{error}</span>
             ) : (
-              "Tes clés et tes mots de passe en sont retirés"
+              "Relis le rapport filtré avant de le partager"
             )
           }
         >

@@ -378,6 +378,7 @@ const ROUTES: Record<ClientMessage["type"], "projects" | "threads" | "integratio
   "skills.runStop": "integrations",
   "skills.runDismiss": "integrations",
   "skills.setUsage": "integrations",
+  "composer.context": "threads",
   "composer.catalog": "threads",
   activity: "integrations",
   usage: "integrations",

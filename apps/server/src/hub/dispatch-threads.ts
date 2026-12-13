@@ -2,12 +2,19 @@
 import { createHash } from "node:crypto";
 import {
   ROLE_OF_KIND,
+  recipientRevision,
   type AgentChoice,
   type ClientMessage,
   type RoleSlot,
   type WorkKind,
 } from "@moonagentic/protocol";
-import { findProjectCommands, findSkills } from "../files.ts";
+import {
+  findProjectCommands,
+  findSkills,
+  calledSkills,
+  mentionedFiles,
+  promptLinks,
+} from "../files.ts";
 import { plainLabel } from "../labels.ts";
 import { light } from "../timeline.ts";
 import type { DispatchHost } from "./dispatch.ts";
@@ -59,6 +66,7 @@ export type ThreadClientMessage = Extract<
       | "thread.move"
       | "thread.rename"
       | "composer.catalog"
+      | "composer.context"
       | "search"
       | "permission.respond"
       | "question.respond";
@@ -70,6 +78,13 @@ export async function handleThreadMessage(
   client: Client,
   message: ThreadClientMessage,
 ): Promise<void> {
+  if (
+    (message.type === "thread.send" || message.type === "thread.queue") &&
+    message.expected !== undefined &&
+    recipientRevision(host.requireThread(message.threadId)) !== message.expected
+  ) {
+    throw new Error("Le destinataire ou la file a changé. Vérifie le message à nouveau.");
+  }
   switch (message.type) {
     case "thread.variant": {
       const id = await host.createVariant(message);
@@ -428,6 +443,33 @@ export async function handleThreadMessage(
       // One line: a name pasted with its line breaks would break the lists of threads.
       const title = plainLabel(message.title.replace(/\s+/g, " ")).trim();
       if (title) host.updateThread(message.threadId, { title });
+      return;
+    }
+    case "composer.context": {
+      const dir = host.folderOf(message.projectId, message.threadId);
+      const text = message.words.join("\n");
+      const files = mentionedFiles(text, dir).map((f) => ({
+        abs: f.abs,
+        name: f.rel,
+        inline: false,
+      }));
+      const skills = text.includes("$")
+        ? calledSkills(
+            text,
+            findSkills(dir, host.homeDir, host.skillsEnv).filter((s) => s.userInvocable !== false),
+          ).map((s) => ({
+            abs: s.file,
+            name: "$" + s.name.toLowerCase(),
+            inline: s.modelInvocable === false,
+          }))
+        : [];
+      // Never send the file contents, descriptions or absolute paths in this answer.
+      const targets = [...files, ...skills].map((t) => ({
+        name: t.name,
+        inline: t.inline,
+        canEmbed: promptLinks([t], true)[0]?.type === "resource",
+      }));
+      client.send({ type: "contextTargets", requestId: message.requestId, targets });
       return;
     }
     case "composer.catalog": {

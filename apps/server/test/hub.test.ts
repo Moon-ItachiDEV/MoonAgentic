@@ -9,6 +9,7 @@ import {
   type ServerMessage,
   type Thread,
   queueRevision,
+  recipientRevision,
 } from "@moonagentic/protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Agents } from "../src/agents.ts";
@@ -2422,6 +2423,40 @@ describe("messages written while the agent works", () => {
     await hub.whenIdle(tid);
   }, 30_000);
 
+  it("guards both sending and enqueuing against a different recipient or a revised queue", async () => {
+    const env = setup();
+    const id = mkThread(env, "Corrige la réponse", { permissionMode: "supervised" });
+    await asking(env.store, id);
+    const t = env.store.getThread(id)!;
+    for (const type of ["thread.send", "thread.queue"] as const) {
+      for (const change of [
+        { id: "other" },
+        { projectId: "elsewhere" },
+        { agentId: "other" },
+        { model: "another" },
+        { status: "idle" as const },
+        { settings: { effort: "high" } },
+      ]) {
+        const expected = recipientRevision({ ...t, ...change });
+        await expect(
+          act(env, { type, expected, threadId: id, text: "never", requestId: "s" }),
+        ).rejects.toThrow("destinataire");
+      }
+    }
+    const expected = recipientRevision(t);
+    await act(env, {
+      type: "thread.queue",
+      expected,
+      threadId: id,
+      text: "approved",
+      requestId: "ok",
+    });
+    await expect(
+      act(env, { type: "thread.queue", expected, threadId: id, text: "never", requestId: "bad" }),
+    ).rejects.toThrow("a changé");
+    expect(waiting(env.store, id)).toEqual(["approved"]);
+    expect(userTexts(env.store, id)).not.toContain("never");
+  });
   it("keeps the other device’s queue changes and rejects outdated sends and reorders", async () => {
     const env = setup();
     const { store, hub } = env;

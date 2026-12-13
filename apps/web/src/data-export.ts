@@ -233,7 +233,7 @@ export class ExportCancelled extends Error {
   }
 }
 
-async function buildArchiveFiles(options: ExportArchiveOptions): Promise<ZipFile[]> {
+export async function buildArchiveFiles(options: ExportArchiveOptions): Promise<ZipFile[]> {
   const { threads, projects, agents, shouldStop, isAllowed } = options;
   const encoder = new TextEncoder();
   const paths = exportPaths(threads, projects);
@@ -304,6 +304,19 @@ export async function exportArchiveParts(options: ExportArchiveOptions): Promise
 }
 
 /** The archive's name: the app's and the day's. */
+export function reviewedArchive(copies: readonly string[]): Uint8Array[] {
+  const enc = new TextEncoder();
+  const files = copies.map((copy, i) => ({
+    path: `discussion-${i + 1}.md`,
+    data: enc.encode(copy),
+  }));
+  const index = files.map(({ path }) => ({ file: path }));
+  return zipParts([
+    ...files,
+    { path: "fils.json", data: enc.encode(JSON.stringify(index, null, 2)) },
+  ]);
+}
+
 export function archiveName(date: Date = new Date()): string {
   const pad = (n: number) => String(n).padStart(2, "0");
   return `moonagentic-${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}.zip`;

@@ -355,6 +355,7 @@ export function reduce(state: State, message: ServerMessage): State {
     case "done":
     case "shipped":
     case "files":
+    case "contextTargets":
     case "catalog":
     case "searched":
     case "activity":

@@ -264,6 +264,13 @@ a.prl:active {
     transform 420ms var(--spring),
     opacity 240ms var(--out);
 }
+/* The right-hand composer is in its own stacking context, below the menu scrim. */
+.scr.sp.pm[data-s="project"] .rpan:has(.cw > .pmenu:not(.out)) {
+  z-index: 23;
+}
+.scr.sp.pm[data-s="project"] .rpan:has(.cw > .pmenu:not(.out)) .pin > :not(.pbt) {
+  pointer-events: none;
+}
 .scr.sp.pclosed[data-s="project"] .rpan {
   transform: translateX(calc(100% + 24px));
   opacity: 0;
