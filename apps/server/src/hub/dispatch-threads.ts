@@ -47,6 +47,7 @@ export type ThreadClientMessage = Extract<
       | "thread.restore"
       | "thread.switchAgent"
       | "thread.handoff"
+      | "thread.missionOrder"
       | "thread.compareAccess"
       | "thread.setPermissionMode"
       | "thread.setModel"
@@ -291,6 +292,11 @@ export async function handleThreadMessage(
         host.dropRelief(message.threadId);
       }
       client.send({ type: "handoffReceipt", requestId: message.requestId, receipt });
+      return;
+    }
+    case "thread.missionOrder": {
+      const order = host.coordinators.missionOrder(message.threadId, message.change);
+      client.send({ type: "missionOrder", requestId: message.requestId, order });
       return;
     }
     case "thread.compareAccess":

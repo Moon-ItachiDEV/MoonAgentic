@@ -1,0 +1,144 @@
+import type { MissionOrder, Thread } from "@moonagentic/protocol";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { connection, newId } from "../connection.ts";
+import { Sheet } from "../v2/Sheet.tsx";
+import type { SelectedMission } from "./open.ts";
+
+export default function MissionDesk({
+  selection,
+  onOpen,
+  onClose,
+}: {
+  selection: SelectedMission;
+  onOpen: (threadId: string, itemId?: string) => void;
+  onClose: () => void;
+}) {
+  const state = useSyncExternalStore(connection.subscribe, connection.getState);
+  const threads = state.threads.filter((t) => t.projectId === selection.projectId);
+  const owner = threads.find((t) => t.kind === "coordinator" && !t.archived);
+  const active = threads.find((t) => t.id === selection.threadId) ?? owner ?? threads.at(0);
+  return (
+    <Sheet
+      open
+      onClose={onClose}
+      title="Suivi des missions"
+      sub={state.projects.find((p) => p.id === selection.projectId)?.name}
+    >
+      <div className="detail-page">
+        {!active && <p>Aucune mission pour ce projet.</p>}
+        {owner ? (
+          <Order key={owner.id} owner={owner} threads={threads} onOpen={onOpen} />
+        ) : (
+          <p>Le projet n’a pas de coordinateur actif.</p>
+        )}
+      </div>
+    </Sheet>
+  );
+}
+
+function Order({
+  owner,
+  threads,
+  onOpen,
+}: {
+  owner: Thread;
+  threads: Thread[];
+  onOpen: (id: string) => void;
+}) {
+  const [order, setOrder] = useState<MissionOrder>();
+  const [error, setError] = useState("");
+  const [pending, setPending] = useState(false);
+  const serial = useRef(0);
+  const key = threads
+    .filter((t) => t.openedBy === owner.id)
+    .map((t) => [t.id, t.status, !!t.held, !!t.archived])
+    .join("|");
+  const status = useSyncExternalStore(connection.subscribe, () => connection.getState().status);
+  const id = owner.id;
+  async function ask(change?: { next: string | null; expected: string }) {
+    const n = ++serial.current;
+    if (change) setPending(true);
+    try {
+      const { order: line } = await connection.ask({
+        type: "thread.missionOrder",
+        threadId: id,
+        requestId: newId(),
+        change,
+      });
+      if (serial.current === n) {
+        setOrder(line);
+        setError("");
+      }
+    } catch (e) {
+      if (serial.current === n) {
+        setOrder(undefined);
+        setError(e instanceof Error ? e.message : "File indisponible.");
+      }
+    } finally {
+      if (change) setPending(false);
+    }
+  }
+  useEffect(() => {
+    if (status !== "open" || pending) return;
+    void ask();
+    const interval = setInterval(() => {
+      if (!document.hidden) void ask();
+    }, 15000);
+    return () => {
+      clearInterval(interval);
+      serial.current++;
+    };
+  }, [key, id, status, pending]);
+  const online = status === "open";
+  const unavailable = !!(
+    order?.next && !threads.some((t) => t.id === order.next && t.held && !t.archived)
+  );
+  return (
+    <section className="detail-card">
+      <strong>File du coordinateur</strong>
+      {(!online || error) && (
+        <p role="alert">{online ? error : "Connexion interrompue. Ordre à reconfirmer."}</p>
+      )}
+      {order && online && (
+        <>
+          <p>
+            {order.active} / {order.limit} places occupées · {order.order.length} en attente
+          </p>
+          <p>
+            Le choix vaut pour une seule place. Les autres missions gardent leur ordre d’arrivée.
+          </p>
+          {order.note && <p role="status">{order.note}</p>}
+          {unavailable && <p>La mission choisie n’est plus disponible.</p>}
+          {order.order.map((key, i) => {
+            const t = threads.find((t) => t.id === key && t.held && !t.archived);
+            if (!t) return null;
+            const picked = order.next === key;
+            return (
+              <div key={key} className="detail-actions">
+                <button className="detail-link" type="button" onClick={() => onOpen(key)}>
+                  {i + 1}. {t.title}
+                </button>
+                <button
+                  className="b2 soft press"
+                  type="button"
+                  disabled={pending || unavailable}
+                  onClick={() => void ask({ next: picked ? null : key, expected: order.revision })}
+                >
+                  {picked ? "Annuler la priorité" : "À la prochaine place"}
+                </button>
+              </div>
+            );
+          })}
+        </>
+      )}
+      <button
+        type="button"
+        className="b2 soft press"
+        disabled={!online || pending}
+        onClick={() => void ask()}
+      >
+        Actualiser la file
+      </button>
+    </section>
+  );
+}

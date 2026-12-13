@@ -281,6 +281,7 @@ const ROUTES: Record<ClientMessage["type"], "projects" | "threads" | "integratio
   "thread.restore": "threads",
   "thread.switchAgent": "threads",
   "thread.handoff": "threads",
+  "thread.missionOrder": "threads",
   "thread.compareAccess": "threads",
   "thread.setPermissionMode": "threads",
   "thread.setModel": "threads",

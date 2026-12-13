@@ -2641,3 +2641,92 @@ describe("a project", () => {
     ).toBe(true);
   }, 90_000);
 });
+
+describe("one-place priority", () => {
+  it.each(["normal", "cancel", "together", "archived", "unavailable"])(
+    "keeps FIFO and the cap after %s",
+    async (outcome) => {
+      const env = await coordinated();
+      await act(env, { type: "coordinator.setParallel", parallel: 2 });
+      await arm(env);
+      const x = await openId(env, "occupé 1"),
+        y = await openId(env, "occupé 2");
+      await env.release();
+      await env.hold();
+      const a = await openId(env, "A"),
+        b = await openId(env, "B"),
+        c = await openId(env, "C");
+      const held = [a, b, c];
+      const order = () => env.hub.coordinators.missionOrder(env.coordinatorId);
+      const change = async (next: string | null, expected = order().revision) => {
+        await act(env, {
+          type: "thread.missionOrder",
+          threadId: env.coordinatorId,
+          requestId: "choose",
+          change: { next, expected },
+        });
+      };
+      expect(order()).toMatchObject({ order: held, limit: 2, active: 2 });
+      const old = order().revision;
+      await change(c);
+      expect(order().order).toEqual([c, a, b]);
+      await expect(change(a, old)).rejects.toThrow("changé");
+      await expect(change(x)).rejects.toThrow("absente");
+      // Reconnecting clients must read the one host choice, not replay a local action.
+      const second = new TestClient();
+      await act(
+        env,
+        { type: "thread.missionOrder", threadId: env.coordinatorId, requestId: "connect" },
+        second,
+      );
+      expect(second.messages.at(-1)).toMatchObject({
+        type: "missionOrder",
+        order: { next: c, order: [c, a, b] },
+      });
+      if (outcome === "cancel") {
+        await change(null);
+        expect(order().order).toEqual(held);
+      }
+      if (outcome === "archived") {
+        await env.hub.setArchived(c, true);
+        expect(order().order).toEqual([a, b]);
+        expect(order().note).toMatch(/archivée/);
+      }
+      if (outcome === "unavailable") {
+        const spy = vi.spyOn(env.hub.coordinators, "sendFromCoordinator");
+        spy.mockImplementationOnce(() => {
+          throw new Error("Indisponible");
+        });
+      }
+      await soon(() => th(env, x).status).toBe("waiting");
+      await soon(() => th(env, y).status).toBe("waiting");
+      if (outcome === "together") {
+        await Promise.all([cancelAndWait(env.hub, x), cancelAndWait(env.hub, y)]);
+        await soon(() => order().order).toEqual([b]);
+        expect(order().active).toBe(2);
+        expect(items(env, b)).toHaveLength(0);
+        await cancelAndWait(env.hub, c);
+      } else {
+        await cancelAndWait(env.hub, x);
+        const first = outcome === "normal" ? c : a;
+        await soon(() => th(env, first).held).toBeUndefined();
+        if (outcome === "unavailable") expect(order().note).toMatch(/indisponible/);
+        expect(order().order).toEqual(
+          held.filter((id) => id !== first && !(id === c && outcome === "archived")),
+        );
+        expect(order().next).toBeUndefined();
+        expect(order().active).toBe(2);
+        await cancelAndWait(env.hub, y);
+        await soon(() => order().active).toBe(2);
+        await cancelAndWait(env.hub, first);
+      }
+      await soon(() => order().order).toEqual([]);
+      expect(order().active).toBeLessThanOrEqual(2);
+      for (const id of held)
+        expect(items(env, id).filter((i) => i.kind === "user")).toHaveLength(
+          id === c && outcome === "archived" ? 0 : 1,
+        );
+    },
+    60_000,
+  );
+});

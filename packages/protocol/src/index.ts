@@ -199,6 +199,15 @@ export interface HandoffReceipt {
   planning: boolean;
   error?: string;
 }
+export interface MissionOrder {
+  coordinatorId: string;
+  order: string[];
+  active: number;
+  limit: number;
+  next?: string;
+  revision: string;
+  note?: string;
+}
 export interface AgentInfo {
   id: AgentId;
   name: string;
@@ -2074,6 +2083,7 @@ export type ServerMessage =
   /** Every permission request still waiting, after one is added or answered. */
   | { type: "quotaPreview"; requestId: string; lines: QuotaScenario[]; at: number }
   | { type: "handoffReceipt"; requestId: string; receipt: HandoffReceipt }
+  | { type: "missionOrder"; requestId: string; order: MissionOrder }
   | { type: "accessComparison"; requestId: string; agents: AccessComparison[] }
   | { type: "requests"; requests: PendingRequest[] }
   /** Sent by the host once the pending call has been resolved. Not an execution result. */

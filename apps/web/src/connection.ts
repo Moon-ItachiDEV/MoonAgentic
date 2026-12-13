@@ -334,6 +334,7 @@ type ReplyTypes = {
   "item.revisions": "itemRevisions";
   "project.quotaPreview": "quotaPreview";
   "thread.handoff": "handoffReceipt";
+  "thread.missionOrder": "missionOrder";
   "reading.share": "readingPoints";
   "reading.list": "readingPoints";
   "reading.resume": "readingPlace";

@@ -3878,7 +3878,10 @@ export class Hub {
    * ones included, are kept in git. Bringing it back puts the worktree and the files back.
    */
   setArchived(threadId: string, archived: boolean): Promise<void> {
-    return this.lifecycle.setArchived(threadId, archived);
+    const parent = archived ? this.store.getThread(threadId)?.openedBy : undefined;
+    return this.lifecycle.setArchived(threadId, archived).then(() => {
+      if (parent) this.coordinators.drainLine(parent);
+    });
   }
 
   /** Whether the thread runs a review still at work, or is one of its threads. */
@@ -3891,7 +3894,10 @@ export class Hub {
    * with the commits on it, so no committed work is lost.
    */
   deleteThread(threadId: string): Promise<void> {
-    return this.lifecycle.deleteThread(threadId);
+    const parent = this.store.getThread(threadId)?.openedBy;
+    return this.lifecycle.deleteThread(threadId).then(() => {
+      if (parent) this.coordinators.drainLine(parent);
+    });
   }
 
   /** Removes the project and its threads from MoonAgentic; its folder is left as it is. */

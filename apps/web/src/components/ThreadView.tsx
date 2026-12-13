@@ -1,3 +1,4 @@
+import { openMissionDesk } from "../missions/open.ts";
 import { useReadingRange } from "../useReadingRange.ts";
 import { archiveWindow, type ArchiveReader } from "../archive-window.ts";
 import { splitVerdict } from "../review-verdict.ts";
@@ -687,6 +688,14 @@ function Conversation({
     >
       <div className={`feed${working ? " working" : ""}`} ref={feed}>
         {showIntro && intro}
+        {(thread.held ||
+          (thread.kind === "coordinator" &&
+            threads.some((t) => t.openedBy === thread.id && !t.archived && t.held))) && (
+          <button className="hook" onClick={() => openMissionDesk(thread.projectId, thread.id)}>
+            <I n="clock" s={16} className="hk" />
+            <span className="t">File du coordinateur · Choisir la prochaine mission</span>
+          </button>
+        )}
         {(thread.variant || threads.some((t) => t.variant?.threadId === thread.id)) && (
           <Suspense fallback={null}>
             <Variants key={thread.id} thread={thread} onOpen={onOpenThread} />

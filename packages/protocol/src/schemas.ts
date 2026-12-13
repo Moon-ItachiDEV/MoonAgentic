@@ -492,6 +492,14 @@ export const ClientMessage = z.discriminatedUnion("type", [
       confirmHistory: z.boolean(),
     })
     .strict(),
+  z
+    .object({
+      type: z.literal("thread.missionOrder"),
+      requestId: id,
+      threadId: id,
+      change: z.object({ next: id.nullable(), expected: id }).strict().optional(),
+    })
+    .strict(),
   z.object({ type: z.literal("thread.compareAccess"), threadId: id, requestId: id }),
   z.object({
     type: z.literal("thread.setPermissionMode"),

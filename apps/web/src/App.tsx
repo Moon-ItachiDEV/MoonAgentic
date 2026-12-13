@@ -74,6 +74,8 @@ export { ErrorBoundary };
 
 // Opened now and then: its editors stay out of the first load.
 import { onHandoff, type ProposedRoute } from "./thread-model.ts";
+import { onMissionDesk, type SelectedMission } from "./missions/open.ts";
+const MissionDesk = lazy(() => import("./missions/MissionDesk.tsx"));
 const Handoff = lazy(() => import("./components/Handoff.tsx"));
 const ShareCheck = lazy(() => import("./sharing/ShareCheck.tsx"));
 const RestoreSheet = lazy(() =>
@@ -451,6 +453,15 @@ export function App() {
       return changed ? next : cur;
     });
   }, [state.threads, state.status]);
+  const [missionDesk, setMissionDesk] = useState<SelectedMission>();
+  useEffect(() => onMissionDesk(setMissionDesk), []);
+  const showMissions =
+    missionDesk &&
+    state.status !== "unauthorized" &&
+    openProjects.some((p) => p.id === missionDesk.projectId);
+  useEffect(() => {
+    if (!showMissions) setMissionDesk(undefined);
+  }, [showMissions]);
   const [handoff, setHandoff] = useState<ProposedRoute>();
   useEffect(() => onHandoff(setHandoff), []);
   const changingTo =
@@ -1941,6 +1952,20 @@ export function App() {
             agents={state.agents}
             servers={state.mcpServers}
             onClose={() => setHandoff(undefined)}
+          />
+        </Suspense>
+      )}
+      {missionDesk && showMissions && (
+        <Suspense fallback={null}>
+          <MissionDesk
+            selection={missionDesk}
+            key={missionDesk.projectId}
+            onClose={() => setMissionDesk(undefined)}
+            onOpen={(id, itemId) => {
+              setMissionDesk(undefined);
+              if (itemId) focusItem(id, itemId);
+              openThread(id);
+            }}
           />
         </Suspense>
       )}

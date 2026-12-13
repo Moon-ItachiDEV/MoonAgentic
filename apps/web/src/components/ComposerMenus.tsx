@@ -1,3 +1,4 @@
+import { openMissionDesk } from "../missions/open.ts";
 // What opens from the composer's « + »: the menu above it, the « Ajouter » sheet with the rest,
 // and where a new conversation is held.
 import { AccessMatrix } from "./AccessMatrix.tsx";
@@ -326,6 +327,20 @@ export function PlusSheet(
         )}
         {props.project && (
           <>
+            <div className="gl2">Projet</div>
+            <div className="ins">
+              <button
+                className="it"
+                onClick={then(() => {
+                  if (props.project) openMissionDesk(props.project.id, props.thread?.id);
+                })}
+              >
+                <span className="ic">
+                  <I n="clock" s={18} />
+                </span>
+                <span className="tx">Suivi des missions</span>
+              </button>
+            </div>
             <div className="gl2">Préparer le message</div>
             <div className="ins">
               <button className="it" onClick={then(() => props.onPrepare("mission"))}>
