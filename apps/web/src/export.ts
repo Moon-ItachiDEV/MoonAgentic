@@ -1,5 +1,25 @@
 import type { AgentInfo, Item, Thread } from "@moonagentic/protocol";
 
+type Message = Extract<Item, { kind: "user" }>;
+
+const sources: Record<NonNullable<Message["from"]>, string> = {
+  coordinator: "Coordinateur",
+  goal: "Objectif (relance automatique)",
+  threads: "MoonAgentic (nouvelles des fils)",
+  planner: "Planner · tâche planifiée",
+  pr: "Pull request · correction automatique",
+  remarks: "Pull request · remarques de revue",
+  hermes: "Hermes",
+  bot: "Message d’un bot",
+};
+
+const toolMark = {
+  pending: "En attente ·",
+  in_progress: "En cours ·",
+  completed: "✓",
+  failed: "✗",
+} satisfies Record<Extract<Item, { kind: "tool" }>["status"], string>;
+
 /** The thread as a Markdown document: messages, plans and tool steps, in order. */
 export function threadMarkdown(thread: Thread, items: Item[], agents: AgentInfo[]): string {
   const name = (id: string) => agents.find((a) => a.id === id)?.name ?? id;
@@ -16,13 +36,7 @@ export function threadMarkdown(thread: Thread, items: Item[], agents: AgentInfo[
     switch (item.kind) {
       case "user":
         lines.push(
-          item.from === "coordinator"
-            ? "## Coordinateur"
-            : item.from === "goal"
-              ? "## Objectif (relance automatique)"
-              : item.from === "threads"
-                ? "## MoonAgentic (nouvelles des fils)"
-                : "## Toi",
+          `## ${item.from ? sources[item.from] : item.byTeam ? "MoonAgentic · revue" : "Toi"}`,
           "",
         );
         if (item.text) lines.push(item.text, "");
@@ -46,7 +60,7 @@ export function threadMarkdown(thread: Thread, items: Item[], agents: AgentInfo[
         );
         return;
       case "tool":
-        lines.push(`> ${item.status === "failed" ? "✗" : "✓"} ${item.title}`, "");
+        lines.push(`> ${toolMark[item.status]} ${item.title}`, "");
         return;
       case "handoff":
         lines.push(`*${name(item.from)} passe le relais à ${name(item.to)}.*`, "");
@@ -78,6 +92,15 @@ export function threadMarkdown(thread: Thread, items: Item[], agents: AgentInfo[
   return `${lines.join("\n").trimEnd()}\n`;
 }
 
+/** A Windows device name remains reserved before a file extension. */
+export function portableName(name: string, suffix: string): string {
+  const dot = name.indexOf(".");
+  const first = (dot < 0 ? name : name.slice(0, dot)).trimEnd();
+  return /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])$/i.test(first)
+    ? first + "-" + suffix + (dot < 0 ? "" : name.slice(dot))
+    : name;
+}
+
 /** A file name made from the thread's title. */
 export function exportFileName(title: string): string {
   const slug = title
@@ -87,7 +110,7 @@ export function exportFileName(title: string): string {
     .replace(/^-+|-+$/g, "")
     .slice(0, 60)
     .toLowerCase();
-  return `${slug || "discussion"}.md`;
+  return `${portableName(slug || "discussion", "fil")}.md`;
 }
 
 /** Hands the browser a Markdown file to save. */

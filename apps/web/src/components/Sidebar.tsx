@@ -1,6 +1,6 @@
-import { orderProjects, type Project, type SearchHit, type Thread } from "@moonagentic/protocol";
+import { orderProjects, type Project, type Thread } from "@moonagentic/protocol";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { connection, newId, type State } from "../connection.ts";
+import { connection, type State } from "../connection.ts";
 import { isDiscussionsProject } from "../default-models.ts";
 import { prBoard } from "../pr-board.ts";
 import { readPref, writePref } from "../prefs.ts";
@@ -16,9 +16,9 @@ import { PlannerNavIcon } from "../planner/icons.tsx";
 import { plannerWaitsLabel } from "../planner/model.ts";
 import { Wordmark } from "./MoonMark.tsx";
 import { ProjectIcon } from "./ProjectIcon.tsx";
-import { fuzzyMatch, type QuickAction } from "../quick-actions.ts";
+import { fuzzyMatch, recentMatches, type QuickAction } from "../quick-actions.ts";
 
-const SEARCH_DELAY_MS = 150;
+import { useMessageSearch } from "../use-message-search.ts";
 const MAX_FOUND = 12;
 const DRAG_THRESHOLD_PX = 5;
 
@@ -669,36 +669,17 @@ function DrawerSearch(props: {
   const { state } = props;
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
-  const [hits, setHits] = useState<{ query: string; hits: SearchHit[] } | null>(null);
   const list = useRef<HTMLDivElement>(null);
-  const q = query.trim();
-  const online = state.status === "open";
-
-  // Messages are searched on the server, which holds every thread's timeline. A search typed
-  // before the connection opens is sent once it does: an ask before then fails at once.
-  useEffect(() => {
-    // From three letters: the server's index looks for groups of three.
-    if ([...q].length < 3 || !online) return;
-    let current = true;
-    const timer = setTimeout(() => {
-      connection
-        .ask({ type: "search", requestId: newId(), query: q })
-        .then((reply) => current && setHits({ query: q, hits: reply.hits }))
-        .catch(() => undefined);
-    }, SEARCH_DELAY_MS);
-    return () => {
-      current = false;
-      clearTimeout(timer);
-    };
-  }, [q, online]);
-
+  const { q, online, tooLong, messageQuery, failed, hits, pending, retry } =
+    useMessageSearch(query);
   const projectName = (id: string) => state.projects.find((p) => p.id === id)?.name ?? "";
   const threadTitle = (id: string) => state.threads.find((t) => t.id === id)?.title ?? "";
-  const threads = state.threads
-    // Resolved conversations stay out of the recent ones, but typing still finds them.
-    .filter((t) => (q ? fuzzyMatch(q, t.title) : !t.archived && !t.parentId))
-    .sort((a, b) => b.updatedAt - a.updatedAt)
-    .slice(0, q ? MAX_FOUND : 8);
+  const threads = q
+    ? recentMatches(state.threads, q, MAX_FOUND)
+    : state.threads
+        .filter((t) => !t.archived && !t.parentId)
+        .sort((a, b) => b.updatedAt - a.updatedAt)
+        .slice(0, 8);
   const entries: {
     key: string;
     group: string;
@@ -734,7 +715,7 @@ function DrawerSearch(props: {
         icon: <I n="right" s={18} className="ic2" />,
         run: a.run,
       })),
-    ...([...q].length >= 3 && hits?.query === q ? hits.hits : []).map((h) => ({
+    ...(hits ?? []).map((h) => ({
       key: `hit:${h.threadId}:${h.itemId}`,
       group: "Messages",
       label: h.snippet,
@@ -776,6 +757,7 @@ function DrawerSearch(props: {
               setActive(0);
             }}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing) return;
               if (e.key === "ArrowDown") {
                 e.preventDefault();
                 setActive(entries.length ? (highlighted + 1) % entries.length : 0);
@@ -797,10 +779,26 @@ function DrawerSearch(props: {
           <I n="x" s={18} />
         </button>
       </div>
+      {tooLong ? (
+        <p className="nores" role="status">
+          Pour chercher dans les messages, raccourcis la recherche à 200 caractères maximum.
+        </p>
+      ) : messageQuery && !online ? (
+        <p className="nores" role="status">
+          Hors ligne. La recherche dans les messages reprendra à la reconnexion.
+        </p>
+      ) : failed ? (
+        <div className="nores" role="status">
+          La recherche dans les messages a échoué.{" "}
+          <button type="button" className="press" onClick={retry}>
+            Réessayer
+          </button>
+        </div>
+      ) : null}
       <div className="dscroll" id="ds-list" role="listbox" ref={list}>
-        {entries.length === 0 && (
+        {entries.length === 0 && !tooLong && !failed && (!messageQuery || online) && (
           <div className="nores">
-            {[...q].length >= 3 && online && hits?.query !== q
+            {pending
               ? "Je cherche…"
               : q
                 ? `Aucune discussion ne contient « ${q} ».`

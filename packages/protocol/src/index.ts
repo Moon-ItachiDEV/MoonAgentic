@@ -376,6 +376,15 @@ export interface ProjectCommand {
   template: string;
 }
 
+/** The protocol counts Unicode code points after trimming. The trigram
+ * index only finds matches from the third code point onwards. */
+export const MAX_SEARCH_CHARS = 200;
+export function messageSearchState(query: string): "short" | "long" | "ready" {
+  let length = 0;
+  for (const _ of query.trim()) if (++length > MAX_SEARCH_CHARS) return "long";
+  return length < 3 ? "short" : "ready";
+}
+
 /** A message that matched a quick search. */
 export interface SearchHit {
   threadId: string;

@@ -2,7 +2,7 @@
 // sent, each one as Markdown, in one ZIP made here. Nothing is added on the server: a locked
 // project's threads are not sent until its code is given, so they stay out of it.
 import type { AgentInfo, Item, Project, Thread } from "@moonagentic/protocol";
-import { exportFileName, threadMarkdown } from "./export.ts";
+import { exportFileName, portableName, threadMarkdown } from "./export.ts";
 import { wholeThread } from "./whole-thread.ts";
 
 /** One file of the archive, its path with `/` separators. */
@@ -139,27 +139,27 @@ export function zip(files: ZipFile[], date: Date = new Date()): Uint8Array {
   return out;
 }
 
-/** Windows reserves these device names (with or without extension) in any folder. */
-const WINDOWS_RESERVED = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
-
 /** A folder name made from a project's name: what no system refuses in a path. */
 function folderName(name: string): string {
-  const clean = name
+  const plain = name
+    .normalize("NFC")
     .replace(/[\\/:*?"<>|]/g, " ")
     .replace(/\p{Cc}/gu, " ")
     .replace(/\s+/g, " ")
-    .replace(/^[\s.]+|[\s.]+$/g, "")
+    .replace(/^[\s.]+|[\s.]+$/g, "");
+  const clean = [...plain]
     .slice(0, 60)
+    .join("")
     .replace(/^[\s.]+|[\s.]+$/g, "");
   if (!clean || clean === "." || clean === "..") return "Projet";
-  return WINDOWS_RESERVED.test(clean) ? `${clean}-projet` : clean;
+  return portableName(clean, "projet");
 }
 
 /** Keeps a Markdown filename stem valid on Windows (no reserved device names or trailing dots). */
 function safeStem(stem: string): string {
   const clean = stem.replace(/^[\s.]+|[\s.]+$/g, "");
   if (!clean || clean === "." || clean === "..") return "discussion";
-  return WINDOWS_RESERVED.test(clean) ? `${clean}-fil` : clean;
+  return portableName(clean, "fil");
 }
 
 /**

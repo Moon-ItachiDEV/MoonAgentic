@@ -217,6 +217,22 @@ describe("Bots", () => {
       await find.fill("vaut 42");
       const hits = view.locator(".bzhits");
       await byOpt(hits).first().waitFor();
+      // Enter while typing a new query must never select the previous answer.
+      await find.fill("Range mes notes");
+      await find.press("Enter");
+      expect(await view.locator(".bzm.hit", { hasText: "la réponse vaut 42" }).count()).toBe(0);
+      // The protocol counts code points, even when an emoji takes two UTF-16 units.
+      await find.fill(" " + "a".repeat(200) + " ");
+      await hits.getByText("Rien dans cette conversation.").waitFor();
+      await find.fill("🌙".repeat(101));
+      await hits.getByText("Rien dans cette conversation.").waitFor();
+      await find.fill("🌙".repeat(200) + "a");
+      await view
+        .getByRole("status")
+        .filter({ hasText: /200 caractères/ })
+        .waitFor();
+      expect(await view.getByRole("listbox").count()).toBe(0);
+      expect(await view.locator(".bzfind small").count()).toBe(0);
       await find.fill("42");
       await hits.waitFor({ state: "detached" });
       await find.fill("vaut 42");

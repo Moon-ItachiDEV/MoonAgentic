@@ -1,6 +1,6 @@
 // A bot's conversation: what the user and the bot said, the other bots' messages, the cards of
 // its missions and routines, and its field, which takes text, voice, photos and files.
-import type { Bot, Item, SearchHit, Thread } from "@moonagentic/protocol";
+import type { Bot, Item, Thread } from "@moonagentic/protocol";
 import {
   type CSSProperties,
   memo,
@@ -10,6 +10,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { useMessageSearch } from "../use-message-search.ts";
 import { ArtifactCard } from "../components/ArtifactCard.tsx";
 import { Markdown } from "../components/Markdown.tsx";
 import { MessageImages } from "../components/MessageImages.tsx";
@@ -180,34 +181,22 @@ function ChatBody(props: {
 
   /* ---------- Search in this conversation ---------- */
   const [find, setFind] = useState<string | null>(null);
-  const [hits, setHits] = useState<SearchHit[] | null>(null);
+  const {
+    q,
+    hits,
+    tooLong,
+    online,
+    messageQuery,
+    failed: searchFailed,
+    retry: retrySearch,
+  } = useMessageSearch(find ?? "", thread.id);
   const [hitsShown, setHitsShown] = useState(true);
   const [hit, setHit] = useState<string>();
   const [seek, setSeek] = useState<string>();
   const findField = useRef<HTMLInputElement>(null);
   useEffect(() => {
-    if (find === null) return setHits(null);
-    const q = find.trim();
     setHitsShown(true);
-    // From three letters, as everywhere in the app: the server's index reads groups of three,
-    // and two would be told « rien » whatever the conversation holds.
-    if ([...q].length < 3) return setHits(null);
-    let alive = true;
-    const timer = setTimeout(() => {
-      connection.ask({ type: "search", requestId: newId(), query: q, threadId: thread.id }).then(
-        (reply) => alive && setHits(reply.hits),
-        (error: unknown) => {
-          if (!alive) return;
-          setHits([]);
-          failed(error);
-        },
-      );
-    }, 220);
-    return () => {
-      alive = false;
-      clearTimeout(timer);
-    };
-  }, [find, thread.id]);
+  }, [q, thread.id]);
   const show = (itemId: string): boolean => {
     const s = scroller.current;
     const id = CSS.escape(itemId);
@@ -511,9 +500,14 @@ function ChatBody(props: {
               aria-label="Rechercher dans la conversation"
               autoComplete="off"
               enterKeyHint="search"
-              onChange={(e) => setFind(e.target.value)}
+              onChange={(e) => {
+                setFind(e.target.value);
+                setHit(undefined);
+                setSeek(undefined);
+              }}
               onFocus={() => setHitsShown(true)}
               onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing) return;
                 if (e.key === "Escape") {
                   e.preventDefault();
                   setFind(null);
@@ -532,6 +526,25 @@ function ChatBody(props: {
           </label>
         </div>
       )}
+      {messageQuery && (!online || searchFailed) && (
+        <div className="bzhits" role="status">
+          {!online ? (
+            <p>Hors ligne. La recherche reprendra à la reconnexion.</p>
+          ) : (
+            <>
+              <p>La recherche a échoué.</p>
+              <button type="button" onClick={retrySearch}>
+                Réessayer
+              </button>
+            </>
+          )}
+        </div>
+      )}
+      {tooLong && (
+        <div className="bzhits" role="status">
+          <p>Recherche trop longue. Limite de 200 caractères.</p>
+        </div>
+      )}
       {find !== null && hitsShown && hits && (
         <div className="bzhits" role="listbox" aria-label="Résultats">
           {hits.length ? (
@@ -539,7 +552,7 @@ function ChatBody(props: {
               <button key={h.itemId} role="option" onClick={() => jump(h.itemId)}>
                 <b>{h.kind === "user" ? "Toi" : bot.name}</b>
                 <span>
-                  <Marked text={h.snippet} query={find} />
+                  <Marked text={h.snippet} query={q} />
                 </span>
               </button>
             ))

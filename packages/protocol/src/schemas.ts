@@ -37,6 +37,7 @@ import {
   MAX_PROJECT_ICON,
   MAX_PROJECT_MEMORY,
   MAX_SETUP_FILE,
+  MAX_SEARCH_CHARS,
   PERMISSION_MODES,
   PROJECT_COLORS,
   ROLE_COLORS,
@@ -943,7 +944,7 @@ export const ClientMessage = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("search"),
     requestId: id,
-    query: z.string().trim().min(2).max(200),
+    query: z.string().trim().min(2).max(MAX_SEARCH_CHARS),
     /** Only in this conversation: a bot's, which the search everywhere leaves out. */
     threadId: id.optional(),
   }),
