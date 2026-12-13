@@ -508,6 +508,33 @@ export const ClientMessage = z.discriminatedUnion("type", [
       before: z.number().int().positive().safe().optional(),
     })
     .strict(),
+  z
+    .object({
+      type: z.literal("thread.missionCriteria"),
+      requestId: id,
+      threadId: id,
+      change: z
+        .object({
+          expected: id,
+          action: z.discriminatedUnion("type", [
+            z.object({ type: z.literal("add"), text: z.string().trim().min(1).max(500) }).strict(),
+            z.object({ type: z.literal("remove"), criterion: id }).strict(),
+            z
+              .object({
+                type: z.literal("verdict"),
+                criterion: id,
+                kind: z.enum(["artifact", "answer"]),
+                id,
+                version: id,
+                decision: z.enum(["review", "accepted", "refused"]),
+              })
+              .strict(),
+          ]),
+        })
+        .strict()
+        .optional(),
+    })
+    .strict(),
   z.object({ type: z.literal("thread.compareAccess"), threadId: id, requestId: id }),
   z.object({
     type: z.literal("thread.setPermissionMode"),

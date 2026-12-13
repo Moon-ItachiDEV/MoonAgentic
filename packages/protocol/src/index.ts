@@ -233,6 +233,33 @@ export interface MissionJournal {
   before?: number;
   partial: boolean;
 }
+export interface MissionEvidence {
+  kind: "answer" | "artifact";
+  id: string;
+  label: string;
+  at: number;
+  version: string;
+}
+export interface MissionVerdict {
+  evidence: MissionEvidence;
+  at: number;
+  by: string;
+  decision: "review" | "accepted" | "refused";
+}
+export interface MissionCriterion {
+  id: string;
+  text: string;
+  author: string;
+  created: number;
+  history: MissionVerdict[];
+}
+export interface MissionChecklist {
+  revision: string;
+  criteria: (MissionCriterion & { state: MissionVerdict["decision"] | "missing" | "changed" })[];
+  choices: MissionEvidence[];
+  artifacts: Artifact[];
+  capped: boolean;
+}
 export interface AgentInfo {
   id: AgentId;
   name: string;
@@ -2111,6 +2138,7 @@ export type ServerMessage =
   | { type: "handoffReceipt"; requestId: string; receipt: HandoffReceipt }
   | { type: "missionOrder"; requestId: string; order: MissionOrder }
   | { type: "missionJournal"; requestId: string; journal: MissionJournal }
+  | { type: "missionChecklist"; requestId: string; checklist: MissionChecklist }
   | { type: "accessComparison"; requestId: string; agents: AccessComparison[] }
   | { type: "requests"; requests: PendingRequest[] }
   /** Sent by the host once the pending call has been resolved. Not an execution result. */

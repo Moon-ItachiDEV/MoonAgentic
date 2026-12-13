@@ -283,6 +283,7 @@ const ROUTES: Record<ClientMessage["type"], "projects" | "threads" | "integratio
   "thread.handoff": "threads",
   "thread.missionOrder": "threads",
   "thread.missionJournal": "threads",
+  "thread.missionCriteria": "threads",
   "thread.compareAccess": "threads",
   "thread.setPermissionMode": "threads",
   "thread.setModel": "threads",

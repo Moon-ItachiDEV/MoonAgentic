@@ -110,3 +110,26 @@ it("shows the live cap and the same project after navigating between missions", 
     await byBtn(desk, /Rapport d’échec/).click();
     await poll(() => new URL(page.url()).pathname).toContain("project");
   }));
+
+it("only approves a criterion on explicit choice and keeps that version after reload", () =>
+  withPage(env, { ...IPHONE, path: "/t/task" }, async (page) => {
+    const desk = await board(page);
+    await byBtn(desk, "Critères", true).click();
+    await desk.getByLabel("Nouveau critère").fill("Livraison mobile");
+    await byBtn(desk, "Ajouter le critère").click();
+    await desk.getByText("Preuve absente").waitFor();
+    const submit = byBtn(desk, "Valider cette version");
+    expect(await submit.isEnabled()).toBe(false);
+    await desk.getByRole("combobox", { name: "Preuve à examiner" }).selectOption({ index: 1 });
+    await byBtn(desk, "Relier sans valider").click();
+    await desk.getByText("À vérifier", { exact: true }).waitFor();
+    await submit.click();
+    await desk.getByText("Validé explicitement").waitFor();
+    await page.reload();
+    await board(page);
+    await byBtn(desk, "Critères", true).click();
+    await desk.getByText("Validé explicitement").waitFor();
+    await desk.getByText(/Décisions précédentes/).click();
+    expect(await byBtn(desk, /Réponse .*Résultat de la tentative 2/).count()).toBe(2);
+    expect(await scrollWidth(page)).toBeLessThanOrEqual(IPHONE.viewport.width);
+  }));

@@ -336,6 +336,7 @@ type ReplyTypes = {
   "thread.handoff": "handoffReceipt";
   "thread.missionOrder": "missionOrder";
   "thread.missionJournal": "missionJournal";
+  "thread.missionCriteria": "missionChecklist";
   "reading.share": "readingPoints";
   "reading.list": "readingPoints";
   "reading.resume": "readingPlace";

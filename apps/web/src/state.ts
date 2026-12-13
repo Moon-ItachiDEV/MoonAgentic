@@ -353,6 +353,7 @@ export function reduce(state: State, message: ServerMessage): State {
     case "handoffReceipt":
     case "missionOrder":
     case "missionJournal":
+    case "missionChecklist":
     case "accessComparison":
     case "device.removed":
     case "permission.received":
