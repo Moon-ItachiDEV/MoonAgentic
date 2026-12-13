@@ -6,6 +6,7 @@ import path from "node:path";
 import type { BrowserContext, FrameLocator, Page } from "playwright";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { composerOf, type E2eEnv, shots, startE2e, writeFiles } from "./harness.ts";
+import { checkpoint } from "./checkpoints.ts";
 import * as ui from "./ui.ts";
 
 const { byBtn, byChoice, byDlg, byHeading, byRegion, gone, poll, ready, say, withPage } = ui;
@@ -60,15 +61,31 @@ describe("thread flows", () => {
       const frame = sheet.frameLocator("iframe");
       await byHeading(frame, TITLE).waitFor();
       await frame.locator("#lance").waitFor();
+      checkpoint(page, "maquette chargée");
+      // A click can land on the moving frame rather than the button inside.
+      await sheet.evaluate(async (dialog) => {
+        const paint = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+        await paint();
+        await paint();
+        await Promise.allSettled(
+          dialog
+            .getAnimations()
+            .filter((a) => a.effect?.getTiming().iterations !== Infinity)
+            .map((a) => a.finished),
+        );
+        await paint();
+        await paint();
+      });
+      checkpoint(page, "panneau stabilisé");
       return { sheet, frame };
     };
     const touchNull = async (page: Page, frame: FrameLocator) => {
       await byBtn(frame, "Toucher").click();
+      checkpoint(page, "clic effectué");
       await byBtn(frame, "Touché").waitFor();
-      const origin = await page
-        .frames()
-        .find((f) => f.url().includes("/api/artifacts/"))!
-        .evaluate(() => window.origin);
+      checkpoint(page, "clic reçu");
+      // The inline preview and the dialog can be open at the same time.
+      const origin = await frame.locator("body").evaluate(() => window.origin);
       expect(origin).toBe("null");
     };
 
@@ -779,12 +796,64 @@ describe("a thread's plan", () => {
       await page.waitForURL((u) => u.pathname.startsWith("/t/"));
       return new URL(page.url()).pathname;
     }));
-  const openSeeded = (opts: Parameters<E2eEnv["openPage"]>[0], fn: (page: Page) => Promise<void>) =>
+  // The five real demo steps can finish while Chromium is writing a phone screenshot.
+  // Stop delivering messages just after the first real agent plan reaches this page.
+  // Keep the remaining frames intact and in order until the in-progress UI is verified.
+  const pauseDuringPlan = async (page: Page) => {
+    let armed = false;
+    let paused = false;
+    const pending: (() => void)[] = [];
+    await page.routeWebSocket(/\/ws\b/, (socket) => {
+      const server = socket.connectToServer();
+      server.onMessage((data) => {
+        if (paused) {
+          pending.push(() => socket.send(data));
+          return;
+        }
+        socket.send(data);
+        if (!armed) return;
+        const frame = JSON.parse(String(data)) as {
+          type: string;
+          item?: { kind: string; from?: string; entries?: { status: string }[] };
+        };
+        if (
+          frame.type === "item" &&
+          frame.item?.kind === "plan" &&
+          frame.item.from !== "tool" &&
+          frame.item.entries?.some((step) => step.status === "in_progress")
+        ) {
+          armed = false;
+          paused = true;
+        }
+      });
+    });
+    return {
+      arm() {
+        armed = true;
+      },
+      paused: () => paused,
+      resume() {
+        armed = false;
+        paused = false;
+        for (const deliver of pending.splice(0)) deliver();
+      },
+    };
+  };
+  type PlanPause = Awaited<ReturnType<typeof pauseDuringPlan>>;
+  const openSeeded = (
+    opts: Parameters<E2eEnv["openPage"]>[0],
+    fn: (page: Page, pause?: PlanPause) => Promise<void>,
+  ) =>
     withPage(env, opts, async (page) => {
       await page.locator(".scr").waitFor();
+      const pause = opts?.isMobile ? await pauseDuringPlan(page) : undefined;
       await page.goto(new URL(await seeded(), env.url).href);
       await ready(page);
-      await fn(page);
+      try {
+        await fn(page, pause);
+      } finally {
+        pause?.resume();
+      }
     });
   beforeAll(async () => {
     env = await startE2e({
@@ -799,7 +868,8 @@ describe("a thread's plan", () => {
     (scheme) =>
       openSeeded(
         { ...ui.IPHONE, colorScheme: scheme, deviceScaleFactor: shots ? 3 : 1 },
-        async (page) => {
+        async (page, pause) => {
+          if (!pause) throw new Error("Missing phone plan control");
           const pill = page.locator(".mtop .plp");
           const label = () => pill.getAttribute("aria-label");
           if (scheme === "light") await poll(label).toMatch(/2 étapes faites sur 2$/);
@@ -807,14 +877,22 @@ describe("a thread's plan", () => {
           await poll(label).toMatch(/0 étapes faites sur 5$/);
           await poll(() => pill.textContent()).toContain("0/5");
           await gone(page.locator(".view").getByText("update_plan"));
+          await gone(byBtn(page, "Arrêter"), 20_000);
+          pause.arm();
           await tapSend(page, "Corrige answer en 5 étapes");
+          await poll(pause.paused).toBe(true);
+          checkpoint(page, "plan en cours reçu");
           await snap(page, `plan-${scheme}-1-pastille`, 600);
+          checkpoint(page, "pastille visible");
           await pill.click();
           const panel = byDlg(page, /^Plan : /);
           await panel.waitFor();
           await poll(() => panel.getByRole("listitem").allTextContents()).toEqual(STEPS);
           await poll(() => panel.locator(".plspin").count()).toBe(1);
           await snap(page, `plan-${scheme}-2-etapes`, 600);
+          checkpoint(page, "progression vérifiée");
+          pause.resume();
+          checkpoint(page, "livraison reprise");
           await byBtn(panel, "Fermer le plan").click();
           await panel.waitFor({ state: "detached" });
           await poll(() => page.locator(".stp").count(), { timeout: 20_000 }).toBeGreaterThan(0);

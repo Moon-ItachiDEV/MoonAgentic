@@ -2,6 +2,7 @@
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import type { BrowserContext, FrameLocator, Locator, Page } from "playwright";
+import { checkpoint, recordFailure } from "./checkpoints.ts";
 import { expect } from "vitest";
 import { composerOf, type E2eEnv, shots } from "./harness.ts";
 
@@ -161,7 +162,11 @@ export async function withPage<T>(
   const errors: Error[] = [];
   page.on("pageerror", (err) => errors.push(err));
   try {
+    checkpoint(page, "page ouverte");
     return await fn(page, errors, context);
+  } catch (error) {
+    recordFailure(page);
+    throw error;
   } finally {
     await context.close();
   }
