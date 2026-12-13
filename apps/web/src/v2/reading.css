@@ -1,0 +1,322 @@
+/* Per-device type, rhythm and contrast. The preview has its own attributes so
+   a pending choice never changes the controls being used to make it. */
+[data-reading="100"] {
+  --reading-scale: 1;
+}
+[data-reading="112"] {
+  --reading-scale: 1.12;
+}
+[data-reading="125"] {
+  --reading-scale: 1.25;
+}
+[data-reading="150"] {
+  --reading-scale: 1.5;
+}
+[data-density="normal"] {
+  --reading-gap: 12px;
+  --reading-pad: 10px;
+}
+[data-density="roomy"] {
+  --reading-gap: 20px;
+  --reading-pad: 16px;
+}
+[data-density="compact"] {
+  --reading-gap: 8px;
+  --reading-pad: 6px;
+}
+:root[data-motion="reduce"] *,
+:root[data-motion="reduce"] *::before,
+:root[data-motion="reduce"] *::after {
+  transition-duration: 0s !important;
+  transition-delay: 0s !important;
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  animation-delay: 0s !important;
+  scroll-behavior: auto !important;
+}
+[data-reading][data-contrast="high"] {
+  --muted: light-dark(#30303a, #e2e2e8);
+  --faint: light-dark(#383842, #e0e0e5);
+  --fg: light-dark(#050506, #fff);
+  --fg2: light-dark(#202022, #f1f1f3);
+  --ink: light-dark(#08080b, #fff);
+  --on-ink: light-dark(#fff, #08080b);
+  --accent: light-dark(#17369c, #bccaff);
+  --err-tx: light-dark(#922020, #ffaead);
+  --ok-tx: light-dark(#0a582d, #9befbf);
+  --warn: light-dark(#644000, #ffdd8e);
+  --edge-hi: light-dark(#8a8a91, #80818c);
+  --edge-lo: light-dark(#777982, #9899a3);
+  --cring: light-dark(#9696a0, #777880);
+  --cring-f: light-dark(#666875, #a8a9b5);
+  --glass-ring: var(--cring-f);
+}
+[data-contrast="high"] :focus-visible {
+  outline: 3px solid var(--accent) !important;
+  outline-offset: 2px;
+}
+.display-option {
+  cursor: pointer;
+  inline-size: 22px;
+  block-size: 22px;
+  margin: 11px;
+  accent-color: var(--ink);
+}
+.display-choice {
+  min-height: 44px;
+  padding: 6px 10px;
+  max-width: 100%;
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--fg);
+  font: 500 14px/1.35 var(--sans);
+  border: 1px solid var(--cring-f);
+}
+.display-actions,
+.display-status,
+.reading-demo {
+  padding: 14px 16px;
+}
+.reading-demo {
+  font-size: 15px;
+  color: var(--fg);
+  background: var(--side);
+  text-align: left;
+}
+.reading-demo .detail-card {
+  color: inherit;
+  gap: var(--reading-gap);
+  padding-block: var(--reading-pad);
+}
+.reading-demo[data-contrast="auto"] .detail-card p {
+  color: light-dark(#62626b, #a1a1aa);
+}
+.reading-demo[data-contrast="high"] .detail-card p {
+  color: var(--muted);
+}
+.reading-demo button,
+.display-actions .b2 {
+  white-space: normal;
+  height: auto;
+  min-height: 44px;
+  padding-block: 8px;
+  overflow-wrap: anywhere;
+  line-height: 1.35;
+}
+:root[data-density]:not([data-density="normal"]) :where(.pf, .sscroll) .ins > .it {
+  min-height: 48px;
+  height: auto;
+  padding-block: var(--reading-pad);
+}
+:root[data-density]:not([data-density="normal"]) .detail-page .detail-card,
+:root[data-density]:not([data-density="normal"]) .detail-page {
+  gap: var(--reading-gap);
+}
+:root[data-density]:not([data-density="normal"])
+  :is(.drawer, .rpan, .sscroll, .view)
+  :is(.trow, .rc, .pj) {
+  min-height: 44px;
+  height: auto;
+  padding-block: var(--reading-pad);
+}
+:root[data-density]:not([data-density="normal"]) .view .msg {
+  margin-block: var(--reading-gap);
+}
+:root[data-reading]:not([data-reading="100"])
+  :is(.it, .pfr, .pfh, .pfc, .shd, .detail-actions, .detail-card) {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+:root[data-reading]:not([data-reading="100"]) :is(.pf .pfr, .pfh, .pfc, .detail-actions) {
+  flex-wrap: wrap;
+}
+:root[data-reading]:not([data-reading="100"]) :is(.pfr .pfc, .pfr .tx) {
+  max-width: 100%;
+}
+:root[data-reading]:not([data-reading="100"]) :is(.b2, .pfb, .pfsel, .ppill, .detail-link) {
+  height: auto;
+  min-height: 44px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  padding-block: 6px;
+}
+:root[data-reading]:not([data-reading="100"]) .pfsel .pfv {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+:root[data-reading]:not([data-reading="100"]) .scr.wide #sroot .it .tx,
+:root[data-reading]:not([data-reading="100"]) .pf .it .tx {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+:root[data-reading]:not([data-reading="100"]) .thg {
+  flex-wrap: wrap;
+}
+:root[data-reading]:not([data-reading="100"]) .thp {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+:root[data-reading]:not([data-reading="100"]) .sscroll h1.lt {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.2;
+}
+:root[data-reading]:not([data-reading="100"]) .shd h3 {
+  line-height: 1.3;
+}
+@media (max-width: 599px) {
+  .scr:not(.roomy) .pf .pfr.wrap .pfc {
+    flex-wrap: wrap;
+    row-gap: 10px;
+  }
+  .scr:not(.roomy) .pf .pfr.wrap .pfc .pfsel {
+    flex: 1 1 11em;
+    min-height: 44px;
+    height: auto;
+    padding-block: 7px;
+  }
+  .scr:not(.roomy) .pf .pfr.wrap .pfc .then {
+    flex-basis: 100%;
+  }
+  .scr:not(.roomy) .pf .pfr.wrap .pfsel .pfv {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    line-height: 1.4;
+  }
+  .scr:not(.roomy) .updb.qw:not(.pra) .b2 {
+    height: auto;
+    min-height: 44px;
+    line-height: 1.25;
+    white-space: normal;
+    padding: 6px 10px;
+    overflow-wrap: anywhere;
+  }
+  .scr:not(.roomy) .updb.qw .b2 .nm {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
+@media (max-width: 440px) {
+  .pf .pfr:has(.display-choice) {
+    flex-wrap: wrap;
+  }
+  .pf .pfr:has(.display-choice) .tx {
+    flex: 1 1 7em;
+  }
+  .pf .pfr:has(.display-choice) .pfc {
+    max-width: 100%;
+  }
+}
+
+:root[data-reading]:not([data-reading="100"]) :is(.empty.cst button.it, #sroot .it) {
+  flex-wrap: wrap;
+  padding-block: var(--reading-pad);
+  height: auto;
+}
+:root[data-reading]:not([data-reading="100"]) .empty.cst button.it .tx {
+  flex-basis: 100%;
+  text-align: left;
+}
+:root[data-reading]:not([data-reading="100"]) .empty.cst button.it .rt {
+  white-space: normal;
+  max-width: 100%;
+  text-align: left;
+  justify-content: flex-start;
+}
+:root[data-reading]:not([data-reading="100"]) :is(.newth, .bzhello .bngo) {
+  height: auto;
+  min-height: 48px;
+  padding: 10px 14px;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+:root[data-reading]:not([data-reading="100"]) .pnh1b b {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+:root[data-reading]:not([data-reading="100"]) .mtop .ttl {
+  height: auto;
+  min-height: 44px;
+  padding: 4px 10px;
+}
+:root[data-reading]:not([data-reading="100"]) .mtop .ttl b {
+  max-width: 100%;
+  line-height: 1.25;
+}
+:root[data-reading]:not([data-reading="100"]) .tabbar button {
+  height: auto;
+  min-height: 58px;
+  padding-inline: 2px;
+  line-height: 1.07;
+  font-size: min(5.15vw, calc(14px * var(--reading-scale)));
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+:root[data-reading]:not([data-reading="100"]) .updb.qw:not(.pra) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  height: auto;
+  gap: 4px 12px;
+  border-radius: 20px;
+  padding: 8px 12px;
+}
+:root[data-reading]:not([data-reading="100"]) .updb.qw:not(.pra) .tx {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.25;
+}
+:root[data-reading]:not([data-reading="100"]) .updb.qw:not(.pra) .b2 {
+  grid-column: 1/-1;
+  max-width: 100%;
+  height: auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+:root[data-reading]:not([data-reading="100"]) .updb.qw:not(.pra) .gbt {
+  grid-column: 2;
+  grid-row: 1;
+}
+
+:root[data-reading]:not([data-reading="100"]) .pnhero.h1 {
+  min-height: 178px;
+  height: auto;
+  gap: 20px;
+}
+:root[data-reading]:not([data-reading="100"]) .mtop .ttl b {
+  white-space: normal;
+  word-break: normal;
+  overflow-wrap: anywhere;
+  text-align: center;
+  /* Keep an unusually long user title readable without covering the conversation. */
+  max-height: min(2.6em, 15dvh);
+  overflow: auto;
+  text-overflow: clip;
+}
+:root[data-reading]:not([data-reading="100"]) .mtop .ttl > span {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+:root[data-reading]:not([data-reading="100"])
+  .scr:not(.wide)
+  #main:has(.mtop .ttl b + .thread-by)
+  > .view {
+  padding-top: calc(var(--st) + 115px);
+  scroll-padding-top: calc(var(--st) + 115px);
+}
+
+:root[data-reading]:not([data-reading="100"]) .mpop .mpr :is(.nm, .rt) {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+:root[data-reading]:not([data-reading="100"]) .mpop .mpr .rt {
+  max-width: 45%;
+}
+:root[data-reading]:not([data-reading="100"]) .mpop .mpf .mpr {
+  flex-wrap: wrap;
+  column-gap: 8px;
+  row-gap: 2px;
+}
+:root[data-reading]:not([data-reading="100"]) .mpop .mpf .mpr .nm {
+  flex-basis: 10em;
+}

@@ -1,3 +1,4 @@
+import { onDisplay, reducedMotion } from "./access/reading.ts";
 /**
  * `<moon-mascot>`: the moon that stands for an agent, drawn on a canvas.
  *
@@ -531,6 +532,7 @@ class MoonMascot extends HTMLElement {
     | undefined;
   #expression = "idle";
   #expressionStart = 0;
+  #offDisplay?: () => void;
   #motion = matchMedia("(prefers-reduced-motion: reduce)");
 
   constructor() {
@@ -567,7 +569,7 @@ class MoonMascot extends HTMLElement {
 
   /** A still moon is drawn once, as with reduced motion: for a state that is over. */
   get #still() {
-    return this.hasAttribute("still") || this.#motion.matches;
+    return this.hasAttribute("still") || reducedMotion();
   }
 
   /** Puts the canvas in its button, or alone when decorative, and follows the pointer only when it can wink. */
@@ -622,6 +624,7 @@ class MoonMascot extends HTMLElement {
       }
     });
     this.#measure();
+    this.#offDisplay = onDisplay(this.#restyle);
     this.#motion.addEventListener("change", this.#restyle);
     this.#requestFrame();
   }
@@ -657,6 +660,7 @@ class MoonMascot extends HTMLElement {
     window.removeEventListener("pointerout", this.#leave);
     window.removeEventListener("scroll", this.#invalidateRect, true);
     window.removeEventListener("resize", this.#invalidateRect);
+    this.#offDisplay?.();
     this.#motion.removeEventListener("change", this.#restyle);
   }
 

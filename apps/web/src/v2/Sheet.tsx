@@ -1,3 +1,4 @@
+import { reducedMotion } from "../access/reading.ts";
 import { Fragment, type ReactNode, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { I } from "./I.tsx";
@@ -55,7 +56,7 @@ export function Sheet(props: {
       return () => cancelAnimationFrame(frame);
     }
     setShown(false);
-    if (matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    if (reducedMotion()) {
       last.current = null;
       return setMounted(false);
     }

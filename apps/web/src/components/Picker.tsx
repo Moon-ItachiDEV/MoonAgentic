@@ -1,3 +1,4 @@
+import { useReducedMotion } from "../access/reading.ts";
 import {
   agentSettingsFor,
   type AgentInfo,
@@ -1232,6 +1233,7 @@ function EffortSlide(props: {
  * Drawn only while the menu shows it, and still when motion is reduced.
  */
 function Galaxy({ intro: wanted }: { intro: boolean }) {
+  const still = useReducedMotion();
   const canvas = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
     const c = canvas.current;
@@ -1253,7 +1255,6 @@ function Galaxy({ intro: wanted }: { intro: boolean }) {
     const colors = ["#3b4cff", "#6d5dfc", "#a855f7", "#e879f9", "#38bdf8", "#c7d2fe"];
     const ray = "#c9d2ff";
     const light = false;
-    const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
     const intro = wanted && !still;
     const born = performance.now();
     const SW = intro ? 720 : 520;
@@ -1405,7 +1406,7 @@ function Galaxy({ intro: wanted }: { intro: boolean }) {
       stop();
       offVisibility();
     };
-  }, []);
+  }, [still, wanted]);
   return <canvas ref={canvas} aria-hidden />;
 }
 

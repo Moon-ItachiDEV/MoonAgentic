@@ -1,3 +1,4 @@
+import { reducedMotion } from "../access/reading.ts";
 // « Nouvelle tâche »: a note, a day, an hour wheel, a few plain rows. A page pushed from the
 // right on a phone, a small window on wider screens.
 import type { PlannerPriority, Project } from "@moonagentic/protocol";
@@ -19,7 +20,7 @@ import { Mi, type PopSpec } from "./PnPop.tsx";
 /** The height of one notch of the wheel. */
 const NOTCH = 34;
 const two = (n: number): string => String(n).padStart(2, "0");
-const calm = (): boolean => matchMedia("(prefers-reduced-motion: reduce)").matches;
+const calm = (): boolean => reducedMotion();
 
 export interface ModelOption {
   agentId: string;

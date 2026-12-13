@@ -1,3 +1,4 @@
+import { reducedMotion } from "../access/reading.ts";
 // MoonAgentic's own updates, as the mockup draws them: the card a version is read and installed
 // from, opened from the capsule at the top right (UpdateCapsule.tsx), the steps of an install
 // over every screen, what the version brought once it is in, and the rows of Réglages › Général.
@@ -404,8 +405,7 @@ function Card(props: {
     const next = sheet.offsetHeight;
     const was = height.current;
     height.current = next;
-    if (!was || Math.abs(next - was) < 3 || matchMedia("(prefers-reduced-motion: reduce)").matches)
-      return;
+    if (!was || Math.abs(next - was) < 3 || reducedMotion()) return;
     sheet.style.height = `${was}px`;
     void sheet.offsetHeight;
     sheet.classList.add("hgt");

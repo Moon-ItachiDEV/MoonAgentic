@@ -1,3 +1,4 @@
+import { reducedMotion } from "../access/reading.ts";
 import {
   type CSSProperties,
   type ReactNode,
@@ -75,7 +76,7 @@ function useLeaving(open: boolean): boolean {
   const [mounted, setMounted] = useState(open);
   useEffect(() => {
     if (open) return setMounted(true);
-    if (matchMedia("(prefers-reduced-motion: reduce)").matches) return setMounted(false);
+    if (reducedMotion()) return setMounted(false);
     const timer = setTimeout(() => setMounted(false), OUT_MS);
     return () => clearTimeout(timer);
   }, [open]);

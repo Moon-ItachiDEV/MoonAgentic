@@ -1,3 +1,4 @@
+import { reducedMotion } from "../access/reading.ts";
 // The Planner's menus: anchored to the button that opens them, same skin as the thread's « … ».
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -15,7 +16,7 @@ export interface PopSpec {
 }
 
 const EXIT_MS = 130;
-const calm = (): boolean => matchMedia("(prefers-reduced-motion: reduce)").matches;
+const calm = (): boolean => reducedMotion();
 
 /** One menu at a time. It fades out when it closes, and never opens empty. */
 export function PnPop({ pop, onClose }: { pop: PopSpec | null; onClose: () => void }) {

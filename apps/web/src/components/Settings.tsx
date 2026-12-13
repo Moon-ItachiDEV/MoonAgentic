@@ -23,6 +23,7 @@ import { isDiscussionsProject } from "../default-models.ts";
 import { matchSections } from "../settings-search.ts";
 import { formatPercent, tightest } from "../quotas.ts";
 import { useQuotas } from "../use-quotas.ts";
+import { ReadingControls } from "../access/ReadingControls.tsx";
 import { readTheme, setTheme, subscribeTheme, type Theme } from "../theme.ts";
 import { I } from "../v2/I.tsx";
 import type { IconName } from "../v2/sprite.ts";
@@ -584,26 +585,29 @@ function SectionBody(props: PageProps & GithubProps & { section: SettingsSection
     }
     case "appearance":
       return (
-        <div className="thg" role="radiogroup" aria-label="Thème">
-          {(Object.keys(THEMES) as Theme[]).map((k) => (
-            <button
-              key={k}
-              className="thp press"
-              role="radio"
-              aria-checked={theme === k}
-              aria-pressed={theme === k}
-              onClick={() => setTheme(k)}
-            >
-              <span className={`mini-ph ${k}`}>
-                <i />
-                <i />
-                <i />
-              </span>
-              <span className="rad" />
-              {THEMES[k]}
-            </button>
-          ))}
-        </div>
+        <>
+          <div className="thg" role="radiogroup" aria-label="Thème">
+            {(Object.keys(THEMES) as Theme[]).map((k) => (
+              <button
+                key={k}
+                className="thp press"
+                role="radio"
+                aria-checked={theme === k}
+                aria-pressed={theme === k}
+                onClick={() => setTheme(k)}
+              >
+                <span className={`mini-ph ${k}`}>
+                  <i />
+                  <i />
+                  <i />
+                </span>
+                <span className="rad" />
+                {THEMES[k]}
+              </button>
+            ))}
+          </div>
+          <ReadingControls />
+        </>
       );
     case "agents":
       return <AgentsPage agents={props.agents} settings={props.coordinator} />;

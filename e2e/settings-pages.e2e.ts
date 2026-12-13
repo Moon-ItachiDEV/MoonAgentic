@@ -44,6 +44,51 @@ describe("Réglages · Modèles, Hermes, Utilisation et Stockage", () => {
     env.server.stderr?.on("data", collect);
   });
   afterAll(() => env?.stop());
+  it(
+    "previews text, contrast, density and motion on one card, applies and restores at 320px",
+    () =>
+      withPage(
+        env,
+        { path: "/reglages/appearance", viewport: { width: 320, height: 692 } },
+        async (page, errors) => {
+          const choice = page.getByLabel("Taille du texte", { exact: true });
+          const font = () => page.evaluate(() => getComputedStyle(document.body).fontSize);
+          const preview = page.getByRole("group", { name: "Aperçu de l’affichage" });
+          const size = () => preview.evaluate((el) => getComputedStyle(el).fontSize);
+          await choice.waitFor();
+          expect(await font()).toBe("16px");
+          expect(await size()).toBe("15px");
+          await choice.selectOption("150");
+          await page.getByLabel("Contraste renforcé").check();
+          await page.getByLabel("Espacement", { exact: true }).selectOption("roomy");
+          await page.getByLabel("Réduire les animations").check();
+          await poll(size).toBe("22.5px");
+          expect(await font()).toBe("16px");
+          expect(await page.locator("#main").evaluate((el) => el.inert)).toBe(true);
+          await byBtn(page, "Appliquer l’affichage").click();
+          await poll(font).toBe("24px");
+          const opts = () =>
+            page.evaluate(() => {
+              const { reading, contrast, density, motion } = document.documentElement.dataset;
+              return [reading, contrast, density, motion];
+            });
+          expect(await opts()).toEqual(["150", "high", "roomy", "reduce"]);
+          expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+          await byBtn(page, "Rétablir l’affichage précédent").click();
+          await poll(font).toBe("16px");
+          expect(await opts()).toEqual(["100", "auto", "normal", "system"]);
+          await choice.selectOption("125");
+          await byBtn(page, "Appliquer l’affichage").click();
+          await page.reload();
+          await poll(font).toBe("20px");
+          await byBtn(page, "Valeurs par défaut").click();
+          await byBtn(page, "Annuler l’aperçu").click();
+          await poll(size).toBe("18.75px");
+          expect(errors).toEqual([]);
+        },
+      ),
+    30000,
+  );
 
   it("picks favorites from Réglages › Modèles and orders the wheel across windows", () =>
     withPage(env, { path: "/reglages/models", ...DESK }, (one, errors) =>

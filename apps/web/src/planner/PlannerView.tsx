@@ -1,3 +1,4 @@
+import { reducedMotion } from "../access/reading.ts";
 // The Planner: what is planned, what works, what waits for him. The home page on the left,
 // the agenda of a day on the right (one at a time on a phone).
 import type { Bot, BotRoutine, PlannerInput, Project } from "@moonagentic/protocol";
@@ -67,7 +68,7 @@ import "./planner.css";
 
 const MOVE = "cubic-bezier(.32,.72,0,1)";
 const ENTER = "cubic-bezier(.23,1,.32,1)";
-const calm = (): boolean => matchMedia("(prefers-reduced-motion: reduce)").matches;
+const calm = (): boolean => reducedMotion();
 /** How many weeks the agenda goes back and ahead. */
 const WEEKS = 4;
 const KINDS: [PnKind, string][] = [

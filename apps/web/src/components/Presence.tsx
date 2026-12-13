@@ -1,3 +1,4 @@
+import { reducedMotion } from "../access/reading.ts";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
 /** Longest closing animation: a sheet sliding back down on a phone. */
@@ -24,7 +25,7 @@ export function Presence(props: { show: boolean; children: ReactNode }) {
       last.current = null;
       rerender((n) => n + 1);
     };
-    if (matchMedia("(prefers-reduced-motion: reduce)").matches) return gone();
+    if (reducedMotion()) return gone();
     const timer = setTimeout(gone, CLOSE_MS);
     return () => clearTimeout(timer);
   }, [props.show]);

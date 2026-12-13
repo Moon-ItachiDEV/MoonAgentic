@@ -1,3 +1,4 @@
+import { reducedMotion } from "./access/reading.ts";
 import {
   type AgentInfo,
   type Item,
@@ -224,7 +225,7 @@ export function App({ restored }: { restored?: WindowView } = {}) {
   useLayoutEffect(() => {
     const menu = threadMenuRef.current;
     if (!menu || threadPage.from === undefined) return;
-    if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    if (reducedMotion()) return;
     menu.animate([{ height: `${threadPage.from}px` }, { height: `${menu.offsetHeight}px` }], {
       duration: 380,
       easing: "cubic-bezier(0.32, 1.25, 0.5, 1)",
@@ -1473,7 +1474,7 @@ export function App({ restored }: { restored?: WindowView } = {}) {
                     )}
                     {thread.title}
                   </b>
-                  <span>{threadAgent?.name ?? "Agent retiré"}</span>
+                  <span className="thread-by">{threadAgent?.name ?? "Agent retiré"}</span>
                 </div>
               )
             )}
@@ -1556,7 +1557,12 @@ export function App({ restored }: { restored?: WindowView } = {}) {
       data-connected={state.ready && state.status === "open" ? "yes" : "no"}
     >
       <Sprite />
-      <aside className="drawer" id="drawer" aria-label="Menu" inert={!screen.wide && !drawerOpen}>
+      <aside
+        className="drawer"
+        id="drawer"
+        aria-label="Menu"
+        inert={route.name === "settings" || (!screen.wide && !drawerOpen)}
+      >
         <Sidebar
           state={sideState}
           archiving={archiving}
@@ -1614,7 +1620,7 @@ export function App({ restored }: { restored?: WindowView } = {}) {
           }}
         />
       )}
-      <section className="main" id="main">
+      <section className="main" id="main" inert={route.name === "settings"}>
         {botView ? (
           <ErrorBoundary key="bots" resetKey={viewKey(botView)}>
             <Suspense fallback={<div className="view" />}>

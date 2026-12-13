@@ -4,6 +4,7 @@
  * 30 and 40 px, in weights 400, 500 and 600 only (audit M4).
  */
 :root {
+  color-scheme: light;
   --bg: #fafafa;
   --side: #f2f2f4;
   --surface: #fff;

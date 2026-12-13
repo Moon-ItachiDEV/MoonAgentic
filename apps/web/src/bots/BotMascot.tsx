@@ -1,3 +1,4 @@
+import { useReducedMotion } from "../access/reading.ts";
 // A bot's mascot: its shape, its colour and its two eyes. Hermes himself, the one of Discord,
 // keeps his picture: the only bot that does.
 import type { BotColor, BotShape } from "@moonagentic/protocol";
@@ -58,6 +59,7 @@ export function BotMascot(props: {
   useLayoutEffect(() => {
     onApi.current = props.onApi;
   });
+  const lessMotion = useReducedMotion();
   const alive = !!live && !bot.main;
   useEffect(() => {
     const span = el.current;
@@ -70,7 +72,7 @@ export function BotMascot(props: {
       api.current = null;
       onApi.current?.(null);
     };
-  }, [alive, live, size]);
+  }, [alive, live, size, lessMotion]);
   useEffect(() => {
     api.current?.set(bot.shape);
   }, [bot.shape]);
