@@ -15,10 +15,11 @@ const marked = new Marked(localFiles, highlights, {
       token.href = "#" + token.href;
     }
   },
-  // Answers cannot add controls. Keep the two task states as copyable text.
+  // Keep the copyable marker in its own text run. A literal escaped "[x]"
+  // in an ordinary item must not become a checklist after sanitization.
   renderer: {
     checkbox({ checked }) {
-      return checked ? "[x] " : "[ ] ";
+      return checked ? "<span>[x]</span> " : "<span>[ ]</span> ";
     },
   },
   hooks: {

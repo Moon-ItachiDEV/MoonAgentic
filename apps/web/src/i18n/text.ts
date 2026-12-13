@@ -41,6 +41,14 @@ export function tr<K extends Message>(key: K, ...fields: Fields<(typeof catalog)
 }
 
 export const plurals = {
+  columns: [
+    ["{1} colonne", "{1} colonnes"],
+    ["{1} column", "{1} columns"],
+  ],
+  rows: [
+    ["{1} ligne", "{1} lignes"],
+    ["{1} row", "{1} rows"],
+  ],
   unread: [
     ["{1} message non lu", "{1} messages non lus"],
     ["{1} unread message", "{1} unread messages"],

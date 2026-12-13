@@ -1,3 +1,5 @@
+import { useLocale } from "../i18n/locale.ts";
+import { tr } from "../i18n/text.ts";
 import DOMPurify from "dompurify";
 import {
   type KeyboardEvent,
@@ -54,6 +56,7 @@ export const Markdown = memo(function Markdown({
 }) {
   // Worked out once per text: a pull request's state, when it comes, redraws every answer
   // on the page, and none of them should be parsed and cleaned again for that.
+  const { language } = useLocale();
   const blocks = useMemo(() => answerBlocks(text), [text]);
   const root = useRef<HTMLDivElement>(null);
   /** What is on the page: which blocks, of which thread, and what each became. */
@@ -93,6 +96,12 @@ export const Markdown = memo(function Markdown({
     }
     setPrs([...new Set(parts.flatMap((part) => part.prs))].join("\n"));
   }, [blocks, threadId]);
+  useLayoutEffect(() => {
+    // Update labels in place so changing language does not reload images
+    // or move a text selection in an answer that is still growing.
+    for (const marker of root.current?.querySelectorAll<HTMLElement>("span[role=img]") ?? [])
+      labelTask(marker);
+  }, [language]);
   const states = useSyncExternalStore(prStates.subscribe, prStates.version);
   // Links to pull requests take the color of their state on GitHub, once it is known.
   useLayoutEffect(() => {
@@ -134,6 +143,10 @@ export const Markdown = memo(function Markdown({
   );
 });
 
+function labelTask(marker: HTMLElement) {
+  marker.setAttribute("aria-label", tr(marker.textContent === "[x]" ? "done" : "todo"));
+}
+
 /**
  * Puts an answer's blocks on the page, from the first that is not there already: what is
  * before it is left untouched. Gives what each block is now, and how many were left so.
@@ -166,15 +179,17 @@ function draw(root: HTMLElement, was: Part[], blocks: string[]): { parts: Part[]
     // Expose text checklists to assistive technology after sanitization. Keep the
     // literal marker available for copying without creating interactive controls.
     for (const li of within<HTMLElement>(nodes, "li")) {
-      const node =
+      const marker =
         li.firstElementChild?.tagName === "P" ? li.firstElementChild.firstChild : li.firstChild;
-      if (!(node instanceof Text) || !/^\[[ x]\] /.test(node.data)) continue;
-      const marker = document.createElement("span");
-      marker.setAttribute("role", "img");
-      marker.setAttribute("aria-label", node.data[1] === "x" ? "Terminée" : "À faire");
-      marker.textContent = node.data.slice(0, 3);
-      node.deleteData(0, 3);
-      node.before(marker);
+      if (
+        marker instanceof HTMLSpanElement &&
+        marker.childNodes.length === 1 &&
+        marker.firstChild instanceof Text &&
+        /^\[[ x]\]$/.test(marker.firstChild.data)
+      ) {
+        marker.setAttribute("role", "img");
+        labelTask(marker);
+      }
     }
     const prs = within<HTMLElement>(nodes, PR_LINK).map((link) => link.dataset.pr ?? "");
     parts.push({ html, nodes, prs });

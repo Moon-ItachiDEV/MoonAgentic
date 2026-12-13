@@ -1,5 +1,6 @@
 /** French and English UI copy, in that order. Numbered fields are interpolated as plain text. */
 export const catalog = {
+  tableSummary: ["Tableau, {1}, {2}.", "Table, {1}, {2}."],
   voiceLanguage: ["Langue de la voix", "Voice language"],
   voiceUnknown: ["Langue non indiquée", "Language not provided"],
   retryVoices: ["Rechercher les voix locales", "Check for local voices"],

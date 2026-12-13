@@ -34,7 +34,7 @@ beforeAll(async () => {
           kind: "agent",
           at: 2,
           text: [
-            "- [x] Compiler\n- [ ] Relire",
+            "- [x] Compiler\n- [ ] Relire\n- \\[x\\] Exemple",
             "`[Voir](fil:abc-123)` et [vrai fil](fil:abc-123)",
             "| Projet | Délai de réponse médian | Nombre total de requêtes | Durée de traitement au 95ᵉ centile |\n| --- | --- | --- | --- |\n| Atlas | 42 ms | 123456789012345 | 123,4 ms |\n| Actes | 511 ms | 5400 | 55 ms |",
           ].join("\n\n"),
@@ -60,11 +60,26 @@ it.each([320, 390, 600])(
       await page.evaluate(() => document.fonts.ready);
       expect(await answer.getByRole("img", { name: "Terminée" }).count()).toBe(1);
       expect(await answer.getByRole("img", { name: "À faire" }).count()).toBe(1);
-      expect(await answer.locator("li").allTextContents()).toEqual(["[x] Compiler", "[ ] Relire"]);
+      expect(await answer.locator("li").allTextContents()).toEqual([
+        "[x] Compiler",
+        "[ ] Relire",
+        "[x] Exemple",
+      ]);
       expect(await answer.locator("input,button").count()).toBe(0);
       expect(await answer.locator("code").textContent()).toBe("[Voir](fil:abc-123)");
       expect(await answer.locator("a[data-thread]").getAttribute("data-thread")).toBe("abc-123");
       expect(await cells.count()).toBe(6);
+      if (width === 390) {
+        await page.evaluate(() => {
+          localStorage.setItem("moonagentic.language", "en");
+          window.dispatchEvent(
+            new StorageEvent("storage", { key: "moonagentic.language", newValue: "en" }),
+          );
+        });
+        await answer.getByRole("img", { name: "To do" }).waitFor();
+        expect(await answer.getByRole("img", { name: "Done" }).count()).toBe(1);
+        expect(await answer.locator("li").last().innerText()).toBe("[x] Exemple");
+      }
       expect(
         await cells.evaluateAll((tds) =>
           tds.filter((td) => td.scrollWidth > td.clientWidth + 1).map((td) => td.textContent),

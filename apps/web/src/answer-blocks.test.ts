@@ -4,7 +4,7 @@ import { answerBlocks } from "./answer-blocks.ts";
 import { localFiles, markedRef } from "./local-files.ts";
 
 const marked = new Marked(localFiles, {
-  renderer: { checkbox: ({ checked }) => (checked ? "[x] " : "[ ] ") },
+  renderer: { checkbox: ({ checked }) => (checked ? "<span>[x]</span> " : "<span>[ ]</span> ") },
   walkTokens(token) {
     if (token.type === "link" && token.href.startsWith("fil:")) token.href = "#" + token.href;
   },
@@ -36,10 +36,10 @@ describe("an answer cut into blocks", () => {
     const text = "- [x] Compiler\n- [ ] Relire\n- [X] Tester\n  - [ ] Vérifier\n- Ordinaire";
     const html = answerBlocks(text).join("");
     expect(html).not.toContain("<input");
-    expect(html).toContain("[x] Compiler");
-    expect(html).toContain("[ ] Relire");
-    expect(html).toContain("[x] Tester");
-    expect(html).toContain("[ ] Vérifier");
+    expect(html).toContain("<span>[x]</span> Compiler");
+    expect(html).toContain("<span>[ ]</span> Relire");
+    expect(html).toContain("<span>[x]</span> Tester");
+    expect(html).toContain("<span>[ ]</span> Vérifier");
     expect(html).toContain("<li>Ordinaire</li>");
   });
 

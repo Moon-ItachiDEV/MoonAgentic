@@ -1,3 +1,4 @@
+import { count, tr } from "../i18n/text.ts";
 import { marked, type Token } from "marked";
 
 function tokensOf(body: string): Token[] {
@@ -72,7 +73,12 @@ export function paragraphs(body: string, includeTechnical = false): string[] {
           add(t.tokens ? plain(t.tokens) : t.text);
           break;
         case "list":
-          for (const item of t.items) visit(item.tokens);
+          for (const item of t.items) {
+            const start = result.length;
+            visit(item.tokens);
+            if (item.task && start < result.length)
+              result[start] = tr(item.checked ? "done" : "todo") + ". " + result[start];
+          }
           break;
         case "blockquote":
           visit(t.tokens ?? []);
@@ -81,9 +87,7 @@ export function paragraphs(body: string, includeTechnical = false): string[] {
           if (includeTechnical) add(t.text);
           break;
         case "table":
-          add(
-            `Tableau, ${t.header.length} colonnes, ${t.rows.length} ${t.rows.length === 1 ? "ligne" : "lignes"}.`,
-          );
+          add(tr("tableSummary", count("columns", t.header.length), count("rows", t.rows.length)));
           if (includeTechnical)
             for (const row of [t.header, ...t.rows])
               add(row.map((cell: { tokens: Token[] }) => plain(cell.tokens)).join(", "));

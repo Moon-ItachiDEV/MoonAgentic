@@ -92,7 +92,7 @@ export function ReadAloud({ body, threadId }: { body: string; threadId: string }
   }, [voices.length]);
   const [rate, setRate] = useState(1);
   const [technical, setTechnical] = useState(false);
-  const lines = useMemo(() => paragraphs(body, technical), [body, technical]);
+  const lines = useMemo(() => paragraphs(body, technical), [body, technical, language, tag]);
   const [current, update] = useState<{ index: number; status: ReadStatus }>({
     index: 0,
     status: "idle",

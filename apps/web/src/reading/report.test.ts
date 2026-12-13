@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { setLocale } from "../i18n/locale.ts";
 import { sections, paragraphs, Reader } from "./report.ts";
 
 it("does not list short, fenced or quoted headings and preserves repeated sections on append", () => {
@@ -12,6 +13,30 @@ it("does not list short, fenced or quoted headings and preserves repeated sectio
       ["Tests", 2, 2],
     ]);
     expect(sections(body + " en cours\n\n## Limites").slice(0, 3)).toEqual(headings);
+  }
+});
+it("announces both states in tight and loose checklists, without changing ordinary items", () => {
+  const list =
+    "- [X] **Compiler**\n  - [x] Tester\n  - [ ] Publier\n- Conserver les preuves\n- \\[x\\] Exemple";
+  const loose = "- [x] Un\n\n  Suite\n\n- [ ] Deux";
+  expect(paragraphs(list)).toEqual([
+    "Terminée. Compiler",
+    "Terminée. Tester",
+    "À faire. Publier",
+    "Conserver les preuves",
+    "[x] Exemple",
+  ]);
+  expect(paragraphs(loose)).toEqual(["Terminée. Un", "Suite", "À faire. Deux"]);
+  try {
+    setLocale({ language: "en", region: "en-US" });
+    expect(paragraphs(list).slice(0, 3)).toEqual([
+      "Done. Compiler",
+      "Done. Tester",
+      "To do. Publier",
+    ]);
+    expect(paragraphs("| A |\n|---|\n| test |")).toEqual(["Table, 1 column, 1 row."]);
+  } finally {
+    setLocale({ language: "fr", region: "fr-FR" });
   }
 });
 it("reads only on request, pauses, jumps, handles stale end events and stops on disposal", () => {
