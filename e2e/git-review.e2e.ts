@@ -919,7 +919,12 @@ describe("git, review, project settings, artifacts, images, and on-demand screen
         await page.reload();
         await byBtn(page, "Rechercher", true).waitFor();
         await page.keyboard.press("Control+k");
-        await page.getByRole("combobox", { name: "Rechercher" }).fill("réponse vaut");
+        const search = page.getByRole("combobox", { name: "Rechercher" });
+        await search.waitFor();
+        await page.keyboard.press("Control+k");
+        await gone(search);
+        await page.keyboard.press("Control+k");
+        await search.fill("réponse vaut");
         release();
         const hit = ui.byOpt(byDlg(page, "Recherche"), /la réponse vaut 42/).first();
         await hit.waitFor({ timeout: 15_000 });

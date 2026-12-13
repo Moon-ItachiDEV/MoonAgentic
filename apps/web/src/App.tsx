@@ -350,7 +350,7 @@ export function App({ restored }: { restored?: WindowView } = {}) {
     fallback: "[data-a=drawer]",
   });
   useEffect(() => {
-    if (state.status !== "open") return;
+    if (state.status === "unauthorized") return;
     const handle = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || appLock.locked()) return;
       if (
@@ -366,6 +366,23 @@ export function App({ restored }: { restored?: WindowView } = {}) {
       }
       const command = shortcut(event);
       if (!command) return;
+      // Local search can be prepared before the socket opens. The server
+      // request will run on connection. Lock stays reachable above panels.
+      if (command === "lock") {
+        if (state.ready && keyActions.current.lock?.()) event.preventDefault();
+        return;
+      }
+      if (
+        command === "search" &&
+        searching &&
+        event.target instanceof HTMLInputElement &&
+        event.target.getAttribute("aria-controls") === "ds-list"
+      ) {
+        event.preventDefault();
+        setSearching(false);
+        return;
+      }
+      if (command !== "search" && state.status !== "open") return;
       if (
         panelOpen() ||
         document.querySelector(
@@ -377,7 +394,7 @@ export function App({ restored }: { restored?: WindowView } = {}) {
     };
     document.addEventListener("keydown", handle);
     return () => document.removeEventListener("keydown", handle);
-  }, [state.status, drawer, searching, screen.wide]);
+  }, [state.status, state.ready, drawer, searching, screen.wide]);
   const content = useRef<HTMLElement>(null);
   const pageKey = JSON.stringify(route);
   const previousPage = useRef(pageKey);

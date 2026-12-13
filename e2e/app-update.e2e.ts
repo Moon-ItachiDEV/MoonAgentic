@@ -250,8 +250,12 @@ describe("the update's capsule and card, once reviewed", () => {
     page.addInitScript(([key, value]) => localStorage.setItem(key!, value!), [ANNOUNCED, version]);
 
   async function pullDown(context: BrowserContext, page: Page, handle: Locator, linger = false) {
-    const at = (await handle.boundingBox())!;
     const cdp = await context.newCDPSession(page);
+    // CDP dispatches at screen coordinates, with no actionability check. Take
+    // them *after* the session opens, once the handle can actually be hit.
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    await handle.tap({ trial: true });
+    const at = (await handle.boundingBox())!;
     const finger = (type: "touchStart" | "touchMove" | "touchEnd", dy = 0) =>
       cdp.send("Input.dispatchTouchEvent", {
         type,

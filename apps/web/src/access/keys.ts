@@ -130,11 +130,16 @@ export function shortcut(e: KeyboardEvent) {
       !!target.closest(
         "textarea, input, select, [role=textbox], [role=combobox], [role=spinbutton]",
       ));
-  // The MoonAgentic composer has always offered quick search on Mod+K.
-  // Never apply user-defined shortcuts while editing, or claim a native editor's keys.
-  const composerSearch =
-    target?.matches("#bottom textarea[role=combobox]") &&
+  // Keep the original search toggle inside its own box and the MoonAgentic
+  // composer. The app-wide lock also needs to work from a settings dialog.
+  // Remapped bindings still leave input fields alone.
+  const key = actionFor(e, false);
+  if (!editing) return key;
+  if (key === "lock" && current.lock === original.lock) return key;
+  if (
+    key === "search" &&
     current.search === original.search &&
-    actionFor(e, false) === "search";
-  return actionFor(e, editing && !composerSearch);
+    target?.matches('#bottom textarea[role=combobox], input[aria-controls="ds-list"]')
+  )
+    return key;
 }

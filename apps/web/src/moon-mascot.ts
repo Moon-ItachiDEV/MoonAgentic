@@ -1,4 +1,3 @@
-import { onDisplay, reducedMotion } from "./access/reading.ts";
 /**
  * `<moon-mascot>`: the moon that stands for an agent, drawn on a canvas.
  *
@@ -493,6 +492,10 @@ const DEFAULT_LABEL = "Faire un clin d’œil à la mascotte";
 export interface PageSight {
   hidden(): boolean;
   watch(listener: () => void): () => void;
+  // The standalone element follows the OS. An embedding app can also opt
+  // out of motion, without requiring the element to import its UI library.
+  reduceMotion?(): boolean;
+  onDisplay?(listener: () => void): () => void;
 }
 let sight: PageSight = {
   hidden: () => document.hidden,
@@ -532,7 +535,7 @@ class MoonMascot extends HTMLElement {
     | undefined;
   #expression = "idle";
   #expressionStart = 0;
-  #offDisplay?: () => void;
+  #offDisplay: (() => void) | undefined;
   #motion = matchMedia("(prefers-reduced-motion: reduce)");
 
   constructor() {
@@ -569,7 +572,7 @@ class MoonMascot extends HTMLElement {
 
   /** A still moon is drawn once, as with reduced motion: for a state that is over. */
   get #still() {
-    return this.hasAttribute("still") || reducedMotion();
+    return this.hasAttribute("still") || this.#motion.matches || sight.reduceMotion?.() === true;
   }
 
   /** Puts the canvas in its button, or alone when decorative, and follows the pointer only when it can wink. */
@@ -624,7 +627,7 @@ class MoonMascot extends HTMLElement {
       }
     });
     this.#measure();
-    this.#offDisplay = onDisplay(this.#restyle);
+    this.#offDisplay = sight.onDisplay?.(this.#restyle);
     this.#motion.addEventListener("change", this.#restyle);
     this.#requestFrame();
   }
@@ -661,6 +664,7 @@ class MoonMascot extends HTMLElement {
     window.removeEventListener("scroll", this.#invalidateRect, true);
     window.removeEventListener("resize", this.#invalidateRect);
     this.#offDisplay?.();
+    this.#offDisplay = undefined;
     this.#motion.removeEventListener("change", this.#restyle);
   }
 

@@ -1,6 +1,7 @@
 // Unified page visibility for both browsers (`document.hidden`) and the Electron desktop
 // shell: the desktop window disables `backgroundThrottling` so background notifications keep
 // running, which leaves `document.hidden` false even while hidden in the tray.
+import { display, onDisplay } from "./access/reading.ts";
 import { desktopShell } from "./desktop.ts";
 
 let desktopVisible = true;
@@ -65,4 +66,9 @@ export function watchPageVisibility(): () => void {
 }
 
 /** The same, for what takes its sight of the page as a value (`<moon-mascot>`). */
-export const pageSight = { hidden: isPageHidden, watch: onPageVisibility };
+export const pageSight = {
+  hidden: isPageHidden,
+  watch: onPageVisibility,
+  reduceMotion: () => display().motion === "reduce",
+  onDisplay,
+};
