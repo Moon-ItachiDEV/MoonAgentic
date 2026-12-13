@@ -308,6 +308,7 @@ const ROUTES: Record<ClientMessage["type"], "projects" | "threads" | "integratio
   "project.setPaused": "projects",
   "project.quotaPreview": "projects",
   "project.controlActivity": "projects",
+  "project.delivery": "projects",
   "project.setQuotaRules": "projects",
   "project.setLook": "projects",
   "memory.list": "integrations",

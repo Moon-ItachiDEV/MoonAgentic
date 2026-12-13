@@ -223,3 +223,15 @@ video.story-picture {
   max-height: 40dvh;
   background: black;
 }
+
+.delivery-report {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+.delivery-report > * {
+  min-width: 0;
+}
+.delivery-report summary {
+  min-height: 44px;
+}

@@ -74,6 +74,8 @@ export { ErrorBoundary };
 
 // Opened now and then: its editors stay out of the first load.
 import { onHandoff, type ProposedRoute } from "./thread-model.ts";
+import { onDelivery, type Selection as DeliverySelection } from "./delivery/open.ts";
+const DeliveryDesk = lazy(() => import("./delivery/DeliveryDesk.tsx"));
 import { onMissionDesk, type SelectedMission } from "./missions/open.ts";
 const MissionDesk = lazy(() => import("./missions/MissionDesk.tsx"));
 const Handoff = lazy(() => import("./components/Handoff.tsx"));
@@ -453,6 +455,15 @@ export function App() {
       return changed ? next : cur;
     });
   }, [state.threads, state.status]);
+  const [delivery, setDelivery] = useState<DeliverySelection>();
+  useEffect(() => onDelivery(setDelivery), []);
+  const deliveryAvailable =
+    delivery &&
+    state.status !== "unauthorized" &&
+    (!delivery.projectId || codeProjects.some((p) => p.id === delivery.projectId));
+  useEffect(() => {
+    if (!deliveryAvailable) setDelivery(undefined);
+  }, [deliveryAvailable]);
   const [missionDesk, setMissionDesk] = useState<SelectedMission>();
   useEffect(() => onMissionDesk(setMissionDesk), []);
   const showMissions =
@@ -1952,6 +1963,16 @@ export function App() {
             agents={state.agents}
             servers={state.mcpServers}
             onClose={() => setHandoff(undefined)}
+          />
+        </Suspense>
+      )}
+      {delivery && deliveryAvailable && (
+        <Suspense fallback={null}>
+          <DeliveryDesk
+            selection={delivery}
+            projects={codeProjects}
+            threads={state.threads}
+            onClose={() => setDelivery(undefined)}
           />
         </Suspense>
       )}

@@ -71,6 +71,7 @@ export type ProjectClientMessage = Extract<
       | "project.setPaused"
       | "project.quotaPreview"
       | "project.controlActivity"
+      | "project.delivery"
       | "project.setQuotaRules"
       | "project.setLook"
       | "project.setup"
@@ -352,6 +353,11 @@ export async function handleProjectMessage(
     case "project.controlActivity": {
       const panel = await host.controlActivity(client, message);
       client.send({ type: "activityControl", requestId: message.requestId, panel });
+      return;
+    }
+    case "project.delivery": {
+      const record = await host.prService.delivery(message.projectId, message.query);
+      client.send({ type: "deliveryRecord", requestId: message.requestId, record });
       return;
     }
     case "project.setQuotaRules": {

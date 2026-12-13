@@ -60,7 +60,7 @@ describe("PR board helpers", () => {
     ]);
     expect([board.rows[1]!.note, board.rows[2]!.note]).toEqual([
       "Conflits avec develop",
-      "En 1ʳᵉ · prête à fusionner",
+      "Contrôles réussis · dépendances à vérifier",
     ]);
     expect([board.red, board.green]).toEqual([2, 2]);
     const unarch = prBoard([

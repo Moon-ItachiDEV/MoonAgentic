@@ -1,3 +1,4 @@
+import { openDelivery } from "../delivery/open.ts";
 import type { Thread } from "@moonagentic/protocol";
 import { lazy, Suspense, useState } from "react";
 import { connection } from "../connection.ts";
@@ -147,6 +148,11 @@ export function PullRequests(props: { threads: Thread[]; onOpenThread: (id: stri
         </button>
         <button role="tab" aria-selected={tab === "merged"} onClick={() => setTab("merged")}>
           Fusionnées
+        </button>
+      </div>
+      <div className="search-tools">
+        <button className="press" onClick={() => openDelivery()}>
+          Dépendances et livraisons
         </button>
       </div>
       {tab === "open" ? (

@@ -1,4 +1,6 @@
 // Git review, branch shipping, pull-request polling/auto-fix, remarks, and GitHub issues for Hub.
+import { deliveryQueries, readDelivery } from "@moonagentic/protocol/delivery";
+import type { ClientMessage, DeliveryRecord } from "@moonagentic/protocol";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import path from "node:path";
@@ -402,6 +404,52 @@ export class HubPullRequests {
       throw new Error(
         `La PR #${number} est ${state === "merged" ? "fusionnée" : "fermée"} : rien n'est poussé. Pour continuer ce travail, ouvre un nouveau fil.`,
       );
+    }
+  }
+
+  /** User-initiated evidence read. Resolve the project locally and repeat visibility
+   * checks after every network round trip. There is no client-supplied query or token. */
+  async delivery(
+    projectId: string,
+    input: Extract<ClientMessage, { type: "project.delivery" }>["query"],
+  ): Promise<DeliveryRecord> {
+    const project = this.host.store.getProject(projectId);
+    if (!project || this.host.locks.isLocked(projectId)) throw new Error("Projet inaccessible.");
+    const repo = await this.githubRemoteFor(projectId, project.path);
+    if (!repo) throw new Error("Ce projet n’est pas relié à GitHub.");
+    const github = await this.host.pullRequests();
+    if (!github?.readQuery) throw new Error("Connecte GitHub ou importe un relevé.");
+    const [owner, name] = repo.split("/");
+    const variables: Record<string, string | number> = { owner: owner!, name: name! };
+    if (input.view !== "map") variables.number = input.number;
+    if (input.view === "release") {
+      variables.tag = input.tag;
+      variables.ref = "refs/tags/" + input.tag;
+    }
+    const valid = () =>
+      !this.host.locks.isLocked(projectId) &&
+      this.host.store.getProject(projectId)?.path === project.path;
+    if (!valid()) throw new Error("Projet inaccessible.");
+    const body = await github.readQuery(deliveryQueries[input.view], variables);
+    if (!valid()) throw new Error("Projet inaccessible.");
+    try {
+      const record = readDelivery(body, input.view, Date.now(), { repo, ...input });
+      if (
+        input.view === "release" &&
+        record.view === "release" &&
+        input.includes &&
+        record.commit
+      ) {
+        if (
+          input.includes === record.commit ||
+          (await github.containsCommit?.(repo, input.includes, record.commit).catch(() => false))
+        )
+          record.includes = input.includes;
+        if (!valid()) throw new Error("Projet inaccessible.");
+      }
+      return record;
+    } catch {
+      throw new Error("Réponse GitHub incomplète ou inconnue pour cette sélection.");
     }
   }
 

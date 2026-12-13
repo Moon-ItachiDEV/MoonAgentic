@@ -14,7 +14,7 @@ export interface PrRow {
   thread: Thread;
   pr: ThreadPullRequest;
   kind: PrKind;
-  /** Its place in the merge order, from 1, for a pull request that is ready. */
+  /** Position in the local list. The dependency map alone advises on merge order. */
   order?: number;
   /** One line under its title: what it waits for, in words. */
   note: string;
@@ -30,8 +30,6 @@ const RANK: Record<PrKind, number> = {
   draft: 5,
 };
 
-const ORDINAL = (n: number) => (n === 1 ? "En 1ʳᵉ" : `En ${n}ᵉ`);
-
 export function prKind(pr: ThreadPullRequest): PrKind {
   if (pr.state === "draft") return "draft";
   if (pr.checks === "failed") return "failed";
@@ -44,7 +42,10 @@ export function prKind(pr: ThreadPullRequest): PrKind {
 /** The branch a thread's pull request goes into, as its workspace knows it. */
 const baseOf = (t: Thread) => t.workspace?.baseBranch ?? "main";
 
-function note(kind: PrKind, t: Thread, order?: number): Pick<PrRow, "note" | "tone"> {
+function prStatus(pr: ThreadPullRequest) {
+  return pr.checks === "none" ? "Contrôles inconnus" : "Contrôles réussis · dépendances à vérifier";
+}
+function note(kind: PrKind, t: Thread): Pick<PrRow, "note" | "tone"> {
   switch (kind) {
     case "failed":
       return { note: "Échec de la CI", tone: "err" };
@@ -57,14 +58,13 @@ function note(kind: PrKind, t: Thread, order?: number): Pick<PrRow, "note" | "to
     case "draft":
       return { note: "Brouillon", tone: "" };
     case "ready":
-      return { note: `${ORDINAL(order ?? 1)} · prête à fusionner`, tone: "ok" };
+      return { note: prStatus(t.pr!), tone: "ok" };
   }
 }
 
 /**
  * The open pull requests of the threads still in the list, those that need the user first.
- * Ready ones are numbered in the order to merge them: the oldest first, since GitHub does
- * not say which one another depends on. Merged ones are only counted, those of today.
+ * Oldest first in the local list, independently of the read-only dependency map.
  */
 export function prBoard(
   threads: Thread[],
@@ -93,7 +93,7 @@ export function prBoard(
       const pr = thread.pr!;
       const kind = prKind(pr);
       const order = kind === "ready" ? ready.indexOf(thread) + 1 : undefined;
-      return { thread, pr, kind, ...(order ? { order } : {}), ...note(kind, thread, order) };
+      return { thread, pr, kind, ...(order ? { order } : {}), ...note(kind, thread) };
     })
     .sort(
       (a, b) =>

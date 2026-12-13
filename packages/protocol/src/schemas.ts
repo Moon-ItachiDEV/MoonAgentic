@@ -598,6 +598,33 @@ export const ClientMessage = z.discriminatedUnion("type", [
         .optional(),
     })
     .strict(),
+  z
+    .object({
+      type: z.literal("project.delivery"),
+      requestId: id,
+      projectId: id,
+      query: z.discriminatedUnion("view", [
+        z.object({ view: z.literal("map") }).strict(),
+        z
+          .object({ view: z.literal("checks"), number: z.number().int().positive().max(999999999) })
+          .strict(),
+        z
+          .object({
+            view: z.literal("release"),
+            includes: z
+              .string()
+              .regex(/^[a-f0-9]{40,64}$/)
+              .optional(),
+            number: z.number().int().positive().max(999999999),
+            tag: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/),
+          })
+          .strict(),
+        z
+          .object({ view: z.literal("issue"), number: z.number().int().positive().max(999999999) })
+          .strict(),
+      ]),
+    })
+    .strict(),
   z.object({ type: z.literal("thread.compareAccess"), threadId: id, requestId: id }),
   z.object({
     type: z.literal("thread.setPermissionMode"),

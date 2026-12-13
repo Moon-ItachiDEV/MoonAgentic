@@ -17,6 +17,9 @@ const LIST_LIMIT = "100";
  * API, or else the user's own `gh`.
  */
 export interface PullRequests {
+  /** Internal transport for the fixed, read-only delivery queries. */
+  containsCommit?(repo: string, base: string, head: string): Promise<boolean>;
+  readQuery?(query: string, variables: Record<string, string | number>): Promise<unknown>;
   /** The pull request `ref` names in `repo`: its number, or its branch. None: undefined. */
   find(repo: string, ref: string): Promise<PullRequestInfo | undefined>;
   /** Open pull requests in `repo`, keyed by head branch name, to batch polling per repository. */
@@ -279,9 +282,45 @@ export function parsePullRequestUrl(url: string): { repo: string; number: number
 const ghError = (error: unknown) =>
   (error instanceof Error ? error.message : String(error)).split("\n")[0] ?? "";
 
+function comparison(repo: string, base: string, head: string) {
+  if (
+    !/^[a-z0-9_-][a-z0-9_.-]*\/[a-z0-9_.-]+$/i.test(repo) ||
+    repo.endsWith("/..") ||
+    repo.endsWith("/.") ||
+    ![base, head].every((id) => /^[a-f0-9]{40,64}$/.test(id))
+  )
+    throw new Error("Comparaison GitHub invalide.");
+  return `/repos/${repo}/compare/${base}...${head}?per_page=1`;
+}
+function contains(raw: unknown, base: string) {
+  return (
+    isRecord(raw) &&
+    isRecord(raw.base_commit) &&
+    raw.base_commit.sha === base &&
+    isRecord(raw.merge_base_commit) &&
+    raw.merge_base_commit.sha === base &&
+    (raw.status === "identical" || raw.status === "ahead") &&
+    raw.behind_by === 0
+  );
+}
+
 /** Pull requests through the user's own `gh` sign-in. */
 export function ghPullRequests(run: GhRun): PullRequests {
   return {
+    async containsCommit(repo, base, head) {
+      return contains(
+        JSON.parse(await run(["api", comparison(repo, base, head)], ASK_TIMEOUT_MS)),
+        base,
+      );
+    },
+    async readQuery(query, variables) {
+      const out = await run(
+        ["api", "graphql", "--input", "-"],
+        ASK_TIMEOUT_MS,
+        JSON.stringify({ query, variables }),
+      );
+      return JSON.parse(out);
+    },
     async find(repo, ref) {
       let out: string;
       try {
@@ -537,7 +576,7 @@ const PR_FIELDS = `fragment pr on PullRequest {
   number url title state isDraft mergeable mergeStateStatus headRefOid baseRefName
   headRefName isCrossRepository createdAt additions deletions changedFiles
   author { login }
-  commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { nodes {
+  commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100) { totalCount nodes {
     __typename
     ... on CheckRun { name status conclusion detailsUrl startedAt
       checkSuite { workflowRun { workflow { name } } } }
@@ -591,12 +630,24 @@ function flatten(node: unknown): unknown {
   if (!isRecord(node)) return node;
   const { commits, ...rest } = node;
   const commit = nodes(commits)[0];
+  const revision = isRecord(commit) && isRecord(commit.commit) ? commit.commit : undefined;
+  const source =
+    revision && isRecord(revision.statusCheckRollup)
+      ? revision.statusCheckRollup.contexts
+      : undefined;
   const rollup =
-    isRecord(commit) && isRecord(commit.commit) && isRecord(commit.commit.statusCheckRollup)
+    isRecord(commit) &&
+    isRecord(commit.commit) &&
+    (!commit.commit.oid || commit.commit.oid === rest.headRefOid) &&
+    isRecord(commit.commit.statusCheckRollup)
       ? nodes(commit.commit.statusCheckRollup.contexts)
       : [];
   return {
     ...rest,
+    ...((revision?.oid && revision.oid !== rest.headRefOid) ||
+    (isRecord(source) && typeof source.totalCount === "number" && source.totalCount > rollup.length)
+      ? { mergeStateStatus: "BLOCKED" }
+      : {}),
     statusCheckRollup: rollup.map((check) => {
       if (!isRecord(check) || check.__typename !== "CheckRun") return check;
       const { checkSuite, ...run } = check;
@@ -638,6 +689,10 @@ export function apiPullRequests(
 ): PullRequests {
   const rest = account.rest?.bind(account);
   return {
+    async containsCommit(repo, base, head) {
+      return !!rest && contains(await rest("GET", comparison(repo, base, head)), base);
+    },
+    readQuery: (query, vars) => account.graphql(query, vars),
     async find(repo, ref) {
       const { owner, name } = ownerAndName(repo);
       if (/^\d{1,9}$/.test(ref)) {

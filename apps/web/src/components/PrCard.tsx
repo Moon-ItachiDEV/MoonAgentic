@@ -1,3 +1,4 @@
+import { openDelivery } from "../delivery/open.ts";
 import {
   PR_WATCH_TRIES,
   type PullRequestInfo,
@@ -385,6 +386,22 @@ export function PrCard({ thread }: { thread: Thread }) {
         {prSteps(pr).map((step) => (
           <Step key={step.key} step={step} />
         ))}
+      </div>
+      <div className="search-tools">
+        <button
+          className="press"
+          onClick={() =>
+            openDelivery({
+              projectId: thread.projectId,
+              number: pr.number,
+              threadId: thread.id,
+              head: pr.head,
+              repo: pr.repo,
+            })
+          }
+        >
+          Contrôles par révision
+        </button>
       </div>
       {canWatch && (
         <div className="prm prw">

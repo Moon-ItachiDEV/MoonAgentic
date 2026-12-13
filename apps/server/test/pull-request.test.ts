@@ -368,7 +368,13 @@ describe("Hub pull request queries, merges, and auto-resolve", () => {
     github.pr = OPEN;
     await hub.pullRequest(threadId);
     const prState = threadPullRequest(OPEN);
-    eq(th(threadId).pr, { url: OPEN.url, number: 42, state: "open", checks: prState.checks });
+    eq(th(threadId).pr, {
+      url: OPEN.url,
+      number: 42,
+      state: "open",
+      checks: prState.checks,
+      checkedHead: HEAD,
+    });
     eq(threadGroup(th(threadId)), prState.checks === "pending" ? "running" : "waiting");
     github.pr = { ...OPEN, checks: ci("failed"), additions: 120, deletions: 8 };
     await hub.watchPullRequests();

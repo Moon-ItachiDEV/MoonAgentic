@@ -1175,6 +1175,8 @@ export interface ThreadPlan {
 
 /** What lists of threads need of a thread's pull request. */
 export interface ThreadPullRequest {
+  /** The only revision described by this status, even for an open pull request. */
+  checkedHead?: string;
   url: string;
   number: number;
   state: PullRequestInfo["state"];
@@ -1197,6 +1199,7 @@ export function threadPullRequest(pr: PullRequestInfo): ThreadPullRequest {
     url: pr.url,
     number: pr.number,
     state: pr.state,
+    ...(pr.head ? { checkedHead: pr.head } : {}),
     checks: counted.some((c) => c.state === "failed")
       ? "failed"
       : counted.some((c) => c.state === "pending")
@@ -1663,6 +1666,15 @@ export interface HermesSetupState {
 }
 
 export type { PullRequestCheck, PullRequestInfo, PullRequestRemark } from "./pull-request.ts";
+export type {
+  DeliveryRecord,
+  ControlReport,
+  ControlLine,
+  BranchGraph,
+  BranchNode,
+  ReleaseSummary,
+  RepairCase,
+} from "./delivery.ts";
 import type { PullRequestInfo, PullRequestRemark } from "./pull-request.ts";
 
 /**
@@ -2229,6 +2241,7 @@ export type ServerMessage =
   | { type: "missionBudget"; requestId: string; budget: MissionBudget }
   | { type: "missionThreshold"; threadId: string; levels: number[]; unit: string }
   | { type: "activityControl"; requestId: string; panel: ActivityPanel }
+  | { type: "deliveryRecord"; requestId: string; record: import("./delivery.ts").DeliveryRecord }
   | { type: "accessComparison"; requestId: string; agents: AccessComparison[] }
   | { type: "requests"; requests: PendingRequest[] }
   /** Sent by the host once the pending call has been resolved. Not an execution result. */

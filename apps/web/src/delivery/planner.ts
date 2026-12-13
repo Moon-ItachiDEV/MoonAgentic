@@ -1,0 +1,182 @@
+import type {
+  BranchGraph,
+  BranchNode,
+  ReleaseSummary,
+  RepairCase,
+} from "@moonagentic/protocol/delivery";
+export interface Link {
+  number: number;
+  kind: "declared" | "stack";
+  merged: boolean;
+  unknown: boolean;
+}
+export function planMerges(graph: BranchGraph) {
+  const sorted = [...graph.open].sort((a, b) => a.number - b.number);
+  const index = new Map(sorted.map((node) => [node.number, node]));
+  const merged = new Set(graph.merged);
+  const links = new Map<number, Link[]>();
+  const risks = new Map<number, Map<number, string[]>>();
+  for (const node of sorted) {
+    const edges: Link[] = [];
+    for (const n of node.depends)
+      edges.push({
+        number: n,
+        kind: "declared",
+        merged: merged.has(n) && !index.has(n),
+        unknown: !merged.has(n) && !index.has(n),
+      });
+    const files = new Set(node.files),
+      shared = new Map<number, string[]>();
+    for (const other of sorted) {
+      if (other.number === node.number) continue;
+      // A fork can have its own branch named main. It is not the base of this PR.
+      if (!other.fork && node.base !== graph.main && node.base === other.branch)
+        edges.push({ number: other.number, kind: "stack", unknown: false, merged: false });
+      const overlap = other.files.filter((f) => files.has(f));
+      if (overlap.length) shared.set(other.number, overlap);
+    }
+    links.set(node.number, edges);
+    risks.set(node.number, shared);
+  }
+  const visiting: number[] = [],
+    seen = new Set<number>(),
+    cycles: number[][] = [],
+    order: BranchNode[] = [];
+  function visit(node: BranchNode) {
+    const at = visiting.indexOf(node.number);
+    if (at >= 0) {
+      cycles.push([...visiting.slice(at), node.number]);
+      return;
+    }
+    if (seen.has(node.number)) return;
+    visiting.push(node.number);
+    for (const edge of links.get(node.number) ?? []) {
+      const parent = index.get(edge.number);
+      if (parent) visit(parent);
+    }
+    visiting.pop();
+    seen.add(node.number);
+    order.push(node);
+  }
+  for (const node of sorted) visit(node);
+  const suspend =
+    cycles.length > 0 ||
+    graph.partial ||
+    index.size !== sorted.length ||
+    sorted.some((p) => merged.has(p.number));
+  return {
+    cycles,
+    links,
+    risks,
+    order: suspend ? sorted : order,
+    suspend,
+    next: suspend
+      ? []
+      : order.filter((p) => !p.blocked && links.get(p.number)?.every((e) => e.merged)),
+  };
+}
+export function releaseState(doc: ReleaseSummary) {
+  const gaps: string[] = [];
+  if (!doc.merged || !doc.merge) gaps.push("Fusion non confirmée");
+  if (!doc.commit) gaps.push("Tag ou commit introuvable");
+  else if (doc.merge !== doc.commit) gaps.push("Le tag pointe sur une autre révision");
+  if (doc.draft || !doc.published || !doc.page) gaps.push("Version non publiée");
+  if (doc.preview) gaps.push("Préversion");
+  const platforms = (["windows", "mac"] as const).map((system) => ({
+    label: system === "windows" ? "Windows" : "Mac",
+    files: doc.assets.filter((a) => a.system === system && a.size > 0),
+  }));
+  for (const entry of platforms)
+    if (!entry.files.length) gaps.push("Installateur " + entry.label + " absent");
+  if (doc.partial) gaps.push("Relevé incomplet");
+  if (
+    !doc.checks.some((c) => c.status === "success") ||
+    doc.checks.some(
+      (c) =>
+        !c.head ||
+        c.head !== doc.commit ||
+        (c.status !== "success" && (c.status !== "skipped" || c.obligation === "required")),
+    )
+  )
+    gaps.push("Contrôles incomplets, en cours ou en échec");
+  return { platforms, gaps };
+}
+
+export type Change = RepairCase["changes"][number];
+export interface Evidence {
+  sha: string;
+  url: string;
+  when: string;
+}
+export interface RepairEvidence {
+  repro: string;
+  test: string;
+  before: Evidence;
+  after: Evidence;
+}
+function checked(e: Evidence, sha?: string) {
+  if (
+    !sha ||
+    e.sha.trim().toLowerCase() !== sha.toLowerCase() ||
+    !Number.isFinite(Date.parse(e.when))
+  )
+    return false;
+  try {
+    const u = new URL(e.url);
+    return u.protocol === "https:" && !u.username && !u.password;
+  } catch {
+    return false;
+  }
+}
+/** Evidence is provided by the person reviewing the issue. Never infer a pass from
+ * a PR's aggregate CI status, the date an issue was closed, or a reference alone. */
+export function assemble(
+  issue: RepairCase,
+  change: Change | undefined,
+  proof: RepairEvidence,
+  release?: ReleaseSummary,
+) {
+  const gaps: string[] = [],
+    lines = [`#${issue.number} · ${issue.title}`, issue.url];
+  if (!change || !issue.changes.includes(change)) change = undefined;
+  if (!change?.base || !proof.repro.trim()) gaps.push("Reproduction sur la base");
+  else lines.push("Reproduction sur " + change.base + " · " + proof.repro.trim());
+  const start = change?.changedAt;
+  const before = Date.parse(proof.before.when),
+    after = Date.parse(proof.after.when);
+  const evidence = (title: string, e: Evidence) =>
+    lines.push(
+      `${title} · ${proof.test.trim()} · ${e.sha.trim()} · ${new Date(e.when).toISOString()} · ${e.url}`,
+    );
+  if (proof.test.trim() && checked(proof.before, change?.base) && start && before < start)
+    evidence("Échec avant correction", proof.before);
+  else gaps.push("Test en échec sur la base avant la correction");
+  if (change?.head && start) lines.push(`Changement · ${change.head} · ${change.url}`);
+  else gaps.push("Changement daté et révision");
+  if (change?.merge && change.at) lines.push("Fusion · " + change.merge);
+  else if (change?.number) gaps.push("Fusion confirmée");
+  const onHead = checked(proof.after, change?.head) && start && after >= start;
+  const onMerge = checked(proof.after, change?.merge) && change?.at && after >= change.at;
+  if (
+    proof.test.trim() &&
+    (onHead || onMerge) &&
+    proof.before.url.trim() !== proof.after.url.trim()
+  )
+    evidence("Réussite après correction", proof.after);
+  else gaps.push("Test réussi sur la révision corrigée après le changement");
+  if (
+    release &&
+    release.repo.toLowerCase() === issue.repo.toLowerCase() &&
+    change?.merge &&
+    (release.includes === change.merge || release.commit === change.merge) &&
+    release.published &&
+    change.at &&
+    release.published >= change.at &&
+    !releaseState(release).gaps.length
+  )
+    lines.push(`Livraison · ${release.tag} · ${release.commit} · ${release.page}`);
+  else gaps.push("Livraison vérifiée de la fusion");
+  if (issue.partial) gaps.push("Historique complet");
+  if (gaps.length) lines.push("À compléter · " + gaps.join(" / "));
+  return { gaps, summary: lines.join("\n\n") };
+}
