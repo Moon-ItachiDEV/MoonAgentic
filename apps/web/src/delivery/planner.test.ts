@@ -39,6 +39,34 @@ describe("ordre des PR", () => {
       ),
     ).toEqual([2, 13, 5]);
   });
+  it("does not mistake hidden examples or mixed Markdown fences for dependencies", () => {
+    expect(
+      declaredDependencies(
+        [
+          "Depends on #1",
+          "<!--",
+          "Depends on #2",
+          "-->",
+          "    Depends on #3",
+          "\tDépend de #4",
+          "````md",
+          "```",
+          "Depends on #5",
+          "````",
+          "~~~ts",
+          "```",
+          "Blocked by #6",
+          "~~~",
+          "   - Dépend de #7, #8",
+          "Depends on #0",
+          "Depends on #9#10",
+          "Depends on #11 #12",
+          "```",
+          "Depends on #13",
+        ].join("\r\n"),
+      ),
+    ).toEqual([1, 7, 8, 11, 12]);
+  });
   const batches: [BranchNode[], number[], number[], boolean?, boolean?][] = [
     [[node(1, [2]), node(2, [3]), node(3)], [], [3]],
     [[node(4), node(1)], [], [1, 4]],
@@ -86,7 +114,7 @@ const pullRequest = {
   mergedAt: "2026-02-01T10:00:00Z",
   mergeCommit: { oid: c },
 };
-function checks(nodes: unknown[], head = b, source = head) {
+function checks(nodes: unknown[], head = b, source = head, state?: string) {
   const record = readDelivery(
     {
       repository: {
@@ -100,7 +128,7 @@ function checks(nodes: unknown[], head = b, source = head) {
               {
                 commit: {
                   oid: source,
-                  statusCheckRollup: { contexts: { nodes, totalCount: nodes.length } },
+                  statusCheckRollup: { state, contexts: { nodes, totalCount: nodes.length } },
                 },
               },
             ],
@@ -130,6 +158,25 @@ it("does not reuse passing jobs or a missing control on another head", () => {
   expect(checks([job(c, 1, "SKIPPED")], c).checks[0]?.status).toBe("skipped");
   expect(checks([{ ...job(), detailsUrl: "javascript:alert(0)" }]).checks[0]?.url).toBeUndefined();
   expect(() => readDelivery({ errors: [{}] }, "checks")).toThrow();
+});
+it("attributes obligations to the current revision regardless of response order, flags contradictory rollups", () => {
+  const past = { ...job(a, 5), name: "Optional", isRequired: true };
+  const latest = { ...job(c, 3), name: "Optional", isRequired: false };
+  for (const rows of [
+    [past, latest],
+    [latest, past],
+  ]) {
+    const doc = checks([job(c), ...rows], c);
+    expect(doc.checks.find((l) => l.name === "Optional")).toMatchObject({
+      head: c,
+      obligation: "optional",
+      status: "success",
+    });
+  }
+  expect(checks([job(c)], c, c, "FAILURE").partial).toBe(true);
+  expect(checks([job(c)], c, c, "PENDING").partial).toBe(true);
+  expect(checks([job(c)], c, c, "SUCCESS").partial).toBe(false);
+  expect(checks([job(c), job(c, 1, "FAILURE")], c).partial).toBe(true);
 });
 function delivery(
   names = ["win.exe", "mac.dmg"],
@@ -192,6 +239,9 @@ it("checks shipped assets, tag, publication and retries independently", () => {
     false,
   ]);
   expect(releaseState(examples[1]!).platforms[0]?.files).toEqual([]);
+  const first = delivery();
+  expect(releaseState({ ...first, published: first.merged! - 1 }).gaps.length).toBeGreaterThan(0);
+  expect(releaseState({ ...first, tag: "" }).gaps.length).toBeGreaterThan(0);
 });
 it("checks the exact case, revision, date and tag of every proposed test", () => {
   const change = {
@@ -220,10 +270,29 @@ it("checks the exact case, revision, date and tag of every proposed test", () =>
     expect(assemble(issue, undefined, proof, delivery()).gaps.length).toBeGreaterThanOrEqual(5);
     expect(assemble(issue, change, proof, delivery()).gaps).toEqual([]);
     expect(assemble(issue, change, proof, { ...delivery(), repo: "o/s" }).gaps).toHaveLength(1);
+    const unchanged = { ...change, head: a };
+    const reused = assemble(
+      { ...issue, changes: [unchanged] },
+      unchanged,
+      { ...proof, after: { ...proof.after, sha: a } },
+      delivery(),
+    );
+    expect(reused.summary).not.toContain("Réussite après correction");
+    const wrongOrder = { ...change, at: change.changedAt - 1000 };
+    const misplaced = assemble(
+      { ...issue, changes: [wrongOrder] },
+      wrongOrder,
+      { ...proof, after: { ...proof.after, sha: c, when: "2026-02-01T08:59:59Z" } },
+      delivery(),
+    );
+    expect(misplaced.summary).not.toContain("Réussite après correction");
     for (const after of [
       { ...proof.after, sha: a },
       { ...proof.after, when: proof.before.when },
       { ...proof.after, url: proof.before.url },
+      { ...proof.after, url: proof.before.url + "#duplicate" },
+      { ...proof.after, when: "2999-02-01T10:00:00Z" },
+      { ...proof.after, when: "2026-02-31T10:00:00Z" },
     ]) {
       expect(assemble(issue, change, { ...proof, after }, delivery()).gaps[0]).toMatch(
         /Test réussi/,

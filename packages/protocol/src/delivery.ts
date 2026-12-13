@@ -329,7 +329,7 @@ function controls(head: string, source?: ReturnType<typeof commit>, required: st
         if (diff < 0 || (!diff && (prior.at ?? 0) > (line.at ?? 0))) continue;
         if (!diff && prior.at === line.at && prior.status !== line.status) line.status = "unknown";
       }
-      if (prior.obligation === "required") line.obligation = "required";
+      if (prior.head === sha && prior.obligation === "required") line.obligation = "required";
     }
     lines.set(key, line);
   }
@@ -340,7 +340,14 @@ function controls(head: string, source?: ReturnType<typeof commit>, required: st
       partial = true;
     }
   }
-  return { checks, partial: partial || !checks.length };
+  // A contradictory rollup may know about a job absent from the returned page.
+  const aggregate = source?.statusCheckRollup?.state;
+  if (aggregate && aggregate !== "SUCCESS" && !checks.some((c) => c.status === status(aggregate)))
+    partial = true;
+  return {
+    checks,
+    partial: partial || !checks.length || checks.some((c) => c.status === "unknown"),
+  };
 }
 export function readDelivery(
   raw: unknown,
@@ -491,17 +498,34 @@ export function readDelivery(
 // Only unambiguous declarations on their own line. No ordinary issue mentions.
 export function declaredDependencies(body: string) {
   const ids = new Set<number>();
-  let fence = false;
+  let fence = "",
+    comment = false;
   for (const line of body.split(/\r?\n/)) {
-    if (/^\s*(?:```|~~~)/.test(line)) {
-      fence = !fence;
+    if (fence) {
+      // CommonMark: the closer must match both the character and the minimum length.
+      const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line)?.[1];
+      if (close && close.startsWith(fence)) fence = "";
       continue;
     }
-    if (fence) continue;
-    const names = line.match(
-      /^\s*(?:[-*]\s*)?(?:depends on|blocked by|dépend de|dépendances?)\s*:?\s*((?:#\d{1,9}[\s,]*)+)$/i,
-    )?.[1];
-    if (names) for (const m of names.matchAll(/#(\d+)/g)) ids.add(Number(m[1]));
+    if (!comment) {
+      const open = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1];
+      if (open) {
+        fence = open;
+        continue;
+      }
+    }
+    if (comment || line.includes("<!--")) {
+      for (const mark of line.matchAll(/<!--|-->/g)) comment = mark[0] === "<!--";
+      continue;
+    }
+    const names = line
+      .match(
+        /^ {0,3}(?:[-*]\s+)?(?:depends on|blocked by|dépend de|dépendances?)\s*:?\s*(#.*)$/i,
+      )?.[1]
+      ?.trim()
+      .split(/[\s,]+/);
+    if (names?.every((n) => /^#[1-9]\d{0,8}$/.test(n)))
+      for (const n of names) ids.add(Number(n.slice(1)));
   }
   return [...ids];
 }

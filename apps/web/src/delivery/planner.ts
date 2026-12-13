@@ -78,9 +78,11 @@ export function planMerges(graph: BranchGraph) {
 export function releaseState(doc: ReleaseSummary) {
   const gaps: string[] = [];
   if (!doc.merged || !doc.merge) gaps.push("Fusion non confirmée");
-  if (!doc.commit) gaps.push("Tag ou commit introuvable");
+  if (!doc.tag.trim() || !doc.commit) gaps.push("Tag ou commit introuvable");
   else if (doc.merge !== doc.commit) gaps.push("Le tag pointe sur une autre révision");
   if (doc.draft || !doc.published || !doc.page) gaps.push("Version non publiée");
+  if (doc.published && doc.merged && doc.published < doc.merged)
+    gaps.push("Publication antérieure à la fusion");
   if (doc.preview) gaps.push("Préversion");
   const platforms = (["windows", "mac"] as const).map((system) => ({
     label: system === "windows" ? "Windows" : "Mac",
@@ -114,19 +116,36 @@ export interface RepairEvidence {
   before: Evidence;
   after: Evidence;
 }
-function checked(e: Evidence, sha?: string) {
+/** datetime-local values are wall times. Reject dates that JS silently normalises
+ * (e.g. 31 February or a skipped local hour) and entries dated in the future. */
+function journalTime(when: string) {
+  const parts =
+    /^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d)(?::(\d\d)(?:\.\d{1,3})?)?(Z|[+-]\d\d:\d\d)?$/.exec(when);
+  const ts = Date.parse(when);
+  if (!parts || !Number.isFinite(ts) || ts > Date.now()) return NaN;
+  const wall = new Date(when.slice(0, 16) + "Z");
+  if (!Number.isFinite(wall.getTime()) || !wall.toISOString().startsWith(when.slice(0, 16)))
+    return NaN;
+  const local = new Date(ts);
   if (
-    !sha ||
-    e.sha.trim().toLowerCase() !== sha.toLowerCase() ||
-    !Number.isFinite(Date.parse(e.when))
+    !parts[7] &&
+    (local.getHours() !== Number(parts[4]) || local.getMinutes() !== Number(parts[5]))
   )
-    return false;
+    return NaN;
+  return ts;
+}
+function journalUrl(url: string) {
   try {
-    const u = new URL(e.url);
-    return u.protocol === "https:" && !u.username && !u.password;
+    const u = new URL(url);
+    if (u.protocol !== "https:" || u.username || u.password) return;
+    u.hash = "";
+    return u.href;
   } catch {
-    return false;
+    return;
   }
+}
+function checked(e: Evidence, sha?: string) {
+  return !!sha && e.sha.trim().toLowerCase() === sha.toLowerCase() && !!journalUrl(e.url);
 }
 /** Evidence is provided by the person reviewing the issue. Never infer a pass from
  * a PR's aggregate CI status, the date an issue was closed, or a reference alone. */
@@ -142,8 +161,8 @@ export function assemble(
   if (!change?.base || !proof.repro.trim()) gaps.push("Reproduction sur la base");
   else lines.push("Reproduction sur " + change.base + " · " + proof.repro.trim());
   const start = change?.changedAt;
-  const before = Date.parse(proof.before.when),
-    after = Date.parse(proof.after.when);
+  const before = journalTime(proof.before.when),
+    after = journalTime(proof.after.when);
   const evidence = (title: string, e: Evidence) =>
     lines.push(
       `${title} · ${proof.test.trim()} · ${e.sha.trim()} · ${new Date(e.when).toISOString()} · ${e.url}`,
@@ -156,11 +175,16 @@ export function assemble(
   if (change?.merge && change.at) lines.push("Fusion · " + change.merge);
   else if (change?.number) gaps.push("Fusion confirmée");
   const onHead = checked(proof.after, change?.head) && start && after >= start;
-  const onMerge = checked(proof.after, change?.merge) && change?.at && after >= change.at;
+  const onMerge =
+    checked(proof.after, change?.merge) &&
+    change?.at &&
+    after >= change.at &&
+    (!start || change.at >= start);
   if (
     proof.test.trim() &&
     (onHead || onMerge) &&
-    proof.before.url.trim() !== proof.after.url.trim()
+    proof.after.sha.trim().toLowerCase() !== change?.base?.toLowerCase() &&
+    journalUrl(proof.before.url) !== journalUrl(proof.after.url)
   )
     evidence("Réussite après correction", proof.after);
   else gaps.push("Test réussi sur la révision corrigée après le changement");
