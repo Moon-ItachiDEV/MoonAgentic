@@ -8,7 +8,7 @@ import { png } from "./png.ts";
 import { recordClip } from "./clip.ts";
 import { Store } from "../apps/server/src/store.ts";
 import { composerOf, startE2e, type E2eEnv } from "./harness.ts";
-import { byBtn, byItem, byDlg, byOpt, IPHONE, withPage, poll } from "./ui.ts";
+import { gone, byBtn, byItem, byDlg, byOpt, IPHONE, withPage, poll } from "./ui.ts";
 let env: E2eEnv;
 let db: DatabaseSync;
 const count = process.env.MOON_CHECK_SEND_SWEEP ? 6 : 1;
@@ -576,6 +576,11 @@ it("binds a recovered attachment once on approval and removes its local copy", (
       "lecture.png",
     ]);
     await poll(() => c.inputValue()).toBe("");
+    // The text clears before the attachment preview disappears. Wait for the
+    // folded composer, so the click cannot target the outgoing expanded bar.
+    await gone(check);
+    await page.locator('.cmp:not(.open):not([data-morph]) .line [data-a="pmenu"]').waitFor();
+    expect(await byBtn(page, "Ajouter", true).count()).toBe(1);
     await open();
     await sheet.getByText(/Stockage local · 0 o/).waitFor();
     expect(await byBtn(sheet, "Transférer ou reprendre").count()).toBe(0);
