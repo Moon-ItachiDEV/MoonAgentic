@@ -33,11 +33,14 @@ export const PROJECT_SORTS: { id: ProjectSort; label: string }[] = [
  * activity, but never to the number of decisions awaiting the user. */
 export function projectIndex(projects: readonly Project[], threads: readonly Thread[]) {
   const activity = new Map(projects.map((p) => [p.id, p.createdAt]));
+  const live: Thread[] = [];
   for (const t of threads) {
-    const at = activity.get(t.projectId);
-    if (at !== undefined && t.updatedAt > at) activity.set(t.projectId, t.updatedAt);
+    const { projectId, updatedAt } = t;
+    const at = activity.get(projectId);
+    if (at !== undefined && updatedAt > at) activity.set(projectId, updatedAt);
+    if (!t.archived) live.push(t);
   }
-  const waiting = waitingCountsByProject(threads.filter((t) => !t.archived));
+  const waiting = waitingCountsByProject(live);
   return { activity, waiting };
 }
 

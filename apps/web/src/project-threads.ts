@@ -50,7 +50,7 @@ export function groupThreads(
   const mine = threads
     .filter((t) => t.projectId === projectId && !member(t) && t.kind !== "coordinator")
     .sort((a, b) => b.updatedAt - a.updatedAt);
-  const members = membersByParent(threads);
+  const members = membersByParent(threads, member);
   return THREAD_GROUPS.map((group) => ({
     group,
     threads: mine.filter((t) => threadGroup(t, members.get(t.id)) === group),
@@ -58,8 +58,10 @@ export function groupThreads(
 }
 
 /** The threads listed behind each other one, by its id. */
-export function membersByParent(threads: Thread[]): Map<string, Thread[]> {
-  const member = childThreads(threads);
+export function membersByParent(
+  threads: Thread[],
+  member = childThreads(threads),
+): Map<string, Thread[]> {
   const members = new Map<string, Thread[]>();
   for (const t of threads) {
     if (!t.parentId || !member(t)) continue;
@@ -83,18 +85,16 @@ export const waitingCount = (threads: Thread[], projectId: string): number =>
  */
 export function waitingCountsByProject(threads: Thread[]): Map<string, number> {
   const member = childThreads(threads);
-  const members = membersByParent(threads);
+  const members = membersByParent(threads, member);
   const counts = new Map<string, number>();
   for (const t of threads) {
-    if (t.kind === "coordinator") {
-      if (!t.archived && t.status === "waiting") {
-        counts.set(t.projectId, (counts.get(t.projectId) ?? 0) + 1);
-      }
-      continue;
-    }
-    if (member(t)) continue;
-    if (threadGroup(t, members.get(t.id)) === "waiting") {
-      counts.set(t.projectId, (counts.get(t.projectId) ?? 0) + 1);
+    const waiting =
+      t.kind === "coordinator"
+        ? !t.archived && t.status === "waiting"
+        : !member(t) && threadGroup(t, members.get(t.id)) === "waiting";
+    if (waiting) {
+      const id = t.projectId;
+      counts.set(id, (counts.get(id) ?? 0) + 1);
     }
   }
   return counts;

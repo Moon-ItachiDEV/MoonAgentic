@@ -45,7 +45,7 @@ function reasonFor(
   if (threadGroup(t, members) !== "waiting") return;
   if (t.status === "waiting" || members.some((m) => m.status === "waiting")) {
     if (filter !== "answer") return;
-    if (t.kind === "coordinator") return tr("coordinator");
+    if (t.kind === "coordinator") return tr("coordinator") + " · " + tr("needsAnswer");
     return t.status === "waiting" ? tr("needsAnswer") : tr("reviewResponse");
   }
   if (t.kind === "coordinator") return;
@@ -61,7 +61,10 @@ function reasonFor(
     return filter === "fix"
       ? `PR #${pr.number} · ${pr.conflicts ? tr("conflictShort") : tr("failedChecks")}`
       : undefined;
-  return filter === "ready" ? tr("inspectPr", pr.number) : undefined;
+  if (filter !== "ready") return;
+  return pr.checks === "none"
+    ? `PR #${pr.number} · ${tr("unknownChecks")}`
+    : tr("inspectPr", pr.number);
 }
 
 /** Visible project order from the grid, then oldest update first. Never surface hidden
@@ -74,13 +77,14 @@ export function projectFocus(
   const visible = projects.filter((p) => !p.locked && !p.archived && !isDiscussionsProject(p));
   const groups = new Map(visible.map((p) => [p.id, [] as Thread[]]));
   for (const t of threads) {
-    if (!t.archived && !t.bot && t.quota?.state !== "wait") groups.get(t.projectId)?.push(t);
+    if (!t.archived && !t.bot && !t.held && !t.inLine && t.quota?.state !== "wait")
+      groups.get(t.projectId)?.push(t);
   }
   const result: FocusRow[] = [];
   for (const project of visible) {
     const group = groups.get(project.id)!;
     const child = childThreads(group);
-    const members = membersByParent(group);
+    const members = membersByParent(group, child);
     const rows: FocusRow[] = [];
     for (const thread of group) {
       if (child(thread)) continue;

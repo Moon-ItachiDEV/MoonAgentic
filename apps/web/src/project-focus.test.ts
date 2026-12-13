@@ -83,3 +83,34 @@ describe("project filters", () => {
     expect(ids(threads, "ready")).toEqual([]);
   });
 });
+
+it("shows all 89 active failures, once each, across ten projects", () => {
+  const projects = Array.from({ length: 10 }, (_, i) => makeProject({ id: "p" + i }));
+  const threads = Array.from({ length: 93 }, (_, i) =>
+    t("t" + i, { projectId: "p" + (i % 10), status: "error", archived: i >= 89 }),
+  );
+  const rows = projectFocus(projects, threads, "fix");
+  expect(rows).toHaveLength(89);
+  expect(new Set(rows.map((r) => r.thread.id))).toEqual(
+    new Set(threads.slice(0, 89).map((t) => t.id)),
+  );
+  expect(
+    rows.every((r) => r.reason === "Erreur du fil" && r.project.id === r.thread.projectId),
+  ).toBe(true);
+  expect(ids(threads, "ready", projects)).toEqual([]);
+  expect(ids(threads, "answer", projects)).toEqual([]);
+});
+
+it("keeps automatic retries out of human decisions and explains what a coordinator needs", () => {
+  const threads = [
+    t("queued", { status: "error", inLine: true }),
+    t("held", { status: "waiting", held: "auto" }),
+    t("ask", { kind: "coordinator", status: "waiting" }),
+    t("plain", { status: "error" }),
+    t("nocheck", { pr: pr({ checks: "none" }) }),
+  ];
+  expect(ids(threads, "fix")).toEqual(["plain"]);
+  expect(ids(threads, "answer")).toEqual(["ask"]);
+  expect(projectFocus([makeProject()], threads, "answer")[0]?.reason).toMatch(/réponse/i);
+  expect(projectFocus([makeProject()], threads, "ready")[0]?.reason).toMatch(/inconnu/i);
+});
