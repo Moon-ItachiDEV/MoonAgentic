@@ -1,3 +1,4 @@
+import { phraseKey } from "../privacy-key.ts";
 import { revision } from "./notes.ts";
 
 export const offlinePrefix = "moonagentic.offline.";
@@ -23,16 +24,7 @@ export async function sealReport(
     throw new Error("Ce document dépasse la limite de 512 Kio par copie.");
   const salt = crypto.getRandomValues(new Uint8Array(16));
   const iv = crypto.getRandomValues(new Uint8Array(12));
-  const secret = await crypto.subtle.importKey("raw", encoder.encode(phrase), "PBKDF2", false, [
-    "deriveKey",
-  ]);
-  const key = await crypto.subtle.deriveKey(
-    { name: "PBKDF2", hash: "SHA-256", iterations: 600000, salt },
-    secret,
-    { name: "AES-GCM", length: 256 },
-    false,
-    ["encrypt"],
-  );
+  const key = await phraseKey(phrase, salt);
   const header = {
     v: 1,
     id: crypto.randomUUID(),

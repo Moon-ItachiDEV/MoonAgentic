@@ -3,7 +3,6 @@
 // discussions taken out of it. Every line is what the server or this device says right now.
 import {
   type HermesStatus,
-  MAX_PAGE_ITEMS,
   type PairedDevice,
   type Revocation,
   type Project,
@@ -13,11 +12,12 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "
 import { changeMedia, resetTotals, sessionTotals, sizeLabel, useMediaPrefs } from "../transfers.ts";
 import { appLock, LOCK_AFTER, type LockAfter } from "../app-lock.ts";
 import { connection, newId } from "../connection.ts";
+import { collect } from "../backup/collect.ts";
+import { Backups } from "../backup/Backups.tsx";
 import ShareCheck from "../sharing/ShareCheck.tsx";
 import {
   archiveName,
   downloadZip,
-  buildArchiveFiles,
   reviewedArchive,
   zipParts,
   ExportCancelled,
@@ -455,34 +455,10 @@ function ExportRow() {
   const run = async () => {
     if (running.current || appLock.locked()) return;
     running.current = true;
-    const state = connection.getState();
     const shouldStop = () => !mounted.current || appLock.locked();
-    const isAllowed = (thread: { id: string; projectId: string }) => {
-      const live = connection.getState();
-      if (live.projects.some((p) => p.id === thread.projectId && p.locked)) return false;
-      return live.threads.some((t) => t.id === thread.id);
-    };
     try {
-      const parts = await buildArchiveFiles({
-        threads: state.threads,
-        projects: state.projects,
-        agents: state.agents,
-        shouldStop,
-        isAllowed,
-        page: async (threadId, before) => {
-          const page = await connection.ask({
-            type: "thread.page",
-            requestId: newId(),
-            threadId,
-            before,
-            size: MAX_PAGE_ITEMS,
-            apart: true,
-          });
-          return { items: page.items, first: page.first, earlier: page.earlier };
-        },
-        onProgress: (done, total) => {
-          if (mounted.current) setProgress({ done, total });
-        },
+      const parts = await collect(shouldStop, (done, total) => {
+        if (mounted.current) setProgress({ done, total });
       });
       if (!shouldStop() && parts.length > 1) {
         const decoder = new TextDecoder();
@@ -627,6 +603,7 @@ export function Privacy(props: {
   lockPin: boolean;
   hermes: HermesStatus | null;
 }) {
+  const [backup, openBackup] = useState(false);
   const [confirm, setConfirm] = useState<Confirmation | null>(null);
   const ready = useSyncExternalStore(connection.subscribe, () => connection.getState().ready);
   const pairedDevice = useSyncExternalStore(
@@ -659,6 +636,17 @@ export function Privacy(props: {
       <Transfers />
       <PrefSection title="Données">
         <ExportRow />
+        {owner && (
+          <PrefRow
+            title="Sauvegardes vérifiables"
+            text="Inventaire, contrôle d’intégrité et simulation dans un profil de lecture distinct"
+          >
+            <button className="pfb press" onClick={() => openBackup(true)}>
+              Sauvegardes
+            </button>
+          </PrefRow>
+        )}
+        {owner && backup && <Backups onClose={() => openBackup(false)} />}
         {owner && (
           <PrefRow
             title="Renouveler le jeton"

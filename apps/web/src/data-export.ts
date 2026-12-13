@@ -127,7 +127,7 @@ export function zipParts(files: ZipFile[], date: Date = new Date()): Uint8Array[
  * A ZIP of the files, stored as they are: Markdown is small, and any system opens it without
  * a library. Names are UTF-8 (flag 11), so accents and emoji in titles come out right.
  */
-export function zip(files: ZipFile[], date: Date = new Date()): Uint8Array {
+export function zip(files: ZipFile[], date: Date = new Date()): Uint8Array<ArrayBuffer> {
   const parts = zipParts(files, date);
   const total = parts.reduce((n, part) => n + part.length, 0);
   const out = new Uint8Array(total);

@@ -6,6 +6,7 @@ import type { Item, Thread } from "@moonagentic/protocol";
 import { beforeAll, afterAll, expect, it } from "vitest";
 import { png } from "./png.ts";
 import { recordClip } from "./clip.ts";
+import { makeBackup, inspectBackup } from "../apps/web/src/backup/archive.ts";
 import { Store } from "../apps/server/src/store.ts";
 import { composerOf, startE2e, type E2eEnv } from "./harness.ts";
 import { gone, byBtn, byItem, byDlg, byOpt, IPHONE, withPage, poll } from "./ui.ts";
@@ -587,3 +588,106 @@ it("binds a recovered attachment once on approval and removes its local copy", (
     expect(data("submit-check").user).toHaveLength(1);
     expect(errors).toEqual([]);
   }));
+
+it(
+  "restores three 100-thread editions in separate encrypted profiles and leaves the server untouched",
+  () =>
+    withPage(env, { path: "/reglages/privacy" }, async (page, errors) => {
+      const open = () => byBtn(page, "Sauvegardes", true).click();
+      const modal = byDlg(page, "Sauvegardes");
+      const button = (name: string) => byBtn(modal, name, true);
+      const before = data("right0");
+      await open();
+      await modal.getByLabel("Contenu de la sauvegarde").selectOption("3");
+      await button("Préparer la sauvegarde").click();
+      const review = byDlg(page, "Relire la sauvegarde");
+      await review.getByRole("checkbox").check();
+      const done = page.waitForEvent("download");
+      await byBtn(review, "Créer le ZIP vérifiable").click();
+      const file = path.join(env.dir, "preview.zip");
+      await (await done).saveAs(file);
+      const raw = readFileSync(file);
+      expect(raw.toString("utf8")).not.toContain("CODE_CONFIDENTIEL_320");
+      const extracted = await inspectBackup(new Uint8Array(raw));
+      expect(extracted.version).toBe(3);
+      expect(extracted.copies.some((c) => c.text.includes("Détails [masqué]"))).toBe(true);
+      const synthetic = Array.from({ length: 100 }, (_, i) => ({
+        text: `Lecture de test ${i} <b>copie</b>`,
+        group: 1 + (i % 3),
+      }));
+      const phrase = "Lecture du test, phrase distincte.";
+      for (const version of [1, 2, 3] as const) {
+        const { bytes, digest } = await makeBackup(synthetic, version, "dark");
+        await modal.getByLabel("ZIP à vérifier").setInputFiles({
+          name: "lecture.zip",
+          mimeType: "application/zip",
+          buffer: Buffer.from(bytes),
+        });
+        await modal.getByLabel(/Empreinte SHA-256 de référence/).fill(digest);
+        await button("Vérifier et ouvrir en lecture seule").click();
+        await modal.getByLabel("Discussion sauvegardée").selectOption("99");
+        await modal.getByText("Lecture de test 99 <b>copie</b>", { exact: true }).waitFor();
+        if (version > 1) await modal.getByLabel("Référence sur ce poste").selectOption("p0");
+        if (version === 3) await modal.getByLabel("Appliquer le thème sombre").check();
+        expect(await button("Importer dans un profil vierge").count()).toBe(0);
+        await button("Simuler l’import").click();
+        await modal.getByLabel(/Phrase de lecture/).fill(phrase);
+        if (version === 1) {
+          // Hold the real derivation until the cancel event. There must be no partial IDB entry.
+          await page.evaluate(() => {
+            const subtle = crypto.subtle;
+            const derive = subtle.deriveKey.bind(subtle);
+            subtle.deriveKey = async (...args) => {
+              subtle.deriveKey = derive;
+              await new Promise<void>((resolve) => {
+                window.addEventListener("continue-derivation", () => resolve(), { once: true });
+              });
+              return derive(...args);
+            };
+          });
+          await button("Importer dans un profil vierge").click();
+          await modal.getByText("Chiffrement du profil…").waitFor();
+          await button("Annuler l’opération").click();
+          await page.evaluate(() => window.dispatchEvent(new Event("continue-derivation")));
+          await modal.getByText(/Opération annulée/).waitFor();
+          // A late storage failure after add succeeds must roll back both the data and the index.
+          await page.evaluate(() => {
+            const add = IDBObjectStore.prototype.add;
+            IDBObjectStore.prototype.add = function (value, key) {
+              const req = add.call(this, value, key);
+              if (this.name === "profiles") {
+                IDBObjectStore.prototype.add = add;
+                req.addEventListener("success", () => this.transaction.abort(), { once: true });
+              }
+              return req;
+            };
+          });
+          await button("Importer dans un profil vierge").click();
+          await modal.getByText(/Import annulé ou stockage plein/).waitFor();
+          expect(data("right0")).toEqual(before);
+        }
+        await button("Importer dans un profil vierge").click();
+        await modal.getByText(/Copie importée/).waitFor();
+        await modal.getByLabel("Discussion sauvegardée").selectOption("99");
+        await modal.getByText("Lecture de test 99 <b>copie</b>", { exact: true }).waitFor();
+        if (version > 1) await modal.getByText("Groupe 1 · Lune 0", { exact: true }).waitFor();
+        await button("Fermer le profil").click();
+        await poll(() => modal.getByLabel("Profil chiffré").locator("option").count()).toBe(
+          version,
+        );
+      }
+      await page.reload();
+      await open();
+      await poll(() => modal.getByLabel("Profil chiffré").locator("option").count()).toBe(3);
+      await modal.getByLabel("Phrase de lecture", { exact: true }).fill(phrase);
+      await button("Lire le profil").click();
+      await modal.getByText("Lecture de test 0 <b>copie</b>", { exact: true }).waitFor();
+      await button("Fermer le profil").click();
+      await button("Supprimer le profil").click();
+      await button("Confirmer la suppression locale").click();
+      await poll(() => modal.getByLabel("Profil chiffré").locator("option").count()).toBe(2);
+      expect(data("right0")).toEqual(before);
+      expect(errors).toEqual([]);
+    }),
+  60000,
+);
