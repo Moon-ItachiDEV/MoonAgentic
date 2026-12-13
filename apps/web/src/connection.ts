@@ -1384,6 +1384,25 @@ export class Connection {
   }
 
   private set(next: State): void {
+    // When the host confirms a lock or project removal, retract any
+    // offline copies that this browser can now reach. No replay on reconnect.
+    if (next.status === "open" && next.ready && next.projects !== this.state.projects) {
+      try {
+        if (Object.keys(localStorage).some((k) => k.startsWith("moonagentic.offline."))) {
+          const projects = next.projects;
+          void import("./reading/offline.ts")
+            .then((m) =>
+              m.retainReports(
+                projects.filter((p) => !p.locked).map((p) => p.id),
+                () => this.state.projects === projects,
+              ),
+            )
+            .catch(() => {});
+        }
+      } catch {
+        /* local storage unavailable */
+      }
+    }
     this.state = next;
     this.callOffFrame?.();
     this.callOffFrame = undefined;

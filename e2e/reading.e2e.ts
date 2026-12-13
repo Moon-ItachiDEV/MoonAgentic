@@ -331,3 +331,87 @@ it("hides notebook content when a real project lock arrives", () =>
       await call("lock.reset");
     }
   }));
+
+it("reads exactly five protected snapshots in airplane mode, erases expired copies and never queues a send", () =>
+  withPage(env, { ...IPHONE, path: "/t/report-1" }, async (page, errors, context) => {
+    const secret = "Exemple cinq copies 2026";
+    const api: string[] = [];
+    const ws: string[] = [];
+    const read = () =>
+      page.evaluate(() =>
+        Object.fromEntries(
+          Object.entries(localStorage).filter(([k]) => k.startsWith("moonagentic.offline.")),
+        ),
+      );
+    for (let i = 1; i <= 5; i++) {
+      if (i > 1) await page.goto(new URL("/t/report-" + i, env.url).href);
+      await byBtn(page.locator('[data-item="a1"]'), "Options de lecture").click();
+      const modal = byDlg(page, "Lecture de la réponse", true);
+      await modal.getByText("Garder une copie hors ligne").click();
+      await modal.getByLabel("Expiration").selectOption("15");
+      await modal.getByLabel("Phrase secrète de la copie").fill(secret);
+      await byBtn(modal, "Chiffrer et conserver").click();
+      await modal.getByText(/Copie créée le/).waitFor();
+      await byBtn(modal, "Effacer la copie").waitFor();
+    }
+    const snapshot = await read();
+    expect(Object.keys(snapshot)).toHaveLength(5);
+    expect(JSON.stringify(snapshot)).not.toMatch(/Exemple cinq|Balise|Dossier|report-|Conclusion/);
+    const files = await page.evaluate(async () =>
+      Array.from(
+        await (await caches.open("moonagentic-reader-v1")).keys(),
+        (r) => new URL(r.url).pathname,
+      ).sort(),
+    );
+    expect(files).toEqual(["/lecture.css", "/lecture.html", "/lecture.js"]);
+    const url = new URL("/lecture.html", env.url);
+    await context.setOffline(true);
+    await page.goto(url.href);
+    await page.reload();
+    page.on("websocket", (s) => ws.push(s.url()));
+    page.on("request", (r) => {
+      if (new URL(r.url()).pathname.startsWith("/api/")) api.push(r.url());
+    });
+    const open = byBtn(page, /Ouvrir la copie/);
+    await poll(() => open.count()).toBe(5);
+    const unlock = page.getByLabel("Phrase secrète de la copie");
+    await unlock.fill("pas la bonne phrase");
+    await open.first().click();
+    await page.getByText(/Phrase incorrecte/).waitFor();
+    const seen: string[] = [];
+    for (let i = 0; i < 5; i++) {
+      await unlock.fill(secret);
+      await open.nth(i).click();
+      await page.locator("pre").waitFor();
+      seen.push(await page.locator("h2").innerText());
+      expect(await page.locator("pre").innerText()).toContain("Balise" + (5 - i) + "repere1");
+      await byBtn(page, "Verrouiller la lecture").click();
+      expect(await page.locator("pre").textContent()).toBe("");
+    }
+    expect(seen.sort()).toEqual([1, 2, 3, 4, 5].map((i) => "Dossier " + i));
+    await byBtn(page, "Effacer toutes les copies").click();
+    await byBtn(page, "Confirmer l’effacement").click();
+    await page.reload();
+    expect(await read()).toEqual({});
+    expect(await open.count()).toBe(0);
+    // Reload the sealed fixtures to exercise expiry independently of manual deletion.
+    await page.evaluate((rows) => {
+      for (const [k, v] of Object.entries(rows)) localStorage.setItem(k, v);
+    }, snapshot);
+    await page.reload();
+    await poll(() => open.count()).toBe(5);
+    await unlock.fill(secret);
+    await open.first().click();
+    await page.locator("pre").waitFor();
+    await page.clock.setFixedTime(new Date(Date.now() + 20 * 60000));
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await page.getByText(/Aucune copie valide/).waitFor();
+    expect(await read()).toEqual({});
+    expect(await page.locator("pre").textContent()).toBe("");
+    await context.setOffline(false);
+    await page.reload();
+    expect(await open.count()).toBe(0);
+    expect(api).toEqual([]);
+    expect(ws).toEqual([]);
+    expect(errors).toEqual([]);
+  }));

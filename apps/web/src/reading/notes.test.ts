@@ -2,7 +2,8 @@ import { expect, it } from "vitest";
 import { notesFor, findNotes, revision, sourceState, updateNote, type Note } from "./notes.ts";
 it("keeps projects separate, distinguishes a changed source from an unavailable one and checks stale edits", async () => {
   const mem = new Map<string, string>();
-  const store = {
+  const store: Storage = {
+    clear: () => mem.clear(),
     get length() {
       return mem.size;
     },
@@ -10,7 +11,7 @@ it("keeps projects separate, distinguishes a changed source from an unavailable 
     getItem: (k: string) => mem.get(k) ?? null,
     setItem: (k: string, v: string) => mem.set(k, v),
     removeItem: (k: string) => mem.delete(k),
-  } as Storage;
+  };
   const hash = await revision("café ☕");
   for (let i = 0; i < 31; i++) {
     const n: Note = {

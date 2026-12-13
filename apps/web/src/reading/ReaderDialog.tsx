@@ -1,3 +1,4 @@
+import { OfflineCopy } from "./OfflineCopy.tsx";
 import { SaveNote } from "./Notebook.tsx";
 import { useSyncExternalStore } from "react";
 import { appLock } from "../app-lock.ts";
@@ -32,6 +33,7 @@ export function ReaderDialog({
       <div className="detail-page">
         <ReadAloud body={body} threadId={threadId} />
         <SaveNote body={body} threadId={threadId} itemId={itemId} />
+        <OfflineCopy body={body} threadId={threadId} />
       </div>
     </Sheet>
   );
