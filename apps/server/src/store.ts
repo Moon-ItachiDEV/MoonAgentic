@@ -1889,6 +1889,10 @@ export class Store {
     }
   }
 
+  hasUnindexedItems(): boolean {
+    return !!this.sql("SELECT 1 FROM search_docs WHERE stale=1 LIMIT 1").get();
+  }
+
   /**
    * Puts in the search's index the messages written since it was last brought up to date.
    * With a time allowance it stops once it is spent and returns true: there is more to do.

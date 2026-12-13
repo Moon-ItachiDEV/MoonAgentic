@@ -670,7 +670,7 @@ function DrawerSearch(props: {
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
   const list = useRef<HTMLDivElement>(null);
-  const { q, online, tooLong, messageQuery, failed, hits, pending, retry } =
+  const { q, online, tooLong, messageQuery, failed, hits, pending, retry, indexing } =
     useMessageSearch(query);
   const projectName = (id: string) => state.projects.find((p) => p.id === id)?.name ?? "";
   const threadTitle = (id: string) => state.threads.find((t) => t.id === id)?.title ?? "";
@@ -787,6 +787,13 @@ function DrawerSearch(props: {
         <p className="nores" role="status">
           Hors ligne. La recherche dans les messages reprendra à la reconnexion.
         </p>
+      ) : indexing ? (
+        <div className="evt" role="status">
+          Indexation en cours · résultats partiels{" "}
+          <button type="button" className="press" onClick={retry}>
+            Actualiser
+          </button>
+        </div>
       ) : failed ? (
         <div className="nores" role="status">
           La recherche dans les messages a échoué.{" "}
@@ -796,7 +803,7 @@ function DrawerSearch(props: {
         </div>
       ) : null}
       <div className="dscroll" id="ds-list" role="listbox" ref={list}>
-        {entries.length === 0 && !tooLong && !failed && (!messageQuery || online) && (
+        {entries.length === 0 && !tooLong && !failed && !indexing && (!messageQuery || online) && (
           <div className="nores">
             {pending
               ? "Je cherche…"

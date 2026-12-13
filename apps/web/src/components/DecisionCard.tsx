@@ -367,6 +367,8 @@ export function DecisionCard(props: {
   const waitId = wait?.id ?? "";
   useEffect(() => {
     since.current = { id: waitId, at: Date.now() };
+    const body = card.current?.querySelector<HTMLElement>(".dcb");
+    if (body) body.scrollTop = 0;
   }, [waitId]);
 
   // Keys act from the card, from the empty composer, or with nothing focused: never while
@@ -416,8 +418,13 @@ export function DecisionCard(props: {
     event.preventDefault();
     event.stopPropagation();
     if (action.do === "pick") pick(action.index);
-    else if (action.do === "move") set({ hi: (p.hi + action.by + rows) % rows, editing: false });
-    else if (action.do === "page") turn(action.by);
+    else if (action.do === "move") {
+      const hi = (p.hi + action.by + rows) % rows;
+      set({ hi, editing: false });
+      rowList.current
+        ?.querySelectorAll<HTMLElement>(".opt")
+        [hi]?.scrollIntoView({ block: "nearest" });
+    } else if (action.do === "page") turn(action.by);
     else if (action.do === "confirm") confirm();
     else setFolded(true);
   };
@@ -507,6 +514,7 @@ export function DecisionCard(props: {
   return (
     <section
       className="dc"
+      data-cramped={cramped || undefined}
       ref={card}
       aria-label={`Demande d'un agent : ${title}`}
       // A press on the card leaves the focus where it was: the composer folds when it loses

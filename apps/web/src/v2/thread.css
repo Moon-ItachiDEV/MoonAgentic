@@ -2256,3 +2256,23 @@ kbd {
   color: var(--accent);
   font-weight: 500;
 }
+
+/* Keep the decision header reachable when the keyboard is on screen.
+ * Only the list scrolls, so postponing never requires an answer. */
+.dc {
+  display: flex;
+  flex-direction: column;
+  max-height: min(60dvh, calc(100dvh - max(0px, var(--kb, 0px)) - 172px));
+}
+.dc[data-cramped] {
+  max-height: max(130px, min(49dvh, calc(100dvh - max(0px, var(--kb, 0px)) - 216px)));
+}
+.dc > .hd {
+  flex: none;
+}
+.dc > .dcb {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+}

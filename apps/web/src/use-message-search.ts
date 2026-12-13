@@ -16,30 +16,42 @@ export function useMessageSearch(query: string, threadId?: string) {
     () => (state === "ready" && online ? { query: q, threadId, attempt } : null),
     [q, threadId, online, state, attempt],
   );
-  const [result, setResult] = useState<{ request: typeof request; hits?: SearchHit[] }>();
+  const [result, setResult] = useState<{
+    request: typeof request;
+    hits?: SearchHit[];
+    indexing?: boolean;
+  }>();
   useEffect(() => {
     if (!request) return;
     let alive = true;
-    const timer = setTimeout(
-      () => {
-        connection
-          .ask({
-            type: "search",
-            requestId: newId(),
-            query: request.query,
-            ...(request.threadId ? { threadId: request.threadId } : {}),
-          })
-          .then(
-            (reply) => {
-              if (alive) setResult({ request, hits: reply.hits });
-            },
-            () => {
-              if (alive) setResult({ request });
-            },
-          );
-      },
-      request.threadId ? 220 : 150,
-    );
+    let attempt = 0;
+    const run = () => {
+      connection
+        .ask({
+          type: "search",
+          requestId: newId(),
+          query: request.query,
+          ...(request.threadId ? { threadId: request.threadId } : {}),
+        })
+        .then(
+          (reply) => {
+            if (!alive) return;
+            // The host yields while indexing long histories. Keep showing any
+            // usable hits and revisit only this exact query as indexing advances.
+            if (reply.indexing && attempt < 10) {
+              attempt++;
+              if (reply.hits.length) setResult({ request, hits: reply.hits, indexing: true });
+              timer = setTimeout(run, Math.min(150 * 2 ** attempt, 2000));
+              return;
+            }
+            setResult({ request, hits: reply.hits, indexing: reply.indexing === true });
+          },
+          () => {
+            if (alive) setResult({ request });
+          },
+        );
+    };
+    let timer = setTimeout(run, request.threadId ? 220 : 150);
     return () => {
       alive = false;
       clearTimeout(timer);
@@ -54,6 +66,7 @@ export function useMessageSearch(query: string, threadId?: string) {
     pending: !!request && !current,
     failed: !!current && !current.hits,
     hits: current?.hits,
+    indexing: current?.indexing,
     retry: () => setAttempt((n) => n + 1),
   };
 }

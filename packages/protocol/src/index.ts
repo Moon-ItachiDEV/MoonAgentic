@@ -2211,7 +2211,7 @@ export type ServerMessage =
   | { type: "files"; requestId: string; files: string[] }
   /** What `$` and `/` can offer in a thread's folder, beyond the agent's own commands. */
   | { type: "catalog"; requestId: string; skills: Skill[]; commands: ProjectCommand[] }
-  | { type: "searched"; requestId: string; hits: SearchHit[] }
+  | { type: "searched"; requestId: string; hits: SearchHit[]; indexing?: true }
   /**
    * Messages written each day, the user's and the agents', for the home page's activity map.
    * `day` counts days since 1 January 1970 in the asking device's time zone; days without a

@@ -416,6 +416,7 @@ export async function handleThreadMessage(
                 .searchItems(message.query, 30, host.locks.lockedProjects())
                 // A bot's conversation is found on the bots' page, not here.
                 .filter((hit) => !host.store.getThread(hit.threadId)?.bot)),
+        ...(host.store.hasUnindexedItems() ? { indexing: true as const } : {}),
       });
       // What the search left unindexed is filled in the background.
       host.indexSearchSoon();

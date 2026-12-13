@@ -129,12 +129,18 @@ describe("longs fils", () => {
         let emit: (message: object) => void = () => {
           throw new Error("Missing test transport");
         };
+        let searches = 0;
         let bytes = 0,
           media = 0;
         await page.routeWebSocket(/\/ws\b/, (socket) => {
           const server = socket.connectToServer();
           server.onMessage((data) => {
             const msg = JSON.parse(String(data));
+            if (msg.type === "searched" && ++searches === 1) {
+              // Reproduce a still-cold search index even on the fastest hosts.
+              socket.send(JSON.stringify({ ...msg, hits: [], indexing: true }));
+              return;
+            }
             if (msg.type === "page" || msg.type === "fileLink") bytes += Buffer.byteLength(data);
             socket.send(data);
           });
@@ -151,6 +157,7 @@ describe("longs fils", () => {
         await page.keyboard.press("Control+k");
         await page.getByRole("combobox", { name: "Rechercher" }).fill("Aigue-marine");
         await byOpt(page, /Aigue-marine/).click();
+        expect(searches).toBeGreaterThan(1);
         const hit = page.locator('[data-item="h700"]');
         const loading = byBtn(page, /Charger Aperçu de test/);
         const decoded = () =>
