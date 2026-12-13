@@ -1,3 +1,4 @@
+import { region } from "../i18n/locale.ts";
 import type { ReviewFile, Thread } from "@moonagentic/protocol";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { connection, newId } from "../connection.ts";
@@ -262,13 +263,13 @@ export function WorktreeFiles({
         className="rni wff"
         type="search"
         aria-label="Chercher un fichier"
-        placeholder={`Chercher parmi ${list.files.length.toLocaleString("fr-FR")} fichiers`}
+        placeholder={`Chercher parmi ${list.files.length.toLocaleString(region())} fichiers`}
         value={query}
         onChange={(e) => setQuery(e.target.value)}
       />
       {list.capped && (
         <p className="pcw">
-          Les {list.files.length.toLocaleString("fr-FR")} premiers fichiers seulement
+          Les {list.files.length.toLocaleString(region())} premiers fichiers seulement
         </p>
       )}
       <div className="tree wft">

@@ -1,3 +1,4 @@
+import { stamp } from "../i18n/locale.ts";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { appLock } from "../app-lock.ts";
 import { connection } from "../connection.ts";
@@ -310,7 +311,7 @@ export function Backups({ onClose }: { onClose: () => void }) {
                   >
                     {rows.map((h, i) => (
                       <option key={h.id} value={h.id}>
-                        {new Date(h.at).toLocaleString("fr-FR")} · {rows.length - i}
+                        {stamp(h.at)} · {rows.length - i}
                       </option>
                     ))}
                   </select>

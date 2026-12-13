@@ -1,3 +1,4 @@
+import { applyLanguage } from "./i18n/locale.ts";
 import { watchFocus } from "./access/focus.ts";
 import "@fontsource-variable/geist";
 import "@fontsource-variable/geist-mono";
@@ -34,6 +35,7 @@ import { watchPageVisibility } from "./visibility.ts";
 installGlobalErrorHandlers();
 measureMedia();
 applyTheme();
+applyLanguage();
 startDisplay();
 watchFocus();
 watchDevice();

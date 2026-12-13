@@ -1,3 +1,4 @@
+import { region } from "../i18n/locale.ts";
 import type { AgentInfo, GithubStatus } from "@moonagentic/protocol";
 import { useCallback, useEffect, useState } from "react";
 import { connection, newId } from "../connection.ts";
@@ -12,7 +13,7 @@ import { GITHUB_APP_ACCESS } from "./NewProjectDialog.tsx";
 
 const why = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const when = (at: number) =>
-  new Date(at).toLocaleString("fr-FR", {
+  new Date(at).toLocaleString(region(), {
     day: "numeric",
     month: "short",
     hour: "2-digit",

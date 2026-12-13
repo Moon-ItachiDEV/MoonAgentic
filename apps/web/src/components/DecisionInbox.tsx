@@ -1,3 +1,4 @@
+import { stamp } from "../i18n/locale.ts";
 import { useState, useSyncExternalStore } from "react";
 import { appLock } from "../app-lock.ts";
 import { connection } from "../connection.ts";
@@ -105,7 +106,7 @@ export function DecisionInbox({
                     {label[r.kind]} · {thread.title}
                   </h4>
                   <small>
-                    {r.active ? "En cours" : "Terminée"} · {new Date(r.at).toLocaleString("fr-FR")}
+                    {r.active ? "En cours" : "Terminée"} · {stamp(r.at)}
                   </small>
                   {r.unread > 0 && (
                     <p>

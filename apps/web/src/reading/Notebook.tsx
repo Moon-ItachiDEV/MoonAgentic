@@ -1,3 +1,4 @@
+import { date as calendarDate } from "../i18n/locale.ts";
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { appLock } from "../app-lock.ts";
 import { connection, newId } from "../connection.ts";
@@ -251,8 +252,7 @@ export function Notebook({
           return (
             <article className="detail-card" key={n.id}>
               <small>
-                {thread?.title ?? "Discussion supprimée ou déplacée"} ·{" "}
-                {new Date(n.created).toLocaleDateString("fr-FR")}
+                {thread?.title ?? "Discussion supprimée ou déplacée"} · {calendarDate(n.created)}
               </small>
               {editing?.id === n.id ? (
                 <>

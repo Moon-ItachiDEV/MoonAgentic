@@ -1,3 +1,4 @@
+import { tr } from "../i18n/text.ts";
 import type { Project } from "@moonagentic/protocol";
 import { Fragment, type ReactNode, useRef, useState } from "react";
 import { connection } from "../connection.ts";
@@ -74,7 +75,7 @@ export function ProjectMenu(props: {
       desk && roomy
         ? [
             {
-              label: "Ouvrir dans une nouvelle fenêtre",
+              label: tr("openWindow"),
               icon: "ext",
               run: close(() => window.open(location.href, "_blank", "noopener")),
             },
@@ -82,7 +83,7 @@ export function ProjectMenu(props: {
         : [],
       [
         {
-          label: project.pinned ? "Désépingler" : "Épingler",
+          label: project.pinned ? tr("unpin") : tr("pin"),
           icon: "star",
           run: close(() =>
             connection.send({
@@ -92,11 +93,11 @@ export function ProjectMenu(props: {
             }),
           ),
         },
-        { label: "Carnet du projet", icon: "book", run: close(props.onNotebook) },
+        { label: tr("projectNotebook"), icon: "book", run: close(props.onNotebook) },
         ...(props.unread
           ? [
               {
-                label: "Tout marquer comme lu",
+                label: tr("markAllRead"),
                 icon: "dot" as const,
                 run: close(() =>
                   connection.send({ type: "project.markRead", projectId: project.id }),
@@ -106,14 +107,14 @@ export function ProjectMenu(props: {
           : []),
         ...(isDiscussionsProject(project)
           ? []
-          : [{ label: "Renommer", icon: "edit" as const, run: close(props.onRename) }]),
+          : [{ label: tr("rename"), icon: "edit" as const, run: close(props.onRename) }]),
         // Only where this device notifies at all: nothing to cut otherwise.
         ...(notificationsOn()
           ? [
               {
-                label: "Notifications",
+                label: tr("notifications"),
                 icon: "bell" as const,
-                value: muted ? "Coupées" : "Activées",
+                value: muted ? tr("muted") : tr("enabled"),
                 more: true,
                 run: () => (roomy ? setSide((on) => !on) : setPage("notif")),
               },
@@ -121,15 +122,15 @@ export function ProjectMenu(props: {
           : []),
       ],
       [
-        { label: "Paramètres du projet", icon: "gear", run: close(props.onSettings) },
-        { label: "Verrouiller par code", icon: "lock", run: close(props.onLock) },
+        { label: tr("projectSettings"), icon: "gear", run: close(props.onSettings) },
+        { label: tr("lockWithCode"), icon: "lock", run: close(props.onLock) },
       ],
       [
         ...(isDiscussionsProject(project)
           ? []
           : [
               {
-                label: project.archived ? "Sortir des archives" : "Archiver",
+                label: project.archived ? tr("unarchive") : tr("archive"),
                 icon: "archive" as const,
                 run: close(() =>
                   connection.send({
@@ -140,7 +141,7 @@ export function ProjectMenu(props: {
                 ),
               },
             ]),
-        { label: "Retirer de MoonAgentic", icon: "x", danger: true, run: close(props.onRemove) },
+        { label: tr("removeApp"), icon: "x", danger: true, run: close(props.onRemove) },
       ],
     ] as Line[][]
   ).filter((g) => g.length);
@@ -156,13 +157,13 @@ export function ProjectMenu(props: {
     </button>
   );
   const notifChoices = [
-    choice("Activées", !muted, () => {
+    choice(tr("enabled"), !muted, () => {
       mute(false);
       setSide(false);
       setPage("main");
       setStepped(page === "notif");
     }),
-    choice("Coupées", muted, () => {
+    choice(tr("muted"), muted, () => {
       mute(true);
       setSide(false);
       setPage("main");
@@ -176,7 +177,7 @@ export function ProjectMenu(props: {
         anchor={props.anchor}
         start={roomy}
         center={!roomy}
-        label={`Projet ${project.name}`}
+        label={tr("projectTitle", project.name)}
         className={`pjm${roomy ? "" : " big"}${shown.leaving ? " out" : ""}`}
         onClose={onClose}
       >
@@ -194,7 +195,7 @@ export function ProjectMenu(props: {
               <span className="ddi">
                 <I n="back" s={16} />
               </span>
-              <span className="ddt">Notifications</span>
+              <span className="ddt">{tr("notifications")}</span>
             </button>
             <hr />
             {notifChoices}
@@ -235,7 +236,7 @@ export function ProjectMenu(props: {
         <Dropdown
           anchor={notifRow}
           side
-          label="Notifications"
+          label={tr("notifications")}
           className={`pjm side${side2.leaving ? " out" : ""}`}
           onClose={() => setSide(false)}
         >

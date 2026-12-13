@@ -1,3 +1,4 @@
+import { region } from "../i18n/locale.ts";
 import type { BotRoutine } from "@moonagentic/protocol";
 import { useState } from "react";
 import { Sheet } from "../v2/Sheet.tsx";
@@ -271,7 +272,7 @@ function RoutineLab({
             {rows.slice(0, limit).map((r, i) => (
               <section className="detail-card" key={i}>
                 <small>
-                  {new Date(r.at).toLocaleString("fr-FR", {
+                  {new Date(r.at).toLocaleString(region(), {
                     dateStyle: "short",
                     timeStyle: "short",
                   })}{" "}

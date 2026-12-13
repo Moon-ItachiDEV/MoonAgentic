@@ -1,3 +1,4 @@
+import { tr } from "./i18n/text.ts";
 // The `/` commands the composer offers, and the `@` / `$` / `/` word being typed.
 // Pure functions, so the priority rule between same-named commands is easy to test.
 import type { AgentCommand, AgentInfo, ProjectCommand, Skill } from "@moonagentic/protocol";
@@ -49,14 +50,14 @@ export function composerCommands(options: {
     app.push({ name, description, source: "app", by: "MoonAgentic", action });
   app.push({
     name: "revue",
-    description: "Faire relire une PR par 3 agents à la fois : OpenAI, Anthropic et Google",
+    description: tr("reviewCommand"),
     source: "app",
     by: "MoonAgentic",
     action: "review",
-    hint: "n° de PR",
+    hint: tr("prNumber"),
   });
-  add("lock", "Verrouiller ce projet par code", "lock");
-  add("log", "Voir le journal du serveur, à copier pour un agent", "log");
+  add("lock", tr("lockCommand"), "lock");
+  add("log", tr("logCommand"), "log");
 
   const all: ComposerCommand[] = [
     ...app,
@@ -64,7 +65,7 @@ export function composerCommands(options: {
       name: c.name,
       description: c.description,
       source: "project",
-      by: "Projet",
+      by: tr("project"),
       template: c.template,
       ...(c.template.includes("$ARGUMENTS") ? { hint: "arguments" } : {}),
     })),
@@ -72,14 +73,14 @@ export function composerCommands(options: {
       name: c.name,
       description: c.description,
       source: "agent",
-      by: agent?.name ?? "Agent",
+      by: agent?.name ?? tr("agent"),
       ...(c.hint ? { hint: c.hint } : {}),
     })),
     ...userSkills(options.skills ?? []).map((s): ComposerCommand => ({
       name: s.name,
       description: s.description,
       source: "skill",
-      by: s.plugin ? `Skill · ${s.plugin}` : "Skill",
+      by: s.plugin ? tr("skillTitle", s.plugin) : tr("skill"),
       skill: s.name,
     })),
   ];

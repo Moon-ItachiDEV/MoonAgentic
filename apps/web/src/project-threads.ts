@@ -1,3 +1,4 @@
+import { tr } from "./i18n/text.ts";
 // A project's threads as its page lists them: grouped by what is really going on. Pure,
 // so it is easy to test.
 import {
@@ -10,10 +11,18 @@ import {
 } from "@moonagentic/protocol";
 
 export const GROUP_LABEL: Record<ThreadGroup, string> = {
-  waiting: "En attente",
-  running: "En cours",
-  idle: "Inactif",
-  resolved: "Résolu",
+  get waiting() {
+    return tr("pending");
+  },
+  get running() {
+    return tr("ongoing");
+  },
+  get idle() {
+    return tr("inactive");
+  },
+  get resolved() {
+    return tr("resolved");
+  },
 };
 
 /**
@@ -99,19 +108,19 @@ export function waitingCountsByProject(threads: Thread[]): Map<string, number> {
 export function threadLine(thread: Thread, members: readonly Thread[] = []): string {
   const pr = thread.pr;
   if (thread.archived) {
-    return pr?.state === "merged" ? `PR #${pr.number} mergée.` : (thread.summary ?? "");
+    return pr?.state === "merged" ? tr("prMerged", pr.number) : (thread.summary ?? "");
   }
-  if (thread.held) return "En file : démarre dès qu'un autre fil du coordinateur se termine.";
-  if (thread.inLine) return "En file : démarre dès qu'une place se libère sur le serveur.";
-  if (thread.status === "waiting") return "Attend ta réponse.";
+  if (thread.held) return tr("waitingSlot");
+  if (thread.inLine) return tr("waitingServerSlot");
+  if (thread.status === "waiting") return tr("waitingReply");
   const asking = members.find((m) => m.status === "waiting" && !m.archived);
-  if (asking) return `« ${asking.title} » attend ta réponse.`;
+  if (asking) return tr("whoWaits", asking.title);
   if (thread.status === "running") return thread.summary ?? "";
-  if (thread.status === "error") return `Erreur : ${thread.error ?? "l'agent s'est arrêté."}`;
+  if (thread.status === "error") return tr("errorWith", thread.error ?? tr("agentStopped"));
   if (pr?.state === "open") {
-    if (pr.conflicts) return `PR #${pr.number} : conflit avec sa branche de base.`;
-    if (pr.checks === "failed") return `PR #${pr.number} : des vérifications ont échoué.`;
-    if (prReady(pr)) return `PR #${pr.number} prête : il ne manque que ton merge.`;
+    if (pr.conflicts) return tr("prConflict", pr.number);
+    if (pr.checks === "failed") return tr("prFailed", pr.number);
+    if (prReady(pr)) return tr("prMergeNow", pr.number);
   }
   return thread.summary ?? "";
 }
@@ -119,10 +128,10 @@ export function threadLine(thread: Thread, members: readonly Thread[] = []): str
 /** How long ago, short enough for the end of a line. */
 export function shortAgo(at: number, now: number): string {
   const minutes = Math.floor((now - at) / 60_000);
-  if (minutes < 1) return "maintenant";
+  if (minutes < 1) return tr("now");
   if (minutes < 60) return `${minutes} min`;
   const hours = Math.floor(minutes / 60);
-  return hours < 24 ? `${hours} h` : `${Math.floor(hours / 24)} j`;
+  return hours < 24 ? tr("hoursShort", hours) : tr("daysShort", Math.floor(hours / 24));
 }
 
 /** The project's coordinator, once it has one. */
@@ -143,11 +152,21 @@ export const pinnedFirst = <P extends { pinned?: boolean }>(projects: readonly P
 
 /** The kinds of work a coordinator sends to an agent, as the user reads them. */
 export const KIND_LABEL: Record<RouteKind, string> = {
-  default: "Par défaut",
-  question: "Question",
+  get default() {
+    return tr("byDefault");
+  },
+  get question() {
+    return tr("question");
+  },
   bug: "Bug",
-  fonctionnalite: "Fonctionnalité",
-  relecture: "Relecture",
+  get fonctionnalite() {
+    return tr("feature");
+  },
+  get relecture() {
+    return tr("review");
+  },
   tests: "Tests",
-  redaction: "Rédaction",
+  get redaction() {
+    return tr("writing");
+  },
 };

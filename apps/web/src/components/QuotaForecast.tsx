@@ -1,3 +1,4 @@
+import { stamp } from "../i18n/locale.ts";
 import type { AgentInfo, FavoriteRef, QuotaScenario } from "@moonagentic/protocol";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { connection, newId } from "../connection.ts";
@@ -84,7 +85,7 @@ export function QuotaForecast({
           Recalculer avec les données en mémoire
         </button>
         {error && <p role="alert">{error}</p>}
-        {answer && <small>Simulation du {new Date(answer.at).toLocaleString("fr-FR")}</small>}
+        {answer && <small>Simulation du {stamp(answer.at)}</small>}
         {answer?.lines.map((row) => {
           let rank = 0;
           return (
@@ -110,10 +111,8 @@ export function QuotaForecast({
                           : m.quota === "spent"
                             ? "Limite atteinte"
                             : "Aucune limite active connue"}
-                        {m.readAt && " · relevé du " + new Date(m.readAt).toLocaleString("fr-FR")}
-                        {m.reset &&
-                          " · réinitialisation prévue le " +
-                            new Date(m.reset).toLocaleString("fr-FR")}
+                        {m.readAt && " · relevé du " + stamp(m.readAt)}
+                        {m.reset && " · réinitialisation prévue le " + stamp(m.reset)}
                       </small>
                       {m.extra.map((s, n) => (
                         <p key={n}>{s}</p>
@@ -125,8 +124,7 @@ export function QuotaForecast({
                         <p>
                           {m.back
                             ? row.returnAt
-                              ? "Retour à vérifier à partir du " +
-                                new Date(row.returnAt + 60_000).toLocaleString("fr-FR")
+                              ? "Retour à vérifier à partir du " + stamp(row.returnAt + 60_000)
                               : "Retour automatique prévu · date inconnue"
                             : "Pas de retour automatique après réussite"}
                         </p>

@@ -1,3 +1,4 @@
+import { stamp } from "../i18n/locale.ts";
 import type { AttemptState, AttemptReport, Thread, MissionJournal } from "@moonagentic/protocol";
 import { useEffect, useState } from "react";
 import { connection, newId } from "../connection.ts";
@@ -10,7 +11,7 @@ const states: Record<AttemptState, string> = {
   cancelled: "Interrompu",
   unknown: "Fin non documentée",
 };
-const date = (v: number) => new Date(v).toLocaleString("fr-FR");
+const date = (v: number) => stamp(v);
 export function Journal({
   thread,
   onOpen,

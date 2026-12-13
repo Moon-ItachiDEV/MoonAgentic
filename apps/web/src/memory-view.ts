@@ -1,3 +1,5 @@
+import { time } from "./i18n/locale.ts";
+import { tr } from "./i18n/text.ts";
 // What Réglages › Mémoire says of a note, apart from the page: pure, for its tests.
 import type { MemoryEntry, MemoryGroup, MemoryOverview } from "@moonagentic/protocol";
 import type { IconName } from "./v2/sprite.ts";
@@ -5,19 +7,19 @@ import type { IconName } from "./v2/sprite.ts";
 /** « maintenant », « 5 min », « 3 h », « 2 j »: the end of a line. */
 export function shortWhen(at: number, now = Date.now()): string {
   const minutes = Math.floor((now - at) / 60_000);
-  if (minutes < 1) return "maintenant";
+  if (minutes < 1) return tr("now");
   if (minutes < 60) return `${minutes} min`;
   const hours = Math.floor(minutes / 60);
-  return hours < 24 ? `${hours} h` : `${Math.floor(hours / 24)} j`;
+  return hours < 24 ? tr("hoursShort", hours) : tr("daysShort", Math.floor(hours / 24));
 }
 
 /** « à l'instant », « il y a 5 min », « il y a 3 h », « il y a 2 j ». */
 export function longWhen(at: number, now = Date.now()): string {
   const minutes = Math.floor((now - at) / 60_000);
-  if (minutes < 1) return "à l'instant";
-  if (minutes < 60) return `il y a ${minutes} min`;
+  if (minutes < 1) return tr("justNow");
+  if (minutes < 60) return tr("minutesAgo", minutes);
   const hours = Math.floor(minutes / 60);
-  return hours < 24 ? `il y a ${hours} h` : `il y a ${Math.floor(hours / 24)} j`;
+  return hours < 24 ? tr("hoursAgo", hours) : tr("daysAgo", Math.floor(hours / 24));
 }
 
 /** The icon of a note's line: who wrote it, or the file it is kept in. */
@@ -40,11 +42,11 @@ export function entrySource(entry: MemoryEntry): string {
   if (entry.file) return entry.file.name;
   switch (entry.learned?.by) {
     case "user":
-      return "Toi";
+      return tr("you");
     case "thread":
-      return "Fil";
+      return tr("termThread");
     case "coordinator":
-      return "Coordinateur";
+      return tr("coordinator");
     default:
       return "";
   }
@@ -56,15 +58,13 @@ export function learnedText(entry: MemoryEntry): string | undefined {
   if (!learned) return undefined;
   switch (learned.by) {
     case "user":
-      return "Par toi";
+      return tr("byYou");
     case "coordinator":
-      return "Par le coordinateur";
+      return tr("byCoordinator");
     case "thread":
-      return learned.threadTitle
-        ? `Dans le fil « ${learned.threadTitle} »`
-        : "Dans un fil supprimé";
+      return learned.threadTitle ? tr("learnedIn", learned.threadTitle) : tr("inDeleted");
     case "agent":
-      return `Par ${learned.agent ?? "un agent"}`;
+      return tr("byAuthor", learned.agent ?? tr("anAgent"));
   }
 }
 
@@ -114,10 +114,9 @@ export function writtenToday(entry: MemoryEntry, now = Date.now()): boolean {
 /** « Ajoutée à 11:40 », « Modifiée à 14:02 » (a file), « Ajoutée à l'instant »: the dot of the day. */
 export function todayLabel(entry: MemoryEntry, now = Date.now()): string {
   const at = writtenAt(entry) ?? now;
-  const verb = entry.file ? "Modifiée" : "Ajoutée";
-  if (now - at < 60_000) return `${verb} à l'instant`;
-  const d = new Date(at);
-  return `${verb} à ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  const verb = entry.file ? tr("updated") : tr("added");
+  if (now - at < 60_000) return tr("nowLabel", verb);
+  return tr("when", verb, time(at));
 }
 
 /** The notes that appeared or changed words since the page last read them: their line comes in. */

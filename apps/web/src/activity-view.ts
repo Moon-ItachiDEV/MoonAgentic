@@ -1,3 +1,4 @@
+import { region } from "./i18n/locale.ts";
 // How Réglages › Activité reads the server's history: its filters, its days, its lines.
 import type { ActivityBy, ActivityEntry, ActivityKind } from "@moonagentic/protocol";
 import type { IconName } from "./v2/sprite.ts";
@@ -110,7 +111,7 @@ export function dayLabel(at: number, now: number): string {
   if (dayKey(at) === dayKey(new Date(n.getFullYear(), n.getMonth(), n.getDate() - 1, 12).getTime()))
     return "Hier";
   const d = new Date(at);
-  const label = d.toLocaleDateString("fr-FR", {
+  const label = d.toLocaleDateString(region(), {
     weekday: "long",
     day: "numeric",
     month: "long",

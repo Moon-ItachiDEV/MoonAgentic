@@ -1,3 +1,4 @@
+import { region, stamp } from "../i18n/locale.ts";
 import { reducedMotion } from "../access/reading.ts";
 // MoonAgentic's own updates, as the mockup draws them: the card a version is read and installed
 // from, opened from the capsule at the top right (UpdateCapsule.tsx), the steps of an install
@@ -101,8 +102,8 @@ function PrepareUpdate({ app, active }: { app: AppInfo; active: number }) {
       {active > 0 && <p>Une installation immédiate interrompt les travaux en cours.</p>}
       {u.install?.notBefore && u.install.until ? (
         <p>
-          Créneau local · {new Date(u.install.notBefore).toLocaleString("fr-FR")} –{" "}
-          {new Date(u.install.until).toLocaleTimeString("fr-FR")}. Le serveur attend la fin des
+          Créneau local · {stamp(u.install.notBefore)} –{" "}
+          {new Date(u.install.until).toLocaleTimeString(region())}. Le serveur attend la fin des
           travaux.
         </p>
       ) : (

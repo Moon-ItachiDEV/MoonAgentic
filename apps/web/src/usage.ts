@@ -1,3 +1,4 @@
+import { region } from "./i18n/locale.ts";
 // Réglages › Utilisation: what the agents' turns used, as the server counted them. Kept apart
 // from the view, so it is easy to test.
 import type { UsageRow } from "@moonagentic/protocol";
@@ -214,7 +215,7 @@ export function topThreads(
 }
 
 const decimal = (n: number) =>
-  n.toLocaleString("fr-FR", { maximumFractionDigits: n < 100 ? 1 : 0 });
+  n.toLocaleString(region(), { maximumFractionDigits: n < 100 ? 1 : 0 });
 
 /** Tokens as « 950 », « 8,1 k », « 812 k », « 48,2 M », « 1,2 Md ». */
 export function tokensText(n: number): string {
@@ -230,7 +231,7 @@ export function costText(cost: Record<string, number>): string | undefined {
     .filter(([, amount]) => amount > 0)
     .map(([currency, amount]) => {
       try {
-        return amount.toLocaleString("fr-FR", {
+        return amount.toLocaleString(region(), {
           style: "currency",
           currency,
           currencyDisplay: "narrowSymbol",

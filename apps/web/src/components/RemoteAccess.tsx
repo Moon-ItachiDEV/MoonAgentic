@@ -1,3 +1,4 @@
+import { region, date as calendarDate } from "../i18n/locale.ts";
 import type {
   RemoteAccess as Access,
   HermesStatus,
@@ -365,11 +366,9 @@ export function RemoteAccess({ hermes }: { hermes?: HermesStatus | null }) {
                   <span className="tx">
                     {d.name}
                     <small>
-                      {d.expiresAt && (
-                        <>Expire le {new Date(d.expiresAt).toLocaleDateString("fr-FR")} · </>
-                      )}
+                      {d.expiresAt && <>Expire le {calendarDate(d.expiresAt)} · </>}
                       Appairé le{" "}
-                      {new Date(d.createdAt).toLocaleDateString("fr-FR", {
+                      {new Date(d.createdAt).toLocaleDateString(region(), {
                         day: "numeric",
                         month: "long",
                       })}

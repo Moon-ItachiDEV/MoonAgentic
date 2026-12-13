@@ -1,3 +1,4 @@
+import { stamp } from "../i18n/locale.ts";
 import type { AgentInfo, McpServerInfo, Project } from "@moonagentic/protocol";
 import { useState, useMemo } from "react";
 import { Sheet } from "../v2/Sheet.tsx";
@@ -39,7 +40,7 @@ export function Matrix({
       (!changesOnly || !!row.change) &&
       (row.project + " " + row.agent).toLowerCase().includes(q.trim().toLowerCase()),
   );
-  const when = (at: number) => new Date(at).toLocaleString("fr-FR");
+  const when = (at: number) => stamp(at);
   return (
     <Sheet
       open

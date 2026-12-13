@@ -1,3 +1,4 @@
+import { stamp } from "../i18n/locale.ts";
 import type {
   ClientMessage,
   MissionEvidence,
@@ -19,7 +20,7 @@ const labels = {
   refused: "Résultat refusé",
   accepted: "Validé explicitement",
 };
-const date = (v: number) => new Date(v).toLocaleString("fr-FR");
+const date = (v: number) => stamp(v);
 function ref(e: MissionEvidence) {
   return JSON.stringify([e.kind, e.id, e.version]);
 }

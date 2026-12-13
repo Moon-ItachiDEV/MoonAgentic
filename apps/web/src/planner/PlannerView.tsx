@@ -1,3 +1,5 @@
+import { clockLabel, date as calendarDate, region } from "../i18n/locale.ts";
+import { tr, count as plural } from "../i18n/text.ts";
 import { reducedMotion } from "../access/reading.ts";
 // The Planner: what is planned, what works, what waits for him. The home page on the left,
 // the agenda of a day on the right (one at a time on a phone).
@@ -41,7 +43,6 @@ import {
   isDone,
   isLive,
   lasted,
-  MONTH,
   matches,
   minOf,
   needsHim,
@@ -56,8 +57,8 @@ import {
   summary,
   todayOrder,
   todoOrder,
-  WEEKDAY,
-  WEEKDAY_SHORT,
+  fullDay,
+  shortDay,
   weekOf,
   weekStart,
 } from "./model.ts";
@@ -71,17 +72,25 @@ const ENTER = "cubic-bezier(.23,1,.32,1)";
 const calm = (): boolean => reducedMotion();
 /** How many weeks the agenda goes back and ahead. */
 const WEEKS = 4;
-const KINDS: [PnKind, string][] = [
-  ["all", "Tout"],
-  ["task", "Tâches"],
-  ["pr", "Pull requests"],
-  ["routine", "Routines des bots"],
+const kinds = (): [PnKind, string][] => [
+  ["all", tr("everything")],
+  ["task", tr("tasks")],
+  ["pr", tr("pullRequests")],
+  ["routine", tr("botRoutines")],
 ];
 const CHECKS_LABEL = {
-  merged: "fusionnée",
-  ok: "tout est vert",
-  run: "vérifications en cours",
-  fail: "vérifications en échec",
+  get merged() {
+    return tr("mergedLower");
+  },
+  get ok() {
+    return tr("checksOk");
+  },
+  get run() {
+    return tr("checksPending");
+  },
+  get fail() {
+    return tr("checksFail");
+  },
 } as const;
 
 /** The day he was looking at, found again when he comes back from a thread or a bot. */
@@ -383,7 +392,7 @@ export function PlannerView(props: {
     connection.ask(message).then(() => said && notify(said), failed);
   };
   const run = (x: PnItem) =>
-    x.task && ask({ type: "planner.run", requestId: newId(), id: x.task.id }, "Lancée");
+    x.task && ask({ type: "planner.run", requestId: newId(), id: x.task.id }, tr("started"));
   const patch = (
     x: PnItem,
     change: Omit<
@@ -394,7 +403,7 @@ export function PlannerView(props: {
   ) =>
     x.task && ask({ type: "planner.update", requestId: newId(), id: x.task.id, ...change }, said);
   const remove = (x: PnItem) =>
-    x.task && ask({ type: "planner.delete", requestId: newId(), id: x.task.id }, "Supprimée");
+    x.task && ask({ type: "planner.delete", requestId: newId(), id: x.task.id }, tr("deleted"));
   const requestOf = (x: PnItem) =>
     x.threadId ? state.requests.find((r) => r.threadId === x.threadId) : undefined;
   const answer = (x: PnItem, allow: boolean) => {
@@ -410,7 +419,7 @@ export function PlannerView(props: {
       itemId: request.itemId,
       optionId: option.optionId,
     });
-    if (ok) notify(allow ? "Autorisé" : "Refusé");
+    if (ok) notify(allow ? tr("allowed") : tr("denied"));
   };
   const merge = (x: PnItem) => {
     setPop(null);
@@ -421,7 +430,7 @@ export function PlannerView(props: {
     void (async () => {
       // What is merged is the commit GitHub shows now, as on the thread's own card.
       const seen = await connection.ask({ type: "workspace.pr", requestId: newId(), threadId });
-      if (!seen.pr) throw new Error(seen.error ?? "La pull request est introuvable.");
+      if (!seen.pr) throw new Error(seen.error ?? tr("missingPr"));
       const done = await connection.ask({
         type: "workspace.mergePr",
         requestId: newId(),
@@ -430,7 +439,7 @@ export function PlannerView(props: {
         head: seen.pr.head,
       });
       if (done.error) throw new Error(done.error);
-      notify(`PR #${seen.pr.number} fusionnée`);
+      notify(tr("mergedPr", seen.pr.number));
     })()
       .catch(failed)
       .finally(() => {
@@ -462,16 +471,14 @@ export function PlannerView(props: {
     });
   };
   const submit = (d: Draft) => {
-    if (!projects.has(d.projectId)) return notify("Choisis d'abord un projet.");
+    if (!projects.has(d.projectId)) return notify(tr("selectFirst"));
     // A task leaves through its project's coordinator: said now rather than at its hour.
     if (
       !state.threads.some(
         (t) => t.projectId === d.projectId && t.kind === "coordinator" && !t.archived,
       )
     ) {
-      return notify(
-        `« ${projects.get(d.projectId)?.name} » n'a pas encore de coordinateur : ouvre ce projet une fois.`,
-      );
+      return notify(tr("noCoordinator", projects.get(d.projectId)?.name));
     }
     const afterTitle = d.after ? items.find((x) => x.task?.id === d.after)?.title : undefined;
     const input: PlannerInput = {
@@ -495,12 +502,12 @@ export function PlannerView(props: {
         if (reply.type === "created") setBorn(reply.id);
         if (d.undated) {
           if (view !== "home") props.onView("home", true);
-          return notify("C'est noté, à faire");
+          return notify(tr("addedTodo"));
         }
         const day = d.after ? 0 : draftDay(d, now);
         setUi((u) => ({ ...u, day, week: weekOf(day, now), from: "" }));
         if (!wide && view !== "agenda") props.onView("agenda");
-        notify(`C'est noté, ${draftSays(d, now, afterTitle)}`);
+        notify(tr("scheduled", draftSays(d, now, afterTitle)));
       }, failed)
       .finally(() => setBusy(false));
   };
@@ -512,18 +519,22 @@ export function PlannerView(props: {
     const openIt =
       to === "bot" ? (
         <>
-          <Mi icon={<Pi n="open" />} label="Ouvrir la discussion" onClick={() => open(x)} />
-          <Mi icon={<I n="clock" s={20} />} label="Voir la routine" onClick={() => open(x, true)} />
+          <Mi icon={<Pi n="open" />} label={tr("openChat")} onClick={() => open(x)} />
+          <Mi
+            icon={<I n="clock" s={20} />}
+            label={tr("viewRoutine")}
+            onClick={() => open(x, true)}
+          />
         </>
       ) : to ? (
         <Mi
           icon={<Pi n="open" />}
           label={
             to === "project"
-              ? "Ouvrir le coordinateur"
+              ? tr("openCoordinator")
               : x.st === "fail"
-                ? "Voir l'erreur"
-                : "Ouvrir le fil"
+                ? tr("viewError")
+                : tr("openThread")
           }
           onClick={() => open(x)}
         />
@@ -531,7 +542,7 @@ export function PlannerView(props: {
     const pr = x.pr ? (
       <Mi
         icon={<I n="branch" s={20} />}
-        label={`Voir la PR #${x.pr.number}`}
+        label={tr("viewPr", x.pr.number)}
         onClick={() => {
           setPop(null);
           props.onOpenPrs();
@@ -543,14 +554,14 @@ export function PlannerView(props: {
         {sep}
         <Mi
           icon={<Pi n="trash" />}
-          label={x.task.repeat ? "Supprimer la série" : "Supprimer"}
+          label={x.task.repeat ? tr("deleteSeries") : tr("removeForever")}
           danger
           onClick={() => remove(x)}
         />
       </>
     ) : null;
     const again = x.task ? (
-      <Mi icon={<Pi n="redo" />} label="Relancer" onClick={() => run(x)} />
+      <Mi icon={<Pi n="redo" />} label={tr("restart")} onClick={() => run(x)} />
     ) : null;
     const head = who(x) ? (
       <div className="pnmh">
@@ -563,10 +574,10 @@ export function PlannerView(props: {
     else if (x.st === "todo") {
       body = (
         <>
-          <Mi icon={<Pi n="play" />} label="Lancer maintenant" onClick={() => run(x)} />
+          <Mi icon={<Pi n="play" />} label={tr("runNow")} onClick={() => run(x)} />
           <Mi
             icon={<Pi n="cal" />}
-            label="Choisir une date"
+            label={tr("pickDate")}
             onClick={() =>
               x.task &&
               startDraft({
@@ -589,7 +600,7 @@ export function PlannerView(props: {
                   <i className={`pnprd ${level[0]}`} />
                 </span>
               }
-              label={`Priorité ${PRIORITY_LABEL[level].toLowerCase()}`}
+              label={tr("priorityLevel", PRIORITY_LABEL[level].toLowerCase())}
               right={<Check on={x.priority === level} />}
               onClick={() => patch(x, { priority: level })}
             />
@@ -601,31 +612,31 @@ export function PlannerView(props: {
       const at = x.task.at;
       body = (
         <>
-          <Mi icon={<Pi n="play" />} label="Lancer maintenant" onClick={() => run(x)} />
+          <Mi icon={<Pi n="play" />} label={tr("runNow")} onClick={() => run(x)} />
           {x.waitsAfter ? (
             <Mi
               icon={<Pi n="no" />}
-              label="Ne plus attendre"
-              onClick={() => patch(x, { after: null }, "À faire, sans date")}
+              label={tr("stopWaiting")}
+              onClick={() => patch(x, { after: null }, tr("todoNoDate"))}
             />
           ) : (
             !x.task.repeat &&
             at !== undefined && (
               <Mi
                 icon={<Pi n="cal" />}
-                label="Reporter à demain"
+                label={tr("tomorrowMove")}
                 onClick={() => {
                   const d = new Date(at);
                   d.setDate(d.getDate() + 1);
-                  patch(x, { at: d.getTime() }, "Reportée à demain");
+                  patch(x, { at: d.getTime() }, tr("tomorrowMoved"));
                 }}
               />
             )
           )}
           <Mi
             icon={<Pi n="pause" />}
-            label="Mettre en pause"
-            onClick={() => patch(x, { paused: true }, "En pause")}
+            label={tr("pause")}
+            onClick={() => patch(x, { paused: true }, tr("paused"))}
           />
           {del}
         </>
@@ -635,8 +646,8 @@ export function PlannerView(props: {
         <>
           <Mi
             icon={<Pi n="play" />}
-            label="Reprendre"
-            onClick={() => patch(x, { paused: false }, "Reprise")}
+            label={tr("resume")}
+            onClick={() => patch(x, { paused: false }, tr("resumed"))}
           />
           {del}
         </>
@@ -655,7 +666,7 @@ export function PlannerView(props: {
           {!(x.threadId && merging.has(x.threadId)) && (
             <Mi
               icon={<I n="merge" s={20} />}
-              label={x.pr ? `Fusionner la PR #${x.pr.number}` : "Fusionner la PR"}
+              label={x.pr ? tr("mergePrNumber", x.pr.number) : tr("mergePr")}
               onClick={() => merge(x)}
             />
           )}
@@ -668,8 +679,12 @@ export function PlannerView(props: {
         <>
           {requestOf(x) && (
             <>
-              <Mi icon={<Pi n="check" w={2} />} label="Autoriser" onClick={() => answer(x, true)} />
-              <Mi icon={<Pi n="no" />} label="Refuser" onClick={() => answer(x, false)} />
+              <Mi
+                icon={<Pi n="check" w={2} />}
+                label={tr("allow")}
+                onClick={() => answer(x, true)}
+              />
+              <Mi icon={<Pi n="no" />} label={tr("decline")} onClick={() => answer(x, false)} />
               {sep}
             </>
           )}
@@ -701,7 +716,7 @@ export function PlannerView(props: {
         {x.task && (
           <Mi
             icon={<I n="branch" s={20} />}
-            label="Horaires et dépendances"
+            label={tr("timing")}
             onClick={() => {
               setPop(null);
               inspect(x.task!.id);
@@ -722,7 +737,7 @@ export function PlannerView(props: {
   const more = (x: PnItem) => (
     <button
       className="pnmore"
-      aria-label="Actions"
+      aria-label={tr("actions")}
       aria-haspopup="menu"
       onClick={(event) => {
         event.stopPropagation();
@@ -747,8 +762,8 @@ export function PlannerView(props: {
   const row = (x: PnItem, far = "") => {
     const s = isLive(x) ? x.st : "";
     const when = x.waitsAfter
-      ? "À la suite"
-      : `${far ? cap(far) : s ? STATE_LABEL[x.st] : "Aujourd'hui"}${x.time ? ` · ${x.time}` : ""}`;
+      ? tr("sequence")
+      : `${far ? cap(far) : s ? STATE_LABEL[x.st] : tr("today")}${x.time ? ` · ${clockLabel(x.time)}` : ""}`;
     const name = who(x);
     return (
       <div
@@ -784,12 +799,12 @@ export function PlannerView(props: {
     );
   };
   const farOf = (x: PnItem): string => {
-    if (x.day === null) return "à faire";
+    if (x.day === null) return tr("todoLower");
     if (x.day === 0) return "";
     if (x.day === -1) return "hier";
     if (x.day === 1) return "demain";
     const d = new Date(dayStart(now, x.day));
-    return `${WEEKDAY_SHORT[d.getDay()]} ${d.getDate()}`;
+    return `${shortDay(d)} ${d.getDate()}`;
   };
   const toggleStack = (key: string) => {
     setPop(null);
@@ -810,14 +825,14 @@ export function PlannerView(props: {
             className="pnsth press"
             data-fk={`sth|${g.key}`}
             aria-expanded
-            aria-label={`${name}, ${n} tâches, réduire`}
+            aria-label={tr("collapseTasks", name, plural("tasks", n))}
             onClick={() => toggleStack(g.key)}
           >
             <i />
             <b>{name}</b>
             <em>{n}</em>
             <span className="sp" />
-            <span>Réduire</span>
+            <span>{tr("collapse")}</span>
             <I n="down" s={14} />
           </button>
           {g.items.map((x) => row(x))}
@@ -826,7 +841,7 @@ export function PlannerView(props: {
     }
     const rest = g.items.slice(1);
     const dots = (["wait", "fail", "work"] as const).filter((st) => rest.some((y) => y.st === st));
-    const others = `${n - 1} autre${n > 2 ? "s" : ""}`;
+    const others = plural("remaining", n - 1);
     return (
       <div key={g.key} className={`pnstk${an}`} style={style}>
         {row(top)}
@@ -834,7 +849,7 @@ export function PlannerView(props: {
           className="pnstm press"
           data-fk={`stm|${g.key}`}
           aria-expanded={false}
-          aria-label={`${name}, ${others} tâche${n > 2 ? "s" : ""}, afficher`}
+          aria-label={tr("expandTasks", name, plural("remainingTasks", n - 1))}
           onClick={() => toggleStack(g.key)}
         >
           <i />
@@ -863,7 +878,7 @@ export function PlannerView(props: {
       lines = found(items.filter(pass));
       head = (
         <>
-          <h2>Résultats</h2>
+          <h2>{tr("results")}</h2>
           <span className="mono">{lines.length}</span>
         </>
       );
@@ -873,9 +888,9 @@ export function PlannerView(props: {
       lines = left.length ? left : all;
       head = (
         <>
-          <h2>Aujourd'hui</h2>
+          <h2>{tr("today")}</h2>
           <button className="pnsee" onClick={() => showDay(0)}>
-            Tout voir
+            {tr("seeEverything")}
             <Pi n="arrow" s={15} w={1.9} />
           </button>
         </>
@@ -898,7 +913,7 @@ export function PlannerView(props: {
                 rows
               ) : (
                 <p className="pnnone" data-fk="none|home">
-                  Rien ne correspond
+                  {tr("noMatch")}
                 </p>
               )}
             </div>
@@ -907,7 +922,7 @@ export function PlannerView(props: {
         {todo.length > 0 && (
           <>
             <div className="pnsh td" data-fk="sh|todo">
-              <h2>À faire</h2>
+              <h2>{tr("todo")}</h2>
               <span className="mono">{todo.length}</span>
             </div>
             <div className="pnrows">{todo.map((x) => row(x))}</div>
@@ -922,22 +937,26 @@ export function PlannerView(props: {
     const done = todayAll.filter(isDone).length;
     const next = todayAll.find((x) => x.st === "next" && x.time);
     const working = todayAll.find((x) => x.st === "work");
-    const date = `${WEEKDAY[d.getDay()]} ${d.getDate()} ${MONTH[d.getMonth()]}`;
-    const count = `${done} terminée${done > 1 ? "s" : ""} sur ${n}`;
-    const says = next ? `Prochaine à ${next.time}` : working ? "Au travail" : "Plus rien de prévu";
+    const date = fullDay(d);
+    const count = plural("progress", done, n);
+    const says = next
+      ? tr("nextAt", clockLabel(next.time!))
+      : working
+        ? tr("atWork")
+        : tr("noneLater");
     return (
       <div
         className="pnhero h1 press"
         role="button"
         tabIndex={0}
-        aria-description={`${n ? `${count}. ` : ""}Voir l'agenda`}
+        aria-description={tr("viewCalendar", n ? `${count}. ` : "")}
         onClick={() => showDay(0)}
         onKeyDown={onKey}
       >
         <div className="pnh1t">
           <span>{date}</span>
           <span className="pnhgo">
-            Agenda
+            {tr("agenda")}
             <Pi n="arrow" s={15} w={1.9} />
           </span>
         </div>
@@ -946,7 +965,7 @@ export function PlannerView(props: {
             <I n="clock" s={14} />
             {says}
           </small>
-          <b>{(next ?? working)?.title ?? (n ? count : "La journée est libre")}</b>
+          <b>{(next ?? working)?.title ?? (n ? count : tr("dayFree"))}</b>
           {n > 0 && (
             <div className="pnh1p" aria-hidden>
               <span className="pnsegs">
@@ -994,10 +1013,10 @@ export function PlannerView(props: {
       const sub = sums.length
         ? sums.slice(0, 2).join(" · ")
         : next
-          ? `Prochaine à ${next.time}`
+          ? tr("nextAt", clockLabel(next.time!))
           : done === all.length
-            ? "Tout est terminé"
-            : "Rien d'autre aujourd'hui";
+            ? tr("allDone")
+            : tr("nothingElse");
       const pick = () => {
         setPop(null);
         setUi((u) => ({
@@ -1021,7 +1040,7 @@ export function PlannerView(props: {
             <span className="sp" />
             <button
               className="pnmore"
-              aria-label="Actions"
+              aria-label={tr("actions")}
               aria-haspopup="menu"
               onClick={(event) => {
                 event.stopPropagation();
@@ -1033,7 +1052,7 @@ export function PlannerView(props: {
                     <>
                       <Mi
                         icon={<Pi n="funnel" />}
-                        label={id ? "Voir ses tâches" : "Voir toutes les tâches"}
+                        label={id ? tr("viewTasks") : tr("allTasks")}
                         onClick={() => {
                           setPop(null);
                           setUi((u) => ({ ...u, projectId: id ?? undefined }));
@@ -1041,7 +1060,7 @@ export function PlannerView(props: {
                       />
                       <Mi
                         icon={<I n="plus" s={20} />}
-                        label={id ? "Planifier dans ce projet" : "Planifier une tâche"}
+                        label={id ? tr("scheduleInProject") : tr("planTask")}
                         onClick={() => startDraft(id ? { projectId: id } : {})}
                       />
                     </>
@@ -1069,8 +1088,8 @@ export function PlannerView(props: {
     return (
       <>
         <div className="pnsh">
-          <h2>Projets</h2>
-          <span>Cette semaine</span>
+          <h2>{tr("projects")}</h2>
+          <span>{tr("thisWeek")}</span>
         </div>
         <div
           className="pnpjs"
@@ -1081,7 +1100,7 @@ export function PlannerView(props: {
             event.preventDefault();
           }}
         >
-          {card(null, "Tous les projets", <I n="stack" s={21} />, week, todayAll)}
+          {card(null, tr("allProjects"), <I n="stack" s={21} />, week, todayAll)}
           {mine.map(({ p, all }) =>
             card(
               p.id,
@@ -1103,7 +1122,7 @@ export function PlannerView(props: {
     setPop({
       anchor: event.currentTarget,
       width: 316,
-      label: "Aujourd'hui",
+      label: tr("today"),
       content: lines.length ? (
         lines.map((x) => (
           <Mi
@@ -1115,7 +1134,7 @@ export function PlannerView(props: {
           />
         ))
       ) : (
-        <div className="pnbe">Tout est calme</div>
+        <div className="pnbe">{tr("quiet")}</div>
       ),
     });
   };
@@ -1123,30 +1142,26 @@ export function PlannerView(props: {
   const home = (
     <>
       <div className="pnhd">
-        <button className="pnmn press" aria-label="Menu" onClick={props.menu}>
+        <button className="pnmn press" aria-label={tr("menu")} onClick={props.menu}>
           <I n="menu2" s={24} />
         </button>
         <button
           className="gb glass press pnbl"
-          aria-label={sums.length ? sums.join(", ") : "Tout est calme"}
+          aria-label={sums.length ? sums.join(", ") : tr("quiet")}
           aria-haspopup="menu"
           onClick={bell}
         >
           <Pi n="bell" s={21} />
           {needsHim(items) && <i />}
         </button>
-        <button
-          className="pnplus press"
-          aria-label="Planifier une tâche"
-          onClick={() => startDraft()}
-        >
+        <button className="pnplus press" aria-label={tr("planTask")} onClick={() => startDraft()}>
           <I n="plus" s={22} />
         </button>
       </div>
       <label className="pnsf">
         <I n="search" s={20} />
         <input
-          placeholder="Rechercher une tâche, une PR…"
+          placeholder={tr("taskSearch")}
           value={ui.query}
           autoComplete="off"
           enterKeyHint="search"
@@ -1154,15 +1169,15 @@ export function PlannerView(props: {
         />
         <button
           className={`pnfb${ui.kind !== "all" ? " on" : ""}`}
-          aria-label="Filtrer"
+          aria-label={tr("filter")}
           aria-haspopup="menu"
           onClick={(event) => {
             event.preventDefault();
             setPop({
               anchor: event.currentTarget,
               width: 232,
-              label: "Filtrer",
-              content: KINDS.map(([kind, label]) => (
+              label: tr("filter"),
+              content: kinds().map(([kind, label]) => (
                 <Mi
                   key={kind}
                   icon={<Check on={ui.kind === kind} />}
@@ -1181,7 +1196,7 @@ export function PlannerView(props: {
       </label>
       {hero()}
       <button className="pn-procedure press" onClick={() => showProcedure(true)}>
-        <I n="plus" s={16} /> Procédures
+        <I n="plus" s={16} /> {tr("procedures")}
       </button>
       {projectCards()}
       {list()}
@@ -1221,7 +1236,7 @@ export function PlannerView(props: {
     return (
       <button
         className={`pnprn ${k}`}
-        aria-label={`Pull request ${x.pr.number}, ${CHECKS_LABEL[k]}`}
+        aria-label={tr("prLabel", x.pr.number, CHECKS_LABEL[k])}
         onClick={(event) => {
           event.stopPropagation();
           setPop(null);
@@ -1246,44 +1261,44 @@ export function PlannerView(props: {
     const label = <span className="s">{STATE_LABEL[x.st]}</span>;
     const took =
       x.startedAt !== undefined && x.endedAt !== undefined && x.endedAt > x.startedAt
-        ? ` en ${lasted(x.endedAt - x.startedAt)}`
+        ? tr("took", lasted(x.endedAt - x.startedAt))
         : "";
     let says: ReactNode;
     if (x.st === "done") {
-      says = `Terminée${took}${solo}${x.late ? ` · lancée en retard à ${x.late}` : ""}`;
-    } else if (x.st === "merged") says = "Fusionnée";
+      says = tr("endedTask", took, solo, x.late ? tr("late", clockLabel(x.late)) : "");
+    } else if (x.st === "merged") says = tr("merged");
     else if (x.st === "work") {
       says = x.phase ? (
         <>
           {x.phase === "send" && <span className="pnspin" />}
           <span className="s">
-            {x.phase === "send" ? "Envoi au coordinateur" : "Le coordinateur s'en occupe"}
+            {x.phase === "send" ? tr("sendingCoordinator") : tr("coordinatorBusy")}
           </span>
         </>
       ) : (
         <>
           {label}
           {x.startedAt !== undefined && now > x.startedAt
-            ? ` depuis ${lasted(now - x.startedAt)}`
+            ? tr("forDuration", lasted(now - x.startedAt))
             : ""}
-          {x.afterTitle ? ` · après « ${x.afterTitle} »` : ""}
+          {x.afterTitle ? tr("afterTitle", x.afterTitle) : ""}
         </>
       );
     } else if (x.st === "next") {
       says = x.waitsAfter
-        ? `Après « ${x.afterTitle ?? ""} »`
+        ? tr("afterNamed", x.afterTitle ?? "")
         : x.repeat
-          ? REPEAT_LABEL[x.repeat] + (x.estimated ? " · estimation" : "")
-          : "À venir";
+          ? REPEAT_LABEL[x.repeat] + (x.estimated ? tr("estimated") : "")
+          : tr("upcoming");
     } else {
       const why =
         x.why ??
         (x.ask === "merge"
-          ? "Pull request prête à fusionner"
+          ? tr("prMergeReady")
           : x.ask === "permission"
-            ? (requestOf(x)?.title ?? "Ton accord")
+            ? (requestOf(x)?.title ?? tr("approval"))
             : x.ask === "question"
-              ? "Une question"
+              ? tr("questionTitle")
               : "");
       says = (
         <>
@@ -1305,21 +1320,21 @@ export function PlannerView(props: {
               setPop({
                 anchor: event.currentTarget,
                 width: 264,
-                label: "Fusionner",
+                label: tr("merge"),
                 content: (
                   <>
                     <Mi
                       icon={<I n="merge" s={20} />}
-                      label={`Fusionner la PR #${x.pr?.number}`}
+                      label={tr("mergePrNumber", x.pr?.number)}
                       onClick={() => merge(x)}
                     />
-                    <Mi icon={<span className="pnck" />} label="Annuler" onClick={closePop} />
+                    <Mi icon={<span className="pnck" />} label={tr("cancel")} onClick={closePop} />
                   </>
                 ),
               });
             }}
           >
-            {x.threadId && merging.has(x.threadId) ? "Fusion…" : "Fusionner"}
+            {x.threadId && merging.has(x.threadId) ? tr("merging") : tr("merge")}
           </button>
         ) : requestOf(x) ? (
           <button
@@ -1329,7 +1344,7 @@ export function PlannerView(props: {
               answer(x, true);
             }}
           >
-            Autoriser
+            {tr("allow")}
           </button>
         ) : dest(x) ? (
           <button
@@ -1339,7 +1354,7 @@ export function PlannerView(props: {
               open(x);
             }}
           >
-            Répondre
+            {tr("answer")}
           </button>
         ) : null
       ) : (x.st === "fail" || x.st === "miss") && x.task ? (
@@ -1350,17 +1365,17 @@ export function PlannerView(props: {
             run(x);
           }}
         >
-          Relancer
+          {tr("restart")}
         </button>
       ) : x.st === "pause" && x.task ? (
         <button
           className="pnab press"
           onClick={(event) => {
             stop(event);
-            patch(x, { paused: false }, "Reprise");
+            patch(x, { paused: false }, tr("resumed"));
           }}
         >
-          Reprendre
+          {tr("resume")}
         </button>
       ) : null;
     const pr = prPill(x);
@@ -1409,7 +1424,7 @@ export function PlannerView(props: {
             )
           )}
           <span className="pnkt">
-            {x.time ?? ""}
+            {clockLabel(x.time ?? "")}
             {x.repeat && (
               <i title={REPEAT_LABEL[x.repeat]} role="img" aria-label={REPEAT_LABEL[x.repeat]}>
                 <Pi n="rep" s={13} w={1.9} />
@@ -1454,10 +1469,18 @@ export function PlannerView(props: {
     const label = (h: number) =>
       h === nowH ? (
         <span key={h}>
-          <b className="pnnow">{h} h</b>
+          <b className="pnnow">
+            {region().startsWith("fr")
+              ? `${h} h`
+              : calendarDate(new Date(2026, 0, 14, h), { hour: "numeric" })}
+          </b>
         </span>
       ) : (
-        <span key={h}>{h} h</span>
+        <span key={h}>
+          {region().startsWith("fr")
+            ? `${h} h`
+            : calendarDate(new Date(2026, 0, 14, h), { hour: "numeric" })}
+        </span>
       );
     return all.map((h, i) => {
       const cards = by.get(h);
@@ -1524,21 +1547,21 @@ export function PlannerView(props: {
                 anchor: event.currentTarget,
                 width: 248,
                 left: true,
-                label: "Semaine",
+                label: tr("week"),
                 content: (
                   <>
                     {ui.week > -WEEKS && (
                       <Mi
                         icon={<I n="left" s={20} />}
-                        label="Semaine précédente"
+                        label={tr("previousWeek")}
                         onClick={() => showWeek(-1)}
                       />
                     )}
-                    <Mi icon={<Pi n="cal" />} label="Aujourd'hui" onClick={() => showDay(0)} />
+                    <Mi icon={<Pi n="cal" />} label={tr("today")} onClick={() => showDay(0)} />
                     {ui.week < WEEKS && (
                       <Mi
                         icon={<I n="right" s={20} />}
-                        label="Semaine suivante"
+                        label={tr("nextWeek")}
                         onClick={() => showWeek(1)}
                       />
                     )}
@@ -1547,21 +1570,19 @@ export function PlannerView(props: {
               })
             }
           >
-            <h2>
-              {cap(MONTH[mid.getMonth()] ?? "")} {mid.getFullYear()}
-            </h2>
+            <h2>{cap(calendarDate(mid, { month: "long", year: "numeric" }))}</h2>
             <I n="down" s={15} />
           </button>
           <button
             className="pnmore pnmoo"
-            aria-label="Affichage"
+            aria-label={tr("display")}
             aria-haspopup="menu"
             onClick={(event) => options(event.currentTarget)}
           >
             <I n="dots" s={18} />
           </button>
         </div>
-        <div className="pnwk" role="radiogroup" aria-label="Jour">
+        <div className="pnwk" role="radiogroup" aria-label={tr("day")}>
           {Array.from({ length: 7 }, (_, i) => {
             const o = a + i;
             const d = new Date(dayStart(now, o));
@@ -1578,7 +1599,10 @@ export function PlannerView(props: {
                 aria-checked={o === ui.day}
                 aria-current={o === 0 ? "date" : undefined}
                 tabIndex={o === ui.day ? 0 : -1}
-                aria-description={`${WEEKDAY[d.getDay()]} ${d.getDate()} ${MONTH[d.getMonth()]} ${d.getFullYear()}${ring ? (done === n ? ", tout est terminé" : `, ${done} terminée${done > 1 ? "s" : ""} sur ${n}`) : ""}`}
+                aria-description={
+                  fullDay(d, true) +
+                  (ring ? (done === n ? tr("suffixDone") : ", " + plural("progress", done, n)) : "")
+                }
                 onKeyDown={(event) => {
                   if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
                   const next = nextWeekday(i, event.key);
@@ -1591,7 +1615,7 @@ export function PlannerView(props: {
                 }}
                 onClick={() => showDay(o)}
               >
-                <span>{cap(WEEKDAY_SHORT[d.getDay()] ?? "")}</span>
+                <span>{cap(shortDay(d))}</span>
                 <b>
                   {ring && (
                     <svg viewBox="0 0 30 30" aria-hidden="true">
@@ -1618,13 +1642,13 @@ export function PlannerView(props: {
           key={ui.day}
           className={`pntl${ui.from ? ` ${ui.from}` : ""}`}
           id="pntl"
-          aria-label={`${WEEKDAY[sel.getDay()]} ${sel.getDate()} ${MONTH[sel.getMonth()]}`}
+          aria-label={fullDay(sel)}
         >
           {lines.length ? (
             hours(lines, ui.day)
           ) : (
             <p className="pnnone" data-fk="none|day">
-              {dayAll.length ? "Tout est masqué ce jour-là" : "Rien de prévu ce jour-là"}
+              {dayAll.length ? tr("hiddenToday") : tr("nothingScheduled")}
             </p>
           )}
         </div>
@@ -1635,12 +1659,12 @@ export function PlannerView(props: {
     setPop({
       anchor,
       width: 264,
-      label: "Affichage",
+      label: tr("display"),
       content: (
         <>
           <Mi
             icon={<Check on={ui.hideDone} />}
-            label="Masquer les terminées"
+            label={tr("hideCompleted")}
             onClick={() => {
               setPop(null);
               setUi((u) => ({ ...u, hideDone: !u.hideDone }));
@@ -1648,7 +1672,7 @@ export function PlannerView(props: {
           />
           <Mi
             icon={<Check on={ui.noBots} />}
-            label="Masquer les routines"
+            label={tr("hideRoutines")}
             onClick={() => {
               setPop(null);
               setUi((u) => ({ ...u, noBots: !u.noBots }));
@@ -1754,17 +1778,17 @@ export function PlannerView(props: {
           <>
             <button
               className="gb glass press"
-              aria-label="Retour"
+              aria-label={tr("back")}
               onClick={() => props.onView("home", true)}
             >
               <Pi n="left" s={21} w={1.9} />
             </button>
             <div className="ctr">
-              <b className="pntt">Agenda</b>
+              <b className="pntt">{tr("agenda")}</b>
             </div>
             <button
               className="gb glass press"
-              aria-label="Affichage"
+              aria-label={tr("display")}
               aria-haspopup="menu"
               onClick={(event) => options(event.currentTarget)}
             >
@@ -1785,7 +1809,7 @@ export function PlannerView(props: {
           onCreated={(projectId) => {
             showProcedure(false);
             setUi((u) => ({ ...u, query: "", projectId, kind: "all" }));
-            notify("Procédure enregistrée dans le Planner");
+            notify(tr("savedProcedure"));
           }}
         />
       )}
@@ -1808,7 +1832,7 @@ export function PlannerView(props: {
           setPop(null);
           setDraft(null);
         }}
-        label="Nouvelle tâche"
+        label={tr("newTaskTitle")}
         className="pnpage"
       >
         {draft && (

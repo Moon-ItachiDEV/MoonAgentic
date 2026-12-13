@@ -1,3 +1,4 @@
+import { region } from "../i18n/locale.ts";
 import { useEffect, useMemo, useState } from "react";
 import { appLock } from "../app-lock.ts";
 import { connection } from "../connection.ts";
@@ -109,7 +110,7 @@ export function ReadAloud({ body, threadId }: { body: string; threadId: string }
             <select value={rate} onChange={(e) => setRate(Number(e.target.value))}>
               {[0.75, 1, 1.25, 1.5, 2].map((n) => (
                 <option key={n} value={n}>
-                  {n.toLocaleString("fr-FR")} ×
+                  {n.toLocaleString(region())} ×
                 </option>
               ))}
             </select>

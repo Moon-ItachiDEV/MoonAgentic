@@ -1,3 +1,4 @@
+import { stamp } from "../i18n/locale.ts";
 import type { AgentInfo, QuestionAnswer, Thread } from "@moonagentic/protocol";
 import {
   type PointerEvent as ReactPointerEvent,
@@ -569,7 +570,7 @@ export function DecisionCard(props: {
                     {project} · {agent}
                   </h3>
                   <small>
-                    {thread?.title} · {new Date(wait.at).toLocaleString("fr-FR")}
+                    {thread?.title} · {stamp(wait.at)}
                   </small>
                   <p>{wait.title}</p>
                   {choices.map((c) => (

@@ -1,3 +1,4 @@
+import { region, stamp } from "../i18n/locale.ts";
 import { formatKey, useKeymap } from "../access/keys.ts";
 // Réglages › Confidentialité: what /lock hides, the devices that can open MoonAgentic, the
 // addresses it answers at, what the agents' pages may load from the internet, and the
@@ -259,10 +260,8 @@ function Devices(props: {
                   .join(", ") || "Aucun"}
               </small>
               <small>
-                {d.expiresAt
-                  ? `Expire le ${new Date(d.expiresAt).toLocaleString("fr-FR")}`
-                  : "Sans expiration programmée"}
-                . Les sessions devront être jumelées à nouveau après retrait.
+                {d.expiresAt ? `Expire le ${stamp(d.expiresAt)}` : "Sans expiration programmée"}.
+                Les sessions devront être jumelées à nouveau après retrait.
               </small>
               <label>
                 Échéance
@@ -339,7 +338,7 @@ function Devices(props: {
             <PrefRow
               key={i}
               title={`${r.name} · ${r.expired ? "Accès expiré" : "Accès retiré"}`}
-              text={`${new Date(r.at).toLocaleTimeString("fr-FR")} · ${r.sessions} sessions à renouveler. ${r.cleared ? `Effacement local signalé par ${r.cleared} session(s).` : r.sessions ? "Effacement local non confirmé." : "Appareil hors ligne, effacement non confirmé."}`}
+              text={`${new Date(r.at).toLocaleTimeString(region())} · ${r.sessions} sessions à renouveler. ${r.cleared ? `Effacement local signalé par ${r.cleared} session(s).` : r.sessions ? "Effacement local non confirmé." : "Appareil hors ligne, effacement non confirmé."}`}
             />
           ))}
         </>

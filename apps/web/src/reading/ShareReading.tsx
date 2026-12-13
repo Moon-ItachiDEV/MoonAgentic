@@ -1,3 +1,4 @@
+import { region } from "../i18n/locale.ts";
 import type { ReadingPoint, ReadingTarget } from "@moonagentic/protocol";
 import { useState } from "react";
 import { connection, newId } from "../connection.ts";
@@ -65,7 +66,7 @@ export function ShareReading({
               {point ? (
                 <p role="status">
                   Repère {point.id.slice(-4)} disponible jusqu’à{" "}
-                  {new Date(point.until).toLocaleTimeString("fr-FR")}. Sur l’autre appareil, ouvre
+                  {new Date(point.until).toLocaleTimeString(region())}. Sur l’autre appareil, ouvre
                   la recherche puis « Reprendre une lecture ».
                 </p>
               ) : (

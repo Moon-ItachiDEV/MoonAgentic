@@ -1,3 +1,4 @@
+import { stamp } from "../i18n/locale.ts";
 import type { MemoryOverview, ProjectSetup } from "@moonagentic/protocol";
 import { useState, useMemo } from "react";
 import { connection, newId } from "../connection.ts";
@@ -57,8 +58,7 @@ function Origin({ rule }: { rule: Rule }) {
     <>
       <h4>{rule.text}</h4>
       <small>
-        {rule.title} · {rule.scope} ·{" "}
-        {rule.at ? new Date(rule.at).toLocaleString("fr-FR") : "Date de révision inconnue"}
+        {rule.title} · {rule.scope} · {rule.at ? stamp(rule.at) : "Date de révision inconnue"}
       </small>
       {rule.quote && <pre>{rule.quote}</pre>}
     </>

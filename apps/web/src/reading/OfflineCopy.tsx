@@ -1,3 +1,4 @@
+import { stamp } from "../i18n/locale.ts";
 import { useEffect, useRef, useState } from "react";
 import { connection } from "../connection.ts";
 import { appLock } from "../app-lock.ts";
@@ -94,8 +95,7 @@ export function OfflineCopy({ body, threadId }: { body: string; threadId: string
       ) : saved ? (
         <>
           <p role="status">
-            Copie créée le {new Date(saved.at).toLocaleString("fr-FR")}. Expiration le{" "}
-            {new Date(saved.until).toLocaleString("fr-FR")}.
+            Copie créée le {stamp(saved.at)}. Expiration le {stamp(saved.until)}.
           </p>
           <button
             className="b2 soft press"

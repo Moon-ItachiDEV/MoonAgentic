@@ -1,3 +1,4 @@
+import { region } from "./i18n/locale.ts";
 // MoonAgentic's own updates as the interface shows them: a small moon in the capsule at the top
 // right of every page, which stretches once to announce a version, the card it opens, and the
 // steps of an install on every screen. What the server says, nothing guessed.
@@ -37,8 +38,8 @@ export function pillOf(app: AppInfo): {
   if (u.install) {
     const n = u.working ?? 0;
     const when = u.install?.notBefore
-      ? new Date(u.install.notBefore).toLocaleString("fr-FR", {
-          dateStyle: "short",
+      ? new Date(u.install.notBefore).toLocaleString(region(), {
+          dateStyle: "medium",
           timeStyle: "short",
         })
       : undefined;
@@ -298,8 +299,8 @@ export function capsuleOf(app: AppInfo): {
   if (state === "waiting") {
     const n = u.working ?? 0;
     const when = u.install?.notBefore
-      ? new Date(u.install.notBefore).toLocaleString("fr-FR", {
-          dateStyle: "short",
+      ? new Date(u.install.notBefore).toLocaleString(region(), {
+          dateStyle: "medium",
           timeStyle: "short",
         })
       : undefined;

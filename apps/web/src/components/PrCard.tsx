@@ -1,3 +1,4 @@
+import { tr } from "../i18n/text.ts";
 import { openDelivery } from "../delivery/open.ts";
 import {
   PR_WATCH_TRIES,
@@ -44,7 +45,7 @@ function Step({ step }: { step: PrStep }) {
       </i>
       {label}
       {step.state === "running" ? (
-        <span className="tm">en cours</span>
+        <span className="tm">{tr("underway")}</span>
       ) : step.tag ? (
         <span className={step.state === "failed" ? "errp" : "tg"}>{step.tag.text}</span>
       ) : (
@@ -84,7 +85,7 @@ export function MergeSheet(props: {
     <Sheet
       open={props.open}
       onClose={() => !busy && props.onClose()}
-      title={`Fusionner la PR #${pr.number}`}
+      title={tr("mergePrNumber", pr.number)}
       modal={busy}
     >
       <div className="sbody">
@@ -103,7 +104,7 @@ export function MergeSheet(props: {
                 </>
               ) : (
                 <>
-                  <span>Vers</span>
+                  <span>{tr("toward")}</span>
                   <span className="mono mgl-src">{pr.base}</span>
                 </>
               )}
@@ -115,14 +116,14 @@ export function MergeSheet(props: {
                 {passed} {passed > 1 ? "checks verts" : "check vert"}
               </span>
             )}
-            {pr.conflicts === false && <span className="okp">Sans conflit</span>}
+            {pr.conflicts === false && <span className="okp">{tr("noConflict")}</span>}
           </div>
         </div>
         {error && <p className="pcw t-err">{error}</p>}
         <div className="mga">
           <button className="b2 ink press" disabled={busy} onClick={() => void merge()}>
             {busy ? <span className="t2-spin" /> : <I n="merge" s={17} />}
-            {busy ? "Fusion…" : "Fusionner"}
+            {busy ? tr("merging") : tr("merge")}
           </button>
         </div>
       </div>
@@ -163,7 +164,7 @@ function RemarksSheet(props: {
   const toggleDone = (
     <button key="done" className="rvw" onClick={() => setShowDone(!showDone)}>
       <I n={showDone ? "down" : "right"} s={14} />
-      {done.length} {done.length > 1 ? "réglées" : "réglée"}
+      {done.length} {done.length > 1 ? tr("addressedMany") : tr("addressedOne")}
     </button>
   );
   const send = (ids: string[]) => {
@@ -173,15 +174,20 @@ function RemarksSheet(props: {
   };
 
   return (
-    <Sheet open={props.open} onClose={props.onClose} title={`Remarques · #${props.pr.number}`} tall>
+    <Sheet
+      open={props.open}
+      onClose={props.onClose}
+      title={tr("commentsFor", props.pr.number)}
+      tall
+    >
       <div className="sbody">
         {error && <p className="pcw t-err">{error}</p>}
         {!loaded && !error && (
           <p className="pcw">
-            <span className="shimmer">Lecture sur GitHub…</span>
+            <span className="shimmer">{tr("readingGithub")}</span>
           </p>
         )}
-        {loaded && !open.length && !error && <p className="pcw">Aucune remarque ouverte</p>}
+        {loaded && !open.length && !error && <p className="pcw">{tr("noOpenComments")}</p>}
         {[...open, ...(showDone ? done : [])].map((remark) => {
           const sent = loaded!.sent.has(remark.id);
           const card = (
@@ -196,7 +202,7 @@ function RemarksSheet(props: {
                     href={remark.url}
                     target="_blank"
                     rel="noopener noreferrer"
-                    aria-label="Voir sur GitHub"
+                    aria-label={tr("viewGithub")}
                   >
                     <I n="ext" s={12} />
                   </a>
@@ -209,7 +215,7 @@ function RemarksSheet(props: {
                   {sent && (
                     <span className="ppill">
                       <Glyph />
-                      Chez l'agent
+                      {tr("sentAgent")}
                     </span>
                   )}
                   {/* Still said done with once at the agent's, when its fix is seen. */}
@@ -219,7 +225,7 @@ function RemarksSheet(props: {
                     onClick={() => settle(remark.id)}
                   >
                     <I n="check" s={15} />
-                    Réglé
+                    {tr("addressed")}
                   </button>
                   {!sent && (
                     <button
@@ -228,7 +234,7 @@ function RemarksSheet(props: {
                       onClick={() => send([remark.id])}
                     >
                       <I n="up" s={15} />
-                      Envoyer à l'agent
+                      {tr("sendAgent")}
                     </button>
                   )}
                 </div>
@@ -246,7 +252,7 @@ function RemarksSheet(props: {
               disabled={props.busy || sending}
               onClick={() => send(waiting.map((r) => r.id))}
             >
-              Tout envoyer à l'agent · {waiting.length}
+              {tr("sendAllAgent")} {waiting.length}
             </button>
           </div>
         )}
@@ -299,14 +305,14 @@ export function PrCard({ thread }: { thread: Thread }) {
     // Pushed from here with a page to open the pull request, which GitHub does not know yet.
     if (!workspace?.prUrl || thread.archived) return null;
     return (
-      <div className="prk" role="region" aria-label="Pull request">
+      <div className="prk" role="region" aria-label={tr("pullRequest")}>
         <div className="prh">
           <span className="prb mono">{workspace.branch}</span>
         </div>
         <div className="pra">
           <a className="b2 soft press" href={workspace.prUrl} target="_blank" rel="noreferrer">
             <I n="gh" s={16} />
-            {workspace.prOpened ? "Voir la PR" : "Créer la PR sur GitHub"}
+            {workspace.prOpened ? tr("seePr") : tr("createPr")}
           </a>
         </div>
       </div>
@@ -319,13 +325,13 @@ export function PrCard({ thread }: { thread: Thread }) {
   const canWatch = live && !!workspace?.base && !thread.role && !thread.parentId;
   const watching = !!thread.prWatch;
   const watchNote = thread.prWatch?.error
-    ? `Envoi impossible : ${thread.prWatch.error}`
+    ? tr("cannotSend", thread.prWatch.error)
     : watchShort(thread.prWatch);
 
   const ask = (text: string) => {
     setError(null);
     if (!connection.send({ type: "thread.send", threadId: thread.id, text }))
-      setError("Pas de connexion au serveur");
+      setError(tr("noConnection"));
   };
   const sendRemarks = async (ids: string[]) => {
     setRemarksError(null);
@@ -368,7 +374,7 @@ export function PrCard({ thread }: { thread: Thread }) {
   };
 
   return (
-    <div className="prk" role="region" aria-label="Pull request">
+    <div className="prk" role="region" aria-label={tr("pullRequest")}>
       <div className="prh">
         <a
           className="prn prs"
@@ -376,7 +382,7 @@ export function PrCard({ thread }: { thread: Thread }) {
           href={pr.url}
           target="_blank"
           rel="noopener noreferrer"
-          aria-label={`Ouvrir la PR #${pr.number} sur GitHub`}
+          aria-label={tr("githubPr", pr.number)}
         >
           <I n={pr.state === "merged" ? "prMerged" : "pr"} s={14} />#{pr.number}
         </a>
@@ -400,13 +406,13 @@ export function PrCard({ thread }: { thread: Thread }) {
             })
           }
         >
-          Contrôles par révision
+          {tr("revisionChecks")}
         </button>
       </div>
       {canWatch && (
         <div className="prm prw">
           <I n="wrench" s={17} />
-          <span className="tx">Corriger tout seul</span>
+          <span className="tx">{tr("autoRepair")}</span>
           {watchNote && (
             <small className={thread.prWatch?.error || thread.prWatch?.exhausted ? "mer" : ""}>
               {watchNote}
@@ -416,7 +422,7 @@ export function PrCard({ thread }: { thread: Thread }) {
             className={`tog${watching ? " on" : ""}`}
             role="switch"
             aria-checked={watching}
-            aria-label="Corriger tout seul"
+            aria-label={tr("autoRepair")}
             title={watchLabel(thread.prWatch, PR_WATCH_TRIES)}
             disabled={watchBusy}
             onClick={watch}
@@ -426,11 +432,11 @@ export function PrCard({ thread }: { thread: Thread }) {
       {live && !!workspace?.base && (
         <button className="prm" onClick={() => setRemarks(true)}>
           <I n="bubble" s={17} />
-          <span className="tx">Remarques</span>
+          <span className="tx">{tr("comments")}</span>
           {atAgent > 0 && (
             <span className="ppill rmk">
               <Glyph />
-              {atAgent} chez l'agent
+              {atAgent} {tr("withAgent")}
             </span>
           )}
           {waiting > 0 && <span className="cnt w">{waiting}</span>}
@@ -443,19 +449,19 @@ export function PrCard({ thread }: { thread: Thread }) {
           {canAsk && failed && (
             <button className="b2 soft press" onClick={() => ask(fixCiRequest(pr))}>
               <I n="wrench" s={17} />
-              Demander une correction
+              {tr("requestFix")}
             </button>
           )}
           {canAsk && !failed && pr.conflicts && (
             <button className="b2 soft press" onClick={() => ask(conflictFixRequest(pr))}>
               <I n="wrench" s={17} />
-              Résoudre le conflit
+              {tr("resolveConflict")}
             </button>
           )}
           {canMerge(pr) && (
             <button className="b2 ink press" onClick={() => setMerging(true)}>
               <I n="merge" s={17} />
-              Fusionner
+              {tr("merge")}
             </button>
           )}
         </div>

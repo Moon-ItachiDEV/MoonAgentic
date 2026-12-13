@@ -1,3 +1,5 @@
+import { useLocale } from "../i18n/locale.ts";
+import { tr, count as plural } from "../i18n/text.ts";
 import { openMissionDesk } from "../missions/open.ts";
 import { useReadingRange } from "../useReadingRange.ts";
 import { archiveWindow, type ArchiveReader } from "../archive-window.ts";
@@ -83,8 +85,12 @@ import type { GlyphKind } from "../glyphs.ts";
 
 /** The working line's verb, when the agent's name stands before it. */
 const WORKING_VERB: Partial<Record<GlyphKind, string>> = {
-  demarre: "démarre…",
-  ecrit: "écrit…",
+  get demarre() {
+    return tr("starting");
+  },
+  get ecrit() {
+    return tr("composing");
+  },
 };
 
 /** How far above what is shown the earlier messages start to be fetched, in pixels. */
@@ -544,7 +550,7 @@ function Conversation({
     const timer = setTimeout(() => retell((n) => n + 1), left + 1000);
     return () => clearTimeout(timer);
   }, [newAt]);
-  const newLabel = newAt === undefined ? "Nouveau" : newMarkLabel(newAt);
+  const newLabel = newAt === undefined ? tr("newTask") : newMarkLabel(newAt);
   const relayed = useMemo(() => (items ? relayedAnswers(items) : new Set<number>()), [items]);
 
   // What the agent does now, from the last item shown (plan mode switches are not shown).
@@ -592,7 +598,7 @@ function Conversation({
         {relayed.has(i) && (
           <div className="hsent">
             <I n="check" s={13} />
-            Envoyé sur Discord
+            {tr("discordSent")}
           </div>
         )}
       </div>
@@ -694,7 +700,7 @@ function Conversation({
             onClick={() => openMissionDesk(thread.projectId, thread.id, true)}
           >
             <I n="pause" s={16} className="hk" />
-            <span className="t">Contrôle de la mission · Vérifier l’arrêt ou reprendre</span>
+            <span className="t">{tr("missionControl")}</span>
           </button>
         )}
         {(thread.held ||
@@ -702,7 +708,7 @@ function Conversation({
             threads.some((t) => t.openedBy === thread.id && !t.archived && t.held))) && (
           <button className="hook" onClick={() => openMissionDesk(thread.projectId, thread.id)}>
             <I n="clock" s={16} className="hk" />
-            <span className="t">File du coordinateur · Choisir la prochaine mission</span>
+            <span className="t">{tr("coordinatorQueue")}</span>
           </button>
         )}
         {(thread.variant || threads.some((t) => t.variant?.threadId === thread.id)) && (
@@ -725,9 +731,7 @@ function Conversation({
           <button className="hook up" onClick={() => onOpenThread(parent.id)}>
             <I n="back" s={16} className="hk" />
             <span className="t">
-              {parent.prReview
-                ? `Relecteur de la « ${parent.title} »`
-                : `Sous-tâche de « ${parent.title} »`}
+              {parent.prReview ? tr("reviewerOf", parent.title) : tr("subtask", parent.title)}
             </span>
           </button>
         )}
@@ -740,12 +744,12 @@ function Conversation({
               void reading.fetch(action);
             }}
           >
-            Extrait indisponible · Réessayer
+            {tr("noExcerpt")}
           </button>
         )}
         {(range || excerpt) && (
           <button className="archive-gap" type="button" onClick={goToLatest}>
-            Derniers messages
+            {tr("latest")}
           </button>
         )}
         {range ? (
@@ -756,12 +760,12 @@ function Conversation({
               disabled={reading.busy}
               onClick={() => void reading.fetch("previous")}
             >
-              Lire plus haut · {earlier} messages masqués
+              {tr("earlier")} {plural("hidden", earlier)}
             </button>
           )
         ) : excerpt && undrawn > 0 ? (
           <button className="archive-gap" type="button" onClick={() => drawAbove(120)}>
-            Lire plus haut · {undrawn} messages masqués
+            {tr("earlier")} {plural("hidden", undrawn)}
           </button>
         ) : (
           earlier > 0 && (
@@ -773,10 +777,10 @@ function Conversation({
               onClick={() => (undrawn ? drawAbove(undrawn) : void loadEarlier())}
             >
               {pagingState === "busy"
-                ? "Chargement des messages précédents…"
+                ? tr("loadingEarlier")
                 : pagingState === "failed"
-                  ? "Les messages précédents ne sont pas arrivés. Réessayer"
-                  : "Afficher les messages précédents"}
+                  ? tr("Earlier")
+                  : tr("showEarlier")}
             </button>
           )
         )}
@@ -792,7 +796,7 @@ function Conversation({
                 type="button"
                 onClick={() => setReader((r) => (r ? { ...r, after: r.after + 120 } : r))}
               >
-                Lire la suite · {excerpt.tail - excerpt.gap} messages masqués avant les plus récents
+                {tr("readMore")} {plural("omitted", excerpt.tail - excerpt.gap)}
               </button>
             );
           }
@@ -807,7 +811,7 @@ function Conversation({
                   disabled={reading.busy}
                   onClick={() => void reading.fetch("next")}
                 >
-                  Lire la suite · {range.missing} messages masqués avant les plus récents
+                  {tr("readMore")} {plural("omitted", range.missing)}
                 </button>
                 {content}
               </Fragment>
@@ -833,7 +837,7 @@ function Conversation({
         {thread.status === "running" && thread.inLine && (
           <div className="live" role="status">
             <I n="clock" s={16} className="lq" />
-            <span className="lt">En file</span>
+            <span className="lt">{tr("queued")}</span>
           </div>
         )}
         {thread.status === "running" &&
@@ -847,8 +851,8 @@ function Conversation({
                 <Glyph />
               )}
               <span className="shimmer">
-                {agent ? speakerName(agent, thread) : "L'agent"}{" "}
-                {WORKING_VERB[lastGlyph] ?? "travaille…"}
+                {agent ? speakerName(agent, thread) : tr("theAgent")}{" "}
+                {WORKING_VERB[lastGlyph] ?? tr("workingNow")}
               </span>
             </div>
           )}
@@ -864,12 +868,12 @@ function Conversation({
         {working && thread.quietSince && (
           <QuietNotice
             since={thread.quietSince}
-            name={agent ? speakerName(agent, thread) : "L'agent"}
+            name={agent ? speakerName(agent, thread) : tr("theAgent")}
             threadId={thread.id}
           />
         )}
         {thread.status === "error" && thread.error && agentStopped(thread.error) && (
-          <StoppedNotice key={thread.id} thread={thread} name={agent?.name ?? "L'agent"} />
+          <StoppedNotice key={thread.id} thread={thread} name={agent?.name ?? tr("theAgent")} />
         )}
         {thread.status === "error" && thread.error && !agentStopped(thread.error) && (
           <div className="ntc err" role="alert">
@@ -879,7 +883,7 @@ function Conversation({
               <I n="errc" s={20} className="ni" />
             )}
             <span className="tx">
-              <b>Le tour s'est arrêté</b>
+              <b>{tr("endedTurn")}</b>
               <small>{thread.error}</small>
             </span>
           </div>
@@ -907,20 +911,20 @@ function StoppedNotice({ thread, name }: { thread: Thread; name: string }) {
   return (
     <div className="ntc col" role="alert">
       <span className="tx">
-        <b>{name} s'est arrêté</b>
-        {waiting > 0 && (
-          <small>{waiting > 1 ? `${waiting} messages en file` : "1 message en file"}</small>
-        )}
+        <b>
+          {name} {tr("ended")}
+        </b>
+        {waiting > 0 && <small>{plural("queued", waiting)}</small>}
         {detail && (
           <details>
-            <summary>Détail</summary>
+            <summary>{tr("detail")}</summary>
             <code>{detail}</code>
           </details>
         )}
       </span>
       <div className="na">
         <button className="b2 soft press" onClick={() => openComposerPicker(thread.id)}>
-          Changer de modèle
+          {tr("changeModel")}
         </button>
         <button
           className="b2 ink press"
@@ -933,7 +937,7 @@ function StoppedNotice({ thread, name }: { thread: Thread; name: string }) {
             connection.send({ type: "thread.resume", threadId: thread.id });
           }}
         >
-          Reprendre
+          {tr("resume")}
         </button>
       </div>
     </div>
@@ -952,15 +956,17 @@ function QuietNotice({ since, name, threadId }: { since: number; name: string; t
     <div className="ntc" role="status">
       <span className="tx">
         <b>
-          {name} ne donne plus signe de vie depuis {minutes} min.
+          {name} {tr("silent")} {minutes} {tr("minute")}
         </b>
-        <small>Arrêt automatique dans {left} min</small>
+        <small>
+          {tr("automaticStop")} {left} min
+        </small>
       </span>
       <button
         className="b2 soft press"
         onClick={() => connection.send({ type: "thread.cancel", threadId })}
       >
-        Arrêter
+        {tr("stop")}
       </button>
     </div>
   );
@@ -1034,6 +1040,7 @@ const FeedItem = memo(function FeedItem({
   /** A long answer shows its start, with a way to read the rest. */
   clamp?: boolean | undefined;
 }) {
+  useLocale();
   switch (item.kind) {
     case "user":
       return <UserMessage item={item} thread={thread} onOpen={onOpenThread} />;
@@ -1045,7 +1052,7 @@ const FeedItem = memo(function FeedItem({
           <div className="hook gone">
             <I n="hook" s={18} className="hk" />
             <span className="t">{item.title}</span>
-            <span className="st">supprimé</span>
+            <span className="st">{tr("removed")}</span>
           </div>
         );
       }
@@ -1062,7 +1069,7 @@ const FeedItem = memo(function FeedItem({
         <button
           className="hook"
           data-group={group}
-          aria-label={`Ouvrir le fil ${opened.title}, confié à ${to}`}
+          aria-label={tr("assignedThread", opened.title, to)}
           onClick={() => onOpenThread(opened.id)}
         >
           <I n="hook" s={18} className="hk" />
@@ -1072,7 +1079,7 @@ const FeedItem = memo(function FeedItem({
             className={`st${opened.status === "error" ? " er" : group === "waiting" ? " w" : group === "running" ? " ac" : ""}`}
           >
             {group === "running" && !opened.held && !opened.inLine && <Glyph />}
-            {opened.held || opened.inLine ? "En file" : why || GROUP_LABEL[group]}
+            {opened.held || opened.inLine ? tr("queued") : why || GROUP_LABEL[group]}
           </span>
         </button>
       );
@@ -1091,21 +1098,21 @@ const FeedItem = memo(function FeedItem({
       return (
         <div className="mvd">
           <I n="folder" s={13} />
-          Déplacée dans {item.name}
+          {tr("movedTo")} {item.name}
         </div>
       );
     case "handoff": {
-      const name = (id: string) => agents.find((a) => a.id === id)?.name ?? "Agent retiré";
+      const name = (id: string) => agents.find((a) => a.id === id)?.name ?? tr("agentRemoved");
       return (
         <div className="evt">
-          {name(item.from)} passe le relais à {name(item.to)}
+          {name(item.from)} {tr("handsOff")} {name(item.to)}
         </div>
       );
     }
     case "restarted":
-      return <div className="evt">Session perdue : l'agent repart de l'historique du fil</div>;
+      return <div className="evt">{tr("lostSession")}</div>;
     case "cancelled":
-      return <div className="evt">Tour arrêté</div>;
+      return <div className="evt">{tr("turnStopped")}</div>;
     case "agent":
       return (
         <div className="a">
@@ -1127,7 +1134,7 @@ const FeedItem = memo(function FeedItem({
       return (
         <details className="fold thought">
           <summary>
-            Réflexion
+            {tr("thinking")}
             <I n="right" s={13} />
           </summary>
           <div className="fb">{item.text}</div>
@@ -1186,7 +1193,7 @@ function ResultCard({
             setAnchor((a) => (a ? null : target));
           }}
         >
-          {item.report ? "Lire le rapport" : files}
+          {item.report ? tr("report") : files}
           {item.report && files && <span className="n">{files}</span>}
           <I n="right" s={13} />
         </button>
@@ -1231,7 +1238,7 @@ function ThreadCount({ text }: { text: string }) {
   return (
     <div className="fcount">
       <I n="hook" s={14} />
-      {n} fils de discussion
+      {n} {tr("threadsLower")}
     </div>
   );
 }
@@ -1254,9 +1261,9 @@ function ReadingOptions({
       <button
         className="answer-options press"
         type="button"
-        aria-label="Options de lecture"
+        aria-label={tr("readingOptions")}
         aria-haspopup="dialog"
-        title="Options de lecture"
+        title={tr("readingOptions")}
         onClick={() => read(body)}
       >
         <I n="book" s={16} />
@@ -1315,7 +1322,7 @@ function Answer({ text, live, threadId }: { text: string; live: boolean; threadI
       <Markdown text={head} threadId={threadId} />
       {left > 0 && (
         <button className="evt more-text" onClick={() => setWhole(true)}>
-          Afficher la suite
+          {tr("showRest")}
         </button>
       )}
       {verdict && <VerdictCard verdict={verdict} />}
@@ -1399,20 +1406,21 @@ const ActivityDetail = memo(function ActivityDetail({
   mascot,
   quiet,
 }: ActivityDetailProps) {
+  useLocale();
   const [opened, setOpened] = useState(false);
   if (quiet)
     return live ? (
       <div className="det quiet" role="status">
         <span className="think">
           <Glyph />
-          <span className="nm shimmer">Réfléchit</span>
+          <span className="nm shimmer">{tr("thinkingNow")}</span>
         </span>
       </div>
     ) : null;
   const open = opened || revealed;
   const { steps, failed } = activitySteps(items, indices);
   const last = items[indices.at(-1)!];
-  const label = live ? activityLabel(last) : "Voir le détail";
+  const label = live ? activityLabel(last) : tr("showDetails");
   return (
     <div className={`det${open ? " open" : ""}`}>
       <button
@@ -1432,8 +1440,8 @@ const ActivityDetail = memo(function ActivityDetail({
         <span className={live ? "nm shimmer" : "nm"}>{label}</span>
         {steps > 0 && (
           <span className="tm">
-            {steps} {steps > 1 ? "étapes" : "étape"}
-            {failed > 0 && ` · ${failed} ${failed > 1 ? "échecs" : "échec"}`}
+            {plural("steps", steps)}
+            {failed > 0 && " · " + plural("failures", failed)}
           </span>
         )}
         {!live && <I n="right" s={13} className="cv" />}
@@ -1484,19 +1492,17 @@ function UserMessage({
 
   return (
     <div className="uw">
-      {item.from === "coordinator" && <div className="ufrom">Coordinateur</div>}
+      {item.from === "coordinator" && <div className="ufrom">{tr("coordinator")}</div>}
       {item.from === "hermes" && (
         <div className="ufrom hermes">
           <img className="hav" src={HERMES_AVATAR} alt="" width={20} height={20} />
           <b>Hermes</b> · Discord
         </div>
       )}
-      {item.from === "planner" && <div className="ufrom">Planner · tâche planifiée</div>}
-      {item.from === "goal" && <div className="ufrom">Objectif · relance automatique</div>}
-      {item.from === "pr" && <div className="ufrom">Pull request · correction automatique</div>}
-      {item.from === "remarks" && (
-        <div className="ufrom">Pull request · remarques de relecture</div>
-      )}
+      {item.from === "planner" && <div className="ufrom">{tr("scheduledTask")}</div>}
+      {item.from === "goal" && <div className="ufrom">{tr("autoRetry")}</div>}
+      {item.from === "pr" && <div className="ufrom">{tr("autoFix")}</div>}
+      {item.from === "remarks" && <div className="ufrom">{tr("reviewRemarks")}</div>}
       {!!item.images?.length && <MessageImages threadId={thread.id} images={item.images} />}
       {item.text && (
         <div className={`u${item.from === "coordinator" ? " brief" : ""}`}>
@@ -1517,7 +1523,7 @@ function UserMessage({
       <div className="ucf">
         {item.text && !item.from && !thread.bot && !thread.parentId && (
           <button className="uact" onClick={() => openMission(thread.id, item.text)}>
-            Créer un formulaire
+            {tr("createForm")}
           </button>
         )}
         {!item.from &&
@@ -1526,7 +1532,7 @@ function UserMessage({
           !thread.parentId &&
           thread.kind !== "coordinator" && (
             <button disabled={!idle} className="uact" onClick={() => show(true)}>
-              Explorer une variante
+              {tr("exploreVariant")}
             </button>
           )}
         {explore && (
@@ -1549,11 +1555,11 @@ function UserMessage({
             <button
               className="uact"
               disabled={!canRestore}
-              title="Remettre les fichiers comme avant ce message et reprendre d'ici"
+              title={tr("restoreBefore")}
               onClick={() => setConfirming(true)}
             >
               <I n="back" s={13} />
-              Revenir ici
+              {tr("goBack")}
             </button>
           ))}
       </div>
@@ -1565,11 +1571,15 @@ const TOOL_KIND: Record<string, string> = {
   read: "lecture",
   edit: "modification",
   delete: "suppression",
-  move: "déplacement",
+  get move() {
+    return tr("moving");
+  },
   search: "recherche",
   execute: "commande",
   fetch: "web",
-  think: "réflexion",
+  get think() {
+    return tr("thought");
+  },
 };
 
 /**
@@ -1589,7 +1599,7 @@ function QuestionCard({ item, open }: { item: Extract<Item, { kind: "tool" }>; o
           {item.form === "answered" && item.answers?.[i] && <span>{item.answers[i]}</span>}
         </div>
       ))}
-      {item.form === "cancelled" && <span className="st">Sans réponse</span>}
+      {item.form === "cancelled" && <span className="st">{tr("noAnswer")}</span>}
     </div>
   );
 }
@@ -1655,9 +1665,9 @@ function ToolRow({
           {missing && failed && (
             <p className="tlw" role="alert">
               {failed}
-              {content ? " Ce résultat n'est pas le dernier. " : " "}
+              {content ? tr("notLatest") : " "}
               <button className="tlm" onClick={() => setTries((n) => n + 1)}>
-                Réessayer
+                {tr("retry")}
               </button>
             </p>
           )}
@@ -1666,7 +1676,7 @@ function ToolRow({
           ))}
           {!content && !failed && (
             <p className="tlw" role="status">
-              Chargement du résultat…
+              {tr("loadingResult")}
             </p>
           )}
         </div>
@@ -1683,7 +1693,8 @@ function useShownLines<T>(lines: T[]): { shown: T[]; more: ReactNode } {
     shown: hidden ? lines.slice(0, TOOL_SHOWN_LINES) : lines,
     more: hidden > 0 && (
       <button className="tlm" onClick={() => setAll(true)}>
-        Afficher tout ({hidden} {hidden > 1 ? "lignes de plus" : "ligne de plus"})
+        {tr("showAll")}
+        {plural("lines", hidden)})
       </button>
     ),
   };
@@ -1694,7 +1705,7 @@ function ToolStatusIcon({ status }: { status: string }) {
   if (status === "failed") return <I n="x" s={15} className="er" />;
   if (status === "in_progress")
     return (
-      <span className="gw" role="img" aria-label="En cours">
+      <span className="gw" role="img" aria-label={tr("ongoing")}>
         <Glyph />
       </span>
     );
@@ -1751,7 +1762,7 @@ function PermissionCard({ item }: { item: Extract<Item, { kind: "permission" }> 
       <div className="ask done">
         <div className="aq">
           <b>{item.title}</b>
-          <span>{chosen ? chosen.name : "Annulé"}</span>
+          <span>{chosen ? chosen.name : tr("cancelled")}</span>
         </div>
       </div>
     );

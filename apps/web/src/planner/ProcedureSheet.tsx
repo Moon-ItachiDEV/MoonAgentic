@@ -1,3 +1,4 @@
+import { stamp } from "../i18n/locale.ts";
 import type { AgentInfo, Project } from "@moonagentic/protocol";
 import { useState } from "react";
 import { connection, newId } from "../connection.ts";
@@ -93,7 +94,7 @@ export function Procedure({
         {preview ? (
           <>
             <h3>
-              {project?.name ?? "Projet indisponible"} · {new Date(at).toLocaleString("fr-FR")}
+              {project?.name ?? "Projet indisponible"} · {stamp(at)}
             </h3>
             <p>
               Accès avec confirmation. Pour valider une étape en pause, reprends-la depuis son menu.

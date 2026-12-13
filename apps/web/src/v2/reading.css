@@ -365,3 +365,64 @@
 :where(.scr) :is(.main, .sheet, .drawer, .setl):focus-visible {
   outline: none;
 }
+
+/* Keep controls usable when a translated label wraps. Preserve the order of
+   search, sort and creation when they cannot share a line. */
+.pjbar {
+  flex-wrap: wrap;
+}
+.pjbar .pjs {
+  flex: 1 1 min(10em, calc(100% - 54px));
+  min-height: 44px;
+}
+.pjbar .pjsort {
+  width: 44px;
+  height: 44px;
+}
+.pjbar .pjnew {
+  max-width: 100%;
+  height: auto;
+  min-height: 44px;
+  margin-left: auto;
+  padding-block: 6px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.ucf .uact {
+  height: auto;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  padding-block: 5px;
+  line-height: 1.3;
+}
+@media (max-width: 500px) {
+  #ssub .shdr {
+    grid-template-columns: 44px minmax(0, 1fr) 44px;
+  }
+  #ssub .shdr .bk {
+    width: 44px;
+    justify-content: center;
+    padding: 0;
+  }
+  #ssub .bk span {
+    display: none;
+  }
+  #ssub .shdr .stitle {
+    white-space: normal;
+    text-align: center;
+    line-height: 1.15;
+    overflow-wrap: anywhere;
+  }
+}
+
+:root[data-reading]:not([data-reading="100"]) .scr.wide .dsearch :is(.rc, .dsec) {
+  height: auto;
+  min-height: 44px;
+  padding-block: 6px;
+}
+:root[data-reading]:not([data-reading="100"]) .scr.wide .dsearch .rc .nm {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.25;
+}

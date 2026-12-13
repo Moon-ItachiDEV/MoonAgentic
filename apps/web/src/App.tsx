@@ -1,3 +1,5 @@
+import { tr, count as plural } from "./i18n/text.ts";
+import { useLocale } from "./i18n/locale.ts";
 import { ariaKey, titleKey, shortcut, useKeymap, type Command } from "./access/keys.ts";
 import { useFocusScope, panelOpen, keyboardActive } from "./access/focus.ts";
 import { reducedMotion } from "./access/reading.ts";
@@ -194,6 +196,7 @@ import { trackWindow } from "./DesktopSession.tsx";
 import type { WindowView } from "./desktop-resume.ts";
 
 export function App({ restored }: { restored?: WindowView } = {}) {
+  useLocale();
   const state = useShellState();
   const route = useRoute();
   const [drawer, setDrawer] = useState(false);
@@ -305,7 +308,7 @@ export function App({ restored }: { restored?: WindowView } = {}) {
       () => {
         share.cancel(offer.id);
         openDraft((current) => (current?.id === offer.id ? undefined : current));
-        connection.notify("Sélection expirée. Rouvre le partage depuis le bureau.");
+        connection.notify(tr("shareExpired"));
       },
       Math.max(0, offer.until - Date.now()),
     );
@@ -315,7 +318,7 @@ export function App({ restored }: { restored?: WindowView } = {}) {
     if (!incoming) return;
     const timeout = setTimeout(() => {
       stage(undefined);
-      connection.notify("Aucun éditeur disponible. Reprends le partage depuis le bureau.");
+      connection.notify(tr("noEditor"));
     }, 5000);
     return () => clearTimeout(timeout);
   }, [incoming]);
@@ -697,7 +700,7 @@ export function App({ restored }: { restored?: WindowView } = {}) {
   const needDiscussions = async () => {
     const known = connection.getState();
     // Before the server has said which projects exist, none is assumed missing.
-    if (!known.ready) throw new Error("MoonAgentic se connecte encore : réessaie dans un instant.");
+    if (!known.ready) throw new Error(tr("connecting"));
     const already = startProject({
       projects: known.projects,
       projectOrder: known.projectOrder,
@@ -871,17 +874,13 @@ export function App({ restored }: { restored?: WindowView } = {}) {
     // A review goes whole: its thread takes its reviewers' with it.
     const members = state.threads.filter((m) => m.parentId === t.id).length;
     setConfirm({
-      title: members
-        ? t.prReview
-          ? "Supprimer cette revue ?"
-          : "Supprimer ces fils ?"
-        : "Supprimer cette discussion ?",
+      title: members ? (t.prReview ? tr("deleteReview") : tr("deleteThreads")) : tr("deleteChat"),
       text: members
-        ? `« ${t.title} » et les ${members} fils qui en dépendent seront supprimés, avec leurs copies de travail. Leurs branches restent dans le dépôt, avec leurs commits.`
+        ? tr("deleteFamily", t.title, members)
         : t.workspace
-          ? `« ${t.title} » et sa copie de travail seront supprimées. Sa branche ${t.workspace.branch} reste dans le dépôt, avec ses commits.`
-          : `« ${t.title} » sera supprimée, avec tous ses messages.`,
-      action: "Supprimer",
+          ? tr("deleteWorktree", t.title, t.workspace.branch)
+          : tr("deleteMessages", t.title),
+      action: tr("removeForever"),
       // The box stays open, and says why, until the server has really deleted it.
       run: async () => {
         await connection.request({ type: "thread.delete", requestId: newId(), threadId: t.id });
@@ -894,9 +893,9 @@ export function App({ restored }: { restored?: WindowView } = {}) {
     if (!p) return;
     const count = state.threads.filter((t) => t.projectId === id).length;
     setConfirm({
-      title: "Retirer ce projet ?",
-      text: `« ${p.name} » quitte MoonAgentic${count ? `, avec ses ${count} discussion${count > 1 ? "s" : ""} et leurs copies de travail` : ""}. Le dossier ${p.path} et ses branches restent intacts.`,
-      action: "Retirer",
+      title: tr("removeProject"),
+      text: tr("leaveProject", p.name, count ? plural("withChats", count) : "", p.path),
+      action: tr("remove"),
       run: async () => {
         await connection.request({ type: "project.remove", requestId: newId(), projectId: id });
         if (thread?.projectId === id || routeProject?.id === id) go({ name: "home" });
@@ -915,12 +914,12 @@ export function App({ restored }: { restored?: WindowView } = {}) {
   }[] = thread
     ? [
         {
-          label: "Renommer",
+          label: tr("rename"),
           icon: "edit",
           run: () => renameThread(thread),
         },
         {
-          label: thread.pinned ? "Désépingler" : "Épingler",
+          label: thread.pinned ? tr("unpin") : tr("pin"),
           icon: "star",
           run: () => togglePin(thread.id, !thread.pinned),
         },
@@ -928,7 +927,7 @@ export function App({ restored }: { restored?: WindowView } = {}) {
           ? []
           : [
               {
-                label: thread.unread ? "Marquer comme lu" : "Marquer comme non lu",
+                label: thread.unread ? tr("markRead") : tr("markUnread"),
                 icon: "dot" as const,
                 run: () =>
                   connection.send({
@@ -938,18 +937,18 @@ export function App({ restored }: { restored?: WindowView } = {}) {
                   }),
               },
             ]),
-        { label: "Exporter en Markdown", icon: "file", run: () => exportThread() },
+        { label: tr("exportMarkdown"), icon: "file", run: () => exportThread() },
         ...(thread.workspace?.base && !thread.archived
           ? [
               {
-                label: "Copies de récupération",
+                label: tr("recoveryCopies"),
                 icon: "back" as const,
                 run: () => setRecovery(thread.id),
               },
             ]
           : []),
         {
-          label: looseThread ? "Paramètres de la discussion" : "Paramètres du fil",
+          label: looseThread ? tr("chatSettings") : tr("threadSettings"),
           icon: "gear",
           run: () => setThreadSetup(true),
         },
@@ -957,7 +956,7 @@ export function App({ restored }: { restored?: WindowView } = {}) {
         ...(looseThread && !thread.archived && codeProjects.some((p) => !p.locked)
           ? [
               {
-                label: "Déplacer vers un projet",
+                label: tr("moveProject"),
                 icon: "folder" as const,
                 keep: true,
                 run: () => turnMenuPage("move"),
@@ -965,58 +964,56 @@ export function App({ restored }: { restored?: WindowView } = {}) {
             ]
           : []),
         {
-          label: thread.archived ? "Rouvrir" : "Marquer résolu",
+          label: thread.archived ? tr("reopen") : tr("markResolved"),
           icon: "check",
           sep: true,
           run: () => setArchived(thread.id, !thread.archived),
         },
-        { label: "Supprimer…", icon: "x", danger: true, run: () => askDeleteThread(thread) },
+        { label: tr("deleteMenu"), icon: "x", danger: true, run: () => askDeleteThread(thread) },
       ]
     : [];
   const quickActions: QuickAction[] = [
     {
-      label: "Nouvelle discussion",
+      label: tr("newChat"),
       icon: <I n="edit" s={17} />,
       run: newLoose,
     },
     {
-      label: "Nouveau projet",
+      label: tr("newProject"),
       icon: <I n="folder" s={17} />,
       run: () => setCreatingProject(true),
     },
-    { label: "Projets", icon: <I n="folder" s={17} />, run: () => go({ name: "projects" }) },
+    { label: tr("projects"), icon: <I n="folder" s={17} />, run: () => go({ name: "projects" }) },
     ...(project && !project.locked
       ? [
           {
-            label: `Verrouiller le projet ${project.name}`,
+            label: tr("lockProject", project.name),
             icon: <I n="lock" s={17} />,
             run: () => lockOne(project),
           },
         ]
       : []),
-    { label: "Connexions", icon: <I n="plug" s={17} />, run: openAgents },
-    { label: "Serveurs MCP", icon: <I n="plug" s={17} />, run: openMcp },
+    { label: tr("connections"), icon: <I n="plug" s={17} />, run: openAgents },
+    { label: tr("mcpServers"), icon: <I n="plug" s={17} />, run: openMcp },
     ...(thread
       ? [
           {
-            label: thread.pinned ? "Désépingler cette discussion" : "Épingler cette discussion",
+            label: thread.pinned ? tr("unpinChat") : tr("pinChat"),
             icon: <I n="star" s={17} />,
             run: () => togglePin(thread.id, !thread.pinned),
           },
           {
-            label: "Exporter cette discussion en Markdown",
+            label: tr("exportChat"),
             icon: <I n="file" s={17} />,
             run: () => exportThread(),
           },
           {
-            label: thread.archived
-              ? "Rouvrir cette discussion"
-              : "Marquer cette discussion résolue",
+            label: thread.archived ? tr("reopenChat") : tr("resolveChat"),
             icon: <I n="check" s={17} />,
             run: () => setArchived(thread.id, !thread.archived),
           },
           {
-            label: "Supprimer cette discussion",
+            label: tr("trashChat"),
             icon: <I n="x" s={17} />,
             run: () => askDeleteThread(thread),
           },
@@ -1062,7 +1059,7 @@ export function App({ restored }: { restored?: WindowView } = {}) {
     renaming && (
       <button
         className={className}
-        aria-label="Valider le nom"
+        aria-label={tr("saveName")}
         // The field keeps its focus: its own blur would save it a second time.
         onPointerDown={(e) => e.preventDefault()}
         onClick={() => {
@@ -1083,8 +1080,8 @@ export function App({ restored }: { restored?: WindowView } = {}) {
             <I n="check" s={13} />
           </span>
           <span className="tx">
-            <b>Résolution en cours…</b>
-            <small>Sauvegarde des fichiers et rangement du fil.</small>
+            <b>{tr("resolving")}</b>
+            <small>{tr("savingThread")}</small>
           </span>
         </div>
       )}
@@ -1094,12 +1091,8 @@ export function App({ restored }: { restored?: WindowView } = {}) {
             <I n="check" s={13} />
           </span>
           <span className="tx">
-            <b>Ce fil est résolu</b>
-            <small>
-              {archiving[t.id] === false
-                ? "Restauration de la copie de travail…"
-                : "Envoie un message pour le rouvrir."}
-            </small>
+            <b>{tr("resolvedThread")}</b>
+            <small>{archiving[t.id] === false ? tr("restoringTree") : tr("messageToReopen")}</small>
           </span>
           <button
             className="reopen press"
@@ -1107,7 +1100,7 @@ export function App({ restored }: { restored?: WindowView } = {}) {
             aria-busy={archiving[t.id] === false || undefined}
             onClick={() => setArchived(t.id, false)}
           >
-            {archiving[t.id] === false ? "Réouverture…" : "Rouvrir"}
+            {archiving[t.id] === false ? tr("reopening") : tr("reopen")}
           </button>
         </div>
       )}
@@ -1178,7 +1171,7 @@ export function App({ restored }: { restored?: WindowView } = {}) {
           }}
         />
       )}
-      {composerFor(coordinator, "Écrire au coordinateur")}
+      {composerFor(coordinator, tr("writeCoordinator"))}
     </>
   );
 
@@ -1224,19 +1217,19 @@ export function App({ restored }: { restored?: WindowView } = {}) {
       : undefined;
   const pageTitle =
     route.name === "projects"
-      ? "Projets"
+      ? tr("projects")
       : route.name === "artifacts"
-        ? "Artefacts"
+        ? tr("artifacts")
         : route.name === "prs"
           ? "Pull requests"
           : route.name === "settings"
-            ? "Réglages"
+            ? tr("settings")
             : undefined;
   const menuButton = (dot = false) => (
     <button
       className="gb glass press"
       data-a="drawer"
-      aria-label="Menu"
+      aria-label={tr("menu")}
       onClick={() => setDrawer(true)}
     >
       <I n="menu2" />
@@ -1262,7 +1255,7 @@ export function App({ restored }: { restored?: WindowView } = {}) {
         {looseThread ? (
           menuButton()
         ) : (
-          <button className="gb press" aria-label="Retour" onClick={threadBack}>
+          <button className="gb press" aria-label={tr("back")} onClick={threadBack}>
             <I n="back" s={20} />
           </button>
         )}
@@ -1271,8 +1264,8 @@ export function App({ restored }: { restored?: WindowView } = {}) {
             <HeaderRename
               key={thread.id}
               initial={renaming.title}
-              label={renaming.loose ? "Nom de la discussion" : "Nom du fil"}
-              sub={threadAgent?.name ?? "Agent retiré"}
+              label={renaming.loose ? tr("chatName") : tr("threadName")}
+              sub={threadAgent?.name ?? tr("agentRemoved")}
               onDone={finishRename}
             />
             {renderRenameConfirm("gb press tok", 18)}
@@ -1281,7 +1274,11 @@ export function App({ restored }: { restored?: WindowView } = {}) {
           <button
             ref={threadTitle}
             className="phb"
-            aria-label={`${thread.title}${looseThread ? "" : ` ${threadAgent?.name ?? "Agent retiré"}`}, actions du fil`}
+            aria-label={tr(
+              "namedThreadActions",
+              thread.title,
+              looseThread ? "" : ` ${threadAgent?.name ?? tr("agentRemoved")}`,
+            )}
             aria-haspopup="menu"
             aria-expanded={threadMenu}
             onClick={openThreadMenuWide}
@@ -1291,11 +1288,11 @@ export function App({ restored }: { restored?: WindowView } = {}) {
             </span>
             <span className="pht">{thread.title}</span>
             {thread.pinned && (
-              <i className="tpn" role="img" aria-label="Épinglé">
+              <i className="tpn" role="img" aria-label={tr("pinned")}>
                 <I n="star" s={12} />
               </i>
             )}
-            {!looseThread && <span className="phs">{threadAgent?.name ?? "Agent retiré"}</span>}
+            {!looseThread && <span className="phs">{threadAgent?.name ?? tr("agentRemoved")}</span>}
             <span className="phc">
               <I n="down" s={13} />
             </span>
@@ -1308,7 +1305,7 @@ export function App({ restored }: { restored?: WindowView } = {}) {
           {thread.workspace && !thread.archived && !looseThread && (
             <button
               className="gb press"
-              aria-label={reviewCount ? `Modifications : ${reviewCount} à revoir` : "Modifications"}
+              aria-label={reviewCount ? tr("reviewChanges", reviewCount) : tr("changes")}
               aria-pressed={reviewing}
               onClick={() => setReviewOpen(!reviewing)}
             >
@@ -1318,7 +1315,7 @@ export function App({ restored }: { restored?: WindowView } = {}) {
           <button
             ref={threadGear}
             className="gb press"
-            aria-label={looseThread ? "Paramètres de la discussion" : "Paramètres du fil"}
+            aria-label={looseThread ? tr("chatSettings") : tr("threadSettings")}
             aria-expanded={threadSetup}
             onClick={() => setThreadSetup(true)}
           >
@@ -1346,7 +1343,7 @@ export function App({ restored }: { restored?: WindowView } = {}) {
       <>
         <button
           className="gb glass press"
-          aria-label="Retour"
+          aria-label={tr("back")}
           onClick={() =>
             navigateBack(
               artifactsProject
@@ -1359,7 +1356,7 @@ export function App({ restored }: { restored?: WindowView } = {}) {
         </button>
         <div className="ctr">
           <div className="ttl glass">
-            <b>Artefacts</b>
+            <b>{tr("artifacts")}</b>
             {artifactsProject && <span>{artifactsProject.name}</span>}
           </div>
         </div>
@@ -1369,14 +1366,14 @@ export function App({ restored }: { restored?: WindowView } = {}) {
       <>
         <button
           className="gb glass press"
-          aria-label="Retour"
+          aria-label={tr("back")}
           onClick={() => setProjectTab("chat")}
         >
           <I n="back" />
         </button>
         <div className="ctr">
           <div className="ttl glass">
-            <b>Vue d'ensemble</b>
+            <b>{tr("overview")}</b>
             <span>{routeProject.name}</span>
           </div>
         </div>
@@ -1395,7 +1392,11 @@ export function App({ restored }: { restored?: WindowView } = {}) {
                 <button
                   ref={projectName}
                   className={`phb${routeProject.color ? ` pc-${routeProject.color}` : ""}`}
-                  aria-label={`Projet ${routeProject.name}${routeProject.paused ? ", en pause" : ""}`}
+                  aria-label={tr(
+                    "namedProject",
+                    routeProject.name,
+                    routeProject.paused ? tr("pausedSuffix") : "",
+                  )}
                   aria-haspopup="menu"
                   aria-expanded={projectMenu}
                   onClick={() => setProjectMenu(!projectMenu)}
@@ -1404,7 +1405,7 @@ export function App({ restored }: { restored?: WindowView } = {}) {
                     <ProjectIcon project={routeProject} size={18} />
                   </span>
                   <span className="pht">{routeProject.name}</span>
-                  {routeProject.paused && <span className="phs">En pause</span>}
+                  {routeProject.paused && <span className="phs">{tr("paused")}</span>}
                   <span className="phc">
                     <I n="down" s={13} />
                   </span>
@@ -1417,7 +1418,7 @@ export function App({ restored }: { restored?: WindowView } = {}) {
               <div className="phr">
                 <button
                   className="gb press"
-                  aria-label="Paramètres du projet"
+                  aria-label={tr("projectSettings")}
                   aria-expanded={projectSetup}
                   onClick={() => setProjectSetup(true)}
                 >
@@ -1425,7 +1426,7 @@ export function App({ restored }: { restored?: WindowView } = {}) {
                 </button>
                 <button
                   className={`gb press${split ? " pside" : ""}`}
-                  aria-label="Fils du projet"
+                  aria-label={tr("projectThreads")}
                   aria-expanded={split ? pane.open : undefined}
                   onClick={() =>
                     split ? setPane((was) => ({ open: !was.open })) : setProjectTab("overview")
@@ -1450,7 +1451,7 @@ export function App({ restored }: { restored?: WindowView } = {}) {
                 <>
                   <button
                     className={`pava glass press${routeProject.color ? ` pc-${routeProject.color}` : ""}`}
-                    aria-label={`Projet ${routeProject.name}`}
+                    aria-label={tr("projectTitle", routeProject.name)}
                     aria-haspopup="menu"
                     onClick={() => setProjectMenu(!projectMenu)}
                   >
@@ -1475,7 +1476,7 @@ export function App({ restored }: { restored?: WindowView } = {}) {
             {routeProject && !routeProject.locked && (
               <button
                 className="gb glass press"
-                aria-label="Vue d'ensemble"
+                aria-label={tr("overview")}
                 onClick={() => setProjectTab("overview")}
               >
                 <I n="list" s={21} />
@@ -1492,7 +1493,7 @@ export function App({ restored }: { restored?: WindowView } = {}) {
         <>
           <button
             className="gb glass press"
-            aria-label="Retour"
+            aria-label={tr("back")}
             onClick={() =>
               thread &&
               openProjects.some((p) => p.id === thread.projectId && !isDiscussionsProject(p))
@@ -1507,8 +1508,8 @@ export function App({ restored }: { restored?: WindowView } = {}) {
               <HeaderRename
                 key={thread.id}
                 initial={renaming.title}
-                label={renaming.loose ? "Nom de la discussion" : "Nom du fil"}
-                sub={threadAgent?.name ?? "Agent retiré"}
+                label={renaming.loose ? tr("chatName") : tr("threadName")}
+                sub={threadAgent?.name ?? tr("agentRemoved")}
                 onDone={finishRename}
               />
             ) : thread && threadPlan ? (
@@ -1526,7 +1527,11 @@ export function App({ restored }: { restored?: WindowView } = {}) {
                     ? {
                         role: "button",
                         tabIndex: 0,
-                        "aria-label": `${thread.title} ${threadAgent?.name ?? "Agent retiré"}, actions du fil`,
+                        "aria-label": tr(
+                          "threadMoreActions",
+                          thread.title,
+                          threadAgent?.name ?? tr("agentRemoved"),
+                        ),
                         "aria-haspopup": "menu" as const,
                         "aria-expanded": threadMenu,
                         onClick: () => setThreadMenu(!threadMenu),
@@ -1541,13 +1546,13 @@ export function App({ restored }: { restored?: WindowView } = {}) {
                 >
                   <b>
                     {thread.pinned && (
-                      <i className="tpn" role="img" aria-label="Épinglé">
+                      <i className="tpn" role="img" aria-label={tr("pinned")}>
                         <I n="star" s={12} />
                       </i>
                     )}
                     {thread.title}
                   </b>
-                  <span className="thread-by">{threadAgent?.name ?? "Agent retiré"}</span>
+                  <span className="thread-by">{threadAgent?.name ?? tr("agentRemoved")}</span>
                 </div>
               )
             )}
@@ -1558,9 +1563,7 @@ export function App({ restored }: { restored?: WindowView } = {}) {
             <UpdCap>
               {thread.workspace && !thread.archived && !looseThread && (
                 <button
-                  aria-label={
-                    reviewCount ? `Modifications : ${reviewCount} à revoir` : "Modifications"
-                  }
+                  aria-label={reviewCount ? tr("reviewChanges", reviewCount) : tr("changes")}
                   aria-pressed={reviewing}
                   onClick={() => setReviewOpen(!reviewing)}
                 >
@@ -1571,7 +1574,7 @@ export function App({ restored }: { restored?: WindowView } = {}) {
                 <button
                   ref={threadGear}
                   className={threadSetup ? "act" : undefined}
-                  aria-label="Paramètres de la discussion"
+                  aria-label={tr("chatSettings")}
                   aria-haspopup="menu"
                   aria-expanded={threadSetup}
                   onClick={() => setThreadSetup(!threadSetup)}
@@ -1582,7 +1585,7 @@ export function App({ restored }: { restored?: WindowView } = {}) {
                 <button
                   ref={threadGear}
                   className={threadMenu ? "act" : undefined}
-                  aria-label="Actions du fil"
+                  aria-label={tr("threadActions")}
                   aria-haspopup="menu"
                   aria-expanded={threadMenu}
                   onClick={() => setThreadMenu(!threadMenu)}
@@ -1635,7 +1638,7 @@ export function App({ restored }: { restored?: WindowView } = {}) {
         ref={drawerRoot}
         tabIndex={-1}
         id="drawer"
-        aria-label="Menu"
+        aria-label={tr("menu")}
         inert={route.name === "settings" || (!screen.wide && !drawerOpen)}
       >
         <Sidebar
@@ -1703,14 +1706,14 @@ export function App({ restored }: { restored?: WindowView } = {}) {
         aria-label={
           pageTitle ??
           (route.name === "home"
-            ? "Accueil"
+            ? tr("home")
             : route.name === "planner"
               ? route.view === "agenda"
-                ? "Agenda"
-                : "Planner"
+                ? tr("agenda")
+                : tr("planner")
               : route.name === "bots"
-                ? "Bots"
-                : (routeProject?.name ?? thread?.title ?? "Discussion"))
+                ? tr("bots")
+                : (routeProject?.name ?? thread?.title ?? tr("chat")))
         }
         id="main"
         inert={route.name === "settings"}
@@ -1762,9 +1765,7 @@ export function App({ restored }: { restored?: WindowView } = {}) {
                       <I n="bubble" s={24} />
                     </span>
                     <b>
-                      {state.projects.some((p) => p.locked)
-                        ? "Ce fil n'existe plus, ou son projet est verrouillé"
-                        : "Ce fil n'existe plus"}
+                      {state.projects.some((p) => p.locked) ? tr("goneOrLocked") : tr("threadGone")}
                     </b>
                   </>
                 )}
@@ -1778,9 +1779,11 @@ export function App({ restored }: { restored?: WindowView } = {}) {
                 <span className="ei">
                   <I n="lock" s={24} />
                 </span>
-                <b>{routeProject.name} est verrouillé</b>
+                <b>
+                  {routeProject.name} {tr("isLocked")}
+                </b>
                 <button className="newth press" onClick={() => askUnlock(routeProject)}>
-                  Déverrouiller
+                  {tr("unlock")}
                 </button>
               </div>
             </div>
@@ -1792,7 +1795,7 @@ export function App({ restored }: { restored?: WindowView } = {}) {
                     <span className="ei">
                       <I n="folder" s={24} />
                     </span>
-                    <b>Ce projet n'existe plus</b>
+                    <b>{tr("projectGone")}</b>
                   </>
                 )}
               </div>
@@ -1811,12 +1814,12 @@ export function App({ restored }: { restored?: WindowView } = {}) {
                     {recent && (
                       <button className="ppill" onClick={() => openThread(recent.id)}>
                         <I n="clock" s={14} />
-                        Reprendre le travail récent
+                        {tr("resumeWork")}
                       </button>
                     )}
                     <button className="ppill" onClick={openMcp}>
                       <I n="plug" s={14} />
-                      Utiliser mes outils
+                      {tr("myTools")}
                     </button>
                   </div>
                 );
@@ -1967,7 +1970,7 @@ export function App({ restored }: { restored?: WindowView } = {}) {
             }
             className={`pmenu tmn${screen.roomy ? " tml" : ""}${threadMenu ? "" : " out"}${threadPage.from === undefined ? "" : ` still tsw ${threadPage.page === "move" ? "fw" : "bk"}`}`}
             role="menu"
-            aria-label={threadPage.page === "move" ? "Déplacer vers un projet" : "Actions du fil"}
+            aria-label={threadPage.page === "move" ? tr("moveProject") : tr("threadActions")}
             aria-hidden={!threadMenu}
             key={threadPage.page}
           >
@@ -1980,7 +1983,7 @@ export function App({ restored }: { restored?: WindowView } = {}) {
                   onClick={() => turnMenuPage("main")}
                 >
                   <I n="back" s={20} />
-                  <span className="nm">Déplacer vers</span>
+                  <span className="nm">{tr("moveTo")}</span>
                 </button>
                 <div className="psep" style={{ "--i": 1 } as React.CSSProperties} />
                 {codeProjects
@@ -2075,7 +2078,7 @@ export function App({ restored }: { restored?: WindowView } = {}) {
           <aside
             className="rpan"
             id="rpan"
-            aria-label="Fils du projet"
+            aria-label={tr("projectThreads")}
             aria-hidden={!pane.open}
             inert={!pane.open}
           >
@@ -2083,7 +2086,7 @@ export function App({ restored }: { restored?: WindowView } = {}) {
               <div className="pin" key={paneThread.id}>
                 <div className="phd crumb">
                   <button className="cr press" onClick={() => setPane({ open: true })}>
-                    Fils de discussion
+                    {tr("chatThreads")}
                   </button>
                   <span className="csep" aria-hidden>
                     ›
@@ -2092,14 +2095,14 @@ export function App({ restored }: { restored?: WindowView } = {}) {
                   <span className="sp" />
                   <button
                     className="ib press"
-                    aria-label="Ouvrir le fil en pleine page"
+                    aria-label={tr("threadFullscreen")}
                     onClick={() => go({ name: "thread", threadId: paneThread.id })}
                   >
                     <I n="ext" s={17} />
                   </button>
                   <button
                     className="ib press"
-                    aria-label="Fermer le panneau"
+                    aria-label={tr("closePanel")}
                     onClick={() => setPane({ open: false })}
                   >
                     <I n="x" s={18} />
@@ -2112,7 +2115,7 @@ export function App({ restored }: { restored?: WindowView } = {}) {
                   onOpenThread={openThread}
                 />
                 <div className="pbt">
-                  {composerFor(paneThread, "Orienter ce fil", "Orienter ce fil")}
+                  {composerFor(paneThread, tr("steerThread"), tr("steerThread"))}
                 </div>
               </div>
             ) : (
@@ -2265,7 +2268,7 @@ export function App({ restored }: { restored?: WindowView } = {}) {
             key={exportCopy.thread.id}
             source={[exportCopy.source]}
             dest="Fichier Markdown sur cet appareil. Si la copie change, son nom devient discussion.md."
-            label="Télécharger le Markdown"
+            label={tr("downloadMarkdown")}
             onClose={() => setExportCopy(undefined)}
             onConfirm={(copies) => {
               const t = exportCopy.thread;
@@ -2387,10 +2390,10 @@ export function App({ restored }: { restored?: WindowView } = {}) {
       {state.status === "closed" && (
         <div className="offp glass" role="status">
           <span className="t2-spin" />
-          Reconnexion
+          {tr("reconnecting")}
         </div>
       )}
-      <Sheet open={usageOpen} onClose={() => setUsageOpen(false)} title="Utilisation" tall>
+      <Sheet open={usageOpen} onClose={() => setUsageOpen(false)} title={tr("usage")} tall>
         <div className="sbody">
           {usageOpen && (
             <Suspense fallback={null}>
@@ -2428,7 +2431,7 @@ function Toast({ notice }: { notice: string | null }) {
       <span>{said.current}</span>
       {said.current && (
         <button tabIndex={notice ? 0 : -1} onClick={() => connection.dismissNotice()}>
-          Fermer
+          {tr("close")}
         </button>
       )}
     </div>
@@ -2507,7 +2510,7 @@ function HomeCapsule(props: {
     <UpdCap>
       {worst && (
         <button
-          aria-label={`Utilisation de ${name ?? "l'agent"} : ${Math.round(worst.usedPercent)} %`}
+          aria-label={tr("usageOf", name ?? tr("agent"), Math.round(worst.usedPercent))}
           onClick={props.onUsage}
         >
           <Ring percent={worst.usedPercent} />
@@ -2515,8 +2518,8 @@ function HomeCapsule(props: {
       )}
       {props.onLock && (
         <button
-          aria-label="Verrouiller l'app"
-          title={titleKey("Verrouiller l'app", keys.lock)}
+          aria-label={tr("lockApp")}
+          title={titleKey(tr("lockApp"), keys.lock)}
           aria-keyshortcuts={ariaKey(keys.lock)}
           onClick={props.onLock}
         >
@@ -2581,11 +2584,11 @@ function ProjectRename({ project, onDone }: { project: Project; onDone: () => vo
       <span className="phi">
         <ProjectIcon project={project} size={18} />
       </span>
-      <input {...inputProps} aria-label="Nom du projet" maxLength={120} />
+      <input {...inputProps} aria-label={tr("projectName")} maxLength={120} />
       <button
         type="button"
         className="phok"
-        aria-label="Valider le nom"
+        aria-label={tr("saveName")}
         onPointerDown={(e) => e.preventDefault()}
         onClick={() => finish(true)}
       >
@@ -2658,27 +2661,25 @@ function LazyOverlay({
         retry();
       }}
       fallback={(error, again) => (
-        <Sheet open={open} onClose={onClose} label="Impossible de charger cet écran">
-          <div className="cfw" role="alertdialog" aria-label="Impossible de charger cet écran">
+        <Sheet open={open} onClose={onClose} label={tr("loadError")}>
+          <div className="cfw" role="alertdialog" aria-label={tr("loadError")}>
             <div className="grab" />
-            <h3>Impossible de charger cet écran</h3>
+            <h3>{tr("loadError")}</h3>
             <span className="ppill">
-              {FETCH_FAILED.test(error.message)
-                ? "Son fichier n'est pas arrivé : vérifie la connexion"
-                : error.message}
+              {FETCH_FAILED.test(error.message) ? tr("loadWhy") : error.message}
             </span>
             <div className="cfa">
               {retried.current ? (
                 <button type="button" className="b2 ink press" onClick={() => location.reload()}>
-                  Recharger la page
+                  {tr("reload")}
                 </button>
               ) : (
                 <button type="button" className="b2 ink press" onClick={again}>
-                  Réessayer
+                  {tr("retry")}
                 </button>
               )}
               <button type="button" className="b2 soft press" onClick={onClose}>
-                Fermer
+                {tr("close")}
               </button>
             </div>
           </div>

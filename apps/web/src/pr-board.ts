@@ -1,3 +1,4 @@
+import { tr } from "./i18n/text.ts";
 // The side bar's « Pull requests » block: what GitHub last said of each thread's pull
 // request, put in the order the user deals with them. Pure, so it is easy to test.
 import type {
@@ -43,20 +44,20 @@ export function prKind(pr: ThreadPullRequest): PrKind {
 const baseOf = (t: Thread) => t.workspace?.baseBranch ?? "main";
 
 function prStatus(pr: ThreadPullRequest) {
-  return pr.checks === "none" ? "Contrôles inconnus" : "Contrôles réussis · dépendances à vérifier";
+  return pr.checks === "none" ? tr("unknownChecks") : tr("passedChecks");
 }
 function note(kind: PrKind, t: Thread): Pick<PrRow, "note" | "tone"> {
   switch (kind) {
     case "failed":
-      return { note: "Échec de la CI", tone: "err" };
+      return { note: tr("failedCi"), tone: "err" };
     case "conflict":
-      return { note: `Conflits avec ${baseOf(t)}`, tone: "warn" };
+      return { note: tr("conflictsWith", baseOf(t)), tone: "warn" };
     case "blocked":
-      return { note: "Bloquée par les règles du dépôt", tone: "warn" };
+      return { note: tr("blockedByRules"), tone: "warn" };
     case "pending":
-      return { note: "CI en cours", tone: "" };
+      return { note: tr("pendingCi"), tone: "" };
     case "draft":
-      return { note: "Brouillon", tone: "" };
+      return { note: tr("draft"), tone: "" };
     case "ready":
       return { note: prStatus(t.pr!), tone: "ok" };
   }
@@ -136,40 +137,40 @@ export function prSteps(pr: PullRequestInfo): PrStep[] {
     key: `c${i}:${c.name}`,
     label: c.name,
     state: c.state === "passed" ? "done" : c.state === "failed" ? "failed" : "running",
-    ...(c.state === "failed" ? { tag: { text: "Échec", tone: "err" as const } } : {}),
+    ...(c.state === "failed" ? { tag: { text: tr("failure"), tone: "err" as const } } : {}),
     ...(c.url ? { url: c.url } : {}),
   }));
   if (pr.state === "merged") {
-    steps.push({ key: "merge", label: `Fusionnée dans ${pr.base}`, state: "done" });
+    steps.push({ key: "merge", label: tr("mergedInto", pr.base), state: "done" });
     return steps;
   }
   if (pr.state === "closed") {
-    steps.push({ key: "merge", label: "Fermée sans être fusionnée", state: "next" });
+    steps.push({ key: "merge", label: tr("closedUnmerged"), state: "next" });
     return steps;
   }
   if (pr.conflicts) {
     steps.push({
       key: "conflicts",
-      label: `Conflits avec ${pr.base}`,
+      label: tr("conflictsWith", pr.base),
       state: "failed",
-      tag: { text: "À résoudre", tone: "warn" },
+      tag: { text: tr("toResolve"), tone: "warn" },
     });
   } else if (pr.conflicts === false) {
-    steps.push({ key: "conflicts", label: `Pas de conflit avec ${pr.base}`, state: "done" });
+    steps.push({ key: "conflicts", label: tr("cleanMerge", pr.base), state: "done" });
   }
   if (pr.blocked) {
     steps.push({
       key: "rules",
-      label: "Règles du dépôt",
+      label: tr("repositoryRules"),
       state: "failed",
-      tag: { text: "Bloquée", tone: "warn" },
+      tag: { text: tr("blocked"), tone: "warn" },
     });
   }
   steps.push({
     key: "merge",
-    label: `Fusion dans ${pr.base}`,
+    label: tr("mergeInto", pr.base),
     state: "yours",
-    tag: { text: pr.state === "draft" ? "Brouillon" : "Par toi", tone: "" },
+    tag: { text: pr.state === "draft" ? tr("draft") : tr("byYou"), tone: "" },
   });
   return steps;
 }

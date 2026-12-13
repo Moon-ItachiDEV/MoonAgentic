@@ -1,3 +1,4 @@
+import { tr } from "../i18n/text.ts";
 // The bots' list, the hidden ones, and a bot's profile, routines and routine: as the mockup.
 import type { Bot } from "@moonagentic/protocol";
 import { type CSSProperties, useEffect, useMemo, useState } from "react";
@@ -27,7 +28,7 @@ function Row({ row, onOpen }: { row: BotRow; onOpen: () => void }) {
       <span className="bzrt">
         <span className="bzrn">
           <b>{bot.name}</b>
-          {thread?.unread && <i className="bzdot" role="img" aria-label="Non lu" />}
+          {thread?.unread && <i className="bzdot" role="img" aria-label={tr("unread")} />}
           <time>{rowTime(thread?.updatedAt ?? bot.createdAt)}</time>
         </span>
         <span className="bzrl">
@@ -52,13 +53,13 @@ export function BotsHome(props: { env: BotsEnv; query: string; onQuery: (q: stri
   return (
     <>
       <div className="bztop">
-        <button className="gb glass press bzmn" aria-label="Menu" onClick={env.menu}>
+        <button className="gb glass press bzmn" aria-label={tr("menu")} onClick={env.menu}>
           <I n="menu2" s={22} />
         </button>
         <span />
         <button
           className="gb glass press"
-          aria-label="Nouveau bot"
+          aria-label={tr("newBot")}
           disabled={none}
           onClick={() => env.openSheet({ k: "new" })}
         >
@@ -71,18 +72,15 @@ export function BotsHome(props: { env: BotsEnv; query: string; onQuery: (q: stri
             <BotMascot bot={{ shape: "soleil", color: "bleu" }} live="hero" big />
             {hermes?.available ? (
               <>
-                <h2>Hermes arrive</h2>
-                <p>Il est sur le PC : ses bots apparaissent ici dans un instant.</p>
+                <h2>{tr("hermesStarting")}</h2>
+                <p>{tr("botsSoon")}</p>
               </>
             ) : (
               <>
-                <h2>Hermes n'est pas là</h2>
-                <p>
-                  Chaque bot est un agent Hermes. Installe Hermes sur le PC qui fait tourner
-                  MoonAgentic, puis reviens ici.
-                </p>
+                <h2>{tr("noHermes")}</h2>
+                <p>{tr("hermesIntro")}</p>
                 <button className="bngo press" onClick={() => env.openSettings("hermes")}>
-                  Réglages de Hermes
+                  {tr("hermesSettings")}
                 </button>
               </>
             )}
@@ -102,7 +100,9 @@ export function BotsHome(props: { env: BotsEnv; query: string; onQuery: (q: stri
                   >
                     <BotMascot bot={bot} live="idle" />
                     <span className="bzpn">
-                      {thread?.unread && <i className="bzdot" role="img" aria-label="Non lu" />}
+                      {thread?.unread && (
+                        <i className="bzdot" role="img" aria-label={tr("unread")} />
+                      )}
                       <span>{bot.name}</span>
                     </span>
                   </button>
@@ -126,7 +126,8 @@ export function BotsHome(props: { env: BotsEnv; query: string; onQuery: (q: stri
             ))}
             {list.hidden.length > 0 && (
               <button className="bzhid" onClick={() => env.go({ v: "hidden" })}>
-                Discussions masquées<span>{list.hidden.length}</span>
+                {tr("hiddenChats")}
+                <span>{list.hidden.length}</span>
                 <I n="right" s={15} />
               </button>
             )}
@@ -137,7 +138,7 @@ export function BotsHome(props: { env: BotsEnv; query: string; onQuery: (q: stri
         <div className="bzbot hm">
           <button
             className="gb glass press bzgal"
-            aria-label="Modèles de bots"
+            aria-label={tr("botTemplates")}
             onClick={() => env.openSheet({ k: "tpl" })}
           >
             <GalleryIcon />
@@ -146,10 +147,10 @@ export function BotsHome(props: { env: BotsEnv; query: string; onQuery: (q: stri
             <SearchIcon />
             <input
               type="search"
-              placeholder="Rechercher"
+              placeholder={tr("search")}
               value={props.query}
               autoComplete="off"
-              aria-label="Rechercher un bot"
+              aria-label={tr("searchBots")}
               onChange={(e) => props.onQuery(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === "Escape" && props.query) {
@@ -176,15 +177,15 @@ export function BotHidden(props: { env: BotsEnv; current: boolean }) {
   return (
     <>
       <div className="bztop hd">
-        <button className="gb glass press" aria-label="Retour" onClick={env.back}>
+        <button className="gb glass press" aria-label={tr("back")} onClick={env.back}>
           <BackIcon />
         </button>
         <span className="bzwho glass ttl">
-          <b>Discussions masquées</b>
+          <b>{tr("hiddenChats")}</b>
         </span>
         <button
           className="gb glass press"
-          aria-label="À propos des discussions masquées"
+          aria-label={tr("aboutHidden")}
           onClick={() => env.openSheet({ k: "hidinfo" })}
         >
           <HelpIcon />
@@ -201,7 +202,7 @@ export function BotHidden(props: { env: BotsEnv; current: boolean }) {
               >
                 <BotMascot bot={bot} />
                 <b>{bot.name}</b>
-                {thread?.unread && <i className="bzdot" role="img" aria-label="Non lu" />}
+                {thread?.unread && <i className="bzdot" role="img" aria-label={tr("unread")} />}
               </button>
               <button
                 className="bzun press"
@@ -212,7 +213,7 @@ export function BotHidden(props: { env: BotsEnv; current: boolean }) {
                   if (hidden.length === 1) env.go({ v: "home" });
                 }}
               >
-                Ne plus masquer
+                {tr("unhide")}
               </button>
             </div>
           ))}
@@ -271,26 +272,26 @@ export function BotProfile(props: { env: BotsEnv; view: BotPageView; current: bo
       <Bzi n="chev" />
     </button>
   );
-  const model = modelNameOf(hermesAgent(env)?.models, thread?.model) ?? "Par défaut";
+  const model = modelNameOf(hermesAgent(env)?.models, thread?.model) ?? tr("byDefault");
   const gateway = env.hermes?.gateway;
   return (
     <>
       <div className="bztop pf">
-        <button className="gb glass press" aria-label="Retour" onClick={env.back}>
+        <button className="gb glass press" aria-label={tr("back")} onClick={env.back}>
           <I n="left" s={22} />
         </button>
         <span />
         <span className="bztr">
           <button
             className="gb glass press"
-            aria-label="Partager comme modèle"
+            aria-label={tr("shareAsTemplate")}
             onClick={() => shareBot(bot)}
           >
             <Bzi n="share" />
           </button>
           <button
             className="gb glass press"
-            aria-label="Actions"
+            aria-label={tr("actions")}
             onClick={() => env.openCtx(bot.id, true)}
           >
             <Bzi n="dots" />
@@ -307,43 +308,43 @@ export function BotProfile(props: { env: BotsEnv; view: BotPageView; current: bo
                 className="bzmod press"
                 onClick={() => env.openSheet({ k: "edit", botId: bot.id })}
               >
-                Modifier
+                {tr("edit")}
               </button>
             )}
           </div>
           <div className="bzcard">
-            {row("lib", "Bibliothèque", files ? String(files) : "", () =>
+            {row("lib", tr("library"), files ? String(files) : "", () =>
               env.openSheet({ k: "lib", botId: bot.id }),
             )}
             {row(
               "pc",
-              "Ordinateur",
-              thread?.status === "running" ? "Au travail" : "Inactif",
+              tr("computer"),
+              thread?.status === "running" ? tr("atWork") : tr("inactive"),
               settings,
             )}
           </div>
-          <div className="bzlab">Configurer le bot</div>
+          <div className="bzlab">{tr("configureBot")}</div>
           <div className="bzcard">
             {bot.main &&
               row(
                 "talk",
                 "Discord",
-                gateway ? (gateway.running ? "Connecté" : "Arrêté") : "",
+                gateway ? (gateway.running ? tr("connected") : tr("stopped")) : "",
                 settings,
               )}
-            {row("model", "Modèle", model, settings)}
-            {row("clock", "Routines", routinesLine(routines?.routines), () =>
+            {row("model", tr("model"), model, settings)}
+            {row("clock", tr("routines"), routinesLine(routines?.routines), () =>
               env.go({ v: "routines", botId: bot.id, ...fromOf(view) }),
             )}
           </div>
           <div className="bzcard">
             <div className="bzpr nt">
-              <span>Notifications</span>
+              <span>{tr("notifications")}</span>
               <button
                 className="bzsw"
                 role="switch"
                 aria-checked={bot.notify}
-                aria-label="Notifications"
+                aria-label={tr("notifications")}
                 onClick={() => {
                   navigator.vibrate?.(5);
                   connection
@@ -358,7 +359,7 @@ export function BotProfile(props: { env: BotsEnv; view: BotPageView; current: bo
               />
             </div>
           </div>
-          <p className="bzcap">Recevoir une notification quand ce bot termine ou t'attend</p>
+          <p className="bzcap">{tr("botNotify")}</p>
         </div>
       </div>
     </>
@@ -377,10 +378,10 @@ export function BotRoutines(props: { env: BotsEnv; view: BotPageView; current: b
     <>
       <div className="bzfade pg" />
       <div className="bztop hd">
-        <button className="gb glass press" aria-label="Retour" onClick={env.back}>
+        <button className="gb glass press" aria-label={tr("back")} onClick={env.back}>
           <BackIcon />
         </button>
-        <span className="bzttl">Routines</span>
+        <span className="bzttl">{tr("routines")}</span>
         <span />
       </div>
       <div className="bzscroll rts" style={tint(bot)}>
@@ -414,7 +415,7 @@ export function BotRoutines(props: { env: BotsEnv; view: BotPageView; current: b
                 env.go({ v: "chat", botId: bot.id, ...fromOf(view) });
               }}
             >
-              Nouvelle routine
+              {tr("newRoutine")}
             </button>
           </div>
           <RoutinePreview env={env} botId={bot.id} />
@@ -446,7 +447,7 @@ export function BotRoutine(props: {
     <>
       <div className="bzfade pg" />
       <div className="bztop hd">
-        <button className="gb glass press" aria-label="Retour" onClick={env.back}>
+        <button className="gb glass press" aria-label={tr("back")} onClick={env.back}>
           <BackIcon />
         </button>
         <span className="bzttl">{routine?.name ?? ""}</span>
@@ -457,20 +458,20 @@ export function BotRoutine(props: {
           <div className="bzcol">
             <div className="bzcard rl">
               <div className="bzra">
-                Actif
-                <RoutineSwitch env={env} botId={bot.id} routine={routine} label="Actif" />
+                {tr("active")}
+                <RoutineSwitch env={env} botId={bot.id} routine={routine} label={tr("active")} />
               </div>
             </div>
-            <div className="bzlab rl">Instruction</div>
+            <div className="bzlab rl">{tr("prompt")}</div>
             <div className="bzcard rl">
               <p className="bzins">{routine.instruction}</p>
             </div>
-            <div className="bzlab rl">Planification</div>
+            <div className="bzlab rl">{tr("scheduling")}</div>
             <div className="bzcard rl">
               <div className="bzra">{routine.when}</div>
               <div className="bzra two">
-                <span>Prochaine exécution</span>
-                <em>{routine.active ? nextRun(routine.next) : "En pause"}</em>
+                <span>{tr("nextRun")}</span>
+                <em>{routine.active ? nextRun(routine.next) : tr("paused")}</em>
               </div>
             </div>
             <div className="bzcard rl">
@@ -478,7 +479,7 @@ export function BotRoutine(props: {
                 className="bzra"
                 onClick={() => env.openSheet({ k: "hist", botId: bot.id, routineId: routine.id })}
               >
-                Historique des exécutions
+                {tr("runHistory")}
                 <Bzi n="chev" />
               </button>
             </div>
@@ -493,10 +494,10 @@ export function BotRoutine(props: {
                       botId: bot.id,
                       routineId: routine.id,
                     })
-                    .then(() => notify(`« ${routine.name} » se lance`), failed)
+                    .then(() => notify(tr("startingRoutine", routine.name)), failed)
                 }
               >
-                Lancer maintenant
+                {tr("runNow")}
               </button>
               <button
                 className="bzra blue"
@@ -505,7 +506,7 @@ export function BotRoutine(props: {
                   env.go({ v: "chat", botId: bot.id, ...fromOf(view) });
                 }}
               >
-                Modifier la routine
+                {tr("editRoutine")}
               </button>
             </div>
             <div className="bzcard rl">
@@ -513,9 +514,9 @@ export function BotRoutine(props: {
                 className="bzra red"
                 onClick={() =>
                   env.confirm({
-                    title: `Supprimer « ${routine.name} » ?`,
-                    text: `${bot.name} ne la lancera plus.`,
-                    action: "Supprimer",
+                    title: tr("deleteRoutineNamed", routine.name),
+                    text: tr("stopRoutine", bot.name),
+                    action: tr("removeForever"),
                     run: async () => {
                       await connection.request({
                         type: "bot.routineDelete",
@@ -528,7 +529,7 @@ export function BotRoutine(props: {
                   })
                 }
               >
-                Supprimer la routine
+                {tr("removeRoutine")}
               </button>
             </div>
           </div>

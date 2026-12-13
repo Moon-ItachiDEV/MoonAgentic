@@ -1,3 +1,4 @@
+import { tr } from "../i18n/text.ts";
 import { ActionResult } from "./ActionResult.tsx";
 import { useState, useSyncExternalStore } from "react";
 import { PrefSection, PrefRow } from "../v2/Pref.tsx";
@@ -25,23 +26,14 @@ export function ReadingControls() {
     remember(undo ? undefined : saved);
     const persisted = setDisplay(value);
     edit(undefined);
-    announce(
-      persisted
-        ? undo
-          ? "Affichage précédent rétabli."
-          : "Affichage enregistré sur cet appareil."
-        : "Stockage indisponible. Ce choix vaut pour cette fenêtre.",
-    );
+    announce(persisted ? (undo ? tr("restoredDisplay") : tr("savedDisplay")) : tr("windowOnly"));
   };
   return (
-    <PrefSection
-      title="Confort de lecture"
-      text="Ajuste l’interface de cet appareil. La carte montre le résultat avant application."
-    >
-      <PrefRow title="Taille du texte">
+    <PrefSection title={tr("comfort")} text={tr("comfortPreview")}>
+      <PrefRow title={tr("textSize")}>
         <select
           className="display-choice"
-          aria-label="Taille du texte"
+          aria-label={tr("textSize")}
           value={next.scale}
           onChange={(e) => change({ scale: Number(e.target.value) as Display["scale"] })}
         >
@@ -52,35 +44,32 @@ export function ReadingControls() {
           ))}
         </select>
       </PrefRow>
-      <PrefRow title="Espacement">
+      <PrefRow title={tr("spacing")}>
         <select
           className="display-choice"
-          aria-label="Espacement"
+          aria-label={tr("spacing")}
           value={next.density}
           onChange={(e) => change({ density: e.target.value as Display["density"] })}
         >
-          <option value="compact">Compact</option>
-          <option value="normal">Standard</option>
-          <option value="roomy">Aéré</option>
+          <option value="compact">{tr("compact")}</option>
+          <option value="normal">{tr("normal")}</option>
+          <option value="roomy">{tr("roomy")}</option>
         </select>
       </PrefRow>
-      <PrefRow title="Contraste renforcé">
+      <PrefRow title={tr("stronger")}>
         <input
           className="display-option"
           type="checkbox"
-          aria-label="Contraste renforcé"
+          aria-label={tr("stronger")}
           checked={next.contrast}
           onChange={(e) => change({ contrast: e.target.checked })}
         />
       </PrefRow>
-      <PrefRow
-        title="Réduire les animations"
-        text="Le choix de ton système reste prioritaire s’il réduit déjà les animations."
-      >
+      <PrefRow title={tr("reduceMotion")} text={tr("motionHint")}>
         <input
           className="display-option"
           type="checkbox"
-          aria-label="Réduire les animations"
+          aria-label={tr("reduceMotion")}
           checked={next.motion === "reduce"}
           onChange={(e) => change({ motion: e.target.checked ? "reduce" : "system" })}
         />
@@ -89,30 +78,29 @@ export function ReadingControls() {
         className="reading-demo"
         {...displayData(next)}
         role="group"
-        aria-label="Aperçu de l’affichage"
+        aria-label={tr("displayPreview")}
       >
         <div className="detail-card">
-          <strong>Aperçu · {next.scale} %</strong>
-          <p>
-            Ton agent a terminé la vérification des fichiers du projet. Tu peux reprendre la
-            discussion.
-          </p>
+          <strong>
+            {tr("preview")} {next.scale} %
+          </strong>
+          <p>{tr("sampleAnswer")}</p>
           <button className="b2 soft press" onClick={() => edit(undefined)}>
-            Annuler l’aperçu
+            {tr("cancelPreview")}
           </button>
         </div>
       </div>
       <div className="display-actions detail-actions">
         <button className="b2 soft press" onClick={() => edit(defaults)}>
-          Valeurs par défaut
+          {tr("defaults")}
         </button>
         {previous && (
           <button className="b2 soft press" onClick={() => save(previous, true)}>
-            Rétablir l’affichage précédent
+            {tr("restoreDisplay")}
           </button>
         )}
         <button className="b2 ink press" disabled={!draft} onClick={() => save(next)}>
-          Appliquer l’affichage
+          {tr("applyDisplay")}
         </button>
       </div>
       <ActionResult message={message} />

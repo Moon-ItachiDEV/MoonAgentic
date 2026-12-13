@@ -1,3 +1,4 @@
+import { tr } from "../i18n/text.ts";
 import { ActionResult } from "./ActionResult.tsx";
 import { useState } from "react";
 import { PrefSection, PrefRow } from "../v2/Pref.tsx";
@@ -25,28 +26,13 @@ export function KeySettings() {
     tell("");
   };
   return (
-    <PrefSection
-      title="Clavier et raccourcis"
-      text="Sur cet appareil, les raccourcis personnalisés restent inactifs dans les champs de saisie et les panneaux ouverts."
-    >
+    <PrefSection title={tr("keyboard")} text={tr("keyboardHint")}>
       <details className="key-map">
-        <summary>Commandes par écran</summary>
-        <p>
-          Dans un panneau, utilise Tab et Maj + Tab pour passer d’une commande à l’autre. Échap
-          revient au niveau précédent.
-        </p>
-        <p>
-          Recherche et listes de modèles · flèches verticales pour choisir, Entrée pour ouvrir. Une
-          étoile reste une commande distincte.
-        </p>
-        <p>
-          Agenda · flèches pour changer de jour. Début et Fin rejoignent les limites de la semaine.
-        </p>
-        <p>
-          Saisie · la recherche d’origine fonctionne aussi dans le compositeur. Les deux raccourcis
-          d’origine de recherche et de verrouillage peuvent déjà servir au navigateur. Désactive-les
-          ou réattribue-les en cas de conflit, notamment avec un lecteur d’écran.
-        </p>
+        <summary>{tr("keyMap")}</summary>
+        <p>{tr("keyPanel")}</p>
+        <p>{tr("keySearch")}</p>
+        <p>{tr("keyCalendar")}</p>
+        <p>{tr("keyConflicts")}</p>
       </details>
       {names.map((name) => (
         <PrefRow key={name} title={commands[name]} className="shortcut-line">
@@ -57,12 +43,12 @@ export function KeySettings() {
             value={next[name]}
             onChange={(e) => edit({ ...next, [name]: e.target.value })}
           >
-            <option value="">Aucun</option>
+            <option value="">{tr("none")}</option>
             {original[name] && <option value={original[name]}>{formatKey(original[name])}</option>}
             {choices.map((chord) => (
               <option value={chord} key={chord}>
                 {formatKey(chord)}
-                {names.some((n) => n !== name && next[n] === chord) ? " · utilisé" : ""}
+                {names.some((n) => n !== name && next[n] === chord) ? tr("usedKey") : ""}
               </option>
             ))}
           </select>
@@ -70,16 +56,16 @@ export function KeySettings() {
       ))}
       {duplicates.length > 0 && (
         <div className="display-status" role="alert">
-          Raccourci en conflit · {duplicates.map((name) => commands[name]).join(" / ")}. Chaque
-          action doit avoir sa propre combinaison.
+          {tr("keyConflict")} {duplicates.map((name) => commands[name]).join(" / ")}
+          {tr("onePerAction")}
         </div>
       )}
       <div className="display-actions detail-actions">
         <button className="b2 soft press" onClick={() => edit(none)}>
-          Tout désactiver
+          {tr("disableAll")}
         </button>
         <button className="b2 soft press" onClick={() => edit(original)}>
-          Raccourcis d’origine
+          {tr("originalKeys")}
         </button>
         <button
           className="b2 ink press"
@@ -87,14 +73,10 @@ export function KeySettings() {
           onClick={() => {
             const kept = saveKeys(next);
             set(undefined);
-            tell(
-              kept
-                ? "Raccourcis enregistrés sur cet appareil."
-                : "Stockage indisponible. Ce choix vaut pour cette fenêtre.",
-            );
+            tell(kept ? tr("keysSaved") : tr("windowOnly"));
           }}
         >
-          Enregistrer les raccourcis
+          {tr("saveKeys")}
         </button>
       </div>
       <ActionResult message={message} />

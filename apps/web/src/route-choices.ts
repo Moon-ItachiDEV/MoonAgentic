@@ -1,3 +1,4 @@
+import { tr } from "./i18n/text.ts";
 import type { AgentInfo, Favorites } from "@moonagentic/protocol";
 import { modelNameOf } from "./model-label.ts";
 
@@ -59,9 +60,9 @@ export function routeChoices(
             value,
             agentId: route.agentId,
             model: route.model,
-            label: route.model ?? "Modèle par défaut",
+            label: route.model ?? tr("defaultModel"),
           };
-      if (!agent?.available) option.label += " (indisponible)";
+      if (!agent?.available) option.label += tr("unavailableSuffix");
       const group = groups.find((g) => g.agent.id === route.agentId);
       if (group) group.options.unshift(option);
       else
@@ -80,6 +81,6 @@ function line(agent: AgentInfo, model?: string): RouteOption {
     value: routeValue(agent.id, model),
     agentId: agent.id,
     ...(model ? { model } : {}),
-    label: name ?? "Modèle par défaut",
+    label: name ?? tr("defaultModel"),
   };
 }

@@ -1,3 +1,4 @@
+import { tr } from "../i18n/text.ts";
 import { trackEditor } from "../native-inbox.ts";
 import { desktopShell, type DesktopDraft } from "../desktop.ts";
 import { setThreadModel } from "../thread-model.ts";
@@ -332,7 +333,7 @@ export function Composer(props: {
       (thread && thread.agentId !== d.agentId) ||
       !agents.some((a) => a.id === d.agentId && a.available)
     ) {
-      connection.notify("Destination modifiée. Reprends le partage depuis le bureau.");
+      connection.notify(tr("changedDestination"));
       return;
     }
     if (!thread) {
@@ -699,14 +700,14 @@ export function Composer(props: {
   const empty =
     trigger?.kind === "@"
       ? files
-        ? "Aucun fichier ne correspond."
+        ? tr("noMatchFile")
         : fileFailed
-          ? "Recherche impossible. Entrée pour réessayer, Échap pour quitter."
-          : "Je cherche dans le projet…"
+          ? tr("retrySearch")
+          : tr("searchingProject")
       : trigger?.kind === "$"
         ? known.skills.length
-          ? "Aucun skill ne correspond."
-          : "Aucun skill trouvé. Ils se rangent dans .claude/skills ou .agents/skills, dans le projet ou chez toi."
+          ? tr("noMatchSkill")
+          : tr("noSkill")
         : null;
   // A `/` word that matches no command is just text.
   const suggesting = !!trigger && !pickerOpen && (suggestions.length > 0 || !!empty);
@@ -727,7 +728,7 @@ export function Composer(props: {
         return;
       case "review":
         if (!project) {
-          connection.notify("Choisis d'abord un projet.");
+          connection.notify(tr("selectFirst"));
           return;
         }
         props.onReview(rest);
@@ -735,7 +736,7 @@ export function Composer(props: {
         return;
       case "lock":
         if (!project) {
-          connection.notify("Choisis d'abord un projet.");
+          connection.notify(tr("selectFirst"));
           return;
         }
         putText("", 0);
@@ -852,7 +853,7 @@ export function Composer(props: {
     // While the agent works, what is written waits for the end of its turn.
     if (thread && running) {
       if (images.drafts.length) {
-        connection.notify("Une image part avec un message envoyé entre deux réponses.");
+        connection.notify(tr("sendBetween"));
         return;
       }
       enqueue(submission.text, { text, prs }, reviewed?.expected);
@@ -1036,18 +1037,21 @@ export function Composer(props: {
   // The model that answers, as above its answers, rather than the program that runs it.
   const speaker = agent && thread ? speakerName(agent, thread) : "l'agent";
   const placeholder = voice
-    ? "Je t'écoute…"
+    ? tr("listening")
     : props.placeholder
       ? props.placeholder
       : thread?.archived
-        ? "Écrire pour rouvrir le fil"
+        ? tr("writeToReopen")
         : thread && running
-          ? "Ajouter une consigne"
+          ? tr("instruction")
           : thread
-            ? `Répondre à ${speaker}`
-            : `Demander à ${(modelName ?? agent?.name ?? "tes agents")
-                .replace(/^Gemini \d+(\.\d+)? /, "")
-                .replace(/\s*\([^)]*\)$/, "")}`;
+            ? tr("replyTo", speaker)
+            : tr(
+                "ask",
+                (modelName ?? agent?.name ?? tr("yourAgents"))
+                  .replace(/^Gemini \d+(\.\d+)? /, "")
+                  .replace(/\s*\([^)]*\)$/, ""),
+              );
 
   // On a phone the composer is one line until it is used, as in the mockup.
   const hasImages = images.drafts.length > 0;
@@ -1100,7 +1104,7 @@ export function Composer(props: {
   };
   const hasText = text.trim().length > 0 || prs.length > 0;
   const hasDraft = hasText || hasImages;
-  const agentLabel = agent?.name ?? (thread ? "Agent retiré" : "Aucun agent installé");
+  const agentLabel = agent?.name ?? (thread ? tr("agentRemoved") : tr("noInstalled"));
   const effortName = effort?.choices.find((c) => c.id === settings[effort.id])?.name;
   const noProject = !project && !props.onNeedProject;
   const context: ComposerContext = {
@@ -1147,11 +1151,11 @@ export function Composer(props: {
     <button
       className={size === 20 ? "cb soft" : "cb"}
       data-a="pmenu"
-      aria-label="Ajouter"
+      aria-label={tr("add")}
       aria-haspopup="menu"
       aria-expanded={plusOpen}
       disabled={noProject}
-      title={noProject ? "Crée d'abord un projet" : undefined}
+      title={noProject ? tr("createFirst") : undefined}
       onClick={() => {
         if (!plusOpen) closeMenus("plus");
         setPlusOpen(!plusOpen);
@@ -1166,8 +1170,8 @@ export function Composer(props: {
     !hasDraft && (
       <button
         className={`cb${soft ? " soft" : ""} mic`}
-        aria-label="Dicter"
-        title="Dicter"
+        aria-label={tr("dictate")}
+        title={tr("dictate")}
         onClick={() =>
           readPref("dictationNotice") === "1" ? startVoice() : setPrep({ tool: "guide" })
         }
@@ -1182,7 +1186,7 @@ export function Composer(props: {
         key="voice-stop"
         type="button"
         className="cb stop vox"
-        aria-label="Terminer la dictée"
+        aria-label={tr("finishDictation")}
         onClick={stopVoice}
       >
         <I n="stop" s={13} />
@@ -1199,8 +1203,8 @@ export function Composer(props: {
           key="turn-stop"
           type="button"
           className={`cb stop${hasText ? " soft" : ""}`}
-          aria-label="Arrêter"
-          title="Arrêter"
+          aria-label={tr("stop")}
+          title={tr("stop")}
           onClick={() => {
             if (!thread || isVoiceCancelGuarded(voiceEndedAt.current)) return;
             connection.send({ type: "thread.cancel", threadId: thread.id });
@@ -1211,8 +1215,8 @@ export function Composer(props: {
         {hasText && (
           <button
             className="cb go"
-            aria-label="Mettre en file"
-            title="Mettre en file : part dès que l'agent a fini (Entrée)"
+            aria-label={tr("enqueue")}
+            title={tr("queueHint")}
             disabled={busy}
             onClick={() => void submit()}
           >
@@ -1225,7 +1229,7 @@ export function Composer(props: {
     sendButtons = (
       <button
         className="cb go alt"
-        aria-label={`Envoyer à ${roomier.name}`}
+        aria-label={tr("sendTo", roomier.name)}
         disabled={!canSend}
         onClick={() => void submit(roomier.id)}
       >
@@ -1237,8 +1241,8 @@ export function Composer(props: {
     sendButtons = hasDraft && (
       <button
         className="cb go"
-        aria-label="Envoyer"
-        title={images.sending ? "L'image finit d'arriver sur le serveur" : undefined}
+        aria-label={tr("send")}
+        title={images.sending ? tr("imageUploading") : undefined}
         disabled={!canSend}
         onClick={() => void submit()}
       >
@@ -1248,12 +1252,8 @@ export function Composer(props: {
 
   const accessPill = (folded: boolean) => {
     const icon = full ? "bolt" : mode === "edits" ? "edit" : "hand";
-    const label = full ? "Accès complet" : mode === "edits" ? "Éditions auto" : "Supervisé";
-    const aria = full
-      ? "Accès complet : l'agent agit sans demander"
-      : mode === "edits"
-        ? "Éditions auto : modifie les fichiers du fil sans demander"
-        : "Supervisé : demande avant d'agir";
+    const label = full ? tr("fullAccess") : mode === "edits" ? tr("autoEdits") : tr("supervised");
+    const aria = full ? tr("fullHint") : mode === "edits" ? tr("editsHint") : tr("supervisedHint");
     return (
       <button
         type="button"
@@ -1310,22 +1310,22 @@ export function Composer(props: {
               {trayQuota.roomier && trayQuota.onSwitch ? (
                 <button
                   className="b2 soft press"
-                  aria-label={`Passer à ${trayQuota.roomier.name}`}
+                  aria-label={tr("switchToAgent", trayQuota.roomier.name)}
                   onClick={trayQuota.onSwitch}
                 >
-                  <span className="wo">Passer à </span>
+                  <span className="wo">{tr("switchTo")} </span>
                   <span className="nm">{trayQuota.roomier.name}</span>
                 </button>
               ) : (
                 trayQuota.onLimits && (
                   <button className="b2 soft press" onClick={trayQuota.onLimits}>
-                    Voir les limites
+                    {tr("limits")}
                   </button>
                 )
               )}
               <button
                 className="gbt press"
-                aria-label="Masquer cet avertissement"
+                aria-label={tr("hideWarning")}
                 onClick={trayQuota.onDismiss}
               >
                 <I n="x" s={14} />
@@ -1334,7 +1334,7 @@ export function Composer(props: {
           )}
           {localOnly && (
             <span role="alert" className="ppill">
-              Stockage indisponible. Garde une copie du brouillon avant de fermer.
+              {tr("draftUnsaved")}
             </span>
           )}
           {draftOf && (
@@ -1364,7 +1364,7 @@ export function Composer(props: {
         <ComposerImages drafts={images.drafts} onRemove={images.remove} />
         {dropping && (
           <div className="cdrop" aria-hidden>
-            Dépose une image ou une vidéo pour la joindre
+            {tr("dropMedia")}
           </div>
         )}
         <input
@@ -1373,7 +1373,7 @@ export function Composer(props: {
           accept={MEDIA_ACCEPT}
           multiple
           hidden
-          aria-label="Choisir des images ou des vidéos"
+          aria-label={tr("pickMedia")}
           onChange={takePicked}
         />
         <input
@@ -1382,7 +1382,7 @@ export function Composer(props: {
           accept="image/*"
           capture="environment"
           hidden
-          aria-label="Prendre une photo"
+          aria-label={tr("takePhoto")}
           onChange={takePicked}
         />
         {prs.length > 0 && (
@@ -1422,7 +1422,7 @@ export function Composer(props: {
             value={text}
             data-thread-id={thread?.id}
             placeholder={placeholder}
-            aria-label={props.label ?? "Message"}
+            aria-label={props.label ?? tr("message")}
             role="combobox"
             aria-autocomplete="list"
             aria-expanded={suggesting}
@@ -1561,7 +1561,7 @@ export function Composer(props: {
           {usage && !outside && (
             <button
               className={`gz${usedShare >= 90 ? " full" : ""}${ctxOpen ? " on" : ""}`}
-              aria-label={`Contexte utilisé : ${usedShare} %`}
+              aria-label={tr("contextUsed", usedShare)}
               aria-haspopup="dialog"
               aria-expanded={ctxOpen}
               onClick={() => {
@@ -1578,12 +1578,15 @@ export function Composer(props: {
             disabled={thread ? running : !agent?.available}
             title={
               thread && running
-                ? "L'agent et ses réglages se changent entre deux réponses"
+                ? tr("betweenReplies")
                 : thread && !agent?.available
-                  ? "Cet agent n'est plus disponible : choisis-en un autre pour continuer"
+                  ? tr("unavailableAgent")
                   : undefined
             }
-            aria-label={`Agent : ${[agentLabel, modelName, modeName, effortName].filter(Boolean).join(" ")}`}
+            aria-label={tr(
+              "agentLabel",
+              [agentLabel, modelName, modeName, effortName].filter(Boolean).join(" "),
+            )}
             aria-haspopup="menu"
             aria-expanded={pickerOpen}
             onClick={() => {
@@ -1608,10 +1611,10 @@ export function Composer(props: {
       {voice && (
         <div className="vxh">
           <button onClick={stopVoice}>
-            <kbd>Entrée</kbd> terminer
+            <kbd>{tr("enter")}</kbd> {tr("finish")}
           </button>
           <button onClick={cancelVoice}>
-            <kbd>Échap</kbd> annuler
+            <kbd>{tr("escape")}</kbd> {tr("cancelLower")}
           </button>
         </div>
       )}
@@ -1738,11 +1741,12 @@ export function Composer(props: {
         </Suspense>
       )}
       {ctxOpen && usage && !outside && (
-        <div className="ctxp" role="dialog" aria-label="Contexte de l'agent">
+        <div className="ctxp" role="dialog" aria-label={tr("agentContext")}>
           <div className="cxh">
             <b>{usedShare} %</b>
             <span>
-              {Math.round(usage.used / 1000)} k sur {Math.round(usage.size / 1000)} k jetons
+              {Math.round(usage.used / 1000)} {tr("tokensOf")} {Math.round(usage.size / 1000)}{" "}
+              {tr("tokensK")}
             </span>
           </div>
           <div className="cxb">
@@ -1761,7 +1765,7 @@ export function Composer(props: {
                 connection.send({ type: "thread.send", threadId: thread.id, text: "/compact" });
               }}
             >
-              Compacter
+              {tr("compactContext")}
             </button>
           )}
         </div>
@@ -1776,7 +1780,7 @@ export function Composer(props: {
             favorites={props.favorites}
             projectId={(project ?? looseFolder)?.id}
             inThread={!!thread}
-            agentsTitle={thread ? "Passer à un autre agent" : "Agent"}
+            agentsTitle={thread ? tr("switchAgent") : tr("agent")}
             settings={settings}
             onPickSetting={pickSetting}
             onPickAgent={pickAgent}

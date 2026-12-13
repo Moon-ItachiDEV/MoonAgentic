@@ -1,3 +1,5 @@
+import { tr } from "../i18n/text.ts";
+import { region } from "../i18n/locale.ts";
 import {
   DEFAULT_MAX_TURNS,
   dependencyProblem,
@@ -14,7 +16,7 @@ import { connection, newId } from "../connection.ts";
 import { dependencies, projectLoad } from "./analysis.ts";
 
 const fmt = (zone?: string) =>
-  new Intl.DateTimeFormat("fr-FR", {
+  new Intl.DateTimeFormat(region(), {
     weekday: "short",
     day: "numeric",
     month: "short",
@@ -57,8 +59,8 @@ export function TaskInspector({
   const [error, setError] = useState("");
   if (!task)
     return (
-      <Sheet title="Tâche indisponible" open onClose={onClose}>
-        <p className="detail-page">La tâche n’est plus visible.</p>
+      <Sheet title={tr("missingTask")} open onClose={onClose}>
+        <p className="detail-page">{tr("goneTask")}</p>
       </Sheet>
     );
   const graph = dependencies(tasks, id, after);
@@ -79,7 +81,7 @@ export function TaskInspector({
       await connection.ask({ type: "planner.update", id, requestId: newId(), ...patch });
       onClose();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Changement refusé.");
+      setError(e instanceof Error ? e.message : tr("changeRefused"));
       setBusy(false);
     }
   };
@@ -103,10 +105,10 @@ export function TaskInspector({
     return (
       <div className="detail-card">
         <h4>
-          {change ? "Horaire proposé" : "Horaire actuel"} · {local.format(target.at)}
+          {change ? tr("proposedTime") : tr("currentTime")} · {local.format(target.at)}
         </h4>
         <small>
-          {near.length} départs à moins d’une heure · {maxTurns} places partagées
+          {near.length} {tr("startsSoon")} {maxTurns} {tr("sharedSlots")}
         </small>
         <ul>
           {near.map((row) => (
@@ -116,8 +118,8 @@ export function TaskInspector({
               <br />
               <small>
                 {row.blocked || !Number.isFinite(row.late)
-                  ? "Attente indéterminée"
-                  : `Attente estimée de ${wait(row.early)} à ${wait(row.late)} min`}
+                  ? tr("unknownWait")
+                  : tr("waitRange", wait(row.early), wait(row.late))}
               </small>
             </li>
           ))}
@@ -126,21 +128,14 @@ export function TaskInspector({
     );
   };
   return (
-    <Sheet open onClose={onClose} title="Horaires et dépendances" sub={label(task)}>
+    <Sheet open onClose={onClose} title={tr("timing")} sub={label(task)}>
       <div className="detail-page">
-        {(error || obsolete) && (
-          <p role="alert">
-            {error ||
-              "La tâche a changé sur un autre appareil. Rouvre cet aperçu avant de modifier le planning."}
-          </p>
-        )}
+        {(error || obsolete) && <p role="alert">{error || tr("changedTask")}</p>}
         {task.repeat && (
           <section className="detail-card">
-            <h3>Prochains passages</h3>
+            <h3>{tr("nextRuns")}</h3>
             <small>
-              {host && task.state !== "paused"
-                ? `Calendrier de l’hôte · ${zone}`
-                : "Estimation, à confirmer sur l’hôte"}
+              {host && task.state !== "paused" ? tr("hostCalendar", zone) : tr("estimateLocal")}
             </small>
             <ol>
               {times
@@ -148,33 +143,40 @@ export function TaskInspector({
                 .slice(0, 5)
                 .map((t) => (
                   <li key={t}>
-                    {local.format(t)} ici{host && <> · {host.format(t)} sur l’hôte</>}
+                    {local.format(t)} ici
+                    {host && (
+                      <>
+                        {" "}
+                        · {host.format(t)} {tr("onHost")}
+                      </>
+                    )}
                   </li>
                 ))}
             </ol>
-            <small>
-              Le changement d’heure suit l’horloge de l’hôte. L’heure de départ effective dépend de
-              la disponibilité de l’agent.
-            </small>
+            <small>{tr("dstHint")}</small>
           </section>
         )}
         <div className="detail-actions">
-          <h3>Dépendances</h3>
+          <h3>{tr("dependencies")}</h3>
           <button className="b2 soft press" aria-pressed={!linear} onClick={() => setLinear(false)}>
-            Schéma
+            {tr("diagram")}
           </button>
           <button className="b2 soft press" aria-pressed={linear} onClick={() => setLinear(true)}>
-            Liste
+            {tr("list")}
           </button>
         </div>
         <p role="status">
           {graph.cycle
-            ? "Cycle détecté"
+            ? tr("cycle")
             : graph.missing
-              ? "Dépendance indisponible"
+              ? tr("dependencyMissing")
               : graph.blocking
-                ? `Premier obstacle · ${label(graph.blocking)}${graph.blocking.ask ? " · réponse humaine attendue" : ""}`
-                : "Aucune tâche bloquante"}
+                ? tr(
+                    "firstBlocker",
+                    label(graph.blocking),
+                    graph.blocking.ask ? tr("humanWait") : "",
+                  )
+                : tr("nothingBlocks")}
         </p>
         <ol className={linear ? "" : "pn-chain"}>
           {chain.map((t) => (
@@ -192,17 +194,17 @@ export function TaskInspector({
         </ol>
         {!!graph.downstream.length && (
           <details>
-            <summary>{graph.downstream.length} tâches dépendantes</summary>
+            <summary>
+              {graph.downstream.length} {tr("dependentTasks")}
+            </summary>
             <ul>
               {graph.downstream.map((t) => (
                 <li key={t.id}>
                   <button className="detail-link" onClick={() => onInspect(t.id)}>
                     {label(t)}
                   </button>{" "}
-                  après{" "}
-                  {t.after && map.has(t.after)
-                    ? label(map.get(t.after)!)
-                    : "une tâche indisponible"}
+                  {tr("after")}{" "}
+                  {t.after && map.has(t.after) ? label(map.get(t.after)!) : tr("unavailableTask")}
                 </li>
               ))}
             </ul>
@@ -211,9 +213,9 @@ export function TaskInspector({
         {plannerWaiting(task) && !task.repeat && (
           <>
             <label>
-              Simuler une dépendance
+              {tr("simulateLink")}
               <select value={after} onChange={(e) => setAfter(e.target.value)}>
-                <option value="">Aucune tâche</option>
+                <option value="">{tr("noTask")}</option>
                 {tasks
                   .filter(
                     (t) =>
@@ -232,17 +234,13 @@ export function TaskInspector({
             {reason && <p role="alert">{reason}</p>}
             {after !== (task.after ?? "") && (
               <>
-                <p>
-                  {after
-                    ? "La tâche attendra la fin de sa dépendance. Son horaire sera retiré."
-                    : "La tâche redeviendra une tâche à faire, sans date."}
-                </p>
+                <p>{after ? tr("linkedHint") : tr("unlinkedHint")}</p>
                 <button
                   className="b2 ink press"
                   disabled={!mayEdit || !!reason}
                   onClick={() => void write({ after: after || null })}
                 >
-                  Confirmer le lien
+                  {tr("confirmLink")}
                 </button>
               </>
             )}
@@ -250,17 +248,13 @@ export function TaskInspector({
         )}
         {task.state === "next" && task.at !== undefined && !after && (
           <>
-            <h3>Comparer la charge</h3>
-            <small>
-              Simulation locale des départs visibles, dans l’ordre prévu. Une place par
-              coordinateur. Durées d’après les tâches terminées du projet ou, à défaut, de 1 à 15
-              minutes. Les quotas et interventions humaines rendent les délais incertains.
-            </small>
+            <h3>{tr("compareLoad")}</h3>
+            <small>{tr("loadHint")}</small>
             {load(false)}
             {!task.repeat && (
               <>
                 <label>
-                  Autre horaire sur cet appareil
+                  {tr("otherTime")}
                   <input
                     type="datetime-local"
                     value={date}
@@ -273,7 +267,7 @@ export function TaskInspector({
                   disabled={!mayEdit || !move}
                   onClick={() => void write({ at })}
                 >
-                  Confirmer le déplacement
+                  {tr("confirmMove")}
                 </button>
               </>
             )}

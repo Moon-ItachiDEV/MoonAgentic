@@ -1,3 +1,4 @@
+import { region } from "../i18n/locale.ts";
 import {
   type ServerMessage,
   type FoundSkill,
@@ -258,7 +259,8 @@ function Problem(props: { text: string }) {
   );
 }
 
-const day = new Intl.DateTimeFormat("fr-FR", { day: "numeric", month: "short", year: "numeric" });
+const day = () =>
+  new Intl.DateTimeFormat(region(), { day: "numeric", month: "short", year: "numeric" });
 
 /** An installed skill: where it is, its agents, and the way to update or remove it. */
 function SkillDetail(props: {
@@ -373,7 +375,7 @@ function SkillDetail(props: {
         {skill.installedAt && (
           <div className="it ro">
             <span className="tx">Installée</span>
-            <span className="rt">{day.format(skill.installedAt)}</span>
+            <span className="rt">{day().format(skill.installedAt)}</span>
           </div>
         )}
       </div>

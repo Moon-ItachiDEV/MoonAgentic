@@ -1,3 +1,4 @@
+import { stamp } from "../i18n/locale.ts";
 import type { ActivityPanel, ActivityRow, ClientMessage, Thread } from "@moonagentic/protocol";
 import { useEffect, useState } from "react";
 import { newId, connection } from "../connection.ts";
@@ -95,7 +96,7 @@ export function Activity({
         Cette commande agit sur les travaux cochés. Elle laisse les autres tâches et les nouvelles
         missions indépendantes. Les processus externes peuvent continuer après l’arrêt du fil.
       </p>
-      {data && <span>Dernière observation · {new Date(data.at).toLocaleString("fr-FR")}</span>}
+      {data && <span>Dernière observation · {stamp(data.at)}</span>}
       {pausedMode && (
         <p>
           Le projet est en pause globale. Sa réactivation laisse en pause les missions arrêtées ici.

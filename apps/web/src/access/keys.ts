@@ -1,15 +1,32 @@
+import { tr } from "../i18n/text.ts";
 import { useSyncExternalStore } from "react";
 import { readPref, writePref } from "../prefs.ts";
 
 export const commands = {
-  search: "Rechercher dans les discussions",
-  lock: "Verrouiller l’app",
-  settings: "Ouvrir les réglages",
-  projects: "Ouvrir les projets",
-  planner: "Ouvrir le Planner",
-  bots: "Ouvrir les bots",
-  decisions: "Ouvrir les décisions",
-  compose: "Placer le curseur dans le message",
+  get search() {
+    return tr("searchChats");
+  },
+  get lock() {
+    return tr("lockDevice");
+  },
+  get settings() {
+    return tr("openSettings");
+  },
+  get projects() {
+    return tr("openProjects");
+  },
+  get planner() {
+    return tr("openPlanner");
+  },
+  get bots() {
+    return tr("openBots");
+  },
+  get decisions() {
+    return tr("openDecisions");
+  },
+  get compose() {
+    return tr("focusMessage");
+  },
 };
 export type Command = keyof typeof commands;
 export const names = Object.keys(commands) as Command[];
@@ -56,7 +73,7 @@ export const formatKey = (s: string) =>
   (ariaKey(s) ?? "")
     .replace("Meta", "⌘")
     .replace("Control", "Ctrl")
-    .replace("Shift", "Maj")
+    .replace("Shift", tr("shift"))
     .replaceAll("+", " + ");
 export const titleKey = (title: string, s: string) =>
   s ? title + " (" + formatKey(s) + ")" : title;
@@ -81,7 +98,7 @@ function subscribe(f: () => void) {
 }
 export const useKeymap = () => useSyncExternalStore(subscribe, () => current);
 export function saveKeys(next: Keymap) {
-  if (conflicts(next).length) throw Error("Raccourcis en conflit.");
+  if (conflicts(next).length) throw Error(tr("conflictError"));
   const raw = JSON.stringify(next);
   writePref("shortcuts", raw);
   current = next;

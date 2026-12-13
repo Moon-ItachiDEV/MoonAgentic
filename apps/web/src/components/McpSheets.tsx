@@ -1,3 +1,4 @@
+import { stamp } from "../i18n/locale.ts";
 import { Matrix } from "../configuration/Matrix.tsx";
 import type { Catalog, LastProbe } from "../configuration/matrix.ts";
 import {
@@ -220,9 +221,7 @@ function ToolRows({
         <div className="it ro">
           <span className="tx">
             <small>
-              {seen?.at
-                ? "Dernier relevé le " + new Date(seen.at).toLocaleString("fr-FR") + ". "
-                : "Connexion inconnue. "}
+              {seen?.at ? "Dernier relevé le " + stamp(seen.at) + ". " : "Connexion inconnue. "}
               Une vérification démarre la commande ou contacte le service.
             </small>
           </span>

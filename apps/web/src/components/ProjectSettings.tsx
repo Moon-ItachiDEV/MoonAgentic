@@ -1,3 +1,4 @@
+import { region } from "../i18n/locale.ts";
 import { RuleReview, ConfirmInstructions } from "../configuration/RuleReview.tsx";
 import { ProjectProfiles } from "../configuration/Profiles.tsx";
 import { DraftBench } from "../configuration/SkillBench.tsx";
@@ -99,11 +100,11 @@ export const routeName = (agents: AgentInfo[], route: Route | undefined): string
 
 /** A size in kilobytes, as « 0,1 / 256 Ko » shows it. */
 const kb = (bytes: number) =>
-  (bytes / 1024).toLocaleString("fr-FR", { maximumFractionDigits: bytes < 10_240 ? 1 : 0 });
+  (bytes / 1024).toLocaleString(region(), { maximumFractionDigits: bytes < 10_240 ? 1 : 0 });
 
 /** Thousands as « 12,4 k ». */
 const thousands = (n: number) =>
-  n >= 1000 ? `${(n / 1000).toLocaleString("fr-FR", { maximumFractionDigits: 1 })} k` : String(n);
+  n >= 1000 ? `${(n / 1000).toLocaleString(region(), { maximumFractionDigits: 1 })} k` : String(n);
 
 /**
  * A project's settings, in sections as the Claude app shows them: Général (name, icon, models,
@@ -1190,7 +1191,7 @@ function Usage(props: {
 
 /** « 24 nov. » */
 const dayOf = (at: number) =>
-  new Date(at).toLocaleDateString("fr-FR", { day: "numeric", month: "short" });
+  new Date(at).toLocaleDateString(region(), { day: "numeric", month: "short" });
 
 function Advanced(props: {
   project: Project;

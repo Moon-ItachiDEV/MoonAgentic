@@ -1,3 +1,4 @@
+import { region } from "./i18n/locale.ts";
 import { useSyncExternalStore } from "react";
 import { readPref, writePref } from "./prefs.ts";
 
@@ -35,7 +36,7 @@ export const sizeLabel = (bytes: number) =>
     ? `${bytes} o`
     : bytes < 1024 * 1024
       ? `${Math.ceil(bytes / 1024)} Kio`
-      : `${(bytes / (1024 * 1024)).toLocaleString("fr-FR", { maximumFractionDigits: 2 })} Mio`;
+      : `${(bytes / (1024 * 1024)).toLocaleString(region(), { maximumFractionDigits: 2 })} Mio`;
 
 // Only counts survive the event. Never keep addresses, ticket values or content.
 let messages = 0,

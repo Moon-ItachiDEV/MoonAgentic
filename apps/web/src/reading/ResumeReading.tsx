@@ -1,3 +1,4 @@
+import { region } from "../i18n/locale.ts";
 import type { ReadingPlace, ReadingPoint } from "@moonagentic/protocol";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { connection, newId } from "../connection.ts";
@@ -141,7 +142,7 @@ export function ResumeReading({
                 onClick={() => void open(p)}
               >
                 {{ message: "Message", file: "Fichier", artifact: "Artefact" }[p.kind]} ·{" "}
-                {p.id.slice(-4)} · {new Date(p.createdAt).toLocaleTimeString("fr-FR")}
+                {p.id.slice(-4)} · {new Date(p.createdAt).toLocaleTimeString(region())}
               </button>
             ))
           )}

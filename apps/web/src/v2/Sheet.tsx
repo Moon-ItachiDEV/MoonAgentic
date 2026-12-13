@@ -1,3 +1,4 @@
+import { tr } from "../i18n/text.ts";
 import { useFocusScope } from "../access/focus.ts";
 import { reducedMotion } from "../access/reading.ts";
 import { Fragment, type ReactNode, useEffect, useRef, useState } from "react";
@@ -166,15 +167,15 @@ export function Sheet(props: {
             )}
             {props.onBack ? (
               <>
-                <button className="gb glass x press" aria-label="Retour" onClick={props.onBack}>
+                <button className="gb glass x press" aria-label={tr("back")} onClick={props.onBack}>
                   <I n="back" s={20} />
                 </button>
-                <button className="gb glass xr press" aria-label="Fermer" onClick={onClose}>
+                <button className="gb glass xr press" aria-label={tr("close")} onClick={onClose}>
                   <I n="x" s={18} />
                 </button>
               </>
             ) : (
-              <button className="gb glass x press" aria-label="Fermer" onClick={onClose}>
+              <button className="gb glass x press" aria-label={tr("close")} onClick={onClose}>
                 <I n="x" s={18} />
               </button>
             )}

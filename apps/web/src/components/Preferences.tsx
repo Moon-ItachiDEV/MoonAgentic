@@ -1,3 +1,4 @@
+import { tr } from "../i18n/text.ts";
 // Réglages › Préférences: the models of each role with their backup, the favorites of the
 // composer's wheel, and how much work runs at once. Every value is real and takes effect at once.
 import {
@@ -24,15 +25,54 @@ import { ModelFavorites } from "./ModelFavorites.tsx";
 
 /** Each role as the user reads it, with what it does. */
 export const ROLE_TEXT: Record<Role, { title: string; text: string }> = {
-  orchestrateur: { title: "Orchestrateur", text: "Tient chaque projet et distribue le travail" },
-  builder: { title: "Builder", text: "Corrige les bugs et construit le reste" },
-  reviewer: {
-    title: "Reviewer",
-    text: "Relit le travail, avec un autre regard que celui du builder",
+  orchestrateur: {
+    get title() {
+      return tr("orchestrator");
+    },
+    get text() {
+      return tr("orchestratorHint");
+    },
   },
-  recherche: { title: "Recherche", text: "Cherche, compare, répond à tes questions" },
-  tests: { title: "Tests et ops", text: "Lance les tests et surveille la CI" },
-  redaction: { title: "Rédaction", text: "Écrit les docs, les notes et les textes" },
+  builder: {
+    get title() {
+      return tr("builder");
+    },
+    get text() {
+      return tr("builderHint");
+    },
+  },
+  reviewer: {
+    get title() {
+      return tr("reviewer");
+    },
+    get text() {
+      return tr("reviewerHint");
+    },
+  },
+  recherche: {
+    get title() {
+      return tr("searchTitle");
+    },
+    get text() {
+      return tr("researcherHint");
+    },
+  },
+  tests: {
+    get title() {
+      return tr("ops");
+    },
+    get text() {
+      return tr("opsHint");
+    },
+  },
+  redaction: {
+    get title() {
+      return tr("writing");
+    },
+    get text() {
+      return tr("writerHint");
+    },
+  },
 };
 
 /** The values of a role's menu that are not a model: its default, and « Aucun ». */
@@ -43,7 +83,7 @@ const NONE = "none";
  * the work of another role goes to the coordinator's own agent.
  */
 const mainNone = (role: Role) =>
-  role === "orchestrateur" ? "Choisir à chaque projet" : "Agent du coordinateur";
+  role === "orchestrateur" ? tr("perProject") : tr("coordinatorAgent");
 
 /** A model's name as its agent gives it, else its agent's name. */
 function nameOf(agents: AgentInfo[], choice: AgentChoice): string {
@@ -68,13 +108,13 @@ function RoleSelect(props: {
   const current = set === null ? undefined : (set ?? (pick.byDefault ? undefined : pick.choice));
   const { groups, favoritesOnly } = routeChoices(agents, props.favorites, current, all);
   const title = ROLE_TEXT[role].title;
-  const label = slot === "main" ? `Modèle · ${title}` : `Secours · ${title}`;
+  const label = slot === "main" ? tr("modelFor", title) : tr("fallbackFor", title);
   const choices: Choice[] = [
     {
       value: DEFAULT,
-      label: byDefault ? `Par défaut · ${nameOf(agents, byDefault)}` : "Par défaut",
+      label: byDefault ? tr("defaultNamed", nameOf(agents, byDefault)) : tr("byDefault"),
     },
-    ...(slot === "backup" ? [{ value: NONE, label: "Aucun" }] : []),
+    ...(slot === "backup" ? [{ value: NONE, label: tr("none") }] : []),
     // The orchestrator may be picked for each new project, when its coordinator starts; the
     // work of another role may go to the coordinator's own agent.
     ...(slot === "main" ? [{ value: NONE, label: mainNone(role) }] : []),
@@ -88,11 +128,11 @@ function RoleSelect(props: {
     set === null
       ? slot === "main"
         ? mainNone(role)
-        : "Aucun"
+        : tr("none")
       : pick.choice
         ? nameOf(agents, pick.choice)
         : slot === "backup"
-          ? "Aucun"
+          ? tr("none")
           : mainNone(role);
   return (
     <ChoiceRow
@@ -103,7 +143,13 @@ function RoleSelect(props: {
       choices={choices}
       pill={{ muted: !pick.choice }}
       {...(favoritesOnly || all
-        ? { more: { label: all ? "Favoris" : "Tous", on: all, toggle: () => setAll((on) => !on) } }
+        ? {
+            more: {
+              label: all ? tr("favorites") : tr("all"),
+              on: all,
+              toggle: () => setAll((on) => !on),
+            },
+          }
         : {})}
       onPick={(picked) => {
         const to = picked === NONE || picked === DEFAULT ? undefined : parseRouteValue(picked);
@@ -130,7 +176,7 @@ function Stepper(props: {
   return (
     <span className="stpr" role="group" aria-label={props.label}>
       <button
-        aria-label="Moins"
+        aria-label={tr("fewer")}
         disabled={props.value <= 1}
         onClick={() => props.onChange(props.value - 1)}
       >
@@ -140,7 +186,7 @@ function Stepper(props: {
         {props.value}
       </b>
       <button
-        aria-label="Plus"
+        aria-label={tr("more")}
         disabled={props.value >= props.max}
         onClick={() => props.onChange(props.value + 1)}
       >
@@ -157,11 +203,8 @@ export function Preferences(props: {
 }) {
   const { agents, favorites, coordinator } = props;
   return (
-    <PrefPage text="Qui fait quoi chez tes agents, et qui prend le relais quand l'un d'eux est à bout.">
-      <PrefSection
-        title="Modèles par rôle"
-        text="Si le premier n'a plus de quota, le secours continue le travail, sans que tu aies à t'en occuper."
-      >
+    <PrefPage text={tr("rolesHint")}>
+      <PrefSection title={tr("roleModels")} text={tr("fallbackHint")}>
         {ROLES.map((role) => (
           <PrefRow
             key={role}
@@ -176,7 +219,7 @@ export function Preferences(props: {
               favorites={favorites}
               settings={coordinator}
             />
-            <span className="then">puis</span>
+            <span className="then">{tr("thenUse")}</span>
             <RoleSelect
               role={role}
               slot="backup"
@@ -188,21 +231,18 @@ export function Preferences(props: {
         ))}
       </PrefSection>
       <ModelFavorites agents={agents} favorites={favorites} />
-      <PrefSection title="Combien à la fois">
-        <PrefRow
-          title="Fils en même temps"
-          text="Par projet. Les suivants attendent sagement leur tour"
-        >
+      <PrefSection title={tr("concurrent")}>
+        <PrefRow title={tr("parallelThreads")} text={tr("perProjectHint")}>
           <Stepper
-            label="Fils en même temps"
+            label={tr("parallelThreads")}
             value={coordinator.parallel ?? DEFAULT_PARALLEL}
             max={MAX_PARALLEL}
             onChange={(parallel) => connection.send({ type: "coordinator.setParallel", parallel })}
           />
         </PrefRow>
-        <PrefRow title="Tours en même temps" text="Pour tout MoonAgentic, coordinateurs compris">
+        <PrefRow title={tr("concurrentTurns")} text={tr("acrossApp")}>
           <Stepper
-            label="Tours en même temps sur tout le serveur"
+            label={tr("serverTurns")}
             value={coordinator.maxTurns ?? DEFAULT_MAX_TURNS}
             max={MAX_MAX_TURNS}
             onChange={(maxTurns) => connection.send({ type: "server.setMaxTurns", maxTurns })}

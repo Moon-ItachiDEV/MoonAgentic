@@ -65,10 +65,37 @@ const small = {
   deviceScaleFactor: 2,
   reducedMotion: "reduce" as const,
 };
-it(
-  "keeps titles, action labels, executable examples and user text legible in fourteen narrow views",
-  () =>
+const headlines: Record<string, string> = {
+  "/": "First steps",
+  "/projets": "New project",
+  "/p/atelier": "Enable coordinator",
+  "/planner": "Calendar",
+  "/planner/agenda": "Nothing scheduled",
+  "/bots": "Hermes settings",
+  "/artefacts": "No artifacts",
+  "/pull-requests": "Dependencies and releases",
+  "/reglages/memory": "Remember",
+  "/reglages/preferences": "Models by role",
+  "/reglages/notifications": "Quiet hours",
+  "/t/fil": "Create a form",
+};
+it.each([
+  { lang: "fr", expand: false },
+  { lang: "en", expand: false },
+  { lang: "en", expand: true },
+])(
+  "keeps titles, action labels, executable examples and user text legible in fourteen narrow views ($lang, extended labels $expand)",
+  ({ lang, expand }) =>
     withPage(env, small, async (page, errors) => {
+      const en = lang === "en";
+      await page.evaluate(
+        ({ lang, expand }) => {
+          localStorage.setItem("moonagentic.language", lang);
+          localStorage.setItem("moonagentic.region", lang === "fr" ? "fr-FR" : "en-US");
+          localStorage.setItem("moonagentic.pseudo", expand ? "1" : "");
+        },
+        { lang, expand },
+      );
       await page.evaluate(() =>
         localStorage.setItem(
           "moonagentic.reading",
@@ -87,7 +114,7 @@ it(
             document.querySelector(".scr.open #drawer") ??
             document;
           for (const node of scope.querySelectorAll<HTMLElement>(
-            ".ttl b,.pnhero.h1 .pnh1b b,.pfsel .pfv,.empty.cst .tx,.updb.qw .tx,.bngo,h1.lt,.gl2 .ppill,.sheet .shd h3",
+            ".ttl b,.pjnew,.memtabs button,.uact,.pnhero.h1 .pnh1b b,.pfsel .pfv,.empty.cst .tx,.updb.qw .tx,.bngo,h1.lt,.gl2 .ppill,.sheet .shd h3",
           )) {
             if (node.closest("[inert]") || !node.getClientRects().length) continue;
             const style = getComputedStyle(node);
@@ -107,6 +134,19 @@ it(
         await page.goto(new URL(route, env.url).href);
         await page.locator(marker).first().waitFor();
         await page.locator("[data-connected=yes]").waitFor();
+        expect(await page.locator("html").getAttribute("lang")).toBe(lang);
+        if (en) await page.getByText(headlines[route]!).first().waitFor();
+        if (route === "/projets") {
+          const projectSearch = page.getByRole("searchbox", {
+            name: en ? /^Find a project/ : /^Chercher un projet/,
+          });
+          await projectSearch.click();
+          expect(await projectSearch.evaluate((input) => input === document.activeElement)).toBe(
+            true,
+          );
+          const b = byBtn(page.locator(".pjv"), en ? /^New project/ : /^Nouveau projet/);
+          await b.click({ trial: true });
+        }
         await check(route);
       }
       expect(await page.locator('[data-item="original"]').textContent()).toContain(
@@ -114,18 +154,22 @@ it(
       );
       expect(await page.locator('[data-item="report"] code').textContent()).toBe("pnpm build");
       await page.keyboard.press("Control+k");
-      const query = page.getByRole("combobox", { name: "Rechercher" });
+      const query = page.getByRole("combobox", { name: en ? /^Search/ : /^Rechercher/ });
       await query.waitFor();
       await check("search");
       await query.press("Escape");
-      await page.getByRole("combobox", { name: "Message" }).click();
-      await byBtn(page, /^Agent : /).click();
-      await byBtn(page, /^(Plus|Tous les modèles)$/)
+      await page.getByRole("combobox", { name: /^Message/ }).click();
+      await byBtn(page, en ? /^Agent · / : /^Agent : /).click();
+      await byBtn(page, en ? /^(More|All models)( |$)/ : /^(Plus|Tous les modèles)$/)
         .last()
         .click();
-      const more = byDlg(page, "Tous les modèles");
+      const more = byDlg(page, en ? /^All models/ : "Tous les modèles");
       await more.waitFor();
       await poll(() => more.locator(".gl2 .ppill").count()).toBeGreaterThan(0);
+      await more
+        .getByRole("menuitemradio", { name: /^Démo précis/ })
+        .first()
+        .waitFor();
       await check("models");
       expect(errors).toEqual([]);
     }),
@@ -187,4 +231,50 @@ it(
       },
     ),
   30000,
+);
+
+it(
+  "switches language in place, chooses the region independently and keeps both across loads",
+  () =>
+    withPage(
+      env,
+      { path: "/reglages/appearance", viewport: { width: 1050, height: 810 } },
+      async (page, errors) => {
+        const originalUrl = page.url();
+        await page.getByLabel("Langue de l’interface", { exact: true }).selectOption("en");
+        await byBtn(page, "Appliquer la langue et la région").click();
+        await page.getByRole("heading", { name: "Language and region" }).waitFor();
+        expect(page.url()).toBe(originalUrl);
+        expect(await page.getByLabel("Regional formats", { exact: true }).inputValue()).toBe(
+          "fr-FR",
+        );
+        await page
+          .getByText(/14 févr\. 2026.*17:30.*12.345,67/)
+          .first()
+          .waitFor();
+        await page.getByLabel("Regional formats", { exact: true }).selectOption("en-US");
+        await byBtn(page, "Apply language and region").click();
+        await page
+          .getByText(/Feb 14, 2026.*5:30.*PM.*12,345\.67/)
+          .first()
+          .waitFor();
+        await page.reload();
+        await page.getByText("Glossary", { exact: true }).click();
+        await page.getByText("Thread", { exact: true }).waitFor();
+        await page.getByText("Role", { exact: true }).waitFor();
+        await page.getByText("Quota", { exact: true }).waitFor();
+        const search = page.getByRole("searchbox", { name: "Search settings" });
+        await search.fill("keyboard");
+        await search.press("Enter");
+        expect(page.url()).toBe(originalUrl);
+        await page.getByLabel("Interface language", { exact: true }).selectOption("fr");
+        await byBtn(page, "Apply language and region").click();
+        await page.getByRole("heading", { name: "Langue et région" }).waitFor();
+        expect(await page.getByLabel("Formats régionaux", { exact: true }).inputValue()).toBe(
+          "en-US",
+        );
+        expect(errors).toEqual([]);
+      },
+    ),
+  60000,
 );

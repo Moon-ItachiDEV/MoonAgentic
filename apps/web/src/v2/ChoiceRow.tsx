@@ -50,7 +50,9 @@ export function ChoiceRow(props: {
           aria-label={`${props.label ?? props.title} : ${props.shown}`}
           onClick={() => setOpen(true)}
         >
-          <span className="pfv">{props.shown}</span>
+          <span className="pfv" title={props.shown}>
+            {props.shown}
+          </span>
           <I n="down" s={14} />
         </button>
       ) : (

@@ -1,3 +1,4 @@
+import { region, stamp } from "../i18n/locale.ts";
 import {
   missionScope,
   type MissionBudget,
@@ -8,8 +9,8 @@ import { useState } from "react";
 import { connection, newId } from "../connection.ts";
 import { useMissionData } from "./useMissionData.ts";
 
-const fmt = (n: number) => n.toLocaleString("fr-FR", { maximumFractionDigits: 8 });
-const date = (v: number) => new Date(v).toLocaleString("fr-FR");
+const fmt = (n: number) => n.toLocaleString(region(), { maximumFractionDigits: 8 });
+const date = (v: number) => stamp(v);
 type Draft = Omit<MissionBudgetRule, "limit"> & { value: string };
 type Change = { expected: string; rule: MissionBudgetRule | null };
 const tag = (unit: string) => (unit === "tokens" ? "jetons" : unit);

@@ -1,3 +1,4 @@
+import { stamp } from "../i18n/locale.ts";
 import { useEffect, useRef, useState } from "react";
 import { Sheet } from "../v2/Sheet.tsx";
 import { appLock } from "../app-lock.ts";
@@ -200,8 +201,7 @@ export default function PendingFiles({
               <h4>{row.name}</h4>
               {row.blob && (
                 <small>
-                  {sizeLabel(row.blob.size)} · expiration{" "}
-                  {new Date(row.expires).toLocaleString("fr-FR")}
+                  {sizeLabel(row.blob.size)} · expiration {stamp(row.expires)}
                 </small>
               )}
               {running && row.blob && (

@@ -1,3 +1,4 @@
+import { stamp } from "../i18n/locale.ts";
 import type { ClientMessage, MissionFiles, Thread } from "@moonagentic/protocol";
 import { useState } from "react";
 import { newId, connection } from "../connection.ts";
@@ -96,7 +97,7 @@ function Pair({ left, right }: { left: Thread; right: Thread }) {
               ? "Isolation à vérifier"
               : "Dossiers séparés"}
         </strong>
-        <span>Observation du {new Date(data.at).toLocaleString("fr-FR")}</span>
+        <span>Observation du {stamp(data.at)}</span>
         <p role="status">{risk.reason}</p>
         {risk.partial && (
           <p>

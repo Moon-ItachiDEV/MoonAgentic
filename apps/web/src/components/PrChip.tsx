@@ -1,3 +1,4 @@
+import { tr } from "../i18n/text.ts";
 import type { Thread } from "@moonagentic/protocol";
 import { useSyncExternalStore } from "react";
 import { connection } from "../connection.ts";
@@ -40,7 +41,7 @@ export function PrChip(props: { link: PrLink; onRemove?: () => void }) {
   const threads = useSyncExternalStore(connection.subscribe, () => connection.getState().threads);
   const { link } = props;
   const { pr, other } = known(threads, link);
-  const label = `PR ${link.number}`;
+  const label = tr("pr", link.number);
   const body = (
     <>
       <I n={pr?.state === "merged" ? "merge" : "branch"} s={13} />
@@ -55,7 +56,7 @@ export function PrChip(props: { link: PrLink; onRemove?: () => void }) {
         <button
           type="button"
           className="x"
-          aria-label={`Retirer ${label}`}
+          aria-label={tr("removeOne", label)}
           onClick={props.onRemove}
         >
           <I n="x" s={11} />

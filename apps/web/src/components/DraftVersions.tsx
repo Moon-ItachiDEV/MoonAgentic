@@ -1,3 +1,4 @@
+import { stamp } from "../i18n/locale.ts";
 import { useEffect, useState } from "react";
 import { DRAFT_VERSION_PREFIX, discardVersion, versionsFor } from "../draft-history.ts";
 import { Sheet } from "../v2/Sheet.tsx";
@@ -52,7 +53,7 @@ export function DraftVersions({
           {others.map((v) => (
             <section key={v.id}>
               <strong>
-                Éditeur {v.id.slice(-5)} · {new Date(v.at).toLocaleString("fr-FR")}
+                Éditeur {v.id.slice(-5)} · {stamp(v.at)}
               </strong>
               <pre>{v.text}</pre>
               <button

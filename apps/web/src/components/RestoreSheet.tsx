@@ -1,3 +1,4 @@
+import { stamp } from "../i18n/locale.ts";
 import type { RestorePreview, RestoreSource, Thread } from "@moonagentic/protocol";
 import { useEffect, useState } from "react";
 import { connection, newId } from "../connection.ts";
@@ -148,7 +149,7 @@ export function RestoreSheet({
                       {itemId && <option value="turn">Avant ce message</option>}
                       {preview.copies.map((at) => (
                         <option key={at} value={at}>
-                          Copie du {new Date(at).toLocaleString("fr-FR")}
+                          Copie du {stamp(at)}
                         </option>
                       ))}
                     </select>

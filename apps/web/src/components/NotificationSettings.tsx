@@ -1,3 +1,5 @@
+import { clockLabel } from "../i18n/locale.ts";
+import { tr } from "../i18n/text.ts";
 // Réglages › Notifications: this device's own switches, then where each kind of notice goes,
 // the quiet hours of the night and the summary of the day, kept by the server for every device.
 // Every value is real and takes effect at once.
@@ -28,20 +30,70 @@ const reason = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /** Each kind of notice as the user reads it, with what sets it off. */
 export const KIND_TEXT: Record<NoticeKind, { title: string; text: string }> = {
-  waiting: { title: "Attend ta réponse", text: "Un agent a une question ou attend ton feu vert" },
-  prReady: { title: "PR prête à fusionner", text: "Tout est vert, il ne manque que ton clic" },
-  failed: { title: "Fil en échec", text: "Un agent est tombé sur un os" },
-  finished: { title: "Fil terminé", text: "Un agent a fini ce que tu lui as demandé" },
-  bots: { title: "Bots", text: "Quand un bot a quelque chose à te dire" },
-  update: { title: "Mise à jour", text: "Une nouvelle version de MoonAgentic est prête" },
+  waiting: {
+    get title() {
+      return tr("awaitingYou");
+    },
+    get text() {
+      return tr("needsApproval");
+    },
+  },
+  prReady: {
+    get title() {
+      return tr("readyPr");
+    },
+    get text() {
+      return tr("allGreen");
+    },
+  },
+  failed: {
+    get title() {
+      return tr("threadFailed");
+    },
+    get text() {
+      return tr("stuckAgent");
+    },
+  },
+  finished: {
+    get title() {
+      return tr("threadFinished");
+    },
+    get text() {
+      return tr("doneAgent");
+    },
+  },
+  bots: {
+    get title() {
+      return tr("bots");
+    },
+    get text() {
+      return tr("waitingBot");
+    },
+  },
+  update: {
+    get title() {
+      return tr("update");
+    },
+    get text() {
+      return tr("versionReady");
+    },
+  },
 };
 
 /** Where a notice goes, as the menus name it. */
 export const CHANNEL_LABEL: Record<NoticeChannel, string> = {
-  both: "Ordinateur et téléphone",
-  computer: "Ordinateur",
-  phone: "Téléphone",
-  app: "Dans l'app seulement",
+  get both() {
+    return tr("computerPhone");
+  },
+  get computer() {
+    return tr("computer");
+  },
+  get phone() {
+    return tr("phone");
+  },
+  get app() {
+    return tr("inApp");
+  },
 };
 const CHANNELS = Object.keys(CHANNEL_LABEL) as NoticeChannel[];
 
@@ -71,8 +123,8 @@ function TimeSelect(props: { title: string; value: string; onPick: (time: string
     <ChoiceRow
       title={props.title}
       value={props.value}
-      shown={props.value}
-      choices={hoursWith(props.value)}
+      shown={clockLabel(props.value)}
+      choices={hoursWith(props.value).map(({ value }) => ({ value, label: clockLabel(value) }))}
       pill={{}}
       onPick={props.onPick}
     />
@@ -113,18 +165,18 @@ export function NotificationSettings() {
   const quietSame = quiet.from === quiet.to;
   return (
     <div className="nfp">
-      <PrefPage text="Ce qui mérite de te déranger, et où.">
-        <PrefSection title="Cet appareil">
+      <PrefPage text={tr("notifyHint")}>
+        <PrefSection title={tr("thisDevice")}>
           <NotificationsRow />
         </PrefSection>
         <PrefSection
-          title="Types de notifications"
-          text="Choisis où chacune vient te trouver."
+          title={tr("notificationTypes")}
+          text={tr("whereTo")}
           action={
             <ChoiceRow
-              title="Tout mettre sur"
+              title={tr("setAllTo")}
               value={shared ?? ""}
-              shown={shared ? CHANNEL_LABEL[shared] : "Tout régler"}
+              shown={shared ? CHANNEL_LABEL[shared] : tr("setAll")}
               choices={CHANNELS.map((c) => ({ value: c, label: CHANNEL_LABEL[c] }))}
               pill={{ muted: true }}
               onPick={(c) =>
@@ -155,13 +207,10 @@ export function NotificationSettings() {
             </PrefRow>
           ))}
         </PrefSection>
-        <PrefSection title="Heures calmes">
-          <PrefRow
-            title="Rien sur le téléphone la nuit"
-            text="On les garde jusqu'au matin, et on t'envoie seulement celles qui comptent encore"
-          >
+        <PrefSection title={tr("quietHours")}>
+          <PrefRow title={tr("quietPhone")} text={tr("quietHint")}>
             <Toggle
-              label="Rien sur le téléphone la nuit"
+              label={tr("quietPhone")}
               on={quiet.on}
               onChange={(on) => save({ quiet: { ...latest.current.quiet, on } })}
             />
@@ -169,38 +218,35 @@ export function NotificationSettings() {
           {quiet.on && (
             <PrefRow
               className="wrap"
-              title="Horaires"
-              text={quietSame ? "Choisis deux heures différentes" : `Fuseau ${timeZone}`}
+              title={tr("schedule")}
+              text={quietSame ? tr("differentTimes") : tr("zone", timeZone)}
             >
               <TimeSelect
-                title="Début des heures calmes"
+                title={tr("quietStart")}
                 value={quiet.from}
                 onPick={(from) => save({ quiet: { ...latest.current.quiet, from } })}
               />
-              <span className="then">à</span>
+              <span className="then">{tr("to")}</span>
               <TimeSelect
-                title="Fin des heures calmes"
+                title={tr("quietEnd")}
                 value={quiet.to}
                 onPick={(to) => save({ quiet: { ...latest.current.quiet, to } })}
               />
             </PrefRow>
           )}
         </PrefSection>
-        <PrefSection title="Résumé du jour">
-          <PrefRow
-            title="Résumé sur le téléphone"
-            text="Ce qui t'attend, les PR prêtes et ce qui a raté, en un seul message"
-          >
+        <PrefSection title={tr("dailySummary")}>
+          <PrefRow title={tr("phoneSummary")} text={tr("summaryHint")}>
             <Toggle
-              label="Résumé du jour sur le téléphone"
+              label={tr("dailyOnPhone")}
               on={digest.on}
               onChange={(on) => save({ digest: { ...latest.current.digest, on } })}
             />
           </PrefRow>
           {digest.on && (
-            <PrefRow title="Envoyé à" text={`Fuseau ${timeZone}`}>
+            <PrefRow title={tr("sentTo")} text={tr("zone", timeZone)}>
               <TimeSelect
-                title="Heure du résumé"
+                title={tr("summaryTime")}
                 value={digest.at}
                 onPick={(at) => save({ digest: { ...latest.current.digest, at } })}
               />
@@ -235,7 +281,7 @@ function BrowserPushRow({ support }: { support: Exclude<PushSupport, "desktop"> 
         if (!live) return;
         setOn(reached);
         setBusy(false);
-        if (!reached) setError("Ce navigateur n'est plus abonné");
+        if (!reached) setError(tr("unsubscribed"));
       },
       (e: unknown) => {
         if (!live) return;
@@ -247,12 +293,11 @@ function BrowserPushRow({ support }: { support: Exclude<PushSupport, "desktop"> 
       live = false;
     };
   }, []);
-  const text =
-    support === "unsupported" ? "Ouvre MoonAgentic depuis l'écran d'accueil" : (error ?? undefined);
+  const text = support === "unsupported" ? tr("fromHome") : (error ?? undefined);
   return (
-    <PrefRow title="Même quand l'app est fermée" text={text}>
+    <PrefRow title={tr("evenClosed")} text={text}>
       <Toggle
-        label="Recevoir quand l'app est fermée"
+        label={tr("notifyClosed")}
         on={on}
         disabled={support !== "ok" || busy}
         onChange={(next) => {
@@ -283,25 +328,24 @@ function NotificationsRow() {
     null,
   );
   const feedback = {
-    unsupported:
-      "Notifications indisponibles sur ce système. Vérifie les réglages de notification de l’ordinateur.",
-    requested: "Demande transmise au système. Affichage non confirmé.",
-    shown: "Le système a confirmé l’affichage de la notification.",
-    failed: "Échec de l’essai. Vérifie les autorisations de notification sur cet appareil.",
-    testing: "Essai en cours…",
-    sent: "Notification envoyée.",
+    unsupported: tr("unavailable"),
+    requested: tr("requestSent"),
+    shown: tr("noticeShown"),
+    failed: tr("testFailed"),
+    testing: tr("testing"),
+    sent: tr("noticeSent"),
   };
   const text =
     support === "insecure"
-      ? "HTTPS requis à cette adresse"
+      ? tr("httpsOnly")
       : support === "unsupported"
-        ? "Ajoute d'abord MoonAgentic à l'écran d'accueil"
+        ? tr("addToHome")
         : permission === "denied"
-          ? "Bloquées par le navigateur pour ce site"
+          ? tr("blockedByBrowser")
           : undefined;
   return (
     <>
-      <PrefRow title="Notifications" text={tried && on ? feedback[tried] : text}>
+      <PrefRow title={tr("notifications")} text={tried && on ? feedback[tried] : text}>
         {on && (
           <button
             className="mini press"
@@ -312,18 +356,18 @@ function NotificationsRow() {
                 tag: "essai",
                 threadId: "",
                 title: "MoonAgentic",
-                body: "Les notifications marchent sur cet appareil.",
+                body: tr("working"),
                 kind: "update",
               }).then((result) =>
                 setTried((current) => (current === "testing" ? result : current)),
               );
             }}
           >
-            {tried === "sent" ? "Envoyée" : tried && tried !== "testing" ? "Réessayer" : "Essayer"}
+            {tried === "sent" ? tr("sent") : tried && tried !== "testing" ? tr("retry") : tr("try")}
           </button>
         )}
         <Toggle
-          label="Notifications"
+          label={tr("notifications")}
           on={on}
           disabled={support !== "ok" || tried === "testing"}
           onChange={(next) => {

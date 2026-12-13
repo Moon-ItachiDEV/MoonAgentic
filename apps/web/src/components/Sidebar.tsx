@@ -1,3 +1,4 @@
+import { tr } from "../i18n/text.ts";
 import { ariaKey, titleKey, useKeymap } from "../access/keys.ts";
 import { useFocusScope } from "../access/focus.ts";
 import { orderProjects, type Project, type Thread } from "@moonagentic/protocol";
@@ -214,7 +215,7 @@ export function Sidebar(props: {
 
   const reorderProjects = (next: string[]) => {
     if (!connection.send({ type: "project.reorder", order: next })) {
-      connection.notify("Pas de connexion au serveur MoonAgentic.");
+      connection.notify(tr("offlineServer"));
       return;
     }
     pendingOrder.current += 1;
@@ -359,16 +360,16 @@ export function Sidebar(props: {
       >
         <span className="nm">{t.title}</span>
         {lineStatus(t, members.get(t.id)) === "waiting" && (
-          <i className="ud" role="img" aria-label="Attend ta réponse" />
+          <i className="ud" role="img" aria-label={tr("awaitingYou")} />
         )}
-        {t.unread && <i className="nr" role="img" aria-label="Non lu" />}
+        {t.unread && <i className="nr" role="img" aria-label={tr("unread")} />}
       </button>
     );
   };
   const more = (key: string, n: number, all: boolean) =>
     (n > 0 || all) && (
       <button className="rc more" aria-expanded={all} onClick={() => toggle(key)}>
-        <span className="nm">{all ? "Voir moins" : `Voir plus (${n})`}</span>
+        <span className="nm">{all ? tr("less") : tr("seeMore", n)}</span>
       </button>
     );
   const section = (key: string, title: string, list: Thread[]) => {
@@ -405,8 +406,8 @@ export function Sidebar(props: {
         <button
           ref={searchButton}
           className="gb glass srch"
-          aria-label="Rechercher"
-          title={titleKey("Rechercher", keys.search)}
+          aria-label={tr("search")}
+          title={titleKey(tr("search"), keys.search)}
           aria-keyshortcuts={ariaKey(keys.search)}
           onClick={() => props.onSearching(true)}
         >
@@ -421,11 +422,11 @@ export function Sidebar(props: {
             />
           </svg>
           <I n="search" s={20} />
-          <span className="lb">Rechercher</span>
+          <span className="lb">{tr("search")}</span>
         </button>
       </div>
       <div className="dscroll">
-        <nav className="nav" aria-label="Pages">
+        <nav className="nav" aria-label={tr("pages")}>
           {/* « Projets », and a project made from its « + », seen as the pointer comes. */}
           <div className="nip">
             <button
@@ -434,12 +435,12 @@ export function Sidebar(props: {
               onClick={props.onOpenProjects}
             >
               <I n="folder" />
-              <span>Projets</span>
+              <span>{tr("projects")}</span>
             </button>
             <button
               className="niadd press"
-              aria-label="Nouveau projet"
-              title="Nouveau projet"
+              aria-label={tr("newProject")}
+              title={tr("newProject")}
               onClick={props.onNewProject}
             >
               <I n="plus" s={18} />
@@ -452,7 +453,7 @@ export function Sidebar(props: {
             onClick={props.onOpenBots}
           >
             <BotsNavIcon />
-            <span>Bots</span>
+            <span>{tr("bots")}</span>
             <span className="sp" />
             {props.unreadBots > 0 && (
               <span className="cnt w" role="img" aria-label={unreadBotsLabel(props.unreadBots)}>
@@ -462,10 +463,10 @@ export function Sidebar(props: {
           </button>
           <button className="ni press" onClick={props.onOpenDecisions}>
             <I n="bell" s={18} />
-            <span>Décisions</span>
+            <span>{tr("decisions")}</span>
             <span className="sp" />
             {unreadDecisions > 0 && (
-              <span className="cnt w" aria-label={unreadDecisions + " à relire"}>
+              <span className="cnt w" aria-label={unreadDecisions + tr("needsReviewSuffix")}>
                 {unreadDecisions}
               </span>
             )}
@@ -477,7 +478,7 @@ export function Sidebar(props: {
             onClick={props.onOpenPlanner}
           >
             <PlannerNavIcon />
-            <span>Planner</span>
+            <span>{tr("planner")}</span>
             <span className="sp" />
             {props.plannerWaits > 0 && (
               <span className="cnt w" role="img" aria-label={plannerWaitsLabel(props.plannerWaits)}>
@@ -491,7 +492,7 @@ export function Sidebar(props: {
             onClick={props.onOpenArtifacts}
           >
             <I n="image" />
-            <span>Artefacts</span>
+            <span>{tr("artifacts")}</span>
           </button>
           <button
             className={`ni press${props.page === "prs" ? " on" : ""}`}
@@ -502,11 +503,7 @@ export function Sidebar(props: {
             <span>Pull requests</span>
             <span className="sp" />
             {(prs.red > 0 || prs.green > 0) && (
-              <span
-                className="prc"
-                role="img"
-                aria-label={`${prs.red} en échec, ${prs.green} à fusionner`}
-              >
+              <span className="prc" role="img" aria-label={tr("toMerge", prs.red, prs.green)}>
                 {prs.red > 0 && <i className="r">{prs.red}</i>}
                 {prs.green > 0 && <i className="g">{prs.green}</i>}
               </span>
@@ -521,7 +518,7 @@ export function Sidebar(props: {
             writePref("projectsOpen", String(!projectsOpen));
           }}
         >
-          Projets
+          {tr("projects")}
           <I n="down" s={14} />
         </button>
         <div className={`coll${projectsOpen ? "" : " shut"}${moving ? " dragging" : ""}`}>
@@ -566,7 +563,7 @@ export function Sidebar(props: {
                 onClick={() => toggle("archived")}
               >
                 <I n="folder" />
-                <span className="nm">Archivés</span>
+                <span className="nm">{tr("archived")}</span>
                 <span className="cnt">{archived.length}</span>
                 <I n={unfolded.has("archived") ? "down" : "right"} s={14} />
               </button>
@@ -584,8 +581,8 @@ export function Sidebar(props: {
               ))}
           </div>
         </div>
-        {section("pinned", "Épinglés", pinned)}
-        {(recent.length > 0 || resolved.length > 0) && <div className="dsec">Récents</div>}
+        {section("pinned", tr("pinnedGroup"), pinned)}
+        {(recent.length > 0 || resolved.length > 0) && <div className="dsec">{tr("recent")}</div>}
         {(() => {
           const { rows, more: n, all } = cut("recent", recent);
           return (
@@ -601,19 +598,22 @@ export function Sidebar(props: {
             aria-expanded={resolvedOpen}
             onClick={() => toggle("resolved")}
           >
-            <span className="nm">Résolus ({resolved.length})</span>
+            <span className="nm">
+              {tr("resolvedCount")}
+              {resolved.length})
+            </span>
           </button>
         )}
         {resolvedOpen && resolved.map(row)}
       </div>
       <div className="dfoot">
-        <button className="me press" aria-label="Réglages" onClick={props.onOpenSettings}>
+        <button className="me press" aria-label={tr("settings")} onClick={props.onOpenSettings}>
           <I n="gear" />
         </button>
         <span className="sp" />
         <button className="newd press" onClick={props.onNewThread}>
           <I n="plus" s={20} />
-          Nouvelle discussion
+          {tr("newChat")}
         </button>
       </div>
     </>
@@ -653,12 +653,12 @@ function ProjectRow(props: {
       <ProjectIcon project={p} size={22} />
       <span className="nm">{p.name}</span>
       {p.locked && (
-        <span className="lk" role="img" aria-label="Verrouillé">
+        <span className="lk" role="img" aria-label={tr("locked")}>
           <I n="lock" s={16} />
         </span>
       )}
       {props.waiting > 0 && (
-        <span className="cnt w" aria-label={`${props.waiting} en attente`}>
+        <span className="cnt w" aria-label={tr("waitingCount", props.waiting)}>
           {props.waiting}
         </span>
       )}
@@ -677,7 +677,7 @@ function ProjectRow(props: {
         className="pj-grip"
         data-project-grip={p.id}
         tabIndex={props.shut ? -1 : undefined}
-        aria-label={`Déplacer ${p.name}, rang ${r.index + 1} sur ${r.total}. Flèches haut et bas pour le déplacer.`}
+        aria-label={tr("moveRank", p.name, r.index + 1, r.total)}
         onPointerDown={r.onGripPointerDown}
         onKeyDown={r.onGripKeyDown}
       >
@@ -727,9 +727,9 @@ function DrawerSearch(props: {
   }[] = [
     ...threads.map((t) => ({
       key: `thread:${t.id}`,
-      group: q ? "Discussions" : "Récents",
+      group: q ? tr("discussions") : tr("recent"),
       label: t.title,
-      detail: t.archived ? `${projectName(t.projectId)} · Résolu` : projectName(t.projectId),
+      detail: t.archived ? tr("resolvedTitle", projectName(t.projectId)) : projectName(t.projectId),
       icon: <I n={t.pinned ? "star" : "bubble"} s={18} className="ic2" />,
       run: () => props.onOpenThread(t.id),
     })),
@@ -737,7 +737,7 @@ function DrawerSearch(props: {
       .filter((p) => q && !isDiscussionsProject(p) && fuzzyMatch(q, p.name))
       .map((p) => ({
         key: `project:${p.id}`,
-        group: "Projets",
+        group: tr("projects"),
         label: p.name,
         detail: p.path,
         icon: <I n="folder" s={18} className="ic2" />,
@@ -747,16 +747,16 @@ function DrawerSearch(props: {
       .filter((a) => q && fuzzyMatch(q, a.label))
       .map((a, i) => ({
         key: `action:${i}`,
-        group: "Actions",
+        group: tr("actions"),
         label: a.label,
         icon: <I n="right" s={18} className="ic2" />,
         run: a.run,
       })),
     ...(hits ?? []).map((h) => ({
       key: `hit:${h.threadId}:${h.itemId}`,
-      group: "Messages",
+      group: tr("messages"),
       label: h.snippet,
-      detail: `${h.kind === "user" ? "Toi" : "Agent"} · ${threadTitle(h.threadId)}`,
+      detail: `${h.kind === "user" ? tr("you") : tr("agent")} · ${threadTitle(h.threadId)}`,
       icon: <I n="bubble" s={18} className="ic2" />,
       run: () => props.onOpenThread(h.threadId, h.itemId),
     })),
@@ -794,7 +794,7 @@ function DrawerSearch(props: {
       }}
       className="dsearch rise"
       role="dialog"
-      aria-label="Recherche"
+      aria-label={tr("searchTitle")}
     >
       <div className="sfield">
         <label className="in glass">
@@ -802,8 +802,8 @@ function DrawerSearch(props: {
           <input
             autoFocus
             value={query}
-            placeholder="Rechercher des discussions…"
-            aria-label="Rechercher"
+            placeholder={tr("searchConversations")}
+            aria-label={tr("search")}
             role="combobox"
             aria-expanded
             aria-controls="ds-list"
@@ -832,16 +832,16 @@ function DrawerSearch(props: {
             }}
           />
         </label>
-        <button className="gb glass press" aria-label="Fermer la recherche" onClick={props.onClose}>
+        <button className="gb glass press" aria-label={tr("closeSearch")} onClick={props.onClose}>
           <I n="x" s={18} />
         </button>
       </div>
       <div className="search-tools">
         <button className="press" onClick={() => showRelays(true)}>
-          Reprendre une lecture
+          {tr("resumeReading")}
         </button>
         <button className="press" onClick={() => showViews(true)}>
-          Vues filtrées
+          {tr("savedViews")}
         </button>
         {views && (
           <Suspense fallback={null}>
@@ -871,35 +871,31 @@ function DrawerSearch(props: {
       </div>
       {tooLong ? (
         <p className="nores" role="status">
-          Pour chercher dans les messages, raccourcis la recherche à 200 caractères maximum.
+          {tr("longQuery")}
         </p>
       ) : messageQuery && !online ? (
         <p className="nores" role="status">
-          Hors ligne. La recherche dans les messages reprendra à la reconnexion.
+          {tr("offlineSearch")}
         </p>
       ) : indexing ? (
         <div className="evt" role="status">
-          Indexation en cours · résultats partiels{" "}
+          {tr("indexing")}{" "}
           <button type="button" className="press" onClick={retry}>
-            Actualiser
+            {tr("refresh")}
           </button>
         </div>
       ) : failed ? (
         <div className="nores" role="status">
-          La recherche dans les messages a échoué.{" "}
+          {tr("searchFailed")}{" "}
           <button type="button" className="press" onClick={retry}>
-            Réessayer
+            {tr("retry")}
           </button>
         </div>
       ) : null}
       <div className="dscroll" id="ds-list" role="listbox" ref={list}>
         {entries.length === 0 && !tooLong && !failed && !indexing && (!messageQuery || online) && (
           <div className="nores">
-            {pending
-              ? "Je cherche…"
-              : q
-                ? `Aucune discussion ne contient « ${q} ».`
-                : "Aucune discussion."}
+            {pending ? tr("searching") : q ? tr("notFound", q) : tr("noChat")}
           </div>
         )}
         {entries.map((entry, i) => {

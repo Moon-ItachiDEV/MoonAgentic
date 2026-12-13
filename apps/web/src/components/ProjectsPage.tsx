@@ -1,3 +1,4 @@
+import { tr } from "../i18n/text.ts";
 import type { Project, Thread } from "@moonagentic/protocol";
 import { useMemo, useRef, useState } from "react";
 import { projectFocus, PROJECT_FILTERS, type ProjectFilter } from "../project-focus.ts";
@@ -60,16 +61,16 @@ export function ProjectsPage(props: {
           <b>{p.name}</b>
           <small>
             {shortAgo(activity.get(p.id) ?? p.createdAt, now)}
-            {p.archived ? " · Archivé" : ""}
+            {p.archived ? tr("archivedSuffix") : ""}
           </small>
         </span>
         {p.locked && (
-          <span className="lk" role="img" aria-label="Verrouillé">
+          <span className="lk" role="img" aria-label={tr("locked")}>
             <I n="lock" s={16} />
           </span>
         )}
         {count > 0 && (
-          <span className="cnt w" aria-label={`${count} en attente`}>
+          <span className="cnt w" aria-label={tr("waitingCount", count)}>
             {count}
           </span>
         )}
@@ -78,14 +79,14 @@ export function ProjectsPage(props: {
   };
 
   return (
-    <div className="view pjv" id="view" role="region" aria-label="Projets">
+    <div className="view pjv" id="view" role="region" aria-label={tr("projects")}>
       <div className="pjbar">
         <label className="pjs">
           <I n="search" s={16} />
           <input
             type="search"
-            placeholder="Chercher"
-            aria-label="Chercher un projet"
+            placeholder={tr("find")}
+            aria-label={tr("findProject")}
             value={query}
             onChange={(e) => {
               setQuery(e.target.value);
@@ -96,9 +97,9 @@ export function ProjectsPage(props: {
         <button
           ref={sortButton}
           className="pjsort press"
-          aria-label="Trier"
-          aria-description="Trier et filtrer les projets"
-          title="Trier et filtrer les projets"
+          aria-label={tr("sort")}
+          aria-description={tr("sortProjects")}
+          title={tr("sortProjects")}
           aria-haspopup="menu"
           aria-expanded={sorting}
           onClick={() => setSorting((on) => !on)}
@@ -106,18 +107,18 @@ export function ProjectsPage(props: {
           <I n="sort" s={17} />
         </button>
         <button className="pjnew press" onClick={props.onNewProject}>
-          Nouveau projet
+          {tr("newProject")}
         </button>
       </div>
       {drop.mounted && (
         <Dropdown
           anchor={sortButton}
-          label="Trier et filtrer"
+          label={tr("sortFilter")}
           className={drop.leaving ? "out" : undefined}
           onClose={() => setSorting(false)}
         >
-          <div role="group" aria-label="Trier par">
-            <div className="ddh">Trier par</div>
+          <div role="group" aria-label={tr("sortBy")}>
+            <div className="ddh">{tr("sortBy")}</div>
             {PROJECT_SORTS.map((s) => (
               <button
                 key={s.id}
@@ -140,8 +141,8 @@ export function ProjectsPage(props: {
               </button>
             ))}
           </div>
-          <div role="group" aria-label="Afficher">
-            <div className="ddh">Afficher</div>
+          <div role="group" aria-label={tr("show")}>
+            <div className="ddh">{tr("show")}</div>
             {PROJECT_FILTERS.map((f) => (
               <button
                 key={f.id}
@@ -162,7 +163,7 @@ export function ProjectsPage(props: {
         </Dropdown>
       )}
       {filtered ? (
-        <section className="pjg pjfocuslist" aria-label="Fils filtrés">
+        <section className="pjg pjfocuslist" aria-label={tr("filteredThreads")}>
           <div className="pjfocus">
             <h2>
               <span role="status">
@@ -170,12 +171,12 @@ export function ProjectsPage(props: {
               </span>
             </h2>
             <button type="button" className="press" onClick={() => setFilter("all")}>
-              Effacer le filtre
+              {tr("clearFilter")}
             </button>
           </div>
           {rows.length === 0 && (
             <div className="empty2">
-              <b>{query.trim() ? "Aucun fil pour cette recherche" : "Aucun fil pour ce filtre"}</b>
+              <b>{query.trim() ? tr("noSearchThread") : tr("noFilterThread")}</b>
             </div>
           )}
           {rows.slice(0, limit).map(({ project, thread, reason }) => (
@@ -197,21 +198,21 @@ export function ProjectsPage(props: {
           ))}
           {limit < rows.length && (
             <button className="pjmore press" type="button" onClick={() => setLimit((n) => n + 40)}>
-              Afficher plus de fils
+              {tr("moreThreads")}
             </button>
           )}
         </section>
       ) : (
         <>
           {pinned.length > 0 && (
-            <section className="pjg" aria-label="Épinglés">
-              <h2>Épinglés</h2>
+            <section className="pjg" aria-label={tr("pinnedGroup")}>
+              <h2>{tr("pinnedGroup")}</h2>
               <div className="pjgrid">{pinned.map(card)}</div>
             </section>
           )}
           {others.length > 0 && (
-            <section className="pjg" aria-label={pinned.length ? "Autres projets" : undefined}>
-              {pinned.length > 0 && <h2>Autres projets</h2>}
+            <section className="pjg" aria-label={pinned.length ? tr("otherProjects") : undefined}>
+              {pinned.length > 0 && <h2>{tr("otherProjects")}</h2>}
               <div className="pjgrid">{others.map(card)}</div>
             </section>
           )}
@@ -220,7 +221,7 @@ export function ProjectsPage(props: {
               <span className="eic n">
                 <I n="folder" s={24} />
               </span>
-              <b>{query ? "Aucun projet ne correspond" : "Aucun projet"}</b>
+              <b>{query ? tr("projectNoMatch") : tr("noProject")}</b>
             </div>
           )}
         </>

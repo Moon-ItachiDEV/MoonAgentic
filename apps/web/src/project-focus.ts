@@ -1,12 +1,33 @@
+import { tr } from "./i18n/text.ts";
 import { threadGroup, type Project, type Thread } from "@moonagentic/protocol";
 import { isDiscussionsProject } from "./default-models.ts";
 import { childThreads, membersByParent } from "./project-threads.ts";
 
 export const PROJECT_FILTERS = [
-  { id: "all", label: "Tous les projets" },
-  { id: "answer", label: "Réponses attendues" },
-  { id: "fix", label: "Erreurs et conflits" },
-  { id: "ready", label: "PR prêtes" },
+  {
+    id: "all",
+    get label() {
+      return tr("allProjects");
+    },
+  },
+  {
+    id: "answer",
+    get label() {
+      return tr("waitingResponses");
+    },
+  },
+  {
+    id: "fix",
+    get label() {
+      return tr("errorsConflicts");
+    },
+  },
+  {
+    id: "ready",
+    get label() {
+      return tr("prReady");
+    },
+  },
 ] as const;
 export type ProjectFilter = (typeof PROJECT_FILTERS)[number]["id"];
 
@@ -24,23 +45,23 @@ function reasonFor(
   if (threadGroup(t, members) !== "waiting") return;
   if (t.status === "waiting" || members.some((m) => m.status === "waiting")) {
     if (filter !== "answer") return;
-    if (t.kind === "coordinator") return "Coordinateur";
-    return t.status === "waiting" ? "Réponse attendue" : "Réponse en revue";
+    if (t.kind === "coordinator") return tr("coordinator");
+    return t.status === "waiting" ? tr("needsAnswer") : tr("reviewResponse");
   }
   if (t.kind === "coordinator") return;
   if (t.status === "error" || t.prReview?.phase === "failed")
     return filter === "fix"
       ? t.status === "error"
-        ? "Erreur du fil"
-        : "Revue en échec"
+        ? tr("threadError")
+        : tr("reviewFailed")
       : undefined;
   const pr = t.pr;
   if (pr?.state !== "open") return;
   if (pr.conflicts || pr.checks === "failed")
     return filter === "fix"
-      ? `PR #${pr.number} · ${pr.conflicts ? "Conflit" : "Vérifications en échec"}`
+      ? `PR #${pr.number} · ${pr.conflicts ? tr("conflictShort") : tr("failedChecks")}`
       : undefined;
-  return filter === "ready" ? `PR #${pr.number} · À examiner` : undefined;
+  return filter === "ready" ? tr("inspectPr", pr.number) : undefined;
 }
 
 /** Visible project order from the grid, then oldest update first. Never surface hidden
