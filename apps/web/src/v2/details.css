@@ -95,7 +95,7 @@
 }
 .detail-page summary {
   cursor: pointer;
-  font-weight: 550;
+  font-weight: 500;
   padding: 5px 0;
 }
 .detail-page details[open] > summary {
@@ -103,7 +103,7 @@
 }
 .detail-page [role="alert"] {
   color: var(--danger, var(--fg));
-  font-weight: 550;
+  font-weight: 500;
 }
 .detail-card {
   display: grid;
