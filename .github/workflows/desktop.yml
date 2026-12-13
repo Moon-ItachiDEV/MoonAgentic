@@ -65,6 +65,11 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
       - run: pnpm --filter @moonagentic/desktop compile
+      - name: Verify 30 desktop suspend and resume cycles
+        if: github.event_name == 'pull_request'
+        timeout-minutes: 5
+        working-directory: apps/desktop
+        run: node scripts/electron.ts --verify-recovery
       - run: pnpm --filter @moonagentic/desktop stage
       - name: Build the installer
         working-directory: apps/desktop
