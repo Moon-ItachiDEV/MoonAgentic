@@ -114,7 +114,7 @@ export async function showNotice(notice: Notice): Promise<boolean> {
   return result === "shown" || result === "sent";
 }
 
-/** Only an explicit native event confirms that Electron displayed the notification. */
+/** A native acknowledgement confirms acceptance. The system may still silence the notice. */
 export async function requestNotice(notice: Notice): Promise<DesktopNoticeResult | "sent"> {
   const options = {
     body: notice.body,

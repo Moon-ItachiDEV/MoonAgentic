@@ -832,8 +832,8 @@ export const catalog = {
     "Request sent to the system. Display unconfirmed.",
   ],
   noticeShown: [
-    "Le système a confirmé l’affichage de la notification.",
-    "Your system confirmed that the notification was shown.",
+    "Le système a accepté la notification. Vérifie sa présence dans le centre de notifications.",
+    "The system accepted the notification. Check your notification center.",
   ],
   testFailed: [
     "Échec de l’essai. Vérifie les autorisations de notification sur cet appareil.",
