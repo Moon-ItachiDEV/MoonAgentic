@@ -1027,6 +1027,8 @@ export const prReady = (pr: ThreadPullRequest): boolean =>
 export type ToolStatus = "pending" | "in_progress" | "completed" | "failed";
 
 export interface PermissionOption {
+  /** Set by the host only for its own per-thread choice, never inferred from an agent label or id. */
+  scope?: "thread";
   optionId: string;
   name: string;
   kind: "allow_once" | "allow_always" | "reject_once" | "reject_always";
@@ -1972,6 +1974,8 @@ export type ServerMessage =
   | { type: "hermes"; hermes: HermesStatus }
   /** Every permission request still waiting, after one is added or answered. */
   | { type: "requests"; requests: PendingRequest[] }
+  /** Sent by the host once the pending call has been resolved. Not an execution result. */
+  | { type: "permission.received"; threadId: string; itemId: string; optionId: string }
   /** Every question an agent holds its turn on, after one is asked or answered. */
   | { type: "questions"; questions: PendingQuestion[] }
   | { type: "mcpServers"; servers: McpServerInfo[]; error?: string }

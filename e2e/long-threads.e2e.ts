@@ -188,7 +188,11 @@ describe("longs fils", () => {
           Math.round(performance.measure("permission", "asked", "presented").duration),
         );
         runs.push({ save, bytes, media, delay });
+        await byBtn(page, /Portée des choix/).click();
+        const scope = page.getByRole("dialog", { name: "Portée des choix" });
+        await scope.waitFor();
         emit({ type: "requests", requests: [] });
+        await scope.waitFor({ state: "detached" });
         await page.locator(".dc").waitFor({ state: "detached" });
         if (save) {
           expect(media).toBe(0);

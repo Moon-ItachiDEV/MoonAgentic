@@ -14,11 +14,14 @@ import {
   cardKey,
   type Choice,
   permissionChoices,
+  permissionScope,
+  stillPending,
   questionChoices,
   refusal,
   type Wait,
 } from "../decision.ts";
 import { leave, placeBar, reshape } from "../decision-motion.ts";
+import { Sheet } from "../v2/Sheet.tsx";
 import { I } from "../v2/I.tsx";
 import { touchScreen } from "../touch.ts";
 
@@ -156,6 +159,7 @@ export function DecisionCard(props: {
     const timer = setInterval(() => tick((n) => n + 1), 1000);
     return () => clearInterval(timer);
   }, [settling]);
+  const [details, setDetails] = useState<string>();
   const [current, setCurrent] = useState<string>();
   // « Plus tard » folds the requests that wait now: one that comes after opens the card again.
   const [later, setLater] = useState<ReadonlySet<string>>(new Set());
@@ -292,6 +296,8 @@ export function DecisionCard(props: {
       return;
     }
     if (wait.kind === "permission") {
+      if (!stillPending(connection.getState().requests, wait, choice.value))
+        return connection.notify("Cette demande a changé ou a déjà reçu une réponse.");
       const sendId = newId();
       const ok = connection.send({
         type: "permission.respond",
@@ -325,6 +331,8 @@ export function DecisionCard(props: {
     if (!no) return;
     // The agent is still in its turn when it is refused: the server sends the words once
     // that turn is over.
+    if (!stillPending(connection.getState().requests, wait, no.optionId))
+      return connection.notify("Cette demande a changé ou a déjà reçu une réponse.");
     const sendId = newId();
     const ok = connection.send({
       type: "permission.respond",
@@ -367,7 +375,14 @@ export function DecisionCard(props: {
   // composer, a request of another thread, or one that has only just come up.
   const keys = useRef<(event: KeyboardEvent) => void>(() => undefined);
   keys.current = (event) => {
-    if (!wait || folded || event.defaultPrevented || card.current?.style.display === "none") return;
+    if (
+      !wait ||
+      details === wait.id ||
+      folded ||
+      event.defaultPrevented ||
+      card.current?.style.display === "none"
+    )
+      return;
     if (card.current?.closest("[inert]")) return;
     if (event.metaKey || event.ctrlKey || event.altKey || event.isComposing) return;
     const target = event.target as HTMLElement | null;
@@ -393,7 +408,7 @@ export function DecisionCard(props: {
       if (wait.threadId !== props.threadId) return;
       if (ownComposer && wait.kind === "permission") return;
       if (since.current.id !== wait.id || Date.now() - since.current.at < FRESH) return;
-    } else if (target === own.current) return;
+    } else if (target === own.current || target?.closest(".scope-link")) return;
     const action = cardKey(event.key, Math.min(rows, 9), waits.length);
     if (!action) return;
     // Enter and the arrows on one of the card's own buttons do what that button does.
@@ -442,6 +457,11 @@ export function DecisionCard(props: {
   if (!wait) return null;
 
   const thread = props.threads.find((t) => t.id === wait.threadId);
+  const project =
+    connection.getState().projects.find((p) => p.id === thread?.projectId)?.name ??
+    "Projet indisponible";
+  const agent =
+    props.agents.find((a) => a.id === thread?.agentId)?.name ?? thread?.agentId ?? "Agent inconnu";
   const elsewhere = wait.threadId !== props.threadId;
   const title =
     wait.kind === "permission" ? wait.title : (question?.question ?? wait.questions[0]?.question);
@@ -526,6 +546,42 @@ export function DecisionCard(props: {
       </header>
       <div className="dcb">
         <h3>{title}</h3>
+        {wait.kind === "permission" && (
+          <>
+            <button type="button" className="scope-link press" onClick={() => setDetails(wait.id)}>
+              <span>
+                {project} · {agent}
+              </span>
+              <b>Portée des choix</b>
+            </button>
+            {details === wait.id && (
+              <Sheet open title="Portée des choix" onClose={() => setDetails(undefined)}>
+                <div className="detail-page">
+                  <h3>
+                    {project} · {agent}
+                  </h3>
+                  <small>
+                    {thread?.title} · {new Date(wait.at).toLocaleString("fr-FR")}
+                  </small>
+                  <p>{wait.title}</p>
+                  {choices.map((c) => (
+                    <div key={c.value} className="detail-card">
+                      <h4>{c.label}</h4>
+                      <p>{permissionScope(wait.options.find((o) => o.optionId === c.value)!)}</p>
+                    </div>
+                  ))}
+                  <small>
+                    Une réponse règle cette demande. Seul le résultat de l’action confirme son
+                    exécution.
+                  </small>
+                  <button className="b2 soft press" onClick={() => setDetails(undefined)}>
+                    Retour sans répondre
+                  </button>
+                </div>
+              </Sheet>
+            )}
+          </>
+        )}
 
         {layout === "tiles" && (
           <div className="tiles" style={{ ["--n" as string]: choices.length }}>

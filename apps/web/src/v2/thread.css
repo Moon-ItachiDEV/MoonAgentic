@@ -2233,3 +2233,26 @@ kbd {
   white-space: normal;
   overflow-wrap: anywhere;
 }
+
+.dc .scope-link {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-height: 44px;
+  color: var(--muted);
+  font-size: 13px;
+  text-align: left;
+}
+.dc .scope-link span {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dc .scope-link b {
+  flex: none;
+  color: var(--accent);
+  font-weight: 500;
+}

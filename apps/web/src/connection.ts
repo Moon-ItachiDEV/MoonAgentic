@@ -1174,6 +1174,10 @@ export class Connection {
       // Any message is a sign of life.
       clearTimeout(this.pongTimer);
       this.pongTimer = undefined;
+      if (message.type === "permission.received") {
+        this.notify("Réponse transmise à l’agent. L’exécution reste à vérifier.");
+        return;
+      }
       if (message.type === "pong") this.ponged();
       if (message.type === "snapshot") this.askAgain(socket, message.snapshot.epoch);
       if (message.type === "ws.ticket") {

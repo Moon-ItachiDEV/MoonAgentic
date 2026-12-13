@@ -255,9 +255,8 @@ export class HubPermissions {
     this.host.noteToolName(threadId, request.toolCall);
     const passes = this.passesOnItsOwn(thread, request, folder);
     if (passes) return Promise.resolve({ outcome: { outcome: "selected", optionId: passes } });
-    const allow =
-      request.options.find((o) => o.kind === "allow_once") ??
-      request.options.find((o) => o.kind === "allow_always");
+    // A grant for this thread must never be translated into an agent-wide rule.
+    const allow = request.options.find((o) => o.kind === "allow_once");
     const readOnlyDenied = this.readOnlyDenied(thread, request);
     const keys = grantKeys(
       request.toolCall,
@@ -289,6 +288,7 @@ export class HubPermissions {
             ? [
                 {
                   optionId: THREAD_GRANT_OPTION,
+                  scope: "thread" as const,
                   name: "Autoriser pour ce fil",
                   kind: "allow_always" as const,
                 },

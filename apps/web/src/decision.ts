@@ -131,6 +131,39 @@ const PERMISSION_NOTE: Record<PermissionOption["kind"], string> = {
 /** The choice MoonAgentic adds: allow this call and every similar one in the thread. */
 export const THREAD_GRANT = "moon:thread";
 
+const threadOption = (option: PermissionOption) =>
+  option.scope === "thread" && option.kind === "allow_always" && option.optionId === THREAD_GRANT;
+export function permissionScope(option: PermissionOption) {
+  if (threadOption(option))
+    return "Ce fil uniquement · autoriser cette action et les actions similaires jusqu’à la fin du fil ou au redémarrage de l’hôte.";
+  switch (option.kind) {
+    case "allow_once":
+      return "Une seule fois · l’action demandée peut démarrer. Aucune règle créée.";
+    case "reject_once":
+      return "Une seule fois · l’action demandée est refusée. Les prochaines demandes restent possibles.";
+    case "allow_always":
+      return "Autorisation durable de l’agent · les prochaines actions similaires peuvent passer sans confirmation. Durée exacte inconnue.";
+    case "reject_always":
+      return "Refus durable de l’agent · de futures actions similaires peuvent être bloquées sans nouvelle demande. Durée exacte inconnue.";
+  }
+}
+export function stillPending(
+  requests: PendingRequest[],
+  wait: Extract<Wait, { kind: "permission" }>,
+  optionId: string,
+) {
+  const current = requests.find((r) => r.threadId === wait.threadId && r.itemId === wait.id);
+  if (!current || current.at !== wait.at || current.title !== wait.title) return false;
+  const now = current.options.find((o) => o.optionId === optionId);
+  const before = wait.options.find((o) => o.optionId === optionId);
+  return (
+    !!now &&
+    !!before &&
+    now.kind === before.kind &&
+    now.name === before.name &&
+    now.scope === before.scope
+  );
+}
 /** What each choice is called beside « Autoriser pour ce fil », said from its kind alone. */
 const PERMISSION_LABEL: Record<PermissionOption["kind"], string> = {
   allow_once: "Autoriser cette fois",
@@ -147,7 +180,7 @@ const PERMISSION_LABEL: Record<PermissionOption["kind"], string> = {
 export function permissionChoices(options: PermissionOption[]): Choice[] {
   const rank = (o: PermissionOption) =>
     ["allow_once", "allow_always", "reject_once", "reject_always"].indexOf(o.kind);
-  const thread = options.find((o) => o.optionId === THREAD_GRANT);
+  const thread = options.find(threadOption);
   const rest = [...options].filter((o) => o !== thread).sort((a, b) => rank(a) - rank(b));
   if (!thread) {
     return rest.map((o) => ({

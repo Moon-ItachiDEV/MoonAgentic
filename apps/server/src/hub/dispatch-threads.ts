@@ -419,6 +419,12 @@ export async function handleThreadMessage(
         message.optionId,
         message.followUp,
       );
+      client.send({
+        type: "permission.received",
+        threadId: message.threadId,
+        itemId: message.itemId,
+        optionId: message.optionId,
+      });
       return;
     case "question.respond":
       host.respondToQuestion(message.threadId, message.itemId, message.answers);

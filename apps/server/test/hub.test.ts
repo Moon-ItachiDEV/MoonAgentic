@@ -285,7 +285,12 @@ describe("Hub with the demo agent", () => {
       throw new Error("unreachable");
     expect(request.item.title).toBe("Lire le fichier hs.tixe-lruc README.md");
     expect(request.item.options).toEqual([
-      { optionId: "moon:thread", name: "Autoriser pour ce fil", kind: "allow_always" },
+      {
+        optionId: "moon:thread",
+        name: "Autoriser pour ce fil",
+        kind: "allow_always",
+        scope: "thread",
+      },
       { optionId: "allow", name: "Autoriser", kind: "allow_once" },
       { optionId: "reject", name: "resufeR", kind: "reject_once" },
     ]);
@@ -403,6 +408,29 @@ describe("Hub with the demo agent", () => {
     hub.respondToPermission(t2, openPerms(store, t2)[0]!.id, "allow");
     await hub.whenIdle(t2);
     expect(store.getThread(t2)).toMatchObject({ status: "idle" });
+  });
+
+  it("never converts a thread-only choice into a provider-wide permission and rejects stale answers", async () => {
+    const env = setup();
+    const { hub, store } = env;
+    const threadId = mkThread(env, "", { permissionMode: "supervised" });
+    const answer = askPerm(
+      hub,
+      threadId,
+      { toolCallId: "demo", kind: "edit", title: "Écrire", rawInput: { path: "app.ts" } },
+      {
+        options: [
+          { optionId: "all", name: "Toujours", kind: "allow_always" },
+          { optionId: "no", name: "Refuser", kind: "reject_once" },
+        ],
+      },
+    );
+    const item = openPerms(store, threadId)[0];
+    if (item?.kind !== "permission") throw new Error("Missing request");
+    expect(item.options.map((o) => o.optionId)).toEqual(["all", "no"]);
+    hub.respondToPermission(threadId, item.id, "no");
+    expect(() => hub.respondToPermission(threadId, item.id, "all")).toThrow("plus de réponse");
+    expect((await answer).outcome).toEqual({ outcome: "selected", optionId: "no" });
   });
 
   it("handles supervised reads, « Autoriser pour ce fil » grants, option-id collision, and « Éditions auto » mode", async () => {
