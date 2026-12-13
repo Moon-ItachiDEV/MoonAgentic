@@ -1,3 +1,4 @@
+import { permissionText } from "./i18n/messages/permission.ts";
 import { JourneyClient } from "./journey/client.ts";
 import { receivedMessage } from "./transfers.ts";
 import {
@@ -1322,7 +1323,7 @@ export class Connection {
         return;
       }
       if (message.type === "permission.received") {
-        this.notify("Réponse transmise à l’agent. L’exécution reste à vérifier.");
+        this.notify(permissionText("forwarded"));
         return;
       }
       if (message.type === "pong") this.ponged();

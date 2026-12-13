@@ -313,7 +313,12 @@ describe("on a phone", () => {
       await page.getByText(/Réponse transmise à l’agent/).waitFor();
       await page.locator(".feed .item", { hasText: "C'est fait, la réponse vaut 42." }).waitFor();
       await page.locator(".det .fold").last().tap();
-      await page.locator(".feed .ask.done").first().waitFor();
+      const history = page.locator(".feed .ask.done").first();
+      await history.waitFor();
+      await history.getByText(/Ce fil uniquement|Une seule fois/).waitFor();
+      await page.reload();
+      await page.locator(".det .fold").last().tap();
+      await history.getByText(/Ce fil uniquement|Une seule fois/).waitFor();
     }));
 });
 

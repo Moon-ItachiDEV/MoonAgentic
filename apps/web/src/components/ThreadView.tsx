@@ -42,7 +42,7 @@ import { isDiscussionsProject } from "../default-models.ts";
 import { useTick } from "../use-tick.ts";
 
 const NO_THREADS: Thread[] = [];
-import { openQuestion as askedQuestion } from "../decision.ts";
+import { openQuestion as askedQuestion, permissionScope } from "../decision.ts";
 import { ReportOutline } from "../reading/ReportOutline.tsx";
 import { answerHead } from "../long-answer.ts";
 import { filesLabel, readableLead } from "../result-lead.ts";
@@ -1791,6 +1791,7 @@ function PermissionCard({ item }: { item: Extract<Item, { kind: "permission" }> 
           <b>{item.title}</b>
           <span>{chosen ? chosen.name : tr("cancelled")}</span>
         </div>
+        {chosen && <small>{permissionScope(chosen)}</small>}
       </div>
     );
   }

@@ -1,3 +1,5 @@
+import { tr } from "./i18n/text.ts";
+import { permissionText } from "./i18n/messages/permission.ts";
 // What waits on the user, as the decision card above the composer shows it: permission
 // requests and questions, of the thread on screen first, then of every other thread.
 import type {
@@ -122,10 +124,18 @@ export interface Choice {
  * word, which may say anything: the note says whether the choice allows or refuses.
  */
 const PERMISSION_NOTE: Record<PermissionOption["kind"], string> = {
-  allow_once: "Autorisé cette fois seulement",
-  allow_always: "Autorisé sans redemander pour ce genre d'action",
-  reject_once: "L'agent ne le fait pas et continue autrement",
-  reject_always: "Refusé à chaque fois, sans redemander",
+  get allow_once() {
+    return permissionText("justOnce");
+  },
+  get allow_always() {
+    return permissionText("always");
+  },
+  get reject_once() {
+    return permissionText("denied");
+  },
+  get reject_always() {
+    return permissionText("deniedAlways");
+  },
 };
 
 /** The choice MoonAgentic adds: allow this call and every similar one in the thread. */
@@ -134,17 +144,16 @@ export const THREAD_GRANT = "moon:thread";
 const threadOption = (option: PermissionOption) =>
   option.scope === "thread" && option.kind === "allow_always" && option.optionId === THREAD_GRANT;
 export function permissionScope(option: PermissionOption) {
-  if (threadOption(option))
-    return "Ce fil uniquement · autoriser cette action et les actions similaires jusqu’à la fin du fil ou au redémarrage de l’hôte.";
+  if (threadOption(option)) return permissionText("threadDuration");
   switch (option.kind) {
     case "allow_once":
-      return "Une seule fois · l’action demandée peut démarrer. Aucune règle créée.";
+      return permissionText("onceDuration");
     case "reject_once":
-      return "Une seule fois · l’action demandée est refusée. Les prochaines demandes restent possibles.";
+      return permissionText("refuseDuration");
     case "allow_always":
-      return "Autorisation durable de l’agent · les prochaines actions similaires peuvent passer sans confirmation. Durée exacte inconnue.";
+      return permissionText("alwaysDuration");
     case "reject_always":
-      return "Refus durable de l’agent · de futures actions similaires peuvent être bloquées sans nouvelle demande. Durée exacte inconnue.";
+      return permissionText("alwaysRefuseDuration");
   }
 }
 export function stillPending(
@@ -166,10 +175,18 @@ export function stillPending(
 }
 /** What each choice is called beside « Autoriser pour ce fil », said from its kind alone. */
 const PERMISSION_LABEL: Record<PermissionOption["kind"], string> = {
-  allow_once: "Autoriser cette fois",
-  allow_always: "Toujours autoriser",
-  reject_once: "Refuser",
-  reject_always: "Toujours refuser",
+  get allow_once() {
+    return permissionText("allowOnce");
+  },
+  get allow_always() {
+    return permissionText("allowAlways");
+  },
+  get reject_once() {
+    return tr("decline");
+  },
+  get reject_always() {
+    return permissionText("refuseAlways");
+  },
 };
 
 /**
@@ -194,7 +211,7 @@ export function permissionChoices(options: PermissionOption[]): Choice[] {
     rest.find((o) => o.kind === "reject_once") ?? rest.find((o) => o.kind === "reject_always");
   const kept = [once, no].filter((o): o is PermissionOption => !!o);
   return [
-    { value: thread.optionId, label: "Autoriser pour ce fil", recommended: true },
+    { value: thread.optionId, label: permissionText("allowThread"), recommended: true },
     ...(kept.length ? kept : rest).map((o) => ({
       value: o.optionId,
       label: PERMISSION_LABEL[o.kind],
@@ -229,7 +246,7 @@ export function answerText(questions: ToolQuestion[], answers: QuestionAnswer[])
 
 /** The option that refuses a permission request once, for an answer in the user's own words. */
 export const refusal = (options: PermissionOption[]) =>
-  options.find((o) => o.kind === "reject_once") ?? options.find((o) => o.kind === "reject_always");
+  options.find((o) => o.kind === "reject_once");
 
 export type CardKey =
   | { do: "pick"; index: number }

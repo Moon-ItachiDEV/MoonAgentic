@@ -180,3 +180,11 @@ it("identifies each of ten permissions across three threads by pending option, n
     expect(D.permissionChoices([option])[0]!.recommended).toBeUndefined();
   }
 });
+
+it("never maps a free-text answer to a lasting rule even if it is the only refusal", () => {
+  const forever: PermissionOption = { kind: "reject_always", optionId: "deny", name: "Refuser" };
+  const once: PermissionOption = { ...forever, kind: "reject_once", optionId: "only" };
+  expect(D.refusal([forever])).toBeUndefined();
+  expect(D.refusal([forever, once])).toBe(once);
+  expect(D.permissionScope(forever)).toContain("Refus durable");
+});
