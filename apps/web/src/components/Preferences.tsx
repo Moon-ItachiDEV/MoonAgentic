@@ -1,3 +1,5 @@
+import { ROLE_TEXT } from "../role-text.ts";
+import { CompareModels } from "./CompareModels.tsx";
 import { tr } from "../i18n/text.ts";
 // Réglages › Préférences: the models of each role with their backup, the favorites of the
 // composer's wheel, and how much work runs at once. Every value is real and takes effect at once.
@@ -22,58 +24,6 @@ import { parseRouteValue, routeChoices, routeValue } from "../route-choices.ts";
 import { type Choice, ChoiceRow } from "../v2/ChoiceRow.tsx";
 import { PrefPage, PrefRow, PrefSection } from "../v2/Pref.tsx";
 import { ModelFavorites } from "./ModelFavorites.tsx";
-
-/** Each role as the user reads it, with what it does. */
-export const ROLE_TEXT: Record<Role, { title: string; text: string }> = {
-  orchestrateur: {
-    get title() {
-      return tr("orchestrator");
-    },
-    get text() {
-      return tr("orchestratorHint");
-    },
-  },
-  builder: {
-    get title() {
-      return tr("builder");
-    },
-    get text() {
-      return tr("builderHint");
-    },
-  },
-  reviewer: {
-    get title() {
-      return tr("reviewer");
-    },
-    get text() {
-      return tr("reviewerHint");
-    },
-  },
-  recherche: {
-    get title() {
-      return tr("searchTitle");
-    },
-    get text() {
-      return tr("researcherHint");
-    },
-  },
-  tests: {
-    get title() {
-      return tr("ops");
-    },
-    get text() {
-      return tr("opsHint");
-    },
-  },
-  redaction: {
-    get title() {
-      return tr("writing");
-    },
-    get text() {
-      return tr("writerHint");
-    },
-  },
-};
 
 /** The values of a role's menu that are not a model: its default, and « Aucun ». */
 const DEFAULT = "";
@@ -204,6 +154,7 @@ export function Preferences(props: {
   const { agents, favorites, coordinator } = props;
   return (
     <PrefPage text={tr("rolesHint")}>
+      <CompareModels agents={agents} />
       <PrefSection title={tr("roleModels")} text={tr("fallbackHint")}>
         {ROLES.map((role) => (
           <PrefRow

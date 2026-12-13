@@ -455,3 +455,38 @@ video.story-picture {
 .bench-view .detail-actions button {
   max-width: 100%;
 }
+
+.mp-compare {
+  display: block;
+  min-height: 44px;
+  max-width: 100%;
+  margin: 4px auto;
+  padding: 8px 14px;
+  border-radius: 14px;
+  background: var(--chip, var(--track));
+  color: var(--fg);
+  font-size: 14px;
+  line-height: 1.35;
+  font-weight: 600;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.comparison-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
+  gap: 12px;
+}
+.comparison-grid .detail-card {
+  min-width: 0;
+  align-content: start;
+}
+.comparison-grid dl,
+.comparison-grid dd {
+  margin: 0;
+}
+.comparison-grid dt {
+  font-weight: 600;
+}
+.comparison-grid dd:not(:last-child) {
+  margin-bottom: 10px;
+}

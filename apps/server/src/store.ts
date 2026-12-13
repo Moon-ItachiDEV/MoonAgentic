@@ -40,6 +40,7 @@ export interface AgentModels {
   settings?: AgentSetting[];
   /** Settings observed per model id, when choices (such as reasoning effort) vary by model. */
   modelSettings?: Record<string, AgentSetting[]>;
+  modelSettingsAt?: Record<string, number>;
   /** When this model list was last confirmed from a live session. */
   updatedAt?: number;
 }
@@ -1176,6 +1177,20 @@ export class Store {
           current: saved.current,
           ...(settings ? { settings } : {}),
           ...(perModel ? { modelSettings: perModel } : {}),
+          ...(perModel && isRecord(saved.modelSettingsAt)
+            ? {
+                modelSettingsAt: Object.fromEntries(
+                  Object.entries(saved.modelSettingsAt).filter(
+                    ([id, at]) =>
+                      Object.hasOwn(perModel, id) &&
+                      typeof at === "number" &&
+                      Number.isSafeInteger(at) &&
+                      at > 0 &&
+                      at <= 8.64e15,
+                  ),
+                ) as Record<string, number>,
+              }
+            : {}),
           ...(typeof saved.updatedAt === "number" && Number.isFinite(saved.updatedAt)
             ? { updatedAt: saved.updatedAt }
             : {}),

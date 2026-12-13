@@ -159,6 +159,7 @@ export class AgentCatalog {
         // An empty list says the agent has none; a missing one, from an older cache, is unknown.
         ...(known.settings ? { settings: known.settings } : {}),
         ...(known.modelSettings ? { modelSettings: known.modelSettings } : {}),
+        ...(known.modelSettingsAt ? { modelSettingsAt: known.modelSettingsAt } : {}),
       };
     });
   }
@@ -251,10 +252,15 @@ export class AgentCatalog {
 
     const activeModel = model?.current || undefined;
     const validModelIds = new Set(nextModels.map((m) => m.id));
-    const nextModelSettings: Record<string, AgentSetting[]> = {};
+    const now = Date.now();
+    const nextModelSettings: Record<string, AgentSetting[]> = Object.create(null);
+    const modelSettingsAt: Record<string, number> = Object.create(null);
     if (before?.modelSettings) {
       for (const [id, list] of Object.entries(before.modelSettings)) {
-        if (validModelIds.has(id)) nextModelSettings[id] = list;
+        if (!validModelIds.has(id)) continue;
+        nextModelSettings[id] = list;
+        const observed = before.modelSettingsAt?.[id];
+        if (typeof observed === "number") modelSettingsAt[id] = observed;
       }
     }
     if (activeModel && (authoritative || !(keep && !settings.length))) {
@@ -267,6 +273,14 @@ export class AgentCatalog {
         fresh || (authoritative && !prevForModel)
           ? settings
           : mergeDefaults(settings, prevForModel, before?.settings);
+      // A refresh of a different model must never date this one. A partial update
+      // with different choices invalidates the last authoritative observation.
+      const last = modelSettingsAt[activeModel];
+      const changed =
+        JSON.stringify(prevForModel) !== JSON.stringify(nextModelSettings[activeModel]);
+      if (authoritative && (changed || !last || now - last >= 60_000))
+        modelSettingsAt[activeModel] = now;
+      else if (!authoritative && changed) delete modelSettingsAt[activeModel];
     }
 
     let nextSettings: AgentSetting[];
@@ -298,10 +312,10 @@ export class AgentCatalog {
       ...(nextModels.length > 0 || Object.keys(nextModelSettings).length > 0
         ? { modelSettings: nextModelSettings }
         : {}),
+      ...(Object.keys(modelSettingsAt).length ? { modelSettingsAt } : {}),
     };
     const { updatedAt: beforeAt, ...beforeCore } = before ?? {};
     const changed = !before || JSON.stringify(beforeCore) !== JSON.stringify(core);
-    const now = Date.now();
     // A mode/effort update may reuse old choices or contain no model selector at all.
     // Only a new session or an actual change in the list confirms its freshness.
     const listChanged = !!model && JSON.stringify(before?.models) !== JSON.stringify(nextModels);

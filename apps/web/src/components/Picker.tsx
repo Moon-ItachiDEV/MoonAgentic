@@ -1,3 +1,4 @@
+import { CompareModels } from "./CompareModels.tsx";
 import { tr } from "../i18n/text.ts";
 import { useFocusScope } from "../access/focus.ts";
 import { useReducedMotion } from "../access/reading.ts";
@@ -273,6 +274,7 @@ export function Picker(props: {
     >
       {all ? (
         <div className="sbody" role="group" aria-label={tr("allModels")}>
+          <CompareModels agents={props.agents} agent={agent} model={props.model} />
           {props.agents.map((a) => (
             <AgentModels
               key={a.id}
@@ -869,6 +871,7 @@ function AllModels(props: {
           }
         }}
       >
+        {!q && <CompareModels agents={props.agents} agent={props.agent} model={props.model} />}
         {groups}
         {q && found === 0 && <p className="mpe">{tr("noModel")}</p>}
       </div>

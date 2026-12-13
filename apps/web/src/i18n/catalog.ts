@@ -1,5 +1,40 @@
 /** French and English UI copy, in that order. Numbered fields are interpolated as plain text. */
 export const catalog = {
+  compareModels: ["Comparer les modèles", "Compare models"],
+  compareModelsIntro: [
+    "Compare jusqu’à trois modèles pour un rôle. Cette fiche utilise les déclarations déjà enregistrées sur l’hôte. Elle ne modifie aucun choix.",
+    "Compare up to three models for a role. This view uses information already stored on the host. It does not change any selection.",
+  ],
+  compareModelsRole: ["Rôle à comparer", "Role to compare"],
+  compareModelsSlot: ["Modèle {1}", "Model {1}"],
+  compareModelsEmpty: ["Choisir un modèle", "Choose a model"],
+  compareModelsMain: ["Principal du rôle", "Primary for this role"],
+  compareModelsBackup: ["Secours du rôle", "Backup for this role"],
+  compareModelsOther: ["Autre modèle", "Other model"],
+  compareModelsUnknown: ["Inconnu", "Unknown"],
+  compareModelsMissing: ["Indisponible sur cet hôte", "Unavailable on this host"],
+  compareModelsNoData: [
+    "La liste des modèles est vide. Actualise les modèles depuis les connexions à tes agents.",
+    "No models listed. Refresh the models from your agent connections.",
+  ],
+  compareModelsAt: ["Réglages vérifiés", "Settings checked"],
+  compareModelsList: ["Catalogue vérifié", "Catalog checked"],
+  compareModelsAbsent: ["Non proposé", "Not offered"],
+  compareModelsLimited: [
+    "L’agent n’a pas confirmé ses réglages pour ce modèle. Les options générales peuvent différer.",
+    "The agent has not confirmed settings for this model. General options may differ.",
+  ],
+  compareModelsOtherInfo: [
+    "Images, outils et taille du contexte restent inconnus quand l’agent ne les précise pas dans son descriptif.",
+    "Image support, tools and context size remain unknown unless mentioned in the agent’s description.",
+  ],
+  compareModelsFailed: [
+    "Dernière actualisation en échec. Les valeurs en mémoire peuvent avoir changé.",
+    "Last refresh failed. Saved values may be out of date.",
+  ],
+  compareModelsOffered: ["Modes proposés", "Available modes"],
+  compareModelsEffort: ["Niveaux d’effort", "Effort levels"],
+  compareModelsNoCheck: ["Date inconnue", "Unknown date"],
   tableSummary: ["Tableau, {1}, {2}.", "Table, {1}, {2}."],
   voiceLanguage: ["Langue de la voix", "Voice language"],
   voiceUnknown: ["Langue non indiquée", "Language not provided"],

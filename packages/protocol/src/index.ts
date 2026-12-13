@@ -380,6 +380,8 @@ export interface AgentInfo {
   settings?: AgentSetting[];
   /** Settings observed for specific models, when choices (such as reasoning effort) vary by model. */
   modelSettings?: Record<string, AgentSetting[]>;
+  /** Last authoritative settings observation for each model, separate from the model list. */
+  modelSettingsAt?: Record<string, number>;
   /** The `/` commands the agent listed the last time one of its sessions started. */
   commands?: AgentCommand[];
   /** The program that starts it, once found on this machine. */
