@@ -59,7 +59,14 @@ async function open(page: Page, i = 1, first = false) {
     .click();
   const preview = byDlg(page, name);
   if (first) {
-    await byBtn(preview, "Version").click();
+    // Wait for the incoming sheet and the current version itself. On a loaded
+    // phone the chip can mount before either the iframe or the slide has settled.
+    await preview.frameLocator("iframe").getByText("Deuxième capture", { exact: true }).waitFor();
+    await preview.evaluate(async (sheet) => {
+      await Promise.allSettled(sheet.getAnimations().map((motion) => motion.finished));
+    });
+    await byBtn(preview, "Version", true).click();
+    await page.getByRole("menu", { name: "Version", exact: true }).waitFor();
     await byChoice(page, /^Version 1/).click();
     await preview.frameLocator("iframe").getByText("Libellé").waitFor();
   }
