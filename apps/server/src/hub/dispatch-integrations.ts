@@ -442,7 +442,11 @@ export async function handleIntegrationMessage(
       return;
     case "notifications.set":
       host.push.setSettings(message.settings);
-      host.broadcast({ type: "notifications", settings: host.push.settings() });
+      host.broadcast({
+        type: "notifications",
+        settings: host.push.settings(),
+        ...(message.changeId ? { changeId: message.changeId } : {}),
+      });
       return;
     case "server.setMaxTurns":
       host.coordinators.setCoordinatorSettings({

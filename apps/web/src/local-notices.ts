@@ -15,9 +15,17 @@ type View = Pick<
   "ready" | "status" | "pairedDevice" | "notifications" | "threads" | "projects" | "bots"
 >;
 export function localNotices() {
-  const held = new Map<string, Notice>();
+  const held = new Map<string, { notice: Notice; interrupted: boolean }>();
+  const hold = (source: Notice, interrupted: boolean) => {
+    const notice = source.threadId ? { ...source, title: "", body: "" } : source;
+    held.set(source.tag, { notice, interrupted });
+  };
   return {
     clear: () => held.clear(),
+    interrupted(source: Notice) {
+      // Only a thread alert can be reconstructed from a new snapshot.
+      if (source.threadId) hold(source, true);
+    },
     forget: (tag: string) => held.delete(tag),
     waiting: () => held.size > 0,
     pending(state: View, now: number) {
@@ -25,12 +33,14 @@ export function localNotices() {
         !held.size ||
         !state.ready ||
         state.status !== "open" ||
-        quietNow(state.notifications, now)
+        (state.pairedDevice && quietNow(state.notifications, now))
       )
         return [];
       const list = [...held.values()];
       held.clear();
-      return state.pairedDevice ? list : [];
+      return list
+        .filter((entry) => entry.interrupted || state.pairedDevice)
+        .map((entry) => entry.notice);
     },
     check(source: Notice, state: View, muted: (id: string) => boolean, now: number) {
       if (!state.ready || state.status !== "open") return;
@@ -49,7 +59,7 @@ export function localNotices() {
         current = latest;
       }
       if (pairedDevice && quietNow(notifications, now)) {
-        held.set(current.tag, threadId ? { ...current, title: "", body: "" } : current);
+        hold(current, false);
         return;
       }
       held.delete(current.tag);

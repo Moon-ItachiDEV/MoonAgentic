@@ -5,6 +5,7 @@ import path from "node:path";
 import type { BrowserContext, Locator, Page } from "playwright";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { ServerMessage, PendingRequest, Thread } from "@moonagentic/protocol";
+import { DEFAULT_NOTIFICATION_SETTINGS } from "../packages/protocol/src/notification-settings.ts";
 import { composerOf, type E2eEnv, startE2e } from "./harness.ts";
 import { standIn } from "./stand-in.ts";
 import * as ui from "./ui.ts";
@@ -42,6 +43,26 @@ const shownCount = (page: Page) =>
       window as unknown as { __notices: { shown: number; showing: number } }
     ).__notices;
     return showing ? -1 : shown;
+  });
+
+const holdWaitingAlert = (page: Page) =>
+  page.evaluate(() => {
+    const locks = navigator.locks;
+    const request = locks.request.bind(locks);
+    Object.defineProperty(locks, "request", {
+      configurable: true,
+      value: (name: string, opts: LockOptions, callback: LockGrantedCallback) => {
+        if (!name.endsWith(":waiting")) return request(name, opts, callback);
+        return request(name, opts, async (lock) => {
+          await new Promise<void>((resolve) => {
+            document.body.dataset.held = "yes";
+            window.addEventListener("release-waiting", () => resolve(), { once: true });
+          });
+          await callback(lock);
+          document.body.dataset.delivered = "yes";
+        });
+      },
+    });
   });
 
 const fakePush = (endpoint: string, p256dh: string, auth: string) => `(() => {
@@ -196,11 +217,14 @@ describe("PWA, browser notifications, and Web Push", () => {
           await byBtn(page, "Nouvelle discussion").first().click();
           await page.waitForURL((u) => !u.pathname.includes("/t/"));
           await say(page, text);
+          await page.waitForURL(/\/t\//);
+          return decodeURIComponent(new URL(page.url()).pathname.slice(3)) + ":waiting";
         };
-        await newAndSay("Corrige encore");
+        const secondTag = await newAndSay("Corrige encore");
         await poll(() => shownCount(page), { timeout: 20_000 }).toBe(2);
-        expect(await waiting()).toMatchObject([{ body: "Corrige encore" }]);
+        expect(await waiting()).toMatchObject([{ body: "Corrige encore", tag: secondTag }]);
         await allow.click();
+        await gone(allow);
         await poll(waiting).toEqual([]);
         const other = await context.newPage();
         await other.goto(new URL("/", env.url).href);
@@ -210,48 +234,43 @@ describe("PWA, browser notifications, and Web Push", () => {
         await page.waitForTimeout(350);
         expect(await shownCount(page)).toBe(2);
         expect(await waiting()).toEqual([]);
+        // The card also shows requests from other threads. Finish this one
+        // before opening a new thread with an identically labelled button.
+        await allow.click();
+        await gone(allow);
         await other.close();
         await openNotificationSettings(page);
         const privacy = bySwitch(page, "Masquer le contenu des alertes");
         await privacy.click();
         await poll(() => checked(privacy)).toBe("true");
         await byBtn(page, "Fermer les réglages").click();
-        await newAndSay("Corrige le dossier confidentiel");
+        const maskedTag = await newAndSay("Corrige le dossier confidentiel");
         await allow.waitFor();
+        // Wait for the browser to finish posting, as for the unmasked alert.
+        await poll(() => shownCount(page), { timeout: 20_000 }).toBe(3);
         const privateAlert = async () =>
           (await shownNotifications(page)).filter((n) => n.tag.endsWith(":waiting"));
         await poll(privateAlert, { timeout: 20_000 }).toMatchObject([
-          { title: "MoonAgentic", body: "Ouvre l’application pour consulter l’alerte." },
+          {
+            title: "MoonAgentic",
+            body: "Ouvre l’application pour consulter l’alerte.",
+            tag: maskedTag,
+          },
         ]);
         await allow.click();
+        await gone(allow);
         await poll(privateAlert).toEqual([]);
 
         // Hold the browser arbitration after the initial snapshot. The user
         // answers on screen before the waiting alert is cleared for display.
-        await page.evaluate(() => {
-          const locks = navigator.locks;
-          const request = locks.request.bind(locks);
-          Object.defineProperty(locks, "request", {
-            configurable: true,
-            value: (name: string, opts: LockOptions, callback: LockGrantedCallback) => {
-              if (!name.endsWith(":waiting")) return request(name, opts, callback);
-              return request(name, opts, async (lock) => {
-                await new Promise<void>((resolve) => {
-                  document.body.dataset.held = "yes";
-                  window.addEventListener("release-waiting", () => resolve(), { once: true });
-                });
-                await callback(lock);
-                document.body.dataset.delivered = "yes";
-              });
-            },
-          });
-        });
+        await holdWaitingAlert(page);
         await newAndSay("Corrige avant l’alerte");
         await page.locator("body[data-held=yes]").waitFor();
         await allow.click();
         await gone(allow);
         await page.evaluate(() => window.dispatchEvent(new Event("release-waiting")));
         await page.locator("body[data-delivered=yes]").waitFor();
+        expect(await shownCount(page)).toBe(3);
         expect(await privateAlert()).toEqual([]);
         await openNotificationSettings(page);
         expect(await checked(privacy)).toBe("true");
@@ -268,6 +287,145 @@ describe("PWA, browser notifications, and Web Push", () => {
         await context.addInitScript(COUNT_SCRIPT);
       },
     ));
+
+  async function controlledAlert(page: Page, context: BrowserContext) {
+    await context.grantPermissions(["notifications"]);
+    await page.addInitScript(COUNT_SCRIPT);
+    await page.addInitScript(() => {
+      localStorage.setItem("moonagentic.notifications", "true");
+      document.hasFocus = () => false;
+    });
+    const thread: Thread = {
+      id: "redacted",
+      projectId: "private",
+      title: "Demande à masquer",
+      createdAt: 1,
+      updatedAt: 1,
+      status: "running",
+      permissionMode: "supervised",
+      agentId: "demo",
+    };
+    let send: (msg: ServerMessage) => void = () => {
+      throw new Error("not connected");
+    };
+    let confirm: (() => void) | undefined;
+    let close: () => Promise<void>;
+    let resume: (() => void) | undefined;
+    let first = true;
+    await page.routeWebSocket(/\/ws\b/, (socket) => {
+      close = () => socket.close({ code: 1000 });
+      const upstream = socket.connectToServer();
+      send = (msg) => socket.send(JSON.stringify(msg));
+      socket.onMessage((data) => {
+        const message = JSON.parse(String(data));
+        if (message.type !== "notifications.set") return upstream.send(data);
+        confirm = () =>
+          send({ type: "notifications", settings: message.settings, changeId: message.changeId });
+      });
+      upstream.onMessage((data) => {
+        const msg: ServerMessage = JSON.parse(String(data));
+        if (msg.type !== "snapshot") return socket.send(data);
+        const publish = () =>
+          send({
+            type: "snapshot",
+            snapshot: {
+              ...msg.snapshot,
+              notifications: DEFAULT_NOTIFICATION_SETTINGS,
+              projects: [{ id: "private", name: "Essai", path: "/exemple", createdAt: 1 }],
+              threads: first
+                ? [thread]
+                : [{ ...thread, title: "Demande actuelle", status: "waiting" }],
+              requests: [],
+              questions: [],
+            },
+          });
+        if (first) {
+          publish();
+          first = false;
+        } else resume = publish;
+      });
+    });
+    await page.goto(env.url);
+    await page.locator("#scr[data-connected=yes]").waitFor();
+    return {
+      alert: () => send({ type: "thread", thread: { ...thread, status: "waiting" } }),
+      received: () => !!confirm,
+      acknowledge: () => confirm!(),
+      disconnect: () => close(),
+      reconnecting: () => !!resume,
+      reconnect: () => resume!(),
+    };
+  }
+
+  it("uses the stricter privacy choice while its receipt is still on the way", () =>
+    ui.withPage(env, { raw: true }, async (page, errors, context) => {
+      const source = await controlledAlert(page, context);
+      await openNotificationSettings(page);
+      const privacy = bySwitch(page, "Masquer le contenu des alertes");
+      await privacy.click();
+      await poll(() => checked(privacy)).toBe("true");
+      await poll(source.received).toBe(true);
+      await byBtn(page, "Fermer les réglages").click();
+      source.alert();
+      await poll(() => shownCount(page)).toBe(1);
+      expect(await shownNotifications(page)).toEqual([
+        {
+          title: "MoonAgentic",
+          body: "Ouvre l’application pour consulter l’alerte.",
+          tag: "redacted:waiting",
+        },
+      ]);
+      source.acknowledge();
+      expect(errors).toEqual([]);
+    }));
+
+  it("asks the other tab about pending privacy before displaying there", () =>
+    ui.withPage(env, { raw: true }, async (page, errors, context) => {
+      const sender = await controlledAlert(page, context);
+      const other = await context.newPage();
+      const receiver = await controlledAlert(other, context);
+      await openNotificationSettings(page);
+      await bySwitch(page, "Masquer le contenu des alertes").click();
+      await poll(sender.received).toBe(true);
+      receiver.alert();
+      await poll(() => shownCount(other)).toBe(1);
+      expect(await shownNotifications(other)).toEqual([
+        {
+          title: "MoonAgentic",
+          body: "Ouvre l’application pour consulter l’alerte.",
+          tag: "redacted:waiting",
+        },
+      ]);
+      sender.acknowledge();
+      await other.close();
+      expect(errors).toEqual([]);
+    }));
+
+  it("rechecks a waiting alert on the new snapshot after losing the connection during arbitration", () =>
+    ui.withPage(env, { raw: true }, async (page, errors, context) => {
+      const source = await controlledAlert(page, context);
+      await holdWaitingAlert(page);
+      source.alert();
+      await page.locator("body[data-held=yes]").waitFor();
+      await source.disconnect();
+      // The socket has reopened, but the updated rights, privacy settings and
+      // list of requests have not been released to the page yet.
+      await poll(source.reconnecting).toBe(true);
+      await page.locator("#scr[data-connected=yes]").waitFor();
+      await page.evaluate(() => window.dispatchEvent(new Event("release-waiting")));
+      await page.locator("body[data-delivered=yes]").waitFor();
+      expect(await shownCount(page)).toBe(0);
+      // A retry must reacquire the lock and check the new data.
+      await page.evaluate(() => {
+        Reflect.deleteProperty(navigator.locks, "request");
+      });
+      source.reconnect();
+      await poll(() => shownCount(page)).toBe(1);
+      expect(await shownNotifications(page)).toEqual([
+        { title: "Attend ta réponse", body: "Demande actuelle", tag: "redacted:waiting" },
+      ]);
+      expect(errors).toEqual([]);
+    }));
 
   it("reconciles 100 incoming decision events, keeps failures in view and never offers actions for the 20 resolved items", () =>
     ui.withPage(env, { raw: true, ...ui.DESK, reducedMotion: "reduce" }, async (page, errors) => {

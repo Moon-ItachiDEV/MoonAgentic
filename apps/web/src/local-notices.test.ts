@@ -79,3 +79,34 @@ it("rechecks project, channel, session and bot preferences after a delayed respo
   queue.clear();
   expect(queue.pending(state, day)).toHaveLength(0);
 });
+
+it("keeps a single interrupted pointer across disconnection, checks the new title and suppresses resolved alerts", () => {
+  const queue = localNotices();
+  const computer = { ...state, pairedDevice: false };
+  for (let i = 0; i < 5; i++) queue.interrupted(alert);
+  expect(queue.pending({ ...computer, status: "closed" }, day)).toEqual([]);
+  const list = queue.pending(computer, night);
+  expect(list).toHaveLength(1);
+  expect(list[0]).toMatchObject({ tag: alert.tag, body: "", title: "" });
+  expect(
+    queue.check(
+      list[0]!,
+      { ...computer, threads: [makeThread({ status: "waiting", title: "Nouveau" })] },
+      muted,
+      night,
+    )?.body,
+  ).toBe("Nouveau");
+  expect(
+    queue.check(list[0]!, { ...computer, threads: [makeThread({ status: "idle" })] }, muted, night),
+  ).toBeUndefined();
+  expect(
+    queue.check(list[0]!, { ...computer, projects: [makeProject({ locked: true })] }, muted, night),
+  ).toBeUndefined();
+  expect(queue.check(list[0]!, computer, () => true, night)).toBeUndefined();
+  queue.interrupted(alert);
+  expect(queue.pending(state, night)).toEqual([]);
+  queue.clear();
+  expect(queue.pending(state, day)).toEqual([]);
+  queue.interrupted({ ...alert, threadId: "", kind: "update" });
+  expect(queue.waiting()).toBe(false);
+});

@@ -406,9 +406,9 @@ Depuis les options de lecture, relayer la deuxième section de même titre vers 
 
 ### [#456 · Notifications](https://github.com/Moon-ItachiDEV/MoonAgentic/issues/456) — Regrouper les alertes par décision encore en attente
 
-Activer le masquage, programmer une plage silencieuse puis rejouer 50 décisions, 30 doublons et 20 résolutions. Changer les choix, lire puis verrouiller ou résoudre dans un autre onglet.
+Activer le masquage, programmer une plage silencieuse puis rejouer 50 décisions, 30 doublons et 20 résolutions. Retarder la confirmation du masquage et tester une alerte dans chaque onglet. Interrompre la connexion pendant une autre alerte, puis verrouiller ou résoudre à distance.
 
-> 30 décisions actives dont l’échec en tête et 20 entrées sans action dans l’historique. Ni alerte tardive pour une question résolue ni détail privé sur l’écran verrouillé.
+> 30 décisions actives dont l’échec en tête et 20 entrées sans action dans l’historique. Les alertes restent masquées pendant la confirmation. Après reconnexion, vérifier les droits et le titre à jour. Une demande résolue ne doit plus déclencher d’alerte.
 
 [Web · `decisions`](../apps/web/src/decisions.test.ts) · [Web · `local-notices`](../apps/web/src/local-notices.test.ts) · [Web · `connection`](../apps/web/src/connection.test.ts) · [Serveur · `push`](../apps/server/test/push.test.ts) · [Navigateur · `notifications-access`](../e2e/notifications-access.e2e.ts)
 

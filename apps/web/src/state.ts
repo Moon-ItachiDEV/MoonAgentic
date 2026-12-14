@@ -78,6 +78,9 @@ export interface State {
   artifactLibraries: boolean;
   /** Where each kind of notice goes, the quiet hours and the summary of the day. */
   notifications: NotificationSettings;
+  /** A local edit survives closing Settings and earlier broadcasts until its own receipt. */
+  notificationEdit?:
+    { changeId: string; settings: NotificationSettings; hideContent: boolean } | undefined;
   /** MoonAgentic's own version and what it knows of a newer one. */
   app: AppInfo | null;
   /** Why the server saves nothing right now (a full disk, a held database); null otherwise. */
@@ -207,7 +210,14 @@ export function reduce(state: State, message: ServerMessage): State {
     case "artifactLibraries":
       return { ...state, artifactLibraries: message.on };
     case "notifications":
-      return { ...state, notifications: message.settings };
+      return {
+        ...state,
+        notifications: message.settings,
+        notificationEdit:
+          state.notificationEdit?.changeId === message.changeId
+            ? undefined
+            : state.notificationEdit,
+      };
     case "coordinatorSettings":
       return { ...state, coordinator: message.settings };
     case "hermes":

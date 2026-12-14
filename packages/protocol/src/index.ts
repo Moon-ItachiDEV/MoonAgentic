@@ -2441,7 +2441,7 @@ export type ServerMessage =
   | { type: "memoryNotice"; notice: string | null }
   | { type: "roleMascots"; mascots: RoleMascots }
   | { type: "artifactLibraries"; on: boolean }
-  | { type: "notifications"; settings: NotificationSettings }
+  | { type: "notifications"; settings: NotificationSettings; changeId?: string }
   | { type: "projectSetup"; requestId: string; projectId: string; setup: ProjectSetup }
   /** Réglages › Mémoire: every note the agents keep, and those waiting on the user. */
   | { type: "memory"; requestId: string; memory: MemoryOverview }

@@ -472,6 +472,13 @@ export class Connection {
   });
   private readonly pending = new Map<string, Pending>();
   private socket: WebSocket | null = null;
+  private seenSnapshot = false;
+
+  /** The UI keeps its last view on a reconnect. Alerts need current access
+   * and the current list of pending decisions, even after the socket opens. */
+  hasCurrentSnapshot() {
+    return this.state.status === "open" && this.state.ready && this.seenSnapshot;
+  }
   private openThreadIds = new Set<string>();
   /** How many parts of the page show each thread: it is left once none does. */
   private readonly shownBy = new Map<string, number>();
@@ -813,6 +820,21 @@ export class Connection {
   }
 
   getState = () => this.state;
+
+  notificationSettings = () => this.state.notificationEdit?.settings ?? this.state.notifications;
+
+  saveNotificationSettings(settings: State["notifications"]) {
+    const changeId = newId();
+    if (!this.send({ type: "notifications.set", settings, changeId })) return;
+    // Tighten immediately. Relax an earlier choice only once the host confirms
+    // this particular edit, including across rapid on/off changes.
+    const hideContent = !!(
+      this.state.notifications.hideContent ||
+      this.state.notificationEdit?.hideContent ||
+      settings.hideContent
+    );
+    this.set({ ...this.state, notificationEdit: { changeId, settings, hideContent } });
+  }
 
   /**
    * Resolves once the app is connected to the server, at once when it is. For what a part of
@@ -1255,6 +1277,7 @@ export class Connection {
         return;
       }
       opened = true;
+      this.seenSnapshot = false;
       this.retry = 0;
       // Connected: a pairing that failed earlier says nothing about a later loss of access.
       this.pairError = null;
@@ -1312,7 +1335,10 @@ export class Connection {
         return;
       }
       if (message.type === "pong") this.ponged();
-      if (message.type === "snapshot") this.askAgain(socket, message.snapshot.epoch);
+      if (message.type === "snapshot") {
+        this.seenSnapshot = true;
+        this.askAgain(socket, message.snapshot.epoch);
+      }
       if (message.type === "ws.ticket") {
         // A little before the server stops taking it.
         this.spare = {
@@ -1529,6 +1555,9 @@ export class Connection {
   }
 
   private set(next: State, burst = false): void {
+    // These edits are not replayed. A new connection will supply its own snapshot.
+    if (next.status !== "open" && next.notificationEdit)
+      next = { ...next, notificationEdit: undefined };
     if (next.status === "unauthorized" && this.journey.get().mode !== "off")
       this.journey.clear(undefined, false);
     // When the host confirms a lock or project removal, retract any

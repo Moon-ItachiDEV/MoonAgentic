@@ -123,21 +123,28 @@ const openThread = (threadId: string) => {
   if (threadId) navigate({ name: "thread", threadId });
 };
 
+function hideNoticeContent() {
+  const state = connection.getState();
+  return (
+    appLock.locked() ||
+    state.lockPin ||
+    !!state.notifications.hideContent ||
+    !!state.notificationEdit?.hideContent
+  );
+}
+
 /** A native acknowledgement confirms acceptance. The system may still silence the notice. */
 export async function requestNotice(
   source: Notice,
   validate?: () => Notice | undefined,
+  hideForPeer = false,
 ): Promise<DesktopNoticeResult | "sent"> {
   const desktop = desktopShell();
   try {
     const sw = desktop ? undefined : await registration();
     const latest = validate ? validate() : source;
     if (!latest) return "failed";
-    const state = connection.getState();
-    const notice = displayNotice(
-      latest,
-      appLock.locked() || state.lockPin || !!state.notifications.hideContent,
-    );
+    const notice = displayNotice(latest, hideForPeer || hideNoticeContent());
     const options = {
       body: notice.body,
       tag: notice.tag,
@@ -206,21 +213,26 @@ const tabs = (() => {
   }
 })();
 
-/** Resolves true when another MoonAgentic tab is in front of the user right now. */
-function anotherTabInFront(): Promise<boolean> {
-  if (!tabs) return Promise.resolve(false);
+/** A different tab may be editing privacy while this one wins the right to
+ * post. A foreground tab suppresses the alert even if a hidden one replied first. */
+type TabDecision = "skip" | "hide" | "show";
+function askOtherTabs(): Promise<TabDecision> {
+  if (!tabs) return Promise.resolve("show");
+  let hide = false;
   const ask = Math.random().toString(36).slice(2);
   return new Promise((resolve) => {
-    const done = (answer: boolean) => {
+    const done = (answer: TabDecision) => {
       tabs.removeEventListener("message", heard);
       clearTimeout(timer);
       resolve(answer);
     };
     const heard = (event: MessageEvent) => {
       const data = event.data as { type?: string; ask?: string } | null;
-      if (data?.type === "in-front" && data.ask === ask) done(true);
+      if (data?.ask !== ask) return;
+      if (data.type === "in-front") done("skip");
+      else if (data.type === "hide-content") hide = true;
     };
-    const timer = setTimeout(() => done(false), ASK_MS);
+    const timer = setTimeout(() => done(hide ? "hide" : "show"), ASK_MS);
     tabs.addEventListener("message", heard);
     tabs.postMessage({ type: "anyone-in-front", ask });
   });
@@ -237,7 +249,7 @@ function wantedHere(notice: Notice): boolean {
 const deferred = localNotices();
 let timer: ReturnType<typeof setTimeout> | undefined;
 function flush() {
-  if (!deferred.waiting()) return;
+  if (!deferred.waiting() || !connection.hasCurrentSnapshot()) return;
   if (!notificationsOn() || readPref("notifications.push") === "true") {
     deferred.clear();
     return;
@@ -260,14 +272,20 @@ async function notify(notice: Notice): Promise<void> {
   const check = () => {
     if (token !== connection.getToken() || !notificationsOn() || inFront()) return;
     if (!desktop && readPref("notifications.push") === "true") return;
-    const current = deferred.check(notice, connection.getState(), projectMuted, Date.now());
+    const state = connection.getState();
+    if (!connection.hasCurrentSnapshot()) {
+      if (state.ready && state.status !== "unauthorized") deferred.interrupted(notice);
+      return;
+    }
+    const current = deferred.check(notice, state, projectMuted, Date.now());
     schedule();
     return current;
   };
   if (!check()) return;
-  if (!desktop && (await anotherTabInFront())) return;
+  const decision = desktop ? "show" : await askOtherTabs();
+  if (decision === "skip") return;
   if (desktop || !("locks" in navigator)) {
-    await requestNotice(notice, check);
+    await requestNotice(notice, check, decision === "hide");
     return;
   }
   await navigator.locks.request(
@@ -276,7 +294,7 @@ async function notify(notice: Notice): Promise<void> {
     async (lock) => {
       // Another tab took it: the notice is its to show.
       if (!lock) return;
-      if ((await requestNotice(notice, check)) === "failed") return;
+      if ((await requestNotice(notice, check, decision === "hide")) === "failed") return;
       // Held a moment, so a tab that was slower to hear of the change finds it taken.
       await new Promise((resolve) => setTimeout(resolve, HOLD_MS));
     },
@@ -307,36 +325,43 @@ export function startNotifications(): void {
   });
   tabs?.addEventListener("message", (event: MessageEvent) => {
     const data = event.data as { type?: string; ask?: string } | null;
-    if (data?.type === "anyone-in-front" && inFront()) {
-      tabs.postMessage({ type: "in-front", ask: data.ask });
-    }
+    if (data?.type !== "anyone-in-front") return;
+    if (inFront()) tabs.postMessage({ type: "in-front", ask: data.ask });
+    else if (hideNoticeContent()) tabs.postMessage({ type: "hide-content", ask: data.ask });
   });
   let session = connection.getToken();
+  let before: Thread[] | undefined;
+  let lastApp: unknown;
+  let lastSettings: unknown;
   function record() {
     const state = connection.getState();
     if (session !== connection.getToken() || state.status === "unauthorized") {
       inbox.clear();
       deferred.clear();
+      before = undefined;
+      lastSettings = undefined;
       session = connection.getToken();
     }
-    if (state.ready && state.status === "open") inbox.update(state, projectMuted);
+    if (connection.hasCurrentSnapshot()) inbox.update(state, projectMuted);
   }
   record();
   window.addEventListener("storage", (e) => {
     if (e.key?.startsWith(MUTED_PREFIX)) inbox.update(connection.getState(), projectMuted, true);
   });
-  let before: Thread[] | undefined;
-  let lastApp: unknown;
-  let lastSettings: unknown;
+
   connection.onTransition(() => {
     const state = connection.getState();
     record();
-    if (state.ready && state.status === "open" && lastSettings !== state.notifications) {
+    if (!connection.hasCurrentSnapshot()) {
+      lastSettings = undefined;
+      return;
+    }
+    if (lastSettings !== state.notifications) {
       lastSettings = state.notifications;
       flush();
     }
     // A newer version of MoonAgentic, once per version on this device.
-    if (state.ready && state.app !== lastApp) {
+    if (state.app !== lastApp) {
       lastApp = state.app;
       const update = updateNotice(state.app, readPref("update.told"));
       if (update && notificationsOn() && wantedHere(update)) {
@@ -344,7 +369,7 @@ export function startNotifications(): void {
         void notify(update);
       }
     }
-    if (!state.ready || state.threads === before) return;
+    if (state.threads === before) return;
     const was = before;
     before = state.threads;
     if (!was || !notificationsOn()) return;

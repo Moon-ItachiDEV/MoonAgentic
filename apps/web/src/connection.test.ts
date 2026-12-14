@@ -544,6 +544,38 @@ describe("Connection requests, epochs, limits, and timelines", () => {
   });
 });
 
+it("keeps the strictest notification choice across rapid edits and ignores earlier receipts", async () => {
+  const { conn, socket } = await openConn();
+  socket.emit(snap("start"));
+  const initial = conn.notificationSettings();
+  const edit = (hideContent: boolean) => {
+    conn.saveNotificationSettings({ ...conn.notificationSettings(), hideContent });
+    const sent = JSON.parse(socket.sent.at(-1)!);
+    expect(sent.type).toBe("notifications.set");
+    return { type: "notifications", changeId: sent.changeId, settings: sent.settings };
+  };
+  const mask = edit(true);
+  expect(conn.notificationSettings().hideContent).toBe(true);
+  expect(st(conn).notificationEdit?.hideContent).toBe(true);
+  expect(st(conn).notifications).toBe(initial);
+  const reveal = edit(false);
+  expect(reveal.changeId).not.toBe(mask.changeId);
+  expect(conn.notificationSettings().hideContent).toBe(false);
+  expect(st(conn).notificationEdit?.hideContent).toBe(true);
+  socket.emit(mask);
+  expect(conn.notificationSettings().hideContent).toBe(false);
+  socket.emit({ ...reveal, changeId: "another-window" });
+  expect(st(conn).notificationEdit?.hideContent).toBe(true);
+  socket.emit(reveal);
+  expect(st(conn).notificationEdit).toBeUndefined();
+  expect(st(conn).notifications.hideContent).toBe(false);
+  edit(true);
+  socket.closeNow();
+  expect(st(conn).notificationEdit).toBeUndefined();
+  conn.saveNotificationSettings({ ...initial, hideContent: true });
+  expect(st(conn).notificationEdit).toBeUndefined();
+});
+
 it("tracks every decision during a burst, coalesces paints and flushes on project removal", async () => {
   const { conn, socket } = await openConn();
   socket.emit(snap("start"));
@@ -1129,4 +1161,23 @@ describe("tickets, revocation, renewal, drafts, and initial page load", () => {
     await expect(third).resolves.toBe("");
     expect(draft()).toBe("B");
   });
+});
+
+it("waits for the new host snapshot even after the socket has reopened", async () => {
+  const { conn, socket } = await openConn();
+  expect(conn.hasCurrentSnapshot()).toBe(false);
+  socket.emit(snap("start"));
+  expect(conn.hasCurrentSnapshot()).toBe(true);
+  socket.closeNow();
+  expect(conn.hasCurrentSnapshot()).toBe(false);
+  await tick(1200);
+  const reopened = lastWs();
+  expect(reopened).not.toBe(socket);
+  reopened.open();
+  expect(st(conn).ready).toBe(true);
+  expect(conn.hasCurrentSnapshot()).toBe(false);
+  socket.emit(snap("old"));
+  expect(conn.hasCurrentSnapshot()).toBe(false);
+  reopened.emit(snap("next"));
+  expect(conn.hasCurrentSnapshot()).toBe(true);
 });

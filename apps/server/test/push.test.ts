@@ -302,6 +302,9 @@ describe("web push crypto, endpoints, and subscriptions", () => {
     };
     await hub.handle(client, { type: "notifications.set", settings: chosen });
     eq(client.messages.at(-1), { type: "notifications", settings: chosen });
+    const changeId = "0123456789abcdef0123456789abcdef";
+    await hub.handle(client, { type: "notifications.set", settings: chosen, changeId });
+    eq(client.messages.at(-1), { type: "notifications", settings: chosen, changeId });
     eq(hub.snapshot().notifications, chosen);
     await hub.close();
     hs.updateThread(tid, { status: "running" });

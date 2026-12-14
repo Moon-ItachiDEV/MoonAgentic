@@ -1260,7 +1260,14 @@ export const ClientMessage = z.discriminatedUnion("type", [
   /** Whether pages may load the few known libraries and fonts from the internet. */
   z.object({ type: z.literal("artifacts.setLibraries"), on: z.boolean() }),
   /** Where each kind of notice goes, the quiet hours and the summary of the day. */
-  z.object({ type: z.literal("notifications.set"), settings: notificationSettingsSchema }),
+  z.object({
+    type: z.literal("notifications.set"),
+    settings: notificationSettingsSchema,
+    changeId: z
+      .string()
+      .regex(/^(?:[\da-f]{32}|[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12})$/i)
+      .optional(),
+  }),
   /**
    * Asks for an address to see a file an answer of this thread names, as the agent wrote it
    * (a path of the computer, `file:///…`, or relative to the thread's folder); see `fileLink`.

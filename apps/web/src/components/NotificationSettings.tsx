@@ -9,7 +9,7 @@ import {
   type NoticeKind,
   type NotificationSettings as Settings,
 } from "@moonagentic/protocol";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { connection } from "../connection.ts";
 import {
   disableNotifications,
@@ -132,32 +132,18 @@ function TimeSelect(props: { title: string; value: string; onPick: (time: string
 }
 
 export function NotificationSettings() {
-  const serverSettings = useSyncExternalStore(
-    connection.subscribe,
-    () => connection.getState().notifications,
-  );
-  // Keep latest locally sent settings until the server replies so rapid edits never overwrite each other.
-  const latest = useRef(serverSettings);
-  const [optimistic, setOptimistic] = useState<Settings | null>(null);
-  useEffect(() => {
-    latest.current = serverSettings;
-    setOptimistic(null);
-  }, [serverSettings]);
-  const settings = optimistic ?? serverSettings;
+  const settings = useSyncExternalStore(connection.subscribe, connection.notificationSettings);
   const save = (change: Partial<Settings>) => {
     const timeZone = deviceZone();
-    const next: Settings = {
-      ...latest.current,
+    connection.saveNotificationSettings({
+      ...connection.notificationSettings(),
       ...change,
       ...(timeZone ? { timeZone } : {}),
-    };
-    latest.current = next;
-    setOptimistic(next);
-    connection.send({ type: "notifications.set", settings: next });
+    });
   };
   const { channels, quiet, digest, timeZone } = settings;
   const setChannel = (kind: NoticeKind, channel: NoticeChannel) =>
-    save({ channels: { ...latest.current.channels, [kind]: channel } });
+    save({ channels: { ...connection.notificationSettings().channels, [kind]: channel } });
   // The menu over the list says the channel they share, when they all share one.
   const shared = NOTICE_KINDS.every((k) => channels[k] === channels[NOTICE_KINDS[0]])
     ? channels[NOTICE_KINDS[0]]
@@ -221,7 +207,7 @@ export function NotificationSettings() {
             <Toggle
               label={tr("quietPhone")}
               on={quiet.on}
-              onChange={(on) => save({ quiet: { ...latest.current.quiet, on } })}
+              onChange={(on) => save({ quiet: { ...connection.notificationSettings().quiet, on } })}
             />
           </PrefRow>
           {quiet.on && (
@@ -233,13 +219,15 @@ export function NotificationSettings() {
               <TimeSelect
                 title={tr("quietStart")}
                 value={quiet.from}
-                onPick={(from) => save({ quiet: { ...latest.current.quiet, from } })}
+                onPick={(from) =>
+                  save({ quiet: { ...connection.notificationSettings().quiet, from } })
+                }
               />
               <span className="then">{tr("to")}</span>
               <TimeSelect
                 title={tr("quietEnd")}
                 value={quiet.to}
-                onPick={(to) => save({ quiet: { ...latest.current.quiet, to } })}
+                onPick={(to) => save({ quiet: { ...connection.notificationSettings().quiet, to } })}
               />
             </PrefRow>
           )}
@@ -249,7 +237,9 @@ export function NotificationSettings() {
             <Toggle
               label={tr("dailyOnPhone")}
               on={digest.on}
-              onChange={(on) => save({ digest: { ...latest.current.digest, on } })}
+              onChange={(on) =>
+                save({ digest: { ...connection.notificationSettings().digest, on } })
+              }
             />
           </PrefRow>
           {digest.on && (
@@ -257,7 +247,9 @@ export function NotificationSettings() {
               <TimeSelect
                 title={tr("summaryTime")}
                 value={digest.at}
-                onPick={(at) => save({ digest: { ...latest.current.digest, at } })}
+                onPick={(at) =>
+                  save({ digest: { ...connection.notificationSettings().digest, at } })
+                }
               />
             </PrefRow>
           )}
