@@ -7,6 +7,7 @@ import { afterAll, beforeAll, expect, it } from "vitest";
 import { Store } from "../apps/server/src/store.ts";
 import { type E2eEnv, startE2e } from "./harness.ts";
 import { png } from "./png.ts";
+import { sampleTables, tableMetrics } from "./table-cells.ts";
 import { IPHONE, byDlg, gone, poll, shot, withPage } from "./ui.ts";
 
 const versions: [string, [number, number, number]][] = [
@@ -102,7 +103,7 @@ beforeAll(async () => {
           text: [
             "- [x] Compiler\n- [ ] Relire\n- \\[x\\] Exemple",
             "`[Voir](fil:abc-123)` et [vrai fil](fil:abc-123)",
-            "| Projet | Délai de réponse médian | Nombre total de requêtes | Durée de traitement au 95ᵉ centile |\n| --- | --- | --- | --- |\n| Atlas | 42 ms | 123456789012345 | 123,4 ms |\n| Actes | 511 ms | 5400 | 55 ms |",
+            ...sampleTables,
           ].join("\n\n"),
         });
       } finally {
@@ -113,44 +114,75 @@ beforeAll(async () => {
 });
 afterAll(() => env?.stop());
 
-it.each([320, 390, 600])(
+it.each([320, 390, 600, 768, 1366])(
   "keeps checklists, literal code and table cells readable at %i px",
   (width) =>
-    withPage(env, { ...IPHONE, raw: true, viewport: { width, height: 844 } }, async (page) => {
-      const url = new URL(env.url);
-      url.pathname = "/t/lecture";
-      await page.goto(url.href);
-      const answer = page.locator('[data-item="a"] .md');
-      const cells = answer.locator("td[data-num]");
-      await cells.first().waitFor();
-      await page.evaluate(() => document.fonts.ready);
-      const labels = answer.locator(".md-task");
-      expect(await labels.allTextContents()).toEqual(["Terminée – ", "À faire – "]);
-      expect(await answer.locator("li span[aria-hidden]").allTextContents()).toEqual([
-        "[x]",
-        "[ ]",
-      ]);
-      expect(await answer.locator("li").last().innerText()).toBe("[x] Exemple");
-      expect(await answer.locator("input,button").count()).toBe(0);
-      expect(await answer.locator("code").textContent()).toBe("[Voir](fil:abc-123)");
-      expect(await answer.locator("a[data-thread]").getAttribute("data-thread")).toBe("abc-123");
-      expect(await cells.count()).toBe(6);
-      if (width === 390) {
-        await page.evaluate(() => {
-          localStorage.setItem("moonagentic.language", "en");
-          window.dispatchEvent(
-            new StorageEvent("storage", { key: "moonagentic.language", newValue: "en" }),
-          );
-        });
-        await poll(() => labels.allTextContents()).toEqual(["Done – ", "To do – "]);
+    withPage(
+      env,
+      { ...(width < 768 ? IPHONE : {}), raw: true, viewport: { width, height: 844 } },
+      async (page) => {
+        const url = new URL(env.url);
+        url.pathname = "/t/lecture";
+        await page.goto(url.href);
+        const answer = page.locator('[data-item="a"] .md');
+        const cells = answer.locator("td[data-num]");
+        await cells.first().waitFor();
+        await page.evaluate(() => document.fonts.ready);
+        const labels = answer.locator(".md-task");
+        expect(await labels.allTextContents()).toEqual(["Terminée – ", "À faire – "]);
+        expect(await answer.locator("li span[aria-hidden]").allTextContents()).toEqual([
+          "[x]",
+          "[ ]",
+        ]);
         expect(await answer.locator("li").last().innerText()).toBe("[x] Exemple");
-      }
-      expect(
-        await cells.evaluateAll((tds) =>
-          tds.filter((td) => td.scrollWidth > td.clientWidth + 1).map((td) => td.textContent),
-        ),
-      ).toEqual([]);
-    }),
+        expect(await answer.locator("input,button").count()).toBe(0);
+        expect(await answer.locator("code").textContent()).toBe("[Voir](fil:abc-123)");
+        expect(await answer.locator("a[data-thread]").getAttribute("data-thread")).toBe("abc-123");
+        expect(await cells.count()).toBe(16);
+        if (width === 390) {
+          await page.evaluate(() => {
+            localStorage.setItem("moonagentic.language", "en");
+            window.dispatchEvent(
+              new StorageEvent("storage", { key: "moonagentic.language", newValue: "en" }),
+            );
+          });
+          await poll(() => labels.allTextContents()).toEqual(["Done – ", "To do – "]);
+          expect(await answer.locator("li").last().innerText()).toBe("[x] Exemple");
+        }
+        const value = answer.getByRole("cell", { name: "123456789012345", exact: true });
+        // Mobile cards include their column name in their accessible text.
+        const number = width > 640 ? value : answer.locator("td", { hasText: "123456789012345" });
+        for (const scale of [100, 150]) {
+          if (scale === 150)
+            await page.evaluate(() => {
+              const key = "moonagentic.reading";
+              const newValue = JSON.stringify({ scale: 150 });
+              localStorage.setItem(key, newValue);
+              dispatchEvent(new StorageEvent("storage", { key, newValue }));
+            });
+          const layout = await answer.evaluate(tableMetrics);
+          expect(layout.checked).toBe(width > 640 ? 30 : 20);
+          expect(layout.overflow).toBeLessThanOrEqual(0);
+          expect(layout.issues).toEqual([]);
+          expect(layout.samples).toHaveLength(16);
+          expect(layout.samples.filter((s) => s.lines !== 1)).toEqual([]);
+          const size = ((width > 640 ? 14 : 16) * scale) / 100;
+          expect(layout.samples).toContainEqual({
+            value: "123456789012345",
+            lines: 1,
+            font: size,
+            label: "Nombre total de requêtes",
+          });
+          expect(layout.samples).toContainEqual({
+            value: "123,4 ms",
+            lines: 1,
+            font: size,
+            label: "Durée de traitement au 95ᵉ centile",
+          });
+          await copy(page, number, "123456789012345");
+        }
+      },
+    ),
 );
 
 it("opens the right image for three paths and a bare name with the same basename", () =>
