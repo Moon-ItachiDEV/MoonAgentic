@@ -156,6 +156,26 @@ export function permissionScope(option: PermissionOption) {
       return permissionText("alwaysRefuseDuration");
   }
 }
+/** Normalize the fields that define a form, independent of JSON key order. */
+export function questionRevision(questions: ToolQuestion[]) {
+  return JSON.stringify(
+    questions.map((q) => [q.question, q.options, !!q.multi, q.descriptions, q.previews]),
+  );
+}
+export function stillAsking(
+  questions: PendingQuestion[],
+  wait: Extract<Wait, { kind: "question" }>,
+) {
+  const found = questions.find(
+    (q) => q.threadId === wait.threadId && q.itemId === wait.id && q.at === wait.at,
+  );
+  return (
+    !!found &&
+    (found.questions === wait.questions ||
+      questionRevision(found.questions) === questionRevision(wait.questions))
+  );
+}
+
 export function stillPending(
   requests: PendingRequest[],
   wait: Extract<Wait, { kind: "permission" }>,

@@ -188,3 +188,38 @@ it("never maps a free-text answer to a lasting rule even if it is the only refus
   expect(D.refusal([forever, once])).toBe(once);
   expect(D.permissionScope(forever)).toContain("Refus durable");
 });
+
+it("requires the same thread, request and complete form immediately before answering", () => {
+  const question = { question: "Couleur", options: ["Bleu", "Jaune"] };
+  const form = { threadId: "here", itemId: "question", at: 42, questions: [question] };
+  const shown = D.waits({ thread: idle, requests: [], questions: [form] })[0]!;
+  if (shown.kind !== "question") throw Error("missing question");
+  expect(D.stillAsking([], shown)).toBe(false);
+  expect(D.stillAsking([form], shown)).toBe(true);
+  expect(
+    D.stillAsking(
+      [
+        {
+          ...form,
+          questions: [{ options: question.options, multi: false, question: question.question }],
+        },
+      ],
+      shown,
+    ),
+  ).toBe(true);
+  for (const edit of [
+    { threadId: "elsewhere" },
+    { itemId: "other" },
+    { at: 43 },
+    { questions: [] },
+    { questions: [question, question] },
+    ...[
+      { question: "Lieu" },
+      { options: ["Jaune", "Bleu"] },
+      { multi: true },
+      { descriptions: ["A", "B"] },
+      { previews: ["A", "B"] },
+    ].map((change) => ({ questions: [{ ...question, ...change }] })),
+  ])
+    expect(D.stillAsking([{ ...form, ...edit }], shown)).toBe(false);
+});

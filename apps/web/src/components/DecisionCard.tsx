@@ -19,6 +19,8 @@ import {
   permissionChoices,
   permissionScope,
   stillPending,
+  stillAsking,
+  questionRevision,
   questionChoices,
   refusal,
   type Wait,
@@ -125,7 +127,11 @@ const answered = (waitId: string): boolean => {
   return false;
 };
 
-const draftKey = (w: Wait) => JSON.stringify([w.threadId, w.id, w.at, w.kind]);
+const requestKey = (w: Wait) => JSON.stringify([w.threadId, w.id, w.at, w.kind]);
+// A revised form is a new choice, even when the agent reuses an identifier.
+// Keep full question text only in the current card, never in the answer cache.
+const draftKey = (w: Wait) =>
+  w.kind === "question" ? requestKey(w) + w.via + questionRevision(w.questions) : requestKey(w);
 
 const fresh = (id: string): Progress => ({
   id,
@@ -157,7 +163,7 @@ export function DecisionCard(props: {
   useLocale();
   const pressed = useRef<HTMLButtonElement | null>(null);
   const [, tick] = useState(0);
-  const waits = props.waits.filter((w) => !answered(w.id));
+  const waits = props.waits.filter((w) => !answered(requestKey(w)));
   const settling = waits.length < props.waits.length;
   useEffect(() => {
     if (!settling) return;
@@ -175,12 +181,12 @@ export function DecisionCard(props: {
     if (!cramped) setRoomAnyway(false);
   }, [cramped]);
   const squeezed = cramped && !roomAnyway;
-  const folded = waits.length > 0 && (squeezed || waits.every((w) => later.has(w.id)));
+  const folded = waits.length > 0 && (squeezed || waits.every((w) => later.has(draftKey(w))));
   const setFolded = (on: boolean) => {
     // Put off or taken back by the user, the card shrinks to its line or grows from it; folded
     // because the keyboard came up, it folds at once.
     morphFrom.current = card.current?.offsetHeight ?? 0;
-    setLater(new Set(on ? waits.map((w) => w.id) : []));
+    setLater(new Set(on ? waits.map(draftKey) : []));
     // Put off again, it folds as the keyboard asks: a request that comes after stays folded.
     if (on) setRoomAnyway(false);
     else if (squeezed) setRoomAnyway(true);
@@ -208,11 +214,12 @@ export function DecisionCard(props: {
 
   const page = Math.max(
     0,
-    waits.findIndex((w) => w.id === current),
+    waits.findIndex((w) => requestKey(w) === current),
   );
   const wait = waits[page];
   // Two agents can offer identically named choices with the same option id.
   // Never reuse a focused field or a pressed button for a different request.
+  const key = wait?.kind === "question" ? draftKey(wait) : undefined;
   const waitId =
     wait?.kind === "permission"
       ? JSON.stringify([
@@ -222,10 +229,9 @@ export function DecisionCard(props: {
           wait.title,
           wait.options.map((o) => [o.optionId, o.kind, o.name, o.scope]),
         ])
-      : (wait?.id ?? "");
+      : (key ?? "");
 
   // Only questions have drafts. Permissions keep their single, transient row selection.
-  const key = wait?.kind === "question" ? draftKey(wait) : undefined;
   const progress = key ? drafts.get(key) : permission;
   const p = wait && progress?.id === waitId ? progress : fresh(waitId);
   const setProgress = (next: Progress) => {
@@ -250,8 +256,8 @@ export function DecisionCard(props: {
   const previews = choices.some((c) => c.preview);
   const layout = !previews ? "rows" : narrow || choices.length > 4 ? "detail" : "tiles";
 
-  const done = (id: string, sendId: string) => {
-    answeredWaits.set(id, sendId);
+  const done = (completed: Wait, sendId: string) => {
+    answeredWaits.set(requestKey(completed), sendId);
     while (answeredWaits.size > 200) {
       const oldest = answeredWaits.keys().next().value;
       if (oldest === undefined) break;
@@ -274,6 +280,8 @@ export function DecisionCard(props: {
     answers: QuestionAnswer[],
     index: number,
   ) => {
+    if (w.via === "form" && !stillAsking(connection.getState().questions, w))
+      return connection.notify(permissionText("changed"));
     const sendId = newId();
     const ok =
       w.via === "form"
@@ -292,7 +300,7 @@ export function DecisionCard(props: {
           });
     if (ok) {
       leave(card.current, index);
-      done(w.id, sendId);
+      done(w, sendId);
     }
   };
 
@@ -302,7 +310,7 @@ export function DecisionCard(props: {
     const answers = [...p.answers, given];
     if (p.step + 1 < wait.questions.length) {
       leave(card.current, index);
-      setProgress({ ...fresh(wait.id), step: p.step + 1, answers });
+      setProgress({ ...fresh(waitId), step: p.step + 1, answers });
     } else answer(wait, answers, index);
   };
 
@@ -326,7 +334,7 @@ export function DecisionCard(props: {
       });
       if (ok) {
         leave(card.current, index);
-        done(wait.id, sendId);
+        done(wait, sendId);
       }
     } else if (multi) {
       const on = p.picked.includes(choice.value);
@@ -362,7 +370,7 @@ export function DecisionCard(props: {
     });
     if (ok) {
       leave(card.current, choices.length);
-      done(wait.id, sendId);
+      done(wait, sendId);
     }
   };
 
@@ -374,9 +382,9 @@ export function DecisionCard(props: {
 
   const turn = (by: number) => {
     const next = waits[(page + by + waits.length) % waits.length];
-    if (!next || next.id === wait?.id) return;
+    if (!next || (wait && requestKey(next) === requestKey(wait))) return;
     slide.current = { from: card.current?.offsetHeight ?? 0, dir: by > 0 ? 1 : -1 };
-    setCurrent(next.id);
+    setCurrent(requestKey(next));
   };
 
   useEffect(() => {

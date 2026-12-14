@@ -4,7 +4,7 @@ import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import type { Page } from "playwright";
-import type { PendingRequest, PermissionOption } from "@moonagentic/protocol";
+import type { PendingRequest, PermissionOption, PendingQuestion } from "@moonagentic/protocol";
 import { Store } from "../apps/server/src/store.ts";
 import { startE2e, type E2eEnv } from "./harness.ts";
 import { withPage, byBtn, byDlg, IPHONE, poll, gone, scrollWidth } from "./ui.ts";
@@ -85,6 +85,86 @@ const raw = {
   reducedMotion: "reduce" as const,
   viewport: { width: 320, height: 710 },
 };
+it("separates multi-choice drafts, including a revised form with the same id and timestamp", () =>
+  withPage(env, raw, async (page, errors) => {
+    const answers: unknown[] = [];
+    let ask: (questions: PendingQuestion[]) => void = () => {
+      throw Error("offline");
+    };
+    await page.routeWebSocket(/\/ws\b/, (socket) => {
+      const host = socket.connectToServer();
+      ask = (questions) => socket.send(JSON.stringify({ type: "questions", questions }));
+      socket.onMessage((data) => {
+        const msg = JSON.parse(String(data));
+        if (["permission.respond", "question.respond", "thread.send"].includes(msg.type))
+          answers.push(msg);
+        else host.send(data);
+      });
+    });
+    const url = new URL(env.url);
+    url.pathname = "/t/t0";
+    await page.goto(url.href);
+    await page.locator("textarea[data-thread-id=t0]").waitFor();
+    const form = (index: number, title: string): PendingQuestion => ({
+      threadId: "t" + index,
+      itemId: "qa" + index,
+      at: 100,
+      questions: [{ question: title, options: ["Matin", "Soir"], multi: true }],
+    });
+    const a = form(0, "Horaires A"),
+      b = form(1, "Horaires B");
+    ask([a, b]);
+    const card = page.locator(".dc");
+    const next = byBtn(card, "Demande suivante");
+    const field = card.getByLabel("Ta réponse");
+    const check = async (label: "A" | "B") => {
+      await poll(() => field.inputValue()).toBe("Brouillon " + label);
+      for (const name of ["Matin", "Soir"]) {
+        expect(await byBtn(card, new RegExp(name)).getAttribute("aria-pressed")).toBe(
+          String((label === "A") === (name === "Matin")),
+        );
+      }
+      expect(answers).toEqual([]);
+    };
+    for (const [label, option] of [
+      ["A", "Matin"],
+      ["B", "Soir"],
+    ] as const) {
+      await card.getByText("Horaires " + label).waitFor();
+      await byBtn(card, new RegExp(option)).tap();
+      await byBtn(card, /Autre chose/).tap();
+      await field.fill("Brouillon " + label);
+      await byBtn(card, "Plus tard").tap();
+      await byBtn(page, /Rouvrir la demande/).tap();
+      await check(label);
+      await next.tap();
+    }
+    await check("A");
+    await page.setViewportSize({ width: 710, height: 320 });
+    await page.setViewportSize({ width: 320, height: 710 });
+    await check("A");
+    await next.tap();
+    await check("B");
+    await next.tap();
+    await check("A");
+    ask([form(0, "Remplacement A"), b]);
+    await card.getByText("Remplacement A").waitFor();
+    expect(await field.count()).toBe(0);
+    expect(await byBtn(card, /Matin/).getAttribute("aria-pressed")).toBe("false");
+    ask([b]);
+    await gone(next);
+    await check("B");
+    await field.press("Enter");
+    await poll(() => answers.length).toBe(1);
+    expect(answers[0]).toMatchObject({
+      type: "question.respond",
+      threadId: "t1",
+      itemId: "qa1",
+      answers: [{ picks: ["Soir"], text: "Brouillon B" }],
+    });
+    expect(errors).toEqual([]);
+  }));
+
 it("shows ten distinct scopes across three projects, without answering on return", () =>
   withPage(env, raw, async (page, errors) => {
     const { card, update, responses } = await control(page);
