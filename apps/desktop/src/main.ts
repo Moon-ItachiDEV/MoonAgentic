@@ -163,6 +163,10 @@ let appLoaded = false;
 /** Last in-app path and bounds, restored when reopening after tray hibernation. */
 let lastPath = "/";
 let pendingPath: string | undefined;
+// The URL can already be visible while the renderer is still fetching its
+// scripts. Keep the last click here until the new page subscribes to opens.
+let openReady = false;
+let queuedOpen: string | undefined;
 let lastBounds: { x: number; y: number; width: number; height: number } | undefined;
 let lastMaximized = false;
 let hibernateTimer: ReturnType<typeof setTimeout> | undefined;
@@ -592,6 +596,8 @@ function createWindow(show: boolean, initialPath?: string): void {
     },
   });
   window = created;
+  openReady = false;
+  queuedOpen = undefined; // A recreated window loads pendingPath directly.
   if (lastMaximized && show) created.maximize();
   const contents = created.webContents;
   const childWindowOptions: Electron.BrowserWindowConstructorOptions = {
@@ -639,13 +645,16 @@ function createWindow(show: boolean, initialPath?: string): void {
     });
   };
   hardenNavigation(contents);
+  contents.on("did-start-navigation", ({ isMainFrame, isSameDocument }) => {
+    if (window === created && isMainFrame && !isSameDocument) openReady = false;
+  });
   const rememberPath = (url: string) => {
-    if (!isServerPage(url)) return;
+    if (window !== created || !isServerPage(url)) return;
     try {
       lastPath = new URL(url).pathname || "/";
-      // A load request can fail. The notification destination is consumed only
-      // when the main frame has actually navigated to the application.
-      pendingPath = undefined;
+      // A late event from the previous request, including removal of its
+      // token fragment, must not consume a newer destination before startup.
+      if (lastPath === pendingPath || openReady) pendingPath = undefined;
     } catch {
       // ignore malformed URL
     }
@@ -673,7 +682,7 @@ function createWindow(show: boolean, initialPath?: string): void {
   // comes back, and the interface is loaded again once the server is ready.
   contents.on("did-fail-load", (_event, code, description, url, isMainFrame) => {
     // -3 is a load replaced by another one, not a failure.
-    if (!isMainFrame || code === -3 || !isServerPage(url)) return;
+    if (window !== created || !isMainFrame || code === -3 || !isServerPage(url)) return;
     crashLog.write(`[renderer] échec chargement (${code}) : ${description || "erreur inconnue"}`);
     appLoaded = false;
     if (server.state.kind === "ready") setTimeout(() => showStatus(server.state), 1_000);
@@ -827,6 +836,14 @@ ipcMain.handle("moonagentic.notice.show", (event, value: unknown) => {
   return showDesktopNotice(notice);
 });
 
+ipcMain.on("moonagentic.open.ready", (event) => {
+  if (!fromInterface(event)) return;
+  openReady = true;
+  const target = queuedOpen;
+  queuedOpen = undefined;
+  if (target) event.sender.send("moonagentic.open", target);
+});
+
 ipcMain.on("moonagentic.notice.close", (event, tag: unknown) => {
   const validTag = validateNoticeCloseTag(tag);
   if (!validTag || !fromInterface(event)) return;
@@ -933,6 +950,8 @@ function showStatus(state: ServerState): void {
   if (state.kind === "ready") {
     appLoaded = true;
     const target = pendingPath ?? lastPath;
+    queuedOpen = undefined;
+    openReady = false;
     void window.loadURL(appUrl(target) ?? state.url);
     return;
   }
@@ -957,14 +976,14 @@ function showWindow(threadId?: string): void {
   window.show();
   window.focus();
   if (threadId) {
+    pendingPath = threadPath;
     if (appLoaded && isServerPage(window.webContents.getURL())) {
-      window.webContents.send("moonagentic.open", threadId);
+      if (openReady) window.webContents.send("moonagentic.open", threadId);
+      else queuedOpen = threadId;
     } else if (appLoaded && threadPath) {
-      pendingPath = threadPath;
+      queuedOpen = undefined;
       const target = appUrl(threadPath);
       if (target) void window.loadURL(target);
-    } else {
-      pendingPath = threadPath;
     }
   }
 }

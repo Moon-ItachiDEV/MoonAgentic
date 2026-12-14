@@ -82,6 +82,7 @@ contextBridge.exposeInMainWorld("moonDesktop", {
   },
   onOpen: (listener: (threadId: string) => void) => {
     openListeners.add(listener);
+    ipcRenderer.send("moonagentic.open.ready");
     return () => {
       openListeners.delete(listener);
     };

@@ -1,6 +1,13 @@
 // Started by scripts/electron.ts --verify-recovery, never from the installed app.
 // Real preload, server and renderer. Native events are injected, the host stays awake.
-import { app, BrowserWindow, powerMonitor, powerSaveBlocker, session } from "electron";
+import {
+  app,
+  BrowserWindow,
+  Notification,
+  powerMonitor,
+  powerSaveBlocker,
+  session,
+} from "electron";
 import { SleepLease, shouldStayAwake } from "../dist/keep-awake.js";
 import { setTimeout as wait } from "node:timers/promises";
 import assert from "node:assert/strict";
@@ -76,6 +83,75 @@ function checkSleepLease() {
   console.log("Desktop sleep policy passed", process.platform, "no blocker left");
 }
 
+// No system notification escapes the fixture. Exercise the actual renderer,
+// IPC and main-frame failures, controlling only the native reply and click.
+async function checkNoticeRecovery(win, test) {
+  const shown = [];
+  const supported = Notification.isSupported;
+  const show = Notification.prototype.show;
+  const request = (id) =>
+    test(
+      `window.moonDesktop.notify(${JSON.stringify({
+        tag: "wake-" + id,
+        threadId: id,
+        title: "Recovery",
+        body: "Smoke test",
+      })})`,
+    );
+  try {
+    Notification.isSupported = () => false;
+    for (let i = 0; i < 5; i++) assert.equal(await request("probe"), "unsupported");
+    Notification.isSupported = () => true;
+    Notification.prototype.show = function () {
+      const kind = shown.length ? "show" : "failed";
+      shown.push(this);
+      setTimeout(() => this.emit(kind), 50);
+    };
+    assert.equal(await request("probe"), "failed");
+    assert.equal(await request("probe"), "shown");
+    assert.equal(await request("/planner"), "shown");
+    let cancelled = false,
+      retried = false,
+      second = false;
+    const wc = win.webContents;
+    wc.once("did-fail-load", () => shown[1].emit("click"));
+    session.defaultSession.webRequest.onBeforeRequest(
+      { urls: ["http://127.0.0.1/*", "http://localhost/*"] },
+      (details, done) => {
+        if (details.resourceType === "mainFrame") {
+          if (!cancelled) {
+            cancelled = true;
+            return done({ cancel: true });
+          }
+          if (new URL(details.url).pathname === "/t/probe") retried = true;
+        }
+        // The URL is committed but no application listener is installed yet.
+        if (retried && !second && details.resourceType === "script") {
+          second = true;
+          shown[2].emit("click");
+        }
+        done({});
+      },
+    );
+    wc.reloadIgnoringCache();
+    await until(
+      () =>
+        second &&
+        !wc.isLoadingMainFrame() &&
+        test(
+          "location.pathname==='/planner' && !!document.querySelector('#scr[data-connected=yes]')",
+        ),
+      "Last notification lost during a retry",
+    );
+    assert.ok(cancelled && retried && second);
+    console.log("Desktop notification recovery passed", process.platform);
+  } finally {
+    session.defaultSession.webRequest.onBeforeRequest(null);
+    Notification.isSupported = supported;
+    Notification.prototype.show = show;
+  }
+}
+
 async function run() {
   await app.whenReady();
   checkSleepLease();
@@ -137,6 +213,7 @@ async function run() {
   }
   assert.equal(tickets - first, 30);
   console.log("Desktop resume passed", process.platform, "30 cycles, 30 fresh tickets");
+  await checkNoticeRecovery(win, test);
   writeFileSync(join(home, "passed"), "30");
 }
 import("../dist/main.js")
