@@ -53,6 +53,19 @@ beforeAll(async () => {
           db.putItem(id, { id: `q-${id}`, kind: "user", text: "Fais le point", at: 1 });
         }
         db.putItem("direct", { id: "progression", kind: "agent", at: 2, text: "- [x" });
+        db.putItem("exemples", {
+          id: "liens",
+          kind: "agent",
+          at: 2,
+          text: [
+            "`[Voir](fil:abc-123)` et [vrai fil](fil:abc-123)",
+            "```md\n[Voir](fil:abc-123)\n```",
+            "- `[Voir](fil:abc-123)`\n- [liste](fil:abc-123)",
+            "| Syntaxe | Action |\n| --- | --- |\n| `[Voir](fil:abc-123)` | [tableau](fil:abc-123) |",
+            "Exemple échappé \\[Voir](fil:abc-123)",
+            '<input type="text"><a data-thread="abc-123" role="link">Intrus</a>',
+          ].join("\n\n"),
+        });
         db.putItem("abc-123", { id: "cible", kind: "agent", text: "Bonne destination", at: 2 });
         db.putItem("meme", {
           id: "doublon",
@@ -264,5 +277,41 @@ it("reads nested task states in a streaming answer without introducing controls 
       md.locator("ul").first(),
       "[x] Compiler\n[ ] Relire\n[x] Tester\n[ ] Vérifier\nOrdinaire\n[x] Exemple",
     );
+    expect(errors).toEqual([]);
+  }));
+
+it("keeps literal thread syntax copyable and only opens parsed links with mouse, Enter and Space", () =>
+  withPage(env, { raw: true }, async (page, errors) => {
+    const url = new URL(env.url);
+    url.pathname = "/t/exemples";
+    await page.goto(url.href);
+    const md = page.locator('[data-item="liens"] .md');
+    const literal = "[Voir](fil:abc-123)";
+    const code = md.locator("code");
+    await code.first().waitFor();
+    expect(await code.allTextContents()).toEqual([literal, literal + "\n", literal, literal]);
+    expect(await md.locator("input,code a,a code").count()).toBe(0);
+    expect(await md.getByRole("link").allTextContents()).toEqual(["vrai fil", "liste", "tableau"]);
+    expect(await md.getByText("Exemple échappé " + literal, { exact: true }).count()).toBe(1);
+    // Marked adds a trailing line break to the code element of a fenced
+    // block. Chromium copies just the selected line, as written in the answer.
+    for (let i = 0; i < 4; i++) {
+      await code.nth(i).click();
+      await copy(page, code.nth(i), literal);
+      expect(new URL(page.url()).pathname).toBe("/t/exemples");
+    }
+    for (const [name, key] of [
+      ["vrai fil", "click"],
+      ["liste", "Enter"],
+      ["tableau", "Space"],
+    ] as const) {
+      const link = md.getByRole("link", { name, exact: true });
+      if (key === "click") await link.click();
+      else await link.press(key);
+      await page.waitForURL(/\/t\/abc-123/);
+      await page.getByText("Bonne destination", { exact: true }).first().waitFor();
+      await page.goBack();
+      await md.waitFor();
+    }
     expect(errors).toEqual([]);
   }));
