@@ -43,6 +43,8 @@ describe("search by title", () => {
     expect(fuzzyMatch("", "")).toBe(true);
     expect(fuzzyMatch("tbs", "TBS")).toBe(true);
     expect(fuzzyMatch("🐈", "🐕")).toBe(false);
+    expect(fuzzyMatch("\ud83d", "🐕")).toBe(false);
+    expect(fuzzyMatch("\udc15", "🐕")).toBe(false);
   });
 });
 describe("transcript provenance", () => {

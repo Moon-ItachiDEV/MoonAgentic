@@ -14,17 +14,23 @@ export function searchKey(text: string): string {
   return text.toLowerCase().normalize("NFC");
 }
 
+/** Search already normalized keys. Walk complete query code points so two
+ * different emoji sharing the same leading surrogate never match. */
+function subsequence(key: string, title: string) {
+  if (key.length > title.length) return false;
+  let start = 0;
+  for (const ch of key) {
+    if (ch.length === 1 && /[\ud800-\udfff]/.test(ch)) return false;
+    const at = title.indexOf(ch, start);
+    if (at < 0) return false;
+    start = at + ch.length;
+  }
+  return true;
+}
+
 /** True when every character of `query` appears in `text`, in order. */
 export function fuzzyMatch(query: string, text: string): boolean {
-  const q = searchKey(query);
-  if (!q) return true;
-  let i = 0;
-  for (const ch of searchKey(text)) {
-    if (!q.startsWith(ch, i)) continue;
-    i += ch.length;
-    if (i === q.length) return true;
-  }
-  return false;
+  return !query || subsequence(searchKey(query), searchKey(text));
 }
 
 /** Preserve recency within each class, but never drop an exact title behind partial matches. */
@@ -34,14 +40,13 @@ export function recentMatches<T extends { title: string; updatedAt: number }>(
   limit: number,
 ): T[] {
   const key = searchKey(query);
-  const hits = threads.filter((thread) => fuzzyMatch(key, thread.title));
-  if (!key || hits.length < 2)
-    return hits.sort((a, b) => b.updatedAt - a.updatedAt).slice(0, limit);
+  const byTime = (a: T, b: T) => b.updatedAt - a.updatedAt;
+  if (!key) return [...threads].sort(byTime).slice(0, limit);
   const exact: T[] = [];
   const rest: T[] = [];
-  for (const thread of hits) {
-    (searchKey(thread.title.trim()) === key ? exact : rest).push(thread);
+  for (const thread of threads) {
+    const title = searchKey(thread.title);
+    if (subsequence(key, title)) (title.trim() === key ? exact : rest).push(thread);
   }
-  const byTime = (a: T, b: T) => b.updatedAt - a.updatedAt;
   return [...exact.sort(byTime), ...rest.sort(byTime)].slice(0, limit);
 }
