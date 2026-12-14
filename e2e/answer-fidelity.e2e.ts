@@ -1,6 +1,7 @@
 // Check the actual, cleaned document. Markdown task inputs are removed by the
 // sanitizer and a table can lose information inside a perfectly fitting page.
 import { mkdirSync, writeFileSync } from "node:fs";
+import { EOL } from "node:os";
 import path from "node:path";
 import type { Locator, Page } from "playwright";
 import { afterAll, beforeAll, expect, it } from "vitest";
@@ -262,7 +263,10 @@ async function copy(page: Page, source: Locator, expected: string) {
     selection.addRange(range);
   });
   await page.keyboard.press("ControlOrMeta+c");
-  await poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(expected);
+  // Chromium writes the platform's line separator to the native clipboard.
+  await poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(
+    expected.replaceAll("\n", EOL),
+  );
 }
 
 it("reads nested task states in a streaming answer without introducing controls or changing copied text", () =>
