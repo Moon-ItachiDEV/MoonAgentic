@@ -56,6 +56,9 @@ describe("local files in answers", () => {
   it("keeps explicitly different image paths with the same basename", () => {
     for (const [image, file] of [
       ["avant/page.png", "apres/page.png"],
+      ["avant/page.png", "page.png"],
+      ["avec un espace/page.png", "autre dossier/page.png"],
+      ["./Page.png", "page.png"],
       ["C:/a/page.png", "C:/b/page.png"],
       ["C:\\a\\page.png", "C:\\b\\page.png"],
       ["/a/Page.png", "/a/page.png"],
@@ -82,16 +85,19 @@ describe("local files in answers", () => {
 
     const p = "C:\\Users\\a\\.gemini\\antigravity-cli\\brain\\1\\naruto_1.jpg";
     for (const r of [
-      "Fichier enregistré :\n[naruto_1.jpg](naruto_1.jpg)",
+      `Fichier enregistré :\n[naruto_1.jpg](<${p}>)`,
       `Fichier enregistré : [naruto_1.jpg](<${p}>)`,
-      "[naruto_1.jpg](naruto_1.jpg)",
+      `[naruto_1.jpg](<${p}>)`,
     ]) {
       const out = brk(`Voici l'image :\n\n![Naruto](<${p}>)\n\n${r}`);
       expect(out, r).not.toContain("<a");
       expect(out, r).not.toContain("Fichier enregistré");
       expect(out.match(/<img/g), r).toHaveLength(1);
     }
+    // The bare name is only known to be a duplicate once its server
+    // address is the same as the displayed image (answer-fidelity.e2e).
     for (const k of [
+      `![N](<${p}>)\n\nFichier enregistré :\n[naruto_1.jpg](naruto_1.jpg)`,
       `![N](<${p}>)\n\nOuvre [naruto_1.jpg](naruto_1.jpg) pour la voir en grand.`,
       `![N](<${p}>)\n\nFichier enregistré : [autre.jpg](autre.jpg)`,
       `![N](<${p}>)\n\n[le rapport](rapport.pdf)`,

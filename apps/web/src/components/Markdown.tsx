@@ -89,6 +89,11 @@ export const Markdown = memo(function Markdown({
     drawn.current = { blocks, threadId, parts };
     for (const part of parts.slice(kept)) {
       for (const link of within<HTMLElement>(part.nodes, PR_LINK)) paint(link);
+      // A caption can arrive a few words after its image was loaded.
+      if (threadId)
+        for (const link of within<HTMLAnchorElement>(part.nodes, "p > a.md-file")) {
+          checkImageCaption(link, threadId);
+        }
       // The images of the computer it names: each is asked for, then shown from its address.
       for (const img of within<HTMLImageElement>(part.nodes, "img[data-local]")) {
         showImage(img, threadId, here);
@@ -228,6 +233,53 @@ function paint(link: HTMLElement) {
 }
 
 /**
+ * A generated image is often followed by "File saved: [name.jpg](name.jpg)".
+ * That link can also name an entirely different file. Only hide a standalone
+ * caption when both paths have the same server ticket in this thread. Reading
+ * a ticket does not download the file, and a deferred image never gets here.
+ */
+function checkImageCaption(link: HTMLAnchorElement, threadId: string, loaded?: HTMLImageElement) {
+  const name = link.dataset.local;
+  const line = link.parentElement;
+  const root = link.closest(".md-own");
+  if (
+    !name ||
+    !root ||
+    !line ||
+    line.hidden ||
+    name !== refName(name) ||
+    link.textContent?.trim() !== name
+  )
+    return;
+  let label = "";
+  for (const node of line.childNodes) {
+    if (node === link || node instanceof HTMLBRElement) continue;
+    if (!(node instanceof Text)) return;
+    label += node.data;
+  }
+  if (label.trim() && !/^.{1,40}:$/.test(label.trim())) return;
+  // Only fold captions below their image. Removing or replacing that image
+  // during streaming then redraws its caption as well.
+  const images = loaded
+    ? [loaded]
+    : [...root.querySelectorAll<HTMLImageElement>("img[data-local]")];
+  const candidates = images.filter(
+    (img) =>
+      img.naturalWidth &&
+      refName(img.dataset.local ?? "") === name &&
+      img.compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING,
+  );
+  if (!candidates.length) return;
+  void fileLink(threadId, name).then(
+    ({ url }) => {
+      if (candidates.some((img) => root.contains(img) && img.getAttribute("src") === url))
+        line.hidden = true;
+    },
+    () => {},
+  ); // On an inconclusive lookup the link stays available.
+}
+
+/**
  * An image of the computer the answer names: asked for, then shown from its address, for as
  * long as the answer is `here` and the image in it.
  */
@@ -278,7 +330,14 @@ function showImage(
       img.classList.remove("waiting");
       img.src = link.url;
     }, gone);
-  img.onload = () => prepareShare(threadId, ref, img.currentSrc || img.src);
+  img.onload = () => {
+    prepareShare(threadId, ref, img.currentSrc || img.src);
+    for (const link of img
+      .closest(".md-own")
+      ?.querySelectorAll<HTMLAnchorElement>("p > a.md-file") ?? []) {
+      if (link.dataset.local === refName(ref)) checkImageCaption(link, threadId, img);
+    }
+  };
   // An address that no longer serves it, the server having started again: asked anew once.
   img.onerror = () => {
     img.onerror = gone;

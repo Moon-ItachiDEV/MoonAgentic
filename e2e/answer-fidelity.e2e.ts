@@ -1,11 +1,19 @@
 // Check the actual, cleaned document. Markdown task inputs are removed by the
 // sanitizer and a table can lose information inside a perfectly fitting page.
-import { mkdirSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { Store } from "../apps/server/src/store.ts";
 import { type E2eEnv, startE2e } from "./harness.ts";
-import { IPHONE, withPage } from "./ui.ts";
+import { png } from "./png.ts";
+import { IPHONE, byDlg, gone, poll, shot, withPage } from "./ui.ts";
+
+const versions: [string, [number, number, number]][] = [
+  ["avant/page.png", [240, 32, 32]],
+  ["apres/page.png", [20, 200, 30]],
+  ["exemple 2/page.png", [20, 40, 240]],
+  ["page.png", [250, 200, 0]],
+];
 
 let env: E2eEnv;
 beforeAll(async () => {
@@ -13,22 +21,64 @@ beforeAll(async () => {
     prefix: "moonagentic-answer-fidelity-",
     prepare: ({ dir, dataDir }) => {
       const folder = path.join(dir, "lecture");
-      mkdirSync(folder, { recursive: true });
+      for (const [file, color] of versions) {
+        const full = path.join(folder, file);
+        mkdirSync(path.dirname(full), { recursive: true });
+        writeFileSync(full, png(140, 90, color));
+      }
       mkdirSync(dataDir, { recursive: true });
       const db = new Store(path.join(dataDir, "state.sqlite"));
       try {
         db.addProject({ id: "m", name: "Lecture", path: folder, createdAt: 1 });
-        db.addThread({
-          id: "lecture",
-          projectId: "m",
-          agentId: "demo",
-          permissionMode: "supervised",
-          title: "Vérification",
-          status: "idle",
-          createdAt: 1,
-          updatedAt: 2,
+        for (const [id, title] of [
+          ["lecture", "Vérification"],
+          ["abc-123", "Arrivée"],
+          ["exemples", "Syntaxe"],
+          ["versions", "Images"],
+          ["meme", "Doublon"],
+          ["distant", "Image externe"],
+        ] as const) {
+          db.addThread({
+            id,
+            projectId: "m",
+            agentId: "demo",
+            permissionMode: "supervised",
+            title,
+            status: "idle",
+            createdAt: 1,
+            updatedAt: 2,
+          });
+          db.putItem(id, { id: `q-${id}`, kind: "user", text: "Fais le point", at: 1 });
+        }
+        db.putItem("abc-123", { id: "cible", kind: "agent", text: "Bonne destination", at: 2 });
+        db.putItem("meme", {
+          id: "doublon",
+          kind: "agent",
+          at: 2,
+          text: [
+            `![Racine](<${path.join(folder, "page.png")}>)`,
+            "Fichier enregistré :\n[page.png](page.png)",
+            "Ouvrir [page.png](page.png) dans la visionneuse.",
+          ].join("\n\n"),
         });
-        db.putItem("lecture", { id: "q", kind: "user", text: "Fais le point", at: 1 });
+        db.putItem("distant", {
+          id: "externe",
+          kind: "agent",
+          at: 2,
+          text: "![Extérieure](https://exemple.invalid/page.png)\n\n[page.png](page.png)",
+        });
+        db.putItem("versions", {
+          id: "fichiers",
+          kind: "agent",
+          at: 2,
+          text: [
+            "![Version A](avant/page.png)",
+            "[page.png](avant/page.png)",
+            "[page.png](apres/page.png)",
+            "[page.png](<exemple 2/page.png>)",
+            "[page.png](page.png)",
+          ].join("\n\n"),
+        });
         db.putItem("lecture", {
           id: "a",
           kind: "agent",
@@ -87,3 +137,60 @@ it.each([320, 390, 600])(
       ).toEqual([]);
     }),
 );
+
+it("opens the right image for three paths and a bare name with the same basename", () =>
+  withPage(env, { ...IPHONE, raw: true }, async (page, errors) => {
+    const url = new URL(env.url);
+    url.pathname = "/t/versions";
+    await page.goto(url.href);
+    const files = page.locator('[data-item="fichiers"] .md [data-local]');
+    await files.first().waitFor();
+    expect(
+      await files.evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-local"))),
+    ).toEqual(versions.map(([ref]) => ref));
+    for (const [i, [, color]] of versions.entries()) {
+      if (i % 2 === 0) await files.nth(i).click();
+      else await files.nth(i).press("Enter");
+      const viewer = byDlg(page);
+      const image = viewer.locator("img");
+      await image.waitFor();
+      await poll(() =>
+        image.evaluate(async (img: HTMLImageElement) => {
+          await img.decode();
+          const ctx = document.createElement("canvas").getContext("2d")!;
+          ctx.drawImage(img, 0, 0);
+          return [...ctx.getImageData(1, 1, 1, 1).data];
+        }),
+      ).toEqual([...color, 255]);
+      await shot(page, `version-${i}`, 250);
+      await page.keyboard.press("Escape");
+      await gone(viewer);
+    }
+    url.pathname = "/t/meme";
+    await page.goto(url.href);
+    const same = page.locator('[data-item="doublon"] .md');
+    await same.locator("img").waitFor();
+    const caption = same.locator("p", { hasText: "Fichier enregistré" });
+    await poll(() => caption.count()).toBe(1);
+    await poll(() => caption.isHidden()).toBe(true);
+    expect(await same.locator("a.md-file:visible").count()).toBe(1);
+    // A remote image cannot hide a local link. The app's CSP must still
+    // prevent an answer from sending data to another origin.
+    let requested = false;
+    await page.route("https://exemple.invalid/**", (route) => {
+      requested = true;
+      return route.abort();
+    });
+    url.pathname = "/t/distant";
+    await page.goto(url.href);
+    const external = page.locator('[data-item="externe"] .md');
+    await external.locator("a.md-file").click();
+    await poll(() =>
+      byDlg(page)
+        .locator("img")
+        .evaluate((img: HTMLImageElement) => img.naturalWidth),
+    ).toBe(140);
+    expect(await external.locator("img").getAttribute("data-local")).toBeNull();
+    expect(requested).toBe(false);
+    expect(errors).toEqual([]);
+  }));
