@@ -30,6 +30,7 @@ import {
 import { pastedImages } from "../images.ts";
 import { useLiveText } from "../live-text.ts";
 import { useImageDrafts } from "../use-image-drafts.ts";
+import { useTemporaryDrafts } from "../use-temporary-drafts.ts";
 import { useThreadTimeline } from "../use-store.ts";
 import { I } from "../v2/I.tsx";
 import { BotMascot } from "./BotMascot.tsx";
@@ -469,6 +470,7 @@ function ChatBody(props: {
   const voice = dictationSupported();
   const joined = images.drafts.length > 0 || files.length > 0 || scans.length > 0;
   const full = !!value.trim() || joined;
+  useTemporaryDrafts(full || voiceSheet?.transcript?.trim() ? 1 : 0);
   const goIcon = full || rec ? "up" : busy ? "stop" : voice ? "wave" : "up";
   const go = () => {
     if (rec) {

@@ -61,7 +61,8 @@ import {
 import { connection, newId } from "../connection.ts";
 import { carriesFiles, MEDIA_ACCEPT, pastedImages } from "../images.ts";
 import { DraftVersions } from "./DraftVersions.tsx";
-import { readDraft, writeDraft } from "../drafts.ts";
+import { MAX_DRAFT_CHARS, readDraft, writeDraft } from "../drafts.ts";
+import { useTemporaryDrafts } from "../use-temporary-drafts.ts";
 import { useImageDrafts } from "../use-image-drafts.ts";
 import { type PrLink, prKey, takePrLinks, withPrLinks } from "../pr-links.ts";
 import { PrChip } from "./PrChip.tsx";
@@ -283,6 +284,12 @@ export function Composer(props: {
     }, 350);
   };
   const images = useImageDrafts();
+  // Only an existing thread can save text, and it cannot restore the
+  // attachment selection or text beyond the storage limit.
+  const atRisk =
+    images.drafts.length > 0 ||
+    (!draftOf ? !!draftValue.trim() : draftValue.length > MAX_DRAFT_CHARS || localOnly);
+  useTemporaryDrafts(atRisk ? 1 : 0, draftOf);
   useEffect(() => {
     if (!draftOf) return;
     const files = takeFiles(draftOf);

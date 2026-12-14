@@ -7,6 +7,7 @@ import type { Browser, BrowserContext, Locator, Page } from "playwright";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { composerOf, connectBrowser, E2E_ROOT, freePort } from "./harness.ts";
 import * as ui from "./ui.ts";
+import { png } from "./png.ts";
 
 const { addProject, byBtn, byDlg, DESK, directThread, gone, IPHONE, pickAgent, poll, say } = ui;
 const NOTES = [
@@ -520,6 +521,48 @@ describe("the update's capsule and card, once reviewed", () => {
           });
         });
       },
+    );
+  });
+
+  it("warns before restarting with an unsent first message and stops warning when it is cleared", () => {
+    shell.say({ ...LATER, state: "ready" });
+    return withDesk(
+      async (page, errors) => {
+        const field = composerOf(page);
+        const text = "texte privé hors fil · ne pas envoyer";
+        await field.fill(text);
+        await capsule(page).click();
+        const card = byDlg(page, "Mise à jour 0.1.17");
+        const warning = card
+          .getByRole("alert")
+          .filter({ hasText: "Brouillons avec du contenu non enregistré sur cet écran · 1" });
+        await card.getByText("Avant le redémarrage").waitFor();
+        await poll(() => warning.count(), { timeout: 3000 }).toBe(1);
+        expect(await card.innerText()).not.toContain(text);
+        expect(
+          await page.evaluate(() => JSON.stringify([localStorage, sessionStorage])),
+        ).not.toContain(text);
+        await byBtn(card, "Plus tard").click();
+        await gone(card);
+        expect(await field.inputValue()).toBe(text);
+        await field.fill("");
+        await capsule(page).click();
+        await card.getByText("Avant le redémarrage").waitFor();
+        expect(await warning.count()).toBe(0);
+        await byBtn(card, "Plus tard").click();
+        await gone(card);
+        await page.getByLabel("Choisir des images ou des vidéos").setInputFiles({
+          name: "personnel.png",
+          mimeType: "image/png",
+          buffer: png(45, 34, [6, 8, 7]),
+        });
+        await page.locator(".cmp .att").waitFor();
+        await capsule(page).click();
+        await warning.waitFor({ timeout: 4000 });
+        expect(await card.innerText()).not.toContain("personnel.png");
+        expect(errors).toEqual([]);
+      },
+      (page) => told(page),
     );
   });
 

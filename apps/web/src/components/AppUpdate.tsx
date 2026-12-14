@@ -99,20 +99,14 @@ function PrepareUpdate({ app, active }: { app: AppInfo; active: number }) {
       warn("Demande non transmise. Vérifie la connexion.");
   };
   return (
-    <section className="restart-check" aria-label="Avant le redémarrage">
-      <strong>Avant le redémarrage</strong>
+    <section className="restart-check" aria-label={tr("beforeRestart")}>
+      <strong>{tr("beforeRestart")}</strong>
+      <p>{tr("restartInventory", active, pending, queued)}</p>
       <p>
-        Travaux actifs · {active} · Décisions · {pending} · Messages en file · {queued}
+        {tr("restartSavedDrafts", drafts.saved)} <Outstanding />
       </p>
-      <p>
-        Brouillons enregistrés ici · {drafts.saved} · Opérations à confirmer · <Outstanding />
-      </p>
-      {drafts.temporary > 0 && (
-        <p role="alert">
-          Brouillons en mémoire uniquement · {drafts.temporary}. Copie-les avant de fermer.
-        </p>
-      )}
-      {active > 0 && <p>Une installation immédiate interrompt les travaux en cours.</p>}
+      {drafts.temporary > 0 && <p role="alert">{tr("restartTemporaryDrafts", drafts.temporary)}</p>}
+      {active > 0 && <p>{tr("restartInterrupts")}</p>}
       {u.install?.notBefore && u.install.until ? (
         <p>
           Créneau local · {stamp(u.install.notBefore)} –{" "}

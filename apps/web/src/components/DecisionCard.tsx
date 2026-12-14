@@ -12,6 +12,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { connection, newId } from "../connection.ts";
+import { useTemporaryDrafts } from "../use-temporary-drafts.ts";
 import {
   answerText,
   cardKey,
@@ -193,6 +194,11 @@ export function DecisionCard(props: {
   };
   const [drafts, setDrafts] = useState(() => new Map<string, Progress>());
   const [permission, setPermission] = useState<Progress>(fresh(""));
+  useTemporaryDrafts(
+    [...drafts.values(), permission].filter(
+      (p) => p.other.trim() || p.answers.length || p.picked.length,
+    ).length,
+  );
   // A question answered or withdrawn elsewhere must not leave a draft behind.
   useEffect(() => {
     const pending = new Set(props.waits.filter((w) => w.kind === "question").map(draftKey));

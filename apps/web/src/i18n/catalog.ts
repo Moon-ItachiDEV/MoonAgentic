@@ -1264,6 +1264,23 @@ export const catalog = {
   switchTo: ["Passer à", "Switch to"],
   limits: ["Voir les limites", "View limits"],
   hideWarning: ["Masquer cet avertissement", "Hide this warning"],
+  beforeRestart: ["Avant le redémarrage", "Before restarting"],
+  restartInventory: [
+    "Travaux actifs · {1} · Décisions · {2} · Messages en file · {3}",
+    "Active jobs · {1} · Decisions · {2} · Queued messages · {3}",
+  ],
+  restartSavedDrafts: [
+    "Brouillons enregistrés ici · {1} · Opérations à confirmer ·",
+    "Drafts saved here · {1} · Pending operations ·",
+  ],
+  restartTemporaryDrafts: [
+    "Brouillons avec du contenu non enregistré sur cet écran · {1}. Copie le texte et garde les fichiers avant de redémarrer.",
+    "Drafts with unsaved content on this screen · {1}. Copy the text and keep the files before restarting.",
+  ],
+  restartInterrupts: [
+    "Une installation immédiate interrompt les travaux en cours.",
+    "Installing now interrupts active jobs.",
+  ],
   draftUnsaved: [
     "Stockage indisponible. Garde une copie du brouillon avant de fermer.",
     "Storage unavailable. Copy your draft before closing.",

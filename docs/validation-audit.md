@@ -466,9 +466,9 @@ Suspendre le bureau avec une sélection de diff et une autorisation en cours. Mo
 
 ### [#462 · Bureau](https://github.com/Moon-ItachiDEV/MoonAgentic/issues/462) — Choisir le créneau de mise à jour et préparer la reprise
 
-Sur la carte Windows, changer les brouillons depuis un autre onglet et les missions avant confirmation. Réserver puis annuler un créneau. Simuler quinze tentatives dont espace insuffisant, changement de version et reprise sur une ancienne version.
+Avant le redémarrage, essayer un premier message non envoyé, puis une image seule. Sur la carte Windows, changer les brouillons depuis un autre onglet et les missions avant confirmation. Réserver puis annuler un créneau. Simuler quinze tentatives dont espace insuffisant, changement de version et reprise sur une ancienne version.
 
-> Le bilan suit les travaux, brouillons et opérations à confirmer. Un changement des missions annule la confirmation d’arrêt. Aucun lancement hors créneau. Après reprise, la version est contrôlée et la cause d’un échec s’affiche.
+> Le bilan suit les travaux, brouillons et opérations à confirmer. Il signale les éléments qui seraient perdus sans en afficher le contenu. Un changement des missions annule la confirmation d’arrêt. Aucun lancement hors créneau. Après reprise, la version est contrôlée et la cause d’un échec s’affiche.
 
 [Serveur · `app-update`](../apps/server/test/app-update.test.ts) · [Web · `app-update`](../apps/web/src/app-update.test.ts) · [Web · `drafts`](../apps/web/src/drafts.test.ts) · [Navigateur · `app-update`](../e2e/app-update.e2e.ts)
 

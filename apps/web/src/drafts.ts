@@ -91,11 +91,32 @@ export function onDraftChange(listener: () => void) {
     if (typeof window !== "undefined") window.removeEventListener("storage", receive);
   };
 }
+// First messages and media can disappear on restart even when storage is
+// available. Keep just a count while the editor lives, never its contents.
+const transient = new Set<{ count: number; thread: string | undefined }>();
+export function trackTemporaryDrafts(count: number, thread?: string) {
+  const entry = { count, thread };
+  transient.add(entry);
+  draftsChanged();
+  return () => {
+    if (transient.delete(entry)) draftsChanged();
+  };
+}
+
 export function draftTally() {
   const drafts = load();
+  const partial = new Set<string>();
+  let temporary = 0;
+  for (const entry of transient) {
+    temporary += entry.count;
+    if (entry.thread) partial.add(entry.thread);
+  }
+  // An editor may have a saved text and unsaved images, or a quota failure.
+  // Count that draft once, in the list of items to protect.
+  for (const [id, draft] of unsaved) if (draft && !partial.has(id)) temporary++;
   return {
-    saved: Object.keys(drafts).filter((id) => !unsaved.has(id)).length,
-    temporary: [...unsaved.values()].filter(Boolean).length,
+    saved: Object.keys(drafts).filter((id) => !unsaved.has(id) && !partial.has(id)).length,
+    temporary,
   };
 }
 
@@ -169,6 +190,7 @@ export function clearAllDrafts(): void {
   removeVersions();
   memory = {};
   unsaved.clear();
+  transient.clear();
   try {
     localStorage.removeItem(DRAFTS_KEY);
   } catch {
@@ -181,4 +203,5 @@ export function clearAllDrafts(): void {
 export function forgetDraftsInMemory(): void {
   memory = {};
   unsaved.clear();
+  transient.clear();
 }

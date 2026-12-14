@@ -109,6 +109,40 @@ describe("a thread's draft", () => {
     ]);
   });
 
+  it("counts partial drafts once, drops each temporary editor on close and clears the inventory on revocation", async () => {
+    D.writeDraft("one", "saved text with an unsent image");
+    D.writeDraft("two", "saved in full");
+    const contents = [...kept];
+    const seen: ReturnType<typeof D.draftTally>[] = [];
+    const stop = D.onDraftChange(() => seen.push(D.draftTally()));
+    const home = D.trackTemporaryDrafts(1);
+    const attachment = D.trackTemporaryDrafts(1, "one");
+    const replies = D.trackTemporaryDrafts(2);
+    expect(D.draftTally()).toEqual({ saved: 1, temporary: 4 });
+    expect([...kept]).toEqual(contents);
+    home();
+    home();
+    attachment();
+    replies();
+    expect(seen).toEqual([
+      { saved: 2, temporary: 1 },
+      { saved: 1, temporary: 2 },
+      { saved: 1, temporary: 4 },
+      { saved: 1, temporary: 3 },
+      { saved: 2, temporary: 2 },
+      { saved: 2, temporary: 0 },
+    ]);
+    stop();
+    stubLimited(() => true);
+    D.writeDraft("one", "replacement held in memory");
+    const partial = D.trackTemporaryDrafts(1, "one");
+    expect(D.draftTally()).toEqual({ saved: 1, temporary: 1 });
+    D.clearAllDrafts();
+    partial();
+    await Promise.resolve();
+    expect(D.draftTally()).toEqual({ saved: 0, temporary: 0 });
+  });
+
   it("evicts oldest on quota, retains unsaved drafts in memory across full/private storage, and flushes later", () => {
     vi.useFakeTimers();
     stubLimited((v) => v.length > 180);
