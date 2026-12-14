@@ -6,6 +6,7 @@ import type { Page } from "playwright";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { Store } from "../apps/server/src/store.ts";
 import { startE2e, type E2eEnv } from "./harness.ts";
+import { checkpoint } from "./checkpoints.ts";
 import { byBtn, byOpt, DESK, IPHONE, poll, withPage, gone } from "./ui.ts";
 let env: E2eEnv;
 beforeAll(async () => {
@@ -74,14 +75,66 @@ beforeAll(async () => {
 });
 afterAll(() => env?.stop());
 
+it("handles the very first search shortcut after mount, even before the initial snapshot", () =>
+  withPage(env, { ...DESK, raw: true }, async (page, errors) => {
+    const held: (() => void)[] = [];
+    let pause = true;
+    await page.routeWebSocket(/\/ws\b/, (socket) => {
+      const server = socket.connectToServer();
+      server.onMessage((data) => {
+        if (pause) held.push(() => socket.send(data));
+        else socket.send(data);
+      });
+    });
+    await page.addInitScript(() => {
+      const observer = new MutationObserver(() => {
+        const scr = document.querySelector<HTMLElement>("#scr");
+        if (!scr) return;
+        observer.disconnect();
+        const key = new KeyboardEvent("keydown", {
+          bubbles: true,
+          cancelable: true,
+          ctrlKey: true,
+          key: "k",
+          code: "KeyK",
+        });
+        document.body.dispatchEvent(key);
+        scr.dataset.firstSearch = String(key.defaultPrevented);
+      });
+      observer.observe(document, { subtree: true, childList: true });
+    });
+    await page.goto(env.url);
+    const screen = page.locator("#scr");
+    await screen.waitFor();
+    expect(await screen.getAttribute("data-connected")).toBe("no");
+    expect(await screen.getAttribute("data-first-search")).toBe("true");
+    const field = page.getByRole("combobox", { name: "Rechercher", exact: true });
+    await field.fill("Orion", { timeout: 4500 });
+    await poll(() => held.length).toBeGreaterThan(0);
+    pause = false;
+    for (const release of held) release();
+    await page.locator("#scr[data-connected=yes]").waitFor();
+    await poll(() => byOpt(page.locator("#ds-list")).count()).toBe(12);
+    expect(await field.inputValue()).toBe("Orion");
+    expect(errors).toEqual([]);
+  }));
+
 it("keeps recency between exact titles in different projects, and opens the first one on all four widths", () =>
   withPage(env, DESK, async (page, errors) => {
-    for (const width of [1366, 390, 320, 768]) {
+    const widths = [1366, 390, 320, 768] as const;
+    for (const [index, width] of widths.entries()) {
+      checkpoint(page, `recherche à ${width} px`);
+      if (index) await page.goto(new URL("/", env.url).href);
       await page.setViewportSize({ width, height: 750 });
+      // load can fire before React mounts. This case checks the ranking of
+      // existing titles, so wait for the snapshot on the first width as well.
+      await page.locator("#scr[data-connected=yes]").waitFor();
       await page.keyboard.press("Control+k");
+      checkpoint(page, "raccourci de recherche envoyé");
       const field = page.getByRole("combobox", { name: "Rechercher", exact: true });
       const choices = byOpt(page.locator("#ds-list"));
       await field.waitFor();
+      checkpoint(page, "recherche ouverte");
       await poll(() => choices.count()).toBe(8);
       expect(await choices.first().innerText()).toContain("Orion — note 16");
       await field.fill("Antare\u0300s");
@@ -95,8 +148,6 @@ it("keeps recency between exact titles in different projects, and opens the firs
       await field.press("Enter");
       await page.waitForURL(/\/t\/t1$/);
       await gone(field);
-      await page.goto(new URL("/", env.url).href);
-      await page.locator("[data-connected=yes]").first().waitFor();
     }
     expect(errors).toEqual([]);
   }));

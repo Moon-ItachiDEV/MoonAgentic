@@ -9,6 +9,9 @@ import { expect } from "vitest";
 
 type Checkpoint =
   | "page ouverte"
+  | `recherche à ${1366 | 390 | 320 | 768} px`
+  | "raccourci de recherche envoyé"
+  | "recherche ouverte"
   | "plan en cours reçu"
   | "pastille visible"
   | "progression vérifiée"

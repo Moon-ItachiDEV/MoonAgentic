@@ -352,7 +352,9 @@ export function App({ restored }: { restored?: WindowView } = {}) {
     initial: "button.srch",
     fallback: "[data-a=drawer]",
   });
-  useEffect(() => {
+  // The browser can dispatch Ctrl+K as soon as the screen is visible, before
+  // passive effects run. Install the shortcuts in the same commit as the UI.
+  useLayoutEffect(() => {
     if (state.status === "unauthorized") return;
     const handle = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || appLock.locked()) return;
