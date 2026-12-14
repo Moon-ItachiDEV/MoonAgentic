@@ -1216,6 +1216,7 @@ export const ClientMessage = z.discriminatedUnion("type", [
     notify: z.boolean().optional(),
     openAtLogin: z.boolean().optional(),
     preventSleep: z.boolean().optional(),
+    retrySave: z.literal(true).optional(),
     sleepPolicy: z.enum(["always", "work", "ac", "work-ac"]).optional(),
   }),
   /**

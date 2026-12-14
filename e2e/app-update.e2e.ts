@@ -21,6 +21,8 @@ class Shell {
   update: Record<string, unknown> = { state: "none" };
   url: Promise<string> = Promise.resolve("");
   installs = 0;
+  settings: Record<string, unknown> = {};
+  readonly saves: unknown[] = [];
   private child: ChildProcess | undefined;
 
   constructor(
@@ -50,6 +52,7 @@ class Shell {
     child.on("message", (message) => {
       const asked = (message as { moon?: unknown } | null)?.moon;
       if (asked === "hello" || asked === "check") this.report();
+      if (asked === "settings") this.saves.push(message);
       if (asked === "install") void this.replace().catch(() => undefined);
     });
     this.url = new Promise<string>((resolve, reject) => {
@@ -73,7 +76,13 @@ class Shell {
     if (!this.child?.connected) return;
     this.child.send({
       moon: "desktop",
-      desktop: { platform: "win32", version: this.version, packaged: true, update: this.update },
+      desktop: {
+        platform: "win32",
+        version: this.version,
+        packaged: true,
+        ...this.settings,
+        update: this.update,
+      },
     });
   }
   private async replace(): Promise<void> {
@@ -150,6 +159,58 @@ async function withDesk(
 }
 
 describe("a newer version of MoonAgentic", () => {
+  it("reports an unsaved desktop change and keeps it visible until the host confirms the retry", () =>
+    withDesk(async (page, errors) => {
+      try {
+        shell.settings = { preventSleep: false, temporarySettings: true };
+        shell.say(shell.update);
+        await page.setViewportSize({ width: 320, height: 780 });
+        await page.goto(new URL("/reglages/general", url).href);
+        const retry = byBtn(page, "Réessayer d’enregistrer", true);
+        await retry.waitFor({ timeout: 6500 });
+        const warning = page
+          .getByRole("alert")
+          .filter({ hasText: "Les changements ne dureront que cette session." });
+        await warning.waitFor({ timeout: 5000 });
+        expect(await page.locator(".it").filter({ has: warning }).textContent()).toContain(
+          "Réglages temporaires",
+        );
+        expect(
+          await retry.evaluate(
+            (button) =>
+              button.scrollWidth <= button.clientWidth + 1 &&
+              button.getBoundingClientRect().right <= innerWidth + 1,
+          ),
+        ).toBe(true);
+        expect(await ui.scrollWidth(page)).toBeLessThanOrEqual(320);
+        await retry.scrollIntoViewIfNeeded();
+        expect(
+          await retry.evaluate(
+            (button) =>
+              button.getBoundingClientRect().top >=
+              button.previousElementSibling!.getBoundingClientRect().bottom - 1,
+          ),
+        ).toBe(true);
+        await ui.shot(page, "save-warning", 230);
+        await retry.click();
+        await poll(() => shell.saves.at(-1)).toEqual({ moon: "settings", retrySave: true });
+        // Another device can change the setting after this one requested a retry.
+        shell.settings = { preventSleep: true, temporarySettings: true };
+        shell.say(shell.update);
+        const toggle = ui.bySwitch(page, "Empêcher la veille", true);
+        await poll(() => toggle.getAttribute("aria-checked")).toBe("true");
+        expect(await warning.isVisible()).toBe(true);
+        shell.settings = { preventSleep: true };
+        shell.say(shell.update);
+        await gone(retry);
+        await gone(warning);
+        expect(await toggle.getAttribute("aria-checked")).toBe("true");
+        expect(errors).toEqual([]);
+      } finally {
+        shell.settings = {};
+        shell.say(shell.update);
+      }
+    }));
   it("is announced by the capsule on the home page and on a project's page, once per device", () =>
     withDesk(async (page, errors) => {
       await composerOf(page).waitFor();

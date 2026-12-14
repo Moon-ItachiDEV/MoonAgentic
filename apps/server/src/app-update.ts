@@ -25,6 +25,7 @@ export interface DesktopReport {
   packaged: boolean;
   openAtLogin?: boolean;
   preventSleep?: boolean;
+  temporarySettings?: true;
   sleepPolicy?: AppInfo["sleepPolicy"];
   update: Omit<AppUpdate, "install" | "working" | "phase" | "behind">;
 }
@@ -40,6 +41,7 @@ export type ToShell =
       moon: "settings";
       openAtLogin?: boolean;
       preventSleep?: boolean;
+      retrySave?: true;
       sleepPolicy?: AppInfo["sleepPolicy"];
     }
   | {
@@ -148,6 +150,7 @@ export function readReport(message: unknown): DesktopReport | undefined {
     packaged: d.packaged,
     ...(openAtLogin !== undefined ? { openAtLogin } : {}),
     ...(preventSleep !== undefined ? { preventSleep } : {}),
+    ...(d.temporarySettings === true ? { temporarySettings: true as const } : {}),
     ...(d.sleepPolicy === "always" ||
     d.sleepPolicy === "work" ||
     d.sleepPolicy === "ac" ||
@@ -351,6 +354,7 @@ export class AppUpdates {
       notify,
       ...(d?.openAtLogin !== undefined ? { openAtLogin: d.openAtLogin } : {}),
       ...(d?.preventSleep !== undefined ? { preventSleep: d.preventSleep } : {}),
+      ...(d?.temporarySettings ? { temporarySettings: true as const } : {}),
       ...(d?.sleepPolicy ? { sleepPolicy: d.sleepPolicy } : {}),
       update: this.update(),
       ...(this.receipt ? { recovery: this.receipt } : {}),
@@ -421,6 +425,7 @@ export class AppUpdates {
     notify?: boolean;
     openAtLogin?: boolean;
     preventSleep?: boolean;
+    retrySave?: true;
     sleepPolicy?: AppInfo["sleepPolicy"];
   }): void {
     const current = this.settings();
@@ -430,12 +435,18 @@ export class AppUpdates {
     };
     this.options.settings.setSetting(SETTINGS, next);
     this.cachedSettings = next;
-    if (patch.openAtLogin !== undefined || patch.preventSleep !== undefined || patch.sleepPolicy) {
+    if (
+      patch.openAtLogin !== undefined ||
+      patch.preventSleep !== undefined ||
+      patch.sleepPolicy ||
+      patch.retrySave
+    ) {
       if (!this.desktop) throw new Error("Ce réglage n'existe que dans l'app de bureau.");
       this.options.shell?.send({
         moon: "settings",
         ...(patch.openAtLogin !== undefined ? { openAtLogin: patch.openAtLogin } : {}),
         ...(patch.preventSleep !== undefined ? { preventSleep: patch.preventSleep } : {}),
+        ...(patch.retrySave ? { retrySave: true as const } : {}),
         ...(patch.sleepPolicy ? { sleepPolicy: patch.sleepPolicy } : {}),
       });
     }

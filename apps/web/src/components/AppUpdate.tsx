@@ -1,3 +1,4 @@
+import { tr } from "../i18n/text.ts";
 import { region, stamp } from "../i18n/locale.ts";
 import { reducedMotion } from "../access/reading.ts";
 // MoonAgentic's own updates, as the mockup draws them: the card a version is read and installed
@@ -878,6 +879,7 @@ export function AppUpdateSettings(props: {
     notify?: boolean;
     openAtLogin?: boolean;
     preventSleep?: boolean;
+    retrySave?: true;
     sleepPolicy?: AppInfo["sleepPolicy"];
   }) => connection.send({ type: "app.settings", ...patch });
   const where =
@@ -970,6 +972,19 @@ export function AppUpdateSettings(props: {
             <small>Pour que tes agents travaillent même quand tu n'es pas là.</small>
           </div>
           <div className="ins">
+            {app.temporarySettings && (
+              <Row
+                title={tr("tempDesktopSettings")}
+                text={<span role="alert">{tr("tempDesktopHint")}</span>}
+              >
+                <button
+                  className="pfb press retry-settings"
+                  onClick={() => set({ retrySave: true })}
+                >
+                  {tr("retryDesktopSave")}
+                </button>
+              </Row>
+            )}
             {app.openAtLogin !== undefined && (
               <Row title={app.kind === "mac" ? "Ouvrir à la connexion" : "Lancer avec Windows"}>
                 <Toggle

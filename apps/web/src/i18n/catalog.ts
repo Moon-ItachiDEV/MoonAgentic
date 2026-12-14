@@ -1,5 +1,11 @@
 /** French and English UI copy, in that order. Numbered fields are interpolated as plain text. */
 export const catalog = {
+  tempDesktopSettings: ["Réglages temporaires", "Temporary desktop settings"],
+  tempDesktopHint: [
+    "Les changements ne dureront que cette session. Vérifie l’espace libre et les droits du dossier de profil sur l’ordinateur.",
+    "Changes only apply to this session. Check the computer’s free space and profile folder permissions.",
+  ],
+  retryDesktopSave: ["Réessayer d’enregistrer", "Retry saving"],
   transferTitle: ["Transferts sur cet appareil", "Transfers on this device"],
   transferAbout: [
     "Depuis l’ouverture de la page. Les messages incluent les événements reçus. Les médias correspondent aux fichiers réseau mesurés par le navigateur, hors cache.",

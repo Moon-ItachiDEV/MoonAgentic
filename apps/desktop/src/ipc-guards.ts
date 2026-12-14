@@ -44,7 +44,13 @@ export type ServerIpcMessage =
   | { moon: "install"; version: string }
   | { moon: "share.scope"; nonce: string; root?: string }
   | TrayData
-  | { moon: "settings"; openAtLogin?: boolean; preventSleep?: boolean; sleepPolicy?: SleepPolicy }
+  | {
+      moon: "settings";
+      openAtLogin?: boolean;
+      preventSleep?: boolean;
+      retrySave?: true;
+      sleepPolicy?: SleepPolicy;
+    }
   | { moon: "notice.show"; notice: DesktopNotice; mutedAs: string }
   | { moon: "notice.close"; tag: string };
 
@@ -78,6 +84,7 @@ export function parseServerIpcMessage(message: unknown): ServerIpcMessage | unde
       const preventSleep = typeof m.preventSleep === "boolean" ? m.preventSleep : undefined;
       return {
         moon: "settings",
+        ...(m.retrySave === true ? { retrySave: true as const } : {}),
         ...(sleepPolicy(m.sleepPolicy) ? { sleepPolicy: sleepPolicy(m.sleepPolicy) } : {}),
         ...(openAtLogin !== undefined ? { openAtLogin } : {}),
         ...(preventSleep !== undefined ? { preventSleep } : {}),

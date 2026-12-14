@@ -70,6 +70,8 @@ export interface AppInfo {
   openAtLogin?: boolean;
   /** Desktop app only: keeps the computer awake while it runs. */
   preventSleep?: boolean;
+  /** A change is in memory only. Do not clear the warning until the desktop saves successfully. */
+  temporarySettings?: true;
   sleepPolicy?: "always" | "work" | "ac" | "work-ac";
   update: AppUpdate;
 }

@@ -84,6 +84,13 @@ describe("desktop IPC guards", () => {
       moon: "install",
       version: "0.1.4",
     });
+    expect(parseServerIpcMessage({ moon: "settings", retrySave: true })).toEqual({
+      moon: "settings",
+      retrySave: true,
+    });
+    expect(parseServerIpcMessage({ moon: "settings", retrySave: "true" })).toEqual({
+      moon: "settings",
+    });
     expect(
       parseServerIpcMessage({ moon: "settings", openAtLogin: true, preventSleep: false }),
     ).toEqual({ moon: "settings", openAtLogin: true, preventSleep: false });

@@ -119,6 +119,22 @@ describe("what the desktop app says", () => {
 });
 
 describe("AppUpdates", () => {
+  it("shows a temporary desktop preference and retries the current value without sending an old toggle", () => {
+    const t = setup(),
+      desktop = ready();
+    t.report({
+      ...desktop,
+      desktop: { ...desktop.desktop, temporarySettings: true, preventSleep: false },
+    });
+    expect(t.app.info()).toMatchObject({ temporarySettings: true, preventSleep: false });
+    t.app.setSettings({ retrySave: true });
+    expect(t.toShell.at(-1)).toEqual({ moon: "settings", retrySave: true });
+    t.report({ ...desktop, desktop: { ...desktop.desktop, preventSleep: false } });
+    expect(t.app.info().temporarySettings).toBeUndefined();
+    t.report({ ...desktop, desktop: { ...desktop.desktop, temporarySettings: "false" } });
+    expect(t.app.info().temporarySettings).toBeUndefined();
+    t.app.close();
+  });
   it("says hello, learns desktop platform, forwards settings, and notifies once per ready version", () => {
     const t = setup();
     expect([t.toShell, t.app.info().kind]).toEqual([[{ moon: "hello" }], "other"]);

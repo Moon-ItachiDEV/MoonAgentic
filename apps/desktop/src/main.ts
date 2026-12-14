@@ -103,6 +103,7 @@ process.on("uncaughtExceptionMonitor", (error, origin) => {
 });
 const settingsFile = path.join(app.getPath("userData"), "settings.json");
 const settings = readSettings(settingsFile);
+let temporarySettings = false;
 
 let window: BrowserWindow | undefined;
 let sessionSentinel: BaseWindow | undefined;
@@ -260,6 +261,7 @@ function report(): void {
         ? { openAtLogin: app.getLoginItemSettings(loginItemOptions()).openAtLogin }
         : {}),
       preventSleep: settings.preventSleep,
+      ...(temporarySettings ? { temporarySettings: true } : {}),
       sleepPolicy: settings.sleepPolicy ?? "always",
       update: updater.state,
     },
@@ -295,6 +297,7 @@ function fromServer(message: unknown): void {
       }
       if (parsed.preventSleep !== undefined || parsed.sleepPolicy)
         setPreventSleep(parsed.preventSleep ?? settings.preventSleep, parsed.sleepPolicy);
+      else if (parsed.retrySave && temporarySettings) saveDesktopSettings();
       updateTray();
       report();
       return;
@@ -1020,12 +1023,16 @@ function stateChanged(state: ServerState): void {
   updateTray();
 }
 
-let temporarySettings = false;
 let warningOpen = false;
 function saveDesktopSettings(): void {
   const previous = temporarySettings;
   temporarySettings = !writeSettings(settingsFile, settings);
-  if (previous !== temporarySettings) updateTray();
+  if (previous !== temporarySettings) {
+    updateTray();
+    // Saving from the native dialog or the tray must update connected
+    // screens too. No previous toggle value is replayed during a retry.
+    report();
+  }
   if (!temporarySettings || warningOpen) return;
   warningOpen = true;
   void dialog
