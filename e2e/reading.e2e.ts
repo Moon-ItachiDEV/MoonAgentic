@@ -195,11 +195,18 @@ describe("reading a report", () => {
     withPage(env, { ...DESK, raw: true }, async (page, errors) => {
       const sent: string[] = [];
       let failCheck = false;
+      let holdCheck = false;
+      let resume: (() => void) | undefined;
       await page.routeWebSocket(/\/ws\b/, (socket) => {
         const server = socket.connectToServer();
         socket.onMessage((data) => {
           sent.push(String(data));
           const msg = JSON.parse(String(data));
+          if (holdCheck && msg.type === "item.revisions") {
+            holdCheck = false;
+            resume = () => server.send(data);
+            return;
+          }
           if (failCheck && msg.type === "item.revisions") {
             failCheck = false;
             return socket.send(
@@ -243,9 +250,26 @@ describe("reading a report", () => {
       expect(await book.getByText(/Vérification indisponible/).count()).toBe(0);
       await byBtn(book, "Modifier").click();
       await book.getByLabel("Modifier la note").fill("privée-carnet 2");
+      // During a refresh the old button must not accept pointerdown and
+      // become disabled before pointerup. Check the first committed frame.
+      const source = byBtn(book, "Voir la source");
+      await source.evaluate((button) => {
+        const row = button.closest("article")!;
+        const observer = new MutationObserver(() => {
+          if (!row.querySelector("p")) return;
+          observer.disconnect();
+          row.dataset.checking = String(button.matches(":disabled"));
+        });
+        observer.observe(row, { childList: true, subtree: true });
+      });
+      holdCheck = true;
       await byBtn(book, "Enregistrer").click();
       await book.getByText("privée-carnet 2").waitFor();
-      await byBtn(book, "Voir la source").click();
+      expect(await book.locator("article").getAttribute("data-checking")).toBe("true");
+      await poll(() => !!resume).toBe(true);
+      expect(await source.isDisabled()).toBe(true);
+      resume!();
+      await source.click();
       await page.locator('[data-item="a1"].flash').waitFor();
       await open();
       await book.getByText("privée-carnet 2").waitFor();
