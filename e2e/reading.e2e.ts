@@ -379,6 +379,89 @@ describe("reading a report", () => {
         console.info("recherche", text, Date.now() - start);
       }
     }));
+  it("keeps the paragraph and keyboard control when a voice or its speed changes", () =>
+    withPage(env, { ...DESK, raw: true }, async (page, errors) => {
+      await page.addInitScript(() => {
+        const voices = ["Claire", "Léa"].map((name, i) => ({
+          name,
+          localService: true,
+          voiceURI: "test" + i,
+          lang: "fr-FR",
+        }));
+        const played: { text: string; voice: string; rate: number }[] = [];
+        const status = { cancelled: 0 };
+        const synth = Object.assign(new EventTarget(), {
+          getVoices: () => voices.slice(),
+          speak: (s: SpeechSynthesisUtterance) =>
+            played.push({ text: s.text, voice: s.voice!.name, rate: s.rate }),
+          cancel: () => status.cancelled++,
+        });
+        Object.assign(window, {
+          played,
+          statusOfVoice: status,
+          dropVoice: () => {
+            voices.pop();
+            synth.dispatchEvent(new Event("voiceschanged"));
+          },
+        });
+        Object.defineProperty(window, "speechSynthesis", { value: synth });
+        Object.defineProperty(window, "SpeechSynthesisUtterance", {
+          value: class {
+            text: string;
+            constructor(text: string) {
+              this.text = text;
+            }
+          },
+        });
+      });
+      const url = new URL(env.url);
+      url.pathname = "/t/report-2";
+      await page.goto(url.href);
+      const played = () => page.evaluate(() => (window as unknown as { played: unknown[] }).played);
+      const cancelled = () =>
+        page.evaluate(
+          () =>
+            (window as unknown as { statusOfVoice: { cancelled: number } }).statusOfVoice.cancelled,
+        );
+      await byBtn(page.locator('[data-item="a1"]'), "Options de lecture").press("Enter");
+      const modal = byDlg(page, "Lecture de la réponse", true);
+      const control = (name: string) => byBtn(modal, name, true);
+      await control("Écouter").press("Enter");
+      await control("Pause").waitFor();
+      expect(await control("Pause").evaluate((el) => document.activeElement === el)).toBe(true);
+      await page.keyboard.press("Space");
+      await poll(() => control("Reprendre").evaluate((el) => document.activeElement === el)).toBe(
+        true,
+      );
+      await control("Suivant").press("Enter");
+      await modal.getByText(/^Paragraphe 2 sur 2/).waitFor();
+      await modal.getByLabel("Vitesse").selectOption("1.5");
+      const voice = modal.getByLabel("Voix locale", { exact: true });
+      await voice.selectOption({ index: 1 });
+      expect(await played()).toEqual([{ text: "Conclusion 2 · 1.", voice: "Claire", rate: 1 }]);
+      await modal.getByText(/^Paragraphe 2 sur 2/).waitFor({ timeout: 2000 });
+      await control("Reprendre").press("Enter");
+      await poll(() => played()).toEqual([
+        { text: "Conclusion 2 · 1.", voice: "Claire", rate: 1 },
+        { text: "Un second paragraphe. Balise2repere1.", voice: "Léa", rate: 1.5 },
+      ]);
+      await page.evaluate(() => (window as unknown as { dropVoice: () => void }).dropVoice());
+      await poll(() => cancelled()).toBe(2);
+      await modal.getByText(/^Paragraphe 2 sur 2/).waitFor({ timeout: 2000 });
+      expect(await control("Reprendre").isDisabled()).toBe(true);
+      await voice.selectOption("0");
+      await control("Reprendre").press("Enter");
+      await poll(() => played()).toHaveLength(3);
+      expect((await played()).at(-1)).toEqual({
+        text: "Un second paragraphe. Balise2repere1.",
+        voice: "Claire",
+        rate: 1.5,
+      });
+      await page.keyboard.press("Escape");
+      await poll(() => cancelled()).toBe(3);
+      expect(errors).toEqual([]);
+    }));
+
   it("finds late local voices even when the browser misses voiceschanged and groups large lists", () =>
     withPage(env, { ...IPHONE, raw: true }, async (page) => {
       await page.addInitScript(() => {
@@ -474,8 +557,8 @@ describe("reading a report", () => {
       }));
 });
 
-it("hides notebook content when a real project lock arrives", () =>
-  withPage(env, { ...DESK, raw: true }, async (page) => {
+it("hides notebook content and stops speech in a second window when a real project lock arrives", () =>
+  withPage(env, { ...DESK, raw: true }, async (page, _errors, context) => {
     let send: (msg: object) => void = () => {
       throw new Error("offline");
     };
@@ -522,7 +605,37 @@ it("hides notebook content when a real project lock arrives", () =>
         .click();
       await byItem(page, "Carnet du projet").click();
       await page.getByText("secret du carnet").waitFor();
+      const listening = await context.newPage();
+      await listening.addInitScript(() => {
+        const calls: string[] = [];
+        let end = () => {};
+        Object.assign(window, { calls, staleEnd: () => end() });
+        Object.defineProperty(window, "speechSynthesis", {
+          value: Object.assign(new EventTarget(), {
+            getVoices: () => [
+              { name: "Test", localService: true, voiceURI: "test", lang: "fr-FR" },
+            ],
+            speak: (s: { onend: () => void }) => {
+              calls.push("speak");
+              end = s.onend;
+            },
+            cancel: () => calls.push("cancel"),
+          }),
+        });
+        Object.defineProperty(window, "SpeechSynthesisUtterance", { value: class {} });
+      });
+      const calls = () =>
+        listening.evaluate(() => (window as unknown as { calls: string[] }).calls);
+      await listening.goto(new URL("/t/report-2", env.url).href);
+      await byBtn(listening.locator('[data-item="a1"]'), "Options de lecture").click();
+      const modal = byDlg(listening, "Lecture de la réponse", true);
+      await byBtn(modal, "Écouter", true).click();
+      expect(await calls()).toEqual(["speak"]);
       await call("lock.project", { projectId: "reading" });
+      await poll(() => calls()).toEqual(["speak", "cancel"]);
+      await poll(() => modal.count()).toBe(0);
+      await listening.evaluate(() => (window as unknown as { staleEnd: () => void }).staleEnd());
+      expect(await calls()).toEqual(["speak", "cancel"]);
       await poll(() => page.getByText(/secret du carnet|passage privé/).count()).toBe(0);
       await page.keyboard.press("Control+k");
       expect(await page.getByText(/secret du carnet|passage privé/).count()).toBe(0);

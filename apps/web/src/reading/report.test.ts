@@ -85,3 +85,29 @@ it("reads only on request, pauses, jumps, handles stale end events and stops on 
     expect(cancel).toBe(4);
   }
 });
+
+it("does not start a later paragraph when a failed engine emits a late end", () => {
+  const heard: string[] = [];
+  let end = () => {};
+  let fail = () => {};
+  const reader = new Reader(
+    ["Un", "Deux"],
+    {
+      speak(text, next, error) {
+        heard.push(text);
+        end = next;
+        fail = error;
+      },
+      cancel() {},
+    },
+    () => {},
+  );
+  reader.play();
+  fail();
+  end();
+  expect(heard).toEqual(["Un"]);
+  reader.play();
+  expect(heard).toEqual(["Un", "Un"]);
+  end();
+  expect(heard).toEqual(["Un", "Un", "Deux"]);
+});

@@ -142,7 +142,11 @@ export class Reader {
     const run = this.generation;
     this.publish("playing");
     const fail = () => {
-      if (run === this.generation) this.publish("failed");
+      if (run !== this.generation) return;
+      // Some engines report both error and end. Only the first outcome
+      // belongs to this paragraph. A retry must be explicit.
+      this.generation++;
+      this.publish("failed");
     };
     try {
       this.output.speak(
@@ -150,6 +154,7 @@ export class Reader {
         () => {
           if (run !== this.generation) return;
           if (this.index + 1 >= this.lines.length) {
+            this.generation++;
             this.publish("done");
             return;
           }
@@ -171,6 +176,7 @@ export class Reader {
     if (keep) this.play();
   }
   pause() {
+    if (this.status !== "playing") return;
     this.cancel();
     this.publish("paused");
   }

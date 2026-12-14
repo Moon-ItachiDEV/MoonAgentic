@@ -1,7 +1,7 @@
 import { readingText } from "../i18n/messages/reading.ts";
 import { tr } from "../i18n/text.ts";
 import { region, useLocale } from "../i18n/locale.ts";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { appLock } from "../app-lock.ts";
 import { connection } from "../connection.ts";
 import { paragraphs, Reader, type ReadStatus } from "./report.ts";
@@ -39,6 +39,17 @@ function valid(threadId: string) {
   );
 }
 export function ReadAloud({ body, threadId }: { body: string; threadId: string }) {
+  // Some screen readers cache the name of a focused button. Give each
+  // action its own node, keeping focus only when that node was in use.
+  const follow = useRef(false);
+  const control = useCallback((button: HTMLButtonElement | null) => {
+    if (!button) return;
+    if (follow.current) button.focus({ preventScroll: true });
+    follow.current = false;
+    return () => {
+      follow.current = document.activeElement === button;
+    };
+  }, []);
   const [voices, setVoices] = useState(localVoices);
   const { language, region: tag } = useLocale();
   const [chosen, setChosen] = useState<SpeechSynthesisVoice>();
@@ -98,20 +109,24 @@ export function ReadAloud({ body, threadId }: { body: string; threadId: string }
     index: 0,
     status: "idle",
   });
+  // Keep the paragraph cursor independent of the output device. Rebuilding
+  // a reader when changing speed or voice used to lose a paused position.
+  const playback = useRef({ voice, rate });
   const reader = useMemo(
     () =>
       new Reader(
         lines,
         {
           speak(text, end, fail) {
-            const verified = voice && localVoices().find((v) => sameVoice(v, voice));
+            const { voice: selected, rate: speed } = playback.current;
+            const verified = selected && localVoices().find((v) => sameVoice(v, selected));
             if (!verified || !valid(threadId)) {
               fail();
               return;
             }
             const say = new SpeechSynthesisUtterance(text);
             say.voice = verified;
-            say.rate = rate;
+            say.rate = speed;
             say.lang = verified.lang;
             say.onend = end;
             say.onerror = fail;
@@ -121,8 +136,15 @@ export function ReadAloud({ body, threadId }: { body: string; threadId: string }
         },
         (index, status) => update({ index, status }),
       ),
-    [lines, voice, threadId, rate],
+    [lines, threadId],
   );
+  useLayoutEffect(() => {
+    const previous = playback.current;
+    const same =
+      previous.voice && voice ? sameVoice(previous.voice, voice) : previous.voice === voice;
+    if (!same || previous.rate !== rate) reader.pause();
+    playback.current = { voice, rate };
+  }, [reader, voice, rate]);
   useEffect(() => {
     const check = () => {
       if (!valid(threadId)) reader.stop();
@@ -228,11 +250,22 @@ export function ReadAloud({ body, threadId }: { body: string; threadId: string }
                   {readingText("previous")}
                 </button>
                 {current.status === "playing" ? (
-                  <button className="b2 ink press" onClick={() => reader.pause()}>
+                  <button
+                    key="pause"
+                    ref={control}
+                    className="b2 ink press"
+                    onClick={() => reader.pause()}
+                  >
                     {readingText("pause")}
                   </button>
                 ) : (
-                  <button className="b2 ink press" disabled={!voice} onClick={() => reader.play()}>
+                  <button
+                    key={current.status === "paused" ? "resume" : "play"}
+                    ref={control}
+                    className="b2 ink press"
+                    disabled={!voice}
+                    onClick={() => reader.play()}
+                  >
                     {current.status === "paused" ? tr("resume") : readingText("listen")}
                   </button>
                 )}
