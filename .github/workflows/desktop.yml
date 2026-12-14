@@ -65,6 +65,9 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
       - run: pnpm --filter @moonagentic/desktop compile
+      - name: Test ZIP extraction on the Mac volume
+        if: github.event_name == 'pull_request' && runner.os == 'macOS'
+        run: pnpm exec vitest run apps/web/test/portable-archive.test.ts
       - name: Verify 30 desktop suspend and resume cycles
         if: github.event_name == 'pull_request'
         timeout-minutes: 5

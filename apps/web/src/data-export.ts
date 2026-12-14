@@ -93,7 +93,9 @@ export function zipParts(files: ZipFile[], date: Date = new Date()): Uint8Array[
     const central = new Uint8Array(46 + name.length);
     const c = new DataView(central.buffer);
     c.setUint32(0, 0x02014b50, true);
-    c.setUint16(4, 20, true);
+    // Info-ZIP may reinterpret UTF-8 filenames from an MS-DOS creator as
+    // CP437 even with flag 11 set. Use Unix metadata and private regular files.
+    c.setUint16(4, (3 << 8) | 20, true);
     c.setUint16(6, 20, true);
     c.setUint16(8, 0x0800, true);
     c.setUint16(10, 0, true);
@@ -103,6 +105,7 @@ export function zipParts(files: ZipFile[], date: Date = new Date()): Uint8Array[
     c.setUint32(20, size, true);
     c.setUint32(24, size, true);
     c.setUint16(28, name.length, true);
+    c.setUint32(38, 0o100600 << 16, true);
     c.setUint32(42, offset, true);
     central.set(name, 46);
     locals.push(local, file.data);
@@ -141,10 +144,13 @@ export function zip(files: ZipFile[], date: Date = new Date()): Uint8Array<Array
 
 /** A folder name made from a project's name: what no system refuses in a path. */
 function folderName(name: string): string {
+  // JSON can retain an unpaired surrogate, UTF-8 cannot. Resolve this
+  // before making the manifest, truncating, or checking for a collision.
   const plain = name
+    .replace(/\p{Cs}/gu, "\ufffd")
     .normalize("NFC")
     .replace(/[\\/:*?"<>|]/g, " ")
-    .replace(/\p{Cc}/gu, " ")
+    .replace(/[\p{Cc}\u202a-\u202e\u2066-\u2069]/gu, " ")
     .replace(/\s+/g, " ")
     .replace(/^[\s.]+|[\s.]+$/g, "");
   const clean = [...plain]
@@ -162,6 +168,25 @@ function safeStem(stem: string): string {
   return portableName(clean, "fil");
 }
 
+// Be conservative across filesystems: include multi-letter uppercase
+// mappings (Straße), both forms of sigma, and canonical Unicode equivalents.
+const pathKey = (name: string) => name.toLowerCase().toUpperCase().normalize("NFC");
+
+/** Reserve a path and remember where to resume for the next identical title.
+ * Already suffixed titles are reservations of their own. */
+function reserve(taken: Map<string, number>, base: string, separator: string) {
+  const key = pathKey(base);
+  let n = taken.get(key);
+  if (n === undefined) {
+    taken.set(key, 2);
+    return base;
+  }
+  while (taken.has(key + separator + n)) n++;
+  taken.set(key, n + 1);
+  taken.set(key + separator + n, 2);
+  return base + separator + n;
+}
+
 /**
  * Where each thread goes in the archive: its project's folder, then a file named after its
  * title. A project's coordinator is « coordinateur.md »; two threads of the same name are
@@ -170,27 +195,23 @@ function safeStem(stem: string): string {
 export function exportPaths(threads: Thread[], projects: Project[]): Map<string, string> {
   const folders = new Map<string, string>();
   // Reserve the top-level index name so a project named « fils.json » cannot collide with it.
-  const takenFolders = new Set<string>(["fils.json"]);
+  const takenFolders = new Map([[pathKey("fils.json"), 2]]);
+  const projectNames = new Map(projects.map((p) => [p.id, p.name]));
   const folderOf = (projectId: string) => {
     let folder = folders.get(projectId);
     if (folder) return folder;
-    const base = folderName(projects.find((p) => p.id === projectId)?.name ?? "Sans projet");
-    folder = base;
-    for (let n = 2; takenFolders.has(folder.toLowerCase()); n++) folder = `${base} ${n}`;
-    takenFolders.add(folder.toLowerCase());
+    const base = folderName(projectNames.get(projectId) ?? "Sans projet");
+    folder = reserve(takenFolders, base, " ");
     folders.set(projectId, folder);
     return folder;
   };
   const paths = new Map<string, string>();
-  const taken = new Set<string>();
+  const taken = new Map<string, number>();
   for (const thread of threads) {
     const folder = folderOf(thread.projectId);
     const raw = thread.kind === "coordinator" ? "coordinateur.md" : exportFileName(thread.title);
     const stem = safeStem(raw.slice(0, -3));
-    let path = `${folder}/${stem}.md`;
-    for (let n = 2; taken.has(path.toLowerCase()); n++) path = `${folder}/${stem}-${n}.md`;
-    taken.add(path.toLowerCase());
-    paths.set(thread.id, path);
+    paths.set(thread.id, reserve(taken, `${folder}/${stem}`, "-") + ".md");
   }
   return paths;
 }

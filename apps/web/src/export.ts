@@ -116,7 +116,7 @@ export function threadMarkdown(
 export function portableName(name: string, suffix: string): string {
   const dot = name.indexOf(".");
   const first = (dot < 0 ? name : name.slice(0, dot)).trimEnd();
-  return /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])$/i.test(first)
+  return /^(?:con|prn|aux|nul|conin\$|conout\$|com[1-9¹²³]|lpt[1-9¹²³])$/i.test(first)
     ? first + "-" + suffix + (dot < 0 ? "" : name.slice(dot))
     : name;
 }
