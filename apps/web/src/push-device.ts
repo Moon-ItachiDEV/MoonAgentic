@@ -14,10 +14,10 @@ export function pushSupport(): PushSupport {
   return "serviceWorker" in navigator && "PushManager" in window ? "ok" : "unsupported";
 }
 
-const MUTED_PREFIX = "moonagentic.notifications.muted.";
+export const MUTED_PREFIX = "moonagentic.notifications.muted.";
 
 /** The projects this device stays quiet about, as the server must know to skip them. */
-export function mutedProjects(): string[] {
+export function mutedProjects(): string[] | undefined {
   const muted: string[] = [];
   try {
     for (let i = 0; i < localStorage.length; i++) {
@@ -27,7 +27,8 @@ export function mutedProjects(): string[] {
       }
     }
   } catch {
-    // storage unavailable: nothing muted
+    // A partial list would silently unmute every project after the failed read.
+    return undefined;
   }
   return muted.sort();
 }

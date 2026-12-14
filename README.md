@@ -129,6 +129,7 @@ Démarre MoonAgentic avec deux agents simulés hors-ligne pour tester toute l'in
 - **PWA réactive.** Interface pensée pour iOS et Android, battement de cœur WebSocket et reprise instantanée au réveil de l'écran ou au changement de réseau.
 - **Appairage multi-appareils.** Ajoute un téléphone ou une tablette via un **code à usage unique de 8 caractères** _(valide 5 min)_ ou un **QR code**. Chaque appareil reçoit son propre jeton révocable indépendamment — le jeton principal de l'ordinateur ne le quitte jamais.
 - **Notifications Web Push.** Chiffrées de bout en bout (VAPID / RFC 8291, implémentées en `node:crypto` pur), livrées même quand l'app est fermée ou l'écran verrouillé, avec heures silencieuses, réglages par catégorie et résumé quotidien.
+- **Sourdine par appareil.** Le menu du projet permet de couper ses notifications sur cet appareil, y compris en arrière-plan sur le bureau et avec Web Push. Jusqu’à 4 096 projets peuvent être en sourdine. À cette limite, réactive un projet avant d’en couper un autre.
 - **Widgets iPhone.** Script Scriptable prêt à l'emploi (`apps/web/public/widget-iphone.js` → `/api/widget`) affichant tes quotas, tes fils actifs/en attente et l'activité Hermes en lecture seule, sans jamais exposer les projets verrouillés.
 
 ---

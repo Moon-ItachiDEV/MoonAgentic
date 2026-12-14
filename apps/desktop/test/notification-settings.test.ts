@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, readdirSync, rmdirSync, rmSync, writeFileSync }
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { MAX_MUTED_PROJECTS as interfaceLimit } from "../../../packages/protocol/src/notification-settings.ts";
 import { MAX_MUTED_PROJECTS, readNotificationPrefs } from "../src/notices.ts";
 import { DEFAULTS, readSettings, writeSettings } from "../src/settings.ts";
 
@@ -13,6 +14,10 @@ describe("desktop settings on disk and over IPC", () => {
     file = path.join(dir, "settings.json");
   });
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  it("uses the same project limit as the interface and Web Push", () => {
+    expect(MAX_MUTED_PROJECTS).toBe(interfaceLimit);
+  });
 
   it.each([499, 500, 501, 600, MAX_MUTED_PROJECTS])("keeps all %i muted projects", (count) => {
     const ids = Array.from({ length: count }, (_, n) => "project-" + n);

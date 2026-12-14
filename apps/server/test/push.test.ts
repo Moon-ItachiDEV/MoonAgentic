@@ -6,6 +6,7 @@ import {
   type NotificationSettings,
   type Thread,
 } from "@moonagentic/protocol";
+import { ClientMessage } from "@moonagentic/protocol/schemas";
 import { Agents } from "../src/agents.ts";
 import { Hub } from "../src/hub.ts";
 import * as P from "../src/push.ts";
@@ -347,6 +348,39 @@ describe("Réglages › Notifications", () => {
   const DAY = Date.UTC(2026, 11, 2, 13, 0);
   const NIGHT = Date.UTC(2026, 11, 2, 22, 30);
   const MORNING = Date.UTC(2026, 11, 3, 7, 5);
+
+  it("never drops the tail of a mute list between the wire, storage and Web Push", async () => {
+    const { push, s, svc, phone } = setup(DAY);
+    const subscribe = (muted: string[]) => ({
+      type: "push.subscribe",
+      requestId: "req",
+      endpoint: ENDPOINT,
+      p256dh: phone.p256dh,
+      auth: phone.auth,
+      muted,
+    });
+    const ids = Array.from({ length: 4097 }, (_, i) => `p${i >= 501 ? i + 2 : i + 1}`);
+    for (const n of [499, 500, 501, 600, 4096]) {
+      const muted = ids.slice(0, n);
+      const sub = subscribe(muted);
+      expect(ClientMessage.safeParse(sub).success).toBe(true);
+      push.subscribe(sub, "telephone");
+      expect(s.listPushSubscriptions()[0]?.muted).toEqual(muted);
+    }
+    const before = s.listPushSubscriptions();
+    expect(ClientMessage.safeParse(subscribe(ids)).success).toBe(false);
+    expect(() => push.subscribe(subscribe(ids), "telephone")).toThrow();
+    expect(s.listPushSubscriptions()).toEqual(before);
+    const candidates = [1, 500, 501, 502, 600].map((i) =>
+      thread({ id: `t${i}`, projectId: `p${i}` }),
+    );
+    push.know(candidates);
+    for (const t of candidates) push.threadChanged({ ...t, status: "waiting" });
+    await settle();
+    expect(
+      svc.sent.map((m) => (JSON.parse(phone.decrypt(m.body)) as { threadId: string }).threadId),
+    ).toEqual(["t502"]);
+  });
 
   it("routes phone vs computer channels, shell relays, and suppresses cancelled turns", async () => {
     const shown: { tag: string; mutedAs: string }[] = [];

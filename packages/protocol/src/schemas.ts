@@ -4,6 +4,7 @@
 import { z } from "zod";
 import {
   CLOCK,
+  MAX_MUTED_PROJECTS,
   NOTICE_CHANNELS,
   NOTICE_KINDS,
   type NotificationSettings,
@@ -1082,7 +1083,7 @@ export const ClientMessage = z.discriminatedUnion("type", [
     endpoint: z.string().url().max(2048),
     p256dh: z.string().min(1).max(200),
     auth: z.string().min(1).max(100),
-    muted: z.array(id).max(500),
+    muted: z.array(id).max(MAX_MUTED_PROJECTS),
   }),
   z.object({
     type: z.literal("push.unsubscribe"),

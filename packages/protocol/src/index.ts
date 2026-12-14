@@ -78,6 +78,7 @@ export {
   DEFAULT_NOTIFICATION_SETTINGS,
   inQuietHours,
   localTime,
+  MAX_MUTED_PROJECTS,
   NOTICE_CHANNELS,
   NOTICE_KINDS,
   type NoticeChannel,

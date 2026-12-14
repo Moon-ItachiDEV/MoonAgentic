@@ -4,6 +4,7 @@ import { localNotices } from "./local-notices.ts";
 // Browser notifications, on this device only: asked for in the settings, then shown when a
 // thread starts waiting for the user or its pull request is ready, while MoonAgentic stays open in a tab.
 import {
+  MAX_MUTED_PROJECTS,
   type Notice,
   noticesFor,
   displayNotice,
@@ -15,6 +16,8 @@ import {
 import { updateNotice } from "./app-update.ts";
 import { connection } from "./connection.ts";
 import { type DesktopNoticeResult, desktopShell } from "./desktop.ts";
+import { tr } from "./i18n/text.ts";
+import { MUTED_PREFIX, mutedProjects } from "./push-device.ts";
 import { readPref, writePref } from "./prefs.ts";
 import { navigate } from "./router.ts";
 import { isPageHidden } from "./visibility.ts";
@@ -44,30 +47,38 @@ let worker: Promise<ServiceWorkerRegistration | undefined> | undefined;
 export const projectMuted = (projectId: string) =>
   readPref(`notifications.muted.${projectId}`) === "true";
 
-const MUTED_PREFIX = "moonagentic.notifications.muted.";
-
-/** Reads muted project ids from localStorage and syncs notification prefs to Electron. */
-function syncDesktopNotificationPrefs(): void {
+/** Never replace the desktop's last valid exclusions with an incomplete read. */
+function syncDesktopNotificationPrefs(snapshot?: string[]): void {
   const desktop = desktopShell();
   if (!desktop?.syncNotifications) return;
-  const mutedProjects: string[] = [];
-  try {
-    for (let i = 0; i < localStorage.length; i++) {
-      const key = localStorage.key(i);
-      if (key?.startsWith(MUTED_PREFIX) && localStorage.getItem(key) === "true") {
-        mutedProjects.push(key.slice(MUTED_PREFIX.length));
-      }
-    }
-  } catch {
-    // storage unavailable
-  }
-  desktop.syncNotifications({ enabled: readPref("notifications") === "true", mutedProjects });
+  const list = snapshot ?? mutedProjects();
+  if (!list) return;
+  desktop.syncNotifications({ enabled: readPref("notifications") === "true", mutedProjects: list });
 }
 
-export function setProjectMuted(projectId: string, muted: boolean): void {
-  writePref(`notifications.muted.${projectId}`, String(muted));
+/** Only publish choices the device could keep. Existing oversized lists can still shrink. */
+export function setProjectMuted(projectId: string, muted: boolean): string | undefined {
+  const list = mutedProjects();
+  if (!list) return tr("projectMuteStorage");
+  const index = list.indexOf(projectId);
+  const wasMuted = index >= 0;
+  if (wasMuted === muted) return;
+  if (muted && list.length >= MAX_MUTED_PROJECTS) return tr("projectMuteLimit", MAX_MUTED_PROJECTS);
+  const key = MUTED_PREFIX + projectId;
+  try {
+    // Removing the key works even at quota, unlike replacing "true" with "false".
+    if (muted) localStorage.setItem(key, "true");
+    else localStorage.removeItem(key);
+    if (localStorage.getItem(key) !== (muted ? "true" : null)) return tr("projectMuteStorage");
+  } catch {
+    return tr("projectMuteStorage");
+  }
+  if (muted) {
+    list.push(projectId);
+    list.sort();
+  } else list.splice(index, 1);
   inbox.update(connection.getState(), projectMuted, true);
-  syncDesktopNotificationPrefs();
+  syncDesktopNotificationPrefs(list);
 }
 
 /** Phones show a notification only through a service worker; a computer does without. */

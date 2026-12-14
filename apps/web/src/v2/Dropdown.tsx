@@ -102,7 +102,10 @@ export function Dropdown(props: {
     };
     const outside = (event: PointerEvent) => {
       const target = event.target as Element;
-      if (box.current?.contains(target)) return;
+      // During the exit animation the menu no longer owns its opener. A
+      // second press is allowed to reopen it, just as Escape goes underneath.
+      if (!box.current || box.current.classList.contains("out") || box.current.contains(target))
+        return;
       // A menu opened beside it (« Notifications › ») is still part of it.
       if (target instanceof Element && target.closest(".ddm.side")) return;
       // A press on its own button closes it there; the button's click must not reopen it.

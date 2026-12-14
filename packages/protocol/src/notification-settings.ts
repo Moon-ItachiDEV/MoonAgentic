@@ -2,6 +2,9 @@
 // choice, kept by the server, the same on every device. Pure, so the page and the server (for
 // Web Push) read it the same way. Easy to test.
 
+/** Per device. Keep in step with the standalone Electron shell. */
+export const MAX_MUTED_PROJECTS = 4096;
+
 /** What a notice is about. */
 export const NOTICE_KINDS = ["waiting", "prReady", "failed", "finished", "bots", "update"] as const;
 export type NoticeKind = (typeof NOTICE_KINDS)[number];

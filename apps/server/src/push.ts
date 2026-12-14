@@ -20,6 +20,7 @@ import {
   currentThreadNotice,
   finishedTag,
   localTime,
+  MAX_MUTED_PROJECTS,
   type Notice,
   noticesFor,
   type NotificationSettings,
@@ -434,6 +435,10 @@ export class Push {
     if (!knownPushService(sub.endpoint)) {
       throw new Error("Ce service de notifications push n'est pas reconnu.");
     }
+    // Reject the whole change before replacing a working subscription. Silently
+    // accepting a prefix could deliver notices from an excluded project.
+    if (sub.muted.length > MAX_MUTED_PROJECTS)
+      throw new Error(`Au maximum ${MAX_MUTED_PROJECTS} projets en sourdine par appareil.`);
     // Checked now rather than at the first notice.
     encryptPayload(Buffer.from("{}"), sub.p256dh, sub.auth);
     const all = this.storage.listPushSubscriptions();
@@ -446,7 +451,7 @@ export class Push {
       p256dh: sub.p256dh,
       auth: sub.auth,
       ...(deviceId ? { deviceId } : {}),
-      muted: [...new Set(sub.muted)].slice(0, 500),
+      muted: [...new Set(sub.muted)],
       createdAt: known?.createdAt ?? now,
     });
   }

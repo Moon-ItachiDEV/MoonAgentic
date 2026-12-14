@@ -65,7 +65,12 @@ export function ProjectMenu(props: {
     run();
   };
   const mute = (on: boolean) => {
-    setProjectMuted(project.id, on);
+    const problem = setProjectMuted(project.id, on);
+    if (problem) {
+      onClose();
+      connection.notify(problem);
+      return;
+    }
     mutedAgain((n) => n + 1);
     // The server, which sends Web Push, must know it too.
     syncPush();

@@ -1,5 +1,13 @@
 /** French and English UI copy, in that order. Numbered fields are interpolated as plain text. */
 export const catalog = {
+  projectMuteLimit: [
+    "Cet appareil accepte {1} projets en sourdine. Réactive les notifications d’un projet avant d’en couper un autre.",
+    "This device can mute {1} projects. Unmute a project before muting another one.",
+  ],
+  projectMuteStorage: [
+    "Impossible de modifier la sourdine. Vérifie le stockage de cet appareil et réessaie.",
+    "Could not change muted projects. Check this device’s storage and try again.",
+  ],
   tempDesktopSettings: ["Réglages temporaires", "Temporary desktop settings"],
   tempDesktopHint: [
     "Les changements ne dureront que cette session. Vérifie l’espace libre et les droits du dossier de profil sur l’ordinateur.",
