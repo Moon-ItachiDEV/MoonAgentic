@@ -154,6 +154,8 @@ export function Composer(props: {
    * on the home page goes somewhere. Answers its id.
    */
   onNeedProject?: () => Promise<string>;
+  /** Inert behind the settings panel. */
+  inSettings?: boolean;
   /**
    * A new conversation outside any project: a question or a web search. It starts on the
    * model made for that (Gemini 4 Hydrogen) and a pick made here is not kept for the next one.
@@ -618,6 +620,9 @@ export function Composer(props: {
       document.removeEventListener("keydown", escape, true);
     };
   }, [!!voice]);
+  useLayoutEffect(() => {
+    if (props.inSettings) dictation.current?.cancel();
+  }, [props.inSettings]);
   // Leaving the thread or the page stops listening.
   useLayoutEffect(() => {
     if (locked) {

@@ -528,11 +528,11 @@ Essayer contraste, espacement, taille et mouvements dans Apparence. Annuler puis
 
 ### [#468 · Accessibilité](https://github.com/Moon-ItachiDEV/MoonAgentic/issues/468) — Assurer la navigation sans souris et rendre les raccourcis configurables
 
-Personnaliser un raccourci et créer volontairement un conflit. Effectuer les dix missions au clavier seul. Les rejouer avec chacun des deux lecteurs d’écran et écouter les confirmations, notamment lors du rétablissement de l’affichage.
+Depuis l’accueil, un fil, un projet puis un bot, ouvrir les réglages pendant la rédaction et revenir avec Échap. Essayer aussi Suivant et Précédent dans le navigateur. Personnaliser un raccourci et créer volontairement un conflit. Effectuer les dix missions au clavier seul. Les rejouer avec chacun des deux lecteurs d’écran et écouter les confirmations, notamment lors du rétablissement de l’affichage.
 
-> Le conflit empêche l’enregistrement. Le focus reste dans le bon panneau et revient après fermeture. Vérifier une annonce par enregistrement et rétablissement, puis écouter les autres libellés avec l’aide technique utilisée.
+> Le texte et les photos sont conservés. Une dictée en cours s’arrête. Le conflit empêche l’enregistrement. Le focus reste dans le bon panneau et revient après fermeture. Vérifier une annonce par enregistrement et rétablissement, puis écouter les autres libellés avec l’aide technique utilisée.
 
-[Web · `access/keys`](../apps/web/src/access/keys.test.ts) · [Navigateur · `accessibility`](../e2e/accessibility.e2e.ts) · [Navigateur · `keyboard`](../e2e/keyboard.e2e.ts)
+[Web · `access/keys`](../apps/web/src/access/keys.test.ts) · [Navigateur · `accessibility`](../e2e/accessibility.e2e.ts) · [Navigateur · `keyboard`](../e2e/keyboard.e2e.ts) · [Navigateur · `layout-windows`](../e2e/layout-windows.e2e.ts) · [Navigateur · `bots`](../e2e/bots.e2e.ts) · [Navigateur · `thread-flows`](../e2e/thread-flows.e2e.ts)
 
 ## Mesures, diagnostics et procédures
 

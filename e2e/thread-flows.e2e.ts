@@ -416,6 +416,15 @@ describe("thread flows", () => {
             await next.click();
           }
           await poll(() => field.inputValue()).toBe("Brouillon A");
+          await byBtn(a.getByRole("complementary", { name: "Menu" }), "Réglages", true).press(
+            "Enter",
+          );
+          const settings = ui.byNav(a, "Réglages");
+          await settings.waitFor();
+          await a.keyboard.press("2");
+          await a.keyboard.press("Escape");
+          await gone(settings);
+          await poll(() => field.inputValue()).toBe("Brouillon A");
           await next.click();
           await poll(() => field.inputValue()).toBe("Brouillon B");
           await byBtn(card(b), /SQS/).click();
@@ -824,7 +833,12 @@ describe("thread flows", () => {
               this.onend?.();
             }
             abort() {
+              document.body.dataset.dictationAborted = "yes";
               this.onend?.();
+              // A delayed recognition result cannot change a hidden draft.
+              this.onresult?.({
+                results: [{ isFinal: true, 0: { transcript: "paroles tardives" } }],
+              });
             }
           }
           (window as unknown as { SpeechRecognition: typeof FakeRecognition }).SpeechRecognition =
@@ -877,6 +891,16 @@ describe("thread flows", () => {
         await poll(() => composerOf(page).evaluate((el) => document.activeElement === el)).toBe(
           true,
         );
+        await byBtn(page, "Dicter", true).click();
+        await byBtn(page.locator(".cmp .bar"), "Terminer la dictée", true).waitFor();
+        expect(await page.evaluate(() => document.body.dataset.dictationAborted)).toBeUndefined();
+        await byBtn(page.getByRole("complementary", { name: "Menu" }), "Réglages", true).click();
+        await ui.byNav(page, "Réglages").waitFor();
+        expect(await page.evaluate(() => document.body.dataset.dictationAborted)).toBe("yes");
+        await byBtn(page, "Fermer les réglages").click();
+        await byBtn(page, "Dicter", true).waitFor();
+        expect(await composerOf(page).inputValue()).toBe("");
+        expect(cancellations).toEqual([threadId]);
       }));
   });
 });

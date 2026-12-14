@@ -403,10 +403,15 @@ export function App({ restored }: { restored?: WindowView } = {}) {
   const content = useRef<HTMLElement>(null);
   const pageKey = JSON.stringify(route);
   const previousPage = useRef(pageKey);
+  const previousWasSettings = useRef(route.name === "settings");
   useLayoutEffect(() => {
     if (previousPage.current === pageKey) return;
     previousPage.current = pageKey;
-    if (route.name === "settings" || !keyboardActive() || appLock.locked()) return;
+    // The settings layer returns focus to its opener after the inert
+    // attribute is removed. Do not steal it on the same commit.
+    const wasSettings = previousWasSettings.current;
+    previousWasSettings.current = route.name === "settings";
+    if (wasSettings || route.name === "settings" || !keyboardActive() || appLock.locked()) return;
     if (!panelOpen() && content.current) content.current.focus({ preventScroll: true });
   }, [pageKey, route.name]);
 
@@ -506,19 +511,30 @@ export function App({ restored }: { restored?: WindowView } = {}) {
   useEffect(() => {
     if (strayBotId) navigate({ name: "bot", botId: strayBotId }, { replace: true });
   }, [strayBotId]);
+  // Remember the last page even if the user reopens settings via browser
+  // history. A direct load of the settings URL has no such page.
+  const settingsFrom = useRef<Route | null>(null);
+  useLayoutEffect(() => {
+    if (state.status === "unauthorized") settingsFrom.current = null;
+    else if (route.name !== "settings") settingsFrom.current = route;
+  }, [route, state.status]);
+  // The composer stays mounted but inert behind settings. An unsent
+  // first message has no thread to restore it from, nor do attachments.
+  const behindSettings = route.name === "settings" ? settingsFrom.current : null;
+  const draftRoute = behindSettings ?? route;
+  // Keep the chat's text, without reading replies while it is covered.
+  const botRoute = draftRoute.name === "bot" && !draftRoute.page ? draftRoute : route;
   /** The bots' page shown, if one is. */
   const botView = useMemo(
-    () => viewOf(route) ?? (strayBotId ? { v: "chat" as const, botId: strayBotId } : undefined),
-    [route, strayBotId],
+    () => viewOf(botRoute) ?? (strayBotId ? { v: "chat" as const, botId: strayBotId } : undefined),
+    [botRoute, strayBotId],
   );
   const menuInSight = screen.wide || drawer || tabPop === "bots";
   useEffect(() => {
     if (menuInSight && state.ready) void loadBots().catch(() => undefined);
   }, [menuInSight, state.ready]);
-  /** The bots' page the settings were opened from, where closing them leads back. */
-  const settingsFrom = useRef<Route | null>(null);
   // Another project's page starts on its coordinator, not on the tab left open before.
-  const pageProjectId = route.name === "project" ? route.projectId : undefined;
+  const pageProjectId = draftRoute.name === "project" ? draftRoute.projectId : undefined;
   // Coming back to the same project from one of its threads keeps the tab.
   const lastPage = useRef<string | undefined>(undefined);
   useEffect(() => {
@@ -616,7 +632,7 @@ export function App({ restored }: { restored?: WindowView } = {}) {
   }, [exporting]);
   // Every hook is above: an early return before one of them breaks the page when the state changes.
   // Before any early return, as every hook. Leaving the thread drops a rename left open there, unsaved.
-  const routeThreadId = route.name === "thread" ? route.threadId : undefined;
+  const routeThreadId = draftRoute.name === "thread" ? draftRoute.threadId : undefined;
   const firstView = useRef(true);
   useLayoutEffect(() => {
     trackWindow({
@@ -659,15 +675,22 @@ export function App({ restored }: { restored?: WindowView } = {}) {
    */
   const threadPlan = thread?.plan?.entries.length && !looseThread ? thread.plan.entries : undefined;
   // A project's page shows that project; elsewhere, the open thread's or the one last picked.
-  const routeProject =
-    route.name === "project" ? state.projects.find((p) => p.id === route.projectId) : undefined;
+  const routeProject = pageProjectId
+    ? state.projects.find((p) => p.id === pageProjectId)
+    : undefined;
   /** The computer's split project page: coordinator, then the overview or a thread. */
   const split = !!routeProject && !routeProject.locked && screen.sp;
   const paneThread =
     split && pane.threadId
       ? state.threads.find((t) => t.id === pane.threadId && t.projectId === routeProject?.id)
       : undefined;
-  const looseHome = loose && route.name === "home";
+  const draftThread =
+    behindSettings?.name === "thread"
+      ? state.threads.find(
+          (t) => t.id === behindSettings.threadId && !t.bot && t.kind !== "coordinator",
+        )
+      : thread;
+  const looseHome = loose && draftRoute.name === "home";
   const discussions = openProjects.find(isDiscussionsProject);
   // Outside a project, the conversation goes to « Discussions », made on the first message.
   const project =
@@ -676,11 +699,11 @@ export function App({ restored }: { restored?: WindowView } = {}) {
       projects: state.projects,
       projectOrder: state.projectOrder,
       looseHome,
-      threadProjectId: thread?.projectId,
+      threadProjectId: draftThread?.projectId,
       pickedProjectId,
     });
   // On the home screen, starting without a code project (or in « Discussions ») starts on Hydrogen.
-  const looseConversation = isLooseHome({ routeName: route.name, loose, project });
+  const looseConversation = isLooseHome({ routeName: draftRoute.name, loose, project });
 
   // On a project's page, the conversation is its coordinator's, once it has one.
   const coordinator = routeProject ? coordinatorOf(state.threads, routeProject.id) : undefined;
@@ -734,9 +757,8 @@ export function App({ restored }: { restored?: WindowView } = {}) {
     setRenamingProject(false);
     setThreadSetup(false);
     setReviewOpen(false);
-    setLoose(false);
     setSettingsList(false);
-    settingsFrom.current = null;
+    if (next.name !== "settings") setLoose(false);
     navigate(next);
   };
   /** Opens the settings: on a phone their list first, on a wider screen a section beside it. */
@@ -744,11 +766,10 @@ export function App({ restored }: { restored?: WindowView } = {}) {
     go({ name: "settings", section: "general" });
     setSettingsList(true);
   };
-  /** Leaves the settings for where they were opened from: a bots' page, or home. */
+  /** A direct link has no opener. */
   const closeSettings = () => {
     const from = settingsFrom.current;
     if (!from) return go({ name: "home" });
-    settingsFrom.current = null;
     setSettingsList(false);
     navigateBack(from);
   };
@@ -1123,6 +1144,7 @@ export function App({ restored }: { restored?: WindowView } = {}) {
       {t && !t.archived && renderDecisionCard(t, t.kind === "coordinator")}
       <Composer
         key={t?.id ?? "new"}
+        inSettings={route.name === "settings"}
         incoming={incoming}
         onDraftTaken={() => stage(undefined)}
         agents={state.agents}
@@ -1618,11 +1640,11 @@ export function App({ restored }: { restored?: WindowView } = {}) {
 
   /** What is written from, floating at the bottom of the page: none where there is nothing to write to. */
   const bottom =
-    route.name === "home"
+    draftRoute.name === "home"
       ? composerFor(undefined)
-      : route.name === "thread"
-        ? thread && composerFor(thread)
-        : route.name === "project" &&
+      : draftRoute.name === "thread"
+        ? draftThread && composerFor(draftThread)
+        : draftRoute.name === "project" &&
             // A locked project's page has nothing to write to until the code is given; under
             // « Fils » the coordinator's conversation is out of sight, and so is its composer.
             !routeProject?.locked &&
@@ -1728,6 +1750,7 @@ export function App({ restored }: { restored?: WindowView } = {}) {
             <Suspense fallback={<div className="view" />}>
               <BotsView
                 view={botView}
+                inSettings={route.name === "settings"}
                 bots={state.bots}
                 threads={state.threads}
                 agents={state.agents}
@@ -1739,10 +1762,7 @@ export function App({ restored }: { restored?: WindowView } = {}) {
                 confirm={setConfirm}
                 menu={() => setDrawer(true)}
                 decision={(t) => renderDecisionCard(t, false)}
-                openSettings={(section) => {
-                  go({ name: "settings", section });
-                  settingsFrom.current = routeOf(botView);
-                }}
+                openSettings={(section) => go({ name: "settings", section })}
                 onGo={(view, back) => {
                   setDrawer(false);
                   if (back) navigateBack(routeOf(view));
@@ -2113,12 +2133,14 @@ export function App({ restored }: { restored?: WindowView } = {}) {
                     <I n="x" s={18} />
                   </button>
                 </div>
-                <ThreadView
-                  thread={paneThread}
-                  agents={state.agents}
-                  threads={state.threads}
-                  onOpenThread={openThread}
-                />
+                {route.name !== "settings" && (
+                  <ThreadView
+                    thread={paneThread}
+                    agents={state.agents}
+                    threads={state.threads}
+                    onOpenThread={openThread}
+                  />
+                )}
                 <div className="pbt">
                   {composerFor(paneThread, tr("steerThread"), tr("steerThread"))}
                 </div>
@@ -2337,7 +2359,14 @@ export function App({ restored }: { restored?: WindowView } = {}) {
               coordinator={state.coordinator}
               projects={state.projects}
               lockPin={state.lockPin}
-              projectId={project?.id}
+              projectId={
+                startProject({
+                  projects: state.projects,
+                  projectOrder: state.projectOrder,
+                  looseHome: false,
+                  pickedProjectId,
+                })?.id
+              }
               mcpServers={state.mcpServers}
               mcpSecretsError={state.mcpSecretsError}
               hermes={state.hermes}

@@ -95,6 +95,33 @@ const rightAction = async (target: Locator, page: Page, bot: string, item: strin
 };
 
 describe("Bots", () => {
+  it("preserves an unsent bot draft across settings and pauses the conversation", () =>
+    withBotPage(DESK, async (page) => {
+      const events: string[] = [];
+      page.on("websocket", (socket) =>
+        socket.on("framesent", ({ payload }) => {
+          const { type } = JSON.parse(String(payload));
+          if (type === "thread.open" || type === "thread.leave") events.push(type);
+        }),
+      );
+      await page.goto(routeUrl("/bots"));
+      const view = shown(page);
+      await view.locator(".bzpin", { hasText: "Hermes" }).click();
+      const field = view.getByRole("textbox", { name: "Message" });
+      await field.fill("Une note avant de changer de langue");
+      await poll(() => events.at(-1)).toBe("thread.open");
+      const trigger = byBtn(page.getByRole("complementary", { name: "Menu" }), "Réglages", true);
+      await trigger.press("Enter");
+      const nav = byNav(page, "Réglages");
+      await nav.waitFor();
+      await poll(() => events.at(-1)).toBe("thread.leave");
+      await page.keyboard.press("Escape");
+      await gone(nav);
+      await poll(() => events.at(-1)).toBe("thread.open");
+      expect(await field.inputValue()).toBe("Une note avant de changer de langue");
+      await poll(() => trigger.evaluate((el) => document.activeElement === el)).toBe(true);
+    }));
+
   it("makes a bot, talks with it, hides it, opens its pages and deletes it", () =>
     withBotPage({ ...DESK, timezoneId: "Europe/Paris" }, async (page) => {
       const view = shown(page);
