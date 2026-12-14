@@ -104,8 +104,8 @@ export const Markdown = memo(function Markdown({
   useLayoutEffect(() => {
     // Update labels in place so changing language does not reload images
     // or move a text selection in an answer that is still growing.
-    for (const marker of root.current?.querySelectorAll<HTMLElement>("span[role=img]") ?? [])
-      labelTask(marker);
+    for (const label of root.current?.querySelectorAll<HTMLElement>(".md-task") ?? [])
+      labelTask(label);
   }, [language]);
   const states = useSyncExternalStore(prStates.subscribe, prStates.version);
   // Links to pull requests take the color of their state on GitHub, once it is known.
@@ -148,8 +148,8 @@ export const Markdown = memo(function Markdown({
   );
 });
 
-function labelTask(marker: HTMLElement) {
-  marker.setAttribute("aria-label", tr(marker.textContent === "[x]" ? "done" : "todo"));
+function labelTask(label: HTMLElement) {
+  label.textContent = tr(label.nextElementSibling?.textContent === "[x]" ? "done" : "todo") + " – ";
 }
 
 /**
@@ -192,8 +192,13 @@ function draw(root: HTMLElement, was: Part[], blocks: string[]): { parts: Part[]
         marker.firstChild instanceof Text &&
         /^\[[ x]\]$/.test(marker.firstChild.data)
       ) {
-        marker.setAttribute("role", "img");
-        labelTask(marker);
+        // Some readers announce an inline image at the start of a list as
+        // a link. Read plain text instead, leaving the marker for copying.
+        const label = document.createElement("span");
+        label.className = "vh md-task";
+        marker.setAttribute("aria-hidden", "true");
+        marker.before(label);
+        labelTask(label);
       }
     }
     const prs = within<HTMLElement>(nodes, PR_LINK).map((link) => link.dataset.pr ?? "");

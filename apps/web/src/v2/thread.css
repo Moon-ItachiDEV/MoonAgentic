@@ -36,6 +36,13 @@
   white-space: nowrap;
 }
 
+/* Copy the literal Markdown marker without its screen reader description. */
+.md-task {
+  -webkit-user-select: none;
+  user-select: none;
+  pointer-events: none;
+}
+
 /* The user's message, where it came from, and the way back to it. */
 .uw {
   align-self: flex-end;

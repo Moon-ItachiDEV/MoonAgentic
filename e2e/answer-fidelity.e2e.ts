@@ -2,6 +2,7 @@
 // sanitizer and a table can lose information inside a perfectly fitting page.
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import type { Locator, Page } from "playwright";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { Store } from "../apps/server/src/store.ts";
 import { type E2eEnv, startE2e } from "./harness.ts";
@@ -32,6 +33,7 @@ beforeAll(async () => {
         db.addProject({ id: "m", name: "Lecture", path: folder, createdAt: 1 });
         for (const [id, title] of [
           ["lecture", "Vérification"],
+          ["direct", "Tâches"],
           ["abc-123", "Arrivée"],
           ["exemples", "Syntaxe"],
           ["versions", "Images"],
@@ -50,6 +52,7 @@ beforeAll(async () => {
           });
           db.putItem(id, { id: `q-${id}`, kind: "user", text: "Fais le point", at: 1 });
         }
+        db.putItem("direct", { id: "progression", kind: "agent", at: 2, text: "- [x" });
         db.putItem("abc-123", { id: "cible", kind: "agent", text: "Bonne destination", at: 2 });
         db.putItem("meme", {
           id: "doublon",
@@ -108,13 +111,13 @@ it.each([320, 390, 600])(
       const cells = answer.locator("td[data-num]");
       await cells.first().waitFor();
       await page.evaluate(() => document.fonts.ready);
-      expect(await answer.getByRole("img", { name: "Terminée" }).count()).toBe(1);
-      expect(await answer.getByRole("img", { name: "À faire" }).count()).toBe(1);
-      expect(await answer.locator("li").allTextContents()).toEqual([
-        "[x] Compiler",
-        "[ ] Relire",
-        "[x] Exemple",
+      const labels = answer.locator(".md-task");
+      expect(await labels.allTextContents()).toEqual(["Terminée – ", "À faire – "]);
+      expect(await answer.locator("li span[aria-hidden]").allTextContents()).toEqual([
+        "[x]",
+        "[ ]",
       ]);
+      expect(await answer.locator("li").last().innerText()).toBe("[x] Exemple");
       expect(await answer.locator("input,button").count()).toBe(0);
       expect(await answer.locator("code").textContent()).toBe("[Voir](fil:abc-123)");
       expect(await answer.locator("a[data-thread]").getAttribute("data-thread")).toBe("abc-123");
@@ -126,8 +129,7 @@ it.each([320, 390, 600])(
             new StorageEvent("storage", { key: "moonagentic.language", newValue: "en" }),
           );
         });
-        await answer.getByRole("img", { name: "To do" }).waitFor();
-        expect(await answer.getByRole("img", { name: "Done" }).count()).toBe(1);
+        await poll(() => labels.allTextContents()).toEqual(["Done – ", "To do – "]);
         expect(await answer.locator("li").last().innerText()).toBe("[x] Exemple");
       }
       expect(
@@ -192,5 +194,75 @@ it("opens the right image for three paths and a bare name with the same basename
     ).toBe(140);
     expect(await external.locator("img").getAttribute("data-local")).toBeNull();
     expect(requested).toBe(false);
+    expect(errors).toEqual([]);
+  }));
+
+async function copy(page: Page, source: Locator, expected: string) {
+  await page
+    .context()
+    .grantPermissions(["clipboard-read", "clipboard-write"], { origin: env.origin });
+  await page.evaluate(() => navigator.clipboard.writeText(""));
+  await source.evaluate((node) => {
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    const selection = getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+  });
+  await page.keyboard.press("ControlOrMeta+c");
+  await poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(expected);
+}
+
+it("reads nested task states in a streaming answer without introducing controls or changing copied text", () =>
+  withPage(env, { ...IPHONE, raw: true }, async (page, errors) => {
+    let rev = 2;
+    let append!: (text: string) => void;
+    await page.routeWebSocket(/\/ws\b/, (socket) => {
+      socket.connectToServer();
+      append = (text) =>
+        socket.send(
+          JSON.stringify({
+            type: "append",
+            threadId: "direct",
+            itemId: "progression",
+            text,
+            rev: ++rev,
+          }),
+        );
+    });
+    const url = new URL(env.url);
+    url.pathname = "/t/direct";
+    await page.goto(url.href);
+    const md = page.locator('[data-item="progression"] .md');
+    await md.locator("li").waitFor();
+    const labels = md.locator(".md-task");
+    expect(await labels.count()).toBe(0);
+    for (const [suffix, states] of [
+      ["] Compiler\n- [", ["Terminée"]],
+      [" ] Relire\n- [X] Tester", ["Terminée", "À faire", "Terminée"]],
+      [
+        "\n  - [ ] Vérifier\n- Ordinaire\n- \\[x\\] Exemple\n\n<input type='checkbox' checked>Fin",
+        ["Terminée", "À faire", "Terminée", "À faire"],
+      ],
+    ] as const) {
+      append(suffix);
+      await poll(() => labels.allTextContents()).toEqual(states.map((s) => s + " – "));
+      expect(await md.locator("input,button,a,[role=checkbox],[tabindex]").count()).toBe(0);
+    }
+    const spoken = await md.ariaSnapshot();
+    for (const state of [
+      "Terminée – Compiler",
+      "À faire – Relire",
+      "Terminée – Tester",
+      "À faire – Vérifier",
+      "Ordinaire",
+      "[x] Exemple",
+    ])
+      expect(spoken).toContain(state);
+    await copy(
+      page,
+      md.locator("ul").first(),
+      "[x] Compiler\n[ ] Relire\n[x] Tester\n[ ] Vérifier\nOrdinaire\n[x] Exemple",
+    );
     expect(errors).toEqual([]);
   }));

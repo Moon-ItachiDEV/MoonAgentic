@@ -34,6 +34,12 @@ const WITH_HTML =
 describe("an answer cut into blocks", () => {
   it("shows task states without creating controls, including mixed and nested lists", () => {
     const text = "- [x] Compiler\n- [ ] Relire\n- [X] Tester\n  - [ ] Vérifier\n- Ordinaire";
+    for (let i = 0; i <= text.length; i++) {
+      const prefix = text.slice(0, i);
+      const html = answerBlocks(prefix).join("");
+      expect(html, prefix).toBe(inOnePiece(prefix));
+      expect(html, prefix).not.toContain("<input");
+    }
     const html = answerBlocks(text).join("");
     expect(html).not.toContain("<input");
     expect(html).toContain("<span>[x]</span> Compiler");
