@@ -134,7 +134,14 @@ it.each([320, 390, 600, 768, 1366])(
           "[x]",
           "[ ]",
         ]);
-        expect(await answer.locator("li").last().innerText()).toBe("[x] Exemple");
+        // The feed initially scrolls to the end of the tables. With
+        // content-visibility:auto the static nodes can be present before
+        // their rendered text is available. Read the actual list in view.
+        const example = answer.locator("li").last();
+        expect(await example.textContent()).toBe("[x] Exemple");
+        await example.scrollIntoViewIfNeeded();
+        await poll(() => example.innerText()).toBe("[x] Exemple");
+        expect(await example.isVisible()).toBe(true);
         expect(await answer.locator("input,button").count()).toBe(0);
         expect(await answer.locator("code").textContent()).toBe("[Voir](fil:abc-123)");
         expect(await answer.locator("a[data-thread]").getAttribute("data-thread")).toBe("abc-123");
@@ -147,7 +154,7 @@ it.each([320, 390, 600, 768, 1366])(
             );
           });
           await poll(() => labels.allTextContents()).toEqual(["Done – ", "To do – "]);
-          expect(await answer.locator("li").last().innerText()).toBe("[x] Exemple");
+          await poll(() => example.innerText()).toBe("[x] Exemple");
         }
         const value = answer.getByRole("cell", { name: "123456789012345", exact: true });
         // Mobile cards include their column name in their accessible text.
