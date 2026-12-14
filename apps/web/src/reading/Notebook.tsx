@@ -130,8 +130,14 @@ export function Notebook({
   const [error, fail] = useState("");
   const [editing, edit] = useState<Note>();
   const [draft, write] = useState("");
-  const [confirmed, confirm] = useState("");
-  const [checks, checked] = useState<Map<string, string | null>>(new Map());
+  // Confirmation belongs to the revision the user saw. A storage event
+  // can replace the same identifier with an entirely different note.
+  const [confirmed, confirm] = useState<Note>();
+  const [checks, checked] = useState<{
+    sources: string;
+    values: Map<string, string | null>;
+    failed?: true;
+  }>();
   const rows = useMemo(() => {
     if (!allowed) return [];
     try {
@@ -146,10 +152,21 @@ export function Notebook({
     () => new Map(state.threads.filter((t) => t.projectId === projectId).map((t) => [t.id, t])),
     [state.threads, projectId],
   );
+  // A rewind in another window can remove messages without removing
+  // the thread. Ignore old replies immediately, including during debounce.
+  // Changes in unrelated threads must not restart a pending verification.
+  const sources = useMemo(
+    () =>
+      JSON.stringify([
+        key,
+        shown.map((n) => [n.id, n.threadId, n.itemId, threads.get(n.threadId)?.updatedAt]),
+      ]),
+    [key, shown, threads],
+  );
   useEffect(() => {
     let stale = false;
     const check = async () => {
-      checked(new Map());
+      const values = new Map<string, string | null>();
       for (let i = 0; i < shown.length && !stale; i += 40) {
         const batch = shown.slice(i, i + 40);
         try {
@@ -160,13 +177,10 @@ export function Notebook({
             refs: batch.map(({ threadId, itemId }) => ({ threadId, itemId })),
           });
           if (stale || reply.projectId !== projectId) return;
-          checked((prev) => {
-            const next = new Map(prev);
-            batch.forEach((n, j) => next.set(n.id, reply.revisions[j] ?? null));
-            return next;
-          });
+          batch.forEach((n, j) => values.set(n.id, reply.revisions[j] ?? null));
+          checked({ sources, values: new Map(values) });
         } catch {
-          if (!stale) fail(readingText("refreshFailed"));
+          if (!stale) checked({ sources, values, failed: true });
           return;
         }
       }
@@ -178,7 +192,7 @@ export function Notebook({
         stale = true;
       };
     }
-  }, [projectId, shown, allowed]);
+  }, [projectId, shown, allowed, sources]);
   useEffect(() => {
     if (!allowed) onClose();
   }, [allowed, onClose]);
@@ -195,7 +209,7 @@ export function Notebook({
       updateNote(n, replacement);
       fail("");
       edit(undefined);
-      confirm("");
+      confirm(undefined);
       reload((v) => v + 1);
     } catch (e) {
       fail(
@@ -240,9 +254,17 @@ export function Notebook({
           !results.length && <p>{readingText("noMatch")}</p>
         )}
         {error && <p role="alert">{error}</p>}
+        {checks?.sources === sources && checks.failed && (
+          <p role="alert">{readingText("refreshFailed")}</p>
+        )}
         {shown.map((n) => {
           const thread = threads.get(n.threadId);
-          const rev = thread ? checks.get(n.id) : null;
+          const rev = !thread
+            ? null
+            : checks?.sources === sources
+              ? checks.values.get(n.id)
+              : undefined;
+          const readyToRemove = confirmed === n;
           return (
             <article className="detail-card" key={n.id}>
               <small>
@@ -295,16 +317,16 @@ export function Notebook({
                   onClick={() => {
                     edit(n);
                     write(n.memo);
-                    confirm("");
+                    confirm(undefined);
                   }}
                 >
                   {tr("edit")}
                 </button>
                 <button
                   className="b2 soft press"
-                  onClick={() => (confirmed === n.id ? apply(n) : confirm(n.id))}
+                  onClick={() => (readyToRemove ? apply(n) : confirm(n))}
                 >
-                  {confirmed === n.id ? readingText("confirmRemove") : tr("remove")}
+                  {readyToRemove ? readingText("confirmRemove") : tr("remove")}
                 </button>
               </div>
             </article>

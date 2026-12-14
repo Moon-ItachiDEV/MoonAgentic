@@ -194,10 +194,18 @@ describe("reading a report", () => {
   it("adds a private excerpt, checks the source, edits the note, returns to the message and removes only the note", () =>
     withPage(env, { ...DESK, raw: true }, async (page, errors) => {
       const sent: string[] = [];
+      let failCheck = false;
       await page.routeWebSocket(/\/ws\b/, (socket) => {
         const server = socket.connectToServer();
         socket.onMessage((data) => {
           sent.push(String(data));
+          const msg = JSON.parse(String(data));
+          if (failCheck && msg.type === "item.revisions") {
+            failCheck = false;
+            return socket.send(
+              JSON.stringify({ type: "error", requestId: msg.requestId, message: "Indisponible" }),
+            );
+          }
           server.send(data);
         });
       });
@@ -225,6 +233,14 @@ describe("reading a report", () => {
       const book = await open();
       await book.getByText("privée-carnet").waitFor();
       await book.getByText("second paragraphe", { exact: true }).waitFor();
+      failCheck = true;
+      await byBtn(book, "Actualiser").click();
+      await book.getByText(/Vérification indisponible/).waitFor({ timeout: 4000 });
+      expect(await book.getByText("Source identique").count()).toBe(0);
+      expect(await byBtn(book, "Voir la source").isDisabled()).toBe(true);
+      await byBtn(book, "Actualiser").click();
+      await book.getByText("Source identique").waitFor();
+      expect(await book.getByText(/Vérification indisponible/).count()).toBe(0);
       await byBtn(book, "Modifier").click();
       await book.getByLabel("Modifier la note").fill("privée-carnet 2");
       await byBtn(book, "Enregistrer").click();
@@ -244,6 +260,50 @@ describe("reading a report", () => {
       expect(sent.some((m) => m.includes("privée-carnet") || m.includes("thread.send"))).toBe(
         false,
       );
+      expect(errors).toEqual([]);
+    }));
+  it("does not apply an old removal confirmation to another tab’s revised note", () =>
+    withPage(env, { ...DESK, path: "/p/reading" }, async (page, errors, context) => {
+      const key = "moonagentic.note.shared";
+      const before = {
+        id: "shared",
+        projectId: "reading",
+        threadId: "report-2",
+        itemId: "a1",
+        memo: "à retirer",
+        quote: "un passage",
+        revision: "0".repeat(64),
+        whole: false,
+        created: 1,
+      };
+      const next = { ...before, memo: "nouvelle version dans l’autre onglet" };
+      await page.evaluate(({ key, before }) => localStorage.setItem(key, JSON.stringify(before)), {
+        key,
+        before,
+      });
+      await byBtn(page, /^Projet Rapports/)
+        .first()
+        .click();
+      await byItem(page, "Carnet du projet").click();
+      const book = byDlg(page, "Carnet du projet");
+      await book.getByText("à retirer").waitFor();
+      await byBtn(book, "Retirer").click();
+      await byBtn(book, "Confirmer le retrait").waitFor();
+      const other = await context.newPage();
+      await other.goto(new URL("/p/reading", env.url).href);
+      await other.evaluate(({ key, next }) => localStorage.setItem(key, JSON.stringify(next)), {
+        key,
+        next,
+      });
+      await book.getByText(next.memo).waitFor();
+      // One more press must never delete the unseen revision.
+      await book
+        .locator("article")
+        .getByRole("button", { name: /Retirer|Confirmer le retrait/ })
+        .click();
+      expect(await page.evaluate((k) => localStorage.getItem(k), key)).toBe(JSON.stringify(next));
+      await byBtn(book, "Confirmer le retrait").click();
+      await book.getByText(/premier repère/).waitFor();
       expect(errors).toEqual([]);
     }));
   it("filters thirty bookmarks in ten threads and compares lookup with Ctrl K", () =>

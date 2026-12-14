@@ -469,6 +469,49 @@ describe("git, review, project settings, artifacts, images, and on-demand screen
       await byBtn(preview, "Fermer", true).click();
       await message.getByText(/Corrige la réponse/).waitFor();
     }));
+  it("marks an open bookmark unavailable when a different window rewinds past its source", () =>
+    withWorktree("bookmark-restore", async ({ page }) => {
+      await byBtn(page, "Options de lecture").last().click();
+      const reader = byDlg(page, "Lecture de la réponse", true);
+      await reader.getByText("Ajouter au carnet du projet").click();
+      await reader.getByLabel("Note privée").fill("Version avant retour");
+      await byBtn(reader, "Ajouter le repère").click();
+      await reader.getByText(/Repère ajouté/).waitFor();
+      const projectId = await page.evaluate(() => {
+        const k = Object.keys(localStorage).find((key) => key.startsWith("moonagentic.note."))!;
+        return (JSON.parse(localStorage.getItem(k)!) as { projectId: string }).projectId;
+      });
+      await page.keyboard.press("Escape");
+      await gone(reader);
+      const other = await page.context().newPage();
+      try {
+        await other.goto(new URL("/p/" + projectId, env.url).href);
+        await byBtn(other, /^Projet /)
+          .first()
+          .click();
+        await byItem(other, "Carnet du projet").click();
+        const book = byDlg(other, "Carnet du projet");
+        await book.getByText("Source identique").waitFor();
+        await byBtn(book, "Modifier").click();
+        await book.getByLabel("Modifier la note").fill("Modification en cours");
+        const message = page.locator(".uw").first();
+        await message.hover();
+        await byBtn(message, "Revenir ici").click();
+        await byBtn(
+          page.getByRole("group", { name: "Revenir à ce message" }),
+          "Revenir ici",
+        ).click();
+        await gone(message);
+        await book.getByText("Source indisponible").waitFor({ timeout: 5000 });
+        expect(await byBtn(book, "Voir la source").count()).toBe(0);
+        expect(await book.getByLabel("Modifier la note").inputValue()).toBe(
+          "Modification en cours",
+        );
+      } finally {
+        await other.close();
+      }
+    }));
+
   it("compares two supervised drafts, returns to the original and deletes only one variant", () =>
     withWorktree("variant-page", async ({ page, folder }) => {
       const initial = page.url();
