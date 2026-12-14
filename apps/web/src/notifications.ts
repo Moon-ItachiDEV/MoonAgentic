@@ -137,14 +137,17 @@ function hideNoticeContent() {
 export async function requestNotice(
   source: Notice,
   validate?: () => Notice | undefined,
-  hideForPeer = false,
 ): Promise<DesktopNoticeResult | "sent"> {
   const desktop = desktopShell();
   try {
     const sw = desktop ? undefined : await registration();
+    // Check other tabs after acquiring the delivery lock and waiting for
+    // the service worker. A settings test is explicit and has no validator.
+    const decision = !desktop && validate ? await askOtherTabs() : "show";
+    if (decision === "skip") return "failed";
     const latest = validate ? validate() : source;
     if (!latest) return "failed";
-    const notice = displayNotice(latest, hideForPeer || hideNoticeContent());
+    const notice = displayNotice(latest, decision === "hide" || hideNoticeContent());
     const options = {
       body: notice.body,
       tag: notice.tag,
@@ -228,6 +231,8 @@ function askOtherTabs(): Promise<TabDecision> {
     };
     const heard = (event: MessageEvent) => {
       const data = event.data as { type?: string; ask?: string } | null;
+      // Privacy can also tighten after the other tab answered the query.
+      if (data?.type === "mask-pending") hide = true;
       if (data?.ask !== ask) return;
       if (data.type === "in-front") done("skip");
       else if (data.type === "hide-content") hide = true;
@@ -282,10 +287,8 @@ async function notify(notice: Notice): Promise<void> {
     return current;
   };
   if (!check()) return;
-  const decision = desktop ? "show" : await askOtherTabs();
-  if (decision === "skip") return;
   if (desktop || !("locks" in navigator)) {
-    await requestNotice(notice, check, decision === "hide");
+    await requestNotice(notice, check);
     return;
   }
   await navigator.locks.request(
@@ -294,7 +297,7 @@ async function notify(notice: Notice): Promise<void> {
     async (lock) => {
       // Another tab took it: the notice is its to show.
       if (!lock) return;
-      if ((await requestNotice(notice, check, decision === "hide")) === "failed") return;
+      if ((await requestNotice(notice, check)) === "failed") return;
       // Held a moment, so a tab that was slower to hear of the change finds it taken.
       await new Promise((resolve) => setTimeout(resolve, HOLD_MS));
     },
@@ -329,11 +332,19 @@ export function startNotifications(): void {
     if (inFront()) tabs.postMessage({ type: "in-front", ask: data.ask });
     else if (hideNoticeContent()) tabs.postMessage({ type: "hide-content", ask: data.ask });
   });
+  let masked = false;
+  function announceMask() {
+    const next = hideNoticeContent();
+    if (next && !masked) tabs?.postMessage({ type: "mask-pending" });
+    masked = next;
+  }
+  appLock.subscribe(announceMask);
   let session = connection.getToken();
   let before: Thread[] | undefined;
   let lastApp: unknown;
   let lastSettings: unknown;
   function record() {
+    announceMask();
     const state = connection.getState();
     if (session !== connection.getToken() || state.status === "unauthorized") {
       inbox.clear();

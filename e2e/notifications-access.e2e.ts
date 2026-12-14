@@ -45,6 +45,16 @@ const shownCount = (page: Page) =>
     return showing ? -1 : shown;
   });
 
+const watchTabMessage = (page: Page, type: "anyone-in-front" | "in-front") =>
+  page.evaluate((expected) => {
+    const observer = new BroadcastChannel("moonagentic.notifications");
+    observer.onmessage = ({ data }) => {
+      if (data?.type !== expected) return;
+      document.body.dataset.heard = expected;
+      observer.close();
+    };
+  }, type);
+
 const holdWaitingAlert = (page: Page) =>
   page.evaluate(() => {
     const locks = navigator.locks;
@@ -229,9 +239,16 @@ describe("PWA, browser notifications, and Web Push", () => {
         const other = await context.newPage();
         await other.goto(new URL("/", env.url).href);
         await byBtn(other, "Nouvelle discussion").first().waitFor();
-        await newAndSay("Corrige une troisième fois");
+        await watchTabMessage(page, "in-front");
+        const thirdTag = await newAndSay("Corrige une troisième fois");
         await allow.waitFor();
-        await page.waitForTimeout(350);
+        // Wait for the other tab's reply and for this alert to release its
+        // delivery lock before asserting there was no notification.
+        await page.locator("body[data-heard=in-front]").waitFor();
+        await page.evaluate(
+          (tag) => navigator.locks.request(`moonagentic.notice.${tag}`, () => undefined),
+          thirdTag,
+        );
         expect(await shownCount(page)).toBe(2);
         expect(await waiting()).toEqual([]);
         // The card also shows requests from other threads. Finish this one
@@ -379,27 +396,51 @@ describe("PWA, browser notifications, and Web Push", () => {
       expect(errors).toEqual([]);
     }));
 
-  it("asks the other tab about pending privacy before displaying there", () =>
-    ui.withPage(env, { raw: true }, async (page, errors, context) => {
-      const sender = await controlledAlert(page, context);
-      const other = await context.newPage();
-      const receiver = await controlledAlert(other, context);
-      await openNotificationSettings(page);
-      await bySwitch(page, "Masquer le contenu des alertes").click();
-      await poll(sender.received).toBe(true);
-      receiver.alert();
-      await poll(() => shownCount(other)).toBe(1);
-      expect(await shownNotifications(other)).toEqual([
-        {
-          title: "MoonAgentic",
-          body: "Ouvre l’application pour consulter l’alerte.",
-          tag: "redacted:waiting",
-        },
-      ]);
-      sender.acknowledge();
-      await other.close();
-      expect(errors).toEqual([]);
-    }));
+  it.each(["before the decision", "while the delivery lock is held", "during the tab check"])(
+    "asks the other tab about pending privacy enabled %s",
+    (when) =>
+      ui.withPage(env, { raw: true }, async (page, errors, context) => {
+        const sender = await controlledAlert(page, context);
+        const other = await context.newPage();
+        const receiver = await controlledAlert(other, context);
+        await openNotificationSettings(page);
+        const duringDelivery = when === "while the delivery lock is held";
+        const duringCheck = when === "during the tab check";
+        if (duringCheck) {
+          // Keep the receiver's timeout from expiring until the user on the
+          // other tab has changed the privacy choice after the original query.
+          const now = Date.now();
+          await other.clock.install({ time: now });
+          await other.clock.pauseAt(now + 1000);
+          await watchTabMessage(page, "anyone-in-front");
+          receiver.alert();
+          await poll(() => page.getAttribute("body", "data-heard")).toBe("anyone-in-front");
+        }
+        if (duringDelivery) {
+          await holdWaitingAlert(other);
+          receiver.alert();
+          await other.locator("body[data-held=yes]").waitFor();
+        }
+        await bySwitch(page, "Masquer le contenu des alertes").click();
+        await poll(sender.received).toBe(true);
+        if (duringDelivery) {
+          await other.evaluate(() => window.dispatchEvent(new Event("release-waiting")));
+        } else if (duringCheck) {
+          await other.clock.resume();
+        } else receiver.alert();
+        await poll(() => shownCount(other)).toBe(1);
+        expect(await shownNotifications(other)).toEqual([
+          {
+            title: "MoonAgentic",
+            body: "Ouvre l’application pour consulter l’alerte.",
+            tag: "redacted:waiting",
+          },
+        ]);
+        sender.acknowledge();
+        await other.close();
+        expect(errors).toEqual([]);
+      }),
+  );
 
   it("rechecks a waiting alert on the new snapshot after losing the connection during arbitration", () =>
     ui.withPage(env, { raw: true }, async (page, errors, context) => {

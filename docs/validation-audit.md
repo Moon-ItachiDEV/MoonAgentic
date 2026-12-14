@@ -406,7 +406,7 @@ Depuis les options de lecture, relayer la deuxième section de même titre vers 
 
 ### [#456 · Notifications](https://github.com/Moon-ItachiDEV/MoonAgentic/issues/456) — Regrouper les alertes par décision encore en attente
 
-Activer le masquage, programmer une plage silencieuse puis rejouer 50 décisions, 30 doublons et 20 résolutions. Retarder la confirmation du masquage et tester une alerte dans chaque onglet. Interrompre la connexion pendant une autre alerte, puis verrouiller ou résoudre à distance.
+Activer le masquage, programmer une plage silencieuse puis rejouer 50 décisions, 30 doublons et 20 résolutions. Retarder la confirmation du masquage et tester une alerte dans chaque onglet. Activer aussi le masquage pendant que le second onglet attend l’autorisation d’afficher une alerte, puis pendant la consultation des autres onglets. Interrompre la connexion pendant une autre alerte, puis verrouiller ou résoudre à distance.
 
 > 30 décisions actives dont l’échec en tête et 20 entrées sans action dans l’historique. Les alertes restent masquées pendant la confirmation. Après reconnexion, vérifier les droits et le titre à jour. Une demande résolue ne doit plus déclencher d’alerte.
 
