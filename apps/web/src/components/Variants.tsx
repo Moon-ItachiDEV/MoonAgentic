@@ -1,3 +1,6 @@
+import { variantText, draftLabel } from "../i18n/messages/variants.ts";
+import { count, tr } from "../i18n/text.ts";
+import { number } from "../i18n/locale.ts";
 import type { Item, Thread } from "@moonagentic/protocol";
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { connection, newId } from "../connection.ts";
@@ -11,12 +14,7 @@ type Base = NonNullable<Thread["variant"]>["base"];
 type User = Extract<Item, { kind: "user" }>;
 type Message = Extract<Item, { kind: "agent" | "user" }>;
 type Open = (id: string) => void;
-const where = {
-  head: "Dernier commit du projet",
-  blank: "Dossier vide indépendant",
-  checkpoint: "Fichiers juste avant le message",
-};
-const error = (e: unknown) => (e instanceof Error ? e.message : "Cette opération n’a pas abouti.");
+const error = (e: unknown) => (e instanceof Error ? e.message : variantText("noResult"));
 function visible(t: Thread) {
   const s = connection.getState();
   return (
@@ -38,7 +36,7 @@ async function messages(threadId: string, focus?: string) {
     ...(focus ? { excerpt: { focus } } : {}),
   });
   const index = focus ? items.findIndex((i) => i.id === focus) : items.length;
-  if (index < 0) throw new Error("Le message de départ a disparu.");
+  if (index < 0) throw new Error(variantText("missing"));
   return items
     .slice(0, index)
     .filter((i): i is Message => i.kind === "agent" || (i.kind === "user" && !i.byTeam && !i.from));
@@ -60,7 +58,7 @@ export function Explore({
   const [base, setBase] = useState<Base>(
     item.checkpoint && git ? "checkpoint" : git ? "head" : "blank",
   );
-  const [label, name] = useState("Variante · " + thread.title.slice(0, 70));
+  const [label, name] = useState(draftLabel("variant") + " · " + thread.title.slice(0, 70));
   const [body, edit] = useState(item.text);
   const [choices, setChoices] = useState<Message[]>([]);
   const [selected, pick] = useState<string[]>([]);
@@ -85,12 +83,15 @@ export function Explore({
       stale = true;
     };
   }, [thread.id, item.id]);
+  const prompt = draftLabel("prompt");
+  const reply = draftLabel("response");
+  const next = draftLabel("newPrompt");
   const text = useMemo(() => {
     const parts = choices
       .filter((t) => selected.includes(t.id))
-      .map((t) => `${t.kind === "user" ? "Consigne précédente" : "Réponse précédente"}\n${t.text}`);
-    return parts.length ? [...parts, "Nouvelle consigne\n" + body].join("\n\n") : body;
-  }, [body, selected, choices]);
+      .map((t) => `${t.kind === "user" ? prompt : reply}\n${t.text}`);
+    return parts.length ? [...parts, next + "\n" + body].join("\n\n") : body;
+  }, [body, selected, choices, prompt, reply, next]);
   if (locked || !visible(thread)) return null;
   const create = async () => {
     working(true);
@@ -114,8 +115,7 @@ export function Explore({
         base,
       });
       if (!visible(thread)) return;
-      if (writeDraft(id, text) === false)
-        connection.notify("Ce brouillon reste seulement en mémoire. Garde cette fenêtre ouverte.");
+      if (writeDraft(id, text) === false) connection.notify(variantText("unsaved"));
       carryFiles(id, files);
       onClose();
       onOpen(id);
@@ -133,55 +133,46 @@ export function Explore({
       onClose={() => {
         if (!busy) onClose();
       }}
-      title="Explorer une variante"
+      title={tr("exploreVariant")}
       sub={thread.title}
     >
       <div className="detail-page">
         <section className="detail-card">
-          <p>
-            Un nouveau fil, en mode supervisé. Relis le brouillon avant de l’envoyer. Aucune session
-            ni autorisation du fil d’origine n’est reprise.
-          </p>
+          <p>{variantText("start")}</p>
           <label>
-            Nom de la variante
+            {variantText("name")}
             <input value={label} maxLength={100} onChange={(e) => name(e.target.value)} />
           </label>
           <label>
-            Point de départ
+            {variantText("base")}
             <select value={base} onChange={(e) => setBase(e.target.value as Base)}>
-              {git && item.checkpoint && <option value="checkpoint">{where.checkpoint}</option>}
-              {git && <option value="head">{where.head}</option>}
-              <option value="blank">{where.blank}</option>
+              {git && item.checkpoint && (
+                <option value="checkpoint">{variantText("checkpoint")}</option>
+              )}
+              {git && <option value="head">{variantText("head")}</option>}
+              <option value="blank">{variantText("blank")}</option>
             </select>
           </label>
           <small>
             {base === "checkpoint"
               ? item.beforeMove
-                ? "Les fichiers correspondent au déplacement du fil."
-                : "La copie isolée reprendra le point de retour de ce message. Les changements ultérieurs restent dans le fil initial."
+                ? variantText("moved")
+                : variantText("snapshot")
               : base === "blank"
-                ? "Aucun fichier du projet ne sera copié."
-                : "Aucun changement local non validé ne sera repris dans la nouvelle branche."}
+                ? variantText("noFiles")
+                : variantText("noEdits")}
           </small>
-          {!item.checkpoint && (
-            <p role="status">
-              Aucun instantané des fichiers pour ce message. Les fichiers d’origine de ce tour ne
-              peuvent pas être reconstitués.
-            </p>
-          )}
+          {!item.checkpoint && <p role="status">{variantText("noSnapshot")}</p>}
           <label>
-            Consigne à retravailler
+            {variantText("edit")}
             <textarea value={body} rows={4} onChange={(e) => edit(e.target.value)} />
           </label>
           {choices.length > 0 && (
             <details>
               <summary>
-                Contexte précédent ({selected.length} sur {choices.length})
+                {variantText("context", number(selected.length), number(choices.length))}
               </summary>
-              <small>
-                Jusqu’aux 20 derniers messages de la plage chargée. Seuls les textes cochés
-                rejoindront le brouillon.
-              </small>
+              <small>{variantText("choose")}</small>
               {choices.map((c) => (
                 <label key={c.id} className="check-line">
                   <input
@@ -189,17 +180,15 @@ export function Explore({
                     checked={selected.includes(c.id)}
                     onChange={() => pick(toggle(selected, c.id))}
                   />
-                  {c.kind === "user" ? "Toi" : "Agent"} · {c.text.slice(0, 130)}
+                  {c.kind === "user" ? tr("you") : tr("agent")} · {c.text.slice(0, 130)}
                 </label>
               ))}
             </details>
           )}
           {!!item.images?.length && (
             <>
-              <h4>Pièces à reprendre</h4>
-              <small>
-                Les pièces cochées seront préparées sur l’hôte à l’ouverture du brouillon.
-              </small>
+              <h4>{variantText("attachments")}</h4>
+              <small>{variantText("host")}</small>
               {item.images.map((i) => (
                 <label key={i.id} className="check-line">
                   <input
@@ -213,14 +202,11 @@ export function Explore({
             </>
           )}
           <details>
-            <summary>Aperçu du brouillon · {text.length} caractères</summary>
+            <summary>{variantText("preview", count("characters", text.length))}</summary>
             <pre>{text}</pre>
           </details>
           {text.length > MAX_DRAFT_CHARS && (
-            <p role="alert">
-              Réduis le contexte avant de créer ce brouillon. Limite de {MAX_DRAFT_CHARS}{" "}
-              caractères.
-            </p>
+            <p role="alert">{variantText("limit", count("characters", MAX_DRAFT_CHARS))}</p>
           )}
           {problem && <p role="alert">{problem}</p>}
           <button
@@ -234,7 +220,7 @@ export function Explore({
             }
             onClick={() => void create()}
           >
-            {busy ? "Préparation…" : "Créer le brouillon isolé"}
+            {busy ? variantText("preparing") : variantText("create")}
           </button>
         </section>
       </div>
@@ -243,29 +229,29 @@ export function Explore({
 }
 
 function Result({ thread }: { thread: Thread }) {
-  const [result, display] = useState("");
+  const [result, display] = useState<{ answer: string } | { draft: string } | null>();
   useEffect(() => {
     let gone = false;
     messages(thread.id).then(
       (items) => {
         if (gone) return;
-        const answer = items.findLast((m) => m.kind === "agent");
-        display(
-          answer?.text ??
-            (readDraft(thread.id)
-              ? "Brouillon local\n" + readDraft(thread.id)
-              : "Aucune réponse récente."),
-        );
+        const answer = items.findLast((m) => m.kind === "agent" && m.text.trim());
+        display(answer ? { answer: answer.text } : { draft: readDraft(thread.id) });
       },
       () => {
-        if (!gone) display("Résultat indisponible.");
+        if (!gone) display(null);
       },
     );
     return () => {
       gone = true;
     };
   }, [thread.id, thread.updatedAt]);
-  return <pre>{result || "Lecture du résultat…"}</pre>;
+  if (result === undefined) return <pre>{variantText("loading")}</pre>;
+  if (result === null) return <pre>{variantText("unavailable")}</pre>;
+  if ("answer" in result) return <pre>{result.answer}</pre>;
+  return (
+    <pre>{result.draft ? variantText("local") + "\n" + result.draft : variantText("empty")}</pre>
+  );
 }
 
 export function Variants({ thread, onOpen }: { thread: Thread; onOpen: Open }) {
@@ -321,38 +307,39 @@ export function Variants({ thread, onOpen }: { thread: Thread; onOpen: Open }) {
   };
   return (
     <div className="variant-links">
-      {thread.variant && <small>Variante · {where[thread.variant.base]}</small>}
+      {thread.variant && (
+        <small>
+          {variantText("variant")} · {variantText(thread.variant.base)}
+        </small>
+      )}
       {thread.variant &&
         (origin && checked ? (
           <button className="press" onClick={() => jump(origin, sourceItem)}>
-            Revenir au message d’origine
+            {variantText("back")}
           </button>
         ) : (
-          <small>Point de départ indisponible</small>
+          <small>{variantText("noSource")}</small>
         ))}
       <button className="press" onClick={() => compare(true)}>
-        Comparer les variantes ({others.length})
+        {variantText("compare")} ({number(others.length)})
       </button>
       {open && (
-        <Sheet open tall onClose={() => compare(false)} title="Comparer les variantes">
+        <Sheet open tall onClose={() => compare(false)} title={variantText("compare")}>
           <div className="detail-page">
-            <p>
-              Dernières réponses ou brouillons locaux. Aucun contenu n’est envoyé pendant la
-              comparaison.
-            </p>
+            <p>{variantText("detail")}</p>
             {problem && <p role="alert">{problem}</p>}
             <div className="variant-grid">
               {others.map((t) => (
                 <section key={t.id} className="detail-card">
                   <h3>{t.title}</h3>
                   <small>
-                    {t.workspace?.branch ?? "Dossier indépendant"} ·{" "}
-                    {t.id === thread.id ? "Fil ouvert" : "Variante"}
+                    {t.workspace?.branch ?? variantText("folder")} ·{" "}
+                    {t.id === thread.id ? variantText("current") : variantText("variant")}
                   </small>
                   <Result thread={t} />
                   <div className="detail-actions">
                     <button className="b2 soft press" onClick={() => jump(t)}>
-                      Ouvrir
+                      {tr("open")}
                     </button>
                     {t.id !== thread.id && (
                       <button
@@ -360,16 +347,11 @@ export function Variants({ thread, onOpen }: { thread: Thread; onOpen: Open }) {
                         disabled={t.status === "running" || t.status === "waiting"}
                         onClick={() => void discard(t)}
                       >
-                        {remove === t.id ? "Confirmer la suppression" : "Supprimer cette variante"}
+                        {remove === t.id ? variantText("confirm") : variantText("remove")}
                       </button>
                     )}
                   </div>
-                  {remove === t.id && (
-                    <small>
-                      La suppression efface le fil et son dossier isolé, y compris les changements
-                      non validés.
-                    </small>
-                  )}
+                  {remove === t.id && <small>{variantText("warning")}</small>}
                 </section>
               ))}
             </div>

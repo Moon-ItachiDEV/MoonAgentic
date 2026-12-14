@@ -502,6 +502,103 @@ describe("git, review, project settings, artifacts, images, and on-demand screen
       expect(readFileSync(path.join(folder, "perso.txt"), "utf8")).toBe("reste ici");
       expect(await page.locator(".uw").count()).toBe(1);
     }));
+  it("keeps English variant controls readable without expanding the draft or its title", () =>
+    withWorktree("variant-locale", async ({ page }) => {
+      await say(page, "Question intacte");
+      await poll(() =>
+        page.getByText("C'est fait, la réponse vaut 42.", { exact: true }).count(),
+      ).toBe(2);
+      await page.evaluate(() => {
+        localStorage.setItem("moonagentic.language", "en");
+        localStorage.setItem("moonagentic.region", "fr-CA");
+        localStorage.setItem("moonagentic.pseudo", "1");
+      });
+      await page.reload();
+      const source = page.locator(".uw").nth(1);
+      await source.hover();
+      await byBtn(source, /^Explore a variant/).click();
+      const dialog = byDlg(page, /^Explore a variant/);
+      const name = dialog.getByLabel(/^Variant name/);
+      await name.waitFor({ timeout: 4000 });
+      expect(await name.inputValue()).not.toContain("élargi");
+      await name.fill("Mon titre");
+      expect(await dialog.getByLabel(/^Prompt to revise/).inputValue()).toBe("Question intacte");
+      await dialog.locator("summary").filter({ hasText: "Previous context" }).click();
+      await dialog.getByRole("checkbox", { name: /^You.*Corrige la réponse/ }).check();
+      await page.setViewportSize({ width: 320, height: 680 });
+      const create = byBtn(dialog, /^Create isolated draft/);
+      await create.scrollIntoViewIfNeeded();
+      expect(
+        await create.evaluate(
+          (el) =>
+            el.getBoundingClientRect().right <= innerWidth + 1 &&
+            el.scrollWidth <= el.clientWidth + 1 &&
+            el.scrollHeight <= el.clientHeight + 1,
+        ),
+      ).toBe(true);
+      await shot(page, "variant-en-mobile", 140);
+      await create.click();
+      await poll(() => composerOf(page).inputValue()).toBe(
+        "Previous prompt\nCorrige la réponse\n\nNew prompt\nQuestion intacte",
+      );
+      await byBtn(page, /^Compare variants/).click();
+      const compare = byDlg(page, /^Compare variants/);
+      await compare.getByText("Mon titre", { exact: true }).waitFor();
+      await compare.getByText(/^Local draft/).waitFor();
+      expect(await scrollWidth(page)).toBeLessThanOrEqual(320);
+    }));
+  it("only sends selected context on request and compares two completed supervised variants", () =>
+    withWorktree("variant-answers", async ({ page, folder }) => {
+      const initial = page.url();
+      const allowed = "C'est fait, la réponse vaut 42.";
+      const refused = "D'accord, je ne touche à rien.";
+      await say(page, "Puis autre chose");
+      await poll(() => page.getByText(allowed, { exact: true }).count()).toBe(2);
+      const note = path.join(folder, "notes.md");
+      writeFileSync(note, "ne pas déplacer");
+      const inputs = page.locator(".uw");
+      const source = inputs.nth(1);
+      const start = async (label: string, allow: boolean) => {
+        await source.hover();
+        await byBtn(source, "Explorer une variante").click();
+        const dialog = byDlg(page, "Explorer une variante", true);
+        await dialog.getByLabel("Nom de la variante").fill(label);
+        await dialog.getByLabel("Consigne à retravailler").fill("Nouvelle piste " + label);
+        await dialog.locator("summary").filter({ hasText: "Contexte précédent" }).click();
+        await dialog.getByRole("checkbox", { name: /Toi.*Corrige la réponse/ }).check();
+        expect(
+          await dialog.getByRole("checkbox", { name: /Agent.*la réponse vaut/ }).isChecked(),
+        ).toBe(false);
+        await byBtn(dialog, "Créer le brouillon isolé").click();
+        const draft =
+          "Consigne précédente\nCorrige la réponse\n\nNouvelle consigne\nNouvelle piste " + label;
+        await poll(() => composerOf(page).inputValue()).toBe(draft);
+        await page.reload();
+        await poll(() => composerOf(page).inputValue()).toBe(draft);
+        expect(await inputs.count()).toBe(0);
+        await composerOf(page).press("Enter");
+        const decision = page.locator(".dc");
+        await byBtn(decision, allow ? "Autoriser cette fois" : "Refuser").click({ timeout: 8000 });
+        await page.getByText(allow ? allowed : refused, { exact: true }).waitFor();
+        await byBtn(page, "Revenir au message d’origine").click();
+        await page.locator(".item.flash .uw").filter({ hasText: "Puis autre chose" }).waitFor();
+        await poll(() => page.url()).toBe(initial);
+      };
+      await start("Alpha", true);
+      await start("Bêta", false);
+      await byBtn(page, /Comparer les variantes \(2\)/).click();
+      const sheet = byDlg(page, "Comparer les variantes");
+      const result = (label: string) => sheet.locator("section").filter({ hasText: label });
+      await result("Alpha").getByText(allowed, { exact: true }).waitFor({ timeout: 6000 });
+      await result("Bêta").getByText(refused, { exact: true }).waitFor({ timeout: 6000 });
+      await byBtn(result("Alpha"), "Supprimer cette variante").click();
+      await byBtn(result("Alpha"), "Confirmer la suppression").click();
+      await gone(result("Alpha"));
+      await result("Bêta").getByText(refused, { exact: true }).waitFor();
+      expect(readFileSync(note, "utf8")).toBe("ne pas déplacer");
+      expect(await inputs.count()).toBe(2);
+    }));
+
   describe("review remarks & sync against main", () => {
     // Observe the actual request without committing or publishing any files.
     const captureBatch = async (page: Page) => {
