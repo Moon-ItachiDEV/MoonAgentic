@@ -7,6 +7,13 @@ export interface DesktopNotice {
   threadId: string;
 }
 
+/** The OS can lock independently of the web view, even while it is unloaded. */
+export function screenNotice(notice: DesktopNotice, locked: boolean) {
+  return locked
+    ? { title: "MoonAgentic", body: "Ouvre l’application pour consulter l’alerte." }
+    : { title: notice.title, body: notice.body };
+}
+
 const text = (value: unknown, max: number) =>
   typeof value === "string" ? value.slice(0, max) : undefined;
 
@@ -22,7 +29,11 @@ export function readNotice(value: unknown): DesktopNotice | undefined {
   return { title, body, tag, threadId };
 }
 
+// Limit the raw array before copying or scanning it. A partial list could leak muted alerts.
+export const MAX_MUTED_PROJECTS = 4096;
+
 export interface DesktopNotificationPrefs {
+  mutedOverflow?: boolean;
   enabled: boolean;
   mutedProjects: string[];
 }
@@ -32,11 +43,14 @@ export function readNotificationPrefs(value: unknown): DesktopNotificationPrefs 
   if (!value || typeof value !== "object") return undefined;
   const v = value as Record<string, unknown>;
   if (typeof v.enabled !== "boolean" || !Array.isArray(v.mutedProjects)) return undefined;
+  if (v.mutedProjects.length > MAX_MUTED_PROJECTS) {
+    return { enabled: false, mutedProjects: [], mutedOverflow: true };
+  }
   const mutedProjects = [
     ...new Set(
-      v.mutedProjects
-        .filter((id): id is string => typeof id === "string" && id.length > 0 && id.length <= 200)
-        .slice(0, 500),
+      v.mutedProjects.filter(
+        (id): id is string => typeof id === "string" && id.length > 0 && id.length <= 200,
+      ),
     ),
   ];
   return { enabled: v.enabled, mutedProjects };

@@ -40,6 +40,7 @@ export interface AgentModels {
   settings?: AgentSetting[];
   /** Settings observed per model id, when choices (such as reasoning effort) vary by model. */
   modelSettings?: Record<string, AgentSetting[]>;
+  modelSettingsAt?: Record<string, number>;
   /** When this model list was last confirmed from a live session. */
   updatedAt?: number;
 }
@@ -63,6 +64,8 @@ interface ThreadRow {
 
 type ThreadExtra = Pick<
   Thread,
+  | "suspension"
+  | "variant"
   | "settings"
   | "settingsApplied"
   | "usage"
@@ -105,6 +108,7 @@ export type ThreadPlace = Pick<
 
 const extraOf = (thread: ThreadExtra): string | null => {
   const extra: ThreadExtra = {
+    ...(thread.variant ? { variant: thread.variant } : {}),
     ...(thread.settings ? { settings: thread.settings } : {}),
     ...(thread.settingsApplied !== undefined ? { settingsApplied: thread.settingsApplied } : {}),
     ...(thread.usage ? { usage: thread.usage } : {}),
@@ -122,6 +126,7 @@ const extraOf = (thread: ThreadExtra): string | null => {
     ...(thread.taskKey ? { taskKey: thread.taskKey } : {}),
     ...(thread.verifies ? { verifies: thread.verifies } : {}),
     ...(thread.pendingPlan ? { pendingPlan: true } : {}),
+    ...(thread.suspension ? { suspension: thread.suspension } : {}),
     ...(thread.work ? { work: thread.work } : {}),
     ...(thread.held ? { held: thread.held } : {}),
     ...(thread.queue?.length ? { queue: thread.queue } : {}),
@@ -522,6 +527,25 @@ export const MIGRATIONS: ((db: DatabaseSync) => void)[] = [
       WHERE t.acp_session_id IS NOT NULL;
     `);
   },
+  (db) => {
+    db.exec("ALTER TABLE devices ADD COLUMN expires_at INTEGER");
+  },
+  // Attempt ids are the actual prompt ids. A rewind/deletion removes their receipts too.
+  (db) => {
+    db.exec(`CREATE TABLE mission_attempts (
+    thread_id TEXT NOT NULL, user_id TEXT NOT NULL, agent TEXT NOT NULL, model TEXT,
+    ended INTEGER, state TEXT, error TEXT, helper_receipt TEXT,
+    PRIMARY KEY (thread_id,user_id), FOREIGN KEY(thread_id,user_id) REFERENCES items(thread_id,id) ON DELETE CASCADE
+   );
+   CREATE TABLE mission_notes(
+    thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+    section TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(thread_id,section)
+   );`);
+  },
+  (db) =>
+    db.exec(
+      "CREATE INDEX IF NOT EXISTS turn_usage_project_thread ON turn_usage(project_id,thread_id)",
+    ),
 ];
 
 /** How many messages the search's index takes in one write. */
@@ -669,6 +693,7 @@ export interface DeviceRow {
   tokenHash: string;
   createdAt: number;
   lastSeen?: number;
+  expiresAt?: number;
 }
 
 /** Pages copied per step of a backup, between which the server's own queries run. */
@@ -835,13 +860,14 @@ export class Store {
   listDevices(): DeviceRow[] {
     return (
       this.sql(
-        `SELECT id, name, token_hash, created_at, last_seen FROM devices ORDER BY created_at, id`,
+        `SELECT id, name, token_hash, created_at, last_seen,expires_at FROM devices ORDER BY created_at, id`,
       ).all() as {
         id: string;
         name: string;
         token_hash: string;
         created_at: number;
         last_seen: number | null;
+        expires_at: number | null;
       }[]
     ).map((r) => ({
       id: r.id,
@@ -849,15 +875,26 @@ export class Store {
       tokenHash: r.token_hash,
       createdAt: r.created_at,
       ...(r.last_seen !== null ? { lastSeen: r.last_seen } : {}),
+      ...(r.expires_at !== null ? { expiresAt: r.expires_at } : {}),
     }));
   }
 
   addDevice(device: DeviceRow): void {
     this.sql(
-      `INSERT INTO devices (id, name, token_hash, created_at, last_seen) VALUES (?, ?, ?, ?, ?)`,
-    ).run(device.id, device.name, device.tokenHash, device.createdAt, device.lastSeen ?? null);
+      `INSERT INTO devices (id, name, token_hash, created_at, last_seen,expires_at) VALUES (?, ?, ?, ?, ?,?)`,
+    ).run(
+      device.id,
+      device.name,
+      device.tokenHash,
+      device.createdAt,
+      device.lastSeen ?? null,
+      device.expiresAt ?? null,
+    );
   }
 
+  setDeviceExpiry(id: string, at: number | null): void {
+    this.sql("UPDATE devices SET expires_at=? WHERE id=?").run(at, id);
+  }
   touchDevice(id: string, at: number): void {
     this.sql(`UPDATE devices SET last_seen = ? WHERE id = ?`).run(at, id);
   }
@@ -1140,6 +1177,20 @@ export class Store {
           current: saved.current,
           ...(settings ? { settings } : {}),
           ...(perModel ? { modelSettings: perModel } : {}),
+          ...(perModel && isRecord(saved.modelSettingsAt)
+            ? {
+                modelSettingsAt: Object.fromEntries(
+                  Object.entries(saved.modelSettingsAt).filter(
+                    ([id, at]) =>
+                      Object.hasOwn(perModel, id) &&
+                      typeof at === "number" &&
+                      Number.isSafeInteger(at) &&
+                      at > 0 &&
+                      at <= 8.64e15,
+                  ),
+                ) as Record<string, number>,
+              }
+            : {}),
           ...(typeof saved.updatedAt === "number" && Number.isFinite(saved.updatedAt)
             ? { updatedAt: saved.updatedAt }
             : {}),
@@ -1390,6 +1441,7 @@ export class Store {
         | "settings"
         | "settingsApplied"
         | "pendingPlan"
+        | "suspension"
         | "usage"
         | "canCompact"
         | "commands"
@@ -1727,6 +1779,41 @@ export class Store {
     return rows.flatMap((r) => this.readItem(r.data) ?? []);
   }
 
+  beginAttempt(t: Thread, userId: string, agent: string) {
+    this.sql("INSERT INTO mission_attempts(thread_id,user_id,agent,model) VALUES (?,?,?,?)").run(
+      t.id,
+      userId,
+      agent,
+      t.model ?? null,
+    );
+  }
+  endAttempt(t: Thread, userId: string, cancelled: boolean) {
+    const state = cancelled
+      ? "cancelled"
+      : t.status === "error"
+        ? "failed"
+        : t.status === "idle"
+          ? "idle"
+          : "unknown";
+    this.sql(
+      "UPDATE mission_attempts SET ended=?,state=?,model=?,error=? WHERE thread_id=? AND user_id=?",
+    ).run(
+      Date.now(),
+      state,
+      t.model ?? null,
+      state === "failed" ? (t.error?.slice(0, 400) ?? null) : null,
+      t.id,
+      userId,
+    );
+  }
+  linkHelper(threadId: string, userId: string, receipt: string) {
+    this.sql("UPDATE mission_attempts SET helper_receipt=? WHERE thread_id=? AND user_id=?").run(
+      receipt,
+      threadId,
+      userId,
+    );
+  }
+
   listItems(threadId: string): Item[] {
     const rows = this.sql(`SELECT data FROM items WHERE thread_id = ? ORDER BY seq`).all(
       threadId,
@@ -1774,6 +1861,19 @@ export class Store {
         from,
         from - PAGE_TURN_REACH,
       ) ?? from;
+    // A hit near the start can otherwise leave a couple of messages just beyond
+    // the observer margin, depending on measured row heights. Include that short prefix.
+    if (
+      reach &&
+      from > 0 &&
+      seqOf(
+        "SELECT seq FROM items WHERE thread_id=? AND seq<? ORDER BY seq LIMIT 1 OFFSET ?",
+        threadId,
+        from,
+        PAGE_BEFORE_REACHED,
+      ) === undefined
+    )
+      from = 0;
     const rows = this.sql(
       `SELECT seq, data FROM items WHERE thread_id = ? AND seq >= ? AND seq < ? ORDER BY seq`,
     ).all(threadId, from, before) as { seq: number; data: string }[];
@@ -1783,6 +1883,45 @@ export class Store {
       first,
     ) as { n: number };
     return { items: rows.flatMap((r) => this.readItem(r.data) ?? []), first, earlier: n };
+  }
+
+  /** A bounded read even when the target is thousands of messages away.
+   * Sequence numbers are opaque: imported histories can have holes. */
+  excerptItems(
+    threadId: string,
+    before: number,
+    section: { focus: string } | { after: number },
+    requested = PAGE_ITEMS,
+  ) {
+    const size = Math.min(PAGE_ITEMS, Math.max(1, requested));
+    let from: number;
+    if ("focus" in section) {
+      const target = this.getItemAt(threadId, section.focus);
+      if (!target || target.seq >= before) throw new Error("Ce résultat n’est plus disponible.");
+      from =
+        (
+          this.sql(
+            `SELECT seq FROM items WHERE thread_id=? AND seq<=? ORDER BY seq DESC LIMIT 1 OFFSET ?`,
+          ).get(threadId, target.seq, Math.floor(size / 2)) as { seq: number } | undefined
+        )?.seq ?? 0;
+    } else from = section.after + 1;
+    const rows = this.sql(
+      `SELECT seq,data FROM items WHERE thread_id=? AND seq>=? AND seq<? ORDER BY seq LIMIT ?`,
+    ).all(threadId, from, before, size) as { seq: number; data: string }[];
+    const first = rows[0]?.seq ?? before;
+    const last = rows.at(-1)?.seq ?? before - 1;
+    const { n: earlier } = this.sql(
+      "SELECT count(*) AS n FROM items WHERE thread_id=? AND seq<?",
+    ).get(threadId, first) as { n: number };
+    const { n: missing } = this.sql(
+      "SELECT count(*) AS n FROM items WHERE thread_id=? AND seq>? AND seq<?",
+    ).get(threadId, last, before) as { n: number };
+    return {
+      first,
+      earlier,
+      items: rows.flatMap((row) => this.readItem(row.data) ?? []),
+      excerpt: { last, missing },
+    };
   }
 
   getItem(threadId: string, id: string): Item | undefined {
@@ -1832,6 +1971,10 @@ export class Store {
     } catch (error) {
       if (!storageTrouble(error)) throw error;
     }
+  }
+
+  hasUnindexedItems(): boolean {
+    return !!this.sql("SELECT 1 FROM search_docs WHERE stale=1 LIMIT 1").get();
   }
 
   /**
@@ -2235,6 +2378,7 @@ export class Store {
           changed.push(t.id);
         }
       }
+      this.deleteSetting("recoveryPaths:" + id);
       this.sql(`DELETE FROM threads WHERE id = ?`).run(id);
       return changed;
     });
@@ -2258,6 +2402,9 @@ export class Store {
    */
   deleteProject(id: string): void {
     this.transaction(() => {
+      this.sql(
+        `DELETE FROM settings WHERE key IN (SELECT 'recoveryPaths:' || id FROM threads WHERE project_id = ?)`,
+      ).run(id);
       this.deleteSetting(`${PROJECT_MEMORY_PREFIX}${id}`);
       this.deleteSetting(`${MEMORY_NOTES_PREFIX}${id}`);
       this.sql(`DELETE FROM projects WHERE id = ?`).run(id);

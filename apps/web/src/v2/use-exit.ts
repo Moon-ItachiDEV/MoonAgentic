@@ -1,3 +1,4 @@
+import { reducedMotion } from "../access/reading.ts";
 import { useEffect, useState } from "react";
 
 /** How long a menu or a window takes to leave: shorter than it took to come. */
@@ -12,7 +13,7 @@ export function useExit(open: boolean, ms = EXIT_MS): { mounted: boolean; leavin
   if (open && !mounted) setMounted(true);
   useEffect(() => {
     if (open || !mounted) return;
-    if (matchMedia("(prefers-reduced-motion: reduce)").matches) return setMounted(false);
+    if (reducedMotion()) return setMounted(false);
     const timer = setTimeout(() => setMounted(false), ms);
     return () => clearTimeout(timer);
   }, [open, mounted, ms]);

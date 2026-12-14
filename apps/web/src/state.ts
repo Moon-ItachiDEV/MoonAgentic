@@ -29,6 +29,7 @@ export type ConnectionStatus = "connecting" | "open" | "closed" | "unauthorized"
 
 /** What changed on a thread's branch, or why it could not be read. */
 export interface Review {
+  revision?: string;
   files: ReviewFile[];
   error?: string;
   /** Files left out because there are too many to list. */
@@ -77,6 +78,9 @@ export interface State {
   artifactLibraries: boolean;
   /** Where each kind of notice goes, the quiet hours and the summary of the day. */
   notifications: NotificationSettings;
+  /** A local edit survives closing Settings and earlier broadcasts until its own receipt. */
+  notificationEdit?:
+    { changeId: string; settings: NotificationSettings; hideContent: boolean } | undefined;
   /** MoonAgentic's own version and what it knows of a newer one. */
   app: AppInfo | null;
   /** Why the server saves nothing right now (a full disk, a held database); null otherwise. */
@@ -206,7 +210,14 @@ export function reduce(state: State, message: ServerMessage): State {
     case "artifactLibraries":
       return { ...state, artifactLibraries: message.on };
     case "notifications":
-      return { ...state, notifications: message.settings };
+      return {
+        ...state,
+        notifications: message.settings,
+        notificationEdit:
+          state.notificationEdit?.changeId === message.changeId
+            ? undefined
+            : state.notificationEdit,
+      };
     case "coordinatorSettings":
       return { ...state, coordinator: message.settings };
     case "hermes":
@@ -232,6 +243,7 @@ export function reduce(state: State, message: ServerMessage): State {
           ...state.reviews,
           [message.threadId]: {
             files: message.files,
+            ...(message.revision ? { revision: message.revision } : {}),
             ...(message.error ? { error: message.error } : {}),
             ...(message.omitted ? { omitted: message.omitted } : {}),
           },
@@ -346,16 +358,47 @@ export function reduce(state: State, message: ServerMessage): State {
       }
       return { ...state, skillRuns };
     }
+    case "missionThreshold": {
+      const t = state.threads.find((t) => t.id === message.threadId);
+      if (!t) return state;
+      return {
+        ...state,
+        notice: `Budget de « ${t.title} » · ${message.levels.map((l) => l + " %").join(" puis ")} atteints (${message.unit === "tokens" ? "jetons" : message.unit}). Les missions continuent.`,
+      };
+    }
     case "error":
       return message.requestId ? state : { ...state, notice: message.message };
     case "created":
+    case "quotaPreview":
+    case "handoffReceipt":
+    case "missionOrder":
+    case "missionJournal":
+    case "missionChecklist":
+    case "missionFiles":
+    case "missionBudget":
+    case "activityControl":
+    case "deliveryRecord":
+    case "reviewProofSaved":
+    case "skillComparison":
+    case "profilePreview":
+    case "mcpScopeApplied":
+    case "firstResult":
+    case "accessComparison":
+    case "journey":
+    case "device.removed":
+    case "permission.received":
     case "done":
     case "shipped":
     case "files":
+    case "contextTargets":
     case "catalog":
     case "searched":
     case "activity":
     case "usage":
+    case "readingPoints":
+    case "readingPlace":
+    case "restorePreview":
+    case "itemRevisions":
     case "fullItem":
     case "github":
     case "githubRepos":

@@ -169,7 +169,17 @@ describe("on a phone", () => {
       expect(await smallTargets(page)).toEqual([]);
       await byBtn(page, "Envoyer", true).tap();
       await poll(() => composer(page).inputValue()).toBe("");
-      await page.locator(".feed .item", { hasText: "Seconde ligne" }).waitFor();
+      // The demo agent quotes the user's words and can already have
+      // answered before the composer clears on a busy runner.
+      const sent = page.locator('.feed .item[data-item^="user:"]', { hasText: "Seconde ligne" });
+      await sent.waitFor();
+      expect(await sent.textContent()).toContain("Première ligne\nSeconde ligne");
+      // The quoted step folds away once the final answer is displayed.
+      await sent
+        .locator('xpath=following-sibling::*[starts-with(@data-item, "agent:")]')
+        .filter({ hasText: "C'est fait, la réponse vaut 42." })
+        .waitFor();
+      expect(await sent.count()).toBe(1);
     }));
 
   it("reads a table as a list, every word whole", async () => {
@@ -281,6 +291,7 @@ describe("on a phone", () => {
       });
       await go(page, idle);
       await byBtn(page, "Dicter", true).tap();
+      await byBtn(page, "Démarrer la reconnaissance").tap();
       await page.locator(".cmp.voice").waitFor();
       await byBtn(page, "Terminer la dictée", true).tap();
       // The composer is the user's again: before, only starting the app again gave it back.
@@ -294,15 +305,30 @@ describe("on a phone", () => {
       const card = page.locator(".dc");
       await card.waitFor();
       expect(await page.locator(".feed .ask").count()).toBe(0);
+      await byBtn(card, /Portée des choix/).tap();
+      const scope = page.getByRole("dialog", { name: "Portée des choix" });
+      await scope
+        .getByText(/Une seule fois/)
+        .first()
+        .waitFor();
+      await byBtn(scope, "Retour sans répondre").tap();
+      await gone(scope);
+      await card.waitFor();
       await shot(page, "m2-permission");
       expect(await smallTargets(page)).toEqual([]);
       await byBtn(card, /Autoriser/)
         .first()
         .tap();
       await gone(card);
+      await page.getByText(/Réponse transmise à l’agent/).waitFor();
       await page.locator(".feed .item", { hasText: "C'est fait, la réponse vaut 42." }).waitFor();
       await page.locator(".det .fold").last().tap();
-      await page.locator(".feed .ask.done").first().waitFor();
+      const history = page.locator(".feed .ask.done").first();
+      await history.waitFor();
+      await history.getByText(/Ce fil uniquement|Une seule fois/).waitFor();
+      await page.reload();
+      await page.locator(".det .fold").last().tap();
+      await history.getByText(/Ce fil uniquement|Une seule fois/).waitFor();
     }));
 });
 

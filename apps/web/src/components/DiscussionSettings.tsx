@@ -1,3 +1,4 @@
+import { region } from "../i18n/locale.ts";
 import type {
   AgentInfo,
   CoordinatorSettings,
@@ -228,7 +229,7 @@ function UsageStats(props: { thread: Thread; items: Item[] | undefined }) {
       {cost && (
         <div>
           <b>
-            {cost.amount.toLocaleString("fr-FR", {
+            {cost.amount.toLocaleString(region(), {
               style: "currency",
               currency: cost.currency,
               maximumFractionDigits: 2,

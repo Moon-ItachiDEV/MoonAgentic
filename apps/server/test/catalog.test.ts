@@ -433,3 +433,35 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
     expect(failed!.check!.at).toBeGreaterThan(second!.check!.at);
   });
 });
+
+it("dates settings by the model actually observed and never dates a sibling from the catalogue clock", () => {
+  const { catalog, store } = setupCatalog();
+  const choices = ["one", "two", "old"].map((id) => ({ id, name: id }));
+  const option = (current: string): ModelOption => ({ configId: "model", current, choices });
+  const read = () => catalog.list().find((a) => a.id === "demo")!;
+  store.setAgentModels("demo", {
+    current: "old",
+    models: choices,
+    updatedAt: 1700000000000,
+    modelSettings: { old: [modeSetting()] },
+  });
+  expect(read().modelSettingsAt).toBeUndefined();
+  catalog.learn("demo", option("one"), [modeSetting()], true);
+  const first = read().modelSettingsAt?.one;
+  expect(first).toBeGreaterThan(1700000000000);
+  expect(read().modelSettingsAt).toEqual({ one: first });
+  catalog.learn("demo", option("two"), [], false, true, true);
+  expect(read().modelSettingsAt).toEqual({ one: first, two: expect.any(Number) });
+  // A partial/continued session may change choices, but cannot verify them.
+  catalog.learn("demo", option("one"), [effortSetting()], false);
+  expect(read().modelSettingsAt).toEqual({ two: expect.any(Number) });
+  catalog.learn("demo", { ...option("one"), choices: choices.slice(0, 1) }, [modeSetting()], true);
+  expect(read().modelSettingsAt).toEqual({ one: expect.any(Number) });
+  // A malformed or unrelated persisted date must not be presented as a check.
+  store.setAgentModels("demo", {
+    ...store.getAgentModels("demo")!,
+    modelSettingsAt: { one: -1, two: 1234 },
+  });
+  expect(read().modelSettingsAt?.one).toBeUndefined();
+  expect(read().modelSettingsAt?.two).toBeUndefined();
+});

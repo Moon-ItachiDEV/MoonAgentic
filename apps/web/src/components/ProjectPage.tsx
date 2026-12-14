@@ -1,6 +1,8 @@
+import { tr } from "../i18n/text.ts";
 import { PrPeek } from "./PrPeek.tsx";
 import {
   type AgentInfo,
+  prReady,
   type Artifact,
   type CoordinatorSettings,
   DEFAULT_PARALLEL,
@@ -28,10 +30,18 @@ import type { ModelPick } from "../model-pick.ts";
 
 /** The groups, in the words the mockup uses. */
 const GROUP_NAME: Record<ThreadGroup, string> = {
-  waiting: "T'attend",
-  running: "En cours",
-  idle: "Inactifs",
-  resolved: "Terminés",
+  get waiting() {
+    return tr("needsYou");
+  },
+  get running() {
+    return tr("ongoing");
+  },
+  get idle() {
+    return tr("inactiveGroup");
+  },
+  get resolved() {
+    return tr("completed");
+  },
 };
 
 interface ThreadActions {
@@ -54,7 +64,7 @@ function Lead({ group, thread }: { group: ThreadGroup; thread: Thread }) {
       <i
         className={`ud${thread.status === "error" ? " err" : ""}`}
         role="img"
-        aria-label="T'attend"
+        aria-label={tr("needsYou")}
       />
     );
   return <i className="idl" aria-hidden />;
@@ -135,30 +145,32 @@ function Context(props: {
       {props.coordinator && (
         <div className="ins ovins">
           <button className="it" onClick={props.onOpenSettings}>
-            <span className="tx">Coordinateur</span>
+            <span className="tx">{tr("coordinator")}</span>
             <span className="rt">
-              {modelNameOf(agent?.models, props.coordinator.model) ?? agent?.name ?? "Agent retiré"}
+              {modelNameOf(agent?.models, props.coordinator.model) ??
+                agent?.name ??
+                tr("agentRemoved")}
               <I n="right" s={15} />
             </span>
           </button>
           <div className="it ro">
-            <span className="tx">Accès des fils</span>
+            <span className="tx">{tr("threadAccess")}</span>
             <span className="rt">
               {props.coordinator.permissionMode === "full"
-                ? "Complet"
+                ? tr("full")
                 : props.coordinator.permissionMode === "edits"
-                  ? "Éditions"
-                  : "Supervisé"}
+                  ? tr("edits")
+                  : tr("supervised")}
             </span>
           </div>
           <div className="it ro">
-            <span className="tx">Fils en même temps</span>
+            <span className="tx">{tr("parallelThreads")}</span>
             <span className="rt">{props.settings?.parallel ?? DEFAULT_PARALLEL}</span>
           </div>
         </div>
       )}
       <div className="ovh">
-        <span>Dossier</span>
+        <span>{tr("folder")}</span>
         <span className="mono">{props.project.path}</span>
       </div>
       {error ? (
@@ -185,9 +197,9 @@ function Context(props: {
 }
 
 type OverviewTab = "fils" | "contexte";
-const TABS: [OverviewTab, string][] = [
-  ["fils", "Fils"],
-  ["contexte", "Contexte"],
+const tabsOf = (): [OverviewTab, string][] => [
+  ["fils", tr("threads")],
+  ["contexte", tr("context")],
 ];
 
 /**
@@ -306,8 +318,8 @@ export function ProjectOverview(
   };
 
   const tabs = (
-    <div className="ovtabs" role="tablist" aria-label="Vue d'ensemble">
-      {TABS.map(([id, label]) => (
+    <div className="ovtabs" role="tablist" aria-label={tr("overview")}>
+      {tabsOf().map(([id, label]) => (
         <button key={id} role="tab" aria-selected={tab === id} onClick={() => setTab(id)}>
           {label}
         </button>
@@ -320,7 +332,7 @@ export function ProjectOverview(
         {artifacts.length > 0 && (
           <>
             <button className="ovh" onClick={props.onOpenArtifacts}>
-              Artefacts <I n="right" s={13} />
+              {tr("artifacts")} <I n="right" s={13} />
             </button>
             <div className="carou">
               {artifacts.slice(0, 12).map((a) => (
@@ -348,7 +360,7 @@ export function ProjectOverview(
                 aria-expanded={resolvedOpen}
                 onClick={() => setResolvedOpen(!resolvedOpen)}
               >
-                Résolus · {threads.length} <I n="right" s={13} />
+                {tr("resolvedGroup")} {threads.length} <I n="right" s={13} />
               </button>
               {resolvedOpen && <div className="reslist">{threads.map((t) => row(group, t))}</div>}
             </div>
@@ -366,7 +378,7 @@ export function ProjectOverview(
             <span className="ei">
               <I n="bubble" s={24} />
             </span>
-            <b>Aucun fil</b>
+            <b>{tr("noThreads")}</b>
           </div>
         )}
       </>
@@ -385,7 +397,7 @@ export function ProjectOverview(
       <div className="pin">
         <div className="phd ovp">
           {tabs}
-          <button className="ib press" aria-label="Fermer le panneau" onClick={props.pane.onClose}>
+          <button className="ib press" aria-label={tr("closePanel")} onClick={props.pane.onClose}>
             <I n="x" s={18} />
           </button>
         </div>
@@ -411,14 +423,15 @@ export function ProjectOverview(
  */
 /** The pull request's state in a few words, as a thread's row tells it. */
 function prWord(pr: NonNullable<Thread["pr"]>): string {
-  if (pr.state === "merged") return "Fusionnée";
-  if (pr.state === "closed") return "Fermée";
-  if (pr.conflicts) return "En conflit";
-  if (pr.checks === "failed") return "Vérifications en échec";
-  if (pr.checks === "pending") return "Vérifications en cours";
-  if (pr.state === "draft") return "Brouillon";
-  if (pr.blocked) return "En attente de relecture";
-  return pr.checks === "passed" ? "Prête à fusionner" : "Ouverte";
+  if (pr.state === "merged") return tr("merged");
+  if (pr.state === "closed") return tr("prClosed");
+  if (pr.conflicts) return tr("conflict");
+  if (pr.checks === "failed") return tr("failedChecks");
+  if (pr.checks === "pending") return tr("runningChecks");
+  if (pr.state === "draft") return tr("draft");
+  if (pr.blocked) return tr("awaitingReview");
+  if (pr.mergePending) return tr("checking");
+  return prReady(pr) ? tr("readyToMerge") : tr("unknownChecks");
 }
 
 function prTone(pr: NonNullable<Thread["pr"]>): string {
@@ -521,20 +534,21 @@ export function CoordinatorStart(props: {
             <span className="ei">
               <I n="branch" s={24} />
             </span>
-            <b>Coordinateur du projet</b>
+            <b>{tr("projectCoordinator")}</b>
             {chosen ? (
               <>
                 <div className="ins">
                   <ChoiceRow
-                    title="Modèle"
-                    label="Modèle du coordinateur"
+                    title={tr("model")}
+                    label={tr("coordinatorModel")}
+                    showLabel
                     value={value}
                     shown={choices.find((c) => c.value === value)?.label ?? ""}
                     choices={choices}
                     {...(favoritesOnly || all
                       ? {
                           more: {
-                            label: all ? "Favoris" : "Tous",
+                            label: all ? tr("favorites") : tr("all"),
                             on: all,
                             toggle: () => setAll((on) => !on),
                           },
@@ -559,12 +573,12 @@ export function CoordinatorStart(props: {
                       .finally(() => setStarting(false));
                   }}
                 >
-                  Activer le coordinateur
+                  {tr("enableCoordinator")}
                 </button>
               </>
             ) : (
               <button className="newth press" onClick={props.onOpenConnections}>
-                Connecter un agent
+                {tr("connectAgent")}
               </button>
             )}
           </>

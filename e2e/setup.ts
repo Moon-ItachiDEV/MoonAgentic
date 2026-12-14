@@ -1,6 +1,7 @@
 // With E2E_FAILURES set (as in CI), a failed check leaves a picture of each page still open,
 // named after it, and prints what each page says and the errors it logged: what the page
 // showed says more than a timeout, above all on Windows.
+import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { type Browser, type BrowserContext, chromium, type Page } from "playwright";
@@ -71,20 +72,21 @@ if (out) {
       const name = `${path.basename(task.file?.name ?? "e2e")}-${task.name}`
         .replace(/[^\p{L}\p{N}.-]+/gu, "-")
         .slice(0, 120);
+      const attempt = randomUUID();
       let n = 0;
       for (const browser of browsers) {
         for (const context of browser.contexts()) {
           for (const page of context.pages()) {
             n++;
             await page
-              .screenshot({ path: path.join(out, `${name}-${n}.png`), timeout: 5000 })
+              .screenshot({ path: path.join(out, `${name}-${attempt}-${n}.png`), timeout: 5000 })
               .catch(() => undefined);
             const text = await page
               .evaluate(() => document.body?.innerText ?? "")
               .catch(() => "(page illisible)");
             console.error(
               [
-                `── ${task.name} · page ${n} · ${page.url()}`,
+                `── ${task.name} · page ${n} · ${attempt}`,
                 text.replace(/\n{2,}/g, "\n").slice(0, 2000),
                 ...(logs.get(page) ?? []).slice(-20),
               ].join("\n"),

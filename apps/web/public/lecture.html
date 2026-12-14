@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'; connect-src 'none'; object-src 'none'"
+    />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Liseuse hors ligne · MoonAgentic</title>
+    <link rel="stylesheet" href="/lecture.css" />
+    <script defer src="/lecture.js"></script>
+  </head>
+  <body>
+    <main>
+      <header>MoonAgentic</header>
+      <h1>Liseuse hors ligne</h1>
+      <p>
+        Copies figées sur cet appareil. Leur contenu a pu changer depuis. Chaque copie expire même
+        si tu ne la lis pas.
+      </p>
+      <noscript>Active JavaScript pour ouvrir les copies chiffrées.</noscript>
+      <section id="shelf">
+        <label for="phrase">Phrase secrète de la copie</label>
+        <input id="phrase" type="password" maxlength="256" autocomplete="off" />
+        <p id="status" role="status"></p>
+        <div id="list"></div>
+        <button id="clear" hidden>Effacer toutes les copies</button>
+      </section>
+      <article hidden>
+        <button id="close">Verrouiller la lecture</button>
+        <h2></h2>
+        <p id="stamp"></p>
+        <pre tabindex="-1"></pre>
+      </article>
+    </main>
+  </body>
+</html>

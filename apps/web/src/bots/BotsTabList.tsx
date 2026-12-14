@@ -1,3 +1,4 @@
+import { tr } from "../i18n/text.ts";
 // The bots shown above the phone's « Bots » tab. Fetched on its own with the bots' styles, so
 // the home page does not carry the mascots.
 import type { Bot, Thread } from "@moonagentic/protocol";
@@ -29,7 +30,7 @@ export default function BotsTabList(props: {
               {line.text && <small className={line.quiet ? "bzwk" : undefined}>{line.text}</small>}
             </span>
             {row.thread?.unread && !row.thread.archived && (
-              <span className="cur" role="img" aria-label="Non lu" />
+              <span className="cur" role="img" aria-label={tr("unread")} />
             )}
           </button>
         );

@@ -10,6 +10,7 @@ import type { DeviceRow } from "./store.ts";
 export interface DeviceStorage {
   listDevices(): DeviceRow[];
   addDevice(device: DeviceRow): void;
+  setDeviceExpiry(id: string, at: number | null): void;
   touchDevice(id: string, at: number): void;
   removeDevice(id: string): boolean;
 }
@@ -50,6 +51,13 @@ export function memoryDeviceStorage(): DeviceStorage {
   return {
     listDevices: () => [...rows.values()].map((r) => ({ ...r })),
     addDevice: (device) => void rows.set(device.id, { ...device }),
+    setDeviceExpiry(id, at) {
+      const row = rows.get(id);
+      if (row) {
+        if (at === null) delete row.expiresAt;
+        else row.expiresAt = at;
+      }
+    },
     touchDevice: (id, at) => {
       const row = rows.get(id);
       if (row) row.lastSeen = at;
@@ -125,6 +133,7 @@ export class Devices {
     const row = this.byHash.get(hash(token));
     if (!row) return undefined;
     const now = this.now();
+    if (row.expiresAt !== undefined && row.expiresAt <= now) return undefined;
     if (!row.lastSeen || now - row.lastSeen >= TOUCH_EVERY_MS) {
       row.lastSeen = now;
       // Only a note of when it was last seen: a database that refuses it must not refuse
@@ -138,6 +147,17 @@ export class Devices {
     return row.id;
   }
 
+  setExpiry(id: string, at: number | null): boolean {
+    const row = [...this.byHash.values()].find((d) => d.id === id);
+    const now = this.now();
+    if (!row || (row.expiresAt !== undefined && row.expiresAt <= now)) return false;
+    if (at !== null && (!Number.isSafeInteger(at) || at <= now || at > 8_640_000_000_000_000))
+      return false;
+    this.storage.setDeviceExpiry(id, at);
+    if (at === null) delete row.expiresAt;
+    else row.expiresAt = at;
+    return true;
+  }
   list(): PairedDevice[] {
     return [...this.byHash.values()]
       .sort((a, b) => a.createdAt - b.createdAt)
@@ -163,6 +183,7 @@ export class Devices {
       id: row.id,
       name: row.name,
       createdAt: row.createdAt,
+      ...(row.expiresAt === undefined ? {} : { expiresAt: row.expiresAt }),
       ...(row.lastSeen !== undefined ? { lastSeen: row.lastSeen } : {}),
     };
   }

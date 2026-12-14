@@ -1,3 +1,4 @@
+import { tr } from "../i18n/text.ts";
 import { formatDuration } from "../images.ts";
 import type { ImageDraft } from "../use-image-drafts.ts";
 import { I } from "../v2/I.tsx";
@@ -6,7 +7,7 @@ import { I } from "../v2/I.tsx";
 export function ComposerImages(props: { drafts: ImageDraft[]; onRemove: (key: string) => void }) {
   if (!props.drafts.length) return null;
   return (
-    <ul className="att" aria-label="Images et vidéos jointes">
+    <ul className="att" aria-label={tr("mediaAttached")}>
       {props.drafts.map((draft) => (
         <li
           key={draft.key}
@@ -28,11 +29,11 @@ export function ComposerImages(props: { drafts: ImageDraft[]; onRemove: (key: st
             <span className="th-dur">{formatDuration(draft.duration)}</span>
           )}
           {!draft.image && (
-            <span className="th-wait" role="status" aria-label={`Envoi de ${draft.name}`} />
+            <span className="th-wait" role="status" aria-label={tr("uploading", draft.name)} />
           )}
           <button
-            aria-label={`Retirer ${draft.name}`}
-            title="Retirer"
+            aria-label={tr("removeOne", draft.name)}
+            title={tr("remove")}
             onClick={() => props.onRemove(draft.key)}
           >
             <I n="x" s={11} />

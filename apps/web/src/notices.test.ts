@@ -9,6 +9,7 @@ const pr = (over: Partial<NonNullable<Thread["pr"]>> = {}): NonNullable<Thread["
   url: "https://github.com/o/r/pull/7",
   number: 7,
   state: "open",
+  checkedHead: "a".repeat(40),
   checks: "pending",
   ...over,
 });
@@ -49,6 +50,7 @@ describe("thread, PR, and bot notifications", () => {
       { checks: "passed" as const, conflicts: true as const },
       { checks: "passed" as const, blocked: true as const },
       { checks: "none" as const },
+      { checks: "passed" as const, checkedHead: "" },
     ]) {
       expect(P.noticesFor([thr({ pr: pr() })], [thr({ pr: pr(over) })])).toEqual([]);
     }
@@ -80,6 +82,14 @@ describe("thread, PR, and bot notifications", () => {
     expect(P.settledTags([done], [done])).toEqual([]);
   });
 
+  it("round trips only explicit notification privacy preferences", () => {
+    const initial = P.DEFAULT_NOTIFICATION_SETTINGS;
+    expect(P.readNotificationSettings({ ...initial, hideContent: true }).hideContent).toBe(true);
+    expect(
+      P.readNotificationSettings({ ...initial, hideContent: "false" }).hideContent,
+    ).toBeFalsy();
+    expect(P.readNotificationSettings(initial)).toEqual(initial);
+  });
   it("handles bot notifications/titles, daily digest, settings routing, and quiet hours", () => {
     const nova = makeBot({ id: "b1", name: "Nova", profile: "nova", threadId: "t1" });
     const chat = (over: Partial<Thread> = {}) =>

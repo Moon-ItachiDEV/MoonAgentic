@@ -499,7 +499,8 @@ describe.each(WINDOWS)("the phone's keyboard, in a window that $says", ({ shrink
         const until = async (reached: () => boolean) => {
           for (let i = 0; i < 300 && !reached(); i++)
             await new Promise((done) => requestAnimationFrame(done));
-          await new Promise((done) => setTimeout(done, 0));
+          // Sample and reverse on this very animation frame. A separate
+          // timer can run after the composer has already finished folding.
           const at = height();
           (window as unknown as Stage).played.busy(hold);
           return at;
@@ -523,6 +524,8 @@ describe.each(WINDOWS)("the phone's keyboard, in a window that $says", ({ shrink
       for (const at of [turns.first, turns.second]) {
         expect(at).toBeGreaterThan(turns.line + 1);
         expect(at).toBeLessThan(whole - 1);
+        // Keep the frame capture honest even when the main thread stalls.
+        expect(frames.some((frame) => Math.abs(frame.height - at) < 1)).toBe(true);
       }
       expect(fastest(frames, "height", "up", "left")).toBeLessThan(0.5);
     }),

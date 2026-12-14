@@ -6,6 +6,8 @@ import path from "node:path";
 import type { BrowserContext, FrameLocator, Page } from "playwright";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { composerOf, type E2eEnv, shots, startE2e, writeFiles } from "./harness.ts";
+import { checkpoint } from "./checkpoints.ts";
+import { VOICE_CANCEL_GUARD_MS } from "../apps/web/src/dictation.ts";
 import * as ui from "./ui.ts";
 
 const { byBtn, byChoice, byDlg, byHeading, byRegion, gone, poll, ready, say, withPage } = ui;
@@ -60,15 +62,31 @@ describe("thread flows", () => {
       const frame = sheet.frameLocator("iframe");
       await byHeading(frame, TITLE).waitFor();
       await frame.locator("#lance").waitFor();
+      checkpoint(page, "maquette chargée");
+      // A click can land on the moving frame rather than the button inside.
+      await sheet.evaluate(async (dialog) => {
+        const paint = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+        await paint();
+        await paint();
+        await Promise.allSettled(
+          dialog
+            .getAnimations()
+            .filter((a) => a.effect?.getTiming().iterations !== Infinity)
+            .map((a) => a.finished),
+        );
+        await paint();
+        await paint();
+      });
+      checkpoint(page, "panneau stabilisé");
       return { sheet, frame };
     };
     const touchNull = async (page: Page, frame: FrameLocator) => {
       await byBtn(frame, "Toucher").click();
+      checkpoint(page, "clic effectué");
       await byBtn(frame, "Touché").waitFor();
-      const origin = await page
-        .frames()
-        .find((f) => f.url().includes("/api/artifacts/"))!
-        .evaluate(() => window.origin);
+      checkpoint(page, "clic reçu");
+      // The inline preview and the dialog can be open at the same time.
+      const origin = await frame.locator("body").evaluate(() => window.origin);
       expect(origin).toBe("null");
     };
 
@@ -236,6 +254,91 @@ describe("thread flows", () => {
   });
 
   describe("message queue", () => {
+    it(
+      "reconciles an edit on two screens and waits for the server receipt",
+      () =>
+        withProjectThread("queue-collision", {}, async (first) => {
+          await say(first, "Corrige la réponse");
+          await byBtn(card(first), "Autoriser cette fois").waitFor();
+          for (const msg of ["Alpha", "Bravo", "Charlie"]) await say(first, msg);
+          const a = byRegion(first, "Messages en file");
+          await poll(() => a.locator(".cqt").count()).toBe(3);
+          const other = await first.context().newPage();
+          try {
+            await other.setViewportSize({ width: 320, height: 640 });
+            let release: (() => void) | undefined;
+            let hold = false;
+            await other.routeWebSocket(/\/ws\b/, (socket) => {
+              const upstream = socket.connectToServer();
+              upstream.onMessage((data) => {
+                if (hold && String(data).includes('"done"')) {
+                  hold = false;
+                  release = () => socket.send(data);
+                } else socket.send(data);
+              });
+            });
+            await other.goto(first.url());
+            const b = byRegion(other, "Messages en file");
+            await byBtn(b, /^Modifier le message 2/).click();
+            const field = b.getByRole("textbox");
+            const text = "Deuxième avec mon texte " + "x".repeat(90);
+            await field.fill(text);
+            const select = b.getByRole("combobox", { name: "Position prévue" });
+            await select.selectOption("0");
+            const preview = b.locator(".queue-preview li");
+            expect(await preview.allTextContents()).toEqual([
+              `Tour prévu 1 · ${text}`,
+              "Tour prévu 2 · Alpha",
+              "Tour prévu 3 · Charlie",
+            ]);
+            expect(await other.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+            await byBtn(a, /^Modifier le message 2/).click();
+            const firstField = a.getByRole("textbox");
+            await firstField.fill("Changé ailleurs");
+            await firstField.press("Enter");
+            await b.getByText("Changé ailleurs", { exact: true }).waitFor();
+            expect(await field.inputValue()).toBe(text);
+            const save = byBtn(b, "Enregistrer", true);
+            expect(await save.isDisabled()).toBe(true);
+            await byBtn(b, "Réexaminer avec mon texte").click();
+            await select.selectOption("0");
+            hold = true;
+            await save.click();
+            await poll(() => !!release).toBe(true);
+            await poll(() => a.locator(".cqt").allTextContents()).toEqual([
+              text,
+              "Alpha",
+              "Charlie",
+            ]);
+            const receipt = b.getByText("Nouvel ordre confirmé par le serveur");
+            expect(await receipt.count()).toBe(0);
+            release!();
+            await receipt.waitFor();
+            await poll(() => b.locator(".cqt").allTextContents()).toEqual([
+              text,
+              "Alpha",
+              "Charlie",
+            ]);
+            await byBtn(b, /^Modifier le message 1/).click();
+            await field.fill("À récupérer");
+            for (let i = 0; i < 3; i++) {
+              await byBtn(a, "Retirer le message 1 de la file").click();
+              await poll(() => a.locator(".cqt").count()).toBe(2 - i);
+            }
+            await b.getByText(/Cette consigne a quitté/).waitFor();
+            expect(await field.inputValue()).toBe("À récupérer");
+            expect(await save.count()).toBe(0);
+            expect(await first.locator(".uw").count()).toBe(1);
+            await byBtn(b, "Annuler").click();
+            await gone(b);
+          } finally {
+            await other.close();
+            await stopTrailingTurn(first);
+          }
+        }),
+      60_000,
+    );
+
     it("keeps what is written during a turn, lets it be changed, and sends it at the end", () =>
       withProjectThread("file", { "README.md": "# Démo\n" }, async (page, composer) => {
         const queue = byRegion(page, "Messages en file");
@@ -296,6 +399,43 @@ describe("thread flows", () => {
 
   describe("decision card", () => {
     let thread: string;
+
+    it("keeps question drafts separate when paging and when another tab answers", () =>
+      withProjectThread("draft-a", {}, async (a) => {
+        const dc = card(a);
+        const next = byBtn(dc, "Demande suivante");
+        const field = dc.getByLabel("Ta réponse");
+        await say(a, "/choix");
+        await byHeading(dc, "Quelle file de messages ?").waitFor();
+        await withProjectThread("draft-b", {}, async (b) => {
+          await say(b, "/choix");
+          await next.waitFor();
+          for (const draft of ["Brouillon A", "Brouillon B"]) {
+            await byBtn(dc, /Autre chose/).click();
+            await field.fill(draft);
+            await next.click();
+          }
+          await poll(() => field.inputValue()).toBe("Brouillon A");
+          await byBtn(a.getByRole("complementary", { name: "Menu" }), "Réglages", true).press(
+            "Enter",
+          );
+          const settings = ui.byNav(a, "Réglages");
+          await settings.waitFor();
+          await a.keyboard.press("2");
+          await a.keyboard.press("Escape");
+          await gone(settings);
+          await poll(() => field.inputValue()).toBe("Brouillon A");
+          await next.click();
+          await poll(() => field.inputValue()).toBe("Brouillon B");
+          await byBtn(card(b), /SQS/).click();
+          await b.getByText("Compris : SQS.").waitFor();
+          await gone(next);
+          await poll(() => field.inputValue()).toBe("Brouillon A");
+          await field.press("Enter");
+          await a.getByText("Compris : Brouillon A.").waitFor();
+          await gone(dc);
+        });
+      }));
 
     it("asks above the composer and takes the answer from the keyboard", () =>
       withProjectThread(
@@ -431,7 +571,14 @@ describe("thread flows", () => {
         await byChoice(page, /Démo rapide/)
           .first()
           .click();
-        await page.keyboard.press("Escape");
+        const choice = page.getByRole("dialog", { name: "Vérifier la passation" });
+        await choice
+          .getByText(/Effort /)
+          .first()
+          .waitFor();
+        await byBtn(choice, "Appliquer et vérifier").click();
+        await choice.getByText("Terminé", { exact: true }).waitFor();
+        await byBtn(choice, "Revenir au fil").click();
         await composer.click();
         await poll(() => chip.textContent()).toContain("Démo rapide");
         await byBtn(alert, "Reprendre").click();
@@ -686,12 +833,24 @@ describe("thread flows", () => {
               this.onend?.();
             }
             abort() {
+              document.body.dataset.dictationAborted = "yes";
               this.onend?.();
+              // A delayed recognition result cannot change a hidden draft.
+              this.onresult?.({
+                results: [{ isFinal: true, 0: { transcript: "paroles tardives" } }],
+              });
             }
           }
           (window as unknown as { SpeechRecognition: typeof FakeRecognition }).SpeechRecognition =
             FakeRecognition;
         });
+        const cancellations: string[] = [];
+        page.on("websocket", (socket) =>
+          socket.on("framesent", ({ payload }) => {
+            const message = JSON.parse(String(payload));
+            if (message.type === "thread.cancel") cancellations.push(message.threadId);
+          }),
+        );
         await page.goto(env.url);
         const project = path.join(env.dir, "arret");
         mkdirSync(project, { recursive: true });
@@ -703,20 +862,27 @@ describe("thread flows", () => {
         const stop = byBtn(page, "Arrêter", true);
         await stop.waitFor();
 
-        // Start voice dictation while the turn waits on permission, stop dictation, and
-        // immediately click the stop button now occupying the same slot: guarded!
+        await card(page).waitFor();
+        const threadId = decodeURIComponent(new URL(page.url()).pathname.slice(3));
+        // Keep real clicks and animations. Pin the wall clock so that waiting
+        // for the replacement button on a busy runner cannot exhaust the guard.
         await byBtn(page, "Dicter", true).click();
+        await byBtn(page, "Démarrer la reconnaissance").click();
+        const end = await page.evaluate(() => Date.now());
+        await page.clock.setFixedTime(end);
         await byBtn(page.locator(".cmp .bar"), "Terminer la dictée", true).click();
         await stop.waitFor();
+        await page.clock.setFixedTime(end + VOICE_CANCEL_GUARD_MS - 1);
         await stop.click();
-        await page.waitForTimeout(150);
+        expect(cancellations).toEqual([]);
         expect(await stop.count()).toBe(1);
         expect(await page.locator(".view .evt", { hasText: "Tour arrêté" }).count()).toBe(0);
 
-        // Once the short post-dictation cooldown expires, an intentional stop works and leaves a marker.
-        await page.waitForTimeout(600);
+        // The very next millisecond must allow exactly one intentional stop.
+        await page.clock.setFixedTime(end + VOICE_CANCEL_GUARD_MS);
         await stop.click();
         await gone(stop);
+        expect(cancellations).toEqual([threadId]);
         await page.locator(".view .evt", { hasText: "Tour arrêté" }).waitFor();
 
         // Stopping dictation with no words returns real DOM focus to the composer textarea.
@@ -725,6 +891,16 @@ describe("thread flows", () => {
         await poll(() => composerOf(page).evaluate((el) => document.activeElement === el)).toBe(
           true,
         );
+        await byBtn(page, "Dicter", true).click();
+        await byBtn(page.locator(".cmp .bar"), "Terminer la dictée", true).waitFor();
+        expect(await page.evaluate(() => document.body.dataset.dictationAborted)).toBeUndefined();
+        await byBtn(page.getByRole("complementary", { name: "Menu" }), "Réglages", true).click();
+        await ui.byNav(page, "Réglages").waitFor();
+        expect(await page.evaluate(() => document.body.dataset.dictationAborted)).toBe("yes");
+        await byBtn(page, "Fermer les réglages").click();
+        await byBtn(page, "Dicter", true).waitFor();
+        expect(await composerOf(page).inputValue()).toBe("");
+        expect(cancellations).toEqual([threadId]);
       }));
   });
 });
@@ -751,12 +927,64 @@ describe("a thread's plan", () => {
       await page.waitForURL((u) => u.pathname.startsWith("/t/"));
       return new URL(page.url()).pathname;
     }));
-  const openSeeded = (opts: Parameters<E2eEnv["openPage"]>[0], fn: (page: Page) => Promise<void>) =>
+  // The five real demo steps can finish while Chromium is writing a phone screenshot.
+  // Stop delivering messages just after the first real agent plan reaches this page.
+  // Keep the remaining frames intact and in order until the in-progress UI is verified.
+  const pauseDuringPlan = async (page: Page) => {
+    let armed = false;
+    let paused = false;
+    const pending: (() => void)[] = [];
+    await page.routeWebSocket(/\/ws\b/, (socket) => {
+      const server = socket.connectToServer();
+      server.onMessage((data) => {
+        if (paused) {
+          pending.push(() => socket.send(data));
+          return;
+        }
+        socket.send(data);
+        if (!armed) return;
+        const frame = JSON.parse(String(data)) as {
+          type: string;
+          item?: { kind: string; from?: string; entries?: { status: string }[] };
+        };
+        if (
+          frame.type === "item" &&
+          frame.item?.kind === "plan" &&
+          frame.item.from !== "tool" &&
+          frame.item.entries?.some((step) => step.status === "in_progress")
+        ) {
+          armed = false;
+          paused = true;
+        }
+      });
+    });
+    return {
+      arm() {
+        armed = true;
+      },
+      paused: () => paused,
+      resume() {
+        armed = false;
+        paused = false;
+        for (const deliver of pending.splice(0)) deliver();
+      },
+    };
+  };
+  type PlanPause = Awaited<ReturnType<typeof pauseDuringPlan>>;
+  const openSeeded = (
+    opts: Parameters<E2eEnv["openPage"]>[0],
+    fn: (page: Page, pause?: PlanPause) => Promise<void>,
+  ) =>
     withPage(env, opts, async (page) => {
       await page.locator(".scr").waitFor();
+      const pause = opts?.isMobile ? await pauseDuringPlan(page) : undefined;
       await page.goto(new URL(await seeded(), env.url).href);
       await ready(page);
-      await fn(page);
+      try {
+        await fn(page, pause);
+      } finally {
+        pause?.resume();
+      }
     });
   beforeAll(async () => {
     env = await startE2e({
@@ -771,7 +999,8 @@ describe("a thread's plan", () => {
     (scheme) =>
       openSeeded(
         { ...ui.IPHONE, colorScheme: scheme, deviceScaleFactor: shots ? 3 : 1 },
-        async (page) => {
+        async (page, pause) => {
+          if (!pause) throw new Error("Missing phone plan control");
           const pill = page.locator(".mtop .plp");
           const label = () => pill.getAttribute("aria-label");
           if (scheme === "light") await poll(label).toMatch(/2 étapes faites sur 2$/);
@@ -779,14 +1008,22 @@ describe("a thread's plan", () => {
           await poll(label).toMatch(/0 étapes faites sur 5$/);
           await poll(() => pill.textContent()).toContain("0/5");
           await gone(page.locator(".view").getByText("update_plan"));
+          await gone(byBtn(page, "Arrêter"), 20_000);
+          pause.arm();
           await tapSend(page, "Corrige answer en 5 étapes");
+          await poll(pause.paused).toBe(true);
+          checkpoint(page, "plan en cours reçu");
           await snap(page, `plan-${scheme}-1-pastille`, 600);
+          checkpoint(page, "pastille visible");
           await pill.click();
           const panel = byDlg(page, /^Plan : /);
           await panel.waitFor();
           await poll(() => panel.getByRole("listitem").allTextContents()).toEqual(STEPS);
           await poll(() => panel.locator(".plspin").count()).toBe(1);
           await snap(page, `plan-${scheme}-2-etapes`, 600);
+          checkpoint(page, "progression vérifiée");
+          pause.resume();
+          checkpoint(page, "livraison reprise");
           await byBtn(panel, "Fermer le plan").click();
           await panel.waitFor({ state: "detached" });
           await poll(() => page.locator(".stp").count(), { timeout: 20_000 }).toBeGreaterThan(0);

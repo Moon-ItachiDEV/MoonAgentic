@@ -1,3 +1,4 @@
+import { tr } from "../i18n/text.ts";
 import type { AgentInfo, FavoriteRef, Thread, ThreadQuota } from "@moonagentic/protocol";
 import { useSyncExternalStore } from "react";
 import { connection } from "../connection.ts";
@@ -12,7 +13,7 @@ const nameOf = (agents: AgentInfo[], ref: FavoriteRef) => {
 };
 
 const send = (message: Parameters<typeof connection.send>[0]) => {
-  if (!connection.send(message)) connection.notify("Pas de connexion au serveur MoonAgentic.");
+  if (!connection.send(message)) connection.notify(tr("offlineServer"));
 };
 
 /**
@@ -27,17 +28,17 @@ export function QuotaBar(props: { thread: Thread; quota: ThreadQuota }) {
     return (
       <div className="updb glass fbc" role="status">
         <span className="tx">
-          {nameOf(agents, quota.to)} prend le relais
+          {nameOf(agents, quota.to)} {tr("takesOver")}
           <small>
-            Quota {nameOf(agents, quota.from)} fini
-            {quota.back ? ` · retour ${formatReset(quota.back)}` : ""}
+            {tr("termQuota")} {nameOf(agents, quota.from)} {tr("finished")}
+            {quota.back ? tr("backAt", formatReset(quota.back)) : ""}
           </small>
         </span>
         <button
           className="b2 soft press"
           onClick={() => send({ type: "thread.quotaWait", threadId: thread.id })}
         >
-          Attendre
+          {tr("wait")}
         </button>
       </div>
     );
@@ -46,14 +47,16 @@ export function QuotaBar(props: { thread: Thread; quota: ThreadQuota }) {
   return (
     <div className="updb glass fbc" role="status">
       <span className="tx">
-        {quota.until ? `Reprend ${formatReset(quota.until)}` : "Reprend quand le quota repart"}
-        <small>Quota {nameOf(agents, own)} fini</small>
+        {quota.until ? tr("resumes", formatReset(quota.until)) : tr("whenReset")}
+        <small>
+          {tr("termQuota")} {nameOf(agents, own)} {tr("finished")}
+        </small>
       </span>
       <button
         className="b2 soft press"
         onClick={() => send({ type: "thread.quotaCancel", threadId: thread.id })}
       >
-        Annuler
+        {tr("cancel")}
       </button>
     </div>
   );

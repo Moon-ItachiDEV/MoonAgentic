@@ -1,3 +1,4 @@
+import { tr } from "./i18n/text.ts";
 import {
   type AgentInfo,
   type FavoriteRef,
@@ -36,7 +37,7 @@ export function wheelEntries(
   }
   const { agent, model } = current;
   if (agent && !entries.some((e) => e.agent.id === agent.id && e.model === model)) {
-    const name = modelNameOf(agent.models, model) ?? "Modèle par défaut";
+    const name = modelNameOf(agent.models, model) ?? tr("defaultModel");
     entries.unshift({ agent, model, name });
   }
   return entries;

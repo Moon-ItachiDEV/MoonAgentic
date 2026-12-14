@@ -1,6 +1,11 @@
 import { existsSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { threadGroup, threadPullRequest, type PullRequestInfo } from "@moonagentic/protocol";
+import {
+  prReady,
+  threadGroup,
+  threadPullRequest,
+  type PullRequestInfo,
+} from "@moonagentic/protocol";
 import { describe, expect, it, vi } from "vitest";
 import { Agents } from "../src/agents.ts";
 import { openPullRequestWith } from "../src/git.ts";
@@ -347,15 +352,39 @@ describe("Hub pull request queries, merges, and auto-resolve", () => {
     await rej(hub.mergePullRequest(threadId, 42, "b".repeat(40)), "nouveaux commits");
     github.pr = { ...OPEN, conflicts: true };
     await rej(hub.mergePullRequest(threadId, 42, HEAD), "conflits");
+    for (const change of [
+      { checks: ci("failed") },
+      { checks: ci("pending") },
+      { conflicts: null },
+      { blocked: true },
+    ]) {
+      github.pr = { ...OPEN, ...change };
+      await rej(hub.mergePullRequest(threadId, 42, HEAD), "fusion");
+    }
     github.pr = { ...OPEN, state: "draft" };
     await rej(hub.mergePullRequest(threadId, 42, HEAD), "brouillon");
     eq(github.merged, []);
-    const m = (requestId: string) =>
-      send({ type: "workspace.mergePr", requestId, threadId, number: 42, head: HEAD });
+    const m = (requestId: string, optIn = false) =>
+      send({
+        type: "workspace.mergePr",
+        requestId,
+        threadId,
+        number: 42,
+        head: HEAD,
+        ...(optIn ? { allowUntested: true as const } : {}),
+      });
     await m("m0");
     has(reply(), { requestId: "m0", error: expect.stringContaining("brouillon") });
     github.pr = OPEN;
-    await m("m1");
+    await m("lost-tests");
+    has(reply(), { requestId: "lost-tests", error: expect.stringContaining("fusion") });
+    eq(github.merged, []);
+    github.pr = { ...OPEN, checks: ci("failed") };
+    await m("still-red", true);
+    has(reply(), { requestId: "still-red", error: expect.stringContaining("fusion") });
+    eq(github.merged, []);
+    github.pr = OPEN;
+    await m("m1", true);
     eq(github.merged, [`${REPO} #42 ${HEAD}`]);
     eq(reply(), { type: "pullRequest", requestId: "m1", pr: { ...OPEN, state: "merged" } });
     await rej(hub.mergePullRequest(threadId, 42, HEAD), "plus ouverte");
@@ -368,7 +397,13 @@ describe("Hub pull request queries, merges, and auto-resolve", () => {
     github.pr = OPEN;
     await hub.pullRequest(threadId);
     const prState = threadPullRequest(OPEN);
-    eq(th(threadId).pr, { url: OPEN.url, number: 42, state: "open", checks: prState.checks });
+    eq(th(threadId).pr, {
+      url: OPEN.url,
+      number: 42,
+      state: "open",
+      checks: prState.checks,
+      checkedHead: HEAD,
+    });
     eq(threadGroup(th(threadId)), prState.checks === "pending" ? "running" : "waiting");
     github.pr = { ...OPEN, checks: ci("failed"), additions: 120, deletions: 8 };
     await hub.watchPullRequests();
@@ -459,6 +494,16 @@ describe("Hub pull request queries, merges, and auto-resolve", () => {
     await env.hub.pullRequest(first);
     eq(told(), []);
     const next = await env.restarted();
+    for (const change of [
+      { state: "draft" as const },
+      { blocked: true },
+      { conflicts: null },
+      { checks: [] },
+    ]) {
+      env.github.pr = { ...green(2), ...change };
+      await next.pullRequest(second);
+      eq(told(), []);
+    }
     env.github.pr = green(2);
     await next.pullRequest(second);
     expect(told()).toHaveLength(1);
@@ -659,12 +704,42 @@ describe("pull requests through MoonAgentic's own GitHub sign-in", () => {
       createdAt: "2026-11-27T11:00:00Z",
     },
   ];
-  const commits = { nodes: [{ commit: { statusCheckRollup: { contexts: { nodes: ctxNodes } } } }] };
+  const commits = {
+    nodes: [
+      {
+        commit: {
+          oid: HEAD,
+          statusCheckRollup: { contexts: { totalCount: ctxNodes.length, nodes: ctxNodes } },
+        },
+      },
+    ],
+  };
   async function api(answer: Parameters<typeof fakeGithubApi>[0]) {
     const fake = await fakeGithubApi(answer);
     cleanup.add(fake.close);
     return { ...fake, github: PR.apiPullRequests(signedInAccount(fake.url, "gho_moon")) };
   }
+
+  it("does not use a result from a missing, mismatched or truncated commit to validate the head", async () => {
+    const ctx = { totalCount: 1, nodes: [ctxNodes[0]] };
+    for (const [oid, contexts] of [
+      [undefined, ctx],
+      ["b".repeat(40), ctx],
+      [HEAD, { ...ctx, totalCount: 2 }],
+    ] as const) {
+      const { github } = await api(() =>
+        gqlPr(
+          graphqlPull({
+            commits: { nodes: [{ commit: { oid, statusCheckRollup: { contexts } } }] },
+          }),
+        ),
+      );
+      const info = (await github.find(REPO, "42"))!;
+      expect(info.blocked).toBe(true);
+      if (oid !== HEAD) eq(info.checks, []);
+      expect(prReady(threadPullRequest(info))).toBe(false);
+    }
+  });
 
   it("queries PRs by number/branch, lists open PRs, and distinguishes missing PR vs repo", async () => {
     const byNum = await api(() => gqlPr(graphqlPull({ commits })));

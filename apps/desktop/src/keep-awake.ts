@@ -45,3 +45,68 @@ export function keepAwakeSpawn(seconds = UPDATE_AWAKE_SECONDS) {
     options: { detached: true, stdio: "ignore" as const, windowsHide: true },
   };
 }
+
+export type SleepPolicy = "always" | "work" | "ac" | "work-ac";
+export const sleepPolicies: Record<SleepPolicy, string> = {
+  always: "Tant que l’application est ouverte",
+  work: "Pendant le travail",
+  ac: "Sur secteur uniquement",
+  "work-ac": "Pendant le travail sur secteur",
+};
+export const sleepPolicy = (value: unknown): SleepPolicy | undefined =>
+  typeof value === "string" && Object.hasOwn(sleepPolicies, value)
+    ? (value as SleepPolicy)
+    : undefined;
+
+export function shouldStayAwake(
+  enabled: boolean,
+  policy: SleepPolicy | undefined,
+  active: boolean,
+  onBattery: boolean | undefined,
+) {
+  if (!enabled) return false;
+  switch (policy) {
+    case "work":
+      return active;
+    case "ac":
+      return onBattery === false;
+    case "work-ac":
+      return active && onBattery === false;
+    default:
+      return true;
+  }
+}
+
+/** Safe to display locally. Callers hide the activity reason on locked sessions. */
+export function sleepReason(
+  enabled: boolean,
+  policy: SleepPolicy = "always",
+  active: boolean,
+  battery: boolean | undefined,
+) {
+  if (!enabled) return "Veille autorisée · réglage manuel";
+  if ((policy === "ac" || policy === "work-ac") && battery !== false)
+    return battery ? "Veille autorisée · sur batterie" : "Veille autorisée · alimentation inconnue";
+  if ((policy === "work" || policy === "work-ac") && !active)
+    return "Veille autorisée · aucun travail en cours";
+  return "Anti-veille active · " + sleepPolicies[policy];
+}
+
+/** Hold at most one OS resource even if multiple jobs overlap. */
+export class SleepLease {
+  private id: number | undefined;
+  update(
+    needed: boolean,
+    driver: {
+      start: (kind: ReturnType<typeof sleepBlockerKind>) => number;
+      stop: (id: number) => void;
+    },
+    platform: NodeJS.Platform,
+  ) {
+    if (needed && this.id === undefined) this.id = driver.start(sleepBlockerKind(platform));
+    else if (!needed && this.id !== undefined) {
+      driver.stop(this.id);
+      this.id = undefined;
+    }
+  }
+}

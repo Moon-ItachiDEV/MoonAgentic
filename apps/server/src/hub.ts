@@ -1,5 +1,18 @@
+import { firstCheck } from "./first-run.ts";
+import { DesktopActivity } from "./desktop-activity.ts";
+import {
+  checkReview,
+  replaySelection,
+  reviewForDisplay,
+  withEvidence,
+  type ReviewAction,
+} from "./review-evidence.ts";
+import { activityRows, selectActivity, type Control } from "./hub/control-activity.ts";
+import { budgetAlerts } from "./hub/mission-budget.ts";
+import { Journeys } from "./hub/journeys.ts";
+import { verifyHandoff, type Handoff } from "./hub/handoff.ts";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, statSync, lstatSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type * as acp from "@agentclientprotocol/sdk";
@@ -7,18 +20,22 @@ import {
   DEFAULT_MAX_TURNS,
   inPlanMode,
   MAX_QUEUED_MESSAGES,
+  queueRevision,
   isVideoMime,
   MEMORY_GLOBAL,
   MOONAGENTIC_REVIEW_CONTEXT,
   MOONAGENTIC_REVIEW_MARKER,
   packSnapshot,
   planModes,
+  plannerCalendar,
   RESUME_TEXT,
   reviewAtWork,
   threadPullRequest,
   type ActivityPage,
   type Artifact,
   type ClientMessage,
+  type ActivityPanel,
+  type HandoffReceipt,
   type CoordinatorSettings,
   type CustomAgentInput,
   type Defaults,
@@ -81,6 +98,7 @@ import {
   pathsOverlap,
   removeWorktree,
   restoreCheckpoint,
+  nothingPast,
   reviewChanges,
   samePath,
   saveCheckpoint,
@@ -138,6 +156,7 @@ import { light, TimelineLog } from "./timeline.ts";
 import { TurnLine } from "./turn-line.ts";
 import { ThreadClock, type WidgetData, widgetData } from "./widget.ts";
 import { dropOldOrphans, sweepWorktrees } from "./worktree-sweep.ts";
+import { previewRestore, restoreFiles } from "./hub/restore-preview.ts";
 import { dispatchClientMessage, type DispatchHost } from "./hub/dispatch.ts";
 import {
   ARCHIVED_PROJECTS,
@@ -287,6 +306,7 @@ export class Hub {
   private readonly stoppedHelpers = new Map<string, boolean>();
   /** Helper report waiting for its parent's current turn to finish before being sent. */
   private readonly pendingHelperReports = new Map<string, string>();
+  private readonly helperSources = new Map<string, { threadId: string; userId: string }[]>();
   /** Turns started by a coordinator, a review or a planned task that wait for a place. */
   private readonly line = new TurnLine();
   /** Kills the agent of each thread asked to stop, if its turn has not ended in time. */
@@ -371,6 +391,7 @@ export class Hub {
    */
   private readonly busy = new Map<string, string>();
   private readonly changing = new Set<string>();
+  private readonly verifying = new Set<string>();
   private readonly queuedDuringChange = new Set<string>();
   /** Threads currently mid-Hub.send() before `turns.set()`, guarded against synchronous re-entry. */
   private readonly startingTurns = new Set<string>();
@@ -397,6 +418,8 @@ export class Hub {
     string,
     { item: TextItem; dirty: boolean; timer?: NodeJS.Timeout }
   >();
+  private readonly journeys = new Journeys();
+  private desktopActivity?: DesktopActivity;
   private closed = false;
   private indexTimer: ReturnType<typeof setTimeout> | undefined;
   /**
@@ -492,7 +515,11 @@ export class Hub {
     this.pool = new AgentPool({
       idleMs: options.idleMs,
       maxLiveAgents: options.maxLiveAgents,
-      busy: (id) => this.turns.has(id) || this.busy.has(id) || this.permissions.hasWaiting(id),
+      busy: (id) =>
+        this.turns.has(id) ||
+        this.busy.has(id) ||
+        this.verifying.has(id) ||
+        this.permissions.hasWaiting(id),
       running: (id) => this.turns.has(id),
       closed: () => this.closed,
       steps: this.steps,
@@ -578,6 +605,7 @@ export class Hub {
       noteToolName: (threadId, update) => this.noteToolName(threadId, update),
     });
     this.push = new Push(store, {
+      hasPin: () => this.locks.hasPin(),
       // A bot's conversation notifies as its bot asks.
       bots: () => this.bots?.list() ?? [],
       ...(options.pushSend ? { send: options.pushSend } : {}),
@@ -861,6 +889,10 @@ export class Hub {
     this.planner = new Planner({
       tasks: () => store.listPlannerTasks(),
       put: (task) => store.putPlannerTask(task),
+      putPlan: (tasks) =>
+        store.transaction(() => {
+          for (const task of tasks) store.putPlannerTask(task);
+        }),
       drop: (id) => store.deletePlannerTask(id),
       project: (id) => store.getProject(id),
       closed: (id) =>
@@ -883,6 +915,7 @@ export class Hub {
         !this.busy.has(id) &&
         !this.storageDown &&
         !this.app.switching &&
+        !store.getThread(id)?.suspension &&
         !store.getThread(id)?.queue?.length,
       send: (threadId, text, itemId, note) => this.sendFromPlanner(threadId, text, itemId, note),
       items: (id) => this.items(id),
@@ -892,7 +925,8 @@ export class Hub {
           : this.pendingQuestions().some((q) => q.threadId === id)
             ? "question"
             : undefined,
-      changed: (tasks) => this.broadcast({ type: "planner", tasks }),
+      changed: (tasks) =>
+        this.broadcast({ type: "planner", tasks: plannerCalendar(tasks, Date.now()) }),
       now: () => Date.now(),
     });
     store.recoverAfterRestart();
@@ -988,6 +1022,7 @@ export class Hub {
       exclusive: (threadId, reason, work, allowDuringTurn) =>
         this.exclusive(threadId, reason, work, allowDuringTurn),
       prepareWorkspace: (threadId, project) => this.prepareWorkspace(threadId, project),
+      removeBlankVariant: (id) => this.removeBlankVariant(id),
       releaseFolder: (threadId, places) => this.releaseFolder(threadId, places),
       parkSession: (threadId) => this.parkSession(threadId),
       forgetSession: (threadId) => this.forgetSession(threadId),
@@ -1004,6 +1039,35 @@ export class Hub {
       forgetWait: (threadId) => this.forgetWait(threadId),
       broadcast: (message) => this.broadcast(message),
     });
+    if (options.shell?.desktop) {
+      const shell = options.shell;
+      // Private process IPC only. A renderer cannot choose a directory, and gets
+      // no further access once the project becomes locked, archived or removed.
+      shell.onMessage((message) => {
+        if (this.closed || !message || typeof message !== "object") return;
+        const { moon, nonce, projectId } = message as Record<string, unknown>;
+        if (
+          moon !== "share.project" ||
+          typeof nonce !== "string" ||
+          nonce.length > 80 ||
+          typeof projectId !== "string" ||
+          projectId.length > 200
+        )
+          return;
+        const p = this.store.getProject(projectId);
+        shell.send({
+          moon: "share.scope",
+          nonce,
+          ...(p && !p.archived && !this.locks.isLocked(projectId) ? { root: p.path } : {}),
+        });
+      });
+      this.desktopActivity = new DesktopActivity(
+        (p) => this.locks.isLocked(p),
+        () => [...this.pendingRequests(), ...this.pendingQuestions()],
+        (data) => shell.send(data),
+      );
+      this.desktopActivity.reset(store.listThreads(), this.planner.list());
+    }
     this.recovered = this.finishRestores();
     void this.recovered.then(() => {
       if (this.closed) return;
@@ -1199,7 +1263,10 @@ export class Hub {
     const send = client.send.bind(client);
     client.send = (message) => {
       const shown = this.shown(message);
-      if (shown && !this.heldBack(client, shown)) send(shown);
+      if (shown && !this.heldBack(client, shown)) {
+        this.journeys.forwarding(client, shown);
+        send(shown);
+      }
     };
     this.clients.add(client);
     this.quotas.onClientConnect();
@@ -1207,14 +1274,17 @@ export class Hub {
     // Sent at each connection, a phone's return to the screen included: each list of `/`
     // commands goes once, not once per thread.
     client.send({ type: "snapshot", snapshot: packSnapshot(this.snapshot(!!client.deviceId)) });
-    return () => this.clients.delete(client);
+    return () => {
+      this.journeys.disconnect(client);
+      this.clients.delete(client);
+    };
   }
 
   snapshot(pairedDevice = false): Snapshot {
     const mcpSecretsError = this.catalog.mcpSecretsError();
     const defaults = this.store.getSetting<Defaults | null>(DEFAULTS, null, "object");
     const bots = this.bots.list();
-    const planner = this.planner.list();
+    const planner = plannerCalendar(this.planner.list(), Date.now());
     const projectSettings = this.projectSettings();
     return {
       coordinator: this.coordinators.coordinatorSettings(),
@@ -1227,7 +1297,7 @@ export class Hub {
       agents: this.catalog.list(),
       projects: this.store.listProjects().map((p) => this.withGit(p, projectSettings)),
       projectOrder: this.projectOrder(),
-      threads: this.store.listThreads().map((t) => this.asEnded(t)),
+      threads: this.store.listThreads().map((t) => reviewForDisplay(this.asEnded(t))),
       quotas: this.quotas.list(),
       ...(this.locks.hasPin() ? { lockPin: true } : {}),
       ...(pairedDevice ? { pairedDevice: true } : {}),
@@ -1357,6 +1427,8 @@ export class Hub {
 
   /** Every window gets the whole state again, as /lock now lets it out. */
   private sendSnapshots(): void {
+    this.journeys.removeHidden((threadId) => this.lockedThread(threadId));
+    this.desktopActivity?.reset(this.store.listThreads(), this.planner.list());
     const owner = packSnapshot(this.snapshot(false));
     let paired: Snapshot | undefined;
     for (const client of this.clients) {
@@ -1456,6 +1528,8 @@ export class Hub {
       throw new Error(ONLY_ON_COMPUTER);
     }
     if (this.refuseLocked(message)) return;
+    if (message.type === "thread.send" && message.sendId)
+      this.journeys.begin(client, message.threadId, message.sendId);
     const sent = this.sendKey(client, message);
     const ackDuplicate = () => {
       if (
@@ -1476,7 +1550,11 @@ export class Hub {
     }
     try {
       await this.runMessage(client, message);
+      if (message.type === "thread.send" && message.sendId)
+        this.journeys.complete(client, message.threadId, message.sendId, false);
     } catch (error) {
+      if (message.type === "thread.send" && message.sendId)
+        this.journeys.complete(client, message.threadId, message.sendId, true);
       if (sent) this.sends.get(sent.actor)?.delete(sent.key);
       throw error;
     }
@@ -1521,6 +1599,7 @@ export class Hub {
       skillPlace: (projectId) => this.skillPlace(projectId),
       skillsReply: (requestId) => this.skillsReply(requestId),
       allSkills: () => this.allSkills(),
+      createVariant: (msg) => this.createVariant(msg),
       createThread: (input) => this.createThread(input),
       startPrReview: (input) => this.startPrReview(input),
       restartPrReview: (threadId) => this.restartPrReview(threadId),
@@ -1529,14 +1608,15 @@ export class Hub {
       openCoordinator: (projectId, agentId, model) =>
         this.openCoordinator(projectId, agentId, model),
       admit: () => this.admit(),
+      journey: (screen, message) => this.journeys.control(screen, message),
       sendByUser: (threadId, msg, attachments, sentId) =>
         this.sendByUser(threadId, msg, attachments, sentId),
       resume: (threadId, sentId) => this.resume(threadId, sentId),
       queueMessage: (threadId, msg, from, fromBot, mission) =>
         this.queueMessage(threadId, msg, from, fromBot, mission),
-      editQueued: (threadId, id, msg) => this.editQueued(threadId, id, msg),
+      editQueued: (...args) => this.editQueued(...args),
       watchPr: (threadId, on) => this.watchPr(threadId, on),
-      sendQueuedNow: (threadId, id) => this.sendQueuedNow(threadId, id),
+      sendQueuedNow: (...args) => this.sendQueuedNow(...args),
       cancel: (threadId) => this.cancel(threadId),
       cancelByUser: (threadId, client) => this.cancelByUser(threadId, client),
       setModel: (threadId, model) => this.setModel(threadId, model),
@@ -1552,18 +1632,36 @@ export class Hub {
       pullRequestRemarks: (threadId) => this.pullRequestRemarks(threadId),
       settleRemark: (threadId, remarkId) => this.settleRemark(threadId, remarkId),
       sendRemarks: (threadId, ids) => this.sendRemarks(threadId, ids),
-      mergePullRequest: (threadId, number, head) => this.mergePullRequest(threadId, number, head),
+      mergePullRequest: (threadId, number, head, allowUntested) =>
+        this.mergePullRequest(threadId, number, head, allowUntested),
       pullRequestAt: (url) => this.pullRequestAt(url),
-      restore: (threadId, itemId) => this.restore(threadId, itemId),
+      restorePreview: ({ threadId, source }) =>
+        previewRestore(this.restoreHost(), threadId, source),
+      restoreFiles: (message) => restoreFiles(this.restoreHost(), message),
+      restore: (threadId, itemId, expected) => this.restore(threadId, itemId, expected),
       setArchived: (threadId, archived) => this.setArchived(threadId, archived),
       deleteThread: (threadId) => this.deleteThread(threadId),
       removeProject: (projectId) => this.removeProject(projectId),
+      quotaPreview: (id, at, thread, unknown) => this.quotaRelief.preview(id, at, thread, unknown),
+      handoff: (message) => this.handoff(message),
+      controlActivity: (client, message) => this.controlActivity(client, message),
+      reviewProof: (message) => this.reviewProof(message),
+      firstCheck: (message) =>
+        firstCheck(message, {
+          agents: this.agents,
+          catalog: this.catalog,
+          project: (id) => {
+            const p = this.store.getProject(id);
+            return p && !p.archived && !this.locks.isLocked(id) ? p.path : undefined;
+          },
+        }),
       switchAgent: (threadId, agentId) => this.switchAgent(threadId, agentId),
       quotaRules: (projectId) => this.quotaRules(projectId),
       setThreadQuota: (threadId, quota) => this.setThreadQuota(threadId, quota),
       dropRelief: (threadId) => this.dropRelief(threadId),
       waitInsteadOfFallback: (threadId) => this.waitInsteadOfFallback(threadId),
       moveThread: (threadId, projectId) => this.moveThread(threadId, projectId),
+      compareAccess: (threadId) => this.permissions.compareAccess(threadId),
       setPermissionMode: (threadId, permissionMode) =>
         this.setPermissionMode(threadId, permissionMode),
       noteCoordinatorAccess: (projectId, permissionMode) =>
@@ -1717,6 +1815,112 @@ export class Hub {
     const id = this.createProject("Discussions", folder);
     this.store.setSetting("discussionsProjectId", id);
     return id;
+  }
+
+  /** Scratch work for projects with no repository. Never fall back to the
+   * project when the separate folder is no longer available. */
+  private blankVariant(id: string, making = false) {
+    if (!/^[a-f0-9-]{36}$/.test(id)) throw new Error("Variante introuvable.");
+    const root = path.join(path.dirname(this.worktreesDir), "variantes");
+    const dir = path.join(root, id);
+    if (making) mkdirSync(root, { recursive: true });
+    const parent = lstatSync(root, { throwIfNoEntry: false });
+    if (!parent?.isDirectory() || parent.isSymbolicLink())
+      throw new Error("Dossier des variantes indisponible.");
+    if (making) mkdirSync(dir);
+    const st = lstatSync(dir, { throwIfNoEntry: false });
+    if (!st?.isDirectory() || st.isSymbolicLink())
+      throw new Error("Le dossier isolé de cette variante n’est plus disponible.");
+    return dir;
+  }
+
+  private removeBlankVariant(id: string) {
+    let folder: string;
+    try {
+      folder = this.blankVariant(id);
+    } catch {
+      return;
+    }
+    rmSync(folder, { recursive: true, force: true });
+  }
+
+  private async createVariant(message: Extract<ClientMessage, { type: "thread.variant" }>) {
+    const { threadId, itemId, base } = message;
+    const source = this.requireThread(threadId);
+    const project = this.store.getProject(source.projectId);
+    const item = this.itemOf(threadId, itemId);
+    if (
+      !project ||
+      this.lockedThread(threadId) ||
+      source.bot ||
+      source.parentId ||
+      source.kind === "coordinator" ||
+      item?.kind !== "user" ||
+      item.byTeam ||
+      item.from
+    )
+      throw new Error("Le message de départ n’est plus disponible.");
+    if (base === "checkpoint" && !item.checkpoint)
+      throw new Error("Aucun point de retour pour ce message.");
+    if (base !== "blank" && !this.withGit(project).git)
+      throw new Error("Ce projet n’a pas de dépôt Git. Choisis un dossier vide.");
+    this.agents.launch(source.agentId);
+    const id = randomUUID();
+    const title = titleFrom(message.title);
+    return this.exclusive(threadId, "Préparation de la variante en cours.", async () => {
+      let ws: Workspace | undefined;
+      let made = false;
+      try {
+        if (base === "blank") {
+          this.blankVariant(id, true);
+          made = true;
+        } else {
+          const start = await worktreeStart(project.path);
+          const branch = await this.newBranch(project.path, title, id);
+          const origin =
+            base === "checkpoint" && source.workspace?.base ? source.workspace.base : start.base;
+          ws = { ...start, base: origin, path: this.ownWorkspace(title, id).path, branch };
+          await ensureWorktree(project.path, ws.path, branch, origin);
+          made = true;
+          if (base === "checkpoint") await restoreCheckpoint(ws.path, item.checkpoint!);
+        }
+        const now = Date.now();
+        const current = this.store.getItem(threadId, itemId);
+        if (
+          this.closed ||
+          this.locks.isLocked(project.id) ||
+          this.removingProjects.has(project.id) ||
+          this.deletingThreads.has(threadId) ||
+          this.store.projectOfThread(threadId) !== project.id ||
+          current?.kind !== "user" ||
+          current.text !== item.text ||
+          current.checkpoint !== item.checkpoint
+        )
+          throw new Error("Le point de départ n’est plus disponible.");
+        const variant: Thread = {
+          id,
+          title,
+          projectId: project.id,
+          agentId: source.agentId,
+          status: "idle",
+          permissionMode: "supervised",
+          createdAt: now,
+          updatedAt: now,
+          variant: { threadId, itemId, base },
+          ...(ws ? { workspace: ws } : {}),
+        };
+        this.store.addThread(variant);
+        made = false;
+        this.broadcast({ type: "thread", thread: variant });
+        return id;
+      } catch (e) {
+        if (made) {
+          if (ws) await removeWorktree(project.path, ws.path).catch(() => undefined);
+          else this.removeBlankVariant(id);
+        }
+        throw e;
+      }
+    });
   }
 
   createThread(input: {
@@ -1892,6 +2096,7 @@ export class Hub {
    * goes wrong while the pull request is fetched is kept on it.
    */
   startPrReview(input: {
+    replay?: import("@moonagentic/protocol").PrReview["replay"];
     projectId: string;
     pr: string;
     reviewers: { agentId: string; model?: string | undefined }[];
@@ -1937,6 +2142,7 @@ export class Hub {
         repo: at?.repo ?? "",
         number,
         reviewers,
+        ...(input.replay ? { replay: input.replay } : {}),
         ...(input.judge
           ? {
               judge: {
@@ -1953,6 +2159,38 @@ export class Hub {
     });
     this.prepareInBackground(id, project, number, at?.repo);
     return id;
+  }
+
+  private async reviewProof(message: ReviewAction) {
+    const thread = this.requireLiveThread(message.threadId);
+    const review = thread.prReview;
+    checkReview(review, message);
+    if (this.publishingReviews.has(thread.id)) throw new Error("Publication en cours.");
+    if (message.choice.kind === "record") {
+      this.updateThread(thread.id, { prReview: withEvidence(review, message) });
+      return thread.id;
+    }
+    const replay = replaySelection(review, message);
+    const github = await this.pullRequests();
+    const live = await github?.find(review.repo, String(review.number));
+    if (
+      !live ||
+      live.repo.toLowerCase() !== review.repo.toLowerCase() ||
+      live.number !== review.number ||
+      live.head === review.head
+    )
+      throw new Error("Aucune nouvelle révision disponible pour cette PR.");
+    const current = this.requireLiveThread(thread.id);
+    checkReview(current.prReview, message);
+    if (this.locks.isLocked(thread.projectId)) throw new Error("Projet verrouillé.");
+    return this.startPrReview({
+      projectId: thread.projectId,
+      pr: `https://github.com/${review.repo}/pull/${review.number}`,
+      reviewers: review.reviewers,
+      judge: review.judge,
+      supervised: true,
+      replay,
+    });
   }
 
   /** Fetches the pull request, then starts the reviewers; what goes wrong is kept on the review. */
@@ -2022,7 +2260,11 @@ export class Hub {
     if (!github) throw new Error(NO_GITHUB("lire la PR"));
     const pr = await github.find(repo, String(number));
     if (!pr) throw new Error(`La PR #${number} n'existe pas dans ${repo}.`);
+    const previous = this.store.getThread(threadId)?.prReview?.replay;
+    if (previous && previous.head === pr.head)
+      throw new Error("Aucune révision plus récente à relire.");
     const { head, mergeBase } = await fetchPullRequest(project.path, number, pr.head, pr.base);
+    if (head !== pr.head) throw new Error("La tête de la PR a changé pendant la récupération.");
     if (this.closed) return;
     const start = await worktreeStart(project.path);
     // The folder starts at the pull request's last commit; its changes are counted from
@@ -2046,7 +2288,8 @@ export class Hub {
     };
     let changes: Awaited<ReturnType<typeof reviewChanges>>;
     try {
-      changes = await reviewChanges(workspace.path, mergeBase);
+      changes = await reviewChanges(workspace.path, mergeBase, true);
+      if (changes.revision !== head) throw new Error("Révision de départ différente ou modifiée.");
     } catch (error) {
       await drop();
       throw error;
@@ -2089,6 +2332,7 @@ export class Hub {
       base: pr.base,
       head,
       diff: diffText(changes),
+      ...(review.replay ? { replay: review.replay } : {}),
       others: review.reviewers.length - 1,
     });
     this.reviews.start(threadId, prompt);
@@ -2117,6 +2361,14 @@ export class Hub {
       if (!github?.setCommitStatus || !github.upsertComment) {
         throw new Error(NO_GITHUB("publier la revue sur GitHub"));
       }
+      const live = await github.find(review.repo, String(review.number));
+      if (
+        !live ||
+        live.head !== review.head ||
+        live.number !== review.number ||
+        live.repo.toLowerCase() !== review.repo.toLowerCase()
+      )
+        throw new Error("La PR a changé. Relis sa révision courante avant publication.");
       const comment = await github.upsertComment(
         review.repo,
         review.number,
@@ -2334,7 +2586,7 @@ export class Hub {
       agents: this.catalog.list(),
       quotas: this.quotas.list(),
       projects: this.store.listProjects(),
-      threads: this.store.listThreads().map((t) => this.asEnded(t)),
+      threads: this.store.listThreads().map((t) => reviewForDisplay(this.asEnded(t))),
       requests: this.pendingRequests(),
       questions: this.pendingQuestions(),
       hermes: this.hermes.status(),
@@ -2452,6 +2704,8 @@ export class Hub {
    */
   resume(threadId: string, sentId?: string): void {
     const thread = this.requireLiveThread(threadId);
+    if (thread.suspension)
+      throw new Error("Mission suspendue. Choisis sa reprise dans Suivi des missions.");
     if (this.turns.has(threadId)) throw new Error("L'agent travaille encore sur ce fil.");
     if (thread.queue?.length && this.sendNextQueued(threadId)) return;
     this.sendByUser(threadId, RESUME_TEXT, undefined, sentId);
@@ -2498,7 +2752,11 @@ export class Hub {
     mission?: string,
     submission?: { sentId?: string; attachments?: readonly string[] },
   ): string | undefined {
+    if (this.verifying.has(threadId))
+      throw new Error("Passation en cours. Vérifie la destination avant de renvoyer ce message.");
     const thread = this.requireLiveThread(threadId);
+    if (thread.suspension)
+      throw new Error("Mission suspendue. Choisis sa reprise dans Suivi des missions.");
     const queue = thread.queue ?? [];
     const id = randomUUID();
     if (
@@ -2665,13 +2923,28 @@ export class Hub {
   }
 
   /** Changes a message that waits; an empty text takes it out. */
-  editQueued(threadId: string, id: string, text: string): void {
-    const queue = this.requireThread(threadId).queue ?? [];
+  editQueued(
+    threadId: string,
+    id: string,
+    text: string,
+    expected?: string,
+    position?: number,
+  ): void {
+    const thread = this.requireThread(threadId);
+    if (expected !== undefined && expected !== queueRevision(thread))
+      throw new Error("La file ou le destinataire a changé. Vérifie le nouvel ordre.");
+    const queue = thread.queue ?? [];
     // Sent meanwhile: there is nothing left to change, and the screen already shows it.
     if (!queue.some((m) => m.id === id)) throw new Error("Ce message est déjà parti.");
     const next = text.trim()
-      ? queue.map((m) => (m.id === id ? { ...m, text: text.trim() } : m))
+      ? queue.map((m) => (m.id === id ? { ...m, text: text.trim(), revision: randomUUID() } : m))
       : queue.filter((m) => m.id !== id);
+    if (text.trim() && position !== undefined) {
+      if (!expected || position >= next.length)
+        throw new Error("Vérifie la position dans la file.");
+      const index = next.findIndex((row) => row.id === id);
+      next.splice(position, 0, next.splice(index, 1)[0]!);
+    }
     this.updateThread(threadId, { queue: next });
     const removed = !text.trim() && queue.find((m) => m.id === id)?.images;
     if (removed)
@@ -2698,8 +2971,14 @@ export class Hub {
    * named, which then goes first. A turn under way is stopped, and the message leaves as
    * soon as the agent has stopped.
    */
-  sendQueuedNow(threadId: string, id?: string): void {
-    const queue = this.requireLiveThread(threadId).queue ?? [];
+  sendQueuedNow(threadId: string, id?: string, expected?: string): void {
+    const thread = this.requireLiveThread(threadId);
+    if (thread.suspension)
+      throw new Error("Mission suspendue. Choisis sa reprise dans Suivi des missions.");
+    if (expected !== undefined && expected !== queueRevision(thread))
+      throw new Error("La file ou le destinataire a changé. Vérifie le nouvel ordre.");
+    const queue = thread.queue ?? [];
+    if (!queue.length) throw new Error("Ce message est déjà parti.");
     const busy = this.busy.get(threadId);
     if (busy) throw new Error(busy);
     if (id) {
@@ -2718,7 +2997,7 @@ export class Hub {
       if (!this.turns.has(threadId)) return;
     }
     if (!this.turns.has(threadId)) {
-      this.sendNextQueued(threadId);
+      if (!this.sendNextQueued(threadId)) throw new Error("La file n’a pas pu repartir.");
       return;
     }
     this.sendAfterStop.add(threadId);
@@ -2737,6 +3016,7 @@ export class Hub {
     const first = queue[0];
     if (
       !thread ||
+      thread.suspension ||
       !first ||
       thread.archived ||
       this.turns.has(threadId) ||
@@ -2779,7 +3059,11 @@ export class Hub {
     mission?: string,
     boundImages?: ImageRef[],
   ): void {
+    if (this.verifying.has(threadId))
+      throw new Error("Passation en cours. Vérifie la destination avant de renvoyer ce message.");
     const thread = this.requireLiveThread(threadId);
+    if (thread.suspension)
+      throw new Error("Mission suspendue. Choisis sa reprise dans Suivi des missions.");
     if (this.turns.has(threadId) || this.startingTurns.has(threadId)) {
       throw new Error("L'agent travaille encore sur ce fil.");
     }
@@ -2820,6 +3104,11 @@ export class Hub {
               at: Date.now(),
             };
             const seq = this.store.putItem(threadId, item);
+            this.store.beginAttempt(
+              thread,
+              itemId,
+              this.agents.name(thread.agentId) ?? thread.agentId,
+            );
             const saved = this.store.updateThread(threadId, {
               status: "running",
               error: null,
@@ -2858,7 +3147,7 @@ export class Hub {
             error: `${refused} : ce tour n'a pas pu aller au bout.`,
           });
         })
-        .finally(() => this.afterTurn(threadId));
+        .finally(() => this.afterTurn(threadId, itemId));
       this.turns.set(threadId, turn);
     } finally {
       this.startingTurns.delete(threadId);
@@ -2871,8 +3160,29 @@ export class Hub {
    * database refuses (see `wrote`) keeps neither the next from being tried nor the thread
    * from going on.
    */
-  private afterTurn(threadId: string): void {
+  private async afterTurn(threadId: string, userId: string): Promise<void> {
+    let reviewed = true;
+    // Keep the turn occupied until the checkout has been verified, before the next phase.
+    if (!this.closed) {
+      const ended = this.store.getThread(threadId);
+      if (ended?.role === "reviewer" && ended.parentId) {
+        const owner = this.store.getThread(ended.parentId);
+        const revision = owner?.prReview?.head;
+        if (owner?.prReview && reviewAtWork(owner.prReview)) {
+          reviewed = !!(
+            revision &&
+            owner.workspace &&
+            (await nothingPast(owner.workspace.path, revision))
+          );
+        }
+      }
+    }
     const cancelled = this.cancelled.has(threadId);
+    if (!this.closed)
+      this.wrote(() => {
+        const now = this.store.getThread(threadId);
+        if (now) this.store.endAttempt(this.asEnded(now), userId, cancelled);
+      });
     const cancelledByUser = this.userCancelled.delete(threadId);
     const prompted = this.promptedTurns.delete(threadId);
     const byUser = this.userTurns.delete(threadId);
@@ -2929,7 +3239,7 @@ export class Hub {
     // Last, so the review can give the thread its next message. A server stopping leaves
     // its reviews as they are, for the next start to find them cut short.
     try {
-      if (!this.closed) this.reviews.turnEnded(threadId, cancelled);
+      if (!this.closed) this.reviews.turnEnded(threadId, cancelled, reviewed);
     } catch (error) {
       console.error("Revue :", error);
     }
@@ -3037,10 +3347,12 @@ export class Hub {
    */
   private goOn(threadId: string, cancelled: boolean, failed: boolean, atOnce: boolean): void {
     if (this.closed || this.turns.has(threadId)) return;
-    const pendingReport = this.pendingHelperReports.get(threadId);
+    const onHold = this.store.getThread(threadId)?.suspension;
+    const pendingReport = onHold ? undefined : this.pendingHelperReports.get(threadId);
     if (pendingReport !== undefined) {
       const live = this.store.getThread(threadId);
       if (!live || live.archived) {
+        this.helperSources.delete(threadId);
         this.pendingHelperReports.delete(threadId);
       } else if (!cancelled && !this.helping(threadId)) {
         this.pendingHelperReports.delete(threadId);
@@ -3098,6 +3410,7 @@ export class Hub {
     const quotaAnswer = turn.some((i) => i.kind === "tool") ? undefined : said;
     const quota = quotaStopped(helperError, quotaAnswer);
     const done = !cancelled && !failed && !quota && stopped === undefined;
+    this.journeys.helperEnded(parent.id, helper.id, done);
     // Done, the step is; stopped by the user, it is the thread's again, as it was before.
     const step = (e: PlanEntry): PlanEntry => {
       const { helperId: _helperId, by: _by, endedAt: _endedAt, ...active } = e;
@@ -3132,7 +3445,15 @@ export class Hub {
           ? `${by} s'est arrêté sur une erreur${named ? ` pendant${named}` : ""} : ${now?.error ?? "sans message"}. Reprends toi-même ce qui reste.`
           : `${by} a fini${named || " ce que tu lui as confié"}, dans ton dossier et sur ta branche. Son rapport :\n\n${said || "(aucun mot)"}\n\nVérifie ce qu'il a fait, puis continue ton plan.`;
     // A thread put away meanwhile is not woken: it is no longer at work, that is all.
-    if (!parent.archived) this.tellHelped(parent.id, text);
+    if (!parent.archived) {
+      const source = turn.findLast((i) => i.kind === "user");
+      if (source)
+        this.helperSources.set(parent.id, [
+          ...(this.helperSources.get(parent.id) ?? []),
+          { threadId: helper.id, userId: source.id },
+        ]);
+      this.tellHelped(parent.id, text);
+    }
   }
 
   /** The helper's report goes to its thread once that one is free: after a turn the user asked. */
@@ -3147,12 +3468,31 @@ export class Hub {
       return;
     }
     this.pendingHelperReports.delete(threadId);
+    const receipt = "user:" + randomUUID();
     try {
-      this.send(threadId, all, HELPER_CONTEXT, undefined, "threads");
+      this.send(
+        threadId,
+        all,
+        HELPER_CONTEXT,
+        undefined,
+        "threads",
+        undefined,
+        undefined,
+        undefined,
+        receipt,
+      );
     } catch (error) {
       this.pendingHelperReports.set(threadId, all);
       if (!this.storageFailed(error)) console.error("Retour d'un agent d'appoint :", error);
+      return;
     }
+    const sources = this.helperSources.get(threadId);
+    this.helperSources.delete(threadId);
+    if (sources)
+      this.wrote(() => {
+        for (const source of sources)
+          this.store.linkHelper(source.threadId, source.userId, receipt);
+      });
   }
 
   /** A model's name as its messages are signed (« Sonnet 5.5 »), else its agent's. */
@@ -3202,6 +3542,7 @@ export class Hub {
     this.wrote(() => {
       this.putItem(coordinatorId, {
         id: `result:${threadId}:${asked.id}`,
+        attemptId: asked.id,
         kind: "result",
         threadId,
         title: thread.title,
@@ -3240,6 +3581,7 @@ export class Hub {
     const error = to.thread.error ?? "";
     this.putItem(to.coordinatorId, {
       id: `result:${threadId}:${to.turn}`,
+      attemptId: to.turn,
       kind: "result",
       threadId,
       title: to.thread.title,
@@ -3299,7 +3641,7 @@ export class Hub {
     if (coordinator.status !== "idle" || coordinator.held || coordinator.queue?.length) return;
     if (coordinator.quota?.state === "wait" || this.busy.has(coordinatorId)) return;
     // A project on hold starts nothing of its own: the news waits for it to go on.
-    if (this.paused(coordinator.projectId)) return;
+    if (coordinator.suspension || this.paused(coordinator.projectId)) return;
     if (this.storageDown || this.app.switching || this.removingProjects.has(coordinator.projectId))
       return;
     const wake = this.coordinators.news.take(
@@ -3620,7 +3962,7 @@ export class Hub {
   }
 
   /** The thread's changes since its branch started, for review before shipping. */
-  review(threadId: string): Promise<{ files: ReviewFile[]; omitted?: number }> {
+  review(threadId: string): Promise<{ files: ReviewFile[]; omitted?: number; revision?: string }> {
     return this.prService.review(threadId);
   }
 
@@ -3686,8 +4028,9 @@ export class Hub {
     threadId: string,
     number: number,
     head: string,
+    allowUntested?: boolean,
   ): Promise<PullRequestInfo | undefined> {
-    return this.prService.mergePullRequest(threadId, number, head);
+    return this.prService.mergePullRequest(threadId, number, head, allowUntested);
   }
 
   /** The pull request at this github.com address, for a link that shows its state. */
@@ -3713,8 +4056,8 @@ export class Hub {
     };
   }
 
-  restore(threadId: string, itemId: string): Promise<void> {
-    return restoreThread(this.restoreHost(), threadId, itemId);
+  restore(threadId: string, itemId: string, expected?: string): Promise<void> {
+    return restoreThread(this.restoreHost(), threadId, itemId, expected);
   }
 
   /** Finishes the steps back that were under way when the server stopped. */
@@ -3727,7 +4070,10 @@ export class Hub {
    * ones included, are kept in git. Bringing it back puts the worktree and the files back.
    */
   setArchived(threadId: string, archived: boolean): Promise<void> {
-    return this.lifecycle.setArchived(threadId, archived);
+    const parent = archived ? this.store.getThread(threadId)?.openedBy : undefined;
+    return this.lifecycle.setArchived(threadId, archived).then(() => {
+      if (parent) this.coordinators.drainLine(parent);
+    });
   }
 
   /** Whether the thread runs a review still at work, or is one of its threads. */
@@ -3740,7 +4086,10 @@ export class Hub {
    * with the commits on it, so no committed work is lost.
    */
   deleteThread(threadId: string): Promise<void> {
-    return this.lifecycle.deleteThread(threadId);
+    const parent = this.store.getThread(threadId)?.openedBy;
+    return this.lifecycle.deleteThread(threadId).then(() => {
+      if (parent) this.coordinators.drainLine(parent);
+    });
   }
 
   /** Removes the project and its threads from MoonAgentic; its folder is left as it is. */
@@ -3751,6 +4100,47 @@ export class Hub {
   /** Only folders MoonAgentic made for a thread are ever removed. */
   private isOurWorktree(dir: string): boolean {
     return this.ourFolder(dir) !== undefined;
+  }
+
+  private async handoff(message: Handoff): Promise<HandoffReceipt> {
+    const id = message.threadId;
+    if (
+      this.turns.has(id) ||
+      this.startingTurns.has(id) ||
+      this.helping(id) ||
+      this.busy.has(id) ||
+      this.permissions.hasWaiting(id)
+    )
+      throw new Error("Attends la fin du travail en cours.");
+    let receipt: HandoffReceipt | undefined;
+    await this.changeConfiguration(id, async () => {
+      this.verifying.add(id);
+      const read = () => this.requireLiveThread(id);
+      const report = (session: AgentSession) => ({
+        model: session.model?.current,
+        settings: session.settings,
+      });
+      try {
+        receipt = await verifyHandoff(message, {
+          read,
+          name: (key) => this.agents.name(key),
+          allows: (t, a, m) => this.coordinators.allowsModel(t, a, m),
+          planning: (t) => this.catalog.planning(t),
+          switch: () => this.lifecycle.switchAgent(id, message.agentId, true, message.model),
+          open: async () => report(await this.session(read())),
+          current: async () => {
+            const live = await this.pool.get(id)?.catch(() => undefined);
+            return live && !live.closed ? report(live) : undefined;
+          },
+          model: (m) => this.changeModel(id, m),
+          setting: (k, v) => this.changeSetting(id, k, v),
+        });
+      } finally {
+        this.verifying.delete(id);
+      }
+    });
+    if (!receipt) throw new Error("Passation non confirmée.");
+    return receipt;
   }
 
   /** Hands the thread to another agent between turns; it gets the conversation so far. */
@@ -4104,6 +4494,8 @@ export class Hub {
    */
   async close(): Promise<void> {
     this.closed = true;
+    this.journeys.close();
+    this.desktopActivity?.close();
     for (const stop of this.catchingUp.values()) stop();
     const deadline = Date.now() + CLOSE_LIMIT_MS;
     const upTo = (work: Promise<unknown>) => within(work, deadline - Date.now());
@@ -4356,6 +4748,7 @@ export class Hub {
       const hasInspectTool =
         !!this.coordinatorUrl && (!bot || !!bot.main || bot.accesses.includes("moonagentic"));
       const prompt = context ? `${context}\n\n${said}` : said;
+      this.journeys.prompt(thread.id, itemId);
       const stopReason = await session.prompt(prompt, preamble, [
         ...this.linksFor(session, text),
         ...this.attachments.blocks(thread.id, readyImages, !!session.promptCapabilities.image, {
@@ -4433,6 +4826,7 @@ export class Hub {
     if (!threadId) return project.path;
     const thread = this.requireThread(threadId);
     if (thread.projectId !== projectId) throw new Error("Ce fil n'est pas dans ce projet.");
+    if (thread.variant?.base === "blank") return this.blankVariant(thread.id);
     const botFolder = this.botFolder(thread);
     if (botFolder) return botFolder;
     if (thread.worksIn) {
@@ -4473,7 +4867,7 @@ export class Hub {
     const thread = this.store.getThread(threadId);
     if (!used || !thread) return;
     // Lost with a database that refuses it: a count, not the user's work.
-    this.wrote(() =>
+    const recorded = this.wrote(() =>
       this.store.recordUsage({
         at: Date.now(),
         projectId: thread.projectId,
@@ -4483,6 +4877,10 @@ export class Hub {
         ...used,
       }),
     );
+    if (recorded)
+      this.wrote(() => {
+        for (const alert of budgetAlerts(this.store, thread)) this.broadcast(alert);
+      });
   }
 
   /**
@@ -4635,7 +5033,9 @@ export class Hub {
 
   /** Makes the thread's worktree on first use; returns the folder the agent works in. */
   private async prepareWorkspace(threadId: string, project: Project): Promise<string> {
-    const worksIn = this.store.getThread(threadId)?.worksIn;
+    const source = this.store.getThread(threadId);
+    if (source?.variant?.base === "blank") return this.blankVariant(threadId);
+    const worksIn = source?.worksIn;
     if (worksIn) return this.borrowedFolder(worksIn);
     let workspace = this.store.getThread(threadId)?.workspace;
     if (!workspace) return project.path;
@@ -4830,6 +5230,186 @@ export class Hub {
           ...(autoReview ? { autoReview: true as const } : {}),
         }
       : project;
+  }
+
+  private readonly stoppingMissions = new Set<string>();
+
+  private async controlActivity(client: Client, message: Control): Promise<ActivityPanel> {
+    const { projectId, action } = message;
+    const project = () => {
+      if (
+        !this.store.getProject(projectId) ||
+        this.locks.isLocked(projectId) ||
+        this.removingProjects.has(projectId)
+      )
+        throw new Error("Projet inaccessible.");
+    };
+    project();
+    const threads = () => this.store.listThreads().filter((t) => t.projectId === projectId);
+    const rows = () =>
+      activityRows(
+        threads(),
+        this.planner.list().filter((t) => t.projectId === projectId),
+        (id) => ({
+          turn: this.turnIds.get(id),
+          active: this.turns.has(id) || this.startingTurns.has(id),
+          pending: this.stoppingMissions.has(id),
+          helper: this.helping(id),
+          busy: this.busy.has(id) || this.changing.has(id),
+        }),
+      );
+    const warnings: string[] = [];
+    const external: ActivityPanel["rows"] = [];
+    // An external scheduler gives the schedule, not proof that its process ended.
+    for (const bot of this.bots
+      .list()
+      .filter((b) => this.store.projectOfThread(b.threadId) === projectId)) {
+      try {
+        const routines = await this.bots.routines(bot.id);
+        for (const r of routines)
+          external.push({
+            id: "external:" + bot.id + ":" + r.id,
+            revision: "external",
+            category: "external",
+            state: "unknown",
+            name: bot.name + " · " + r.name,
+            hint: r.active ? "externalOn" : "externalOff",
+          });
+      } catch {
+        warnings.push("Calendrier du bot indisponible. État inconnu.");
+      }
+      project();
+    }
+    if (action) {
+      const selected = selectActivity(rows(), action);
+      if (action.mode === "resume" && this.paused(projectId))
+        throw new Error(
+          "Le projet est en pause globale. Réactive-le dans ses réglages avant la reprise sélective.",
+        );
+      const planIds = selected
+        .filter((row) => row.category === "plan")
+        .map((row) => row.id.slice(2));
+      if (action.mode === "stop") this.planner.pauseSelection(projectId, planIds, true);
+      const targets = selected.flatMap((row) =>
+        row.category === "thread" && row.threadId ? [this.requireLiveThread(row.threadId)] : [],
+      );
+      if (action.mode === "stop") {
+        // Reserve every selected thread before releasing even one slot. Stopping a
+        // parent also stops its helper, never the other way round.
+        const roots = targets.map((t) => ({ t, helper: this.helping(t.id), stamp: randomUUID() }));
+        const locked = this.store.transaction(() =>
+          roots.flatMap(({ t, helper, stamp }) => {
+            const ids = helper ? [t.id, helper] : [t.id];
+            return ids.map((id) => {
+              const live = this.requireLiveThread(id);
+              if (live.projectId !== projectId) throw new Error("Délégation indisponible.");
+              return this.store.updateThread(id, {
+                suspension: {
+                  id: stamp,
+                  state: "requested",
+                  at: Date.now(),
+                  resume:
+                    id === helper
+                      ? "parent"
+                      : live.held
+                        ? "line"
+                        : live.queue?.length
+                          ? "queue"
+                          : live.quota?.state === "wait"
+                            ? "quota"
+                            : "turn",
+                },
+              });
+            });
+          }),
+        );
+        for (const t of locked) this.stoppingMissions.add(t.id);
+        for (const t of locked) this.publishThread(t, { suspension: t.suspension });
+        for (const { t, helper, stamp } of roots) {
+          const stop = this.confirmStop(client, t.id, stamp, helper);
+          this.steps.add(stop);
+          void stop.then(
+            () => this.steps.delete(stop),
+            () => this.steps.delete(stop),
+          );
+        }
+      } else {
+        for (const t of targets) {
+          try {
+            this.releaseMission(t);
+          } catch (e) {
+            warnings.push(t.title + " · " + describe(e));
+          }
+        }
+      }
+      if (action.mode === "resume") {
+        try {
+          this.planner.pauseSelection(projectId, planIds, false);
+        } catch (e) {
+          warnings.push(describe(e));
+        }
+      }
+    }
+    return { rows: [...rows(), ...external], warnings, at: Date.now() };
+  }
+
+  private async confirmStop(client: Client, id: string, stamp: string, helper?: string) {
+    const ids = helper ? [helper, id] : [id];
+    let confirmed = false;
+    try {
+      await this.cancelByUser(id, client);
+      await Promise.all(ids.map((key) => this.whenIdle(key)));
+      confirmed = ids.every((key) => {
+        const t = this.store.getThread(key);
+        return (
+          !!t &&
+          t.suspension?.id === stamp &&
+          !this.turns.has(key) &&
+          !this.startingTurns.has(key) &&
+          !this.helping(key) &&
+          t.status !== "running" &&
+          t.status !== "waiting"
+        );
+      });
+    } catch {
+      /* Keep the hold in doubt. Only explicit verification can lift it. */
+    } finally {
+      for (const key of ids) this.stoppingMissions.delete(key);
+      if (!this.closed)
+        for (const key of ids) {
+          const hold = this.store.getThread(key)?.suspension;
+          if (hold?.id === stamp)
+            this.wrote(() =>
+              this.updateThread(key, {
+                suspension: { ...hold, state: confirmed ? "confirmed" : "unknown" },
+              }),
+            );
+        }
+    }
+  }
+
+  private releaseMission(t: Thread) {
+    const marker = t.suspension;
+    const live = this.requireLiveThread(t.id);
+    if (
+      !marker ||
+      marker.state !== "confirmed" ||
+      live.suspension?.id !== marker.id ||
+      this.turns.has(t.id) ||
+      this.helping(t.id)
+    )
+      throw new Error("Arrêt non confirmé.");
+    this.updateThread(t.id, { suspension: undefined });
+    try {
+      if (live.held && live.openedBy) this.coordinators.drainLine(live.openedBy);
+      else if (live.queue?.length) {
+        if (!this.sendNextQueued(t.id)) throw new Error("La file n’a pas pu repartir.");
+      } else if (live.quota?.state === "wait") void this.quotaRelief.tick();
+      else this.sendAutoResume(t.id);
+    } catch (e) {
+      if (!this.turns.has(t.id)) this.updateThread(t.id, { suspension: marker });
+      throw e;
+    }
   }
 
   /** Whether the project is on hold; see {@link Project.paused}. */
@@ -5334,10 +5914,17 @@ export class Hub {
       // where it is, not from what the database holds of it.
       const last = this.lastItemOf(threadId);
       if (last?.kind !== kind) {
-        const model = kind === "agent" ? this.store.getThread(threadId)?.model : undefined;
+        const source = kind === "agent" ? this.store.getThread(threadId) : undefined;
+        const model = source?.model;
         const item: TextItem = {
           id: `${kind}:${randomUUID()}`,
           kind,
+          ...(source
+            ? {
+                agentId: source.agentId,
+                authorName: this.agents.name(source.agentId) ?? source.agentId,
+              }
+            : {}),
           text,
           at: Date.now(),
           ...(model ? { model } : {}),
@@ -5493,6 +6080,7 @@ export class Hub {
    * writes pass again, and the screens get it now: the thread does not look at work for good.
    */
   private settleTurn(threadId: string, end: TurnEnd): void {
+    this.journeys.settled(threadId, end.status === "error", this.cancelled.has(threadId));
     if (this.wrote(() => this.updateThread(threadId, end))) {
       this.unsettled.delete(threadId);
       return;
@@ -5919,6 +6507,7 @@ export class Hub {
     for (const [id, held] of this.unsaved) if (held.threadId === threadId) this.unsaved.delete(id);
     this.unsettled.delete(threadId);
     this.pendingHelperReports.delete(threadId);
+    this.helperSources.delete(threadId);
     this.stoppedHelpers.delete(threadId);
   }
 
@@ -5928,7 +6517,10 @@ export class Hub {
 
   private publishThread(saved: Thread, patch: Parameters<Store["updateThread"]>[1]): void {
     const threadId = saved.id;
-    if (patch.archived === true) this.pendingHelperReports.delete(threadId);
+    if (patch.archived === true) {
+      this.pendingHelperReports.delete(threadId);
+      this.helperSources.delete(threadId);
+    }
     // A state written now replaces the end that waited to be written.
     if (patch.status) this.unsettled.delete(threadId);
     // A turn's end that waits to be written still shows over a change of anything else.
@@ -5939,6 +6531,7 @@ export class Hub {
   }
 
   private sendToViewers(threadId: string, message: ServerMessage): void {
+    if (message.type === "item") this.journeys.item(threadId, message.item.id, message.item.kind);
     for (const client of this.clients)
       if (client.openThreadIds?.has(threadId)) client.send(message);
   }
@@ -6074,12 +6667,17 @@ export class Hub {
   }
 
   private broadcast(message: ServerMessage): void {
+    this.desktopActivity?.update(message);
     if (message.type === "thread") {
+      this.journeys.status(message.thread);
       this.push.threadChanged(message.thread);
       this.activity?.threadChanged(message.thread);
       this.hermes.threadChanged(message.thread);
       this.threadClock.threadChanged(message.thread);
+      message = { ...message, thread: reviewForDisplay(message.thread) };
     } else if (message.type === "threadRemoved") {
+      const removedId = message.threadId;
+      this.journeys.removeHidden((threadId) => threadId === removedId);
       this.push.threadRemoved(message.threadId);
       this.activity?.threadRemoved(message.threadId);
       this.hermes.threadRemoved(message.threadId);

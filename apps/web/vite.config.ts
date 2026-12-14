@@ -1,3 +1,4 @@
+import { textScale } from "./text-scale.ts";
 import react from "@vitejs/plugin-react";
 import { defineConfig, type Plugin } from "vite";
 
@@ -20,6 +21,7 @@ const buildId = (): Plugin => {
 
 export default defineConfig({
   plugins: [react(), buildId()],
+  css: { postcss: { plugins: [textScale] } },
   build: {
     rolldownOptions: {
       output: {

@@ -1,3 +1,5 @@
+import { tr } from "./i18n/text.ts";
+import { permissionText } from "./i18n/messages/permission.ts";
 // What waits on the user, as the decision card above the composer shows it: permission
 // requests and questions, of the thread on screen first, then of every other thread.
 import type {
@@ -122,21 +124,89 @@ export interface Choice {
  * word, which may say anything: the note says whether the choice allows or refuses.
  */
 const PERMISSION_NOTE: Record<PermissionOption["kind"], string> = {
-  allow_once: "Autorisé cette fois seulement",
-  allow_always: "Autorisé sans redemander pour ce genre d'action",
-  reject_once: "L'agent ne le fait pas et continue autrement",
-  reject_always: "Refusé à chaque fois, sans redemander",
+  get allow_once() {
+    return permissionText("justOnce");
+  },
+  get allow_always() {
+    return permissionText("always");
+  },
+  get reject_once() {
+    return permissionText("denied");
+  },
+  get reject_always() {
+    return permissionText("deniedAlways");
+  },
 };
 
 /** The choice MoonAgentic adds: allow this call and every similar one in the thread. */
 export const THREAD_GRANT = "moon:thread";
 
+const threadOption = (option: PermissionOption) =>
+  option.scope === "thread" && option.kind === "allow_always" && option.optionId === THREAD_GRANT;
+export function permissionScope(option: PermissionOption) {
+  if (threadOption(option)) return permissionText("threadDuration");
+  switch (option.kind) {
+    case "allow_once":
+      return permissionText("onceDuration");
+    case "reject_once":
+      return permissionText("refuseDuration");
+    case "allow_always":
+      return permissionText("alwaysDuration");
+    case "reject_always":
+      return permissionText("alwaysRefuseDuration");
+  }
+}
+/** Normalize the fields that define a form, independent of JSON key order. */
+export function questionRevision(questions: ToolQuestion[]) {
+  return JSON.stringify(
+    questions.map((q) => [q.question, q.options, !!q.multi, q.descriptions, q.previews]),
+  );
+}
+export function stillAsking(
+  questions: PendingQuestion[],
+  wait: Extract<Wait, { kind: "question" }>,
+) {
+  const found = questions.find(
+    (q) => q.threadId === wait.threadId && q.itemId === wait.id && q.at === wait.at,
+  );
+  return (
+    !!found &&
+    (found.questions === wait.questions ||
+      questionRevision(found.questions) === questionRevision(wait.questions))
+  );
+}
+
+export function stillPending(
+  requests: PendingRequest[],
+  wait: Extract<Wait, { kind: "permission" }>,
+  optionId: string,
+) {
+  const current = requests.find((r) => r.threadId === wait.threadId && r.itemId === wait.id);
+  if (!current || current.at !== wait.at || current.title !== wait.title) return false;
+  const now = current.options.find((o) => o.optionId === optionId);
+  const before = wait.options.find((o) => o.optionId === optionId);
+  return (
+    !!now &&
+    !!before &&
+    now.kind === before.kind &&
+    now.name === before.name &&
+    now.scope === before.scope
+  );
+}
 /** What each choice is called beside « Autoriser pour ce fil », said from its kind alone. */
 const PERMISSION_LABEL: Record<PermissionOption["kind"], string> = {
-  allow_once: "Autoriser cette fois",
-  allow_always: "Toujours autoriser",
-  reject_once: "Refuser",
-  reject_always: "Toujours refuser",
+  get allow_once() {
+    return permissionText("allowOnce");
+  },
+  get allow_always() {
+    return permissionText("allowAlways");
+  },
+  get reject_once() {
+    return tr("decline");
+  },
+  get reject_always() {
+    return permissionText("refuseAlways");
+  },
 };
 
 /**
@@ -147,7 +217,7 @@ const PERMISSION_LABEL: Record<PermissionOption["kind"], string> = {
 export function permissionChoices(options: PermissionOption[]): Choice[] {
   const rank = (o: PermissionOption) =>
     ["allow_once", "allow_always", "reject_once", "reject_always"].indexOf(o.kind);
-  const thread = options.find((o) => o.optionId === THREAD_GRANT);
+  const thread = options.find(threadOption);
   const rest = [...options].filter((o) => o !== thread).sort((a, b) => rank(a) - rank(b));
   if (!thread) {
     return rest.map((o) => ({
@@ -161,7 +231,7 @@ export function permissionChoices(options: PermissionOption[]): Choice[] {
     rest.find((o) => o.kind === "reject_once") ?? rest.find((o) => o.kind === "reject_always");
   const kept = [once, no].filter((o): o is PermissionOption => !!o);
   return [
-    { value: thread.optionId, label: "Autoriser pour ce fil", recommended: true },
+    { value: thread.optionId, label: permissionText("allowThread"), recommended: true },
     ...(kept.length ? kept : rest).map((o) => ({
       value: o.optionId,
       label: PERMISSION_LABEL[o.kind],
@@ -196,7 +266,7 @@ export function answerText(questions: ToolQuestion[], answers: QuestionAnswer[])
 
 /** The option that refuses a permission request once, for an answer in the user's own words. */
 export const refusal = (options: PermissionOption[]) =>
-  options.find((o) => o.kind === "reject_once") ?? options.find((o) => o.kind === "reject_always");
+  options.find((o) => o.kind === "reject_once");
 
 export type CardKey =
   | { do: "pick"; index: number }

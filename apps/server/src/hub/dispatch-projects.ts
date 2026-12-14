@@ -1,4 +1,5 @@
 // ClientMessage handlers for projects, workspaces, git/GitHub, local files, and artifacts.
+import { relayReading } from "./reading.ts";
 import { stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -11,6 +12,7 @@ import { cloneGithubRepo, githubRepos, githubStatus, parseGithubRepo } from "../
 import { githubAccount } from "../github-account.ts";
 import { findClones } from "../local-clones.ts";
 import {
+  projectProfile,
   linkClaude,
   readSetup,
   removeCommand,
@@ -68,6 +70,10 @@ export type ProjectClientMessage = Extract<
       | "project.setAutoPull"
       | "project.setAutoReview"
       | "project.setPaused"
+      | "project.quotaPreview"
+      | "project.controlActivity"
+      | "project.delivery"
+      | "project.profile"
       | "project.setQuotaRules"
       | "project.setLook"
       | "project.setup"
@@ -81,6 +87,9 @@ export type ProjectClientMessage = Extract<
       | "artifacts.list"
       | "artifacts.delete"
       | "artifacts.setLibraries"
+      | "reading.share"
+      | "reading.list"
+      | "reading.resume"
       | "artifacts.open"
       | "file.open"
       | "project.branches"
@@ -184,7 +193,12 @@ export async function handleProjectMessage(
         message.type === "workspace.pr"
           ? host.pullRequest(message.threadId)
           : message.type === "workspace.mergePr"
-            ? host.mergePullRequest(message.threadId, message.number, message.head)
+            ? host.mergePullRequest(
+                message.threadId,
+                message.number,
+                message.head,
+                message.allowUntested,
+              )
             : host.pullRequestAt(message.url);
       client.send(
         await asked.then(
@@ -336,6 +350,46 @@ export async function handleProjectMessage(
       await host.setPaused(project, message.paused);
       return;
     }
+    case "project.quotaPreview": {
+      const at = Date.now();
+      if (!host.store.getProject(message.projectId)) throw new Error("Projet introuvable.");
+      const lines = host.quotaPreview(message.projectId, at, message.threadId, message.unknown);
+      client.send({ type: "quotaPreview", requestId: message.requestId, at, lines });
+      return;
+    }
+    case "project.controlActivity": {
+      const panel = await host.controlActivity(client, message);
+      client.send({ type: "activityControl", requestId: message.requestId, panel });
+      return;
+    }
+    case "project.delivery": {
+      const record = await host.prService.delivery(message.projectId, message.query);
+      client.send({ type: "deliveryRecord", requestId: message.requestId, record });
+      return;
+    }
+    case "project.profile": {
+      const project = host.store.getProject(message.projectId);
+      if (!project || host.locks.isLocked(project.id)) throw new Error("Projet indisponible.");
+      const settings = host.coordinators.coordinatorSettings();
+      const preview = projectProfile(
+        project,
+        message,
+        settings.projectRoutes?.[project.id] ?? {},
+        host.catalog.list(),
+        (routes) =>
+          host.coordinators.setCoordinatorSettings({
+            ...settings,
+            projectRoutes: { ...settings.projectRoutes, [project.id]: routes },
+          }),
+      );
+      client.send({
+        type: "profilePreview",
+        requestId: message.requestId,
+        projectId: project.id,
+        ...preview,
+      });
+      return;
+    }
     case "project.setQuotaRules": {
       const project = host.store.getProject(message.projectId);
       if (!project) throw new Error("Ce projet n'existe plus.");
@@ -389,7 +443,7 @@ export async function handleProjectMessage(
       const dir = project.path;
       switch (message.type) {
         case "project.saveRules":
-          saveRules(dir, message.text);
+          saveRules(dir, message.text, message.expected);
           break;
         case "project.saveMemory": {
           const before = host.memory.text(project.id);
@@ -443,6 +497,11 @@ export async function handleProjectMessage(
     case "artifacts.setLibraries":
       host.store.setSetting(ARTIFACT_LIBRARIES, message.on);
       host.broadcast({ type: "artifactLibraries", on: message.on });
+      return;
+    case "reading.list":
+    case "reading.resume":
+    case "reading.share":
+      await relayReading(host, client, message);
       return;
     case "artifacts.open": {
       if (message.artifactId) {
@@ -573,8 +632,9 @@ export async function handleProjectMessage(
       // The panel waits for this reply, so a failure is sent to it rather than thrown.
       client.send(
         await host.review(message.threadId).then(
-          ({ files, omitted }) => ({
+          ({ files, omitted, revision }) => ({
             type: "review",
+            ...(revision ? { revision } : {}),
             threadId: message.threadId,
             files,
             ...(omitted ? { omitted } : {}),

@@ -1,3 +1,4 @@
+import { useFocusScope } from "../access/focus.ts";
 // The whole plan of a thread on the phone, opened from its pill: loaded the first time it
 // opens, over the top of the page.
 import type { PlanEntry, Thread } from "@moonagentic/protocol";
@@ -24,6 +25,8 @@ export function PlanPanel({
 }) {
   const { mounted, leaving } = useExit(open, 200);
   useScrFlag("pl", open);
+  const root = useRef<HTMLDivElement>(null);
+  useFocusScope(root, open && mounted);
   const close = useRef<HTMLButtonElement>(null);
   const shut = useRef(onClose);
   shut.current = onClose;
@@ -43,6 +46,10 @@ export function PlanPanel({
     <>
       <div className={`plscrim${leaving ? " out" : ""}`} onClick={onClose} />
       <div
+        ref={root}
+        tabIndex={-1}
+        inert={!open}
+        aria-modal
         className={`plpan${leaving ? " out" : ""}`}
         role="dialog"
         aria-label={`Plan : ${thread.title}`}

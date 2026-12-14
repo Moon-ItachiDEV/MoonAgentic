@@ -1,8 +1,13 @@
+import { appLock } from "./app-lock.ts";
+import { inbox } from "./decisions.ts";
+import { localNotices } from "./local-notices.ts";
 // Browser notifications, on this device only: asked for in the settings, then shown when a
 // thread starts waiting for the user or its pull request is ready, while MoonAgentic stays open in a tab.
 import {
+  MAX_MUTED_PROJECTS,
   type Notice,
   noticesFor,
+  displayNotice,
   onComputer,
   onPhone,
   settledTags,
@@ -10,7 +15,9 @@ import {
 } from "@moonagentic/protocol";
 import { updateNotice } from "./app-update.ts";
 import { connection } from "./connection.ts";
-import { desktopShell } from "./desktop.ts";
+import { type DesktopNoticeResult, desktopShell } from "./desktop.ts";
+import { tr } from "./i18n/text.ts";
+import { MUTED_PREFIX, mutedProjects } from "./push-device.ts";
 import { readPref, writePref } from "./prefs.ts";
 import { navigate } from "./router.ts";
 import { isPageHidden } from "./visibility.ts";
@@ -40,29 +47,38 @@ let worker: Promise<ServiceWorkerRegistration | undefined> | undefined;
 export const projectMuted = (projectId: string) =>
   readPref(`notifications.muted.${projectId}`) === "true";
 
-const MUTED_PREFIX = "moonagentic.notifications.muted.";
-
-/** Reads muted project ids from localStorage and syncs notification prefs to Electron. */
-function syncDesktopNotificationPrefs(): void {
+/** Never replace the desktop's last valid exclusions with an incomplete read. */
+function syncDesktopNotificationPrefs(snapshot?: string[]): void {
   const desktop = desktopShell();
   if (!desktop?.syncNotifications) return;
-  const mutedProjects: string[] = [];
-  try {
-    for (let i = 0; i < localStorage.length; i++) {
-      const key = localStorage.key(i);
-      if (key?.startsWith(MUTED_PREFIX) && localStorage.getItem(key) === "true") {
-        mutedProjects.push(key.slice(MUTED_PREFIX.length));
-      }
-    }
-  } catch {
-    // storage unavailable
-  }
-  desktop.syncNotifications({ enabled: readPref("notifications") === "true", mutedProjects });
+  const list = snapshot ?? mutedProjects();
+  if (!list) return;
+  desktop.syncNotifications({ enabled: readPref("notifications") === "true", mutedProjects: list });
 }
 
-export function setProjectMuted(projectId: string, muted: boolean): void {
-  writePref(`notifications.muted.${projectId}`, String(muted));
-  syncDesktopNotificationPrefs();
+/** Only publish choices the device could keep. Existing oversized lists can still shrink. */
+export function setProjectMuted(projectId: string, muted: boolean): string | undefined {
+  const list = mutedProjects();
+  if (!list) return tr("projectMuteStorage");
+  const index = list.indexOf(projectId);
+  const wasMuted = index >= 0;
+  if (wasMuted === muted) return;
+  if (muted && list.length >= MAX_MUTED_PROJECTS) return tr("projectMuteLimit", MAX_MUTED_PROJECTS);
+  const key = MUTED_PREFIX + projectId;
+  try {
+    // Removing the key works even at quota, unlike replacing "true" with "false".
+    if (muted) localStorage.setItem(key, "true");
+    else localStorage.removeItem(key);
+    if (localStorage.getItem(key) !== (muted ? "true" : null)) return tr("projectMuteStorage");
+  } catch {
+    return tr("projectMuteStorage");
+  }
+  if (muted) {
+    list.push(projectId);
+    list.sort();
+  } else list.splice(index, 1);
+  inbox.update(connection.getState(), projectMuted, true);
+  syncDesktopNotificationPrefs(list);
 }
 
 /** Phones show a notification only through a service worker; a computer does without. */
@@ -96,6 +112,7 @@ export async function enableNotifications(): Promise<NotificationPermission> {
 }
 
 export function disableNotifications(): void {
+  deferred.clear();
   writePref("notifications", "false");
   syncDesktopNotificationPrefs();
 }
@@ -106,29 +123,48 @@ const openThread = (threadId: string) => {
   if (threadId) navigate({ name: "thread", threadId });
 };
 
-/** Shows one notification; a touch on it opens its thread. False when the browser refused. */
-export async function showNotice(notice: Notice): Promise<boolean> {
-  const options = {
-    body: notice.body,
-    tag: notice.tag,
-    icon: "/icon-192.png",
-    data: { threadId: notice.threadId },
-  };
+function hideNoticeContent() {
+  const state = connection.getState();
+  return (
+    appLock.locked() ||
+    state.lockPin ||
+    !!state.notifications.hideContent ||
+    !!state.notificationEdit?.hideContent
+  );
+}
+
+/** A native acknowledgement confirms acceptance. The system may still silence the notice. */
+export async function requestNotice(
+  source: Notice,
+  validate?: () => Notice | undefined,
+): Promise<DesktopNoticeResult | "sent"> {
   const desktop = desktopShell();
-  if (desktop) {
-    desktop.notify({
-      title: notice.title,
+  try {
+    const sw = desktop ? undefined : await registration();
+    // Check other tabs after acquiring the delivery lock and waiting for
+    // the service worker. A settings test is explicit and has no validator.
+    const decision = !desktop && validate ? await askOtherTabs() : "show";
+    if (decision === "skip") return "failed";
+    const latest = validate ? validate() : source;
+    if (!latest) return "failed";
+    const notice = displayNotice(latest, decision === "hide" || hideNoticeContent());
+    const options = {
       body: notice.body,
       tag: notice.tag,
-      threadId: notice.threadId,
-    });
-    return true;
-  }
-  try {
-    const sw = await registration();
+      icon: "/icon-192.png",
+      data: { threadId: notice.threadId },
+    };
+    if (desktop) {
+      return await desktop.notify({
+        title: notice.title,
+        body: notice.body,
+        tag: notice.tag,
+        threadId: notice.threadId,
+      });
+    }
     if (sw) {
       await sw.showNotification(notice.title, options);
-      return true;
+      return "sent";
     }
     const shown = new Notification(notice.title, options);
     plain.get(notice.tag)?.close();
@@ -137,9 +173,9 @@ export async function showNotice(notice: Notice): Promise<boolean> {
       shown.close();
       openThread(notice.threadId);
     };
-    return true;
+    return "sent";
   } catch {
-    return false;
+    return "failed";
   }
 }
 
@@ -180,21 +216,28 @@ const tabs = (() => {
   }
 })();
 
-/** Resolves true when another MoonAgentic tab is in front of the user right now. */
-function anotherTabInFront(): Promise<boolean> {
-  if (!tabs) return Promise.resolve(false);
+/** A different tab may be editing privacy while this one wins the right to
+ * post. A foreground tab suppresses the alert even if a hidden one replied first. */
+type TabDecision = "skip" | "hide" | "show";
+function askOtherTabs(): Promise<TabDecision> {
+  if (!tabs) return Promise.resolve("show");
+  let hide = false;
   const ask = Math.random().toString(36).slice(2);
   return new Promise((resolve) => {
-    const done = (answer: boolean) => {
+    const done = (answer: TabDecision) => {
       tabs.removeEventListener("message", heard);
       clearTimeout(timer);
       resolve(answer);
     };
     const heard = (event: MessageEvent) => {
       const data = event.data as { type?: string; ask?: string } | null;
-      if (data?.type === "in-front" && data.ask === ask) done(true);
+      // Privacy can also tighten after the other tab answered the query.
+      if (data?.type === "mask-pending") hide = true;
+      if (data?.ask !== ask) return;
+      if (data.type === "in-front") done("skip");
+      else if (data.type === "hide-content") hide = true;
     };
-    const timer = setTimeout(() => done(false), ASK_MS);
+    const timer = setTimeout(() => done(hide ? "hide" : "show"), ASK_MS);
     tabs.addEventListener("message", heard);
     tabs.postMessage({ type: "anyone-in-front", ask });
   });
@@ -208,25 +251,44 @@ function wantedHere(notice: Notice): boolean {
     : onComputer(state.notifications, notice.kind);
 }
 
-/**
- * Shows a notice unless the user already sees MoonAgentic, in this tab or another: the
- * sidebar's pills tell them there. Of several tabs in the background, one shows it.
- */
-async function notify(notice: Notice): Promise<void> {
-  // Where the user sent this kind: not to this device, or only in the app.
-  if (!wantedHere(notice)) return;
-  const desktop = desktopShell();
-  // The desktop app has a single window and no Web Push: notify right away without cross-tab waits.
-  if (desktop) {
-    if (inFront()) return;
-    await showNotice(notice);
+const deferred = localNotices();
+let timer: ReturnType<typeof setTimeout> | undefined;
+function flush() {
+  if (!deferred.waiting() || !connection.hasCurrentSnapshot()) return;
+  if (!notificationsOn() || readPref("notifications.push") === "true") {
+    deferred.clear();
     return;
   }
-  // The server sends it through Web Push, which shows it even with the app closed.
-  if (readPref("notifications.push") === "true") return;
-  if (inFront() || (await anotherTabInFront())) return;
-  if (!("locks" in navigator)) {
-    await showNotice(notice);
+  for (const item of deferred.pending(connection.getState(), Date.now())) void notify(item);
+  schedule();
+}
+function schedule() {
+  if (!timer && deferred.waiting())
+    timer = setTimeout(() => {
+      timer = undefined;
+      flush();
+    }, 30_000);
+}
+
+/** Arbitrate across tabs, and never deliver an alert from a previous session. */
+async function notify(notice: Notice): Promise<void> {
+  const desktop = desktopShell();
+  const token = connection.getToken();
+  const check = () => {
+    if (token !== connection.getToken() || !notificationsOn() || inFront()) return;
+    if (!desktop && readPref("notifications.push") === "true") return;
+    const state = connection.getState();
+    if (!connection.hasCurrentSnapshot()) {
+      if (state.ready && state.status !== "unauthorized") deferred.interrupted(notice);
+      return;
+    }
+    const current = deferred.check(notice, state, projectMuted, Date.now());
+    schedule();
+    return current;
+  };
+  if (!check()) return;
+  if (desktop || !("locks" in navigator)) {
+    await requestNotice(notice, check);
     return;
   }
   await navigator.locks.request(
@@ -235,7 +297,7 @@ async function notify(notice: Notice): Promise<void> {
     async (lock) => {
       // Another tab took it: the notice is its to show.
       if (!lock) return;
-      await showNotice(notice);
+      if ((await requestNotice(notice, check)) === "failed") return;
       // Held a moment, so a tab that was slower to hear of the change finds it taken.
       await new Promise((resolve) => setTimeout(resolve, HOLD_MS));
     },
@@ -251,7 +313,10 @@ export function startNotifications(): void {
   // service worker serves only browsers.
   const desktop = desktopShell();
   if (desktop) {
-    desktop.onOpen(openThread);
+    desktop.onOpen((id) => (id === "/planner" ? navigate({ name: "planner" }) : openThread(id)));
+    const syncLock = () => desktop.locked?.(appLock.locked());
+    syncLock();
+    appLock.subscribe(syncLock);
     syncDesktopNotificationPrefs();
   } else if (notificationsOn()) void registration();
   // A touch on a notification shown by the service worker comes back as a message.
@@ -263,16 +328,51 @@ export function startNotifications(): void {
   });
   tabs?.addEventListener("message", (event: MessageEvent) => {
     const data = event.data as { type?: string; ask?: string } | null;
-    if (data?.type === "anyone-in-front" && inFront()) {
-      tabs.postMessage({ type: "in-front", ask: data.ask });
-    }
+    if (data?.type !== "anyone-in-front") return;
+    if (inFront()) tabs.postMessage({ type: "in-front", ask: data.ask });
+    else if (hideNoticeContent()) tabs.postMessage({ type: "hide-content", ask: data.ask });
   });
+  let masked = false;
+  function announceMask() {
+    const next = hideNoticeContent();
+    if (next && !masked) tabs?.postMessage({ type: "mask-pending" });
+    masked = next;
+  }
+  appLock.subscribe(announceMask);
+  let session = connection.getToken();
   let before: Thread[] | undefined;
   let lastApp: unknown;
-  connection.subscribe(() => {
+  let lastSettings: unknown;
+  function record() {
+    announceMask();
     const state = connection.getState();
+    if (session !== connection.getToken() || state.status === "unauthorized") {
+      inbox.clear();
+      deferred.clear();
+      before = undefined;
+      lastSettings = undefined;
+      session = connection.getToken();
+    }
+    if (connection.hasCurrentSnapshot()) inbox.update(state, projectMuted);
+  }
+  record();
+  window.addEventListener("storage", (e) => {
+    if (e.key?.startsWith(MUTED_PREFIX)) inbox.update(connection.getState(), projectMuted, true);
+  });
+
+  connection.onTransition(() => {
+    const state = connection.getState();
+    record();
+    if (!connection.hasCurrentSnapshot()) {
+      lastSettings = undefined;
+      return;
+    }
+    if (lastSettings !== state.notifications) {
+      lastSettings = state.notifications;
+      flush();
+    }
     // A newer version of MoonAgentic, once per version on this device.
-    if (state.ready && state.app !== lastApp) {
+    if (state.app !== lastApp) {
       lastApp = state.app;
       const update = updateNotice(state.app, readPref("update.told"));
       if (update && notificationsOn() && wantedHere(update)) {
@@ -280,16 +380,15 @@ export function startNotifications(): void {
         void notify(update);
       }
     }
-    if (!state.ready || state.threads === before) return;
+    if (state.threads === before) return;
     const was = before;
     before = state.threads;
     if (!was || !notificationsOn()) return;
     // An answer given in the app takes the notification about it away.
-    for (const tag of settledTags(was, state.threads)) void closeNotice(tag);
-    for (const notice of noticesFor(was, state.threads, state.bots)) {
-      const thread = state.threads.find((t) => t.id === notice.threadId);
-      // A bot says in its profile whether it notifies: its conversation's project is not asked.
-      if (!thread || thread.bot || !projectMuted(thread.projectId)) void notify(notice);
+    for (const tag of settledTags(was, state.threads)) {
+      deferred.forget(tag);
+      void closeNotice(tag);
     }
+    for (const notice of noticesFor(was, state.threads, state.bots)) void notify(notice);
   });
 }

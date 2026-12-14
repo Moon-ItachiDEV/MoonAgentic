@@ -7,6 +7,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   realpathSync,
   rmdirSync,
   rmSync,
@@ -826,7 +827,8 @@ const pathspecArgs = (file: string) => [`--pathspec-from-file=${file}`, "--paths
 export function reviewChanges(
   dir: string,
   base: string,
-): Promise<{ files: ReviewFile[]; omitted?: number }> {
+  identify = false,
+): Promise<{ files: ReviewFile[]; omitted?: number; revision?: string }> {
   return withScratchIndex(dir, async (env) => {
     const untracked = (await git(dir, ["ls-files", "-z", "--others", "--exclude-standard"], env))
       .split("\0")
@@ -836,9 +838,28 @@ export function reviewChanges(
         git(dir, ["--literal-pathspecs", "add", "--intent-to-add", ...pathspecArgs(file)], env),
       );
     }
+    // Never stamp an uncommitted patch with the checks of HEAD. If clean, pin
+    // both reads to that commit, even if another process edits the tree meanwhile.
+    let revision: string | undefined;
+    if (identify && !untracked.length) {
+      const head = (await git(dir, ["rev-parse", "--verify", "HEAD"], env).catch(() => "")).trim();
+      if (
+        head &&
+        (await git(
+          dir,
+          ["diff", "--quiet", "--no-ext-diff", "--no-textconv", head, "--"],
+          env,
+        ).then(
+          () => true,
+          () => false,
+        ))
+      )
+        revision = head;
+    }
+    const compare = revision ? [base, revision, "--"] : [base];
     const numstat = await git(
       dir,
-      ["diff", "--numstat", "-z", "-M", "--submodule=short", base],
+      ["diff", "--numstat", "-z", "-M", "--submodule=short", ...compare],
       env,
     );
     // An external diff tool from the user's config would replace the unified diff, and a
@@ -857,7 +878,7 @@ export function reviewChanges(
         "--no-textconv",
         "-M",
         "--submodule=short",
-        base,
+        ...compare,
       ],
       env,
       (text) => patch.take(text),
@@ -865,7 +886,7 @@ export function reviewChanges(
     patch.end();
     const { files, total } = filesOf(numstat, patch.sections, MAX_REVIEW_FILES);
     const omitted = total - files.length;
-    return omitted > 0 ? { files, omitted } : { files };
+    return { files, ...(omitted > 0 ? { omitted } : {}), ...(revision ? { revision } : {}) };
   });
 }
 
@@ -1096,8 +1117,12 @@ async function keepNewFilesAsTheyAre(
  * Writes again, as their bytes were kept, the files new to the branch that `git read-tree -u`
  * converted as it wrote them out, with the index `env` names.
  */
-async function writeNewFilesAsTheyAre(dir: string, env: NodeJS.ProcessEnv): Promise<void> {
-  const fresh = await newFiles(dir, env);
+async function writeNewFilesAsTheyAre(
+  dir: string,
+  env: NodeJS.ProcessEnv,
+  only?: ReadonlySet<string>,
+): Promise<void> {
+  const fresh = (await newFiles(dir, env)).filter((f) => !only || only.has(f.file));
   if (!fresh.length) return;
   await readBlobs(
     dir,
@@ -1255,6 +1280,160 @@ async function declaredSubmodules(dir: string): Promise<Set<string>> {
       .map((entry) => entry.slice(entry.indexOf("\n") + 1))
       .filter(Boolean),
   );
+}
+
+/** A restore preview never stages a file in the user's index. Refuse an
+ * unresolved index, whose three stages could not be saved in a single tree. */
+export async function workingTrees(dir: string) {
+  return withScratchIndex(dir, async (env) => {
+    const index = (await git(dir, ["write-tree"], env)).trim();
+    const work = await filesTree(dir, env, false);
+    return { work, index };
+  });
+}
+
+// A clean filter, text attributes or core.autocrlf can make different bytes produce
+// exactly the same Git tree. Pin the actual bytes of regular files in the preview.
+export async function workingBytes(
+  dir: string,
+  paths: string[],
+  write = false,
+): Promise<[string, string][]> {
+  const versions: [string, string][] = [];
+  for (const part of chunks(paths)) {
+    for (const file of part) {
+      if (!safeRelative(file)) throw new Error("Chemin de récupération invalide.");
+      let here = dir;
+      for (const token of file.split("/")) {
+        here = path.join(here, token);
+        const info = lstatSync(here, { throwIfNoEntry: false });
+        if (!info || (here === path.join(dir, file) ? !info.isFile() : !info.isDirectory()))
+          throw new Error("Les fichiers ont changé. Actualise l’aperçu.");
+      }
+    }
+    const hashes = (
+      await git(dir, ["hash-object", ...(write ? ["-w"] : []), "--no-filters", "--", ...part])
+    )
+      .trim()
+      .split(/\r?\n/);
+    if (
+      hashes.length !== part.length ||
+      !hashes.every((h) => /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(h))
+    )
+      throw new Error("La lecture des fichiers est incomplète.");
+    part.forEach((file, n) => versions.push([file, hashes[n]!]));
+  }
+  return versions;
+}
+async function checkBytes(dir: string, expected: [string, string][], write = false) {
+  const actual = await workingBytes(
+    dir,
+    expected.map(([file]) => file),
+    write,
+  );
+  if (actual.some(([, hash], i) => hash !== expected[i]![1]))
+    throw new Error("Les fichiers ont changé. Actualise l’aperçu.");
+}
+
+/** An extra tree of unfiltered blobs for the paths at risk. The normal tree
+ * still supplies the file modes, symlinks, deletions and checkout semantics. */
+export async function keepWorkingBytes(dir: string, ref: string, bytes: [string, string][]) {
+  if (!bytes.length) return undefined;
+  await checkBytes(dir, bytes, true);
+  return withScratchIndex(dir, async (env) => {
+    await git(dir, ["read-tree", "--empty"], env);
+    for (const part of chunks(bytes.map(([file, hash]) => `100644,${hash},${file}`))) {
+      await git(
+        dir,
+        ["update-index", "--add", ...part.flatMap((item) => ["--cacheinfo", item])],
+        env,
+      );
+    }
+    const tree = (await git(dir, ["write-tree"], env)).trim();
+    await git(dir, ["update-ref", ref, tree, ""]);
+    return tree;
+  });
+}
+
+async function restoreWorkingBytes(dir: string, files: [string, string][]) {
+  const actual = await workingBytes(
+    dir,
+    files.map(([file]) => file),
+  );
+  const changed = files.filter(([, hash], n) => actual[n]![1] !== hash);
+  if (!changed.length) return;
+  await readBlobs(
+    dir,
+    changed.map(([, hash]) => hash),
+    (i, bytes) => {
+      const target = path.join(dir, changed[i]![0]);
+      const info = lstatSync(target);
+      if (!info.isFile()) throw new Error("Le chemin de récupération a changé.");
+      // Replace a regular file, never follow or write through an existing link.
+      const temp = path.join(path.dirname(target), ".moon-recover-" + randomUUID());
+      try {
+        writeFileSync(temp, bytes, { flag: "wx", mode: info.mode });
+        renameSync(temp, target);
+      } finally {
+        rmSync(temp, { force: true });
+      }
+    },
+  );
+}
+
+/** Change exactly the listed paths. The index used for the working copy
+ * knows about untracked files too. The user's staging stays separate. */
+export async function restoreSelectedPaths(
+  dir: string,
+  snapshot: {
+    work: string;
+    index: string;
+    target: string;
+    nextIndex: string;
+    bytes?: [string, string][];
+    exact?: [string, string][];
+  },
+  workPaths: string[],
+  indexPaths: string[],
+) {
+  const stale = () => new Error("Les fichiers ont changé. Actualise l’aperçu.");
+  if (
+    ![snapshot.work, snapshot.index, snapshot.target, snapshot.nextIndex].every((hash) =>
+      /^[a-f0-9]{40,64}$/.test(hash),
+    ) ||
+    ![...workPaths, ...indexPaths].every((f) => safeRelative(f) && f !== "." && !f.endsWith("/"))
+  )
+    throw stale();
+  const restore = (files: string[], source: string, flags: string[], env?: NodeJS.ProcessEnv) =>
+    withPathspecFile(files, (list) =>
+      git(
+        dir,
+        ["--literal-pathspecs", "restore", ...flags, "--source=" + source, ...pathspecArgs(list)],
+        env,
+      ),
+    );
+  await withScratchIndex(dir, async (env) => {
+    if (
+      (await git(dir, ["write-tree"], env)).trim() !== snapshot.index ||
+      (await filesTree(dir, env, false)) !== snapshot.work
+    )
+      throw stale();
+    if (snapshot.bytes) await checkBytes(dir, snapshot.bytes);
+    if (workPaths.length) {
+      await restore(workPaths, snapshot.target, ["--worktree", "--staged"], env);
+      const selected = new Set(workPaths);
+      await writeNewFilesAsTheyAre(dir, env, selected);
+      if (snapshot.exact)
+        await restoreWorkingBytes(
+          dir,
+          snapshot.exact.filter(([file]) => selected.has(file)),
+        );
+    }
+    if (indexPaths.length) {
+      if ((await git(dir, ["write-tree"])).trim() !== snapshot.index) throw stale();
+      await restore(indexPaths, snapshot.nextIndex, ["--staged"]);
+    }
+  });
 }
 
 /** Whether the folder's files are still, one for one, those `saveCheckpoint` gave as `tree`. */
@@ -2430,6 +2609,39 @@ export async function changedPaths(dir: string, base: string): Promise<string[]>
     git(dir, ["ls-files", "-z", "--others", "--exclude-standard"]),
   ]);
   return [...new Set([...changed.split("\0"), ...added.split("\0")].filter(Boolean))];
+}
+
+/** A bounded, project-relative observation. Include deleted files and both sides of
+ * renames. No fetch, external diff, checkout, or index refresh. */
+export async function observePaths(dir: string, base: string, limit = 120) {
+  const changes = new Set<string>();
+  let omitted = 0;
+  const read = async (args: string[]) => {
+    let tail = "";
+    await gitStream(dir, args, { GIT_OPTIONAL_LOCKS: "0" }, (text) => {
+      const names = (tail + text).split("\0");
+      tail = names.pop()!;
+      for (const name of names) {
+        if (!name || changes.has(name)) continue;
+        if (changes.size >= limit || name.length > 400) omitted++;
+        else changes.add(name);
+      }
+    });
+    if (tail) omitted++;
+  };
+  await read([
+    "diff",
+    "--relative",
+    "--name-only",
+    "--no-renames",
+    "--no-ext-diff",
+    "-z",
+    base,
+    "--",
+    ".",
+  ]);
+  await read(["ls-files", "-z", "--others", "--exclude-standard", "--", "."]);
+  return { changes: [...changes].sort(), omitted };
 }
 
 /** A branch name GitHub gave, kept only when git could read it as nothing else. */

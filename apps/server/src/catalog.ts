@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type * as acp from "@agentclientprotocol/sdk";
 import type {
   AgentCheck,
+  ClientMessage,
   AgentCommand,
   AgentInfo,
   AgentSetting,
@@ -16,6 +17,7 @@ import type {
 } from "@moonagentic/protocol";
 import {
   agentSettingsFor,
+  mcpPolicyKey,
   DEFAULT_MASCOTS,
   inPlanMode,
   orderedFavorites,
@@ -157,6 +159,7 @@ export class AgentCatalog {
         // An empty list says the agent has none; a missing one, from an older cache, is unknown.
         ...(known.settings ? { settings: known.settings } : {}),
         ...(known.modelSettings ? { modelSettings: known.modelSettings } : {}),
+        ...(known.modelSettingsAt ? { modelSettingsAt: known.modelSettingsAt } : {}),
       };
     });
   }
@@ -249,10 +252,15 @@ export class AgentCatalog {
 
     const activeModel = model?.current || undefined;
     const validModelIds = new Set(nextModels.map((m) => m.id));
-    const nextModelSettings: Record<string, AgentSetting[]> = {};
+    const now = Date.now();
+    const nextModelSettings: Record<string, AgentSetting[]> = Object.create(null);
+    const modelSettingsAt: Record<string, number> = Object.create(null);
     if (before?.modelSettings) {
       for (const [id, list] of Object.entries(before.modelSettings)) {
-        if (validModelIds.has(id)) nextModelSettings[id] = list;
+        if (!validModelIds.has(id)) continue;
+        nextModelSettings[id] = list;
+        const observed = before.modelSettingsAt?.[id];
+        if (typeof observed === "number") modelSettingsAt[id] = observed;
       }
     }
     if (activeModel && (authoritative || !(keep && !settings.length))) {
@@ -265,6 +273,14 @@ export class AgentCatalog {
         fresh || (authoritative && !prevForModel)
           ? settings
           : mergeDefaults(settings, prevForModel, before?.settings);
+      // A refresh of a different model must never date this one. A partial update
+      // with different choices invalidates the last authoritative observation.
+      const last = modelSettingsAt[activeModel];
+      const changed =
+        JSON.stringify(prevForModel) !== JSON.stringify(nextModelSettings[activeModel]);
+      if (authoritative && (changed || !last || now - last >= 60_000))
+        modelSettingsAt[activeModel] = now;
+      else if (!authoritative && changed) delete modelSettingsAt[activeModel];
     }
 
     let nextSettings: AgentSetting[];
@@ -296,10 +312,10 @@ export class AgentCatalog {
       ...(nextModels.length > 0 || Object.keys(nextModelSettings).length > 0
         ? { modelSettings: nextModelSettings }
         : {}),
+      ...(Object.keys(modelSettingsAt).length ? { modelSettingsAt } : {}),
     };
     const { updatedAt: beforeAt, ...beforeCore } = before ?? {};
     const changed = !before || JSON.stringify(beforeCore) !== JSON.stringify(core);
-    const now = Date.now();
     // A mode/effort update may reuse old choices or contain no model selector at all.
     // Only a new session or an actual change in the list confirms its freshness.
     const listChanged = !!model && JSON.stringify(before?.models) !== JSON.stringify(nextModels);
@@ -771,6 +787,33 @@ export class AgentCatalog {
     );
   }
 
+  /** Apply both axes at once. No temporary broader policy between two broadcasts. */
+  applyMcpScope(message: Extract<ClientMessage, { type: "mcp.applyScope" }>) {
+    const current = this.mcpServerInfos().find((s) => s.id === message.id);
+    if (!current || mcpPolicyKey(current) !== message.expected)
+      throw new Error("La portée a changé. Vérifie la matrice à nouveau.");
+    const projects = message.projectIds === null ? null : this.knownProjects(message.projectIds);
+    const exceptions =
+      message.projectIds === null ? this.knownProjects(message.exceptProjectIds ?? []) : [];
+    if (
+      (projects?.length ?? 0) !== (message.projectIds?.length ?? 0) ||
+      exceptions.length !== (message.exceptProjectIds?.length ?? 0)
+    )
+      throw new Error("Liste des projets périmée ou invalide.");
+    this.updateMcpServers((servers) =>
+      servers.map((s) => {
+        if (s.id !== message.id) return s;
+        const { projectIds: _p, exceptProjectIds: _e, allRoles: _r, agentIds: _a, ...base } = s;
+        return {
+          ...base,
+          ...(projects ? { projectIds: projects } : {}),
+          ...(exceptions.length ? { exceptProjectIds: exceptions } : {}),
+          ...(message.allRoles ? { allRoles: true } : {}),
+          ...(message.agentIds ? { agentIds: [...new Set(message.agentIds)] } : {}),
+        };
+      }),
+    );
+  }
   /** Says which agents get the server: `null` for every agent. */
   setMcpAgents(id: string, agentIds: string[] | null): void {
     if (!this.rawMcpServers().some((s) => s.id === id)) return;

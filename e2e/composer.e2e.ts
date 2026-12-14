@@ -1,6 +1,7 @@
 // First end-to-end check: the built app, the real server, the demo agent, a real browser.
 import { existsSync } from "node:fs";
 import path from "node:path";
+import type { ServerMessage } from "@moonagentic/protocol";
 import type { Locator, Page } from "playwright";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { composerOf, type E2eEnv, initE2eGitRepo, startE2e, writeFiles } from "./harness.ts";
@@ -300,6 +301,130 @@ describe("composer", () => {
       await shot(page, "c8-mobile-liste");
     }));
 
+  it("fits the models heading and three multiline installation hints across five phone settings and two fonts", () =>
+    run(
+      { ...PHONE, raw: true, viewport: { width: 320, height: 692 }, reducedMotion: "reduce" },
+      async (page) => {
+        // Keep the original three adjacent hints, even on developer machines with CLIs installed.
+        const instructions = new Map([
+          [
+            "antigravity",
+            "Installe Antigravity CLI (commande agy), puis lance « agy » une fois pour te connecter.",
+          ],
+          ["cursor", "Installe Cursor CLI (commande agent), puis lance « agent login » une fois."],
+          [
+            "hermes",
+            "Installe Hermes Agent avec son extension ACP, puis lance « hermes model » une fois.",
+          ],
+        ]);
+        await page.routeWebSocket(/\/ws\b/, (socket) => {
+          const server = socket.connectToServer();
+          server.onMessage((data) => {
+            const msg: ServerMessage = JSON.parse(String(data));
+            const list =
+              msg.type === "snapshot"
+                ? msg.snapshot.agents
+                : msg.type === "agents"
+                  ? msg.agents
+                  : undefined;
+            if (!list) return socket.send(data);
+            for (const agent of list) {
+              const hint = instructions.get(agent.id);
+              if (hint) {
+                agent.available = false;
+                agent.hint ??= hint;
+              }
+            }
+            socket.send(JSON.stringify(msg));
+          });
+        });
+        await page.goto(env.url);
+        await ready(page);
+        await composerOf(page).click();
+        await pill(page).click();
+        await byBtn(byDlg(page, "Modèle", true), "Plus", true).click();
+        const all = byDlg(page, "Tous les modèles");
+        await all.waitFor();
+        await page.evaluate(() => document.fonts.ready);
+        const measure = () =>
+          all.evaluate((sheet) => {
+            const text = (el: Element) => {
+              const range = document.createRange();
+              range.selectNodeContents(el);
+              return range.getBoundingClientRect();
+            };
+            const heading = text(sheet.querySelector(".shd h3")!);
+            const left = sheet.querySelector(".shd .x")!.getBoundingClientRect();
+            const right = sheet.querySelector(".shd .hmore")!.getBoundingClientRect();
+            const hints = [...sheet.querySelectorAll(".gl2 .ppill")];
+            const bounds = hints.map(text);
+            return {
+              heading: heading.width > 0 && heading.left > left.right && heading.right < right.left,
+              instructions: hints.filter((hint) =>
+                /^Installe (Antigravity|Cursor|Hermes) /.test(hint.textContent ?? ""),
+              ).length,
+              mono: hints.every((hint) => getComputedStyle(hint).fontFamily === "monospace"),
+              contained: hints.every((hint, i) => {
+                const t = bounds[i],
+                  b = hint.getBoundingClientRect();
+                return (
+                  t.width > 0 &&
+                  t.top >= b.top - 1 &&
+                  t.bottom <= b.bottom + 1 &&
+                  t.left >= b.left - 1 &&
+                  t.right <= b.right + 1
+                );
+              }),
+              overlaps: bounds.filter((b, i) =>
+                bounds
+                  .slice(0, i)
+                  .some(
+                    (a) =>
+                      Math.min(a.right, b.right) > Math.max(a.left, b.left) &&
+                      Math.min(a.bottom, b.bottom) > Math.max(a.top, b.top),
+                  ),
+              ).length,
+              overflow: document.documentElement.scrollWidth - innerWidth,
+            };
+          });
+        const expected = {
+          heading: true,
+          instructions: 3,
+          mono: false,
+          contained: true,
+          overlaps: 0,
+          overflow: 0,
+        };
+        const themes = new Map<string, string>();
+        for (const [width, height, colorScheme] of [
+          [320, 692, "light"],
+          [360, 740, "dark"],
+          [390, 844, "light"],
+          [390, 844, "dark"],
+          [430, 932, "light"],
+        ] as const) {
+          await page.setViewportSize({ width, height });
+          await page.emulateMedia({ colorScheme });
+          await poll(measure, `${width} ${colorScheme}`).toEqual(expected);
+          themes.set(
+            colorScheme,
+            await page.evaluate(() =>
+              getComputedStyle(document.documentElement).getPropertyValue("--bg"),
+            ),
+          );
+          const font = await page.addStyleTag({
+            content: ".sheet.mpk .gl2 .ppill{font-family:monospace!important}",
+          });
+          await poll(measure, `${width} ${colorScheme} monospace`).toEqual({
+            ...expected,
+            mono: true,
+          });
+          await font.evaluate((el) => el.remove());
+        }
+        expect(themes.get("light")).not.toBe(themes.get("dark"));
+      },
+    ));
+
   it("opens the model sheet inside a phone screen, with or without favorites", () =>
     run(PHONE, async (page) => {
       const [wheel, all] = [byDlg(page, "Modèle", true), byDlg(page, "Tous les modèles")];
@@ -315,10 +440,15 @@ describe("composer", () => {
       await byBtn(wheel, "Plus", true).click();
       await poll(() => inside(all)).toBe(true);
       await byChoice(all, /^Agent de démo/).click();
-      const star = byBtn(all, "Ajouter aux favoris").first();
+      const star = all
+        .getByRole("menuitemcheckbox", { name: /^Favori · /, checked: false })
+        .first();
       await star.waitFor({ timeout: 30_000 });
       await star.click();
-      await byBtn(all, "Retirer des favoris").first().waitFor();
+      await all
+        .getByRole("menuitemcheckbox", { name: /^Favori · /, checked: true })
+        .first()
+        .waitFor();
       await byBtn(all, "Favoris", true).click();
       await wheel.getByRole("listbox", { name: "Modèles favoris" }).waitFor();
       await poll(() => inside(wheel)).toBe(true);
@@ -327,8 +457,11 @@ describe("composer", () => {
       await openSheet();
       await shot(page, "c11-modele-mobile-favori");
       await byBtn(wheel, "Plus", true).click();
-      await byBtn(all, "Retirer des favoris").first().click();
-      await gone(byBtn(all, "Retirer des favoris"));
+      await all
+        .getByRole("menuitemcheckbox", { name: /^Favori · /, checked: true })
+        .first()
+        .click();
+      await gone(all.getByRole("menuitemcheckbox", { name: /^Favori · /, checked: true }));
     }));
 
   it("opens the model menu above its button on a computer, a list to click", () =>
@@ -355,8 +488,15 @@ describe("composer", () => {
       const precise = byChoice(all, /^Démo précis/).first();
       await precise.waitFor({ timeout: 30_000 });
       expect(await byChoice(all, /^Démo rapide/).count()).toBe(0);
-      await byBtn(precise, "Ajouter aux favoris").click();
-      await byBtn(precise, "Retirer des favoris").waitFor();
+      const star = all.getByRole("menuitemcheckbox", { name: /^Favori · Démo précis/ }).first();
+      await precise.focus();
+      expect(await precise.locator("button").count()).toBe(0);
+      await page.keyboard.press("ArrowRight");
+      await poll(() => star.evaluate((el) => document.activeElement === el)).toBe(true);
+      await page.keyboard.press("Space");
+      await poll(() => star.getAttribute("aria-checked")).toBe("true");
+      await page.keyboard.press("ArrowLeft");
+      await poll(() => precise.evaluate((el) => document.activeElement === el)).toBe(true);
       await shot(page, "c13-tous-bureau");
       await byBtn(all, "Favoris", true).click();
       const optPrecis = ui.byOpt(list, /^Démo précis/).first();
@@ -392,8 +532,11 @@ describe("composer", () => {
       // Restore favorites for later tests.
       await pill(page).click();
       await byBtn(modelMenu, "Tous les modèles", true).click();
-      await byBtn(all, "Retirer des favoris").first().click();
-      await gone(byBtn(all, "Retirer des favoris"));
+      await all
+        .getByRole("menuitemcheckbox", { name: /^Favori · /, checked: true })
+        .first()
+        .click();
+      await gone(all.getByRole("menuitemcheckbox", { name: /^Favori · /, checked: true }));
     }));
 
   it("puts the agent in plan mode from the model menu, without a « /plan »", () =>
@@ -955,6 +1098,7 @@ describe("composer", () => {
       // Folded state: a single dictation trigger button is exposed.
       await poll(() => byBtn(page, "Dicter", true).count()).toBe(1);
       await byBtn(page, "Dicter", true).click();
+      await byBtn(page, "Démarrer la reconnaissance").click();
 
       await page.locator(".cmp.voice.open").waitFor();
       await poll(() => page.locator(".cmp .vxp").textContent()).toContain("Bonjour le compositeur");

@@ -1,3 +1,4 @@
+import { useFocusScope } from "../access/focus.ts";
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { I } from "./I.tsx";
@@ -98,6 +99,7 @@ function Window<T extends string>(props: {
   const [shown, setShown] = useState(false);
   const box = useRef<HTMLDivElement>(null);
   useScrFlag("sh", open);
+  useFocusScope(box, open && mounted);
   useEffect(() => {
     if (!open) return setShown(false);
     const frame = requestAnimationFrame(() => setShown(true));

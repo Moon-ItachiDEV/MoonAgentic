@@ -9,6 +9,7 @@ export type ReviewSeverity = (typeof REVIEW_SEVERITIES)[number];
 
 /** One problem one reviewer found, as it wrote it. */
 export interface ReviewFinding {
+  source?: number;
   severity: ReviewSeverity;
   /** The file, from the repository's root. */
   file?: string;
@@ -20,6 +21,10 @@ export interface ReviewFinding {
 
 /** One reviewer of the pull request: its agent and model, and what it is at. */
 export interface PrReviewer extends AgentChoice {
+  /** Final model and checkout observed on receipt of the initial findings. */
+  served?: AgentChoice;
+  revision?: string;
+  debatedAs?: AgentChoice;
   /** Its own thread, once started. */
   threadId?: string;
   /**
@@ -73,7 +78,16 @@ export interface ReviewNote {
  * One point of the synthesis: findings of several reviewers on the same place of the same
  * file, or of one reviewer alone. Its severity is the worst any of them gave.
  */
+export interface ReviewEvidence {
+  head: string;
+  at: number;
+  decision: "keep" | "dismiss";
+  reason: string;
+  test?: string;
+  log?: string;
+}
 export interface ReviewPoint {
+  evidence?: ReviewEvidence;
   severity: ReviewSeverity;
   file?: string;
   line?: number;
@@ -109,6 +123,8 @@ export interface ReviewRuling {
 
 /** Who settles the points the reviewers still disagree on once they have weighed them. */
 export interface PrJudge extends AgentChoice {
+  served?: AgentChoice;
+  revision?: string;
   threadId?: string;
   status?: "running" | "done" | "failed" | "stopped";
   reasked?: true;
@@ -138,6 +154,9 @@ export interface PrReviewPublished {
 
 /** A review of a pull request by several agents, kept on its own thread by the server. */
 export interface PrReview {
+  proofVersion?: number;
+  replay?: { head: string; points: Pick<ReviewPoint, "title" | "file" | "line">[] };
+
   phase: PrReviewPhase;
   /** `owner/name`. */
   repo: string;
@@ -425,4 +444,72 @@ export function applyVotes(
       ...(regraded ? { divergent: true as const } : {}),
     };
   });
+}
+
+/** A second role, even on another provider, need not mean another model. The absence
+ * of a common name also says nothing about statistical independence. */
+export function reviewRoles(review: PrReview) {
+  const slots = [
+    ...review.reviewers.map((r, i) => ({
+      role: "Relecteur " + (i + 1),
+      requested: r,
+      served: r.served,
+      debated: r.debatedAs,
+      revision: r.revision,
+    })),
+    ...(review.judge
+      ? [
+          {
+            role: "Arbitre",
+            requested: review.judge,
+            served: review.judge.served,
+            debated: undefined,
+            revision: review.judge.revision,
+          },
+        ]
+      : []),
+  ];
+  const key = (agent?: AgentChoice) =>
+    agent?.model
+      ?.trim()
+      .toLowerCase()
+      .split("/")
+      .at(-1)
+      ?.replace(/[^a-z0-9]/g, "");
+  const keys = slots.map(
+    ({ requested, served, debated }) =>
+      new Set([key(served ?? requested), key(debated)].filter(Boolean)),
+  );
+  return slots.map((slot, i) => ({
+    ...slot,
+    changed: [slot.served, slot.debated].some(
+      (actual) =>
+        actual &&
+        (actual.agentId !== slot.requested.agentId ||
+          (!!slot.requested.model && actual.model !== slot.requested.model)),
+    ),
+    shared: slots
+      .filter((_, k) => k !== i && [...keys[k]!].some((name) => keys[i]!.has(name)))
+      .map((s) => s.role),
+  }));
+}
+export function reviewDisputed(p: ReviewPoint) {
+  return !!(
+    p.divergent ||
+    p.ruling ||
+    p.outcome === "disputed" ||
+    p.votes?.some((v) => v.verdict === "disagree")
+  );
+}
+/** An agent cannot mark its own report as proven. */
+export function reviewBlocks(review: PrReview, p: ReviewPoint) {
+  return (
+    p.severity === "critical" &&
+    !!review.head &&
+    p.evidence?.head === review.head &&
+    p.evidence.decision === "keep" &&
+    p.evidence.reason.trim().length >= 12 &&
+    p.outcome !== "withdrawn" &&
+    p.outcome !== "rejected"
+  );
 }

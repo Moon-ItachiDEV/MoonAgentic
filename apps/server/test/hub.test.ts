@@ -8,6 +8,8 @@ import {
   RESUME_TEXT,
   type ServerMessage,
   type Thread,
+  queueRevision,
+  recipientRevision,
 } from "@moonagentic/protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Agents } from "../src/agents.ts";
@@ -284,7 +286,12 @@ describe("Hub with the demo agent", () => {
       throw new Error("unreachable");
     expect(request.item.title).toBe("Lire le fichier hs.tixe-lruc README.md");
     expect(request.item.options).toEqual([
-      { optionId: "moon:thread", name: "Autoriser pour ce fil", kind: "allow_always" },
+      {
+        optionId: "moon:thread",
+        name: "Autoriser pour ce fil",
+        kind: "allow_always",
+        scope: "thread",
+      },
       { optionId: "allow", name: "Autoriser", kind: "allow_once" },
       { optionId: "reject", name: "resufeR", kind: "reject_once" },
     ]);
@@ -402,6 +409,144 @@ describe("Hub with the demo agent", () => {
     hub.respondToPermission(t2, openPerms(store, t2)[0]!.id, "allow");
     await hub.whenIdle(t2);
     expect(store.getThread(t2)).toMatchObject({ status: "idle" });
+  });
+
+  it("compares actual access checks on 120 operations without making the comparison an authorization", async () => {
+    const env = setup();
+    const { hub, store, client } = env;
+    const cases = [
+      { kind: "read", rawInput: { path: "README.md" } },
+      { kind: "edit", rawInput: { path: "README.md" } },
+      { kind: "edit", rawInput: { path: "../notes.md" } },
+      { kind: "execute", rawInput: { command: "git log" } },
+      { kind: "execute", rawInput: { command: "pnpm test" } },
+    ];
+    const projects = [env.projectId, "test-second"];
+    const other = path.join(env.dir, "second");
+    mkdirSync(other);
+    store.addProject({ id: "test-second", name: "Second", path: other, createdAt: Date.now() });
+    let count = 0;
+    for (const projectId of projects)
+      for (const job of ["normal", "reviewer", "coordinator", "plan"] as const)
+        for (const mode of ["supervised", "edits", "full"] as const) {
+          const review = job === "reviewer";
+          const id = `comparison-${count}`;
+          store.addThread({
+            id,
+            projectId,
+            title: "Comparatif",
+            createdAt: Date.now(),
+            updatedAt: Date.now(),
+            status: "idle",
+            agentId: review ? "review-model" : "demo",
+            permissionMode: mode,
+            ...(job === "coordinator" ? { kind: "coordinator" as const } : {}),
+            ...(job === "plan" ? { settings: { mode: "plan" } } : {}),
+            ...(review ? { role: "reviewer" as const } : {}),
+          });
+          expect(store.getThread(id)?.role).toBe(review ? "reviewer" : undefined);
+          await act(env, {
+            type: "thread.compareAccess",
+            threadId: id,
+            requestId: `compare-${count}`,
+          });
+          const comparison = client.last("accessComparison").agents[0]!;
+          expect(comparison.planning).toBe(job === "plan");
+          expect(comparison.actions.map((a) => a.example)).toEqual([
+            "read",
+            "edit",
+            "outside",
+            "history",
+            "tests",
+            "connector",
+          ]);
+          expect(openPerms(store, id)).toEqual([]);
+          expect(comparison.actions.at(-1)?.result[mode]).toBe("unknown");
+          for (const [i, sample] of cases.entries()) {
+            const answer = askPerm(hub, id, {
+              ...sample,
+              toolCallId: `run-${count}`,
+              title: [
+                "Lire README.md",
+                "Modifier README.md",
+                "Modifier un fichier hors projet",
+                "Consulter le journal Git",
+                "Exécuter les tests du projet",
+              ][i]!,
+            });
+            const ask = openPerms(store, id)[0];
+            expect(comparison.actions[i]!.result[mode]).toBe(ask ? "ask" : "automatic");
+            if (ask) hub.respondToPermission(id, ask.id, "reject");
+            expect((await answer).outcome).toEqual({
+              outcome: "selected",
+              optionId: ask ? "reject" : "allow",
+            });
+            count++;
+          }
+        }
+    expect(count).toBe(120);
+  });
+
+  it("rejects a stale access comparison before a newly arrived request can be auto-approved", async () => {
+    const env = setup();
+    const { hub, store, client } = env;
+    const threadId = mkThread(env, "", { permissionMode: "supervised" });
+    let n = 0;
+    const read = async () => {
+      await act(env, { type: "thread.compareAccess", threadId, requestId: "access-" + ++n });
+      return client.last("accessComparison");
+    };
+    const ask = () =>
+      askPerm(hub, threadId, {
+        toolCallId: "demo",
+        kind: "edit",
+        title: "Écrire",
+        rawInput: { path: "app.ts" },
+      });
+    const apply = (revision: string) =>
+      act(env, { type: "thread.setPermissionMode", threadId, permissionMode: "full", revision });
+    const initial = await read();
+    const first = ask();
+    await expect(apply(initial.revision)).rejects.toThrow(/comparaison/);
+    expect(store.getThread(threadId)?.permissionMode).toBe("supervised");
+    const entry = openPerms(store, threadId)[0]!;
+    const seen = await read();
+    hub.respondToPermission(threadId, entry.id, "reject");
+    await first;
+    const second = ask();
+    const next = await read();
+    expect(next.agents).toEqual(seen.agents);
+    expect(next.revision).not.toEqual(seen.revision);
+    await expect(apply(seen.revision)).rejects.toThrow(/comparaison/);
+    expect(openPerms(store, threadId)).toHaveLength(1);
+    expect(store.getThread(threadId)?.permissionMode).toBe("supervised");
+    await apply(next.revision);
+    expect((await second).outcome).toEqual({ outcome: "selected", optionId: "allow" });
+    expect(store.getThread(threadId)?.permissionMode).toBe("full");
+    await expect(apply(next.revision)).rejects.toThrow(/comparaison/);
+  });
+
+  it("never converts a thread-only choice into a provider-wide permission and rejects stale answers", async () => {
+    const env = setup();
+    const { hub, store } = env;
+    const threadId = mkThread(env, "", { permissionMode: "supervised" });
+    const answer = askPerm(
+      hub,
+      threadId,
+      { toolCallId: "demo", kind: "edit", title: "Écrire", rawInput: { path: "app.ts" } },
+      {
+        options: [
+          { optionId: "all", name: "Toujours", kind: "allow_always" },
+          { optionId: "no", name: "Refuser", kind: "reject_once" },
+        ],
+      },
+    );
+    const item = openPerms(store, threadId)[0];
+    if (item?.kind !== "permission") throw new Error("Missing request");
+    expect(item.options.map((o) => o.optionId)).toEqual(["all", "no"]);
+    hub.respondToPermission(threadId, item.id, "no");
+    expect(() => hub.respondToPermission(threadId, item.id, "all")).toThrow("plus de réponse");
+    expect((await answer).outcome).toEqual({ outcome: "selected", optionId: "no" });
   });
 
   it("handles supervised reads, « Autoriser pour ce fil » grants, option-id collision, and « Éditions auto » mode", async () => {
@@ -1225,7 +1370,7 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
       transport: {
         type: "stdio",
         command: "npx",
-        args: ["-y", "mcp fichiers"],
+        args: ["-y", "mcp fichiers", "ARGUMENT-LOCAL-MCP"],
         env: [{ name: "TOKEN", value: "s3cret" }],
       },
     });
@@ -1252,11 +1397,13 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
     await hub.whenIdle(tid);
     expect(agentTexts(store, tid)[0]).toContain("Serveurs MCP reçus : fichiers.");
     expect(hub.snapshot().mcpServers).toMatchObject([
-      { name: "fichiers", enabled: true, target: 'npx -y "mcp fichiers"', secretNames: ["TOKEN"] },
-      { name: "web", transport: "http", secretNames: ["Authorization"] },
+      { name: "fichiers", enabled: true, target: "••••", secretNames: ["TOKEN"] },
+      { name: "web", transport: "http", target: "••••", secretNames: ["Authorization"] },
       { name: "coupé", enabled: false },
     ]);
     expect(JSON.stringify([hub.snapshot(), client.messages])).not.toContain("s3cret");
+    expect(JSON.stringify([hub.snapshot(), client.messages])).not.toContain("ARGUMENT-LOCAL-MCP");
+    expect(JSON.stringify([hub.snapshot(), client.messages])).not.toContain("mcp.example.com");
     await act(env, { type: "mcp.remove", id: off });
     expect(hub.snapshot().mcpServers.map((m) => m.name)).toEqual(["fichiers", "web"]);
     const count = client.messages.length;
@@ -2335,6 +2482,95 @@ describe("messages written while the agent works", () => {
     await hub.whenIdle(tid);
   }, 30_000);
 
+  it("guards both sending and enqueuing against a different recipient or a revised queue", async () => {
+    const env = setup();
+    const id = mkThread(env, "Corrige la réponse", { permissionMode: "supervised" });
+    await asking(env.store, id);
+    const t = env.store.getThread(id)!;
+    for (const type of ["thread.send", "thread.queue"] as const) {
+      for (const change of [
+        { id: "other" },
+        { projectId: "elsewhere" },
+        { agentId: "other" },
+        { model: "another" },
+        { status: "idle" as const },
+        { settings: { effort: "high" } },
+      ]) {
+        const expected = recipientRevision({ ...t, ...change });
+        await expect(
+          act(env, { type, expected, threadId: id, text: "never", requestId: "s" }),
+        ).rejects.toThrow("destinataire");
+      }
+    }
+    const expected = recipientRevision(t);
+    await act(env, {
+      type: "thread.queue",
+      expected,
+      threadId: id,
+      text: "approved",
+      requestId: "ok",
+    });
+    await expect(
+      act(env, { type: "thread.queue", expected, threadId: id, text: "never", requestId: "bad" }),
+    ).rejects.toThrow("a changé");
+    expect(waiting(env.store, id)).toEqual(["approved"]);
+    expect(userTexts(env.store, id)).not.toContain("never");
+  });
+  it("keeps the other device’s queue changes and rejects outdated sends and reorders", async () => {
+    const env = setup();
+    const { store, hub } = env;
+    const tid = mkThread(env, "Premier");
+    hub.queueMessage(tid, "Alpha");
+    hub.queueMessage(tid, "Bravo");
+    const start = store.getThread(tid)!;
+    const [a, b] = start.queue!;
+    const expected = queueRevision(start);
+    await act(env, {
+      type: "thread.queueEdit",
+      threadId: tid,
+      requestId: "B",
+      expected,
+      id: a!.id,
+      text: "Modifié sur B",
+    });
+    await expect(
+      act(env, {
+        type: "thread.queueEdit",
+        threadId: tid,
+        requestId: "stale",
+        id: a!.id,
+        text: "Modifié sur A",
+        expected,
+      }),
+    ).rejects.toThrow("a changé");
+    expect(() => hub.editQueued(tid, b!.id, "Bravo", expected, 0)).toThrow("a changé");
+    await expect(
+      act(env, {
+        type: "thread.queueSend",
+        threadId: tid,
+        requestId: "early",
+        id: a!.id,
+        expected,
+      }),
+    ).rejects.toThrow("a changé");
+    expect(waiting(store, tid)).toEqual(["Modifié sur B", "Bravo"]);
+    const revised = queueRevision(store.getThread(tid)!);
+    await act(env, {
+      type: "thread.queueEdit",
+      threadId: tid,
+      requestId: "move",
+      expected: revised,
+      id: b!.id,
+      text: "Bravo",
+      position: 0,
+    });
+    expect(waiting(store, tid)).toEqual(["Bravo", "Modifié sur B"]);
+    expect(() => hub.editQueued(tid, b!.id, "", revised)).toThrow("a changé");
+    await expect
+      .poll(() => userTexts(store, tid), { timeout: 20_000 })
+      .toEqual(["Premier", "Bravo", "Modifié sur B"]);
+    await hub.whenIdle(tid);
+  }, 30000);
   it("cuts in on queueSend, persists queue across stop and disk restart, and enforces queue cap/archived", async () => {
     // 1. queueSend urgent cuts in before earlier queued message.
     const e1 = setup();

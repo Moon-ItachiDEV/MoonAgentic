@@ -1,15 +1,21 @@
 // A bot's conversation: what the user and the bot said, the other bots' messages, the cards of
 // its missions and routines, and its field, which takes text, voice, photos and files.
-import type { Bot, Item, SearchHit, Thread } from "@moonagentic/protocol";
+import { queueRevision, type Bot, type Item, type Thread } from "@moonagentic/protocol";
 import {
   type CSSProperties,
   memo,
+  lazy,
+  Suspense,
+  useSyncExternalStore,
   useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
+import { appLock } from "../app-lock.ts";
+import { readPref, writePref } from "../prefs.ts";
+import { useMessageSearch } from "../use-message-search.ts";
 import { ArtifactCard } from "../components/ArtifactCard.tsx";
 import { Markdown } from "../components/Markdown.tsx";
 import { MessageImages } from "../components/MessageImages.tsx";
@@ -24,6 +30,7 @@ import {
 import { pastedImages } from "../images.ts";
 import { useLiveText } from "../live-text.ts";
 import { useImageDrafts } from "../use-image-drafts.ts";
+import { useTemporaryDrafts } from "../use-temporary-drafts.ts";
 import { useThreadTimeline } from "../use-store.ts";
 import { I } from "../v2/I.tsx";
 import { BotMascot } from "./BotMascot.tsx";
@@ -36,6 +43,8 @@ import { scanName, scanOf } from "./scan.ts";
 import { tintOf } from "./shapes.ts";
 import { failed, notify } from "./toast.ts";
 import { type BotView, chatFrom } from "./view.ts";
+
+const VoiceReview = lazy(() => import("../preparation/VoiceReview.tsx"));
 
 type ChatView = Extract<BotView, { v: "chat" }>;
 
@@ -180,34 +189,22 @@ function ChatBody(props: {
 
   /* ---------- Search in this conversation ---------- */
   const [find, setFind] = useState<string | null>(null);
-  const [hits, setHits] = useState<SearchHit[] | null>(null);
+  const {
+    q,
+    hits,
+    tooLong,
+    online,
+    messageQuery,
+    failed: searchFailed,
+    retry: retrySearch,
+  } = useMessageSearch(find ?? "", thread.id);
   const [hitsShown, setHitsShown] = useState(true);
   const [hit, setHit] = useState<string>();
   const [seek, setSeek] = useState<string>();
   const findField = useRef<HTMLInputElement>(null);
   useEffect(() => {
-    if (find === null) return setHits(null);
-    const q = find.trim();
     setHitsShown(true);
-    // From three letters, as everywhere in the app: the server's index reads groups of three,
-    // and two would be told « rien » whatever the conversation holds.
-    if ([...q].length < 3) return setHits(null);
-    let alive = true;
-    const timer = setTimeout(() => {
-      connection.ask({ type: "search", requestId: newId(), query: q, threadId: thread.id }).then(
-        (reply) => alive && setHits(reply.hits),
-        (error: unknown) => {
-          if (!alive) return;
-          setHits([]);
-          failed(error);
-        },
-      );
-    }, 220);
-    return () => {
-      alive = false;
-      clearTimeout(timer);
-    };
-  }, [find, thread.id]);
+  }, [q, thread.id]);
   const show = (itemId: string): boolean => {
     const s = scroller.current;
     const id = CSS.escape(itemId);
@@ -259,7 +256,7 @@ function ChatBody(props: {
   // « + » opens from the field, over its left end as on the mockup's phone: wherever the field
   // is, in the middle of a wide screen or lifted by the keyboard, and it follows it there.
   const field = useRef<HTMLDivElement>(null);
-  const [addAt, setAddAt] = useState<{ left: number; bottom: number }>();
+  const [addAt, setAddAt] = useState<{ left: number; bottom: number; maxHeight: string }>();
   useLayoutEffect(() => {
     if (!add) return;
     const place = () => {
@@ -267,8 +264,21 @@ function ChatBody(props: {
       const page = field.current?.closest(".bzpg")?.getBoundingClientRect();
       if (box && page) {
         const left = Math.round(box.left - page.left);
-        const bottom = Math.round(page.bottom - box.bottom);
-        setAddAt((now) => (now?.left === left && now.bottom === bottom ? now : { left, bottom }));
+        // The soft keyboard can shrink just the visual viewport. Keep the
+        // bottom edge on the composer and let the five actions scroll above it.
+        const viewport = window.visualViewport;
+        const top = Math.max(page.top, viewport?.offsetTop ?? 0);
+        const edge = Math.min(
+          box.bottom,
+          viewport ? viewport.offsetTop + viewport.height : window.innerHeight,
+        );
+        const bottom = Math.round(page.bottom - edge);
+        const maxHeight = `calc(${Math.max(0, Math.floor(edge - top) - 6)}px - var(--st))`;
+        setAddAt((now) =>
+          now?.left === left && now.bottom === bottom && now.maxHeight === maxHeight
+            ? now
+            : { left, bottom, maxHeight },
+        );
       }
     };
     place();
@@ -373,8 +383,8 @@ function ChatBody(props: {
   };
   const uploading = files.some((f) => !f.sent) || scans.length > 0;
 
-  const send = (typed: string = value): boolean => {
-    const words = typed.trim();
+  const send = (): boolean => {
+    const words = value.trim();
     if (images.sending || uploading) {
       notify("Attends la fin de l'envoi des fichiers.");
       return false;
@@ -407,26 +417,35 @@ function ChatBody(props: {
     pinned.current = true;
     return true;
   };
-  const sendNow = useRef(send);
-  useLayoutEffect(() => {
-    sendNow.current = send;
-  });
 
-  /* ---------- Voice: into the field, or said then sent ---------- */
+  /* ---------- Voice: an editable review, never a request from onend ---------- */
+  const locked = useSyncExternalStore(appLock.subscribe, appLock.locked);
+  const [voiceSheet, setVoiceSheet] = useState<{
+    mode: "guide" | "terms" | "review";
+    transcript?: string;
+  }>();
   const [rec, setRec] = useState<{ levels: number[]; heard: string } | null>(null);
   const dictation = useRef<Dictation>(undefined);
   const voiceEndedAt = useRef(0);
-  const sendAfter = useRef(false);
-  const typedBefore = useRef("");
-  useEffect(() => () => dictation.current?.dispose(), []);
+  // The navigation stack keeps the chat mounted under the bot's profile.
+  useLayoutEffect(() => {
+    if (!current || locked) {
+      setVoiceSheet(undefined);
+      return;
+    }
+    const cancel = () => dictation.current?.cancel();
+    window.addEventListener("pagehide", cancel);
+    return () => {
+      window.removeEventListener("pagehide", cancel);
+      cancel();
+    };
+  }, [current, locked, thread.id]);
   const stopRec = () => {
     voiceEndedAt.current = Date.now();
     dictation.current?.stop();
   };
-  const listen = (thenSend: boolean) => {
-    if (dictation.current) return;
-    typedBefore.current = value;
-    sendAfter.current = thenSend;
+  const begin = () => {
+    if (dictation.current || !current || appLock.locked()) return;
     const started = startDictation({
       onHeard: (heard) =>
         setRec((r) => r && { ...r, heard: `${heard.final} ${heard.interim}`.trim() }),
@@ -436,9 +455,9 @@ function ChatBody(props: {
         dictation.current = undefined;
         setRec(null);
         if (error) notify(error);
-        if (!kept) return;
-        const next = joinDictation(typedBefore.current, heard);
-        if (!sendAfter.current || !sendNow.current(next)) setValue(next);
+        if (!kept || appLock.locked()) return;
+        const transcript = joinDictation("", heard);
+        if (transcript) setVoiceSheet({ mode: "review", transcript });
       },
     });
     if (!started) return notify("La dictée n'est pas possible dans ce navigateur.");
@@ -446,13 +465,15 @@ function ChatBody(props: {
     setRec({ levels: [], heard: "" });
     navigator.vibrate?.(6);
   };
+  const listen = () =>
+    readPref("dictationNotice") === "1" ? begin() : setVoiceSheet({ mode: "guide" });
   const voice = dictationSupported();
   const joined = images.drafts.length > 0 || files.length > 0 || scans.length > 0;
   const full = !!value.trim() || joined;
+  useTemporaryDrafts(full || voiceSheet?.transcript?.trim() ? 1 : 0);
   const goIcon = full || rec ? "up" : busy ? "stop" : voice ? "wave" : "up";
   const go = () => {
     if (rec) {
-      sendAfter.current = true;
       stopRec();
       return;
     }
@@ -465,7 +486,7 @@ function ChatBody(props: {
       connection.send({ type: "thread.cancel", threadId: thread.id });
       return;
     }
-    if (voice) listen(true);
+    if (voice) listen();
   };
   const suggestion = bot.suggestion?.trim() || "Que sais-tu faire ?";
   const suggest = focused && !value && !full && !rec && !find;
@@ -511,9 +532,14 @@ function ChatBody(props: {
               aria-label="Rechercher dans la conversation"
               autoComplete="off"
               enterKeyHint="search"
-              onChange={(e) => setFind(e.target.value)}
+              onChange={(e) => {
+                setFind(e.target.value);
+                setHit(undefined);
+                setSeek(undefined);
+              }}
               onFocus={() => setHitsShown(true)}
               onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing) return;
                 if (e.key === "Escape") {
                   e.preventDefault();
                   setFind(null);
@@ -532,6 +558,25 @@ function ChatBody(props: {
           </label>
         </div>
       )}
+      {messageQuery && (!online || searchFailed) && (
+        <div className="bzhits" role="status">
+          {!online ? (
+            <p>Hors ligne. La recherche reprendra à la reconnexion.</p>
+          ) : (
+            <>
+              <p>La recherche a échoué.</p>
+              <button type="button" onClick={retrySearch}>
+                Réessayer
+              </button>
+            </>
+          )}
+        </div>
+      )}
+      {tooLong && (
+        <div className="bzhits" role="status">
+          <p>Recherche trop longue. Limite de 200 caractères.</p>
+        </div>
+      )}
       {find !== null && hitsShown && hits && (
         <div className="bzhits" role="listbox" aria-label="Résultats">
           {hits.length ? (
@@ -539,7 +584,7 @@ function ChatBody(props: {
               <button key={h.itemId} role="option" onClick={() => jump(h.itemId)}>
                 <b>{h.kind === "user" ? "Toi" : bot.name}</b>
                 <span>
-                  <Marked text={h.snippet} query={find} />
+                  <Marked text={h.snippet} query={q} />
                 </span>
               </button>
             ))
@@ -579,6 +624,7 @@ function ChatBody(props: {
                     connection
                       .ask({
                         type: "thread.queueEdit",
+                        expected: queueRevision(thread),
                         requestId: newId(),
                         threadId: thread.id,
                         id: q.id,
@@ -689,6 +735,7 @@ function ChatBody(props: {
             <button
               className="bzcb"
               aria-label="Ajouter"
+              disabled={!!rec}
               aria-expanded={add}
               onClick={() => setAdd(!add)}
             >
@@ -733,7 +780,7 @@ function ChatBody(props: {
                 className="bzcb"
                 aria-label={rec ? "Arrêter la dictée" : "Dicter"}
                 aria-pressed={!!rec}
-                onClick={() => (rec ? stopRec() : listen(false))}
+                onClick={() => (rec ? stopRec() : listen())}
               >
                 <Bzi n="mic" />
               </button>
@@ -741,11 +788,13 @@ function ChatBody(props: {
             <button
               className="bzgo press"
               aria-label={
-                goIcon === "stop"
-                  ? "Arrêter"
-                  : goIcon === "wave"
-                    ? "Parler puis envoyer"
-                    : "Envoyer"
+                rec
+                  ? "Relire la dictée"
+                  : goIcon === "stop"
+                    ? "Arrêter"
+                    : goIcon === "wave"
+                      ? "Parler puis relire"
+                      : "Envoyer"
               }
               disabled={goIcon === "up" && !full && !rec}
               onClick={go}
@@ -779,8 +828,39 @@ function ChatBody(props: {
                 <span>{label}</span>
               </button>
             ))}
+            <button
+              type="button"
+              className="bzmi"
+              onClick={() => {
+                setAdd(false);
+                setVoiceSheet({ mode: "terms" });
+              }}
+            >
+              <Bzi n="mic" />
+              <span>Lexique du bot</span>
+            </button>
           </div>
         </>
+      )}
+      {voiceSheet && current && !locked && (
+        <Suspense fallback={null}>
+          <VoiceReview
+            mode={voiceSheet.mode}
+            transcript={voiceSheet.transcript ?? ""}
+            project={`bot:${bot.id}`}
+            bot
+            onStart={() => {
+              writePref("dictationNotice", "1");
+              setVoiceSheet(undefined);
+              begin();
+            }}
+            onClose={() => setVoiceSheet(undefined)}
+            onInsert={(words) => {
+              setVoiceSheet(undefined);
+              setValue((old) => joinDictation(old, { final: words, interim: "" }));
+            }}
+          />
+        </Suspense>
       )}
       <input
         ref={pick.media}

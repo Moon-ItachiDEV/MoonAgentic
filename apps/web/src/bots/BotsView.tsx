@@ -44,6 +44,7 @@ interface Swipe {
 
 export interface BotsViewProps extends Omit<BotsEnv, "go" | "back" | "openCtx" | "openSheet"> {
   view: BotView;
+  inSettings?: boolean;
   /** Goes to a page; `back` when it is the one before. */
   onGo: (view: BotView, back: boolean) => void;
 }
@@ -321,7 +322,7 @@ export function BotsView(props: BotsViewProps) {
         >
           <PageBody
             view={p.view}
-            current={p.role === "cur"}
+            current={!props.inSettings && p.role === "cur"}
             env={env}
             query={query}
             onQuery={setQuery}

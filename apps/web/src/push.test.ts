@@ -5,6 +5,18 @@ import { stubStorage } from "./test-helpers.ts";
 afterEach(() => vi.unstubAllGlobals());
 
 describe("web push on this device", () => {
+  it("does not publish a prefix if localStorage fails during enumeration", () => {
+    vi.stubGlobal("localStorage", {
+      length: 3,
+      key(i: number) {
+        if (i === 2) throw new Error("storage");
+        return `moonagentic.notifications.muted.p${i}`;
+      },
+      getItem: () => "true",
+    });
+    expect(mutedProjects()).toBeUndefined();
+  });
+
   it("decodes VAPID keys, lists muted projects, detects pushSupport, and localizes pushError", () => {
     const key =
       "BP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A8";

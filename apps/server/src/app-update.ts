@@ -13,6 +13,7 @@ import {
   UPDATE_EVERY_MS,
   UPDATE_QUICK_MS,
   type UpdateNote,
+  type UpdateReceipt,
 } from "@moonagentic/protocol";
 import { git } from "./git.ts";
 
@@ -24,15 +25,25 @@ export interface DesktopReport {
   packaged: boolean;
   openAtLogin?: boolean;
   preventSleep?: boolean;
+  temporarySettings?: true;
+  sleepPolicy?: AppInfo["sleepPolicy"];
   update: Omit<AppUpdate, "install" | "working" | "phase" | "behind">;
 }
 
 /** What the server asks of the desktop app. */
 export type ToShell =
+  | import("./desktop-activity.ts").TrayData
   | { moon: "hello" }
   | { moon: "check" }
-  | { moon: "install" }
-  | { moon: "settings"; openAtLogin?: boolean; preventSleep?: boolean }
+  | { moon: "install"; version: string }
+  | { moon: "share.scope"; nonce: string; root?: string }
+  | {
+      moon: "settings";
+      openAtLogin?: boolean;
+      preventSleep?: boolean;
+      retrySave?: true;
+      sleepPolicy?: AppInfo["sleepPolicy"];
+    }
   | {
       moon: "notice.show";
       notice: { title: string; body: string; tag: string; threadId: string };
@@ -42,6 +53,7 @@ export type ToShell =
 
 /** The desktop app's channel: the IPC one, through the supervisor. */
 export interface ShellChannel {
+  desktop?: boolean;
   send(message: ToShell): void;
   onMessage(listener: (message: unknown) => void): void;
 }
@@ -62,6 +74,7 @@ export interface SettingsStore {
   setSetting(key: string, value: unknown): void;
 }
 
+const RECEIPT = "app.update.receipt";
 const SETTINGS = "app.settings";
 /** The version every device was told of: told once. */
 const NOTIFIED = "app.notified";
@@ -137,6 +150,13 @@ export function readReport(message: unknown): DesktopReport | undefined {
     packaged: d.packaged,
     ...(openAtLogin !== undefined ? { openAtLogin } : {}),
     ...(preventSleep !== undefined ? { preventSleep } : {}),
+    ...(d.temporarySettings === true ? { temporarySettings: true as const } : {}),
+    ...(d.sleepPolicy === "always" ||
+    d.sleepPolicy === "work" ||
+    d.sleepPolicy === "ac" ||
+    d.sleepPolicy === "work-ac"
+      ? { sleepPolicy: d.sleepPolicy }
+      : {}),
     update,
   };
 }
@@ -230,6 +250,7 @@ export class AppUpdates {
   /** When the desktop app was last asked to look, while it has not answered. */
   private askedAt: number | undefined;
   private install: AppUpdate["install"];
+  private receipt?: UpdateReceipt;
   private working: number | undefined;
   private phase: AppUpdate["phase"];
   /** When « install » was sent to the desktop app. */
@@ -333,7 +354,10 @@ export class AppUpdates {
       notify,
       ...(d?.openAtLogin !== undefined ? { openAtLogin: d.openAtLogin } : {}),
       ...(d?.preventSleep !== undefined ? { preventSleep: d.preventSleep } : {}),
+      ...(d?.temporarySettings ? { temporarySettings: true as const } : {}),
+      ...(d?.sleepPolicy ? { sleepPolicy: d.sleepPolicy } : {}),
       update: this.update(),
+      ...(this.receipt ? { recovery: this.receipt } : {}),
     };
   }
 
@@ -350,18 +374,37 @@ export class AppUpdates {
   }
 
   /** Installs the version downloaded, once no thread is at work or at once. */
-  requestInstall(when: "idle" | "now", by: string): void {
+  requestInstall(when: "idle" | "now", by: string, version?: string, notBefore?: number): void {
     if (this.kind() !== "windows" || this.desktop?.update.state !== "ready") {
       throw new Error("Aucune version n'est prête à installer.");
     }
     if (this.phase) throw new Error("L'installation a déjà commencé.");
+    const at = this.now();
+    const target = this.desktop.update.version;
+    if (!target || (version !== undefined && target !== version))
+      throw Error("La version proposée a changé. Relis-la avant de confirmer.");
+    if (
+      notBefore !== undefined &&
+      (when !== "idle" ||
+        !Number.isSafeInteger(notBefore) ||
+        notBefore <= at ||
+        notBefore > at + 30 * 86400000)
+    )
+      throw Error("Choisis un créneau futur dans les trente prochains jours.");
     // Why the try before did not go is no longer what the screens should say of this one.
     if (this.desktop.update.error !== undefined) {
       const { error: _before, ...update } = this.desktop.update;
       this.desktop = { ...this.desktop, update };
     }
-    this.install = { when, at: this.now(), by };
-    this.working = this.options.working();
+    const working = this.options.working();
+    this.remember({ target, from: this.desktop.version, at, working, status: "scheduled" });
+    this.install = {
+      when,
+      at,
+      by,
+      ...(notBefore ? { notBefore, until: notBefore + 3600000 } : {}),
+    };
+    this.working = working;
     this.changed();
     this.schedule();
     void this.evaluate();
@@ -370,6 +413,7 @@ export class AppUpdates {
   cancel(): void {
     if (this.phase) throw new Error("L'installation a déjà commencé.");
     if (!this.install) return;
+    this.stopped("cancelled");
     this.install = undefined;
     this.working = undefined;
     this.changed();
@@ -381,6 +425,8 @@ export class AppUpdates {
     notify?: boolean;
     openAtLogin?: boolean;
     preventSleep?: boolean;
+    retrySave?: true;
+    sleepPolicy?: AppInfo["sleepPolicy"];
   }): void {
     const current = this.settings();
     const next = {
@@ -389,12 +435,19 @@ export class AppUpdates {
     };
     this.options.settings.setSetting(SETTINGS, next);
     this.cachedSettings = next;
-    if (patch.openAtLogin !== undefined || patch.preventSleep !== undefined) {
+    if (
+      patch.openAtLogin !== undefined ||
+      patch.preventSleep !== undefined ||
+      patch.sleepPolicy ||
+      patch.retrySave
+    ) {
       if (!this.desktop) throw new Error("Ce réglage n'existe que dans l'app de bureau.");
       this.options.shell?.send({
         moon: "settings",
         ...(patch.openAtLogin !== undefined ? { openAtLogin: patch.openAtLogin } : {}),
         ...(patch.preventSleep !== undefined ? { preventSleep: patch.preventSleep } : {}),
+        ...(patch.retrySave ? { retrySave: true as const } : {}),
+        ...(patch.sleepPolicy ? { sleepPolicy: patch.sleepPolicy } : {}),
       });
     }
     this.changed();
@@ -408,14 +461,62 @@ export class AppUpdates {
     this.timer = undefined;
   }
 
+  private remember(receipt: UpdateReceipt) {
+    this.options.settings.setSetting(RECEIPT, receipt);
+    this.receipt = receipt;
+  }
+  private stopped(failure: NonNullable<UpdateReceipt["failure"]>) {
+    if (!this.receipt) return;
+    const final: UpdateReceipt = { ...this.receipt, status: "failed", failure };
+    this.receipt = final;
+    try {
+      this.remember(final);
+    } catch {
+      /* A full disk must never prevent resuming work. */
+    }
+  }
+  private recover(version: string) {
+    const previous = this.options.settings.getSetting<UpdateReceipt | undefined>(
+      RECEIPT,
+      undefined,
+    );
+    if (
+      !previous ||
+      typeof previous.from !== "string" ||
+      typeof previous.target !== "string" ||
+      !Number.isSafeInteger(previous.at) ||
+      !Number.isSafeInteger(previous.working)
+    )
+      return;
+    this.receipt = previous;
+    if (previous.status === "install") {
+      if (version !== previous.target) this.stopped("version");
+      else {
+        this.receipt = { ...previous, status: "resumed" };
+        try {
+          this.remember(this.receipt);
+        } catch {
+          /* The version can still be checked in this session. */
+        }
+      }
+    } else if (previous.status === "scheduled" || previous.status === "backup")
+      this.stopped("interrupted");
+  }
   private fromShell(message: unknown): void {
     const report = readReport(message);
     if (!report || this.closed) return;
     const first = !this.desktop;
     this.desktop = report;
+    if (first) this.recover(report.version);
     if (report.update.state !== "checking") this.askedAt = undefined;
     // The desktop app could not install after all: it says why, and the server goes on.
-    if (this.phase === "installing" && report.update.state !== "ready") this.abort();
+    if (this.phase === "installing" && report.update.state !== "ready") this.abort("launch");
+    else if (
+      this.install &&
+      report.update.state !== "checking" &&
+      (report.update.state !== "ready" || report.update.version !== this.receipt?.target)
+    )
+      this.abort("changed");
     this.changed();
     if (first) this.tick();
     this.schedule();
@@ -453,7 +554,7 @@ export class AppUpdates {
       this.installingSince !== undefined &&
       this.now() - this.installingSince >= INSTALL_LIMIT_MS
     ) {
-      this.abort();
+      this.abort("launch");
       this.failDesktop(
         `L'app de bureau n'a pas lancé l'installation en ${INSTALL_LIMIT_MS / 60_000} min : le travail reprend. Réessaie plus tard.`,
       );
@@ -501,43 +602,88 @@ export class AppUpdates {
     const install = this.install;
     if (!install || this.phase || this.closed) return;
     const working = this.options.working();
-    if (install.when === "idle" && working > 0) {
+    if (
+      !this.receipt ||
+      this.desktop?.update.version !== this.receipt.target ||
+      this.desktop?.update.state !== "ready"
+    ) {
+      this.abort("changed");
+      this.changed();
+      return;
+    }
+    if (install.until && this.now() >= install.until) {
+      this.abort("late");
+      this.changed();
+      return;
+    }
+    if (
+      (install.notBefore && this.now() < install.notBefore) ||
+      (install.when === "idle" && working > 0)
+    ) {
       if (working !== this.working) {
         this.working = working;
         this.changed();
       }
       return;
     }
-    const version = this.desktop?.update.version ?? "";
+    const version = this.receipt.target;
     this.working = 0;
     this.phase = "backup";
     this.options.pause?.();
     this.changed();
     try {
+      this.remember({ ...this.receipt, status: "backup", working });
       await this.options.backup(version);
     } catch (error) {
       // Without a fresh copy of the database, nothing is replaced.
       console.error("Copie de la base avant la mise à jour :", error);
-      this.abort();
+      this.abort("backup");
       this.failDesktop(`La copie de la base a échoué : ${describe(error)}`);
       return;
     }
-    if (this.closed) return;
+    if (this.closed || this.install !== install || this.phase !== "backup") return;
+    // The target or the set of jobs can change while making the backup or flushing the banner.
+    const allowed = () => {
+      if (this.closed || this.install !== install) return false;
+      const failure =
+        this.desktop?.update.version !== version || this.desktop.update.state !== "ready"
+          ? "changed"
+          : install.until && this.now() >= install.until
+            ? "late"
+            : install.when === "idle" && this.options.working() > 0
+              ? "busy"
+              : undefined;
+      if (failure) {
+        this.abort(failure);
+        this.changed();
+        return false;
+      }
+      return true;
+    };
+    if (!allowed()) return;
     this.phase = "installing";
     this.installingSince = this.now();
     this.changed();
-    await this.options.said?.();
-    if (this.closed || this.phase !== "installing") return;
-    this.options.shell?.send({ moon: "install" });
+    try {
+      await this.options.said?.();
+      if (!allowed()) return;
+      this.remember({ ...this.receipt, status: "install" });
+      this.options.shell?.send({ moon: "install", version });
+    } catch {
+      this.abort("launch");
+      this.failDesktop("Le redémarrage n’a pas pu être préparé. Le travail peut reprendre.");
+    }
   }
 
   /** The app is not replaced after all: work starts again as before. */
-  private abort(): void {
+  private abort(reason: NonNullable<UpdateReceipt["failure"]>): void {
+    this.stopped(reason);
+    const paused = !!this.phase;
     this.phase = undefined;
     this.installingSince = undefined;
     this.install = undefined;
     this.working = undefined;
-    this.options.resume?.();
+    if (paused) this.options.resume?.();
   }
 
   /** Says on every device why the install did not go. */

@@ -1,4 +1,18 @@
+import { tr, count as plural } from "../i18n/text.ts";
+import { changesText } from "../i18n/messages/changes.ts";
+import { trackDiff } from "../DesktopSession.tsx";
+import { desktopShell } from "../desktop.ts";
+import {
+  fileMarks,
+  readCommitBatch,
+  writeCommitBatch,
+  rememberReview,
+  resumeReview,
+  type Marks,
+  type ReviewView,
+} from "../desktop-resume.ts";
 import type { ReviewFile, Thread } from "@moonagentic/protocol";
+import { useStudy, EvidenceBadge, StudyView } from "../changes/Study.tsx";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { connection, newId, type Review } from "../connection.ts";
 import {
@@ -20,10 +34,16 @@ import { type Confirmation, ConfirmDialog } from "./ConfirmDialog.tsx";
 import { WorktreeFiles } from "./WorktreeFiles.tsx";
 
 const STATUS: Record<ReviewFile["status"], string | undefined> = {
-  added: "nouveau",
+  get added() {
+    return changesText("added");
+  },
   modified: undefined,
-  deleted: "supprimé",
-  renamed: "renommé",
+  get deleted() {
+    return changesText("deleted");
+  },
+  get renamed() {
+    return changesText("renamed");
+  },
 };
 
 /** Files that often hold secrets start unticked, so they never leave by accident. */
@@ -49,6 +69,7 @@ type Editing = { id?: string; line: number; removed: boolean; code: string; text
 
 /** One changed file's numbered diff: each line is open to a remark for the agent. */
 function FileDiff(props: {
+  study: ReturnType<typeof useStudy>;
   file: ReviewFile;
   canComment: boolean;
   /** This file's remarks, by row of its diff as it is now. */
@@ -56,11 +77,19 @@ function FileDiff(props: {
   onComment: (comment: LineComment) => void;
   onRemove: (id: string) => void;
 }) {
-  const { file } = props;
+  const { file, study } = props;
+  const anchor = useRef<HTMLDivElement>(null);
+  const jump = study.jump?.path === file.path ? study.jump.row : undefined;
+  useEffect(() => {
+    if (jump !== undefined)
+      anchor.current
+        ?.querySelector<HTMLElement>('[data-diff-row="' + jump + '"]')
+        ?.scrollIntoView({ block: "center" });
+  }, [jump, file]);
   const lines = useMemo(() => parsePatch(file.patch), [file.patch]);
   const [editing, setEditing] = useState<Editing | null>(null);
   // Found again on each render: a fresh diff moves the box with its line.
-  const editRow = editing ? findRow(lines, editing) : -1;
+  const editRow = editing ? findRow(lines, editing, file.truncated) : -1;
 
   const edit = (line: DiffLine, row: number, comment: LineComment | undefined) => {
     if (editRow === row) return setEditing(null);
@@ -83,14 +112,29 @@ function FileDiff(props: {
   };
 
   if (!file.patch)
-    return <p className="pcw">{file.added === null ? "Fichier binaire" : "Rien à afficher"}</p>;
+    return (
+      <p className="pcw">
+        {file.added === null ? changesText("binaryFile") : changesText("empty")}
+      </p>
+    );
   return (
-    <div className="dfc" role="table" aria-label={`Changements de ${file.path}`}>
+    <div
+      className="dfc"
+      ref={anchor}
+      role="table"
+      aria-label={changesText("changesFor", file.path)}
+    >
       {lines.map((line, i) => {
         const key = `${i}:${line.kind}:${line.text}`;
         if (line.kind === "hunk" || line.kind === "note")
           return (
-            <div key={key} className="dl hk" role="row">
+            <div
+              key={key}
+              data-diff-row={i}
+              data-jump={jump === i || undefined}
+              className="dl hk"
+              role="row"
+            >
               <span />
               <span />
               <span className="dt mono">{line.text}</span>
@@ -99,12 +143,12 @@ function FileDiff(props: {
         const comment = props.comments?.get(i);
         const kind = line.kind === "add" ? " add" : line.kind === "del" ? " del" : "";
         return (
-          <div key={key} className="dlg">
+          <div key={key} data-diff-row={i} data-jump={jump === i || undefined} className="dlg">
             <button
               className={`dl${kind}${editRow === i ? " sel" : ""}`}
               role="row"
               disabled={!props.canComment}
-              title={props.canComment ? "Commenter cette ligne" : undefined}
+              title={props.canComment ? changesText("comment") : undefined}
               onClick={() => edit(line, i, comment)}
             >
               <span className="dn mono">{line.new ?? line.old ?? ""}</span>
@@ -113,14 +157,20 @@ function FileDiff(props: {
               </span>
               <span className="dt mono">{line.text || " "}</span>
             </button>
+            {study.report && line.kind === "add" && line.new !== undefined && (
+              <EvidenceBadge
+                data={study.report.byFile.get(file.path)?.get(line.new)}
+                inspect={() => study.inspect(file.path, i)}
+              />
+            )}
             {editing && editRow === i ? (
               <div className="dce">
                 <textarea
                   className="rni dct"
                   autoFocus
                   rows={2}
-                  aria-label="Commentaire pour l'agent"
-                  placeholder="Ce que l'agent doit changer ici"
+                  aria-label={changesText("forAgent")}
+                  placeholder={changesText("changeHere")}
                   value={editing.text}
                   onChange={(e) => setEditing({ ...editing, text: e.target.value })}
                   onKeyDown={(e) => {
@@ -145,11 +195,11 @@ function FileDiff(props: {
                         setEditing(null);
                       }}
                     >
-                      Retirer
+                      {tr("remove")}
                     </button>
                   )}
                   <button className="b2 ink press" disabled={!editing.text.trim()} onClick={save}>
-                    {comment ? "Modifier" : "Ajouter"}
+                    {comment ? tr("edit") : tr("add")}
                   </button>
                 </div>
               </div>
@@ -158,7 +208,7 @@ function FileDiff(props: {
                 <button className="dcm" onClick={() => edit(line, i, comment)}>
                   <span className="ppill">
                     <I n="bubble" s={13} />
-                    Toi
+                    {tr("you")}
                   </span>
                   {comment.text}
                 </button>
@@ -171,7 +221,7 @@ function FileDiff(props: {
         <div className="dl hk">
           <span />
           <span />
-          <span className="dt mono">… diff coupé, trop long pour l'afficher</span>
+          <span className="dt mono">{changesText("clipped")}</span>
         </div>
       )}
     </div>
@@ -187,19 +237,29 @@ export function ReviewPanel({
   open,
   thread,
   review,
+  initialView,
   onClose,
 }: {
   open: boolean;
   thread: Thread;
   review: Review | undefined;
+  initialView?: ReviewView;
   onClose: () => void;
 }) {
   const files = review?.files;
+  const study = useStudy(review, thread.id, open);
+  const studyLink = (
+    <div className="search-tools">
+      <button className="press" onClick={() => study.inspect()}>
+        {changesText("testsHeading")}
+      </button>
+    </div>
+  );
   const workspace = thread.workspace;
   const running = thread.status === "running" || thread.status === "waiting";
   const [message, setMessage] = useState(thread.title);
   /** The tab shown: the branch's changes, or every file of its folder. */
-  const [tab, setTab] = useState<"changes" | "files">("changes");
+  const [tab, setTab] = useState<"changes" | "files">(initialView?.tab ?? "changes");
   /** The changed file whose diff is open, by path. */
   const [shown, setShown] = useState<string | null>(null);
   /** The file of the folder being read, by path. */
@@ -207,14 +267,27 @@ export function ReviewPanel({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<Confirmation | null>(null);
-  /** Ticks the user changed, by path; the others follow `looksSecret`. */
-  const [ticks, setTicks] = useState<Record<string, boolean>>({});
+  // Defaults apply only until the first manual choice. After that, a refresh must not
+  // silently add a newly arrived or renamed path to the commit.
+  const [before] = useState(() => initialView ?? readCommitBatch(thread.id));
+  const [selection, setSelection] = useState<ReadonlySet<string> | null>(before ? new Set() : null);
+  const manual = selection !== null;
+  useEffect(() => {
+    if (!files) return;
+    const available = new Set(files.map((f) => f.path));
+    setSelection((previous) => {
+      if (!previous) return previous;
+      const next = new Set([...previous].filter((path) => available.has(path)));
+      return next.size === previous.size ? previous : next;
+    });
+  }, [files]);
   // Kept on this device until they are sent: closing the sheet does not lose them.
   const [comments, setComments] = useState<LineComment[]>(() => readReviewDrafts(thread.id));
   useEffect(() => writeReviewDrafts(thread.id, comments), [thread.id, comments]);
   /** The remarks just sent, until the agent's turn starts; they come back if it does not. */
   const [sending, setSending] = useState<string[] | null>(null);
   const [sendError, setSendError] = useState<string | null>(null);
+  const [preview, showPreview] = useState(false);
   const sendTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   /** Where the branch stands against the one it started from, asked again after each turn. */
   const [forecast, setForecast] = useState<Forecast | null>(null);
@@ -223,7 +296,7 @@ export function ReviewPanel({
   /** Why the last merge or request to the agent did not go. */
   const [syncError, setSyncError] = useState<string | null>(null);
   const [asks, setAsks] = useState(0);
-  const ticked = (f: ReviewFile) => ticks[f.path] ?? !looksSecret(f.path);
+  const ticked = (f: ReviewFile) => selection?.has(f.path) ?? !looksSecret(f.path);
   const picked = files?.filter(ticked) ?? [];
   // Each remark found again on its file and line in the review as it is now.
   const placed = useMemo(() => placeComments(files, comments), [files, comments]);
@@ -238,8 +311,63 @@ export function ReviewPanel({
     setShown(null);
     setReading(null);
     setError(null);
+    showPreview(false);
   }, [open]);
 
+  const resume = useRef(before);
+  const choose = (next: ReadonlySet<string>) => {
+    // A user action wins over an older asynchronous fingerprint comparison.
+    resume.current = undefined;
+    setSelection(next);
+  };
+  const [wakeNote, explainWake] = useState<string>();
+  const [stamps, mark] = useState<{ files: ReviewFile[]; values: Marks }>();
+  useEffect(() => {
+    if (!open || !files || (!manual && !desktopShell()?.saveView)) return;
+    let current = true;
+    void fileMarks(files)
+      .catch(() => [])
+      .then((values) => {
+        if (!current) return;
+        mark({ files, values });
+        if (!resume.current) return;
+        const restored = resumeReview(resume.current, values);
+        resume.current = undefined;
+        setSelection(restored.selection);
+        setShown(restored.shown);
+        explainWake(restored.message);
+      });
+    return () => {
+      current = false;
+    };
+  }, [files, open, manual]);
+  useEffect(() => {
+    if (!open || !files || !selection || resume.current) return;
+    const marks = stamps?.files === files ? stamps.values : [];
+    writeCommitBatch(
+      thread.id,
+      rememberReview(
+        "changes",
+        null,
+        files.filter((f) => selection.has(f.path)),
+        marks,
+        false,
+      ),
+    );
+  }, [open, thread.id, selection, files, stamps]);
+  useEffect(() => {
+    if (!open || !desktopShell()?.saveView) return;
+    return trackDiff(
+      thread.id,
+      rememberReview(
+        tab,
+        shown,
+        picked,
+        stamps && stamps.files === files ? stamps.values : [],
+        !!reading,
+      ),
+    );
+  });
   // The server holds the files; ask on opening, once the branch exists, whenever a
   // turn starts or ends, and on each change of tab: files written meanwhile show up.
   useEffect(() => {
@@ -291,7 +419,7 @@ export function ReviewPanel({
         text: conflictRequest(forecast),
       })
     )
-      setSyncError("Pas de connexion au serveur");
+      setSyncError(tr("noConnection"));
     else onClose();
   };
 
@@ -327,7 +455,9 @@ export function ReviewPanel({
       });
       connection.send({ type: "workspace.review", threadId: thread.id });
       // The pull request has its card in the thread: the sheet has nothing more to say.
-      connection.notify(pr ? "Branche poussée, pull request demandée" : "Branche poussée");
+      writeCommitBatch(thread.id);
+      setSelection(null);
+      connection.notify(pr ? changesText("pushedRequest") : changesText("pushed"));
       onClose();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -355,7 +485,7 @@ export function ReviewPanel({
       text: reviewMessage(remarks),
     });
     if (!sent) {
-      setSendError("Pas de connexion au serveur : tes commentaires sont gardés");
+      setSendError(changesText("offline"));
       return;
     }
     setSending(remarks.map((c) => c.id));
@@ -363,7 +493,7 @@ export function ReviewPanel({
     // remarks stay here to send again.
     sendTimer.current = setTimeout(() => {
       setSending(null);
-      setSendError("L'agent n'a pas démarré : tes commentaires sont gardés");
+      setSendError(changesText("notStarted"));
     }, SEND_WAIT);
     onClose();
   };
@@ -383,24 +513,52 @@ export function ReviewPanel({
           setSendError(null);
         }}
       >
-        Effacer
+        {changesText("clear")}
+      </button>
+      <button
+        className="b2 soft press"
+        aria-label={changesText("reviewRemarks")}
+        onClick={() => showPreview(true)}
+      >
+        {changesText("readAgain")}
       </button>
       <button
         className="b2 ink press"
         disabled={running || !!sending}
-        title={running ? "L'agent travaille encore" : undefined}
+        title={running ? changesText("working") : undefined}
         onClick={sendRemarks}
       >
-        {sending ? "Envoi…" : `Envoyer à l'agent · ${remarks.length}`}
+        {sending ? changesText("sending") : changesText("sendComments", remarks.length)}
       </button>
     </>
   );
 
-  const head = file
-    ? { title: baseName(file.path), sub: dirName(file.path) || STATUS[file.status] }
-    : reading
-      ? { title: baseName(reading), sub: dirName(reading) }
-      : { title: "Modifications" };
+  const lostItems = lost.map((c) => (
+    <div key={c.id} className="dcm lost" role="status">
+      <span className="ppill">
+        {changesText("changedLine")} {baseName(c.path)}:{c.line}
+      </span>
+      {c.text}
+      <button
+        className="b2 soft press"
+        disabled={!!sending}
+        onClick={() => setComments((all) => all.filter((x) => x.id !== c.id))}
+      >
+        {tr("remove")}
+      </button>
+    </div>
+  ));
+
+  const head = study.active
+    ? {
+        title: changesText("reviewByBlock"),
+        sub: study.focus ? changesText("detail") : changesText("groups"),
+      }
+    : file
+      ? { title: baseName(file.path), sub: dirName(file.path) || STATUS[file.status] }
+      : reading
+        ? { title: baseName(reading), sub: dirName(reading) }
+        : { title: tr("changes") };
 
   return (
     <Sheet
@@ -408,9 +566,15 @@ export function ReviewPanel({
       onClose={onClose}
       title={head.title}
       {...(head.sub ? { sub: head.sub } : {})}
-      {...(file || reading
+      {...(file || reading || study.active
         ? {
             onBack: () => {
+              if (study.active) {
+                if (study.focus) study.setFocus(undefined);
+                else study.show(false);
+                return;
+              }
+              study.setJump(undefined);
               setShown(null);
               setReading(null);
             },
@@ -419,11 +583,29 @@ export function ReviewPanel({
       tall
       className="dsh"
     >
-      {file ? (
+      {study.active && files ? (
+        <StudyView
+          s={study}
+          files={files}
+          omitted={review?.omitted}
+          onRaw={(target) => {
+            study.show(false);
+            study.setJump({ path: target.path, row: target.row });
+            setShown(target.path);
+          }}
+        />
+      ) : file ? (
         <>
           <div className="sbody dfb">
-            {looksSecret(file.path) && <p className="pcw t-err">Peut contenir un secret</p>}
+            {wakeNote && (
+              <p role="status" className="pcw">
+                {wakeNote}
+              </p>
+            )}
+            {studyLink}
+            {looksSecret(file.path) && <p className="pcw t-err">{changesText("secret")}</p>}
             <FileDiff
+              study={study}
               key={file.path}
               file={file}
               canComment={!thread.archived}
@@ -441,20 +623,20 @@ export function ReviewPanel({
               <div className="mga drj">
                 <button
                   className="b2 soft press"
-                  aria-label={`Annuler les changements de ${file.path}`}
+                  aria-label={changesText("revert", file.path)}
                   onClick={() =>
                     setConfirm({
                       title:
                         file.status === "added"
-                          ? "Supprimer ce nouveau fichier ?"
-                          : "Remettre ce fichier comme au départ de la branche ?",
-                      text: "Ses changements seront perdus, même ceux déjà commités.",
-                      action: "Annuler les changements",
+                          ? changesText("removeNew")
+                          : changesText("revertToBase"),
+                      text: changesText("loss"),
+                      action: changesText("cancelChanges"),
                       run: () => rejectFile(file),
                     })
                   }
                 >
-                  Annuler les changements
+                  {changesText("cancelChanges")}
                 </button>
               </div>
             )}
@@ -463,6 +645,11 @@ export function ReviewPanel({
         </>
       ) : (
         <div className="sbody">
+          {wakeNote && (
+            <p role="status" className="pcw">
+              {wakeNote}
+            </p>
+          )}
           {workspace && !reading && (
             <div className="dsum">
               <span className="mono">{workspace.branch}</span>
@@ -481,11 +668,11 @@ export function ReviewPanel({
                 aria-selected={tab === "changes"}
                 onClick={() => setTab("changes")}
               >
-                Modifications
+                {tr("changes")}
                 {!!files?.length && <span className="cnt">{files.length}</span>}
               </button>
               <button role="tab" aria-selected={tab === "files"} onClick={() => setTab("files")}>
-                Fichiers
+                {tr("files")}
               </button>
             </div>
           )}
@@ -503,24 +690,25 @@ export function ReviewPanel({
                   <button
                     className="b2 soft press"
                     disabled={running || syncing || busy}
-                    title={running ? "L'agent travaille encore" : undefined}
+                    title={running ? changesText("working") : undefined}
                     onClick={askMerge}
                   >
-                    Demander à l'agent
+                    {changesText("ask")}
                   </button>
                 ) : (
                   <button
                     className="b2 soft press"
                     disabled={running || syncing || busy}
-                    title={running ? "L'agent travaille encore" : undefined}
+                    title={running ? changesText("working") : undefined}
                     onClick={() => void sync()}
                   >
-                    {syncing ? "Synchronisation…" : "Synchroniser"}
+                    {syncing ? changesText("syncing") : changesText("sync")}
                   </button>
                 ))}
             </div>
           )}
           {syncError && <p className="pcw t-err">{syncError}</p>}
+          {tab === "changes" && !!files?.length && studyLink}
           {tab === "files" && hasFiles ? (
             <WorktreeFiles
               thread={thread}
@@ -534,15 +722,20 @@ export function ReviewPanel({
               }}
             />
           ) : !workspace?.base ? (
-            <p className="pcw">La branche sera créée au démarrage de l'agent</p>
+            <p className="pcw">{changesText("branch")}</p>
           ) : review?.error ? (
-            <p className="pcw t-err">Impossible de lire les changements : {review.error}</p>
+            <p className="pcw t-err">
+              {changesText("unreadableChanges")} {review.error}
+            </p>
           ) : !files ? (
             <p className="pcw">
-              <span className="shimmer">Lecture des changements…</span>
+              <span className="shimmer">{changesText("loading")}</span>
             </p>
           ) : files.length === 0 ? (
-            <p className="pcw">Rien n'a changé sur cette branche</p>
+            <>
+              <p className="pcw">{changesText("unchanged")}</p>
+              {lostItems}
+            </>
           ) : (
             <>
               <div className="ins">
@@ -556,9 +749,15 @@ export function ReviewPanel({
                         className={`tick${on ? " on" : ""}`}
                         role="checkbox"
                         aria-checked={on}
-                        aria-label={`Envoyer ${f.path}`}
-                        title={on ? "Part avec le commit" : "Reste en dehors du commit"}
-                        onClick={() => setTicks((t) => ({ ...t, [f.path]: !on }))}
+                        disabled={busy}
+                        aria-label={changesText("send", f.path)}
+                        title={on ? changesText("included") : changesText("excluded")}
+                        onClick={() => {
+                          const next = new Set(picked.map((p) => p.path));
+                          if (on) next.delete(f.path);
+                          else next.add(f.path);
+                          choose(next);
+                        }}
                       >
                         {on && <I n="check" s={13} />}
                       </button>
@@ -570,14 +769,14 @@ export function ReviewPanel({
                         <span className="tx">
                           {baseName(f.path)}
                           {looksSecret(f.path) ? (
-                            <small className="mer">Peut contenir un secret</small>
+                            <small className="mer">{changesText("secret")}</small>
                           ) : (
                             where && <small className="mono">{where}</small>
                           )}
                         </span>
                         {notes > 0 && <span className="cnt w">{notes}</span>}
                         {f.added === null ? (
-                          <span className="dfd">binaire</span>
+                          <span className="dfd">{changesText("binaryShort")}</span>
                         ) : (
                           <>
                             <span className="dpl">+{f.added}</span>
@@ -593,50 +792,52 @@ export function ReviewPanel({
               {files.length > 1 && (
                 <button
                   className="rvw"
+                  disabled={busy}
                   onClick={() => {
                     const all = picked.length < files.length;
-                    setTicks(Object.fromEntries(files.map((f) => [f.path, all])));
+                    choose(new Set(all ? files.map((f) => f.path) : []));
                   }}
                 >
                   {picked.length < files.length
-                    ? `Tout cocher · ${picked.length} sur ${files.length}`
-                    : "Tout décocher"}
+                    ? changesText("selectAll", picked.length, files.length)
+                    : changesText("deselectAll")}
                 </button>
               )}
-              {!!review?.omitted && (
-                <p className="pcw">{review.omitted} autres fichiers non listés</p>
-              )}
-              {lost.map((c) => (
-                <div key={c.id} className="dcm lost" role="status">
-                  <span className="ppill">
-                    Ligne changée · {baseName(c.path)}:{c.line}
-                  </span>
-                  {c.text}
-                  <button
-                    className="b2 soft press"
-                    disabled={!!sending}
-                    onClick={() => setComments((all) => all.filter((x) => x.id !== c.id))}
-                  >
-                    Retirer
-                  </button>
-                </div>
-              ))}
+              {!!review?.omitted && <p className="pcw">{plural("otherFiles", review.omitted)}</p>}
+              {lostItems}
               {sendError && <p className="pcw t-err">{sendError}</p>}
               {error && <p className="pcw t-err">{error}</p>}
               {sendBar ? (
                 <div className="dbar in">{sendBar}</div>
               ) : (
                 <div className="dship">
+                  <details className="commit-batch">
+                    <summary>{changesText("batch", picked.length, files.length)}</summary>
+                    <ul>
+                      {picked.map((f) => (
+                        <li key={f.path}>
+                          {f.from && (
+                            <>
+                              <bdi>{f.from}</bdi> →{" "}
+                            </>
+                          )}
+                          <bdi>{f.path}</bdi>
+                        </li>
+                      ))}
+                    </ul>
+                  </details>
+                  {selection && <small className="pcw">{changesText("sendWarning")}</small>}
                   {running && (
                     <span className="ppill">
                       <Glyph />
-                      L'agent travaille
+                      {tr("agentWorking")}
                     </span>
                   )}
                   <input
                     className="rni"
-                    aria-label="Message de commit"
-                    placeholder="Message de commit"
+                    disabled={busy}
+                    aria-label={changesText("message")}
+                    placeholder={changesText("message")}
                     value={message}
                     onChange={(e) => setMessage(e.target.value)}
                   />
@@ -648,7 +849,7 @@ export function ReviewPanel({
                         disabled={!canShip}
                         onClick={() => void shipWith(false)}
                       >
-                        Commit et push sur la PR #{workspace.pullRequest}
+                        {changesText("pushTo", workspace.pullRequest)}
                       </button>
                     ) : (
                       <>
@@ -657,14 +858,14 @@ export function ReviewPanel({
                           disabled={!canShip}
                           onClick={() => void shipWith(false)}
                         >
-                          Commit et push
+                          {changesText("push")}
                         </button>
                         <button
                           className="b2 ink press"
                           disabled={!canShip}
                           onClick={() => void shipWith(true)}
                         >
-                          Commit et PR
+                          {changesText("pr")}
                         </button>
                       </>
                     )}
@@ -674,6 +875,29 @@ export function ReviewPanel({
             </>
           )}
         </div>
+      )}
+      {preview && open && remarks.length > 0 && (
+        <Sheet open tall onClose={() => showPreview(false)} title={changesText("remarksPreview")}>
+          <div className="detail-page review-preview">
+            {remarks.map((c) => (
+              <section key={c.id} className="detail-card">
+                <h3>
+                  <bdi>{c.path}</bdi>
+                </h3>
+                <p>{changesText(c.removed ? "oldLine" : "newLine", c.line)}</p>
+                {c.lost && <strong>{changesText("movedComment")}</strong>}
+                <h4>{changesText("originalCode")}</h4>
+                <pre>{c.code || changesText("emptyLine")}</pre>
+                <h4>{changesText("instruction")}</h4>
+                <p className="review-note">{c.text}</p>
+              </section>
+            ))}
+            <details className="detail-card">
+              <summary>{changesText("completeMessage")}</summary>
+              <pre>{reviewMessage(remarks)}</pre>
+            </details>
+          </div>
+        </Sheet>
       )}
       {confirm && <ConfirmDialog confirm={confirm} onClose={() => setConfirm(null)} />}
     </Sheet>

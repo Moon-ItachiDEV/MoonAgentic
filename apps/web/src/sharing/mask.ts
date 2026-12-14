@@ -1,0 +1,58 @@
+/** Suggestions only. Never persist matches or ask an external classifier about this copy. */
+export interface Finding {
+  from: number;
+  to: number;
+  label: string;
+}
+
+const rules: [string, RegExp][] = [
+  [
+    "Clé privée",
+    /-----BEGIN [\w ]{0,32}PRIVATE KEY-----[\s\S]*?(?:-----END [\w ]{0,32}PRIVATE KEY-----|$)/g,
+  ],
+  ["Autorisation", /\b(?:bearer|basic)[ \t]+[^\s"',;]{4,}/gi],
+  [
+    "Secret probable",
+    /\b(?:[\w.-]{0,40}[_-])?(?:pass(?:word|wd)?|mot de passe|secret|token|api[_-]?key|authorization|cookie|accessToken)["']?\s*[:=]\s*(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;]+)/gi,
+  ],
+  ["Jeton", /\b(?:gh[pousr]_|github_pat_|sk-|xox[baprs]-|AKIA)[a-zA-Z0-9._-]{8,}/g],
+  ["Lien avec identité", /https?:\/\/[^\s/@]{1,256}@[^\s/]+/gi],
+  ["Adresse électronique", /[\w.+-]{1,64}@[\w.-]{1,160}\.[a-zA-Z]{2,24}\b/g],
+  ["Dossier personnel", /(?:\/(?:home|Users)\/|[a-z]:\\Users\\)[^/\\\r\n"']{1,100}/gi],
+  ["Identifiant à vérifier", /\b[A-Z][A-Z0-9]{1,40}_[A-Z][A-Z0-9_]{1,64}_[A-Z0-9]{3,48}\b/g],
+];
+
+export function scan(source: string, literal = ""): Finding[] {
+  const matches: Finding[] = [];
+  for (const [label, pattern] of rules) {
+    for (const hit of source.matchAll(pattern)) {
+      if (hit[0].includes("[masqué]") && !hit[0].startsWith("-----")) continue;
+      matches.push({ from: hit.index, to: hit.index + hit[0].length, label });
+    }
+  }
+  if (literal.trim() && literal !== "[masqué]") {
+    let at = 0;
+    while ((at = source.indexOf(literal, at)) !== -1) {
+      matches.push({ from: at, to: at + literal.length, label: "Terme choisi" });
+      at += literal.length;
+    }
+  }
+  const spans: Finding[] = [];
+  for (const hit of matches.sort((a, b) => a.from - b.from || b.to - a.to)) {
+    const prev = spans.at(-1);
+    // Keep the entire union, e.g. a personal path inside a link.
+    if (prev && prev.to > hit.from) prev.to = Math.max(prev.to, hit.to);
+    else spans.push(hit);
+  }
+  return spans;
+}
+
+export function mask(source: string, hits: readonly Finding[]): string {
+  let pos = 0;
+  const out: string[] = [];
+  for (const hit of hits) {
+    out.push(source.slice(pos, hit.from), "[masqué]");
+    pos = hit.to;
+  }
+  return out.join("") + source.slice(pos);
+}

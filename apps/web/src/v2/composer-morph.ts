@@ -1,3 +1,4 @@
+import { reducedMotion } from "../access/reading.ts";
 // The composer changes shape instead of jumping: its one line grows into the card (text above,
 // model and buttons under), the text travels to its new place and the model's chip comes in.
 // Folding does the same the other way.
@@ -133,7 +134,7 @@ function change(parts: Parts, m: Memo, open: boolean): void {
     !was.height ||
     !next.height ||
     typeof card.animate !== "function" ||
-    matchMedia("(prefers-reduced-motion: reduce)").matches
+    reducedMotion()
   )
     return park(m);
   // Drawn in its new place, each is seen where it was.

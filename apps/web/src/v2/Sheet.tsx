@@ -1,3 +1,6 @@
+import { tr } from "../i18n/text.ts";
+import { useFocusScope } from "../access/focus.ts";
+import { reducedMotion } from "../access/reading.ts";
 import { Fragment, type ReactNode, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { I } from "./I.tsx";
@@ -46,6 +49,7 @@ export function Sheet(props: {
   if (open && !opening.current.open) opening.current.count += 1;
   opening.current.open = open;
   const sheet = useRef<HTMLDivElement>(null);
+  useFocusScope(sheet, open && mounted);
 
   useEffect(() => {
     if (open) {
@@ -55,7 +59,7 @@ export function Sheet(props: {
       return () => cancelAnimationFrame(frame);
     }
     setShown(false);
-    if (matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    if (reducedMotion()) {
       last.current = null;
       return setMounted(false);
     }
@@ -135,6 +139,7 @@ export function Sheet(props: {
       />
       <div
         ref={sheet}
+        tabIndex={-1}
         className={`sheet${on ? " on" : ""}${props.tall ? " tall" : ""}${pull ? " pulled" : ""}${props.className ? ` ${props.className}` : ""}`}
         role="dialog"
         aria-modal
@@ -162,15 +167,15 @@ export function Sheet(props: {
             )}
             {props.onBack ? (
               <>
-                <button className="gb glass x press" aria-label="Retour" onClick={props.onBack}>
+                <button className="gb glass x press" aria-label={tr("back")} onClick={props.onBack}>
                   <I n="back" s={20} />
                 </button>
-                <button className="gb glass xr press" aria-label="Fermer" onClick={onClose}>
+                <button className="gb glass xr press" aria-label={tr("close")} onClick={onClose}>
                   <I n="x" s={18} />
                 </button>
               </>
             ) : (
-              <button className="gb glass x press" aria-label="Fermer" onClick={onClose}>
+              <button className="gb glass x press" aria-label={tr("close")} onClick={onClose}>
                 <I n="x" s={18} />
               </button>
             )}

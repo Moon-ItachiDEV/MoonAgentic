@@ -1,3 +1,8 @@
+import { JourneyLauncher } from "../journey/Launcher.tsx";
+import { tr } from "../i18n/text.ts";
+import { trackEditor } from "../native-inbox.ts";
+import { desktopShell, type DesktopDraft } from "../desktop.ts";
+import { setThreadModel } from "../thread-model.ts";
 import { turnUnderWay } from "../queue.ts";
 import {
   agentSettingsFor,
@@ -16,6 +21,7 @@ import {
   Suspense,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -27,13 +33,23 @@ import {
   fillTemplate,
   matchCommands,
   mention,
+  mentionSeparator,
+  typedMention,
+  type TypedMention,
   removeTrigger,
   replaceTrigger,
   resolveSubmission,
   triggerAt,
   userSkills,
 } from "../commands.ts";
-import { onFillComposer, onOpenComposerPicker } from "../composer-fill.ts";
+import { readTerms } from "../preparation/local.ts";
+import { appLock } from "../app-lock.ts";
+import {
+  onOpenMission,
+  onFillComposer,
+  onOpenComposerPicker,
+  takeFiles,
+} from "../composer-fill.ts";
 import {
   type Dictation,
   type Heard,
@@ -44,7 +60,9 @@ import {
 } from "../dictation.ts";
 import { connection, newId } from "../connection.ts";
 import { carriesFiles, MEDIA_ACCEPT, pastedImages } from "../images.ts";
-import { readDraft, writeDraft } from "../drafts.ts";
+import { DraftVersions } from "./DraftVersions.tsx";
+import { MAX_DRAFT_CHARS, readDraft, writeDraft } from "../drafts.ts";
+import { useTemporaryDrafts } from "../use-temporary-drafts.ts";
 import { useImageDrafts } from "../use-image-drafts.ts";
 import { type PrLink, prKey, takePrLinks, withPrLinks } from "../pr-links.ts";
 import { PrChip } from "./PrChip.tsx";
@@ -64,6 +82,11 @@ import { QuotaBar } from "./QuotaBar.tsx";
 import { type Suggestion, Suggestions } from "./Suggestions.tsx";
 
 const Picker = lazy(() => import("./Picker.tsx").then((m) => ({ default: m.Picker })));
+const PendingFiles = lazy(() => import("../preparation/PendingFiles.tsx"));
+const Scenario = lazy(() => import("../preparation/Scenario.tsx"));
+const MissionForm = lazy(() => import("../preparation/MissionForm.tsx"));
+const VoiceReview = lazy(() => import("../preparation/VoiceReview.tsx"));
+const SendPreview = lazy(() => import("../sharing/SendPreview.tsx"));
 const PlusPop = lazy(() => import("./ComposerMenus.tsx").then((m) => ({ default: m.PlusPop })));
 const PlusSheet = lazy(() => import("./ComposerMenus.tsx").then((m) => ({ default: m.PlusSheet })));
 const WhereSheet = lazy(() =>
@@ -115,6 +138,8 @@ export function enterSends(): boolean {
 const FILE_SEARCH_DELAY_MS = 60;
 
 export function Composer(props: {
+  incoming?: DesktopDraft;
+  onDraftTaken?: () => void;
   agents: AgentInfo[];
   favorites: Favorites;
   thread: Thread | undefined;
@@ -129,6 +154,8 @@ export function Composer(props: {
    * on the home page goes somewhere. Answers its id.
    */
   onNeedProject?: () => Promise<string>;
+  /** Inert behind the settings panel. */
+  inSettings?: boolean;
   /**
    * A new conversation outside any project: a question or a web search. It starts on the
    * model made for that (Gemini 4 Hydrogen) and a pick made here is not kept for the next one.
@@ -167,21 +194,40 @@ export function Composer(props: {
   const draftState = useRef({ text, prs });
   draftState.current = { text, prs };
   const draftOf = thread?.id;
+  const previousDraft = useRef(withPrLinks(initialDraft.text, initialDraft.links));
+  const [writer, setWriter] = useState(newId);
+  const [localOnly, setLocalOnly] = useState(false);
+  const draftValue = withPrLinks(text, prs);
   useEffect(() => {
-    if (draftOf) writeDraft(draftOf, withPrLinks(text, prs));
-  }, [draftOf, text, prs]);
+    if (!draftOf || previousDraft.current === draftValue) return;
+    const saved = writeDraft(draftOf, draftValue, previousDraft.current, writer);
+    setLocalOnly(saved === false);
+    previousDraft.current = draftValue;
+  }, [draftOf, draftValue, writer]);
   const [menu, setMenu] = useState(false);
+  const [review, setReview] = useState(false);
+  const [alternative, setAlternative] = useState<string>();
+  const recipient = alternative && !thread ? agents.find((a) => a.id === alternative) : undefined;
+  const [prep, setPrep] = useState<{
+    tool: "mission" | "terms" | "guide" | "review" | "scenario" | "pending";
+    source?: string;
+  }>();
+  const locked = useSyncExternalStore(appLock.subscribe, appLock.locked);
+  useEffect(() => {
+    setPrep(undefined);
+  }, [project?.id, thread?.id, locked]);
+  useEffect(
+    () =>
+      onOpenMission((id, source) => {
+        if (thread?.id === id && !locked) setPrep({ tool: "mission", source });
+      }),
+    [thread?.id, locked],
+  );
   const [plusOpen, setPlusOpenNow] = useState(false);
   /** The sheet open from the « + » menu: the rest of what it offers, or where to work. */
   const [sheet, setSheet] = useState<"plus" | "where" | null>(null);
   const [ctxOpen, setCtxOpen] = useState(false);
   /** Messages typed while the agent works: sent one by one once it is done. */
-  // A favorite of another agent picked in a thread: its model, once that agent has the thread.
-  const [handoffModel, setHandoffModel] = useState<{
-    threadId: string;
-    agentId: string;
-    model: string;
-  }>();
   const [busy, setBusy] = useState(false);
   const [pickedAgentId, setPickedAgentId] = useState(() => readPref("agent"));
   /** The agent and model picked in a conversation outside any project, for it only. */
@@ -196,13 +242,24 @@ export function Composer(props: {
   /** Settings picked for a new thread, by `<agent>.<setting>`. */
   const [settingPicks, setSettingPicks] = useState<Record<string, string>>({});
   const [caret, setCaret] = useState(0);
+  // Controlled replacements have no native undo entry. Keep the menu trigger
+  // and the final pick as a single edit until the next keystroke.
+  const insertion = useRef<{
+    before: string;
+    after: string;
+    start: number;
+    end: number;
+    at: number;
+    folder: string;
+    undone?: boolean;
+  }>(undefined);
+  const selectionEnd = useRef<number | null>(null);
+  const [fileRetry, retryFile] = useState(0);
   /** Where the `/`, `@` or `$` word starts that the user closed the list for with Escape. */
   const [dismissed, setDismissed] = useState<number | null>(null);
   const [active, setActive] = useState(0);
   /** Files found for a `@` word, with the folder and the word they were searched for. */
-  const [found, setFound] = useState<{ folder: string; query: string; files: string[] } | null>(
-    null,
-  );
+  const [found, setFound] = useState<{ request: object; files?: string[] }>();
   const [catalog, setCatalog] = useState<{
     folder: string;
     skills: Skill[];
@@ -229,6 +286,17 @@ export function Composer(props: {
     }, 350);
   };
   const images = useImageDrafts();
+  // Only an existing thread can save text, and it cannot restore the
+  // attachment selection or text beyond the storage limit.
+  const atRisk =
+    images.drafts.length > 0 ||
+    (!draftOf ? !!draftValue.trim() : draftValue.length > MAX_DRAFT_CHARS || localOnly);
+  useTemporaryDrafts(atRisk ? 1 : 0, draftOf);
+  useEffect(() => {
+    if (!draftOf) return;
+    const files = takeFiles(draftOf);
+    if (files.length) images.add(files);
+  }, [draftOf, images]);
   const filePicker = useRef<HTMLInputElement>(null);
   const camera = useRef<HTMLInputElement>(null);
   /** Files are being dragged over the page: the composer shows it takes them. */
@@ -248,6 +316,47 @@ export function Composer(props: {
     (agents.find((a) => a.id === pickedAgentId && a.available) ?? agents.find((a) => a.available))
       ?.id;
   const agent = agents.find((a) => a.id === agentId);
+  const applied = useRef<string | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (!desktopShell()?.share) return;
+    return trackEditor(writer, {
+      project: project?.id,
+      thread: thread?.id,
+      length: draftValue.length,
+      images: images.drafts.length,
+      busy,
+    });
+  }, [writer, project?.id, thread?.id, draftValue, images.drafts.length, busy]);
+  useEffect(() => {
+    const d = props.incoming;
+    if (
+      !d ||
+      applied.current === d.id ||
+      d.threadId !== thread?.id ||
+      d.projectId !== project?.id ||
+      props.loose
+    )
+      return;
+    applied.current = d.id;
+    props.onDraftTaken?.();
+    if (
+      project.locked ||
+      project.archived ||
+      thread?.archived ||
+      (thread && thread.agentId !== d.agentId) ||
+      !agents.some((a) => a.id === d.agentId && a.available)
+    ) {
+      connection.notify(tr("changedDestination"));
+      return;
+    }
+    if (!thread) {
+      setPickedAgentId(d.agentId);
+      setAlternative(undefined);
+    }
+    if (d.text) setText((value) => (value ? value + "\n\n" + d.text : d.text));
+    if (d.files.length) images.add(d.files);
+    input.current?.focus();
+  }, [props.incoming, props.loose, project, thread, agents]);
   const mode = thread?.permissionMode ?? newMode;
   const pickedModel = agent && (modelPicks[agent.id] ?? readPref(`model.${agent.id}`));
   // A thread handed to another agent has no model until that agent starts: its default.
@@ -296,8 +405,8 @@ export function Composer(props: {
   const roomier = warning && agent ? roomiest(quotas, agents, agent.id) : undefined;
   const pickAgent = (id: string) => {
     if (thread) {
-      if (id !== thread.agentId)
-        connection.send({ type: "thread.switchAgent", threadId: thread.id, agentId: id });
+      setMenu(false);
+      if (id !== thread.agentId) setThreadModel(thread.id, { agentId: id });
       return;
     }
     if (props.loose) {
@@ -318,18 +427,13 @@ export function Composer(props: {
   if (sheet === "plus" && !plusSheetSeen) setPlusSheetSeen(true);
   if (sheet === "where" && !whereSheetSeen) setWhereSheetSeen(true);
 
-  useEffect(() => {
-    if (!handoffModel) return;
-    if (thread?.id !== handoffModel.threadId) return setHandoffModel(undefined);
-    if (thread.agentId !== handoffModel.agentId || running) return;
-    setHandoffModel(undefined);
-    if (thread.model !== handoffModel.model)
-      connection.send({ type: "thread.setModel", threadId: thread.id, model: handoffModel.model });
-  }, [handoffModel, thread?.id, thread?.agentId, running]);
-
   // What is written while the agent works waits on the server, which sends it when the turn
   // ends: every window sees the same messages, and they outlive this page.
-  const enqueue = (written = text, restore?: { text: string; prs: PrLink[] }) => {
+  const enqueue = (
+    written = text,
+    restore?: { text: string; prs: PrLink[] },
+    expected?: string,
+  ) => {
     const queued = written.trim();
     if (!thread || !queued) return;
     // Taken at once, so the next one can be written straight away: it comes back if the
@@ -337,7 +441,13 @@ export function Composer(props: {
     putText("", 0);
     setPrs([]);
     connection
-      .request({ type: "thread.queue", requestId: newId(), threadId: thread.id, text: queued })
+      .request({
+        type: "thread.queue",
+        requestId: newId(),
+        threadId: thread.id,
+        text: queued,
+        ...(expected ? { expected } : {}),
+      })
       .catch((e: unknown) => {
         connection.notify(e instanceof Error ? e.message : String(e));
         if (draftState.current.text || draftState.current.prs.length) return;
@@ -357,7 +467,11 @@ export function Composer(props: {
     if (!plusOpen && !ctxOpen) return;
     const close = (event: PointerEvent) => {
       const at = event.target as Element;
-      if (at.closest?.(".pmenu, .ddm, .ctxp, [data-a='pmenu'], .gz")) return;
+      if (
+        at.closest?.(".ddm,.gz") ||
+        (at.closest?.(".pmenu,.ctxp,[data-a='pmenu']") && root.current?.contains(at))
+      )
+        return;
       setPlusOpen(false);
       setCtxOpen(false);
     };
@@ -447,7 +561,7 @@ export function Composer(props: {
   const voiceEndedAt = useRef(0);
   const focusAfterVoice = useRef(false);
   const startVoice = () => {
-    if (!canDictate || voiceRef.current) return;
+    if (!canDictate || voiceRef.current || appLock.locked()) return;
     setPlusOpen(false);
     setMenu(false);
     const typed = text;
@@ -460,7 +574,12 @@ export function Composer(props: {
         root.current?.style.removeProperty("--lv");
         setVoice(null);
         if (error) connection.notify(error);
-        if (kept) {
+        if (kept && !appLock.locked()) {
+          const said = joinDictation("", heard);
+          if (said && project && (readTerms(project.id) || /^\s*\//.test(said))) {
+            setPrep({ tool: "review", source: said });
+            return;
+          }
           const value = joinDictation(typed, heard);
           if (value !== typed) {
             putText(value, value.length);
@@ -501,8 +620,23 @@ export function Composer(props: {
       document.removeEventListener("keydown", escape, true);
     };
   }, [!!voice]);
+  useLayoutEffect(() => {
+    if (props.inSettings) dictation.current?.cancel();
+  }, [props.inSettings]);
   // Leaving the thread or the page stops listening.
-  useEffect(() => () => dictation.current?.dispose(), [thread?.id]);
+  useLayoutEffect(() => {
+    if (locked) {
+      dictation.current?.cancel();
+      return;
+    }
+    const cancel = () => dictation.current?.cancel();
+    window.addEventListener("pagehide", cancel);
+    return () => {
+      window.removeEventListener("pagehide", cancel);
+      if (appLock.locked()) cancel();
+      else dictation.current?.dispose();
+    };
+  }, [project?.id, thread?.id, locked]);
 
   // The skills and project commands of the folder the thread works in.
   const projectId = project?.id;
@@ -536,10 +670,15 @@ export function Composer(props: {
     projectCommands: known.commands,
     skills: known.skills,
   });
-  const rawTrigger = project ? triggerAt(text, caret) : null;
+  const [typed, setTyped] = useState<TypedMention>();
+  const rawTrigger = project ? triggerAt(text, caret, typed) : null;
   const trigger = rawTrigger && rawTrigger.start !== dismissed ? rawTrigger : null;
   const fileQuery = trigger?.kind === "@" ? trigger.query : null;
 
+  const fileRequest = useMemo(
+    () => ({ projectId, threadId, fileQuery, fileRetry }),
+    [projectId, threadId, fileQuery, fileRetry],
+  );
   // Files come from the server, which searches the thread's folder.
   useEffect(() => {
     if (fileQuery === null || !projectId) return;
@@ -558,18 +697,21 @@ export function Composer(props: {
           (reply) =>
             current &&
             currentFolder.current === asked &&
-            setFound({ folder: asked, query: fileQuery, files: reply.files }),
+            setFound({ request: fileRequest, files: reply.files }),
         )
-        .catch(() => undefined);
+        .catch(() => {
+          if (current && currentFolder.current === asked) setFound({ request: fileRequest });
+        });
     }, FILE_SEARCH_DELAY_MS);
     return () => {
       current = false;
       clearTimeout(timer);
     };
-  }, [fileQuery, projectId, threadId]);
+  }, [fileRequest]);
 
-  // Only the answer to what is typed now, so Enter never picks a file from an earlier word.
-  const files = found?.folder === folder && found.query === fileQuery ? found.files : null;
+  const fileResult = found?.request === fileRequest ? found : null;
+  const files = fileResult?.files ?? null;
+  const fileFailed = !!fileResult && !files;
   const suggestions: Suggestion[] = !trigger
     ? []
     : trigger.kind === "/"
@@ -587,12 +729,14 @@ export function Composer(props: {
   const empty =
     trigger?.kind === "@"
       ? files
-        ? "Aucun fichier ne correspond."
-        : "Je cherche dans le projet…"
+        ? tr("noMatchFile")
+        : fileFailed
+          ? tr("retrySearch")
+          : tr("searchingProject")
       : trigger?.kind === "$"
         ? known.skills.length
-          ? "Aucun skill ne correspond."
-          : "Aucun skill trouvé. Ils se rangent dans .claude/skills ou .agents/skills, dans le projet ou chez toi."
+          ? tr("noMatchSkill")
+          : tr("noSkill")
         : null;
   // A `/` word that matches no command is just text.
   const suggesting = !!trigger && !pickerOpen && (suggestions.length > 0 || !!empty);
@@ -613,7 +757,7 @@ export function Composer(props: {
         return;
       case "review":
         if (!project) {
-          connection.notify("Choisis d'abord un projet.");
+          connection.notify(tr("selectFirst"));
           return;
         }
         props.onReview(rest);
@@ -621,7 +765,7 @@ export function Composer(props: {
         return;
       case "lock":
         if (!project) {
-          connection.notify("Choisis d'abord un projet.");
+          connection.notify(tr("selectFirst"));
           return;
         }
         putText("", 0);
@@ -630,12 +774,29 @@ export function Composer(props: {
     }
   };
 
+  const insertMention = (value: string, at: number, fromMenu = false) => {
+    const el = input.current;
+    const previous = insertion.current;
+    insertion.current =
+      !fromMenu && previous?.after === text && previous.folder === folder && !previous.undone
+        ? { ...previous, after: value, at }
+        : {
+            before: text,
+            start: el?.selectionStart ?? caret,
+            end: el?.selectionEnd ?? caret,
+            after: value,
+            at,
+            folder,
+          };
+    setDismissed(fromMenu ? null : (triggerAt(value, at)?.start ?? null));
+    putText(value, at);
+  };
   const pick = (item: Suggestion) => {
     if (!trigger) return;
     if (item.type === "file" || item.type === "skill") {
       const word = item.type === "file" ? mention(item.path) : `$${item.skill.name}`;
       const next = replaceTrigger(text, trigger, word);
-      putText(next.text, next.caret);
+      insertMention(next.text, next.caret);
       return;
     }
     const command = item.command;
@@ -681,7 +842,8 @@ export function Composer(props: {
     if (at === null || !el) return;
     nextCaret.current = null;
     el.focus();
-    el.setSelectionRange(at, at);
+    el.setSelectionRange(at, selectionEnd.current ?? at);
+    selectionEnd.current = null;
   }, [text]);
 
   useLayoutEffect(() => {
@@ -698,12 +860,19 @@ export function Composer(props: {
   }, [text]);
 
   /** Sends what is written; `to`: another agent than the one picked. */
-  const submit = async (to?: string) => {
+  const submit = async (to?: string, reviewed?: { text: string; expected?: string }) => {
     const typed = withPrLinks(text.trim(), prs);
     if ((!typed && !images.drafts.length) || busy) return;
+    if (!reviewed && images.drafts.some((d) => d.recovered)) {
+      setAlternative(to);
+      setReview(true);
+      return;
+    }
     // MoonAgentic's own commands run here, even while the agent works; the rest of the line
     // stays in the composer.
-    const submission = resolveSubmission(typed, commands);
+    const submission = reviewed
+      ? { kind: "send" as const, text: reviewed.text }
+      : resolveSubmission(typed, commands);
     if (submission.kind === "action") {
       putText(submission.rest, submission.rest.length);
       setPrs([]);
@@ -713,10 +882,10 @@ export function Composer(props: {
     // While the agent works, what is written waits for the end of its turn.
     if (thread && running) {
       if (images.drafts.length) {
-        connection.notify("Une image part avec un message envoyé entre deux réponses.");
+        connection.notify(tr("sendBetween"));
         return;
       }
-      enqueue(submission.text, { text, prs });
+      enqueue(submission.text, { text, prs }, reviewed?.expected);
       return;
     }
     const sendTo = to ?? agentId;
@@ -725,6 +894,7 @@ export function Composer(props: {
     const attachmentIds = images.ready.map((i) => i.id);
     const attachments = attachmentIds.length ? { attachments: attachmentIds } : {};
     if (thread) {
+      const observed = connection.journey.submit(thread.id);
       setBusy(true);
       images.hold(attachmentIds);
       let succeeded = false;
@@ -738,16 +908,20 @@ export function Composer(props: {
             archived: false,
           });
         }
-        await connection.request({
-          type: "thread.send",
-          requestId: newId(),
-          threadId: thread.id,
-          text: value,
-          ...attachments,
-        });
+        await connection.request(
+          {
+            type: "thread.send",
+            ...(observed ? { sendId: observed } : {}),
+            ...(reviewed?.expected ? { expected: reviewed.expected } : {}),
+            requestId: newId(),
+            threadId: thread.id,
+            text: value,
+            ...attachments,
+          },
+          withPrLinks(text, prs),
+        );
         succeeded = true;
-        // Clear localStorage directly too in case the composer unmounted while the request was in flight.
-        writeDraft(thread.id, "");
+        // The connection compares and clears the sent draft even if this composer unmounts.
         setText("");
         setPrs([]);
         images.sent(attachmentIds);
@@ -755,6 +929,7 @@ export function Composer(props: {
         // The message and attachments stay in the composer, with the reason shown as a notice.
         connection.notify(e instanceof Error ? e.message : String(e));
       } finally {
+        if (observed) connection.journey.acknowledged(observed, succeeded);
         if (!succeeded) images.release(attachmentIds);
         setBusy(false);
       }
@@ -802,12 +977,13 @@ export function Composer(props: {
     }
   };
 
-  const setMode = (next: PermissionMode) => {
+  const setMode = (next: PermissionMode, revision?: string) => {
     if (thread)
       connection.send({
         type: "thread.setPermissionMode",
         threadId: thread.id,
         permissionMode: next,
+        ...(revision ? { revision } : {}),
       });
     else {
       setDefault({ permissionMode: next });
@@ -876,11 +1052,17 @@ export function Composer(props: {
     window.addEventListener("dragenter", enter);
     window.addEventListener("dragleave", leave);
     window.addEventListener("dragover", hover);
+    const clearDrop = () => {
+      over = 0;
+      setDropping(false);
+    };
+    window.addEventListener("moonagentic.drop-end", clearDrop);
     window.addEventListener("drop", drop);
     return () => {
       window.removeEventListener("dragenter", enter);
       window.removeEventListener("dragleave", leave);
       window.removeEventListener("dragover", hover);
+      window.removeEventListener("moonagentic.drop-end", clearDrop);
       window.removeEventListener("drop", drop);
     };
   }, [canTake]);
@@ -888,18 +1070,21 @@ export function Composer(props: {
   // The model that answers, as above its answers, rather than the program that runs it.
   const speaker = agent && thread ? speakerName(agent, thread) : "l'agent";
   const placeholder = voice
-    ? "Je t'écoute…"
+    ? tr("listening")
     : props.placeholder
       ? props.placeholder
       : thread?.archived
-        ? "Écrire pour rouvrir le fil"
+        ? tr("writeToReopen")
         : thread && running
-          ? "Ajouter une consigne"
+          ? tr("instruction")
           : thread
-            ? `Répondre à ${speaker}`
-            : `Demander à ${(modelName ?? agent?.name ?? "tes agents")
-                .replace(/^Gemini \d+(\.\d+)? /, "")
-                .replace(/\s*\([^)]*\)$/, "")}`;
+            ? tr("replyTo", speaker)
+            : tr(
+                "ask",
+                (modelName ?? agent?.name ?? tr("yourAgents"))
+                  .replace(/^Gemini \d+(\.\d+)? /, "")
+                  .replace(/\s*\([^)]*\)$/, ""),
+              );
 
   // On a phone the composer is one line until it is used, as in the mockup.
   const hasImages = images.drafts.length > 0;
@@ -952,7 +1137,7 @@ export function Composer(props: {
   };
   const hasText = text.trim().length > 0 || prs.length > 0;
   const hasDraft = hasText || hasImages;
-  const agentLabel = agent?.name ?? (thread ? "Agent retiré" : "Aucun agent installé");
+  const agentLabel = agent?.name ?? (thread ? tr("agentRemoved") : tr("noInstalled"));
   const effortName = effort?.choices.find((c) => c.id === settings[effort.id])?.name;
   const noProject = !project && !props.onNeedProject;
   const context: ComposerContext = {
@@ -980,7 +1165,13 @@ export function Composer(props: {
     }
     const before = text.slice(0, caret);
     const space = before && !/\s$/.test(before) ? " " : "";
-    putText(before + space + word + text.slice(caret), before.length + space.length + word.length);
+    // A word inserted from the menu is new, even just before an existing word.
+    // Leave the following text outside the range replaced by a suggestion.
+    const left = before + space + word;
+    const after = text.slice(input.current?.selectionEnd ?? caret);
+    const value = left + (after && !mentionSeparator(after) ? " " : "") + after;
+    setTyped({ source: value, start: left.length - 1, end: left.length });
+    insertMention(value, left.length, true);
   };
   const openMcp = () => {
     setPlusOpen(false);
@@ -995,11 +1186,11 @@ export function Composer(props: {
     <button
       className={size === 20 ? "cb soft" : "cb"}
       data-a="pmenu"
-      aria-label="Ajouter"
+      aria-label={tr("add")}
       aria-haspopup="menu"
       aria-expanded={plusOpen}
       disabled={noProject}
-      title={noProject ? "Crée d'abord un projet" : undefined}
+      title={noProject ? tr("createFirst") : undefined}
       onClick={() => {
         if (!plusOpen) closeMenus("plus");
         setPlusOpen(!plusOpen);
@@ -1014,9 +1205,11 @@ export function Composer(props: {
     !hasDraft && (
       <button
         className={`cb${soft ? " soft" : ""} mic`}
-        aria-label="Dicter"
-        title="Dicter"
-        onClick={() => startVoice()}
+        aria-label={tr("dictate")}
+        title={tr("dictate")}
+        onClick={() =>
+          readPref("dictationNotice") === "1" ? startVoice() : setPrep({ tool: "guide" })
+        }
       >
         <I n="mic" s={size} />
       </button>
@@ -1028,7 +1221,7 @@ export function Composer(props: {
         key="voice-stop"
         type="button"
         className="cb stop vox"
-        aria-label="Terminer la dictée"
+        aria-label={tr("finishDictation")}
         onClick={stopVoice}
       >
         <I n="stop" s={13} />
@@ -1045,8 +1238,8 @@ export function Composer(props: {
           key="turn-stop"
           type="button"
           className={`cb stop${hasText ? " soft" : ""}`}
-          aria-label="Arrêter"
-          title="Arrêter"
+          aria-label={tr("stop")}
+          title={tr("stop")}
           onClick={() => {
             if (!thread || isVoiceCancelGuarded(voiceEndedAt.current)) return;
             connection.send({ type: "thread.cancel", threadId: thread.id });
@@ -1057,8 +1250,8 @@ export function Composer(props: {
         {hasText && (
           <button
             className="cb go"
-            aria-label="Mettre en file"
-            title="Mettre en file : part dès que l'agent a fini (Entrée)"
+            aria-label={tr("enqueue")}
+            title={tr("queueHint")}
             disabled={busy}
             onClick={() => void submit()}
           >
@@ -1071,7 +1264,7 @@ export function Composer(props: {
     sendButtons = (
       <button
         className="cb go alt"
-        aria-label={`Envoyer à ${roomier.name}`}
+        aria-label={tr("sendTo", roomier.name)}
         disabled={!canSend}
         onClick={() => void submit(roomier.id)}
       >
@@ -1083,8 +1276,8 @@ export function Composer(props: {
     sendButtons = hasDraft && (
       <button
         className="cb go"
-        aria-label="Envoyer"
-        title={images.sending ? "L'image finit d'arriver sur le serveur" : undefined}
+        aria-label={tr("send")}
+        title={images.sending ? tr("imageUploading") : undefined}
         disabled={!canSend}
         onClick={() => void submit()}
       >
@@ -1094,12 +1287,8 @@ export function Composer(props: {
 
   const accessPill = (folded: boolean) => {
     const icon = full ? "bolt" : mode === "edits" ? "edit" : "hand";
-    const label = full ? "Accès complet" : mode === "edits" ? "Éditions auto" : "Supervisé";
-    const aria = full
-      ? "Accès complet : l'agent agit sans demander"
-      : mode === "edits"
-        ? "Éditions auto : modifie les fichiers du fil sans demander"
-        : "Supervisé : demande avant d'agir";
+    const label = full ? tr("fullAccess") : mode === "edits" ? tr("autoEdits") : tr("supervised");
+    const aria = full ? tr("fullHint") : mode === "edits" ? tr("editsHint") : tr("supervisedHint");
     return (
       <button
         type="button"
@@ -1144,43 +1333,62 @@ export function Composer(props: {
         setFocused(false);
       }}
     >
-      {!suggesting && (
-        <div className="dcw">
-          {thread?.quota && <QuotaBar thread={thread} quota={thread.quota} />}
-          {trayQuota && !voice && !thread?.quota && (
-            <div className={`updb glass qw ${trayQuota.level}`} role="status">
-              <span className="tx" title={roomy ? undefined : trayQuota.text}>
-                {roomy ? trayQuota.text : trayQuota.brief}
-                {trayQuota.when && <small>{trayQuota.when}</small>}
-              </span>
-              {trayQuota.roomier && trayQuota.onSwitch ? (
-                <button
-                  className="b2 soft press"
-                  aria-label={`Passer à ${trayQuota.roomier.name}`}
-                  onClick={trayQuota.onSwitch}
-                >
-                  <span className="wo">Passer à </span>
-                  <span className="nm">{trayQuota.roomier.name}</span>
-                </button>
-              ) : (
-                trayQuota.onLimits && (
-                  <button className="b2 soft press" onClick={trayQuota.onLimits}>
-                    Voir les limites
-                  </button>
-                )
-              )}
+      {/* Hiding suggestions must not discard an edit in a queue open on another screen. */}
+      <div className="dcw" style={suggesting ? { display: "none" } : undefined}>
+        {thread && <JourneyLauncher compact />}
+        {thread?.quota && <QuotaBar thread={thread} quota={thread.quota} />}
+        {trayQuota && !voice && !thread?.quota && (
+          <div className={`updb glass qw ${trayQuota.level}`} role="status">
+            <span className="tx" title={roomy ? undefined : trayQuota.text}>
+              {roomy ? trayQuota.text : trayQuota.brief}
+              {trayQuota.when && <small>{trayQuota.when}</small>}
+            </span>
+            {trayQuota.roomier && trayQuota.onSwitch ? (
               <button
-                className="gbt press"
-                aria-label="Masquer cet avertissement"
-                onClick={trayQuota.onDismiss}
+                className="b2 soft press"
+                aria-label={tr("switchToAgent", trayQuota.roomier.name)}
+                onClick={trayQuota.onSwitch}
               >
-                <I n="x" s={14} />
+                <span className="wo">{tr("switchTo")} </span>
+                <span className="nm">{trayQuota.roomier.name}</span>
               </button>
-            </div>
-          )}
-          {thread && <MessageQueue thread={thread} />}
-        </div>
-      )}
+            ) : (
+              trayQuota.onLimits && (
+                <button className="b2 soft press" onClick={trayQuota.onLimits}>
+                  {tr("limits")}
+                </button>
+              )
+            )}
+            <button
+              className="gbt press"
+              aria-label={tr("hideWarning")}
+              onClick={trayQuota.onDismiss}
+            >
+              <I n="x" s={14} />
+            </button>
+          </div>
+        )}
+        {localOnly && (
+          <span role="alert" className="ppill">
+            {tr("draftUnsaved")}
+          </span>
+        )}
+        {draftOf && (
+          <DraftVersions
+            thread={draftOf}
+            current={draftValue}
+            writer={writer}
+            restore={(value) => {
+              previousDraft.current = "";
+              setWriter(newId());
+              const restored = takePrLinks(value);
+              setPrs(restored.links);
+              putText(restored.text, restored.text.length);
+            }}
+          />
+        )}
+        {thread && <MessageQueue key={thread.id} thread={thread} agent={agentLabel} />}
+      </div>
       <div
         className={`cmp${open ? " open" : ""}${focused && !full ? " focus" : ""}${full ? " full" : ""}${hasImages ? " hasatt" : ""}${voice ? " voice" : ""}${dropping ? " drop" : ""}`}
         id="cmp"
@@ -1191,7 +1399,7 @@ export function Composer(props: {
         <ComposerImages drafts={images.drafts} onRemove={images.remove} />
         {dropping && (
           <div className="cdrop" aria-hidden>
-            Dépose une image ou une vidéo pour la joindre
+            {tr("dropMedia")}
           </div>
         )}
         <input
@@ -1200,7 +1408,7 @@ export function Composer(props: {
           accept={MEDIA_ACCEPT}
           multiple
           hidden
-          aria-label="Choisir des images ou des vidéos"
+          aria-label={tr("pickMedia")}
           onChange={takePicked}
         />
         <input
@@ -1209,7 +1417,7 @@ export function Composer(props: {
           accept="image/*"
           capture="environment"
           hidden
-          aria-label="Prendre une photo"
+          aria-label={tr("takePhoto")}
           onChange={takePicked}
         />
         {prs.length > 0 && (
@@ -1249,7 +1457,7 @@ export function Composer(props: {
             value={text}
             data-thread-id={thread?.id}
             placeholder={placeholder}
-            aria-label={props.label ?? "Message"}
+            aria-label={props.label ?? tr("message")}
             role="combobox"
             aria-autocomplete="list"
             aria-expanded={suggesting}
@@ -1258,6 +1466,9 @@ export function Composer(props: {
               suggesting && suggestions.length ? `sg-${highlighted}` : undefined
             }
             onChange={(e) => {
+              if (thread) connection.journey.typing(thread.id);
+              insertion.current = undefined;
+              setTyped(typedMention(text, e.target.value, e.target.selectionStart, typed));
               setText(e.target.value);
               setCaret(e.target.selectionStart);
               setActive(0);
@@ -1303,6 +1514,29 @@ export function Composer(props: {
               loadCatalog();
             }}
             onKeyDown={(e) => {
+              const change = insertion.current;
+              if (
+                change &&
+                change.folder === folder &&
+                !e.nativeEvent.isComposing &&
+                (e.ctrlKey || e.metaKey) &&
+                !e.altKey &&
+                e.key.toLowerCase() === "z"
+              ) {
+                if (!e.shiftKey && !change.undone && change.after === text) {
+                  e.preventDefault();
+                  change.undone = true;
+                  selectionEnd.current = change.end;
+                  putText(change.before, change.start);
+                  return;
+                }
+                if (e.shiftKey && change.undone && change.before === text) {
+                  e.preventDefault();
+                  change.undone = false;
+                  putText(change.after, change.at);
+                  return;
+                }
+              }
               if (suggesting && !e.nativeEvent.isComposing) {
                 const count = suggestions.length;
                 if (e.key === "ArrowDown" && count) {
@@ -1313,6 +1547,19 @@ export function Composer(props: {
                 if (e.key === "ArrowUp" && count) {
                   e.preventDefault();
                   setActive((highlighted - 1 + count) % count);
+                  return;
+                }
+                // Enter must not send a partial file mention while the search is in flight.
+                // Escape still dismisses the list. Touch keyboards keep their newline.
+                if (
+                  e.key === "Enter" &&
+                  !e.shiftKey &&
+                  fileQuery !== null &&
+                  files === null &&
+                  enterSends()
+                ) {
+                  e.preventDefault();
+                  if (fileFailed) retryFile((n) => n + 1);
                   return;
                 }
                 if ((e.key === "Enter" || e.key === "Tab") && !e.shiftKey && count) {
@@ -1351,7 +1598,7 @@ export function Composer(props: {
           {usage && !outside && (
             <button
               className={`gz${usedShare >= 90 ? " full" : ""}${ctxOpen ? " on" : ""}`}
-              aria-label={`Contexte utilisé : ${usedShare} %`}
+              aria-label={tr("contextUsed", usedShare)}
               aria-haspopup="dialog"
               aria-expanded={ctxOpen}
               onClick={() => {
@@ -1368,12 +1615,15 @@ export function Composer(props: {
             disabled={thread ? running : !agent?.available}
             title={
               thread && running
-                ? "L'agent et ses réglages se changent entre deux réponses"
+                ? tr("betweenReplies")
                 : thread && !agent?.available
-                  ? "Cet agent n'est plus disponible : choisis-en un autre pour continuer"
+                  ? tr("unavailableAgent")
                   : undefined
             }
-            aria-label={`Agent : ${agentLabel}${modelName ? `, ${modelName}` : ""}`}
+            aria-label={tr(
+              "agentLabel",
+              [agentLabel, modelName, modeName, effortName].filter(Boolean).join(" "),
+            )}
             aria-haspopup="menu"
             aria-expanded={pickerOpen}
             onClick={() => {
@@ -1381,8 +1631,8 @@ export function Composer(props: {
               setMenu((m) => !m);
             }}
           >
-            <span className="mn">{modelName ?? agentLabel}</span>
-            {modeName && <span className="ef">{modeName}</span>}
+            <span className="mn">{modelName ?? agentLabel}</span>{" "}
+            {modeName && <span className="ef">{modeName}</span>}{" "}
             {effortName && <span className={`ef${galaxy ? " gx" : ""}`}>{effortName}</span>}
             <span className="cv">
               <I n="down" s={13} />
@@ -1398,12 +1648,87 @@ export function Composer(props: {
       {voice && (
         <div className="vxh">
           <button onClick={stopVoice}>
-            <kbd>Entrée</kbd> terminer
+            <kbd>{tr("enter")}</kbd> {tr("finish")}
           </button>
           <button onClick={cancelVoice}>
-            <kbd>Échap</kbd> annuler
+            <kbd>{tr("escape")}</kbd> {tr("cancelLower")}
           </button>
         </div>
+      )}
+      {!!prep && project && !locked && (
+        <Suspense fallback={null}>
+          {prep.tool === "pending" ? (
+            <PendingFiles
+              images={images}
+              project={project.id}
+              thread={thread?.id}
+              onClose={() => setPrep(undefined)}
+            />
+          ) : prep.tool === "scenario" ? (
+            <Scenario
+              existing={images.drafts.length}
+              onClose={() => setPrep(undefined)}
+              onAdd={(files, body) => {
+                const next = text.trim() ? text + "\n\n" + body : body;
+                setPrep(undefined);
+                images.add(files);
+                putText(next, next.length);
+              }}
+            />
+          ) : prep.tool === "mission" ? (
+            <MissionForm
+              source={prep.source ?? text}
+              fromMessage={prep.source !== undefined}
+              project={project.id}
+              onClose={() => setPrep(undefined)}
+              onInsert={(body, replace) => {
+                const next = !replace && text.trim() ? text + "\n\n" + body : body;
+                setPrep(undefined);
+                putText(next, next.length);
+              }}
+            />
+          ) : (
+            <VoiceReview
+              mode={prep.tool}
+              transcript={prep.source ?? ""}
+              project={project.id}
+              onStart={() => {
+                writePref("dictationNotice", "1");
+                setPrep(undefined);
+                startVoice();
+              }}
+              onClose={() => setPrep(undefined)}
+              onInsert={(value) => {
+                const next = joinDictation(text, { final: value, interim: "" });
+                setPrep(undefined);
+                putText(next, next.length);
+              }}
+            />
+          )}
+        </Suspense>
+      )}
+      {review && (
+        <Suspense fallback={null}>
+          <SendPreview
+            thread={thread}
+            project={project}
+            agent={alternative ? recipient : agent}
+            model={alternative ? recipient?.defaultModel : model}
+            mode={mode}
+            settings={alternative ? {} : settings}
+            images={images}
+            running={running}
+            isolated={isolated}
+            busy={busy}
+            canSend={canSend}
+            submission={resolveSubmission(withPrLinks(text.trim(), prs), commands)}
+            onClose={() => setReview(false)}
+            onSend={(copy) => {
+              setReview(false);
+              void submit(alternative, copy);
+            }}
+          />
+        </Suspense>
       )}
       {(plusOpen || plusOut) && (
         <Suspense fallback={null}>
@@ -1440,6 +1765,11 @@ export function Composer(props: {
                 }
               : {})}
             onMcp={openMcp}
+            onReviewSend={() => {
+              setPlusOpen(false);
+              setAlternative(undefined);
+              setReview(true);
+            }}
             onMore={() => {
               setPlusOpen(false);
               setSheet("plus");
@@ -1448,11 +1778,12 @@ export function Composer(props: {
         </Suspense>
       )}
       {ctxOpen && usage && !outside && (
-        <div className="ctxp" role="dialog" aria-label="Contexte de l'agent">
+        <div className="ctxp" role="dialog" aria-label={tr("agentContext")}>
           <div className="cxh">
             <b>{usedShare} %</b>
             <span>
-              {Math.round(usage.used / 1000)} k sur {Math.round(usage.size / 1000)} k jetons
+              {Math.round(usage.used / 1000)} {tr("tokensOf")} {Math.round(usage.size / 1000)}{" "}
+              {tr("tokensK")}
             </span>
           </div>
           <div className="cxb">
@@ -1471,7 +1802,7 @@ export function Composer(props: {
                 connection.send({ type: "thread.send", threadId: thread.id, text: "/compact" });
               }}
             >
-              Compacter
+              {tr("compactContext")}
             </button>
           )}
         </div>
@@ -1486,19 +1817,14 @@ export function Composer(props: {
             favorites={props.favorites}
             projectId={(project ?? looseFolder)?.id}
             inThread={!!thread}
-            agentsTitle={thread ? "Passer à un autre agent" : "Agent"}
+            agentsTitle={thread ? tr("switchAgent") : tr("agent")}
             settings={settings}
             onPickSetting={pickSetting}
             onPickAgent={pickAgent}
             onPickAgentModel={(id, model, stay) => {
               if (thread) {
-                // The model is set once the new agent has the thread: the server takes one change at a time.
-                if (model) setHandoffModel({ threadId: thread.id, agentId: id, model });
-                connection.send({
-                  type: "thread.switchAgent",
-                  threadId: thread.id,
-                  agentId: id,
-                });
+                if (stay) return;
+                setThreadModel(thread.id, { agentId: id, model });
               } else if (props.loose) {
                 setLoosePick({ agentId: id, ...(model ? { model } : {}) });
               } else {
@@ -1514,9 +1840,10 @@ export function Composer(props: {
               input.current?.focus();
             }}
             onPickModel={(id, stay) => {
-              if (thread)
-                connection.send({ type: "thread.setModel", threadId: thread.id, model: id });
-              else if (agent && props.loose) setLoosePick({ agentId: agent.id, model: id });
+              if (thread) {
+                if (stay) return;
+                setThreadModel(thread.id, { agentId: thread.agentId, model: id });
+              } else if (agent && props.loose) setLoosePick({ agentId: agent.id, model: id });
               else if (agent) {
                 setModelPicks((p) => ({ ...p, [agent.id]: id }));
                 writePref(`model.${agent.id}`, id);
@@ -1544,9 +1871,12 @@ export function Composer(props: {
           <PlusSheet
             {...context}
             open={sheet === "plus"}
+            onPrepare={(tool) => setPrep({ tool })}
             onClose={() => setSheet(null)}
             mode={mode}
             onMode={setMode}
+            thread={thread}
+            agentName={agent?.name}
             {...(!thread && project?.git
               ? {
                   isolated: {

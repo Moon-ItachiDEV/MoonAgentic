@@ -49,6 +49,8 @@ export const PLANNER_MAX_TASKS = 400;
 export const PLANNER_KEEP_MS = 60 * 24 * 60 * 60_000;
 
 export interface PlannerTask {
+  /** Changes on edit so that another screen cannot confirm an old proposal. */
+  revision?: string;
   id: string;
   /** What to do, in the user's words: sent as it is to the coordinator. */
   text: string;
@@ -57,6 +59,8 @@ export interface PlannerTask {
   /** When it leaves (ms). None for a task without a date, or one that waits for another. */
   at?: number;
   repeat?: PlannerRepeat;
+  /** Sent by the host, never persisted or accepted as scheduling input. */
+  calendar?: { zone: string; times: number[] };
   /** The task it waits for: it leaves when that one is done, with what it gave. */
   after?: string;
   /** For a task without a date. */
@@ -81,7 +85,7 @@ export interface PlannerTask {
   /** The thread the coordinator opened for it. */
   threadId?: string;
   /** What it waits for the user on, for `wait`. */
-  ask?: "permission" | "question" | "merge";
+  ask?: "permission" | "question" | "merge" | "checks";
   /** Why, for `fail`, `miss` and `paused`: one short line. */
   why?: string;
   /** What came back, in one line: the start of the last answer. */
@@ -108,8 +112,23 @@ export interface PlannerInput {
   access: PlannerAccess;
 }
 
+/** Never duplicate prompt text or include the rolling forecast. */
+export function plannerRevision(t: PlannerTask) {
+  return JSON.stringify([
+    t.id,
+    t.projectId,
+    t.revision,
+    t.state,
+    t.at,
+    t.repeat,
+    t.after,
+    t.priority,
+  ]);
+}
+
 /** What can change on a task that has not left yet; `null` takes the value out. */
 export interface PlannerPatch {
+  expected?: string;
   text?: string;
   at?: number | null;
   repeat?: PlannerRepeat | null;
@@ -170,4 +189,59 @@ export function repeatsOn(task: PlannerTask, dayStart: number): boolean {
   if (task.at >= dayEnd.getTime()) return false;
   const next = nextRepeat(task.at, task.repeat, Math.max(dayStart - 1, task.at - 1));
   return next >= dayStart && next < dayEnd.getTime();
+}
+
+/** Compute instants exactly where tasks run. The operating system resolves
+ * missing and repeated local hours as it does when nextRepeat advances a task. */
+export function plannerForecast(task: PlannerTask, now: number) {
+  if (!task.repeat || task.at === undefined || !plannerWaiting(task)) return;
+  const times = [task.at];
+  let last = task.at;
+  for (let n = 1; n < 40; n++) {
+    const at = nextRepeat(last, task.repeat, Math.max(last, now - 1));
+    if (!Number.isFinite(at) || at <= last) break;
+    times.push(at);
+    if (n >= 5 && at >= now + 37 * 86400_000) break;
+    last = at;
+  }
+  return times;
+}
+
+export function plannerCalendar(tasks: readonly PlannerTask[], now: number): PlannerTask[] {
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  return tasks.map((task) => {
+    const times = plannerForecast(task, now);
+    return times ? { ...task, calendar: { zone, times } } : task;
+  });
+}
+
+/** Follow a proposed edge all the way to its root. Stop on missing (e.g.
+ * hidden) nodes or any earlier cycle, including cycles persisted by older builds. */
+export function plannerChain(tasks: ReadonlyMap<string, PlannerTask>, id: string, after?: string) {
+  const visited = new Set([id]);
+  const parents: PlannerTask[] = [];
+  let next = after;
+  while (next) {
+    if (visited.has(next)) return { parents, cycle: true, missing: false };
+    visited.add(next);
+    const other = tasks.get(next);
+    if (!other) return { parents, cycle: false, missing: true };
+    parents.push(other);
+    next = other.after;
+  }
+  return { parents, cycle: false, missing: false };
+}
+
+export function dependencyProblem(
+  tasks: ReadonlyMap<string, PlannerTask>,
+  id: string,
+  after: string,
+): string | undefined {
+  const parent = tasks.get(after);
+  if (!parent || parent.endedAt !== undefined || ["done", "miss", "todo"].includes(parent.state))
+    return "La tâche à attendre n'est plus en cours.";
+  if (parent.repeat) return "Une tâche ne peut pas attendre une tâche répétée.";
+  const chain = plannerChain(tasks, id, after);
+  if (chain.cycle) return "Deux tâches ne peuvent pas s'attendre l'une l'autre.";
+  if (chain.missing) return "Un maillon de la chaîne n’est plus disponible.";
 }

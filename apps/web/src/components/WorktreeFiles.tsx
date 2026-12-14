@@ -1,3 +1,4 @@
+import { region } from "../i18n/locale.ts";
 import type { ReviewFile, Thread } from "@moonagentic/protocol";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { connection, newId } from "../connection.ts";
@@ -10,6 +11,7 @@ import {
   fileTree,
   filterFiles,
 } from "../file-tree.ts";
+import { ShareReading } from "../reading/ShareReading.tsx";
 import { I } from "../v2/I.tsx";
 
 /** Past this many lines, the rest of a file is only counted. */
@@ -17,7 +19,7 @@ const SHOWN_LINES = 5000;
 
 type Read = { path: string; text?: string; binary?: boolean; size?: number; error?: string };
 
-function FileView({
+export function FileView({
   read,
   change,
   onShowChange,
@@ -232,11 +234,20 @@ export function WorktreeFiles({
 
   if (path) {
     return (
-      <FileView
-        read={reading?.path === path ? reading : null}
-        change={changes.get(path)}
-        onShowChange={() => onShowChange(path)}
-      />
+      <>
+        {reading?.path === path && reading.text !== undefined && (
+          <ShareReading
+            threadId={thread.id}
+            target={{ kind: "file", path, line: 1 }}
+            lineCount={Math.min(SHOWN_LINES, reading.text.split("\n", SHOWN_LINES).length)}
+          />
+        )}
+        <FileView
+          read={reading?.path === path ? reading : null}
+          change={changes.get(path)}
+          onShowChange={() => onShowChange(path)}
+        />
+      </>
     );
   }
   if (error) return <p className="pcw t-err">Impossible de lister les fichiers : {error}</p>;
@@ -252,13 +263,13 @@ export function WorktreeFiles({
         className="rni wff"
         type="search"
         aria-label="Chercher un fichier"
-        placeholder={`Chercher parmi ${list.files.length.toLocaleString("fr-FR")} fichiers`}
+        placeholder={`Chercher parmi ${list.files.length.toLocaleString(region())} fichiers`}
         value={query}
         onChange={(e) => setQuery(e.target.value)}
       />
       {list.capped && (
         <p className="pcw">
-          Les {list.files.length.toLocaleString("fr-FR")} premiers fichiers seulement
+          Les {list.files.length.toLocaleString(region())} premiers fichiers seulement
         </p>
       )}
       <div className="tree wft">

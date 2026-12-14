@@ -4,6 +4,7 @@
 import { z } from "zod";
 import {
   CLOCK,
+  MAX_MUTED_PROJECTS,
   NOTICE_CHANNELS,
   NOTICE_KINDS,
   type NotificationSettings,
@@ -34,9 +35,11 @@ import {
   MAX_MESSAGE_CHARS,
   MAX_PAGE_ITEMS,
   MAX_PARALLEL,
+  MAX_QUEUED_MESSAGES,
   MAX_PROJECT_ICON,
   MAX_PROJECT_MEMORY,
   MAX_SETUP_FILE,
+  MAX_SEARCH_CHARS,
   PERMISSION_MODES,
   PROJECT_COLORS,
   ROLE_COLORS,
@@ -59,6 +62,7 @@ const clockSchema = z.string().regex(CLOCK);
 const channelSchema = z.enum(NOTICE_CHANNELS);
 /** Where each kind of notice goes, the quiet hours and the summary of the day. */
 export const notificationSettingsSchema = z.object({
+  hideContent: z.boolean().optional(),
   channels: z.object({
     waiting: channelSchema,
     prReady: channelSchema,
@@ -148,7 +152,77 @@ export const McpServerInput = z.object({
 });
 export type McpServerInput = z.infer<typeof McpServerInput>;
 
+const restoreSource = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("turn"), itemId: id }),
+  z.object({ kind: z.literal("copy"), at: z.number().int().positive().safe() }),
+]);
+const restoreStamp = z.string().regex(/^[0-9a-f]{64}$/);
+export type RestoreSource = z.infer<typeof restoreSource>;
+const readingTarget = z.discriminatedUnion("kind", [
+  z
+    .object({
+      kind: z.literal("message"),
+      itemId: id,
+      section: z.number().int().min(0).max(10000).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal("file"),
+      path: z.string().min(1).max(4096),
+      line: z.number().int().min(1).max(5000),
+    })
+    .strict(),
+  z
+    .object({ kind: z.literal("artifact"), artifactId: id, version: z.number().int().min(1) })
+    .strict(),
+]);
+export type ReadingTarget = z.infer<typeof readingTarget>;
+
 export const ClientMessage = z.discriminatedUnion("type", [
+  z
+    .object({
+      type: z.literal("journey"),
+      nonce: z.string().regex(/^[0-9a-f]{32}$/),
+      operation: z.discriminatedUnion("kind", [
+        z.object({ kind: z.literal("listen") }).strict(),
+        z
+          .object({
+            kind: z.literal("pair"),
+            code: z.string().regex(/^[0-9A-F]{12}$/),
+            action: sendId,
+          })
+          .strict(),
+        z.object({ kind: z.literal("resume") }).strict(),
+        z.object({ kind: z.literal("stop") }).strict(),
+        z
+          .object({
+            kind: z.literal("received"),
+            generation: z.number().int().min(1).max(64),
+            target: z.enum(["user", "answer"]),
+          })
+          .strict(),
+        z
+          .object({
+            kind: z.literal("shown"),
+            generation: z.number().int().min(1).max(64),
+            target: z.enum(["user", "answer"]),
+            renderMs: z.number().int().min(0).max(600000).optional(),
+          })
+          .strict(),
+      ]),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal("reading.share"),
+      requestId: id,
+      threadId: id,
+      target: readingTarget,
+    })
+    .strict(),
+  z.object({ type: z.literal("reading.list"), requestId: id }),
+  z.object({ type: z.literal("reading.resume"), requestId: id, id }),
   /** Asks for a `pong`: a connection that gets none back is dead, whatever the browser says. */
   z.object({ type: z.literal("ping") }),
   z.object({
@@ -304,10 +378,22 @@ export const ClientMessage = z.discriminatedUnion("type", [
     threadId: id,
     before: seq,
     reach: id.optional(),
+    /** Non-contiguous search result, or the next section before the live tail. */
+    excerpt: z.union([z.object({ focus: id }), z.object({ after: seq })]).optional(),
     size: z.number().int().min(1).max(MAX_PAGE_ITEMS).optional(),
     apart: z.literal(true).optional(),
   }),
   /** The window no longer shows the thread: what its agent says next is unread. */
+  z
+    .object({
+      type: z.literal("thread.variant"),
+      requestId: id,
+      threadId: id,
+      itemId: id,
+      title: z.string().trim().min(1).max(100),
+      base: z.enum(["checkpoint", "head", "blank"]),
+    })
+    .strict(),
   z.object({ type: z.literal("thread.leave"), threadId: id }),
   z.object({ type: z.literal("thread.setUnread"), threadId: id, unread: z.boolean() }),
   /** Marks every thread of the project as read. */
@@ -315,6 +401,7 @@ export const ClientMessage = z.discriminatedUnion("type", [
   z
     .object({
       type: z.literal("thread.send"),
+      expected: z.string().max(12000).optional(),
       requestId: id.optional(),
       threadId: id,
       text: messageText,
@@ -341,6 +428,7 @@ export const ClientMessage = z.discriminatedUnion("type", [
    */
   z.object({
     type: z.literal("thread.queue"),
+    expected: z.string().max(12000).optional(),
     requestId: id,
     threadId: id,
     text: messageText.trim().min(1),
@@ -348,6 +436,13 @@ export const ClientMessage = z.discriminatedUnion("type", [
   /** Changes a message that waits; an empty text takes it out. */
   z.object({
     type: z.literal("thread.queueEdit"),
+    expected: z.string().max(12000).optional(),
+    position: z
+      .number()
+      .int()
+      .min(0)
+      .max(MAX_QUEUED_MESSAGES - 1)
+      .optional(),
     requestId: id,
     threadId: id,
     id,
@@ -359,6 +454,7 @@ export const ClientMessage = z.discriminatedUnion("type", [
    */
   z.object({
     type: z.literal("thread.queueSend"),
+    expected: z.string().max(12000).optional(),
     requestId: id,
     threadId: id,
     id: id.optional(),
@@ -371,15 +467,285 @@ export const ClientMessage = z.discriminatedUnion("type", [
     on: z.boolean(),
   }),
   /** Puts the files back as they were before this message and forgets what came after. */
-  z.object({ type: z.literal("thread.restore"), requestId: id, threadId: id, itemId: id }),
+  z.object({
+    type: z.literal("thread.restorePreview"),
+    requestId: id,
+    threadId: id,
+    source: restoreSource.optional(),
+  }),
+  z.object({
+    type: z.literal("thread.restoreFiles"),
+    requestId: id,
+    threadId: id,
+    source: restoreSource,
+    expected: restoreStamp,
+    paths: z.array(z.string().min(1).max(4096)).min(1).max(1000),
+  }),
+  z.object({
+    type: z.literal("thread.restore"),
+    requestId: id,
+    threadId: id,
+    itemId: id,
+    expected: restoreStamp,
+  }),
   /** Asks for an item whole: a tool's large result, when its line is opened. */
+  z.object({
+    type: z.literal("item.revisions"),
+    requestId: id,
+    projectId: id,
+    refs: z
+      .array(z.object({ threadId: id, itemId: id }))
+      .min(1)
+      .max(40),
+  }),
   z.object({ type: z.literal("item.get"), requestId: id, threadId: id, itemId: id }),
   /** Hands the thread to another agent, which gets the conversation so far. */
   z.object({ type: z.literal("thread.switchAgent"), threadId: id, agentId: id }),
+  z
+    .object({
+      type: z.literal("project.quotaPreview"),
+      requestId: id,
+      projectId: id,
+      threadId: id.optional(),
+      unknown: z.boolean().optional(),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal("thread.handoff"),
+      requestId: id,
+      threadId: id,
+      agentId: id,
+      expected: z.string().max(16000),
+      targetName: id,
+      model: id.optional(),
+      settings: z
+        .record(id, id)
+        .refine((r) => Object.keys(r).length <= 20)
+        .optional(),
+      planning: z.boolean(),
+      confirmHistory: z.boolean(),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal("thread.missionOrder"),
+      requestId: id,
+      threadId: id,
+      change: z.object({ next: id.nullable(), expected: id }).strict().optional(),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal("thread.missionJournal"),
+      reportId: id.optional(),
+      requestId: id,
+      threadId: id,
+      before: z.number().int().positive().safe().optional(),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal("thread.missionCriteria"),
+      requestId: id,
+      threadId: id,
+      change: z
+        .object({
+          expected: id,
+          action: z.discriminatedUnion("type", [
+            z.object({ type: z.literal("add"), text: z.string().trim().min(1).max(500) }).strict(),
+            z.object({ type: z.literal("remove"), criterion: id }).strict(),
+            z
+              .object({
+                type: z.literal("verdict"),
+                criterion: id,
+                kind: z.enum(["artifact", "answer"]),
+                id,
+                version: id,
+                decision: z.enum(["review", "accepted", "refused"]),
+              })
+              .strict(),
+          ]),
+        })
+        .strict()
+        .optional(),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal("thread.missionFiles"),
+      requestId: id,
+      threadId: id,
+      other: id,
+      change: z
+        .array(
+          z
+            .object({
+              id,
+              expected: id,
+              paths: z.array(z.string().trim().min(1).max(400)).max(80),
+              readOnly: z.boolean(),
+              note: z.string().trim().max(400),
+            })
+            .strict(),
+        )
+        .length(2)
+        .optional(),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal("thread.missionBudget"),
+      requestId: id,
+      threadId: id,
+      change: z
+        .object({
+          expected: id,
+          rule: z
+            .object({
+              descendants: z.boolean(),
+              include: z.array(id).max(500),
+              exclude: z.array(id).max(500),
+              limit: z.number().positive().finite().max(1e15),
+              unit: z.string().regex(/^(?:tokens|[A-Z]{3})$/),
+            })
+            .strict()
+            .nullable(),
+        })
+        .strict()
+        .optional(),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal("project.controlActivity"),
+      requestId: id,
+      projectId: id,
+      action: z
+        .object({
+          confirm: z.literal(true),
+          mode: z.enum(["stop", "resume"]),
+          rows: z
+            .array(z.object({ id, revision: id }).strict())
+            .min(1)
+            .max(100),
+        })
+        .strict()
+        .optional(),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal("project.delivery"),
+      requestId: id,
+      projectId: id,
+      query: z.discriminatedUnion("view", [
+        z.object({ view: z.literal("map") }).strict(),
+        z
+          .object({ view: z.literal("checks"), number: z.number().int().positive().max(999999999) })
+          .strict(),
+        z
+          .object({
+            view: z.literal("release"),
+            includes: z
+              .string()
+              .regex(/^[a-f0-9]{40,64}$/)
+              .optional(),
+            number: z.number().int().positive().max(999999999),
+            tag: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/),
+          })
+          .strict(),
+        z
+          .object({ view: z.literal("issue"), number: z.number().int().positive().max(999999999) })
+          .strict(),
+      ]),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal("thread.reviewProof"),
+      requestId: id,
+      threadId: id,
+      head: z.string().regex(/^[a-f0-9]{40,64}$/),
+      version: z.number().int().nonnegative(),
+      choice: z.discriminatedUnion("kind", [
+        z
+          .object({
+            kind: z.literal("record"),
+            point: z.number().int().min(0).max(999),
+            decision: z.enum(["keep", "dismiss"]),
+            reason: z.string().trim().min(12).max(2000),
+            test: z.string().trim().max(512).optional(),
+            log: z
+              .url({ protocol: /^https$/ })
+              .max(2048)
+              .optional(),
+          })
+          .strict(),
+        z
+          .object({
+            kind: z.literal("replay"),
+            points: z.array(z.number().int().min(0).max(999)).min(1).max(120),
+          })
+          .strict(),
+      ]),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal("skills.previewUpdate"),
+      requestId: id,
+      name: skillName,
+      projectId: id.optional(),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal("project.profile"),
+      requestId: id,
+      projectId: id,
+      profile: z.string().min(2).max(32000),
+      choices: z.partialRecord(
+        z.enum(ROUTE_KINDS),
+        z.object({ agentId: id, model: id.optional() }).strict().nullable(),
+      ),
+      expected: z
+        .string()
+        .regex(/^[a-f0-9]{64}$/)
+        .optional(),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal("mcp.applyScope"),
+      requestId: id,
+      id,
+      projectIds: z.array(id).max(500).nullable(),
+      exceptProjectIds: z.array(id).max(500).optional(),
+      allRoles: z.boolean(),
+      agentIds: z.array(id).max(100).nullable(),
+      expected: z.string().min(1).max(150000),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal("first.check"),
+      requestId: id,
+      step: z.enum(["folder", "agent", "session", "access"]),
+      agentId: id.optional(),
+      projectId: id.optional(),
+      confirmSession: z.boolean().optional(),
+    })
+    .strict(),
+  z.object({ type: z.literal("thread.compareAccess"), threadId: id, requestId: id }),
   z.object({
     type: z.literal("thread.setPermissionMode"),
     threadId: id,
     permissionMode: z.enum(PERMISSION_MODES),
+    revision: z
+      .string()
+      .regex(/^[0-9a-f]{64}$/)
+      .optional(),
   }),
   z.object({ type: z.literal("thread.setModel"), threadId: id, model: id }),
   z.object({ type: z.literal("thread.setSetting"), threadId: id, settingId: id, value: id }),
@@ -537,6 +903,10 @@ export const ClientMessage = z.discriminatedUnion("type", [
   /** Installs a skill from GitHub again, from where it came. */
   z.object({
     type: z.literal("skills.update"),
+    expected: z
+      .string()
+      .regex(/^[a-f0-9]{64}$/)
+      .optional(),
     requestId: id,
     name: skillName,
     projectId: id.optional(),
@@ -605,6 +975,7 @@ export const ClientMessage = z.discriminatedUnion("type", [
   /** Writes `AGENTS.md` at the project's root. */
   z.object({
     type: z.literal("project.saveRules"),
+    expected: setupText.optional(),
     requestId: id,
     projectId: id,
     text: setupText,
@@ -712,7 +1083,7 @@ export const ClientMessage = z.discriminatedUnion("type", [
     endpoint: z.string().url().max(2048),
     p256dh: z.string().min(1).max(200),
     auth: z.string().min(1).max(100),
-    muted: z.array(id).max(500),
+    muted: z.array(id).max(MAX_MUTED_PROJECTS),
   }),
   z.object({
     type: z.literal("push.unsubscribe"),
@@ -757,6 +1128,10 @@ export const ClientMessage = z.discriminatedUnion("type", [
   /** Turns a routine on or off. */
   z.object({
     type: z.literal("bot.routineActive"),
+    expected: z
+      .string()
+      .regex(/^[a-f0-9]{64}$/)
+      .optional(),
     requestId: id,
     botId: id,
     routineId: id,
@@ -827,7 +1202,12 @@ export const ClientMessage = z.discriminatedUnion("type", [
   /** Looks for a newer version of MoonAgentic now. */
   z.object({ type: z.literal("app.check") }),
   /** Installs the version downloaded: once no thread is at work, or at once. */
-  z.object({ type: z.literal("app.install"), when: z.enum(["idle", "now"]) }),
+  z.object({
+    type: z.literal("app.install"),
+    when: z.enum(["idle", "now"]),
+    version: z.string().min(1).max(100).optional(),
+    notBefore: z.number().int().positive().optional(),
+  }),
   /** Takes back an install that waits for the threads to finish. */
   z.object({ type: z.literal("app.cancel") }),
   /** Changes how the app looks for versions and runs; those not given stay. */
@@ -837,6 +1217,8 @@ export const ClientMessage = z.discriminatedUnion("type", [
     notify: z.boolean().optional(),
     openAtLogin: z.boolean().optional(),
     preventSleep: z.boolean().optional(),
+    retrySave: z.literal(true).optional(),
+    sleepPolicy: z.enum(["always", "work", "ac", "work-ac"]).optional(),
   }),
   /**
    * Lists the artifacts agents published and those of the threads' own branches, of one
@@ -878,7 +1260,14 @@ export const ClientMessage = z.discriminatedUnion("type", [
   /** Whether pages may load the few known libraries and fonts from the internet. */
   z.object({ type: z.literal("artifacts.setLibraries"), on: z.boolean() }),
   /** Where each kind of notice goes, the quiet hours and the summary of the day. */
-  z.object({ type: z.literal("notifications.set"), settings: notificationSettingsSchema }),
+  z.object({
+    type: z.literal("notifications.set"),
+    settings: notificationSettingsSchema,
+    changeId: z
+      .string()
+      .regex(/^(?:[\da-f]{32}|[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12})$/i)
+      .optional(),
+  }),
   /**
    * Asks for an address to see a file an answer of this thread names, as the agent wrote it
    * (a path of the computer, `file:///…`, or relative to the thread's folder); see `fileLink`.
@@ -914,6 +1303,15 @@ export const ClientMessage = z.discriminatedUnion("type", [
     query: z.string().max(500),
     limit: z.number().int().min(1).max(MAX_FILE_RESULTS).optional(),
   }),
+  z
+    .object({
+      type: z.literal("composer.context"),
+      requestId: id,
+      projectId: id,
+      threadId: id.optional(),
+      words: z.array(z.string().max(512).regex(/^[@$]/)).max(100),
+    })
+    .strict(),
   /** Lists the skills and project commands of the thread's folder, or the project's. */
   z.object({
     type: z.literal("composer.catalog"),
@@ -943,7 +1341,7 @@ export const ClientMessage = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("search"),
     requestId: id,
-    query: z.string().trim().min(2).max(200),
+    query: z.string().trim().min(2).max(MAX_SEARCH_CHARS),
     /** Only in this conversation: a bot's, which the search everywhere leaves out. */
     threadId: id.optional(),
   }),
@@ -1028,6 +1426,8 @@ export const ClientMessage = z.discriminatedUnion("type", [
    */
   z.object({
     type: z.literal("workspace.mergePr"),
+    /** User saw that no checks ran before confirming this merge. */
+    allowUntested: z.literal(true).optional(),
     requestId: id,
     threadId: id,
     number: z.number().int().positive(),
@@ -1092,9 +1492,30 @@ export const ClientMessage = z.discriminatedUnion("type", [
     model: z.string().trim().min(1).max(300).optional(),
     access: z.enum(PLANNER_ACCESSES),
   }),
+  /** A procedure only references earlier stages of the same request. */
+  z.object({
+    type: z.literal("planner.procedure"),
+    requestId: id,
+    projectId: id,
+    at: plannerAt,
+    stages: z
+      .array(
+        z
+          .object({
+            text: z.string().trim().min(1).max(PLANNER_TEXT_MAX),
+            after: z.number().int().min(0).optional(),
+            pause: z.boolean(),
+            agentId: id.optional(),
+          })
+          .strict(),
+      )
+      .min(1)
+      .max(30),
+  }),
   /** Changes a task that has not left yet; `null` takes a value out. */
   z.object({
     type: z.literal("planner.update"),
+    expected: z.string().max(4096).optional(),
     requestId: id,
     id,
     text: z.string().trim().min(1).max(PLANNER_TEXT_MAX).optional(),

@@ -84,6 +84,65 @@ describe("a thread's draft", () => {
     ]);
   });
 
+  it("counts private and saved drafts until a write, erasure or revocation and detaches its observer", async () => {
+    const counts: ReturnType<typeof D.draftTally>[] = [];
+    const stop = D.onDraftChange(() => counts.push(D.draftTally()));
+    try {
+      stubLimited((v) => v.includes("secret"));
+      D.writeDraft("one", "public");
+      await Promise.resolve();
+      D.writeDraft("two", "secret");
+      await Promise.resolve();
+      D.writeDraft("two", "");
+      await Promise.resolve();
+      D.clearAllDrafts();
+    } finally {
+      stop();
+    }
+    D.writeDraft("three", "later");
+    await Promise.resolve();
+    expect(counts).toEqual([
+      { saved: 1, temporary: 0 },
+      { saved: 1, temporary: 1 },
+      { saved: 1, temporary: 0 },
+      { saved: 0, temporary: 0 },
+    ]);
+  });
+
+  it("counts partial drafts once, drops each temporary editor on close and clears the inventory on revocation", async () => {
+    D.writeDraft("one", "saved text with an unsent image");
+    D.writeDraft("two", "saved in full");
+    const contents = [...kept];
+    const seen: ReturnType<typeof D.draftTally>[] = [];
+    const stop = D.onDraftChange(() => seen.push(D.draftTally()));
+    const home = D.trackTemporaryDrafts(1);
+    const attachment = D.trackTemporaryDrafts(1, "one");
+    const replies = D.trackTemporaryDrafts(2);
+    expect(D.draftTally()).toEqual({ saved: 1, temporary: 4 });
+    expect([...kept]).toEqual(contents);
+    home();
+    home();
+    attachment();
+    replies();
+    expect(seen).toEqual([
+      { saved: 2, temporary: 1 },
+      { saved: 1, temporary: 2 },
+      { saved: 1, temporary: 4 },
+      { saved: 1, temporary: 3 },
+      { saved: 2, temporary: 2 },
+      { saved: 2, temporary: 0 },
+    ]);
+    stop();
+    stubLimited(() => true);
+    D.writeDraft("one", "replacement held in memory");
+    const partial = D.trackTemporaryDrafts(1, "one");
+    expect(D.draftTally()).toEqual({ saved: 1, temporary: 1 });
+    D.clearAllDrafts();
+    partial();
+    await Promise.resolve();
+    expect(D.draftTally()).toEqual({ saved: 0, temporary: 0 });
+  });
+
   it("evicts oldest on quota, retains unsaved drafts in memory across full/private storage, and flushes later", () => {
     vi.useFakeTimers();
     stubLimited((v) => v.length > 180);
@@ -128,5 +187,67 @@ describe("a thread's draft", () => {
     D.forgetDraftsInMemory();
     D.writeDraft("a", "Gardé ici");
     expect(D.readDraft("a")).toBe("Gardé ici");
+  });
+});
+
+describe("a composer clearing its own draft", () => {
+  it("does not erase different text saved by another tab, even on a second clear", () => {
+    D.writeDraft("a", "initial");
+    D.writeDraft("a", "more recent");
+    D.writeDraft("a", "", "initial");
+    D.writeDraft("a", "", "");
+    expect(reload("a")).toEqual(["more recent"]);
+    D.writeDraft("a", "", "more recent");
+    expect(reload("a")).toEqual([""]);
+  });
+  it("compares what could actually be saved, including a cut before an emoji", () => {
+    const value = "x".repeat(D.MAX_DRAFT_CHARS - 1) + "😀";
+    D.writeDraft("a", value);
+    D.writeDraft("a", "", value);
+    expect(reload("a")).toEqual([""]);
+  });
+  it("does not remove another tab's text on an empty or image-only send", () => {
+    D.writeDraft("a", "notes");
+    D.writeDraft("a", "", "");
+    expect(reload("a")).toEqual(["notes"]);
+    D.forgetDrafts(["a"]);
+    expect(reload("a")).toEqual([""]);
+  });
+});
+
+import { versionsFor, discardVersion } from "./draft-history.ts";
+import { takePrLinks } from "./pr-links.ts";
+describe("concurrent drafts", () => {
+  it("retains each writer separately across reloads, restores links and expires old versions", () => {
+    vi.useFakeTimers();
+    const a = "Revoir https://github.com/orion/project/pull/42";
+    D.writeDraft("one", a, "", "A");
+    D.writeDraft("one", "autre texte", "", "B");
+    D.writeDraft("one", "version B", "autre texte", "B");
+    reload("one");
+    const versions = versionsFor("one");
+    expect(versions).toHaveLength(2);
+    const remote = versions.find((v) => v.id === "A")!;
+    expect(takePrLinks(remote.text).links[0]?.number).toBe(42);
+    D.writeDraft("one", "révision", a, "A");
+    discardVersion(remote);
+    expect(
+      versionsFor("one")
+        .map((v) => v.text)
+        .sort(),
+    ).toEqual(["révision", "version B"]);
+    D.writeDraft("one", "", "version B");
+    expect(versionsFor("one").map((v) => v.text)).toEqual(["révision"]);
+    vi.advanceTimersByTime(15 * 86400_000);
+    expect(versionsFor("one")).toHaveLength(0);
+  });
+  it("purges every slot on removal or revocation", () => {
+    D.writeDraft("one", "Un", "", "A");
+    D.writeDraft("two", "Deux", "", "B");
+    D.forgetDrafts(["one"]);
+    expect(versionsFor("one")).toEqual([]);
+    expect(versionsFor("two")).toHaveLength(1);
+    D.clearAllDrafts();
+    expect(versionsFor("two")).toEqual([]);
   });
 });

@@ -126,3 +126,22 @@ img.pvi {
   border-radius: 11px;
   font-size: 12px;
 }
+
+.pf .pvd:has(details) .tx {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.pf .pvd .access-preview small {
+  display: block;
+  white-space: normal;
+}
+.pf .pvd .access-preview select {
+  display: block;
+  min-height: 44px;
+  font-size: 16px;
+  max-width: 100%;
+  background: var(--group);
+  border-radius: 10px;
+  color: var(--fg);
+}

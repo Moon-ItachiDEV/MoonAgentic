@@ -1,3 +1,4 @@
+import { tr } from "./i18n/text.ts";
 // The `/` commands the composer offers, and the `@` / `$` / `/` word being typed.
 // Pure functions, so the priority rule between same-named commands is easy to test.
 import type { AgentCommand, AgentInfo, ProjectCommand, Skill } from "@moonagentic/protocol";
@@ -49,14 +50,14 @@ export function composerCommands(options: {
     app.push({ name, description, source: "app", by: "MoonAgentic", action });
   app.push({
     name: "revue",
-    description: "Faire relire une PR par 3 agents à la fois : OpenAI, Anthropic et Google",
+    description: tr("reviewCommand"),
     source: "app",
     by: "MoonAgentic",
     action: "review",
-    hint: "n° de PR",
+    hint: tr("prNumber"),
   });
-  add("lock", "Verrouiller ce projet par code", "lock");
-  add("log", "Voir le journal du serveur, à copier pour un agent", "log");
+  add("lock", tr("lockCommand"), "lock");
+  add("log", tr("logCommand"), "log");
 
   const all: ComposerCommand[] = [
     ...app,
@@ -64,7 +65,7 @@ export function composerCommands(options: {
       name: c.name,
       description: c.description,
       source: "project",
-      by: "Projet",
+      by: tr("project"),
       template: c.template,
       ...(c.template.includes("$ARGUMENTS") ? { hint: "arguments" } : {}),
     })),
@@ -72,14 +73,14 @@ export function composerCommands(options: {
       name: c.name,
       description: c.description,
       source: "agent",
-      by: agent?.name ?? "Agent",
+      by: agent?.name ?? tr("agent"),
       ...(c.hint ? { hint: c.hint } : {}),
     })),
     ...userSkills(options.skills ?? []).map((s): ComposerCommand => ({
       name: s.name,
       description: s.description,
       source: "skill",
-      by: s.plugin ? `Skill · ${s.plugin}` : "Skill",
+      by: s.plugin ? tr("skillTitle", s.plugin) : tr("skill"),
       skill: s.name,
     })),
   ];
@@ -112,7 +113,7 @@ export function matchCommands(commands: ComposerCommand[], typed: string): Compo
 
 /** The message a command and what follows it stand for. */
 export function fillTemplate(template: string, args: string): string {
-  if (template.includes("$ARGUMENTS")) return template.replaceAll("$ARGUMENTS", args).trim();
+  if (template.includes("$ARGUMENTS")) return template.replaceAll("$ARGUMENTS", () => args).trim();
   return args ? `${template}\n\n${args}` : template;
 }
 
@@ -141,10 +142,48 @@ export interface Trigger {
   end: number;
 }
 
-export function triggerAt(text: string, caret: number): Trigger | null {
+const punctuation = /[.,;:!?)\]'"»…。，！？；：、]/u;
+function withoutPunctuation(word: string) {
+  let end = word.length;
+  while (end && punctuation.test(word[end - 1]!)) end--;
+  return word.slice(0, end);
+}
+
+export interface TypedMention {
+  source: string;
+  start: number;
+  end: number;
+}
+
+/** A freshly typed @ or $ can touch the following word. Remember the edge
+ * while the user types the query. A caret moved into an existing mention
+ * must still complete the entire old word. */
+export function typedMention(
+  previous: string,
+  text: string,
+  caret: number,
+  last?: TypedMention,
+): TypedMention | undefined {
+  if (!text[caret] || /\s/.test(text[caret])) return;
+  const word = triggerAt(text, caret);
+  if (!word || word.kind === "/") return;
+  const oldEnd = previous.length - (text.length - caret);
+  if (
+    oldEnd < word.start ||
+    previous.slice(oldEnd) !== text.slice(caret) ||
+    previous.slice(0, word.start) !== text.slice(0, word.start)
+  )
+    return;
+  const fresh = oldEnd === word.start || previous[word.start] !== word.kind;
+  const continuing = last?.source === previous && last.start === word.start && last.end === oldEnd;
+  if (fresh || continuing) return { source: text, start: word.start, end: caret };
+}
+
+export function triggerAt(text: string, caret: number, typed?: TypedMention): Trigger | null {
   const before = text.slice(0, caret);
-  const start =
-    Math.max(before.lastIndexOf(" "), before.lastIndexOf("\n"), before.lastIndexOf("\t")) + 1;
+  // Match the same Unicode whitespace as the word's right edge and messageTokens.
+  let start = before.length;
+  while (start && !/\s/.test(before[start - 1]!)) start--;
   const word = before.slice(start);
   const kind = word[0];
   if (kind !== "/" && kind !== "@" && kind !== "$") return null;
@@ -152,18 +191,37 @@ export function triggerAt(text: string, caret: number): Trigger | null {
   const query = word.slice(1);
   if (kind === "/" && query.includes("/")) return null;
   const after = /^\S*/.exec(text.slice(caret))?.[0] ?? "";
-  return { kind, query, start, end: caret + after.length };
+  const end =
+    typed?.source === text && typed.start === start && typed.end >= caret
+      ? typed.end
+      : caret + withoutPunctuation(after).length;
+  return { kind, query, start, end };
 }
 
-/** Puts `value` in place of the trigger's word, followed by a space; returns the new caret. */
+/** Keep a separator exactly as written, including a tab, line break or
+ * non-breaking space. At a sentence boundary leave punctuation attached. */
+export function mentionSeparator(rest: string): string {
+  let end = 0;
+  while (end < rest.length && punctuation.test(rest[end]!)) end++;
+  if (end < rest.length && /\s/.test(rest[end]!)) return rest.slice(0, end + 1);
+  // A dot can also start a path. CJK sentences need no intervening space.
+  if (end < rest.length && !/^[。，！？；：、]/u.test(rest)) return "";
+  return rest.slice(0, end);
+}
+
+/** Complete the trigger, adding a space only when a separator is missing. */
 export function replaceTrigger(
   text: string,
   trigger: Trigger,
   value: string,
 ): { text: string; caret: number } {
-  const rest = text.slice(trigger.end).replace(/^ /, "");
-  const next = `${text.slice(0, trigger.start)}${value} ${rest}`;
-  return { text: next, caret: trigger.start + value.length + 1 };
+  const rest = text.slice(trigger.end);
+  const separator = mentionSeparator(rest);
+  const left = text.slice(0, trigger.start) + value;
+  return {
+    text: left + (separator ? "" : " ") + rest,
+    caret: left.length + (separator.length || 1),
+  };
 }
 
 /** The text without the trigger's word, and where the caret goes. */
@@ -193,7 +251,7 @@ export function messageTokens(text: string): { text: string; kind?: "file" | "sk
     if (match[1] === "$" && !/^[A-Za-z]/.test(match[2] ?? "")) continue;
     // A sentence may end right after the word, unless it is between quotes.
     const quoted = match[2]?.startsWith('"');
-    const word = quoted ? match[0] : match[0].replace(/[.,;:!?)\]'"»]+$/, "");
+    const word = quoted ? match[0] : withoutPunctuation(match[0]);
     if (word.length < 2) continue;
     if (at > last) parts.push({ text: text.slice(last, at) });
     parts.push({ text: word, kind: match[1] === "@" ? "file" : "skill" });

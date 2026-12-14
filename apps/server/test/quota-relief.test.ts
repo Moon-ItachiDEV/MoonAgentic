@@ -873,3 +873,82 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
     }
   });
 });
+
+it("uses the live fallback policy in 25 read-only scenarios with role cascades, mixed units and unknown resets", async () => {
+  const { hub, store, client, projectId, setRole, fallback } = setup();
+  const original = { agentId: "demo", model: "rapide" };
+  const spare = { agentId: "demo-2", model: "rapide" };
+  const backup = { agentId: "demo", model: "precis" };
+  await setRole("builder", "main", original);
+  await setRole("builder", "backup", backup);
+  const quotas = (
+    hub as unknown as {
+      quotas: {
+        get: (id: string) => AgentQuota | undefined;
+        refresh: (id: string) => Promise<void>;
+      };
+    }
+  ).quotas;
+  const refresh = vi.spyOn(quotas, "refresh");
+  const cached = vi.spyOn(quotas, "get");
+  for (let n = 0; n < 25; n++) {
+    const known = n % 5 !== 0;
+    const back = n % 2 === 0;
+    const when = Date.now() + HOUR;
+    const record = (id: string): AgentQuota | undefined =>
+      !known
+        ? undefined
+        : {
+            agentId: id,
+            state: "ok",
+            readAt: Date.now(),
+            windows: [
+              {
+                label: "Semaine",
+                short: "sem",
+                usedPercent: (id === "demo" ? n % 3 === 0 : n % 4 === 0) ? 100 : 80,
+                ...(n % 3 === 0 ? { resetsAt: when } : {}),
+              },
+            ],
+            extras: [
+              { label: "USD", value: "1" },
+              { label: "EUR", value: "1.2" },
+            ],
+          };
+    cached.mockImplementation(record);
+    const list = [original, spare, backup].slice(0, 1 + (n % 3));
+    await fallback(list, back, { resume: n % 2 === 1 });
+    const before = hub.snapshot();
+    const calls = refresh.mock.calls.length;
+    await hub.handle(client, {
+      type: "project.quotaPreview",
+      projectId,
+      requestId: "s" + n,
+      unknown: !known,
+    });
+    const answer = client.last("quotaPreview");
+    expect(answer.lines).toHaveLength(6);
+    const builder = answer.lines.find((x) => x.label === "builder")!;
+    expect(builder.primary).toEqual(original);
+    const opts = {
+      installed: () => true,
+      quota: record,
+      names: (_: string, m: string) => [m],
+      now: answer.at,
+    };
+    const fallbackOf = (models: typeof list) =>
+      nextFallback({ fallback: { on: true, back, models } }, original, opts);
+    const listed = fallbackOf(list);
+    const actual = builder.choices.filter((x) => !x.reason);
+    expect(actual[0]?.ref).toEqual(listed ?? fallbackOf([backup]));
+    expect(new Set(actual.map((x) => JSON.stringify(x.ref))).size).toBe(actual.length);
+    if (actual.length) expect(actual[0]!.back).toBe(listed ? back : true);
+    if (known) expect(builder.choices[0]!.extra).toEqual(["USD · 1", "EUR · 1.2"]);
+    else expect(builder.choices.every((x) => x.quota === "unknown")).toBe(true);
+    expect(builder.resume).toBe(n % 2 === 1);
+    expect(builder.returnAt).toBe(known && n % 3 === 0 ? when : undefined);
+    expect(refresh.mock.calls).toHaveLength(calls);
+    expect(hub.snapshot().threads).toEqual(before.threads);
+    expect(store.getProject(projectId)).toBeDefined();
+  }
+});

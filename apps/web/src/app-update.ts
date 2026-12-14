@@ -1,3 +1,4 @@
+import { region } from "./i18n/locale.ts";
 // MoonAgentic's own updates as the interface shows them: a small moon in the capsule at the top
 // right of every page, which stretches once to announce a version, the card it opens, and the
 // steps of an install on every screen. What the server says, nothing guessed.
@@ -36,9 +37,15 @@ export function pillOf(app: AppInfo): {
   if (u.phase) return { text: `Installation de ${u.version ?? "la mise à jour"}…`, tone: "run" };
   if (u.install) {
     const n = u.working ?? 0;
+    const when = u.install?.notBefore
+      ? new Date(u.install.notBefore).toLocaleString(region(), {
+          dateStyle: "medium",
+          timeStyle: "short",
+        })
+      : undefined;
     return {
       text: name,
-      tail: n ? `Attend ${n} fil${n > 1 ? "s" : ""}` : "Va s'installer",
+      tail: when ?? (n ? `Attend ${n} fil${n > 1 ? "s" : ""}` : "Va s'installer"),
       tone: "wait",
     };
   }
@@ -80,8 +87,17 @@ export function installSteps(
   return [
     {
       key: "threads",
-      label: waiting && (u.working ?? 0) > 0 ? workingLine(u.working!) : "Fils au travail terminés",
-      state: waiting ? ((u.working ?? 0) > 0 ? "now" : "done") : "done",
+      label:
+        waiting && u.install?.notBefore && u.install.notBefore > Date.now()
+          ? "En attente du créneau"
+          : waiting && (u.working ?? 0) > 0
+            ? workingLine(u.working!)
+            : "Fils au travail terminés",
+      state: waiting
+        ? (u.working ?? 0) > 0 || (u.install?.notBefore ?? 0) > Date.now()
+          ? "now"
+          : "done"
+        : "done",
     },
     {
       key: "backup",
@@ -282,9 +298,15 @@ export function capsuleOf(app: AppInfo): {
     };
   if (state === "waiting") {
     const n = u.working ?? 0;
+    const when = u.install?.notBefore
+      ? new Date(u.install.notBefore).toLocaleString(region(), {
+          dateStyle: "medium",
+          timeStyle: "short",
+        })
+      : undefined;
     return {
       title: `${u.version ?? "Mise à jour"} en attente`,
-      sub: n ? workingLine(n) : "Va s'installer",
+      sub: when ?? (n ? workingLine(n) : "Va s'installer"),
       tone: "wait",
     };
   }
@@ -390,4 +412,23 @@ export function closeUpdateCard(): void {
   if (!card) return;
   card = null;
   for (const l of listeners) l();
+}
+
+export function recoveryText(app: AppInfo) {
+  const r = app.recovery;
+  if (!r) return;
+  if (r.status === "resumed")
+    return `Version ${r.target} confirmée après ${r.from}. Base ouverte et serveur reconnecté. Vérifie les ${r.working} travaux qui étaient actifs avant la copie.`;
+  if (r.status !== "failed") return;
+  const issue = {
+    changed: "La version disponible a changé. Relis les nouveautés avant de confirmer.",
+    launch: "Le programme d’installation n’a pas confirmé le démarrage.",
+    backup: "La sauvegarde n’a pas abouti. Vérifie l’espace libre.",
+    interrupted: "La préparation a été interrompue. Aucun redémarrage automatique.",
+    busy: "Un travail a démarré entre-temps. Choisis un nouveau créneau.",
+    late: "Le créneau a expiré. Choisis une autre heure.",
+    cancelled: "Demande annulée.",
+    version: `La relance n’a pas confirmé la version attendue. Version active · ${app.version}.`,
+  };
+  return `Mise à jour ${r.target} · ${issue[r.failure ?? "interrupted"]}`;
 }

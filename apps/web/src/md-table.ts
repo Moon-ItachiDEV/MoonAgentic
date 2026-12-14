@@ -33,7 +33,11 @@ export function shapeTable(table: HTMLTableElement): void {
     const figures = col > 0 && said.length > 0 && said.every(isFigure);
     for (const cell of cells) {
       if (names[col]) cell.dataset.label = names[col];
-      if (figures) cell.dataset.num = "";
+      if (figures) {
+        cell.dataset.num = "";
+        // Keep long figures intact when a phone lays the row out as a grid.
+        if ((cell.textContent?.trim().length ?? 0) > 9) cell.dataset.wideFigure = "";
+      }
     }
     const top = head?.cells[col];
     if (top && figures) top.dataset.num = "";

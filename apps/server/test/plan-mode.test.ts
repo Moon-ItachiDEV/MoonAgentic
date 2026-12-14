@@ -1,6 +1,11 @@
 import { writeFileSync } from "node:fs";
 import path from "node:path";
-import { inPlanMode, type PermissionMode } from "@moonagentic/protocol";
+import {
+  handoffRevision,
+  type ServerMessage,
+  inPlanMode,
+  type PermissionMode,
+} from "@moonagentic/protocol";
 import { describe, expect, it } from "vitest";
 import { Agents } from "../src/agents.ts";
 import { createHttpServer } from "../src/http.ts";
@@ -306,4 +311,54 @@ describe("plan mode", () => {
     await soon(() => store.getThread(editsId)!.status).toBe("waiting");
     await respond(editsId, "deny");
   }, 40_000);
+});
+
+it("verifies the live destination, plan and effort while preserving the original author and withholding all prompts", async () => {
+  const { hub, openThread, store } = await served();
+  const threadId = await openThread("demo", "full", "avant passation");
+  await hub.setSetting(threadId, "mode", "plan");
+  const replies: ServerMessage[] = [];
+  const client: Client = {
+    send: (m) => {
+      replies.push(m);
+    },
+  };
+  const want = {
+    type: "thread.handoff" as const,
+    threadId,
+    requestId: "req",
+    agentId: "demo-2",
+    targetName: "Second agent de démo",
+    model: "precis",
+    planning: true,
+    settings: { effort: "haut" },
+    confirmHistory: true,
+    expected: handoffRevision(store.getThread(threadId)!),
+  };
+  const items = store.listItems(threadId);
+  expect(items.find((x) => x.kind === "agent")).toMatchObject({
+    agentId: "demo",
+    authorName: "Agent de démo",
+  });
+  await expect(hub.handle(client, { ...want, confirmHistory: false })).rejects.toThrow(
+    "historique",
+  );
+  expect(store.listItems(threadId)).toEqual(items);
+  expect(store.getThread(threadId)?.agentId).toBe("demo");
+  await hub.handle(client, want);
+  expect(replies.at(-1)).toMatchObject({
+    type: "handoffReceipt",
+    receipt: {
+      phase: "done",
+      agentId: "demo-2",
+      model: "precis",
+      live: true,
+      planning: true,
+      settings: { effort: "haut", mode: "plan" },
+    },
+  });
+  expect(store.listItems(threadId).filter((x) => x.kind !== "handoff")).toEqual(items);
+  const after = store.getThread(threadId);
+  await expect(hub.handle(client, want)).rejects.toThrow("changé");
+  expect(store.getThread(threadId)).toEqual(after);
 });

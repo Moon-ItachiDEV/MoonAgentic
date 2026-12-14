@@ -487,6 +487,54 @@ describe("the HTTP server", () => {
     expect((await s.post("/api/activity", {})).status).toBe(401);
   });
 
+  it("separates server removal, acknowledgement and offline status across five paired devices", async () => {
+    const s = await serve({ devices: new Devices() });
+    const clients = await Promise.all(
+      Array.from({ length: 5 }, (_, i) => s.pairDevice("Client " + i)),
+    );
+    const report = () =>
+      s.json<import("@moonagentic/protocol").DeviceReport>("/api/devices", { token: TOKEN });
+    for (const [index, { device, token }] of clients.entries()) {
+      const socket = index === 4 ? undefined : await s.openWs(token);
+      const ack = socket
+        ? new Promise<string>((resolve) =>
+            socket.on("message", (data) => {
+              const msg = JSON.parse(String(data));
+              if (msg.type === "device.removed") resolve(msg.receipt);
+            }),
+          )
+        : undefined;
+      const closed = socket && onceClose(socket);
+      const path = index === 3 ? "/api/devices/expiry" : "/api/devices/revoke";
+      expect(
+        (await s.post(path, { id: device.id, expiresAt: Date.now() + 10000 }, token)).status,
+      ).toBe(403);
+      expect(
+        (await s.post(path, { id: device.id, expiresAt: Date.now() + 250 }, TOKEN)).status,
+      ).toBe(200);
+      if (closed) expect(await closed).toBe(DEVICE_REVOKED);
+      expect(await s.st("/api/auth", { token })).toBe(401);
+      const event = (await report()).revocations[0]!;
+      expect(event).toMatchObject({
+        name: device.name,
+        cleared: 0,
+        expired: index === 3,
+        sessions: socket ? 1 : 0,
+      });
+      if (!ack) continue;
+      const receipt = await ack;
+      expect((await s.post("/api/revocation/ack", { receipt: "x".repeat(43) })).status).toBe(204);
+      expect((await report()).revocations[0]!.cleared).toBe(0);
+      if (index !== 2) {
+        for (let i = 0; i < 2; i++)
+          expect((await s.post("/api/revocation/ack", { receipt })).status).toBe(204);
+        expect((await report()).revocations[0]!.cleared).toBe(1);
+      }
+    }
+    const last = await report();
+    expect(last.devices).toHaveLength(0);
+    expect(last.revocations.map((r) => r.cleared)).toEqual([0, 1, 0, 1, 1]);
+  });
   it("does nothing a revoked device sends while its connection closes", async () => {
     const handled: string[] = [];
     const s = await serve({

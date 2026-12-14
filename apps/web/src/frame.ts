@@ -14,3 +14,33 @@ export function nextFrame(run: () => void): () => void {
   const id = setTimeout(run, HIDDEN_FRAME_MS);
   return () => clearTimeout(id);
 }
+
+/** Notify views immediately on the first discrete event in a burst, then once
+ * with the newest state. Bookkeeping (e.g. resolving a decision) must still run
+ * for each event. Local actions and access changes flush pending work at once. */
+export function viewUpdates(notify: () => void) {
+  let cancel: (() => void) | undefined;
+  let leading = false;
+  let dirty = false;
+  function flush() {
+    cancel = undefined;
+    leading = false;
+    const pending = dirty;
+    dirty = false;
+    if (pending) notify();
+  }
+  return (mode: "now" | "burst" | "stream" = "now") => {
+    if (mode === "now") {
+      cancel?.();
+      dirty = true;
+      flush();
+      return;
+    }
+    cancel ??= nextFrame(flush);
+    if (mode === "burst" && !leading) {
+      leading = true;
+      dirty = false;
+      notify();
+    } else dirty = true;
+  };
+}

@@ -1,6 +1,7 @@
 // Who gets an MCP server: the threads of its projects, and a review's reviewers when said.
 import { mkdirSync } from "node:fs";
 import path from "node:path";
+import { mcpPolicyKey } from "@moonagentic/protocol";
 import { describe, expect, it } from "vitest";
 import { Agents } from "../src/agents.ts";
 import { Hub } from "../src/hub.ts";
@@ -130,6 +131,36 @@ describe("MCP servers by project", () => {
     expect(await given(a)).toBe("partout, pour-a");
     expect(await given(b)).toBe("partout");
     expect(await given(a, "reviewer")).toBe("");
+    const current = () => hub.catalog.mcpServerInfos().find((s) => s.id === allId)!;
+    const initial = mcpPolicyKey(current());
+    const apply = {
+      type: "mcp.applyScope" as const,
+      id: allId,
+      expected: initial,
+      requestId: "draft",
+      projectIds: [a],
+      agentIds: ["demo"],
+      allRoles: true,
+    };
+    const broadcasts = () => client.messages.filter((m) => m.type === "mcpServers").length;
+    const before = broadcasts();
+    await hub.handle(client, apply);
+    expect(broadcasts()).toBe(before + 1);
+    expect(current()).toMatchObject({ projectIds: [a], agentIds: ["demo"], allRoles: true });
+    await expect(
+      hub.handle(client, { ...apply, requestId: "late", projectIds: [b] }),
+    ).rejects.toThrow("portée a changé");
+    expect(broadcasts()).toBe(before + 1);
+    expect(current().projectIds).toEqual([a]);
+    await hub.handle(client, {
+      ...apply,
+      requestId: "undo",
+      expected: mcpPolicyKey(current()),
+      projectIds: null,
+      agentIds: null,
+      allRoles: false,
+    });
+    expect(mcpPolicyKey(current())).toBe(initial);
 
     await hub.handle(client, {
       type: "mcp.setScope",

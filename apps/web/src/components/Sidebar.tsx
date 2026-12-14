@@ -1,6 +1,20 @@
-import { orderProjects, type Project, type SearchHit, type Thread } from "@moonagentic/protocol";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { connection, newId, type State } from "../connection.ts";
+import { tr } from "../i18n/text.ts";
+import { ariaKey, titleKey, useKeymap } from "../access/keys.ts";
+import { useFocusScope } from "../access/focus.ts";
+import { orderProjects, type Project, type Thread } from "@moonagentic/protocol";
+import { inbox } from "../decisions.ts";
+import {
+  useSyncExternalStore,
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { focusItem } from "../focus.ts";
+import { connection, type State } from "../connection.ts";
 import { isDiscussionsProject } from "../default-models.ts";
 import { prBoard } from "../pr-board.ts";
 import { readPref, writePref } from "../prefs.ts";
@@ -16,9 +30,9 @@ import { PlannerNavIcon } from "../planner/icons.tsx";
 import { plannerWaitsLabel } from "../planner/model.ts";
 import { Wordmark } from "./MoonMark.tsx";
 import { ProjectIcon } from "./ProjectIcon.tsx";
-import { fuzzyMatch, type QuickAction } from "../quick-actions.ts";
+import { fuzzyMatch, recentMatches, type QuickAction } from "../quick-actions.ts";
 
-const SEARCH_DELAY_MS = 150;
+import { useMessageSearch } from "../use-message-search.ts";
 const MAX_FOUND = 12;
 const DRAG_THRESHOLD_PX = 5;
 
@@ -51,6 +65,7 @@ export function Sidebar(props: {
   onListActions: () => QuickAction[];
   onOpenProjects: () => void;
   onOpenBots: () => void;
+  onOpenDecisions: () => void;
   onOpenPlanner: () => void;
   onOpenArtifacts: () => void;
   onOpenPrs: () => void;
@@ -65,10 +80,14 @@ export function Sidebar(props: {
   onRenameThread: (thread: Thread) => void;
   onOpenSettings: () => void;
 }) {
+  const unreadDecisions = useSyncExternalStore(inbox.subscribe, inbox.get).filter(
+    (r) => r.active && r.unread > 0,
+  ).length;
   const { state } = props;
   const [projectsOpen, setProjectsOpen] = useState(() => readPref("projectsOpen") !== "false");
   // Lists cut to their latest lines until asked, and the resolved ones folded away.
   const [unfolded, setUnfolded] = useState<ReadonlySet<string>>(new Set());
+  const keys = useKeymap();
   const drawerTop = useRef<HTMLDivElement>(null);
   const searchButton = useRef<HTMLButtonElement>(null);
   const projectList = useRef<HTMLDivElement>(null);
@@ -196,7 +215,7 @@ export function Sidebar(props: {
 
   const reorderProjects = (next: string[]) => {
     if (!connection.send({ type: "project.reorder", order: next })) {
-      connection.notify("Pas de connexion au serveur MoonAgentic.");
+      connection.notify(tr("offlineServer"));
       return;
     }
     pendingOrder.current += 1;
@@ -341,16 +360,16 @@ export function Sidebar(props: {
       >
         <span className="nm">{t.title}</span>
         {lineStatus(t, members.get(t.id)) === "waiting" && (
-          <i className="ud" role="img" aria-label="Attend ta réponse" />
+          <i className="ud" role="img" aria-label={tr("awaitingYou")} />
         )}
-        {t.unread && <i className="nr" role="img" aria-label="Non lu" />}
+        {t.unread && <i className="nr" role="img" aria-label={tr("unread")} />}
       </button>
     );
   };
   const more = (key: string, n: number, all: boolean) =>
     (n > 0 || all) && (
       <button className="rc more" aria-expanded={all} onClick={() => toggle(key)}>
-        <span className="nm">{all ? "Voir moins" : `Voir plus (${n})`}</span>
+        <span className="nm">{all ? tr("less") : tr("seeMore", n)}</span>
       </button>
     );
   const section = (key: string, title: string, list: Thread[]) => {
@@ -387,8 +406,9 @@ export function Sidebar(props: {
         <button
           ref={searchButton}
           className="gb glass srch"
-          aria-label="Rechercher"
-          title="Rechercher (Ctrl K)"
+          aria-label={tr("search")}
+          title={titleKey(tr("search"), keys.search)}
+          aria-keyshortcuts={ariaKey(keys.search)}
           onClick={() => props.onSearching(true)}
         >
           <svg className="pr" viewBox="0 0 44 44" aria-hidden="true">
@@ -402,11 +422,11 @@ export function Sidebar(props: {
             />
           </svg>
           <I n="search" s={20} />
-          <span className="lb">Rechercher</span>
+          <span className="lb">{tr("search")}</span>
         </button>
       </div>
       <div className="dscroll">
-        <nav className="nav" aria-label="Pages">
+        <nav className="nav" aria-label={tr("pages")}>
           {/* « Projets », and a project made from its « + », seen as the pointer comes. */}
           <div className="nip">
             <button
@@ -415,12 +435,12 @@ export function Sidebar(props: {
               onClick={props.onOpenProjects}
             >
               <I n="folder" />
-              <span>Projets</span>
+              <span>{tr("projects")}</span>
             </button>
             <button
               className="niadd press"
-              aria-label="Nouveau projet"
-              title="Nouveau projet"
+              aria-label={tr("newProject")}
+              title={tr("newProject")}
               onClick={props.onNewProject}
             >
               <I n="plus" s={18} />
@@ -433,11 +453,21 @@ export function Sidebar(props: {
             onClick={props.onOpenBots}
           >
             <BotsNavIcon />
-            <span>Bots</span>
+            <span>{tr("bots")}</span>
             <span className="sp" />
             {props.unreadBots > 0 && (
               <span className="cnt w" role="img" aria-label={unreadBotsLabel(props.unreadBots)}>
                 {props.unreadBots}
+              </span>
+            )}
+          </button>
+          <button className="ni press" onClick={props.onOpenDecisions}>
+            <I n="bell" s={18} />
+            <span>{tr("decisions")}</span>
+            <span className="sp" />
+            {unreadDecisions > 0 && (
+              <span className="cnt w" aria-label={unreadDecisions + tr("needsReviewSuffix")}>
+                {unreadDecisions}
               </span>
             )}
           </button>
@@ -448,7 +478,7 @@ export function Sidebar(props: {
             onClick={props.onOpenPlanner}
           >
             <PlannerNavIcon />
-            <span>Planner</span>
+            <span>{tr("planner")}</span>
             <span className="sp" />
             {props.plannerWaits > 0 && (
               <span className="cnt w" role="img" aria-label={plannerWaitsLabel(props.plannerWaits)}>
@@ -462,7 +492,7 @@ export function Sidebar(props: {
             onClick={props.onOpenArtifacts}
           >
             <I n="image" />
-            <span>Artefacts</span>
+            <span>{tr("artifacts")}</span>
           </button>
           <button
             className={`ni press${props.page === "prs" ? " on" : ""}`}
@@ -473,11 +503,7 @@ export function Sidebar(props: {
             <span>Pull requests</span>
             <span className="sp" />
             {(prs.red > 0 || prs.green > 0) && (
-              <span
-                className="prc"
-                role="img"
-                aria-label={`${prs.red} en échec, ${prs.green} à fusionner`}
-              >
+              <span className="prc" role="img" aria-label={tr("toMerge", prs.red, prs.green)}>
                 {prs.red > 0 && <i className="r">{prs.red}</i>}
                 {prs.green > 0 && <i className="g">{prs.green}</i>}
               </span>
@@ -492,7 +518,7 @@ export function Sidebar(props: {
             writePref("projectsOpen", String(!projectsOpen));
           }}
         >
-          Projets
+          {tr("projects")}
           <I n="down" s={14} />
         </button>
         <div className={`coll${projectsOpen ? "" : " shut"}${moving ? " dragging" : ""}`}>
@@ -537,7 +563,7 @@ export function Sidebar(props: {
                 onClick={() => toggle("archived")}
               >
                 <I n="folder" />
-                <span className="nm">Archivés</span>
+                <span className="nm">{tr("archived")}</span>
                 <span className="cnt">{archived.length}</span>
                 <I n={unfolded.has("archived") ? "down" : "right"} s={14} />
               </button>
@@ -555,8 +581,8 @@ export function Sidebar(props: {
               ))}
           </div>
         </div>
-        {section("pinned", "Épinglés", pinned)}
-        {(recent.length > 0 || resolved.length > 0) && <div className="dsec">Récents</div>}
+        {section("pinned", tr("pinnedGroup"), pinned)}
+        {(recent.length > 0 || resolved.length > 0) && <div className="dsec">{tr("recent")}</div>}
         {(() => {
           const { rows, more: n, all } = cut("recent", recent);
           return (
@@ -572,19 +598,22 @@ export function Sidebar(props: {
             aria-expanded={resolvedOpen}
             onClick={() => toggle("resolved")}
           >
-            <span className="nm">Résolus ({resolved.length})</span>
+            <span className="nm">
+              {tr("resolvedCount")}
+              {resolved.length})
+            </span>
           </button>
         )}
         {resolvedOpen && resolved.map(row)}
       </div>
       <div className="dfoot">
-        <button className="me press" aria-label="Réglages" onClick={props.onOpenSettings}>
+        <button className="me press" aria-label={tr("settings")} onClick={props.onOpenSettings}>
           <I n="gear" />
         </button>
         <span className="sp" />
         <button className="newd press" onClick={props.onNewThread}>
           <I n="plus" s={20} />
-          Nouvelle discussion
+          {tr("newChat")}
         </button>
       </div>
     </>
@@ -624,12 +653,12 @@ function ProjectRow(props: {
       <ProjectIcon project={p} size={22} />
       <span className="nm">{p.name}</span>
       {p.locked && (
-        <span className="lk" role="img" aria-label="Verrouillé">
+        <span className="lk" role="img" aria-label={tr("locked")}>
           <I n="lock" s={16} />
         </span>
       )}
       {props.waiting > 0 && (
-        <span className="cnt w" aria-label={`${props.waiting} en attente`}>
+        <span className="cnt w" aria-label={tr("waitingCount", props.waiting)}>
           {props.waiting}
         </span>
       )}
@@ -648,7 +677,7 @@ function ProjectRow(props: {
         className="pj-grip"
         data-project-grip={p.id}
         tabIndex={props.shut ? -1 : undefined}
-        aria-label={`Déplacer ${p.name}, rang ${r.index + 1} sur ${r.total}. Flèches haut et bas pour le déplacer.`}
+        aria-label={tr("moveRank", p.name, r.index + 1, r.total)}
         onPointerDown={r.onGripPointerDown}
         onKeyDown={r.onGripKeyDown}
       >
@@ -659,6 +688,12 @@ function ProjectRow(props: {
 }
 
 /** The search, in place of the menu: conversations, projects, actions, and every message. */
+const SearchViews = lazy(() =>
+  import("../reading/SearchViews.tsx").then((m) => ({ default: m.SearchViews })),
+);
+const ResumeReading = lazy(() =>
+  import("../reading/ResumeReading.tsx").then((m) => ({ default: m.ResumeReading })),
+);
 function DrawerSearch(props: {
   state: Pick<State, "status" | "projects" | "threads">;
   actions: QuickAction[];
@@ -667,38 +702,21 @@ function DrawerSearch(props: {
   onPickProject: (id: string) => void;
 }) {
   const { state } = props;
+  const [views, showViews] = useState(false);
+  const [relays, showRelays] = useState(false);
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
-  const [hits, setHits] = useState<{ query: string; hits: SearchHit[] } | null>(null);
   const list = useRef<HTMLDivElement>(null);
-  const q = query.trim();
-  const online = state.status === "open";
-
-  // Messages are searched on the server, which holds every thread's timeline. A search typed
-  // before the connection opens is sent once it does: an ask before then fails at once.
-  useEffect(() => {
-    // From three letters: the server's index looks for groups of three.
-    if ([...q].length < 3 || !online) return;
-    let current = true;
-    const timer = setTimeout(() => {
-      connection
-        .ask({ type: "search", requestId: newId(), query: q })
-        .then((reply) => current && setHits({ query: q, hits: reply.hits }))
-        .catch(() => undefined);
-    }, SEARCH_DELAY_MS);
-    return () => {
-      current = false;
-      clearTimeout(timer);
-    };
-  }, [q, online]);
-
+  const { q, online, tooLong, messageQuery, failed, hits, pending, retry, indexing } =
+    useMessageSearch(query);
   const projectName = (id: string) => state.projects.find((p) => p.id === id)?.name ?? "";
   const threadTitle = (id: string) => state.threads.find((t) => t.id === id)?.title ?? "";
-  const threads = state.threads
-    // Resolved conversations stay out of the recent ones, but typing still finds them.
-    .filter((t) => (q ? fuzzyMatch(q, t.title) : !t.archived && !t.parentId))
-    .sort((a, b) => b.updatedAt - a.updatedAt)
-    .slice(0, q ? MAX_FOUND : 8);
+  const threads = q
+    ? recentMatches(state.threads, q, MAX_FOUND)
+    : state.threads
+        .filter((t) => !t.archived && !t.parentId)
+        .sort((a, b) => b.updatedAt - a.updatedAt)
+        .slice(0, 8);
   const entries: {
     key: string;
     group: string;
@@ -709,9 +727,9 @@ function DrawerSearch(props: {
   }[] = [
     ...threads.map((t) => ({
       key: `thread:${t.id}`,
-      group: q ? "Discussions" : "Récents",
+      group: q ? tr("discussions") : tr("recent"),
       label: t.title,
-      detail: t.archived ? `${projectName(t.projectId)} · Résolu` : projectName(t.projectId),
+      detail: t.archived ? tr("resolvedTitle", projectName(t.projectId)) : projectName(t.projectId),
       icon: <I n={t.pinned ? "star" : "bubble"} s={18} className="ic2" />,
       run: () => props.onOpenThread(t.id),
     })),
@@ -719,7 +737,7 @@ function DrawerSearch(props: {
       .filter((p) => q && !isDiscussionsProject(p) && fuzzyMatch(q, p.name))
       .map((p) => ({
         key: `project:${p.id}`,
-        group: "Projets",
+        group: tr("projects"),
         label: p.name,
         detail: p.path,
         icon: <I n="folder" s={18} className="ic2" />,
@@ -729,16 +747,16 @@ function DrawerSearch(props: {
       .filter((a) => q && fuzzyMatch(q, a.label))
       .map((a, i) => ({
         key: `action:${i}`,
-        group: "Actions",
+        group: tr("actions"),
         label: a.label,
         icon: <I n="right" s={18} className="ic2" />,
         run: a.run,
       })),
-    ...([...q].length >= 3 && hits?.query === q ? hits.hits : []).map((h) => ({
+    ...(hits ?? []).map((h) => ({
       key: `hit:${h.threadId}:${h.itemId}`,
-      group: "Messages",
+      group: tr("messages"),
       label: h.snippet,
-      detail: `${h.kind === "user" ? "Toi" : "Agent"} · ${threadTitle(h.threadId)}`,
+      detail: `${h.kind === "user" ? tr("you") : tr("agent")} · ${threadTitle(h.threadId)}`,
       icon: <I n="bubble" s={18} className="ic2" />,
       run: () => props.onOpenThread(h.threadId, h.itemId),
     })),
@@ -755,17 +773,37 @@ function DrawerSearch(props: {
     entry.run();
   };
 
+  const root = useRef<HTMLDivElement>(null);
+  useFocusScope(root, true, { fallback: "#drawer button.srch", initial: "input" });
   let group = "";
   return (
-    <div className="dsearch rise" role="dialog" aria-label="Recherche">
+    <div
+      ref={root}
+      tabIndex={-1}
+      onKeyDown={(e) => {
+        if (
+          e.key === "Escape" &&
+          !e.nativeEvent.isComposing &&
+          !e.defaultPrevented &&
+          !(e.target as HTMLElement).closest(".sheet,.ddm")
+        ) {
+          e.preventDefault();
+          e.stopPropagation();
+          props.onClose();
+        }
+      }}
+      className="dsearch rise"
+      role="dialog"
+      aria-label={tr("searchTitle")}
+    >
       <div className="sfield">
         <label className="in glass">
           <I n="search" s={18} />
           <input
             autoFocus
             value={query}
-            placeholder="Rechercher des discussions…"
-            aria-label="Rechercher"
+            placeholder={tr("searchConversations")}
+            aria-label={tr("search")}
             role="combobox"
             aria-expanded
             aria-controls="ds-list"
@@ -776,6 +814,7 @@ function DrawerSearch(props: {
               setActive(0);
             }}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing) return;
               if (e.key === "ArrowDown") {
                 e.preventDefault();
                 setActive(entries.length ? (highlighted + 1) % entries.length : 0);
@@ -793,18 +832,70 @@ function DrawerSearch(props: {
             }}
           />
         </label>
-        <button className="gb glass press" aria-label="Fermer la recherche" onClick={props.onClose}>
+        <button className="gb glass press" aria-label={tr("closeSearch")} onClick={props.onClose}>
           <I n="x" s={18} />
         </button>
       </div>
+      <div className="search-tools">
+        <button className="press" onClick={() => showRelays(true)}>
+          {tr("resumeReading")}
+        </button>
+        <button className="press" onClick={() => showViews(true)}>
+          {tr("savedViews")}
+        </button>
+        {views && (
+          <Suspense fallback={null}>
+            <SearchViews
+              projects={state.projects}
+              threads={state.threads}
+              onClose={() => showViews(false)}
+              onOpen={(id) => {
+                props.onClose();
+                props.onOpenThread(id);
+              }}
+            />
+          </Suspense>
+        )}
+        {relays && (
+          <Suspense fallback={null}>
+            <ResumeReading
+              onClose={() => showRelays(false)}
+              onOpen={(id, itemId, section) => {
+                focusItem(id, itemId, section);
+                props.onClose();
+                props.onOpenThread(id);
+              }}
+            />
+          </Suspense>
+        )}
+      </div>
+      {tooLong ? (
+        <p className="nores" role="status">
+          {tr("longQuery")}
+        </p>
+      ) : messageQuery && !online ? (
+        <p className="nores" role="status">
+          {tr("offlineSearch")}
+        </p>
+      ) : indexing ? (
+        <div className="evt" role="status">
+          {tr("indexing")}{" "}
+          <button type="button" className="press" onClick={retry}>
+            {tr("refresh")}
+          </button>
+        </div>
+      ) : failed ? (
+        <div className="nores" role="status">
+          {tr("searchFailed")}{" "}
+          <button type="button" className="press" onClick={retry}>
+            {tr("retry")}
+          </button>
+        </div>
+      ) : null}
       <div className="dscroll" id="ds-list" role="listbox" ref={list}>
-        {entries.length === 0 && (
+        {entries.length === 0 && !tooLong && !failed && !indexing && (!messageQuery || online) && (
           <div className="nores">
-            {[...q].length >= 3 && online && hits?.query !== q
-              ? "Je cherche…"
-              : q
-                ? `Aucune discussion ne contient « ${q} ».`
-                : "Aucune discussion."}
+            {pending ? tr("searching") : q ? tr("notFound", q) : tr("noChat")}
           </div>
         )}
         {entries.map((entry, i) => {

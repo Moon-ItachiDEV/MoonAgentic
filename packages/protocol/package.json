@@ -4,7 +4,10 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./schemas": "./src/schemas.ts"
+    "./schemas": "./src/schemas.ts",
+    "./project-profile": "./src/project-profile.ts",
+    "./skill-contract": "./src/skill-contract.ts",
+    "./delivery": "./src/delivery.ts"
   },
   "scripts": {
     "typecheck": "tsc -p ."

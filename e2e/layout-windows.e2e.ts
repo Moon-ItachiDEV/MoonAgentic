@@ -8,6 +8,7 @@ import { devices, type Page } from "playwright";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { composerOf, type E2eEnv, shots, startE2e, writeFiles } from "./harness.ts";
 import * as ui from "./ui.ts";
+import { png } from "./png.ts";
 
 const { addProject, byBtn, byDlg, byHeading, byItem, byLink, byRadio, gone, poll, say } = ui;
 const mascotSource = fileURLToPath(new URL("../apps/web/src/moon-mascot.ts", import.meta.url));
@@ -30,6 +31,22 @@ describe("layout, boot, lazy routes, windows, and hidden window", () => {
     opts: Parameters<E2eEnv["openPage"]>[0],
     fn: (page: Page, errors: Error[]) => Promise<void>,
   ) => ui.withPage(env, opts, fn);
+
+  async function startCoordinator(page: Page) {
+    await byBtn(page, /^Modèle du coordinateur : /).click();
+    const models = byDlg(page, "Modèle", true);
+    const demoModel = byRadio(
+      models.getByRole("group", { name: "Agent de démo", exact: true }),
+    ).first();
+    await poll(async () => {
+      if (await demoModel.count()) return true;
+      const all = byBtn(models, "Tous", true);
+      if (await all.count()) await all.click();
+      return false;
+    }).toBe(true);
+    await demoModel.click();
+    await byBtn(page, "Activer le coordinateur").click();
+  }
 
   describe("before the app", () => {
     const withPhone = (fn: (page: Page) => Promise<void>) =>
@@ -169,6 +186,90 @@ describe("layout, boot, lazy routes, windows, and hidden window", () => {
         }
         await byBtn(page, "Fermer les réglages").click();
         await byBtn(page, "Nouvelle discussion").waitFor();
+        expect(errors).toEqual([]);
+      }));
+
+    it.each(["home", "thread", "project"])(
+      "restores the %s draft and the settings opener on keyboard dismissal",
+      (where) =>
+        run(ui.DESK, async (page, errors) => {
+          if (where === "project") {
+            const root = path.join(env.dir, "retour-coordinateur");
+            writeFiles(root, { "src/app.ts": "export const test = true;\n" });
+            await addProject(page, root, false);
+            await startCoordinator(page);
+            await ui.ready(page);
+          } else if (where === "thread") {
+            const root = path.join(env.dir, "retour-reglages");
+            writeFiles(root, { "src/app.ts": "export const answer = 41;\n" });
+            await addProject(page, root);
+            await ui.ready(page);
+            await ui.pickAgent(page);
+            await say(page, "Bonjour au retour des réglages");
+            await page.waitForURL(/\/t\//);
+            // Complete this demo turn. A pending decision also appears in
+            // other projects' panes, which share the same server in this file.
+            await byBtn(page.locator(".dc"), /Refuser/).click();
+            await page.getByText("D'accord, je ne touche à rien.").waitFor();
+          }
+          const field = composerOf(page);
+          const draft = "Texte à conserver · " + where;
+          const origin = new URL(page.url()).pathname;
+          await field.fill(draft);
+          // The server does not restore attached media when the field unmounts.
+          const editor = page.locator("#bottom .cmp");
+          await editor.getByLabel("Choisir des images ou des vidéos").setInputFiles({
+            name: "message.png",
+            mimeType: "image/png",
+            buffer: png(39, 38, [5, 23, 100]),
+          });
+          const photo = editor.locator(".att .th:not(.sending)");
+          await photo.waitFor();
+          const trigger = byBtn(
+            page.getByRole("complementary", { name: "Menu" }),
+            "Réglages",
+            true,
+          );
+          await trigger.press("Enter");
+          const nav = ui.byNav(page, "Réglages");
+          await byBtn(nav, /^Notifications/).press("Enter");
+          await page.waitForURL(/\/reglages\/notifications/);
+          await page.keyboard.press("Escape");
+          await gone(nav);
+          expect(new URL(page.url()).pathname).toBe(origin);
+          await poll(() => field.inputValue()).toBe(draft);
+          expect(await photo.count()).toBe(1);
+          await poll(() => trigger.evaluate((el) => document.activeElement === el)).toBe(true);
+          // Forward reaches the settings entry without going through the menu.
+          await page.goForward();
+          await nav.waitFor();
+          await page.goBack();
+          await gone(nav);
+          expect(new URL(page.url()).pathname).toBe(origin);
+          expect(await field.inputValue()).toBe(draft);
+          expect(await photo.count()).toBe(1);
+          expect(errors).toEqual([]);
+        }),
+    );
+
+    it("returns to the phone menu button after closing both settings levels", () =>
+      run(ui.IPHONE, async (page, errors) => {
+        const drawer = byBtn(page, "Menu", true);
+        const field = composerOf(page);
+        await field.fill("Retour sur écran étroit");
+        await drawer.press("Enter");
+        const trigger = byBtn(page.getByRole("complementary", { name: "Menu" }), "Réglages", true);
+        await trigger.press("Enter");
+        const nav = ui.byNav(page, "Réglages");
+        const section = byBtn(nav, /^Notifications/);
+        await section.press("Enter");
+        await page.waitForURL(/\/reglages\/notifications/);
+        await page.keyboard.press("Escape");
+        await poll(() => section.evaluate((el) => document.activeElement === el)).toBe(true);
+        await page.keyboard.press("Escape");
+        await gone(nav);
+        await poll(() => drawer.evaluate((el) => document.activeElement === el)).toBe(true);
+        expect(await field.inputValue()).toBe("Retour sur écran étroit");
         expect(errors).toEqual([]);
       }));
 
@@ -519,19 +620,7 @@ describe("layout, boot, lazy routes, windows, and hidden window", () => {
         writeFiles(project, { "src/app.ts": "export const answer = 41;\n" });
         await addProject(page, project, false);
         const at = new URL(page.url()).pathname;
-        await byBtn(page, /^Modèle du coordinateur : /).click();
-        const models = byDlg(page, "Modèle", true);
-        const demoModel = byRadio(
-          models.getByRole("group", { name: "Agent de démo", exact: true }),
-        ).first();
-        await poll(async () => {
-          if (await demoModel.count()) return true;
-          const all = byBtn(models, "Tous", true);
-          if (await all.count()) await all.click();
-          return false;
-        }).toBe(true);
-        await demoModel.click();
-        await byBtn(page, "Activer le coordinateur").click();
+        await startCoordinator(page);
         await say(page, "/consignes");
         await page.getByText("Quand tu parles d'un fil").first().waitFor();
         await page.getByText("Autoriser", { exact: true }).first().click();

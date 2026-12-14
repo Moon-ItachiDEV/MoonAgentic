@@ -1,7 +1,17 @@
-export type { PairedDevice, RemoteAccess, RemoteAddress } from "./remote.ts";
+export type {
+  PairedDevice,
+  RemoteAccess,
+  RemoteAddress,
+  DeviceReport,
+  Revocation,
+} from "./remote.ts";
 export type { ServerJournal } from "./journal.ts";
 export {
   nextRepeat,
+  plannerForecast,
+  plannerCalendar,
+  plannerChain,
+  dependencyProblem,
   PLANNER_ACCESSES,
   PLANNER_KEEP_MS,
   PLANNER_LATE_MS,
@@ -12,6 +22,7 @@ export {
   PLANNER_STATES,
   PLANNER_TEXT_MAX,
   plannerActive,
+  plannerRevision,
   plannerTitle,
   plannerWaiting,
   repeatsOn,
@@ -38,6 +49,7 @@ export {
   type AppInfo,
   type AppKind,
   type AppUpdate,
+  type UpdateReceipt,
   MAX_UPDATE_NOTES,
   UPDATE_EVERY_MS,
   UPDATE_QUICK_MS,
@@ -51,6 +63,8 @@ export {
   botNotices,
   botTitle,
   digestNotice,
+  displayNotice,
+  currentThreadNotice,
   failedTag,
   finishedTag,
   greenToMerge,
@@ -64,6 +78,7 @@ export {
   DEFAULT_NOTIFICATION_SETTINGS,
   inQuietHours,
   localTime,
+  MAX_MUTED_PROJECTS,
   NOTICE_CHANNELS,
   NOTICE_KINDS,
   type NoticeChannel,
@@ -129,6 +144,10 @@ export {
   synthesize,
   type PrReview,
   type PrReviewPublished,
+  reviewRoles,
+  reviewDisputed,
+  reviewBlocks,
+  type ReviewEvidence,
   type PrReviewer,
   type PrReviewPhase,
   type ReviewFinding,
@@ -151,6 +170,233 @@ export interface ModelChoice {
   description?: string;
 }
 
+export interface QuotaScenario {
+  label: string;
+  primary?: FavoriteRef;
+  unavailable?: string;
+  choices: {
+    ref: FavoriteRef;
+    via: "project" | "role";
+    reason?: string;
+    losses: string[];
+    quota: "unknown" | "spent" | "available";
+    reset?: number;
+    readAt?: number;
+    extra: string[];
+    back: boolean;
+  }[];
+  resume: boolean;
+  returnAt?: number;
+}
+export function handoffRevision(t: Thread): string {
+  return JSON.stringify([
+    recipientRevision(t),
+    t.updatedAt,
+    t.pendingPlan,
+    t.settingsApplied,
+    t.archived,
+    !!t.held,
+  ]);
+}
+export interface HandoffReceipt {
+  phase: "agent" | "model" | "mode" | "effort" | "done";
+  changed: boolean;
+  agentId: string;
+  model?: string;
+  settings?: Record<string, string>;
+  live: boolean;
+  planning: boolean;
+  error?: string;
+}
+export interface MissionOrder {
+  coordinatorId: string;
+  order: string[];
+  active: number;
+  limit: number;
+  next?: string;
+  revision: string;
+  note?: string;
+}
+export type AttemptState = "idle" | "running" | "waiting" | "failed" | "cancelled" | "unknown";
+export interface AttemptReport {
+  threadId: string;
+  itemId: string;
+  at: number;
+  failed: boolean;
+  summary: string;
+}
+export interface MissionAttempt {
+  id: string;
+  start: number;
+  end?: number;
+  agent?: string;
+  model?: string;
+  state: AttemptState;
+  error?: string;
+  events: {
+    itemId: string;
+    at: number;
+    label: string;
+    kind?: "permission" | "handoff" | "cancelled" | "restarted" | "artifact" | "agent";
+    detail?: string;
+  }[];
+  reports: AttemptReport[];
+}
+export interface MissionJournal {
+  attempts: MissionAttempt[];
+  unlinked: AttemptReport[];
+  before?: number;
+  partial: boolean;
+}
+export interface MissionEvidence {
+  kind: "answer" | "artifact";
+  id: string;
+  label: string;
+  at: number;
+  version: string;
+}
+export interface MissionVerdict {
+  evidence: MissionEvidence;
+  at: number;
+  by: string;
+  decision: "review" | "accepted" | "refused";
+}
+export interface MissionCriterion {
+  id: string;
+  text: string;
+  author: string;
+  created: number;
+  history: MissionVerdict[];
+}
+export interface MissionChecklist {
+  revision: string;
+  criteria: (MissionCriterion & { state: MissionVerdict["decision"] | "missing" | "changed" })[];
+  choices: MissionEvidence[];
+  artifacts: Artifact[];
+  capped: boolean;
+}
+/** Same relative names for the comparison shown before an assignment and the saved record. */
+export function assignmentPath(value: string): string | undefined {
+  const relative = value.trim().replaceAll("\\", "/").replace(/^\.\//, "");
+  if (
+    value.trim().length > 400 ||
+    /^[a-z]:/i.test(relative) ||
+    [...relative].some((c) => c.charCodeAt(0) < 32) ||
+    relative.split("/").some((part) => !part || part === ".." || part === ".")
+  )
+    return;
+  return relative;
+}
+
+export interface FileAssignment {
+  paths: string[];
+  readOnly: boolean;
+  note: string;
+}
+export interface MissionFiles {
+  at: number;
+  shared: boolean;
+  sides: (FileAssignment & {
+    id: string;
+    branch?: string;
+    changes: string[];
+    omitted: number;
+    unavailable: boolean;
+    expected: string;
+  })[];
+}
+export interface BudgetScope {
+  descendants: boolean;
+  include: string[];
+  exclude: string[];
+}
+export interface MissionBudgetRule extends BudgetScope {
+  unit: string;
+  limit: number;
+}
+export interface MissionBudget {
+  revision: string;
+  rule?: MissionBudgetRule;
+  ids: string[];
+  last?: number;
+  at: number;
+  tokens: number;
+  records: number;
+  unpriced: number;
+  costs: { currency: string; amount: number; records: number }[];
+  crossed: number[];
+}
+/** Treat selections as sets of thread ids, even when two roots share descendants.
+ * Exclusions apply to individual threads, never silently excluding their children. */
+export function missionScope(threads: Thread[], root: string, selection: BudgetScope) {
+  const project = threads.find((t) => t.id === root)?.projectId;
+  const available = threads.filter((t) => t.projectId === project);
+  const include = new Set([root, ...selection.include]);
+  const exclude = new Set(selection.exclude);
+  if (selection.descendants) {
+    const links = new Map<string, string[]>();
+    for (const t of available)
+      for (const parent of [t.parentId, t.openedBy])
+        if (parent) {
+          const ids = links.get(parent) ?? [];
+          ids.push(t.id);
+          links.set(parent, ids);
+        }
+    for (const id of include) for (const child of links.get(id) ?? []) include.add(child);
+  }
+  return available
+    .filter((t) => include.has(t.id) && (t.id === root || !exclude.has(t.id)))
+    .map((t) => t.id)
+    .sort();
+}
+export interface WorkSuspension {
+  at: number;
+  id: string;
+  state: "requested" | "confirmed" | "unknown";
+  resume: "turn" | "queue" | "line" | "quota" | "parent";
+}
+export interface ActivityRow {
+  id: string;
+  threadId?: string;
+  revision: string;
+  name: string;
+  category: "thread" | "helper" | "plan" | "external";
+  state: "active" | "queued" | "requested" | "confirmed" | "unknown" | "waiting";
+  hint:
+    | "helperOnly"
+    | "operation"
+    | "archivedMission"
+    | "alsoHelper"
+    | "briefWaiting"
+    | "queuedMessages"
+    | "resumeQuota"
+    | "hostSlot"
+    | "requestContinuation"
+    | "planNext"
+    | "planRunning"
+    | "externalOn"
+    | "externalOff";
+  waiting?: number;
+  action?: "stop" | "resume";
+  at?: number;
+}
+export interface ActivityPanel {
+  rows: ActivityRow[];
+  at: number;
+  warnings: string[];
+}
+export type FirstRunResult =
+  | "ok"
+  | "no-project"
+  | "not-directory"
+  | "missing"
+  | "unreadable"
+  | "read-only"
+  | "no-agent"
+  | "unavailable"
+  | "consent"
+  | "sign-in"
+  | "session-failed";
 export interface AgentInfo {
   id: AgentId;
   name: string;
@@ -171,6 +417,8 @@ export interface AgentInfo {
   settings?: AgentSetting[];
   /** Settings observed for specific models, when choices (such as reasoning effort) vary by model. */
   modelSettings?: Record<string, AgentSetting[]>;
+  /** Last authoritative settings observation for each model, separate from the model list. */
+  modelSettingsAt?: Record<string, number>;
   /** The `/` commands the agent listed the last time one of its sessions started. */
   commands?: AgentCommand[];
   /** The program that starts it, once found on this machine. */
@@ -376,6 +624,15 @@ export interface ProjectCommand {
   template: string;
 }
 
+/** The protocol counts Unicode code points after trimming. The trigram
+ * index only finds matches from the third code point onwards. */
+export const MAX_SEARCH_CHARS = 200;
+export function messageSearchState(query: string): "short" | "long" | "ready" {
+  let length = 0;
+  for (const _ of query.trim()) if (++length > MAX_SEARCH_CHARS) return "long";
+  return length < 3 ? "short" : "ready";
+}
+
 /** A message that matched a quick search. */
 export interface SearchHit {
   threadId: string;
@@ -468,7 +725,7 @@ export interface McpServerInfo {
   name: string;
   enabled: boolean;
   transport: "stdio" | "http";
-  /** stdio: the command line that starts the server. http: its URL. */
+  /** Masked placeholder for older clients. URLs and process arguments stay on the host. */
   target: string;
   /** Names of the environment variables (stdio) or headers (http) it is given. */
   secretNames: string[];
@@ -485,8 +742,23 @@ export interface McpServerInfo {
   agentIds?: string[];
 }
 
+/** Compare only the policy, without ever serializing a URL or command. */
+export function mcpPolicyKey(s: McpServerInfo) {
+  const ids = (items?: string[]) => (items ? [...items].sort() : null);
+  return JSON.stringify([
+    s.id,
+    s.enabled,
+    ids(s.projectIds),
+    ids(s.exceptProjectIds) ?? [],
+    !!s.allRoles,
+    ids(s.agentIds),
+  ]);
+}
+
 /** A tool an MCP server offers, as it lists it. */
 export interface McpTool {
+  /** Names only. Never defaults, examples, argument values or output. */
+  inputs?: string[];
   name: string;
   description?: string;
 }
@@ -551,6 +823,24 @@ export const PROJECT_COLORS = [
 export type ProjectColor = (typeof PROJECT_COLORS)[number];
 /** At most this many characters for a project's icon: an emoji with its modifiers fits. */
 export const MAX_PROJECT_ICON = 16;
+/** Keep the same word boundaries as the host's automatic context. The rest of the draft stays local. */
+export function contextWords(text: string) {
+  const words = [];
+  const tokens = /(?<=^|[\s(])(?:@(?:"([^"\n]+)"|([^\s@]+))|\$([A-Za-z0-9][\w.:-]*))/g;
+  for (const hit of text.matchAll(tokens)) {
+    const name = hit[3]
+      ? "$" + hit[3].replace(/[.:-]+$/, "").toLowerCase()
+      : (hit[1] ?? hit[2] ?? "").replaceAll("\\", "/");
+    words.push({ raw: hit[0], name, from: hit.index, to: hit.index + hit[0].length });
+  }
+  return words;
+}
+export interface ContextTarget {
+  name: string;
+  canEmbed: boolean;
+  inline: boolean;
+}
+
 /** At most this many files in one answer to `files.search`. */
 export const MAX_FILE_RESULTS = 5000;
 /** At most this many bytes for a setup file edited from the app (AGENTS.md, a skill…). */
@@ -576,6 +866,8 @@ export interface ProjectSkill {
  * memory notes, its commands and skills.
  */
 export interface ProjectSetup {
+  /** Filesystem mtime when the shared instructions were read. */
+  rulesUpdatedAt?: number;
   /** `AGENTS.md` at the project's root; empty while there is none. */
   rules: {
     text: string;
@@ -652,6 +944,27 @@ export type ThreadStatus = "idle" | "running" | "waiting" | "error";
 /** `edits`: file edits inside the thread's folder pass on their own; commands and outside paths still ask. */
 export const PERMISSION_MODES = ["supervised", "edits", "full"] as const;
 export type PermissionMode = (typeof PERMISSION_MODES)[number];
+
+export interface AccessReport {
+  /** Fingerprint of the preview and the pending operations it would affect. */
+  revision: string;
+  agents: AccessComparison[];
+}
+export type AccessExample =
+  "read" | "edit" | "outside" | "history" | "tests" | "connector" | "pending";
+export interface AccessComparison {
+  threadId: string;
+  agentId: string;
+  current: PermissionMode;
+  planning: boolean;
+  actions: {
+    example: AccessExample;
+    /** Original label for a real operation. Leave the agent's wording intact. */
+    title?: string;
+    rule: AccessExample | "plan" | "role" | "granted";
+    result: Record<PermissionMode, "ask" | "automatic" | "unknown">;
+  }[];
+}
 
 /** One agent and model, for a kind of work or a role in a review. */
 export interface AgentChoice {
@@ -754,6 +1067,8 @@ export const MAX_QUEUED_MESSAGES = 20;
  */
 export interface QueuedMessage {
   id: string;
+  /** Changes on edits, while the message id and delivery order stay stable. */
+  revision?: string;
   /** A direct submission received during a configuration change. */
   sentId?: string;
   images?: ImageRef[];
@@ -771,7 +1086,58 @@ export interface QueuedMessage {
   at: number;
 }
 
+/** Compare a queue preview without retransmitting anyone's text. */
+export function queueRevision(
+  thread: Pick<
+    Thread,
+    | "id"
+    | "projectId"
+    | "agentId"
+    | "model"
+    | "helper"
+    | "queue"
+    | "status"
+    | "permissionMode"
+    | "suspension"
+  >,
+): string {
+  return JSON.stringify([
+    thread.id,
+    thread.projectId,
+    thread.agentId,
+    thread.model,
+    thread.helper,
+    // A previously harmless "send" may now interrupt another turn.
+    thread.status,
+    thread.permissionMode,
+    thread.suspension?.id,
+    thread.queue?.map((row) => [row.id, row.revision]),
+  ]);
+}
+
+/** Recipient as seen when a user checks a message. Never include the draft or queue text. */
+export function recipientRevision(t: Thread): string {
+  return JSON.stringify([
+    t.workspace?.branch,
+    queueRevision(t),
+    Object.entries(t.settings ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+  ]);
+}
+
+/** A run of coordinator messages is delivered together as one turn. */
+export function queueTurns(queue: readonly QueuedMessage[]) {
+  let turn = 0;
+  return queue.map((row, index) => {
+    if (row.from !== "coordinator" || queue[index - 1]?.from !== "coordinator") turn++;
+    return turn;
+  });
+}
+
 export interface Thread {
+  /** Selective stop barrier. Only a new explicit user action can lift it. */
+  suspension?: WorkSuspension;
+  /** A separate exploration, with no inherited session, approval or draft. */
+  variant?: { threadId: string; itemId: string; base: "checkpoint" | "head" | "blank" };
   id: string;
   projectId: string;
   title: string;
@@ -903,6 +1269,8 @@ export interface ThreadPlan {
 
 /** What lists of threads need of a thread's pull request. */
 export interface ThreadPullRequest {
+  /** The only revision described by this status, even for an open pull request. */
+  checkedHead?: string;
   url: string;
   number: number;
   state: PullRequestInfo["state"];
@@ -911,6 +1279,8 @@ export interface ThreadPullRequest {
   conflicts?: true;
   /** The repository's rules hold the merge back. */
   blocked?: true;
+  /** GitHub hasn't evaluated whether the head conflicts with its base. */
+  mergePending?: true;
   /** Once merged, the commit GitHub merged: its branch still on it is merged. */
   mergedHead?: string;
   /** Lines it adds and removes, as GitHub counts them. */
@@ -925,6 +1295,7 @@ export function threadPullRequest(pr: PullRequestInfo): ThreadPullRequest {
     url: pr.url,
     number: pr.number,
     state: pr.state,
+    ...(pr.head ? { checkedHead: pr.head } : {}),
     checks: counted.some((c) => c.state === "failed")
       ? "failed"
       : counted.some((c) => c.state === "pending")
@@ -933,6 +1304,7 @@ export function threadPullRequest(pr: PullRequestInfo): ThreadPullRequest {
           ? "passed"
           : "none",
     ...(pr.conflicts ? { conflicts: true as const } : {}),
+    ...(pr.conflicts === null ? { mergePending: true as const } : {}),
     ...(pr.blocked ? { blocked: true as const } : {}),
     ...(pr.state === "merged" && pr.head ? { mergedHead: pr.head } : {}),
     ...(pr.additions !== undefined ? { additions: pr.additions } : {}),
@@ -968,7 +1340,11 @@ export function threadGroup(thread: Thread, members: readonly Thread[] = []): Th
     return "running";
   if (thread.status === "error" || thread.prReview?.phase === "failed") return "waiting";
   const pr = thread.pr;
-  if (pr?.state === "open" && (pr.checks === "failed" || pr.conflicts || prReady(pr)))
+  // An untested PR still needs the user's inspection, separately from confirmed green ones.
+  if (
+    pr?.state === "open" &&
+    (pr.checks === "failed" || pr.conflicts || (!pr.blocked && !pr.mergePending))
+  )
     return "waiting";
   return "idle";
 }
@@ -980,17 +1356,28 @@ export function threadGroup(thread: Thread, members: readonly Thread[] = []): Th
 const checksAtWork = (pr: ThreadPullRequest | undefined): boolean =>
   (pr?.state === "open" || pr?.state === "draft") && pr.checks === "pending";
 
-/** An open pull request nothing holds back: only the user's merge is missing. */
+/** Never promote legacy summaries (no checked revision) or a skipped suite to green. */
 export const prReady = (pr: ThreadPullRequest): boolean =>
   pr.state === "open" &&
   !pr.conflicts &&
+  !pr.mergePending &&
   !pr.blocked &&
-  pr.checks !== "pending" &&
-  pr.checks !== "failed";
+  !!pr.checkedHead &&
+  pr.checks === "passed";
+
+/** An explicit merge without checks is possible for a repository with no CI. Both
+ * clients and the server must check the same conditions on the revision they see. */
+export function canConfirmMerge(pr: PullRequestInfo, allowUntested = false): boolean {
+  if (!pr.head || pr.conflicts !== false || pr.blocked || pr.state !== "open") return false;
+  const summary = threadPullRequest(pr);
+  return prReady(summary) || (allowUntested && summary.checks === "none");
+}
 
 export type ToolStatus = "pending" | "in_progress" | "completed" | "failed";
 
 export interface PermissionOption {
+  /** Set by the host only for its own per-thread choice, never inferred from an agent label or id. */
+  scope?: "thread";
   optionId: string;
   name: string;
   kind: "allow_once" | "allow_always" | "reject_once" | "reject_always";
@@ -1053,6 +1440,13 @@ export type AttachmentType = (typeof ATTACHMENT_TYPES)[number];
 export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 /** The largest video the server keeps (streamed directly to disk). */
 export const MAX_VIDEO_BYTES = 50 * 1024 * 1024;
+/** Opt-in interrupted uploads, counted in bytes and resumed at the host's confirmed offset. */
+export const UPLOAD_CHUNK = 512 * 1024;
+export interface UploadProgress {
+  offset: number;
+  digest?: string;
+  image?: ImageRef;
+}
 export const MAX_IMAGES_PER_MESSAGE = 8;
 /** Max sidecar analysis frames (contact sheet + scene-change keyframes) kept beside a video. */
 export const MAX_VIDEO_FRAMES = 6;
@@ -1133,6 +1527,9 @@ export type Item =
       id: string;
       kind: "agent";
       text: string;
+      /** Stable across profile renames and timeline excerpts without a handoff marker. */
+      agentId?: AgentId;
+      authorName?: string;
       /** Model running when this answer began. Older answers may have no attribution. */
       model?: string;
       /** A bot's answer that went to the bot that asked (« Envoyé à … »). */
@@ -1197,6 +1594,7 @@ export type Item =
       id: string;
       kind: "result";
       threadId: string;
+      attemptId?: string;
       title: string;
       /** The start of the thread's last answer: its first sentences, without Markdown. */
       summary: string;
@@ -1378,6 +1776,15 @@ export interface HermesSetupState {
 }
 
 export type { PullRequestCheck, PullRequestInfo, PullRequestRemark } from "./pull-request.ts";
+export type {
+  DeliveryRecord,
+  ControlReport,
+  ControlLine,
+  BranchGraph,
+  BranchNode,
+  ReleaseSummary,
+  RepairCase,
+} from "./delivery.ts";
 import type { PullRequestInfo, PullRequestRemark } from "./pull-request.ts";
 
 /**
@@ -1694,6 +2101,8 @@ export interface Bot {
 
 /** A routine of a bot: a Hermes cron job of its profile. */
 export interface BotRoutine {
+  /** Digest of the activation inputs at the last read. */
+  revision?: string;
   /** Hermes's id of the job. */
   id: string;
   name: string;
@@ -1925,7 +2334,51 @@ export const ARTIFACT_LIBRARY_HOSTS = {
   fonts: ["https://fonts.gstatic.com"],
 } as const;
 
+export type JourneyStage =
+  | "accepted"
+  | "duplicate"
+  | "rejected"
+  | "queued"
+  | "saved"
+  | "prompt"
+  | "waiting"
+  | "resumed"
+  | "delegate"
+  | "delegatedDone"
+  | "delegatedStopped"
+  | "answer"
+  | "done"
+  | "cancelled"
+  | "failed"
+  | "detached"
+  | "attached"
+  | "closedThread"
+  | "reopened"
+  | "sentUser"
+  | "receivedUser"
+  | "shownUser"
+  | "sentAnswer"
+  | "receivedAnswer"
+  | "shownAnswer"
+  | "cut";
+
+export interface JourneyEvent {
+  stage: JourneyStage;
+  /** Server observation time relative to the action, on one monotonic clock. */
+  ms: number;
+  /** Receiver's own interval from reception to the document, when available. */
+  renderMs?: number;
+}
+
+export type JourneyUpdate =
+  | { kind: "listen"; code: string }
+  | { kind: "paired" }
+  | { kind: "track"; events: JourneyEvent[] }
+  | { kind: "end"; reason: "expired" | "invalid" | "full" | "stopped" | "unavailable" }
+  | { kind: "expect"; itemId: string; generation: number; target: "user" | "answer" };
+
 export type ServerMessage =
+  | { type: "journey"; nonce: string; update: JourneyUpdate; threadId?: string }
   | { type: "snapshot"; snapshot: Snapshot }
   | { type: "agents"; agents: AgentInfo[] }
   | { type: "favorites"; favorites: Favorites; order?: FavoriteRef[] }
@@ -1935,7 +2388,45 @@ export type ServerMessage =
   /** Hermes's state, after it changed or when asked with `hermes.get`. */
   | { type: "hermes"; hermes: HermesStatus }
   /** Every permission request still waiting, after one is added or answered. */
+  | { type: "quotaPreview"; requestId: string; lines: QuotaScenario[]; at: number }
+  | { type: "handoffReceipt"; requestId: string; receipt: HandoffReceipt }
+  | { type: "missionOrder"; requestId: string; order: MissionOrder }
+  | { type: "missionJournal"; requestId: string; journal: MissionJournal }
+  | { type: "missionChecklist"; requestId: string; checklist: MissionChecklist }
+  | { type: "missionFiles"; requestId: string; comparison: MissionFiles }
+  | { type: "missionBudget"; requestId: string; budget: MissionBudget }
+  | { type: "missionThreshold"; threadId: string; levels: number[]; unit: string }
+  | { type: "activityControl"; requestId: string; panel: ActivityPanel }
+  | { type: "deliveryRecord"; requestId: string; record: import("./delivery.ts").DeliveryRecord }
+  | { type: "reviewProofSaved"; requestId: string; threadId: string }
+  | {
+      type: "skillComparison";
+      requestId: string;
+      projectId?: string;
+      trial: import("./skill-contract.ts").SkillTrial;
+      commit: string;
+      from: string;
+      fingerprint: string;
+    }
+  | {
+      type: "profilePreview";
+      requestId: string;
+      projectId: string;
+      changes: import("./project-profile.ts").ProfileChanges;
+      missingSkills: string[];
+      missingCommands: string[];
+      fingerprint: string;
+      applied: boolean;
+      rules: ProjectSetup["rules"];
+      rulesUpdatedAt?: number;
+    }
+  | { type: "mcpScopeApplied"; requestId: string }
+  | { type: "firstResult"; requestId: string; result: FirstRunResult }
+  | ({ type: "accessComparison"; requestId: string } & AccessReport)
   | { type: "requests"; requests: PendingRequest[] }
+  /** Sent by the host once the pending call has been resolved. Not an execution result. */
+  | { type: "device.removed"; receipt: string }
+  | { type: "permission.received"; threadId: string; itemId: string; optionId: string }
   /** Every question an agent holds its turn on, after one is asked or answered. */
   | { type: "questions"; questions: PendingQuestion[] }
   | { type: "mcpServers"; servers: McpServerInfo[]; error?: string }
@@ -1950,7 +2441,7 @@ export type ServerMessage =
   | { type: "memoryNotice"; notice: string | null }
   | { type: "roleMascots"; mascots: RoleMascots }
   | { type: "artifactLibraries"; on: boolean }
-  | { type: "notifications"; settings: NotificationSettings }
+  | { type: "notifications"; settings: NotificationSettings; changeId?: string }
   | { type: "projectSetup"; requestId: string; projectId: string; setup: ProjectSetup }
   /** Réglages › Mémoire: every note the agents keep, and those waiting on the user. */
   | { type: "memory"; requestId: string; memory: MemoryOverview }
@@ -2045,12 +2536,15 @@ export type ServerMessage =
       before: number;
       first: number;
       earlier: number;
+      /** Detached range. Never merge across a discontinuity in the live history. */
+      excerpt?: { last: number; missing: number };
       /** Asked for a use that is not shown: the screen keeps what it holds. */
       apart?: true;
     }
   | {
       type: "review";
       threadId: string;
+      revision?: string;
       files: ReviewFile[];
       error?: string;
       /** Files left out of the list because there are too many to show. */
@@ -2148,8 +2642,9 @@ export type ServerMessage =
   /** Project files matching what follows an `@`, best first. */
   | { type: "files"; requestId: string; files: string[] }
   /** What `$` and `/` can offer in a thread's folder, beyond the agent's own commands. */
+  | { type: "contextTargets"; requestId: string; targets: ContextTarget[] }
   | { type: "catalog"; requestId: string; skills: Skill[]; commands: ProjectCommand[] }
-  | { type: "searched"; requestId: string; hits: SearchHit[] }
+  | { type: "searched"; requestId: string; hits: SearchHit[]; indexing?: true }
   /**
    * Messages written each day, the user's and the agents', for the home page's activity map.
    * `day` counts days since 1 January 1970 in the asking device's time zone; days without a
@@ -2168,6 +2663,10 @@ export type ServerMessage =
    */
   | { type: "usage"; requestId: string; rows: UsageRow[]; since?: number }
   /** An item whole, with what its copy in the timeline left out. */
+  | { type: "itemRevisions"; requestId: string; projectId: string; revisions: (string | null)[] }
+  | { type: "readingPoints"; requestId: string; points: ReadingPoint[] }
+  | { type: "readingPlace"; requestId: string; threadId?: string; place?: ReadingPlace }
+  | { type: "restorePreview"; requestId: string; threadId: string; preview: RestorePreview }
   | { type: "fullItem"; requestId: string; threadId: string; item: Item }
   | {
       type: "shipped";
@@ -2252,4 +2751,32 @@ export function tooLongText(max: number): string {
 export const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 export const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 
-export type { ClientMessage, McpServerInput } from "./schemas.ts";
+export type { RestoreSource } from "./schemas.ts";
+export interface RestoreFile {
+  path: string;
+  from?: string;
+  current: string | null;
+  proposed: string | null;
+  staged: string | null;
+  nextIndex: string | null;
+  local: boolean;
+  inIndex: boolean;
+  binary: boolean;
+}
+export interface RestorePreview {
+  copies: number[];
+  source?: import("./schemas.ts").RestoreSource;
+  expected?: string;
+  files: RestoreFile[];
+}
+export type ReadingPoint = {
+  id: string;
+  kind: import("./schemas.ts").ReadingTarget["kind"];
+  createdAt: number;
+  until: number;
+};
+export type ReadingPlace =
+  | { kind: "message"; itemId: string; section?: number }
+  | { kind: "file"; path: string; text: string; line: number }
+  | { kind: "artifact"; artifact: Artifact; version: number };
+export type { ClientMessage, McpServerInput, ReadingTarget } from "./schemas.ts";

@@ -167,7 +167,7 @@ describe("bot conversations and page formatting", () => {
       M.rowTime(at(30, 9, 5), NOW),
       M.rowTime(at(29, 23), NOW),
       M.rowTime(at(3, 0, 0, 0, 2025), NOW),
-    ]).toEqual(["09:05", "hier", "03/01/25"]);
+    ]).toEqual(["09:05", "hier", "3 janv. 2025"]);
     expect(M.rowTime(at(26, 12), NOW)).toMatch(/^jeu\.?$/);
     expect(M.rowTime(at(12, 12), NOW)).toMatch(/^12 nov\.?$/);
 

@@ -88,7 +88,13 @@ describe("what the Planner shows", () => {
       [
         thread("t1", { status: "running" }),
         thread("t2", {
-          pr: { url: "u", number: 144, state: "open", checks: "passed" },
+          pr: {
+            url: "u",
+            number: 144,
+            state: "open",
+            checks: "passed",
+            checkedHead: "a".repeat(40),
+          },
         }),
         thread("t3", { pr: { url: "u", number: 140, state: "merged", checks: "passed" } }),
       ],
@@ -102,7 +108,7 @@ describe("what the Planner shows", () => {
     ]);
     // Left half an hour after its hour: said on its card. A manual run is never late.
     expect(items[2]?.late).toBe("20:30");
-    expect(items[3]?.pr).toEqual({ number: 144, checks: "ok" });
+    expect(items[3]?.pr).toEqual({ number: 144, checks: "ok", head: "a".repeat(40) });
     expect(items[4]?.pr).toEqual({ number: 140, checks: "merged" });
     expect(summary(items)).toEqual(["3 au travail", "1 t'attend"]);
     expect(needsHim(items)).toBe(true);

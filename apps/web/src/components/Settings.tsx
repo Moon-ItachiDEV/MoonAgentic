@@ -1,3 +1,9 @@
+import { tr, count as plural } from "../i18n/text.ts";
+import { LanguageSettings } from "../i18n/LanguageSettings.tsx";
+import { KeySettings } from "../access/KeySettings.tsx";
+import { useRef, useLayoutEffect } from "react";
+import { keyboardActive } from "../access/focus.ts";
+import { useFocusScope } from "../access/focus.ts";
 import {
   type AgentInfo,
   type CoordinatorSettings,
@@ -12,9 +18,12 @@ import {
 import { modelNameOf } from "../model-label.ts";
 import { type ReactNode, useEffect, useState, useSyncExternalStore } from "react";
 import { connection } from "../connection.ts";
+import ShareCheck from "../sharing/ShareCheck.tsx";
 import { MemorySettings } from "./MemorySettings.tsx";
 import "../v2/preferences.css";
 import { setDefault, useDefaults } from "../defaults.ts";
+import { BenchLauncher } from "../agent-bench/Launcher.tsx";
+import { JourneyLauncher } from "../journey/Launcher.tsx";
 import { copyDiagnosticText, downloadDiagnosticText } from "../diagnostics.ts";
 import type { SettingsSection } from "../router.ts";
 import { mcpAgentsLabel, mcpScopeLabel, scopeOf } from "../mcp-scope.ts";
@@ -22,6 +31,7 @@ import { isDiscussionsProject } from "../default-models.ts";
 import { matchSections } from "../settings-search.ts";
 import { formatPercent, tightest } from "../quotas.ts";
 import { useQuotas } from "../use-quotas.ts";
+import { ReadingControls } from "../access/ReadingControls.tsx";
 import { readTheme, setTheme, subscribeTheme, type Theme } from "../theme.ts";
 import { I } from "../v2/I.tsx";
 import type { IconName } from "../v2/sprite.ts";
@@ -45,6 +55,8 @@ import {
   useAgentChecks,
   useGithubStatus,
 } from "./Connections.tsx";
+import { Matrix } from "../configuration/Matrix.tsx";
+import type { Catalog } from "../configuration/matrix.ts";
 import { McpAddSheet, McpServerSheet } from "./McpSheets.tsx";
 import { SkillsSettings } from "./Skills.tsx";
 import { NotificationSettings } from "./NotificationSettings.tsx";
@@ -59,53 +71,123 @@ const GROUPS: {
   keywords?: string;
 }[][] = [
   [
-    { id: "general", label: "Général", icon: "gear" },
+    {
+      id: "general",
+      get label() {
+        return tr("general");
+      },
+      icon: "gear",
+    },
     {
       id: "notifications",
-      label: "Notifications",
+      get label() {
+        return tr("notifications");
+      },
       icon: "bell",
-      keywords: "push téléphone heures calmes nuit résumé",
+      get keywords() {
+        return tr("notificationKeywords");
+      },
     },
-    { id: "appearance", label: "Apparence", icon: "half" },
-    { id: "mascots", label: "Mascottes", icon: "moon" },
+    {
+      id: "appearance",
+      get label() {
+        return tr("appearance");
+      },
+      icon: "half",
+      get keywords() {
+        return tr("settingsAppearanceKeywords");
+      },
+    },
+    {
+      id: "mascots",
+      get label() {
+        return tr("mascots");
+      },
+      icon: "moon",
+    },
     {
       id: "privacy",
-      label: "Confidentialité",
+      get label() {
+        return tr("privacy");
+      },
       icon: "lock",
-      keywords: "verrouillage lock code appareils révoquer export données jeton bibliothèques",
+      get keywords() {
+        return tr("privacyKeywords");
+      },
     },
   ],
   [
-    { id: "agents", label: "Agents", icon: "shield" },
+    {
+      id: "agents",
+      get label() {
+        return tr("agents");
+      },
+      icon: "shield",
+    },
     {
       id: "preferences",
-      label: "Préférences",
+      get label() {
+        return tr("preferences");
+      },
       icon: "star",
-      keywords: "modèles rôles favoris coordinateur secours",
+      get keywords() {
+        return tr("prefKeywords");
+      },
     },
     {
       id: "subscriptions",
-      label: "Utilisation",
+      get label() {
+        return tr("usage");
+      },
       icon: "chart",
-      keywords: "abonnements limites quotas tokens consommation coût",
+      get keywords() {
+        return tr("usageKeywords");
+      },
     },
   ],
   [
-    { id: "mcp", label: "Connexions et MCP", icon: "plug" },
-    { id: "skills", label: "Skills", icon: "$" },
-    { id: "memory", label: "Mémoire", icon: "book" },
+    {
+      id: "mcp",
+      get label() {
+        return tr("connectionsMcp");
+      },
+      icon: "plug",
+    },
+    {
+      id: "skills",
+      get label() {
+        return tr("skills");
+      },
+      icon: "$",
+    },
+    {
+      id: "memory",
+      get label() {
+        return tr("memory");
+      },
+      icon: "book",
+    },
   ],
   [
-    { id: "remote", label: "Accès distant", icon: "wifi" },
+    {
+      id: "remote",
+      get label() {
+        return tr("remote");
+      },
+      icon: "wifi",
+    },
     { id: "hermes", label: "Hermes · Discord", icon: "tbubble" },
   ],
   [
     {
       id: "activity",
-      label: "Activité",
+      get label() {
+        return tr("activity");
+      },
       icon: "clock",
-      keywords:
-        "historique journal fils tours pull requests autorisations appareils versions github",
+      get keywords() {
+        return tr("activityKeywords");
+      },
     },
   ],
 ];
@@ -115,16 +197,42 @@ const SECTIONS = GROUPS.flat();
  * with `PrefPage` gives its own.
  */
 const INTRO: Partial<Record<SettingsSection, string>> = {
-  general: "Comment MoonAgentic démarre ton travail, et ce qu'il fait de ton ordinateur.",
-  appearance: "Clair, sombre, ou comme ton appareil.",
-  mascots: "Les petites lunes qui donnent un visage à tes agents.",
-  agents: "Les agents que MoonAgentic sait lancer sur ton ordinateur.",
-  mcp: "Ce à quoi tes agents ont accès en plus : ton GitHub, un navigateur, ta maison…",
-  skills: "Des savoir-faire en plus que tes agents peuvent apprendre.",
-  remote: "Pour retrouver tes fils depuis ton téléphone, où que tu sois.",
-  hermes: "Hermes répond pour toi sur Discord et te prévient quand quelque chose bouge.",
+  get general() {
+    return tr("generalHint");
+  },
+  get appearance() {
+    return tr("appearanceHint");
+  },
+  get mascots() {
+    return tr("mascotHint");
+  },
+  get agents() {
+    return tr("agentsHint");
+  },
+  get mcp() {
+    return tr("mcpHint");
+  },
+  get skills() {
+    return tr("skillsHint");
+  },
+  get remote() {
+    return tr("remoteHint");
+  },
+  get hermes() {
+    return tr("hermesHint");
+  },
 };
-const THEMES: Record<Theme, string> = { system: "Système", light: "Clair", dark: "Sombre" };
+const THEMES: Record<Theme, string> = {
+  get system() {
+    return tr("system");
+  },
+  get light() {
+    return tr("light");
+  },
+  get dark() {
+    return tr("dark");
+  },
+};
 
 /** One line of a group: what it sets, a word on its state when it has one, then its control. */
 export function Row(props: { title: string; text?: ReactNode; children?: ReactNode }) {
@@ -141,7 +249,7 @@ export function Row(props: { title: string; text?: ReactNode; children?: ReactNo
 
 /** Foot of the settings list: a badge when a newer version is there, opening the update card. */
 function VersionBadge(props: { app: AppInfo }) {
-  if (!updateShown(props.app)) return <> · À jour</>;
+  if (!updateShown(props.app)) return <> {tr("upToDate")}</>;
   const pill = pillOf(props.app);
   return (
     <button
@@ -191,12 +299,30 @@ function DiagnosticsGroup() {
     return () => clearTimeout(timer);
   }, [done]);
 
+  const [review, setReview] = useState<{
+    text: string;
+    generatedAt: number;
+    action: "copy" | "download";
+  }>();
   const run = async (action: "copy" | "download") => {
     setBusy(action);
     setDone(null);
     setError(null);
     try {
-      const report = await connection.diagnostics();
+      setReview({ ...(await connection.diagnostics()), action });
+    } catch (e: unknown) {
+      setError(reason(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+  const save = async (text: string) => {
+    if (!review) return;
+    const { action } = review;
+    const report = { ...review, text };
+    setReview(undefined);
+    setBusy(action);
+    try {
       if (action === "copy") {
         const ok = await copyDiagnosticText(report.text);
         if (!ok) {
@@ -217,23 +343,29 @@ function DiagnosticsGroup() {
 
   return (
     <>
+      {review && (
+        <ShareCheck
+          source={[review.text]}
+          dest={review.action === "copy" ? tr("clipboardHint") : tr("diagnosticFile")}
+          label={review.action === "copy" ? tr("copyDiagnostic") : tr("downloadDiagnostic")}
+          onClose={() => setReview(undefined)}
+          onConfirm={(v) => void save(v[0]!)}
+        />
+      )}
       <div className="gl2">
-        Diagnostic
-        <small>Quand quelque chose cloche, ce rapport aide à comprendre pourquoi.</small>
+        {tr("diagnostics")}
+        <small>{tr("diagnosticsHint")}</small>
       </div>
       <div className="ins">
+        <Row title={tr("pathTitle")} text={tr("pathInfo")}>
+          <JourneyLauncher />
+        </Row>
         <Row
-          title="Rapport de diagnostic"
-          text={
-            error ? (
-              <span className="erx">{error}</span>
-            ) : (
-              "Tes clés et tes mots de passe en sont retirés"
-            )
-          }
+          title={tr("diagnosticReport")}
+          text={error ? <span className="erx">{error}</span> : tr("checkReport")}
         >
           <button className="mini press" disabled={busy !== null} onClick={() => void run("copy")}>
-            {busy === "copy" ? "Préparation…" : done === "copy" ? "Copié" : "Copier"}
+            {busy === "copy" ? tr("preparing") : done === "copy" ? tr("copied") : tr("copy")}
           </button>
           <button
             className="mini press"
@@ -241,10 +373,10 @@ function DiagnosticsGroup() {
             onClick={() => void run("download")}
           >
             {busy === "download"
-              ? "Préparation…"
+              ? tr("preparing")
               : done === "download"
-                ? "Téléchargé"
-                : "Télécharger"}
+                ? tr("downloaded")
+                : tr("download")}
           </button>
         </Row>
       </div>
@@ -274,14 +406,13 @@ interface GithubProps {
 
 /** An agent's state in a sentence, under its name. */
 function agentSentence(agent: AgentInfo, checking: boolean): { text: string; error?: true } {
-  if (checking) return { text: "Vérification…" };
-  if (!agent.available) return { text: agent.hint ?? "Pas trouvé sur cet ordinateur" };
+  if (checking) return { text: tr("checking") };
+  if (!agent.available) return { text: agent.hint ?? tr("notInstalled") };
   const check = agent.check;
-  if (!check) return { text: "Installé, pas encore vérifié" };
-  if (check.ok) return { text: "Prêt" };
-  if (check.signInNeeded)
-    return { text: "Connexion requise : lance-le une fois pour te connecter" };
-  return { text: check.error ?? "Erreur au démarrage", error: true };
+  if (!check) return { text: tr("unchecked") };
+  if (check.ok) return { text: tr("ready") };
+  if (check.signInNeeded) return { text: tr("loginRequired") };
+  return { text: check.error ?? tr("launchError"), error: true };
 }
 
 /**
@@ -350,9 +481,10 @@ function AgentsPage({ agents, settings }: { agents: AgentInfo[]; settings: Coord
       <div className="ins">
         <button className="it acc" onClick={() => setAdding(true)}>
           <I n="plus" s={18} />
-          <span className="tx">Ajouter un agent</span>
+          <span className="tx">{tr("addAgent")}</span>
         </button>
       </div>
+      <BenchLauncher />
       <AgentSheet
         agent={agent}
         checking={!!agent && checks.checking(agent)}
@@ -366,33 +498,35 @@ function AgentsPage({ agents, settings }: { agents: AgentInfo[]; settings: Coord
 
 /** « Connexions et MCP »: the GitHub account, then the servers given to the agents. */
 function McpPage(props: PageProps & GithubProps) {
+  const [matrix, show] = useState(false);
+  const [catalog, remember] = useState<Catalog>({});
   const [opened, setOpened] = useState<string>();
   const [adding, setAdding] = useState(false);
   const { status, checking } = props.github;
   return (
     <>
-      <PrefSection title="Comptes">
+      <PrefSection title={tr("accounts")}>
         <button className="it" onClick={props.onOpenGithub}>
           <span className="ic">
             <I n="gh" s={18} />
           </span>
           <span className="tx">GitHub</span>
           <span className="rt">
-            {status?.login ?? (checking ? "" : "Non connecté")}
+            {status?.login ?? (checking ? "" : tr("disconnected"))}
             <I n="right" s={15} />
           </span>
         </button>
       </PrefSection>
       <PrefSection
-        title="Serveurs MCP"
+        title={tr("mcpServers")}
         action={
           <button
             className="mini press pfadd"
-            aria-label="Ajouter un serveur"
+            aria-label={tr("addServer")}
             onClick={() => setAdding(true)}
           >
             <I n="plus" s={14} />
-            Ajouter
+            {tr("add")}
           </button>
         }
       >
@@ -402,6 +536,14 @@ function McpPage(props: PageProps & GithubProps) {
               <small className="erx">{props.mcpSecretsError}</small>
             </span>
           </div>
+        )}
+        {props.mcpServers.length > 0 && (
+          <button className="it" onClick={() => show(true)}>
+            <span className="tx">
+              {tr("mcpAccess")}
+              <small>{tr("noCheck")}</small>
+            </span>
+          </button>
         )}
         {props.mcpServers.map((s) => (
           <button key={s.id} className="it" onClick={() => setOpened(s.id)}>
@@ -414,9 +556,9 @@ function McpPage(props: PageProps & GithubProps) {
             </span>
             <span className="rt">
               {s.enabled ? (
-                <span className="dvon">Actif</span>
+                <span className="dvon">{tr("active")}</span>
               ) : (
-                <span className="mof dot">Arrêté</span>
+                <span className="mof dot">{tr("stopped")}</span>
               )}
               <I n="right" s={15} />
             </span>
@@ -425,15 +567,24 @@ function McpPage(props: PageProps & GithubProps) {
         {!props.mcpServers.length && !props.mcpSecretsError && (
           <div className="it ro">
             <span className="tx">
-              Aucun pour l'instant
-              <small>
-                Un serveur MCP donne un outil de plus à tes agents, comme un navigateur.
-              </small>
+              {tr("noneYet")}
+              <small>{tr("mcpIntro")}</small>
             </span>
           </div>
         )}
       </PrefSection>
+      {matrix && (
+        <Matrix
+          servers={props.mcpServers}
+          projects={props.projects}
+          agents={props.agents}
+          catalog={catalog}
+          onClose={() => show(false)}
+        />
+      )}
       <McpServerSheet
+        catalog={catalog}
+        remember={(id, row) => remember((current) => ({ ...current, [id]: row }))}
         server={props.mcpServers.find((s) => s.id === opened)}
         projects={props.projects}
         agents={props.agents}
@@ -463,24 +614,24 @@ function SectionBody(props: PageProps & GithubProps & { section: SettingsSection
           <div className="ins">
             {open.length > 0 ? (
               <ChoiceRow
-                title="Projet par défaut"
-                text="Où va ce que tu écris depuis l'accueil"
+                title={tr("defaultProject")}
+                text={tr("defaultProjectHint")}
                 value={props.projectId ?? ""}
-                shown={open.find((p) => p.id === props.projectId)?.name ?? "Hors projet"}
+                shown={open.find((p) => p.id === props.projectId)?.name ?? tr("outside")}
                 choices={open.map((p) => ({ value: p.id, label: p.name }))}
                 onPick={props.onPickProject}
               />
             ) : (
-              <Row title="Projet par défaut" text="Où va ce que tu écris depuis l'accueil">
-                <span className="rt">Aucun projet</span>
+              <Row title={tr("defaultProject")} text={tr("defaultProjectHint")}>
+                <span className="rt">{tr("noProject")}</span>
               </Row>
             )}
             <div className="it ro col">
               <span className="tx">
-                Autorisations par défaut
-                <small>Ce qu'un agent peut faire sans te demander, au début de chaque fil</small>
+                {tr("defaultPermissions")}
+                <small>{tr("defaultPermissionHint")}</small>
               </span>
-              <div className="seg three" role="radiogroup" aria-label="Autorisations par défaut">
+              <div className="seg three" role="radiogroup" aria-label={tr("defaultPermissions")}>
                 <button
                   role="radio"
                   aria-checked={mode === "supervised"}
@@ -488,17 +639,17 @@ function SectionBody(props: PageProps & GithubProps & { section: SettingsSection
                   onClick={() => setDefault({ permissionMode: "supervised" })}
                 >
                   <I n="hand" s={15} />
-                  Supervisé
+                  {tr("supervised")}
                 </button>
                 <button
                   role="radio"
                   aria-checked={mode === "edits"}
                   aria-pressed={mode === "edits"}
-                  title="Modifie les fichiers du fil sans demander ; les commandes demandent encore"
+                  title={tr("autoEditsHint")}
                   onClick={() => setDefault({ permissionMode: "edits" })}
                 >
                   <I n="edit" s={15} />
-                  Éditions auto
+                  {tr("autoEdits")}
                 </button>
                 <button
                   className="f"
@@ -508,16 +659,13 @@ function SectionBody(props: PageProps & GithubProps & { section: SettingsSection
                   onClick={() => setDefault({ permissionMode: "full" })}
                 >
                   <I n="bolt" s={15} />
-                  Accès complet
+                  {tr("fullAccess")}
                 </button>
               </div>
             </div>
-            <Row
-              title="Branche à part"
-              text="Chaque fil travaille sur sa propre copie du code, la tienne reste intacte"
-            >
+            <Row title={tr("separateBranch")} text={tr("separateBranchHint")}>
               <Toggle
-                label="Branche à part"
+                label={tr("separateBranch")}
                 on={isolated}
                 onChange={(on) => setDefault({ isolated: on })}
               />
@@ -530,26 +678,31 @@ function SectionBody(props: PageProps & GithubProps & { section: SettingsSection
     }
     case "appearance":
       return (
-        <div className="thg" role="radiogroup" aria-label="Thème">
-          {(Object.keys(THEMES) as Theme[]).map((k) => (
-            <button
-              key={k}
-              className="thp press"
-              role="radio"
-              aria-checked={theme === k}
-              aria-pressed={theme === k}
-              onClick={() => setTheme(k)}
-            >
-              <span className={`mini-ph ${k}`}>
-                <i />
-                <i />
-                <i />
-              </span>
-              <span className="rad" />
-              {THEMES[k]}
-            </button>
-          ))}
-        </div>
+        <>
+          <div className="thg" role="radiogroup" aria-label={tr("theme")}>
+            {(Object.keys(THEMES) as Theme[]).map((k) => (
+              <button
+                key={k}
+                className="thp press"
+                role="radio"
+                aria-checked={theme === k}
+                aria-pressed={theme === k}
+                onClick={() => setTheme(k)}
+              >
+                <span className={`mini-ph ${k}`}>
+                  <i />
+                  <i />
+                  <i />
+                </span>
+                <span className="rad" />
+                {THEMES[k]}
+              </button>
+            ))}
+          </div>
+          <ReadingControls />
+          <KeySettings />
+          <LanguageSettings />
+        </>
       );
     case "agents":
       return <AgentsPage agents={props.agents} settings={props.coordinator} />;
@@ -647,23 +800,34 @@ export function SettingsLayer(
   const orchestrator = rolePick(props.coordinator, "orchestrateur", "main", props.agents).choice;
   const state: Partial<Record<SettingsSection, string>> = {
     appearance: THEMES[theme],
-    agents: ready ? `${ready} ${ready > 1 ? "prêts" : "prêt"}` : "",
+    agents: ready ? plural("ready", ready) : "",
     preferences: orchestrator
       ? (modelNameOf(
           props.agents.find((a) => a.id === orchestrator.agentId)?.models,
           orchestrator.model,
         ) ?? "")
       : favorites
-        ? `${favorites} ${favorites > 1 ? "favoris" : "favori"}`
+        ? plural("favorites", favorites)
         : "",
     subscriptions: quotas.length ? formatPercent(worst) : "",
-    mcp: servers ? `${servers} ${servers > 1 ? "actifs" : "actif"}` : "",
-    hermes: props.hermes ? (props.hermes.connected ? "Connecté" : "Non connecté") : "",
+    mcp: servers ? plural("active", servers) : "",
+    hermes: props.hermes ? (props.hermes.connected ? tr("connected") : tr("disconnected")) : "",
   };
   const shown = new Set(matchSections(SECTIONS, query).map((s) => s.id));
   const title = SECTIONS.find((s) => s.id === props.section)?.label ?? "";
   const subIn = props.wide || !props.list;
+  const container = useRef<HTMLDivElement>(null);
+  const previous = useRef<HTMLElement | null>(null);
+  useFocusScope(container, true, { fallback: "#drawer .me" });
+  useLayoutEffect(() => {
+    if (!keyboardActive()) return;
+    if (!subIn && previous.current?.isConnected) previous.current.focus({ preventScroll: true });
+    else if (subIn)
+      container.current?.querySelector<HTMLElement>("#ssub h1.lt")?.focus({ preventScroll: true });
+  }, [subIn, props.section]);
   const pick = (section: SettingsSection) => {
+    previous.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
     sub.reset();
     props.onPick(section);
   };
@@ -673,8 +837,8 @@ export function SettingsLayer(
       <I n="search" s={17} />
       <input
         type="search"
-        placeholder="Rechercher un réglage"
-        aria-label="Rechercher un réglage"
+        placeholder={tr("findSetting")}
+        aria-label={tr("findSetting")}
         autoComplete="off"
         value={query}
         onChange={(e) => setQuery(e.target.value)}
@@ -691,27 +855,27 @@ export function SettingsLayer(
   );
 
   return (
-    <div className={`setl${on ? " on" : ""}`} id="setl">
+    <div ref={container} tabIndex={-1} className={`setl${on ? " on" : ""}`} id="setl">
       <div
         className={`spg root${subIn && !props.wide ? " back" : ""}${root.scrolled ? " sc" : ""}`}
         id="sroot"
         role="navigation"
-        aria-label="Réglages"
+        aria-label={tr("settings")}
         inert={subIn && !props.wide}
       >
         <div className="shdr">
           <button
             className="gb sback press"
-            aria-label="Fermer les réglages"
+            aria-label={tr("closeSettings")}
             onClick={props.onClose}
           >
             <I n={props.wide ? "x" : "back"} s={19} />
           </button>
-          <b className="stitle">Réglages</b>
+          <b className="stitle">{tr("settings")}</b>
           <span className="sph" />
         </div>
         <div className="sscroll" onScroll={root.onScroll}>
-          <h1 className="lt">Réglages</h1>
+          <h1 className="lt">{tr("settings")}</h1>
           {search}
           <button className="prof press" onClick={() => setGithubOpen(true)}>
             <span className="me sm" aria-hidden="true">
@@ -722,10 +886,10 @@ export function SettingsLayer(
               <small>
                 <I n="gh" s={13} />
                 {github.status?.login
-                  ? "Ton compte GitHub"
+                  ? tr("yourGithub")
                   : github.checking
-                    ? "Recherche…"
-                    : "Pas connecté, touche pour te connecter"}
+                    ? tr("finding")
+                    : tr("signIn")}
               </small>
             </span>
             <I n="right" s={15} />
@@ -761,7 +925,7 @@ export function SettingsLayer(
               </div>
             );
           })}
-          {!shown.size && <p className="snone">Aucun réglage ne correspond.</p>}
+          {!shown.size && <p className="snone">{tr("noneFound")}</p>}
           {app && (
             <p className="sver">
               <b>MoonAgentic</b> {app.version}
@@ -780,17 +944,19 @@ export function SettingsLayer(
         <div className="shdr">
           <button
             className="bk glass press"
-            aria-label="Retour aux réglages"
+            aria-label={tr("backToSettings")}
             onClick={props.onList}
           >
             <I n="back" s={20} />
-            <span>Réglages</span>
+            <span>{tr("settings")}</span>
           </button>
           <b className="stitle">{title}</b>
           <span className="sph" />
         </div>
         <div className="sscroll" key={props.section} onScroll={sub.onScroll}>
-          <h1 className="lt">{title}</h1>
+          <h1 className="lt" tabIndex={-1}>
+            {title}
+          </h1>
           {/* Every section in the « Préférences » style: fine cards, small controls, no blue. */}
           <div className="pf">
             {INTRO[props.section] && <p className="pfsub">{INTRO[props.section]}</p>}

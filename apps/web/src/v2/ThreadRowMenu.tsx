@@ -1,3 +1,4 @@
+import { tr } from "../i18n/text.ts";
 import type { Thread } from "@moonagentic/protocol";
 import { type CSSProperties, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -101,12 +102,12 @@ export function useThreadRowMenu(
         ref={ref}
         className="pmenu still rowm"
         role="menu"
-        aria-label={`Actions de ${thread.title}`}
+        aria-label={tr("actionsOf", thread.title)}
         style={{ "--x": `${at.x}px`, "--y": `${at.y}px` } as CSSProperties}
       >
         <button className="pi2" role="menuitem" onClick={act(() => actions.onRenameThread(thread))}>
           <I n="edit" s={20} />
-          <span className="nm">Renommer</span>
+          <span className="nm">{tr("rename")}</span>
         </button>
         {!thread.archived && (
           <button
@@ -115,7 +116,7 @@ export function useThreadRowMenu(
             onClick={act(() => actions.onTogglePin(thread.id, !thread.pinned))}
           >
             <I n="star" s={20} />
-            <span className="nm">{thread.pinned ? "Désépingler" : "Épingler"}</span>
+            <span className="nm">{thread.pinned ? tr("unpin") : tr("pin")}</span>
           </button>
         )}
         {!thread.archived && (
@@ -131,9 +132,7 @@ export function useThreadRowMenu(
             )}
           >
             <I n="dot" s={20} />
-            <span className="nm">
-              {thread.unread ? "Marquer comme lu" : "Marquer comme non lu"}
-            </span>
+            <span className="nm">{thread.unread ? tr("markRead") : tr("markUnread")}</span>
           </button>
         )}
         <button
@@ -142,7 +141,7 @@ export function useThreadRowMenu(
           onClick={act(() => actions.onSetArchived(thread.id, !thread.archived))}
         >
           <I n="check" s={20} />
-          <span className="nm">{thread.archived ? "Rouvrir" : "Marquer résolu"}</span>
+          <span className="nm">{thread.archived ? tr("reopen") : tr("markResolved")}</span>
         </button>
         <div className="psep" />
         <button
@@ -151,7 +150,7 @@ export function useThreadRowMenu(
           onClick={act(() => actions.onDeleteThread(thread))}
         >
           <I n="x" s={20} />
-          <span className="nm">Supprimer…</span>
+          <span className="nm">{tr("deleteMenu")}</span>
         </button>
       </div>,
       scrRoot(),

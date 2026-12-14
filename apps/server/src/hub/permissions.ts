@@ -1,7 +1,10 @@
 // Permission requests, auto-approval rules, elicitation forms, and user confirmations for Hub.
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type * as acp from "@agentclientprotocol/sdk";
 import {
+  type AccessComparison,
+  type AccessExample,
+  type AccessReport,
   type Item,
   type PendingQuestion,
   type PendingRequest,
@@ -128,15 +131,104 @@ export class HubPermissions {
     this.host.broadcast({ type: "questions", questions: this.pendingQuestions() });
   }
 
-  setPermissionMode(threadId: string, permissionMode: PermissionMode): void {
-    const thread = this.host.requireThread(threadId);
-    this.host.updateThread(threadId, { permissionMode });
-    const targets = [threadId];
+  private affected(thread: Thread): Thread[] {
     const helper = thread.helper ? this.host.store.getThread(thread.helper) : undefined;
-    if (helper && !helper.archived) {
-      this.host.updateThread(helper.id, { permissionMode });
-      targets.push(helper.id);
-    }
+    return helper && !helper.archived && helper.projectId === thread.projectId
+      ? [thread, helper]
+      : [thread];
+  }
+
+  /** Explain the same checks as a real agent call without submitting a tool,
+   * consuming plan approval, installing grants or resolving pending requests. */
+  compareAccess(threadId: string): AccessReport {
+    const people = this.affected(this.host.requireThread(threadId));
+    const requests: [string, string][] = [];
+    const agents = people.map((person) => {
+      const planning = this.host.catalog.planning(person);
+      const actions: AccessComparison["actions"] = [];
+      const compare = (
+        example: AccessExample,
+        rule: AccessComparison["actions"][number]["rule"],
+        request?: acp.RequestPermissionRequest,
+        folder?: string,
+        allowFull = false,
+        title?: string,
+      ) => {
+        const evaluate = (permissionMode: PermissionMode) => {
+          if (allowFull) return !planning && permissionMode === "full" ? "automatic" : "ask";
+          if (!request || request.toolCall.kind === "switch_mode") return "unknown";
+          return this.passesOnItsOwn({ ...person, permissionMode }, request, folder)
+            ? "automatic"
+            : "ask";
+        };
+        actions.push({
+          example,
+          ...(title !== undefined ? { title } : {}),
+          rule,
+          result: {
+            supervised: evaluate("supervised"),
+            edits: evaluate("edits"),
+            full: evaluate("full"),
+          },
+        });
+      };
+      for (const [example, kind, rawInput] of [
+        ["read", "read", { path: "README.md" }],
+        ["edit", "edit", { path: "README.md" }],
+        ["outside", "edit", { path: "../notes.md" }],
+        ["history", "execute", { command: "git log" }],
+        ["tests", "execute", { command: "pnpm test" }],
+      ] as const) {
+        const title = "path" in rawInput ? kind + " " + rawInput.path : rawInput.command;
+        const request: acp.RequestPermissionRequest = {
+          sessionId: "comparison",
+          toolCall: { toolCallId: randomUUID(), title, kind, rawInput },
+          options: [{ name: "Autoriser", kind: "allow_once", optionId: "allow" }],
+        };
+        const restriction = this.readOnlyDenied(person, request);
+        const keys = grantKeys(request.toolCall);
+        const granted =
+          !!keys?.length && keys.every((k) => this.threadGrants.get(person.id)?.has(k));
+        compare(
+          example,
+          planning ? "plan" : restriction ? "role" : granted ? "granted" : example,
+          request,
+        );
+      }
+      for (const [id, pending] of this.pendingPermissions) {
+        if (pending.threadId !== person.id) continue;
+        requests.push([person.id, id]);
+        const item = this.host.itemOf(person.id, id);
+        if (item?.kind !== "permission" || item.outcome !== null) continue;
+        compare(
+          "pending",
+          "pending",
+          pending.asked?.request,
+          pending.asked?.folder,
+          !!pending.allowInFull,
+          item.title,
+        );
+      }
+      compare("connector", "connector");
+      return {
+        threadId: person.id,
+        agentId: person.agentId,
+        current: person.permissionMode,
+        planning,
+        actions,
+      };
+    });
+    // Equal wording is not identity. Two successive calls can have exactly
+    // the same labels, but only one was in the comparison the user read.
+    const context = people.map((t) => [t.projectId, t.role, t.model, t.workspace?.path]);
+    const revision = createHash("sha256")
+      .update(JSON.stringify([agents, context, requests]))
+      .digest("hex");
+    return { agents, revision };
+  }
+  setPermissionMode(threadId: string, permissionMode: PermissionMode): void {
+    const targets = this.affected(this.host.requireThread(threadId)).map((t) => t.id);
+    for (const id of targets) this.host.updateThread(id, { permissionMode });
     // What already waits is weighed again: a request the new access lets through is answered
     // now, as it would have been had it been asked after the change, instead of being shown
     // to the user again.
@@ -255,9 +347,8 @@ export class HubPermissions {
     this.host.noteToolName(threadId, request.toolCall);
     const passes = this.passesOnItsOwn(thread, request, folder);
     if (passes) return Promise.resolve({ outcome: { outcome: "selected", optionId: passes } });
-    const allow =
-      request.options.find((o) => o.kind === "allow_once") ??
-      request.options.find((o) => o.kind === "allow_always");
+    // A grant for this thread must never be translated into an agent-wide rule.
+    const allow = request.options.find((o) => o.kind === "allow_once");
     const readOnlyDenied = this.readOnlyDenied(thread, request);
     const keys = grantKeys(
       request.toolCall,
@@ -289,6 +380,7 @@ export class HubPermissions {
             ? [
                 {
                   optionId: THREAD_GRANT_OPTION,
+                  scope: "thread" as const,
                   name: "Autoriser pour ce fil",
                   kind: "allow_always" as const,
                 },

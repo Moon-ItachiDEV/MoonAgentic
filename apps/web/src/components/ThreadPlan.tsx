@@ -1,3 +1,4 @@
+import { tr } from "../i18n/text.ts";
 import type { Item, PlanEntry, Thread } from "@moonagentic/protocol";
 import { I } from "../v2/I.tsx";
 
@@ -80,7 +81,7 @@ export function PlanPill({
     <button
       type="button"
       className="ttl glass plp press"
-      aria-label={`${thread.title}, plan : ${done} étapes faites sur ${total}`}
+      aria-label={tr("stepProgress", thread.title, done, total, done, total)}
       aria-haspopup="dialog"
       aria-expanded={open}
       onClick={onOpen}
@@ -167,7 +168,7 @@ export function PlanSteps({
   const live = atWork(thread) && !past;
   const { done, total } = planCount(entries);
   return (
-    <ol className="plst" aria-label={`${done} étapes faites sur ${total}`}>
+    <ol className="plst" aria-label={tr("completedSteps", done, total)}>
       {entries.map((entry, i) => {
         const now = entry.status === "in_progress";
         return (
@@ -206,7 +207,7 @@ export function PlanCard({
   past?: boolean;
 }) {
   return (
-    <div className="plcard" role="group" aria-label={`Plan de ${thread.title}`}>
+    <div className="plcard" role="group" aria-label={tr("planFor", thread.title)}>
       <PlanSteps thread={thread} entries={entries} doing={doing} past={past} />
     </div>
   );

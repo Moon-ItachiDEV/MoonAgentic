@@ -1,4 +1,6 @@
+import { region } from "../i18n/locale.ts";
 import {
+  type ServerMessage,
   type FoundSkill,
   type InstalledSkill,
   type Project,
@@ -11,6 +13,7 @@ import {
 import { type ReactNode, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { connection, newId } from "../connection.ts";
 import { isDiscussionsProject } from "../default-models.ts";
+import { SkillBench } from "../configuration/SkillBench.tsx";
 import { HERMES_AVATAR } from "../hermes.ts";
 import { I } from "../v2/I.tsx";
 import { stillToInstall } from "../skill-pick.ts";
@@ -256,7 +259,8 @@ function Problem(props: { text: string }) {
   );
 }
 
-const day = new Intl.DateTimeFormat("fr-FR", { day: "numeric", month: "short", year: "numeric" });
+const day = () =>
+  new Intl.DateTimeFormat(region(), { day: "numeric", month: "short", year: "numeric" });
 
 /** An installed skill: where it is, its agents, and the way to update or remove it. */
 function SkillDetail(props: {
@@ -269,6 +273,8 @@ function SkillDetail(props: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [asking, setAsking] = useState(false);
+  const [comparison, setComparison] =
+    useState<Extract<ServerMessage, { type: "skillComparison" }>>();
   const scope = skill.projectId ? { projectId: skill.projectId } : {};
   const run = async (ask: () => Promise<{ skills: InstalledSkill[] }>, close = false) => {
     setBusy(true);
@@ -369,7 +375,7 @@ function SkillDetail(props: {
         {skill.installedAt && (
           <div className="it ro">
             <span className="tx">Installée</span>
-            <span className="rt">{day.format(skill.installedAt)}</span>
+            <span className="rt">{day().format(skill.installedAt)}</span>
           </div>
         )}
       </div>
@@ -400,19 +406,51 @@ function SkillDetail(props: {
           <button
             className="it acc"
             disabled={busy}
-            onClick={() =>
-              run(() =>
-                connection.ask({
-                  type: "skills.update",
-                  requestId: newId(),
-                  name: skill.name,
-                  ...scope,
-                }),
+            onClick={async () => {
+              setBusy(true);
+              setError("");
+              try {
+                setComparison(
+                  await connection.ask({
+                    type: "skills.previewUpdate",
+                    requestId: newId(),
+                    name: skill.name,
+                    ...scope,
+                  }),
+                );
+              } catch (e) {
+                setError(errorText(e));
+              } finally {
+                setBusy(false);
+              }
+            }}
+          >
+            <span className="tx">
+              {busy ? "Comparaison…" : "Comparer la mise à jour sur GitHub"}
+            </span>
+          </button>
+        )}
+        {comparison && (
+          <SkillBench
+            trial={comparison.trial}
+            versions={comparison.from.slice(0, 10) + " → " + comparison.commit.slice(0, 10)}
+            busy={busy}
+            error={error}
+            onClose={() => setComparison(undefined)}
+            onApply={() =>
+              run(
+                () =>
+                  connection.ask({
+                    type: "skills.update",
+                    requestId: newId(),
+                    name: skill.name,
+                    ...scope,
+                    expected: comparison.fingerprint,
+                  }),
+                true,
               )
             }
-          >
-            <span className="tx">{busy ? "Mise à jour…" : "Mettre à jour"}</span>
-          </button>
+          />
         )}
         <button className="it dng" disabled={busy} onClick={() => setAsking(true)}>
           <span className="tx">Retirer cette skill</span>

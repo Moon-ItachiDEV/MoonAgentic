@@ -1,10 +1,18 @@
 import { describe, expect, it } from "vitest";
-import { readNotice, readNotificationPrefs } from "../src/notices.ts";
+import { readNotice, screenNotice, readNotificationPrefs } from "../src/notices.ts";
 
 describe("desktop notices and prefs", () => {
   it("validates, truncates, and rejects notices and notification prefs", () => {
     const notice = { title: "Un fil t'attend", body: "Choisis", tag: "t1:wait", threadId: "t1" };
     expect(readNotice(notice)).toEqual(notice);
+    expect(screenNotice(notice, false)).toEqual({ title: notice.title, body: notice.body });
+    expect(screenNotice(notice, true)).toEqual({
+      title: "MoonAgentic",
+      body: "Ouvre l’application pour consulter l’alerte.",
+    });
+    expect(screenNotice({ ...notice, title: "autre", body: "projet privé" }, true)).toEqual(
+      screenNotice(notice, true),
+    );
     expect(readNotice({ ...notice, threadId: "" })).toEqual({ ...notice, threadId: "" });
     const n = (over = {}) => readNotice({ title: "a", body: "", tag: "a", threadId: "", ...over });
     for (const v of [readNotice(null), readNotice("x"), n({ title: "" }), n({ body: 3 })])

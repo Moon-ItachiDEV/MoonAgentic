@@ -7,6 +7,7 @@ import type { Browser, BrowserContext, Locator, Page } from "playwright";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { composerOf, connectBrowser, E2E_ROOT, freePort } from "./harness.ts";
 import * as ui from "./ui.ts";
+import { png } from "./png.ts";
 
 const { addProject, byBtn, byDlg, DESK, directThread, gone, IPHONE, pickAgent, poll, say } = ui;
 const NOTES = [
@@ -21,6 +22,8 @@ class Shell {
   update: Record<string, unknown> = { state: "none" };
   url: Promise<string> = Promise.resolve("");
   installs = 0;
+  settings: Record<string, unknown> = {};
+  readonly saves: unknown[] = [];
   private child: ChildProcess | undefined;
 
   constructor(
@@ -50,6 +53,7 @@ class Shell {
     child.on("message", (message) => {
       const asked = (message as { moon?: unknown } | null)?.moon;
       if (asked === "hello" || asked === "check") this.report();
+      if (asked === "settings") this.saves.push(message);
       if (asked === "install") void this.replace().catch(() => undefined);
     });
     this.url = new Promise<string>((resolve, reject) => {
@@ -73,7 +77,13 @@ class Shell {
     if (!this.child?.connected) return;
     this.child.send({
       moon: "desktop",
-      desktop: { platform: "win32", version: this.version, packaged: true, update: this.update },
+      desktop: {
+        platform: "win32",
+        version: this.version,
+        packaged: true,
+        ...this.settings,
+        update: this.update,
+      },
     });
   }
   private async replace(): Promise<void> {
@@ -150,6 +160,58 @@ async function withDesk(
 }
 
 describe("a newer version of MoonAgentic", () => {
+  it("reports an unsaved desktop change and keeps it visible until the host confirms the retry", () =>
+    withDesk(async (page, errors) => {
+      try {
+        shell.settings = { preventSleep: false, temporarySettings: true };
+        shell.say(shell.update);
+        await page.setViewportSize({ width: 320, height: 780 });
+        await page.goto(new URL("/reglages/general", url).href);
+        const retry = byBtn(page, "Réessayer d’enregistrer", true);
+        await retry.waitFor({ timeout: 6500 });
+        const warning = page
+          .getByRole("alert")
+          .filter({ hasText: "Les changements ne dureront que cette session." });
+        await warning.waitFor({ timeout: 5000 });
+        expect(await page.locator(".it").filter({ has: warning }).textContent()).toContain(
+          "Réglages temporaires",
+        );
+        expect(
+          await retry.evaluate(
+            (button) =>
+              button.scrollWidth <= button.clientWidth + 1 &&
+              button.getBoundingClientRect().right <= innerWidth + 1,
+          ),
+        ).toBe(true);
+        expect(await ui.scrollWidth(page)).toBeLessThanOrEqual(320);
+        await retry.scrollIntoViewIfNeeded();
+        expect(
+          await retry.evaluate(
+            (button) =>
+              button.getBoundingClientRect().top >=
+              button.previousElementSibling!.getBoundingClientRect().bottom - 1,
+          ),
+        ).toBe(true);
+        await ui.shot(page, "save-warning", 230);
+        await retry.click();
+        await poll(() => shell.saves.at(-1)).toEqual({ moon: "settings", retrySave: true });
+        // Another device can change the setting after this one requested a retry.
+        shell.settings = { preventSleep: true, temporarySettings: true };
+        shell.say(shell.update);
+        const toggle = ui.bySwitch(page, "Empêcher la veille", true);
+        await poll(() => toggle.getAttribute("aria-checked")).toBe("true");
+        expect(await warning.isVisible()).toBe(true);
+        shell.settings = { preventSleep: true };
+        shell.say(shell.update);
+        await gone(retry);
+        await gone(warning);
+        expect(await toggle.getAttribute("aria-checked")).toBe("true");
+        expect(errors).toEqual([]);
+      } finally {
+        shell.settings = {};
+        shell.say(shell.update);
+      }
+    }));
   it("is announced by the capsule on the home page and on a project's page, once per device", () =>
     withDesk(async (page, errors) => {
       await composerOf(page).waitFor();
@@ -200,6 +262,20 @@ describe("a newer version of MoonAgentic", () => {
       await card.getByText("Fenêtre de mise à jour repensée").waitFor();
       await card.getByText("#197").first().waitFor();
       await card.getByText("actuelle 0.1.15").waitFor();
+      await card.getByText("Avant le redémarrage").waitFor();
+      await card.getByText(/Brouillons enregistrés ici/).waitFor();
+      await card.getByText("Choisir un créneau").click();
+      const scheduled = card.getByLabel("Début du créneau");
+      const time = new Date(Date.now() + 3600_000);
+      const local = new Date(time.getTime() - time.getTimezoneOffset() * 60000)
+        .toISOString()
+        .slice(0, 16);
+      await scheduled.fill(local);
+      await byBtn(card, /Installer à cette heure/).click();
+      await card.getByText(/Créneau local/).waitFor();
+      expect(shell.installs).toBe(0);
+      await byBtn(card, "Annuler", true).click();
+      await card.getByText(/Demande annulée/).waitFor();
       await shot(page, "carte-prete");
       await byBtn(card, "Plus tard").click();
       await poll(() => card.isVisible()).toBe(false);
@@ -214,6 +290,7 @@ describe("a newer version of MoonAgentic", () => {
       const done = byDlg(page, "MoonAgentic 0.1.16 installée");
       await done.waitFor({ timeout: 30_000 });
       await done.getByText("Mise à jour installée").waitFor();
+      await done.getByText(/Version 0.1.16 confirmée après 0.1.15/).waitFor();
       await done.getByText("était 0.1.15").waitFor();
       await done.getByText("Une note sans numéro").waitFor();
       await shot(page, "installee");
@@ -235,8 +312,12 @@ describe("the update's capsule and card, once reviewed", () => {
     page.addInitScript(([key, value]) => localStorage.setItem(key!, value!), [ANNOUNCED, version]);
 
   async function pullDown(context: BrowserContext, page: Page, handle: Locator, linger = false) {
-    const at = (await handle.boundingBox())!;
     const cdp = await context.newCDPSession(page);
+    // CDP dispatches at screen coordinates, with no actionability check. Take
+    // them *after* the session opens, once the handle can actually be hit.
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    await handle.tap({ trial: true });
+    const at = (await handle.boundingBox())!;
     const finger = (type: "touchStart" | "touchMove" | "touchEnd", dy = 0) =>
       cdp.send("Input.dispatchTouchEvent", {
         type,
@@ -383,6 +464,131 @@ describe("the update's capsule and card, once reviewed", () => {
       },
       (page) => told(page),
     ));
+
+  it("withdraws an interruption confirmation when the set of active jobs changes", async () => {
+    shell.say({ ...LATER, state: "ready" });
+    let job: (id: string, status: "idle" | "running") => void = () => {
+      throw new Error("offline");
+    };
+    const installs: string[] = [];
+    await withDesk(
+      async (page, errors) => {
+        await capsule(page).click();
+        const card = byDlg(page, "Mise à jour 0.1.17");
+        job("work-1", "running");
+        const now = byBtn(card, "Maintenant", true);
+        const approve = byBtn(card, "Confirmer l’arrêt", true);
+        await now.click();
+        await approve.waitFor();
+        job("work-2", "running");
+        await card.getByText(/Travaux actifs · 2/).waitFor();
+        await now.waitFor({ timeout: 3000 });
+        await now.click();
+        await approve.waitFor();
+        job("work-1", "idle");
+        job("work-3", "running");
+        await now.waitFor({ timeout: 3000 });
+        expect(installs).toEqual([]);
+        await now.click();
+        await approve.click();
+        await poll(() => installs).toEqual(["0.1.17"]);
+        expect(errors).toEqual([]);
+      },
+      async (page) => {
+        await told(page);
+        await page.routeWebSocket(/\/ws\b/, (socket) => {
+          const host = socket.connectToServer();
+          job = (id, status) =>
+            socket.send(
+              JSON.stringify({
+                type: "thread",
+                thread: {
+                  id,
+                  projectId: "active",
+                  agentId: "demo",
+                  title: "Test",
+                  permissionMode: "supervised",
+                  status,
+                  createdAt: 100,
+                  updatedAt: 101,
+                },
+              }),
+            );
+          socket.onMessage((data) => {
+            const m = JSON.parse(String(data));
+            if (m.type === "app.install") installs.push(m.version);
+            else host.send(data);
+          });
+        });
+      },
+    );
+  });
+
+  it("warns before restarting with an unsent first message and stops warning when it is cleared", () => {
+    shell.say({ ...LATER, state: "ready" });
+    return withDesk(
+      async (page, errors) => {
+        const field = composerOf(page);
+        const text = "texte privé hors fil · ne pas envoyer";
+        await field.fill(text);
+        await capsule(page).click();
+        const card = byDlg(page, "Mise à jour 0.1.17");
+        const warning = card
+          .getByRole("alert")
+          .filter({ hasText: "Brouillons avec du contenu non enregistré sur cet écran · 1" });
+        await card.getByText("Avant le redémarrage").waitFor();
+        await poll(() => warning.count(), { timeout: 3000 }).toBe(1);
+        expect(await card.innerText()).not.toContain(text);
+        expect(
+          await page.evaluate(() => JSON.stringify([localStorage, sessionStorage])),
+        ).not.toContain(text);
+        await byBtn(card, "Plus tard").click();
+        await gone(card);
+        expect(await field.inputValue()).toBe(text);
+        await field.fill("");
+        await capsule(page).click();
+        await card.getByText("Avant le redémarrage").waitFor();
+        expect(await warning.count()).toBe(0);
+        await byBtn(card, "Plus tard").click();
+        await gone(card);
+        await page.getByLabel("Choisir des images ou des vidéos").setInputFiles({
+          name: "personnel.png",
+          mimeType: "image/png",
+          buffer: png(45, 34, [6, 8, 7]),
+        });
+        await page.locator(".cmp .att").waitFor();
+        await capsule(page).click();
+        await warning.waitFor({ timeout: 4000 });
+        expect(await card.innerText()).not.toContain("personnel.png");
+        expect(errors).toEqual([]);
+      },
+      (page) => told(page),
+    );
+  });
+
+  it("refreshes the pre-install inventory when drafts change in another tab without displaying their content", () =>
+    withPhoneCard({ reducedMotion: "reduce" }, async (context, page, card) => {
+      const other = await context.newPage();
+      await other.goto(url);
+      await composerOf(other).waitFor();
+      await page.bringToFront();
+      const tally = (n: number) => card.getByText("Brouillons enregistrés ici · " + n);
+      await tally(0).waitFor();
+      await settled(page);
+      await other.evaluate(() =>
+        localStorage.setItem(
+          "moonagentic.drafts",
+          JSON.stringify({
+            one: { text: "perso-non-transmis", at: Date.now() },
+            two: { text: "confidentiel", at: Date.now() },
+          }),
+        ),
+      );
+      await tally(2).waitFor({ timeout: 3000 });
+      expect(await card.innerText()).not.toMatch(/perso-non-transmis|confidentiel/);
+      await other.evaluate(() => localStorage.removeItem("moonagentic.drafts"));
+      await tally(0).waitFor({ timeout: 3000 });
+    }));
 
   it("reopens at once after a brisk pull-down on a phone with reduced motion", () =>
     withPhoneCard({ reducedMotion: "reduce" }, async (context, page, card) => {

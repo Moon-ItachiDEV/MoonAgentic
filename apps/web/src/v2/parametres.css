@@ -1159,3 +1159,22 @@ html[data-dev="touch"] .ddm.big .pjhd button.ddmore {
     opacity: 0;
   }
 }
+
+/* Leave room for the reason before offering to save again. */
+.it.ro:has(> .retry-settings) {
+  flex-wrap: wrap;
+  row-gap: 0;
+}
+.it.ro:has(> .retry-settings) > .tx {
+  flex-basis: 18em;
+  overflow-wrap: anywhere;
+}
+.it.ro > .retry-settings {
+  max-width: 100%;
+  height: auto;
+  min-height: 32px;
+  margin-block: 7px;
+  padding-block: 6px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}

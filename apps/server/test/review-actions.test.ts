@@ -129,8 +129,9 @@ describe("review actions: rejectFile, forecast, and syncWithBase", { timeout: 40
     expect(existsSync(path.join(root, "dehors.txt"))).toBe(true);
   });
 
-  it("forecasts and syncs with local/remote/dash-prefixed base, handles close race, and catches conflicts", async () => {
-    // 1. Clean sync with local main, then remote origin/main, then close-mid-forecast.
+  // These repositories are independent. Each includes its own worktree, demo
+  // session and Git processes, which can be expensive to start on Windows.
+  it("forecasts and syncs with local main and handles a close mid-forecast", async () => {
     const a = await threadOnBranch();
     writeFileSync(path.join(a.dir, "README.md"), "# Demo\nle travail du fil\n");
     expect(await a.hub.forecast(a.threadId)).toEqual({ target: "main", behind: 0, conflicts: [] });
@@ -154,8 +155,9 @@ describe("review actions: rejectFile, forecast, and syncWithBase", { timeout: 40
     await a.hub.close();
     a.closeStore();
     await expect(asked).resolves.toMatchObject({ behind: 1 });
+  });
 
-    // Remote origin/main advances ahead of local main on a fresh repo so forecast fetches it.
+  it("forecasts and syncs when remote origin/main advances ahead of the local branch", async () => {
     const r = await threadOnBranch();
     const other = path.join(r.root, "autre");
     git(r.root, "clone", "-q", r.remote, other);
@@ -172,8 +174,9 @@ describe("review actions: rejectFile, forecast, and syncWithBase", { timeout: 40
       "notes\nfusionnées ailleurs\n",
       git(r.dir, "rev-parse", "origin/main"),
     ]);
+  });
 
-    // 2. Conflicts (including accented filename), uncommitted clash rollback, and manual merge resolution.
+  it("forecasts conflicting edits and rolls back before a manual merge, including accented paths", async () => {
     const c = await threadOnBranch();
     writeFiles(c.dir, {
       "README.md": "# Demo\ncôté fil\n",
@@ -224,8 +227,9 @@ describe("review actions: rejectFile, forecast, and syncWithBase", { timeout: 40
     expect(c.workspace().base).toBe(git(c.repo, "rev-parse", "main"));
     expect(c.workspace().base).not.toBe(prevBase);
     expect(await c.paths()).toEqual(["README.md"]);
+  });
 
-    // 3. Dash-prefixed branch (`--all`) handles fetched remote commits and local commits.
+  it("forecasts and syncs remote and local commits on a dash-prefixed base", async () => {
     const dRoot = cleanup.dir("moonagentic-tiret-");
     const origin = path.join(dRoot, "origin");
     initGitRepo(origin);

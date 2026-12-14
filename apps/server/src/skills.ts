@@ -3,6 +3,8 @@
 // the user typed and saw before it ran. One skill is one folder holding a `SKILL.md`, copied
 // into the folder of each agent it is given to, in the home folder (every project) or in a
 // project's folder.
+import { createHash } from "node:crypto";
+import { readContract, skillExamples, type SkillTrial } from "@moonagentic/protocol/skill-contract";
 import { type ChildProcess, execFile, spawn } from "node:child_process";
 import {
   cpSync,
@@ -371,6 +373,51 @@ function findOne(place: SkillPlace, name: string): Found {
   const found = scanSkills(place).find((s) => s.name.toLowerCase() === name.toLowerCase());
   if (!found) throw new SkillError(`La skill ${name} n'est plus là.`);
   return found;
+}
+
+/** Only parsed public declarations cross the wire. The old examples are the oracle:
+ * changes to a candidate's own examples must not hide a regression. */
+export function compareSkill(
+  place: SkillPlace,
+  name: string,
+  dir: string,
+  at: string,
+  commit: string,
+) {
+  const current = findOne(place, name);
+  if (at && !safeRepoSubpath(at)) throw new SkillError("Dossier de skill non reconnu.");
+  function read(root: string, folder: string, file: string) {
+    const base = safeReal(root);
+    const local = safeReal(folder);
+    const real = safeReal(path.join(folder, file));
+    if (!base || !local || !within(base, local) || !real || !within(local, real)) return;
+    const stat = statSync(real);
+    if (!stat.isFile() || stat.size > MAX_SETUP_FILE) return;
+    return readFileSync(real, "utf8");
+  }
+  const copies = current.copies.map((copy) => {
+    const installed = read(place.base, copy.dir, "SKILL.md");
+    const sidecar = read(place.base, copy.dir, "exemple.json");
+    return { agent: copy.agent, installed, sidecar };
+  });
+  const first = copies[0];
+  const candidate = read(dir, path.join(dir, at), "SKILL.md");
+  if (!first?.installed || !candidate)
+    throw new SkillError("Contrat illisible ou en dehors du dossier autorisé.");
+  if (copies.some((c) => c.installed !== first.installed || c.sidecar !== first.sidecar)) {
+    throw new SkillError(
+      "Les agents ont des copies différentes de cette skill. Compare leurs instructions avant la mise à jour.",
+    );
+  }
+  const trial: SkillTrial = {
+    installed: readContract(first.installed),
+    candidate: readContract(candidate),
+    ...skillExamples(first.installed, first.sidecar),
+  };
+  const fingerprint = createHash("sha256")
+    .update(JSON.stringify([name, at, commit, copies, candidate]))
+    .digest("hex");
+  return { trial, fingerprint };
 }
 
 /** Gives a skill to these agents only: copies it into the folders it lacks, out of the others. */

@@ -4,9 +4,11 @@ import path from "node:path";
 import type { ClientMessage, Defaults, RoleMascots } from "@moonagentic/protocol";
 import { artifactUrl, servedType } from "../artifacts.ts";
 import { COMPUTER_ACTOR } from "../locks.ts";
+import { publicTools } from "../mcp.ts";
 import { probeMcpTools } from "../mcp-probe.ts";
 import {
   checkUpdate,
+  compareSkill,
   installFromRepo,
   moveSkill,
   parseSkillSource,
@@ -39,6 +41,7 @@ export type IntegrationClientMessage = Extract<
       | "lock.check"
       | "lock.reset"
       | "planner.add"
+      | "planner.procedure"
       | "planner.update"
       | "planner.run"
       | "planner.delete"
@@ -77,6 +80,9 @@ export type IntegrationClientMessage = Extract<
       | "skills.list"
       | "skills.find"
       | "skills.install"
+      | "skills.previewUpdate"
+      | "first.check"
+      | "mcp.applyScope"
       | "skills.update"
       | "skills.checkUpdates"
       | "skills.setAgents"
@@ -192,6 +198,7 @@ export async function handleIntegrationMessage(
       host.sendSnapshots();
       client.send({ type: "done", requestId: message.requestId });
       return;
+    case "planner.procedure":
     case "planner.add": {
       const { type: _type, requestId, ...input } = message;
       if (host.locks.isLocked(input.projectId)) throw new Error("Ce projet est verrouillé.");
@@ -204,7 +211,7 @@ export async function handleIntegrationMessage(
       if (!coordinator) {
         throw new Error("Ce projet n'a pas encore de coordinateur : ouvre-le une fois.");
       }
-      const task = host.planner.add(input);
+      const task = "stages" in input ? host.planner.procedure(input)[0]! : host.planner.add(input);
       client.send({ type: "created", requestId, id: task.id });
       return;
     }
@@ -272,11 +279,14 @@ export async function handleIntegrationMessage(
       return;
     }
     case "bot.routineActive":
+      if (message.active && !message.expected)
+        throw new Error("Simule cette routine avant de l’activer.");
       await host.bots.updateRoutine(
         message.botId,
         message.routineId,
         { active: message.active },
         false,
+        message.expected,
       );
       client.send({ type: "done", requestId: message.requestId });
       return;
@@ -409,6 +419,8 @@ export async function handleIntegrationMessage(
       host.app.requestInstall(
         message.when,
         client.deviceId ? `depuis ${device?.name ?? "un appareil jumelé"}` : "sur cet ordinateur",
+        message.version,
+        message.notBefore,
       );
       return;
     }
@@ -430,7 +442,11 @@ export async function handleIntegrationMessage(
       return;
     case "notifications.set":
       host.push.setSettings(message.settings);
-      host.broadcast({ type: "notifications", settings: host.push.settings() });
+      host.broadcast({
+        type: "notifications",
+        settings: host.push.settings(),
+        ...(message.changeId ? { changeId: message.changeId } : {}),
+      });
       return;
     case "server.setMaxTurns":
       host.coordinators.setCoordinatorSettings({
@@ -494,29 +510,69 @@ export async function handleIntegrationMessage(
       client.send(host.skillsReply(message.requestId));
       return;
     }
+    case "first.check": {
+      const result = await host.firstCheck(message);
+      client.send({ type: "firstResult", requestId: message.requestId, result });
+      return;
+    }
+    case "mcp.applyScope": {
+      host.catalog.applyMcpScope(message);
+      client.send({ type: "mcpScopeApplied", requestId: message.requestId });
+      return;
+    }
+    case "skills.previewUpdate":
     case "skills.update": {
-      const place = host.skillPlace(message.projectId);
+      host.skillPlace(message.projectId);
       const record = host.skillRecords.get(message.name, message.projectId);
       if (record?.source?.kind !== "github") {
         throw new SkillError("Seule une skill venue de GitHub se met à jour d'ici.");
       }
       const { repo, path: at, ref } = record.source;
-      // Read again from GitHub, not from a clone kept from before.
-      host.skillRepos.forget(repo, ref);
-      const dir = await host.skillRepos.get(repo, ref);
-      // Under its own name and for its own agents, even when its source renamed it.
-      installFromRepo(place, dir, repo.split("/")[1] ?? repo, [at], ["claude"], {
-        replace: true,
-        name: message.name,
-      });
-      const rev = await revisionOf(dir, at);
-      const { latest: _seen, ...kept } = record;
-      const { commit: _c, tree: _t, ...from } = record.source;
-      host.skillRecords.set({
-        ...kept,
-        source: { ...from, ...(rev ? { commit: rev.commit, tree: rev.tree } : {}) },
-        installedAt: Date.now(),
-      });
+      const dir = await host.skillRepos.fresh(repo, ref);
+      try {
+        const rev = await revisionOf(dir, at);
+        const place = host.skillPlace(message.projectId);
+        const checked = host.skillRecords.get(message.name, message.projectId);
+        if (
+          checked?.installedAt !== record.installedAt ||
+          JSON.stringify(checked?.source) !== JSON.stringify(record.source)
+        ) {
+          throw new SkillError("Installation modifiée entre-temps. Recommence la comparaison.");
+        }
+        if (message.type === "skills.previewUpdate" || message.expected) {
+          if (!rev) throw new SkillError("La révision Git de cette skill reste inconnue.");
+          const comparison = compareSkill(place, message.name, dir, at, rev.commit);
+          if (message.type === "skills.previewUpdate") {
+            client.send({
+              type: "skillComparison",
+              requestId: message.requestId,
+              projectId: message.projectId,
+              commit: rev.commit,
+              from: record.source.commit ?? "locale",
+              ...comparison,
+            });
+            return;
+          }
+          if (comparison.fingerprint !== message.expected)
+            throw new SkillError(
+              "Version modifiée depuis la comparaison. Recommence l’essai avant l’installation.",
+            );
+        }
+        // Under its own name and for its own agents, even when its source renamed it.
+        installFromRepo(place, dir, repo.split("/")[1] ?? repo, [at], ["claude"], {
+          replace: true,
+          name: message.name,
+        });
+        const { latest: _seen, ...kept } = record;
+        const { commit: _c, tree: _t, ...from } = record.source;
+        host.skillRecords.set({
+          ...kept,
+          source: { ...from, ...(rev ? { commit: rev.commit, tree: rev.tree } : {}) },
+          installedAt: Date.now(),
+        });
+      } finally {
+        rmSync(path.dirname(dir), { recursive: true, force: true });
+      }
       client.send(host.skillsReply(message.requestId));
       return;
     }
@@ -747,7 +803,12 @@ export async function handleIntegrationMessage(
     case "mcp.tools": {
       const server = (await host.catalog.mcpServers()).find((s) => s.id === message.id);
       if (!server) throw new Error("Ce serveur MCP n'existe plus.");
-      const tools = await probeMcpTools(server);
+      const tools = publicTools(
+        server,
+        await probeMcpTools(server).catch(() => {
+          throw new Error("Le connecteur n’a pas confirmé ses outils. Vérifie sa configuration.");
+        }),
+      );
       client.send({ type: "mcpTools", requestId: message.requestId, tools });
       return;
     }

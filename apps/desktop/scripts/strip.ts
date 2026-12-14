@@ -66,6 +66,14 @@ export function stripServerSrc(src: string): void {
 export function stageProtocol(protocolSrc: string, protocolOut: string): void {
   rmSync(protocolOut, { recursive: true, force: true });
   stripDir(protocolSrc, path.join(protocolOut, "src"), isTest);
+  const manifest = JSON.parse(
+    readFileSync(path.join(protocolSrc, "..", "package.json"), "utf8"),
+  ) as { exports: Record<string, string> };
+  const entries = Object.entries(manifest.exports).map(([key, target]) => {
+    if (!/^\.\/src\/[\w/-]+\.ts$/.test(target))
+      throw new Error("Export de protocole incompatible · " + key);
+    return [key, target.replace(/\.ts$/, ".js")];
+  });
   writeFileSync(
     path.join(protocolOut, "package.json"),
     JSON.stringify(
@@ -73,7 +81,7 @@ export function stageProtocol(protocolSrc: string, protocolOut: string): void {
         name: "@moonagentic/protocol",
         private: true,
         type: "module",
-        exports: { ".": "./src/index.js", "./schemas": "./src/schemas.js" },
+        exports: Object.fromEntries(entries),
       },
       null,
       2,

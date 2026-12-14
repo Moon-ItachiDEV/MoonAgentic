@@ -1,3 +1,5 @@
+import { clockLabel } from "../i18n/locale.ts";
+import { tr } from "../i18n/text.ts";
 // The Planner's lines of today shown above the phone's « Planner » tab: what waits for him
 // first. Fetched on its own, with the Planner's styles.
 import type { PlannerTask, Project, Thread } from "@moonagentic/protocol";
@@ -30,7 +32,14 @@ export default function PlannerTabList(props: {
           <span className="nm">
             {x.title}
             <small>
-              {[x.st === "next" ? (x.time ?? "Ensuite") : STATE_LABEL[x.st], where(x)]
+              {[
+                x.st === "next"
+                  ? x.time
+                    ? clockLabel(x.time)
+                    : tr("afterwards")
+                  : STATE_LABEL[x.st],
+                where(x),
+              ]
                 .filter(Boolean)
                 .join(" · ")}
             </small>

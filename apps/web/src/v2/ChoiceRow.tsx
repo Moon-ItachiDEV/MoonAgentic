@@ -14,6 +14,8 @@ export function ChoiceRow(props: {
   text?: string;
   /** What names the choice for a screen reader, when the title alone would not. */
   label?: string;
+  /** Also show the full label in the row, while keeping the short title of the dialog. */
+  showLabel?: boolean;
   value: string;
   shown: string;
   choices: Choice[];
@@ -48,7 +50,9 @@ export function ChoiceRow(props: {
           aria-label={`${props.label ?? props.title} : ${props.shown}`}
           onClick={() => setOpen(true)}
         >
-          <span className="pfv">{props.shown}</span>
+          <span className="pfv" title={props.shown}>
+            {props.shown}
+          </span>
           <I n="down" s={14} />
         </button>
       ) : (
@@ -61,9 +65,9 @@ export function ChoiceRow(props: {
           onClick={() => setOpen(true)}
         >
           <span className="tx">
-            {props.title}
+            {props.showLabel ? (props.label ?? props.title) : props.title}
             {props.text && <small>{props.text}</small>}
-          </span>
+          </span>{" "}
           <span className="rt">
             {props.shown}
             <I n="right" s={15} />

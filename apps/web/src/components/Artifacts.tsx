@@ -1,3 +1,4 @@
+import { tr } from "../i18n/text.ts";
 import type {
   Artifact,
   ArtifactKind,
@@ -6,7 +7,15 @@ import type {
   Project,
   Thread,
 } from "@moonagentic/protocol";
-import { type CSSProperties, useCallback, useEffect, useRef, useState } from "react";
+import {
+  lazy,
+  Suspense,
+  type CSSProperties,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { createPortal } from "react-dom";
 import {
   type ArtifactFilter,
@@ -33,11 +42,13 @@ import { Sheet } from "../v2/Sheet.tsx";
 import "../v2/artefacts.css";
 import { scrRoot } from "../v2/scr.ts";
 import { useExit } from "../v2/use-exit.ts";
+import { ShareReading } from "../reading/ShareReading.tsx";
 import { ArtifactPreview, useArtifactUrl, useSeen } from "./ArtifactThumb.tsx";
 import { type Confirmation, ConfirmDialog } from "./ConfirmDialog.tsx";
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
+const Studio = lazy(() => import("../studio/Studio.tsx"));
 /** The versions of a published artifact, the latest first: one picked is shown. */
 function VersionMenu(props: {
   shown: number;
@@ -57,7 +68,7 @@ function VersionMenu(props: {
         className="ppch"
         aria-haspopup="menu"
         aria-expanded={open}
-        aria-label="Version"
+        aria-label={tr("version")}
         onClick={() => setOpen((on) => !on)}
       >
         v{props.shown}
@@ -68,7 +79,7 @@ function VersionMenu(props: {
       {drop.mounted && (
         <Dropdown
           anchor={chip}
-          label="Version"
+          label={tr("version")}
           start
           className={`mcm${drop.leaving ? " out" : ""}`}
           onClose={() => setOpen(false)}
@@ -85,7 +96,7 @@ function VersionMenu(props: {
               }}
             >
               <span className="ddt">
-                Version {v.n}
+                {tr("version")} {v.n}
                 {v.n === last ? " · actuelle" : ""}
                 <small>{seenAgo(v.at, now)}</small>
               </span>
@@ -123,6 +134,7 @@ function Preview({
   /** The version shown first; the latest when none. */
   version?: number | undefined;
 }) {
+  const [studio, show] = useState(false);
   const [version, setVersion] = useState<number | undefined>(first);
   const { url, error, load, versions } = useArtifactUrl(artifact, true, online, version);
   const name = artifactName(artifact);
@@ -143,11 +155,11 @@ function Preview({
             </span>
             <b>{error}</b>
             <button className="newth press" disabled={!online} onClick={load}>
-              Réessayer
+              {tr("retry")}
             </button>
           </div>
         ) : !url ? (
-          <span className="t2-spin" role="status" aria-label="Chargement" />
+          <span className="t2-spin" role="status" aria-label={tr("load")} />
         ) : artifact.kind === "image" ? (
           <img key={url} src={url} alt={name} />
         ) : artifact.kind === "html" ? (
@@ -167,33 +179,58 @@ function Preview({
       <div className="rqa">
         <button
           className="b2 soft press"
-          aria-label="Recharger l'aperçu"
+          aria-label={tr("reloadPreview")}
           disabled={!online}
           onClick={load}
         >
           <I n="refresh" s={16} />
-          Recharger
+          {tr("refreshContent")}
         </button>
         {url && (
           <a className="b2 soft press" href={url} target="_blank" rel="noopener noreferrer">
             <I n="ext" s={16} />
-            Nouvel onglet
+            {tr("newTab")}
           </a>
+        )}
+        {url && (
+          <>
+            <button className="b2 soft press" onClick={() => show(true)}>
+              {tr("visualStudio")}
+            </button>
+            {studio && (
+              <Suspense fallback={null}>
+                <Studio
+                  key={versions?.shown}
+                  artifact={artifact}
+                  url={url}
+                  version={versions?.shown}
+                  onClose={() => show(false)}
+                />
+              </Suspense>
+            )}
+          </>
+        )}
+        {artifact.id && versions && url && (
+          <ShareReading
+            key={versions.shown}
+            threadId={artifact.threadId}
+            target={{ kind: "artifact", artifactId: artifact.id, version: versions.shown }}
+          />
         )}
         {onDelete && (
           <button
             className="b2 soft dng press"
-            aria-label={`Supprimer ${name}`}
+            aria-label={tr("deleteThis", name)}
             disabled={!online}
             onClick={() => onDelete(artifact)}
           >
             <I n="trash" s={16} />
-            Supprimer
+            {tr("removeForever")}
           </button>
         )}
         {onOpenThread && (
           <button className="b2 ink press" onClick={() => onOpenThread(artifact.threadId)}>
-            Ouvrir le fil
+            {tr("openThread")}
           </button>
         )}
       </div>
@@ -308,7 +345,7 @@ function useCardMenu(actions: {
         ref={ref}
         className="pmenu still rowm"
         role="menu"
-        aria-label={`Actions de ${artifactName(at.artifact)}`}
+        aria-label={tr("actionsOf", artifactName(at.artifact))}
         style={{ "--x": `${at.x}px`, "--y": `${at.y}px` } as CSSProperties}
       >
         <button
@@ -318,7 +355,7 @@ function useCardMenu(actions: {
           onClick={act(actions.onSelect)}
         >
           <I n="okc" s={20} />
-          <span className="nm">Sélectionner</span>
+          <span className="nm">{tr("select")}</span>
         </button>
         <div className="psep" />
         <button
@@ -328,7 +365,7 @@ function useCardMenu(actions: {
           onClick={act(actions.onDelete)}
         >
           <I n="trash" s={20} />
-          <span className="nm">Supprimer…</span>
+          <span className="nm">{tr("deleteMenu")}</span>
         </button>
       </div>,
       scrRoot(),
@@ -425,7 +462,7 @@ export function Artifacts({
     if (!gone.length) return;
     setConfirm({
       ...deleteQuestion(gone),
-      action: "Supprimer",
+      action: tr("removeForever"),
       // The box stays open, and says why, until the server has really deleted them.
       run: async () => {
         const reply = await connection.ask({
@@ -493,7 +530,7 @@ export function Artifacts({
             {!selecting && (
               <button
                 className="amore"
-                aria-label={`Actions de ${name}`}
+                aria-label={tr("actionsOf", name)}
                 aria-haspopup="menu"
                 aria-expanded={cards.openFor === key}
                 onClick={(e) => cards.more(a, e.currentTarget)}
@@ -508,11 +545,11 @@ export function Artifacts({
   );
 
   return (
-    <div className="view" id="view" role="region" aria-label="Artefacts">
+    <div className="view" id="view" role="region" aria-label={tr("artifacts")}>
       {all.length > 0 &&
         (selecting ? (
-          <div className="chips asel" role="toolbar" aria-label="Sélection">
-            <button onClick={() => setPicked(null)}>Annuler</button>
+          <div className="chips asel" role="toolbar" aria-label={tr("selection")}>
+            <button onClick={() => setPicked(null)}>{tr("cancel")}</button>
             <span className="asn" aria-live="polite">
               {pickedLabel(chosen.length)}
             </span>
@@ -520,20 +557,20 @@ export function Artifacts({
             <button
               onClick={() => setPicked(everything ? new Set() : new Set(shown.map(artifactKey)))}
             >
-              {everything ? "Aucun" : "Tout"}
+              {everything ? tr("none") : tr("everything")}
             </button>
             <button
               className="dng"
-              aria-label="Supprimer"
+              aria-label={tr("removeForever")}
               disabled={!chosen.length || !online}
               onClick={() => askDelete(chosen)}
             >
               <I n="trash" s={15} />
-              <span>Supprimer</span>
+              <span>{tr("removeForever")}</span>
             </button>
           </div>
         ) : (
-          <div className="chips" role="group" aria-label="Filtrer par type">
+          <div className="chips" role="group" aria-label={tr("filterByType")}>
             {FILTERS.map((f) => (
               <button
                 key={f.id}
@@ -549,9 +586,9 @@ export function Artifacts({
             {/* Kept in sight on a phone, the filters passing under them. */}
             <span className="aacts">
               <button disabled={!online} onClick={() => setPicked(new Set())}>
-                Sélectionner
+                {tr("select")}
               </button>
-              <button aria-label="Actualiser la liste" disabled={loading || !online} onClick={load}>
+              <button aria-label={tr("reloadList")} disabled={loading || !online} onClick={load}>
                 <I n="refresh" s={15} />
               </button>
             </span>
@@ -564,7 +601,7 @@ export function Artifacts({
           </span>
           <b>{error}</b>
           <button className="newth press" disabled={loading || !online} onClick={load}>
-            Réessayer
+            {tr("retry")}
           </button>
         </div>
       )}
@@ -573,7 +610,7 @@ export function Artifacts({
           <span className="eic n">
             <I n="stack" s={24} />
           </span>
-          <b>Aucun artefact</b>
+          <b>{tr("noArtifact")}</b>
         </div>
       )}
       {shown.length > 0 &&
@@ -593,7 +630,11 @@ export function Artifacts({
                 {grid(section.artifacts)}
               </section>
             )))}
-      {list?.capped && <span className="ppill">{all.length} plus récents</span>}
+      {list?.capped && (
+        <span className="ppill">
+          {all.length} {tr("newest")}
+        </span>
+      )}
       <div className="end" style={{ height: 40 }} />
       {cards.menu}
       <ArtifactSheet
@@ -622,7 +663,7 @@ export function ArtifactSheet(props: {
     <Sheet
       open={!!artifact}
       onClose={props.onClose}
-      title={artifact ? artifactName(artifact) : "Artefact"}
+      title={artifact ? artifactName(artifact) : tr("artifact")}
       tall
       className="artsh"
     >
@@ -678,7 +719,7 @@ export function InlineHtmlCard({
         <button
           type="button"
           className="artc-open press"
-          aria-label={`Ouvrir l'artefact ${item.title}`}
+          aria-label={tr("openArtifact", item.title)}
           onClick={onOpen}
         >
           <span className="thumb ic">
@@ -698,9 +739,9 @@ export function InlineHtmlCard({
             className="artbtn press"
             aria-expanded={!collapsed}
             aria-label={
-              collapsed ? `Afficher l'aperçu de ${item.title}` : `Réduire l'aperçu de ${item.title}`
+              collapsed ? tr("previewName", item.title) : tr("collapsePreviewName", item.title)
             }
-            title={collapsed ? "Afficher l'aperçu" : "Réduire l'aperçu"}
+            title={collapsed ? tr("showPreview") : tr("collapsePreview")}
             onClick={() => setCollapsed((c) => !c)}
           >
             <I n={collapsed ? "down" : "up"} s={15} />
@@ -708,8 +749,8 @@ export function InlineHtmlCard({
           <button
             type="button"
             className="artbtn press"
-            aria-label={`Agrandir ${item.title}`}
-            title="Ouvrir en grand"
+            aria-label={tr("enlarge", item.title)}
+            title={tr("fullSize")}
             onClick={onOpen}
           >
             <I n="ext" s={15} />
@@ -722,15 +763,15 @@ export function InlineHtmlCard({
             <div className="artin-st" role="alert">
               <span>{error}</span>
               <button type="button" className="mini press" disabled={!online} onClick={load}>
-                Réessayer
+                {tr("retry")}
               </button>
             </div>
           ) : !url ? (
             <div className="artin-st">
               {online ? (
-                <span className="t2-spin" role="status" aria-label="Chargement de l'aperçu" />
+                <span className="t2-spin" role="status" aria-label={tr("loadingPreview")} />
               ) : (
-                <span>Hors ligne</span>
+                <span>{tr("offline")}</span>
               )}
             </div>
           ) : (
@@ -738,7 +779,7 @@ export function InlineHtmlCard({
             <iframe
               key={url}
               src={url}
-              title={`Aperçu de ${item.title}`}
+              title={tr("previewOf", item.title)}
               sandbox="allow-scripts"
               referrerPolicy="no-referrer"
               loading="lazy"

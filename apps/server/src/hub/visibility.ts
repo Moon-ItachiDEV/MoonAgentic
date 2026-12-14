@@ -146,8 +146,12 @@ export function filterServerMessage(
       return { ...message, artifacts: message.artifacts.filter((a) => !locked(a.projectId)) };
     case "searched":
       return { ...message, hits: message.hits.filter((h) => free(h.threadId)) };
+    case "itemRevisions":
+    case "profilePreview":
     case "projectSetup":
       return locked(message.projectId) ? null : message;
+    case "skillComparison":
+      return message.projectId && locked(message.projectId) ? null : message;
     case "skills":
       return {
         ...message,
@@ -326,7 +330,7 @@ export function refuseLockedMessage(host: VisibilityHost, message: ClientMessage
     if (message.server.projectIds?.some((p) => host.locks.isLocked(p))) lockedError();
     return false;
   }
-  if (message.type === "mcp.setScope") {
+  if (message.type === "mcp.setScope" || message.type === "mcp.applyScope") {
     const current = host.catalog.mcpServerInfos().find((s) => s.id === message.id);
     if (!current) return false;
     const locked = host.locks.lockedProjects();
@@ -341,6 +345,11 @@ export function refuseLockedMessage(host: VisibilityHost, message: ClientMessage
     // reach open projects, but neither goes to every project nor changes its roles; and one
     // for locked projects alone is theirs, out of the others' reach.
     if (current.projectIds?.some((p) => locked.includes(p))) {
+      if (
+        message.type === "mcp.applyScope" &&
+        JSON.stringify(current.agentIds ?? null) !== JSON.stringify(message.agentIds)
+      )
+        lockedError();
       const others = current.projectIds.filter((p) => !locked.includes(p));
       if (!message.projectIds || !others.length || message.allRoles !== !!current.allRoles) {
         lockedError();

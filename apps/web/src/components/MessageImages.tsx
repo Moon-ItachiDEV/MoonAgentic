@@ -1,6 +1,8 @@
 import { type ImageRef, isVideoMime } from "@moonagentic/protocol";
 import { useEffect, useRef, useState } from "react";
 import { fetchPlaybackUrl, useAttachedImage } from "../attachments.ts";
+import { deferMedia, useMediaPrefs, sizeLabel } from "../transfers.ts";
+import { tr } from "../i18n/text.ts";
 import { formatDuration } from "../images.ts";
 import { I } from "../v2/I.tsx";
 import { Viewer } from "../v2/Viewer.tsx";
@@ -17,11 +19,16 @@ const fallbackFrameOf = (image: ImageRef) =>
 
 /** The images and videos sent with a message: lightweight at rest, full size / playable when pressed. */
 export function MessageImages(props: { threadId: string; images: ImageRef[] }) {
+  const prefs = useMediaPrefs();
   const [shown, setShown] = useState<ImageRef>();
   return (
     <div className={`u-imgs${props.images.length === 1 ? " one" : ""}`}>
       {props.images.map((image) =>
-        isVideoMime(image.mime) ? (
+        deferMedia(prefs, image.size) ? (
+          <button key={image.id} className="manual-media" onClick={() => setShown(image)}>
+            {tr("transferLoad", image.name)} · {sizeLabel(image.size)}
+          </button>
+        ) : isVideoMime(image.mime) ? (
           <VideoThumbnail
             key={image.id}
             threadId={props.threadId}

@@ -1,3 +1,8 @@
+import { tr, count as plural } from "./i18n/text.ts";
+import { useLocale } from "./i18n/locale.ts";
+import { ariaKey, titleKey, shortcut, useKeymap, type Command } from "./access/keys.ts";
+import { useFocusScope, panelOpen, keyboardActive } from "./access/focus.ts";
+import { reducedMotion } from "./access/reading.ts";
 import {
   type AgentInfo,
   type Item,
@@ -29,6 +34,8 @@ import { Presence } from "./components/Presence.tsx";
 import { type Confirmation, ConfirmDialog } from "./components/ConfirmDialog.tsx";
 import { AppUpdateHostOnDemand } from "./components/UpdateBar.tsx";
 import { TopRight, UpdCap } from "./components/UpdateCapsule.tsx";
+import { desktopShell, type DesktopDraft, type NativeOffer } from "./desktop.ts";
+import { appLock } from "./app-lock.ts";
 import { Home } from "./components/Home.tsx";
 import { LockSheet } from "./components/LockSheet.tsx";
 import { ErrorBoundary } from "./components/ErrorBoundary.tsx";
@@ -37,6 +44,7 @@ import { ProjectRequests, projectRequests } from "./components/ProjectRequests.t
 import { PairGate } from "./components/PairGate.tsx";
 import { ProjectIcon } from "./components/ProjectIcon.tsx";
 import type { ProjectSection } from "./components/ProjectSettings.tsx";
+import type { ProjectFilter } from "./project-focus.ts";
 import { ProjectsPage } from "./components/ProjectsPage.tsx";
 import { PullRequests } from "./components/PullRequests.tsx";
 import { steady, useSame } from "./steady.tsx";
@@ -49,6 +57,7 @@ import { connection, newId } from "./connection.ts";
 import { downloadMarkdown, exportFileName, threadMarkdown } from "./export.ts";
 import { isDiscussionsProject, isLooseHome, looseDefault } from "./default-models.ts";
 import { waits } from "./decision.ts";
+import { DecisionInbox } from "./components/DecisionInbox.tsx";
 import { focusItem } from "./focus.ts";
 import { askUnlock, lockProject } from "./lock.ts";
 import { AppLock, lockApp } from "./components/AppLock.tsx";
@@ -72,6 +81,19 @@ import { screenClasses, useScreen } from "./v2/use-screen.ts";
 export { ErrorBoundary };
 
 // Opened now and then: its editors stay out of the first load.
+import { onHandoff, type ProposedRoute } from "./thread-model.ts";
+import { onDelivery, type Selection as DeliverySelection } from "./delivery/open.ts";
+const DeliveryDesk = lazy(() => import("./delivery/DeliveryDesk.tsx"));
+import { onMissionDesk, type SelectedMission } from "./missions/open.ts";
+const MissionDesk = lazy(() => import("./missions/MissionDesk.tsx"));
+const Handoff = lazy(() => import("./components/Handoff.tsx"));
+const ShareCheck = lazy(() => import("./sharing/ShareCheck.tsx"));
+const RestoreSheet = lazy(() =>
+  import("./components/RestoreSheet.tsx").then((m) => ({ default: m.RestoreSheet })),
+);
+const Notebook = lazy(() =>
+  import("./reading/Notebook.tsx").then((m) => ({ default: m.Notebook })),
+);
 const ProjectMenu = lazy(() =>
   import("./components/ProjectMenu.tsx").then((m) => ({ default: m.ProjectMenu })),
 );
@@ -119,6 +141,12 @@ const ReviewDialog = onDemand(() =>
 const NewProjectDialog = onDemand(() =>
   import("./components/NewProjectDialog.tsx").then((m) => m.NewProjectDialog),
 );
+const NativeInbox = onDemand(() =>
+  import("./components/NativeInbox.tsx").then((m) => m.NativeInbox),
+);
+const GettingStarted = onDemand(() =>
+  import("./start/GettingStarted.tsx").then((m) => m.GettingStarted),
+);
 const ReviewPanel = onDemand(() =>
   import("./components/ReviewPanel.tsx").then((m) => m.ReviewPanel),
 );
@@ -164,10 +192,15 @@ function ThreadDecisionCard(props: {
   );
 }
 
-export function App() {
+import { trackWindow } from "./DesktopSession.tsx";
+import type { WindowView } from "./desktop-resume.ts";
+
+export function App({ restored }: { restored?: WindowView } = {}) {
+  useLocale();
   const state = useShellState();
   const route = useRoute();
   const [drawer, setDrawer] = useState(false);
+  const [decisions, openDecisions] = useState(false);
   /** The list open above one of the phone's tabs, on the home page. */
   const [tabPop, setTabPop] = useState<TabPop>(null);
   /** The open thread's « … » menu. */
@@ -197,7 +230,7 @@ export function App() {
   useLayoutEffect(() => {
     const menu = threadMenuRef.current;
     if (!menu || threadPage.from === undefined) return;
-    if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    if (reducedMotion()) return;
     menu.animate([{ height: `${threadPage.from}px` }, { height: `${menu.offsetHeight}px` }], {
       duration: 380,
       easing: "cubic-bezier(0.32, 1.25, 0.5, 1)",
@@ -209,9 +242,9 @@ export function App() {
     return () => clearTimeout(timer);
   }, [threadMenuOut]);
   /** The open thread's plan, opened from its pill at the top of the page. */
-  const [planOpen, setPlanOpenNow] = useState(false);
+  const [planOpen, setPlanOpenNow] = useState(!!restored?.plan);
   /** Opened once: its panel is loaded, and stays on the page for its closing. */
-  const [planLoaded, setPlanLoaded] = useState(false);
+  const [planLoaded, setPlanLoaded] = useState(!!restored?.plan);
   const setPlanOpen = (on: boolean) => {
     if (on) setPlanLoaded(true);
     setPlanOpenNow(on);
@@ -236,8 +269,66 @@ export function App() {
   // The layout follows the window's width: phone, iPad, computer.
   const screen = useScreen();
   const flags = useScrFlags();
+  const share = desktopShell()?.share;
+  const [offer, openDraft] = useState<NativeOffer>();
+  const [incoming, stage] = useState<DesktopDraft>();
+  useEffect(() => {
+    if (!share || state.status !== "open" || !state.ready) {
+      openDraft(undefined);
+      stage(undefined);
+      return;
+    }
+    let current = 0;
+    const update = () => {
+      const seq = ++current;
+      if (appLock.locked()) {
+        openDraft(undefined);
+        stage(undefined);
+        return;
+      }
+      void share
+        .peek()
+        .then((item) => {
+          if (seq === current) openDraft(item);
+        })
+        .catch(() => undefined);
+    };
+    const off = share.subscribe(update);
+    const unlock = appLock.subscribe(update);
+    update();
+    return () => {
+      current++;
+      off();
+      unlock();
+    };
+  }, [share, state.status, state.ready]);
+  useEffect(() => {
+    if (!share || !offer) return;
+    const timeout = setTimeout(
+      () => {
+        share.cancel(offer.id);
+        openDraft((current) => (current?.id === offer.id ? undefined : current));
+        connection.notify(tr("shareExpired"));
+      },
+      Math.max(0, offer.until - Date.now()),
+    );
+    return () => clearTimeout(timeout);
+  }, [share, offer]);
+  useEffect(() => {
+    if (!incoming) return;
+    const timeout = setTimeout(() => {
+      stage(undefined);
+      connection.notify(tr("noEditor"));
+    }, 5000);
+    return () => clearTimeout(timeout);
+  }, [incoming]);
+  const [intro, start] = useState(false);
   const [creatingProject, setCreatingProject] = useState(false);
-  const [reviewOpen, setReviewOpen] = useState(false);
+  const [reviewOpen, setReviewOpen] = useState(!!restored?.review);
+  const reviewOnWake = useRef(restored?.review);
+  useEffect(() => {
+    if (!reviewOpen) reviewOnWake.current = undefined;
+  }, [reviewOpen]);
   const [usageOpen, setUsageOpen] = useState(false);
   const [pickedProjectId, setPickedProjectId] = useState(() => readPref("project"));
   /** « Nouvelle discussion » outside any project: a question or a search, in « Discussions ». */
@@ -255,45 +346,94 @@ export function App() {
   const reviewOnce = useRef(false);
   if (reviewPr !== null) reviewOnce.current = true;
 
-  // Ctrl K (⌘ K on a Mac) opens the quick search from anywhere, even while typing.
-  useEffect(() => {
-    const open = (event: KeyboardEvent) => {
-      if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === "k") {
-        event.preventDefault();
-        setSearching((o) => !o);
-      }
-    };
-    document.addEventListener("keydown", open);
-    return () => document.removeEventListener("keydown", open);
-  }, []);
-  // Ctrl Maj L (⌘ ⇧ L) locks the whole app on this device, until the code is typed.
-  const lockShortcut = useRef<() => void>(() => undefined);
-  useEffect(() => {
-    const lock = (event: KeyboardEvent) => {
+  const keyActions = useRef<Partial<Record<Command, () => boolean>>>({});
+  const drawerRoot = useRef<HTMLElement>(null);
+  useFocusScope(drawerRoot, !screen.wide && drawer && !searching && route.name !== "settings", {
+    initial: "button.srch",
+    fallback: "[data-a=drawer]",
+  });
+  // The browser can dispatch Ctrl+K as soon as the screen is visible, before
+  // passive effects run. Install the shortcuts in the same commit as the UI.
+  useLayoutEffect(() => {
+    if (state.status === "unauthorized") return;
+    const handle = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || appLock.locked()) return;
       if (
-        (event.ctrlKey || event.metaKey) &&
-        event.shiftKey &&
-        !event.altKey &&
-        event.key.toLowerCase() === "l"
+        event.key === "Escape" &&
+        drawer &&
+        !screen.wide &&
+        !searching &&
+        !document.querySelector("[role=dialog]:not([inert]),[role=menu],.ddm")
       ) {
         event.preventDefault();
-        lockShortcut.current();
+        setDrawer(false);
+        return;
       }
+      const command = shortcut(event);
+      if (!command) return;
+      // Local search can be prepared before the socket opens. The server
+      // request will run on connection. Lock stays reachable above panels.
+      if (command === "lock") {
+        if (state.ready && keyActions.current.lock?.()) event.preventDefault();
+        return;
+      }
+      if (
+        command === "search" &&
+        searching &&
+        event.target instanceof HTMLInputElement &&
+        event.target.getAttribute("aria-controls") === "ds-list"
+      ) {
+        event.preventDefault();
+        setSearching(false);
+        return;
+      }
+      if (command !== "search" && state.status !== "open") return;
+      if (
+        panelOpen() ||
+        document.querySelector(
+          "[role=dialog]:not([inert]),[role=menu]:not([inert]),[role=alertdialog]",
+        )
+      )
+        return;
+      if (keyActions.current[command]?.()) event.preventDefault();
     };
-    document.addEventListener("keydown", lock);
-    return () => document.removeEventListener("keydown", lock);
-  }, []);
+    document.addEventListener("keydown", handle);
+    return () => document.removeEventListener("keydown", handle);
+  }, [state.status, state.ready, drawer, searching, screen.wide]);
+  const content = useRef<HTMLElement>(null);
+  const pageKey = JSON.stringify(route);
+  const previousPage = useRef(pageKey);
+  const previousWasSettings = useRef(route.name === "settings");
+  useLayoutEffect(() => {
+    if (previousPage.current === pageKey) return;
+    previousPage.current = pageKey;
+    // The settings layer returns focus to its opener after the inert
+    // attribute is removed. Do not steal it on the same commit.
+    const wasSettings = previousWasSettings.current;
+    previousWasSettings.current = route.name === "settings";
+    if (wasSettings || route.name === "settings" || !keyboardActive() || appLock.locked()) return;
+    if (!panelOpen() && content.current) content.current.focus({ preventScroll: true });
+  }, [pageKey, route.name]);
 
+  // Retain the choice on the way back from a thread, but never save it across sessions.
+  const [projectFilter, setProjectFilter] = useState<ProjectFilter>("all");
   /** On a narrow screen, what the project's page shows: the coordinator or the threads. */
-  const [projectTab, setProjectTab] = useState<"chat" | "overview">("chat");
+  const [projectTab, setProjectTab] = useState<"chat" | "overview">(
+    restored?.overview ? "overview" : "chat",
+  );
   /**
    * On a computer's wide screen the project's page is split: the coordinator on the left,
    * the « Vue d'ensemble » on the right, where a thread opens too.
    */
-  const [pane, setPane] = useState<{ open: boolean; threadId?: string }>({ open: true });
-  const [projectSetup, setProjectSetupNow] = useState(false);
+  const [pane, setPane] = useState<{ open: boolean; threadId?: string }>({
+    open: restored?.pane ?? true,
+    threadId: restored?.side,
+  });
+  const [projectSetup, setProjectSetupNow] = useState(!!restored?.settings);
   /** The section the project's settings open on. */
-  const [projectSection, setProjectSection] = useState<ProjectSection>("general");
+  const [projectSection, setProjectSection] = useState<ProjectSection>(
+    restored?.settings ?? "general",
+  );
   const setProjectSetup = (on: boolean, section: ProjectSection = "general") => {
     if (on) setProjectSection(section);
     setProjectSetupNow(on);
@@ -302,6 +442,7 @@ export function App() {
   const [projectSetupSeen, setProjectSetupSeen] = useState(false);
   if (projectSetup && !projectSetupSeen) setProjectSetupSeen(true);
   /** The project's menu, dropped from its name in the header. */
+  const [notebook, setNotebook] = useState<string>();
   const [projectMenu, setProjectMenu] = useState(false);
   const [projectMenuSeen, setProjectMenuSeen] = useState(false);
   if (projectMenu && !projectMenuSeen) setProjectMenuSeen(true);
@@ -309,7 +450,8 @@ export function App() {
   /** The project's name, become a field in the header. */
   const [renamingProject, setRenamingProject] = useState(false);
   /** The open conversation's settings: a window, or on a phone a menu from its button. */
-  const [threadSetup, setThreadSetup] = useState(false);
+  const [recovery, setRecovery] = useState<string>();
+  const [threadSetup, setThreadSetup] = useState(!!restored?.threadSettings);
   const [threadSetupSeen, setThreadSetupSeen] = useState(false);
   if (threadSetup && !threadSetupSeen) setThreadSetupSeen(true);
   const threadGear = useRef<HTMLButtonElement>(null);
@@ -369,19 +511,30 @@ export function App() {
   useEffect(() => {
     if (strayBotId) navigate({ name: "bot", botId: strayBotId }, { replace: true });
   }, [strayBotId]);
+  // Remember the last page even if the user reopens settings via browser
+  // history. A direct load of the settings URL has no such page.
+  const settingsFrom = useRef<Route | null>(null);
+  useLayoutEffect(() => {
+    if (state.status === "unauthorized") settingsFrom.current = null;
+    else if (route.name !== "settings") settingsFrom.current = route;
+  }, [route, state.status]);
+  // The composer stays mounted but inert behind settings. An unsent
+  // first message has no thread to restore it from, nor do attachments.
+  const behindSettings = route.name === "settings" ? settingsFrom.current : null;
+  const draftRoute = behindSettings ?? route;
+  // Keep the chat's text, without reading replies while it is covered.
+  const botRoute = draftRoute.name === "bot" && !draftRoute.page ? draftRoute : route;
   /** The bots' page shown, if one is. */
   const botView = useMemo(
-    () => viewOf(route) ?? (strayBotId ? { v: "chat" as const, botId: strayBotId } : undefined),
-    [route, strayBotId],
+    () => viewOf(botRoute) ?? (strayBotId ? { v: "chat" as const, botId: strayBotId } : undefined),
+    [botRoute, strayBotId],
   );
   const menuInSight = screen.wide || drawer || tabPop === "bots";
   useEffect(() => {
     if (menuInSight && state.ready) void loadBots().catch(() => undefined);
   }, [menuInSight, state.ready]);
-  /** The bots' page the settings were opened from, where closing them leads back. */
-  const settingsFrom = useRef<Route | null>(null);
   // Another project's page starts on its coordinator, not on the tab left open before.
-  const pageProjectId = route.name === "project" ? route.projectId : undefined;
+  const pageProjectId = draftRoute.name === "project" ? draftRoute.projectId : undefined;
   // Coming back to the same project from one of its threads keeps the tab.
   const lastPage = useRef<string | undefined>(undefined);
   useEffect(() => {
@@ -437,12 +590,75 @@ export function App() {
       return changed ? next : cur;
     });
   }, [state.threads, state.status]);
+  const [delivery, setDelivery] = useState<DeliverySelection>();
+  useEffect(() => onDelivery(setDelivery), []);
+  const deliveryAvailable =
+    delivery &&
+    state.status !== "unauthorized" &&
+    (!delivery.projectId || codeProjects.some((p) => p.id === delivery.projectId));
+  useEffect(() => {
+    if (!deliveryAvailable) setDelivery(undefined);
+  }, [deliveryAvailable]);
+  const [missionDesk, setMissionDesk] = useState<SelectedMission>();
+  useEffect(() => onMissionDesk(setMissionDesk), []);
+  const showMissions =
+    missionDesk &&
+    state.status !== "unauthorized" &&
+    openProjects.some((p) => p.id === missionDesk.projectId);
+  useEffect(() => {
+    if (!showMissions) setMissionDesk(undefined);
+  }, [showMissions]);
+  const [handoff, setHandoff] = useState<ProposedRoute>();
+  useEffect(() => onHandoff(setHandoff), []);
+  const changingTo =
+    handoff &&
+    state.status !== "unauthorized" &&
+    state.threads.find(
+      (t) => t.id === handoff.threadId && openProjects.some((p) => p.id === t.projectId),
+    );
+  useEffect(() => {
+    if (!changingTo) setHandoff(undefined);
+  }, [changingTo]);
+  const [exportCopy, setExportCopy] = useState<{ thread: Thread; source: string }>();
+  const exporting =
+    state.status !== "unauthorized" &&
+    exportCopy &&
+    state.threads.some(
+      (t) => t.id === exportCopy.thread.id && t.projectId === exportCopy.thread.projectId,
+    ) &&
+    openProjects.some((p) => p.id === exportCopy.thread.projectId);
+  useEffect(() => {
+    if (!exporting) setExportCopy(undefined);
+  }, [exporting]);
   // Every hook is above: an early return before one of them breaks the page when the state changes.
   // Before any early return, as every hook. Leaving the thread drops a rename left open there, unsaved.
-  const routeThreadId = route.name === "thread" ? route.threadId : undefined;
+  const routeThreadId = draftRoute.name === "thread" ? draftRoute.threadId : undefined;
+  const firstView = useRef(true);
+  useLayoutEffect(() => {
+    trackWindow({
+      thread: routeThreadId,
+      project: pageProjectId,
+      pane: pane.open,
+      side: pageProjectId ? pane.threadId : undefined,
+      overview: projectTab === "overview",
+      plan: planOpen,
+      settings: projectSetup ? projectSection : undefined,
+      threadSettings: threadSetup,
+    });
+  }, [
+    routeThreadId,
+    pageProjectId,
+    pane,
+    projectTab,
+    planOpen,
+    projectSetup,
+    projectSection,
+    threadSetup,
+  ]);
   useEffect(() => {
     setRenaming((was) => (was && was.id !== routeThreadId ? null : was));
-    setPlanOpenNow(false);
+    if (firstView.current) firstView.current = false;
+    else setPlanOpenNow(false);
   }, [routeThreadId, pane.threadId]);
   if (state.status === "unauthorized") return <PairGate />;
 
@@ -459,15 +675,22 @@ export function App() {
    */
   const threadPlan = thread?.plan?.entries.length && !looseThread ? thread.plan.entries : undefined;
   // A project's page shows that project; elsewhere, the open thread's or the one last picked.
-  const routeProject =
-    route.name === "project" ? state.projects.find((p) => p.id === route.projectId) : undefined;
+  const routeProject = pageProjectId
+    ? state.projects.find((p) => p.id === pageProjectId)
+    : undefined;
   /** The computer's split project page: coordinator, then the overview or a thread. */
   const split = !!routeProject && !routeProject.locked && screen.sp;
   const paneThread =
     split && pane.threadId
       ? state.threads.find((t) => t.id === pane.threadId && t.projectId === routeProject?.id)
       : undefined;
-  const looseHome = loose && route.name === "home";
+  const draftThread =
+    behindSettings?.name === "thread"
+      ? state.threads.find(
+          (t) => t.id === behindSettings.threadId && !t.bot && t.kind !== "coordinator",
+        )
+      : thread;
+  const looseHome = loose && draftRoute.name === "home";
   const discussions = openProjects.find(isDiscussionsProject);
   // Outside a project, the conversation goes to « Discussions », made on the first message.
   const project =
@@ -476,11 +699,11 @@ export function App() {
       projects: state.projects,
       projectOrder: state.projectOrder,
       looseHome,
-      threadProjectId: thread?.projectId,
+      threadProjectId: draftThread?.projectId,
       pickedProjectId,
     });
   // On the home screen, starting without a code project (or in « Discussions ») starts on Hydrogen.
-  const looseConversation = isLooseHome({ routeName: route.name, loose, project });
+  const looseConversation = isLooseHome({ routeName: draftRoute.name, loose, project });
 
   // On a project's page, the conversation is its coordinator's, once it has one.
   const coordinator = routeProject ? coordinatorOf(state.threads, routeProject.id) : undefined;
@@ -491,7 +714,6 @@ export function App() {
     lockProject(p, state.lockPin, () => {
       if (route.name === "thread" && thread?.projectId === p.id) go({ name: "home" });
     });
-  lockShortcut.current = () => lockApp(state.lockPin);
   const pickProject = (id: string) => {
     setLoose(false);
     setPickedProjectId(id);
@@ -503,7 +725,7 @@ export function App() {
   const needDiscussions = async () => {
     const known = connection.getState();
     // Before the server has said which projects exist, none is assumed missing.
-    if (!known.ready) throw new Error("MoonAgentic se connecte encore : réessaie dans un instant.");
+    if (!known.ready) throw new Error(tr("connecting"));
     const already = startProject({
       projects: known.projects,
       projectOrder: known.projectOrder,
@@ -531,12 +753,12 @@ export function App() {
     setTabPop(null);
     setThreadMenu(false);
     setProjectMenu(false);
+    setNotebook(undefined);
     setRenamingProject(false);
     setThreadSetup(false);
     setReviewOpen(false);
-    setLoose(false);
     setSettingsList(false);
-    settingsFrom.current = null;
+    if (next.name !== "settings") setLoose(false);
     navigate(next);
   };
   /** Opens the settings: on a phone their list first, on a wider screen a section beside it. */
@@ -544,13 +766,51 @@ export function App() {
     go({ name: "settings", section: "general" });
     setSettingsList(true);
   };
-  /** Leaves the settings for where they were opened from: a bots' page, or home. */
+  /** A direct link has no opener. */
   const closeSettings = () => {
     const from = settingsFrom.current;
     if (!from) return go({ name: "home" });
-    settingsFrom.current = null;
     setSettingsList(false);
     navigateBack(from);
+  };
+  keyActions.current = {
+    search: () => {
+      setSearching(true);
+      return true;
+    },
+    lock: () => {
+      lockApp(state.lockPin);
+      return true;
+    },
+    settings: () => {
+      openSettings();
+      return true;
+    },
+    projects: () => {
+      go({ name: "projects" });
+      return true;
+    },
+    planner: () => {
+      go({ name: "planner" });
+      return true;
+    },
+    bots: () => {
+      go({ name: "bots" });
+      return true;
+    },
+    decisions: () => {
+      setDrawer(false);
+      openDecisions(true);
+      return true;
+    },
+    compose: () => {
+      const field = content.current?.querySelector<HTMLTextAreaElement>(
+        "#bottom textarea[role=combobox]:not(:disabled)",
+      );
+      if (!field || field.closest("[inert]") || !field.getClientRects().length) return false;
+      field.focus();
+      return document.activeElement === field;
+    },
   };
   const openAgents = () => go({ name: "settings", section: "agents" });
   const openMcp = () => go({ name: "settings", section: "mcp" });
@@ -575,7 +835,10 @@ export function App() {
     const items = t && liveState.items[t.id];
     if (!t || !items) return;
     const save = (all: Item[]) =>
-      downloadMarkdown(exportFileName(t.title), threadMarkdown(t, all, state.agents));
+      setExportCopy({
+        thread: t,
+        source: threadMarkdown(t, all, liveState.agents, liveState.bots),
+      });
     const held = liveState.held[t.id];
     if (!held?.earlier) return save(items);
     // Only the end of a long thread is here: what is before it is asked for, a page at a time.
@@ -637,17 +900,13 @@ export function App() {
     // A review goes whole: its thread takes its reviewers' with it.
     const members = state.threads.filter((m) => m.parentId === t.id).length;
     setConfirm({
-      title: members
-        ? t.prReview
-          ? "Supprimer cette revue ?"
-          : "Supprimer ces fils ?"
-        : "Supprimer cette discussion ?",
+      title: members ? (t.prReview ? tr("deleteReview") : tr("deleteThreads")) : tr("deleteChat"),
       text: members
-        ? `« ${t.title} » et les ${members} fils qui en dépendent seront supprimés, avec leurs copies de travail. Leurs branches restent dans le dépôt, avec leurs commits.`
+        ? tr("deleteFamily", t.title, members)
         : t.workspace
-          ? `« ${t.title} » et sa copie de travail seront supprimées. Sa branche ${t.workspace.branch} reste dans le dépôt, avec ses commits.`
-          : `« ${t.title} » sera supprimée, avec tous ses messages.`,
-      action: "Supprimer",
+          ? tr("deleteWorktree", t.title, t.workspace.branch)
+          : tr("deleteMessages", t.title),
+      action: tr("removeForever"),
       // The box stays open, and says why, until the server has really deleted it.
       run: async () => {
         await connection.request({ type: "thread.delete", requestId: newId(), threadId: t.id });
@@ -660,9 +919,9 @@ export function App() {
     if (!p) return;
     const count = state.threads.filter((t) => t.projectId === id).length;
     setConfirm({
-      title: "Retirer ce projet ?",
-      text: `« ${p.name} » quitte MoonAgentic${count ? `, avec ses ${count} discussion${count > 1 ? "s" : ""} et leurs copies de travail` : ""}. Le dossier ${p.path} et ses branches restent intacts.`,
-      action: "Retirer",
+      title: tr("removeProject"),
+      text: tr("leaveProject", p.name, count ? plural("withChats", count) : "", p.path),
+      action: tr("remove"),
       run: async () => {
         await connection.request({ type: "project.remove", requestId: newId(), projectId: id });
         if (thread?.projectId === id || routeProject?.id === id) go({ name: "home" });
@@ -681,12 +940,12 @@ export function App() {
   }[] = thread
     ? [
         {
-          label: "Renommer",
+          label: tr("rename"),
           icon: "edit",
           run: () => renameThread(thread),
         },
         {
-          label: thread.pinned ? "Désépingler" : "Épingler",
+          label: thread.pinned ? tr("unpin") : tr("pin"),
           icon: "star",
           run: () => togglePin(thread.id, !thread.pinned),
         },
@@ -694,7 +953,7 @@ export function App() {
           ? []
           : [
               {
-                label: thread.unread ? "Marquer comme lu" : "Marquer comme non lu",
+                label: thread.unread ? tr("markRead") : tr("markUnread"),
                 icon: "dot" as const,
                 run: () =>
                   connection.send({
@@ -704,9 +963,18 @@ export function App() {
                   }),
               },
             ]),
-        { label: "Exporter en Markdown", icon: "file", run: () => exportThread() },
+        { label: tr("exportMarkdown"), icon: "file", run: () => exportThread() },
+        ...(thread.workspace?.base && !thread.archived
+          ? [
+              {
+                label: tr("recoveryCopies"),
+                icon: "back" as const,
+                run: () => setRecovery(thread.id),
+              },
+            ]
+          : []),
         {
-          label: looseThread ? "Paramètres de la discussion" : "Paramètres du fil",
+          label: looseThread ? tr("chatSettings") : tr("threadSettings"),
           icon: "gear",
           run: () => setThreadSetup(true),
         },
@@ -714,7 +982,7 @@ export function App() {
         ...(looseThread && !thread.archived && codeProjects.some((p) => !p.locked)
           ? [
               {
-                label: "Déplacer vers un projet",
+                label: tr("moveProject"),
                 icon: "folder" as const,
                 keep: true,
                 run: () => turnMenuPage("move"),
@@ -722,58 +990,56 @@ export function App() {
             ]
           : []),
         {
-          label: thread.archived ? "Rouvrir" : "Marquer résolu",
+          label: thread.archived ? tr("reopen") : tr("markResolved"),
           icon: "check",
           sep: true,
           run: () => setArchived(thread.id, !thread.archived),
         },
-        { label: "Supprimer…", icon: "x", danger: true, run: () => askDeleteThread(thread) },
+        { label: tr("deleteMenu"), icon: "x", danger: true, run: () => askDeleteThread(thread) },
       ]
     : [];
   const quickActions: QuickAction[] = [
     {
-      label: "Nouvelle discussion",
+      label: tr("newChat"),
       icon: <I n="edit" s={17} />,
       run: newLoose,
     },
     {
-      label: "Nouveau projet",
+      label: tr("newProject"),
       icon: <I n="folder" s={17} />,
       run: () => setCreatingProject(true),
     },
-    { label: "Projets", icon: <I n="folder" s={17} />, run: () => go({ name: "projects" }) },
+    { label: tr("projects"), icon: <I n="folder" s={17} />, run: () => go({ name: "projects" }) },
     ...(project && !project.locked
       ? [
           {
-            label: `Verrouiller le projet ${project.name}`,
+            label: tr("lockProject", project.name),
             icon: <I n="lock" s={17} />,
             run: () => lockOne(project),
           },
         ]
       : []),
-    { label: "Connexions", icon: <I n="plug" s={17} />, run: openAgents },
-    { label: "Serveurs MCP", icon: <I n="plug" s={17} />, run: openMcp },
+    { label: tr("connections"), icon: <I n="plug" s={17} />, run: openAgents },
+    { label: tr("mcpServers"), icon: <I n="plug" s={17} />, run: openMcp },
     ...(thread
       ? [
           {
-            label: thread.pinned ? "Désépingler cette discussion" : "Épingler cette discussion",
+            label: thread.pinned ? tr("unpinChat") : tr("pinChat"),
             icon: <I n="star" s={17} />,
             run: () => togglePin(thread.id, !thread.pinned),
           },
           {
-            label: "Exporter cette discussion en Markdown",
+            label: tr("exportChat"),
             icon: <I n="file" s={17} />,
             run: () => exportThread(),
           },
           {
-            label: thread.archived
-              ? "Rouvrir cette discussion"
-              : "Marquer cette discussion résolue",
+            label: thread.archived ? tr("reopenChat") : tr("resolveChat"),
             icon: <I n="check" s={17} />,
             run: () => setArchived(thread.id, !thread.archived),
           },
           {
-            label: "Supprimer cette discussion",
+            label: tr("trashChat"),
             icon: <I n="x" s={17} />,
             run: () => askDeleteThread(thread),
           },
@@ -819,7 +1085,7 @@ export function App() {
     renaming && (
       <button
         className={className}
-        aria-label="Valider le nom"
+        aria-label={tr("saveName")}
         // The field keeps its focus: its own blur would save it a second time.
         onPointerDown={(e) => e.preventDefault()}
         onClick={() => {
@@ -840,8 +1106,8 @@ export function App() {
             <I n="check" s={13} />
           </span>
           <span className="tx">
-            <b>Résolution en cours…</b>
-            <small>Sauvegarde des fichiers et rangement du fil.</small>
+            <b>{tr("resolving")}</b>
+            <small>{tr("savingThread")}</small>
           </span>
         </div>
       )}
@@ -851,12 +1117,8 @@ export function App() {
             <I n="check" s={13} />
           </span>
           <span className="tx">
-            <b>Ce fil est résolu</b>
-            <small>
-              {archiving[t.id] === false
-                ? "Restauration de la copie de travail…"
-                : "Envoie un message pour le rouvrir."}
-            </small>
+            <b>{tr("resolvedThread")}</b>
+            <small>{archiving[t.id] === false ? tr("restoringTree") : tr("messageToReopen")}</small>
           </span>
           <button
             className="reopen press"
@@ -864,7 +1126,7 @@ export function App() {
             aria-busy={archiving[t.id] === false || undefined}
             onClick={() => setArchived(t.id, false)}
           >
-            {archiving[t.id] === false ? "Réouverture…" : "Rouvrir"}
+            {archiving[t.id] === false ? tr("reopening") : tr("reopen")}
           </button>
         </div>
       )}
@@ -882,6 +1144,9 @@ export function App() {
       {t && !t.archived && renderDecisionCard(t, t.kind === "coordinator")}
       <Composer
         key={t?.id ?? "new"}
+        inSettings={route.name === "settings"}
+        incoming={incoming}
+        onDraftTaken={() => stage(undefined)}
         agents={state.agents}
         favorites={state.favorites}
         thread={t}
@@ -933,7 +1198,7 @@ export function App() {
           }}
         />
       )}
-      {composerFor(coordinator, "Écrire au coordinateur")}
+      {composerFor(coordinator, tr("writeCoordinator"))}
     </>
   );
 
@@ -979,19 +1244,19 @@ export function App() {
       : undefined;
   const pageTitle =
     route.name === "projects"
-      ? "Projets"
+      ? tr("projects")
       : route.name === "artifacts"
-        ? "Artefacts"
+        ? tr("artifacts")
         : route.name === "prs"
           ? "Pull requests"
           : route.name === "settings"
-            ? "Réglages"
+            ? tr("settings")
             : undefined;
   const menuButton = (dot = false) => (
     <button
       className="gb glass press"
       data-a="drawer"
-      aria-label="Menu"
+      aria-label={tr("menu")}
       onClick={() => setDrawer(true)}
     >
       <I n="menu2" />
@@ -1017,7 +1282,7 @@ export function App() {
         {looseThread ? (
           menuButton()
         ) : (
-          <button className="gb press" aria-label="Retour" onClick={threadBack}>
+          <button className="gb press" aria-label={tr("back")} onClick={threadBack}>
             <I n="back" s={20} />
           </button>
         )}
@@ -1026,8 +1291,8 @@ export function App() {
             <HeaderRename
               key={thread.id}
               initial={renaming.title}
-              label={renaming.loose ? "Nom de la discussion" : "Nom du fil"}
-              sub={threadAgent?.name ?? "Agent retiré"}
+              label={renaming.loose ? tr("chatName") : tr("threadName")}
+              sub={threadAgent?.name ?? tr("agentRemoved")}
               onDone={finishRename}
             />
             {renderRenameConfirm("gb press tok", 18)}
@@ -1036,7 +1301,11 @@ export function App() {
           <button
             ref={threadTitle}
             className="phb"
-            aria-label={`${thread.title}, actions du fil`}
+            aria-label={tr(
+              "namedThreadActions",
+              thread.title,
+              looseThread ? "" : ` ${threadAgent?.name ?? tr("agentRemoved")}`,
+            )}
             aria-haspopup="menu"
             aria-expanded={threadMenu}
             onClick={openThreadMenuWide}
@@ -1046,11 +1315,11 @@ export function App() {
             </span>
             <span className="pht">{thread.title}</span>
             {thread.pinned && (
-              <i className="tpn" role="img" aria-label="Épinglé">
+              <i className="tpn" role="img" aria-label={tr("pinned")}>
                 <I n="star" s={12} />
               </i>
             )}
-            {!looseThread && <span className="phs">{threadAgent?.name ?? "Agent retiré"}</span>}
+            {!looseThread && <span className="phs">{threadAgent?.name ?? tr("agentRemoved")}</span>}
             <span className="phc">
               <I n="down" s={13} />
             </span>
@@ -1063,7 +1332,7 @@ export function App() {
           {thread.workspace && !thread.archived && !looseThread && (
             <button
               className="gb press"
-              aria-label={reviewCount ? `Modifications : ${reviewCount} à revoir` : "Modifications"}
+              aria-label={reviewCount ? tr("reviewChanges", reviewCount) : tr("changes")}
               aria-pressed={reviewing}
               onClick={() => setReviewOpen(!reviewing)}
             >
@@ -1073,7 +1342,7 @@ export function App() {
           <button
             ref={threadGear}
             className="gb press"
-            aria-label={looseThread ? "Paramètres de la discussion" : "Paramètres du fil"}
+            aria-label={looseThread ? tr("chatSettings") : tr("threadSettings")}
             aria-expanded={threadSetup}
             onClick={() => setThreadSetup(true)}
           >
@@ -1101,7 +1370,7 @@ export function App() {
       <>
         <button
           className="gb glass press"
-          aria-label="Retour"
+          aria-label={tr("back")}
           onClick={() =>
             navigateBack(
               artifactsProject
@@ -1114,7 +1383,7 @@ export function App() {
         </button>
         <div className="ctr">
           <div className="ttl glass">
-            <b>Artefacts</b>
+            <b>{tr("artifacts")}</b>
             {artifactsProject && <span>{artifactsProject.name}</span>}
           </div>
         </div>
@@ -1124,14 +1393,14 @@ export function App() {
       <>
         <button
           className="gb glass press"
-          aria-label="Retour"
+          aria-label={tr("back")}
           onClick={() => setProjectTab("chat")}
         >
           <I n="back" />
         </button>
         <div className="ctr">
           <div className="ttl glass">
-            <b>Vue d'ensemble</b>
+            <b>{tr("overview")}</b>
             <span>{routeProject.name}</span>
           </div>
         </div>
@@ -1150,7 +1419,11 @@ export function App() {
                 <button
                   ref={projectName}
                   className={`phb${routeProject.color ? ` pc-${routeProject.color}` : ""}`}
-                  aria-label={`Projet ${routeProject.name}${routeProject.paused ? ", en pause" : ""}`}
+                  aria-label={tr(
+                    "namedProject",
+                    routeProject.name,
+                    routeProject.paused ? tr("pausedSuffix") : "",
+                  )}
                   aria-haspopup="menu"
                   aria-expanded={projectMenu}
                   onClick={() => setProjectMenu(!projectMenu)}
@@ -1159,7 +1432,7 @@ export function App() {
                     <ProjectIcon project={routeProject} size={18} />
                   </span>
                   <span className="pht">{routeProject.name}</span>
-                  {routeProject.paused && <span className="phs">En pause</span>}
+                  {routeProject.paused && <span className="phs">{tr("paused")}</span>}
                   <span className="phc">
                     <I n="down" s={13} />
                   </span>
@@ -1172,7 +1445,7 @@ export function App() {
               <div className="phr">
                 <button
                   className="gb press"
-                  aria-label="Paramètres du projet"
+                  aria-label={tr("projectSettings")}
                   aria-expanded={projectSetup}
                   onClick={() => setProjectSetup(true)}
                 >
@@ -1180,7 +1453,7 @@ export function App() {
                 </button>
                 <button
                   className={`gb press${split ? " pside" : ""}`}
-                  aria-label="Fils du projet"
+                  aria-label={tr("projectThreads")}
                   aria-expanded={split ? pane.open : undefined}
                   onClick={() =>
                     split ? setPane((was) => ({ open: !was.open })) : setProjectTab("overview")
@@ -1205,7 +1478,7 @@ export function App() {
                 <>
                   <button
                     className={`pava glass press${routeProject.color ? ` pc-${routeProject.color}` : ""}`}
-                    aria-label={`Projet ${routeProject.name}`}
+                    aria-label={tr("projectTitle", routeProject.name)}
                     aria-haspopup="menu"
                     onClick={() => setProjectMenu(!projectMenu)}
                   >
@@ -1230,7 +1503,7 @@ export function App() {
             {routeProject && !routeProject.locked && (
               <button
                 className="gb glass press"
-                aria-label="Vue d'ensemble"
+                aria-label={tr("overview")}
                 onClick={() => setProjectTab("overview")}
               >
                 <I n="list" s={21} />
@@ -1247,7 +1520,7 @@ export function App() {
         <>
           <button
             className="gb glass press"
-            aria-label="Retour"
+            aria-label={tr("back")}
             onClick={() =>
               thread &&
               openProjects.some((p) => p.id === thread.projectId && !isDiscussionsProject(p))
@@ -1262,8 +1535,8 @@ export function App() {
               <HeaderRename
                 key={thread.id}
                 initial={renaming.title}
-                label={renaming.loose ? "Nom de la discussion" : "Nom du fil"}
-                sub={threadAgent?.name ?? "Agent retiré"}
+                label={renaming.loose ? tr("chatName") : tr("threadName")}
+                sub={threadAgent?.name ?? tr("agentRemoved")}
                 onDone={finishRename}
               />
             ) : thread && threadPlan ? (
@@ -1281,7 +1554,11 @@ export function App() {
                     ? {
                         role: "button",
                         tabIndex: 0,
-                        "aria-label": `${thread.title}, actions du fil`,
+                        "aria-label": tr(
+                          "threadMoreActions",
+                          thread.title,
+                          threadAgent?.name ?? tr("agentRemoved"),
+                        ),
                         "aria-haspopup": "menu" as const,
                         "aria-expanded": threadMenu,
                         onClick: () => setThreadMenu(!threadMenu),
@@ -1296,13 +1573,13 @@ export function App() {
                 >
                   <b>
                     {thread.pinned && (
-                      <i className="tpn" role="img" aria-label="Épinglé">
+                      <i className="tpn" role="img" aria-label={tr("pinned")}>
                         <I n="star" s={12} />
                       </i>
                     )}
                     {thread.title}
                   </b>
-                  <span>{threadAgent?.name ?? "Agent retiré"}</span>
+                  <span className="thread-by">{threadAgent?.name ?? tr("agentRemoved")}</span>
                 </div>
               )
             )}
@@ -1313,9 +1590,7 @@ export function App() {
             <UpdCap>
               {thread.workspace && !thread.archived && !looseThread && (
                 <button
-                  aria-label={
-                    reviewCount ? `Modifications : ${reviewCount} à revoir` : "Modifications"
-                  }
+                  aria-label={reviewCount ? tr("reviewChanges", reviewCount) : tr("changes")}
                   aria-pressed={reviewing}
                   onClick={() => setReviewOpen(!reviewing)}
                 >
@@ -1326,7 +1601,7 @@ export function App() {
                 <button
                   ref={threadGear}
                   className={threadSetup ? "act" : undefined}
-                  aria-label="Paramètres de la discussion"
+                  aria-label={tr("chatSettings")}
                   aria-haspopup="menu"
                   aria-expanded={threadSetup}
                   onClick={() => setThreadSetup(!threadSetup)}
@@ -1337,7 +1612,7 @@ export function App() {
                 <button
                   ref={threadGear}
                   className={threadMenu ? "act" : undefined}
-                  aria-label="Actions du fil"
+                  aria-label={tr("threadActions")}
                   aria-haspopup="menu"
                   aria-expanded={threadMenu}
                   onClick={() => setThreadMenu(!threadMenu)}
@@ -1365,11 +1640,11 @@ export function App() {
 
   /** What is written from, floating at the bottom of the page: none where there is nothing to write to. */
   const bottom =
-    route.name === "home"
+    draftRoute.name === "home"
       ? composerFor(undefined)
-      : route.name === "thread"
-        ? thread && composerFor(thread)
-        : route.name === "project" &&
+      : draftRoute.name === "thread"
+        ? draftThread && composerFor(draftThread)
+        : draftRoute.name === "project" &&
             // A locked project's page has nothing to write to until the code is given; under
             // « Fils » the coordinator's conversation is out of sight, and so is its composer.
             !routeProject?.locked &&
@@ -1382,9 +1657,17 @@ export function App() {
       id="scr"
       className={`scr${screenClasses(screen)}${drawerOpen ? " open" : ""}${route.name === "home" ? " tabs" : ""}${tabPop && route.name === "home" ? " tp" : ""}${threadMenu ? " tm" : ""}${split && !pane.open ? " pclosed" : ""}${flags ? ` ${flags}` : ""}`}
       data-s={screenName}
+      data-connected={state.ready && state.status === "open" ? "yes" : "no"}
     >
       <Sprite />
-      <aside className="drawer" id="drawer" aria-label="Menu" inert={!screen.wide && !drawerOpen}>
+      <aside
+        className="drawer"
+        ref={drawerRoot}
+        tabIndex={-1}
+        id="drawer"
+        aria-label={tr("menu")}
+        inert={route.name === "settings" || (!screen.wide && !drawerOpen)}
+      >
         <Sidebar
           state={sideState}
           archiving={archiving}
@@ -1400,6 +1683,10 @@ export function App() {
           onListActions={() => quickActions}
           onOpenProjects={() => go({ name: "projects" })}
           onOpenBots={() => go({ name: "bots" })}
+          onOpenDecisions={() => {
+            setDrawer(false);
+            openDecisions(true);
+          }}
           onOpenPlanner={() => go({ name: "planner" })}
           onOpenArtifacts={() => go({ name: "artifacts" })}
           onOpenPrs={() => go({ name: "prs" })}
@@ -1429,12 +1716,41 @@ export function App() {
           onOpenSettings={openSettings}
         />
       </aside>
-      <section className="main" id="main">
+      {decisions && (
+        <DecisionInbox
+          close={() => openDecisions(false)}
+          go={(id, itemId) => {
+            if (itemId) focusItem(id, itemId);
+            go({ name: "thread", threadId: id });
+          }}
+        />
+      )}
+      <section
+        className="main"
+        ref={content}
+        role="main"
+        tabIndex={-1}
+        aria-label={
+          pageTitle ??
+          (route.name === "home"
+            ? tr("home")
+            : route.name === "planner"
+              ? route.view === "agenda"
+                ? tr("agenda")
+                : tr("planner")
+              : route.name === "bots"
+                ? tr("bots")
+                : (routeProject?.name ?? thread?.title ?? tr("chat")))
+        }
+        id="main"
+        inert={route.name === "settings"}
+      >
         {botView ? (
           <ErrorBoundary key="bots" resetKey={viewKey(botView)}>
             <Suspense fallback={<div className="view" />}>
               <BotsView
                 view={botView}
+                inSettings={route.name === "settings"}
                 bots={state.bots}
                 threads={state.threads}
                 agents={state.agents}
@@ -1446,10 +1762,7 @@ export function App() {
                 confirm={setConfirm}
                 menu={() => setDrawer(true)}
                 decision={(t) => renderDecisionCard(t, false)}
-                openSettings={(section) => {
-                  go({ name: "settings", section });
-                  settingsFrom.current = routeOf(botView);
-                }}
+                openSettings={(section) => go({ name: "settings", section })}
                 onGo={(view, back) => {
                   setDrawer(false);
                   if (back) navigateBack(routeOf(view));
@@ -1459,7 +1772,7 @@ export function App() {
             </Suspense>
           </ErrorBoundary>
         ) : route.name === "home" || route.name === "settings" ? (
-          <Home loading={!state.ready} />
+          <Home loading={!state.ready} onStart={() => start(true)} />
         ) : route.name === "thread" ? (
           thread ? (
             <ThreadView
@@ -1477,9 +1790,7 @@ export function App() {
                       <I n="bubble" s={24} />
                     </span>
                     <b>
-                      {state.projects.some((p) => p.locked)
-                        ? "Ce fil n'existe plus, ou son projet est verrouillé"
-                        : "Ce fil n'existe plus"}
+                      {state.projects.some((p) => p.locked) ? tr("goneOrLocked") : tr("threadGone")}
                     </b>
                   </>
                 )}
@@ -1493,9 +1804,11 @@ export function App() {
                 <span className="ei">
                   <I n="lock" s={24} />
                 </span>
-                <b>{routeProject.name} est verrouillé</b>
+                <b>
+                  {routeProject.name} {tr("isLocked")}
+                </b>
                 <button className="newth press" onClick={() => askUnlock(routeProject)}>
-                  Déverrouiller
+                  {tr("unlock")}
                 </button>
               </div>
             </div>
@@ -1507,7 +1820,7 @@ export function App() {
                     <span className="ei">
                       <I n="folder" s={24} />
                     </span>
-                    <b>Ce projet n'existe plus</b>
+                    <b>{tr("projectGone")}</b>
                   </>
                 )}
               </div>
@@ -1526,12 +1839,12 @@ export function App() {
                     {recent && (
                       <button className="ppill" onClick={() => openThread(recent.id)}>
                         <I n="clock" s={14} />
-                        Reprendre le travail récent
+                        {tr("resumeWork")}
                       </button>
                     )}
                     <button className="ppill" onClick={openMcp}>
                       <I n="plug" s={14} />
-                      Utiliser mes outils
+                      {tr("myTools")}
                     </button>
                   </div>
                 );
@@ -1566,6 +1879,9 @@ export function App() {
           )
         ) : route.name === "projects" ? (
           <ProjectsPage
+            filter={projectFilter}
+            onFilter={setProjectFilter}
+            onOpenThread={openThread}
             projects={state.projects}
             threads={state.threads}
             onPickProject={(id) => {
@@ -1679,7 +1995,7 @@ export function App() {
             }
             className={`pmenu tmn${screen.roomy ? " tml" : ""}${threadMenu ? "" : " out"}${threadPage.from === undefined ? "" : ` still tsw ${threadPage.page === "move" ? "fw" : "bk"}`}`}
             role="menu"
-            aria-label={threadPage.page === "move" ? "Déplacer vers un projet" : "Actions du fil"}
+            aria-label={threadPage.page === "move" ? tr("moveProject") : tr("threadActions")}
             aria-hidden={!threadMenu}
             key={threadPage.page}
           >
@@ -1692,7 +2008,7 @@ export function App() {
                   onClick={() => turnMenuPage("main")}
                 >
                   <I n="back" s={20} />
-                  <span className="nm">Déplacer vers</span>
+                  <span className="nm">{tr("moveTo")}</span>
                 </button>
                 <div className="psep" style={{ "--i": 1 } as React.CSSProperties} />
                 {codeProjects
@@ -1738,6 +2054,22 @@ export function App() {
             )}
           </div>
         )}
+        {route.name === "project" &&
+          routeProject &&
+          !routeProject.locked &&
+          notebook === routeProject.id && (
+            <Suspense fallback={null}>
+              <Notebook
+                projectId={routeProject.id}
+                onClose={() => setNotebook(undefined)}
+                onOpen={(id, itemId) => {
+                  setNotebook(undefined);
+                  focusItem(id, itemId);
+                  openThread(id);
+                }}
+              />
+            </Suspense>
+          )}
         {route.name === "project" && routeProject && !routeProject.locked && projectMenuSeen && (
           <Suspense fallback={null}>
             <ProjectMenu
@@ -1752,6 +2084,7 @@ export function App() {
               onClose={() => setProjectMenu(false)}
               onRename={() => setRenamingProject(true)}
               onSettings={() => setProjectSetup(true)}
+              onNotebook={() => setNotebook(routeProject.id)}
               onLock={() => lockOne(routeProject)}
               onRemove={() => askRemoveProject(routeProject.id)}
             />
@@ -1770,7 +2103,7 @@ export function App() {
           <aside
             className="rpan"
             id="rpan"
-            aria-label="Fils du projet"
+            aria-label={tr("projectThreads")}
             aria-hidden={!pane.open}
             inert={!pane.open}
           >
@@ -1778,7 +2111,7 @@ export function App() {
               <div className="pin" key={paneThread.id}>
                 <div className="phd crumb">
                   <button className="cr press" onClick={() => setPane({ open: true })}>
-                    Fils de discussion
+                    {tr("chatThreads")}
                   </button>
                   <span className="csep" aria-hidden>
                     ›
@@ -1787,27 +2120,29 @@ export function App() {
                   <span className="sp" />
                   <button
                     className="ib press"
-                    aria-label="Ouvrir le fil en pleine page"
+                    aria-label={tr("threadFullscreen")}
                     onClick={() => go({ name: "thread", threadId: paneThread.id })}
                   >
                     <I n="ext" s={17} />
                   </button>
                   <button
                     className="ib press"
-                    aria-label="Fermer le panneau"
+                    aria-label={tr("closePanel")}
                     onClick={() => setPane({ open: false })}
                   >
                     <I n="x" s={18} />
                   </button>
                 </div>
-                <ThreadView
-                  thread={paneThread}
-                  agents={state.agents}
-                  threads={state.threads}
-                  onOpenThread={openThread}
-                />
+                {route.name !== "settings" && (
+                  <ThreadView
+                    thread={paneThread}
+                    agents={state.agents}
+                    threads={state.threads}
+                    onOpenThread={openThread}
+                  />
+                )}
                 <div className="pbt">
-                  {composerFor(paneThread, "Orienter ce fil", "Orienter ce fil")}
+                  {composerFor(paneThread, tr("steerThread"), tr("steerThread"))}
                 </div>
               </div>
             ) : (
@@ -1817,6 +2152,57 @@ export function App() {
         )}
         <div className="veil" id="veil" onClick={() => setDrawer(false)} />
       </section>
+      {share && offer && state.ready && state.status === "open" && !appLock.locked() && (
+        <LazyOverlay
+          open
+          retry={NativeInbox.retry}
+          resetKey={offer.id}
+          onClose={() => {
+            share.cancel(offer.id);
+            openDraft(undefined);
+          }}
+        >
+          <NativeInbox
+            key={offer.id}
+            offer={offer}
+            share={share}
+            projects={codeProjects}
+            agents={state.agents}
+            threads={state.threads}
+            initial={project?.id}
+            onClose={() => openDraft(undefined)}
+            onDone={(draft) => {
+              openDraft(undefined);
+              start(false);
+              go(draft.threadId ? { name: "thread", threadId: draft.threadId } : { name: "home" });
+              pickProject(draft.projectId);
+              stage(draft);
+            }}
+          />
+        </LazyOverlay>
+      )}
+      {intro && (
+        <LazyOverlay
+          open
+          retry={GettingStarted.retry}
+          resetKey="intro"
+          onClose={() => start(false)}
+        >
+          <GettingStarted
+            projects={codeProjects}
+            agents={state.agents}
+            onClose={() => start(false)}
+            onAgents={() => {
+              start(false);
+              openAgents();
+            }}
+            onNewProject={() => {
+              start(false);
+              setCreatingProject(true);
+            }}
+          />
+        </LazyOverlay>
+      )}
       {thread?.workspace && !thread.archived && (
         <LazyOverlay
           open={reviewing}
@@ -1829,6 +2215,7 @@ export function App() {
             open={reviewing}
             thread={thread}
             review={state.reviews[thread.id]}
+            initialView={thread.id === restored?.thread ? reviewOnWake.current : undefined}
             onClose={() => setReviewOpen(false)}
           />
         </LazyOverlay>
@@ -1865,6 +2252,72 @@ export function App() {
             onOpenMcp={openMcp}
           />
         </LazyOverlay>
+      )}
+      {handoff && changingTo && (
+        <Suspense fallback={null}>
+          <Handoff
+            key={handoff.key}
+            thread={changingTo}
+            proposal={handoff}
+            agents={state.agents}
+            servers={state.mcpServers}
+            onClose={() => setHandoff(undefined)}
+          />
+        </Suspense>
+      )}
+      {delivery && deliveryAvailable && (
+        <Suspense fallback={null}>
+          <DeliveryDesk
+            selection={delivery}
+            projects={codeProjects}
+            threads={state.threads}
+            onClose={() => setDelivery(undefined)}
+          />
+        </Suspense>
+      )}
+      {missionDesk && showMissions && (
+        <Suspense fallback={null}>
+          <MissionDesk
+            selection={missionDesk}
+            key={missionDesk.projectId}
+            onClose={() => setMissionDesk(undefined)}
+            onOpen={(id, itemId) => {
+              setMissionDesk(undefined);
+              if (itemId) focusItem(id, itemId);
+              openThread(id);
+            }}
+          />
+        </Suspense>
+      )}
+      {exportCopy && exporting && (
+        <Suspense fallback={null}>
+          <ShareCheck
+            key={exportCopy.thread.id}
+            source={[exportCopy.source]}
+            dest="Fichier Markdown sur cet appareil. Si la copie change, son nom devient discussion.md."
+            label={tr("downloadMarkdown")}
+            onClose={() => setExportCopy(undefined)}
+            onConfirm={(copies) => {
+              const t = exportCopy.thread;
+              const live = connection.getState();
+              if (
+                live.threads.some((row) => row.id === t.id && row.projectId === t.projectId) &&
+                live.projects.some((p) => p.id === t.projectId && !p.locked)
+              ) {
+                downloadMarkdown(
+                  copies[0] === exportCopy.source ? exportFileName(t.title) : "discussion.md",
+                  copies[0]!,
+                );
+              }
+              setExportCopy(undefined);
+            }}
+          />
+        </Suspense>
+      )}
+      {thread && recovery === thread.id && (
+        <Suspense fallback={null}>
+          <RestoreSheet thread={thread} onClose={() => setRecovery(undefined)} />
+        </Suspense>
       )}
       {thread && threadSetupSeen && (
         <LazyOverlay
@@ -1906,7 +2359,14 @@ export function App() {
               coordinator={state.coordinator}
               projects={state.projects}
               lockPin={state.lockPin}
-              projectId={project?.id}
+              projectId={
+                startProject({
+                  projects: state.projects,
+                  projectOrder: state.projectOrder,
+                  looseHome: false,
+                  pickedProjectId,
+                })?.id
+              }
               mcpServers={state.mcpServers}
               mcpSecretsError={state.mcpSecretsError}
               hermes={state.hermes}
@@ -1964,10 +2424,10 @@ export function App() {
       {state.status === "closed" && (
         <div className="offp glass" role="status">
           <span className="t2-spin" />
-          Reconnexion
+          {tr("reconnecting")}
         </div>
       )}
-      <Sheet open={usageOpen} onClose={() => setUsageOpen(false)} title="Utilisation" tall>
+      <Sheet open={usageOpen} onClose={() => setUsageOpen(false)} title={tr("usage")} tall>
         <div className="sbody">
           {usageOpen && (
             <Suspense fallback={null}>
@@ -2005,7 +2465,7 @@ function Toast({ notice }: { notice: string | null }) {
       <span>{said.current}</span>
       {said.current && (
         <button tabIndex={notice ? 0 : -1} onClick={() => connection.dismissNotice()}>
-          Fermer
+          {tr("close")}
         </button>
       )}
     </div>
@@ -2076,6 +2536,7 @@ function HomeCapsule(props: {
   onLock?: () => void;
 }) {
   const quotas = useQuotas();
+  const keys = useKeymap();
   const worst = tightest(quotas.find((q) => q.agentId === props.agentId));
   const name = props.agents.find((a) => a.id === props.agentId)?.name;
   if (!worst && !props.onLock) return <TopRight />;
@@ -2083,7 +2544,7 @@ function HomeCapsule(props: {
     <UpdCap>
       {worst && (
         <button
-          aria-label={`Utilisation de ${name ?? "l'agent"} : ${Math.round(worst.usedPercent)} %`}
+          aria-label={tr("usageOf", name ?? tr("agent"), Math.round(worst.usedPercent))}
           onClick={props.onUsage}
         >
           <Ring percent={worst.usedPercent} />
@@ -2091,8 +2552,9 @@ function HomeCapsule(props: {
       )}
       {props.onLock && (
         <button
-          aria-label="Verrouiller l'app"
-          title="Verrouiller l'app (Ctrl Maj L)"
+          aria-label={tr("lockApp")}
+          title={titleKey(tr("lockApp"), keys.lock)}
+          aria-keyshortcuts={ariaKey(keys.lock)}
           onClick={props.onLock}
         >
           <I n="lock" s={20} />
@@ -2156,11 +2618,11 @@ function ProjectRename({ project, onDone }: { project: Project; onDone: () => vo
       <span className="phi">
         <ProjectIcon project={project} size={18} />
       </span>
-      <input {...inputProps} aria-label="Nom du projet" maxLength={120} />
+      <input {...inputProps} aria-label={tr("projectName")} maxLength={120} />
       <button
         type="button"
         className="phok"
-        aria-label="Valider le nom"
+        aria-label={tr("saveName")}
         onPointerDown={(e) => e.preventDefault()}
         onClick={() => finish(true)}
       >
@@ -2233,27 +2695,25 @@ function LazyOverlay({
         retry();
       }}
       fallback={(error, again) => (
-        <Sheet open={open} onClose={onClose} label="Impossible de charger cet écran">
-          <div className="cfw" role="alertdialog" aria-label="Impossible de charger cet écran">
+        <Sheet open={open} onClose={onClose} label={tr("loadError")}>
+          <div className="cfw" role="alertdialog" aria-label={tr("loadError")}>
             <div className="grab" />
-            <h3>Impossible de charger cet écran</h3>
+            <h3>{tr("loadError")}</h3>
             <span className="ppill">
-              {FETCH_FAILED.test(error.message)
-                ? "Son fichier n'est pas arrivé : vérifie la connexion"
-                : error.message}
+              {FETCH_FAILED.test(error.message) ? tr("loadWhy") : error.message}
             </span>
             <div className="cfa">
               {retried.current ? (
                 <button type="button" className="b2 ink press" onClick={() => location.reload()}>
-                  Recharger la page
+                  {tr("reload")}
                 </button>
               ) : (
                 <button type="button" className="b2 ink press" onClick={again}>
-                  Réessayer
+                  {tr("retry")}
                 </button>
               )}
               <button type="button" className="b2 soft press" onClick={onClose}>
-                Fermer
+                {tr("close")}
               </button>
             </div>
           </div>

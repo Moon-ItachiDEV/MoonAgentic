@@ -1,3 +1,5 @@
+import { activityOf, type TrayData } from "./tray-state.ts";
+import { sleepPolicy, type SleepPolicy } from "./keep-awake.ts";
 // Pure IPC sender and payload guards shared by Electron's main process and tests.
 import { type DesktopNotice, readNotice } from "./notices.ts";
 import { isServerOrigin } from "./window-policy.ts";
@@ -39,8 +41,16 @@ export function validateNoticeCloseTag(value: unknown): string | undefined {
 export type ServerIpcMessage =
   | { moon: "hello" }
   | { moon: "check" }
-  | { moon: "install" }
-  | { moon: "settings"; openAtLogin?: boolean; preventSleep?: boolean }
+  | { moon: "install"; version: string }
+  | { moon: "share.scope"; nonce: string; root?: string }
+  | TrayData
+  | {
+      moon: "settings";
+      openAtLogin?: boolean;
+      preventSleep?: boolean;
+      retrySave?: true;
+      sleepPolicy?: SleepPolicy;
+    }
   | { moon: "notice.show"; notice: DesktopNotice; mutedAs: string }
   | { moon: "notice.close"; tag: string };
 
@@ -52,17 +62,30 @@ export function parseServerIpcMessage(message: unknown): ServerIpcMessage | unde
   if (!message || typeof message !== "object" || Array.isArray(message)) return undefined;
   const m = message as Record<string, unknown>;
   switch (m.moon) {
+    case "activity":
+      return activityOf(m);
     case "hello":
       return { moon: "hello" };
+    case "share.scope":
+      if (typeof m.nonce !== "string" || m.nonce.length > 80) return;
+      return {
+        moon: "share.scope",
+        nonce: m.nonce,
+        ...(typeof m.root === "string" && m.root.length <= 32768 ? { root: m.root } : {}),
+      };
     case "check":
       return { moon: "check" };
     case "install":
-      return { moon: "install" };
+      return typeof m.version === "string" && m.version.length > 0 && m.version.length <= 100
+        ? { moon: "install", version: m.version }
+        : undefined;
     case "settings": {
       const openAtLogin = typeof m.openAtLogin === "boolean" ? m.openAtLogin : undefined;
       const preventSleep = typeof m.preventSleep === "boolean" ? m.preventSleep : undefined;
       return {
         moon: "settings",
+        ...(m.retrySave === true ? { retrySave: true as const } : {}),
+        ...(sleepPolicy(m.sleepPolicy) ? { sleepPolicy: sleepPolicy(m.sleepPolicy) } : {}),
         ...(openAtLogin !== undefined ? { openAtLogin } : {}),
         ...(preventSleep !== undefined ? { preventSleep } : {}),
       };

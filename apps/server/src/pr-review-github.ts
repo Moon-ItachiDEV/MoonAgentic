@@ -1,6 +1,8 @@
 // Pure formatting and reviewer-team selection for local MoonAgentic PR reviews published to GitHub.
 import {
   MOONAGENTIC_REVIEW_MARKER,
+  reviewBlocks,
+  reviewRoles,
   REVIEW_JUDGE,
   REVIEW_SLOTS,
   slotReviewer,
@@ -35,7 +37,7 @@ const stands = (p: ReviewPoint) => p.outcome !== "withdrawn" && p.outcome !== "r
 const plural = (n: number, one: string, many: string) => `${n} ${n > 1 ? many : one}`;
 
 const reviewerLabel = (review: PrReview, index: number): string => {
-  const r = review.reviewers[index];
+  const r = review.reviewers[index]?.served ?? review.reviewers[index];
   if (!r) return `#${index + 1}`;
   const maker = MAKER[r.agentId] ?? r.agentId;
   return r.model ? `${maker} (${r.model})` : maker;
@@ -43,7 +45,7 @@ const reviewerLabel = (review: PrReview, index: number): string => {
 
 /**
  * Computes the GitHub commit status (`MoonAgentic Review`) for a completed PR review:
- * - `failure` when at least one standing critical finding remains;
+ * - `failure` only on a critical finding justified by a person on the reviewed commit;
  * - `success` otherwise, summarizing remaining major/minor points or clean verdict.
  */
 export function githubReviewStatus(review: PrReview): {
@@ -54,11 +56,17 @@ export function githubReviewStatus(review: PrReview): {
   const critical = standing.filter((p) => p.severity === "critical").length;
   const major = standing.filter((p) => p.severity === "major").length;
   const minor = standing.filter((p) => p.severity === "minor").length;
-  if (critical > 0) {
+  const proven = standing.filter((p) => reviewBlocks(review, p)).length;
+  if (critical > 0 && !proven)
+    return {
+      state: "success",
+      description: `MoonAgentic · ${plural(critical, "critique à vérifier", "critiques à vérifier")} · avis consultatif, aucune preuve bloquante`,
+    };
+  if (proven > 0) {
     const extra = major > 0 ? `, ${plural(major, "majeur", "majeurs")}` : "";
     return {
       state: "failure",
-      description: `MoonAgentic : ${plural(critical, "critique", "critiques")}${extra} (voir commentaire)`,
+      description: `MoonAgentic : ${plural(proven, "critique", "critiques")}${extra} (voir commentaire)`,
     };
   }
   if (major > 0) {
@@ -90,6 +98,11 @@ const formatPoint = (review: PrReview, p: ReviewPoint): string => {
   const by = p.by.map((i) => reviewerLabel(review, i)).join(", ");
   const header = `- ${SEVERITY_ICON[p.severity]} **${SEVERITY_LABEL[p.severity]}**${loc ? ` · ${loc}` : ""} — ${escapeInline(p.title)}`;
   const lines = [header];
+  if (p.evidence?.head && p.evidence.head === review.head)
+    lines.push(
+      `  - Décision humaine · ${p.evidence.decision === "keep" ? "retenu" : "écarté"}${p.evidence.test ? " avec référence de test" : ""}`,
+    );
+  else if (p.severity === "critical") lines.push("  - À reproduire · avis consultatif");
   const details = p.notes
     .map((n) =>
       n.detail?.trim() ? `  - *${reviewerLabel(review, n.by)}* : ${escapeInline(n.detail)}` : "",
@@ -130,6 +143,9 @@ export function formatGithubReviewComment(review: PrReview): string {
     .map((r, i) => (r.status === "done" ? reviewerLabel(review, i) : undefined))
     .filter((x): x is string => !!x);
   const meta: string[] = [];
+  if (reviewRoles(review).some((slot) => slot.shared.length))
+    meta.push("modèle commun à plusieurs rôles");
+  if (review.replay) meta.push("relecture ciblée");
   if (review.head) meta.push(`commit \`${review.head.slice(0, 7)}\``);
   if (doneReviewers.length) meta.push(`relecteurs : ${doneReviewers.join(", ")}`);
   if (review.judge?.status === "done") {

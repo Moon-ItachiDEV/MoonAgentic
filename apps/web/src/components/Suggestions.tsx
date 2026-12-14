@@ -1,3 +1,4 @@
+import { tr } from "../i18n/text.ts";
 import type { Skill } from "@moonagentic/protocol";
 import { useLayoutEffect, useRef } from "react";
 import type { ComposerCommand, Trigger } from "../commands.ts";
@@ -15,9 +16,15 @@ export const suggestionKey = (s: Suggestion) =>
       : `$${s.skill.name}`;
 
 const TITLES: Record<Trigger["kind"], string> = {
-  "/": "Commandes",
-  "@": "Mentionner un fichier du projet",
-  $: "Utiliser un skill",
+  get "/"() {
+    return tr("commands");
+  },
+  get "@"() {
+    return tr("mention");
+  },
+  get $() {
+    return tr("useSkill");
+  },
 };
 
 /** The list that opens above the composer while a `/`, `@` or `$` word is typed. */
@@ -74,7 +81,7 @@ function Row({ item }: { item: Suggestion }) {
         </span>
         <small>
           {c.description}
-          {c.hides?.length ? ` · remplace celle de ${c.hides.join(", ")}` : ""}
+          {c.hides?.length ? tr("overrides", c.hides.join(", ")) : ""}
         </small>
         <span className="by">{c.by}</span>
       </>
@@ -85,7 +92,7 @@ function Row({ item }: { item: Suggestion }) {
     return (
       <>
         <span className="nm">{item.path.slice(at + 1)}</span>
-        <small className="mono">{at === -1 ? "racine du projet" : item.path.slice(0, at)}</small>
+        <small className="mono">{at === -1 ? tr("projectRoot") : item.path.slice(0, at)}</small>
       </>
     );
   }
@@ -94,7 +101,7 @@ function Row({ item }: { item: Suggestion }) {
     <>
       <span className="nm">{s.name}</span>
       {s.description && <small>{s.description}</small>}
-      <span className="by">{s.scope === "project" ? "Projet" : "Perso"}</span>
+      <span className="by">{s.scope === "project" ? tr("project") : tr("personal")}</span>
     </>
   );
 }

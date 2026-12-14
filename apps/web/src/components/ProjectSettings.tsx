@@ -1,3 +1,9 @@
+import { region } from "../i18n/locale.ts";
+import { RuleReview, ConfirmInstructions } from "../configuration/RuleReview.tsx";
+import { ProjectProfiles } from "../configuration/Profiles.tsx";
+import { DraftBench } from "../configuration/SkillBench.tsx";
+import { openMissionDesk } from "../missions/open.ts";
+import { QuotaForecast } from "./QuotaForecast.tsx";
 import {
   type AgentInfo,
   type Artifact,
@@ -94,11 +100,11 @@ export const routeName = (agents: AgentInfo[], route: Route | undefined): string
 
 /** A size in kilobytes, as « 0,1 / 256 Ko » shows it. */
 const kb = (bytes: number) =>
-  (bytes / 1024).toLocaleString("fr-FR", { maximumFractionDigits: bytes < 10_240 ? 1 : 0 });
+  (bytes / 1024).toLocaleString(region(), { maximumFractionDigits: bytes < 10_240 ? 1 : 0 });
 
 /** Thousands as « 12,4 k ». */
 const thousands = (n: number) =>
-  n >= 1000 ? `${(n / 1000).toLocaleString("fr-FR", { maximumFractionDigits: 1 })} k` : String(n);
+  n >= 1000 ? `${(n / 1000).toLocaleString(region(), { maximumFractionDigits: 1 })} k` : String(n);
 
 /**
  * A project's settings, in sections as the Claude app shows them: Général (name, icon, models,
@@ -194,6 +200,8 @@ export function ProjectSettings(props: {
   } else if (section === "general") {
     body = (
       <General
+        setup={setup}
+        onSetup={setSetup}
         {...props}
         onFallback={() => setSub("fallback")}
         onIcons={() => setSub("icon")}
@@ -203,6 +211,8 @@ export function ProjectSettings(props: {
   } else if (section === "memory") {
     body = (
       <Memory
+        key={projectId}
+        refresh={setSetup}
         projectId={projectId}
         setup={setup}
         loadError={loadError}
@@ -381,6 +391,8 @@ function General(props: {
   agents: AgentInfo[];
   favorites: Favorites;
   settings: CoordinatorSettings;
+  setup?: ProjectSetup;
+  onSetup: (setup: ProjectSetup) => void;
   onFallback: () => void;
   onIcons: () => void;
   onConfirm: (confirm: Confirmation) => void;
@@ -557,6 +569,21 @@ function General(props: {
           <NameField project={project} onIcons={props.onIcons} />
         </>
       )}
+      {props.setup && !discussions && (
+        <ProjectProfiles
+          projectId={project.id}
+          agents={props.agents}
+          own={own}
+          setup={props.setup}
+          onChange={(current) =>
+            props.onSetup({
+              ...props.setup!,
+              rules: current.rules,
+              rulesUpdatedAt: current.rulesUpdatedAt,
+            })
+          }
+        />
+      )}
       {models}
       {roomy ? (
         <>
@@ -625,16 +652,22 @@ function TextSetting(props: {
   disabled: boolean;
   placeholder: string;
   max: number;
+  confirmRules?: boolean;
   onSave: (text: string) => Promise<void>;
 }) {
   const [text, setText] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
+  const initial = useRef(props.saved);
   const now = text ?? props.saved;
   const bytes = utf8Bytes(now);
   const dirty = text !== undefined && text.replace(/\r\n/g, "\n").trim() !== props.saved.trim();
   const save = async () => {
     if (text === undefined || busy || bytes > props.max) return;
+    if (props.confirmRules && initial.current !== props.saved) {
+      setError("Consignes modifiées entre-temps. Relis le texte actuel avant de valider.");
+      return;
+    }
     setBusy(true);
     setError(undefined);
     try {
@@ -659,7 +692,10 @@ function TextSetting(props: {
         disabled={props.disabled}
         placeholder={props.placeholder}
         spellCheck={false}
-        onChange={(e) => setText(e.target.value)}
+        onChange={(e) => {
+          if (text === undefined) initial.current = props.saved;
+          setText(e.target.value);
+        }}
       />
       <div className="ppct">
         {error && <span className="mer">{error}</span>}
@@ -671,14 +707,25 @@ function TextSetting(props: {
             <button type="button" className="ppbt sm" onClick={() => setText(undefined)}>
               Annuler
             </button>
-            <button
-              type="button"
-              className="ppbt sm on"
-              disabled={busy || bytes > props.max}
-              onClick={() => void save()}
-            >
-              Enregistrer
-            </button>
+            {props.confirmRules ? (
+              <ConfirmInstructions
+                before={props.saved}
+                after={now}
+                enabled={bytes <= props.max}
+                busy={busy}
+                save={save}
+                error={error}
+              />
+            ) : (
+              <button
+                type="button"
+                className="ppbt sm on"
+                disabled={busy || bytes > props.max}
+                onClick={() => void save()}
+              >
+                Enregistrer
+              </button>
+            )}
           </>
         )}
       </div>
@@ -687,6 +734,7 @@ function TextSetting(props: {
 }
 
 function Memory(props: {
+  refresh: (setup: ProjectSetup) => void;
   projectId: string;
   setup: ProjectSetup | undefined;
   loadError: string | undefined;
@@ -713,6 +761,7 @@ function Memory(props: {
   return (
     <>
       {roomy && <h2>Mémoire</h2>}
+      {setup && <RuleReview projectId={projectId} refresh={props.refresh} />}
       {setup?.rules.tooBig ? (
         <>
           <h4>Consignes pour les agents</h4>
@@ -728,13 +777,20 @@ function Memory(props: {
               AGENTS.md
             </span>
           }
+          confirmRules
           label="Contenu de AGENTS.md"
           saved={setup?.rules.text ?? ""}
           disabled={!setup}
           placeholder={setup ? "AGENTS.md" : waiting}
           max={MAX_SETUP_FILE}
           onSave={(text) =>
-            change({ type: "project.saveRules", requestId: newId(), projectId, text })
+            change({
+              type: "project.saveRules",
+              requestId: newId(),
+              projectId,
+              text,
+              expected: setup?.rules.text,
+            })
           }
         />
       )}
@@ -1135,7 +1191,7 @@ function Usage(props: {
 
 /** « 24 nov. » */
 const dayOf = (at: number) =>
-  new Date(at).toLocaleDateString("fr-FR", { day: "numeric", month: "short" });
+  new Date(at).toLocaleDateString(region(), { day: "numeric", month: "short" });
 
 function Advanced(props: {
   project: Project;
@@ -1148,6 +1204,7 @@ function Advanced(props: {
   const { project, coordinator } = props;
   const { roomy } = useScreen();
   const [restarting, setRestarting] = useState(false);
+  const [confirmAll, askAll] = useState<boolean>();
   const [error, setError] = useState<string>();
   const atWork = props.threads.filter((t) => !t.archived && t.status === "running").length;
   const coordinatorBusy = coordinator?.status === "running" || coordinator?.status === "waiting";
@@ -1171,6 +1228,21 @@ function Advanced(props: {
       <div className="ppbox ppadv">
         <div className="ppi">
           <span className="ppii">
+            <I n="clock" s={16} />
+          </span>
+          <span className="ppit">
+            Activité des missions<small>Contrôler les arrêts et reprendre une sélection</small>
+          </span>
+          <button
+            type="button"
+            className="ppbt act"
+            onClick={() => openMissionDesk(project.id, undefined, true)}
+          >
+            Suivre
+          </button>
+        </div>
+        <div className="ppi">
+          <span className="ppii">
             <I n={project.paused ? "play" : "pause"} s={16} />
           </span>
           <span className="ppit">
@@ -1185,17 +1257,39 @@ function Advanced(props: {
           <button
             type="button"
             className={`ppbt act${project.paused ? " on" : ""}`}
-            onClick={() =>
-              connection.send({
-                type: "project.setPaused",
-                projectId: project.id,
-                paused: !project.paused,
-              })
-            }
+            onClick={() => askAll(!project.paused)}
           >
             {project.paused ? "Reprendre" : "Pause"}
           </button>
         </div>
+        {confirmAll === !project.paused && (
+          <div className="detail-card">
+            <p>
+              {confirmAll
+                ? "Demander l’arrêt global des fils actifs ? Les outils externes peuvent continuer. Consulte Activité pour le contrôle sélectif."
+                : "Réactiver le projet et les files automatiques ? Les suspensions individuelles restent en place."}
+            </p>
+            <div className="detail-actions">
+              <button type="button" className="b2 soft press" onClick={() => askAll(undefined)}>
+                Annuler
+              </button>
+              <button
+                type="button"
+                className="b2 ink press"
+                onClick={() => {
+                  connection.send({
+                    type: "project.setPaused",
+                    projectId: project.id,
+                    paused: confirmAll,
+                  });
+                  askAll(undefined);
+                }}
+              >
+                Confirmer
+              </button>
+            </div>
+          </div>
+        )}
         <div className="ppi">
           <span className="ppii">
             <I n="refresh" s={16} />
@@ -1293,6 +1387,7 @@ function FallbackPane(props: {
   onChange: (next: { on: boolean; back: boolean; models: FavoriteRef[] }) => void;
 }) {
   const { agents, fallback, onChange } = props;
+  const [simulate, setSimulate] = useState(false);
   const ready = agents.filter((a) => a.available);
   // Keep the user's ranking and let them free a slot even after a model disappeared.
   const missing = fallback.models.filter((ref) => {
@@ -1324,7 +1419,17 @@ function FallbackPane(props: {
   };
   return (
     <>
+      {simulate && (
+        <QuotaForecast
+          projectId={props.projectId}
+          agents={agents}
+          onClose={() => setSimulate(false)}
+        />
+      )}
       <div className="ins">
+        <button className="it" onClick={() => setSimulate(true)}>
+          <span className="tx">Simuler une limite</span>
+        </button>
         <div className="it ro">
           <span className="tx">Passer au secours</span>
           <button
@@ -1556,6 +1661,7 @@ function Editor(props: {
   draft: Draft;
   /** Why the name typed cannot be kept, or nothing. */
   problemFor: (name: string) => string | undefined;
+  bench?: boolean;
   descriptionNeeded?: boolean;
   textLabel: string;
   textHint: string;
@@ -1616,6 +1722,13 @@ function Editor(props: {
           onChange={(e) => setDraft({ ...draft, text: e.target.value })}
         />
       </label>
+      {props.bench && (
+        <DraftBench
+          installed={props.draft.text}
+          draft={draft.text}
+          setDraft={(text) => setDraft({ ...draft, text })}
+        />
+      )}
       {!fits(draft.text) && <p className="snone mer">Texte trop long</p>}
       {error && <p className="snone mer">{error}</p>}
       <div className="cfa">
@@ -1739,6 +1852,7 @@ function SkillsTab(props: {
         label={editing.skill ? `Modifier ${editing.skill.name}` : "Nouvelle skill"}
         draft={editing.draft}
         problemFor={(name) => skillProblem(name, skills, editing.skill)}
+        bench
         descriptionNeeded
         textLabel="Instructions"
         textHint="Ce que l'agent suit quand tu l'appelles avec $ ou quand elle sert."

@@ -1561,7 +1561,9 @@ button.bzpr:active {
   z-index: 6;
   left: 28px;
   bottom: calc(var(--sb) + 28px);
-  width: 244px;
+  width: min(244px, calc(100% - 32px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
   transform-origin: 8% 100%;
   animation-name: bzmenu2;
 }

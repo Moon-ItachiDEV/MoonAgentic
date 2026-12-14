@@ -1,131 +1,101 @@
-import type { Thread } from "@moonagentic/protocol";
-import { describe, expect, it, vi } from "vitest";
-import { makeThread } from "./test-helpers.ts";
-import { nextModelStep } from "./thread-model.ts";
-
-const thread = (more?: Partial<Thread>) =>
-  makeThread({
-    id: "t",
-    projectId: "p",
-    agentId: "claude",
-    model: "sonnet",
-    settings: { effort: "medium" },
-    ...more,
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { makeThread, makeAgent } from "./test-helpers.ts";
+import { compareRoute, confirmHandoff, onHandoff, setThreadModel } from "./thread-model.ts";
+import { connection } from "./connection.ts";
+import { threadMarkdown } from "./export.ts";
+const thread = makeThread({ agentId: "a", model: "m", settings: { effort: "high", mode: "plan" } });
+const effort = {
+  kind: "effort" as const,
+  id: "effort",
+  current: "low",
+  choices: ["low", "high"].map((id) => ({ id, name: id })),
+};
+const from = makeAgent({ id: "a", settings: [effort] });
+const to = makeAgent({ id: "b", name: "B", settings: [{ ...effort, id: "thinking" }] });
+const route = { agentId: "b", model: "z" };
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+describe("verified route changes", () => {
+  it("translates compatible effort ids, honours explicit choices, drops unsupported ones and keeps a pending plan", () => {
+    expect(compareRoute(thread, route, [from, to])).toMatchObject({
+      planning: true,
+      settings: { thinking: "high" },
+    });
+    expect(
+      compareRoute(thread, { ...route, settings: { thinking: "low" } }, [from, to]).settings,
+    ).toEqual({ thinking: "low" });
+    expect(
+      compareRoute(thread, route, [from, { ...to, modelSettings: { z: [] } }]).settings,
+    ).toBeUndefined();
+    expect(compareRoute(makeThread({ pendingPlan: true }), route, []).planning).toBe(true);
   });
-
-function play(start: Thread, route: Parameters<typeof nextModelStep>[1]) {
-  let now = start;
-  const [sent, types]: [string[], string[]] = [[], []];
-  for (let i = 0; i < 10; i++) {
-    const step = nextModelStep(now, route, sent);
-    if (step === "done") return { now, types };
-    if (step === "wait") throw new Error("waits with nothing on the way");
-    sent.push(step.key);
-    types.push(step.send.type);
-    const m = step.send;
-    if (m.type === "thread.switchAgent")
-      now = { ...now, agentId: m.agentId, model: undefined, settings: undefined };
-    else if (m.type === "thread.setModel") now = { ...now, model: m.model };
-    else if (m.type === "thread.setSetting")
-      now = { ...now, settings: { ...now.settings, [m.settingId]: m.value } };
-  }
-  throw new Error("never done");
-}
-
-describe("thread model transitions", () => {
-  // Neon's reviews of PR #192 and #193.
-  it("plays model/agent/effort changes and respects in-flight or busy thread state", () => {
-    const same = play(thread(), { agentId: "claude", model: "opus", settings: { effort: "max" } });
-    expect(same.types).toEqual(["thread.setModel", "thread.setSetting"]);
-    expect(same.now).toMatchObject({ model: "opus", settings: { effort: "max" } });
-
-    const other = play(thread(), { agentId: "codex", model: "gpt", settings: { effort: "high" } });
-    expect(other.types).toEqual(["thread.switchAgent", "thread.setModel", "thread.setSetting"]);
-    const want = { agentId: "codex", model: "gpt", settings: { effort: "high" } };
-    expect(other.now).toMatchObject(want);
-
-    const eff = play(thread(), { agentId: "claude", model: "sonnet", settings: { effort: "low" } });
-    expect(eff.types).toEqual(["thread.setSetting"]);
-
-    const opus = { agentId: "claude", model: "opus" };
-    expect(nextModelStep(thread({ status: "running" }), opus, [])).toBe("wait");
-    expect(nextModelStep(thread(), opus, ["model:opus"])).toBe("wait");
-    expect(nextModelStep(thread({ model: "opus" }), opus, ["model:opus"])).toBe("done");
-
-    const keep = { agentId: "claude", model: "sonnet", settings: { effort: "max" } };
-    expect(nextModelStep(thread({ model: "haiku" }), keep, ["setting:effort:max"])).toBe("done");
-
-    const sw = { agentId: "codex", model: "gpt", settings: { effort: "max" } };
-    const next = nextModelStep(thread({ agentId: "codex", model: "x" }), sw, ["agent:codex"]);
-    expect(next).toMatchObject({ key: "model:gpt" });
+  it("only opens a review on selection, no RPC until consent", async () => {
+    const ask = vi.spyOn(connection, "ask").mockRejectedValue(new Error("Pas de confirmation"));
+    const send = vi.spyOn(connection, "send").mockReturnValue(true);
+    const preview = vi.fn();
+    const close = onHandoff(preview);
+    setThreadModel(thread.id, route);
+    close();
+    setThreadModel(thread.id, route);
+    expect(preview).toHaveBeenCalledOnce();
+    expect(send).not.toHaveBeenCalled();
+    const current = connection.getState();
+    vi.spyOn(connection, "getState").mockReturnValue({
+      ...current,
+      status: "open",
+      agents: [from, to],
+      threads: [thread],
+    });
+    await expect(confirmHandoff(thread, to, route, true, false)).rejects.toThrow("historique");
+    expect(ask).not.toHaveBeenCalled();
+    await expect(confirmHandoff(thread, to, route, true, true)).rejects.toThrow(
+      "Pas de confirmation",
+    );
+    expect(ask).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "thread.handoff",
+        agentId: "b",
+        model: "z",
+        planning: true,
+        confirmHistory: true,
+      }),
+      90000,
+    );
+    expect(ask).toHaveBeenCalledOnce();
+    expect(send).not.toHaveBeenCalled();
   });
-
-  it("waits through long turns and reports an unconfirmed step after its own timeout", async () => {
-    vi.useFakeTimers();
-    vi.resetModules();
-    let current = thread();
-    let advance = () => {};
-    const notify = vi.fn();
-    const send = vi.fn(() => true);
-    const unsubscribe = vi.fn();
-    vi.doMock("./connection.ts", () => ({
-      connection: {
-        getState: () => ({ threads: [current] }),
-        send,
-        notify,
-        subscribe: (listener: () => void) => {
-          advance = listener;
-          return unsubscribe;
-        },
-      },
-    }));
-    try {
-      const { setThreadModel } = await import("./thread-model.ts");
-      setThreadModel("t", { agentId: "other", model: "opus", settings: { effort: "high" } });
-      current = thread({ agentId: "other", status: "running" });
-      advance();
-      vi.advanceTimersByTime(120_000);
-      expect(send).toHaveBeenCalledTimes(1);
-      expect(notify).not.toHaveBeenCalled();
-      current = { ...current, status: "idle" };
-      advance();
-      expect(send).toHaveBeenLastCalledWith({
-        type: "thread.setModel",
-        threadId: "t",
-        model: "opus",
-      });
-      vi.advanceTimersByTime(59_000);
-      current = { ...current, model: "opus" };
-      advance();
-      vi.advanceTimersByTime(2_000);
-      expect(send).toHaveBeenCalledTimes(3);
-      expect(notify).not.toHaveBeenCalled();
-      vi.advanceTimersByTime(58_000);
-      expect(notify).toHaveBeenCalledOnce();
-      expect(unsubscribe).toHaveBeenCalledOnce();
-    } finally {
-      vi.useRealTimers();
-      vi.doUnmock("./connection.ts");
+  it("does not leave a delayed handoff after an offline, busy or superseded confirmation", async () => {
+    const ask = vi.spyOn(connection, "ask");
+    const state = {
+      ...connection.getState(),
+      status: "open" as const,
+      agents: [from, to],
+      threads: [thread],
+    };
+    const get = vi.spyOn(connection, "getState");
+    for (const next of [
+      { ...state, status: "closed" as const },
+      { ...state, threads: [] },
+      { ...state, threads: [{ ...thread, updatedAt: 2 }] },
+      { ...state, threads: [{ ...thread, status: "running" as const }] },
+      { ...state, agents: [{ ...to, name: "X" }] },
+    ]) {
+      get.mockReturnValue(next);
+      await expect(confirmHandoff(thread, to, route, true, true)).rejects.toThrow();
     }
+    expect(ask).not.toHaveBeenCalled();
   });
-
-  it("lets go of what setThreadModel could not send while offline", async () => {
-    vi.resetModules();
-    const listeners: (() => void)[] = [];
-    const sent: unknown[] = [];
-    vi.doMock("./connection.ts", () => ({
-      connection: {
-        getState: () => ({ threads: [thread()] }),
-        send: (m: unknown) => (sent.push(m), false),
-        subscribe: (l: () => void) => {
-          listeners.push(l);
-          return () => listeners.splice(listeners.indexOf(l), 1);
-        },
-      },
-    }));
-    const { setThreadModel } = await import("./thread-model.ts");
-    setThreadModel("t", { agentId: "claude", model: "opus" });
-    expect([sent.length, listeners.length]).toEqual([1, 0]);
-    vi.doUnmock("./connection.ts");
+  it("keeps the original signature on a slice even after rename or removal", () => {
+    const item = {
+      kind: "agent" as const,
+      id: "item",
+      at: 1,
+      text: "bonjour",
+      agentId: "b",
+      authorName: "Nom d’origine",
+    };
+    for (const agents of [[from, to], []])
+      expect(threadMarkdown(thread, [item], agents)).toContain("## Nom d’origine");
   });
 });

@@ -1,8 +1,10 @@
 import { execFileSync } from "node:child_process";
-import { cpSync, mkdirSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import type { InstalledSkill, ServerMessage } from "@moonagentic/protocol";
+import { replaySkill } from "@moonagentic/protocol/skill-contract";
+import { compareSkill, installFromRepo } from "../src/skills.ts";
 import { describe, expect, it } from "vitest";
 import { Agents } from "../src/agents.ts";
 import { remoteCommit } from "../src/github.ts";
@@ -140,8 +142,27 @@ describe("skill commit tracking and update checks", () => {
     after = await ask({ type: "skills.checkUpdates", name: "pdf" });
     expect(pdf(after)?.latest).toMatchObject({ commit: v2, changed: true });
 
-    const updated = pdf(await ask({ type: "skills.update", name: "pdf" }));
-    expect(updated).toMatchObject({ source: { commit: v2 }, description: "v2" });
+    const preview = async () => {
+      const requestId = "preview" + client.messages.length;
+      await hub.handle(client, { type: "skills.previewUpdate", name: "pdf", requestId });
+      const answer = client.messages.find((m) => "requestId" in m && m.requestId === requestId);
+      if (answer?.type !== "skillComparison") throw new Error(JSON.stringify(answer));
+      return answer;
+    };
+    const original = await preview();
+    expect(original.commit).toBe(v2);
+    expect(pdf(await ask({ type: "skills.list" }))?.description).toBe("v1");
+    const v2b = r.write({ "skills/pdf/help.md": "un autre fichier" });
+    await expect(
+      ask({ type: "skills.update", name: "pdf", expected: original.fingerprint }),
+    ).rejects.toThrow("modifiée");
+    expect(pdf(await ask({ type: "skills.list" }))?.description).toBe("v1");
+    const checked = await preview();
+    expect(checked.fingerprint).not.toBe(original.fingerprint);
+    const updated = pdf(
+      await ask({ type: "skills.update", name: "pdf", expected: checked.fingerprint }),
+    );
+    expect(updated).toMatchObject({ source: { commit: v2b }, description: "v2" });
     expect(updated?.latest).toBeUndefined();
 
     meanwhile = async () => {
@@ -153,4 +174,49 @@ describe("skill commit tracking and update checks", () => {
     expect(pdf(after)).toBeUndefined();
     expect(after.find((s) => s.name === "docx")?.latest?.changed).toBe(true);
   });
+});
+
+it("flags exactly three renamed outputs out of ten installed skills, without changing either working copy", () => {
+  const place = { base: folder(), scope: "project" as const };
+  const files: Record<string, string> = {};
+  const names = Array.from({ length: 10 }, (_, i) => "test-" + (i + 1));
+  for (const [i, name] of names.entries()) {
+    files[name + "/SKILL.md"] = skillMd(name, "Répondre avec la clé resultat.");
+    files[name + "/exemple.json"] = JSON.stringify({
+      path: name,
+      version: 1,
+      input: { nombre: i + 1 },
+      mock: { outil: "double", retour: 2 * i + 2 },
+      expected: { resultat: 2 * i + 2 },
+    });
+  }
+  const r = repo(files);
+  installFromRepo(place, r.dir, "local", names, ["codex", "claude"]);
+  const next: Record<string, string> = {};
+  for (const [i, name] of names.entries()) {
+    next[name + "/SKILL.md"] = skillMd(
+      name,
+      "Répondre avec la clé " + (i < 3 ? "total." : i < 5 ? "resultat !" : "resultat."),
+    );
+    next[name + "/exemple.json"] = "[]";
+  }
+  const commit = r.write(next);
+  const results = names.map((name) => {
+    const { trial } = compareSkill(place, name, r.dir, name, commit);
+    return replaySkill(trial, trial.examples ?? [])[0];
+  });
+  expect(results.map((x) => x?.before.status)).toEqual(Array(10).fill("pass"));
+  expect(results.map((x) => x?.after.status)).toEqual([
+    ...Array(3).fill("fail"),
+    ...Array(7).fill("pass"),
+  ]);
+  expect(results.filter((x) => x?.breaking)).toHaveLength(3);
+  for (const name of names)
+    for (const dir of [".agents", ".claude"]) {
+      for (const file of ["SKILL.md", "exemple.json"]) {
+        expect(readFileSync(path.join(place.base, dir, "skills", name, file), "utf8")).toBe(
+          files[name + "/" + file],
+        );
+      }
+    }
 });

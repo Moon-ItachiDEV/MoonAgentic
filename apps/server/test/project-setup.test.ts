@@ -28,6 +28,12 @@ function folder(files: Record<string, string> = {}): string {
 const read = (dir: string, rel: string) => readFileSync(path.join(dir, rel), "utf8");
 
 describe("the project's instructions", () => {
+  it("does not overwrite a shared rule changed after the review", () => {
+    const dir = folder({ "AGENTS.md": "règle revue" });
+    saveRules(dir, "édition ailleurs");
+    expect(() => saveRules(dir, "nouveau", "règle revue")).toThrow("a changé");
+    expect(read(dir, "AGENTS.md")).toBe("édition ailleurs");
+  });
   it("writes AGENTS.md, guards oversized files, and links CLAUDE.md", async () => {
     const dir = folder();
     expect((await readSetup(dir, false)).rules).toEqual({ text: "", exists: false });
