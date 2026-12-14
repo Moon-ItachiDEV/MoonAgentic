@@ -7,6 +7,7 @@ import type { BrowserContext, FrameLocator, Page } from "playwright";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { composerOf, type E2eEnv, shots, startE2e, writeFiles } from "./harness.ts";
 import { checkpoint } from "./checkpoints.ts";
+import { VOICE_CANCEL_GUARD_MS } from "../apps/web/src/dictation.ts";
 import * as ui from "./ui.ts";
 
 const { byBtn, byChoice, byDlg, byHeading, byRegion, gone, poll, ready, say, withPage } = ui;
@@ -829,6 +830,13 @@ describe("thread flows", () => {
           (window as unknown as { SpeechRecognition: typeof FakeRecognition }).SpeechRecognition =
             FakeRecognition;
         });
+        const cancellations: string[] = [];
+        page.on("websocket", (socket) =>
+          socket.on("framesent", ({ payload }) => {
+            const message = JSON.parse(String(payload));
+            if (message.type === "thread.cancel") cancellations.push(message.threadId);
+          }),
+        );
         await page.goto(env.url);
         const project = path.join(env.dir, "arret");
         mkdirSync(project, { recursive: true });
@@ -840,21 +848,27 @@ describe("thread flows", () => {
         const stop = byBtn(page, "Arrêter", true);
         await stop.waitFor();
 
-        // Start voice dictation while the turn waits on permission, stop dictation, and
-        // immediately click the stop button now occupying the same slot: guarded!
+        await card(page).waitFor();
+        const threadId = decodeURIComponent(new URL(page.url()).pathname.slice(3));
+        // Keep real clicks and animations. Pin the wall clock so that waiting
+        // for the replacement button on a busy runner cannot exhaust the guard.
         await byBtn(page, "Dicter", true).click();
         await byBtn(page, "Démarrer la reconnaissance").click();
+        const end = await page.evaluate(() => Date.now());
+        await page.clock.setFixedTime(end);
         await byBtn(page.locator(".cmp .bar"), "Terminer la dictée", true).click();
         await stop.waitFor();
+        await page.clock.setFixedTime(end + VOICE_CANCEL_GUARD_MS - 1);
         await stop.click();
-        await page.waitForTimeout(150);
+        expect(cancellations).toEqual([]);
         expect(await stop.count()).toBe(1);
         expect(await page.locator(".view .evt", { hasText: "Tour arrêté" }).count()).toBe(0);
 
-        // Once the short post-dictation cooldown expires, an intentional stop works and leaves a marker.
-        await page.waitForTimeout(600);
+        // The very next millisecond must allow exactly one intentional stop.
+        await page.clock.setFixedTime(end + VOICE_CANCEL_GUARD_MS);
         await stop.click();
         await gone(stop);
+        expect(cancellations).toEqual([threadId]);
         await page.locator(".view .evt", { hasText: "Tour arrêté" }).waitFor();
 
         // Stopping dictation with no words returns real DOM focus to the composer textarea.
