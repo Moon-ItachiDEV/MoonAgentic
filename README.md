@@ -268,6 +268,8 @@ pnpm agents:bench                         # comparaison locale sur traces synth�
 pnpm --filter @moonagentic/desktop dev    # lancer l'app bureau Electron depuis le clone
 ```
 
+Le [guide de validation de l’audit](docs/validation-audit.md) regroupe 94 scénarios, les résultats attendus et les liens vers les tests à rejouer. Il précise aussi les vérifications à faire sur un appareil physique.
+
 Le [protocole de performance](bench/performance/README.md) détaille les comparaisons entre versions, les témoins et la simulation de latence. La [comparaison des agents](bench/agents/README.md) utilise des missions figées et des traces locales.
 
 ### Publier une version bureau
