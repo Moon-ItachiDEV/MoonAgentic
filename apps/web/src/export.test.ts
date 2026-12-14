@@ -37,7 +37,7 @@ describe("thread export", () => {
       makeAgent({ id: "b", name: "Agent B", short: "B" }),
     ];
     expect(threadMarkdown(thread, items, agents)).toBe(
-      "# Corrige l'écran\n\n## Toi\n\nCorrige\n\n**Plan**\n\n- [x] Lire\n\n> ✓ Lire a.ts\n\n" +
+      "# Corrige l'écran\n\n## Toi\n\nCorrige\n\n**Plan**\n\n- [x] Lire\n\n> ✓ Terminé · Lire a.ts\n\n" +
         "## Agent A\n\nFait.\n\n*Agent A passe le relais à Agent B.*\n\n## Agent B\n\nJe reprends.\n\n" +
         "*Déplacée dans Démo.*\n\n*Session perdue : l'agent repart de l'historique du fil.*\n\n*Tour arrêté.*\n",
     );

@@ -16,6 +16,7 @@ export function collect(
     threads: state.threads,
     projects: state.projects,
     agents: state.agents,
+    bots: state.bots,
     shouldStop,
     isAllowed,
     page: async (threadId, before) => {

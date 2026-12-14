@@ -1,7 +1,7 @@
 // « Exporter mes discussions » in Réglages › Confidentialité: every thread this device is
 // sent, each one as Markdown, in one ZIP made here. Nothing is added on the server: a locked
 // project's threads are not sent until its code is given, so they stay out of it.
-import type { AgentInfo, Item, Project, Thread } from "@moonagentic/protocol";
+import type { AgentInfo, Bot, Item, Project, Thread } from "@moonagentic/protocol";
 import { exportFileName, portableName, threadMarkdown } from "./export.ts";
 import { wholeThread } from "./whole-thread.ts";
 
@@ -216,6 +216,7 @@ export interface ExportArchiveOptions {
   threads: Thread[];
   projects: Project[];
   agents: AgentInfo[];
+  bots?: readonly Pick<Bot, "id" | "name">[];
   page: (threadId: string, before: number) => Promise<Page>;
   onProgress?: (done: number, total: number) => void;
   /** Called before/after each thread: return true to abort (e.g. app locked or view unmounted). */
@@ -265,7 +266,7 @@ export async function buildArchiveFiles(options: ExportArchiveOptions): Promise<
     const path = paths.get(thread.id)!;
     kept.push({
       thread,
-      file: { path, data: encoder.encode(threadMarkdown(thread, items, agents)) },
+      file: { path, data: encoder.encode(threadMarkdown(thread, items, agents, options.bots)) },
       meta: {
         id: thread.id,
         title: thread.title,

@@ -812,7 +812,10 @@ export function App({ restored }: { restored?: WindowView } = {}) {
     const items = t && liveState.items[t.id];
     if (!t || !items) return;
     const save = (all: Item[]) =>
-      setExportCopy({ thread: t, source: threadMarkdown(t, all, state.agents) });
+      setExportCopy({
+        thread: t,
+        source: threadMarkdown(t, all, liveState.agents, liveState.bots),
+      });
     const held = liveState.held[t.id];
     if (!held?.earlier) return save(items);
     // Only the end of a long thread is here: what is before it is asked for, a page at a time.
