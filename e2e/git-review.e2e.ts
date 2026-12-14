@@ -651,17 +651,28 @@ describe("git, review, project settings, artifacts, images, and on-demand screen
         await byBtn(page, /^Modifications/).click();
         await panel.getByText("Rien n'a changé sur cette branche").waitFor();
         expect(await panel.getByText("Commentaire conservé", { exact: false }).count()).toBe(1);
+        await page.reload();
+        await byBtn(page, /^Modifications/).click();
+        await panel.getByText("Commentaire conservé", { exact: false }).waitFor();
         await byBtn(panel, "Retirer", true).click();
         await gone(panel.getByText("Commentaire conservé", { exact: false }));
         await page.reload();
         await byBtn(page, /^Modifications/).click();
         await panel.getByText("Rien n'a changé sur cette branche").waitFor();
         expect(await panel.getByText("Commentaire conservé", { exact: false }).count()).toBe(0);
+        await byBtn(panel, "Fermer", true).click();
+        await gone(panel);
+        writeFileSync(pathName, "# Notes\n\nRelire ce passage.\n");
+        await byBtn(page, /^Modifications/).click();
+        await byBtn(panel, /^notes\.md/).click();
+        await file.getByRole("row").filter({ hasText: "Relire ce passage." }).waitFor();
+        expect(await file.getByText("Commentaire conservé", { exact: false }).count()).toBe(0);
       }));
 
     it("keeps a remark through closing the panel and loading the page again, until it is sent", () =>
       withWorktree("drafts-demo", async ({ page, folder }) => {
-        writeFileSync(path.join(folder, "notes.md"), "# Notes\n\nLigne à revoir, plus longue.\n");
+        const code = "  Ligne à revoir, plus longue.  ";
+        writeFileSync(path.join(folder, "notes.md"), "# Notes\n\n" + code + "\n");
         const [panel, file] = [byDlg(page, "Modifications"), byDlg(page, "notes.md")];
         const line = file.getByRole("row").filter({ hasText: "Ligne à revoir, plus longue." });
         const remark = byBtn(file, /Dis plutôt pourquoi$/);
@@ -679,10 +690,32 @@ describe("git, review, project settings, artifacts, images, and on-demand screen
         await gone(byDlg(page));
         await toFile();
         await remark.waitFor();
+        const outgoing: string[] = [];
+        page.on("websocket", (ws) =>
+          ws.on("framesent", ({ payload }) => {
+            const message = JSON.parse(String(payload));
+            if (message.type === "thread.send") outgoing.push(message.text);
+          }),
+        );
         await page.reload();
         await toFile();
         await remark.waitFor();
+        await page.setViewportSize({ width: 320, height: 680 });
+        await byBtn(file, "Relire les remarques", true).click();
+        const preview = byDlg(page, "Aperçu des remarques", true);
+        await preview.getByText("notes.md", { exact: true }).waitFor();
+        await preview.getByText("Ligne 3", { exact: true }).waitFor();
+        expect(await preview.locator("section pre").textContent()).toBe(code);
+        await preview.getByText("Dis plutôt pourquoi", { exact: true }).waitFor();
+        await preview.getByText("Message complet", { exact: true }).click();
+        const exact = await preview.locator("details pre").textContent();
+        expect(exact).toContain(code);
+        expect(outgoing).toEqual([]);
+        expect(await scrollWidth(page)).toBeLessThanOrEqual(320);
+        await byBtn(preview, "Fermer", true).click();
+        await gone(preview);
         await byBtn(file, /^Envoyer à l'agent/).click();
+        await poll(() => outgoing).toEqual([exact]);
         await page.getByText("Dis plutôt pourquoi").first().waitFor();
         await gone(remark, 15_000);
         await page.keyboard.press("Escape");

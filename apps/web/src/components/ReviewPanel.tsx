@@ -287,6 +287,7 @@ export function ReviewPanel({
   /** The remarks just sent, until the agent's turn starts; they come back if it does not. */
   const [sending, setSending] = useState<string[] | null>(null);
   const [sendError, setSendError] = useState<string | null>(null);
+  const [preview, showPreview] = useState(false);
   const sendTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   /** Where the branch stands against the one it started from, asked again after each turn. */
   const [forecast, setForecast] = useState<Forecast | null>(null);
@@ -310,6 +311,7 @@ export function ReviewPanel({
     setShown(null);
     setReading(null);
     setError(null);
+    showPreview(false);
   }, [open]);
 
   const resume = useRef(before);
@@ -512,6 +514,13 @@ export function ReviewPanel({
         }}
       >
         {changesText("clear")}
+      </button>
+      <button
+        className="b2 soft press"
+        aria-label={changesText("reviewRemarks")}
+        onClick={() => showPreview(true)}
+      >
+        {changesText("readAgain")}
       </button>
       <button
         className="b2 ink press"
@@ -866,6 +875,29 @@ export function ReviewPanel({
             </>
           )}
         </div>
+      )}
+      {preview && open && remarks.length > 0 && (
+        <Sheet open tall onClose={() => showPreview(false)} title={changesText("remarksPreview")}>
+          <div className="detail-page review-preview">
+            {remarks.map((c) => (
+              <section key={c.id} className="detail-card">
+                <h3>
+                  <bdi>{c.path}</bdi>
+                </h3>
+                <p>{changesText(c.removed ? "oldLine" : "newLine", c.line)}</p>
+                {c.lost && <strong>{changesText("movedComment")}</strong>}
+                <h4>{changesText("originalCode")}</h4>
+                <pre>{c.code || changesText("emptyLine")}</pre>
+                <h4>{changesText("instruction")}</h4>
+                <p className="review-note">{c.text}</p>
+              </section>
+            ))}
+            <details className="detail-card">
+              <summary>{changesText("completeMessage")}</summary>
+              <pre>{reviewMessage(remarks)}</pre>
+            </details>
+          </div>
+        </Sheet>
       )}
       {confirm && <ConfirmDialog confirm={confirm} onClose={() => setConfirm(null)} />}
     </Sheet>

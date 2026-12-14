@@ -10,7 +10,9 @@ export function parsePatch(patch: string): DiffLine[] {
   let oldNo = 0;
   let newNo = 0;
   for (const raw of patch.split("\n")) {
-    const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*)$/.exec(raw);
+    // Only the prefix carries line numbers. Context can end in CR on a
+    // CRLF diff. Keep the line's bytes intact when quoting source below.
+    const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(raw);
     if (hunk) {
       oldNo = Number(hunk[1]);
       newNo = Number(hunk[2]);
@@ -132,8 +134,8 @@ export function placeComments(
 
 /** Keep literal backticks in templates, SQL identifiers and Markdown examples. */
 function quotedCode(source: string): string {
-  if (!source.trim()) return "";
-  if (!source.includes("`")) return `\n  \`${source.trim()}\``;
+  if (!source) return "";
+  if (!/[`\r\n]/.test(source) && source.trim() === source) return `\n  \`${source}\``;
   let length = 3;
   for (const match of source.matchAll(/`+/g)) length = Math.max(length, match[0].length + 1);
   const fence = "`".repeat(length);

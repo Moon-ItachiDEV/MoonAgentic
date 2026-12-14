@@ -41,7 +41,7 @@ describe("diff parsing, remarks, and anchoring", () => {
       ]),
     ).toBe(
       "Relecture de tes modifications. Corrige ces points :\n\n" +
-        "- a.ts, ligne 3 :\n  `let x = 1`\n  Utilise const\n" +
+        "- a.ts, ligne 3 :\n  ```\n    let x = 1\n  ```\n  Utilise const\n" +
         "- b.ts, ligne 9 (supprimée) :\n  Garde ce test\n  il sert",
     );
 
@@ -141,3 +141,55 @@ describe("review remarks after the file changes", () => {
     expect(txt.split("\n")[5]?.trim()).toBe(opening);
   });
 });
+
+it("keeps all 72 duplicate-line decisions stable across LF, CRLF and both remark orders", () => {
+  const cases = { exact: 0, ambiguous: 0, truncated: 0 };
+  for (const eol of ["\n", "\r\n"]) {
+    for (const sample of [
+      "  return null;",
+      "  }",
+      "  break;",
+      "    pass",
+      "  <hr />",
+      "    value: 0,",
+    ]) {
+      const code = sample + (eol === "\r\n" ? "\r" : "");
+      const notes = [
+        com("A", "f.ts", 3, false, code, "un"),
+        com("B", "f.ts", 5, false, code, "deux"),
+      ];
+      for (const kind of ["exact", "ambiguous", "truncated"] as const) {
+        const content = [
+          " initial",
+          "+A",
+          "+modification",
+          ...(kind === "exact" ? [] : ["+other"]),
+          "+B",
+          "+" + sample,
+        ];
+        if (kind === "truncated") content.push(...Array(2050).fill("+padding"), "+" + sample);
+        const patch =
+          ["@@ -1 +1," + content.length + " @@", ...content].slice(0, 2000).join(eol) + eol;
+        const files = [{ path: "f.ts", patch, truncated: kind === "truncated" }];
+        const variants = kind === "truncated" ? notes.map((c) => [c]) : [notes, notes.toReversed()];
+        for (const order of variants) {
+          const placed = D.placeComments(files, order);
+          const found = [...(placed.rows.get("f.ts")?.values() ?? [])].map((c) => c.id);
+          expect(found).toEqual(kind === "exact" ? ["B"] : []);
+          expect(placed.all.filter((c) => c.lost)).toHaveLength(order.length - found.length);
+          expect(placed.all.map((c) => c.id)).toEqual(order.map((c) => c.id));
+          cases[kind]++;
+        }
+      }
+    }
+  }
+  expect(cases).toEqual({ exact: 24, ambiguous: 24, truncated: 24 });
+});
+
+it.each(["  print('début')  ", "\tpass\t", "   ", "    bloc\r", "a\r\nb", "```\r\nexemple\r\n```"])(
+  "preserves whitespace and line endings in the prepared code %j",
+  (source) => {
+    const text = D.reviewMessage([com("1", "source.txt", 3, false, source, "Relire")]);
+    expect(text).toContain("\n  " + source + "\n");
+  },
+);

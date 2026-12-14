@@ -1105,7 +1105,23 @@ a.b2 {
   gap: 8px;
 }
 .dbar .b2 {
-  flex: 1;
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.review-preview :where(pre, .review-note, bdi) {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 470px) {
+  .dbar {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .dbar .b2:last-child {
+    grid-column: 1/-1;
+  }
 }
 .dbar.in {
   margin-top: 14px;
