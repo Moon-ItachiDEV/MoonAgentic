@@ -773,6 +773,17 @@ const NOT_ITS_OWN =
   "Ce dossier n'est plus une copie de travail git à lui (son .git manque) : rien n'y a été fait.";
 
 /**
+ * Takes a throwaway folder away. On Windows a file just closed can stay locked for a while
+ * (antivirus, indexer): git has already answered, so the folder is tried again, then left to
+ * the system's temporary files rather than losing that answer.
+ */
+async function dropScratch(dir: string): Promise<void> {
+  await rm(dir, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 }).catch(
+    () => undefined,
+  );
+}
+
+/**
  * Runs `work` with a throwaway copy of the folder's index, so its staging area is left alone.
  * Only in a folder at the top of its repository, as a thread's worktree is.
  */
@@ -802,7 +813,7 @@ async function withScratchIndex<T>(
     }
     return await work({ GIT_INDEX_FILE: index });
   } finally {
-    rmSync(scratch, { recursive: true, force: true });
+    await dropScratch(scratch);
   }
 }
 
@@ -814,7 +825,7 @@ async function withPathspecFile<T>(paths: string[], work: (file: string) => Prom
     writeFileSync(file, paths.join("\0"));
     return await work(file);
   } finally {
-    rmSync(scratch, { recursive: true, force: true });
+    await dropScratch(scratch);
   }
 }
 
