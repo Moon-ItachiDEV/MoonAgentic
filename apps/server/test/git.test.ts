@@ -765,7 +765,7 @@ describe("checkpoint previews and per-file recovery", () => {
         source: p.source!,
         paths: ["README.md"],
       });
-    return { preview, restore, dir, id };
+    return { preview, restore, dir, id, hub, client, item };
   }
 
   it("detects an edit made after the preview even when Git removes the only changed bytes", async () => {
@@ -926,6 +926,33 @@ describe("checkpoint previews and per-file recovery", () => {
       eq(userTexts(id), ["Un"]);
     });
   }
+
+  it("goes back over more files than the preview lists, and says how many it leaves out", async () => {
+    const { dir, preview, restore, id, hub, client, item } = await trackedLines("lf");
+    const made = Array.from({ length: 1500 }, (_, i) => `made/${String(i).padStart(4, "0")}.txt`);
+    fs.mkdirSync(j(dir, "made"));
+    for (const [i, file] of made.entries()) wr(j(dir, file), `file ${i}\n`);
+    wr(j(dir, "README.md"), "changed\n");
+    const shown = await preview();
+    expect([shown.files.length, shown.omitted]).toEqual([1000, 501]);
+    // One file of the list still comes back alone.
+    await restore(shown);
+    eq(rd(dir, "README.md"), "# Demo\nune ligne\n");
+    eq(rd(dir, made.at(-1)!), "file 1499\n");
+    const full = await preview();
+    expect([full.files.length, full.omitted]).toEqual([1000, 500]);
+    await hub.handle(client, {
+      type: "thread.restore",
+      requestId: "all",
+      threadId: id,
+      itemId: item.id,
+      expected: full.expected!,
+    });
+    expect(ex(j(dir, "made"))).toBe(false);
+    // All of them are in the copy kept first, not only those the preview showed.
+    const copy = await preview(false);
+    expect([copy.files.length, copy.omitted]).toEqual([1000, 500]);
+  });
 
   it("handles file/directory replacement, blocks ignored and empty untracked dirs, replays pending restores idempotently, and preserves ACP session on stale restore", async () => {
     const { hub, open, restart, ws, store } = repository();

@@ -89,6 +89,7 @@ export function RestoreSheet({
     }
   };
   const files = preview?.files ?? [];
+  const omitted = preview?.omitted ?? 0;
   const recovery = preview?.source?.kind === "copy";
   return (
     <Sheet
@@ -156,7 +157,7 @@ export function RestoreSheet({
                   <p>{changesText("noCopies")}</p>
                 ) : (
                   <>
-                    <h3>{plural("affectedFiles", files.length)}</h3>
+                    <h3>{plural("affectedFiles", files.length + omitted)}</h3>
                     {files.length > 0 && (
                       <>
                         <small>
@@ -206,6 +207,7 @@ export function RestoreSheet({
                             </small>
                           </div>
                         ))}
+                        {omitted > 0 && <p>{plural("unlistedFiles", omitted)}</p>}
                         <button
                           className="b2 soft press"
                           disabled={busy || !selected.length}

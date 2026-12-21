@@ -36,6 +36,7 @@ import {
   MAX_PAGE_ITEMS,
   MAX_PARALLEL,
   MAX_QUEUED_MESSAGES,
+  MAX_RESTORE_FILES,
   MAX_PROJECT_ICON,
   MAX_PROJECT_MEMORY,
   MAX_SETUP_FILE,
@@ -479,7 +480,7 @@ export const ClientMessage = z.discriminatedUnion("type", [
     threadId: id,
     source: restoreSource,
     expected: restoreStamp,
-    paths: z.array(z.string().min(1).max(4096)).min(1).max(1000),
+    paths: z.array(z.string().min(1).max(4096)).min(1).max(MAX_RESTORE_FILES),
   }),
   z.object({
     type: z.literal("thread.restore"),

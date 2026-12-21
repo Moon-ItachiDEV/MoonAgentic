@@ -2751,6 +2751,8 @@ export function tooLongText(max: number): string {
 export const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 export const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 
+/** How many files of a return are listed, and may be chosen one by one, at once. */
+export const MAX_RESTORE_FILES = 1000;
 export type { RestoreSource } from "./schemas.ts";
 export interface RestoreFile {
   path: string;
@@ -2767,7 +2769,10 @@ export interface RestorePreview {
   copies: number[];
   source?: import("./schemas.ts").RestoreSource;
   expected?: string;
+  /** `MAX_RESTORE_FILES` of them at most. */
   files: RestoreFile[];
+  /** How many more files a full return changes than `files` lists. */
+  omitted?: number;
 }
 export type ReadingPoint = {
   id: string;

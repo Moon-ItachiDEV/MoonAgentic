@@ -1,12 +1,13 @@
 import { createHash } from "node:crypto";
 import { lstatSync, readdirSync } from "node:fs";
 import path from "node:path";
-import type {
-  ClientMessage,
-  RestoreFile,
-  RestorePreview,
-  RestoreSource,
-  Workspace,
+import {
+  type ClientMessage,
+  MAX_RESTORE_FILES,
+  type RestoreFile,
+  type RestorePreview,
+  type RestoreSource,
+  type Workspace,
 } from "@moonagentic/protocol";
 import {
   currentBranch,
@@ -256,10 +257,6 @@ async function inspect(host: RestoreHost, id: string, ws: Workspace, requested?:
       inIndex: staged !== (base.get(file) ?? null),
       binary: binary.has(file),
     });
-    if (files.length > 1000)
-      throw new Error(
-        "Plus de 1 000 fichiers concernés. Réduis le périmètre avant la restauration.",
-      );
   }
   const bytes = await workingBytes(
     dir,
@@ -322,7 +319,15 @@ export async function previewRestore(
     throw new Error("Attends la fin du tour dans la copie de travail.");
   const plan = await inspect(host, threadId, thread.workspace, source);
   if (!plan.source) return { copies: plan.copies, files: [] };
-  return { copies: plan.copies, source: plan.source, files: plan.files, expected: plan.expected };
+  // Going back to a message takes every file with it: only their list is cut short here.
+  const omitted = plan.files.length - MAX_RESTORE_FILES;
+  return {
+    copies: plan.copies,
+    source: plan.source,
+    files: plan.files.slice(0, MAX_RESTORE_FILES),
+    ...(omitted > 0 ? { omitted } : {}),
+    expected: plan.expected,
+  };
 }
 /** All recovery refs are kept before changing any path. No ref is
  * pushed or displayed as a message. The thread's normal cleanup owns them. */
@@ -338,10 +343,12 @@ export async function protect(
   if (!plan.expected || plan.expected !== expected) throw stale();
   const at = Math.max(Date.now(), (plan.copies[0] ?? 0) + 1);
   const affected = paths ?? plan.files.map((f) => f.path);
-  if (!affected.every((file) => plan.files.some((f) => f.path === file))) throw stale();
+  const known = new Map(plan.files.map((f) => [f.path, f]));
+  if (!affected.every((file) => known.has(file))) throw stale();
   const selected = new Set(affected);
-  for (const file of affected) {
-    const f = plan.files.find((x) => x.path === file);
+  // A full return takes along whatever a folder replaces: only a selection can miss some.
+  for (const file of paths ?? []) {
+    const f = known.get(file);
     if (!f || f.current || !f.proposed || !plan.disk || !plan.goalFiles) continue;
     const parts = f.path.split("/");
     let prefix = "";
