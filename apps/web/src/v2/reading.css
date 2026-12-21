@@ -357,8 +357,17 @@
 .shortcut-line select[aria-invalid="true"] {
   border: 2px solid var(--err-tx);
 }
+/* A text field shows its caret and draws its own focus: browsers call it « focus-visible » even
+   when it is tapped. Reinforced contrast, above, rings it like the rest. */
 :where(.scr)
-  :is(button, input, select, textarea, summary, [role="button"], [tabindex]):focus-visible {
+  :is(
+    button,
+    input:where([type="checkbox"], [type="radio"], [type="range"], [type="file"]),
+    select,
+    summary,
+    [role="button"],
+    [tabindex]
+  ):focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
 }
@@ -372,7 +381,7 @@
   flex-wrap: wrap;
 }
 .pjbar .pjs {
-  flex: 1 1 min(10em, calc(100% - 54px));
+  flex: 1 1 min(7em, calc(100% - 54px));
   min-height: 44px;
 }
 .pjbar .pjsort {
