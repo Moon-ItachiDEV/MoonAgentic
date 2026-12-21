@@ -1,8 +1,8 @@
 import type { Profile } from "./archive.ts";
+import { PROFILES_DB as database } from "../local-databases.ts";
 import { phraseKey } from "../privacy-key.ts";
 
-const database = "moonagentic.read-only-profiles",
-  storeName = "profiles";
+const storeName = "profiles";
 const encoder = new TextEncoder();
 export interface Header {
   id: string;
@@ -153,11 +153,4 @@ export function removeProfile(id: string, signal: AbortSignal) {
     },
     signal,
   );
-}
-export function purgeProfiles(): void {
-  try {
-    if (typeof indexedDB !== "undefined") indexedDB.deleteDatabase(database);
-  } catch {
-    /* Storage unavailable */
-  }
 }

@@ -17,6 +17,7 @@ import {
 import { DRAFT_VERSION_PREFIX } from "./draft-history.ts";
 import { clearAllDrafts, forgetDrafts, writeDraft } from "./drafts.ts";
 import { viewUpdates } from "./frame.ts";
+import { eraseLocalDatabases, HAS_PENDING_KEY } from "./local-databases.ts";
 import { deviceName } from "./remote.ts";
 import { initialState, reduce, type State } from "./state.ts";
 import { isPageHidden, onPageVisibility } from "./visibility.ts";
@@ -230,15 +231,21 @@ function storedToken(): string | null {
   }
 }
 
-/** The token was taken from this device: it is forgotten, and why is remembered. */
-function forgetRemoved(): boolean {
-  void import("./preparation/file-store.ts").then((m) => m.purgePending()).catch(() => undefined);
-  void import("./studio/storage.ts").then((m) => m.purgeStudio()).catch(() => undefined);
-  void import("./backup/profiles.ts").then((m) => m.purgeProfiles()).catch(() => undefined);
+/**
+ * The token was taken from this device: it is forgotten, and why is remembered. Says whether
+ * everything kept here is gone, once the device has answered for its databases.
+ */
+async function forgetRemoved(): Promise<boolean> {
+  const databases = eraseLocalDatabases();
+  return forgetKept() && (await databases);
+}
+
+function forgetKept(): boolean {
   clearAllDrafts();
   try {
     localStorage.removeItem(TOKEN_KEY);
     localStorage.setItem(REMOVED_KEY, "1");
+    localStorage.removeItem(HAS_PENDING_KEY);
     for (let i = localStorage.length - 1; i >= 0; i--) {
       const k = localStorage.key(i);
       if (
@@ -526,7 +533,7 @@ export class Connection {
 
   constructor(options: ConnectionOptions = {}) {
     try {
-      if (localStorage.getItem("moonagentic.hasPendingMedia") === "1")
+      if (localStorage.getItem(HAS_PENDING_KEY) === "1")
         void import("./preparation/file-store.ts")
           .then((m) => m.expirePending())
           .catch(() => undefined);
@@ -1457,15 +1464,21 @@ export class Connection {
     this.pairError = DEVICE_REMOVED;
     this.set({ ...initialState, status: "unauthorized" });
     const alreadyRemoved = saved === null && wasRemoved();
-    const cleared = forgetRemoved();
-    if (receipt && cleared && usedToken && (saved === usedToken || alreadyRemoved)) {
-      void fetch("/api/revocation/ack", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ receipt }),
-        keepalive: true,
-      }).catch(() => undefined);
-    }
+    const forgotten = forgetRemoved();
+    if (!receipt || !usedToken || !(saved === usedToken || alreadyRemoved)) return;
+    // The host tells its user that nothing is left here: only once that is true.
+    void forgotten
+      .then((cleared) =>
+        cleared
+          ? fetch("/api/revocation/ack", {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({ receipt }),
+              keepalive: true,
+            })
+          : undefined,
+      )
+      .catch(() => undefined);
   }
 
   private scheduleRetry(): void {

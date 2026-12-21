@@ -1,7 +1,7 @@
 // An opt-in IndexedDB outbox. Opening the app can expire local bytes but never starts a transfer.
-const DB = "moonagentic.local-media";
+import { HAS_PENDING_KEY, MEDIA_DB as DB } from "../local-databases.ts";
+
 const STORE = "pending";
-const HAS_PENDING_KEY = "moonagentic.hasPendingMedia";
 export const LOCAL_LIMIT = 100 * 1024 * 1024;
 const TTL = 24 * 3600000;
 export function hasPendingMedia(): boolean {
@@ -120,13 +120,6 @@ export function deletePending(key: string) {
   return transaction((_, store) => {
     store.delete(key);
   });
-}
-export function purgePending() {
-  setPendingHint(false);
-  if (typeof indexedDB !== "undefined")
-    void transaction((_, store) => {
-      store.clear();
-    }).catch(() => undefined);
 }
 export function expirePending() {
   if (typeof indexedDB !== "undefined") void transaction(() => undefined).catch(() => undefined);

@@ -860,6 +860,50 @@ describe("tickets, revocation, renewal, drafts, and initial page load", () => {
     }
   });
 
+  it("erases every local database without loading a chunk, and only then acknowledges", async () => {
+    // The host was updated or its network cut: no other part of the app loads any more.
+    const chunks = ["./preparation/file-store.ts", "./studio/storage.ts", "./backup/profiles.ts"];
+    for (const chunk of chunks)
+      vi.doMock(chunk, () => {
+        throw new Error("Failed to fetch dynamically imported module");
+      });
+    try {
+      for (const refused of [false, true]) {
+        const erased: { name: string; done: { onsuccess?: () => void; onerror?: () => void } }[] =
+          [];
+        vi.stubGlobal("indexedDB", {
+          deleteDatabase(name: string) {
+            const done = {};
+            erased.push({ name, done });
+            return done;
+          },
+        });
+        const { conn, socket, env } = await openConn({}, { token: "live-phone" });
+        const acks = () =>
+          env.fetchMock.mock.calls.filter(([url]) => url === "/api/revocation/ack").length;
+        socket.emit(snap("epoch", { pairedDevice: true }));
+        socket.emit({ type: "device.removed", receipt: "x".repeat(43) });
+        await tick(50);
+        expect(st(conn).status).toBe("unauthorized");
+        expect(erased.map((e) => e.name).sort()).toEqual([
+          "moonagentic.artifact-studio",
+          "moonagentic.local-media",
+          "moonagentic.read-only-profiles",
+        ]);
+        // Another window still holds one: nothing is said to be erased yet.
+        for (const { done } of erased.slice(1)) done.onsuccess?.();
+        await tick(50);
+        expect(acks()).toBe(0);
+        if (refused) erased[0]!.done.onerror?.();
+        else erased[0]!.done.onsuccess?.();
+        await tick(50);
+        expect(acks()).toBe(refused ? 0 : 1);
+      }
+    } finally {
+      for (const chunk of chunks) vi.doUnmock(chunk);
+    }
+  });
+
   it("never resends the revoked connection's actions under another tab's new token", async () => {
     const { conn, socket, env } = await openConn({}, { token: "old-device", withWindow: true });
     socket.emit(snap("epoch", { pairedDevice: true }));
