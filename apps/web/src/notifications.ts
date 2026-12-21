@@ -20,7 +20,7 @@ import { tr } from "./i18n/text.ts";
 import { MUTED_PREFIX, mutedProjects } from "./push-device.ts";
 import { readPref, writePref } from "./prefs.ts";
 import { navigate } from "./router.ts";
-import { isPageHidden } from "./visibility.ts";
+import { isPageHidden, onPageVisibility } from "./visibility.ts";
 
 /**
  * `insecure`: the page is not served over HTTPS or from this machine, where browsers refuse
@@ -315,19 +315,21 @@ export function startNotifications(): void {
   if (desktop) {
     desktop.onOpen((id) => (id === "/planner" ? navigate({ name: "planner" }) : openThread(id)));
     let lastPin: boolean | undefined;
-    const syncLock = () => {
+    const syncLock = (leaving = false) => {
       const hasPin = Boolean(connection.getState().lockPin);
       lastPin = hasPin;
-      desktop.locked?.(appLock.locked(), appLock.deadline(hasPin));
+      desktop.locked?.(appLock.locked(), appLock.deadline(hasPin, leaving));
     };
     syncLock();
-    appLock.subscribe(syncLock);
+    appLock.subscribe(() => syncLock());
     connection.subscribe(() => {
       const hasPin = Boolean(connection.getState().lockPin);
       if (hasPin !== lastPin) syncLock();
     });
-    window.addEventListener("pagehide", syncLock);
-    document.addEventListener("visibilitychange", syncLock);
+    window.addEventListener("pagehide", () => syncLock(true));
+    desktop.onPower?.((phase) => syncLock(phase === "suspend"));
+    // Once the lock's own watch has written when the app was last used.
+    onPageVisibility(() => queueMicrotask(() => syncLock()));
     syncDesktopNotificationPrefs();
   } else if (notificationsOn()) void registration();
   // A touch on a notification shown by the service worker comes back as a message.

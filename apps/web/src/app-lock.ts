@@ -119,12 +119,21 @@ const tell = (value: boolean): void => {
 export const appLock = {
   locked: (): boolean => locked,
   after: (): LockAfter => after,
-  deadline(hasPin: boolean): number | null {
+  /**
+   * When the desktop shell locks by itself what it shows outside the page (tray, notifications),
+   * or null while the page does it. In sight, the page follows each touch and says when it
+   * locks: an hour given then would pass while the app is in use. `leaving` says that the page
+   * stops running now.
+   */
+  deadline(hasPin: boolean, leaving = false): number | null {
     if (!hasPin || after === "never") return null;
     if (locked) return 0;
     const now = Date.now();
-    if (after === "0") return isPageHidden() ? now : null;
-    return (readTimestamp(LAST_ACTIVE, now) ?? now) + Number(after) * 60_000;
+    const away = leaving || isPageHidden();
+    if (after === "0") return away ? now : null;
+    const due = (readTimestamp(LAST_ACTIVE, now) ?? now) + Number(after) * 60_000;
+    // Already past, the page is about to lock too.
+    return away || due <= now ? due : null;
   },
   subscribe(listener: () => void): () => void {
     listeners.add(listener);
