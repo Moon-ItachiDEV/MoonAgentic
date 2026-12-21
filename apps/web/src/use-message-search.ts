@@ -40,7 +40,7 @@ export function useMessageSearch(query: string, threadId?: string) {
             // usable hits and revisit only this exact query as indexing advances.
             if (reply.indexing && attempt < 10) {
               attempt++;
-              if (reply.hits.length) setResult({ request, hits: reply.hits, indexing: true });
+              setResult({ request, hits: reply.hits, indexing: true });
               timer = setTimeout(run, Math.min(150 * 2 ** attempt, 2000));
               return;
             }

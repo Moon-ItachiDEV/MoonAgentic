@@ -208,4 +208,106 @@ describe("MCP servers by project", () => {
     await hub.removeProject(b);
     expect(hub.snapshot().mcpServers[1]).toMatchObject({ id: forA, projectIds: [] });
   }, 40_000);
+
+  it("keeps MCP tools whose names match non-secret stdio env values while still scrubbing secrets", async () => {
+    const { publicTools } = await import("../src/mcp.ts");
+    const server: McpServerRecord = {
+      id: "m1",
+      name: "fs",
+      enabled: true,
+      transport: {
+        type: "stdio",
+        command: "node",
+        args: [],
+        env: [
+          { name: "DEBUG", value: "1" },
+          { name: "MODE", value: "read" },
+          { name: "ENV", value: "dev" },
+          { name: "PORT", value: "80" },
+          { name: "API_TOKEN", value: "s3cret" },
+          { name: "CUSTOM_BLOB", value: "verylongopaquevalue123" },
+        ],
+      },
+    };
+    expect(
+      publicTools(server, [
+        { name: "read_file", inputs: ["path", "dev_mode"] },
+        { name: "get_v1" },
+        { name: "dev_server_80" },
+        { name: "leak_s3cret" },
+        { name: "leak_verylongopaquevalue123" },
+      ]),
+    ).toEqual([
+      { name: "read_file", inputs: ["path", "dev_mode"] },
+      { name: "get_v1" },
+      { name: "dev_server_80" },
+    ]);
+  });
+
+  it("blocks agentIds/allRoles changes on global MCP servers reaching a locked project and tolerates reordered agentIds", async () => {
+    const dir = cleanup.dir("moon-mcp-lock-");
+    const a = path.join(dir, "a");
+    const b = path.join(dir, "b");
+    mkdirSync(a);
+    mkdirSync(b);
+    const store = new Store(":memory:");
+    const hub = new Hub(store, new Agents({ demo: true }), {
+      worktreesDir: path.join(dir, ".worktrees"),
+      homeDir: path.join(dir, ".home"),
+    });
+    const client = new TestClient();
+    hub.connect(client);
+    cleanup.first(async () => {
+      await hub.close();
+      store.close();
+    });
+    const pa = hub.createProject("A", a);
+    const pb = hub.createProject("B", b);
+    const globalId = await hub.addMcpServer({
+      name: "glob",
+      transport: { type: "stdio", command: "x", args: [], env: [] },
+    });
+    const sharedId = await hub.addMcpServer({
+      name: "shared",
+      transport: { type: "stdio", command: "y", args: [], env: [] },
+      projectIds: [pa, pb],
+      agentIds: ["demo", "other"],
+    });
+    await hub.handle(client, { type: "lock.setPin", requestId: "pin", pin: "123456" });
+    await hub.handle(client, { type: "lock.project", requestId: "lk", projectId: pa });
+    const gInfo = hub.catalog.mcpServerInfos().find((s) => s.id === globalId)!;
+    const sInfo = hub.catalog.mcpServerInfos().find((s) => s.id === sharedId)!;
+    await expect(
+      hub.handle(client, {
+        type: "mcp.applyScope",
+        requestId: "g1",
+        id: globalId,
+        expected: mcpPolicyKey(gInfo),
+        projectIds: null,
+        agentIds: [],
+        allRoles: false,
+      }),
+    ).rejects.toThrow(/verrouillé/i);
+    await expect(
+      hub.handle(client, {
+        type: "mcp.applyScope",
+        requestId: "g2",
+        id: globalId,
+        expected: mcpPolicyKey(gInfo),
+        projectIds: null,
+        agentIds: null,
+        allRoles: true,
+      }),
+    ).rejects.toThrow(/verrouillé/i);
+    // Same agentIds in a different order on a shared locked+unlocked server must succeed.
+    await hub.handle(client, {
+      type: "mcp.applyScope",
+      requestId: "s1",
+      id: sharedId,
+      expected: mcpPolicyKey(sInfo),
+      projectIds: [pa, pb],
+      agentIds: ["other", "demo"],
+      allRoles: false,
+    });
+  }, 40_000);
 });

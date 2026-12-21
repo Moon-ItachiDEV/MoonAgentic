@@ -146,7 +146,8 @@ function Conversation({
   const cardsOn = useScreen().roomy && !loose && thread.kind !== "coordinator";
   const pillPlan = !cardsOn && !loose && thread.plan?.entries.length ? thread.plan.item : undefined;
   const held = heldProp ?? timeline.held;
-  const reading = useReadingRange(thread.id, held, itemsProp ?? timeline.items);
+  const end = itemsProp ?? timeline.items;
+  const reading = useReadingRange(thread.id, held, end);
   const { items, range } = reading;
   const planItem = thread.plan?.item;
   const turns = useMemo(
@@ -201,10 +202,32 @@ function Conversation({
   const pagingState = paging?.threadId === thread.id ? paging.state : undefined;
   const reviewer = isReviewerThread(thread);
   const hasEarlier = earlier > 0;
-  const blocks = useMemo(
-    () => (items ? (reviewer ? reviewerFeed(thread, items, hasEarlier) : activityFeed(items)) : []),
-    [items, reviewer, thread, hasEarlier],
-  );
+  const { blocks, boundary } = useMemo(() => {
+    if (range && end) {
+      const rangeBlocks = reviewer
+        ? reviewerFeed(thread, range.items, hasEarlier)
+        : activityFeed(range.items);
+      const offset = range.items.length;
+      const rawEnd = reviewer ? reviewerFeed(thread, end, false) : activityFeed(end);
+      const endBlocks = rawEnd.map((block) =>
+        block.kind === "item"
+          ? { ...block, index: block.index + offset }
+          : { ...block, key: "end:" + block.key, indices: block.indices.map((i) => i + offset) },
+      );
+      return {
+        blocks: [...rangeBlocks, ...endBlocks],
+        boundary: range.missing ? rangeBlocks.length : -1,
+      };
+    }
+    return {
+      blocks: items
+        ? reviewer
+          ? reviewerFeed(thread, items, hasEarlier)
+          : activityFeed(items)
+        : [],
+      boundary: -1,
+    };
+  }, [range, end, items, reviewer, thread, hasEarlier]);
   // While the thread is drawn from its end, the first block drawn: those before it are not
   // drawn yet. Named, not counted, so a page that comes above leaves what is drawn as it is.
   const blockKey = (block: (typeof blocks)[number] | undefined) =>
@@ -236,16 +259,6 @@ function Conversation({
     () =>
       simple && reader?.threadId === thread.id && items ? archiveWindow(items, reader) : undefined,
     [simple, reader, thread.id, items],
-  );
-  const boundary = useMemo(
-    () =>
-      range?.missing
-        ? blocks.findIndex(
-            (block) =>
-              (block.kind === "item" ? block.index : block.indices[0]!) >= range.items.length,
-          )
-        : -1,
-    [range, blocks],
   );
   const undrawn = range
     ? 0
@@ -587,7 +600,15 @@ function Conversation({
           agents={agents}
           agent={agents.find((a) => a.id === authors[i])}
           // A coordinator speaks alone in its conversation: no name above each answer.
-          showBy={thread.kind !== "coordinator" && (showBy ?? startsAgentBlock(items!, i))}
+          showBy={
+            thread.kind !== "coordinator" &&
+            (showBy ??
+              startsAgentBlock(
+                items!,
+                i,
+                range?.missing && i >= range.items.length ? range.items.length : 0,
+              ))
+          }
           openQuestion={openQuestion}
           // A permission or a tool can follow the last text fragment in the
           // very same frame. Show the complete explanation before the decision.
@@ -844,6 +865,16 @@ function Conversation({
             drawn
           );
         })}
+        {range?.missing && boundary === blocks.length && (
+          <button
+            type="button"
+            className="archive-gap"
+            disabled={reading.busy}
+            onClick={() => void reading.fetch("next")}
+          >
+            {tr("readMore")} {plural("omitted", range.missing)}
+          </button>
+        )}
         {/* Its branch's pull request, as it is now. */}
         {thread.workspace?.base && (
           <Suspense fallback={null}>
@@ -1010,9 +1041,9 @@ export function relayedAnswers(items: Item[]): Set<number> {
   return relayed;
 }
 
-const startsAgentBlock = (items: Item[], index: number) => {
+const startsAgentBlock = (items: Item[], index: number, floor = 0) => {
   if (items[index]?.kind !== "agent") return false;
-  for (let j = index - 1; j >= 0; j--) {
+  for (let j = index - 1; j >= floor; j--) {
     const kind = items[j]?.kind;
     if (kind === "agent") return false;
     if (kind === "user" || kind === "handoff") return true;
@@ -1595,15 +1626,27 @@ function UserMessage({
 }
 
 const TOOL_KIND: Record<string, string> = {
-  read: "lecture",
-  edit: "modification",
-  delete: "suppression",
+  get read() {
+    return tr("toolRead");
+  },
+  get edit() {
+    return tr("toolEdit");
+  },
+  get delete() {
+    return tr("toolDelete");
+  },
   get move() {
     return tr("moving");
   },
-  search: "recherche",
-  execute: "commande",
-  fetch: "web",
+  get search() {
+    return tr("toolSearch");
+  },
+  get execute() {
+    return tr("toolExecute");
+  },
+  get fetch() {
+    return tr("toolFetch");
+  },
   get think() {
     return tr("thought");
   },

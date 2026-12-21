@@ -486,7 +486,7 @@ export const ClientMessage = z.discriminatedUnion("type", [
     requestId: id,
     threadId: id,
     itemId: id,
-    expected: restoreStamp,
+    expected: restoreStamp.optional(),
   }),
   /** Asks for an item whole: a tool's large result, when its line is opened. */
   z.object({
@@ -1341,7 +1341,12 @@ export const ClientMessage = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("search"),
     requestId: id,
-    query: z.string().trim().min(2).max(MAX_SEARCH_CHARS),
+    query: z
+      .string()
+      .trim()
+      .min(2)
+      .max(MAX_SEARCH_CHARS * 2)
+      .refine((s) => [...s].length <= MAX_SEARCH_CHARS, "La recherche est trop longue."),
     /** Only in this conversation: a bot's, which the search everywhere leaves out. */
     threadId: id.optional(),
   }),

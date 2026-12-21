@@ -8,8 +8,9 @@ export function scalableType(property: string, value: string) {
   }
   if (property !== "font") return value;
   return value.replace(
-    /^((?:(?:italic|normal|oblique|bold|[1-9]00)\s+)*)(\d+(?:\.\d+)?px)(?=[\s/]|$)/,
-    (_, prefix: string, size: string) => prefix + scale(size),
+    /^((?:(?:italic|normal|oblique|bold|[1-9]00)\s+)*)(\d+(?:\.\d+)?px)(?:\/(\d+(?:\.\d+)?px))?(?=[\s/]|$)/,
+    (_, prefix: string, size: string, height?: string) =>
+      prefix + scale(size) + (height ? "/" + scale(height) : ""),
   );
 }
 export const textScale = {

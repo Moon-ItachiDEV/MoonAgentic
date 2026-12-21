@@ -27,8 +27,10 @@ function save(raw: string) {
   const a = document.createElement("a");
   a.href = url;
   a.download = "profil-moonagentic.json";
+  document.body.append(a);
   a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 2000);
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 export function ProjectProfiles(props: Props) {
   const [open, setOpen] = useState(false);

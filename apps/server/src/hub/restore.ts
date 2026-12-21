@@ -17,6 +17,7 @@ export interface RestoreHost {
   readonly attachments: Attachments;
   requireLiveThread(threadId: string): Thread;
   exclusive<T>(threadId: string, reason: string, work: () => Promise<T>): Promise<T>;
+  parkSession(threadId: string): Promise<void>;
   forgetSession(threadId: string): Promise<void>;
   flushText(threadId: string): void;
   dropHeld(threadId: string): void;
@@ -46,6 +47,7 @@ export async function finishRestore(
   threadId: string,
   workspace: Workspace,
   { itemId, tree, checked }: PendingRestore,
+  replay = false,
 ): Promise<void> {
   host.flushText(threadId);
   if (checked) {
@@ -55,6 +57,7 @@ export async function finishRestore(
         { ...checked, target: tree },
         checked.workPaths,
         checked.indexPaths,
+        replay,
       );
       setPendingRestore(host.store, threadId, {
         itemId,
@@ -138,7 +141,7 @@ export async function finishPendingRestores(host: RestoreHost): Promise<void> {
     }
     await host
       .exclusive(threadId, "Attends la fin du retour en arrière.", () =>
-        finishRestore(host, threadId, workspace, restore),
+        finishRestore(host, threadId, workspace, restore, true),
       )
       .catch(() => undefined);
   }
@@ -156,8 +159,9 @@ export async function restoreThread(
   const tree = item?.kind === "user" ? item.checkpoint : undefined;
   if (!workspace || !tree) throw new Error("Ce message n'a pas de point de retour.");
   await host.exclusive(threadId, "Attends la fin du retour en arrière.", async () => {
-    // The agent stops first, so nothing it started holds a file about to change (Windows).
-    await host.forgetSession(threadId);
+    // The agent stops first, so nothing it started holds a file about to change (Windows),
+    // while keeping its saved session if the preview turns out to be stale.
+    await host.parkSession(threadId);
     // What the step back takes away is kept first: the last turn's files and those put
     // there by hand since are in no message's checkpoint. Without it, no step back.
     const pending: PendingRestore = { itemId, tree };
@@ -184,6 +188,7 @@ export async function restoreThread(
         `Retour en arrière annulé : les fichiers actuels n'ont pas pu être gardés d'abord (${describe(error)}).`,
       );
     }
+    await host.forgetSession(threadId);
     // Files and messages go back together: written down first, a step back that a stop
     // cuts in half is finished when the server starts again.
     setPendingRestore(host.store, threadId, pending);

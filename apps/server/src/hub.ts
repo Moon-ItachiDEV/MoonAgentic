@@ -11,6 +11,7 @@ import { activityRows, selectActivity, type Control } from "./hub/control-activi
 import { budgetAlerts } from "./hub/mission-budget.ts";
 import { Journeys } from "./hub/journeys.ts";
 import { verifyHandoff, type Handoff } from "./hub/handoff.ts";
+import { readingProject } from "./hub/reading.ts";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, statSync, lstatSync, rmSync } from "node:fs";
 import os from "node:os";
@@ -1379,6 +1380,10 @@ export class Hub {
         .filter((p) => !this.locks.isLocked(p.id))
         .map((p) => p.id);
     }
+    if (message.type === "reading.resume") {
+      const projectId = readingProject(this.store, message.id);
+      return projectId ? [projectId] : [];
+    }
     return this.projectsNamed(message).filter((p): p is string => !!p);
   }
 
@@ -1915,8 +1920,10 @@ export class Hub {
         return id;
       } catch (e) {
         if (made) {
-          if (ws) await removeWorktree(project.path, ws.path).catch(() => undefined);
-          else this.removeBlankVariant(id);
+          if (ws) {
+            await removeWorktree(project.path, ws.path).catch(() => undefined);
+            await deleteBranch(project.path, ws.branch).catch(() => undefined);
+          } else this.removeBlankVariant(id);
         }
         throw e;
       }
@@ -4048,6 +4055,7 @@ export class Hub {
       attachments: this.attachments,
       requireLiveThread: (threadId) => this.requireLiveThread(threadId),
       exclusive: (threadId, reason, work) => this.exclusive(threadId, reason, work),
+      parkSession: (threadId) => this.parkSession(threadId),
       forgetSession: (threadId) => this.forgetSession(threadId),
       flushText: (threadId) => this.flushText(threadId),
       dropHeld: (threadId) => this.dropHeld(threadId),
@@ -4126,6 +4134,7 @@ export class Hub {
           name: (key) => this.agents.name(key),
           allows: (t, a, m) => this.coordinators.allowsModel(t, a, m),
           planning: (t) => this.catalog.planning(t),
+          locked: () => this.lockedThread(id),
           switch: () => this.lifecycle.switchAgent(id, message.agentId, true, message.model),
           open: async () => report(await this.session(read())),
           current: async () => {
@@ -5399,15 +5408,33 @@ export class Hub {
       this.helping(t.id)
     )
       throw new Error("Arrêt non confirmé.");
+    const helpers = this.store
+      .listThreads()
+      .filter((h) => h.role === "helper" && h.parentId === t.id && h.suspension?.id === marker.id);
+    const prevHelpers = helpers.map((h) => ({ id: h.id, suspension: h.suspension }));
     this.updateThread(t.id, { suspension: undefined });
+    for (const h of helpers) this.updateThread(h.id, { suspension: undefined });
     try {
       if (live.held && live.openedBy) this.coordinators.drainLine(live.openedBy);
-      else if (live.queue?.length) {
+      else if (this.pendingHelperReports.has(t.id)) {
+        const report = this.pendingHelperReports.get(t.id)!;
+        this.pendingHelperReports.delete(t.id);
+        this.tellHelped(t.id, report);
+        if (!this.turns.has(t.id) && !this.pendingHelperReports.has(t.id)) {
+          if (live.queue?.length) {
+            if (!this.sendNextQueued(t.id)) throw new Error("La file n’a pas pu repartir.");
+          } else if (live.quota?.state === "wait") void this.quotaRelief.tick();
+          else this.sendAutoResume(t.id);
+        }
+      } else if (live.queue?.length) {
         if (!this.sendNextQueued(t.id)) throw new Error("La file n’a pas pu repartir.");
       } else if (live.quota?.state === "wait") void this.quotaRelief.tick();
       else this.sendAutoResume(t.id);
     } catch (e) {
-      if (!this.turns.has(t.id)) this.updateThread(t.id, { suspension: marker });
+      if (!this.turns.has(t.id)) {
+        this.updateThread(t.id, { suspension: marker });
+        for (const h of prevHelpers) this.updateThread(h.id, { suspension: h.suspension });
+      }
       throw e;
     }
   }

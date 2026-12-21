@@ -285,9 +285,14 @@ export class Attachments {
   }
 
   private pendingCount(folder: string): number {
-    return readdirSync(folder).filter(
-      (file) => !file.endsWith(".json") && !file.endsWith(".tmp") && !file.endsWith(".frames"),
-    ).length;
+    const ids = new Set<string>();
+    for (const file of readdirSync(folder)) {
+      if (file.endsWith(".tmp") || file.endsWith(".frames")) continue;
+      if (file.endsWith(".receipt.json")) ids.add(file.slice(0, -".receipt.json".length));
+      else if (file.endsWith(".part")) ids.add(file.slice(0, -".part".length));
+      else if (!file.endsWith(".json")) ids.add(file.replace(/\.[^.]+$/, ""));
+    }
+    return ids.size;
   }
 
   private about(folder: string, id: string): ImageRef | undefined {
@@ -456,6 +461,7 @@ export class Attachments {
         name: cleanName(name, mime),
         expires: this.now() + PENDING_TTL_MS,
       };
+      rmSync(part, { force: true });
       writeFileSync(receipt, JSON.stringify(m), { flag: "wx", mode: 0o600 });
       writeFileSync(part, Buffer.alloc(0), { flag: "wx", mode: 0o600 });
     }
@@ -1057,11 +1063,42 @@ export class Attachments {
     } catch {
       return;
     }
+    const done = new Set<string>();
     for (const name of names) {
+      if (!name.endsWith(".receipt.json")) continue;
+      const id = name.slice(0, -".receipt.json".length);
+      const receipt = path.join(folder, name);
+      const part = path.join(folder, `${id}.part`);
+      try {
+        let expired = now - statSync(receipt).mtimeMs > PENDING_TTL_MS;
+        if (!expired) {
+          try {
+            const parsed = JSON.parse(readFileSync(receipt, "utf8")) as Partial<Receipt>;
+            if (typeof parsed.expires === "number" && parsed.expires <= now) expired = true;
+          } catch {
+            // Unreadable receipt: fall back to mtime expiration above.
+          }
+        }
+        if (expired) {
+          rmSync(receipt, { force: true });
+          rmSync(part, { force: true });
+          done.add(name);
+          done.add(`${id}.part`);
+        }
+      } catch {
+        // Gone meanwhile: nothing left to throw away.
+      }
+    }
+    for (const name of names) {
+      if (done.has(name)) continue;
       const file = path.join(folder, name);
       try {
         if (now - statSync(file).mtimeMs > PENDING_TTL_MS) {
           rmSync(file, { recursive: true, force: true });
+          if (name.endsWith(".part")) {
+            const id = name.slice(0, -".part".length);
+            rmSync(path.join(folder, `${id}.receipt.json`), { force: true });
+          }
         }
       } catch {
         // Gone meanwhile: nothing left to throw away.

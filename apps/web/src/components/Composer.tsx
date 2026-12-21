@@ -1,5 +1,6 @@
 import { JourneyLauncher } from "../journey/Launcher.tsx";
 import { tr } from "../i18n/text.ts";
+import { useLocale } from "../i18n/locale.ts";
 import { trackEditor } from "../native-inbox.ts";
 import { desktopShell, type DesktopDraft } from "../desktop.ts";
 import { setThreadModel } from "../thread-model.ts";
@@ -182,6 +183,7 @@ export function Composer(props: {
   /** /lock: locks the project with the code. */
   onLock: (project: Project) => void;
 }) {
+  useLocale();
   const { roomy } = useScreen();
   const { agents, thread, project } = props;
   // What was typed in this thread and not sent comes back with it, PR chips included.
@@ -292,11 +294,13 @@ export function Composer(props: {
     images.drafts.length > 0 ||
     (!draftOf ? !!draftValue.trim() : draftValue.length > MAX_DRAFT_CHARS || localOnly);
   useTemporaryDrafts(atRisk ? 1 : 0, draftOf);
+  const addDraftImages = useRef(images.add);
+  addDraftImages.current = images.add;
   useEffect(() => {
     if (!draftOf) return;
     const files = takeFiles(draftOf);
-    if (files.length) images.add(files);
-  }, [draftOf, images]);
+    if (files.length) addDraftImages.current(files);
+  }, [draftOf]);
   const filePicker = useRef<HTMLInputElement>(null);
   const camera = useRef<HTMLInputElement>(null);
   /** Files are being dragged over the page: the composer shows it takes them. */
@@ -1392,6 +1396,7 @@ export function Composer(props: {
       <div
         className={`cmp${open ? " open" : ""}${focused && !full ? " focus" : ""}${full ? " full" : ""}${hasImages ? " hasatt" : ""}${voice ? " voice" : ""}${dropping ? " drop" : ""}`}
         id="cmp"
+        data-composer-drop="1"
         ref={card}
       >
         {/* Its margin makes the composer look taller or shorter while it changes shape. */}

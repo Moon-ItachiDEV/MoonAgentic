@@ -27,6 +27,10 @@ const child = spawn(electron, args, {
 child.on("exit", (code) => {
   if (!dir) process.exit(code ?? 0);
   const passed = code === 0 && existsSync(path.join(dir, "passed"));
-  rmSync(dir, { recursive: true, force: true, maxRetries: 10 });
+  try {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10 });
+  } catch {
+    // Trailing Chromium profile locks on Windows should not turn a passed check red.
+  }
   process.exit(passed ? 0 : 1);
 });

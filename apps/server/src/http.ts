@@ -1551,8 +1551,14 @@ export function createHttpServer(options: {
           }
           const length = Number(req.headers["content-length"]);
           if (length > UPLOAD_CHUNK) throw new AttachmentRefused("Fragment trop grand.", 413);
+          let name = "";
+          try {
+            name = decodeURIComponent(String(req.headers["x-file-name"] ?? ""));
+          } catch {
+            // Unreadable filename falls back to a generated name for the file type.
+          }
           const options = {
-            name: decodeURIComponent(String(req.headers["x-file-name"] ?? "")),
+            name,
             total: Number(req.headers["x-upload-total"]),
             offset: Number(req.headers["x-upload-offset"]),
             digest: String(req.headers["x-upload-sha256"] ?? ""),
@@ -2073,17 +2079,21 @@ export function createHttpServer(options: {
           }
           const message = decoded.message;
           const requestId = "requestId" in message ? message.requestId : undefined;
+          const memoryId =
+            requestId && message.type !== "reading.list" && message.type !== "reading.resume"
+              ? requestId
+              : undefined;
           // Asked again by a page whose connection died before the answer: answered, not redone.
           if (
-            requestId &&
-            !requests.take(whose, requestId, client, hub.requestProjects?.(message) ?? [])
+            memoryId &&
+            !requests.take(whose, memoryId, client, hub.requestProjects?.(message) ?? [])
           ) {
             return;
           }
           const run = () => {
             checkExpiry();
             if (!sockets.has(ws)) {
-              if (requestId) requests.done(whose, requestId);
+              if (memoryId) requests.done(whose, memoryId);
               return Promise.resolve();
             }
             return hub
@@ -2096,7 +2106,7 @@ export function createHttpServer(options: {
                 });
               })
               .finally(() => {
-                if (requestId) requests.done(whose, requestId);
+                if (memoryId) requests.done(whose, memoryId);
               });
           };
           if (ORDERED_ON_SOCKET.has(message.type)) ordered = ordered.then(run);

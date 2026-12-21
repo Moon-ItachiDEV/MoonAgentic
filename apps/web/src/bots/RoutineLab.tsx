@@ -294,13 +294,14 @@ function RoutineLab({
                 Voir la suite
               </button>
             )}
-            {apply && !stale && !report.rows.some((r) => r.key === focus) && (
-              <p role="alert">
-                Aucune étape pour cette routine. Ajoute un événement fictif pour l’essayer avant
-                l’activation.
+            {apply && !error && !stale && !report.rows.some((r) => r.key === focus) && (
+              <p role="status">
+                Aucune étape sur ces sept jours pour cette routine (par exemple un rythme mensuel ou
+                une date ultérieure). Tu peux ajouter un événement fictif pour tester un
+                enchaînement ou confirmer l’activation.
               </p>
             )}
-            {apply && !stale && report.rows.some((r) => r.key === focus) && (
+            {apply && !error && !stale && (
               <>
                 <label className="check-line">
                   <input

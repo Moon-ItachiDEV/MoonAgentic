@@ -147,7 +147,11 @@ function EvidenceForm({
               </label>
               <button
                 className="b2 soft press"
-                disabled={busy || !tag || !/^[1-9]\d{0,8}$/.test(number)}
+                disabled={
+                  busy ||
+                  !/^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/.test(tag) ||
+                  !/^[1-9]\d{0,8}$/.test(number)
+                }
                 onClick={verify}
               >
                 {busy ? tr("checking") : deliveryText("verifyRelease")}

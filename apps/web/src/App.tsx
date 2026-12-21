@@ -57,7 +57,9 @@ import { connection, newId } from "./connection.ts";
 import { downloadMarkdown, exportFileName, threadMarkdown } from "./export.ts";
 import { isDiscussionsProject, isLooseHome, looseDefault } from "./default-models.ts";
 import { waits } from "./decision.ts";
-import { DecisionInbox } from "./components/DecisionInbox.tsx";
+const DecisionInbox = lazy(() =>
+  import("./components/DecisionInbox.tsx").then((m) => ({ default: m.DecisionInbox })),
+);
 import { focusItem } from "./focus.ts";
 import { askUnlock, lockProject } from "./lock.ts";
 import { AppLock, lockApp } from "./components/AppLock.tsx";
@@ -633,21 +635,23 @@ export function App({ restored }: { restored?: WindowView } = {}) {
   // Every hook is above: an early return before one of them breaks the page when the state changes.
   // Before any early return, as every hook. Leaving the thread drops a rename left open there, unsaved.
   const routeThreadId = draftRoute.name === "thread" ? draftRoute.threadId : undefined;
+  const activeThreadId = route.name === "thread" ? route.threadId : undefined;
+  const activeProjectId = route.name === "project" ? route.projectId : undefined;
   const firstView = useRef(true);
   useLayoutEffect(() => {
     trackWindow({
-      thread: routeThreadId,
-      project: pageProjectId,
+      thread: activeThreadId,
+      project: activeProjectId,
       pane: pane.open,
-      side: pageProjectId ? pane.threadId : undefined,
+      side: activeProjectId ? pane.threadId : undefined,
       overview: projectTab === "overview",
       plan: planOpen,
       settings: projectSetup ? projectSection : undefined,
       threadSettings: threadSetup,
     });
   }, [
-    routeThreadId,
-    pageProjectId,
+    activeThreadId,
+    activeProjectId,
     pane,
     projectTab,
     planOpen,
@@ -1717,13 +1721,15 @@ export function App({ restored }: { restored?: WindowView } = {}) {
         />
       </aside>
       {decisions && (
-        <DecisionInbox
-          close={() => openDecisions(false)}
-          go={(id, itemId) => {
-            if (itemId) focusItem(id, itemId);
-            go({ name: "thread", threadId: id });
-          }}
-        />
+        <Suspense fallback={null}>
+          <DecisionInbox
+            close={() => openDecisions(false)}
+            go={(id, itemId) => {
+              if (itemId) focusItem(id, itemId);
+              go({ name: "thread", threadId: id });
+            }}
+          />
+        </Suspense>
       )}
       <section
         className="main"

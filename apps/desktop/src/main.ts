@@ -113,7 +113,7 @@ const draftSlot = new NativeDraft();
 const scopes = new Map<string, (dir?: string) => void>();
 function shareScope(projectId: string) {
   return new Promise<string | undefined>((resolve) => {
-    if (server.state.kind !== "ready" || systemLocked || interfaceLocked || scopes.size >= 4) {
+    if (server.state.kind !== "ready" || systemLocked || isInterfaceLocked() || scopes.size >= 4) {
       resolve(undefined);
       return;
     }
@@ -156,8 +156,43 @@ app.on("open-file", (event, file) => {
 const sleepLease = new SleepLease();
 let onBattery: boolean | undefined;
 let trayData: TrayData | undefined;
-let systemLocked = false,
-  interfaceLocked = false;
+let systemLocked = false;
+let interfaceLocked =
+  settings.interfaceLocked === true ||
+  (typeof settings.lockDeadline === "number" && Date.now() >= settings.lockDeadline);
+let lockTimer: ReturnType<typeof setTimeout> | undefined;
+
+function isInterfaceLocked(): boolean {
+  if (interfaceLocked) return true;
+  if (typeof settings.lockDeadline === "number" && Date.now() >= settings.lockDeadline) {
+    interfaceLocked = true;
+    settings.interfaceLocked = true;
+    saveDesktopSettings();
+    for (const tag of notices.keys()) closeDesktopNotice(tag);
+    updateTray();
+    return true;
+  }
+  return false;
+}
+
+function scheduleLockTimer(): void {
+  clearTimeout(lockTimer);
+  lockTimer = undefined;
+  if (interfaceLocked || typeof settings.lockDeadline !== "number") return;
+  const remaining = settings.lockDeadline - Date.now();
+  if (remaining <= 0) {
+    isInterfaceLocked();
+    return;
+  }
+  lockTimer = setTimeout(
+    () => {
+      lockTimer = undefined;
+      if (!isInterfaceLocked()) scheduleLockTimer();
+    },
+    Math.max(1, Math.min(2_000_000_000, remaining)),
+  );
+  lockTimer.unref();
+}
 
 /** The interface is shown, or on its way: the status page no longer replaces it. */
 let appLoaded = false;
@@ -432,6 +467,7 @@ function start(): void {
   readPower();
   applySleepSetting();
   createTray();
+  scheduleLockTimer();
   if (settings.mutedOverflow) warnMuteLimit();
 }
 
@@ -788,7 +824,7 @@ async function showDesktopNotice(notice: DesktopNotice): Promise<NoticeResult> {
   try {
     notices.get(notice.tag)?.close();
     const shown = new Notification({
-      ...screenNotice(notice, systemLocked || interfaceLocked),
+      ...screenNotice(notice, systemLocked || isInterfaceLocked()),
       icon: path.join(assets, "icon.png"),
     });
     notices.set(notice.tag, shown);
@@ -871,13 +907,13 @@ ipcMain.handle("moonagentic.view.take", (event) => {
   return view && view.origin === currentOrigin() ? view.value : undefined;
 });
 ipcMain.handle("moonagentic.share.peek", (event) =>
-  fromInterface(event) && !systemLocked && !interfaceLocked ? draftSlot.offer() : undefined,
+  fromInterface(event) && !systemLocked && !isInterfaceLocked() ? draftSlot.offer() : undefined,
 );
 ipcMain.on("moonagentic.share.drop", (event, files: unknown) => {
   if (
     !fromInterface(event) ||
     systemLocked ||
-    interfaceLocked ||
+    isInterfaceLocked() ||
     !Array.isArray(files) ||
     files.length > 9 ||
     !files.every((f) => typeof f === "string")
@@ -894,7 +930,7 @@ ipcMain.handle(
     if (
       !fromInterface(event) ||
       systemLocked ||
-      interfaceLocked ||
+      isInterfaceLocked() ||
       typeof id !== "string" ||
       typeof projectId !== "string" ||
       projectId.length > 200 ||
@@ -902,14 +938,28 @@ ipcMain.handle(
     )
       return { error: "Sélection inaccessible." };
     const result = await draftSlot.inspect(id, projectId, shareScope, expected);
-    if (!fromInterface(event) || systemLocked || interfaceLocked)
+    if (!fromInterface(event) || systemLocked || isInterfaceLocked())
       return { error: "Session verrouillée." };
     return result;
   },
 );
-ipcMain.on("moonagentic.interface.locked", (event, value: unknown) => {
+ipcMain.on("moonagentic.interface.locked", (event, value: unknown, deadline?: unknown) => {
   if (!fromInterface(event) || typeof value !== "boolean") return;
   interfaceLocked = value;
+  const validDeadline =
+    typeof deadline === "number" && Number.isFinite(deadline) && deadline > 0
+      ? deadline
+      : undefined;
+  const deadlineChanged =
+    deadline === null
+      ? settings.lockDeadline !== undefined
+      : deadline !== undefined && validDeadline !== settings.lockDeadline;
+  const lockChanged = settings.interfaceLocked !== value;
+  settings.interfaceLocked = value;
+  if (deadline === null) delete settings.lockDeadline;
+  else if (validDeadline !== undefined) settings.lockDeadline = validDeadline;
+  if (lockChanged || deadlineChanged) saveDesktopSettings();
+  scheduleLockTimer();
   if (value) for (const tag of notices.keys()) closeDesktopNotice(tag);
   updateTray();
 });
@@ -1076,13 +1126,13 @@ function applySleepSetting(): void {
 }
 
 function activityItems(): MenuItemConstructorOptions[] {
-  const rows = trayRows(trayData, systemLocked || interfaceLocked);
+  const rows = trayRows(trayData, systemLocked || isInterfaceLocked());
   return rows.map(({ label, target }, index) => ({
     label,
     enabled: !!target,
     click: () => {
       // A native menu may have been open while the server resolved the decision.
-      const current = trayRows(trayData, systemLocked || interfaceLocked)[index];
+      const current = trayRows(trayData, systemLocked || isInterfaceLocked())[index];
       if (target && current?.target === target && server.state.kind === "ready") showWindow(target);
     },
   }));
@@ -1127,6 +1177,7 @@ function loginItemMenu(): MenuItemConstructorOptions[] {
 
 function updateTray(): void {
   if (!tray) return;
+  const locked = systemLocked || isInterfaceLocked();
   const label = stateLabel(server.state, serverPortOf(server.state, PORT, activeOrigin));
   tray.setToolTip(`MoonAgentic · ${label}`);
   const ready = server.state.kind === "ready";
@@ -1135,26 +1186,26 @@ function updateTray(): void {
       { label: "Ouvrir MoonAgentic", click: () => showWindow() },
       {
         label: "Préparer un brouillon",
-        enabled: ready && !systemLocked && !interfaceLocked,
+        enabled: ready && !locked,
         submenu: [
           {
             label: "À partir de fichiers…",
             click: async () => {
-              if (systemLocked || interfaceLocked) return;
+              if (systemLocked || isInterfaceLocked()) return;
               const result = await dialog.showOpenDialog({
                 title: "Fichiers du projet",
                 properties: ["openFile", "multiSelections"],
               });
-              if (!result.canceled && !systemLocked && !interfaceLocked)
+              if (!result.canceled && !systemLocked && !isInterfaceLocked())
                 shareFiles(result.filePaths);
             },
           },
           {
             label: "Avec le texte du presse-papiers",
             click: async () => {
-              if (systemLocked || interfaceLocked) return;
+              if (systemLocked || isInterfaceLocked()) return;
               const content = await clipboard.readText().catch(() => "");
-              if (systemLocked || interfaceLocked) return;
+              if (systemLocked || isInterfaceLocked()) return;
               draftSlot.text(content);
               offerShare();
             },
@@ -1166,8 +1217,9 @@ function updateTray(): void {
       { type: "separator" },
       {
         label: "Ouvrir dans le navigateur",
-        enabled: ready,
+        enabled: ready && !locked,
         click: () => {
+          if (systemLocked || isInterfaceLocked()) return;
           const url = appUrl();
           if (url) void shell.openExternal(url);
         },
@@ -1213,7 +1265,7 @@ function updateTray(): void {
           },
         })),
       },
-      ...(!systemLocked && !interfaceLocked
+      ...(!locked
         ? [
             {
               label: sleepReason(
@@ -1256,6 +1308,8 @@ app.on("activate", () => showWindow());
 app.on("window-all-closed", () => undefined);
 app.on("before-quit", (event) => {
   cancelHibernate();
+  clearTimeout(lockTimer);
+  lockTimer = undefined;
   if (sessionSentinel && !sessionSentinel.isDestroyed()) {
     sessionSentinel.destroy();
     sessionSentinel = undefined;

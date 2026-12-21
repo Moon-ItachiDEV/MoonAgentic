@@ -29,7 +29,7 @@ export function Home({ loading, onStart }: { loading?: boolean; onStart?: () => 
         <div className="greet gp on">
           <MoonMark className="mk" />
           <h1>{loading ? tr("loading") : greetLine(new Date().getHours(), pick)}</h1>
-          {onStart && (
+          {!loading && onStart && (
             <button className="practice-start press" onClick={onStart}>
               {tr("firstSteps")}
             </button>

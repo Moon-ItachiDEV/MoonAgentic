@@ -3094,10 +3094,10 @@ describe("sendId deduplication, project pause, and project routes", () => {
     );
     const inner = hub as unknown as {
       followUps: Map<string, string>;
-      afterTurn: (id: string, cancelled: boolean, byUser: boolean, leavePlan: boolean) => void;
+      afterTurn: (id: string, userId: string) => Promise<void>;
     };
     inner.followUps.set("t-err", "Essaie autrement");
-    inner.afterTurn("t-err", false, true, false);
+    await inner.afterTurn("t-err", "u-err");
     // The follow-up started immediately (turning status to running), yet `failed` was captured
     // beforehand so the failed turn did NOT settle/clear the fallback quota relief.
     expect(store.getThread("t-err")?.quota?.state).toBe("relief");
@@ -3211,6 +3211,52 @@ describe("sendId deduplication, project pause, and project routes", () => {
             i.text.includes(report2),
         ),
     ).toBe(true);
+  });
+
+  it("clears archived helper suspension and drains pendingHelperReports before sendAutoResume on releaseMission", async () => {
+    const env = setup();
+    const { hub, store } = env;
+    const tid = mkThread(env, "Bonjour");
+    await hub.whenIdle(tid);
+    const helper = hub.createThread({
+      projectId: env.projectId,
+      agentId: "demo",
+      permissionMode: "full",
+      text: "Sous-tâche",
+      parentId: tid,
+      role: "helper",
+    });
+    await hub.whenIdle(helper);
+    const marker = {
+      id: "hold-1",
+      at: Date.now(),
+      state: "confirmed" as const,
+      resume: "turn" as const,
+    };
+    store.updateThread(tid, { suspension: marker });
+    store.updateThread(helper, { archived: true, suspension: marker });
+
+    const inner = hub as unknown as {
+      pendingHelperReports: Map<string, string>;
+      releaseMission: (t: ReturnType<Store["getThread"]>) => void;
+    };
+    const report = "Rapport en attente avant reprise.";
+    inner.pendingHelperReports.set(tid, report);
+
+    inner.releaseMission(store.getThread(tid)!);
+    await hub.whenIdle(tid);
+
+    expect(store.getThread(tid)?.suspension).toBeUndefined();
+    expect(store.getThread(helper)?.suspension).toBeUndefined();
+    expect(inner.pendingHelperReports.has(tid)).toBe(false);
+    expect(
+      store
+        .listItems(tid)
+        .some((i) => i.kind === "user" && i.from === "threads" && i.text.includes(report)),
+    ).toBe(true);
+    expect(store.listItems(tid).some((i) => i.kind === "user" && i.text.includes("reprends"))).toBe(
+      false,
+    );
   });
 
   it("auto-allows confirmWithUser on switch to full mode and clears waiting status when permission/form signals abort (#393)", async () => {

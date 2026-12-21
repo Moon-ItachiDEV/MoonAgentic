@@ -2379,6 +2379,7 @@ export class Store {
         }
       }
       this.deleteSetting("recoveryPaths:" + id);
+      this.deleteSetting("mission-order:" + id);
       this.sql(`DELETE FROM threads WHERE id = ?`).run(id);
       return changed;
     });
@@ -2404,6 +2405,9 @@ export class Store {
     this.transaction(() => {
       this.sql(
         `DELETE FROM settings WHERE key IN (SELECT 'recoveryPaths:' || id FROM threads WHERE project_id = ?)`,
+      ).run(id);
+      this.sql(
+        `DELETE FROM settings WHERE key IN (SELECT 'mission-order:' || id FROM threads WHERE project_id = ?)`,
       ).run(id);
       this.deleteSetting(`${PROJECT_MEMORY_PREFIX}${id}`);
       this.deleteSetting(`${MEMORY_NOTES_PREFIX}${id}`);

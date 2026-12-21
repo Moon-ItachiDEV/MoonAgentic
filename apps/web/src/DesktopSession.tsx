@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useLocale } from "./i18n/locale.ts";
 import { routeOfPath } from "./router.ts";
 import { connection } from "./connection.ts";
 import { type DesktopShell } from "./desktop.ts";
@@ -36,7 +37,9 @@ const health = () => {
     ? "denied"
     : s.ready && s.status === "open"
       ? "ready"
-      : "checking";
+      : s.status === "closed"
+        ? "offline"
+        : "checking";
 };
 export function DesktopSession({
   shell,
@@ -45,6 +48,7 @@ export function DesktopSession({
   shell: DesktopShell;
   children: (restored?: WindowView) => ReactNode;
 }) {
+  const en = useLocale().language === "en";
   const access = useSyncExternalStore(connection.subscribe, health);
   const locked = useSyncExternalStore(appLock.subscribe, appLock.locked);
   const [phase, setPhase] = useState<"opening" | "sleeping" | "checking" | "open">("opening");
@@ -98,7 +102,7 @@ export function DesktopSession({
     };
   }, [shell]);
   useEffect(() => {
-    if (phase !== "checking" || access === "checking") return;
+    if (phase !== "checking" || access === "checking" || access === "offline") return;
     const prior = before.current;
     before.current = undefined;
     const s = connection.getState();
@@ -121,20 +125,50 @@ export function DesktopSession({
   if (phase !== "open")
     return (
       <div className="wake-check" role="status">
-        {phase === "sleeping" ? "Fenêtre en veille" : "Vérification des accès…"}
+        {phase === "sleeping" ? (
+          en ? (
+            "Window sleeping"
+          ) : (
+            "Fenêtre en veille"
+          )
+        ) : access === "offline" ? (
+          <div>
+            <p>
+              {en
+                ? "Server unavailable. Check the connection before resuming."
+                : "Serveur indisponible. Vérifie la connexion avant de reprendre."}
+            </p>
+            <div style={{ display: "flex", gap: 8, justifyContent: "center", marginTop: 12 }}>
+              <button
+                type="button"
+                className="b2 ink press"
+                onClick={() => connection.desktopResume()}
+              >
+                {en ? "Retry" : "Réessayer"}
+              </button>
+              <a className="b2 soft press" href="/lecture.html">
+                {en ? "Offline reader" : "Liseuse hors ligne"}
+              </a>
+            </div>
+          </div>
+        ) : en ? (
+          "Checking access…"
+        ) : (
+          "Vérification des accès…"
+        )}
       </div>
     );
   return (
     <>
       {children(status?.view)}
       {status && !dismissed && !locked && access === "ready" && (
-        <aside className="wake-report" aria-label="Retour de veille">
+        <aside className="wake-report" aria-label={en ? "Wake summary" : "Retour de veille"}>
           <div role="status">
-            <strong>Retour de veille</strong>
+            <strong>{en ? "Wake summary" : "Retour de veille"}</strong>
             <p>{status.message}</p>
           </div>
           <button className="b2 soft press" onClick={() => dismiss(true)}>
-            Compris
+            {en ? "Got it" : "Compris"}
           </button>
         </aside>
       )}

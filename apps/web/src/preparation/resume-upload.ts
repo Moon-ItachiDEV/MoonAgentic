@@ -49,7 +49,12 @@ export async function resumeUpload(
     });
     if (res.status === 404 || res.status === 405)
       throw new Error("Reprise indisponible sur cette version de l’hôte.");
-    const body = (await res.json()) as UploadProgress & { message?: string };
+    let body: UploadProgress & { message?: string };
+    try {
+      body = (await res.json()) as UploadProgress & { message?: string };
+    } catch {
+      throw new Error(`Le serveur a renvoyé une réponse inattendue (${res.status}).`);
+    }
     active();
     if (!res.ok) throw new Error(body.message ?? "Transfert interrompu.");
     if (

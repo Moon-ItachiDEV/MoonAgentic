@@ -408,4 +408,58 @@ describe("drafts removed before the browser obtains the attachment id", () => {
     now += 120001;
     expect((await upload()).id).not.toBe(first.id);
   });
+
+  it("counts abandoned receipt files toward MAX_PENDING and sweeps paired .part cleanly", async () => {
+    let now = Date.now();
+    const { dir, images } = setup(() => now);
+    const pending = path.join(dir, "pending");
+    const key = randomUUID();
+    const data = Buffer.concat([PNG, Buffer.alloc(UPLOAD_CHUNK, 3)]);
+    const digest = createHash("sha256").update(data).digest("hex");
+    await images.receiveChunk(
+      "a",
+      key,
+      { name: "chunk.png", offset: 0, total: data.length, digest },
+      data.subarray(0, UPLOAD_CHUNK),
+    );
+    const receiptName = readdirSync(pending).find((f) => f.endsWith(".receipt.json"))!;
+    const partName = receiptName.replace(".receipt.json", ".part");
+    // Advance clock past receipt TTL and sweep: both receipt and .part must disappear.
+    now += PENDING_TTL_MS + 1;
+    images.sweep(now);
+    expect(readdirSync(pending)).toEqual([]);
+
+    // Recreate a stale orphan .part with no receipt and verify offset=0 succeeds (no EEXIST).
+    const { writeFileSync } = await import("node:fs");
+    const orphanFile = path.join(pending, partName);
+    writeFileSync(orphanFile, "stale");
+    await images.receiveChunk(
+      "a",
+      key,
+      { name: "fresh.png", offset: 0, total: data.length, digest },
+      data.subarray(0, UPLOAD_CHUNK),
+    );
+
+    // Fill MAX_PENDING with receipts (no .part files) and verify the next new transfer is refused with 429.
+    for (let i = 0; i < 64; i++) {
+      writeFileSync(
+        path.join(pending, `r-${i}.receipt.json`),
+        JSON.stringify({
+          mime: "image/png",
+          digest,
+          total: 10,
+          name: "x.png",
+          expires: now + 9999,
+        }),
+      );
+    }
+    await expect(
+      images.receiveChunk(
+        "a",
+        randomUUID(),
+        { name: "over.png", offset: 0, total: data.length, digest },
+        data.subarray(0, UPLOAD_CHUNK),
+      ),
+    ).rejects.toMatchObject({ status: 429 });
+  });
 });

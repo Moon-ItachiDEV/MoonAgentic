@@ -417,4 +417,22 @@ describe("stripServerSrc", () => {
     }
     expect(srv.state.kind).toBe("stopped");
   }, 60_000);
+
+  it("persists interfaceLocked and lockDeadline in settings.json", async () => {
+    const { readSettings, writeSettings } = await import("../src/settings.ts");
+    const file = path.join(tempDir("moon-settings-lock-"), "settings.json");
+    const deadline = Date.now() + 60_000;
+    expect(
+      writeSettings(file, {
+        preventSleep: true,
+        backgroundHintShown: true,
+        interfaceLocked: true,
+        lockDeadline: deadline,
+      }),
+    ).toBe(true);
+    expect(readSettings(file)).toMatchObject({
+      interfaceLocked: true,
+      lockDeadline: deadline,
+    });
+  });
 });

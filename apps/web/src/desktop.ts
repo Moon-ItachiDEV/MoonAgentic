@@ -37,7 +37,7 @@ export interface DesktopShell {
   }): Promise<DesktopNoticeResult>;
   close(tag: string): void;
   syncNotifications?(prefs: { enabled: boolean; mutedProjects: string[] }): void;
-  locked?(locked: boolean): void;
+  locked?(locked: boolean, deadline?: number | null): void;
   saveView?(value: string | null): void;
   takeView?(): Promise<string | undefined>;
   onPower?(listener: (phase: "suspend" | "resume") => void): () => void;

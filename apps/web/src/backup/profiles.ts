@@ -154,3 +154,10 @@ export function removeProfile(id: string, signal: AbortSignal) {
     signal,
   );
 }
+export function purgeProfiles(): void {
+  try {
+    if (typeof indexedDB !== "undefined") indexedDB.deleteDatabase(database);
+  } catch {
+    /* Storage unavailable */
+  }
+}

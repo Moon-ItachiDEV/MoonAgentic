@@ -78,6 +78,10 @@ async function resolve(
 
 /** Short-lived, per-host pointers. Reading one always requires a fresh
  * authenticated app connection. No content or URLs are kept in the list. */
+export function readingProject(store: DispatchHost["store"], id: string): string | undefined {
+  return points.get(store)?.get(id)?.projectId;
+}
+
 export async function relayReading(host: DispatchHost, client: Client, msg: Request) {
   const active = points.get(host.store) ?? new Map<string, Held>();
   points.set(host.store, active);

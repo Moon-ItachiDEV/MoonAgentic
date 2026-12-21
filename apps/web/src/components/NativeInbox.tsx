@@ -46,7 +46,9 @@ export function NativeInbox({
   onDone: (d: DesktopDraft) => void;
   onClose: () => void;
 }) {
-  const [chosen, pick] = useState(initial || projects[0]?.id || "");
+  const [chosen, pick] = useState(
+    initial || projects.find((p) => !p.archived && !p.locked)?.id || "",
+  );
   const [target, select] = useState("");
   const [agentId, assign] = useState(agents.find((a) => a.available)?.id ?? "");
   const [text, write] = useState("");

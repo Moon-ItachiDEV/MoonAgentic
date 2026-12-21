@@ -74,7 +74,9 @@
     return day + " · " + date.toLocaleTimeString(region, { hour: "2-digit", minute: "2-digit" });
   }
   const stamp = (r) => `${label("at")} ${when(r.at)} · ${label("until")} ${when(r.until)}`;
-  const locked = () => localStorage.getItem("moonagentic.appLocked") === "1";
+  const locked = () =>
+    localStorage.getItem("moonagentic.appLocked") === "1" ||
+    document.cookie.split(/;\s*/).includes("moonagentic-locked=1");
   let epoch = 0,
     timer;
   function read(k) {
@@ -220,5 +222,15 @@
     )
       render();
   });
+  try {
+    if (typeof BroadcastChannel === "function") {
+      const channel = new BroadcastChannel("moonagentic.appLock");
+      channel.onmessage = (event) => {
+        if (event.data === "locked" || event.data === "open") render();
+      };
+    }
+  } catch {
+    /* BroadcastChannel unavailable */
+  }
   render();
 })();

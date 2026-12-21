@@ -926,6 +926,147 @@ describe("checkpoint previews and per-file recovery", () => {
       eq(userTexts(id), ["Un"]);
     });
   }
+
+  it("handles file/directory replacement, blocks ignored and empty untracked dirs, replays pending restores idempotently, and preserves ACP session on stale restore", async () => {
+    const { hub, open, restart, ws, store } = repository();
+    const id = await open("Un");
+    const dir = ws(id).path;
+    const client = new H.TestClient();
+    const preview = async (itemId: string) => {
+      await hub.handle(client, {
+        type: "thread.restorePreview",
+        threadId: id,
+        requestId: "p",
+        source: { kind: "turn", itemId },
+      });
+      const reply = client.messages.at(-1)!;
+      if (reply.type !== "restorePreview") throw new Error(reply.type);
+      return reply.preview;
+    };
+    const restoreFiles = (p: Awaited<ReturnType<typeof preview>>, paths: string[]) =>
+      hub.handle(client, {
+        type: "thread.restoreFiles",
+        threadId: id,
+        requestId: "rf",
+        expected: p.expected!,
+        source: p.source!,
+        paths,
+      });
+
+    // 1. Tracked file <-> directory replacements both directions.
+    wr(j(dir, "swap"), "plain file\n");
+    fs.mkdirSync(j(dir, "dir"));
+    wr(j(dir, "dir", "bar.ts"), "export const x = 1;\n");
+    hub.send(id, "Deux");
+    await hub.whenIdle(id);
+    const turn2 = store
+      .listItems(id)
+      .filter((m) => m.kind === "user")
+      .at(-1)!;
+    // Replace file `swap` with tracked dir `swap/bar.ts`, and dir `dir` with file `dir`.
+    fs.rmSync(j(dir, "swap"));
+    fs.mkdirSync(j(dir, "swap"));
+    wr(j(dir, "swap", "bar.ts"), "export const swapped = true;\n");
+    fs.rmSync(j(dir, "dir"), { recursive: true });
+    wr(j(dir, "dir"), "now a file\n");
+    const pSwap = await preview(turn2.id);
+    await rej(restoreFiles(pSwap, ["swap"]), /Sélectionne aussi les fichiers remplacés/);
+    await restoreFiles(
+      pSwap,
+      pSwap.files.map((f) => f.path),
+    );
+    eq(rd(dir, "swap"), "plain file\n");
+    eq(rd(dir, "dir", "bar.ts"), "export const x = 1;\n");
+
+    // 2. Ignored file or empty untracked subdir inside a dir being replaced by a file must be refused.
+    wr(j(dir, ".gitignore"), "ignored.tmp\n");
+    fs.rmSync(j(dir, "swap"));
+    fs.mkdirSync(j(dir, "swap"));
+    wr(j(dir, "swap", "ignored.tmp"), "secret\n");
+    await rej(preview(turn2.id), /ignoré|dossier/i);
+    fs.rmSync(j(dir, "swap", "ignored.tmp"));
+    fs.mkdirSync(j(dir, "swap", "empty"));
+    await rej(preview(turn2.id), /ignoré|dossier/i);
+    fs.rmSync(j(dir, "swap"), { recursive: true });
+    wr(j(dir, "swap"), "plain file\n");
+    fs.rmSync(j(dir, ".gitignore"));
+
+    // 3. Stale restoreFiles and stale restore preserve saved ACP session ID and leave no phantom recovery copies.
+    hub.send(id, "Trois");
+    await hub.whenIdle(id);
+    const copiesCount = async () => {
+      await hub.handle(client, {
+        type: "thread.restorePreview",
+        threadId: id,
+        requestId: "pc",
+      });
+      const reply = client.messages.at(-1)!;
+      if (reply.type !== "restorePreview") throw new Error(reply.type);
+      return reply.preview.copies.length;
+    };
+    const copiesBefore = await copiesCount();
+    const savedSession = store.getSessionId(id);
+    expect(savedSession).toBeTruthy();
+    const pStale = await preview(turn2.id);
+    wr(j(dir, "drift.txt"), "drift\n");
+    await rej(restoreFiles(pStale, ["swap"]), "changé");
+    eq(store.getSessionId(id), savedSession);
+    eq(await copiesCount(), copiesBefore);
+    const pStaleFull = await preview(turn2.id);
+    wr(j(dir, "drift.txt"), "drift2\n");
+    await rej(
+      hub.handle(client, {
+        type: "thread.restore",
+        threadId: id,
+        requestId: "rf2",
+        expected: pStaleFull.expected!,
+        itemId: turn2.id,
+      }),
+      "changé",
+    );
+    eq(store.getSessionId(id), savedSession);
+    eq(await copiesCount(), copiesBefore);
+    fs.rmSync(j(dir, "drift.txt"));
+
+    // 4. Idempotent crash-recovery replay: restoreSelectedPaths already mutated disk (and deleted untracked extra.txt) before crash.
+    wr(j(dir, "swap"), "modified before crash\n");
+    wr(j(dir, "extra.txt"), "untracked before crash\n");
+    const pReplay = await preview(turn2.id);
+    if (turn2.kind !== "user" || !turn2.checkpoint) throw new Error("no checkpoint");
+    const workRef = await G.saveCheckpoint(dir, `refs/moonagentic/${id}/replay-work`);
+    const indexRef = H.git(dir, "write-tree");
+    const checked = {
+      work: workRef,
+      index: indexRef,
+      nextIndex: indexRef,
+      workPaths: ["swap", "extra.txt"],
+      indexPaths: [] as string[],
+    };
+    await G.restoreSelectedPaths(
+      dir,
+      { ...checked, target: turn2.checkpoint },
+      checked.workPaths,
+      checked.indexPaths,
+      false,
+    );
+    eq([rd(dir, "swap"), ex(dir, "extra.txt")], ["plain file\n", false]);
+    // Simulate crash before `applied: true` and timeline cut were persisted.
+    store.setSetting("pendingRestores", {
+      [id]: { itemId: turn2.id, tree: turn2.checkpoint, checked },
+    });
+    const nextHub = await restart();
+    await nextHub.recovered;
+    eq(
+      [
+        rd(dir, "swap"),
+        ex(dir, "extra.txt"),
+        store.getSetting("pendingRestores", {}),
+        store.listItems(id).filter((i) => i.kind === "user").length,
+      ],
+      ["plain file\n", false, {}, 1],
+    );
+    expect(pReplay.expected).toBeTruthy();
+  });
 });
 
 describe("independent variants", () => {

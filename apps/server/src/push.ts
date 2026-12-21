@@ -37,6 +37,7 @@ import type { PushSubscriptionRow } from "./store.ts";
 export interface PushStorage {
   getSetting<T>(key: string, fallback: T): T;
   setSetting(key: string, value: unknown): void;
+  listDevices(): { id: string; expiresAt?: number }[];
   listPushSubscriptions(): PushSubscriptionRow[];
   savePushSubscription(row: PushSubscriptionRow): void;
   removePushSubscription(endpoint: string): boolean;
@@ -561,9 +562,19 @@ export class Push {
     projectId: string,
     match: (sub: PushSubscriptionRow) => boolean = () => true,
   ): Promise<void> {
+    const now = Date.now();
+    const expired = new Set(
+      this.storage
+        .listDevices()
+        .filter((d) => d.expiresAt !== undefined && d.expiresAt <= now)
+        .map((d) => d.id),
+    );
     const subs = this.storage
       .listPushSubscriptions()
-      .filter((s) => match(s) && !s.muted.includes(projectId));
+      .filter(
+        (s) =>
+          (!s.deviceId || !expired.has(s.deviceId)) && match(s) && !s.muted.includes(projectId),
+      );
     if (!subs.length) return;
     this.keys ??= vapidKeys(this.storage);
     // Resolve privacy at delivery time, including digests and held notices.

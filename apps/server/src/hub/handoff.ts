@@ -18,6 +18,7 @@ interface Controls {
   name(id: string): string | undefined;
   allows(thread: Thread, agentId: string, model?: string): boolean;
   planning(thread: Thread): boolean;
+  locked?(): boolean;
   switch(): Promise<void>;
   // Open or reuse a session without supplying a prompt or replaying the thread.
   open(): Promise<Live>;
@@ -46,6 +47,9 @@ export async function verifyHandoff(want: Handoff, ctl: Controls): Promise<Hando
   if (before.agentId !== want.agentId && !want.confirmHistory)
     throw new Error("Confirme la transmission de l’historique à cet agent.");
   if (ctl.planning(before) && !want.planning) throw new Error("Le mode plan doit rester actif.");
+  const ensureOpen = () => {
+    if (ctl.locked?.()) throw new Error("Ce projet est verrouillé.");
+  };
   let phase: HandoffReceipt["phase"] = "agent";
   const receipt = async (error?: string): Promise<HandoffReceipt> => {
     const live = await ctl.current();
@@ -62,6 +66,7 @@ export async function verifyHandoff(want: Handoff, ctl: Controls): Promise<Hando
     };
   };
   try {
+    ensureOpen();
     if (before.agentId !== want.agentId) await ctl.switch();
     if (ctl.read().agentId !== want.agentId) throw new Error("L’agent n’a pas pris le relais.");
     phase = "model";
@@ -87,7 +92,9 @@ export async function verifyHandoff(want: Handoff, ctl: Controls): Promise<Hando
         throw new Error("Mode plan non conforme.");
     };
     let live = await ctl.open();
+    ensureOpen();
     if (want.model && live.model !== want.model) {
+      ensureOpen();
       await ctl.model(want.model);
       live = await requireEcho();
     }
@@ -95,6 +102,7 @@ export async function verifyHandoff(want: Handoff, ctl: Controls): Promise<Hando
     if (want.planning !== inPlanMode(live.settings, undefined)) {
       const mode = planModes(live.settings);
       if (!mode) throw new Error("Cet agent ne propose pas le mode demandé.");
+      ensureOpen();
       await ctl.setting(mode.setting.id, want.planning ? mode.plan : mode.normal);
       live = await requireEcho();
     }
@@ -106,6 +114,7 @@ export async function verifyHandoff(want: Handoff, ctl: Controls): Promise<Hando
       if (!choice || choice.kind !== "effort" || !choice.choices.some((c) => c.id === value))
         throw new Error(`Effort indisponible sur ce modèle (${id} · ${value}).`);
       if (choice.current !== value) {
+        ensureOpen();
         await ctl.setting(id, value);
         live = await requireEcho();
       }

@@ -1,8 +1,24 @@
 // An opt-in IndexedDB outbox. Opening the app can expire local bytes but never starts a transfer.
 const DB = "moonagentic.local-media";
 const STORE = "pending";
+const HAS_PENDING_KEY = "moonagentic.hasPendingMedia";
 export const LOCAL_LIMIT = 100 * 1024 * 1024;
 const TTL = 24 * 3600000;
+export function hasPendingMedia(): boolean {
+  try {
+    return localStorage.getItem(HAS_PENDING_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+const setPendingHint = (has: boolean) => {
+  try {
+    if (has) localStorage.setItem(HAS_PENDING_KEY, "1");
+    else localStorage.removeItem(HAS_PENDING_KEY);
+  } catch {
+    /* Storage unavailable */
+  }
+};
 export interface PendingFile {
   key: string;
   target: string;
@@ -55,6 +71,7 @@ function transaction<T>(change: (rows: PendingFile[], store: IDBObjectStore) => 
               }
               fresh.push(row);
             }
+            if (!fresh.length) setPendingHint(false);
             output = change(fresh, store);
           } catch (e) {
             error = e;
@@ -95,6 +112,7 @@ export async function keepFile(
     const created = Date.now();
     const row: PendingFile = { target, key, name, blob, created, expires: created + TTL, digest };
     store.add(row);
+    setPendingHint(true);
     return row;
   });
 }
@@ -104,6 +122,7 @@ export function deletePending(key: string) {
   });
 }
 export function purgePending() {
+  setPendingHint(false);
   if (typeof indexedDB !== "undefined")
     void transaction((_, store) => {
       store.clear();

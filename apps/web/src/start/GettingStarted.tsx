@@ -145,7 +145,7 @@ function Setup({ projects, agents, onAgents, onNewProject }: Props) {
             {agents.map((a) => (
               <option key={a.id} value={a.id}>
                 {a.name}
-                {a.available ? "" : " · indisponible"}
+                {a.available ? "" : startText("agentUnavailable")}
               </option>
             ))}
           </select>

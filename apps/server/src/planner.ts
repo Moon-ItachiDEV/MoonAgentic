@@ -210,7 +210,10 @@ export class Planner {
       this.host.putPlan(tasks);
       for (const task of tasks) this.all.set(task.id, task);
       this.dirty = true;
-      if (!paused) this.due();
+      if (!paused) {
+        this.due();
+        this.chain();
+      }
     });
   }
 

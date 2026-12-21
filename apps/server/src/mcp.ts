@@ -18,17 +18,20 @@ export interface McpServerRecord extends McpServerInput {
   exceptProjectIds?: string[];
 }
 
+const SECRET_ENV = /(?:key|token|secret|pass|pwd|auth|cred|cookie|bearer|private|jwt|session)/i;
+
 /** Handle a connector echoing a private value in its advertised metadata. */
 export function publicTools(server: McpServerRecord, tools: McpTool[]): McpTool[] {
   const t = server.transport;
   const secrets = new Set<string>();
-  for (const { value } of t.type === "stdio" ? t.env : t.headers) {
+  for (const { name, value } of t.type === "stdio" ? t.env : t.headers) {
     const text = value?.trim();
     if (!text) continue;
-    secrets.add(text);
     // The advertised name can contain the header's value without its scheme.
     const token = /^(?:Bearer|Basic|Token|ApiKey)\s+(\S+)$/i.exec(text)?.[1];
-    if (token) secrets.add(token);
+    const secretName = t.type !== "stdio" || SECRET_ENV.test(name);
+    if ((secretName && text.length >= 4) || text.length >= 12) secrets.add(text);
+    if (token && token.length >= 4) secrets.add(token);
   }
   const sensitive = [...secrets];
   const valid = (s: string) =>

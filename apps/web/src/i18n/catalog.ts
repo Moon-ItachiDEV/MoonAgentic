@@ -214,8 +214,8 @@ export const catalog = {
     "I approve this budget to prepare the local bundle without transmitting it.",
   ],
   benchCalls: [
-    "{1} appels prévus au total pour les deux variantes.",
-    "{1} planned calls in total for both variants.",
+    "{1} appels prévus au total pour les variantes comparées.",
+    "{1} planned calls in total for the compared variants.",
   ],
   benchBundle: ["Télécharger le dossier d’essai", "Download trial bundle"],
   benchError: [
@@ -1813,4 +1813,11 @@ export const catalog = {
   byteSize: ["{1} o", "{1} B"],
   kilobytes: ["{1} ko", "{1} kB"],
   megabytes: ["{1} Mo", "{1} MB"],
+  toolRead: ["lecture", "read"],
+  toolEdit: ["modification", "edit"],
+  toolDelete: ["suppression", "delete"],
+  toolSearch: ["recherche", "search"],
+  toolExecute: ["commande", "command"],
+  toolFetch: ["web", "web"],
+  updateAria: ["Mise à jour : {1}, {2}", "Update: {1}, {2}"],
 } as const satisfies Record<string, readonly [string, string]>;

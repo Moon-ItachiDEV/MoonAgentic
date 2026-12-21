@@ -63,9 +63,16 @@ export default function PendingFiles({
     !appLock.locked() &&
     token === connection.getToken() &&
     connection.getState().projects.some((p) => p.id === project && !p.locked);
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
   const refresh = async (id: string) => {
     const data = await pendingFiles(id);
-    if (valid()) {
+    if (alive.current && valid()) {
       setRows(data.files);
       setBytes(data.bytes);
     }
@@ -91,7 +98,9 @@ export default function PendingFiles({
     if (!Number.isFinite(next)) return;
     const timer = setTimeout(
       () => {
-        void refresh(target).catch((e) => setMessage(errorText(e)));
+        void refresh(target).catch((e) => {
+          if (alive.current) setMessage(errorText(e));
+        });
       },
       Math.max(1, next - Date.now() + 1),
     );
@@ -107,18 +116,21 @@ export default function PendingFiles({
     try {
       await fn(controller.signal);
     } catch (e) {
-      setMessage(
-        controller.signal.aborted
-          ? "Transfert suspendu. Tu peux reprendre la pièce."
-          : errorText(e),
-      );
+      if (alive.current)
+        setMessage(
+          controller.signal.aborted
+            ? "Transfert suspendu. Tu peux reprendre la pièce."
+            : errorText(e),
+        );
     } finally {
-      try {
-        await refresh(target);
-      } catch (e) {
-        setMessage(errorText(e));
+      if (alive.current) {
+        try {
+          await refresh(target);
+        } catch (e) {
+          if (alive.current) setMessage(errorText(e));
+        }
+        if (alive.current) setBusy("");
       }
-      setBusy("");
       task.current = null;
     }
   };

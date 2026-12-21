@@ -115,7 +115,7 @@ type Press = Pick<
   | "defaultPrevented"
   | "isComposing"
   | "repeat"
->;
+> & { code?: string };
 /** No raw keystrokes or configurable browser / editing / VoiceOver chords. */
 export function actionFor(
   e: Press,
@@ -123,19 +123,17 @@ export function actionFor(
   map = current,
   isApple = mac(),
 ): Command | undefined {
-  if (
-    e.defaultPrevented ||
-    e.isComposing ||
-    e.repeat ||
-    editing ||
-    (e.ctrlKey && e.metaKey) ||
-    !/^[a-z]$/i.test(e.key)
-  )
+  if (e.defaultPrevented || e.isComposing || e.repeat || editing || (e.ctrlKey && e.metaKey))
     return;
+  const keyLetter = /^[a-z]$/i.test(e.key) ? e.key.toUpperCase() : undefined;
+  const codeLetter = typeof e.code === "string" ? /^Key([A-Z])$/.exec(e.code)?.[1] : undefined;
   const mod = isApple ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
   let key = "";
-  if (mod && !e.altKey) key = (e.shiftKey ? "Mod+Shift+" : "Mod+") + e.key.toUpperCase();
-  if (e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey) key = "Alt+Shift+" + e.key.toUpperCase();
+  if (mod && !e.altKey && keyLetter) key = (e.shiftKey ? "Mod+Shift+" : "Mod+") + keyLetter;
+  if (e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey) {
+    const letter = keyLetter ?? codeLetter;
+    if (letter) key = "Alt+Shift+" + letter;
+  }
   if (key) return names.find((n) => map[n] === key && valid(n, key));
 }
 export function shortcut(e: KeyboardEvent) {

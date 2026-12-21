@@ -436,25 +436,28 @@ export class HubPullRequests {
     if (!valid()) throw new Error("Projet inaccessible.");
     const body = await github.readQuery(deliveryQueries[input.view], variables);
     if (!valid()) throw new Error("Projet inaccessible.");
+    let record: DeliveryRecord;
+    let checkContains: string | undefined;
     try {
-      const record = readDelivery(body, input.view, Date.now(), { repo, ...input });
+      record = readDelivery(body, input.view, Date.now(), { repo, ...input });
       if (
         input.view === "release" &&
         record.view === "release" &&
         input.includes &&
         record.commit
       ) {
-        if (
-          input.includes === record.commit ||
-          (await github.containsCommit?.(repo, input.includes, record.commit).catch(() => false))
-        )
-          record.includes = input.includes;
-        if (!valid()) throw new Error("Projet inaccessible.");
+        if (input.includes === record.commit) record.includes = input.includes;
+        else checkContains = record.commit;
       }
-      return record;
     } catch {
       throw new Error("Réponse GitHub incomplète ou inconnue pour cette sélection.");
     }
+    if (checkContains && input.view === "release" && record.view === "release" && input.includes) {
+      if (await github.containsCommit?.(repo, input.includes, checkContains).catch(() => false))
+        record.includes = input.includes;
+      if (!valid()) throw new Error("Projet inaccessible.");
+    }
+    return record;
   }
 
   /**

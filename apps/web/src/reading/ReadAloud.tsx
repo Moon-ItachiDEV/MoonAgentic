@@ -112,6 +112,7 @@ export function ReadAloud({ body, threadId }: { body: string; threadId: string }
   // Keep the paragraph cursor independent of the output device. Rebuilding
   // a reader when changing speed or voice used to lose a paused position.
   const playback = useRef({ voice, rate });
+  const speaking = useRef<SpeechSynthesisUtterance | null>(null);
   const reader = useMemo(
     () =>
       new Reader(
@@ -125,14 +126,24 @@ export function ReadAloud({ body, threadId }: { body: string; threadId: string }
               return;
             }
             const say = new SpeechSynthesisUtterance(text);
+            speaking.current = say;
             say.voice = verified;
             say.rate = speed;
             say.lang = verified.lang;
-            say.onend = end;
-            say.onerror = fail;
+            say.onend = () => {
+              if (speaking.current === say) speaking.current = null;
+              end();
+            };
+            say.onerror = () => {
+              if (speaking.current === say) speaking.current = null;
+              fail();
+            };
             window.speechSynthesis.speak(say);
           },
-          cancel: () => window.speechSynthesis?.cancel(),
+          cancel: () => {
+            speaking.current = null;
+            window.speechSynthesis?.cancel();
+          },
         },
         (index, status) => update({ index, status }),
       ),

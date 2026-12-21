@@ -74,3 +74,13 @@ it("rejects normalized calendar dates and does not invent an occurrence for inva
       ?.at,
   ).toBe(Date.parse("2026-03-03T01:05:06.789Z"));
 });
+
+it("supports cron macros and three-letter month/weekday names", () => {
+  const base = { ...jobs[0]!, next: undefined, follow: undefined };
+  expect(simulateWeek([{ ...base, schedule: "@daily" }], "2026-01-02").rows).toHaveLength(7);
+  expect(simulateWeek([{ ...base, schedule: "@weekly" }], "2026-01-02").rows).toHaveLength(1);
+  expect(simulateWeek([{ ...base, schedule: "@monthly" }], "2026-01-29").rows).toHaveLength(1);
+  expect(
+    simulateWeek([{ ...base, schedule: "0 9 * Jan MON-FRI" }], "2026-01-02").rows,
+  ).toHaveLength(5);
+});

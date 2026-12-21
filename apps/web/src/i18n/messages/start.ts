@@ -48,6 +48,7 @@ export const messages = {
     "Programme introuvable. Vérifie le chemin de l’agent dans Connexions.",
     "Program not found. Check the agent path in Connections.",
   ],
+  agentUnavailable: [" · indisponible", " · unavailable"],
   login: [
     "Identifie-toi avec l’outil de l’agent, puis reteste la session.",
     "Sign in using the agent’s tool, then test the session again.",

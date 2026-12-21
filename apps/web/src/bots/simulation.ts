@@ -23,9 +23,44 @@ export interface Projection {
 }
 export const MAX_STEPS = 6;
 const MAX_EVENTS = 12000;
-function field(s: string, lo: number, hi: number) {
+const CRON_MACROS: Record<string, string> = {
+  "@hourly": "0 * * * *",
+  "@daily": "0 0 * * *",
+  "@midnight": "0 0 * * *",
+  "@weekly": "0 0 * * 0",
+  "@monthly": "0 0 1 * *",
+  "@yearly": "0 0 1 1 *",
+  "@annually": "0 0 1 1 *",
+};
+const MONTH_NAMES: Record<string, string> = {
+  jan: "1",
+  feb: "2",
+  mar: "3",
+  apr: "4",
+  may: "5",
+  jun: "6",
+  jul: "7",
+  aug: "8",
+  sep: "9",
+  oct: "10",
+  nov: "11",
+  dec: "12",
+};
+const WEEK_NAMES: Record<string, string> = {
+  sun: "0",
+  mon: "1",
+  tue: "2",
+  wed: "3",
+  thu: "4",
+  fri: "5",
+  sat: "6",
+};
+function field(s: string, lo: number, hi: number, names?: Record<string, string>) {
   const result = new Set<number>();
-  for (const part of s.split(",")) {
+  for (const rawPart of s.split(",")) {
+    const part = names
+      ? rawPart.replace(/[a-z]{3}/gi, (m) => names[m.toLowerCase()] ?? m)
+      : rawPart;
     const spec = /^(\*|\d{1,2})(?:-(\d{1,2}))?(?:\/(\d{1,2}))?$/.exec(part);
     if (!spec || (spec[1] === "*" && spec[2])) return;
     const from = spec[1] === "*" ? lo : Number(spec[1]);
@@ -77,10 +112,12 @@ function times(job: ScenarioJob, start: number, stop: number, warn: (s: string) 
   }
   const at = instant(raw);
   if (at !== undefined) return at >= start && at < stop ? [at] : [];
-  const fields = raw.length <= 128 ? raw.split(/\s+/) : [];
+  const expanded = CRON_MACROS[raw] ?? raw;
+  const fields = expanded.length <= 128 ? expanded.split(/\s+/) : [];
   if (fields.length === 5) {
+    const fieldNames = [undefined, undefined, undefined, MONTH_NAMES, WEEK_NAMES];
     const [mins, hours, days, months, weeks] = fields.map((f, i) =>
-      field(f, [0, 0, 1, 1, 0][i]!, [59, 23, 31, 12, 7][i]!),
+      field(f, [0, 0, 1, 1, 0][i]!, [59, 23, 31, 12, 7][i]!, fieldNames[i]),
     );
     if (mins && hours && days && months && weeks) {
       // Test each real minute, including the repeated hour when the clock goes back.

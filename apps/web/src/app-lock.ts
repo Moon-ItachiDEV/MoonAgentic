@@ -119,6 +119,13 @@ const tell = (value: boolean): void => {
 export const appLock = {
   locked: (): boolean => locked,
   after: (): LockAfter => after,
+  deadline(hasPin: boolean): number | null {
+    if (!hasPin || after === "never") return null;
+    if (locked) return 0;
+    const now = Date.now();
+    if (after === "0") return isPageHidden() ? now : null;
+    return (readTimestamp(LAST_ACTIVE, now) ?? now) + Number(after) * 60_000;
+  },
   subscribe(listener: () => void): () => void {
     listeners.add(listener);
     return () => listeners.delete(listener);

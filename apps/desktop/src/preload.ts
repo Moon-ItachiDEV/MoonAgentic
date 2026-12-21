@@ -26,7 +26,8 @@ if (typeof window !== "undefined") {
     event.isTrusted &&
     event.dataTransfer?.types.includes("Files") &&
     !(
-      event.target instanceof Element && event.target.closest('input[type="file"],[role="dialog"]')
+      event.target instanceof Element &&
+      event.target.closest('input[type="file"],[role="dialog"],#bottom,[data-composer-drop]')
     );
   window.addEventListener(
     "dragover",
@@ -70,7 +71,8 @@ contextBridge.exposeInMainWorld("moonDesktop", {
   close: (tag: string) => ipcRenderer.send("moonagentic.notice.close", tag),
   syncNotifications: (prefs: { enabled: boolean; mutedProjects: string[] }) =>
     ipcRenderer.send("moonagentic.notice.prefs", prefs),
-  locked: (locked: boolean) => ipcRenderer.send("moonagentic.interface.locked", locked),
+  locked: (locked: boolean, deadline?: number | null) =>
+    ipcRenderer.send("moonagentic.interface.locked", locked, deadline),
   saveView: (value: string | null) => ipcRenderer.send("moonagentic.view.save", value),
   takeView: () => ipcRenderer.invoke("moonagentic.view.take"),
   onPower: (listener: (phase: "suspend" | "resume") => void) => {

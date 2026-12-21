@@ -22,7 +22,7 @@ import {
 import { plainLabel } from "../labels.ts";
 import { light } from "../timeline.ts";
 import type { DispatchHost } from "./dispatch.ts";
-import { memberOf, sentItemId, watch, type Client } from "./helpers.ts";
+import { LOCKED_PROJECT, memberOf, sentItemId, watch, type Client } from "./helpers.ts";
 
 export type ThreadClientMessage = Extract<
   ClientMessage,
@@ -300,6 +300,7 @@ export async function handleThreadMessage(
       return;
     case "thread.handoff": {
       const receipt = await host.handoff(message);
+      if (host.lockedThread(message.threadId)) throw new Error(LOCKED_PROJECT);
       if (receipt.phase === "done" || receipt.changed) {
         host.coordinators.keepChoice(message.threadId);
         host.dropRelief(message.threadId);

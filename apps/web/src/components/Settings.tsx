@@ -16,9 +16,9 @@ import {
   rolePick,
 } from "@moonagentic/protocol";
 import { modelNameOf } from "../model-label.ts";
-import { type ReactNode, useEffect, useState, useSyncExternalStore } from "react";
+import { lazy, Suspense, type ReactNode, useEffect, useState, useSyncExternalStore } from "react";
 import { connection } from "../connection.ts";
-import ShareCheck from "../sharing/ShareCheck.tsx";
+const ShareCheck = lazy(() => import("../sharing/ShareCheck.tsx"));
 import { MemorySettings } from "./MemorySettings.tsx";
 import "../v2/preferences.css";
 import { setDefault, useDefaults } from "../defaults.ts";
@@ -55,7 +55,9 @@ import {
   useAgentChecks,
   useGithubStatus,
 } from "./Connections.tsx";
-import { Matrix } from "../configuration/Matrix.tsx";
+const Matrix = lazy(() =>
+  import("../configuration/Matrix.tsx").then((m) => ({ default: m.Matrix })),
+);
 import type { Catalog } from "../configuration/matrix.ts";
 import { McpAddSheet, McpServerSheet } from "./McpSheets.tsx";
 import { SkillsSettings } from "./Skills.tsx";
@@ -344,13 +346,15 @@ function DiagnosticsGroup() {
   return (
     <>
       {review && (
-        <ShareCheck
-          source={[review.text]}
-          dest={review.action === "copy" ? tr("clipboardHint") : tr("diagnosticFile")}
-          label={review.action === "copy" ? tr("copyDiagnostic") : tr("downloadDiagnostic")}
-          onClose={() => setReview(undefined)}
-          onConfirm={(v) => void save(v[0]!)}
-        />
+        <Suspense fallback={null}>
+          <ShareCheck
+            source={[review.text]}
+            dest={review.action === "copy" ? tr("clipboardHint") : tr("diagnosticFile")}
+            label={review.action === "copy" ? tr("copyDiagnostic") : tr("downloadDiagnostic")}
+            onClose={() => setReview(undefined)}
+            onConfirm={(v) => void save(v[0]!)}
+          />
+        </Suspense>
       )}
       <div className="gl2">
         {tr("diagnostics")}
@@ -574,13 +578,15 @@ function McpPage(props: PageProps & GithubProps) {
         )}
       </PrefSection>
       {matrix && (
-        <Matrix
-          servers={props.mcpServers}
-          projects={props.projects}
-          agents={props.agents}
-          catalog={catalog}
-          onClose={() => show(false)}
-        />
+        <Suspense fallback={null}>
+          <Matrix
+            servers={props.mcpServers}
+            projects={props.projects}
+            agents={props.agents}
+            catalog={catalog}
+            onClose={() => show(false)}
+          />
+        </Suspense>
       )}
       <McpServerSheet
         catalog={catalog}

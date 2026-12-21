@@ -255,7 +255,7 @@ const deferred = localNotices();
 let timer: ReturnType<typeof setTimeout> | undefined;
 function flush() {
   if (!deferred.waiting() || !connection.hasCurrentSnapshot()) return;
-  if (!notificationsOn() || readPref("notifications.push") === "true") {
+  if (!notificationsOn() || (!desktopShell() && readPref("notifications.push") === "true")) {
     deferred.clear();
     return;
   }
@@ -314,9 +314,20 @@ export function startNotifications(): void {
   const desktop = desktopShell();
   if (desktop) {
     desktop.onOpen((id) => (id === "/planner" ? navigate({ name: "planner" }) : openThread(id)));
-    const syncLock = () => desktop.locked?.(appLock.locked());
+    let lastPin: boolean | undefined;
+    const syncLock = () => {
+      const hasPin = Boolean(connection.getState().lockPin);
+      lastPin = hasPin;
+      desktop.locked?.(appLock.locked(), appLock.deadline(hasPin));
+    };
     syncLock();
     appLock.subscribe(syncLock);
+    connection.subscribe(() => {
+      const hasPin = Boolean(connection.getState().lockPin);
+      if (hasPin !== lastPin) syncLock();
+    });
+    window.addEventListener("pagehide", syncLock);
+    document.addEventListener("visibilitychange", syncLock);
     syncDesktopNotificationPrefs();
   } else if (notificationsOn()) void registration();
   // A touch on a notification shown by the service worker comes back as a message.

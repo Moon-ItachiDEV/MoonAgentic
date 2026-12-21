@@ -48,7 +48,10 @@ self.addEventListener("push", (event) => {
   event.waitUntil(
     (async () => {
       const pages = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
-      const inFront = pages.some((p) => p.visibilityState === "visible" && p.focused);
+      const inFront = pages.some(
+        (p) =>
+          p.visibilityState === "visible" && p.focused && !readerFiles.has(new URL(p.url).pathname),
+      );
       // Apple's WebKit stops the push of a site that receives one and shows nothing: there it
       // always shows. An app on an iPhone's home screen, the only place it has push, does not
       // say « Safari », and an iPad says it is a Mac.

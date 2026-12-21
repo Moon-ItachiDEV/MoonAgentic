@@ -14,6 +14,16 @@ it("scales typography exactly once, without scaling layout, relative lengths or 
       "400 16px/1.5 var(--sans)",
       "400 calc(16px * var(--reading-scale, 1))/1.5 var(--sans)",
     ],
+    [
+      "font",
+      "400 16px/22px var(--sans)",
+      "400 calc(16px * var(--reading-scale, 1))/calc(22px * var(--reading-scale, 1)) var(--sans)",
+    ],
+    [
+      "font",
+      "500 17.5px/22px var(--sans)",
+      "500 calc(17.5px * var(--reading-scale, 1))/calc(22px * var(--reading-scale, 1)) var(--sans)",
+    ],
     ["width", "20px", "20px"],
     ["font", "inherit", "inherit"],
     ["font-size", "1.2em", "1.2em"],

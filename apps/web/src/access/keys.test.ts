@@ -74,4 +74,12 @@ it("round-trips an opt-in binding for each action and rejects reserved or duplic
   expect(parseKeys(JSON.stringify(mixed))).toEqual({ ...none, search: "Mod+K" });
   expect(actionFor(event, false, none, false)).toBeUndefined();
   expect(parseKeys(null)).toEqual(original);
+  expect(
+    actionFor(
+      { ...event, ctrlKey: false, altKey: true, shiftKey: true, key: "Å", code: "KeyA" },
+      false,
+      { ...none, settings: "Alt+Shift+A" },
+      true,
+    ),
+  ).toBe("settings");
 });

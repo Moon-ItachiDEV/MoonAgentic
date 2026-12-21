@@ -1395,6 +1395,7 @@ export async function restoreSelectedPaths(
   },
   workPaths: string[],
   indexPaths: string[],
+  replay = false,
 ) {
   const stale = () => new Error("Les fichiers ont changé. Actualise l’aperçu.");
   if (
@@ -1413,25 +1414,58 @@ export async function restoreSelectedPaths(
       ),
     );
   await withScratchIndex(dir, async (env) => {
-    if (
-      (await git(dir, ["write-tree"], env)).trim() !== snapshot.index ||
-      (await filesTree(dir, env, false)) !== snapshot.work
-    )
-      throw stale();
-    if (snapshot.bytes) await checkBytes(dir, snapshot.bytes);
-    if (workPaths.length) {
-      await restore(workPaths, snapshot.target, ["--worktree", "--staged"], env);
-      const selected = new Set(workPaths);
+    if (!replay) {
+      if (
+        (await git(dir, ["write-tree"], env)).trim() !== snapshot.index ||
+        (await filesTree(dir, env, false)) !== snapshot.work
+      )
+        throw stale();
+      if (indexPaths.length && (await git(dir, ["write-tree"])).trim() !== snapshot.index)
+        throw stale();
+      if (snapshot.bytes) await checkBytes(dir, snapshot.bytes);
+    }
+    let activeIndex = indexPaths;
+    if (activeIndex.length) {
+      const nextFiles = new Set(
+        (await git(dir, ["ls-tree", "-r", "-z", "--name-only", snapshot.nextIndex]))
+          .split("\0")
+          .filter(Boolean),
+      );
+      if (replay) {
+        const realFiles = new Set((await git(dir, ["ls-files", "-z"])).split("\0").filter(Boolean));
+        activeIndex = activeIndex.filter((p) => realFiles.has(p) || nextFiles.has(p));
+      }
+      const removals = activeIndex.filter((p) => !nextFiles.has(p));
+      const updates = activeIndex.filter((p) => nextFiles.has(p));
+      if (removals.length) await restore(removals, snapshot.nextIndex, ["--staged"]);
+      if (updates.length) await restore(updates, snapshot.nextIndex, ["--staged"]);
+    }
+    let activeWork = workPaths;
+    if (activeWork.length) {
+      const targetFiles = new Set(
+        (await git(dir, ["ls-tree", "-r", "-z", "--name-only", snapshot.target]))
+          .split("\0")
+          .filter(Boolean),
+      );
+      if (replay) {
+        await filesTree(dir, env, false);
+        const scratchFiles = new Set(
+          (await git(dir, ["ls-files", "-z"], env)).split("\0").filter(Boolean),
+        );
+        activeWork = activeWork.filter((p) => scratchFiles.has(p) || targetFiles.has(p));
+      }
+      const removals = activeWork.filter((p) => !targetFiles.has(p));
+      const updates = activeWork.filter((p) => targetFiles.has(p));
+      if (removals.length)
+        await restore(removals, snapshot.target, ["--worktree", "--staged"], env);
+      if (updates.length) await restore(updates, snapshot.target, ["--worktree", "--staged"], env);
+      const selected = new Set(activeWork);
       await writeNewFilesAsTheyAre(dir, env, selected);
       if (snapshot.exact)
         await restoreWorkingBytes(
           dir,
           snapshot.exact.filter(([file]) => selected.has(file)),
         );
-    }
-    if (indexPaths.length) {
-      if ((await git(dir, ["write-tree"])).trim() !== snapshot.index) throw stale();
-      await restore(indexPaths, snapshot.nextIndex, ["--staged"]);
     }
   });
 }

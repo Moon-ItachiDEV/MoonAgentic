@@ -15,8 +15,6 @@ import {
   tooLongText,
 } from "@moonagentic/protocol";
 import { DRAFT_VERSION_PREFIX } from "./draft-history.ts";
-import { purgePending, expirePending } from "./preparation/file-store.ts";
-import { purgeStudio } from "./studio/storage.ts";
 import { clearAllDrafts, forgetDrafts, writeDraft } from "./drafts.ts";
 import { viewUpdates } from "./frame.ts";
 import { deviceName } from "./remote.ts";
@@ -234,8 +232,9 @@ function storedToken(): string | null {
 
 /** The token was taken from this device: it is forgotten, and why is remembered. */
 function forgetRemoved(): boolean {
-  purgePending();
-  purgeStudio();
+  void import("./preparation/file-store.ts").then((m) => m.purgePending()).catch(() => undefined);
+  void import("./studio/storage.ts").then((m) => m.purgeStudio()).catch(() => undefined);
+  void import("./backup/profiles.ts").then((m) => m.purgeProfiles()).catch(() => undefined);
   clearAllDrafts();
   try {
     localStorage.removeItem(TOKEN_KEY);
@@ -526,7 +525,14 @@ export class Connection {
   private epoch: string | undefined;
 
   constructor(options: ConnectionOptions = {}) {
-    expirePending();
+    try {
+      if (localStorage.getItem("moonagentic.hasPendingMedia") === "1")
+        void import("./preparation/file-store.ts")
+          .then((m) => m.expirePending())
+          .catch(() => undefined);
+    } catch {
+      /* Storage unavailable */
+    }
     this.askTimeoutMs = options.askTimeoutMs ?? ASK_TIMEOUT_MS;
     this.pingMs = options.pingMs ?? PING_MS;
     const { offered, kept } = readTokens();
@@ -1450,8 +1456,9 @@ export class Connection {
     this.token = null;
     this.pairError = DEVICE_REMOVED;
     this.set({ ...initialState, status: "unauthorized" });
+    const alreadyRemoved = saved === null && wasRemoved();
     const cleared = forgetRemoved();
-    if (receipt && cleared && usedToken && saved === usedToken) {
+    if (receipt && cleared && usedToken && (saved === usedToken || alreadyRemoved)) {
       void fetch("/api/revocation/ack", {
         method: "POST",
         headers: { "content-type": "application/json" },

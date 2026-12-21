@@ -341,17 +341,24 @@ export function refuseLockedMessage(host: VisibilityHost, message: ClientMessage
     const loses = (p: string) => mcpReaches(current, p) && !mcpReaches(next, p);
     const named = (p: string) => !mcpReaches(current, p) && !!next.projectIds?.includes(p);
     if (locked.some((p) => loses(p) || named(p))) lockedError();
-    // A server named for a locked project stays guarded like it (see below): it may leave or
-    // reach open projects, but neither goes to every project nor changes its roles; and one
-    // for locked projects alone is theirs, out of the others' reach.
-    if (current.projectIds?.some((p) => locked.includes(p))) {
-      if (
-        message.type === "mcp.applyScope" &&
-        JSON.stringify(current.agentIds ?? null) !== JSON.stringify(message.agentIds)
-      )
+    const sameAgents = (a: string[] | undefined, b: string[] | null) =>
+      a === undefined
+        ? b === null
+        : b !== null &&
+          a.length === b.length &&
+          JSON.stringify([...a].sort()) === JSON.stringify([...b].sort());
+    // Any server reaching a locked project stays guarded: neither its roles nor its agents
+    // may change behind the lock, regardless of whether it uses projectIds or exclusions.
+    if (locked.some((p) => mcpReaches(current, p))) {
+      if (message.type === "mcp.applyScope" && !sameAgents(current.agentIds, message.agentIds))
         lockedError();
+      if (message.allRoles !== !!current.allRoles) lockedError();
+    }
+    // A server named for a locked project also may neither widen to every project nor drop its
+    // remaining locked reach while open projects leave.
+    if (current.projectIds?.some((p) => locked.includes(p))) {
       const others = current.projectIds.filter((p) => !locked.includes(p));
-      if (!message.projectIds || !others.length || message.allRoles !== !!current.allRoles) {
+      if (!message.projectIds || !others.length) {
         lockedError();
       }
     }

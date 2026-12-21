@@ -96,3 +96,34 @@ it("checks actual file contents, position and exact artifact version, including 
   rmSync((await published.versionFile("t", a.artifactId, 1))!.file);
   expect(await get(point)).toEqual(none);
 });
+
+it("resolves reading.resume points to their projectId for lock enforcement", async () => {
+  const { readingProject } = await import("../src/hub/reading.ts");
+  const dir = cleanup.dir("moonagentic-reading-lock-");
+  initGitRepo(dir, { "source.txt": "hello\n" });
+  const published = new PublishedArtifacts(cleanup.dir("moonagentic-reading-lock-art-"));
+  const store = { projectOfThread: () => "proj-1" };
+  const thread = {
+    id: "t1",
+    projectId: "proj-1",
+    workspace: { path: dir, branch: "main", base: "main" },
+  };
+  const host = {
+    store,
+    requireThread: () => thread,
+    requireLiveThread: () => thread,
+    itemOf: () => ({ id: "a", kind: "agent", text: "secret" }),
+    locks: { isLocked: () => false },
+    lockedThread: () => false,
+    published,
+  } as unknown as DispatchHost;
+  const replies: ServerMessage[] = [];
+  await relayReading(
+    host,
+    { send: (m) => replies.push(m) },
+    { type: "reading.share", requestId: "s", threadId: "t1", target },
+  );
+  const first = replies[0]!;
+  if (first.type !== "readingPoints") throw new Error("expected readingPoints");
+  expect(readingProject(host.store, first.points[0]!.id)).toBe("proj-1");
+});

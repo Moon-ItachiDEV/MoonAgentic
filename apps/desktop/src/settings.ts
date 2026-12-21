@@ -17,6 +17,10 @@ export interface DesktopSettings {
   mutedProjects?: string[];
   /** A partial mute list is unsafe. Suspend background alerts until the interface syncs a valid list. */
   mutedOverflow?: boolean;
+  /** Whether the interface PIN lock is active, so --hidden restarts stay locked. */
+  interfaceLocked?: boolean;
+  /** Epoch ms when idle auto-lock expires, enforced even while the window is hibernated. */
+  lockDeadline?: number;
 }
 
 export const DEFAULTS: DesktopSettings = { preventSleep: true, backgroundHintShown: false };
@@ -36,6 +40,14 @@ export function readSettings(file: string): DesktopSettings {
         : {}),
       ...(prefs ? { mutedProjects: prefs.mutedProjects } : {}),
       ...(overflow ? { mutedOverflow: true, notificationsEnabled: false } : {}),
+      ...(typeof saved.interfaceLocked === "boolean"
+        ? { interfaceLocked: saved.interfaceLocked }
+        : {}),
+      ...(typeof saved.lockDeadline === "number" &&
+      Number.isFinite(saved.lockDeadline) &&
+      saved.lockDeadline > 0
+        ? { lockDeadline: saved.lockDeadline }
+        : {}),
     };
   } catch {
     return { ...DEFAULTS };

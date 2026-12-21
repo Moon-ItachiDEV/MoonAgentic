@@ -8,11 +8,24 @@ export function checkSize({ width, height }: Pick<Specs, "width" | "height">) {
     throw Error("Dimensions attendues de 64 à 4096 px, jusqu’à 5 millions de pixels.");
 }
 const safeTags = new Set(
-  "article aside b bdi blockquote br button caption code dd details div dl dt em fieldset figcaption figure footer form h1 h2 h3 h4 h5 h6 header hr i label legend li main mark nav ol p pre section small span strong sub summary sup table tbody td tfoot th thead time tr u ul".split(
+  "a article aside b bdi blockquote br button caption code dd details div dl dt em fieldset figcaption figure footer form h1 h2 h3 h4 h5 h6 header hr i label legend li main mark nav ol p pre section small span strong sub summary sup table tbody td tfoot th thead time tr u ul".split(
     " ",
   ),
 );
-const css = (s: string) => (/url\s*\(|@import|\\|image-set\s*\(|[<>]/i.test(s) ? "" : s);
+const unescapeCss = (s: string) =>
+  s.replace(/\\(?:([0-9a-f]{1,6})\s?|(.))/gi, (_, hex?: string, ch?: string) =>
+    hex ? String.fromCodePoint(Math.min(0x10ffff, parseInt(hex, 16))) : (ch ?? ""),
+  );
+const BAD_CSS =
+  /url\s*\(|@import|image-set\s*\(|expression\s*\(|behavior\s*:|-moz-binding\s*:|<(?=[/!])/i;
+export const sanitizeStudioCss = (s: string) => {
+  const cleaned = s
+    .replace(/<(?=[/!])/g, "")
+    .replace(/@import\b[^;]*(?:;|$)/gi, "")
+    .replace(/\b(?:url|image-set|expression)\s*\([^)]*\)/gi, "")
+    .replace(/\b(?:behavior|-moz-binding)\s*:[^;]*(?:;|$)/gi, "");
+  return BAD_CSS.test(cleaned) || BAD_CSS.test(unescapeCss(cleaned)) ? "" : cleaned;
+};
 /** Construct a new, inert tree. No active document is inspected, and neither the
  * source nodes nor their event handlers, links, media or scripts enter our DOM. */
 function staticMarkup(raw: string, spec: Specs) {
@@ -32,14 +45,15 @@ function staticMarkup(raw: string, spec: Specs) {
     const element = node as Element,
       tag = element.localName;
     if (tag === "style") {
-      rules.push(css(element.textContent ?? ""));
+      rules.push(sanitizeStudioCss(element.textContent ?? ""));
       return;
     }
     if (!safeTags.has(tag)) return;
     const out = doc.createElement(tag);
     for (const name of ["id", "class", "lang", "dir", "role", "open", "style"]) {
       const value = element.getAttribute(name);
-      if (value !== null) out.setAttribute(name, name === "style" ? css(value) : value);
+      if (value !== null)
+        out.setAttribute(name, name === "style" ? sanitizeStudioCss(value) : value);
     }
     target.append(out);
     for (const child of element.childNodes) copy(child, out, depth + 1);

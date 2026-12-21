@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { lstatSync } from "node:fs";
+import { lstatSync, readdirSync } from "node:fs";
 import path from "node:path";
 import type {
   ClientMessage,
@@ -42,20 +42,64 @@ async function entries(dir: string, tree: string) {
   }
   return files;
 }
-function ensureAvailable(dir: string, file: string) {
+function directoryOnlyHasTracked(
+  dir: string,
+  rel: string,
+  disk: ReadonlyMap<string, string>,
+  goalFiles: ReadonlyMap<string, string>,
+): boolean {
+  const full = path.join(dir, rel);
+  const items = readdirSync(full);
+  if (!items.length) return false;
+  for (const name of items) {
+    const childRel = rel + "/" + name;
+    const childInfo = lstatSync(path.join(full, name), { throwIfNoEntry: false });
+    if (!childInfo || childInfo.isSymbolicLink()) return false;
+    if (childInfo.isDirectory()) {
+      if (!directoryOnlyHasTracked(dir, childRel, disk, goalFiles)) return false;
+    } else if (!disk.has(childRel) || goalFiles.has(childRel)) {
+      return false;
+    }
+  }
+  return true;
+}
+function ensureAvailable(
+  dir: string,
+  file: string,
+  disk: ReadonlyMap<string, string>,
+  goalFiles: ReadonlyMap<string, string>,
+) {
   // An ignored file is outside the saved tree. Never overwrite one or
   // traverse a symlink in a parent directory to put a tracked file back.
+  // A tracked file or directory being removed by this restore may change type.
+  const parts = file.split("/");
   let here = dir;
-  for (const part of file.split("/")) {
+  let rel = "";
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i]!;
     here = path.join(here, part);
+    rel = rel ? rel + "/" + part : part;
     const info = lstatSync(here, { throwIfNoEntry: false });
     if (!info) break;
-    if (!info.isDirectory() || here === path.join(dir, file))
+    const blocked = () => {
       throw new Error(
         "Un fichier ignoré ou un dossier bloque le retour de " +
           file +
           ". Mets-le à l’abri avant de réessayer.",
       );
+    };
+    if (info.isSymbolicLink()) blocked();
+    if (i < parts.length - 1) {
+      if (!info.isDirectory()) {
+        if (!(disk.has(rel) && !goalFiles.has(rel))) blocked();
+        break;
+      }
+    } else {
+      if (!info.isDirectory()) blocked();
+      const prefix = rel + "/";
+      const hasTracked = [...disk.keys()].some((k) => k.startsWith(prefix));
+      if (!hasTracked || !directoryOnlyHasTracked(dir, rel, disk, goalFiles)) blocked();
+    }
   }
 }
 const stale = () =>
@@ -156,6 +200,8 @@ async function inspect(host: RestoreHost, id: string, ws: Workspace, requested?:
       target,
     ]),
     git(dir, [
+      "-c",
+      "diff.renames=true",
       "diff",
       "--no-ext-diff",
       "--no-textconv",
@@ -178,6 +224,7 @@ async function inspect(host: RestoreHost, id: string, ws: Workspace, requested?:
     const change = parts[i++]!;
     const from = parts[i++];
     if (change.startsWith("R") && from) moves.set(parts[i++]!, from);
+    else if (change.startsWith("C") && from) i++;
   }
   const files: RestoreFile[] = [];
   // Undo only the paths the original operation touched. In particular a
@@ -196,7 +243,7 @@ async function inspect(host: RestoreHost, id: string, ws: Workspace, requested?:
     if (source.kind === "copy" && !scope && !proposed) continue;
     if ([current, proposed, staged, after].some((f) => f?.startsWith("160000:")))
       throw new Error("Un sous-module a changé. Rétablis-le séparément avant ce retour.");
-    if (!current && proposed) ensureAvailable(dir, file);
+    if (!current && proposed) ensureAvailable(dir, file, disk, goalFiles);
     const from = moves.get(file);
     files.push({
       path: file,
@@ -260,6 +307,8 @@ async function inspect(host: RestoreHost, id: string, ws: Workspace, requested?:
     head,
     bytes,
     exact,
+    disk,
+    goalFiles,
   };
 }
 
@@ -291,25 +340,62 @@ export async function protect(
   const affected = paths ?? plan.files.map((f) => f.path);
   if (!affected.every((file) => plan.files.some((f) => f.path === file))) throw stale();
   const selected = new Set(affected);
+  for (const file of affected) {
+    const f = plan.files.find((x) => x.path === file);
+    if (!f || f.current || !f.proposed || !plan.disk || !plan.goalFiles) continue;
+    const parts = f.path.split("/");
+    let prefix = "";
+    for (let i = 0; i < parts.length - 1; i++) {
+      prefix = prefix ? prefix + "/" + parts[i]! : parts[i]!;
+      if (plan.disk.has(prefix) && !plan.goalFiles.has(prefix) && !selected.has(prefix)) {
+        throw new Error(
+          "Sélectionne aussi les fichiers remplacés par ce dossier pour restaurer " + f.path + ".",
+        );
+      }
+    }
+    const dirPrefix = f.path + "/";
+    for (const existing of plan.disk.keys()) {
+      if (
+        existing.startsWith(dirPrefix) &&
+        !plan.goalFiles.has(existing) &&
+        !selected.has(existing)
+      )
+        throw new Error(
+          "Sélectionne aussi les fichiers remplacés par ce dossier pour restaurer " + f.path + ".",
+        );
+    }
+  }
+  const prevScopes = scopes(host, id);
   const bytes = await keepWorkingBytes(
     ws.path,
     bytesRef(id, at),
     plan.bytes.filter(([file]) => selected.has(file)),
   );
-  await git(ws.path, ["update-ref", indexRef(id, at), plan.index, ""]);
-  host.store.setSetting("recoveryPaths:" + id, {
-    ...scopes(host, id),
-    [at]: [snapshotKey(plan.work, plan.index, bytes), ...affected.map(pathKey)],
-  });
-  await git(ws.path, ["update-ref", undoneRef(id, at), plan.work, ""]);
-  const now = await workingTrees(ws.path);
-  if (
-    now.work !== plan.work ||
-    now.index !== plan.index ||
-    (await currentBranch(ws.path)) !== ws.branch ||
-    (await git(ws.path, ["rev-parse", "HEAD"])).trim() !== plan.head
-  )
-    throw stale();
+  const rollback = async () => {
+    host.store.setSetting("recoveryPaths:" + id, prevScopes);
+    await git(ws.path, ["update-ref", "-d", undoneRef(id, at)]).catch(() => undefined);
+    await git(ws.path, ["update-ref", "-d", indexRef(id, at)]).catch(() => undefined);
+    await git(ws.path, ["update-ref", "-d", bytesRef(id, at)]).catch(() => undefined);
+  };
+  try {
+    await git(ws.path, ["update-ref", indexRef(id, at), plan.index, ""]);
+    host.store.setSetting("recoveryPaths:" + id, {
+      ...prevScopes,
+      [at]: [snapshotKey(plan.work, plan.index, bytes), ...affected.map(pathKey)],
+    });
+    await git(ws.path, ["update-ref", undoneRef(id, at), plan.work, ""]);
+    const now = await workingTrees(ws.path);
+    if (
+      now.work !== plan.work ||
+      now.index !== plan.index ||
+      (await currentBranch(ws.path)) !== ws.branch ||
+      (await git(ws.path, ["rev-parse", "HEAD"])).trim() !== plan.head
+    )
+      throw stale();
+  } catch (error) {
+    await rollback();
+    throw error;
+  }
   return plan;
 }
 export async function restoreFiles(
@@ -320,7 +406,7 @@ export async function restoreFiles(
   const ws = host.requireLiveThread(id).workspace;
   if (!ws?.base) throw new Error("Ce fil n’a pas de copie isolée.");
   await host.exclusive(id, "Attends la fin de la restauration.", async () => {
-    await host.forgetSession(id);
+    await host.parkSession(id);
     const plan = await protect(host, id, ws, source, expected, paths);
     const picked = new Set(paths);
     const selected = plan.files.filter((f) => picked.has(f.path));
@@ -333,6 +419,7 @@ export async function restoreFiles(
         ? selected.filter((f) => f.staged !== f.nextIndex).map((f) => f.path)
         : [];
     if (!work.length && !index.length) throw new Error("Rien à restaurer dans cette sélection.");
+    await host.forgetSession(id);
     await restoreSelectedPaths(ws.path, plan, work, index);
   });
 }

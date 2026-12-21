@@ -8,25 +8,37 @@ import {
 } from "@moonagentic/protocol";
 import { useState, useSyncExternalStore } from "react";
 import { appLock } from "../app-lock.ts";
+import { useLocale } from "../i18n/locale.ts";
+import { handoffText } from "../i18n/messages/handoff.ts";
 import { mcpInProject } from "../mcp-scope.ts";
 import { compareRoute, confirmHandoff, type ProposedRoute } from "../thread-model.ts";
 import { Sheet } from "../v2/Sheet.tsx";
 
 const steps = {
-  agent: "Agent",
-  model: "Modèle",
-  mode: "Mode plan",
-  effort: "Effort",
-  done: "Terminé",
+  get agent() {
+    return handoffText("agent");
+  },
+  get model() {
+    return handoffText("model");
+  },
+  get mode() {
+    return handoffText("mode");
+  },
+  get effort() {
+    return handoffText("effort");
+  },
+  get done() {
+    return handoffText("done");
+  },
 };
 function destination(a: AgentInfo | undefined, id: string, model: string | undefined) {
   return [
     a?.name ?? id,
-    a?.models?.find((m) => m.id === model)?.name ?? model ?? "Modèle par défaut",
+    a?.models?.find((m) => m.id === model)?.name ?? model ?? handoffText("defaultModel"),
   ].join(" · ");
 }
 function commands(a: AgentInfo | undefined) {
-  return a?.commands?.map((c) => "/" + c.name).join(", ") || "Commandes non annoncées";
+  return a?.commands?.map((c) => "/" + c.name).join(", ") || handoffText("noCommands");
 }
 
 export default function Handoff({
@@ -42,6 +54,7 @@ export default function Handoff({
   servers: McpServerInfo[];
   onClose: () => void;
 }) {
+  useLocale();
   const locked = useSyncExternalStore(appLock.subscribe, appLock.locked);
   const [before] = useState(thread);
   const [preview] = useState(() => compareRoute(thread, proposal.route, agents));
@@ -88,9 +101,7 @@ export default function Handoff({
       );
       setReceipt(reply);
     } catch (e) {
-      setError(
-        e instanceof Error ? e.message : "Aucune confirmation. Vérifie le fil avant de réessayer.",
-      );
+      setError(e instanceof Error ? e.message : handoffText("noReceipt"));
     } finally {
       setBusy(false);
       setConsent("");
@@ -98,7 +109,7 @@ export default function Handoff({
   }
   if (locked) return null;
   return (
-    <Sheet open onClose={onClose} title="Vérifier la passation" sub={thread.title}>
+    <Sheet open onClose={onClose} title={handoffText("title")} sub={thread.title}>
       <div className="detail-page">
         <section className="detail-card">
           <strong>
@@ -106,43 +117,41 @@ export default function Handoff({
             {destination(to, proposal.route.agentId, model)}
           </strong>
           <p>
-            Mode plan {planning ? "actif → maintien obligatoire" : "inactif → inactif"}.{" "}
-            {planning &&
-              !planModes(offered) &&
-              "Prise en charge à vérifier. En cas de refus, la passation s’arrête."}
+            {handoffText(planning ? "planOn" : "planOff")}
+            {planning && !planModes(offered) && handoffText("planUnverified")}
           </p>
           <p>
-            Effort {effort ?? "non indiqué"} → {nextEffort || "valeur de l’agent"}.{" "}
-            {effort &&
-              !nextEffort &&
-              "L’ancien niveau ne figure pas dans les choix connus. Il ne sera pas imposé."}
+            {handoffText(
+              "effortLine",
+              effort ?? handoffText("effortUnknown"),
+              nextEffort || handoffText("effortDefault"),
+            )}
+            {effort && !nextEffort && handoffText("effortDropped")}
+          </p>
+          <p>{handoffText("toolsLine", commands(from), commands(to))}</p>
+          <p>
+            {handoffText(
+              "mcpLine",
+              exposure.join(", ") || handoffText("none"),
+              thread.permissionMode,
+            )}
           </p>
           <p>
-            Outils déclarés · {commands(from)} → {commands(to)}. Les outils internes du fournisseur
-            peuvent varier.
-          </p>
-          <p>
-            Connexions MCP du projet · {exposure.join(", ") || "aucune"}. Accès du fil conservé ·{" "}
-            {thread.permissionMode}.
-          </p>
-          <p>
-            {before.agentId !== proposal.route.agentId
-              ? "La nouvelle session peut accéder au dossier du fil. Au prochain message, l’agent pourra recevoir l’historique récent ou les échanges depuis son dernier passage, les références aux pièces jointes et la mémoire applicable."
-              : "Même agent. Le contexte de la discussion reste accessible au modèle choisi, qui peut utiliser un autre fournisseur."}{" "}
-            Aucun message n’est envoyé par cette vérification.
+            {handoffText(before.agentId !== proposal.route.agentId ? "crossAgent" : "sameAgent")}
+            {handoffText("noMessageSent")}
           </p>
         </section>
         {receipt && (
           <section className="detail-card" role="status">
             <strong>
               {done
-                ? "Terminé"
+                ? handoffText("done")
                 : receipt.phase === "done"
-                  ? "Le fil a changé depuis la vérification"
-                  : "À vérifier · " + steps[receipt.phase]}
+                  ? handoffText("changedAfter")
+                  : handoffText("toCheck", steps[receipt.phase])}
             </strong>
             <p>
-              {receipt.live ? "Session observée" : "Valeurs enregistrées, session non confirmée"} ·{" "}
+              {handoffText(receipt.live ? "liveSession" : "savedValues")} ·{" "}
               {destination(
                 agents.find((a) => a.id === receipt.agentId),
                 receipt.agentId,
@@ -150,26 +159,23 @@ export default function Handoff({
               )}
             </p>
             <p>
-              Mode plan {receipt.planning ? "actif" : "inactif"} ·{" "}
+              {handoffText(receipt.planning ? "planStateOn" : "planStateOff")} ·{" "}
               {Object.entries(receipt.settings ?? {})
                 .map(([id, value]) => id + " = " + value)
-                .join(", ") || "Aucun réglage annoncé"}
+                .join(", ") || handoffText("noSettings")}
             </p>
             {receipt.error && (
               <p>
-                {receipt.error}{" "}
-                {receipt.changed
-                  ? "Le fil a déjà changé. Vérifie les valeurs avant tout envoi."
-                  : "Aucun changement enregistré."}
+                {receipt.error} {handoffText(receipt.changed ? "alreadyChanged" : "noChangeSaved")}
               </p>
             )}
           </section>
         )}
-        {busy && <p role="status">Vérification de la session et des réglages…</p>}
+        {busy && <p role="status">{handoffText("checking")}</p>}
         {!done && !busy && (
           <>
-            {blocked && <p role="status">Attends la fin du travail et des messages en attente.</p>}
-            {!to?.available && <p role="alert">Cet agent est indisponible.</p>}
+            {blocked && <p role="status">{handoffText("blocked")}</p>}
+            {!to?.available && <p role="alert">{handoffText("unavailable")}</p>}
             {error && <p role="alert">{error}</p>}
             {switching && (
               <label className="check-line">
@@ -178,12 +184,12 @@ export default function Handoff({
                   checked={consent === scope}
                   onChange={(e) => setConsent(e.target.checked ? scope : "")}
                 />
-                J’autorise la transmission de cet historique à {to?.name ?? proposal.route.agentId}.
+                {handoffText("consent", to?.name ?? proposal.route.agentId)}
               </label>
             )}
             <div className="detail-actions">
               <button type="button" className="b2 soft press" onClick={onClose}>
-                Annuler
+                {handoffText("cancel")}
               </button>
               <button
                 type="button"
@@ -191,14 +197,14 @@ export default function Handoff({
                 disabled={!to?.available || blocked || (switching && consent !== scope)}
                 onClick={() => void apply()}
               >
-                {receipt || error ? "Reprendre la vérification" : "Appliquer et vérifier"}
+                {handoffText(receipt || error ? "retry" : "apply")}
               </button>
             </div>
           </>
         )}
         {done && (
           <button type="button" className="b2 ink press" onClick={onClose}>
-            Revenir au fil
+            {handoffText("back")}
           </button>
         )}
       </div>

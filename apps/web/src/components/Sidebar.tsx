@@ -1,4 +1,5 @@
 import { tr } from "../i18n/text.ts";
+import { useLocale } from "../i18n/locale.ts";
 import { ariaKey, titleKey, useKeymap } from "../access/keys.ts";
 import { useFocusScope } from "../access/focus.ts";
 import { orderProjects, type Project, type Thread } from "@moonagentic/protocol";
@@ -80,6 +81,7 @@ export function Sidebar(props: {
   onRenameThread: (thread: Thread) => void;
   onOpenSettings: () => void;
 }) {
+  useLocale();
   const unreadDecisions = useSyncExternalStore(inbox.subscribe, inbox.get).filter(
     (r) => r.active && r.unread > 0,
   ).length;

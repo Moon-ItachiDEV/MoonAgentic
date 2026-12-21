@@ -3,6 +3,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { connection, newId } from "../connection.ts";
 import { queueState } from "../queue.ts";
 import { tr } from "../i18n/text.ts";
+import { useLocale } from "../i18n/locale.ts";
 import { q } from "../i18n/messages/queue.ts";
 import { I } from "../v2/I.tsx";
 
@@ -15,6 +16,7 @@ interface Edit {
 
 /** All visible rows are confirmed server state. Only the editor holds an unconfirmed proposal. */
 export function MessageQueue({ thread, agent }: { thread: Thread; agent: string }) {
+  useLocale();
   const queue = thread.queue ?? [];
   const turns = queueTurns(queue);
   const expected = queueRevision(thread);

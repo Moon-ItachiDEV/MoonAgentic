@@ -179,7 +179,7 @@ export interface DispatchHost {
     allowUntested?: boolean,
   ): Promise<PullRequestInfo | undefined>;
   pullRequestAt(url: string): Promise<PullRequestInfo | undefined>;
-  restore(threadId: string, itemId: string, expected: string): Promise<void>;
+  restore(threadId: string, itemId: string, expected?: string): Promise<void>;
   restorePreview(
     message: Extract<ClientMessage, { type: "thread.restorePreview" }>,
   ): Promise<import("@moonagentic/protocol").RestorePreview>;
