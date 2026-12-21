@@ -51,8 +51,14 @@ describe("git, review, project settings, artifacts, images, and on-demand screen
   });
   afterAll(() => env?.stop());
 
-  const worktreesDir = () => path.join(env.dataDir, "worktrees");
-  const listWorktrees = () => (existsSync(worktreesDir()) ? readdirSync(worktreesDir()) : []);
+  /** The folder of the repository's only thread. Asked of git: under « worktrees », the thread
+   * of the test before may still be getting its own. */
+  const worktreeOf = (repo: string) => {
+    const all = git(repo, "worktree", "list", "--porcelain").matchAll(/^worktree (.+)$/gm);
+    const threads = [...all].slice(1).map(([, folder]) => path.normalize(folder!.trim()));
+    expect(threads).toHaveLength(1);
+    return threads[0]!;
+  };
   const run = <T>(
     opts: Parameters<E2eEnv["openPage"]>[0],
     fn: (page: Page, errors: Error[]) => Promise<T>,
@@ -65,15 +71,13 @@ describe("git, review, project settings, artifacts, images, and on-demand screen
     run(undefined, async (page, errors) => {
       const repo = path.join(env.dir, repoName);
       initE2eGitRepo(repo, files);
-      const before = new Set(listWorktrees());
       await addProject(page, repo);
       await ready(page);
       await pickAgent(page);
       await setAccess(page, /Accès complet/);
       await say(page, "Corrige la réponse");
       await page.getByText("C'est fait, la réponse vaut 42.").waitFor();
-      const branch = listWorktrees().find((d) => !before.has(d))!;
-      const out = await fn({ page, repo, folder: path.join(worktreesDir(), branch), errors });
+      const out = await fn({ page, repo, folder: worktreeOf(repo), errors });
       expect(errors).toEqual([]);
       return out;
     });
