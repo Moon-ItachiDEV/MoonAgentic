@@ -26,9 +26,10 @@ export function safeCopy(value: string) {
           ? hidden
           : span,
     );
+  // A date or a fraction standing alone (21/12/2026, 1/2) is not the path of a folder.
   return mask(clean, scan(clean)).replace(
-    /\b(?:https?|file|ftp|data|javascript|blob):\S+|(?:[a-z]:)?[\\/][^\s"']+|\bwww\.\S+/gi,
-    hidden,
+    /((?<![\w\\/.:-])\d{1,4}(?:\/\d{1,4}){1,2}(?![\w\\/-]|\.[\w.]))|\b(?:https?|file|ftp|data|javascript|blob):\S+|(?:[a-z]:)?[\\/][^\s"']+|\bwww\.\S+/gi,
+    (_, figures?: string) => figures ?? hidden,
   );
 }
 function escape(text: string) {

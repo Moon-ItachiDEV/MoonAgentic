@@ -21,3 +21,20 @@ it("masks sensitive text after normalizing directional marks and does not change
   expect(publicCopy).not.toMatch(/secret-local|example|https|token=/);
   expect(safeCopy("Note claire\nDeuxième ligne.")).toBe("Note claire\nDeuxième ligne.");
 });
+
+it("keeps the date a capture is named after, and figures written with a slash", () => {
+  for (const text of [
+    "Copie du 21/12/2026 20:32:05",
+    "Copy from 12/21/2026, 8:32:05 PM",
+    "Étape 1/2, puis 2/2.",
+    "Retour du 03/01 (24/24)",
+  ])
+    expect(safeCopy(text)).toBe(text);
+});
+
+it.each(["/2026/12/21/", "releves/2026/12", "2026/12/21/bilan.pdf", "C:/12/21", "12/21/../prive"])(
+  "still masks a folder named after a date (%s)",
+  (path) => {
+    expect(safeCopy(`Voir ${path} demain`)).toMatch(/^Voir \S*\[référence masquée\] demain$/);
+  },
+);
