@@ -204,6 +204,26 @@ describe("git, review, project settings, artifacts, images, and on-demand screen
       expect(await composerOf(page).inputValue()).toBe("Suite à écrire");
     }));
 
+  it("asks for the changes again when the connection drops before they come", () =>
+    withWorktree("review-cut", async ({ page, folder }) => {
+      writeFileSync(path.join(folder, "notes.md"), "Relire ce passage.\n");
+      let asked = 0;
+      await page.routeWebSocket(/\/ws\b/, (socket) => {
+        const server = socket.connectToServer();
+        socket.onMessage((message) => {
+          if (typeof message === "string" && message.includes('"workspace.review"') && !asked++)
+            return void socket.close({ code: 1012 });
+          server.send(message);
+        });
+      });
+      await page.reload();
+      await byBtn(page, /^Modifications/).click();
+      await byDlg(page, "Modifications")
+        .getByRole("checkbox", { name: "Envoyer notes.md", exact: true })
+        .waitFor({ timeout: 15_000 });
+      expect(asked).toBeGreaterThan(1);
+    }));
+
   describe("cleaning a project's branches", () => {
     it("deletes the merged moon/* branch after asking, and keeps the other", () => {
       const repo = path.join(env.dir, "branches-demo");

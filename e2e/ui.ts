@@ -153,6 +153,18 @@ export async function stopTurn(page: Page) {
   await stop.click();
   await gone(stop);
 }
+/** On CI, what the page said when a check failed: it is closed before Vitest reports it. */
+async function sayWhatItShows(page: Page) {
+  if (!process.env.E2E_FAILURES) return;
+  const text = await page
+    .evaluate(() =>
+      [...document.querySelectorAll<HTMLElement>('[role="dialog"]'), document.body]
+        .map((el) => el.innerText.replace(/\n{2,}/g, "\n").slice(0, 1200))
+        .join("\n──\n"),
+    )
+    .catch(() => "(page illisible)");
+  console.error(`── ${new URL(page.url()).pathname}\n${text}`);
+}
 export async function withPage<T>(
   env: E2eEnv,
   opts: Parameters<E2eEnv["openPage"]>[0],
@@ -166,6 +178,7 @@ export async function withPage<T>(
     return await fn(page, errors, context);
   } catch (error) {
     recordFailure(page);
+    await sayWhatItShows(page);
     throw error;
   } finally {
     await context.close();
