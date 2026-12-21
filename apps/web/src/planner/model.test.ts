@@ -1,5 +1,6 @@
 import type { Bot, BotRoutine, PlannerTask, Thread } from "@moonagentic/protocol";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
+import { setLocale } from "../i18n/locale.ts";
 import {
   categoryOf,
   type Draft,
@@ -7,6 +8,7 @@ import {
   draftAt,
   draftDay,
   draftSays,
+  foundDay,
   found,
   matches,
   needsHim,
@@ -19,6 +21,8 @@ import {
   weekOf,
   weekStart,
 } from "./model.ts";
+
+afterEach(() => setLocale({ language: "fr", region: "fr-FR" }));
 
 // Sunday 6 December 2026, 21:24, by the clock of the machine that runs the test.
 const at = (day: number, h: number, m = 0) => new Date(2026, 11, 6 + day, h, m).getTime();
@@ -211,6 +215,13 @@ describe("a new task's draft", () => {
     expect(draftDay(draft({ hour: "09:00" }), now)).toBe(1);
     expect(draftAt(draft({ hour: "09:00" }), now)).toBe(at(1, 9));
     expect(draftAt(draft({ day: 3, hour: "14:30" }), now)).toBe(at(3, 14, 30));
+  });
+
+  it("names the day of a found task in the language of the interface", () => {
+    const days = () => [null, -1, 0, 1, 5].map((day) => foundDay(day, now));
+    expect(days()).toEqual(["à faire", "hier", "", "demain", "ven. 11"]);
+    setLocale({ language: "en", region: "en-US" });
+    expect(days()).toEqual(["to do", "yesterday", "", "tomorrow", "Fri 11"]);
   });
 
   it("says when it leaves, in his words", () => {
