@@ -1,6 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { reviewedArchive } from "../data-export.ts";
-import { scan, mask } from "./mask.ts";
+import { mask, scan, scanner } from "./mask.ts";
+
+afterEach(() => vi.restoreAllMocks());
 
 describe("local review on copies", () => {
   it("finds 50 annotated critical markers and leaves 50 public pieces untouched, regardless of filename", () => {
@@ -32,5 +34,27 @@ describe("local review on copies", () => {
     expect(scan("MAX_THREAD_ITEMS")[0]?.label).toMatch("Identifiant");
     expect(scan("⬡ 🗝").length).toBe(0);
     expect(mask("⬡ 🗝", scan("⬡ 🗝", "🗝"))).toBe("⬡ [masqué]");
+  });
+  it("reads again only the copy being edited, and finds what a full reading finds", () => {
+    const find = scanner();
+    const texts = Array.from(
+      { length: 40 },
+      (_, i) => `Fil ${i} token=abcd${i} user${i}@example.test`,
+    );
+    const full = (values: string[], term = "") => values.map((v) => scan(v, term));
+    expect(find(texts)).toEqual(full(texts));
+    const edited = texts.with(7, `${texts[7]} et password: tulipe`);
+    const matchAll = vi.spyOn(String.prototype, "matchAll");
+    const after = find(edited);
+    expect(new Set(matchAll.mock.contexts.map(String))).toEqual(new Set([edited[7]]));
+    matchAll.mockClear();
+    // A term is looked for as it is typed: the rules have nothing new to read.
+    const typed = ["F", "Fi", "Fil"].map((term) => find(edited, term));
+    const cleared = find(edited);
+    expect(matchAll).not.toHaveBeenCalled();
+    matchAll.mockRestore();
+    expect(after).toEqual(full(edited));
+    expect(typed).toEqual(["F", "Fi", "Fil"].map((term) => full(edited, term)));
+    expect(cleared).toEqual(full(edited));
   });
 });

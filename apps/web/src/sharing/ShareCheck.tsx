@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { appLock } from "../app-lock.ts";
 import { Sheet } from "../v2/Sheet.tsx";
-import { mask, scan } from "./mask.ts";
+import { mask, scanner } from "./mask.ts";
 
 export interface ShareProps {
   title?: string;
@@ -46,7 +46,8 @@ function Copies({
   const setChecked = (on: boolean) => setAccepted(on ? (revision ?? "") : undefined);
   const editor = useRef<HTMLTextAreaElement>(null);
   const value = values[index]!;
-  const findings = useMemo(() => values.map((v) => scan(v, term)), [values, term]);
+  const [find] = useState(scanner);
+  const findings = useMemo(() => find(values, term), [find, values, term]);
   const hits = findings[index]!;
   const total = findings.reduce((n, list) => n + list.length, 0);
   const update = (next: string[]) => {
