@@ -124,6 +124,12 @@ describe("reading a report", () => {
         item.evaluate(
           (el) => el.getBoundingClientRect().top - el.closest(".view")!.getBoundingClientRect().top,
         );
+      // In its first frame each message stands at an estimated height (`content-visibility`):
+      // measured there, the place to come back to was 112 px too low on a slow runner.
+      await page.evaluate(async () => {
+        await document.fonts.ready;
+        for (let i = 0; i < 2; i++) await new Promise(requestAnimationFrame);
+      });
       const before = await position();
       await page.keyboard.press("Enter");
       const section = byBtn(item, "3. Résultats (2)");
