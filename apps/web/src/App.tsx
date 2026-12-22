@@ -1787,7 +1787,10 @@ export function App({
             </Suspense>
           </ErrorBoundary>
         ) : route.name === "home" || route.name === "settings" ? (
-          <Home loading={!state.ready} onStart={() => start(true)} />
+          <Home
+            loading={!state.ready}
+            onStart={codeProjects.length ? undefined : () => start(true)}
+          />
         ) : route.name === "thread" ? (
           thread ? (
             <ThreadView
@@ -2386,6 +2389,7 @@ export function App({
               mcpSecretsError={state.mcpSecretsError}
               hermes={state.hermes}
               onPickProject={pickProject}
+              onFirstSteps={() => start(true)}
             />
           </Suspense>
         </ErrorBoundary>

@@ -45,7 +45,7 @@ beforeAll(async () => {
 });
 afterAll(() => env?.stop());
 const pages = [
-  ["/", ".practice-start"],
+  ["/", ".greet h1"],
   ["/projets", ".pjnew"],
   ["/p/atelier", ".empty.cst button.newth"],
   ["/planner", ".pnhero.h1"],
@@ -66,7 +66,7 @@ const small = {
   reducedMotion: "reduce" as const,
 };
 const headlines: Record<string, string> = {
-  "/": "First steps",
+  "/": "Projects",
   "/projets": "New project",
   "/p/atelier": "Enable coordinator",
   "/planner": "Calendar",

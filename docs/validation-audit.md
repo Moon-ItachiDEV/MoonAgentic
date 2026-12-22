@@ -436,7 +436,7 @@ Sur 320 px, lire la portée de dix demandes proches dans trois projets et reveni
 
 ### [#459 · Bureau](https://github.com/Moon-ItachiDEV/MoonAgentic/issues/459) — Guider le diagnostic du premier démarrage
 
-Ouvrir Premiers pas et sélectionner Vérifier la configuration. Tester dossier absent, cible fichier, agent absent ou inconnu, puis une session sans consentement et avec échec ou connexion requise. Changer de projet et relancer un seul contrôle.
+Ouvrir Premiers pas (accueil sans projet, ou Réglages › Général) et sélectionner Vérifier la configuration. Tester dossier absent, cible fichier, agent absent ou inconnu, puis une session sans consentement et avec échec ou connexion requise. Changer de projet et relancer un seul contrôle.
 
 > Quatre états séparés et une action par problème. Le diagnostic peut se copier sans chemin, identifiant ni message d’erreur brut. Aucune installation. Seule la session confirmée lance le programme.
 

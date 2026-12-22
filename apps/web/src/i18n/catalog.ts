@@ -612,6 +612,11 @@ export const catalog = {
   todayBuild: ["Qu’est-ce qu’on construit aujourd’hui ?", "What are we building today?"],
   todayIdea: ["Une idée à faire décoller ?", "An idea to get off the ground?"],
   firstSteps: ["Premiers pas · démo sans compte", "First steps · demo without an account"],
+  firstStepsTitle: ["Premiers pas", "First steps"],
+  firstStepsHint: [
+    "Vérifie le dossier et l’agent, ou essaie une mission de démonstration.",
+    "Check the folder and the agent, or try a demo mission.",
+  ],
   allProjects: ["Tous les projets", "All projects"],
   moveRank: [
     "Déplacer {1}, rang {2} sur {3}. Flèches haut et bas pour le déplacer.",
