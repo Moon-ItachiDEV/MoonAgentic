@@ -175,6 +175,7 @@
     align-self: stretch;
     height: auto;
     padding-block: 7px;
+    text-align: left;
   }
   .scr:not(.roomy) .pf .pfr.wrap .pfsel .pfv {
     white-space: normal;
