@@ -223,6 +223,28 @@ it.each([360, 390])("keeps search, sort and creation on one line on a phone (%i 
   }),
 );
 
+it.each([360, 390])("keeps a role's model and its backup on one line on a phone (%i px)", (width) =>
+  withPage(
+    env,
+    { ...IPHONE, viewport: { width, height: 812 }, path: "/reglages/preferences" },
+    async (page) => {
+      const role = page.locator(".pfr.wrap .pfc").first();
+      await role.waitFor();
+      await page.evaluate(() => document.fonts.ready);
+      const pickers = await role.locator(".pfsel").evaluateAll((all) =>
+        all.map((picker) => {
+          const box = picker.getBoundingClientRect();
+          const name = picker.querySelector(".pfv")!;
+          return { top: box.top, bottom: box.bottom, cut: name.scrollWidth > name.clientWidth + 1 };
+        }),
+      );
+      expect(pickers).toHaveLength(2);
+      expect(pickers[1]).toEqual(pickers[0]);
+      expect(pickers[0]!.cut).toBe(false);
+    },
+  ),
+);
+
 import { assignments, missions } from "./keyboard-missions.ts";
 it(
   "completes ten missions using only keyboard input, including nested dialogs and return focus",

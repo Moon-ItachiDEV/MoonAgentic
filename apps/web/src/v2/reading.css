@@ -169,14 +169,12 @@
     flex-wrap: wrap;
     row-gap: 10px;
   }
+  /* Le modèle et son secours tiennent sur une ligne ; en texte agrandi, le second passe dessous. */
   .scr:not(.roomy) .pf .pfr.wrap .pfc .pfsel {
-    flex: 1 1 11em;
-    min-height: 44px;
+    flex: 1 1 7.5em;
+    align-self: stretch;
     height: auto;
     padding-block: 7px;
-  }
-  .scr:not(.roomy) .pf .pfr.wrap .pfc .then {
-    flex-basis: 100%;
   }
   .scr:not(.roomy) .pf .pfr.wrap .pfsel .pfv {
     white-space: normal;
