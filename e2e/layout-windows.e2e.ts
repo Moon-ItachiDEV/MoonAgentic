@@ -89,6 +89,18 @@ describe("layout, boot, lazy routes, windows, and hidden window", () => {
         expect(bg).not.toBe("rgb(255, 255, 255)");
       }));
 
+    it("says it in English when that is the language of the interface", () =>
+      withPhone(async (page) => {
+        await page.addInitScript(() => localStorage.setItem("moonagentic.language", "en"));
+        await failIndex(page);
+        await page.goto(`${env.origin}/`);
+        await poll(() => page.getByText("MoonAgentic didn’t load.").isVisible()).toBe(true);
+        expect(await page.locator("#boot-why").textContent()).toMatch(
+          /^File not loaded: \/assets\/index-.+\.js$/,
+        );
+        await poll(() => byLink(page, "Reload").isVisible()).toBe(true);
+      }));
+
     it("says it after a while when nothing comes at all", () =>
       withPhone(async (page) => {
         await page.route(/\/assets\/index-[^/]+\.js$/, () => new Promise(() => {}));
