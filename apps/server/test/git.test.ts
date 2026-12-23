@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import path from "node:path";
 import type { ServerMessage } from "@moonagentic/protocol";
@@ -731,4 +732,447 @@ describe("what a checkpoint, a step back and the review read", () => {
     await Promise.all(deferred);
     eq(ex(wt), false);
   });
+});
+
+describe("checkpoint previews and per-file recovery", () => {
+  async function trackedLines(ending: "lf" | "crlf", prepare?: (repo: string) => void) {
+    const { hub, open, ws, store, repo } = repository();
+    H.git(repo, "config", "core.autocrlf", "false");
+    H.git(repo, "config", "core.safecrlf", "false");
+    wr(j(repo, ".gitattributes"), "*.md text eol=" + ending + "\n");
+    H.git(repo, "add", ".gitattributes");
+    prepare?.(repo);
+    H.git(repo, "commit", "-m", "Define the checkout conversion");
+    const id = await open();
+    const dir = ws(id).path;
+    const item = store.listItems(id).find((m) => m.kind === "user")!;
+    const client = new H.TestClient();
+    const preview = async (turn = true) => {
+      await hub.handle(client, {
+        type: "thread.restorePreview",
+        threadId: id,
+        requestId: "p",
+        ...(turn ? { source: { kind: "turn" as const, itemId: item.id } } : {}),
+      });
+      const msg = client.messages.at(-1)!;
+      if (msg.type !== "restorePreview") throw new Error(msg.type);
+      return msg.preview;
+    };
+    const restore = (p: Awaited<ReturnType<typeof preview>>) =>
+      hub.handle(client, {
+        type: "thread.restoreFiles",
+        threadId: id,
+        requestId: "r",
+        expected: p.expected!,
+        source: p.source!,
+        paths: ["README.md"],
+      });
+    return { preview, restore, dir, id, hub, client, item };
+  }
+
+  it("detects an edit made after the preview even when Git removes the only changed bytes", async () => {
+    const { dir, preview, restore } = await trackedLines("lf");
+    wr(j(dir, "README.md"), "local\n");
+    const base = await preview();
+    wr(j(dir, "README.md"), "local\r\n");
+    await rej(restore(base), "changé");
+    eq(rd(dir, "README.md"), "local\r\n");
+    eq((await preview(false)).copies, []);
+  });
+
+  it("can recover just a line-ending change and refuses incomplete copies", async () => {
+    const { dir, preview, restore, id } = await trackedLines("lf");
+    const file = j(dir, "README.md");
+    wr(file, "local\r\n");
+    await restore(await preview());
+    wr(file, "local\n");
+    const copy = await preview(false);
+    expect(copy.files.map((f) => f.path)).toEqual(["README.md"]);
+    await restore(copy);
+    eq(rd(file), "local\r\n");
+    const next = await preview(false);
+    H.git(dir, "update-ref", "-d", `refs/moonagentic/${id}/bytes-${next.copies[0]}`);
+    await rej(restore(next), "incomplète");
+    eq(rd(file), "local\r\n");
+  });
+  it.each(["lf", "crlf"] as const)(
+    "recovers exact bytes of an already tracked file across Git eol=%s",
+    async (ending) => {
+      const { dir, preview, restore } = await trackedLines(ending);
+      const file = j(dir, "README.md");
+      wr(file, "index\n");
+      H.git(dir, "add", "README.md");
+      const index = H.git(dir, "write-tree");
+      const local = "A\r\nB\nC\r\n";
+      wr(file, local);
+      await restore(await preview());
+      expect(rd(file).replaceAll("\r\n", "\n")).toBe("# Demo\nune ligne\n");
+      eq(H.git(dir, "write-tree"), index);
+      const copy = await preview(false);
+      await restore(copy);
+      eq(rd(file), local);
+      eq(H.git(dir, "write-tree"), index);
+    },
+  );
+
+  for (let i = 0; i < (process.env.MOON_RESTORE_SWEEP ? 12 : 1); i++) {
+    it(`keeps unselected bytes and staging intact, rechecks drift, restores renamed and binary files and recovers the index (#${i + 1})`, async () => {
+      const { hub, open, ws, store, userTexts } = repository();
+      const id = await open("Un");
+      const dir = ws(id).path;
+      const binary = Buffer.from([0, 5, 9, i, 13, 10, 9, 65, 255]);
+      const keep = Buffer.from([0, i, 128, 255, 1, 13, 10]);
+      wr(j(dir, "ancien nom.txt"), "exact\r\n");
+      wr(j(dir, "image.bin"), binary);
+      wr(j(dir, "index.txt"), "point de retour\n");
+      hub.send(id, "Deux");
+      await hub.whenIdle(id);
+      const item = store
+        .listItems(id)
+        .filter((m) => m.kind === "user")
+        .at(-1)!;
+      const source = { kind: "turn", itemId: item.id } as const;
+      const client = new H.TestClient();
+      const preview = async (turn = true) => {
+        await hub.handle(client, {
+          type: "thread.restorePreview",
+          threadId: id,
+          requestId: "p",
+          ...(turn ? { source } : {}),
+        });
+        const reply = client.messages.at(-1)!;
+        if (reply.type !== "restorePreview") throw new Error(reply.type);
+        return reply.preview;
+      };
+      const again = async (p: Awaited<ReturnType<typeof preview>>, paths: string[]) =>
+        hub.handle(client, {
+          type: "thread.restoreFiles",
+          threadId: id,
+          requestId: "s",
+          expected: p.expected!,
+          source: p.source!,
+          paths,
+        });
+      const read = (name: string) => fs.readFileSync(j(dir, name));
+      const index = () => H.git(dir, "write-tree");
+      fs.renameSync(j(dir, "ancien nom.txt"), j(dir, "nouveau nom.txt"));
+      wr(j(dir, "intact.bin"), keep);
+      wr(j(dir, "image.bin"), Buffer.from([0, 255, 1, 2]));
+      wr(j(dir, "index.txt"), "index\n");
+      H.git(dir, "add", "index.txt");
+      wr(j(dir, "index.txt"), "local\n");
+      const before = await preview();
+      expect(before.files.find((f) => f.path === "index.txt")).toMatchObject({
+        local: true,
+        inIndex: true,
+      });
+      expect(before.files.find((f) => f.path === "image.bin")?.binary).toBe(true);
+      expect(before.files.find((f) => f.path === "ancien nom.txt")?.from).toBe("nouveau nom.txt");
+      wr(j(dir, "tardif.txt"), "arrivé après l’aperçu\n");
+      await rej(again(before, ["image.bin"]), "changé");
+      const next = await preview();
+      H.git(dir, "add", "tardif.txt");
+      await rej(
+        hub.handle(client, {
+          type: "thread.restore",
+          threadId: id,
+          requestId: "stale",
+          expected: next.expected!,
+          itemId: item.id,
+        }),
+        "changé",
+      );
+      eq(userTexts(id), ["Un", "Deux"]);
+      const staged = index();
+      const paths = ["image.bin", "nouveau nom.txt", "ancien nom.txt", "index.txt"];
+      await again(await preview(), paths);
+      eq(read("image.bin"), binary);
+      eq(read("intact.bin"), keep);
+      eq(index(), staged);
+      eq(read("ancien nom.txt").toString(), "exact\r\n");
+      eq(ex(dir, "nouveau nom.txt"), false);
+      eq(rd(dir, "index.txt"), "point de retour\n");
+      eq(userTexts(id), ["Un", "Deux"]);
+      const recovery = await preview(false);
+      expect(recovery.source?.kind).toBe("copy");
+      await again(recovery, paths);
+      eq(read("intact.bin"), keep);
+      eq(read("image.bin"), Buffer.from([0, 255, 1, 2]));
+      eq(read("nouveau nom.txt").toString(), "exact\r\n");
+      eq(rd(dir, "index.txt"), "local\n");
+      eq(index(), staged);
+      wr(j(dir, ".gitignore"), "carnet.secret\n");
+      wr(j(dir, "carnet.secret"), "hors Git\n");
+      const full = await preview();
+      await hub.handle(client, {
+        type: "thread.restore",
+        threadId: id,
+        requestId: "r",
+        expected: full.expected!,
+        itemId: item.id,
+      });
+      eq(userTexts(id), ["Un"]);
+      eq(rd(dir, "carnet.secret"), "hors Git\n");
+      const copy = await preview(false);
+      expect(copy.files.map((f) => f.path)).not.toContain("carnet.secret");
+      expect(copy.files.find((f) => f.path === "index.txt")?.nextIndex).toContain(":");
+      await again(
+        copy,
+        copy.files.map((f) => f.path),
+      );
+      eq(rd(dir, "carnet.secret"), "hors Git\n");
+      eq(index(), staged);
+      eq(read("intact.bin"), keep);
+      eq(rd(dir, "index.txt"), "local\n");
+      eq(rd(dir, "tardif.txt"), "arrivé après l’aperçu\n");
+      eq(userTexts(id), ["Un"]);
+    });
+  }
+
+  it("goes back over more files than the preview lists, and says how many it leaves out", async () => {
+    // Tracked files taken away, not new ones: each step would read them all again, which
+    // takes Windows a while.
+    const many = Array.from({ length: 1001 }, (_, i) => `many/${String(i).padStart(4, "0")}.txt`);
+    const { dir, preview, id, hub, client, item } = await trackedLines("lf", (repo) => {
+      const blob = H.git(repo, "rev-parse", "HEAD:README.md");
+      const input = many.map((file) => `100644 ${blob}\t${file}\n`).join("");
+      execFileSync("git", ["update-index", "--index-info"], { cwd: repo, input });
+    });
+    expect(ex(dir, many.at(-1)!)).toBe(true);
+    fs.rmSync(j(dir, "many"), { recursive: true });
+    wr(j(dir, "new.txt"), "new\n");
+    const shown = await preview();
+    expect([shown.files.length, shown.omitted]).toEqual([1000, 2]);
+    await hub.handle(client, {
+      type: "thread.restore",
+      requestId: "all",
+      threadId: id,
+      itemId: item.id,
+      expected: shown.expected!,
+    });
+    expect([many.filter((file) => ex(dir, file)).length, ex(dir, "new.txt")]).toEqual([
+      1001,
+      false,
+    ]);
+    // All of them are in the copy kept first, not only those the preview showed.
+    const copy = await preview(false);
+    expect([copy.files.length, copy.omitted]).toEqual([1000, 2]);
+  });
+
+  it("handles file/directory replacement, blocks ignored and empty untracked dirs, replays pending restores idempotently, and preserves ACP session on stale restore", async () => {
+    const { hub, open, restart, ws, store } = repository();
+    const id = await open("Un");
+    const dir = ws(id).path;
+    const client = new H.TestClient();
+    const preview = async (itemId: string) => {
+      await hub.handle(client, {
+        type: "thread.restorePreview",
+        threadId: id,
+        requestId: "p",
+        source: { kind: "turn", itemId },
+      });
+      const reply = client.messages.at(-1)!;
+      if (reply.type !== "restorePreview") throw new Error(reply.type);
+      return reply.preview;
+    };
+    const restoreFiles = (p: Awaited<ReturnType<typeof preview>>, paths: string[]) =>
+      hub.handle(client, {
+        type: "thread.restoreFiles",
+        threadId: id,
+        requestId: "rf",
+        expected: p.expected!,
+        source: p.source!,
+        paths,
+      });
+
+    // 1. Tracked file <-> directory replacements both directions.
+    wr(j(dir, "swap"), "plain file\n");
+    fs.mkdirSync(j(dir, "dir"));
+    wr(j(dir, "dir", "bar.ts"), "export const x = 1;\n");
+    hub.send(id, "Deux");
+    await hub.whenIdle(id);
+    const turn2 = store
+      .listItems(id)
+      .filter((m) => m.kind === "user")
+      .at(-1)!;
+    // Replace file `swap` with tracked dir `swap/bar.ts`, and dir `dir` with file `dir`.
+    fs.rmSync(j(dir, "swap"));
+    fs.mkdirSync(j(dir, "swap"));
+    wr(j(dir, "swap", "bar.ts"), "export const swapped = true;\n");
+    fs.rmSync(j(dir, "dir"), { recursive: true });
+    wr(j(dir, "dir"), "now a file\n");
+    const pSwap = await preview(turn2.id);
+    await rej(restoreFiles(pSwap, ["swap"]), /Sélectionne aussi les fichiers remplacés/);
+    await restoreFiles(
+      pSwap,
+      pSwap.files.map((f) => f.path),
+    );
+    eq(rd(dir, "swap"), "plain file\n");
+    eq(rd(dir, "dir", "bar.ts"), "export const x = 1;\n");
+
+    // 2. Ignored file or empty untracked subdir inside a dir being replaced by a file must be refused.
+    wr(j(dir, ".gitignore"), "ignored.tmp\n");
+    fs.rmSync(j(dir, "swap"));
+    fs.mkdirSync(j(dir, "swap"));
+    wr(j(dir, "swap", "ignored.tmp"), "secret\n");
+    await rej(preview(turn2.id), /ignoré|dossier/i);
+    fs.rmSync(j(dir, "swap", "ignored.tmp"));
+    fs.mkdirSync(j(dir, "swap", "empty"));
+    await rej(preview(turn2.id), /ignoré|dossier/i);
+    fs.rmSync(j(dir, "swap"), { recursive: true });
+    wr(j(dir, "swap"), "plain file\n");
+    fs.rmSync(j(dir, ".gitignore"));
+
+    // 3. Stale restoreFiles and stale restore preserve saved ACP session ID and leave no phantom recovery copies.
+    hub.send(id, "Trois");
+    await hub.whenIdle(id);
+    const copiesCount = async () => {
+      await hub.handle(client, {
+        type: "thread.restorePreview",
+        threadId: id,
+        requestId: "pc",
+      });
+      const reply = client.messages.at(-1)!;
+      if (reply.type !== "restorePreview") throw new Error(reply.type);
+      return reply.preview.copies.length;
+    };
+    const copiesBefore = await copiesCount();
+    const savedSession = store.getSessionId(id);
+    expect(savedSession).toBeTruthy();
+    const pStale = await preview(turn2.id);
+    wr(j(dir, "drift.txt"), "drift\n");
+    await rej(restoreFiles(pStale, ["swap"]), "changé");
+    eq(store.getSessionId(id), savedSession);
+    eq(await copiesCount(), copiesBefore);
+    const pStaleFull = await preview(turn2.id);
+    wr(j(dir, "drift.txt"), "drift2\n");
+    await rej(
+      hub.handle(client, {
+        type: "thread.restore",
+        threadId: id,
+        requestId: "rf2",
+        expected: pStaleFull.expected!,
+        itemId: turn2.id,
+      }),
+      "changé",
+    );
+    eq(store.getSessionId(id), savedSession);
+    eq(await copiesCount(), copiesBefore);
+    fs.rmSync(j(dir, "drift.txt"));
+
+    // 4. Idempotent crash-recovery replay: restoreSelectedPaths already mutated disk (and deleted untracked extra.txt) before crash.
+    wr(j(dir, "swap"), "modified before crash\n");
+    wr(j(dir, "extra.txt"), "untracked before crash\n");
+    const pReplay = await preview(turn2.id);
+    if (turn2.kind !== "user" || !turn2.checkpoint) throw new Error("no checkpoint");
+    const workRef = await G.saveCheckpoint(dir, `refs/moonagentic/${id}/replay-work`);
+    const indexRef = H.git(dir, "write-tree");
+    const checked = {
+      work: workRef,
+      index: indexRef,
+      nextIndex: indexRef,
+      workPaths: ["swap", "extra.txt"],
+      indexPaths: [] as string[],
+    };
+    await G.restoreSelectedPaths(
+      dir,
+      { ...checked, target: turn2.checkpoint },
+      checked.workPaths,
+      checked.indexPaths,
+      false,
+    );
+    eq([rd(dir, "swap"), ex(dir, "extra.txt")], ["plain file\n", false]);
+    // Simulate crash before `applied: true` and timeline cut were persisted.
+    store.setSetting("pendingRestores", {
+      [id]: { itemId: turn2.id, tree: turn2.checkpoint, checked },
+    });
+    const nextHub = await restart();
+    await nextHub.recovered;
+    eq(
+      [
+        rd(dir, "swap"),
+        ex(dir, "extra.txt"),
+        store.getSetting("pendingRestores", {}),
+        store.listItems(id).filter((i) => i.kind === "user").length,
+      ],
+      ["plain file\n", false, {}, 1],
+    );
+    expect(pReplay.expected).toBeTruthy();
+  });
+});
+
+describe("independent variants", () => {
+  for (let i = 0; i < (process.env.MOON_VARIANTS_SWEEP ? 12 : 1); i++) {
+    it(`creates two unsent variants, isolates files at the third request, and deletes only one (#${i + 1})`, async () => {
+      const { hub, open, ws, store, repo, root } = repository();
+      const id = await open("Un");
+      const dir = ws(id).path;
+      const client = new H.TestClient();
+      hub.send(id, "Deux");
+      await hub.whenIdle(id);
+      const bytes = Buffer.from([0x00, 0x04, 0xff, i]);
+      wr(j(dir, "version.bin"), bytes);
+      hub.send(id, "Trois");
+      await hub.whenIdle(id);
+      hub.send(id, "Quatre");
+      await hub.whenIdle(id);
+      const items = store.listItems(id);
+      const source = items.filter((t) => t.kind === "user")[2]!;
+      expect(source.checkpoint).toBeTruthy();
+      const create = async (
+        title: string,
+        base: "blank" | "checkpoint" = "checkpoint",
+        itemId = source.id,
+      ) => {
+        await hub.handle(client, {
+          type: "thread.variant",
+          threadId: id,
+          itemId,
+          requestId: title,
+          title,
+          base,
+        });
+        const result = client.messages.at(-1)!;
+        if (result.type !== "created") throw new Error(result.type);
+        const v = store.getThread(result.id)!;
+        expect(v.variant).toEqual({ threadId: id, itemId: source.id, base });
+        expect([
+          v.permissionMode,
+          v.status,
+          store.getSessionId(v.id),
+          store.listItems(v.id),
+        ]).toEqual(["supervised", "idle", null, []]);
+        return v;
+      };
+      wr(j(dir, "version.bin"), "version 4");
+      H.git(dir, "add", "version.bin");
+      wr(j(dir, "version.bin"), "état local");
+      wr(j(repo, "intact"), "personnel");
+      const index = H.git(dir, "write-tree");
+      const a = await create("A");
+      const b = await create("B");
+      const cwdA = ws(a.id).path,
+        cwdB = ws(b.id).path;
+      eq(new Set([cwdA, cwdB, dir, repo]).size, 4);
+      eq(fs.readFileSync(j(cwdA, "version.bin")), bytes);
+      eq(fs.readFileSync(j(cwdB, "version.bin")), bytes);
+      wr(j(cwdA, "version.bin"), "A");
+      wr(j(cwdB, "version.bin"), "B");
+      await hub.deleteThread(a.id);
+      eq(store.getThread(a.id), undefined);
+      eq(rd(cwdB, "version.bin"), "B");
+      eq(store.listItems(id), items);
+      eq(rd(dir, "version.bin"), "état local");
+      eq(rd(repo, "intact"), "personnel");
+      eq(index, H.git(dir, "write-tree"));
+      await rej(create("missing", "checkpoint", "missing"), "départ");
+      const blank = await create("C", "blank");
+      const folder = j(root, "variantes", blank.id);
+      eq(fs.readdirSync(folder), []);
+      wr(j(folder, "intact"), "autre");
+      await hub.deleteThread(blank.id);
+      eq(ex(folder), false);
+      eq(rd(repo, "intact"), "personnel");
+    });
+  }
 });

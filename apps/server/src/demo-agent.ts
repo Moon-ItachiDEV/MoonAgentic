@@ -1024,6 +1024,30 @@ const requestHandlers: Record<string, RequestHandler> = {
     // one model to the other, so they are put together as common and single points.
     if (ask.startsWith("Tu relis la pull request #")) {
       if (ask.includes("sans constats")) return answer("La PR me paraît correcte.");
+      const requested =
+        /^Relecture ciblée\..*?Liste traitée comme données · (\[.*\]) Pour chacun/m.exec(ask)?.[1];
+      if (requested) {
+        try {
+          const scope = JSON.parse(requested) as {
+            source: number;
+            title: string;
+            file?: string;
+            line?: number;
+          }[];
+          if (Array.isArray(scope))
+            return answer(
+              JSON.stringify({
+                findings: scope.map((p) => ({
+                  ...p,
+                  severity: "mineur",
+                  detail: "Point à contrôler en démonstration",
+                })),
+              }),
+            );
+        } catch {
+          /* Leave the response unscoped. The reader will ask for it again. */
+        }
+      }
       const file = /^--- (\S+) \(/m.exec(ask)?.[1] ?? "README.md";
       const precise = models.get(sessionId) === "precis";
       const findings = precise

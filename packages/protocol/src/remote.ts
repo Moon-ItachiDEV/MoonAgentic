@@ -36,4 +36,20 @@ export interface PairedDevice {
   createdAt: number;
   /** When it last connected, within a minute. */
   lastSeen?: number;
+  expiresAt?: number;
+  /** Number of active app windows, if reported by the host. */
+  sessions?: number;
+}
+
+/** A short-lived receipt held solely on the host. No identifiers or tokens. */
+export interface Revocation {
+  name: string;
+  at: number;
+  expired: boolean;
+  sessions: number;
+  cleared: number;
+}
+export interface DeviceReport {
+  devices: PairedDevice[];
+  revocations: Revocation[];
 }

@@ -1,3 +1,8 @@
+import { useLocale } from "../i18n/locale.ts";
+import { tr, count as plural } from "../i18n/text.ts";
+import { openMissionDesk } from "../missions/open.ts";
+import { useReadingRange } from "../useReadingRange.ts";
+import { archiveWindow, type ArchiveReader } from "../archive-window.ts";
 import { splitVerdict } from "../review-verdict.ts";
 import { ArtifactCard } from "./ArtifactCard.tsx";
 import { HERMES_AVATAR } from "../hermes.ts";
@@ -31,13 +36,14 @@ import {
 } from "react";
 import { messageTokens } from "../commands.ts";
 import { imageBlob } from "../attachments.ts";
-import { fillComposer, openComposerPicker } from "../composer-fill.ts";
+import { fillComposer, openComposerPicker, openMission } from "../composer-fill.ts";
 import { connection, newId } from "../connection.ts";
 import { isDiscussionsProject } from "../default-models.ts";
 import { useTick } from "../use-tick.ts";
 
 const NO_THREADS: Thread[] = [];
-import { openQuestion as askedQuestion } from "../decision.ts";
+import { openQuestion as askedQuestion, permissionScope } from "../decision.ts";
+import { ReportOutline } from "../reading/ReportOutline.tsx";
 import { answerHead } from "../long-answer.ts";
 import { filesLabel, readableLead } from "../result-lead.ts";
 import { hasFocus, onFocusRequest, takeFocus } from "../focus.ts";
@@ -57,6 +63,8 @@ import { Markdown } from "./Markdown.tsx";
 import { MessageImages } from "./MessageImages.tsx";
 import { isReviewerThread, reviewerFeed } from "../reviewer-feed.ts";
 
+const Explore = lazy(() => import("./Variants.tsx").then((m) => ({ default: m.Explore })));
+const Variants = lazy(() => import("./Variants.tsx").then((m) => ({ default: m.Variants })));
 const PrCard = lazy(() => import("./PrCard.tsx").then((m) => ({ default: m.PrCard })));
 const ReviewCard = lazy(() => import("./ReviewCard.tsx").then((m) => ({ default: m.ReviewCard })));
 import {
@@ -77,8 +85,12 @@ import type { GlyphKind } from "../glyphs.ts";
 
 /** The working line's verb, when the agent's name stands before it. */
 const WORKING_VERB: Partial<Record<GlyphKind, string>> = {
-  demarre: "démarre…",
-  ecrit: "écrit…",
+  get demarre() {
+    return tr("starting");
+  },
+  get ecrit() {
+    return tr("composing");
+  },
 };
 
 /** How far above what is shown the earlier messages start to be fetched, in pixels. */
@@ -133,13 +145,15 @@ function Conversation({
   );
   const cardsOn = useScreen().roomy && !loose && thread.kind !== "coordinator";
   const pillPlan = !cardsOn && !loose && thread.plan?.entries.length ? thread.plan.item : undefined;
-  const items = itemsProp ?? timeline.items;
+  const held = heldProp ?? timeline.held;
+  const end = itemsProp ?? timeline.items;
+  const reading = useReadingRange(thread.id, held, end);
+  const { items, range } = reading;
   const planItem = thread.plan?.item;
   const turns = useMemo(
     () => (cardsOn && items ? turnPlans(items, planItem) : undefined),
     [cardsOn, items, planItem],
   );
-  const held = heldProp ?? timeline.held;
   const parent = thread.parentId ? threads.find((t) => t.id === thread.parentId) : undefined;
   const view = useRef<HTMLDivElement>(null);
   const feed = useRef<HTMLDivElement>(null);
@@ -161,7 +175,7 @@ function Conversation({
     for (let i = (items?.length ?? 0) - 1; i >= 0; i--) {
       const item = items?.[i];
       if (item?.kind === "handoff") author = item.from;
-      out[i] = author;
+      out[i] = item?.kind === "agent" ? (item.agentId ?? author) : author;
     }
     return out;
   }, [items, thread.agentId]);
@@ -182,16 +196,38 @@ function Conversation({
 
   // A long thread comes by its end: the messages before it are fetched a page at a time,
   // when the reader goes up to them or asks for one of them.
-  const first = held?.first;
-  const earlier = (items && held?.earlier) || 0;
+  const first = range?.first ?? held?.first;
+  const earlier = (items && (range?.earlier ?? held?.earlier)) || 0;
   const [paging, setPaging] = useState<{ threadId: string; state: "busy" | "failed" }>();
   const pagingState = paging?.threadId === thread.id ? paging.state : undefined;
   const reviewer = isReviewerThread(thread);
   const hasEarlier = earlier > 0;
-  const blocks = useMemo(
-    () => (items ? (reviewer ? reviewerFeed(thread, items, hasEarlier) : activityFeed(items)) : []),
-    [items, reviewer, thread, hasEarlier],
-  );
+  const { blocks, boundary } = useMemo(() => {
+    if (range && end) {
+      const rangeBlocks = reviewer
+        ? reviewerFeed(thread, range.items, hasEarlier)
+        : activityFeed(range.items);
+      const offset = range.items.length;
+      const rawEnd = reviewer ? reviewerFeed(thread, end, false) : activityFeed(end);
+      const endBlocks = rawEnd.map((block) =>
+        block.kind === "item"
+          ? { ...block, index: block.index + offset }
+          : { ...block, key: "end:" + block.key, indices: block.indices.map((i) => i + offset) },
+      );
+      return {
+        blocks: [...rangeBlocks, ...endBlocks],
+        boundary: range.missing ? rangeBlocks.length : -1,
+      };
+    }
+    return {
+      blocks: items
+        ? reviewer
+          ? reviewerFeed(thread, items, hasEarlier)
+          : activityFeed(items)
+        : [],
+      boundary: -1,
+    };
+  }, [range, end, items, reviewer, thread, hasEarlier]);
   // While the thread is drawn from its end, the first block drawn: those before it are not
   // drawn yet. Named, not counted, so a page that comes above leaves what is drawn as it is.
   const blockKey = (block: (typeof blocks)[number] | undefined) =>
@@ -216,15 +252,27 @@ function Conversation({
       initialDrawing.current = { threadId: thread.id, from: computedInitialFrom };
     }
   }, [items, computedInitialFrom, thread.id]);
-  const undrawn = Math.max(0, from ? blocks.findIndex((b) => blockKey(b) === from) : 0);
-  const drawAbove = (count: number) =>
-    setDrawing({ threadId: thread.id, from: blockKey(blocks[Math.max(0, undrawn - count)]) });
+  const [reader, setReader] = useState<ArchiveReader>();
+  const simple =
+    !reviewer && items && blocks.length === items.length && !thread.prReview && !thread.plan;
+  const excerpt = useMemo(
+    () =>
+      simple && reader?.threadId === thread.id && items ? archiveWindow(items, reader) : undefined,
+    [simple, reader, thread.id, items],
+  );
+  const undrawn = range
+    ? 0
+    : (excerpt?.start ?? Math.max(0, from ? blocks.findIndex((b) => blockKey(b) === from) : 0));
+  const drawAbove = (count: number) => {
+    if (excerpt) setReader((r) => (r ? { ...r, before: r.before + count } : r));
+    else setDrawing({ threadId: thread.id, from: blockKey(blocks[Math.max(0, undrawn - count)]) });
+  };
   const drawer = useRef(drawAbove);
   useLayoutEffect(() => {
     drawer.current = drawAbove;
   });
   useEffect(() => {
-    if (!undrawn) return;
+    if (!undrawn || excerpt) return;
     const more = () => drawer.current(DRAWN_STEP);
     if (typeof requestIdleCallback === "function") {
       const asked = requestIdleCallback(more, { timeout: 200 });
@@ -232,7 +280,7 @@ function Conversation({
     }
     const timer = setTimeout(more, 30);
     return () => clearTimeout(timer);
-  }, [undrawn, thread.id]);
+  }, [undrawn, thread.id, excerpt]);
   /** The thread a page is being asked for: one at a time. */
   const asking = useRef<string>(undefined);
   /** Asks for the page before what is held, back to the item `reach` if given. */
@@ -308,7 +356,13 @@ function Conversation({
   useEffect(() => {
     // What is held is all drawn before more is asked for: a page coming in above blocks not
     // drawn yet would have them drawn all at once, out of place.
-    if (!earlier || undrawn || typeof IntersectionObserver === "undefined" || !more.current) {
+    if (
+      range ||
+      !earlier ||
+      undrawn ||
+      typeof IntersectionObserver === "undefined" ||
+      !more.current
+    ) {
       return;
     }
     const near = new IntersectionObserver(
@@ -319,7 +373,7 @@ function Conversation({
     );
     near.observe(more.current);
     return () => near.disconnect();
-  }, [first, earlier > 0, thread.id, undrawn > 0]);
+  }, [first, earlier > 0, thread.id, undrawn > 0, !!range]);
 
   // A message picked in the quick search is shown once the timeline is here.
   const [focusTick, setFocusTick] = useState(0);
@@ -327,11 +381,18 @@ function Conversation({
   // A message folded in a reviewer's detail opens it first, then is shown on the next pass.
   const [reveal, setReveal] = useState<string>();
   const revealing = useRef<string>(undefined);
-  // A message from before what is held is fetched first, with all that follows it.
+  // A distant match can be fetched on its own, without displacing the live timeline.
+  const sectionTarget = useRef<{ id: string; section: number }>(undefined);
   const seeking = useRef<{ id: string; asked: boolean }>(undefined);
   useLayoutEffect(() => {
     if (!items) return;
-    const taken = takeFocus(thread.id);
+    const requested = takeFocus(thread.id);
+    const taken = requested?.itemId;
+    if (requested)
+      sectionTarget.current =
+        requested.section === undefined
+          ? undefined
+          : { id: requested.itemId, section: requested.section };
     if (taken) seeking.current = undefined;
     const itemId = taken ?? revealing.current ?? seeking.current?.id;
     revealing.current = undefined;
@@ -341,7 +402,25 @@ function Conversation({
       if (!itemId) return;
       if (items.some((i) => i.id === itemId)) {
         seeking.current = undefined;
-        // Held but not drawn yet: all of it is drawn, then it is shown.
+        // Render around a distant result, retaining the live tail and all data in memory.
+        if (simple && items.length >= 1000 && (!excerpt || reader?.focus !== itemId)) {
+          const jump: ArchiveReader = { threadId: thread.id, focus: itemId, before: 0, after: 0 };
+          const next = archiveWindow(items, jump);
+          if (next) {
+            pinned.current = false;
+            revealing.current = itemId;
+            const liveFrom = items[next.tail]?.id;
+            setReader(liveFrom ? { ...jump, liveFrom } : jump);
+            return;
+          }
+          if (excerpt) {
+            revealing.current = itemId;
+            setReader(undefined);
+            setDrawing({ threadId: thread.id, from: "" });
+            return;
+          }
+        }
+        // Complex timelines retain their normal folding and reveal logic.
         if (undrawn) {
           revealing.current = itemId;
           drawAbove(undrawn);
@@ -351,6 +430,19 @@ function Conversation({
           revealing.current = itemId;
           setReveal(itemId);
         }
+      } else if (
+        (held?.earlier ?? 0) >= 800 &&
+        !reviewer &&
+        !thread.prReview &&
+        !seeking.current?.asked
+      ) {
+        pinned.current = false;
+        seeking.current = { id: itemId, asked: true };
+        void reading.fetch({ focus: itemId }).then((page) => {
+          if (seeking.current?.id !== itemId) return;
+          if (!page?.items.some((i) => i.id === itemId)) seeking.current = undefined;
+          else setFocusTick((t) => t + 1);
+        });
       } else if (earlier && !seeking.current?.asked) {
         // Not at the end while it is on its way: the page must not follow what is written.
         pinned.current = false;
@@ -374,8 +466,21 @@ function Conversation({
     // Restarts the highlight when the same message is picked twice.
     void el.offsetWidth;
     el.classList.add("flash");
-  }, [items, earlier, thread.id, focusTick, reveal, undrawn]);
+    if (sectionTarget.current?.id === itemId) {
+      const section = sectionTarget.current.section;
+      sectionTarget.current = undefined;
+      el.dispatchEvent(new CustomEvent("reader:seek", { detail: section }));
+    }
+  }, [items, earlier, thread.id, focusTick, reveal, undrawn, excerpt, reader, simple]);
 
+  const goToLatest = () => {
+    pinned.current = true;
+    seeking.current = undefined;
+    revealing.current = undefined;
+    setReader(undefined);
+    reading.close();
+    if (view.current) view.current.scrollTop = view.current.scrollHeight;
+  };
   // Keep following new output while the reader is at the bottom: at once for a new message
   // or another thread...
   const count = items?.length;
@@ -458,7 +563,7 @@ function Conversation({
     const timer = setTimeout(() => retell((n) => n + 1), left + 1000);
     return () => clearTimeout(timer);
   }, [newAt]);
-  const newLabel = newAt === undefined ? "Nouveau" : newMarkLabel(newAt);
+  const newLabel = newAt === undefined ? tr("newTask") : newMarkLabel(newAt);
   const relayed = useMemo(() => (items ? relayedAnswers(items) : new Set<number>()), [items]);
 
   // What the agent does now, from the last item shown (plan mode switches are not shown).
@@ -495,9 +600,23 @@ function Conversation({
           agents={agents}
           agent={agents.find((a) => a.id === authors[i])}
           // A coordinator speaks alone in its conversation: no name above each answer.
-          showBy={thread.kind !== "coordinator" && (showBy ?? startsAgentBlock(items!, i))}
+          showBy={
+            thread.kind !== "coordinator" &&
+            (showBy ??
+              startsAgentBlock(
+                items!,
+                i,
+                range?.missing && i >= range.items.length ? range.items.length : 0,
+              ))
+          }
           openQuestion={openQuestion}
-          live={working && i > lastUser}
+          // A permission or a tool can follow the last text fragment in the
+          // very same frame. Show the complete explanation before the decision.
+          live={
+            working &&
+            i > lastUser &&
+            (item.kind !== "agent" || (thread.status === "running" && i === items!.length - 1))
+          }
           ask={item.kind === "plan" ? lastUserTextBefore(items!, i) : undefined}
           clamp={clamp}
           threads={item.kind === "opened" || item.kind === "result" ? threads : NO_THREADS}
@@ -506,7 +625,7 @@ function Conversation({
         {relayed.has(i) && (
           <div className="hsent">
             <I n="check" s={13} />
-            Envoyé sur Discord
+            {tr("discordSent")}
           </div>
         )}
       </div>
@@ -578,7 +697,19 @@ function Conversation({
     <div
       className="view"
       id="view"
+      data-journey-thread={thread.id}
       ref={view}
+      onFocusCapture={(e) => {
+        // An intermediate scroll can reach the old end before the whole
+        // report is rendered. The actual section focus takes precedence.
+        if (e.target.matches(".md :is(h1,h2,h3,h4,h5,h6)[tabindex]")) pinned.current = false;
+      }}
+      onClickCapture={(e) => {
+        // Expanding a report can resize the feed before a keyboard jump
+        // has produced any scroll event. Stop following immediately.
+        if (e.target instanceof Element && e.target.closest(".report-index"))
+          pinned.current = false;
+      }}
       onScroll={(e) => {
         const el = e.currentTarget;
         // Back near the end, the reader follows again. Only going up leaves it: an answer
@@ -591,6 +722,38 @@ function Conversation({
     >
       <div className={`feed${working ? " working" : ""}`} ref={feed}>
         {showIntro && intro}
+        {(thread.openedBy || thread.parentId) && !thread.held && !thread.prReview && (
+          <button
+            type="button"
+            className="hook"
+            onClick={() => openMissionDesk(thread.projectId, thread.id)}
+          >
+            <I n="clock" s={16} className="hk" />
+            <span className="t">{tr("attemptLog")}</span>
+          </button>
+        )}
+        {thread.suspension && (
+          <button
+            className="hook"
+            onClick={() => openMissionDesk(thread.projectId, thread.id, true)}
+          >
+            <I n="pause" s={16} className="hk" />
+            <span className="t">{tr("missionControl")}</span>
+          </button>
+        )}
+        {(thread.held ||
+          (thread.kind === "coordinator" &&
+            threads.some((t) => t.openedBy === thread.id && !t.archived && t.held))) && (
+          <button className="hook" onClick={() => openMissionDesk(thread.projectId, thread.id)}>
+            <I n="clock" s={16} className="hk" />
+            <span className="t">{tr("coordinatorQueue")}</span>
+          </button>
+        )}
+        {(thread.variant || threads.some((t) => t.variant?.threadId === thread.id)) && (
+          <Suspense fallback={null}>
+            <Variants key={thread.id} thread={thread} onOpen={onOpenThread} />
+          </Suspense>
+        )}
         {thread.prReview && (
           <Suspense fallback={null}>
             <ReviewCard
@@ -606,32 +769,93 @@ function Conversation({
           <button className="hook up" onClick={() => onOpenThread(parent.id)}>
             <I n="back" s={16} className="hk" />
             <span className="t">
-              {parent.prReview
-                ? `Relecteur de la « ${parent.title} »`
-                : `Sous-tâche de « ${parent.title} »`}
+              {parent.prReview ? tr("reviewerOf", parent.title) : tr("subtask", parent.title)}
             </span>
           </button>
         )}
-        {earlier > 0 && (
+        {reading.retry && (
           <button
-            ref={more}
-            className="evt earlier"
-            disabled={pagingState === "busy"}
-            // What is held is drawn first; then the page before it is asked for.
-            onClick={() => (undrawn ? drawAbove(undrawn) : void loadEarlier())}
+            className="archive-gap"
+            onClick={() => {
+              const action = reading.retry!;
+              if (typeof action !== "string") seeking.current = { id: action.focus, asked: true };
+              void reading.fetch(action);
+            }}
           >
-            {pagingState === "busy"
-              ? "Chargement des messages précédents…"
-              : pagingState === "failed"
-                ? "Les messages précédents ne sont pas arrivés. Réessayer"
-                : "Afficher les messages précédents"}
+            {tr("noExcerpt")}
           </button>
+        )}
+        {(range || excerpt) && (
+          <button className="archive-gap" type="button" onClick={goToLatest}>
+            {tr("latest")}
+          </button>
+        )}
+        {range ? (
+          earlier > 0 && (
+            <button
+              className="archive-gap"
+              type="button"
+              disabled={reading.busy}
+              onClick={() => void reading.fetch("previous")}
+            >
+              {tr("earlier")} {plural("hidden", earlier)}
+            </button>
+          )
+        ) : excerpt && undrawn > 0 ? (
+          <button className="archive-gap" type="button" onClick={() => drawAbove(120)}>
+            {tr("earlier")} {plural("hidden", undrawn)}
+          </button>
+        ) : (
+          earlier > 0 && (
+            <button
+              ref={more}
+              className="evt earlier"
+              disabled={pagingState === "busy"}
+              // What is held is drawn first; then the page before it is asked for.
+              onClick={() => (undrawn ? drawAbove(undrawn) : void loadEarlier())}
+            >
+              {pagingState === "busy"
+                ? tr("loadingEarlier")
+                : pagingState === "failed"
+                  ? tr("Earlier")
+                  : tr("showEarlier")}
+            </button>
+          )
         )}
         <div ref={top} className="feed-top" />
         {blocks.map((block, b) => {
           if (b < undrawn) return null;
+          if (excerpt && b >= excerpt.gap && b < excerpt.tail) {
+            if (b !== excerpt.gap) return null;
+            return (
+              <button
+                key="read-next"
+                className="archive-gap"
+                type="button"
+                onClick={() => setReader((r) => (r ? { ...r, after: r.after + 120 } : r))}
+              >
+                {tr("readMore")} {plural("omitted", excerpt.tail - excerpt.gap)}
+              </button>
+            );
+          }
           const card = cardAfter.get(b);
-          const drawn = drawBlock(block, b);
+          const content = drawBlock(block, b);
+          const drawn =
+            b === boundary && range ? (
+              <Fragment key={`boundary-${blockKey(block)}`}>
+                <button
+                  type="button"
+                  className="archive-gap"
+                  disabled={reading.busy}
+                  onClick={() => void reading.fetch("next")}
+                >
+                  {tr("readMore")} {plural("omitted", range.missing)}
+                </button>
+                {content}
+              </Fragment>
+            ) : (
+              content
+            );
           return card ? (
             <Fragment key={`${blockKey(block)}:plan`}>
               {drawn}
@@ -641,6 +865,16 @@ function Conversation({
             drawn
           );
         })}
+        {range?.missing && boundary === blocks.length && (
+          <button
+            type="button"
+            className="archive-gap"
+            disabled={reading.busy}
+            onClick={() => void reading.fetch("next")}
+          >
+            {tr("readMore")} {plural("omitted", range.missing)}
+          </button>
+        )}
         {/* Its branch's pull request, as it is now. */}
         {thread.workspace?.base && (
           <Suspense fallback={null}>
@@ -651,7 +885,7 @@ function Conversation({
         {thread.status === "running" && thread.inLine && (
           <div className="live" role="status">
             <I n="clock" s={16} className="lq" />
-            <span className="lt">En file</span>
+            <span className="lt">{tr("queued")}</span>
           </div>
         )}
         {thread.status === "running" &&
@@ -665,8 +899,8 @@ function Conversation({
                 <Glyph />
               )}
               <span className="shimmer">
-                {agent ? speakerName(agent, thread) : "L'agent"}{" "}
-                {WORKING_VERB[lastGlyph] ?? "travaille…"}
+                {agent ? speakerName(agent, thread) : tr("theAgent")}{" "}
+                {WORKING_VERB[lastGlyph] ?? tr("workingNow")}
               </span>
             </div>
           )}
@@ -682,12 +916,12 @@ function Conversation({
         {working && thread.quietSince && (
           <QuietNotice
             since={thread.quietSince}
-            name={agent ? speakerName(agent, thread) : "L'agent"}
+            name={agent ? speakerName(agent, thread) : tr("theAgent")}
             threadId={thread.id}
           />
         )}
         {thread.status === "error" && thread.error && agentStopped(thread.error) && (
-          <StoppedNotice key={thread.id} thread={thread} name={agent?.name ?? "L'agent"} />
+          <StoppedNotice key={thread.id} thread={thread} name={agent?.name ?? tr("theAgent")} />
         )}
         {thread.status === "error" && thread.error && !agentStopped(thread.error) && (
           <div className="ntc err" role="alert">
@@ -697,7 +931,7 @@ function Conversation({
               <I n="errc" s={20} className="ni" />
             )}
             <span className="tx">
-              <b>Le tour s'est arrêté</b>
+              <b>{tr("endedTurn")}</b>
               <small>{thread.error}</small>
             </span>
           </div>
@@ -725,20 +959,20 @@ function StoppedNotice({ thread, name }: { thread: Thread; name: string }) {
   return (
     <div className="ntc col" role="alert">
       <span className="tx">
-        <b>{name} s'est arrêté</b>
-        {waiting > 0 && (
-          <small>{waiting > 1 ? `${waiting} messages en file` : "1 message en file"}</small>
-        )}
+        <b>
+          {name} {tr("ended")}
+        </b>
+        {waiting > 0 && <small>{plural("queued", waiting)}</small>}
         {detail && (
           <details>
-            <summary>Détail</summary>
+            <summary>{tr("detail")}</summary>
             <code>{detail}</code>
           </details>
         )}
       </span>
       <div className="na">
         <button className="b2 soft press" onClick={() => openComposerPicker(thread.id)}>
-          Changer de modèle
+          {tr("changeModel")}
         </button>
         <button
           className="b2 ink press"
@@ -751,7 +985,7 @@ function StoppedNotice({ thread, name }: { thread: Thread; name: string }) {
             connection.send({ type: "thread.resume", threadId: thread.id });
           }}
         >
-          Reprendre
+          {tr("resume")}
         </button>
       </div>
     </div>
@@ -770,15 +1004,17 @@ function QuietNotice({ since, name, threadId }: { since: number; name: string; t
     <div className="ntc" role="status">
       <span className="tx">
         <b>
-          {name} ne donne plus signe de vie depuis {minutes} min.
+          {name} {tr("silent")} {minutes} {tr("minute")}
         </b>
-        <small>Arrêt automatique dans {left} min</small>
+        <small>
+          {tr("automaticStop")} {left} min
+        </small>
       </span>
       <button
         className="b2 soft press"
         onClick={() => connection.send({ type: "thread.cancel", threadId })}
       >
-        Arrêter
+        {tr("stop")}
       </button>
     </div>
   );
@@ -805,9 +1041,9 @@ export function relayedAnswers(items: Item[]): Set<number> {
   return relayed;
 }
 
-const startsAgentBlock = (items: Item[], index: number) => {
+const startsAgentBlock = (items: Item[], index: number, floor = 0) => {
   if (items[index]?.kind !== "agent") return false;
-  for (let j = index - 1; j >= 0; j--) {
+  for (let j = index - 1; j >= floor; j--) {
     const kind = items[j]?.kind;
     if (kind === "agent") return false;
     if (kind === "user" || kind === "handoff") return true;
@@ -852,9 +1088,10 @@ const FeedItem = memo(function FeedItem({
   /** A long answer shows its start, with a way to read the rest. */
   clamp?: boolean | undefined;
 }) {
+  useLocale();
   switch (item.kind) {
     case "user":
-      return <UserMessage item={item} thread={thread} />;
+      return <UserMessage item={item} thread={thread} onOpen={onOpenThread} />;
     case "opened": {
       // The thread as it is now, not as it was when it was opened.
       const opened = threads.find((t) => t.id === item.threadId);
@@ -863,7 +1100,7 @@ const FeedItem = memo(function FeedItem({
           <div className="hook gone">
             <I n="hook" s={18} className="hk" />
             <span className="t">{item.title}</span>
-            <span className="st">supprimé</span>
+            <span className="st">{tr("removed")}</span>
           </div>
         );
       }
@@ -880,7 +1117,7 @@ const FeedItem = memo(function FeedItem({
         <button
           className="hook"
           data-group={group}
-          aria-label={`Ouvrir le fil ${opened.title}, confié à ${to}`}
+          aria-label={tr("assignedThread", opened.title, to)}
           onClick={() => onOpenThread(opened.id)}
         >
           <I n="hook" s={18} className="hk" />
@@ -890,7 +1127,7 @@ const FeedItem = memo(function FeedItem({
             className={`st${opened.status === "error" ? " er" : group === "waiting" ? " w" : group === "running" ? " ac" : ""}`}
           >
             {group === "running" && !opened.held && !opened.inLine && <Glyph />}
-            {opened.held || opened.inLine ? "En file" : why || GROUP_LABEL[group]}
+            {opened.held || opened.inLine ? tr("queued") : why || GROUP_LABEL[group]}
           </span>
         </button>
       );
@@ -909,25 +1146,28 @@ const FeedItem = memo(function FeedItem({
       return (
         <div className="mvd">
           <I n="folder" s={13} />
-          Déplacée dans {item.name}
+          {tr("movedTo")} {item.name}
         </div>
       );
     case "handoff": {
-      const name = (id: string) => agents.find((a) => a.id === id)?.name ?? "Agent retiré";
+      const name = (id: string) => agents.find((a) => a.id === id)?.name ?? tr("agentRemoved");
       return (
         <div className="evt">
-          {name(item.from)} passe le relais à {name(item.to)}
+          {name(item.from)} {tr("handsOff")} {name(item.to)}
         </div>
       );
     }
     case "restarted":
-      return <div className="evt">Session perdue : l'agent repart de l'historique du fil</div>;
+      return <div className="evt">{tr("lostSession")}</div>;
     case "cancelled":
-      return <div className="evt">Tour arrêté</div>;
+      return <div className="evt">{tr("turnStopped")}</div>;
     case "agent":
       return (
         <div className="a">
-          {showBy && <Who agent={agent} model={item.model} />}
+          <div className="answer-heading">
+            {showBy && <Who agent={agent} name={item.authorName} model={item.model} />}
+            <ReadingOptions threadId={thread.id} itemId={item.id} body={item.text} />
+          </div>
           {thread.kind === "coordinator" && <ThreadCount text={item.text} />}
           {clamp ? (
             <Clamp>
@@ -942,7 +1182,7 @@ const FeedItem = memo(function FeedItem({
       return (
         <details className="fold thought">
           <summary>
-            Réflexion
+            {tr("thinking")}
             <I n="right" s={13} />
           </summary>
           <div className="fb">{item.text}</div>
@@ -990,6 +1230,16 @@ function ResultCard({
         {title}
       </button>
       <p>{lead}</p>
+      {done && (
+        <button
+          className="rmore"
+          type="button"
+          onClick={() => openMissionDesk(done.projectId, done.id, false, item.id)}
+        >
+          {tr("reportOrigin")}
+          <I n="right" s={13} />
+        </button>
+      )}
       {(item.report || files) && (
         <button
           className="rmore"
@@ -1001,7 +1251,7 @@ function ResultCard({
             setAnchor((a) => (a ? null : target));
           }}
         >
-          {item.report ? "Lire le rapport" : files}
+          {item.report ? tr("report") : files}
           {item.report && files && <span className="n">{files}</span>}
           <I n="right" s={13} />
         </button>
@@ -1046,18 +1296,66 @@ function ThreadCount({ text }: { text: string }) {
   return (
     <div className="fcount">
       <I n="hook" s={14} />
-      {n} fils de discussion
+      {n} {tr("threadsLower")}
     </div>
   );
 }
 
+const ReaderDialog = lazy(() =>
+  import("../reading/ReaderDialog.tsx").then((m) => ({ default: m.ReaderDialog })),
+);
+function ReadingOptions({
+  threadId,
+  itemId,
+  body,
+}: {
+  threadId: string;
+  itemId: string;
+  body: string;
+}) {
+  const [snapshot, read] = useState<string>();
+  return (
+    <>
+      <button
+        className="answer-options press"
+        type="button"
+        aria-label={tr("readingOptions")}
+        aria-haspopup="dialog"
+        title={tr("readingOptions")}
+        onClick={() => read(body)}
+      >
+        <I n="book" s={16} />
+      </button>
+      {snapshot !== undefined && (
+        <Suspense fallback={null}>
+          <ReaderDialog
+            body={snapshot}
+            threadId={threadId}
+            itemId={itemId}
+            onClose={() => read(undefined)}
+          />
+        </Suspense>
+      )}
+    </>
+  );
+}
+
 /** Who answers: the agent, then the model it runs when that says more. */
-function Who({ agent, model }: { agent: AgentInfo | undefined; model?: string }) {
+function Who({
+  agent,
+  model,
+  name,
+}: {
+  agent: AgentInfo | undefined;
+  model?: string;
+  name?: string;
+}) {
   const speaker = answerSpeaker(agent, model);
   return (
     <div className="who">
-      {agent?.name ?? speaker}
+      {name ?? agent?.name ?? speaker}
       {agent && speaker !== agent.name && <span className="m">{speaker}</span>}
+      {!agent && name && model && <span className="m">{model}</span>}
     </div>
   );
 }
@@ -1078,10 +1376,11 @@ function Answer({ text, live, threadId }: { text: string; live: boolean; threadI
   );
   return (
     <>
+      {body.length >= 1500 && <ReportOutline body={body} expand={() => setWhole(true)} />}
       <Markdown text={head} threadId={threadId} />
       {left > 0 && (
         <button className="evt more-text" onClick={() => setWhole(true)}>
-          Afficher la suite
+          {tr("showRest")}
         </button>
       )}
       {verdict && <VerdictCard verdict={verdict} />}
@@ -1165,20 +1464,21 @@ const ActivityDetail = memo(function ActivityDetail({
   mascot,
   quiet,
 }: ActivityDetailProps) {
+  useLocale();
   const [opened, setOpened] = useState(false);
   if (quiet)
     return live ? (
       <div className="det quiet" role="status">
         <span className="think">
           <Glyph />
-          <span className="nm shimmer">Réfléchit</span>
+          <span className="nm shimmer">{tr("thinkingNow")}</span>
         </span>
       </div>
     ) : null;
   const open = opened || revealed;
   const { steps, failed } = activitySteps(items, indices);
   const last = items[indices.at(-1)!];
-  const label = live ? activityLabel(last) : "Voir le détail";
+  const label = live ? activityLabel(last) : tr("showDetails");
   return (
     <div className={`det${open ? " open" : ""}`}>
       <button
@@ -1198,8 +1498,8 @@ const ActivityDetail = memo(function ActivityDetail({
         <span className={live ? "nm shimmer" : "nm"}>{label}</span>
         {steps > 0 && (
           <span className="tm">
-            {steps} {steps > 1 ? "étapes" : "étape"}
-            {failed > 0 && ` · ${failed} ${failed > 1 ? "échecs" : "échec"}`}
+            {plural("steps", steps)}
+            {failed > 0 && " · " + plural("failures", failed)}
           </span>
         )}
         {!live && <I n="right" s={13} className="cv" />}
@@ -1210,54 +1510,57 @@ const ActivityDetail = memo(function ActivityDetail({
 }, sameActivityDetail);
 
 /** The user's message, with a way back to the files as they were just before it. */
-function UserMessage({ item, thread }: { item: Extract<Item, { kind: "user" }>; thread: Thread }) {
+const RestoreSheet = lazy(() =>
+  import("./RestoreSheet.tsx").then((m) => ({ default: m.RestoreSheet })),
+);
+function UserMessage({
+  item,
+  thread,
+  onOpen,
+}: {
+  item: Extract<Item, { kind: "user" }>;
+  thread: Thread;
+  onOpen: (id: string) => void;
+}) {
+  const [explore, show] = useState(false);
   const [confirming, setConfirming] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const idle = thread.status === "idle" || thread.status === "error";
-  const canRestore = !!item.checkpoint && !!thread.workspace && !thread.archived && idle;
+  const hasRestore = !!item.checkpoint && !!thread.workspace && !thread.archived;
+  const canRestore = hasRestore && idle;
   // A turn started meanwhile closes the confirmation for good.
   if (confirming && !canRestore) setConfirming(false);
 
-  const restore = async () => {
-    setBusy(true);
-    setError(null);
-    try {
-      // Its images are read before the message goes, to come back in the composer with it.
-      const files = await Promise.all(
-        (item.images ?? []).map(async (image) => {
-          const blob = await imageBlob(thread.id, image.id).catch(() => undefined);
-          return blob && new File([blob], image.name, { type: image.mime });
-        }),
-      ).then((read) => read.filter((file): file is File => !!file));
-      await connection.request({
-        type: "thread.restore",
-        requestId: newId(),
-        threadId: thread.id,
-        itemId: item.id,
-      });
-      fillComposer(thread.id, item.text, files);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-      setBusy(false);
-    }
+  const restore = async (expected: string) => {
+    // Its images are read before the message goes, to come back in the composer with it.
+    const files = await Promise.all(
+      (item.images ?? []).map(async (image) => {
+        const blob = await imageBlob(thread.id, image.id).catch(() => undefined);
+        return blob && new File([blob], image.name, { type: image.mime });
+      }),
+    ).then((read) => read.filter((file): file is File => !!file));
+    await connection.request({
+      type: "thread.restore",
+      expected,
+      requestId: newId(),
+      threadId: thread.id,
+      itemId: item.id,
+    });
+    fillComposer(thread.id, item.text, files);
   };
 
   return (
     <div className="uw">
-      {item.from === "coordinator" && <div className="ufrom">Coordinateur</div>}
+      {item.from === "coordinator" && <div className="ufrom">{tr("coordinator")}</div>}
       {item.from === "hermes" && (
         <div className="ufrom hermes">
           <img className="hav" src={HERMES_AVATAR} alt="" width={20} height={20} />
           <b>Hermes</b> · Discord
         </div>
       )}
-      {item.from === "planner" && <div className="ufrom">Planner · tâche planifiée</div>}
-      {item.from === "goal" && <div className="ufrom">Objectif · relance automatique</div>}
-      {item.from === "pr" && <div className="ufrom">Pull request · correction automatique</div>}
-      {item.from === "remarks" && (
-        <div className="ufrom">Pull request · remarques de relecture</div>
-      )}
+      {item.from === "planner" && <div className="ufrom">{tr("scheduledTask")}</div>}
+      {item.from === "goal" && <div className="ufrom">{tr("autoRetry")}</div>}
+      {item.from === "pr" && <div className="ufrom">{tr("autoFix")}</div>}
+      {item.from === "remarks" && <div className="ufrom">{tr("reviewRemarks")}</div>}
       {!!item.images?.length && <MessageImages threadId={thread.id} images={item.images} />}
       {item.text && (
         <div className={`u${item.from === "coordinator" ? " brief" : ""}`}>
@@ -1275,49 +1578,78 @@ function UserMessage({ item, thread }: { item: Extract<Item, { kind: "user" }>; 
           )}
         </div>
       )}
-      {canRestore &&
-        (confirming ? (
-          <div className="ucf" role="group" aria-label="Revenir à ce message">
-            <span className="ppill">
-              {item.beforeMove
-                ? "Fichiers du projet remis comme au déplacement, suite du fil effacée"
-                : "Fichiers remis comme avant, suite du fil effacée"}
-            </span>
-            <button className="b2 soft press" disabled={busy} onClick={() => setConfirming(false)}>
-              Annuler
-            </button>
-            <button className="b2 red press" disabled={busy} onClick={() => void restore()}>
-              Revenir ici
-            </button>
-          </div>
-        ) : (
-          <button
-            className="uact"
-            title="Remettre les fichiers comme avant ce message et reprendre d'ici"
-            onClick={() => setConfirming(true)}
-          >
-            <I n="back" s={13} />
-            Revenir ici
+      <div className="ucf">
+        {item.text && !item.from && !thread.bot && !thread.parentId && (
+          <button className="uact" onClick={() => openMission(thread.id, item.text)}>
+            {tr("createForm")}
           </button>
-        ))}
-      {error && (
-        <p className="uerr" role="alert">
-          {error}
-        </p>
-      )}
+        )}
+        {!item.from &&
+          !item.byTeam &&
+          !thread.bot &&
+          !thread.parentId &&
+          thread.kind !== "coordinator" && (
+            <button disabled={!idle} className="uact" onClick={() => show(true)}>
+              {tr("exploreVariant")}
+            </button>
+          )}
+        {explore && (
+          <Suspense fallback={null}>
+            <Explore thread={thread} item={item} onClose={() => show(false)} onOpen={onOpen} />
+          </Suspense>
+        )}
+        {hasRestore &&
+          (confirming && canRestore ? (
+            <Suspense fallback={null}>
+              <RestoreSheet
+                thread={thread}
+                itemId={item.id}
+                beforeMove={item.beforeMove}
+                onClose={() => setConfirming(false)}
+                onRestore={restore}
+              />
+            </Suspense>
+          ) : (
+            <button
+              className="uact"
+              disabled={!canRestore}
+              title={tr("restoreBefore")}
+              onClick={() => setConfirming(true)}
+            >
+              <I n="back" s={13} />
+              {tr("goBack")}
+            </button>
+          ))}
+      </div>
     </div>
   );
 }
 
 const TOOL_KIND: Record<string, string> = {
-  read: "lecture",
-  edit: "modification",
-  delete: "suppression",
-  move: "déplacement",
-  search: "recherche",
-  execute: "commande",
-  fetch: "web",
-  think: "réflexion",
+  get read() {
+    return tr("toolRead");
+  },
+  get edit() {
+    return tr("toolEdit");
+  },
+  get delete() {
+    return tr("toolDelete");
+  },
+  get move() {
+    return tr("moving");
+  },
+  get search() {
+    return tr("toolSearch");
+  },
+  get execute() {
+    return tr("toolExecute");
+  },
+  get fetch() {
+    return tr("toolFetch");
+  },
+  get think() {
+    return tr("thought");
+  },
 };
 
 /**
@@ -1337,7 +1669,7 @@ function QuestionCard({ item, open }: { item: Extract<Item, { kind: "tool" }>; o
           {item.form === "answered" && item.answers?.[i] && <span>{item.answers[i]}</span>}
         </div>
       ))}
-      {item.form === "cancelled" && <span className="st">Sans réponse</span>}
+      {item.form === "cancelled" && <span className="st">{tr("noAnswer")}</span>}
     </div>
   );
 }
@@ -1403,9 +1735,9 @@ function ToolRow({
           {missing && failed && (
             <p className="tlw" role="alert">
               {failed}
-              {content ? " Ce résultat n'est pas le dernier. " : " "}
+              {content ? tr("notLatest") : " "}
               <button className="tlm" onClick={() => setTries((n) => n + 1)}>
-                Réessayer
+                {tr("retry")}
               </button>
             </p>
           )}
@@ -1414,7 +1746,7 @@ function ToolRow({
           ))}
           {!content && !failed && (
             <p className="tlw" role="status">
-              Chargement du résultat…
+              {tr("loadingResult")}
             </p>
           )}
         </div>
@@ -1431,7 +1763,8 @@ function useShownLines<T>(lines: T[]): { shown: T[]; more: ReactNode } {
     shown: hidden ? lines.slice(0, TOOL_SHOWN_LINES) : lines,
     more: hidden > 0 && (
       <button className="tlm" onClick={() => setAll(true)}>
-        Afficher tout ({hidden} {hidden > 1 ? "lignes de plus" : "ligne de plus"})
+        {tr("showAll")}
+        {plural("lines", hidden)})
       </button>
     ),
   };
@@ -1442,7 +1775,7 @@ function ToolStatusIcon({ status }: { status: string }) {
   if (status === "failed") return <I n="x" s={15} className="er" />;
   if (status === "in_progress")
     return (
-      <span className="gw" role="img" aria-label="En cours">
+      <span className="gw" role="img" aria-label={tr("ongoing")}>
         <Glyph />
       </span>
     );
@@ -1499,8 +1832,9 @@ function PermissionCard({ item }: { item: Extract<Item, { kind: "permission" }> 
       <div className="ask done">
         <div className="aq">
           <b>{item.title}</b>
-          <span>{chosen ? chosen.name : "Annulé"}</span>
+          <span>{chosen ? chosen.name : tr("cancelled")}</span>
         </div>
+        {chosen && <small>{permissionScope(chosen)}</small>}
       </div>
     );
   }

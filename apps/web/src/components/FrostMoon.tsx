@@ -1,3 +1,4 @@
+import { useReducedMotion } from "../access/reading.ts";
 import type { GlyphKind } from "../glyphs.ts";
 import { isPageHidden, onPageVisibility } from "../visibility.ts";
 import { useEffect, useId, useRef } from "react";
@@ -545,10 +546,10 @@ export function FrostMoon({
   const shineRef = useRef<SVGGElement>(null);
   const shadowRef = useRef<SVGEllipseElement>(null);
 
+  const still = useReducedMotion();
   useEffect(() => {
     const el = root.current;
     if (!el) return;
-    const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     const g0 = GEOMETRY[phase];
 
     const gaze = { x: 0, y: 0, vx: 0, vy: 0 };
@@ -1110,7 +1111,7 @@ export function FrostMoon({
       el.removeEventListener("pointerleave", onLeave);
       el.removeEventListener("pointerdown", onDown);
     };
-  }, [followPointer, phase, state]);
+  }, [followPointer, phase, state, still]);
 
   const eye = (
     x: number,

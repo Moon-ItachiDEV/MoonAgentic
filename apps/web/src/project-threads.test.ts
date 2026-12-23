@@ -9,6 +9,7 @@ const pr = (patch: Partial<NonNullable<Thread["pr"]>> = {}): NonNullable<Thread[
   url: "https://github.com/moon/demo/pull/7",
   number: 7,
   state: "open",
+  checkedHead: "a".repeat(40),
   checks: "passed",
   ...patch,
 });
@@ -110,6 +111,7 @@ describe("thread lines and small labels", () => {
       [{ pr: pr() }, "PR #7 prête : il ne manque que ton merge."],
       [{ summary: "J'ai corrigé l'export." }, "J'ai corrigé l'export."],
       [{ pr: pr({ checks: "pending" }), summary: "Poussé." }, "Poussé."],
+      [{ pr: pr({ checks: "none" }) }, "PR #7 · Contrôles inconnus"],
       [{}, ""],
       [{ archived: true, pr: pr({ state: "merged" }) }, "PR #7 mergée."],
     ];

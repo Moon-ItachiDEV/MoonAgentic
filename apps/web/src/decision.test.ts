@@ -104,7 +104,12 @@ describe("decision helpers", () => {
     const withThread = D.permissionChoices([
       { optionId: "always", name: "Always", kind: "allow_always" },
       { optionId: "no", name: "Reject", kind: "reject_once" },
-      { optionId: "moon:thread", name: "Autoriser pour ce fil", kind: "allow_always" },
+      {
+        optionId: "moon:thread",
+        name: "Autoriser pour ce fil",
+        kind: "allow_always",
+        scope: "thread",
+      },
       { optionId: "yes", name: "Allow", kind: "allow_once" },
     ]);
     expect(withThread).toEqual([
@@ -148,4 +153,73 @@ describe("decision helpers", () => {
     ];
     for (const [k, n, pages, exp] of keys) expect(D.cardKey(k, n, pages)).toEqual(exp);
   });
+});
+
+it("identifies each of ten permissions across three threads by pending option, not by label or order", () => {
+  for (let i = 0; i < 10; i++) {
+    const threadId = `p${i % 3}`,
+      itemId = `item${i}`;
+    const option: PermissionOption = {
+      optionId: "moon:thread",
+      name: "Même bouton",
+      kind: i % 2 ? "reject_once" : "allow_once",
+    };
+    const r = { threadId, itemId, title: "Même demande", at: i, options: [option] };
+    const wait = { kind: "permission" as const, id: itemId, ...r };
+    expect(D.stillPending([r], wait, option.optionId)).toBe(true);
+    expect(D.stillPending([], wait, option.optionId)).toBe(false);
+    expect(D.stillPending([{ ...r, threadId: "other" }], wait, option.optionId)).toBe(false);
+    expect(
+      D.stillPending(
+        [{ ...r, options: [{ ...option, kind: "allow_always" }] }],
+        wait,
+        option.optionId,
+      ),
+    ).toBe(false);
+    expect(D.permissionScope(option)).toContain(i % 2 ? "refusée" : "peut démarrer");
+    expect(D.permissionChoices([option])[0]!.recommended).toBeUndefined();
+  }
+});
+
+it("never maps a free-text answer to a lasting rule even if it is the only refusal", () => {
+  const forever: PermissionOption = { kind: "reject_always", optionId: "deny", name: "Refuser" };
+  const once: PermissionOption = { ...forever, kind: "reject_once", optionId: "only" };
+  expect(D.refusal([forever])).toBeUndefined();
+  expect(D.refusal([forever, once])).toBe(once);
+  expect(D.permissionScope(forever)).toContain("Refus durable");
+});
+
+it("requires the same thread, request and complete form immediately before answering", () => {
+  const question = { question: "Couleur", options: ["Bleu", "Jaune"] };
+  const form = { threadId: "here", itemId: "question", at: 42, questions: [question] };
+  const shown = D.waits({ thread: idle, requests: [], questions: [form] })[0]!;
+  if (shown.kind !== "question") throw Error("missing question");
+  expect(D.stillAsking([], shown)).toBe(false);
+  expect(D.stillAsking([form], shown)).toBe(true);
+  expect(
+    D.stillAsking(
+      [
+        {
+          ...form,
+          questions: [{ options: question.options, multi: false, question: question.question }],
+        },
+      ],
+      shown,
+    ),
+  ).toBe(true);
+  for (const edit of [
+    { threadId: "elsewhere" },
+    { itemId: "other" },
+    { at: 43 },
+    { questions: [] },
+    { questions: [question, question] },
+    ...[
+      { question: "Lieu" },
+      { options: ["Jaune", "Bleu"] },
+      { multi: true },
+      { descriptions: ["A", "B"] },
+      { previews: ["A", "B"] },
+    ].map((change) => ({ questions: [{ ...question, ...change }] })),
+  ])
+    expect(D.stillAsking([{ ...form, ...edit }], shown)).toBe(false);
 });

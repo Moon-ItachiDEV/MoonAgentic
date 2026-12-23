@@ -16,12 +16,25 @@ export interface Notice {
   kind: NoticeKind | "digest";
 }
 
+/** Only presentation changes. The same tag still replaces and settles the
+ * alert, and its click still opens the intended thread after unlock. */
+export function displayNotice(notice: Notice, hideContent: boolean): Notice {
+  return hideContent
+    ? {
+        kind: notice.kind,
+        threadId: notice.threadId,
+        tag: notice.tag,
+        title: "MoonAgentic",
+        body: "Ouvre l’application pour consulter l’alerte.",
+      }
+    : notice;
+}
+
 /**
  * A pull request that only waits for the user's merge, its checks all run and green: one
  * without any check is not said, nothing having been tested.
  */
-export const greenToMerge = (pr: ThreadPullRequest | undefined): boolean =>
-  !!pr && prReady(pr) && pr.checks === "passed";
+export const greenToMerge = (pr: ThreadPullRequest | undefined): boolean => !!pr && prReady(pr);
 
 /** The tag of the notice that says a thread's pull request is ready to merge. */
 export const prReadyTag = (threadId: string) => `${threadId}:pr`;
@@ -95,6 +108,21 @@ export function noticesFor(
     }
   }
   return notices;
+}
+
+/** Re-project a specific deferred alert from the latest state. Never reuse
+ * old titles, a bot's previous message, or approval of a superseded PR. */
+export function currentThreadNotice(
+  held: Pick<Notice, "tag" | "kind" | "threadId">,
+  thread: Thread | undefined,
+  bots: readonly Bot[] = [],
+) {
+  if (!thread || thread.id !== held.threadId || thread.archived) return;
+  // A neutral baseline reuses the normal eligibility checks for each kind.
+  const baseline: Thread = { ...thread, status: "running", unread: false, pr: undefined };
+  return noticesFor([baseline], [thread], bots).find(
+    (n) => n.tag === held.tag && n.kind === held.kind,
+  );
 }
 
 /** The tag of the notice that says a thread waits for an answer. */

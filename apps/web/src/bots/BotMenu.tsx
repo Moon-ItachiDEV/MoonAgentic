@@ -1,3 +1,4 @@
+import { tr } from "../i18n/text.ts";
 // A bot's menu: from a long press on it in the lists, with its last words above; or from « … »
 // on its conversation and its profile, hanging from the button.
 import type { Bot } from "@moonagentic/protocol";
@@ -22,15 +23,15 @@ interface Row {
 /** Asks before deleting a bot: its memory and routines go with it. */
 export function askDeleteBot(env: BotsEnv, bot: Bot, view: BotView): void {
   env.confirm({
-    title: `Supprimer ${bot.name} ?`,
-    text: "Sa mémoire et ses routines partent avec lui. Son dossier reste sur le PC.",
-    action: "Supprimer",
+    title: tr("deleteNamed", bot.name),
+    text: tr("botDeleteHint"),
+    action: tr("removeForever"),
     run: async () => {
       await connection.request({ type: "bot.delete", requestId: newId(), botId: bot.id });
       if (view.v !== "home" && view.v !== "hidden" && view.botId === bot.id) {
         env.go({ v: "home" });
       }
-      notify(`${bot.name} supprimé`);
+      notify(tr("botDeleted", bot.name));
     },
   });
 }
@@ -39,7 +40,7 @@ export function askDeleteBot(env: BotsEnv, bot: Bot, view: BotView): void {
 export function shareBot(bot: Bot): void {
   connection
     .ask({ type: "bot.share", requestId: newId(), botId: bot.id })
-    .then(() => notify(`Modèle de ${bot.name} ajouté aux modèles`), failed);
+    .then(() => notify(tr("templateAdded", bot.name)), failed);
 }
 
 const update = (botId: string, change: Record<string, unknown>) =>
@@ -79,7 +80,7 @@ export function BotMenu(props: {
   const unread = !!thread?.unread;
   const unreadRow: Row = {
     k: "unread",
-    label: unread ? "Marquer comme lu" : "Marquer comme non lu",
+    label: unread ? tr("markRead") : tr("markUnread"),
     icon: "unread",
     run: () => void update(bot.id, { unread: !unread }),
   };
@@ -89,32 +90,32 @@ export function BotMenu(props: {
     if (view.v !== "profile") {
       rows.push({
         k: "prof",
-        label: "Voir le profil",
+        label: tr("profile"),
         icon: "prof",
         run: () => env.go({ v: "profile", botId: bot.id, ...fromOf(view) }),
       });
     }
     rows.push(unreadRow);
-    if (!bot.main) rows.push({ k: "ren", label: "Renommer", icon: "ren", run: rename });
+    if (!bot.main) rows.push({ k: "ren", label: tr("rename"), icon: "ren", run: rename });
     rows.push(
       {
         k: "find",
-        label: "Rechercher dans la conversation",
+        label: tr("searchInside"),
         icon: "find",
         run: () => {
           askCompose(bot.id, { search: true });
           if (view.v !== "chat") env.go(chatFrom(view, bot.id));
         },
       },
-      { k: "lib", label: "Bibliothèque", icon: "lib", run: library },
-      { k: "tpl", label: "Partager comme modèle…", icon: "share", run: () => shareBot(bot) },
+      { k: "lib", label: tr("library"), icon: "lib", run: library },
+      { k: "tpl", label: tr("shareTemplate"), icon: "share", run: () => shareBot(bot) },
     );
     if (!bot.main)
-      rows.push({ k: "del", label: "Supprimer", icon: "trash", red: true, run: remove });
+      rows.push({ k: "del", label: tr("removeForever"), icon: "trash", red: true, run: remove });
     return (
       <>
         <div className="bzscrim clear" onClick={onClose} />
-        <div className="bzctx chat" role="menu" aria-label={`Actions de ${bot.name}`}>
+        <div className="bzctx chat" role="menu" aria-label={tr("actionsOf", bot.name)}>
           <div className="bzmenu">{rows.map(item)}</div>
         </div>
       </>
@@ -125,27 +126,27 @@ export function BotMenu(props: {
     unreadRow,
     {
       k: "pin",
-      label: bot.pinned ? "Désépingler" : "Épingler",
+      label: bot.pinned ? tr("unpin") : tr("pin"),
       icon: "pin",
       run: () =>
         void update(bot.id, { pinned: !bot.pinned }).then(() =>
-          notify(bot.pinned ? `${bot.name} désépinglé` : `${bot.name} épinglé`),
+          notify(bot.pinned ? tr("botUnpinned", bot.name) : tr("botPinned", bot.name)),
         ),
     },
     {
       k: "sec",
-      label: "Nouvelle section",
+      label: tr("newSection"),
       icon: "sec",
       run: () => env.openSheet({ k: "sec", botId: bot.id }),
     },
-    { k: "tpl", label: "Partager comme modèle…", icon: "share", run: () => shareBot(bot) },
+    { k: "tpl", label: tr("shareTemplate"), icon: "share", run: () => shareBot(bot) },
   ];
   if (!bot.main) {
     rows.push(
-      { k: "ren", label: "Renommer", icon: "ren", run: rename },
+      { k: "ren", label: tr("rename"), icon: "ren", run: rename },
       {
         k: "hide",
-        label: bot.hidden ? "Ne plus masquer" : "Masquer",
+        label: bot.hidden ? tr("unhide") : tr("hide"),
         icon: "eyeoff",
         red: !bot.hidden,
         run: () => {
@@ -166,7 +167,7 @@ export function BotMenu(props: {
         className={`bzctx${more ? " sub" : ""}`}
         style={{ "--ch": `${cardHeight}px` } as CSSProperties}
         role="menu"
-        aria-label={`Actions de ${bot.name}`}
+        aria-label={tr("actionsOf", bot.name)}
       >
         <div className="bzprev" ref={card}>
           <div className="bzph">
@@ -186,30 +187,30 @@ export function BotMenu(props: {
             {rows.map(item)}
             <button className="bzmi" aria-expanded={more} onClick={() => setMore(!more)}>
               <Bzi n="dots" />
-              <span>Plus</span>
+              <span>{tr("more")}</span>
               <Bzi n="chev" />
             </button>
           </div>
           <div className="bzsub" inert={!more}>
             <button className="bzmi bzsh" onClick={() => setMore(false)}>
               <Bzi n="dots" />
-              <span>Plus</span>
+              <span>{tr("more")}</span>
               <Bzi n="chevd" />
             </button>
             <i className="bzsep" />
             {item({
               k: "copy",
-              label: "Copier l'ID",
+              label: tr("copyId"),
               icon: "copy",
               run: () => {
                 // Where the browser lends no clipboard at all, the ID is said instead.
                 void copyDiagnosticText(bot.profile).then((copied) =>
-                  notify(copied ? "ID copié" : `ID : ${bot.profile}`),
+                  notify(copied ? tr("copiedId") : tr("idLabel", bot.profile)),
                 );
               },
             })}
             {!bot.main &&
-              item({ k: "del", label: "Supprimer", icon: "trash", red: true, run: remove })}
+              item({ k: "del", label: tr("removeForever"), icon: "trash", red: true, run: remove })}
           </div>
         </div>
       </div>

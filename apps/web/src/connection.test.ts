@@ -343,15 +343,15 @@ describe("Connection heartbeat, wake, and notices", () => {
   });
 });
 
+const create = {
+  type: "thread.create" as const,
+  requestId: "req-1",
+  projectId: "p",
+  agentId: "demo",
+  permissionMode: "full" as const,
+  text: "Corrige le bug et pousse",
+};
 describe("Connection requests, epochs, limits, and timelines", () => {
-  const create = {
-    type: "thread.create" as const,
-    requestId: "req-1",
-    projectId: "p",
-    agentId: "demo",
-    permissionMode: "full" as const,
-    text: "Corrige le bug et pousse",
-  };
   const creates = (s: FakeWebSocket) => sentOn(s).filter((m) => m.type === "thread.create");
 
   it("refcounts thread.open/leave and handles default, injectable, per-call, and long ask timeouts", async () => {
@@ -544,8 +544,101 @@ describe("Connection requests, epochs, limits, and timelines", () => {
   });
 });
 
+it("keeps the strictest notification choice across rapid edits and ignores earlier receipts", async () => {
+  const { conn, socket } = await openConn();
+  socket.emit(snap("start"));
+  const initial = conn.notificationSettings();
+  const edit = (hideContent: boolean) => {
+    conn.saveNotificationSettings({ ...conn.notificationSettings(), hideContent });
+    const sent = JSON.parse(socket.sent.at(-1)!);
+    expect(sent.type).toBe("notifications.set");
+    return { type: "notifications", changeId: sent.changeId, settings: sent.settings };
+  };
+  const mask = edit(true);
+  expect(conn.notificationSettings().hideContent).toBe(true);
+  expect(st(conn).notificationEdit?.hideContent).toBe(true);
+  expect(st(conn).notifications).toBe(initial);
+  const reveal = edit(false);
+  expect(reveal.changeId).not.toBe(mask.changeId);
+  expect(conn.notificationSettings().hideContent).toBe(false);
+  expect(st(conn).notificationEdit?.hideContent).toBe(true);
+  socket.emit(mask);
+  expect(conn.notificationSettings().hideContent).toBe(false);
+  socket.emit({ ...reveal, changeId: "another-window" });
+  expect(st(conn).notificationEdit?.hideContent).toBe(true);
+  socket.emit(reveal);
+  expect(st(conn).notificationEdit).toBeUndefined();
+  expect(st(conn).notifications.hideContent).toBe(false);
+  edit(true);
+  socket.closeNow();
+  expect(st(conn).notificationEdit).toBeUndefined();
+  conn.saveNotificationSettings({ ...initial, hideContent: true });
+  expect(st(conn).notificationEdit).toBeUndefined();
+});
+
+it("tracks every decision during a burst, coalesces paints and flushes on project removal", async () => {
+  const { conn, socket } = await openConn();
+  socket.emit(snap("start"));
+  const thread = makeThread({ id: "pending" });
+  const transitions: string[] = [];
+  const views = vi.fn();
+  const off = conn.onTransition(() =>
+    transitions.push(st(conn).threads.find((t) => t.id === thread.id)?.status ?? "gone"),
+  );
+  conn.subscribe(views);
+  for (let i = 0; i < 50; i++) {
+    socket.emit({ type: "thread", thread: { ...thread, status: "waiting" } });
+    socket.emit({ type: "thread", thread: { ...thread, status: "idle" } });
+  }
+  expect(transitions).toEqual(Array.from({ length: 50 }, () => ["waiting", "idle"]).flat());
+  expect(views).toHaveBeenCalledTimes(1);
+  await tick(HIDDEN_FRAME_MS);
+  expect(views).toHaveBeenCalledTimes(2);
+  off();
+  socket.emit({ type: "thread", thread: { ...thread, status: "waiting" } });
+  socket.emit({ type: "thread", thread: { ...thread, status: "error" } });
+  expect(views).toHaveBeenCalledTimes(3);
+  socket.emit({ type: "projectRemoved", projectId: thread.projectId });
+  expect(views).toHaveBeenCalledTimes(4);
+  expect(st(conn).threads.some((t) => t.id === thread.id)).toBe(false);
+  await tick(HIDDEN_FRAME_MS * 2);
+  expect(views).toHaveBeenCalledTimes(4);
+  expect(transitions).toHaveLength(100);
+});
+
 // Audit of 2026-11-25, N25.
 describe("silent drops, frame byte limits, and confirmation tracking", () => {
+  it("uses a fresh ticket after every desktop wake and never replays requests, decisions or text", async () => {
+    const { conn, socket, env } = await openConn();
+    let live = socket;
+    for (let i = 0; i < 30; i++) {
+      live.emit(snap("same"));
+      live.emit({ type: "ws.ticket", ticket: "cached", ttlMs: 600000 });
+      expect(sendText(conn, "pending " + i)).toBe(true);
+      expect(
+        conn.send({ type: "permission.respond", threadId: "t", itemId: "r", optionId: "allow" }),
+      ).toBe(true);
+      const rejected = expect(conn.request(create)).rejects.toThrow(C.LOST_UNKNOWN);
+      expect(conn.desktopSleep()).toBe(3);
+      await rejected;
+      live.closeNow();
+      env.emitWin("focus");
+      await tick(2000);
+      expect(lastWs()).toBe(live);
+      expect(st(conn).ready).toBe(false);
+      conn.desktopResume();
+      await tick();
+      const next = lastWs();
+      expect(next).not.toBe(live);
+      expect(next.url).not.toContain("cached");
+      next.open();
+      next.emit(snap("same"));
+      expect(sentTypes(next)).toEqual([]);
+      expect(st(conn).ready).toBe(true);
+      live = next;
+    }
+  });
+
   it("replays single or 120 unconfirmed actions identically on the next connection", async () => {
     const { conn, socket } = await openConn();
     expect(sendText(conn, "Bonjour")).toBe(true);
@@ -717,6 +810,119 @@ describe("tickets, revocation, renewal, drafts, and initial page load", () => {
   });
 
   // Audit of 2026-11-25, N30.
+  it.each(["receipt", "close"] as const)(
+    "ends a confirmed revocation immediately even if the network fails after %s",
+    async (signal) => {
+      const { conn, socket, env } = await openConn(
+        {},
+        {
+          token: "device-1",
+          storage: { [DRAFT_KEY]: JSON.stringify({ d: { text: "confidentiel", at: 1 } }) },
+          fetch: async (u) => {
+            if (u === "/api/ws-ticket") return okTicket("device-1");
+            throw new Error("offline");
+          },
+        },
+      );
+      socket.emit(snap("epoch", { pairedDevice: true, threads: [makeThread({ id: "work" })] }));
+      sendText(conn, "pending");
+      if (signal === "receipt") socket.emit({ type: "device.removed", receipt: "x".repeat(43) });
+      else socket.closeNow(4003);
+      await tick(50);
+      expect(st(conn).status).toBe("unauthorized");
+      expect(conn.getToken()).toBe("");
+      expect(st(conn).threads).toEqual([]);
+      expect(conn.outstanding()).toBe(0);
+      expect(env.local.has(TOK_KEY)).toBe(false);
+      expect(env.local.has(DRAFT_KEY)).toBe(false);
+      expect(
+        env.fetchMock.mock.calls.filter(([url]) => url === "/api/revocation/ack"),
+      ).toHaveLength(signal === "receipt" ? 1 : 0);
+      await tick(30000);
+      expect(FakeWebSocket.instances).toHaveLength(1);
+    },
+  );
+
+  it("never acknowledges a cleanup when local storage retains a draft or an old version", async () => {
+    for (const key of [DRAFT_KEY, "moonagentic.draftVersion.pending"]) {
+      const { conn, socket, env } = await openConn(
+        {},
+        { token: "live-phone", storage: { [key]: "stuck" } },
+      );
+      socket.emit(snap("epoch", { pairedDevice: true }));
+      vi.spyOn(localStorage, "removeItem").mockImplementation((item) => {
+        if (item !== key) env.local.delete(item);
+      });
+      socket.emit({ type: "device.removed", receipt: "x".repeat(43) });
+      expect(st(conn).status).toBe("unauthorized");
+      expect(env.local.has(key)).toBe(true);
+      expect(env.fetchMock.mock.calls.some(([url]) => url === "/api/revocation/ack")).toBe(false);
+    }
+  });
+
+  it("erases every local database without loading a chunk, and only then acknowledges", async () => {
+    // The host was updated or its network cut: no other part of the app loads any more.
+    const chunks = ["./preparation/file-store.ts", "./studio/storage.ts", "./backup/profiles.ts"];
+    for (const chunk of chunks)
+      vi.doMock(chunk, () => {
+        throw new Error("Failed to fetch dynamically imported module");
+      });
+    try {
+      for (const refused of [false, true]) {
+        const erased: { name: string; done: { onsuccess?: () => void; onerror?: () => void } }[] =
+          [];
+        vi.stubGlobal("indexedDB", {
+          deleteDatabase(name: string) {
+            const done = {};
+            erased.push({ name, done });
+            return done;
+          },
+        });
+        const { conn, socket, env } = await openConn({}, { token: "live-phone" });
+        const acks = () =>
+          env.fetchMock.mock.calls.filter(([url]) => url === "/api/revocation/ack").length;
+        socket.emit(snap("epoch", { pairedDevice: true }));
+        socket.emit({ type: "device.removed", receipt: "x".repeat(43) });
+        await tick(50);
+        expect(st(conn).status).toBe("unauthorized");
+        expect(erased.map((e) => e.name).sort()).toEqual([
+          "moonagentic.artifact-studio",
+          "moonagentic.local-media",
+          "moonagentic.read-only-profiles",
+        ]);
+        // Another window still holds one: nothing is said to be erased yet.
+        for (const { done } of erased.slice(1)) done.onsuccess?.();
+        await tick(50);
+        expect(acks()).toBe(0);
+        if (refused) erased[0]!.done.onerror?.();
+        else erased[0]!.done.onsuccess?.();
+        await tick(50);
+        expect(acks()).toBe(refused ? 0 : 1);
+      }
+    } finally {
+      for (const chunk of chunks) vi.doUnmock(chunk);
+    }
+  });
+
+  it("never resends the revoked connection's actions under another tab's new token", async () => {
+    const { conn, socket, env } = await openConn({}, { token: "old-device", withWindow: true });
+    socket.emit(snap("epoch", { pairedDevice: true }));
+    sendText(conn, "pending on old device");
+    env.local.set(TOK_KEY, "fresh-device");
+    env.local.set(DRAFT_KEY, JSON.stringify({ x: { text: "fresh draft", at: 2 } }));
+    env.emitWin("storage", { key: TOK_KEY, newValue: "fresh-device" });
+    socket.emit({ type: "device.removed", receipt: "y".repeat(43) });
+    socket.closeNow(4003);
+    await tick(1500);
+    expect(lastWs()).not.toBe(socket);
+    lastWs().open();
+    expect(sends(lastWs())).toEqual([]);
+    expect(conn.getToken()).toBe("fresh-device");
+    expect(env.local.get(TOK_KEY)).toBe("fresh-device");
+    expect(env.local.get(DRAFT_KEY)).toContain("fresh draft");
+    expect(env.fetchMock.mock.calls.some(([url]) => url === "/api/revocation/ack")).toBe(false);
+  });
+
   it("revokes on 4003 (persisting across reload, clearing drafts/pending) and adopts renewed tokens", async () => {
     const revEnv: EnvOptions = {
       token: "phone-token",
@@ -973,5 +1179,49 @@ describe("tickets, revocation, renewal, drafts, and initial page load", () => {
     expect(JSON.parse(e6.local.get(DRAFT_KEY)!)).toEqual({});
     s6.emit({ type: "done", requestId: "r-clear" });
     await expect(pOk).resolves.toBe("");
+
+    // A newer draft written after the bubble appears must survive the final acknowledgement.
+    const saveDraft = (text: string) =>
+      e6.local.set(DRAFT_KEY, JSON.stringify({ t1: { text, at: 3 } }));
+    const draft = () => JSON.parse(e6.local.get(DRAFT_KEY)!).t1?.text;
+    saveDraft("  A  ");
+    const third = c6.request(
+      { type: "thread.send", requestId: "r-late", threadId: "t1", text: "A" },
+      "  A  ",
+    );
+    const last = sentOn(s6)
+      .filter((m) => m.type === "thread.send")
+      .at(-1)!;
+    expect(last).not.toHaveProperty("draftText");
+    s6.emit({
+      type: "item",
+      threadId: "t1",
+      rev: 2,
+      item: { id: `user:sent-owner-${last.sendId}`, kind: "user", text: "A", at: 4 },
+    });
+    expect(draft()).toBeUndefined();
+    saveDraft("B");
+    s6.emit({ type: "done", requestId: "r-late" });
+    await expect(third).resolves.toBe("");
+    expect(draft()).toBe("B");
   });
+});
+
+it("waits for the new host snapshot even after the socket has reopened", async () => {
+  const { conn, socket } = await openConn();
+  expect(conn.hasCurrentSnapshot()).toBe(false);
+  socket.emit(snap("start"));
+  expect(conn.hasCurrentSnapshot()).toBe(true);
+  socket.closeNow();
+  expect(conn.hasCurrentSnapshot()).toBe(false);
+  await tick(1200);
+  const reopened = lastWs();
+  expect(reopened).not.toBe(socket);
+  reopened.open();
+  expect(st(conn).ready).toBe(true);
+  expect(conn.hasCurrentSnapshot()).toBe(false);
+  socket.emit(snap("old"));
+  expect(conn.hasCurrentSnapshot()).toBe(false);
+  reopened.emit(snap("next"));
+  expect(conn.hasCurrentSnapshot()).toBe(true);
 });

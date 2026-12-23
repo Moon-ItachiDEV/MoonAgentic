@@ -59,6 +59,7 @@ export interface HubLifecycleHost {
     allowDuringTurn?: boolean,
   ): Promise<T>;
   prepareWorkspace(threadId: string, project: Project): Promise<string>;
+  removeBlankVariant(threadId: string): void;
   releaseFolder(threadId: string, places?: ThreadPlace[]): Promise<void>;
   parkSession(threadId: string): Promise<void>;
   forgetSession(threadId: string): Promise<void>;
@@ -296,6 +297,7 @@ export class HubLifecycle {
         this.host.forgetWait(threadId);
         this.host.attachments.forget(threadId);
         await this.host.published.forget(threadId);
+        if (thread.variant?.base === "blank") this.host.removeBlankVariant(thread.id);
         const released = this.host.store.deleteThread(threadId);
         this.host.broadcast({ type: "threadRemoved", threadId });
         // A coordinator's threads go on, with no one to report to until the next one.

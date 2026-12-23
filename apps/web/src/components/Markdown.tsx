@@ -1,3 +1,5 @@
+import { useLocale } from "../i18n/locale.ts";
+import { tr } from "../i18n/text.ts";
 import DOMPurify from "dompurify";
 import {
   type KeyboardEvent,
@@ -15,6 +17,7 @@ import {
 import { answerBlocks } from "../answer-blocks.ts";
 import { highlightClass, SHORT_HIGHLIGHT } from "../highlight.ts";
 import { fileLink, forgetFileLink, knownLink, markedRef, refName } from "../local-files.ts";
+import { deferMedia, mediaPrefs, sizeLabel } from "../transfers.ts";
 import { shapeTable } from "../md-table.ts";
 import { prStates } from "../pr-states.ts";
 import { pullRequestUrl } from "../pull-request.ts";
@@ -53,6 +56,7 @@ export const Markdown = memo(function Markdown({
 }) {
   // Worked out once per text: a pull request's state, when it comes, redraws every answer
   // on the page, and none of them should be parsed and cleaned again for that.
+  const { language } = useLocale();
   const blocks = useMemo(() => answerBlocks(text), [text]);
   const root = useRef<HTMLDivElement>(null);
   /** What is on the page: which blocks, of which thread, and what each became. */
@@ -85,6 +89,11 @@ export const Markdown = memo(function Markdown({
     drawn.current = { blocks, threadId, parts };
     for (const part of parts.slice(kept)) {
       for (const link of within<HTMLElement>(part.nodes, PR_LINK)) paint(link);
+      // A caption can arrive a few words after its image was loaded.
+      if (threadId)
+        for (const link of within<HTMLAnchorElement>(part.nodes, "p > a.md-file")) {
+          checkImageCaption(link, threadId);
+        }
       // The images of the computer it names: each is asked for, then shown from its address.
       for (const img of within<HTMLImageElement>(part.nodes, "img[data-local]")) {
         showImage(img, threadId, here);
@@ -92,6 +101,12 @@ export const Markdown = memo(function Markdown({
     }
     setPrs([...new Set(parts.flatMap((part) => part.prs))].join("\n"));
   }, [blocks, threadId]);
+  useLayoutEffect(() => {
+    // Update labels in place so changing language does not reload images
+    // or move a text selection in an answer that is still growing.
+    for (const label of root.current?.querySelectorAll<HTMLElement>(".md-task") ?? [])
+      labelTask(label);
+  }, [language]);
   const states = useSyncExternalStore(prStates.subscribe, prStates.version);
   // Links to pull requests take the color of their state on GitHub, once it is known.
   useLayoutEffect(() => {
@@ -133,6 +148,10 @@ export const Markdown = memo(function Markdown({
   );
 });
 
+function labelTask(label: HTMLElement) {
+  label.textContent = tr(label.nextElementSibling?.textContent === "[x]" ? "done" : "todo") + " – ";
+}
+
 /**
  * Puts an answer's blocks on the page, from the first that is not there already: what is
  * before it is left untouched. Gives what each block is now, and how many were left so.
@@ -162,6 +181,26 @@ function draw(root: HTMLElement, was: Part[], blocks: string[]): { parts: Part[]
     }
     // Its tables, read on a phone too: what each cell is, which columns hold figures.
     for (const table of within<HTMLTableElement>(nodes, "table")) shapeTable(table);
+    // Expose text checklists to assistive technology after sanitization. Keep the
+    // literal marker available for copying without creating interactive controls.
+    for (const li of within<HTMLElement>(nodes, "li")) {
+      const marker =
+        li.firstElementChild?.tagName === "P" ? li.firstElementChild.firstChild : li.firstChild;
+      if (
+        marker instanceof HTMLSpanElement &&
+        marker.childNodes.length === 1 &&
+        marker.firstChild instanceof Text &&
+        /^\[[ x]\]$/.test(marker.firstChild.data)
+      ) {
+        // Some readers announce an inline image at the start of a list as
+        // a link. Read plain text instead, leaving the marker for copying.
+        const label = document.createElement("span");
+        label.className = "vh md-task";
+        marker.setAttribute("aria-hidden", "true");
+        marker.before(label);
+        labelTask(label);
+      }
+    }
     const prs = within<HTMLElement>(nodes, PR_LINK).map((link) => link.dataset.pr ?? "");
     parts.push({ html, nodes, prs });
   }
@@ -199,10 +238,62 @@ function paint(link: HTMLElement) {
 }
 
 /**
+ * A generated image is often followed by "File saved: [name.jpg](name.jpg)".
+ * That link can also name an entirely different file. Only hide a standalone
+ * caption when both paths have the same server ticket in this thread. Reading
+ * a ticket does not download the file, and a deferred image never gets here.
+ */
+function checkImageCaption(link: HTMLAnchorElement, threadId: string, loaded?: HTMLImageElement) {
+  const name = link.dataset.local;
+  const line = link.parentElement;
+  const root = link.closest(".md-own");
+  if (
+    !name ||
+    !root ||
+    !line ||
+    line.hidden ||
+    name !== refName(name) ||
+    link.textContent?.trim() !== name
+  )
+    return;
+  let label = "";
+  for (const node of line.childNodes) {
+    if (node === link || node instanceof HTMLBRElement) continue;
+    if (!(node instanceof Text)) return;
+    label += node.data;
+  }
+  if (label.trim() && !/^.{1,40}:$/.test(label.trim())) return;
+  // Only fold captions below their image. Removing or replacing that image
+  // during streaming then redraws its caption as well.
+  const images = loaded
+    ? [loaded]
+    : [...root.querySelectorAll<HTMLImageElement>("img[data-local]")];
+  const candidates = images.filter(
+    (img) =>
+      img.naturalWidth &&
+      refName(img.dataset.local ?? "") === name &&
+      img.compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING,
+  );
+  if (!candidates.length) return;
+  void fileLink(threadId, name).then(
+    ({ url }) => {
+      if (candidates.some((img) => root.contains(img) && img.getAttribute("src") === url))
+        line.hidden = true;
+    },
+    () => {},
+  ); // On an inconclusive lookup the link stays available.
+}
+
+/**
  * An image of the computer the answer names: asked for, then shown from its address, for as
  * long as the answer is `here` and the image in it.
  */
-function showImage(img: HTMLImageElement, threadId: string | undefined, here: RefObject<boolean>) {
+function showImage(
+  img: HTMLImageElement,
+  threadId: string | undefined,
+  here: RefObject<boolean>,
+  confirmed = false,
+) {
   const ref = img.dataset.local ?? "";
   const gone = () => {
     if (!here.current || !img.isConnected) return;
@@ -217,14 +308,41 @@ function showImage(img: HTMLImageElement, threadId: string | undefined, here: Re
     gone();
     return;
   }
+  const defer = (size?: number) => {
+    if (confirmed || !deferMedia(mediaPrefs(), size)) return false;
+    const load = document.createElement("button");
+    load.type = "button";
+    load.className = "manual-media";
+    load.textContent =
+      tr("transferLoad", img.alt || refName(ref)) +
+      (size === undefined ? "" : ` · ${sizeLabel(size)}`);
+    const box = img.parentElement?.classList.contains("md-img-box") ? img.parentElement : img;
+    load.onclick = (e) => {
+      e.stopPropagation();
+      load.replaceWith(img);
+      img.classList.remove("waiting");
+      showImage(img, threadId, here, true);
+    };
+    box.replaceWith(load);
+    return true;
+  };
+  if (defer()) return;
   boxed(img, ref);
   const ask = () =>
     fileLink(threadId, ref).then((link) => {
       if (!here.current || !img.isConnected) return;
+      if (defer(link.size)) return;
       img.classList.remove("waiting");
       img.src = link.url;
     }, gone);
-  img.onload = () => prepareShare(threadId, ref, img.currentSrc || img.src);
+  img.onload = () => {
+    prepareShare(threadId, ref, img.currentSrc || img.src);
+    for (const link of img
+      .closest(".md-own")
+      ?.querySelectorAll<HTMLAnchorElement>("p > a.md-file") ?? []) {
+      if (link.dataset.local === refName(ref)) checkImageCaption(link, threadId, img);
+    }
+  };
   // An address that no longer serves it, the server having started again: asked anew once.
   img.onerror = () => {
     img.onerror = gone;
@@ -233,6 +351,7 @@ function showImage(img: HTMLImageElement, threadId: string | undefined, here: Re
   };
   const known = knownLink(threadId, ref);
   if (known) {
+    if (defer(known.size)) return;
     img.src = known.url;
     return;
   }

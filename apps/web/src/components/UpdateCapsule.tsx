@@ -2,6 +2,7 @@
 // small moon beside what the capsule already holds, which stretches once to announce a version
 // ready, then folds back. It opens the card (AppUpdate.tsx), loaded on demand.
 import type { AppInfo } from "@moonagentic/protocol";
+import { tr } from "../i18n/text.ts";
 import {
   memo,
   type ReactNode,
@@ -132,7 +133,7 @@ const Segment = memo(function Segment({ app }: { app: AppInfo }) {
     <button
       ref={button}
       className={`useg ${says.tone}${rising ? " rise" : ""}`}
-      aria-label={`Mise à jour : ${says.title}, ${says.sub}`}
+      aria-label={tr("updateAria", says.title, says.sub)}
       aria-haspopup="dialog"
       onClick={() => {
         foldCapsule();

@@ -44,6 +44,51 @@ describe("Réglages · Modèles, Hermes, Utilisation et Stockage", () => {
     env.server.stderr?.on("data", collect);
   });
   afterAll(() => env?.stop());
+  it(
+    "previews text, contrast, density and motion on one card, applies and restores at 320px",
+    () =>
+      withPage(
+        env,
+        { path: "/reglages/appearance", viewport: { width: 320, height: 692 } },
+        async (page, errors) => {
+          const choice = page.getByLabel("Taille du texte", { exact: true });
+          const font = () => page.evaluate(() => getComputedStyle(document.body).fontSize);
+          const preview = page.getByRole("group", { name: "Aperçu de l’affichage" });
+          const size = () => preview.evaluate((el) => getComputedStyle(el).fontSize);
+          await choice.waitFor();
+          expect(await font()).toBe("16px");
+          expect(await size()).toBe("15px");
+          await choice.selectOption("150");
+          await page.getByLabel("Contraste renforcé").check();
+          await page.getByLabel("Espacement", { exact: true }).selectOption("roomy");
+          await page.getByLabel("Réduire les animations").check();
+          await poll(size).toBe("22.5px");
+          expect(await font()).toBe("16px");
+          expect(await page.locator("#main").evaluate((el) => el.inert)).toBe(true);
+          await byBtn(page, "Appliquer l’affichage").click();
+          await poll(font).toBe("24px");
+          const opts = () =>
+            page.evaluate(() => {
+              const { reading, contrast, density, motion } = document.documentElement.dataset;
+              return [reading, contrast, density, motion];
+            });
+          expect(await opts()).toEqual(["150", "high", "roomy", "reduce"]);
+          expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+          await byBtn(page, "Rétablir l’affichage précédent").click();
+          await poll(font).toBe("16px");
+          expect(await opts()).toEqual(["100", "auto", "normal", "system"]);
+          await choice.selectOption("125");
+          await byBtn(page, "Appliquer l’affichage").click();
+          await page.reload();
+          await poll(font).toBe("20px");
+          await byBtn(page, "Valeurs par défaut").click();
+          await byBtn(page, "Annuler l’aperçu").click();
+          await poll(size).toBe("18.75px");
+          expect(errors).toEqual([]);
+        },
+      ),
+    30000,
+  );
 
   it("picks favorites from Réglages › Modèles and orders the wheel across windows", () =>
     withPage(env, { path: "/reglages/models", ...DESK }, (one, errors) =>
@@ -523,7 +568,30 @@ describe("Réglages · Mémoire et serveurs MCP par projet", () => {
     const answer = page.getByText(`Tu m'as demandé : « ${text} »`);
     await answer.waitFor();
     await page.getByText("Modifier src/app.ts").first().waitFor();
-    return { servers, answer: (await answer.textContent()) ?? "" };
+    // A tool follows the last fragment. Compare the rendered message with
+    // the committed demo reply before testing both inclusion and exclusion:
+    // a prefix alone would incorrectly pass the exclusion assertion.
+    const id = await page
+      .locator(".feed [data-item]")
+      .filter({ has: answer })
+      .getAttribute("data-item");
+    expect(id).toBeTruthy();
+    const db = new DatabaseSync(path.join(env.dataDir, "state.sqlite"), { readOnly: true });
+    try {
+      // Another thread may already be asking to modify the same file.
+      // Only a subsequent item in this reply's own thread seals the text.
+      const reply = db.prepare(`SELECT json_extract(a.data, '$.text') AS text
+        FROM items a WHERE a.id = ? AND json_extract(a.data, '$.kind')='agent'
+        AND EXISTS (SELECT 1 FROM items b WHERE b.thread_id=a.thread_id AND b.seq>a.seq
+          AND json_extract(b.data, '$.kind') IN ('tool','permission'))`);
+      await poll(() => reply.get(id!)?.text).toBeTruthy();
+      const full = String(reply.get(id!)!.text).trim();
+      expect(full).toContain(`Tu m'as demandé : « ${text} »`);
+      await poll(async () => (await answer.textContent())?.trim()).toBe(full);
+      return { servers, answer: full };
+    } finally {
+      db.close();
+    }
   }
   const openServers = async (page: Page) => {
     await byBtn(page, "Réglages").click();
@@ -565,7 +633,27 @@ describe("Réglages · Mémoire et serveurs MCP par projet", () => {
       await byBtn(sheet, "Tous les projets", true).click();
       await bySwitch(sheet, /relecteurs et l'arbitre d'une revue/).click();
       const sub = () => row.locator("small").textContent();
+      const matrix = byDlg(page, "Matrice des accès MCP");
+      await byBtn(sheet, "Prévisualiser la portée").click();
+      await matrix.getByText(/accès ajoutés/).waitFor();
+      await matrix.getByText(/Connexion actuelle inconnue/).waitFor();
+      expect(await sub()).toBe("Alpha");
+      await byBtn(matrix, "Appliquer cette portée").click();
+      await gone(matrix);
       await poll(sub).toBe("Tous les projets · relecteurs compris");
+      // Undo and redo via the very same preview. Neither proposal may widen
+      // the actual scope until it has been confirmed.
+      for (const [before, after] of [
+        ["Tous les projets · relecteurs compris", "Alpha"],
+        ["Alpha", "Tous les projets · relecteurs compris"],
+      ] as const) {
+        await byBtn(sheet, "Préparer le retour").click();
+        await byBtn(matrix, "Appliquer cette portée").waitFor();
+        expect(await sub()).toBe(before);
+        await byBtn(matrix, "Appliquer cette portée").click();
+        await gone(matrix);
+        await poll(sub).toBe(after);
+      }
       await byBtn(sheet, "Fermer", true).click();
       await closeSettings(page);
       const again = await askMcp(page, "Beta", "Trois");
@@ -580,15 +668,26 @@ describe("Réglages · Mémoire et serveurs MCP par projet", () => {
     const script = path.join(env.dir, "outils.cjs");
     writeFileSync(
       script,
-      `require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
+      `require("node:fs").writeFileSync(__filename+".seen","probe");
+require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
   const m = JSON.parse(line); if (m.id === undefined) return;
   const result = m.method === "initialize"
     ? { protocolVersion: "2025-06-18", capabilities: {} }
-    : { tools: [{ name: "browser_click", description: "Clique" }, { name: "browser_type" }] };
+    : { tools: [{ name: "browser_click", description: "Clique",inputSchema:{properties:{target:{default:"VALEUR-PRIVEE"}}} }, { name: "browser_type" }] };
   process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: m.id, result }) + "\\n");
 });`,
     );
-    return withPage(env, undefined, async (page) => {
+    return withPage(env, { raw: true }, async (page) => {
+      // Inspect replies too: hiding a value in JSX would still send it to the phone.
+      const metadata: string[] = [];
+      page.on("websocket", (ws) =>
+        ws.on("framereceived", ({ payload }) => {
+          const msg = JSON.parse(String(payload));
+          if (msg.type === "mcpServers" || msg.type === "mcpTools") metadata.push(String(payload));
+          if (msg.type === "snapshot") metadata.push(JSON.stringify(msg.snapshot.mcpServers));
+        }),
+      );
+      await page.goto(env.url);
       const list = await openServers(page);
       await byBtn(list, "Ajouter un serveur").click();
       const add = byDlg(page, "Ajouter un serveur");
@@ -598,7 +697,14 @@ describe("Réglages · Mémoire et serveurs MCP par projet", () => {
       const row = byBtn(list, /^navigateur/);
       await row.click();
       const sheet = byDlg(page, "navigateur");
+      await byBtn(sheet, "Consulter la matrice").click();
+      const matrix = byDlg(page, "Matrice des accès MCP");
+      await matrix.getByText(/Outils inconnus/).waitFor();
+      await byBtn(matrix, "Retour", true).click();
+      await gone(matrix);
       await byBtn(sheet, /^Outils/).click();
+      expect(existsSync(script + ".seen")).toBe(false);
+      await byBtn(sheet, "Vérifier maintenant").click();
       const tools = sheet.getByLabel("Outils de navigateur");
       await tools.getByText("browser_click").waitFor({ timeout: 30_000 });
       await tools.getByText("browser_type").waitFor();
@@ -608,6 +714,22 @@ describe("Réglages · Mémoire et serveurs MCP par projet", () => {
       await demo.click();
       await poll(() => demo.getAttribute("aria-checked")).toBe("false");
       await shot(page, "s3-outils-agents");
+      await byBtn(sheet, "Prévisualiser la portée").click();
+      await matrix.getByText(/champs annoncés · target/).waitFor();
+      expect(await matrix.innerText()).not.toContain("VALEUR-PRIVEE");
+      expect(await matrix.innerText()).not.toContain(script);
+      expect(metadata.join(" ")).toContain("browser_click");
+      expect(metadata.join(" ")).toContain("navigateur");
+      expect(metadata.join(" ")).not.toContain("outils.cjs");
+      expect(metadata.join(" ")).not.toContain("VALEUR-PRIVEE");
+      expect(existsSync(script + ".seen")).toBe(true);
+      await byBtn(matrix, "Appliquer cette portée").click();
+      await gone(matrix);
+      await byBtn(sheet, "Préparer le retour").click();
+      await matrix.getByText(/accès ajoutés/).waitFor();
+      await byBtn(matrix, "Retour", true).click();
+      await gone(matrix);
+      await byBtn(sheet, "Annuler les modifications").click();
       await poll(() => row.locator("small").textContent()).not.toBe("Tous les projets");
       await byBtn(sheet, "Fermer", true).click();
       await closeSettings(page);

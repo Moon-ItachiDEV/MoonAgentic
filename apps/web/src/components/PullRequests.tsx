@@ -1,4 +1,6 @@
-import type { Thread } from "@moonagentic/protocol";
+import { tr } from "../i18n/text.ts";
+import { openDelivery } from "../delivery/open.ts";
+import type { Thread, PullRequestInfo } from "@moonagentic/protocol";
 import { lazy, Suspense, useState } from "react";
 import { connection } from "../connection.ts";
 import {
@@ -21,7 +23,7 @@ function Card(props: { row: PrRow; onOpenThread: (id: string) => void }) {
   const { row } = props;
   const { thread } = row;
   const { pr, error, merge } = usePullRequest(thread, thread.pr);
-  const [merging, setMerging] = useState(false);
+  const [merging, setMerging] = useState<PullRequestInfo | null>(null);
   const [mergeSeen, setMergeSeen] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
   const busy = thread.status === "running";
@@ -30,7 +32,7 @@ function Card(props: { row: PrRow; onOpenThread: (id: string) => void }) {
   const ask = (text: string) => {
     setSendError(null);
     if (!connection.send({ type: "thread.send", threadId: thread.id, text })) {
-      setSendError("Pas de connexion au serveur");
+      setSendError(tr("noConnection"));
       return;
     }
     props.onOpenThread(thread.id);
@@ -45,23 +47,27 @@ function Card(props: { row: PrRow; onOpenThread: (id: string) => void }) {
         {busy ? (
           <span className="wkp">
             <Glyph />
-            Un agent y travaille
+            {tr("assigned")}
           </span>
         ) : row.kind === "ready" ? (
-          <span className="okp">Prête à fusionner</span>
+          <span className="okp">{tr("readyToMerge")}</span>
+        ) : row.kind === "unknown" ? (
+          <span className="ppill">{tr("prToVerify")}</span>
         ) : row.kind === "failed" ? (
-          <span className="errp">Checks en échec</span>
+          <span className="errp">{tr("checksFailed")}</span>
         ) : row.kind === "conflict" ? (
-          <span className="errp">Conflit</span>
+          <span className="errp">{tr("conflictShort")}</span>
         ) : row.kind === "blocked" ? (
-          <span className="errp">Bloquée</span>
+          <span className="errp">{tr("blocked")}</span>
         ) : row.kind === "pending" ? (
           <span className="wkp">
             <i className="t2-spin" />
-            Vérifications en cours
+            {row.pr.mergePending && row.pr.checks !== "pending"
+              ? tr("checking")
+              : tr("runningChecks")}
           </span>
         ) : (
-          <span className="ppill">Brouillon</span>
+          <span className="ppill">{tr("draft")}</span>
         )}
       </div>
       <b className="sct">{pr?.title ?? thread.title}</b>
@@ -94,21 +100,21 @@ function Card(props: { row: PrRow; onOpenThread: (id: string) => void }) {
           )}
         </div>
       ) : (
-        <p className="pcw">{error ?? "Lecture sur GitHub…"}</p>
+        <p className="pcw">{error ?? tr("readingGithub")}</p>
       )}
       {(row.kind === "ready" || sendError) && <p className="pcw">{sendError ?? row.note}</p>}
       <div className="rqa">
         <button className="b2 soft press" onClick={() => props.onOpenThread(thread.id)}>
-          Ouvrir le fil
+          {tr("openThread")}
         </button>
         {pr && failed && !busy && (
           <button className="b2 ink press" onClick={() => ask(fixCiRequest(pr))}>
-            Demander de corriger
+            {tr("askToFix")}
           </button>
         )}
         {pr && !failed && pr.conflicts && !busy && (
           <button className="b2 ink press" onClick={() => ask(conflictFixRequest(pr))}>
-            Résoudre le conflit
+            {tr("resolveConflict")}
           </button>
         )}
         {pr && canMerge(pr) && (
@@ -116,16 +122,16 @@ function Card(props: { row: PrRow; onOpenThread: (id: string) => void }) {
             className="b2 ink press"
             onClick={() => {
               setMergeSeen(true);
-              setMerging(true);
+              setMerging(pr);
             }}
           >
-            Fusionner
+            {tr("merge")}
           </button>
         )}
       </div>
       {pr && mergeSeen && (
         <Suspense fallback={null}>
-          <MergeSheet open={merging} pr={pr} onMerge={merge} onClose={() => setMerging(false)} />
+          <MergeSheet target={merging} pr={pr} onMerge={merge} onClose={() => setMerging(null)} />
         </Suspense>
       )}
     </div>
@@ -141,12 +147,17 @@ export function PullRequests(props: { threads: Thread[]; onOpenThread: (id: stri
   const [tab, setTab] = useState<"open" | "merged">("open");
   return (
     <div className="view" id="view">
-      <div className="ovtabs" role="tablist" aria-label="Pull requests">
+      <div className="ovtabs" role="tablist" aria-label={tr("pullRequests")}>
         <button role="tab" aria-selected={tab === "open"} onClick={() => setTab("open")}>
-          Ouvertes · {board.rows.length}
+          {tr("openPrs")} {board.rows.length}
         </button>
         <button role="tab" aria-selected={tab === "merged"} onClick={() => setTab("merged")}>
-          Fusionnées
+          {tr("mergedPlural")}
+        </button>
+      </div>
+      <div className="search-tools">
+        <button className="press" onClick={() => openDelivery()}>
+          {tr("dependenciesReleases")}
         </button>
       </div>
       {tab === "open" ? (
@@ -159,7 +170,7 @@ export function PullRequests(props: { threads: Thread[]; onOpenThread: (id: stri
             <span className="eic">
               <I n="check" s={24} />
             </span>
-            <b>Aucune pull request ouverte</b>
+            <b>{tr("noOpenPr")}</b>
           </div>
         )
       ) : board.merged.length ? (
@@ -171,7 +182,9 @@ export function PullRequests(props: { threads: Thread[]; onOpenThread: (id: stri
               </span>
               <span className="tx">
                 {t.title}
-                <small>#{t.pr!.number} · fusionnée aujourd'hui</small>
+                <small>
+                  #{t.pr!.number} {tr("mergedToday")}
+                </small>
               </span>
             </a>
           ))}
@@ -181,7 +194,7 @@ export function PullRequests(props: { threads: Thread[]; onOpenThread: (id: stri
           <span className="ei">
             <I n="merge" s={24} />
           </span>
-          <b>Aucune fusion aujourd'hui</b>
+          <b>{tr("noMergeToday")}</b>
         </div>
       )}
       <div className="end" />

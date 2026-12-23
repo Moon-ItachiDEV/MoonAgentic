@@ -839,3 +839,23 @@ button.memscope[aria-expanded="true"] {
   order: 3;
   width: 100%;
 }
+
+.memtop .memtabs button,
+.memtop .memadd {
+  height: auto;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  padding-block: 5px;
+  line-height: 1.3;
+}
+.mem .memtop {
+  flex-wrap: wrap;
+}
+.memtop .memtabs {
+  max-width: 100%;
+  flex-wrap: wrap;
+}
+html[data-dev="touch"] .memtop :is(.memtabs button, .memadd) {
+  min-height: 44px;
+}

@@ -1,3 +1,4 @@
+import { region } from "../i18n/locale.ts";
 // Réglages › Utilisation: what the agents' turns used this month, as each agent counted it,
 // where it went, the threads that used the most, and what each subscription has left.
 import type { AgentInfo, UsageRow } from "@moonagentic/protocol";
@@ -328,7 +329,7 @@ export function Usage({ agents }: { agents: AgentInfo[] }) {
     const spent = costText(g.cost);
     return [
       agent !== bareName(g.key) ? agent : undefined,
-      `${g.turns.toLocaleString("fr-FR")} tour${g.turns > 1 ? "s" : ""}`,
+      `${g.turns.toLocaleString(region())} tour${g.turns > 1 ? "s" : ""}`,
       spent,
     ]
       .filter(Boolean)
@@ -384,11 +385,11 @@ export function Usage({ agents }: { agents: AgentInfo[] }) {
         <div className="usg-stats">
           <div>
             <span>Tours</span>
-            <b>{use.turns.toLocaleString("fr-FR")}</b>
+            <b>{use.turns.toLocaleString(region())}</b>
           </div>
           <div>
             <span>Fils</span>
-            <b>{use.threads.toLocaleString("fr-FR")}</b>
+            <b>{use.threads.toLocaleString(region())}</b>
           </div>
           <div>
             <span>Par tour</span>

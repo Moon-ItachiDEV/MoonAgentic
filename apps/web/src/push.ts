@@ -1,6 +1,8 @@
 // Web Push on this device: the notifications that arrive while MoonAgentic is closed. The
 // browser subscribes with the server's public key; the server then sends each notice through
 // the browser's push service, encrypted for this browser alone.
+import { MAX_MUTED_PROJECTS } from "@moonagentic/protocol";
+import { tr } from "./i18n/text.ts";
 import { connection, newId } from "./connection.ts";
 import { notificationsOn, registration } from "./notifications.ts";
 import { readPref, writePref } from "./prefs.ts";
@@ -40,13 +42,17 @@ async function subscribe(): Promise<void> {
   const p256dh = json.keys?.p256dh;
   const auth = json.keys?.auth;
   if (!json.endpoint || !p256dh || !auth) throw new Error("Abonnement push incomplet.");
+  const muted = mutedProjects();
+  if (!muted) throw new Error(tr("projectMuteStorage"));
+  if (muted.length > MAX_MUTED_PROJECTS)
+    throw new Error(tr("projectMuteLimit", MAX_MUTED_PROJECTS));
   await connection.ask({
     type: "push.subscribe",
     requestId: newId(),
     endpoint: json.endpoint,
     p256dh,
     auth,
-    muted: mutedProjects(),
+    muted,
   });
 }
 

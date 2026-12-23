@@ -178,6 +178,82 @@ describe("app-lock", () => {
     }
   });
 
+  it("never lets the desktop shell lock a window still in use, and gives it the hour once out of sight", async () => {
+    vi.useFakeTimers();
+    try {
+      const listeners = new Map<string, Set<() => void>>();
+      const target = {
+        addEventListener: (t: string, fn: () => void) =>
+          void listeners.set(t, (listeners.get(t) ?? new Set()).add(fn)),
+        removeEventListener: (t: string, fn: () => void) => void listeners.get(t)?.delete(fn),
+      };
+      const fire = (t: string) => listeners.get(t)?.forEach((fn) => fn());
+      vi.stubGlobal("window", target);
+      // `backgroundThrottling` is off: the document never says it is hidden, the shell does.
+      vi.stubGlobal("document", { ...target, hidden: false });
+      vi.stubGlobal("navigator", {});
+      vi.stubGlobal("location", new URL("http://127.0.0.1/"));
+      vi.stubGlobal("history", { state: null });
+      let visible: (value: boolean) => void = () => undefined;
+      let power: (phase: "suspend" | "resume") => void = () => undefined;
+      // What the shell does with it: locked when told so, or once the hour it was given passed.
+      let told: [boolean, (number | null)?] = [false, null];
+      const shellLocked = () => told[0] || (!!told[1] && Date.now() >= told[1]);
+      vi.stubGlobal("moonDesktop", {
+        notify: async () => "shown",
+        close: () => undefined,
+        onOpen: () => undefined,
+        onVisible: (fn: typeof visible) => void (visible = fn),
+        onPower: (fn: typeof power) => void (power = fn),
+        locked: (...args: typeof told) => void (told = args),
+      });
+      const { api } = storage();
+      vi.resetModules();
+      vi.stubGlobal("localStorage", api);
+      const { connection } = await import("./connection.ts");
+      const state = { ...connection.getState(), lockPin: true };
+      vi.spyOn(connection, "getState").mockReturnValue(state as never);
+      const { appLock, watchIdle } = await import("./app-lock.ts");
+      appLock.setAfter("5");
+      (await import("./notifications.ts")).startNotifications();
+      const stop = watchIdle(() => true);
+      const minutes = async (count: number, busy: boolean) => {
+        for (let i = 0; i < count; i++) {
+          await vi.advanceTimersByTimeAsync(MIN);
+          if (busy) fire("keydown");
+        }
+      };
+
+      await minutes(20, true);
+      expect([appLock.locked(), shellLocked()]).toEqual([false, false]);
+      // Closed to the tray after a while of reading: the hour runs from the last touch.
+      await minutes(2, false);
+      visible(false);
+      await minutes(2, false);
+      expect([appLock.locked(), shellLocked()]).toEqual([false, false]);
+      visible(true);
+      await minutes(4, false);
+      expect([appLock.locked(), shellLocked()]).toEqual([false, false]);
+      visible(false);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(told).toEqual([false, Date.now() + MIN]);
+      visible(true);
+      // Neither does the page run while the computer sleeps: the hour is given before.
+      await vi.advanceTimersByTimeAsync(0);
+      expect(told).toEqual([false, null]);
+      power("suspend");
+      expect(told).toEqual([false, Date.now() + 5 * MIN]);
+      power("resume");
+      expect(told).toEqual([false, null]);
+      fire("pagehide");
+      expect(told).toEqual([false, Date.now() + 5 * MIN]);
+      stop();
+    } finally {
+      vi.restoreAllMocks();
+      vi.useRealTimers();
+    }
+  });
+
   it("paints the AppLock layer (.lockl) strictly above every fixed popover, menu, and banner", () => {
     const srcDir = import.meta.dirname;
     const cssFiles: string[] = [];

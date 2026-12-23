@@ -1,5 +1,7 @@
+import { tr } from "./i18n/text.ts";
 // The side bar's « Pull requests » block: what GitHub last said of each thread's pull
 // request, put in the order the user deals with them. Pure, so it is easy to test.
+import { canConfirmMerge, prReady } from "@moonagentic/protocol";
 import type {
   PullRequestCheck,
   PullRequestInfo,
@@ -8,13 +10,13 @@ import type {
 } from "@moonagentic/protocol";
 
 /** What a pull request waits for, most pressing first. */
-export type PrKind = "failed" | "conflict" | "blocked" | "pending" | "ready" | "draft";
+export type PrKind = "failed" | "conflict" | "blocked" | "pending" | "unknown" | "ready" | "draft";
 
 export interface PrRow {
   thread: Thread;
   pr: ThreadPullRequest;
   kind: PrKind;
-  /** Its place in the merge order, from 1, for a pull request that is ready. */
+  /** Position in the local list. The dependency map alone advises on merge order. */
   order?: number;
   /** One line under its title: what it waits for, in words. */
   note: string;
@@ -26,45 +28,45 @@ const RANK: Record<PrKind, number> = {
   conflict: 1,
   blocked: 2,
   pending: 3,
-  ready: 4,
-  draft: 5,
+  unknown: 4,
+  ready: 5,
+  draft: 6,
 };
-
-const ORDINAL = (n: number) => (n === 1 ? "En 1ʳᵉ" : `En ${n}ᵉ`);
 
 export function prKind(pr: ThreadPullRequest): PrKind {
   if (pr.state === "draft") return "draft";
   if (pr.checks === "failed") return "failed";
   if (pr.conflicts) return "conflict";
   if (pr.blocked) return "blocked";
-  if (pr.checks === "pending") return "pending";
-  return "ready";
+  if (pr.checks === "pending" || pr.mergePending) return "pending";
+  return prReady(pr) ? "ready" : "unknown";
 }
 
 /** The branch a thread's pull request goes into, as its workspace knows it. */
 const baseOf = (t: Thread) => t.workspace?.baseBranch ?? "main";
 
-function note(kind: PrKind, t: Thread, order?: number): Pick<PrRow, "note" | "tone"> {
+function note(kind: PrKind, t: Thread): Pick<PrRow, "note" | "tone"> {
   switch (kind) {
     case "failed":
-      return { note: "Échec de la CI", tone: "err" };
+      return { note: tr("failedCi"), tone: "err" };
     case "conflict":
-      return { note: `Conflits avec ${baseOf(t)}`, tone: "warn" };
+      return { note: tr("conflictsWith", baseOf(t)), tone: "warn" };
     case "blocked":
-      return { note: "Bloquée par les règles du dépôt", tone: "warn" };
+      return { note: tr("blockedByRules"), tone: "warn" };
     case "pending":
-      return { note: "CI en cours", tone: "" };
+      return { note: tr("pendingCi"), tone: "" };
     case "draft":
-      return { note: "Brouillon", tone: "" };
+      return { note: tr("draft"), tone: "" };
     case "ready":
-      return { note: `${ORDINAL(order ?? 1)} · prête à fusionner`, tone: "ok" };
+      return { note: tr("passedChecks"), tone: "ok" };
+    case "unknown":
+      return { note: tr("unknownChecks"), tone: "warn" };
   }
 }
 
 /**
  * The open pull requests of the threads still in the list, those that need the user first.
- * Ready ones are numbered in the order to merge them: the oldest first, since GitHub does
- * not say which one another depends on. Merged ones are only counted, those of today.
+ * Oldest first in the local list, independently of the read-only dependency map.
  */
 export function prBoard(
   threads: Thread[],
@@ -93,7 +95,7 @@ export function prBoard(
       const pr = thread.pr!;
       const kind = prKind(pr);
       const order = kind === "ready" ? ready.indexOf(thread) + 1 : undefined;
-      return { thread, pr, kind, ...(order ? { order } : {}), ...note(kind, thread, order) };
+      return { thread, pr, kind, ...(order ? { order } : {}), ...note(kind, thread) };
     })
     .sort(
       (a, b) =>
@@ -136,40 +138,41 @@ export function prSteps(pr: PullRequestInfo): PrStep[] {
     key: `c${i}:${c.name}`,
     label: c.name,
     state: c.state === "passed" ? "done" : c.state === "failed" ? "failed" : "running",
-    ...(c.state === "failed" ? { tag: { text: "Échec", tone: "err" as const } } : {}),
+    ...(c.state === "failed" ? { tag: { text: tr("failure"), tone: "err" as const } } : {}),
     ...(c.url ? { url: c.url } : {}),
   }));
   if (pr.state === "merged") {
-    steps.push({ key: "merge", label: `Fusionnée dans ${pr.base}`, state: "done" });
+    steps.push({ key: "merge", label: tr("mergedInto", pr.base), state: "done" });
     return steps;
   }
   if (pr.state === "closed") {
-    steps.push({ key: "merge", label: "Fermée sans être fusionnée", state: "next" });
+    steps.push({ key: "merge", label: tr("closedUnmerged"), state: "next" });
     return steps;
   }
+  if (!checks.length) steps.push({ key: "checks", label: tr("unknownChecks"), state: "next" });
   if (pr.conflicts) {
     steps.push({
       key: "conflicts",
-      label: `Conflits avec ${pr.base}`,
+      label: tr("conflictsWith", pr.base),
       state: "failed",
-      tag: { text: "À résoudre", tone: "warn" },
+      tag: { text: tr("toResolve"), tone: "warn" },
     });
   } else if (pr.conflicts === false) {
-    steps.push({ key: "conflicts", label: `Pas de conflit avec ${pr.base}`, state: "done" });
+    steps.push({ key: "conflicts", label: tr("cleanMerge", pr.base), state: "done" });
   }
   if (pr.blocked) {
     steps.push({
       key: "rules",
-      label: "Règles du dépôt",
+      label: tr("repositoryRules"),
       state: "failed",
-      tag: { text: "Bloquée", tone: "warn" },
+      tag: { text: tr("blocked"), tone: "warn" },
     });
   }
   steps.push({
     key: "merge",
-    label: `Fusion dans ${pr.base}`,
+    label: tr("mergeInto", pr.base),
     state: "yours",
-    tag: { text: pr.state === "draft" ? "Brouillon" : "Par toi", tone: "" },
+    tag: { text: pr.state === "draft" ? tr("draft") : tr("byYou"), tone: "" },
   });
   return steps;
 }
@@ -179,8 +182,7 @@ export function prSteps(pr: PullRequestInfo): PrStep[] {
  * the conflicts (null), it cannot: the button waits for the answer.
  */
 export function canMerge(pr: PullRequestInfo): boolean {
-  if (pr.state !== "open" || pr.conflicts !== false || pr.blocked) return false;
-  return !pr.checks.some((c) => c.state === "failed" || c.state === "pending");
+  return canConfirmMerge(pr, true);
 }
 
 /** What the thread's agent is asked when the CI of its pull request is red. */

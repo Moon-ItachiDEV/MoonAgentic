@@ -1,3 +1,4 @@
+import { tr } from "../i18n/text.ts";
 import type { Project } from "@moonagentic/protocol";
 import { Suspense, useEffect } from "react";
 import { BotsNavIcon } from "../bots/icons.tsx";
@@ -14,7 +15,17 @@ import { ProjectIcon } from "./ProjectIcon.tsx";
 
 export type TabPop = "projects" | "bots" | "planner" | null;
 const POS = { projects: 1, bots: 2, planner: 3 } as const;
-const LABEL = { projects: "Projets", bots: "Bots", planner: "Planner" } as const;
+const LABEL = {
+  get projects() {
+    return tr("projects");
+  },
+  get bots() {
+    return tr("bots");
+  },
+  get planner() {
+    return tr("planner");
+  },
+} as const;
 
 // The bots' list comes with their mascots and styles: fetched once the tabs are in sight, and
 // retried on the next tap if the chunk could not be fetched once.
@@ -56,17 +67,17 @@ export function TabBar(props: {
     >
       <span className="bd">
         {icon}
-        {id === "projects" && waiting && <i role="img" aria-label="Un agent attend ta réponse" />}
+        {id === "projects" && waiting && <i role="img" aria-label={tr("agentWaits")} />}
         {id === "bots" && unreadBots > 0 && (
           <i role="img" aria-label={unreadBotsLabel(unreadBots)} />
         )}
-        {id === "planner" && props.plannerNeeds && <i role="img" aria-label="Une tâche t'attend" />}
+        {id === "planner" && props.plannerNeeds && <i role="img" aria-label={tr("taskWaits")} />}
       </span>
       {LABEL[id]}
     </button>
   );
   return (
-    <nav className="tabbar" aria-label="Sections" inert={keyboard}>
+    <nav className="tabbar" aria-label={tr("sections")} inert={keyboard}>
       <button
         className={pop ? undefined : "on"}
         aria-current={pop ? undefined : "page"}
@@ -75,7 +86,7 @@ export function TabBar(props: {
         <span className="bd">
           <I n="tbubble" s={24} />
         </span>
-        Nouveau
+        {tr("newTask")}
       </button>
       {tab("projects", <I n="stack" s={24} />)}
       {tab("bots", <BotsNavIcon s={24} />)}
@@ -126,14 +137,14 @@ export function TabPopover(props: {
                 <I n="lock" s={15} className="lk" />
               ) : (
                 waitingCount(live, p.id) > 0 && (
-                  <span className="ud" role="img" aria-label="Un fil t'attend" />
+                  <span className="ud" role="img" aria-label={tr("threadWaits")} />
                 )
               )}
             </button>
           ))}
           <button className="pi2 add" role="menuitem" onClick={props.onNewProject}>
             <I n="plus" s={19} />
-            <span className="nm">Nouveau projet</span>
+            <span className="nm">{tr("newProject")}</span>
           </button>
         </>
       )}
@@ -150,7 +161,7 @@ export function TabPopover(props: {
           </ErrorBoundary>
           <button className="pi2 add" role="menuitem" onClick={props.onOpenBots}>
             <BotsNavIcon s={19} />
-            <span className="nm">Tous les bots</span>
+            <span className="nm">{tr("allBots")}</span>
           </button>
         </>
       )}
@@ -169,7 +180,7 @@ export function TabPopover(props: {
           </ErrorBoundary>
           <button className="pi2 add" role="menuitem" onClick={() => props.onOpenPlanner()}>
             <PlannerNavIcon s={19} />
-            <span className="nm">Tout le Planner</span>
+            <span className="nm">{tr("allPlanner")}</span>
           </button>
         </>
       )}

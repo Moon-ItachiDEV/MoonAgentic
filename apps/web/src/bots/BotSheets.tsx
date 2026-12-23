@@ -1,3 +1,4 @@
+import { region } from "../i18n/locale.ts";
 // The sheets over the bots' pages: make a bot (as in his video) or change its look, the
 // templates, about the hidden ones, a routine's runs, a bot's library, settings and section.
 import {
@@ -696,7 +697,7 @@ function Settings(props: { env: BotsEnv; bot: Bot; onDelete: () => void }) {
 function Section(props: { env: BotsEnv; bot: Bot; onDone: () => void }) {
   const { env, bot } = props;
   const taken = [...new Set(env.bots.flatMap((b) => (b.section ? [b.section] : [])))].sort((a, b) =>
-    a.localeCompare(b, "fr"),
+    a.localeCompare(b, region()),
   );
   const [name, setName] = useState("");
   const put = (section: string | null) => {

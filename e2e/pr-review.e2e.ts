@@ -188,6 +188,22 @@ describe("/revue", () => {
         .first()
         .waitFor();
       await snap("r4-synthese");
+      await byBtn(card, "Avis et preuves").click();
+      const proof = byDlg(page, "Avis et preuves");
+      await proof
+        .getByText(/Modèle commun avec/)
+        .first()
+        .waitFor();
+      await byBtn(proof, "Justifier le point 1", true).click();
+      const keep = byBtn(proof, "Retenir comme bloquant");
+      expect(await keep.isDisabled()).toBe(true);
+      await proof
+        .getByLabel("Justification humaine")
+        .fill("Reproduit dans le test local du total sur le commit sélectionné.");
+      await proof.getByLabel("Test reproduit, si disponible").fill("somme.test.ts");
+      await keep.click();
+      await proof.getByText("Décision enregistrée").waitFor();
+      await byBtn(proof, "Fermer", true).click();
       // Publishing from the review card posts the synthesis comment via stdin and the MoonAgentic Review status.
       await byBtn(card, "Publier sur GitHub").click();
       const publishedLink = card.getByRole("link", { name: "Publiée sur GitHub" });
@@ -202,6 +218,8 @@ describe("/revue", () => {
       expect(recorded.comments).toHaveLength(1);
       expect(recorded.comments[0]!.body).toContain("<!-- moonagentic-review -->");
       expect(recorded.comments[0]!.body).toContain("src/answer.ts:1");
+      expect(recorded.comments[0]!.body).toContain("Décision humaine");
+      expect(recorded.comments[0]!.body).not.toContain("Reproduit dans le test local");
       expect(recorded.statuses).toHaveLength(1);
       expect(recorded.statuses[0]).toContain("context=MoonAgentic Review");
       expect(recorded.statuses[0]).toContain("state=failure");

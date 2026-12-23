@@ -1,3 +1,5 @@
+import { tr, count as plural } from "../i18n/text.ts";
+import { region } from "../i18n/locale.ts";
 // What the bots' pages show, worked out from the server's state: pure, so it is easy to test.
 import type { Bot, Item, QueuedMessage, Thread } from "@moonagentic/protocol";
 
@@ -36,7 +38,7 @@ export function botList(bots: readonly Bot[], threads: readonly Thread[], query 
     .filter((r) => !r.bot.hidden && (q ? fold(r.bot.name).includes(q) : !r.bot.pinned))
     .sort(latestFirst);
   const names = [...new Set(listed.flatMap((r) => (r.bot.section ? [r.bot.section] : [])))].sort(
-    (a, b) => a.localeCompare(b, "fr"),
+    (a, b) => a.localeCompare(b, region()),
   );
   return {
     pins: q
@@ -53,10 +55,10 @@ export function botList(bots: readonly Bot[], threads: readonly Thread[], query 
 /** What a line of the list says under the bot's name. */
 export function rowLine(row: BotRow): { text: string; quiet?: boolean } {
   const { bot, thread } = row;
-  if (bot.setup?.state === "making") return { text: "Se prépare sur le PC…", quiet: true };
-  if (bot.setup?.state === "failed") return { text: "Pas prêt", quiet: true };
-  if (thread?.status === "running") return { text: "Au travail…", quiet: true };
-  if (thread?.status === "waiting") return { text: "T'attend", quiet: true };
+  if (bot.setup?.state === "making") return { text: tr("preparingOnPc"), quiet: true };
+  if (bot.setup?.state === "failed") return { text: tr("notReady"), quiet: true };
+  if (thread?.status === "running") return { text: tr("workingOnIt"), quiet: true };
+  if (thread?.status === "waiting") return { text: tr("needsYou"), quiet: true };
   return { text: thread?.summary ?? "" };
 }
 
@@ -86,8 +88,7 @@ export function unreadBotsCount(bots: readonly Bot[], threads: readonly Thread[]
 }
 
 /** Accessible label for the unread bots badge in the sidebar. */
-export const unreadBotsLabel = (count: number): string =>
-  count === 1 ? "1 message non lu" : `${count} messages non lus`;
+export const unreadBotsLabel = (count: number): string => plural("unread", count);
 
 /** Midnight of the day `back` days before the one of `at`. */
 const dayStart = (at: number, back = 0): number => {
@@ -95,34 +96,35 @@ const dayStart = (at: number, back = 0): number => {
   return new Date(d.getFullYear(), d.getMonth(), d.getDate() - back).getTime();
 };
 const clock = (at: number) =>
-  new Date(at).toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" });
+  new Date(at).toLocaleTimeString(region(), { hour: "2-digit", minute: "2-digit" });
 
 /** When a line of the list last moved: « 16:35 », « hier », « lun. », « 12 nov. ». */
 export function rowTime(at: number, now = Date.now()): string {
   if (at >= dayStart(now)) return clock(at);
-  if (at >= dayStart(now, 1)) return "hier";
-  if (at >= dayStart(now, 6)) return new Date(at).toLocaleDateString("fr-FR", { weekday: "short" });
+  if (at >= dayStart(now, 1)) return tr("yesterday");
+  if (at >= dayStart(now, 6))
+    return new Date(at).toLocaleDateString(region(), { weekday: "short" });
   const sameYear = new Date(at).getFullYear() === new Date(now).getFullYear();
   return new Date(at).toLocaleDateString(
-    "fr-FR",
+    region(),
     sameYear
       ? { day: "numeric", month: "short" }
-      : { day: "2-digit", month: "2-digit", year: "2-digit" },
+      : { day: "numeric", month: "short", year: "numeric" },
   );
 }
 
 /** Over the messages of a new day: « Aujourd'hui 16:30 », « Hier 22:00 », « Lundi 09:12 ». */
 export function dayLabel(at: number, now = Date.now()): string {
   const time = clock(at);
-  if (at >= dayStart(now)) return `Aujourd'hui ${time}`;
-  if (at >= dayStart(now, 1)) return `Hier ${time}`;
+  if (at >= dayStart(now)) return tr("todayTime", time);
+  if (at >= dayStart(now, 1)) return tr("yesterdayTime", time);
   const d = new Date(at);
   if (at >= dayStart(now, 6)) {
-    const day = d.toLocaleDateString("fr-FR", { weekday: "long" });
+    const day = d.toLocaleDateString(region(), { weekday: "long" });
     return `${day.charAt(0).toUpperCase()}${day.slice(1)} ${time}`;
   }
   const sameYear = d.getFullYear() === new Date(now).getFullYear();
-  const date = d.toLocaleDateString("fr-FR", {
+  const date = d.toLocaleDateString(region(), {
     day: "numeric",
     month: "long",
     ...(sameYear ? {} : { year: "numeric" }),
@@ -166,10 +168,10 @@ const atOf = (item: Item): number => item.at;
 /** What an answered permission says, in a few words. */
 function permissionNote(item: Extract<Item, { kind: "permission" }>): string | undefined {
   if (!item.outcome) return undefined;
-  if (item.outcome === "cancelled") return `Demande annulée : ${item.title}`;
+  if (item.outcome === "cancelled") return tr("requestCancelled", item.title);
   const option = item.options.find((o) => o.optionId === item.outcome);
   const allowed = !option || option.kind.startsWith("allow");
-  return `${allowed ? "Autorisé" : "Refusé"} : ${item.title}`;
+  return `${allowed ? tr("allowed") : tr("denied")} : ${item.title}`;
 }
 
 /**
@@ -250,12 +252,12 @@ export function chatEntries(items: readonly Item[], now = Date.now()): ChatEntry
         // A question it asked and the answer, in one line; its other tools are left out.
         if (item.form !== "answered" || !item.answers?.length) break;
         stamp(item);
-        out.push({ k: "asked", key: item.id, text: `Ta réponse : ${item.answers.join(" · ")}` });
+        out.push({ k: "asked", key: item.id, text: tr("yourReply", item.answers.join(" · ")) });
         break;
       }
       case "cancelled":
         stamp(item);
-        out.push({ k: "asked", key: item.id, text: "Tour arrêté" });
+        out.push({ k: "asked", key: item.id, text: tr("turnStopped") });
         break;
       default:
         break;
@@ -281,20 +283,24 @@ export const queuedOf = (thread: Thread | undefined): QueuedMessage[] => thread?
 export function routinesLine(routines: readonly { active: boolean }[] | undefined): string {
   if (!routines) return "";
   const on = routines.filter((r) => r.active).length;
-  if (on) return `${on} active${on > 1 ? "s" : ""}`;
-  return routines.length ? "En pause" : "Aucune";
+  if (on) return plural("activeRoutines", on);
+  return routines.length ? tr("paused") : tr("noneFeminine");
 }
 
 /** When a routine runs next, as its page says it: « aujourd'hui à 18:00 », « demain à 07:00 ». */
 export function nextRun(at: number | undefined, now = Date.now()): string {
   if (!at) return "—";
   const time = clock(at);
-  if (at < dayStart(now, -1)) return `aujourd'hui à ${time}`;
-  if (at < dayStart(now, -2)) return `demain à ${time}`;
+  if (at < dayStart(now, -1)) return tr("todayAt", time);
+  if (at < dayStart(now, -2)) return tr("tomorrowAt", time);
   if (at < dayStart(now, -7)) {
-    return `${new Date(at).toLocaleDateString("fr-FR", { weekday: "long" })} à ${time}`;
+    return tr("when", new Date(at).toLocaleDateString(region(), { weekday: "long" }), time);
   }
-  return `le ${new Date(at).toLocaleDateString("fr-FR", { day: "numeric", month: "long" })} à ${time}`;
+  return tr(
+    "dateAt",
+    new Date(at).toLocaleDateString(region(), { day: "numeric", month: "long" }),
+    time,
+  );
 }
 
 /** A run of a routine, in its history: « Aujourd'hui 17:00 ». */
@@ -318,7 +324,10 @@ export function firstLine(text: string): string {
 
 /** How big a file is, in the library: « 12 ko », « 3,4 Mo ». */
 export function fileSize(bytes: number): string {
-  if (bytes < 1000) return `${bytes} o`;
-  if (bytes < 1_000_000) return `${Math.round(bytes / 1000)} ko`;
-  return `${(bytes / 1_000_000).toLocaleString("fr-FR", { maximumFractionDigits: 1 })} Mo`;
+  if (bytes < 1000) return tr("byteSize", bytes);
+  if (bytes < 1_000_000) return tr("kilobytes", Math.round(bytes / 1000));
+  return tr(
+    "megabytes",
+    (bytes / 1_000_000).toLocaleString(region(), { maximumFractionDigits: 1 }),
+  );
 }

@@ -1,3 +1,4 @@
+import { useFocusScope } from "../access/focus.ts";
 import {
   type ReactNode,
   type RefObject,
@@ -101,7 +102,10 @@ export function Dropdown(props: {
     };
     const outside = (event: PointerEvent) => {
       const target = event.target as Element;
-      if (box.current?.contains(target)) return;
+      // During the exit animation the menu no longer owns its opener. A
+      // second press is allowed to reopen it, just as Escape goes underneath.
+      if (!box.current || box.current.classList.contains("out") || box.current.contains(target))
+        return;
       // A menu opened beside it (« Notifications › ») is still part of it.
       if (target instanceof Element && target.closest(".ddm.side")) return;
       // A press on its own button closes it there; the button's click must not reopen it.
@@ -159,6 +163,7 @@ export function Dropdown(props: {
 
   // The keyboard starts on the chosen line, or the first one, once: placed again later (a
   // search narrowing the list, « Tous »), it stays where it is typed in.
+  useFocusScope(box, !!at, { modal: false, opener: anchor.current });
   const focused = useRef(false);
   useEffect(() => {
     if (!at || focused.current) return;
@@ -173,6 +178,7 @@ export function Dropdown(props: {
   return createPortal(
     <div
       ref={box}
+      tabIndex={-1}
       className={`ddm${at?.up ? " up" : ""}${props.className ? ` ${props.className}` : ""}`}
       role={props.role ?? "menu"}
       aria-label={props.label}

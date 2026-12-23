@@ -1,3 +1,4 @@
+import { reducedMotion } from "./access/reading.ts";
 /*
  * The decision card's motion that CSS alone cannot draw: the grey bar that slides from row to
  * row, the copy of the card that shows the tick of an answer then folds away, and the card
@@ -11,8 +12,7 @@ const OUT = "cubic-bezier(0.23, 1, 0.32, 1)";
 /** How long the tick shows on the copy before the card moves on. */
 export const TICK_MS = 360;
 
-export const still = (): boolean =>
-  typeof matchMedia !== "function" || matchMedia("(prefers-reduced-motion: reduce)").matches;
+export const still = (): boolean => typeof matchMedia !== "function" || reducedMotion();
 
 const canAnimate = (el: Element | null): el is HTMLElement =>
   !!el && typeof (el as HTMLElement).animate === "function" && !still();

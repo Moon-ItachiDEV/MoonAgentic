@@ -4,6 +4,8 @@ import { fileURLToPath } from "node:url";
 import {
   ORIGIN_MARK,
   REPLY_MARK,
+  queueRevision,
+  queueTurns,
   type ClientMessage,
   type Item,
   threadGroup,
@@ -2640,4 +2642,272 @@ describe("a project", () => {
       ),
     ).toBe(true);
   }, 90_000);
+});
+
+describe("one-place priority", () => {
+  it.each(["normal", "cancel", "together", "archived", "unavailable"])(
+    "keeps FIFO and the cap after %s",
+    async (outcome) => {
+      const env = await coordinated();
+      await act(env, { type: "coordinator.setParallel", parallel: 2 });
+      await arm(env);
+      const x = await openId(env, "occupé 1"),
+        y = await openId(env, "occupé 2");
+      await env.release();
+      await env.hold();
+      const a = await openId(env, "A"),
+        b = await openId(env, "B"),
+        c = await openId(env, "C");
+      const held = [a, b, c];
+      const order = () => env.hub.coordinators.missionOrder(env.coordinatorId);
+      const change = async (next: string | null, expected = order().revision) => {
+        await act(env, {
+          type: "thread.missionOrder",
+          threadId: env.coordinatorId,
+          requestId: "choose",
+          change: { next, expected },
+        });
+      };
+      expect(order()).toMatchObject({ order: held, limit: 2, active: 2 });
+      const old = order().revision;
+      await change(c);
+      expect(order().order).toEqual([c, a, b]);
+      await expect(change(a, old)).rejects.toThrow("changé");
+      await expect(change(x)).rejects.toThrow("absente");
+      // Reconnecting clients must read the one host choice, not replay a local action.
+      const second = new TestClient();
+      await act(
+        env,
+        { type: "thread.missionOrder", threadId: env.coordinatorId, requestId: "connect" },
+        second,
+      );
+      expect(second.messages.at(-1)).toMatchObject({
+        type: "missionOrder",
+        order: { next: c, order: [c, a, b] },
+      });
+      if (outcome === "cancel") {
+        await change(null);
+        expect(order().order).toEqual(held);
+      }
+      if (outcome === "archived") {
+        await env.hub.setArchived(c, true);
+        expect(order().order).toEqual([a, b]);
+        expect(order().note).toMatch(/archivée/);
+      }
+      if (outcome === "unavailable") {
+        const spy = vi.spyOn(env.hub.coordinators, "sendFromCoordinator");
+        spy.mockImplementationOnce(() => {
+          throw new Error("Indisponible");
+        });
+      }
+      await soon(() => th(env, x).status).toBe("waiting");
+      await soon(() => th(env, y).status).toBe("waiting");
+      if (outcome === "together") {
+        await Promise.all([cancelAndWait(env.hub, x), cancelAndWait(env.hub, y)]);
+        await soon(() => order().order).toEqual([b]);
+        expect(order().active).toBe(2);
+        expect(items(env, b)).toHaveLength(0);
+        await cancelAndWait(env.hub, c);
+      } else {
+        await cancelAndWait(env.hub, x);
+        const first = outcome === "normal" ? c : a;
+        await soon(() => th(env, first).held).toBeUndefined();
+        if (outcome === "unavailable") expect(order().note).toMatch(/indisponible/);
+        expect(order().order).toEqual(
+          held.filter((id) => id !== first && !(id === c && outcome === "archived")),
+        );
+        expect(order().next).toBeUndefined();
+        expect(order().active).toBe(2);
+        await cancelAndWait(env.hub, y);
+        await soon(() => order().active).toBe(2);
+        await cancelAndWait(env.hub, first);
+      }
+      await soon(() => order().order).toEqual([]);
+      expect(order().active).toBeLessThanOrEqual(2);
+      for (const id of held)
+        expect(items(env, id).filter((i) => i.kind === "user")).toHaveLength(
+          id === c && outcome === "archived" ? 0 : 1,
+        );
+    },
+    60_000,
+  );
+});
+
+describe("queue preview against actual turns", () => {
+  const sources = [undefined, "bot", "hermes"] as const;
+  const paths = ["wait", "switch", "interrupt", "delegate"] as const;
+  it.each(paths.flatMap((mode) => sources.map((from) => ({ mode, from }))))(
+    "dispatches the announced groups for $mode and $from",
+    async ({ mode, from }) => {
+      const env = await coordinated();
+      const { hub, store, coordinatorId } = env;
+      let id: string;
+      let helper: string | undefined;
+      if (mode === "delegate") {
+        await env.say("/ouvre Lot 1 = Dis bonjour");
+        id = openedBy(store, coordinatorId).id;
+        await soon(() => th(env, id).status).toBe("waiting");
+        const [bridge] = hub.coordinators.coordinatorServer(th(env, id));
+        const vars = bridge?.transport.type === "stdio" ? bridge.transport.env : [];
+        const token = hub.coordinators.coordinatorExchange(
+          vars.find((v) => v.name === BRIDGE_BOOTSTRAP_ENV)!.value,
+        );
+        await hub.coordinatorCall(token, "delegate_step", { task: "Dis bonjour" });
+        helper = th(env, id).helper!;
+        await soon(() => th(env, helper!).status).toBe("waiting");
+      } else {
+        id = mkThread(env, "Prépare", { permissionMode: "supervised" });
+        await soon(() => th(env, id).status).toBe("waiting");
+      }
+      hub.queueMessage(id, "Alpha", "coordinator");
+      hub.queueMessage(id, "Bravo", from, from === "bot" ? "assistant" : undefined);
+      hub.queueMessage(id, "Charlie", "coordinator");
+      const read = () => th(env, id);
+      const old = queueRevision(read());
+      if (mode === "switch") {
+        await cancelAndWait(hub, id);
+        expect(() => hub.sendQueuedNow(id, undefined, old)).toThrow("a changé");
+        const paused = queueRevision(read());
+        await hub.switchAgent(id, "demo-2");
+        expect(() => hub.sendQueuedNow(id, undefined, paused)).toThrow("a changé");
+        expect(read().agentId).toBe("demo-2");
+      }
+      const row = read().queue![1]!;
+      const position = from === "bot" ? 0 : 2;
+      hub.editQueued(id, row.id, "Bravo corrigé", queueRevision(read()), position);
+      const preview = read();
+      const order = preview.queue!;
+      const groups = queueTurns(order);
+      expect(groups).toEqual(position === 0 ? [1, 2, 2] : [1, 1, 2]);
+      const predicted = [1, 2].map((n) => {
+        const batch = order.filter((_, index) => groups[index] === n);
+        return { text: batch.map((r) => r.text).join("\n\n"), from: batch[0]!.from };
+      });
+      const offset = items(env, id).length;
+      const actual = () =>
+        items(env, id)
+          .slice(offset)
+          .filter((item) => item.kind === "user")
+          .map(({ text, from }) => ({ text, from }));
+      expect(actual()).toEqual([]);
+      if (mode !== "wait") {
+        hub.sendQueuedNow(id, order[0]!.id, queueRevision(preview));
+        await soon(actual).toEqual(predicted.slice(0, 1));
+        if (helper) expect(th(env, helper).archived).toBe(true);
+      }
+      hub.setPermissionMode(id, "full");
+      await soon(actual).toEqual(predicted);
+      await soon(() => read().status).toBe("idle");
+      const answerIds = items(env, id)
+        .slice(offset)
+        .filter((item) => item.kind === "agent")
+        .map((item) => item.agentId);
+      expect(new Set(answerIds)).toEqual(new Set([preview.agentId]));
+      expect(actual()).toEqual(predicted);
+      expect(read().queue).toBeUndefined();
+      expect(() => hub.sendQueuedNow(id)).toThrow("déjà parti");
+    },
+    60_000,
+  );
+});
+
+describe("selective interruption", () => {
+  it.each(Array.from({ length: process.env.MOON_INTERRUPT_SWEEP ? 20 : 1 }, (_, i) => i))(
+    "holds a parent, its helper and another thread through lost confirmations %i",
+    async (i) => {
+      const env = await coordinated();
+      const { hub, store, coordinatorId, projectId } = env;
+      await env.say("/ouvre Lot 1 = Dis bonjour");
+      const parent = openedBy(store, coordinatorId);
+      await soon(() => th(env, parent.id).status).toBe("waiting");
+      const [bridge] = hub.coordinators.coordinatorServer(th(env, parent.id));
+      const vars = bridge?.transport.type === "stdio" ? bridge.transport.env : [];
+      const token = hub.coordinators.coordinatorExchange(
+        vars.find((v) => v.name === BRIDGE_BOOTSTRAP_ENV)!.value,
+      );
+      await hub.coordinatorCall(token, "delegate_step", { task: "Dis bonjour" });
+      const helper = th(env, parent.id).helper!;
+      await soon(() => th(env, helper).status).toBe("waiting");
+      const other = mkThread(env, "Regarde", { permissionMode: "supervised" });
+      await soon(() => th(env, other).status).toBe("waiting");
+      hub.queueMessage(parent.id, "Mission reprise " + i);
+      const get = async () => {
+        const device = new TestClient("new");
+        await act(
+          env,
+          { type: "project.controlActivity", projectId, requestId: "observe" },
+          device,
+        );
+        const msg = device.messages.at(-1)!;
+        if (msg.type !== "activityControl") throw new Error(msg.type);
+        return msg.panel.rows;
+      };
+      const rows = await get();
+      expect(rows.find((r) => r.threadId === helper)).toMatchObject({
+        category: "helper",
+        action: undefined,
+      });
+      const selected = rows
+        .filter((r) => r.threadId === parent.id || r.threadId === other)
+        .map(({ id, revision }) => ({ id, revision }));
+      expect(selected).toHaveLength(2);
+      const stop = {
+        type: "project.controlActivity",
+        projectId,
+        requestId: "stop",
+        action: { mode: "stop", confirm: true, rows: selected },
+      } as const;
+      let release!: () => void;
+      const blocked = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const original = hub.cancelByUser.bind(hub);
+      const spy = vi.spyOn(hub, "cancelByUser").mockImplementation(async (id, client) => {
+        await blocked;
+        await original(id, client);
+      });
+      try {
+        // Drop the reply entirely. Observers reconnect to the actual Hub.
+        await act(env, stop, { send: () => {} });
+        const requested = await get();
+        for (const id of [parent.id, helper, other])
+          expect(requested.find((r) => r.threadId === id)?.state).toBe("requested");
+        await expect(act(env, stop)).rejects.toThrow("changé");
+      } finally {
+        release();
+      }
+      await soon(() => th(env, parent.id).suspension?.state).toBe("confirmed");
+      await soon(() => th(env, other).suspension?.state).toBe("confirmed");
+      spy.mockRestore();
+      const held = await get();
+      for (const id of [parent.id, helper, other]) {
+        expect(held.find((r) => r.threadId === id)?.state).toBe("confirmed");
+        expect(["running", "waiting"]).not.toContain(th(env, id).status);
+      }
+      expect(th(env, helper).archived).toBe(true);
+      expect(th(env, parent.id).queue?.length).toBe(1);
+      await expect(act(env, { type: "thread.resume", threadId: parent.id })).rejects.toThrow(
+        "suspendue",
+      );
+      const untouched = items(env, other);
+      const resume = held
+        .filter((r) => r.threadId === parent.id)
+        .map(({ id, revision }) => ({ id, revision }));
+      await act(env, {
+        ...stop,
+        requestId: "resume",
+        action: { mode: "resume", confirm: true, rows: resume },
+      });
+      await soon(() => th(env, parent.id).status).toBe("waiting");
+      expect(
+        items(env, parent.id).filter(
+          (it) => it.kind === "user" && it.text === "Mission reprise " + i,
+        ),
+      ).toHaveLength(1);
+      expect(items(env, other)).toEqual(untouched);
+      expect(th(env, other).suspension?.state).toBe("confirmed");
+      await cancelAndWait(hub, parent.id);
+    },
+    60_000,
+  );
 });

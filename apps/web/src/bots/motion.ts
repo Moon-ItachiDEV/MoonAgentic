@@ -1,3 +1,4 @@
+import { reducedMotion } from "../access/reading.ts";
 // A mascot alive: born from a dot, it blends from one shape into another, leans, blinks, smiles
 // and looks around, as in the validated mockup. It writes the SVG of its element itself, a
 // frame at a time, and stops once the element leaves the page.
@@ -25,8 +26,7 @@ export interface MascotApi {
 }
 
 /** True when the user asked the system for less motion: the mascot stays still. */
-export const calm = (): boolean =>
-  typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+export const calm = (): boolean => reducedMotion();
 
 /** A spring: where `x` goes towards `target`, with its speed `v`. */
 const spring = (

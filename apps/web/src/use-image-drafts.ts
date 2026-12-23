@@ -1,6 +1,7 @@
 // The images and videos joined to the message being written: each is prepared and sent to
 // the server as soon as it is picked, and taken back if the message leaves without it.
-import { type ImageRef, MAX_VIDEO_BYTES } from "@moonagentic/protocol";
+import { deletePending } from "./preparation/file-store.ts";
+import { isVideoMime, type ImageRef, MAX_VIDEO_BYTES } from "@moonagentic/protocol";
 import { useEffect, useRef, useState } from "react";
 import { discardImage, rememberImage, uploadImage, uploadVideoFrame } from "./attachments.ts";
 import { connection, newId } from "./connection.ts";
@@ -8,6 +9,7 @@ import { isVideoFile, prepareImage, roomFor, TOO_HEAVY_VIDEO, TOO_MANY } from ".
 
 export interface ImageDraft {
   key: string;
+  recovered?: boolean;
   name: string;
   /** True when the draft is a video attachment. */
   video?: boolean;
@@ -30,6 +32,7 @@ export interface ImageDrafts {
   /** Those the server has, in the order they were joined. */
   ready: ImageRef[];
   add(files: File[]): void;
+  restore(key: string, image: ImageRef, blob: Blob): void;
   remove(key: string): void;
   /** Marks uploaded ids as in-flight so unmounting the composer does not delete them on disk. */
   hold(ids: readonly string[]): void;
@@ -41,6 +44,16 @@ export interface ImageDrafts {
 
 export function useImageDrafts(): ImageDrafts {
   const list = useRef<Entry[]>([]);
+  // Keep the mapping until the host replies, including after this pane unmounts.
+  const recovered = useRef(new Map<string, string>());
+  const dropSaved = (id: string) => {
+    const key = recovered.current.get(id);
+    if (!key) return;
+    recovered.current.delete(id);
+    void deletePending(key).catch(() =>
+      connection.notify("Copie locale à retirer depuis la file."),
+    );
+  };
   const held = useRef<Set<string>>(new Set());
   const mounted = useRef(true);
   const [, render] = useState(0);
@@ -62,7 +75,7 @@ export function useImageDrafts(): ImageDrafts {
     mounted.current = true;
     return () => {
       mounted.current = false;
-      for (const entry of list.current) forget(entry);
+      for (const entry of list.current) forget(entry, entry.recovered);
       list.current = [];
     };
   }, []);
@@ -143,10 +156,28 @@ export function useImageDrafts(): ImageDrafts {
     }
   };
 
+  const restore = (key: string, image: ImageRef, blob: Blob) => {
+    if (!mounted.current || list.current.some((d) => d.key === key || d.image?.id === image.id))
+      return;
+    if (!roomFor(list.current.length, 1)) throw new Error(TOO_MANY);
+    const video = isVideoMime(image.mime);
+    const entry: Entry = {
+      key,
+      stop: new AbortController(),
+      name: image.name,
+      image,
+      recovered: true,
+      ...(video ? { video: true } : { preview: URL.createObjectURL(blob) }),
+    };
+    recovered.current.set(image.id, key);
+    put([...list.current, entry]);
+  };
+
   const remove = (key: string) => {
     const entry = list.current.find((e) => e.key === key);
     if (!entry) return;
     if (entry.image && held.current.has(entry.image.id)) return;
+    if (entry.image) dropSaved(entry.image.id);
     forget(entry);
     put(list.current.filter((e) => e.key !== key));
   };
@@ -158,11 +189,12 @@ export function useImageDrafts(): ImageDrafts {
   const release = (ids: readonly string[]) => {
     for (const id of ids) {
       held.current.delete(id);
-      if (!mounted.current) discardImage(id);
+      if (!mounted.current && !recovered.current.has(id)) discardImage(id);
     }
   };
 
   const sent = (ids?: readonly string[]) => {
+    for (const id of ids ?? recovered.current.keys()) dropSaved(id);
     if (!ids) {
       for (const entry of list.current) {
         if (entry.image) held.current.delete(entry.image.id);
@@ -187,6 +219,7 @@ export function useImageDrafts(): ImageDrafts {
     sending: drafts.some((d) => !d.image),
     ready: drafts.flatMap((d) => (d.image ? [d.image] : [])),
     add,
+    restore,
     remove,
     hold,
     release,

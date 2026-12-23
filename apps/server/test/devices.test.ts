@@ -54,6 +54,21 @@ describe("paired devices", () => {
     expect(devices.authenticate(b.token)).toBe(b.device.id);
   });
 
+  it("keeps a voluntary expiry across restarts and refuses it at the boundary", () => {
+    const store = new Store(":memory:");
+    cleanup.add(() => store.close());
+    let now = 1000;
+    const devices = new Devices(store, () => now);
+    const { token, device } = devices.pair(devices.startPairing().code, "A")!;
+    expect(devices.setExpiry(device.id, 1000)).toBe(false);
+    expect(devices.setExpiry(device.id, 2000)).toBe(true);
+    const restarted = new Devices(store, () => now);
+    now = 1999;
+    expect(restarted.authenticate(token)).toBe(device.id);
+    now++;
+    expect(restarted.authenticate(token)).toBeUndefined();
+    expect(restarted.setExpiry(device.id, null)).toBe(false);
+  });
   it("keeps devices in the database, never their tokens", () => {
     const file = path.join(cleanup.dir("moonagentic-devices-"), "state.sqlite");
     let store = new Store(file);

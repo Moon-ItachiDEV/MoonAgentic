@@ -1,3 +1,4 @@
+import { region } from "./i18n/locale.ts";
 // Réglages › Confidentialité: how a device and an address are said, apart from the page so
 // that they are easy to test.
 import type { PairedDevice, RemoteAddress } from "@moonagentic/protocol";
@@ -21,7 +22,7 @@ export function addressLine(address: RemoteAddress): {
 
 /** The day a device was paired, then when it was last seen. */
 export function deviceLine(device: PairedDevice, now: number): string {
-  const day = new Date(device.createdAt).toLocaleDateString("fr-FR", {
+  const day = new Date(device.createdAt).toLocaleDateString(region(), {
     day: "numeric",
     month: "long",
   });

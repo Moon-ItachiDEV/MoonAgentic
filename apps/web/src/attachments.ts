@@ -2,7 +2,7 @@
 // with the token, which an <img> address cannot carry.
 import type { ImageRef } from "@moonagentic/protocol";
 import { useEffect, useState } from "react";
-import { connection } from "./connection.ts";
+import { connection, newId } from "./connection.ts";
 
 const PATH = "/api/attachments";
 /** How many images no message shows any more are kept ready, in case one comes back. */
@@ -16,28 +16,32 @@ export async function uploadImage(
   name: string,
   signal?: AbortSignal,
 ): Promise<ImageRef> {
-  let response: Response;
+  const headers = { ...authorization(), "x-draft-key": newId() };
+  let response: Response | undefined;
   try {
     response = await fetch(PATH, {
       method: "POST",
       headers: {
-        ...authorization(),
+        ...headers,
         "content-type": blob.type || "application/octet-stream",
         "x-file-name": encodeURIComponent(name),
       },
       body: blob,
       ...(signal ? { signal } : {}),
     });
+    const body = (await response.json().catch(() => null)) as
+      (Partial<ImageRef> & { message?: string }) | null;
+    if (!response.ok || !body?.id)
+      throw new Error(body?.message ?? `Le fichier n'a pas pu être envoyé (${response.status}).`);
+    return body as ImageRef;
   } catch (error) {
-    if (signal?.aborted) throw error;
+    // abort() may win after the server persisted the file. The cancel request
+    // uses the same credentials and key even when the response never arrived.
+    if (!response || response.ok || signal?.aborted)
+      void fetch(PATH, { method: "DELETE", headers, keepalive: true }).catch(() => undefined);
+    if (signal?.aborted || response) throw error;
     throw new Error("Pas de connexion : le fichier n'est pas parti.");
   }
-  const body = (await response.json().catch(() => null)) as
-    (Partial<ImageRef> & { message?: string }) | null;
-  if (!response.ok || !body?.id) {
-    throw new Error(body?.message ?? `Le fichier n'a pas pu être envoyé (${response.status}).`);
-  }
-  return body as ImageRef;
 }
 
 /** Uploads a pre-extracted sidecar frame (`poster`, `sheet`, or `key`) for a pending video. */

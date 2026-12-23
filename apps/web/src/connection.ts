@@ -1,8 +1,12 @@
+import { permissionText } from "./i18n/messages/permission.ts";
+import { JourneyClient } from "./journey/client.ts";
+import { receivedMessage } from "./transfers.ts";
 import {
   type ClientMessage,
   MAX_FRAME_BYTES,
   MAX_MESSAGE_CHARS,
   type PairedDevice,
+  type DeviceReport,
   type RemoteAccess,
   type ActivityPage,
   type ServerJournal,
@@ -10,8 +14,10 @@ import {
   TOO_BIG_TO_SEND,
   tooLongText,
 } from "@moonagentic/protocol";
-import { clearAllDrafts, forgetDrafts } from "./drafts.ts";
-import { nextFrame } from "./frame.ts";
+import { DRAFT_VERSION_PREFIX } from "./draft-history.ts";
+import { clearAllDrafts, forgetDrafts, writeDraft } from "./drafts.ts";
+import { viewUpdates } from "./frame.ts";
+import { eraseLocalDatabases, HAS_PENDING_KEY } from "./local-databases.ts";
 import { deviceName } from "./remote.ts";
 import { initialState, reduce, type State } from "./state.ts";
 import { isPageHidden, onPageVisibility } from "./visibility.ts";
@@ -225,14 +231,41 @@ function storedToken(): string | null {
   }
 }
 
-/** The token was taken from this device: it is forgotten, and why is remembered. */
-function forgetRemoved(): void {
+/**
+ * The token was taken from this device: it is forgotten, and why is remembered. Says whether
+ * everything kept here is gone, once the device has answered for its databases.
+ */
+async function forgetRemoved(): Promise<boolean> {
+  const databases = eraseLocalDatabases();
+  return forgetKept() && (await databases);
+}
+
+function forgetKept(): boolean {
   clearAllDrafts();
   try {
     localStorage.removeItem(TOKEN_KEY);
     localStorage.setItem(REMOVED_KEY, "1");
+    localStorage.removeItem(HAS_PENDING_KEY);
+    for (let i = localStorage.length - 1; i >= 0; i--) {
+      const k = localStorage.key(i);
+      if (
+        k?.startsWith("moonagentic.view.") ||
+        k?.startsWith("moonagentic.preparation.") ||
+        k?.startsWith("moonagentic.note.") ||
+        k?.startsWith("moonagentic.offline.")
+      )
+        localStorage.removeItem(k);
+    }
+    if (
+      localStorage.getItem(TOKEN_KEY) !== null ||
+      localStorage.getItem("moonagentic.drafts") !== null
+    )
+      return false;
+    for (let i = 0; i < localStorage.length; i++)
+      if (localStorage.key(i)?.startsWith(DRAFT_VERSION_PREFIX)) return false;
+    return true;
   } catch {
-    // private mode: nothing was kept
+    return false;
   }
 }
 
@@ -294,6 +327,8 @@ type Pending = {
   reject: (error: Error) => void;
   timer: ReturnType<typeof setTimeout>;
   message: Request;
+  /** Composer text before command expansion or trimming. Never sent to the server. */
+  draftText: string | undefined;
   /** The run of the server it was written to (`Snapshot.epoch`). */
   epoch: string | undefined;
   /** Its connection died before the answer: it is asked again on the next one. */
@@ -304,89 +339,117 @@ type OptionalRequest = Extract<ClientMessage, { type: "thread.send" | "thread.se
 };
 type Request = Extract<ClientMessage, { requestId: string }> | OptionalRequest;
 /** What the server answers to each kind of request. */
-type ReplyTo<T extends Request["type"]> = T extends "files.search"
-  ? Extract<ServerMessage, { type: "files" }>
-  : T extends "composer.catalog"
-    ? Extract<ServerMessage, { type: "catalog" }>
-    : T extends "search"
-      ? Extract<ServerMessage, { type: "searched" }>
-      : T extends "activity"
-        ? Extract<ServerMessage, { type: "activity" }>
-        : T extends "usage"
-          ? Extract<ServerMessage, { type: "usage" }>
-          : T extends "item.get"
-            ? Extract<ServerMessage, { type: "fullItem" }>
-            : T extends "thread.page"
-              ? Extract<ServerMessage, { type: "page" }>
-              : T extends "github.status"
-                ? Extract<ServerMessage, { type: "github" }>
-                : T extends "github.repos"
-                  ? Extract<ServerMessage, { type: "githubRepos" }>
-                  : T extends "github.login"
-                    ? Extract<ServerMessage, { type: "githubDevice" }>
-                    : T extends "local.clones"
-                      ? Extract<ServerMessage, { type: "localClones" }>
-                      : T extends "workspace.pr" | "workspace.mergePr" | "github.pr"
-                        ? Extract<ServerMessage, { type: "pullRequest" }>
-                        : T extends "workspace.prRemarks" | "workspace.settleRemark"
-                          ? Extract<ServerMessage, { type: "prRemarks" }>
-                          : T extends "workspace.forecast"
-                            ? Extract<ServerMessage, { type: "forecast" }>
-                            : T extends "workspace.files"
-                              ? Extract<ServerMessage, { type: "worktreeFiles" }>
-                              : T extends "workspace.readFile"
-                                ? Extract<ServerMessage, { type: "worktreeFile" }>
-                                : T extends "project.branches"
-                                  ? Extract<ServerMessage, { type: "projectBranches" }>
-                                  : T extends
-                                        | "project.setup"
-                                        | "project.saveRules"
-                                        | "project.saveMemory"
-                                        | "project.linkClaude"
-                                        | "project.saveCommand"
-                                        | "project.removeCommand"
-                                        | "project.saveSkill"
-                                        | "project.removeSkill"
-                                    ? Extract<ServerMessage, { type: "projectSetup" }>
-                                    : T extends
-                                          | "memory.list"
-                                          | "memory.remember"
-                                          | "memory.forget"
-                                          | "memory.move"
-                                      ? Extract<ServerMessage, { type: "memory" }>
-                                      : T extends "project.deleteBranches"
-                                        ? Extract<ServerMessage, { type: "branchesDeleted" }>
-                                        : T extends "artifacts.list" | "artifacts.delete"
-                                          ? Extract<ServerMessage, { type: "artifacts" }>
-                                          : T extends "artifacts.open"
-                                            ? Extract<ServerMessage, { type: "artifactLink" }>
-                                            : T extends "file.open"
-                                              ? Extract<ServerMessage, { type: "fileLink" }>
-                                              : T extends "push.state"
-                                                ? Extract<ServerMessage, { type: "pushState" }>
-                                                : T extends "mcp.tools"
-                                                  ? Extract<ServerMessage, { type: "mcpTools" }>
-                                                  : T extends
-                                                        | "skills.list"
-                                                        | "skills.install"
-                                                        | "skills.setAgents"
-                                                        | "skills.move"
-                                                        | "skills.update"
-                                                        | "skills.checkUpdates"
-                                                        | "skills.remove"
-                                                        | "skills.setUsage"
-                                                    ? Extract<ServerMessage, { type: "skills" }>
-                                                    : T extends "skills.find"
-                                                      ? Extract<
-                                                          ServerMessage,
-                                                          { type: "skillsFound" }
-                                                        >
-                                                      : T extends "skills.preview"
-                                                        ? Extract<
-                                                            ServerMessage,
-                                                            { type: "skillCommand" }
-                                                          >
-                                                        : BotReplyTo<T>;
+type ReplyTypes = {
+  "thread.restorePreview": "restorePreview";
+  "item.revisions": "itemRevisions";
+  "project.quotaPreview": "quotaPreview";
+  "thread.handoff": "handoffReceipt";
+  "thread.missionOrder": "missionOrder";
+  "thread.missionJournal": "missionJournal";
+  "thread.missionCriteria": "missionChecklist";
+  "thread.missionFiles": "missionFiles";
+  "thread.missionBudget": "missionBudget";
+  "project.controlActivity": "activityControl";
+  "project.delivery": "deliveryRecord";
+  "thread.reviewProof": "reviewProofSaved";
+  "skills.previewUpdate": "skillComparison";
+  "project.profile": "profilePreview";
+  "mcp.applyScope": "mcpScopeApplied";
+  "first.check": "firstResult";
+  "reading.share": "readingPoints";
+  "reading.list": "readingPoints";
+  "reading.resume": "readingPlace";
+};
+type ReplyTo<T extends Request["type"]> = T extends keyof ReplyTypes
+  ? Extract<ServerMessage, { type: ReplyTypes[T] }>
+  : OtherReply<T>;
+type OtherReply<T extends Request["type"]> = T extends "thread.compareAccess"
+  ? Extract<ServerMessage, { type: "accessComparison" }>
+  : T extends "files.search"
+    ? Extract<ServerMessage, { type: "files" }>
+    : T extends "composer.context"
+      ? Extract<ServerMessage, { type: "contextTargets" }>
+      : T extends "composer.catalog"
+        ? Extract<ServerMessage, { type: "catalog" }>
+        : T extends "search"
+          ? Extract<ServerMessage, { type: "searched" }>
+          : T extends "activity"
+            ? Extract<ServerMessage, { type: "activity" }>
+            : T extends "usage"
+              ? Extract<ServerMessage, { type: "usage" }>
+              : T extends "item.get"
+                ? Extract<ServerMessage, { type: "fullItem" }>
+                : T extends "thread.page"
+                  ? Extract<ServerMessage, { type: "page" }>
+                  : T extends "github.status"
+                    ? Extract<ServerMessage, { type: "github" }>
+                    : T extends "github.repos"
+                      ? Extract<ServerMessage, { type: "githubRepos" }>
+                      : T extends "github.login"
+                        ? Extract<ServerMessage, { type: "githubDevice" }>
+                        : T extends "local.clones"
+                          ? Extract<ServerMessage, { type: "localClones" }>
+                          : T extends "workspace.pr" | "workspace.mergePr" | "github.pr"
+                            ? Extract<ServerMessage, { type: "pullRequest" }>
+                            : T extends "workspace.prRemarks" | "workspace.settleRemark"
+                              ? Extract<ServerMessage, { type: "prRemarks" }>
+                              : T extends "workspace.forecast"
+                                ? Extract<ServerMessage, { type: "forecast" }>
+                                : T extends "workspace.files"
+                                  ? Extract<ServerMessage, { type: "worktreeFiles" }>
+                                  : T extends "workspace.readFile"
+                                    ? Extract<ServerMessage, { type: "worktreeFile" }>
+                                    : T extends "project.branches"
+                                      ? Extract<ServerMessage, { type: "projectBranches" }>
+                                      : T extends
+                                            | "project.setup"
+                                            | "project.saveRules"
+                                            | "project.saveMemory"
+                                            | "project.linkClaude"
+                                            | "project.saveCommand"
+                                            | "project.removeCommand"
+                                            | "project.saveSkill"
+                                            | "project.removeSkill"
+                                        ? Extract<ServerMessage, { type: "projectSetup" }>
+                                        : T extends
+                                              | "memory.list"
+                                              | "memory.remember"
+                                              | "memory.forget"
+                                              | "memory.move"
+                                          ? Extract<ServerMessage, { type: "memory" }>
+                                          : T extends "project.deleteBranches"
+                                            ? Extract<ServerMessage, { type: "branchesDeleted" }>
+                                            : T extends "artifacts.list" | "artifacts.delete"
+                                              ? Extract<ServerMessage, { type: "artifacts" }>
+                                              : T extends "artifacts.open"
+                                                ? Extract<ServerMessage, { type: "artifactLink" }>
+                                                : T extends "file.open"
+                                                  ? Extract<ServerMessage, { type: "fileLink" }>
+                                                  : T extends "push.state"
+                                                    ? Extract<ServerMessage, { type: "pushState" }>
+                                                    : T extends "mcp.tools"
+                                                      ? Extract<ServerMessage, { type: "mcpTools" }>
+                                                      : T extends
+                                                            | "skills.list"
+                                                            | "skills.install"
+                                                            | "skills.setAgents"
+                                                            | "skills.move"
+                                                            | "skills.update"
+                                                            | "skills.checkUpdates"
+                                                            | "skills.remove"
+                                                            | "skills.setUsage"
+                                                        ? Extract<ServerMessage, { type: "skills" }>
+                                                        : T extends "skills.find"
+                                                          ? Extract<
+                                                              ServerMessage,
+                                                              { type: "skillsFound" }
+                                                            >
+                                                          : T extends "skills.preview"
+                                                            ? Extract<
+                                                                ServerMessage,
+                                                                { type: "skillCommand" }
+                                                              >
+                                                            : BotReplyTo<T>;
 
 /** What the server answers to the bots' requests. */
 type BotReplyTo<T extends Request["type"]> = T extends "bot.routines"
@@ -402,10 +465,26 @@ type BotReplyTo<T extends Request["type"]> = T extends "bot.routines"
           : ServerMessage;
 
 export class Connection {
+  readonly journey = new JourneyClient((frame) => {
+    if (this.socket?.readyState !== WebSocket.OPEN) return false;
+    this.socket.send(JSON.stringify(frame));
+    return true;
+  });
   private state: State = initialState;
   private readonly listeners = new Set<() => void>();
+  private readonly transitions = new Set<() => void>();
+  private readonly render = viewUpdates(() => {
+    for (const listener of this.listeners) listener();
+  });
   private readonly pending = new Map<string, Pending>();
   private socket: WebSocket | null = null;
+  private seenSnapshot = false;
+
+  /** The UI keeps its last view on a reconnect. Alerts need current access
+   * and the current list of pending decisions, even after the socket opens. */
+  hasCurrentSnapshot() {
+    return this.state.status === "open" && this.state.ready && this.seenSnapshot;
+  }
   private openThreadIds = new Set<string>();
   /** How many parts of the page show each thread: it is left once none does. */
   private readonly shownBy = new Map<string, number>();
@@ -423,8 +502,6 @@ export class Connection {
   private readonly askTimeoutMs: number;
   private readonly pingMs: number;
   /** The wait before the next try, while the connection is closed. */
-  /** Calls off the frame that waits to tell the page about text just written. */
-  private callOffFrame: (() => void) | undefined;
   private retryTimer: ReturnType<typeof setTimeout> | undefined;
   private pingTimer: ReturnType<typeof setInterval> | undefined;
   private pongTimer: ReturnType<typeof setTimeout> | undefined;
@@ -455,6 +532,14 @@ export class Connection {
   private epoch: string | undefined;
 
   constructor(options: ConnectionOptions = {}) {
+    try {
+      if (localStorage.getItem(HAS_PENDING_KEY) === "1")
+        void import("./preparation/file-store.ts")
+          .then((m) => m.expirePending())
+          .catch(() => undefined);
+    } catch {
+      /* Storage unavailable */
+    }
     this.askTimeoutMs = options.askTimeoutMs ?? ASK_TIMEOUT_MS;
     this.pingMs = options.pingMs ?? PING_MS;
     const { offered, kept } = readTokens();
@@ -566,6 +651,55 @@ export class Connection {
     this.unconfirmed = [];
     this.pairError = null;
     this.set({ ...this.state, status: "connecting" });
+    void this.open();
+  }
+
+  outstanding() {
+    return new Set([
+      ...this.unconfirmed.map((m) => ("requestId" in m && m.requestId) || m.sendId),
+      ...this.pending.keys(),
+    ]).size;
+  }
+
+  /** A native suspend is not an ordinary network retry. Recheck access and never
+   * reissue pre-suspend requests or decisions, even if they had a sendId. */
+  private sleeping = false;
+  desktopSleep(): number {
+    if (this.state.status === "unauthorized") return 0;
+    this.sleeping = true;
+    this.journey.disconnect();
+    const uncertain = this.outstanding();
+    this.attempt++;
+    this.ticketAbort?.abort();
+    this.ticketAbort = undefined;
+    this.spare = undefined;
+    clearTimeout(this.retryTimer);
+    this.retryTimer = undefined;
+    this.stopHeartbeat();
+    const previous = this.socket;
+    this.socket = null;
+    try {
+      previous?.close();
+    } catch {
+      /* Already disconnected. */
+    }
+    this.unconfirmed = [];
+    this.failPending(LOST_UNKNOWN);
+    this.set({
+      ...this.state,
+      ready: false,
+      status: "connecting",
+      requests: [],
+      questions: [],
+      reviews: {},
+    });
+    return uncertain;
+  }
+  desktopResume() {
+    if (this.state.status === "unauthorized") return;
+    if (!this.sleeping) this.desktopSleep();
+    this.sleeping = false;
+    this.retry = 0;
     void this.open();
   }
 
@@ -691,7 +825,29 @@ export class Connection {
     return () => this.listeners.delete(listener);
   };
 
+  /** Observe every discrete transition, even if several arrive between paints.
+   * Streaming text fragments do not change a decision and are excluded. */
+  onTransition(listener: () => void) {
+    this.transitions.add(listener);
+    return () => this.transitions.delete(listener);
+  }
+
   getState = () => this.state;
+
+  notificationSettings = () => this.state.notificationEdit?.settings ?? this.state.notifications;
+
+  saveNotificationSettings(settings: State["notifications"]) {
+    const changeId = newId();
+    if (!this.send({ type: "notifications.set", settings, changeId })) return;
+    // Tighten immediately. Relax an earlier choice only once the host confirms
+    // this particular edit, including across rapid on/off changes.
+    const hideContent = !!(
+      this.state.notifications.hideContent ||
+      this.state.notificationEdit?.hideContent ||
+      settings.hideContent
+    );
+    this.set({ ...this.state, notificationEdit: { changeId, settings, hideContent } });
+  }
 
   /**
    * Resolves once the app is connected to the server, at once when it is. For what a part of
@@ -727,8 +883,8 @@ export class Connection {
   }
 
   /** Sends a request and resolves with what the server made: an id, or a link for a push. */
-  async request(message: Request): Promise<string> {
-    const reply = await this.ask(message);
+  async request(message: Request, draftText?: string): Promise<string> {
+    const reply = await this.ask(message, undefined, draftText);
     if (reply.type === "created") return reply.id;
     if (reply.type === "shipped") return reply.url ?? "";
     return "";
@@ -738,6 +894,7 @@ export class Connection {
   ask<T extends Request>(
     message: T,
     timeoutMs: number = askTimeoutFor(message.type, this.askTimeoutMs),
+    draftText?: string,
   ): Promise<ReplyTo<T["type"]>> {
     return new Promise((resolve, reject) => {
       const toSend =
@@ -763,6 +920,7 @@ export class Connection {
         reject,
         timer,
         message: toSend,
+        draftText,
         epoch: this.epoch,
       });
       let sent = false;
@@ -821,6 +979,12 @@ export class Connection {
    * The paired devices, or `null` on a device itself: only the computer MoonAgentic runs on
    * pairs and revokes them.
    */
+  deviceReport(): Promise<DeviceReport> {
+    return this.api("/api/devices", "GET");
+  }
+  setExpiry(id: string, expiresAt: number | null): Promise<DeviceReport> {
+    return this.api("/api/devices/expiry", "POST", { id, expiresAt });
+  }
   async devices(): Promise<PairedDevice[] | null> {
     try {
       return (await this.api<{ devices: PairedDevice[] }>("/api/devices", "GET")).devices;
@@ -1019,6 +1183,7 @@ export class Connection {
         return false;
       }
       this.socket.send(frame);
+      if (kept.type === "thread.send" && kept.sendId) this.journey.socket(kept.sendId);
       this.unconfirmed.push(kept as ClientMessage & { sendId: string });
       this.confirm(this.socket);
       return true;
@@ -1028,8 +1193,10 @@ export class Connection {
   }
 
   private async open(): Promise<void> {
+    if (this.sleeping) return;
     const attempt = ++this.attempt;
     // The ticket the server gave for this, if still good: no request goes before it.
+    const usedToken = this.token;
     const spare = this.spare;
     this.spare = undefined;
     let ticket: string | null = spare && spare.until > Date.now() ? spare.ticket : null;
@@ -1044,7 +1211,6 @@ export class Connection {
         this.hurry = true;
         abort.abort();
       }, TICKET_TIMEOUT_MS);
-      const usedToken = this.token;
       try {
         const response = await fetch("/api/ws-ticket", {
           method: "POST",
@@ -1124,6 +1290,7 @@ export class Connection {
         return;
       }
       opened = true;
+      this.seenSnapshot = false;
       this.retry = 0;
       // Connected: a pairing that failed earlier says nothing about a later loss of access.
       this.pairError = null;
@@ -1139,12 +1306,14 @@ export class Connection {
       });
       this.stopHeartbeat();
       if (this.pingMs > 0) this.pingTimer = setInterval(() => this.ping(), this.pingMs);
+      this.journey.resume();
       for (const threadId of this.openThreadIds)
         socket.send(JSON.stringify(this.opening(threadId)));
       // What the user did on the connection that died, unknown to have arrived, goes again:
       // the server does each once, by its id.
       for (const message of this.unconfirmed) {
         socket.send(JSON.stringify(message));
+        if (message.type === "thread.send") this.journey.socket(message.sendId, true);
         if ("requestId" in message && message.requestId) {
           const p = this.pending.get(message.requestId);
           if (p) p.again = false;
@@ -1157,18 +1326,32 @@ export class Connection {
       if (this.socket !== socket) return;
       let message: ServerMessage;
       try {
-        const parsed: unknown = JSON.parse(String(event.data));
+        const frame = String(event.data);
+        receivedMessage(frame);
+        const parsed: unknown = JSON.parse(frame);
         if (!parsed || typeof parsed !== "object") return;
         message = parsed as ServerMessage;
       } catch (error) {
         console.warn("Trame WebSocket invalide ignorée :", error);
         return;
       }
+      this.journey.receive(message);
       // Any message is a sign of life.
       clearTimeout(this.pongTimer);
       this.pongTimer = undefined;
+      if (message.type === "device.removed") {
+        if (this.state.pairedDevice && usedToken) this.removed(socket, usedToken, message.receipt);
+        return;
+      }
+      if (message.type === "permission.received") {
+        this.notify(permissionText("forwarded"));
+        return;
+      }
       if (message.type === "pong") this.ponged();
-      if (message.type === "snapshot") this.askAgain(socket, message.snapshot.epoch);
+      if (message.type === "snapshot") {
+        this.seenSnapshot = true;
+        this.askAgain(socket, message.snapshot.epoch);
+      }
       if (message.type === "ws.ticket") {
         // A little before the server stops taking it.
         this.spare = {
@@ -1186,7 +1369,7 @@ export class Connection {
           if (message.type === "error") pending.reject(new Error(message.message));
           else {
             if (pending.message.type === "thread.send") {
-              forgetDrafts([pending.message.threadId]);
+              writeDraft(pending.message.threadId, "", pending.draftText ?? pending.message.text);
             }
             pending.resolve(message);
           }
@@ -1206,7 +1389,7 @@ export class Connection {
             p.message.sendId &&
             message.item.id.endsWith(`-${p.message.sendId}`)
           ) {
-            forgetDrafts([message.threadId]);
+            writeDraft(message.threadId, "", p.draftText ?? p.message.text);
             break;
           }
         }
@@ -1220,13 +1403,82 @@ export class Connection {
       }
       const next = reduce(this.state, message);
       if (next === this.state) return;
-      if (message.type === "append") this.setSoon(next);
-      else this.set(next);
+      if (message.type === "append") {
+        this.state = next;
+        this.render("stream");
+      } else {
+        const burst =
+          message.type === "thread" ||
+          message.type === "requests" ||
+          message.type === "questions" ||
+          message.type === "item" ||
+          message.type === "changes";
+        this.set(next, burst);
+      }
     };
     socket.onclose = (event) => {
       clearTimeout(notOpened);
-      this.lost(socket, opened, event.code);
+      if (event.code === DEVICE_REVOKED) this.removed(socket, usedToken);
+      else this.lost(socket, opened, event.code);
     };
+  }
+
+  /** The authenticated socket already confirmed the revocation. A second
+   * HTTP request could fail offline, leaving the old screen and its outbox
+   * available. Retire both before accepting a new pairing from another tab. */
+  private removed(socket: WebSocket, usedToken: string | null, receipt?: string) {
+    if (this.socket !== socket) return;
+    this.socket = null;
+    this.attempt++;
+    clearTimeout(this.retryTimer);
+    this.retryTimer = undefined;
+    this.stopHeartbeat();
+    this.failPending(LOST_UNKNOWN);
+    this.unconfirmed = [];
+    this.confirmedAt.clear();
+    this.spare = undefined;
+    this.epoch = undefined;
+    this.untried = null;
+    this.openThreadIds.clear();
+    this.shownBy.clear();
+    this.recentThreads.length = 0;
+    this.journey.clear(undefined, false);
+    if (socket.readyState === WebSocket.OPEN) socket.close();
+
+    const saved = storedToken();
+    const next =
+      wellFormed(saved) && saved !== usedToken
+        ? saved
+        : this.token !== usedToken
+          ? this.token
+          : null;
+    if (wellFormed(next)) {
+      this.token = next;
+      this.pairError = null;
+      this.set({ ...initialState, status: "connecting" });
+      void this.open();
+      return;
+    }
+
+    this.token = null;
+    this.pairError = DEVICE_REMOVED;
+    this.set({ ...initialState, status: "unauthorized" });
+    const alreadyRemoved = saved === null && wasRemoved();
+    const forgotten = forgetRemoved();
+    if (!receipt || !usedToken || !(saved === usedToken || alreadyRemoved)) return;
+    // The host tells its user that nothing is left here: only once that is true.
+    void forgotten
+      .then((cleared) =>
+        cleared
+          ? fetch("/api/revocation/ack", {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({ receipt }),
+              keepalive: true,
+            })
+          : undefined,
+      )
+      .catch(() => undefined);
   }
 
   private scheduleRetry(): void {
@@ -1273,20 +1525,20 @@ export class Connection {
     // Once only, whether the heartbeat or the browser noticed first.
     if (this.socket !== which) return;
     this.socket = null;
+    this.journey.disconnect();
     this.stopHeartbeat();
     // A request written may have been read and done: it is asked again of the same server,
     // which answers it without doing it twice. Until then, or its wait over, it waits.
     for (const p of this.pending.values()) p.again = true;
-    if (code === DEVICE_REVOKED) this.failPending(LOST_UNKNOWN);
-    // Access renewed or taken back: the ticket given on this connection went with it.
-    if (code === TOKEN_RENEWED || code === DEVICE_REVOKED) this.spare = undefined;
+    // Renewal invalidates the ticket bound to the previous access.
+    if (code === TOKEN_RENEWED) this.spare = undefined;
     this.set({ ...this.state, status: "closed" });
     const attempt = this.attempt;
     // A refused upgrade looks like any other failure; ask the server whether the token is the cause.
     // After a renewal the old token is refused too, so it is asked again, with the new one
     // on the device that renewed it.
     const check = Promise.resolve(this.renewal).then(async () => {
-      if (wasOpen && code !== TOKEN_RENEWED && code !== DEVICE_REVOKED) {
+      if (wasOpen && code !== TOKEN_RENEWED) {
         return { accepted: true, usedToken: this.token };
       }
       const usedToken = this.token;
@@ -1299,10 +1551,6 @@ export class Connection {
       // Renewed in another tab (before or during /api/auth): go on with the token kept now.
       if (this.token !== usedToken || this.tokenChanged(storedToken())) {
         return this.scheduleRetry();
-      }
-      if (code === DEVICE_REVOKED) {
-        forgetRemoved();
-        this.pairError = DEVICE_REMOVED;
       }
       this.failPending(LOST_UNKNOWN);
       this.unconfirmed = [];
@@ -1326,24 +1574,34 @@ export class Connection {
     }
   }
 
-  private set(next: State): void {
+  private set(next: State, burst = false): void {
+    // These edits are not replayed. A new connection will supply its own snapshot.
+    if (next.status !== "open" && next.notificationEdit)
+      next = { ...next, notificationEdit: undefined };
+    if (next.status === "unauthorized" && this.journey.get().mode !== "off")
+      this.journey.clear(undefined, false);
+    // When the host confirms a lock or project removal, retract any
+    // offline copies that this browser can now reach. No replay on reconnect.
+    if (next.status === "open" && next.ready && next.projects !== this.state.projects) {
+      try {
+        if (Object.keys(localStorage).some((k) => k.startsWith("moonagentic.offline."))) {
+          const projects = next.projects;
+          void import("./reading/offline.ts")
+            .then((m) =>
+              m.retainReports(
+                projects.filter((p) => !p.locked).map((p) => p.id),
+                () => this.state.projects === projects,
+              ),
+            )
+            .catch(() => {});
+        }
+      } catch {
+        /* local storage unavailable */
+      }
+    }
     this.state = next;
-    this.callOffFrame?.();
-    this.callOffFrame = undefined;
-    for (const listener of this.listeners) listener();
-  }
-
-  /**
-   * Takes text an agent is writing: a fast model sends hundreds of pieces a second, and
-   * the screen only draws sixty times. The state is right at once; the page is told at
-   * the next frame, once for all the pieces that came meanwhile.
-   */
-  private setSoon(next: State): void {
-    this.state = next;
-    this.callOffFrame ??= nextFrame(() => {
-      this.callOffFrame = undefined;
-      for (const listener of this.listeners) listener();
-    });
+    for (const listener of this.transitions) listener();
+    this.render(burst ? "burst" : "now");
   }
 }
 

@@ -474,7 +474,19 @@ export const REVIEWER_ALLOWED = new Set(["read", "search", "think", "execute"]);
 export const REVIEW_AT_WORK = "Cette revue est en cours : arrête-la d'abord.";
 
 /** A step back under way, kept until it is done so a stop in the middle is finished later. */
-export type PendingRestore = { itemId: string; tree: string };
+export type PendingRestore = {
+  itemId: string;
+  tree: string;
+  checked?: {
+    work: string;
+    index: string;
+    nextIndex: string;
+    bytes?: [string, string][];
+    workPaths: string[];
+    indexPaths: string[];
+    applied?: boolean;
+  };
+};
 
 /** Owns threads and their agent sessions, and keeps every connected client in sync. */
 /**

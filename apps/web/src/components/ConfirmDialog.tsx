@@ -53,10 +53,10 @@ export function ConfirmDialog({
           ))}
         {error && <p className="cft err">{error}</p>}
         <div className="cfa">
-          <button className="b2 red press" autoFocus disabled={busy} onClick={() => void go()}>
+          <button className="b2 red press" disabled={busy} onClick={() => void go()}>
             {confirm.action}
           </button>
-          <button className="b2 soft press" disabled={busy} onClick={close}>
+          <button className="b2 soft press" autoFocus disabled={busy} onClick={close}>
             Annuler
           </button>
         </div>

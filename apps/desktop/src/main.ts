@@ -1,7 +1,9 @@
 // MoonAgentic's desktop shell: it runs the same server as `pnpm start` and shows the same
 // interface in a window, with an icon by the clock so that it keeps running once closed.
+import { randomUUID } from "node:crypto";
+import { NativeDraft, sharedPaths } from "./native-draft.ts";
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statfsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -9,6 +11,8 @@ import {
   app,
   BaseWindow,
   BrowserWindow,
+  clipboard,
+  dialog,
   ipcMain,
   type IpcMainEvent,
   Menu,
@@ -37,8 +41,22 @@ import {
   parseServerIpcMessage,
   validateNoticeCloseTag,
 } from "./ipc-guards.ts";
-import { keepAwakeSpawn, sleepBlockerKind } from "./keep-awake.ts";
-import { type DesktopNotice, readNotice, readNotificationPrefs } from "./notices.ts";
+import { trayRows, type TrayData } from "./tray-state.ts";
+import {
+  keepAwakeSpawn,
+  SleepLease,
+  shouldStayAwake,
+  sleepPolicies,
+  sleepReason,
+  type SleepPolicy,
+} from "./keep-awake.ts";
+import {
+  type DesktopNotice,
+  MAX_MUTED_PROJECTS,
+  readNotice,
+  screenNotice,
+  readNotificationPrefs,
+} from "./notices.ts";
 import { ServerProcess, type ServerState } from "./server-process.ts";
 import { readSettings, writeSettings } from "./settings.ts";
 import { adoptLoginShellPath } from "./shell-path.ts";
@@ -85,17 +103,106 @@ process.on("uncaughtExceptionMonitor", (error, origin) => {
 });
 const settingsFile = path.join(app.getPath("userData"), "settings.json");
 const settings = readSettings(settingsFile);
+let temporarySettings = false;
 
 let window: BrowserWindow | undefined;
 let sessionSentinel: BaseWindow | undefined;
 let tray: Tray | undefined;
 let quitting = false;
-let sleepBlocker: number | undefined;
+const draftSlot = new NativeDraft();
+const scopes = new Map<string, (dir?: string) => void>();
+function shareScope(projectId: string) {
+  return new Promise<string | undefined>((resolve) => {
+    if (server.state.kind !== "ready" || systemLocked || isInterfaceLocked() || scopes.size >= 4) {
+      resolve(undefined);
+      return;
+    }
+    const nonce = randomUUID();
+    const timer = setTimeout(() => {
+      scopes.delete(nonce);
+      resolve(undefined);
+    }, 5000);
+    timer.unref();
+    scopes.set(nonce, (root) => {
+      clearTimeout(timer);
+      scopes.delete(nonce);
+      resolve(root);
+    });
+    server.send({ moon: "share.project", nonce, projectId });
+  });
+}
+function offerShare() {
+  if (!app.isReady() || !tray) return;
+  showWindow();
+  if (window && !window.isDestroyed() && isServerPage(window.webContents.getURL()))
+    window.webContents.send("moonagentic.share.ready");
+}
+function shareFiles(paths: string[]) {
+  draftSlot.files(paths);
+  offerShare();
+}
+let openingFiles: string[] = [];
+let openingTimer: ReturnType<typeof setTimeout> | undefined;
+app.on("open-file", (event, file) => {
+  event.preventDefault();
+  if (openingFiles.length < 9) openingFiles.push(file);
+  clearTimeout(openingTimer);
+  openingTimer = setTimeout(() => {
+    const paths = openingFiles;
+    openingFiles = [];
+    shareFiles(paths);
+  }, 100);
+});
+const sleepLease = new SleepLease();
+let onBattery: boolean | undefined;
+let trayData: TrayData | undefined;
+let systemLocked = false;
+let interfaceLocked =
+  settings.interfaceLocked === true ||
+  (typeof settings.lockDeadline === "number" && Date.now() >= settings.lockDeadline);
+let lockTimer: ReturnType<typeof setTimeout> | undefined;
+
+function isInterfaceLocked(): boolean {
+  if (interfaceLocked) return true;
+  if (typeof settings.lockDeadline === "number" && Date.now() >= settings.lockDeadline) {
+    interfaceLocked = true;
+    settings.interfaceLocked = true;
+    saveDesktopSettings();
+    for (const tag of notices.keys()) closeDesktopNotice(tag);
+    updateTray();
+    return true;
+  }
+  return false;
+}
+
+function scheduleLockTimer(): void {
+  clearTimeout(lockTimer);
+  lockTimer = undefined;
+  if (interfaceLocked || typeof settings.lockDeadline !== "number") return;
+  const remaining = settings.lockDeadline - Date.now();
+  if (remaining <= 0) {
+    isInterfaceLocked();
+    return;
+  }
+  lockTimer = setTimeout(
+    () => {
+      lockTimer = undefined;
+      if (!isInterfaceLocked()) scheduleLockTimer();
+    },
+    Math.max(1, Math.min(2_000_000_000, remaining)),
+  );
+  lockTimer.unref();
+}
+
 /** The interface is shown, or on its way: the status page no longer replaces it. */
 let appLoaded = false;
 /** Last in-app path and bounds, restored when reopening after tray hibernation. */
 let lastPath = "/";
 let pendingPath: string | undefined;
+// The URL can already be visible while the renderer is still fetching its
+// scripts. Keep the last click here until the new page subscribes to opens.
+let openReady = false;
+let queuedOpen: string | undefined;
 let lastBounds: { x: number; y: number; width: number; height: number } | undefined;
 let lastMaximized = false;
 let hibernateTimer: ReturnType<typeof setTimeout> | undefined;
@@ -104,7 +211,13 @@ if (!app.requestSingleInstanceLock()) {
   // MoonAgentic is already running: the one already open shows itself instead.
   app.quit();
 } else {
-  app.on("second-instance", () => showWindow());
+  const files = sharedPaths(process.argv, app.isPackaged);
+  if (files) draftSlot.files(files);
+  app.on("second-instance", (_event, argv) => {
+    const next = sharedPaths(argv, app.isPackaged);
+    if (next) shareFiles(next);
+    else showWindow();
+  });
   void app.whenReady().then(start);
 }
 
@@ -183,6 +296,8 @@ function report(): void {
         ? { openAtLogin: app.getLoginItemSettings(loginItemOptions()).openAtLogin }
         : {}),
       preventSleep: settings.preventSleep,
+      ...(temporarySettings ? { temporarySettings: true } : {}),
+      sleepPolicy: settings.sleepPolicy ?? "always",
       update: updater.state,
     },
   });
@@ -193,6 +308,14 @@ function fromServer(message: unknown): void {
   const parsed = parseServerIpcMessage(message);
   if (!parsed) return;
   switch (parsed.moon) {
+    case "share.scope":
+      scopes.get(parsed.nonce)?.(parsed.root);
+      return;
+    case "activity":
+      trayData = parsed;
+      applySleepSetting();
+      updateTray();
+      return;
     case "hello":
       report();
       return;
@@ -201,13 +324,15 @@ function fromServer(message: unknown): void {
       else report();
       return;
     case "install":
-      void installUpdate();
+      void installUpdate(parsed.version);
       return;
     case "settings":
       if (parsed.openAtLogin !== undefined && loginItemSupported()) {
         app.setLoginItemSettings({ openAtLogin: parsed.openAtLogin, ...loginItemOptions() });
       }
-      if (parsed.preventSleep !== undefined) setPreventSleep(parsed.preventSleep);
+      if (parsed.preventSleep !== undefined || parsed.sleepPolicy)
+        setPreventSleep(parsed.preventSleep ?? settings.preventSleep, parsed.sleepPolicy);
+      else if (parsed.retrySave && temporarySettings) saveDesktopSettings();
       updateTray();
       report();
       return;
@@ -216,7 +341,7 @@ function fromServer(message: unknown): void {
       if (window && !window.isDestroyed() && appLoaded) return;
       if (!settings.notificationsEnabled) return;
       if (parsed.mutedAs && settings.mutedProjects?.includes(parsed.mutedAs)) return;
-      showDesktopNotice(parsed.notice);
+      void showDesktopNotice(parsed.notice);
       return;
     }
     case "notice.close":
@@ -230,8 +355,23 @@ function fromServer(message: unknown): void {
  * first: Windows keeps a running program's files locked, the installer could not write them.
  * The installer runs silent, in the same folder, and starts MoonAgentic again once done.
  */
-async function installUpdate(): Promise<void> {
+async function installUpdate(expected: string): Promise<void> {
   if (installing) return;
+  if (updater.state.state !== "ready" || updater.state.version !== expected) {
+    updater.fail("La version prête a changé. Vérifie la nouvelle version avant de confirmer.");
+    return;
+  }
+  try {
+    const fs = statfsSync(path.dirname(process.execPath));
+    if (fs.bavail * fs.bsize < (updater.state.size ?? 0)) {
+      updater.fail(
+        "Espace disque insuffisant pour déployer la mise à jour. Libère de la place et réessaie.",
+      );
+      return;
+    }
+  } catch {
+    /* No estimate on this volume. The backup and installer checks still apply. */
+  }
   // Held: a look that ends while the server stops must not remove it before it starts.
   const installer = process.platform === "win32" ? updater.hold() : undefined;
   if (!installer) {
@@ -281,7 +421,12 @@ async function installUpdate(): Promise<void> {
  * keeps it awake until the new version has started and holds it again itself.
  */
 function keepAwakeDuringUpdate(): void {
-  if (process.platform !== "win32" || !settings.preventSleep) return;
+  if (
+    process.platform !== "win32" ||
+    !settings.preventSleep ||
+    (settings.sleepPolicy ?? "always") !== "always"
+  )
+    return;
   try {
     const { file, args, options } = keepAwakeSpawn();
     const awake = spawn(file, args, options);
@@ -307,15 +452,23 @@ function start(): void {
   // the server relays notifications directly over IPC so renderer/GPU stay unloaded.
   // On first hidden launch after upgrading from a build that hadn't synced notification prefs yet,
   // load hidden once so localStorage syncs to settings.json, then hibernate.
-  if (!openedAtLogin) {
+  if (!openedAtLogin || draftSlot.offer()) {
     createWindow(true);
   } else if (settings.notificationsEnabled === undefined) {
     createWindow(false);
     scheduleHibernate();
   }
   openBlackBox();
+  try {
+    systemLocked = powerMonitor.getSystemIdleState(1) === "locked";
+  } catch {
+    /* Platform does not report lock state. */
+  }
+  readPower();
   applySleepSetting();
   createTray();
+  scheduleLockTimer();
+  if (settings.mutedOverflow) warnMuteLimit();
 }
 
 /**
@@ -335,12 +488,44 @@ function openBlackBox(): void {
   // Defer the first system/network telemetry sample slightly so it does not compete with
   // initial window creation and server boot.
   blackBox.run(undefined, 5_000);
-  powerMonitor.on("suspend", () => blackBox.note("L'ordinateur se met en veille.", true));
-  powerMonitor.on("resume", () => blackBox.note("L'ordinateur sort de veille."));
-  powerMonitor.on("lock-screen", () => blackBox.note("Session verrouillée."));
-  powerMonitor.on("unlock-screen", () => blackBox.note("Session déverrouillée."));
-  powerMonitor.on("on-battery", () => blackBox.note("Alimentation : passage sur batterie."));
-  powerMonitor.on("on-ac", () => blackBox.note("Alimentation : branché sur secteur."));
+  const powerEvent = (phase: "suspend" | "resume") => {
+    if (window && !window.isDestroyed() && isServerPage(window.webContents.getURL()))
+      window.webContents.send("moonagentic.power", phase);
+  };
+  powerMonitor.on("suspend", () => {
+    powerEvent("suspend");
+    blackBox.note("L'ordinateur se met en veille.", true);
+  });
+  powerMonitor.on("resume", () => {
+    powerEvent("resume");
+    readPower();
+    applySleepSetting();
+    updateTray();
+    blackBox.note("L'ordinateur sort de veille.");
+  });
+  powerMonitor.on("lock-screen", () => {
+    systemLocked = true;
+    for (const tag of notices.keys()) closeDesktopNotice(tag);
+    updateTray();
+    blackBox.note("Session verrouillée.");
+  });
+  powerMonitor.on("unlock-screen", () => {
+    systemLocked = false;
+    updateTray();
+    blackBox.note("Session déverrouillée.");
+  });
+  powerMonitor.on("on-battery", () => {
+    onBattery = true;
+    applySleepSetting();
+    updateTray();
+    blackBox.note("Alimentation sur batterie.");
+  });
+  powerMonitor.on("on-ac", () => {
+    onBattery = false;
+    applySleepSetting();
+    updateTray();
+    blackBox.note("Alimentation sur secteur.");
+  });
   powerMonitor.on("thermal-state-change", (details) => {
     if (details.state === "fair" || details.state === "serious" || details.state === "critical") {
       blackBox.note(`État thermique système : ${details.state}.`);
@@ -450,6 +635,8 @@ function createWindow(show: boolean, initialPath?: string): void {
     },
   });
   window = created;
+  openReady = false;
+  queuedOpen = undefined; // A recreated window loads pendingPath directly.
   if (lastMaximized && show) created.maximize();
   const contents = created.webContents;
   const childWindowOptions: Electron.BrowserWindowConstructorOptions = {
@@ -497,10 +684,16 @@ function createWindow(show: boolean, initialPath?: string): void {
     });
   };
   hardenNavigation(contents);
+  contents.on("did-start-navigation", ({ isMainFrame, isSameDocument }) => {
+    if (window === created && isMainFrame && !isSameDocument) openReady = false;
+  });
   const rememberPath = (url: string) => {
-    if (!isServerPage(url)) return;
+    if (window !== created || !isServerPage(url)) return;
     try {
       lastPath = new URL(url).pathname || "/";
+      // A late event from the previous request, including removal of its
+      // token fragment, must not consume a newer destination before startup.
+      if (lastPath === pendingPath || openReady) pendingPath = undefined;
     } catch {
       // ignore malformed URL
     }
@@ -528,7 +721,7 @@ function createWindow(show: boolean, initialPath?: string): void {
   // comes back, and the interface is loaded again once the server is ready.
   contents.on("did-fail-load", (_event, code, description, url, isMainFrame) => {
     // -3 is a load replaced by another one, not a failure.
-    if (!isMainFrame || code === -3 || !isServerPage(url)) return;
+    if (window !== created || !isMainFrame || code === -3 || !isServerPage(url)) return;
     crashLog.write(`[renderer] échec chargement (${code}) : ${description || "erreur inconnue"}`);
     appLoaded = false;
     if (server.state.kind === "ready") setTimeout(() => showStatus(server.state), 1_000);
@@ -607,7 +800,7 @@ function createWindow(show: boolean, initialPath?: string): void {
     scheduleHibernate();
     backgroundHint();
   });
-  pendingPath = initialPath ?? lastPath;
+  pendingPath = initialPath ?? pendingPath ?? lastPath;
   showStatus(server.state);
 }
 
@@ -615,7 +808,7 @@ function createWindow(show: boolean, initialPath?: string): void {
 const notices = new Map<string, Notification>();
 
 /** Only the interface asks: its window's main frame, not a status page nor another site. */
-const fromInterface = (event: IpcMainEvent) =>
+const fromInterface = (event: Pick<IpcMainEvent, "senderFrame">) =>
   isTrustedInterfaceIpc({
     hasWindow: !!window,
     windowDestroyed: window?.isDestroyed() ?? true,
@@ -624,24 +817,51 @@ const fromInterface = (event: IpcMainEvent) =>
     serverOrigin: currentOrigin(),
   });
 
-function showDesktopNotice(notice: DesktopNotice): void {
-  if (!Notification.isSupported()) return;
-  notices.get(notice.tag)?.close();
-  const shown = new Notification({
-    title: notice.title,
-    body: notice.body,
-    icon: path.join(assets, "icon.png"),
-  });
-  notices.set(notice.tag, shown);
-  const forget = () => {
-    if (notices.get(notice.tag) === shown) notices.delete(notice.tag);
-  };
-  shown.on("click", () => {
-    forget();
-    showWindow(notice.threadId || undefined);
-  });
-  shown.on("close", forget);
-  shown.show();
+type NoticeResult = "unsupported" | "requested" | "shown" | "failed";
+
+async function showDesktopNotice(notice: DesktopNotice): Promise<NoticeResult> {
+  if (!Notification.isSupported()) return "unsupported";
+  try {
+    notices.get(notice.tag)?.close();
+    const shown = new Notification({
+      ...screenNotice(notice, systemLocked || isInterfaceLocked()),
+      icon: path.join(assets, "icon.png"),
+    });
+    notices.set(notice.tag, shown);
+    const forget = () => {
+      if (notices.get(notice.tag) === shown) notices.delete(notice.tag);
+    };
+    return await new Promise<NoticeResult>((resolve) => {
+      // Some platforms never acknowledge show(). A request alone is no delivery receipt.
+      const timeout = setTimeout(() => resolve("requested"), 2000);
+      const finish = (result: NoticeResult) => {
+        clearTimeout(timeout);
+        resolve(result);
+      };
+      const failed = () => {
+        forget();
+        finish("failed");
+      };
+      shown.once("failed", failed);
+      shown.once("show", () => finish("shown"));
+      shown.once("close", () => {
+        forget();
+        finish("requested");
+      });
+      shown.once("click", () => {
+        forget();
+        finish("shown");
+        showWindow(notice.threadId || undefined);
+      });
+      try {
+        shown.show();
+      } catch {
+        failed();
+      }
+    });
+  } catch {
+    return "failed";
+  }
 }
 
 function closeDesktopNotice(tag: string): void {
@@ -649,10 +869,18 @@ function closeDesktopNotice(tag: string): void {
   notices.delete(tag);
 }
 
-ipcMain.on("moonagentic.notice.show", (event, value: unknown) => {
+ipcMain.handle("moonagentic.notice.show", (event, value: unknown) => {
   const notice = readNotice(value);
-  if (!notice || !fromInterface(event)) return;
-  showDesktopNotice(notice);
+  if (!notice || !fromInterface(event)) return "failed";
+  return showDesktopNotice(notice);
+});
+
+ipcMain.on("moonagentic.open.ready", (event) => {
+  if (!fromInterface(event)) return;
+  openReady = true;
+  const target = queuedOpen;
+  queuedOpen = undefined;
+  if (target) event.sender.send("moonagentic.open", target);
 });
 
 ipcMain.on("moonagentic.notice.close", (event, tag: unknown) => {
@@ -661,6 +889,80 @@ ipcMain.on("moonagentic.notice.close", (event, tag: unknown) => {
   closeDesktopNotice(validTag);
 });
 
+// Single-use view data for the main window. Never filesystem paths, web storage,
+// arbitrary navigation or commands. Do not retain it across a server change.
+let viewBeforeSleep: { origin: string; value: string } | undefined;
+ipcMain.on("moonagentic.view.save", (event, value: unknown) => {
+  if (!fromInterface(event)) return;
+  const origin = currentOrigin();
+  viewBeforeSleep =
+    origin && typeof value === "string" && value.length <= 64 * 1024
+      ? { origin, value }
+      : undefined;
+});
+ipcMain.handle("moonagentic.view.take", (event) => {
+  if (!fromInterface(event)) return;
+  const view = viewBeforeSleep;
+  viewBeforeSleep = undefined;
+  return view && view.origin === currentOrigin() ? view.value : undefined;
+});
+ipcMain.handle("moonagentic.share.peek", (event) =>
+  fromInterface(event) && !systemLocked && !isInterfaceLocked() ? draftSlot.offer() : undefined,
+);
+ipcMain.on("moonagentic.share.drop", (event, files: unknown) => {
+  if (
+    !fromInterface(event) ||
+    systemLocked ||
+    isInterfaceLocked() ||
+    !Array.isArray(files) ||
+    files.length > 9 ||
+    !files.every((f) => typeof f === "string")
+  )
+    return;
+  shareFiles(files);
+});
+ipcMain.on("moonagentic.share.cancel", (event, id: unknown) => {
+  if (fromInterface(event) && typeof id === "string") draftSlot.clear(id);
+});
+ipcMain.handle(
+  "moonagentic.share.read",
+  async (event, id: unknown, projectId: unknown, expected: unknown) => {
+    if (
+      !fromInterface(event) ||
+      systemLocked ||
+      isInterfaceLocked() ||
+      typeof id !== "string" ||
+      typeof projectId !== "string" ||
+      projectId.length > 200 ||
+      (expected !== undefined && typeof expected !== "string")
+    )
+      return { error: "Sélection inaccessible." };
+    const result = await draftSlot.inspect(id, projectId, shareScope, expected);
+    if (!fromInterface(event) || systemLocked || isInterfaceLocked())
+      return { error: "Session verrouillée." };
+    return result;
+  },
+);
+ipcMain.on("moonagentic.interface.locked", (event, value: unknown, deadline?: unknown) => {
+  if (!fromInterface(event) || typeof value !== "boolean") return;
+  interfaceLocked = value;
+  const validDeadline =
+    typeof deadline === "number" && Number.isFinite(deadline) && deadline > 0
+      ? deadline
+      : undefined;
+  const deadlineChanged =
+    deadline === null
+      ? settings.lockDeadline !== undefined
+      : deadline !== undefined && validDeadline !== settings.lockDeadline;
+  const lockChanged = settings.interfaceLocked !== value;
+  settings.interfaceLocked = value;
+  if (deadline === null) delete settings.lockDeadline;
+  else if (validDeadline !== undefined) settings.lockDeadline = validDeadline;
+  if (lockChanged || deadlineChanged) saveDesktopSettings();
+  scheduleLockTimer();
+  if (value) for (const tag of notices.keys()) closeDesktopNotice(tag);
+  updateTray();
+});
 ipcMain.on("moonagentic.notice.prefs", (event, value: unknown) => {
   if (!fromInterface(event)) return;
   const prefs = readNotificationPrefs(value);
@@ -669,11 +971,30 @@ ipcMain.on("moonagentic.notice.prefs", (event, value: unknown) => {
   const sameMuted =
     prevMuted.length === prefs.mutedProjects.length &&
     prevMuted.every((id, i) => id === prefs.mutedProjects[i]);
-  if (settings.notificationsEnabled === prefs.enabled && sameMuted) return;
+  if (
+    settings.notificationsEnabled === prefs.enabled &&
+    sameMuted &&
+    settings.mutedOverflow === prefs.mutedOverflow
+  )
+    return;
   settings.notificationsEnabled = prefs.enabled;
   settings.mutedProjects = prefs.mutedProjects;
-  writeSettings(settingsFile, settings);
+  settings.mutedOverflow = prefs.mutedOverflow;
+  saveDesktopSettings();
+  if (prefs.mutedOverflow) warnMuteLimit();
+  updateTray();
 });
+
+function warnMuteLimit(): void {
+  void dialog
+    .showMessageBox({
+      type: "warning",
+      message: "Notifications en arrière-plan suspendues",
+      detail: `Le bureau accepte jusqu’à ${MAX_MUTED_PROJECTS} projets en sourdine. Réduis cette liste pour réactiver les notifications en arrière-plan.`,
+      buttons: ["Compris"],
+    })
+    .catch(() => undefined);
+}
 
 function showStatus(state: ServerState): void {
   // A server that cannot start any more says why in the window, even after the app showed.
@@ -682,7 +1003,8 @@ function showStatus(state: ServerState): void {
   if (state.kind === "ready") {
     appLoaded = true;
     const target = pendingPath ?? lastPath;
-    pendingPath = undefined;
+    queuedOpen = undefined;
+    openReady = false;
     void window.loadURL(appUrl(target) ?? state.url);
     return;
   }
@@ -693,22 +1015,28 @@ function showStatus(state: ServerState): void {
 
 function showWindow(threadId?: string): void {
   cancelHibernate();
-  const threadPath = threadId ? `/t/${encodeURIComponent(threadId)}` : undefined;
+  const threadPath =
+    threadId === "/planner"
+      ? "/planner"
+      : threadId
+        ? `/t/${encodeURIComponent(threadId)}`
+        : undefined;
   if (!window || window.isDestroyed()) {
-    createWindow(true, threadPath ?? lastPath);
+    createWindow(true, threadPath);
     return;
   }
   if (window.isMinimized()) window.restore();
   window.show();
   window.focus();
   if (threadId) {
+    pendingPath = threadPath;
     if (appLoaded && isServerPage(window.webContents.getURL())) {
-      window.webContents.send("moonagentic.open", threadId);
+      if (openReady) window.webContents.send("moonagentic.open", threadId);
+      else queuedOpen = threadId;
     } else if (appLoaded && threadPath) {
+      queuedOpen = undefined;
       const target = appUrl(threadPath);
       if (target) void window.loadURL(target);
-    } else {
-      pendingPath = threadPath;
     }
   }
 }
@@ -716,7 +1044,7 @@ function showWindow(threadId?: string): void {
 function backgroundHint(): void {
   if (settings.backgroundHintShown || !Notification.isSupported()) return;
   settings.backgroundHintShown = true;
-  writeSettings(settingsFile, settings);
+  saveDesktopSettings();
   new Notification({
     title: "MoonAgentic tourne toujours",
     body: "Tes agents continuent. L'icône près de l'horloge rouvre la fenêtre ou quitte MoonAgentic.",
@@ -724,6 +1052,12 @@ function backgroundHint(): void {
 }
 
 function stateChanged(state: ServerState): void {
+  if (state.kind !== "ready") {
+    trayData = undefined;
+    viewBeforeSleep = undefined;
+    applySleepSetting();
+  }
+
   if (state.kind === "ready") {
     const nextOrigin = serverOriginOf(state, PORT);
     if (nextOrigin && nextOrigin !== activeOrigin) {
@@ -739,20 +1073,69 @@ function stateChanged(state: ServerState): void {
   updateTray();
 }
 
-function setPreventSleep(on: boolean): void {
+let warningOpen = false;
+function saveDesktopSettings(): void {
+  const previous = temporarySettings;
+  temporarySettings = !writeSettings(settingsFile, settings);
+  if (previous !== temporarySettings) {
+    updateTray();
+    // Saving from the native dialog or the tray must update connected
+    // screens too. No previous toggle value is replayed during a retry.
+    report();
+  }
+  if (!temporarySettings || warningOpen) return;
+  warningOpen = true;
+  void dialog
+    .showMessageBox({
+      type: "warning",
+      message: "Réglages valables pour cette session seulement",
+      detail:
+        "Impossible d’enregistrer les réglages du bureau. Vérifie l’espace libre et les droits du dossier de profil, puis réessaie.",
+      buttons: ["Réessayer", "Plus tard"],
+      defaultId: 0,
+      cancelId: 1,
+    })
+    .then(({ response }) => {
+      warningOpen = false;
+      if (response === 0 && temporarySettings && !quitting) saveDesktopSettings();
+    })
+    .catch(() => {
+      warningOpen = false;
+    });
+}
+
+function setPreventSleep(on: boolean, policy?: SleepPolicy): void {
+  if (policy) settings.sleepPolicy = policy;
   settings.preventSleep = on;
-  writeSettings(settingsFile, settings);
+  saveDesktopSettings();
   applySleepSetting();
 }
 
-function applySleepSetting(): void {
-  if (settings.preventSleep && sleepBlocker === undefined) {
-    // On Windows this keeps the screen on: the only request modern standby gives way to.
-    sleepBlocker = powerSaveBlocker.start(sleepBlockerKind(process.platform));
-  } else if (!settings.preventSleep && sleepBlocker !== undefined) {
-    powerSaveBlocker.stop(sleepBlocker);
-    sleepBlocker = undefined;
+function readPower() {
+  try {
+    onBattery = powerMonitor.isOnBatteryPower();
+  } catch {
+    onBattery = undefined;
   }
+}
+function applySleepSetting(): void {
+  const needed =
+    !quitting &&
+    shouldStayAwake(settings.preventSleep, settings.sleepPolicy, !!trayData?.active, onBattery);
+  sleepLease.update(needed, powerSaveBlocker, process.platform);
+}
+
+function activityItems(): MenuItemConstructorOptions[] {
+  const rows = trayRows(trayData, systemLocked || isInterfaceLocked());
+  return rows.map(({ label, target }, index) => ({
+    label,
+    enabled: !!target,
+    click: () => {
+      // A native menu may have been open while the server resolved the decision.
+      const current = trayRows(trayData, systemLocked || isInterfaceLocked())[index];
+      if (target && current?.target === target && server.state.kind === "ready") showWindow(target);
+    },
+  }));
 }
 
 function trayImage() {
@@ -794,33 +1177,107 @@ function loginItemMenu(): MenuItemConstructorOptions[] {
 
 function updateTray(): void {
   if (!tray) return;
+  const locked = systemLocked || isInterfaceLocked();
   const label = stateLabel(server.state, serverPortOf(server.state, PORT, activeOrigin));
   tray.setToolTip(`MoonAgentic · ${label}`);
   const ready = server.state.kind === "ready";
   tray.setContextMenu(
     Menu.buildFromTemplate([
       { label: "Ouvrir MoonAgentic", click: () => showWindow() },
+      {
+        label: "Préparer un brouillon",
+        enabled: ready && !locked,
+        submenu: [
+          {
+            label: "À partir de fichiers…",
+            click: async () => {
+              if (systemLocked || isInterfaceLocked()) return;
+              const result = await dialog.showOpenDialog({
+                title: "Fichiers du projet",
+                properties: ["openFile", "multiSelections"],
+              });
+              if (!result.canceled && !systemLocked && !isInterfaceLocked())
+                shareFiles(result.filePaths);
+            },
+          },
+          {
+            label: "Avec le texte du presse-papiers",
+            click: async () => {
+              if (systemLocked || isInterfaceLocked()) return;
+              const content = await clipboard.readText().catch(() => "");
+              if (systemLocked || isInterfaceLocked()) return;
+              draftSlot.text(content);
+              offerShare();
+            },
+          },
+        ],
+      },
       { label, enabled: false },
+      ...(ready ? activityItems() : []),
       { type: "separator" },
       {
         label: "Ouvrir dans le navigateur",
-        enabled: ready,
+        enabled: ready && !locked,
         click: () => {
+          if (systemLocked || isInterfaceLocked()) return;
           const url = appUrl();
           if (url) void shell.openExternal(url);
         },
       },
       ...loginItemMenu(),
+      ...(temporarySettings
+        ? [
+            {
+              label: "Réglages temporaires · Réessayer d’enregistrer",
+              click: saveDesktopSettings,
+            },
+          ]
+        : []),
+      ...(settings.mutedOverflow
+        ? [
+            {
+              label: "Notifications en arrière-plan suspendues",
+              click: warnMuteLimit,
+            },
+          ]
+        : []),
       {
         label: "Empêcher la mise en veille",
         type: "checkbox",
         checked: settings.preventSleep,
         click: (item) => {
           setPreventSleep(item.checked);
+          updateTray();
           report();
         },
       },
       { type: "separator" },
+      {
+        label: "Quand empêcher la veille",
+        submenu: (Object.keys(sleepPolicies) as SleepPolicy[]).map((policy) => ({
+          label: sleepPolicies[policy],
+          type: "radio" as const,
+          checked: policy === (settings.sleepPolicy ?? "always"),
+          click: () => {
+            setPreventSleep(settings.preventSleep, policy);
+            updateTray();
+            report();
+          },
+        })),
+      },
+      ...(!locked
+        ? [
+            {
+              label: sleepReason(
+                settings.preventSleep,
+                settings.sleepPolicy,
+                !!trayData?.active,
+                onBattery,
+              ),
+              enabled: false,
+            },
+          ]
+        : []),
       { label: "Redémarrer le serveur", click: () => void server.restart() },
       { label: "Ouvrir le dossier des journaux", click: () => void shell.openPath(logDir) },
       { type: "separator" },
@@ -851,6 +1308,8 @@ app.on("activate", () => showWindow());
 app.on("window-all-closed", () => undefined);
 app.on("before-quit", (event) => {
   cancelHibernate();
+  clearTimeout(lockTimer);
+  lockTimer = undefined;
   if (sessionSentinel && !sessionSentinel.isDestroyed()) {
     sessionSentinel.destroy();
     sessionSentinel = undefined;
@@ -858,6 +1317,7 @@ app.on("before-quit", (event) => {
   blackBox.stop("MoonAgentic quitté");
   const stopping = quitting;
   quitting = true;
+  applySleepSetting();
   if (server.state.kind === "stopped") return;
   // Agents are stopped before the app ends, so none is left running unseen.
   event.preventDefault();

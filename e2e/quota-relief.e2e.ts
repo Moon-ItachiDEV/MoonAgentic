@@ -42,6 +42,13 @@ describe("a quota that runs out", () => {
       await refresh.click();
       await refresh.waitFor();
       await poll(() => fast.getAttribute("aria-pressed")).toBe("true");
+      await byBtn(dialog, "Simuler une limite").click();
+      const forecast = byDlg(page, "Simuler une limite");
+      await poll(() => forecast.locator("section").count()).toBe(6);
+      await forecast.getByLabel("Supposer tous les quotas inconnus").check();
+      await forecast.getByText(/^Simulation du/).waitFor();
+      await byBtn(forecast, "Fermer la simulation").click();
+      await poll(() => fast.getAttribute("aria-pressed")).toBe("true");
       await shot(page, "secours-reglage");
       await byBtn(dialog, "Général", true).first().click();
       await byBtn(dialog, /^Modèle de secours.*Démo rapide/).waitFor();

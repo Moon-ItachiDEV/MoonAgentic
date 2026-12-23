@@ -421,6 +421,43 @@ describe("PR review execution, fetch, and GitHub sign-in fallback", { timeout: 4
     { agentId: "demo-2", model: "precis" },
   ];
 
+  it("replays only the selected disagreement on a changed head in new supervised threads", async () => {
+    const { hub, store, start, github, repo, send, head } = repository();
+    const { thread, review } = await start({ reviewers: TWO });
+    await expect.poll(() => review().phase, { timeout: 20000 }).toBe("done");
+    const first = review();
+    expect(first.reviewers.map((r) => r.revision)).toEqual([head, head]);
+    const action = {
+      type: "thread.reviewProof",
+      requestId: "review-proof",
+      threadId: thread.id,
+      version: first.endedAt,
+      head,
+      choice: { kind: "replay", points: [1] },
+    };
+    await expect(send(action)).rejects.toThrow("Aucune nouvelle révision");
+    git(repo, "checkout", "-q", "feature");
+    writeFileSync(path.join(repo, "README.md"), "# Demo\n\nanswer = 43\n");
+    git(repo, "commit", "-q", "-am", "Correction");
+    const next = git(repo, "rev-parse", "HEAD");
+    git(repo, "checkout", "-q", "main");
+    github.pr = { ...github.pr!, head: next };
+    await send(action);
+    const target = () => store.listThreads().find((t) => t.prReview?.replay);
+    await expect.poll(() => target()?.prReview?.phase, { timeout: 20000 }).toBe("done");
+    const second = target()!.prReview!;
+    expect(second.head).toBe(next);
+    expect(second.supervised).toBe(true);
+    expect(second.publishToGithub).toBeUndefined();
+    expect(second.replay?.points).toHaveLength(1);
+    expect(second.reviewers.map((r) => r.revision)).toEqual([next, next]);
+    for (const reviewer of second.reviewers) {
+      expect(reviewer.findings).toHaveLength(1);
+      expect(reviewer.findings![0]).toMatchObject({ source: 1, title: first.points![1]!.title });
+    }
+    expect(review()).toEqual(first);
+    expect(hub.snapshot().threads.find((t) => t.id === thread.id)?.prReview).toEqual(first);
+  });
   it("runs reviewers, synthesizes/debates findings, and refuses pushing", async () => {
     const { hub, store, head, start } = repository();
     const { thread, review } = await start({ reviewers: TWO });
@@ -641,7 +678,24 @@ describe("PR review execution, fetch, and GitHub sign-in fallback", { timeout: 4
         },
       ],
     };
-    has(RG.githubReviewStatus(baseReview), { state: "failure" });
+    has(RG.githubReviewStatus(baseReview), { state: "success" });
+    expect(RG.githubReviewStatus(baseReview).description).toContain("avis consultatif");
+    const verified = {
+      ...baseReview,
+      points: [
+        {
+          ...baseReview.points![0]!,
+          evidence: {
+            decision: "keep" as const,
+            head: baseReview.head!,
+            reason: "Reproduit dans le test local du dossier",
+            at: 3,
+          },
+        },
+      ],
+    };
+    has(RG.githubReviewStatus(verified), { state: "failure" });
+    has(RG.githubReviewStatus({ ...verified, head: "b".repeat(40) }), { state: "success" });
     expect(RG.githubReviewStatus(baseReview).description).toContain("1 critique");
     const comment = RG.formatGithubReviewComment(baseReview);
     expect(comment.startsWith(P.MOONAGENTIC_REVIEW_MARKER)).toBe(true);

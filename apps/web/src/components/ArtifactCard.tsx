@@ -1,3 +1,4 @@
+import { tr } from "../i18n/text.ts";
 // An artifact the agent published, in its thread: HTML pages show a lazy sandboxed inline
 // preview loaded on demand with the rest of « Artefacts », and every card opens the full sheet.
 import type { Artifact, Item, Thread } from "@moonagentic/protocol";
@@ -49,11 +50,7 @@ export function ArtifactCard({
     setOpen(true);
   };
   const compact = (
-    <button
-      className="artc press"
-      aria-label={`Ouvrir l'artefact ${item.title}`}
-      onClick={openSheet}
-    >
+    <button className="artc press" aria-label={tr("openArtifact", item.title)} onClick={openSheet}>
       {item.artifactKind === "image" ? (
         <ImageThumb artifact={artifact} online={online} version={item.version} />
       ) : (

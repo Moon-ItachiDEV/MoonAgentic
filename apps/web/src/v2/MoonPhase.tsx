@@ -1,3 +1,4 @@
+import { reducedMotion } from "../access/reading.ts";
 import { useEffect, useId, useRef } from "react";
 import { glideStep, litPath } from "../app-update.ts";
 
@@ -29,7 +30,7 @@ export function MoonPhase(props: {
       for (const path of svg.current?.querySelectorAll(".lit, .litc") ?? [])
         path.setAttribute("d", d);
     };
-    if (matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    if (reducedMotion()) {
       shown.current = props.lit;
       paint();
       return;

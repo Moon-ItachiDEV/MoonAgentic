@@ -1,3 +1,4 @@
+import { removeVersions, saveVersion } from "./draft-history.ts";
 import { cutAt } from "./text-cut.ts";
 
 // What is typed in a thread and not sent yet: kept for that thread, through another thread
@@ -49,6 +50,7 @@ function save(
   entries: [string, { text: string; at: number }][],
   changed: Record<string, { text: string; at: number } | null>,
 ): void {
+  if (observers.size) queueMicrotask(draftsChanged);
   memory = Object.fromEntries(entries);
   // Drop the oldest drafts if storage is nearly full, so the latest one still saves.
   for (let kept = entries.length; kept >= Math.min(1, entries.length); kept -= 1) {
@@ -71,24 +73,89 @@ function save(
   for (const [id, draft] of Object.entries(changed)) unsaved.set(id, draft);
 }
 
+const observers = new Set<() => void>();
+function draftsChanged() {
+  for (const listener of observers) listener();
+}
+
+/** Storage events arrive only in the other tabs. Also listen to this page's
+ * writes, including drafts which cannot be stored on disk. */
+export function onDraftChange(listener: () => void) {
+  const receive = (event: StorageEvent) => {
+    if (event.key === DRAFTS_KEY || event.key === null) listener();
+  };
+  observers.add(listener);
+  if (typeof window !== "undefined") window.addEventListener("storage", receive);
+  return () => {
+    observers.delete(listener);
+    if (typeof window !== "undefined") window.removeEventListener("storage", receive);
+  };
+}
+// First messages and media can disappear on restart even when storage is
+// available. Keep just a count while the editor lives, never its contents.
+const transient = new Set<{ count: number; thread: string | undefined }>();
+export function trackTemporaryDrafts(count: number, thread?: string) {
+  const entry = { count, thread };
+  transient.add(entry);
+  draftsChanged();
+  return () => {
+    if (transient.delete(entry)) draftsChanged();
+  };
+}
+
+export function draftTally() {
+  const drafts = load();
+  const partial = new Set<string>();
+  let temporary = 0;
+  for (const entry of transient) {
+    temporary += entry.count;
+    if (entry.thread) partial.add(entry.thread);
+  }
+  // An editor may have a saved text and unsaved images, or a quota failure.
+  // Count that draft once, in the list of items to protect.
+  for (const [id, draft] of unsaved) if (draft && !partial.has(id)) temporary++;
+  return {
+    saved: Object.keys(drafts).filter((id) => !unsaved.has(id) && !partial.has(id)).length,
+    temporary,
+  };
+}
+
 /** The draft of a thread, or "" when there is none. */
 export function readDraft(threadId: string): string {
   return load()[threadId]?.text ?? "";
 }
 
-/** Keeps what is typed in a thread; nothing typed forgets its draft. */
-export function writeDraft(threadId: string, text: string): void {
+const storedText = (text: string) => text.slice(0, cutAt(text, MAX_DRAFT_CHARS));
+
+/**
+ * Keeps what is typed in a thread. Pass the previous value when clearing a composer:
+ * another tab may already have saved a different draft in the same thread.
+ */
+export function writeDraft(
+  threadId: string,
+  text: string,
+  previous?: string,
+  writer?: string,
+): boolean | void {
   const drafts = { ...load() };
   if (!text.trim()) {
+    removeVersions(new Set([threadId]), previous === undefined ? undefined : storedText(previous));
     if (!(threadId in drafts)) return;
+    if (previous !== undefined && drafts[threadId]?.text !== storedText(previous)) return;
     delete drafts[threadId];
     return save(
       Object.entries(drafts).sort((a, b) => b[1].at - a[1].at),
       { [threadId]: null },
     );
   }
-  const clipped = text.slice(0, cutAt(text, MAX_DRAFT_CHARS));
+  const clipped = storedText(text);
   if (drafts[threadId]?.text === clipped) return;
+  const version = writer
+    ? saveVersion(
+        { id: writer, thread: threadId, text: clipped, at: Date.now() },
+        previous === undefined ? undefined : storedText(previous),
+      )
+    : true;
   delete drafts[threadId];
   const others = Object.entries(drafts)
     .sort((a, b) => b[1].at - a[1].at)
@@ -96,13 +163,16 @@ export function writeDraft(threadId: string, text: string): void {
   // Placed first so the draft just typed is never dropped on a same-millisecond tie.
   const draft = { text: clipped, at: Date.now() };
   save([[threadId, draft], ...others], { [threadId]: draft });
+  return version && !unsaved.has(threadId);
 }
 
 /** Forgets the draft of a removed thread (or of several threads when a project is removed). */
 export function forgetDrafts(threadIds: Iterable<string>): void {
   const drafts = { ...load() };
   const forgotten: Record<string, null> = {};
-  for (const id of threadIds) {
+  const ids = new Set(threadIds);
+  removeVersions(ids);
+  for (const id of ids) {
     if (id in drafts) {
       delete drafts[id];
       forgotten[id] = null;
@@ -117,17 +187,21 @@ export function forgetDrafts(threadIds: Iterable<string>): void {
 
 /** Forgets every draft kept on this device (when its access was revoked). */
 export function clearAllDrafts(): void {
+  removeVersions();
   memory = {};
   unsaved.clear();
+  transient.clear();
   try {
     localStorage.removeItem(DRAFTS_KEY);
   } catch {
     // private mode
   }
+  draftsChanged();
 }
 
 /** For tests: forgets what this page holds, so the next read goes to the storage. */
 export function forgetDraftsInMemory(): void {
   memory = {};
   unsaved.clear();
+  transient.clear();
 }

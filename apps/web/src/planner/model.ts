@@ -1,3 +1,5 @@
+import { clockLabel, date as calendarDate, english } from "../i18n/locale.ts";
+import { tr, count as plural } from "../i18n/text.ts";
 // What the Planner shows, worked out from what the app already holds: the planned tasks as the
 // server follows them, their threads and pull requests, and the bots' routines.
 import {
@@ -8,7 +10,8 @@ import {
   type PlannerRepeat,
   type PlannerTask,
   plannerTitle,
-  repeatsOn,
+  prReady,
+  plannerForecast,
   type Thread,
 } from "@moonagentic/protocol";
 
@@ -17,7 +20,7 @@ export type PnState =
   "todo" | "next" | "pause" | "work" | "wait" | "fail" | "miss" | "done" | "merged";
 
 /** How the checks of a task's pull request stand. */
-export type PnChecks = "ok" | "run" | "fail" | "merged";
+export type PnChecks = "ok" | "run" | "fail" | "merged" | "verify";
 
 export interface PnItem {
   /** Its own name on the page: a task, a later day of a repeated task, a run of a routine. */
@@ -26,6 +29,7 @@ export interface PnItem {
   task?: PlannerTask;
   /** A later day of a repeated task: it stands for the task that repeats. */
   later?: true;
+  estimated?: boolean;
   botId?: string;
   routineId?: string;
   projectId?: string;
@@ -51,7 +55,7 @@ export interface PnItem {
   late?: string;
   startedAt?: number;
   endedAt?: number;
-  pr?: { number: number; checks: PnChecks };
+  pr?: { number: number; checks: PnChecks; head?: string };
 }
 
 export const DAY_MS = 86_400_000;
@@ -82,46 +86,77 @@ export function lasted(ms: number): string {
   return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h${m % 60 ? ` ${two(m % 60)}` : ""}`;
 }
 
-export const WEEKDAY_SHORT = ["dim.", "lun.", "mar.", "mer.", "jeu.", "ven.", "sam."];
-export const WEEKDAY = ["Dimanche", "Lundi", "Mardi", "Mercredi", "Jeudi", "Vendredi", "Samedi"];
-export const MONTH = [
-  "janvier",
-  "février",
-  "mars",
-  "avril",
-  "mai",
-  "juin",
-  "juillet",
-  "août",
-  "septembre",
-  "octobre",
-  "novembre",
-  "décembre",
-];
 export const cap = (s: string): string => (s ? s.charAt(0).toUpperCase() + s.slice(1) : s);
 
+export const shortDay = (d: Date) => calendarDate(d, { weekday: "short" });
+export const fullDay = (d: Date, year = false) =>
+  cap(
+    calendarDate(d, {
+      weekday: "long",
+      month: "long",
+      day: "numeric",
+      ...(year ? { year: "numeric" } : {}),
+    }),
+  );
+// A weekday is embedded in a sentence in the interface language.
+function weekdayName(d: Date) {
+  return d.toLocaleDateString(english() ? "en" : "fr", { weekday: "long" });
+}
+
 export const STATE_LABEL: Record<PnState, string> = {
-  done: "Terminée",
-  merged: "Fusionnée",
-  fail: "Échouée",
-  miss: "Non lancée",
-  wait: "T'attend",
-  work: "Au travail",
-  next: "À venir",
-  pause: "En pause",
-  todo: "À faire",
+  get done() {
+    return tr("done");
+  },
+  get merged() {
+    return tr("merged");
+  },
+  get fail() {
+    return tr("failed");
+  },
+  get miss() {
+    return tr("notStarted");
+  },
+  get wait() {
+    return tr("needsYou");
+  },
+  get work() {
+    return tr("atWork");
+  },
+  get next() {
+    return tr("upcoming");
+  },
+  get pause() {
+    return tr("paused");
+  },
+  get todo() {
+    return tr("todo");
+  },
 };
 export const PRIORITY_LABEL: Record<PlannerPriority, string> = {
-  high: "Haute",
-  medium: "Moyenne",
-  low: "Basse",
+  get high() {
+    return tr("high");
+  },
+  get medium() {
+    return tr("medium");
+  },
+  get low() {
+    return tr("low");
+  },
 };
 const PRIORITY_RANK: Record<PlannerPriority, number> = { high: 0, medium: 1, low: 2 };
 export const REPEAT_LABEL: Record<PlannerRepeat | "routine", string> = {
-  daily: "Chaque jour",
-  weekdays: "En semaine",
-  weekly: "Chaque semaine",
-  routine: "Routine",
+  get daily() {
+    return tr("everyDay");
+  },
+  get weekdays() {
+    return tr("weekdays");
+  },
+  get weekly() {
+    return tr("weekly");
+  },
+  get routine() {
+    return tr("routine");
+  },
 };
 
 export const isDone = (x: PnItem): boolean => x.st === "done" || x.st === "merged";
@@ -152,8 +187,10 @@ function checksOf(thread: Thread | undefined): PnItem["pr"] {
         ? "fail"
         : pr.checks === "pending"
           ? "run"
-          : "ok";
-  return { number: pr.number, checks };
+          : prReady(pr)
+            ? "ok"
+            : "verify";
+  return { number: pr.number, checks, ...(pr.checkedHead ? { head: pr.checkedHead } : {}) };
 }
 
 /** How far the Planner looks ahead and behind, in days. */
@@ -218,9 +255,22 @@ export function plannerItems(source: PnSource): PnItem[] {
     items.push(item);
     // A repeated task is planned once, for its next hour: the days after show it too.
     if (task.repeat && task.at !== undefined && (st === "next" || st === "pause")) {
-      for (let o = Math.max(0, dayOf(task.at, now)) + 1; o <= SPAN_DAYS; o++) {
-        if (!repeatsOn(task, dayStart(now, o))) continue;
-        items.push({ ...item, key: `${task.id}@${o}`, later: true, day: o });
+      const times = task.calendar?.times ?? plannerForecast(task, now) ?? [];
+      const seen = new Set<number>([dayOf(task.at, now)]);
+      for (const value of times.slice(1)) {
+        const day = dayOf(value, now);
+        if (day < 0 || day > SPAN_DAYS) continue;
+        const key = seen.has(day) ? `${task.id}@${day}-${value}` : `${task.id}@${day}`;
+        seen.add(day);
+        items.push({
+          ...item,
+          key,
+          later: true,
+          day,
+          time: clock(value),
+          min: minOf(value),
+          estimated: !task.calendar || st === "pause",
+        });
       }
     }
   }
@@ -277,9 +327,9 @@ export function summary(list: readonly PnItem[]): string[] {
   const wait = count("wait");
   const fail = count("fail");
   return [
-    work ? `${work} au travail` : "",
-    wait ? `${wait} t'attend${wait > 1 ? "ent" : ""}` : "",
-    fail ? `${fail} en échec` : "",
+    work ? tr("workingCount", work) : "",
+    wait ? plural("wait", wait) : "",
+    fail ? tr("failedCount", fail) : "",
   ].filter(Boolean);
 }
 
@@ -378,8 +428,7 @@ export function tabItems(items: readonly PnItem[], shown = 4): PnItem[] {
 /** Whether something of today waits for him or failed: the dot on the tab and the bell. */
 export const needsHim = (items: readonly PnItem[]): boolean =>
   items.some((x) => x.day === 0 && (x.st === "wait" || x.st === "fail"));
-export const plannerWaitsLabel = (n: number): string =>
-  `${n} tâche${n > 1 ? "s" : ""} t'attend${n > 1 ? "ent" : ""}`;
+export const plannerWaitsLabel = (n: number): string => plural("need", n);
 /** The planned tasks alone, for where the bots' routines are not read (the tab, the menu). */
 export const taskItems = (
   tasks: readonly PlannerTask[],
@@ -389,15 +438,33 @@ export const taskItems = (
 
 /** The kind of work a line is, read in its words: its one tag on a row. */
 export const CATEGORY = {
-  design: ["Design", "violet"],
-  serveur: ["Serveur", "sky"],
-  perf: ["Performances", "coral"],
-  tests: ["Tests", "sun"],
-  revue: ["Revue", "mint"],
-  routine: ["Routine", "rose"],
-  version: ["Version", "moon"],
-  textes: ["Textes", "slate"],
-  autre: ["Tâche", "slate"],
+  get design() {
+    return [tr("design"), "violet"] as const;
+  },
+  get serveur() {
+    return [tr("server"), "sky"] as const;
+  },
+  get perf() {
+    return [tr("performance"), "coral"] as const;
+  },
+  get tests() {
+    return [tr("tests"), "sun"] as const;
+  },
+  get revue() {
+    return [tr("reviewing"), "mint"] as const;
+  },
+  get routine() {
+    return [tr("routine"), "rose"] as const;
+  },
+  get version() {
+    return [tr("version"), "moon"] as const;
+  },
+  get textes() {
+    return [tr("copywriting"), "slate"] as const;
+  },
+  get autre() {
+    return [tr("task"), "slate"] as const;
+  },
 } as const;
 export type Category = keyof typeof CATEGORY;
 export function categoryOf(x: Pick<PnItem, "title" | "botId">): Category {
@@ -446,47 +513,58 @@ export function draftAt(draft: Draft, now: number): number {
   return d.getTime();
 }
 export function dayName(day: number, now: number): string {
-  if (day === 0) return "Aujourd'hui";
-  if (day === 1) return "Demain";
+  if (day === 0) return tr("today");
+  if (day === 1) return tr("tomorrow");
   const d = new Date(dayStart(now, day));
-  return `${cap(WEEKDAY_SHORT[d.getDay()] ?? "")} ${d.getDate()}`;
+  return `${cap(shortDay(d))} ${d.getDate()}`;
+}
+/** The day of a line met in a search, « hier », « demain », « ven. 11 »; nothing for today. */
+export function foundDay(day: number | null, now: number): string {
+  if (day === null) return tr("todoLower");
+  if (day === 0) return "";
+  if (day === -1) return tr("yesterday");
+  if (day === 1) return tr("tomorrow").toLowerCase();
+  const d = new Date(dayStart(now, day));
+  return `${shortDay(d)} ${d.getDate()}`;
 }
 export function repeatChoices(draft: Draft, now: number): [PlannerRepeat | undefined, string][] {
-  const weekday = (
-    WEEKDAY[new Date(dayStart(now, draftDay(draft, now))).getDay()] ?? ""
-  ).toLowerCase();
+  const weekday = weekdayName(new Date(dayStart(now, draftDay(draft, now))));
   return [
-    [undefined, "Jamais"],
-    ["daily", "Tous les jours"],
-    ["weekdays", "En semaine"],
-    ["weekly", `Chaque ${weekday}`],
+    [undefined, tr("never")],
+    ["daily", tr("daily")],
+    ["weekdays", tr("weekdays")],
+    ["weekly", tr("everyWeekday", weekday)],
   ];
 }
 /** « ce soir à 22:00 », « demain matin à 09:00 », « chaque jour à 07:00 ». */
 export function draftSays(draft: Draft, now: number, afterTitle?: string): string {
-  if (draft.after) return `juste après « ${afterTitle ?? ""} »`;
-  if (draft.repeat === "daily") return `tous les jours à ${draft.hour}`;
-  if (draft.repeat === "weekdays") return `en semaine à ${draft.hour}`;
+  if (draft.after) return tr("rightAfter", afterTitle ?? "");
+  const localHour = clockLabel(draft.hour);
+  if (draft.repeat === "daily") return tr("everyAt", localHour);
+  if (draft.repeat === "weekdays") return tr("weekdaysAt", localHour);
   const day = draftDay(draft, now);
   const date = new Date(dayStart(now, day));
-  const weekday = (WEEKDAY[date.getDay()] ?? "").toLowerCase();
-  if (draft.repeat === "weekly") return `chaque ${weekday} à ${draft.hour}`;
+  const weekday = weekdayName(date);
+  if (draft.repeat === "weekly") return tr("weeklyAt", weekday, localHour);
   const h = Number(draft.hour.slice(0, 2));
-  const part = h < 5 ? "nuit" : h < 12 ? "matin" : h < 14 ? "midi" : h < 18 ? "après-midi" : "soir";
-  const today: Record<string, string> = {
-    nuit: "cette nuit",
-    matin: "ce matin",
-    midi: "ce midi",
-    "après-midi": "cet après-midi",
-    soir: "ce soir",
-  };
-  const when =
-    day === 0
-      ? today[part]
-      : day === 1
-        ? part === "nuit"
-          ? "cette nuit"
-          : `demain ${part}`
-        : `${weekday} ${date.getDate()}`;
-  return `${when} à ${draft.hour}`;
+  const part =
+    h < 5
+      ? "thisNight"
+      : h < 12
+        ? day === 0
+          ? "thisMorning"
+          : "tomorrowMorning"
+        : h < 14
+          ? day === 0
+            ? "thisNoon"
+            : "tomorrowNoon"
+          : h < 18
+            ? day === 0
+              ? "thisAfternoon"
+              : "tomorrowAfternoon"
+            : day === 0
+              ? "thisEvening"
+              : "tomorrowEvening";
+  const when = day === 0 || day === 1 ? tr(part) : `${weekday} ${date.getDate()}`;
+  return tr("when", when, localHour);
 }

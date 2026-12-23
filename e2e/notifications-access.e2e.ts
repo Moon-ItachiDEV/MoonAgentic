@@ -4,6 +4,8 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { BrowserContext, Locator, Page } from "playwright";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { ServerMessage, PendingRequest, Thread } from "@moonagentic/protocol";
+import { DEFAULT_NOTIFICATION_SETTINGS } from "../packages/protocol/src/notification-settings.ts";
 import { composerOf, type E2eEnv, startE2e } from "./harness.ts";
 import { standIn } from "./stand-in.ts";
 import * as ui from "./ui.ts";
@@ -41,6 +43,36 @@ const shownCount = (page: Page) =>
       window as unknown as { __notices: { shown: number; showing: number } }
     ).__notices;
     return showing ? -1 : shown;
+  });
+
+const watchTabMessage = (page: Page, type: "anyone-in-front" | "in-front") =>
+  page.evaluate((expected) => {
+    const observer = new BroadcastChannel("moonagentic.notifications");
+    observer.onmessage = ({ data }) => {
+      if (data?.type !== expected) return;
+      document.body.dataset.heard = expected;
+      observer.close();
+    };
+  }, type);
+
+const holdWaitingAlert = (page: Page) =>
+  page.evaluate(() => {
+    const locks = navigator.locks;
+    const request = locks.request.bind(locks);
+    Object.defineProperty(locks, "request", {
+      configurable: true,
+      value: (name: string, opts: LockOptions, callback: LockGrantedCallback) => {
+        if (!name.endsWith(":waiting")) return request(name, opts, callback);
+        return request(name, opts, async (lock) => {
+          await new Promise<void>((resolve) => {
+            document.body.dataset.held = "yes";
+            window.addEventListener("release-waiting", () => resolve(), { once: true });
+          });
+          await callback(lock);
+          document.body.dataset.delivered = "yes";
+        });
+      },
+    });
   });
 
 const fakePush = (endpoint: string, p256dh: string, auth: string) => `(() => {
@@ -171,7 +203,23 @@ describe("PWA, browser notifications, and Web Push", () => {
         await allow.waitFor();
         expect(await shownCount(page)).toBe(1);
         expect(await waiting()).toEqual([]);
+        const inbox = byDlg(page, "Centre de décisions");
+        const decisions = byBtn(page, /^Décisions/);
+        await decisions.click();
+        await byBtn(inbox, "Examiner la demande").waitFor();
+        expect(await inbox.getByRole("article").count()).toBe(1);
+        await byBtn(inbox, "Tout marquer comme lu").click();
+        await byBtn(inbox, "Examiner la demande").click();
+        await gone(inbox);
         await allow.click();
+        await decisions.click();
+        const history = byBtn(inbox, /Historique/);
+        await poll(() => history.textContent()).toBe("Historique (1)");
+        await history.click();
+        await inbox.getByText(/N’est plus en attente/).waitFor();
+        expect(await inbox.getByRole("article").getByRole("button").count()).toBe(0);
+        await byBtn(inbox, "Fermer", true).click();
+        await gone(inbox);
         await page.evaluate(
           () => ((window as unknown as { __inFront: boolean }).__inFront = false),
         );
@@ -179,22 +227,72 @@ describe("PWA, browser notifications, and Web Push", () => {
           await byBtn(page, "Nouvelle discussion").first().click();
           await page.waitForURL((u) => !u.pathname.includes("/t/"));
           await say(page, text);
+          await page.waitForURL(/\/t\//);
+          return decodeURIComponent(new URL(page.url()).pathname.slice(3)) + ":waiting";
         };
-        await newAndSay("Corrige encore");
+        const secondTag = await newAndSay("Corrige encore");
         await poll(() => shownCount(page), { timeout: 20_000 }).toBe(2);
-        expect(await waiting()).toMatchObject([{ body: "Corrige encore" }]);
+        expect(await waiting()).toMatchObject([{ body: "Corrige encore", tag: secondTag }]);
         await allow.click();
+        await gone(allow);
         await poll(waiting).toEqual([]);
         const other = await context.newPage();
         await other.goto(new URL("/", env.url).href);
         await byBtn(other, "Nouvelle discussion").first().waitFor();
-        await newAndSay("Corrige une troisième fois");
+        await watchTabMessage(page, "in-front");
+        const thirdTag = await newAndSay("Corrige une troisième fois");
         await allow.waitFor();
-        await page.waitForTimeout(350);
+        // Wait for the other tab's reply and for this alert to release its
+        // delivery lock before asserting there was no notification.
+        await page.locator("body[data-heard=in-front]").waitFor();
+        await page.evaluate(
+          (tag) => navigator.locks.request(`moonagentic.notice.${tag}`, () => undefined),
+          thirdTag,
+        );
         expect(await shownCount(page)).toBe(2);
         expect(await waiting()).toEqual([]);
+        // The card also shows requests from other threads. Finish this one
+        // before opening a new thread with an identically labelled button.
+        await allow.click();
+        await gone(allow);
         await other.close();
         await openNotificationSettings(page);
+        const privacy = bySwitch(page, "Masquer le contenu des alertes");
+        await privacy.click();
+        await poll(() => checked(privacy)).toBe("true");
+        await byBtn(page, "Fermer les réglages").click();
+        const maskedTag = await newAndSay("Corrige le dossier confidentiel");
+        await allow.waitFor();
+        // Wait for the browser to finish posting, as for the unmasked alert.
+        await poll(() => shownCount(page), { timeout: 20_000 }).toBe(3);
+        const privateAlert = async () =>
+          (await shownNotifications(page)).filter((n) => n.tag.endsWith(":waiting"));
+        await poll(privateAlert, { timeout: 20_000 }).toMatchObject([
+          {
+            title: "MoonAgentic",
+            body: "Ouvre l’application pour consulter l’alerte.",
+            tag: maskedTag,
+          },
+        ]);
+        await allow.click();
+        await gone(allow);
+        await poll(privateAlert).toEqual([]);
+
+        // Hold the browser arbitration after the initial snapshot. The user
+        // answers on screen before the waiting alert is cleared for display.
+        await holdWaitingAlert(page);
+        await newAndSay("Corrige avant l’alerte");
+        await page.locator("body[data-held=yes]").waitFor();
+        await allow.click();
+        await gone(allow);
+        await page.evaluate(() => window.dispatchEvent(new Event("release-waiting")));
+        await page.locator("body[data-delivered=yes]").waitFor();
+        expect(await shownCount(page)).toBe(3);
+        expect(await privateAlert()).toEqual([]);
+        await openNotificationSettings(page);
+        expect(await checked(privacy)).toBe("true");
+        await privacy.click();
+        await poll(() => checked(privacy)).toBe("false");
         await toggle.click();
         await poll(() => checked(toggle)).toBe("false");
         await page.reload();
@@ -207,6 +305,242 @@ describe("PWA, browser notifications, and Web Push", () => {
       },
     ));
 
+  async function controlledAlert(page: Page, context: BrowserContext) {
+    await context.grantPermissions(["notifications"]);
+    await page.addInitScript(COUNT_SCRIPT);
+    await page.addInitScript(() => {
+      localStorage.setItem("moonagentic.notifications", "true");
+      document.hasFocus = () => false;
+    });
+    const thread: Thread = {
+      id: "redacted",
+      projectId: "private",
+      title: "Demande à masquer",
+      createdAt: 1,
+      updatedAt: 1,
+      status: "running",
+      permissionMode: "supervised",
+      agentId: "demo",
+    };
+    let send: (msg: ServerMessage) => void = () => {
+      throw new Error("not connected");
+    };
+    let confirm: (() => void) | undefined;
+    let close: () => Promise<void>;
+    let resume: (() => void) | undefined;
+    let first = true;
+    await page.routeWebSocket(/\/ws\b/, (socket) => {
+      close = () => socket.close({ code: 1000 });
+      const upstream = socket.connectToServer();
+      send = (msg) => socket.send(JSON.stringify(msg));
+      socket.onMessage((data) => {
+        const message = JSON.parse(String(data));
+        if (message.type !== "notifications.set") return upstream.send(data);
+        confirm = () =>
+          send({ type: "notifications", settings: message.settings, changeId: message.changeId });
+      });
+      upstream.onMessage((data) => {
+        const msg: ServerMessage = JSON.parse(String(data));
+        if (msg.type !== "snapshot") return socket.send(data);
+        const publish = () =>
+          send({
+            type: "snapshot",
+            snapshot: {
+              ...msg.snapshot,
+              notifications: DEFAULT_NOTIFICATION_SETTINGS,
+              projects: [{ id: "private", name: "Essai", path: "/exemple", createdAt: 1 }],
+              threads: first
+                ? [thread]
+                : [{ ...thread, title: "Demande actuelle", status: "waiting" }],
+              requests: [],
+              questions: [],
+            },
+          });
+        if (first) {
+          publish();
+          first = false;
+        } else resume = publish;
+      });
+    });
+    await page.goto(env.url);
+    await page.locator("#scr[data-connected=yes]").waitFor();
+    return {
+      alert: () => send({ type: "thread", thread: { ...thread, status: "waiting" } }),
+      received: () => !!confirm,
+      acknowledge: () => confirm!(),
+      disconnect: () => close(),
+      reconnecting: () => !!resume,
+      reconnect: () => resume!(),
+    };
+  }
+
+  it("uses the stricter privacy choice while its receipt is still on the way", () =>
+    ui.withPage(env, { raw: true }, async (page, errors, context) => {
+      const source = await controlledAlert(page, context);
+      await openNotificationSettings(page);
+      const privacy = bySwitch(page, "Masquer le contenu des alertes");
+      await privacy.click();
+      await poll(() => checked(privacy)).toBe("true");
+      await poll(source.received).toBe(true);
+      await byBtn(page, "Fermer les réglages").click();
+      source.alert();
+      await poll(() => shownCount(page)).toBe(1);
+      expect(await shownNotifications(page)).toEqual([
+        {
+          title: "MoonAgentic",
+          body: "Ouvre l’application pour consulter l’alerte.",
+          tag: "redacted:waiting",
+        },
+      ]);
+      source.acknowledge();
+      expect(errors).toEqual([]);
+    }));
+
+  it.each(["before the decision", "while the delivery lock is held", "during the tab check"])(
+    "asks the other tab about pending privacy enabled %s",
+    (when) =>
+      ui.withPage(env, { raw: true }, async (page, errors, context) => {
+        const sender = await controlledAlert(page, context);
+        const other = await context.newPage();
+        const receiver = await controlledAlert(other, context);
+        await openNotificationSettings(page);
+        const duringDelivery = when === "while the delivery lock is held";
+        const duringCheck = when === "during the tab check";
+        if (duringCheck) {
+          // Keep the receiver's timeout from expiring until the user on the
+          // other tab has changed the privacy choice after the original query.
+          const now = Date.now();
+          await other.clock.install({ time: now });
+          await other.clock.pauseAt(now + 1000);
+          await watchTabMessage(page, "anyone-in-front");
+          receiver.alert();
+          await poll(() => page.getAttribute("body", "data-heard")).toBe("anyone-in-front");
+        }
+        if (duringDelivery) {
+          await holdWaitingAlert(other);
+          receiver.alert();
+          await other.locator("body[data-held=yes]").waitFor();
+        }
+        await bySwitch(page, "Masquer le contenu des alertes").click();
+        await poll(sender.received).toBe(true);
+        if (duringDelivery) {
+          await other.evaluate(() => window.dispatchEvent(new Event("release-waiting")));
+        } else if (duringCheck) {
+          await other.clock.resume();
+        } else receiver.alert();
+        await poll(() => shownCount(other)).toBe(1);
+        expect(await shownNotifications(other)).toEqual([
+          {
+            title: "MoonAgentic",
+            body: "Ouvre l’application pour consulter l’alerte.",
+            tag: "redacted:waiting",
+          },
+        ]);
+        sender.acknowledge();
+        await other.close();
+        expect(errors).toEqual([]);
+      }),
+  );
+
+  it("rechecks a waiting alert on the new snapshot after losing the connection during arbitration", () =>
+    ui.withPage(env, { raw: true }, async (page, errors, context) => {
+      const source = await controlledAlert(page, context);
+      await holdWaitingAlert(page);
+      source.alert();
+      await page.locator("body[data-held=yes]").waitFor();
+      await source.disconnect();
+      // The socket has reopened, but the updated rights, privacy settings and
+      // list of requests have not been released to the page yet.
+      await poll(source.reconnecting).toBe(true);
+      await page.locator("#scr[data-connected=yes]").waitFor();
+      await page.evaluate(() => window.dispatchEvent(new Event("release-waiting")));
+      await page.locator("body[data-delivered=yes]").waitFor();
+      expect(await shownCount(page)).toBe(0);
+      // A retry must reacquire the lock and check the new data.
+      await page.evaluate(() => {
+        Reflect.deleteProperty(navigator.locks, "request");
+      });
+      source.reconnect();
+      await poll(() => shownCount(page)).toBe(1);
+      expect(await shownNotifications(page)).toEqual([
+        { title: "Attend ta réponse", body: "Demande actuelle", tag: "redacted:waiting" },
+      ]);
+      expect(errors).toEqual([]);
+    }));
+
+  it("reconciles 100 incoming decision events, keeps failures in view and never offers actions for the 20 resolved items", () =>
+    ui.withPage(env, { raw: true, ...ui.DESK, reducedMotion: "reduce" }, async (page, errors) => {
+      await page.addInitScript(() => localStorage.setItem("moonagentic.language", "en"));
+      const events = Array.from({ length: 50 }, (_, i): Thread => ({
+        id: "audit-" + i,
+        projectId: "decisions",
+        title: "Mission " + i,
+        createdAt: 1,
+        updatedAt: 100 + i,
+        status: i === 49 ? "error" : "waiting",
+        agentId: "demo",
+        permissionMode: "supervised",
+        ...(i === 49 ? { error: "Diagnostic confidentiel" } : {}),
+      }));
+      const requests = events.slice(0, 49).map((t): PendingRequest => ({
+        threadId: t.id,
+        itemId: t.id + "-request",
+        at: t.updatedAt,
+        title: "Question confidentielle",
+        options: [],
+      }));
+      let send: (msg: ServerMessage) => void = () => {
+        throw new Error("not connected");
+      };
+      await page.routeWebSocket(/\/ws\b/, (socket) => {
+        const upstream = socket.connectToServer();
+        send = (msg) => socket.send(JSON.stringify(msg));
+        upstream.onMessage((data) => {
+          const msg: ServerMessage = JSON.parse(String(data));
+          if (msg.type !== "snapshot") return socket.send(data);
+          send({
+            type: "snapshot",
+            snapshot: {
+              ...msg.snapshot,
+              projects: [{ id: "decisions", name: "Exemple", path: "/projet", createdAt: 1 }],
+              threads: [],
+              requests,
+              questions: [],
+            },
+          });
+        });
+      });
+      await page.goto(env.url);
+      const entry = byBtn(page, /^Decisions/);
+      await entry.waitFor();
+      await page.getByText("Exemple", { exact: true }).first().waitFor();
+      for (const thread of events) send({ type: "thread", thread });
+      for (const thread of events.slice(0, 30))
+        send({ type: "thread", thread: { ...thread, updatedAt: thread.updatedAt + 100 } });
+      for (const thread of events.slice(0, 20))
+        send({
+          type: "thread",
+          thread: { ...thread, status: "idle", updatedAt: thread.updatedAt + 200 },
+        });
+      await entry.click();
+      const inbox = byDlg(page, "Decision center");
+      const articles = inbox.getByRole("article");
+      await byBtn(inbox, "Pending (30)").waitFor();
+      await poll(() => articles.count()).toBe(30);
+      expect(await articles.first().innerText()).toContain("Failure · Mission 49");
+      expect(await articles.getByText(/1 change since reading/).count()).toBe(30);
+      expect(await byBtn(inbox, "Review request").count()).toBe(29);
+      expect(await inbox.innerText()).not.toContain("confidentiel");
+      await page.setViewportSize({ width: 320, height: 690 });
+      await byBtn(inbox, "History (20)").click();
+      await poll(() => articles.count()).toBe(20);
+      expect(await articles.getByRole("button").count()).toBe(0);
+      expect(await scrollWidth(page)).toBeLessThanOrEqual(320);
+      await byBtn(inbox, "Mark all as read").click();
+      await byBtn(inbox, "Clear read history").click();
+      await byBtn(inbox, "History (0)").waitFor();
+      expect(errors).toEqual([]);
+    }));
   it("enables Web Push for the browser and displays pushes via the service worker", () =>
     withContext(
       env,
@@ -433,6 +767,48 @@ describe("Réglages → Accès distant", () => {
   });
   afterAll(() => env?.stop());
 
+  it("keeps a device paired after the bulk removal confirmation was opened", async () => {
+    const separate = await startE2e({ prefix: "moon-revoke-batch-" });
+    try {
+      const headers = {
+        "content-type": "application/json",
+        authorization: "Bearer " + separate.token,
+      };
+      const pair = async (name: string) => {
+        const start = await fetch(separate.origin + "/api/pair/start", {
+          method: "POST",
+          headers,
+          body: "{}",
+        });
+        expect(start.status).toBe(200);
+        const { code } = (await start.json()) as { code: string };
+        const paired = await fetch(separate.origin + "/api/pair", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ name, code }),
+        });
+        expect(paired.status).toBe(200);
+      };
+      await pair("Bureau");
+      await pair("Tablette");
+      await ui.withPage(separate, { path: "/reglages/privacy" }, async (page, errors) => {
+        await byBtn(page, "Révoquer tout").click();
+        const confirm = byAlert(page);
+        await confirm.getByText("Révoquer les 2 appareils ?").waitFor();
+        await pair("Nouveau téléphone");
+        await byBtn(confirm, "Tout révoquer").click();
+        await gone(confirm);
+        const response = await fetch(separate.origin + "/api/devices", { headers });
+        const list = (await response.json()) as { devices: { name: string }[] };
+        expect(list.devices.map((d) => d.name)).toEqual(["Nouveau téléphone"]);
+        await byBtn(page, "Révoquer Nouveau téléphone").waitFor();
+        expect(errors).toEqual([]);
+      });
+    } finally {
+      await separate.stop();
+    }
+  });
+
   it("pairs a phone with a one-time code, renews the computer's token, and revokes the phone", () => {
     const opened = new URL(env.url);
     const view = { width: 390, height: 800 };
@@ -505,9 +881,25 @@ describe("Réglages → Accès distant", () => {
           await ready(tab);
           expect(await byHeading(tab, "Appairer cet appareil").count()).toBe(0);
           await tab.close();
+          await phone.evaluate(() => {
+            localStorage.setItem("moonagentic.drafts", JSON.stringify({ d: "Fictif" }));
+            localStorage.setItem("moonagentic.draftVersion.test", "incomplete");
+          });
+          // A receipt on the open channel is authoritative. Even if the
+          // secondary HTTP probe cannot reach the server, retire this session.
+          await phone.route("**/api/auth", (route) => route.abort());
           await revoke.click();
           await byBtn(byAlert(page), "Révoquer").click();
           await gone(revoke);
+          await byBtn(page, "Accès, expirations et reçus de retrait").click();
+          await page.getByText(/Effacement local signalé/).waitFor();
+          expect(
+            await phone.evaluate(() =>
+              ["moonagentic.token", "moonagentic.drafts", "moonagentic.draftVersion.test"].map(
+                (key) => localStorage.getItem(key),
+              ),
+            ),
+          ).toEqual([null, null, null]);
           await byHeading(phone, "Appairer cet appareil").waitFor();
           expect(await phone.getByText("il a expiré").count()).toBe(0);
           await phone.getByText("Cet appareil a été retiré depuis l'ordinateur").waitFor();

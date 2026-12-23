@@ -12,10 +12,12 @@ const INCLUDE = [
 const ISOLATED = [
   "apps/desktop/test/desktop.test.ts",
   "apps/server/test/disk-room.test.ts",
+  "apps/server/test/git-scratch.test.ts",
   "apps/server/test/kill-tree.test.ts",
   "apps/server/test/supervisor.test.ts",
   "apps/server/test/thread-work-kept.test.ts",
   "apps/web/src/app-lock.test.ts",
+  "apps/web/src/bots/data.test.ts",
   "apps/web/src/components/ReviewCard.test.ts",
   "apps/web/src/components/ThreadView.plan.test.ts",
   "apps/web/src/router.test.ts",

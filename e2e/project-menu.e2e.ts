@@ -91,6 +91,129 @@ describe("the project's menu", () => {
       await poll(() => line(page).textContent()).toContain("Coupées");
     }));
 
+  it("keeps every desktop exclusion through reload and a remove/restore, rejecting a full list before writing", () =>
+    withNotifying(DESK, async (page, context) => {
+      const projectId = decodeURIComponent(
+        new URL(projectUrl).pathname.split("/p/")[1]!.split("/")[0]!,
+      );
+      const ids = Array.from({ length: 4096 }, (_, i) => `p${i >= 501 ? i + 2 : i + 1}`);
+      await context.addInitScript(() => {
+        Object.assign(window, {
+          moonDesktop: {
+            notify: async () => "shown",
+            close: () => {},
+            onOpen: () => {},
+            syncNotifications: (snapshot: unknown) => Object.assign(window, { snapshot }),
+          },
+        });
+      });
+      const line = byItem(page, /^Notifications/);
+      const snapshot = () =>
+        page.evaluate(() => {
+          const data = (
+            window as unknown as { snapshot?: { enabled: boolean; mutedProjects: string[] } }
+          ).snapshot;
+          if (!data?.enabled) return;
+          const pre = "moonagentic.notifications.muted.";
+          const disk = Object.keys(localStorage)
+            .filter((k) => k.startsWith(pre) && localStorage.getItem(k) === "true")
+            .map((k) => k.slice(pre.length))
+            .sort();
+          return JSON.stringify(disk) === JSON.stringify(data.mutedProjects.sort())
+            ? disk
+            : undefined;
+        });
+      const verify = async (expected: string[]) => {
+        const current = await snapshot();
+        expect(current?.length).toBe(expected.length);
+        expect(current).toEqual([...expected].sort());
+      };
+      for (const size of [499, 500, 501, 600, 4096]) {
+        const list = ids.slice(0, size);
+        if (size === 501 || size === 600) list[500] = projectId;
+        await page.evaluate((list) => {
+          const pre = "moonagentic.notifications.muted.";
+          for (const k of Object.keys(localStorage))
+            if (k.startsWith(pre)) localStorage.removeItem(k);
+          for (const id of list) localStorage.setItem(pre + id, "true");
+        }, list);
+        await page.reload();
+        await byBtn(page, /^Projet /).click();
+        await poll(() => line.textContent()).toContain(
+          list.includes(projectId) ? "Coupées" : "Activées",
+        );
+        await verify(list);
+        if (size === 600) {
+          await line.click();
+          await byChoice(page, "Activées").click();
+          await poll(() => line.textContent()).toContain("Activées");
+          await verify(list.filter((id) => id !== projectId));
+          expect(
+            await page.evaluate(
+              (id) => localStorage.getItem("moonagentic.notifications.muted." + id),
+              projectId,
+            ),
+          ).toBeNull();
+          await gone(byChoice(page, "Activées"));
+          await line.click();
+          await byChoice(page, "Coupées").click();
+          await poll(() => line.textContent()).toContain("Coupées");
+          await verify(list);
+        }
+        if (size === 4096) {
+          await line.click();
+          await byChoice(page, "Coupées").click();
+          await page.locator(".toast.on").filter({ hasText: "4096" }).waitFor({ timeout: 4000 });
+          await verify(list);
+          await byBtn(page, /^Projet /).click();
+          await poll(() => line.textContent()).toContain("Activées");
+        }
+      }
+    }));
+
+  it("allows an immediate reopen while the previous project menu is fading out", () =>
+    withNotifying({ ...DESK, reducedMotion: "no-preference" }, async (page) => {
+      const opener = byBtn(page, /^Projet /);
+      await opener.click();
+      await byItem(page, /^Notifications/).waitFor();
+      await opener.evaluate((button) => {
+        const menu = document.querySelector(".ddm.pjm")!;
+        const listener = new MutationObserver(() => {
+          if (!menu.classList.contains("out")) return;
+          listener.disconnect();
+          const opts = { bubbles: true, cancelable: true };
+          for (const name of ["pointerdown", "pointerup"])
+            button.dispatchEvent(new PointerEvent(name, opts));
+          const reached = button.dispatchEvent(new MouseEvent("click", opts));
+          button.setAttribute("data-reopened", String(reached));
+        });
+        listener.observe(menu, { attributes: true, attributeFilter: ["class"] });
+      });
+      await page.keyboard.press("Escape");
+      await poll(() => opener.getAttribute("data-reopened")).not.toBeNull();
+      expect(await opener.getAttribute("data-reopened")).toBe("true");
+      await page.locator(".ddm.pjm:not(.out)").waitFor({ timeout: 3000 });
+      await poll(() => opener.getAttribute("aria-expanded")).toBe("true");
+    }));
+
+  it("does not claim to mute a project when its storage rejects the choice", () =>
+    withNotifying(DESK, async (page) => {
+      await page.evaluate(() => {
+        const set = Storage.prototype.setItem;
+        Storage.prototype.setItem = function (key, value) {
+          if (key.startsWith("moonagentic.notifications.muted."))
+            throw new DOMException("full", "QuotaExceededError");
+          set.call(this, key, value);
+        };
+      });
+      await byBtn(page, /^Projet /).click();
+      await byItem(page, /^Notifications/).click();
+      await byChoice(page, "Coupées").click();
+      await page.locator(".toast.on").filter({ hasText: "stockage" }).waitFor({ timeout: 4000 });
+      await byBtn(page, /^Projet /).click();
+      await poll(() => byItem(page, /^Notifications/).textContent()).toContain("Activées");
+    }));
+
   // Neon's review of PR #192: the Enter that ends a word typed through an IME (Japanese,
   // Chinese…) saved the name half typed, and took the field away.
   it("keeps the project's name field while a word is being composed", () =>

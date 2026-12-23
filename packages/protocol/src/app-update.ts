@@ -39,14 +39,26 @@ export interface AppUpdate {
   behind?: number;
   error?: string;
   /** The user asked to install: once nothing runs (`idle`), or at once. */
-  install?: { when: "idle" | "now"; at: number; by: string };
+  install?: { when: "idle" | "now"; at: number; by: string; notBefore?: number; until?: number };
   /** While an install waits: how many threads are at work, named nowhere (/lock). */
   working?: number;
   /** Once installing began: the database is being copied, then the app replaced. */
   phase?: "backup" | "installing";
 }
 
+/** Metadata survives a process exit, never permission to install or replay work. */
+export interface UpdateReceipt {
+  target: string;
+  from: string;
+  at: number;
+  working: number;
+  status: "scheduled" | "backup" | "install" | "resumed" | "failed";
+  failure?:
+    "changed" | "backup" | "launch" | "busy" | "interrupted" | "late" | "cancelled" | "version";
+}
+
 export interface AppInfo {
+  recovery?: UpdateReceipt;
   kind: AppKind;
   /** This MoonAgentic's version, or its commit for `git`. */
   version: string;
@@ -58,6 +70,9 @@ export interface AppInfo {
   openAtLogin?: boolean;
   /** Desktop app only: keeps the computer awake while it runs. */
   preventSleep?: boolean;
+  /** A change is in memory only. Do not clear the warning until the desktop saves successfully. */
+  temporarySettings?: true;
+  sleepPolicy?: "always" | "work" | "ac" | "work-ac";
   update: AppUpdate;
 }
 

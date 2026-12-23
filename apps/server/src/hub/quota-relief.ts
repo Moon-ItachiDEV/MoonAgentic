@@ -1,6 +1,11 @@
 // Automatic quota-limit handling: fallback model takeover, waiting for reset, and periodic return.
 import {
   roleBackup,
+  ROLES,
+  ROLE_OF_KIND,
+  WORK_KINDS,
+  rolePick,
+  type QuotaScenario,
   spentUntil,
   type FavoriteRef,
   type Item,
@@ -162,6 +167,188 @@ export class QuotaRelief {
     this.host.wrote(() => this.setThreadQuota(threadId, null));
   }
 
+  private fallbackOptions(thread: Thread, tried: FavoriteRef[], now: number) {
+    // A thread in plan mode is never handed to an agent known to have no plan mode: plan mode
+    // holds every write until the user has read the plan. One never started here is learnt
+    // when the thread goes to it, and the change is refused there if it has none.
+    const fromSettings = this.host.catalog.settingsFor(thread.agentId, thread.model);
+    const usable = (ref: FavoriteRef) => {
+      const model = ref.model || undefined;
+      if (!this.host.coordinators.allowsModel(thread, ref.agentId, model)) return false;
+      const targetKnown = this.host.store.getAgentModels(ref.agentId);
+      if (ref.agentId === thread.agentId) {
+        if (
+          !model ||
+          !targetKnown?.modelSettings ||
+          !Object.hasOwn(targetKnown.modelSettings, model)
+        )
+          return true;
+      }
+      return (
+        planCarry(
+          fromSettings,
+          thread.settings,
+          targetKnown ? this.host.catalog.settingsFor(ref.agentId, model) : undefined,
+          thread.pendingPlan,
+        ).kind !== "lost"
+      );
+    };
+    return {
+      tried,
+      installed: (agentId: string) =>
+        !!this.host.catalog.list().find((a) => a.id === agentId && a.available),
+      usable: (ref: FavoriteRef) => {
+        const known = this.host.store.getAgentModels(ref.agentId);
+        if (ref.model && known && !known.models.some((m) => m.id === ref.model)) return false;
+        return usable(ref);
+      },
+      quota: (agentId: string) => this.host.quotas.get(agentId),
+      names: (agentId: string, model: string) => this.modelNames(agentId, model),
+      now,
+    };
+  }
+
+  /** Read the same eligibility checks as onQuotaStop, with no session or quota refresh. */
+  preview(projectId: string, now: number, threadId?: string, unknown = false): QuotaScenario[] {
+    const rules = this.host.quotaRules(projectId);
+    const agents = this.host.catalog.list();
+    const settings = this.host.coordinators.coordinatorSettings();
+    const resume = !!rules?.resume;
+    const run = (thread: Thread, label: string): QuotaScenario => {
+      const primary = { agentId: thread.agentId, model: thread.model ?? "" };
+      if (thread.archived || thread.parentId || thread.role || thread.prReview)
+        return {
+          label,
+          primary,
+          choices: [],
+          resume: false,
+          unavailable: "Les revues, sous-tâches et discussions archivées suivent un autre circuit.",
+        };
+      const current = thread.quota?.state === "relief" ? thread.quota : undefined;
+      const own = current?.from ?? primary;
+      const backup = this.roleBackupOf(thread, own);
+      const returnAt = unknown ? undefined : (current?.back ?? this.quotaBackAt(own, "", now));
+      const tried = current ? [current.from, ...(current.tried ?? []), current.to] : [];
+      const choices: QuotaScenario["choices"] = [];
+      const candidates = [
+        ...(rules?.fallback?.on ? rules.fallback.models : []).map((ref) => ({
+          via: "project" as const,
+          ref,
+          back: !!rules?.fallback?.back,
+        })),
+        ...(backup?.fallback?.models ?? []).map((ref) => ({
+          via: "role" as const,
+          ref,
+          back: true,
+        })),
+      ];
+      let step = thread;
+      let spent = primary;
+      for (const { ref, via, back } of candidates) {
+        const { agentId, model } = ref;
+        const live = this.fallbackOptions(step, tried, now);
+        const opts = unknown ? { ...live, quota: () => undefined } : live;
+        const q = opts.quota(agentId);
+        const window = spentUntil(q, opts.names(agentId, model), now);
+        // Testing one candidate keeps skipped rows explainable and uses the exact production choice.
+        const eligible = nextFallback({ fallback: { on: true, back, models: [ref] } }, spent, opts);
+        const reason = eligible
+          ? undefined
+          : [spent, ...tried].some((x) => x.agentId === agentId && x.model === model)
+            ? "Déjà essayé"
+            : !opts.installed(agentId)
+              ? "Agent non installé"
+              : !opts.usable(ref)
+                ? "Modèle indisponible ou incompatible avec les contraintes du fil"
+                : "Quota épuisé";
+        const losses: string[] = [];
+        const source = this.host.catalog.settingsFor(step.agentId, step.model);
+        const target = this.host.store.getAgentModels(agentId)
+          ? this.host.catalog.settingsFor(agentId, model || undefined)
+          : undefined;
+        const carry = planCarry(source, step.settings, target, step.pendingPlan);
+        if (carry.kind === "lost") losses.push("Mode plan indisponible");
+        if (carry.kind === "unknown" || !target) losses.push("Réglages à confirmer en session");
+        for (const s of source) {
+          if (s.kind === "mode" && carry.kind === "carry") continue;
+          const val = step.settings?.[s.id] ?? s.current;
+          if (!target?.some((t) => t.kind === s.kind && t.choices.some((c) => c.id === val)))
+            losses.push((s.kind === "effort" ? "Effort " : "Mode ") + val + " non confirmé");
+        }
+        const fromAgent = agents.find((a) => a.id === step.agentId),
+          toAgent = agents.find((a) => a.id === agentId);
+        const dropped = fromAgent?.commands?.filter(
+          (c) => !toAgent?.commands?.some((other) => other.name === c.name),
+        );
+        if (dropped?.length)
+          losses.push(
+            "Commandes non annoncées · " +
+              dropped
+                .map((c) => c.name)
+                .slice(0, 12)
+                .join(", "),
+          );
+        if (agentId !== step.agentId)
+          losses.push("Nouvelle session, outils et contexte à vérifier");
+        const line: QuotaScenario["choices"][number] = {
+          ref,
+          via,
+          back,
+          losses,
+          quota: window === undefined ? "unknown" : window ? "spent" : "available",
+          extra: (q?.extras ?? []).map((x) => x.label + " · " + x.value).slice(0, 6),
+        };
+        if (reason) line.reason = reason;
+        if (q?.readAt) line.readAt = q.readAt;
+        if (window && window.until) line.reset = window.until;
+        choices.push(line);
+        if (eligible) {
+          tried.push(spent);
+          spent = ref;
+          const { model: _old, settings: _settings, pendingPlan: _pending, ...rest } = step;
+          step = {
+            ...rest,
+            agentId,
+            ...(model ? { model } : {}),
+            ...(carry.kind === "carry" ? { settings: carry.settings } : {}),
+          };
+        }
+      }
+      return { label, primary, choices, resume, ...(returnAt ? { returnAt } : {}) };
+    };
+    if (threadId) {
+      const thread = this.host.store.getThread(threadId);
+      if (!thread || thread.projectId !== projectId)
+        throw new Error("Fil indisponible dans ce projet.");
+      return [run(thread, thread.title)];
+    }
+    return ROLES.map((role) => {
+      const choice = rolePick(settings, role, "main", agents).choice;
+      if (!choice)
+        return {
+          label: role,
+          choices: [],
+          resume,
+          unavailable: "Aucun modèle principal défini pour ce rôle.",
+        };
+      const work = WORK_KINDS.find((k) => ROLE_OF_KIND[k] === role);
+      return run(
+        {
+          id: "",
+          projectId,
+          title: role,
+          status: "idle",
+          permissionMode: "supervised",
+          createdAt: now,
+          updatedAt: now,
+          ...(work ? { work } : { kind: "coordinator" as const }),
+          ...choice,
+        },
+        role,
+      );
+    });
+  }
+
   /**
    * Called as a turn ends, before anything else goes on: when its quota stopped it, the
    * project's rules say what follows. A fallback with quota left takes over at once and goes
@@ -193,44 +380,7 @@ export class QuotaRelief {
     const ownBack = relief ? relief.back : this.quotaBackAt(spent, said, now);
     // Every fallback that ran out since the thread left its own model: never one twice.
     const tried = relief ? [...(relief.tried ?? []), relief.to] : [];
-    // A thread in plan mode is never handed to an agent known to have no plan mode: plan mode
-    // holds every write until the user has read the plan. One never started here is learnt
-    // when the thread goes to it, and the change is refused there if it has none.
-    const fromSettings = this.host.catalog.settingsFor(thread.agentId, thread.model);
-    const usable = (ref: FavoriteRef) => {
-      const model = ref.model || undefined;
-      if (!this.host.coordinators.allowsModel(thread, ref.agentId, model)) return false;
-      const targetKnown = this.host.store.getAgentModels(ref.agentId);
-      if (ref.agentId === thread.agentId) {
-        if (
-          !model ||
-          !targetKnown?.modelSettings ||
-          !Object.hasOwn(targetKnown.modelSettings, model)
-        )
-          return true;
-      }
-      return (
-        planCarry(
-          fromSettings,
-          thread.settings,
-          targetKnown ? this.host.catalog.settingsFor(ref.agentId, model) : undefined,
-          thread.pendingPlan,
-        ).kind !== "lost"
-      );
-    };
-    const options = {
-      tried: relief ? [relief.from, ...tried] : [],
-      installed: (agentId: string) =>
-        !!this.host.catalog.list().find((a) => a.id === agentId && a.available),
-      usable: (ref: FavoriteRef) => {
-        const known = this.host.store.getAgentModels(ref.agentId);
-        if (ref.model && known && !known.models.some((m) => m.id === ref.model)) return false;
-        return usable(ref);
-      },
-      quota: (agentId: string) => this.host.quotas.get(agentId),
-      names: (agentId: string, model: string) => this.modelNames(agentId, model),
-      now,
-    };
+    const options = this.fallbackOptions(thread, relief ? [relief.from, ...tried] : [], now);
     // The project's own list first, then the backup of the role the thread works in.
     const listed = nextFallback(rules, spent, options);
     const backup = listed ? undefined : this.roleBackupOf(thread, own);
@@ -480,6 +630,7 @@ export class QuotaRelief {
       ) {
         continue;
       }
+      if (thread.suspension) continue;
       if (quota.state === "wait" && this.host.isProjectPaused(thread.projectId)) continue;
       if (
         quota.state === "relief" &&
@@ -515,6 +666,7 @@ export class QuotaRelief {
       if (
         !after ||
         after.archived ||
+        after.suspension ||
         JSON.stringify(after.quota) !== JSON.stringify(quota) ||
         this.host.turns.has(threadId) ||
         this.host.busy.has(threadId) ||

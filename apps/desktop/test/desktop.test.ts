@@ -14,7 +14,7 @@ import {
 } from "../src/server-process.ts";
 import { DEFAULTS, readSettings, writeSettings } from "../src/settings.ts";
 import { mergePaths, pathFromShell } from "../src/shell-path.ts";
-import { stateLabel, statusPage } from "../src/status-page.ts";
+import { stateLabel, statusPage, startupAdvice } from "../src/status-page.ts";
 
 const held = vi.hoisted(() => ({ ms: 0 }));
 vi.mock("node:child_process", async (importOriginal) => {
@@ -121,6 +121,18 @@ describe("readLine, restartDelay, PATH, settings, statusPage, and renameImports"
     expect(readSettings(file)).toEqual(DEFAULTS);
 
     expect(stateLabel({ kind: "ready", url: "x" }, 4747)).toBe("En marche, port 4747");
+    for (const [cause, advice] of [
+      ["EACCES", "Accès"],
+      ["ENOSPC", "Stockage"],
+      ["EADDRINUSE", "Adresse"],
+      ["ENOENT", "introuvable"],
+      ["SQLITE_CORRUPT", "copie"],
+      ["SQLITE_BUSY", "occupée"],
+    ] as const) {
+      const result = startupAdvice(cause + " /private/secret");
+      expect(result).toContain(advice);
+      expect(result).not.toContain("secret");
+    }
     const page = statusPage({ kind: "restarting", reason: "<b>port</b>" }, "C:\\logs");
     expect(page).toContain("MoonAgentic redémarre");
     expect(page).not.toContain("<b>port</b>");
@@ -328,6 +340,17 @@ describe("stripServerSrc", () => {
       path.join(stageMods, "@moonagentic", "protocol"),
     );
 
+    const staged = JSON.parse(
+      fs.readFileSync(path.join(stageMods, "@moonagentic", "protocol", "package.json"), "utf8"),
+    );
+    const initial = JSON.parse(
+      fs.readFileSync(path.join(repoRoot, "packages", "protocol", "package.json"), "utf8"),
+    );
+    expect(Object.keys(staged.exports)).toEqual(Object.keys(initial.exports));
+    for (const entry of Object.values(staged.exports) as string[]) {
+      expect(entry).toMatch(/\.js$/);
+      expect(fs.existsSync(path.join(stageMods, "@moonagentic", "protocol", entry))).toBe(true);
+    }
     // Link production runtime dependencies into staged hoisted node_modules (junction works unprivileged on Windows).
     const linkType = process.platform === "win32" ? "junction" : "dir";
     const linkDep = (fromBase: string, name: string) => {
@@ -394,4 +417,22 @@ describe("stripServerSrc", () => {
     }
     expect(srv.state.kind).toBe("stopped");
   }, 60_000);
+
+  it("persists interfaceLocked and lockDeadline in settings.json", async () => {
+    const { readSettings, writeSettings } = await import("../src/settings.ts");
+    const file = path.join(tempDir("moon-settings-lock-"), "settings.json");
+    const deadline = Date.now() + 60_000;
+    expect(
+      writeSettings(file, {
+        preventSleep: true,
+        backgroundHintShown: true,
+        interfaceLocked: true,
+        lockDeadline: deadline,
+      }),
+    ).toBe(true);
+    expect(readSettings(file)).toMatchObject({
+      interfaceLocked: true,
+      lockDeadline: deadline,
+    });
+  });
 });

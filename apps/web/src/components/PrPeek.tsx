@@ -1,3 +1,4 @@
+import { tr } from "../i18n/text.ts";
 import type { PullRequestInfo } from "@moonagentic/protocol";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { connection, newId } from "../connection.ts";
@@ -11,20 +12,28 @@ const FRESH_MS = 60_000;
 const OPEN_MS = 350;
 
 const STATE: Record<PullRequestInfo["state"], string> = {
-  open: "Ouverte",
-  draft: "Brouillon",
-  merged: "Fusionnée",
-  closed: "Fermée",
+  get open() {
+    return tr("prOpen");
+  },
+  get draft() {
+    return tr("draft");
+  },
+  get merged() {
+    return tr("merged");
+  },
+  get closed() {
+    return tr("prClosed");
+  },
 };
 
 /** « il y a 10 min », « il y a 3 h », « il y a 2 j ». */
 export function agoText(at: number, now = Date.now()): string {
   const min = Math.max(0, Math.round((now - at) / 60_000));
-  if (min < 1) return "à l'instant";
-  if (min < 60) return `il y a ${min} min`;
+  if (min < 1) return tr("justNow");
+  if (min < 60) return tr("minutesAgo", min);
   const h = Math.round(min / 60);
-  if (h < 24) return `il y a ${h} h`;
-  return `il y a ${Math.round(h / 24)} j`;
+  if (h < 24) return tr("hoursAgo", h);
+  return tr("daysAgo", Math.round(h / 24));
 }
 
 function usePr(url: string, open: boolean) {

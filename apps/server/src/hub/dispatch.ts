@@ -48,6 +48,7 @@ import type { Client, TextItem } from "./helpers.ts";
 import type { HubPullRequests } from "./pull-requests.ts";
 
 export interface DispatchHost {
+  journey(client: Client, message: Extract<ClientMessage, { type: "journey" }>): void;
   readonly store: Store;
   readonly agents: Agents;
   readonly catalog: AgentCatalog;
@@ -85,6 +86,7 @@ export interface DispatchHost {
   skillPlace(projectId: string | undefined): SkillPlace;
   skillsReply(requestId: string): Extract<ServerMessage, { type: "skills" }>;
   allSkills(): InstalledSkill[];
+  createVariant(message: Extract<ClientMessage, { type: "thread.variant" }>): Promise<string>;
   createThread(input: {
     projectId: string;
     agentId: string;
@@ -134,14 +136,20 @@ export interface DispatchHost {
     fromBot?: string,
     mission?: string,
   ): string | undefined;
-  editQueued(threadId: string, id: string, text: string): void;
+  editQueued(
+    threadId: string,
+    id: string,
+    text: string,
+    expected?: string,
+    position?: number,
+  ): void;
   watchPr(threadId: string, on: boolean): void;
-  sendQueuedNow(threadId: string, id?: string): void;
+  sendQueuedNow(threadId: string, id?: string, expected?: string): void;
   cancel(threadId: string): Promise<void>;
   cancelByUser(threadId: string, client: Client): Promise<void>;
   setModel(threadId: string, model: string): Promise<void>;
   setSetting(threadId: string, settingId: string, value: string): Promise<void>;
-  review(threadId: string): Promise<{ files: ReviewFile[]; omitted?: number }>;
+  review(threadId: string): Promise<{ files: ReviewFile[]; omitted?: number; revision?: string }>;
   rejectFile(threadId: string, file: string, from?: string): Promise<void>;
   forecast(threadId: string): Promise<MergeForecast>;
   syncWithBase(threadId: string): Promise<void>;
@@ -168,18 +176,41 @@ export interface DispatchHost {
     threadId: string,
     number: number,
     head: string,
+    allowUntested?: boolean,
   ): Promise<PullRequestInfo | undefined>;
   pullRequestAt(url: string): Promise<PullRequestInfo | undefined>;
-  restore(threadId: string, itemId: string): Promise<void>;
+  restore(threadId: string, itemId: string, expected?: string): Promise<void>;
+  restorePreview(
+    message: Extract<ClientMessage, { type: "thread.restorePreview" }>,
+  ): Promise<import("@moonagentic/protocol").RestorePreview>;
+  restoreFiles(message: Extract<ClientMessage, { type: "thread.restoreFiles" }>): Promise<void>;
   setArchived(threadId: string, archived: boolean): Promise<void>;
   deleteThread(threadId: string): Promise<void>;
   removeProject(projectId: string): Promise<void>;
   switchAgent(threadId: string, agentId: string): Promise<void>;
+  quotaPreview(
+    id: string,
+    at: number,
+    thread?: string,
+    unknown?: boolean,
+  ): import("@moonagentic/protocol").QuotaScenario[];
+  handoff(
+    message: Extract<ClientMessage, { type: "thread.handoff" }>,
+  ): Promise<import("@moonagentic/protocol").HandoffReceipt>;
+  controlActivity(
+    client: Client,
+    message: Extract<ClientMessage, { type: "project.controlActivity" }>,
+  ): Promise<import("@moonagentic/protocol").ActivityPanel>;
+  reviewProof(message: Extract<ClientMessage, { type: "thread.reviewProof" }>): Promise<string>;
+  firstCheck(
+    message: Extract<ClientMessage, { type: "first.check" }>,
+  ): Promise<import("@moonagentic/protocol").FirstRunResult>;
   quotaRules(projectId: string): ProjectQuotaRules | undefined;
   setThreadQuota(threadId: string, quota: ThreadQuota | null): void;
   dropRelief(threadId: string): void;
   waitInsteadOfFallback(threadId: string): Promise<void>;
   moveThread(threadId: string, projectId: string): Promise<void>;
+  compareAccess(threadId: string): import("@moonagentic/protocol").AccessReport;
   setPermissionMode(threadId: string, permissionMode: PermissionMode): void;
   noteCoordinatorAccess(projectId: string, permissionMode: PermissionMode): void;
   syncCoordinatorsAccess(permissionMode: PermissionMode): void;
@@ -236,12 +267,14 @@ const ROUTES: Record<ClientMessage["type"], "projects" | "threads" | "integratio
   "workspace.settleRemark": "projects",
   "workspace.sendRemarks": "projects",
   "github.repos": "projects",
+  "thread.variant": "threads",
   "thread.create": "threads",
   "thread.leave": "threads",
   "thread.setUnread": "threads",
   "project.markRead": "projects",
   "thread.open": "threads",
   "thread.page": "threads",
+  journey: "threads",
   "thread.send": "threads",
   "thread.queue": "threads",
   "thread.queueEdit": "threads",
@@ -252,9 +285,20 @@ const ROUTES: Record<ClientMessage["type"], "projects" | "threads" | "integratio
   "thread.resume": "threads",
   "thread.quotaWait": "threads",
   "thread.quotaCancel": "threads",
+  "item.revisions": "threads",
   "item.get": "threads",
+  "thread.restorePreview": "threads",
+  "thread.restoreFiles": "threads",
   "thread.restore": "threads",
   "thread.switchAgent": "threads",
+  "thread.handoff": "threads",
+  "thread.missionOrder": "threads",
+  "thread.missionJournal": "threads",
+  "thread.missionCriteria": "threads",
+  "thread.missionFiles": "threads",
+  "thread.missionBudget": "threads",
+  "thread.reviewProof": "threads",
+  "thread.compareAccess": "threads",
   "thread.setPermissionMode": "threads",
   "thread.setModel": "threads",
   "thread.setSetting": "threads",
@@ -270,6 +314,10 @@ const ROUTES: Record<ClientMessage["type"], "projects" | "threads" | "integratio
   "project.setAutoPull": "projects",
   "project.setAutoReview": "projects",
   "project.setPaused": "projects",
+  "project.quotaPreview": "projects",
+  "project.controlActivity": "projects",
+  "project.delivery": "projects",
+  "project.profile": "projects",
   "project.setQuotaRules": "projects",
   "project.setLook": "projects",
   "memory.list": "integrations",
@@ -323,6 +371,9 @@ const ROUTES: Record<ClientMessage["type"], "projects" | "threads" | "integratio
   "artifacts.delete": "projects",
   "artifacts.setLibraries": "projects",
   "notifications.set": "integrations",
+  "reading.share": "projects",
+  "reading.list": "projects",
+  "reading.resume": "projects",
   "artifacts.open": "projects",
   "file.open": "projects",
   "project.branches": "projects",
@@ -347,6 +398,9 @@ const ROUTES: Record<ClientMessage["type"], "projects" | "threads" | "integratio
   "skills.list": "integrations",
   "skills.find": "integrations",
   "skills.install": "integrations",
+  "skills.previewUpdate": "integrations",
+  "first.check": "integrations",
+  "mcp.applyScope": "integrations",
   "skills.update": "integrations",
   "skills.checkUpdates": "integrations",
   "skills.setAgents": "integrations",
@@ -358,6 +412,7 @@ const ROUTES: Record<ClientMessage["type"], "projects" | "threads" | "integratio
   "skills.runStop": "integrations",
   "skills.runDismiss": "integrations",
   "skills.setUsage": "integrations",
+  "composer.context": "threads",
   "composer.catalog": "threads",
   activity: "integrations",
   usage: "integrations",
@@ -384,6 +439,7 @@ const ROUTES: Record<ClientMessage["type"], "projects" | "threads" | "integratio
   "permission.respond": "threads",
   "question.respond": "threads",
   "planner.add": "integrations",
+  "planner.procedure": "integrations",
   "planner.update": "integrations",
   "planner.run": "integrations",
   "planner.delete": "integrations",

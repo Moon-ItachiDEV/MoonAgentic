@@ -1,21 +1,35 @@
 // ClientMessage handlers for threads, turns, reviews, coordinators, permissions, questions, and search.
+import { missionBudget } from "./mission-budget.ts";
+import { missionFiles } from "./mission-files.ts";
+import { missionCriteria } from "./mission-criteria.ts";
+import { missionJournal } from "./mission-journal.ts";
+import { createHash } from "node:crypto";
 import {
   ROLE_OF_KIND,
+  recipientRevision,
   type AgentChoice,
   type ClientMessage,
   type RoleSlot,
   type WorkKind,
 } from "@moonagentic/protocol";
-import { findProjectCommands, findSkills } from "../files.ts";
+import {
+  findProjectCommands,
+  findSkills,
+  calledSkills,
+  mentionedFiles,
+  promptLinks,
+} from "../files.ts";
 import { plainLabel } from "../labels.ts";
 import { light } from "../timeline.ts";
 import type { DispatchHost } from "./dispatch.ts";
-import { memberOf, sentItemId, watch, type Client } from "./helpers.ts";
+import { LOCKED_PROJECT, memberOf, sentItemId, watch, type Client } from "./helpers.ts";
 
 export type ThreadClientMessage = Extract<
   ClientMessage,
   {
     type:
+      | "journey"
+      | "thread.variant"
       | "thread.create"
       | "thread.leave"
       | "thread.setUnread"
@@ -32,8 +46,19 @@ export type ThreadClientMessage = Extract<
       | "thread.quotaWait"
       | "thread.quotaCancel"
       | "item.get"
+      | "item.revisions"
+      | "thread.restorePreview"
+      | "thread.restoreFiles"
       | "thread.restore"
       | "thread.switchAgent"
+      | "thread.handoff"
+      | "thread.missionOrder"
+      | "thread.missionJournal"
+      | "thread.missionCriteria"
+      | "thread.missionFiles"
+      | "thread.missionBudget"
+      | "thread.reviewProof"
+      | "thread.compareAccess"
       | "thread.setPermissionMode"
       | "thread.setModel"
       | "thread.setSetting"
@@ -53,6 +78,7 @@ export type ThreadClientMessage = Extract<
       | "thread.move"
       | "thread.rename"
       | "composer.catalog"
+      | "composer.context"
       | "search"
       | "permission.respond"
       | "question.respond";
@@ -64,7 +90,19 @@ export async function handleThreadMessage(
   client: Client,
   message: ThreadClientMessage,
 ): Promise<void> {
+  if (
+    (message.type === "thread.send" || message.type === "thread.queue") &&
+    message.expected !== undefined &&
+    recipientRevision(host.requireThread(message.threadId)) !== message.expected
+  ) {
+    throw new Error("Le destinataire ou la file a changé. Vérifie le message à nouveau.");
+  }
   switch (message.type) {
+    case "thread.variant": {
+      const id = await host.createVariant(message);
+      client.send({ type: "created", requestId: message.requestId, id });
+      return;
+    }
     case "thread.create": {
       const { pullRequest: ref, ...rest } = message;
       const pullRequest = ref
@@ -111,6 +149,24 @@ export async function handleThreadMessage(
       }
       // Bigger pages only for a use that is not shown: an export reads all of a long
       // thread by them, where one answer of all of it held the server for 0.7 s.
+      if (message.excerpt) {
+        const { items, ...range } = host.store.excerptItems(
+          thread.id,
+          message.before,
+          message.excerpt,
+          message.size,
+        );
+        client.send({
+          type: "page",
+          requestId: message.requestId,
+          threadId: thread.id,
+          before: message.before,
+          ...range,
+          items: items.map(light),
+          apart: true,
+        });
+        return;
+      }
       const page = host.store.pageItems(
         message.threadId,
         message.before,
@@ -129,6 +185,9 @@ export async function handleThreadMessage(
       });
       return;
     }
+    case "journey":
+      host.journey(client, message);
+      return;
     case "thread.send":
       host.sendByUser(
         message.threadId,
@@ -143,11 +202,17 @@ export async function handleThreadMessage(
       client.send({ type: "done", requestId: message.requestId });
       return;
     case "thread.queueEdit":
-      host.editQueued(message.threadId, message.id, message.text);
+      host.editQueued(
+        message.threadId,
+        message.id,
+        message.text,
+        message.expected,
+        message.position,
+      );
       client.send({ type: "done", requestId: message.requestId });
       return;
     case "thread.queueSend":
-      host.sendQueuedNow(message.threadId, message.id);
+      host.sendQueuedNow(message.threadId, message.id, message.expected);
       client.send({ type: "done", requestId: message.requestId });
       return;
     case "thread.watchPr":
@@ -181,6 +246,24 @@ export async function handleThreadMessage(
       if (thread.openedBy) host.coordinators.drainLine(thread.openedBy);
       return;
     }
+    case "item.revisions": {
+      // Only identifiers cross the wire. The project is checked by the lock
+      // gate on input and reply. Never look up text across project boundaries.
+      const { projectId, requestId, refs } = message;
+      const revisions = refs.map(({ threadId, itemId }) => {
+        try {
+          if (host.requireThread(threadId).projectId !== projectId) return null;
+          const item = host.itemOf(threadId, itemId);
+          return item?.kind === "agent"
+            ? createHash("sha256").update(item.text).digest("hex")
+            : null;
+        } catch {
+          return null;
+        }
+      });
+      client.send({ type: "itemRevisions", requestId, projectId, revisions });
+      return;
+    }
     case "item.get": {
       host.requireThread(message.threadId);
       const item = host.itemOf(message.threadId, message.itemId);
@@ -193,8 +276,20 @@ export async function handleThreadMessage(
       });
       return;
     }
+    case "thread.restorePreview":
+      client.send({
+        type: "restorePreview",
+        requestId: message.requestId,
+        threadId: message.threadId,
+        preview: await host.restorePreview(message),
+      });
+      return;
+    case "thread.restoreFiles":
+      await host.restoreFiles(message);
+      client.send({ type: "done", requestId: message.requestId });
+      return;
     case "thread.restore":
-      await host.restore(message.threadId, message.itemId);
+      await host.restore(message.threadId, message.itemId, message.expected);
       client.send({ type: "done", requestId: message.requestId });
       return;
     case "thread.switchAgent":
@@ -203,7 +298,69 @@ export async function handleThreadMessage(
       // The user's own choice: no fallback to come back from.
       host.dropRelief(message.threadId);
       return;
+    case "thread.handoff": {
+      const receipt = await host.handoff(message);
+      if (host.lockedThread(message.threadId)) throw new Error(LOCKED_PROJECT);
+      if (receipt.phase === "done" || receipt.changed) {
+        host.coordinators.keepChoice(message.threadId);
+        host.dropRelief(message.threadId);
+      }
+      client.send({ type: "handoffReceipt", requestId: message.requestId, receipt });
+      return;
+    }
+    case "thread.missionOrder": {
+      const order = host.coordinators.missionOrder(message.threadId, message.change);
+      client.send({ type: "missionOrder", requestId: message.requestId, order });
+      return;
+    }
+    case "thread.missionJournal": {
+      client.send({
+        type: "missionJournal",
+        requestId: message.requestId,
+        journal: missionJournal(host.store, message.threadId, message.before, message.reportId),
+      });
+      return;
+    }
+    case "thread.missionCriteria": {
+      const checklist = await missionCriteria(host, client, message);
+      client.send({ type: "missionChecklist", requestId: message.requestId, checklist });
+      return;
+    }
+    case "thread.missionFiles": {
+      const comparison = await missionFiles(host, message);
+      client.send({ type: "missionFiles", requestId: message.requestId, comparison });
+      return;
+    }
+    case "thread.missionBudget": {
+      client.send({
+        type: "missionBudget",
+        requestId: message.requestId,
+        budget: missionBudget(host.store, message.threadId, message.change),
+      });
+      return;
+    }
+    case "thread.reviewProof": {
+      const threadId = await host.reviewProof(message);
+      client.send({ type: "reviewProofSaved", requestId: message.requestId, threadId });
+      return;
+    }
+    case "thread.compareAccess":
+      client.send({
+        type: "accessComparison",
+        requestId: message.requestId,
+        ...host.compareAccess(message.threadId),
+      });
+      return;
     case "thread.setPermissionMode": {
+      // Only a choice made from the comparison binds to its preview. Check it
+      // synchronously, before any changes to the profile or pending requests.
+      if (
+        message.revision !== undefined &&
+        host.compareAccess(message.threadId).revision !== message.revision
+      )
+        throw new Error(
+          "Les demandes ou les accès ont changé. Relis la comparaison avant d’appliquer le profil.",
+        );
       host.setPermissionMode(message.threadId, message.permissionMode);
       const updated = host.store.getThread(message.threadId);
       if (updated?.kind === "coordinator") {
@@ -358,6 +515,33 @@ export async function handleThreadMessage(
       if (title) host.updateThread(message.threadId, { title });
       return;
     }
+    case "composer.context": {
+      const dir = host.folderOf(message.projectId, message.threadId);
+      const text = message.words.join("\n");
+      const files = mentionedFiles(text, dir).map((f) => ({
+        abs: f.abs,
+        name: f.rel,
+        inline: false,
+      }));
+      const skills = text.includes("$")
+        ? calledSkills(
+            text,
+            findSkills(dir, host.homeDir, host.skillsEnv).filter((s) => s.userInvocable !== false),
+          ).map((s) => ({
+            abs: s.file,
+            name: "$" + s.name.toLowerCase(),
+            inline: s.modelInvocable === false,
+          }))
+        : [];
+      // Never send the file contents, descriptions or absolute paths in this answer.
+      const targets = [...files, ...skills].map((t) => ({
+        name: t.name,
+        inline: t.inline,
+        canEmbed: promptLinks([t], true)[0]?.type === "resource",
+      }));
+      client.send({ type: "contextTargets", requestId: message.requestId, targets });
+      return;
+    }
     case "composer.catalog": {
       const dir = host.folderOf(message.projectId, message.threadId);
       client.send({
@@ -384,6 +568,7 @@ export async function handleThreadMessage(
                 .searchItems(message.query, 30, host.locks.lockedProjects())
                 // A bot's conversation is found on the bots' page, not here.
                 .filter((hit) => !host.store.getThread(hit.threadId)?.bot)),
+        ...(host.store.hasUnindexedItems() ? { indexing: true as const } : {}),
       });
       // What the search left unindexed is filled in the background.
       host.indexSearchSoon();
@@ -395,6 +580,12 @@ export async function handleThreadMessage(
         message.optionId,
         message.followUp,
       );
+      client.send({
+        type: "permission.received",
+        threadId: message.threadId,
+        itemId: message.itemId,
+        optionId: message.optionId,
+      });
       return;
     case "question.respond":
       host.respondToQuestion(message.threadId, message.itemId, message.answers);

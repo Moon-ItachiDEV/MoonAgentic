@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   nextRepeat,
   PLANNER_LATE_MS,
+  plannerRevision,
   repeatsOn,
   RESUME_TEXT,
   type Item,
@@ -48,6 +49,9 @@ function world(initial: PlannerTask[] = []) {
   const host: PlannerHost = {
     tasks: () => [...rows.values()],
     put: (task) => void rows.set(task.id, structuredClone(task)),
+    putPlan: (tasks) => {
+      for (const t of tasks) rows.set(t.id, structuredClone(t));
+    },
     drop: (id) => void rows.delete(id),
     project: (id) => (id === "p" ? project : undefined),
     closed: () => state.closed,
@@ -124,6 +128,28 @@ const plan = (w: ReturnType<typeof world>, more: Partial<Parameters<Planner["add
   w.planner.add({ text: "Vérifie les quotas", projectId: "p", access: "full", ...more });
 
 describe("Planner : l'heure arrive", () => {
+  it("rejects stale move and dependency previews including edits that keep the same hour", () => {
+    const w = world();
+    const t = plan(w, { at: T0 + HOUR });
+    const next = plan(w, { at: T0 + 2 * HOUR });
+    const read = () => w.one(t.id);
+    for (const patch of [
+      { text: "Consigne revue" },
+      { at: T0 + 3 * HOUR },
+      { paused: true },
+      { paused: false },
+      { after: next.id },
+    ]) {
+      const expected = plannerRevision(read());
+      expect(expected).not.toContain(read().text);
+      w.planner.update(t.id, { ...patch, expected });
+      const changed = read();
+      expect(() => w.planner.update(t.id, { expected, at: T0 + 4 * HOUR })).toThrow("a changé");
+      expect(() => w.planner.update(t.id, { expected, after: null })).toThrow("a changé");
+      expect(read()).toEqual(changed);
+      expect(w.sent).toEqual([]);
+    }
+  });
   it("écrit la tâche au coordinateur à son heure, puis suit le fil qu'il ouvre", () => {
     const w = world();
     const task = plan(w, { at: T0 + HOUR });
@@ -310,7 +336,20 @@ describe("Planner : après une autre, sans date", () => {
     expect(w.sent).toHaveLength(1);
     w.ends("fil", {
       summary: "PR ouverte.",
-      pr: { url: "u", number: 146, state: "open", checks: "passed" },
+      pr: { url: "u", number: 146, state: "open", checks: "none" },
+    });
+    for (const pr of [
+      { checks: "none" as const },
+      { checks: "passed" as const },
+      { checks: "passed" as const, checkedHead: "a".repeat(40), blocked: true as const },
+    ]) {
+      w.set("fil", { pr: { url: "u", number: 146, state: "open", ...pr } });
+      expect(w.one(first.id)).toMatchObject({ state: "wait", ask: "checks" });
+      expect(w.one(second.id).state).toBe("next");
+      expect(w.sent).toHaveLength(1);
+    }
+    w.set("fil", {
+      pr: { url: "u", number: 146, state: "open", checks: "passed", checkedHead: "a".repeat(40) },
     });
     expect(w.one(first.id)).toMatchObject({ state: "wait", ask: "merge" });
     expect(w.sent).toHaveLength(2);
@@ -391,7 +430,9 @@ describe("Planner : ce que fait le fil", () => {
       state: "fail",
       why: "Les vérifications de la PR #7 ont échoué",
     });
-    w.set("fil", { pr: { url: "u", number: 7, state: "open", checks: "passed" } });
+    w.set("fil", {
+      pr: { url: "u", number: 7, state: "open", checks: "passed", checkedHead: "a".repeat(40) },
+    });
     expect(w.one(id)).toMatchObject({ state: "wait", ask: "merge" });
     expect(w.one(id).why).toBeUndefined();
     w.set("fil", { pr: { url: "u", number: 7, state: "merged", checks: "passed" } });
@@ -899,4 +940,96 @@ describe("Planner dans le serveur", () => {
     });
     expect(w2.one(legacy.id).after).toBeUndefined();
   });
+});
+
+it("rejects links back to a distant descendant and pre-existing loops without writing", () => {
+  for (const size of [2, 49, 50, 51, 52, 200, 400]) {
+    const tasks = Array.from({ length: size }, (_, i): PlannerTask => ({
+      id: String(i),
+      text: "Étape " + i,
+      projectId: "p",
+      state: "next",
+      access: "ask",
+      createdAt: T0,
+      ...(i ? { after: String(i - 1) } : { at: T0 + HOUR }),
+    }));
+    const w = world(tasks);
+    expect(() => w.planner.update("0", { after: String(size - 1) })).toThrow(/attendre/);
+    expect(w.planner.get("0")?.at).toBe(T0 + HOUR);
+    w.at(T0 + HOUR);
+    expect(w.sent).toHaveLength(1);
+    const legacy = world([
+      { ...tasks[0]!, at: undefined, after: String(size - 1) },
+      ...tasks.slice(1),
+    ]);
+    expect(() =>
+      legacy.planner.add({ projectId: "p", text: "Fin", access: "ask", after: "0" }),
+    ).toThrow();
+  }
+});
+
+describe("planner procedures", () => {
+  const stages = Array.from({ length: 7 }, (_, i) => ({
+    text: `Step ${i + 1}`,
+    pause: i === 2 || i === 6,
+    ...(i ? { after: i - 1 } : {}),
+  }));
+  it("uses fresh private edges, pauses and supervised access in all three projects", () => {
+    const w = world();
+    w.host.project = (id) => ({ id, name: id }) as Project;
+    for (const projectId of ["a", "b", "c"]) {
+      const tasks = w.planner.procedure({ at: T0 + MIN, projectId, stages });
+      expect(tasks.map((t) => t.state)).toEqual([
+        "next",
+        "next",
+        "paused",
+        "next",
+        "next",
+        "next",
+        "paused",
+      ]);
+      tasks.forEach((t, i) => {
+        expect(t.projectId).toBe(projectId);
+        expect(t.after).toBe(tasks[i - 1]?.id);
+        expect(t.access).toBe("ask");
+        expect(t.threadId).toBeUndefined();
+      });
+    }
+    expect(w.rows.size).toBe(21);
+    expect(w.told).toHaveLength(3);
+    expect(w.sent).toEqual([]);
+  });
+  it("validates the last binding before writing anything and only publishes committed work", () => {
+    const w = world();
+    const plan = { at: T0 + MIN, projectId: "p", stages };
+    expect(() =>
+      w.planner.procedure({
+        ...plan,
+        stages: [...stages, { text: "cycle", after: 7, pause: true }],
+      }),
+    ).toThrow("précédente");
+    expect(() => w.planner.procedure({ ...plan, at: T0 })).toThrow("venir");
+    w.host.putPlan = () => {
+      throw new Error("storage");
+    };
+    expect(() => w.planner.procedure(plan)).toThrow("storage");
+    expect(w.rows.size).toBe(0);
+    expect(w.told).toEqual([]);
+    expect(w.planner.list()).toEqual([]);
+  });
+});
+
+it("pauses a selection of two overdue dates atomically and resumes only the chosen one", () => {
+  const w = world();
+  const first = plan(w, { at: T0 + MIN, text: "premier" }),
+    second = plan(w, { at: T0 + MIN, text: "second" });
+  w.state.now = T0 + MIN;
+  expect(() => w.planner.pauseSelection("p", [first.id, "gone"], true)).toThrow();
+  expect(w.one(first.id).state).toBe("next");
+  w.planner.pauseSelection("p", [first.id, second.id], true);
+  w.at(T0 + 2 * MIN);
+  expect(w.sent).toHaveLength(0);
+  w.planner.pauseSelection("p", [second.id], false);
+  expect(w.sent.map((t) => t.text)).toEqual(["second"]);
+  expect(w.one(first.id).state).toBe("paused");
 });

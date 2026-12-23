@@ -119,6 +119,7 @@ const worktreesDir = path.join(dataDir, "worktrees");
 // supervisor started from a terminal answers none, and the server goes without.
 const shell: ShellChannel | undefined = process.send
   ? {
+      desktop: process.env.MOONAGENTIC_DESKTOP === "1",
       send: (message) => {
         if (process.connected) process.send?.(message, undefined, undefined, () => undefined);
       },

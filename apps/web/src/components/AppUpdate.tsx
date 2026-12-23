@@ -1,3 +1,6 @@
+import { tr } from "../i18n/text.ts";
+import { region, stamp } from "../i18n/locale.ts";
+import { reducedMotion } from "../access/reading.ts";
 // MoonAgentic's own updates, as the mockup draws them: the card a version is read and installed
 // from, opened from the capsule at the top right (UpdateCapsule.tsx), the steps of an install
 // over every screen, what the version brought once it is in, and the rows of Réglages › Général.
@@ -12,9 +15,12 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import { readPref, writePref } from "../prefs.ts";
+import { draftTally, onDraftChange } from "../drafts.ts";
 import { useTick } from "../use-tick.ts";
 import {
   cardState,
+  recoveryText,
   closeUpdateCard,
   downloadPace,
   etaLabel,
@@ -59,6 +65,84 @@ export function useApp() {
 const runningThreads = () =>
   connection.getState().threads.filter((t) => t.status === "running").length;
 
+// Receipts and timeouts may arrive without changing the displayed thread.
+// Refresh this number only while the pre-install inventory is visible.
+function Outstanding() {
+  useTick(1000);
+  return <>{connection.outstanding()}</>;
+}
+
+function PrepareUpdate({ app, active }: { app: AppInfo; active: number }) {
+  const u = app.update;
+  const [time, choose] = useState("");
+  const [error, warn] = useState("");
+  const threads = useSyncExternalStore(connection.subscribe, () => connection.getState().threads);
+  const pending = useSyncExternalStore(connection.subscribe, () => {
+    const s = connection.getState();
+    return s.requests.length + s.questions.length;
+  });
+  const queued = threads.reduce((n, t) => n + (t.queue?.length ?? 0), 0);
+  const [drafts, setDrafts] = useState(draftTally);
+  useEffect(() => {
+    const refresh = () => setDrafts(draftTally());
+    const stop = onDraftChange(refresh);
+    refresh();
+    return stop;
+  }, []);
+  const later = () => {
+    const at = new Date(time).getTime();
+    if (!Number.isFinite(at) || at <= Date.now() || at > Date.now() + 30 * 86400000) {
+      warn("Choisis un créneau futur dans les trente prochains jours.");
+      return;
+    }
+    if (!connection.send({ type: "app.install", when: "idle", notBefore: at, version: u.version }))
+      warn("Demande non transmise. Vérifie la connexion.");
+  };
+  return (
+    <section className="restart-check" aria-label={tr("beforeRestart")}>
+      <strong>{tr("beforeRestart")}</strong>
+      <p>{tr("restartInventory", active, pending, queued)}</p>
+      <p>
+        {tr("restartSavedDrafts", drafts.saved)} <Outstanding />
+      </p>
+      {drafts.temporary > 0 && <p role="alert">{tr("restartTemporaryDrafts", drafts.temporary)}</p>}
+      {active > 0 && <p>{tr("restartInterrupts")}</p>}
+      {u.install?.notBefore && u.install.until ? (
+        <p>
+          Créneau local · {stamp(u.install.notBefore)} –{" "}
+          {new Date(u.install.until).toLocaleTimeString(region())}. Le serveur attend la fin des
+          travaux.
+        </p>
+      ) : (
+        !u.install && (
+          <details>
+            <summary>Choisir un créneau</summary>
+            <p>
+              Heure de cet appareil. L’application attend une heure au plus que les travaux se
+              terminent. Si elle est fermée, le créneau est annulé.
+            </p>
+            <label>
+              Début du créneau
+              <input
+                type="datetime-local"
+                value={time}
+                onChange={(e) => {
+                  choose(e.target.value);
+                  warn("");
+                }}
+              />
+            </label>
+            {error && <p role="alert">{error}</p>}
+            <button className="b2 soft press" disabled={!time} onClick={later}>
+              Installer à cette heure si disponible
+            </button>
+          </details>
+        )
+      )}
+    </section>
+  );
+}
+
 /** How many notes show before « n de plus ». */
 const NOTES_SHOWN = 6;
 /** How long the card's entrance plays: after it, only what changes moves. */
@@ -76,11 +160,11 @@ const STARS: [number, number, number][] = [
 ];
 
 /** What the version brings, ticked line by line. */
-function Notes(props: { notes: UpdateNote[]; all: boolean; onAll: () => void }) {
-  const { notes, all } = props;
+function Notes(props: { limit?: number; notes: UpdateNote[]; all: boolean; onAll: () => void }) {
+  const { notes, all, limit = NOTES_SHOWN } = props;
   if (!notes.length) return null;
-  const more = notes.length - NOTES_SHOWN;
-  const shown = all || more <= 0 ? notes : notes.slice(0, NOTES_SHOWN);
+  const more = notes.length - limit;
+  const shown = all || more <= 0 ? notes : notes.slice(0, limit);
   return (
     <>
       <div className="usec">
@@ -91,8 +175,8 @@ function Notes(props: { notes: UpdateNote[]; all: boolean; onAll: () => void }) 
           <div
             key={i}
             role="listitem"
-            className={`urow${i >= NOTES_SHOWN ? " new" : ""}`}
-            style={{ "--i": i >= NOTES_SHOWN ? i - NOTES_SHOWN : i } as React.CSSProperties}
+            className={`urow${i >= limit ? " new" : ""}`}
+            style={{ "--i": i >= limit ? i - limit : i } as React.CSSProperties}
           >
             <DrawnCheck />
             <span className="tx">{n.title}</span>
@@ -102,7 +186,7 @@ function Notes(props: { notes: UpdateNote[]; all: boolean; onAll: () => void }) 
         {!all && more > 0 && (
           <button
             className="umore"
-            style={{ "--i": NOTES_SHOWN } as React.CSSProperties}
+            style={{ "--i": limit } as React.CSSProperties}
             onClick={props.onAll}
           >
             {more} de plus
@@ -256,6 +340,17 @@ function Version(props: { from: string; to: string }) {
   );
 }
 
+// An equal job count can hide a completely different set of threads.
+// Never carry the first press of “stop and install now” over to them.
+function workToInterrupt() {
+  return JSON.stringify(
+    connection
+      .getState()
+      .threads.filter((t) => t.status === "running" || t.status === "waiting")
+      .map((t) => [t.id, t.status]),
+  );
+}
+
 /**
  * The card. `memo` once the version it tells of is in: the card then says what it brought.
  * `connected`: the screen still hears the server.
@@ -272,6 +367,20 @@ function Card(props: {
   const { app, memo } = props;
   const u = app.update;
   const look: Look = memo ? "done" : cardState(app);
+  const jobs = useSyncExternalStore(connection.subscribe, workToInterrupt);
+  const review = JSON.stringify([u.version, u.install?.at, u.working, look, jobs]);
+  const [approved, approve] = useState<string>();
+  const approving = approved === review && props.connected;
+  const interrupt = () => {
+    if (!u.version || !props.connected || jobs !== workToInterrupt()) return;
+    if (!approving) {
+      approve(review);
+      return;
+    }
+    connection.send({ type: "app.install", when: "now", version: u.version });
+    approve(undefined);
+  };
+  useEffect(() => approve(undefined), [review, props.connected]);
   const send = (message: Parameters<typeof connection.send>[0]) => connection.send(message);
   const root = useRef<HTMLDivElement>(null);
 
@@ -318,8 +427,7 @@ function Card(props: {
     const next = sheet.offsetHeight;
     const was = height.current;
     height.current = next;
-    if (!was || Math.abs(next - was) < 3 || matchMedia("(prefers-reduced-motion: reduce)").matches)
-      return;
+    if (!was || Math.abs(next - was) < 3 || reducedMotion()) return;
     sheet.style.height = `${was}px`;
     void sheet.offsetHeight;
     sheet.classList.add("hgt");
@@ -471,8 +579,8 @@ function Card(props: {
           Annuler
         </button>
         <span className="sp" />
-        <button className="b2 ink press" onClick={() => send({ type: "app.install", when: "now" })}>
-          Installer maintenant
+        <button className="b2 ink press" onClick={interrupt}>
+          {approving ? "Confirmer l’arrêt" : "Installer maintenant"}
         </button>
       </>
     ) : look === "done" ? (
@@ -510,14 +618,14 @@ function Card(props: {
       </>
     ) : working > 0 ? (
       <>
-        <button className="ulink" onClick={() => send({ type: "app.install", when: "now" })}>
+        <button className="ulink" onClick={interrupt}>
           <I n="bolt" s={15} />
-          Maintenant
+          {approving ? "Confirmer l’arrêt" : "Maintenant"}
         </button>
         <span className="sp" />
         <button
           className="b2 ink press"
-          onClick={() => send({ type: "app.install", when: "idle" })}
+          onClick={() => send({ type: "app.install", when: "idle", version: u.version })}
         >
           Quand rien ne tourne
         </button>
@@ -528,7 +636,7 @@ function Card(props: {
         <span className="sp" />
         <button
           className="b2 ink press"
-          onClick={() => send({ type: "app.install", when: "idle" })}
+          onClick={() => send({ type: "app.install", when: "idle", version: u.version })}
         >
           Installer
         </button>
@@ -618,10 +726,23 @@ function Card(props: {
         </div>
         <div className="uhr" />
         <div className="ubody uswap" key={stepped ? "steps" : "notes"}>
+          {recoveryText(app) && (look === "done" || app.recovery?.target === u.version) && (
+            <p className="restart-check" role="status">
+              {recoveryText(app)}
+            </p>
+          )}
+          {(look === "waiting" || look === "ready") && app.kind === "windows" && (
+            <PrepareUpdate app={app} active={working} key={u.version} />
+          )}
           {stepped ? (
             <Steps app={app} connected={props.connected} />
           ) : (
-            <Notes notes={notes} all={allNotes} onAll={() => setAllNotes(true)} />
+            <Notes
+              limit={look === "ready" && app.kind === "windows" ? 3 : NOTES_SHOWN}
+              notes={notes}
+              all={allNotes}
+              onAll={() => setAllNotes(true)}
+            />
           )}
           {look === "git" && (
             <div className="ucmd">
@@ -672,6 +793,18 @@ export function AppUpdateHost() {
     }
   }, [app, memo]);
   const fate = memoFate(memo, app, connected);
+  const lastReceipt = useRef<string>("");
+  useEffect(() => {
+    const r = app?.recovery;
+    if (!app || !r || !connected || !connection.getState().ready || app.update.phase) return;
+    const text = recoveryText(app);
+    if (!text) return;
+    const key = [r.target, r.at, r.status, r.failure].join("/");
+    if (lastReceipt.current === key || readPref("updates.seenRecovery") === key) return;
+    lastReceipt.current = key;
+    writePref("updates.seenRecovery", key);
+    if (fate !== "show" && r.failure !== "cancelled") connection.notify(text);
+  }, [app, connected, fate]);
   useEffect(() => {
     if (fate !== "drop") return;
     saveMemo(undefined);
@@ -740,6 +873,8 @@ export function AppUpdateSettings(props: {
     notify?: boolean;
     openAtLogin?: boolean;
     preventSleep?: boolean;
+    retrySave?: true;
+    sleepPolicy?: AppInfo["sleepPolicy"];
   }) => connection.send({ type: "app.settings", ...patch });
   const where =
     app.kind === "windows"
@@ -778,6 +913,11 @@ export function AppUpdateSettings(props: {
             </button>
           )}
         </Row>
+        {recoveryText(app) && (
+          <Row title="Dernière reprise" text={recoveryText(app)}>
+            <span className="mono">{app.recovery?.target}</span>
+          </Row>
+        )}
         {updateShown(app) && (
           <Row
             title={app.kind === "git" ? "Nouvelle version sur main" : `MoonAgentic ${u.version}`}
@@ -826,6 +966,19 @@ export function AppUpdateSettings(props: {
             <small>Pour que tes agents travaillent même quand tu n'es pas là.</small>
           </div>
           <div className="ins">
+            {app.temporarySettings && (
+              <Row
+                title={tr("tempDesktopSettings")}
+                text={<span role="alert">{tr("tempDesktopHint")}</span>}
+              >
+                <button
+                  className="pfb press retry-settings"
+                  onClick={() => set({ retrySave: true })}
+                >
+                  {tr("retryDesktopSave")}
+                </button>
+              </Row>
+            )}
             {app.openAtLogin !== undefined && (
               <Row title={app.kind === "mac" ? "Ouvrir à la connexion" : "Lancer avec Windows"}>
                 <Toggle
@@ -838,13 +991,31 @@ export function AppUpdateSettings(props: {
             {app.preventSleep !== undefined && (
               <Row
                 title="Empêcher la veille"
-                text="L'ordinateur reste éveillé tant que MoonAgentic est ouvert"
+                text="La veille peut suspendre les missions et les connexions. Consulte l’icône du bureau pour voir si l’anti-veille est active."
               >
                 <Toggle
                   label="Empêcher la veille"
                   on={app.preventSleep}
                   onChange={(on) => set({ preventSleep: on })}
                 />
+              </Row>
+            )}
+            {app.sleepPolicy && (
+              <Row
+                title="Période d’activité"
+                text="Sur Windows, l’écran peut rester allumé. Le mode secteur attend une alimentation confirmée."
+              >
+                <select
+                  className="ppbt"
+                  aria-label="Quand empêcher la veille"
+                  value={app.sleepPolicy}
+                  onChange={(e) => set({ sleepPolicy: e.target.value as AppInfo["sleepPolicy"] })}
+                >
+                  <option value="always">App ouverte</option>
+                  <option value="work">Travail en cours</option>
+                  <option value="ac">Sur secteur</option>
+                  <option value="work-ac">Travail sur secteur</option>
+                </select>
               </Row>
             )}
           </div>

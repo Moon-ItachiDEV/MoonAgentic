@@ -94,7 +94,7 @@
 .pfc .then {
   font-size: 13px;
   font-weight: 400;
-  color: var(--faint);
+  color: var(--muted);
 }
 
 /* Le menu en pastille : la valeur, puis un chevron ; fin, sans ombre, comme la capture de référence */
@@ -103,7 +103,8 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 32px;
+  min-height: 32px;
+  height: auto;
   max-width: 220px;
   padding: 0 8px 0 10px;
   border-radius: 8px;
@@ -122,9 +123,9 @@
 }
 .pfsel .pfv {
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.3;
 }
 .pfsel svg {
   flex: none;

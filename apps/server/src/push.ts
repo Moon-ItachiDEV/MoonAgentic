@@ -16,8 +16,11 @@ import {
 import {
   type Bot,
   digestNotice,
+  displayNotice,
+  currentThreadNotice,
   finishedTag,
   localTime,
+  MAX_MUTED_PROJECTS,
   type Notice,
   noticesFor,
   type NotificationSettings,
@@ -34,6 +37,7 @@ import type { PushSubscriptionRow } from "./store.ts";
 export interface PushStorage {
   getSetting<T>(key: string, fallback: T): T;
   setSetting(key: string, value: unknown): void;
+  listDevices(): { id: string; expiresAt?: number }[];
   listPushSubscriptions(): PushSubscriptionRow[];
   savePushSubscription(row: PushSubscriptionRow): void;
   removePushSubscription(endpoint: string): boolean;
@@ -249,6 +253,7 @@ export class Push {
   private readonly onError: (error: unknown) => void;
   private readonly quiet: (projectId: string) => boolean;
   private readonly archived: (projectId: string) => boolean;
+  private readonly hasPin: () => boolean;
   private readonly cancelled: (threadId: string) => boolean;
   private readonly bots: () => readonly Bot[];
   private readonly now: () => number;
@@ -272,6 +277,8 @@ export class Push {
       onError?: (error: unknown) => void;
       /** A project nothing is said of for now: one locked with /lock. */
       quiet?: (projectId: string) => boolean;
+      /** No window may be open to tell us whether this device is locked. */
+      hasPin?: () => boolean;
       /** A project archived by the user: excluded from the daily digest. */
       archived?: (projectId: string) => boolean;
       /** Whether a thread's current turn was cancelled: suppresses « Fil terminé ». */
@@ -302,6 +309,7 @@ export class Push {
         return res;
       });
     this.onError = options.onError ?? (() => undefined);
+    this.hasPin = options.hasPin ?? (() => false);
     this.quiet = options.quiet ?? (() => false);
     this.archived = options.archived ?? (() => false);
     this.cancelled = options.cancelled ?? (() => false);
@@ -356,19 +364,19 @@ export class Push {
     for (const h of held) {
       let projectId = h.projectId;
       let mutedAs = h.mutedAs;
+      let notice = h.notice;
       if (h.notice.threadId) {
         const current = this.seen.get(h.notice.threadId);
-        if (!current || current.archived) continue;
-        if (h.notice.kind === "waiting" && current.status !== "waiting") continue;
-        if (h.notice.kind === "failed" && current.status !== "error") continue;
-        if (h.notice.kind === "finished" && current.status !== "idle") continue;
-        if (current.bot && !this.bots().find((b) => b.id === current.bot)?.notify) continue;
+        if (!current) continue;
+        const latest = currentThreadNotice(h.notice, current, current.bot ? this.bots() : []);
+        if (!latest) continue;
+        notice = latest;
         projectId = current.projectId;
         mutedAs = current.bot ? BOTS_MUTE_KEY : current.projectId;
       }
-      if (projectId && this.quiet(projectId)) continue;
+      if (projectId && (this.quiet(projectId) || this.archived(projectId))) continue;
       if (h.notice.kind !== "digest" && !onPhone(settings, h.notice.kind)) continue;
-      this.deliver(h.notice, mutedAs, (s) => !!s.deviceId).catch((error: unknown) =>
+      this.deliver(notice, mutedAs, (s) => !!s.deviceId).catch((error: unknown) =>
         console.error("Notifications :", error instanceof Error ? error.message : error),
       );
     }
@@ -428,6 +436,10 @@ export class Push {
     if (!knownPushService(sub.endpoint)) {
       throw new Error("Ce service de notifications push n'est pas reconnu.");
     }
+    // Reject the whole change before replacing a working subscription. Silently
+    // accepting a prefix could deliver notices from an excluded project.
+    if (sub.muted.length > MAX_MUTED_PROJECTS)
+      throw new Error(`Au maximum ${MAX_MUTED_PROJECTS} projets en sourdine par appareil.`);
     // Checked now rather than at the first notice.
     encryptPayload(Buffer.from("{}"), sub.p256dh, sub.auth);
     const all = this.storage.listPushSubscriptions();
@@ -440,7 +452,7 @@ export class Push {
       p256dh: sub.p256dh,
       auth: sub.auth,
       ...(deviceId ? { deviceId } : {}),
-      muted: [...new Set(sub.muted)].slice(0, 500),
+      muted: [...new Set(sub.muted)],
       createdAt: known?.createdAt ?? now,
     });
   }
@@ -520,10 +532,10 @@ export class Push {
    * quiet hours of the night.
    */
   private tell(notice: Notice, projectId: string, mutedAs = projectId): void {
-    if (projectId && this.quiet(projectId)) return;
+    if (projectId && (this.quiet(projectId) || this.archived(projectId))) return;
     const settings = this.settings();
     if (notice.kind !== "digest" && onComputer(settings, notice.kind)) {
-      this.onComputerNotice?.(notice, mutedAs);
+      this.onComputerNotice?.(this.presentation(notice), mutedAs);
       this.deliver(notice, mutedAs, (s) => !s.deviceId).catch((error: unknown) =>
         console.error("Notifications :", error instanceof Error ? error.message : error),
       );
@@ -540,20 +552,36 @@ export class Push {
     }
   }
 
+  private presentation(notice: Notice) {
+    return displayNotice(notice, this.hasPin() || !!this.settings().hideContent);
+  }
+
   /** Sends one notice to every browser that asked, but those quiet about its project. */
   async deliver(
     notice: Notice,
     projectId: string,
     match: (sub: PushSubscriptionRow) => boolean = () => true,
   ): Promise<void> {
+    const now = Date.now();
+    const expired = new Set(
+      this.storage
+        .listDevices()
+        .filter((d) => d.expiresAt !== undefined && d.expiresAt <= now)
+        .map((d) => d.id),
+    );
     const subs = this.storage
       .listPushSubscriptions()
-      .filter((s) => match(s) && !s.muted.includes(projectId));
+      .filter(
+        (s) =>
+          (!s.deviceId || !expired.has(s.deviceId)) && match(s) && !s.muted.includes(projectId),
+      );
     if (!subs.length) return;
     this.keys ??= vapidKeys(this.storage);
+    // Resolve privacy at delivery time, including digests and held notices.
+    const shown = this.presentation(notice);
     const message: PushMessage = {
-      title: notice.title,
-      body: notice.body.length > MAX_BODY ? `${notice.body.slice(0, MAX_BODY - 1)}…` : notice.body,
+      title: shown.title,
+      body: shown.body.length > MAX_BODY ? `${shown.body.slice(0, MAX_BODY - 1)}…` : shown.body,
       tag: notice.tag,
       threadId: notice.threadId,
     };

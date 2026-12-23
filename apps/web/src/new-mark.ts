@@ -1,3 +1,4 @@
+import { region } from "./i18n/locale.ts";
 /** How long what arrived stays « Nouveau » before the line tells when it came. */
 export const NEW_FOR = 60 * 60 * 1000;
 
@@ -13,7 +14,7 @@ export function newMarkLabel(at: number, now = Date.now()): string {
   const days = Math.round((day(new Date(now)) - day(d)) / 86_400_000);
   if (days === 0) return `Aujourd'hui à ${time}`;
   if (days === 1) return `Hier à ${time}`;
-  const date = d.toLocaleDateString("fr-FR", {
+  const date = d.toLocaleDateString(region(), {
     weekday: "long",
     day: "numeric",
     month: "short",

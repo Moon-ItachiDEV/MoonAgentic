@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import {
   agentSettingsFor,
@@ -20,6 +20,7 @@ import {
 import type {
   AgentInfo,
   CoordinatorSettings,
+  MissionOrder,
   Item,
   PendingRequest,
   PermissionMode,
@@ -618,23 +619,123 @@ export class Coordinators {
     return this.coordinatorSettings().parallel ?? DEFAULT_PARALLEL;
   }
 
-  /** Starts the threads waiting in line behind a coordinator, oldest first, while it has places free. */
-  drainLine(coordinatorId: string): void {
-    const waiting = this.store
+  private priority(coordinatorId: string) {
+    return this.store.getSetting<{ next?: string; note?: string; version?: string }>(
+      "mission-order:" + coordinatorId,
+      {},
+    );
+  }
+
+  private rememberPriority(coordinatorId: string, next?: string, note?: string) {
+    this.store.setSetting("mission-order:" + coordinatorId, { next, note, version: randomUUID() });
+  }
+
+  private waiting(coordinatorId: string) {
+    const owner = this.store.getThread(coordinatorId);
+    if (!owner || owner.kind !== "coordinator" || owner.archived) return [];
+    return this.store
       .listThreads()
-      .filter((t) => t.openedBy === coordinatorId && t.held && !t.archived)
+      .filter(
+        (t) =>
+          t.projectId === owner.projectId &&
+          t.openedBy === coordinatorId &&
+          t.held &&
+          !t.archived &&
+          !t.suspension,
+      )
       .sort((a, b) => a.createdAt - b.createdAt);
-    for (const next of waiting) {
+  }
+
+  /** No reordering of the underlying FIFO. A choice is tied to this coordinator only,
+   * and the order seen by the device making it, including the version after cancellation. */
+  missionOrder(
+    coordinatorId: string,
+    change?: { next: string | null; expected: string },
+  ): MissionOrder {
+    const owner = this.host.requireThread(coordinatorId);
+    if (owner.kind !== "coordinator" || owner.archived)
+      throw new Error("Coordinateur indisponible.");
+    const waiting = this.waiting(coordinatorId);
+    const saved = this.priority(coordinatorId);
+    const active = this.atWork(coordinatorId);
+    const limit = this.parallel();
+    const next = waiting.find((t) => t.id === saved.next);
+    const revision = createHash("sha256")
+      .update(
+        JSON.stringify([
+          coordinatorId,
+          saved.version,
+          active,
+          limit,
+          waiting.map((t) => [t.id, t.held, t.updatedAt]),
+        ]),
+      )
+      .digest("hex");
+    if (change) {
+      if (change.expected !== revision)
+        throw new Error("La file a changé. Actualise-la avant de choisir.");
+      if (change.next !== null && !waiting.some((t) => t.id === change.next))
+        throw new Error("Mission absente de cette file.");
+      this.rememberPriority(
+        coordinatorId,
+        change.next ?? undefined,
+        change.next ? undefined : "Priorité annulée. Retour à l’ordre d’arrivée.",
+      );
+      this.drainLine(coordinatorId);
+      return this.missionOrder(coordinatorId);
+    }
+    const order = waiting.map((t) => t.id);
+    return {
+      coordinatorId,
+      order: next ? [next.id, ...order.filter((id) => id !== next.id)] : order,
+      active,
+      limit,
+      next: next?.id,
+      revision,
+      note:
+        saved.next && !next
+          ? "La mission choisie n’est plus en attente. L’ordre habituel s’applique."
+          : saved.note,
+    };
+  }
+
+  /** Consume only the selected place. A refusal must not keep the other jobs waiting. */
+  drainLine(coordinatorId: string): void {
+    const waiting = this.waiting(coordinatorId);
+    const priority = this.priority(coordinatorId).next;
+    const picked = waiting.find((t) => t.id === priority);
+    if (priority && !picked)
+      this.rememberPriority(
+        coordinatorId,
+        undefined,
+        "La mission choisie est archivée, retirée ou déjà démarrée. Retour à l’ordre d’arrivée.",
+      );
+    const inOrder = picked ? [picked, ...waiting.filter((t) => t !== picked)] : waiting;
+    for (const next of inOrder) {
       if (this.atWork(coordinatorId) >= this.parallel()) return;
-      const brief = next.held!;
+      const current = this.store.getThread(next.id);
+      if (!current?.held || current.archived || current.suspension || this.host.running(next.id))
+        continue;
       try {
-        this.sendFromCoordinator(next.id, brief);
-        this.host.updateThread(next.id, { held: null });
+        if (this.host.changing(next.id)) throw new Error("Changement en cours");
+        this.host.checkAgent(current.agentId);
+        this.sendFromCoordinator(next.id, current.held);
       } catch {
-        // Busy for a moment, with a step back or a change of setting: it keeps its place
-        // and its brief, and is tried again when the next place frees.
+        if (next === picked)
+          this.rememberPriority(
+            coordinatorId,
+            undefined,
+            "Mission prioritaire indisponible. Les autres peuvent démarrer. Son brief est conservé.",
+          );
         continue;
       }
+      this.host.updateThread(next.id, { held: null });
+      if (next === picked)
+        this.rememberPriority(
+          coordinatorId,
+          undefined,
+          "La mission prioritaire a démarré. Retour à l’ordre d’arrivée.",
+        );
     }
   }
 

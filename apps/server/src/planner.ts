@@ -7,10 +7,14 @@ import { summaryOf } from "./hub/helpers.ts";
 import {
   nextRepeat,
   PLANNER_KEEP_MS,
+  PLANNER_TEXT_MAX,
+  type ClientMessage,
   PLANNER_LATE_MS,
   PLANNER_MAX_TASKS,
   plannerActive,
   plannerTitle,
+  plannerRevision,
+  dependencyProblem,
   plannerWaiting,
   prReady,
   RESUME_TEXT,
@@ -32,6 +36,7 @@ const RESULT_CLIP = 220;
 export interface PlannerHost {
   tasks(): PlannerTask[];
   put(task: PlannerTask): void;
+  putPlan(tasks: readonly PlannerTask[]): void;
   drop(id: string): void;
   project(id: string): Project | undefined;
   /** Why nothing may be written to the project now (locked, being removed), if so. */
@@ -142,12 +147,84 @@ export class Planner {
     });
   }
 
+  /** Validate all edges before committing. Do not expose a partial plan, even when storage fails. */
+  procedure({
+    projectId,
+    at,
+    stages,
+  }: Omit<
+    Extract<ClientMessage, { type: "planner.procedure" }>,
+    "type" | "requestId"
+  >): PlannerTask[] {
+    return this.act(() => {
+      const now = this.host.now();
+      if (!this.host.project(projectId) || this.host.closed(projectId))
+        throw new Error("Projet indisponible.");
+      if (!Number.isSafeInteger(at) || at <= now) throw new Error("Choisis un départ à venir.");
+      const waiting = this.list().filter((t) => plannerWaiting(t) || plannerActive(t)).length;
+      if (!stages.length || stages.length > 30 || waiting + stages.length > PLANNER_MAX_TASKS)
+        throw new Error("Nombre d’étapes incompatible avec la capacité du Planner.");
+      const plan: PlannerTask[] = [];
+      for (const { text, after, pause, agentId } of stages) {
+        if (!text.trim() || text.length > PLANNER_TEXT_MAX)
+          throw new Error("Étape vide ou trop longue.");
+        const parent = after === undefined ? undefined : plan[after];
+        if (after !== undefined && (!Number.isInteger(after) || !parent))
+          throw new Error("La dépendance doit viser une étape précédente.");
+        plan.push({
+          id: randomUUID(),
+          projectId,
+          text: text.trim(),
+          access: "ask",
+          state: pause ? "paused" : "next",
+          createdAt: now,
+          ...(parent ? { after: parent.id } : { at }),
+          ...(agentId ? { agentId } : {}),
+        });
+      }
+      this.host.putPlan(plan);
+      for (const task of plan) this.all.set(task.id, task);
+      this.dirty = true;
+      return plan;
+    });
+  }
+
+  /** Install all selected barriers before processing any due date. Otherwise pausing
+   * the first overdue task would inadvertently start the second in the same selection. */
+  pauseSelection(projectId: string, ids: string[], paused: boolean): void {
+    if (!ids.length) return;
+    this.act(() => {
+      const now = this.host.now();
+      const tasks = ids.map((id): PlannerTask => {
+        const current = this.need(id);
+        if (current.projectId !== projectId || current.state !== (paused ? "next" : "paused"))
+          throw new Error("La sélection du Planner a changé.");
+        const task: PlannerTask = { ...current, state: paused ? "paused" : "next" };
+        if (!paused) {
+          delete task.why;
+          if (task.repeat && task.at !== undefined && task.at <= now)
+            task.at = nextRepeat(task.at, task.repeat, now);
+        }
+        return task;
+      });
+      this.host.putPlan(tasks);
+      for (const task of tasks) this.all.set(task.id, task);
+      this.dirty = true;
+      if (!paused) {
+        this.due();
+        this.chain();
+      }
+    });
+  }
+
   /** Changes a task that has not left yet. */
   update(id: string, patch: PlannerPatch): void {
     this.act(() => {
       const task = this.need(id);
       if (!plannerWaiting(task)) throw new Error("Cette tâche est déjà partie.");
-      let next: PlannerTask = { ...task };
+      if (patch.expected !== undefined && patch.expected !== plannerRevision(task))
+        throw new Error("Cette tâche a changé depuis la simulation. Vérifie le nouvel horaire.");
+      let next: PlannerTask = { ...task, revision: randomUUID() };
       if (patch.text !== undefined) {
         const text = patch.text.trim();
         if (!text) throw new Error("Écris ce qu'il faut faire.");
@@ -369,25 +446,10 @@ export class Planner {
 
   /** A task may wait for one that has not finished, and never for itself, even far down. */
   private checkAfter(id: string, afterId: string): void {
-    let seen = this.all.get(afterId);
-    if (
-      !seen ||
-      seen.endedAt !== undefined ||
-      seen.state === "done" ||
-      seen.state === "miss" ||
-      seen.state === "todo"
-    ) {
-      throw new Error("La tâche à attendre n'est plus en cours.");
-    }
-    if (seen.repeat) {
-      throw new Error("Une tâche ne peut pas attendre une tâche répétée.");
-    }
-    const closed = this.host.closed(seen.projectId);
+    const problem = dependencyProblem(this.all, id, afterId);
+    if (problem) throw new Error(problem);
+    const closed = this.host.closed(this.need(afterId).projectId);
     if (closed) throw new Error(`${closed}.`);
-    for (let i = 0; seen && i < 50; i++) {
-      if (seen.id === id) throw new Error("Deux tâches ne peuvent pas s'attendre l'une l'autre.");
-      seen = seen.after ? this.all.get(seen.after) : undefined;
-    }
   }
 
   /** What reached its hour leaves; what passed it for too long is missed. */
@@ -571,7 +633,14 @@ export class Planner {
             : `Les vérifications de la PR #${pr.number} ont échoué`,
         });
       }
-      if (prReady(pr)) return this.save({ ...rest, ...result, state: "wait", ask: "merge" });
+      // Do not release dependent tasks if a required check vanished or the PR is blocked.
+      if (pr.state === "open")
+        return this.save({
+          ...rest,
+          ...result,
+          state: "wait",
+          ask: prReady(pr) ? "merge" : "checks",
+        });
     }
     this.save({ ...rest, ...result, state: "done" });
   }

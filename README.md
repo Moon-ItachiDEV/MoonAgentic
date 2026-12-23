@@ -129,6 +129,7 @@ Démarre MoonAgentic avec deux agents simulés hors-ligne pour tester toute l'in
 - **PWA réactive.** Interface pensée pour iOS et Android, battement de cœur WebSocket et reprise instantanée au réveil de l'écran ou au changement de réseau.
 - **Appairage multi-appareils.** Ajoute un téléphone ou une tablette via un **code à usage unique de 8 caractères** _(valide 5 min)_ ou un **QR code**. Chaque appareil reçoit son propre jeton révocable indépendamment — le jeton principal de l'ordinateur ne le quitte jamais.
 - **Notifications Web Push.** Chiffrées de bout en bout (VAPID / RFC 8291, implémentées en `node:crypto` pur), livrées même quand l'app est fermée ou l'écran verrouillé, avec heures silencieuses, réglages par catégorie et résumé quotidien.
+- **Sourdine par appareil.** Le menu du projet permet de couper ses notifications sur cet appareil, y compris en arrière-plan sur le bureau et avec Web Push. Jusqu’à 4 096 projets peuvent être en sourdine. À cette limite, réactive un projet avant d’en couper un autre.
 - **Widgets iPhone.** Script Scriptable prêt à l'emploi (`apps/web/public/widget-iphone.js` → `/api/widget`) affichant tes quotas, tes fils actifs/en attente et l'activité Hermes en lecture seule, sans jamais exposer les projets verrouillés.
 
 ---
@@ -199,6 +200,21 @@ Utilisables via `pnpm start -- <options>` ou `node apps/server/src/bin.ts <optio
 - **Garde-fous mémoire et anti-blocage.** Veille automatique des agents inactifs, pool borné, plafond global de tours simultanés réglable dans **Réglages → Coordinateur**, réglages mémoire & diagnostic en direct (`/log`), arrêt forcé des agents figés, compactage SQLite progressif et détection automatique des mises à jour sans écran blanc.
 - **Laisser tourner un mini-PC.** Le plus simple est l'**app de bureau** avec **Lancer avec Windows / Ouvrir à la connexion** et **Empêcher la mise en veille** activés. Sur un serveur Linux sans interface, un service utilisateur `systemd` avec `loginctl enable-linger` tourne sans session ouverte.
 
+### Mise en veille du bureau
+
+Dans le menu près de l’horloge, **Empêcher la mise en veille** sert d’interrupteur général. Décoche-le pour laisser la machine dormir sans perdre le mode choisi. Sous **Quand empêcher la veille**, sélectionne la période qui convient. Pour retrouver le comportement initial, sélectionne **Tant que l’application est ouverte** et rétablis la position initiale de l’interrupteur.
+
+| Période                            | Quand le bureau demande de rester éveillé                                                                                        |
+| ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| Tant que l’application est ouverte | Même fenêtre fermée, tant que MoonAgentic tourne.                                                                                |
+| Pendant le travail                 | Au moins un fil est en cours d’exécution. Une demande qui attend ta réponse ou un travail planifié pour plus tard ne suffit pas. |
+| Sur secteur uniquement             | La machine signale une alimentation secteur, même sans mission.                                                                  |
+| Pendant le travail sur secteur     | Un fil est actif et le secteur est confirmé.                                                                                     |
+
+Les deux modes liés au secteur laissent la veille possible quand la source d’alimentation est inconnue. Un changement de source conserve le mode choisi. Le menu indique la raison de l’état actuel lorsque la session est déverrouillée. Quitter MoonAgentic libère sa demande. La fermeture du capot, une batterie faible ou une politique système peuvent toujours provoquer une mise en veille.
+
+Sur **Windows**, le bureau demande aussi de garder l’écran allumé pour couvrir la veille moderne. Cela peut peser sur l’autonomie. Pour une mise à jour en mode permanent, un relais Windows peut maintenir cette demande pendant quinze minutes, le temps de remplacer l’application. Sur **macOS**, le bureau demande d’empêcher la suspension de l’application et l’écran peut s’éteindre. Une exécution de développement sous Linux utilise la même demande Electron et dépend du gestionnaire d’énergie de la session.
+
 ---
 
 ## Sécurité et confidentialité
@@ -247,8 +263,14 @@ pnpm lint                                 # Oxlint + Prettier
 pnpm typecheck                            # vérification TypeScript sur les 4 paquets
 pnpm build                                # build de production Vite (apps/web/dist)
 pnpm e2e                                  # suite Playwright complète (après pnpm build)
+pnpm perf                                 # cinq parcours instrumentés (après pnpm build)
+pnpm agents:bench                         # comparaison locale sur traces synthétiques
 pnpm --filter @moonagentic/desktop dev    # lancer l'app bureau Electron depuis le clone
 ```
+
+Le [guide de validation de l’audit](docs/validation-audit.md) regroupe 94 scénarios, les résultats attendus et les liens vers les tests à rejouer. Il précise aussi les vérifications à faire sur un appareil physique.
+
+Le [protocole de performance](bench/performance/README.md) détaille les comparaisons entre versions, les témoins et la simulation de latence. La [comparaison des agents](bench/agents/README.md) utilise des missions figées et des traces locales.
 
 ### Publier une version bureau
 

@@ -1,4 +1,13 @@
-import { chmodSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync } from "node:fs";
+import {
+  statSync,
+  statfsSync,
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+} from "node:fs";
 import path from "node:path";
 import type { Store } from "./store.ts";
 
@@ -101,11 +110,23 @@ const BEFORE_UPDATE = /^state-avant-[\w.-]+\.sqlite(\.tmp)?$/;
  * the latest is kept. Gives the file written.
  */
 export async function backupBeforeUpdate(
-  store: Pick<Store, "backup">,
+  store: Pick<Store, "backup"> & Partial<Pick<Store, "file">>,
   dir: string,
   version: string,
 ): Promise<string> {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
+  if (store.file && existsSync(store.file)) {
+    // Lower bound for a fresh SQLite copy. A large WAL can still exhaust space
+    // while copying. writeAtomicBackup handles that without replacing the prior copy.
+    let short = false;
+    try {
+      const volume = statfsSync(dir);
+      short = volume.bavail * volume.bsize < statSync(store.file).size;
+    } catch {
+      /* Try the real copy if the volume reports no estimate. */
+    }
+    if (short) throw Error("Espace disque insuffisant pour sauvegarder la base.");
+  }
   const safe = version.replace(/[^\w.-]/g, "").slice(0, 40) || "version";
   const file = path.join(dir, `state-avant-${safe}.sqlite`);
   await writeAtomicBackup(store, file);

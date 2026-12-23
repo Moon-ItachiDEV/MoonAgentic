@@ -1,3 +1,4 @@
+import { tr } from "./i18n/text.ts";
 import type { ModelChoice } from "@moonagentic/protocol";
 
 const GENERIC_DEFAULT = /^default(?:\s*\(recommended\))?$/i;
@@ -29,10 +30,10 @@ export function modelLabel(choice: Pick<ModelChoice, "id" | "name" | "descriptio
   const name = choice.name.trim();
   if (GENERIC_DEFAULT.test(name)) {
     const concrete = concreteDefault(choice.description);
-    return concrete ? `${concrete} (par défaut)` : "Par défaut";
+    return concrete ? tr("defaultModelName", concrete) : tr("byDefault");
   }
   if (RECOMMENDED_SUFFIX.test(name)) {
-    return name.replace(RECOMMENDED_SUFFIX, " (recommandé)");
+    return name.replace(RECOMMENDED_SUFFIX, tr("recommended"));
   }
   return choice.name;
 }

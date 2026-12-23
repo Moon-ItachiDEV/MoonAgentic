@@ -1,3 +1,7 @@
+import { CompareModels } from "./CompareModels.tsx";
+import { tr } from "../i18n/text.ts";
+import { useFocusScope } from "../access/focus.ts";
+import { useReducedMotion } from "../access/reading.ts";
 import {
   agentSettingsFor,
   type AgentInfo,
@@ -101,7 +105,7 @@ export function Picker(props: {
       ...(props.projectId ? { projectId: props.projectId } : {}),
     });
     if (!sent) {
-      if (track) connection.notify("Pas de connexion au serveur MoonAgentic.");
+      if (track) connection.notify(tr("offlineServer"));
       return false;
     }
     autoRefreshedAt.set(a.id, Date.now());
@@ -186,7 +190,7 @@ export function Picker(props: {
     },
   };
   const favoritesView = (
-    <div className={`mv${sliding && effort ? " eff" : ""}`} role="menu" aria-label="Modèle">
+    <div className={`mv${sliding && effort ? " eff" : ""}`} role="menu" aria-label={tr("model")}>
       {/* With a mouse, a list: a wheel is for a finger. */}
       {pop && desk ? (
         <FavoriteList {...wheel} asleep={sliding && !!effort} />
@@ -214,7 +218,7 @@ export function Picker(props: {
     return (
       <ModelPop open={open} onClose={props.onClose} wide={all}>
         <div className="mph">
-          <b>{all ? "Tous les modèles" : "Favoris"}</b>
+          <b>{all ? tr("allModels") : tr("favorites")}</b>
           <button
             className="mpt"
             onClick={() => {
@@ -222,7 +226,7 @@ export function Picker(props: {
               setAll((a) => !a);
             }}
           >
-            {all ? "Favoris" : "Tous les modèles"}
+            {all ? tr("favorites") : tr("allModels")}
           </button>
         </div>
         <div key={all ? "all" : "fav"} className="mpb">
@@ -259,17 +263,18 @@ export function Picker(props: {
     <Sheet
       open={open}
       onClose={props.onClose}
-      title={all ? "Tous les modèles" : "Modèle"}
+      title={all ? tr("allModels") : tr("model")}
       tall={all}
       className="mpk"
       right={
         <button className="hmore press" onClick={() => setAll((a) => !a)}>
-          {all ? "Favoris" : "Plus"}
+          {all ? tr("favorites") : tr("more")}
         </button>
       }
     >
       {all ? (
-        <div className="sbody" role="menu" aria-label="Tous les modèles">
+        <div className="sbody" role="group" aria-label={tr("allModels")}>
+          <CompareModels agents={props.agents} agent={agent} model={props.model} />
           {props.agents.map((a) => (
             <AgentModels
               key={a.id}
@@ -286,7 +291,7 @@ export function Picker(props: {
             />
           ))}
           <div className="gl2">{props.agentsTitle}</div>
-          <div className="ins">
+          <div className="ins" role="menu" aria-label={props.agentsTitle}>
             {props.agents.map((a) => (
               <button
                 key={a.id}
@@ -407,7 +412,7 @@ function Wheel(props: WheelProps) {
   const shown = entries[centered];
   const description = shown
     ? props.inThread && shown.agent.id !== props.agent?.id
-      ? `Passe la main à ${shown.agent.name}`
+      ? tr("handOff", shown.agent.name)
       : [shown.agent.name, shown.agent.models?.find((m) => m.id === shown.model)?.description]
           .filter(Boolean)
           .join(" · ")
@@ -422,7 +427,7 @@ function Wheel(props: WheelProps) {
           ref={wheel}
           className="wheel nat"
           role="listbox"
-          aria-label="Modèles favoris"
+          aria-label={tr("favoriteModels")}
           aria-activedescendant={`wh-${centered}`}
           tabIndex={0}
           onScroll={onScroll}
@@ -487,7 +492,7 @@ function EffortPill(props: {
   return (
     <button
       className="eg"
-      aria-label={`Effort : ${effortName(setting, level)}`}
+      aria-label={tr("effortLabel", effortName(setting, level))}
       onClick={(e) => {
         e.stopPropagation();
         props.onEffort();
@@ -530,6 +535,7 @@ function ModelPop(props: {
   const { open, onClose } = props;
   const [out, setOut] = useState(false);
   const box = useRef<HTMLDivElement>(null);
+  useFocusScope(box, open, { modal: false });
   // Closing is known in the same render: the menu stays drawn, without a frame where it is gone
   // and then mounted again (which gave the search the focus back, and the user's typing with it).
   const [was, setWas] = useState(open);
@@ -589,9 +595,10 @@ function ModelPop(props: {
   return (
     <div
       ref={box}
+      tabIndex={-1}
       className={`mpop${props.wide ? " all" : ""}${open ? "" : " out"}`}
       role="dialog"
-      aria-label={props.wide ? "Tous les modèles" : "Modèle"}
+      aria-label={props.wide ? tr("allModels") : tr("model")}
       aria-hidden={!open || undefined}
       inert={!open}
     >
@@ -624,7 +631,7 @@ function FavoriteList(props: WheelProps & { asleep: boolean }) {
       ref={list}
       className="mpl"
       role="listbox"
-      aria-label="Modèles favoris"
+      aria-label={tr("favoriteModels")}
       inert={props.asleep}
       aria-activedescendant={`fv-${active}`}
       tabIndex={0}
@@ -639,7 +646,7 @@ function FavoriteList(props: WheelProps & { asleep: boolean }) {
         }
       }}
     >
-      {entries.length === 0 && <p className="mpe">Aucun favori</p>}
+      {entries.length === 0 && <p className="mpe">{tr("noFavorites")}</p>}
       {entries.map((entry, i) => {
         // Two agents can offer models of the same name: the agent tells them apart.
         const twin = entries.some((e, k) => k !== i && e.name === entry.name);
@@ -652,7 +659,7 @@ function FavoriteList(props: WheelProps & { asleep: boolean }) {
             className={`mpr${on ? " c" : ""}${i === active ? " kf" : ""}`}
             role="option"
             aria-selected={on}
-            title={other ? `Passe la main à ${entry.agent.name}` : undefined}
+            title={other ? tr("handOff", entry.agent.name) : undefined}
             onClick={() => props.onPick(entry, false)}
             onPointerMove={() => i !== active && setActive(i)}
           >
@@ -727,11 +734,11 @@ function AllModels(props: {
     const note = !a.available
       ? a.hint
       : !a.models && !props.canDiscover
-        ? "Crée d'abord un projet"
+        ? tr("createFirst")
         : !a.models && props.asking(a)
-          ? "Lecture des modèles…"
+          ? tr("fetchingModels")
           : a.models?.length === 0
-            ? "Pas de choix de modèle"
+            ? tr("noModelChoice")
             : undefined;
     if (q && matching.length === 0) return null;
     return (
@@ -743,8 +750,8 @@ function AllModels(props: {
             <button
               className={`mpref${busy ? " busy" : ""}`}
               disabled={busy}
-              title={busy ? "Actualisation des modèles…" : "Actualiser les modèles"}
-              aria-label={`Actualiser les modèles de ${a.name}`}
+              title={busy ? tr("loadingModels") : tr("refreshModels")}
+              aria-label={tr("refreshAgentModels", a.name)}
               onClick={() => props.onDiscover(a)}
             >
               <I n="refresh" s={13} />
@@ -755,11 +762,11 @@ function AllModels(props: {
         {!q && a.available && a.modelsError && !busy && (
           <div className="mpr ro">
             <span className="nm erx" title={a.modelsError}>
-              Modèles illisibles
+              {tr("badModels")}
             </span>
             {(props.canDiscover || !!a.models) && (
               <button className="mpm in" onClick={() => props.onDiscover(a)}>
-                Réessayer
+                {tr("retry")}
               </button>
             )}
           </div>
@@ -771,38 +778,44 @@ function AllModels(props: {
           !a.modelsError &&
           props.canDiscover && (
             <button className="mpm" onClick={() => props.onDiscover(a)}>
-              Voir ses modèles
+              {tr("viewModels")}
             </button>
           )}
-        {shown.map((m) => {
-          const on = current && m.id === props.model;
-          const star = starred.includes(m.id);
-          return (
-            <div
-              key={m.id}
-              className={`mpr${on ? " c" : ""}`}
-              role="menuitemradio"
-              aria-checked={on}
-              tabIndex={-1}
-              title={m.description}
-              onClick={() => props.onPick(a, m.id)}
-            >
-              <span className="nm">{modelLabel(m)}</span>
-              <span className="ck">{on && <I n="check" s={17} />}</span>
-              <button
-                className={`st${star ? " on" : ""}`}
-                aria-label={star ? "Retirer des favoris" : "Ajouter aux favoris"}
-                aria-pressed={star}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  props.onStar(a, m.id);
-                }}
-              >
-                <I n={star ? "starf" : "star"} s={16} />
-              </button>
-            </div>
-          );
-        })}
+        {shown.length > 0 && (
+          <div role="menu" aria-label={a.name} onKeyDown={moveModelFocus}>
+            {shown.map((m) => {
+              const on = current && m.id === props.model;
+              const star = starred.includes(m.id);
+              return (
+                <div key={m.id} className={`mpr${on ? " c" : ""}`}>
+                  <button
+                    type="button"
+                    className="mpchoose"
+                    role="menuitemradio"
+                    aria-checked={on}
+                    tabIndex={-1}
+                    title={m.description}
+                    onClick={() => props.onPick(a, m.id)}
+                  >
+                    <span className="nm">{modelLabel(m)}</span>
+                    <span className="ck">{on && <I n="check" s={17} />}</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitemcheckbox"
+                    className={`st${star ? " on" : ""}`}
+                    aria-label={tr("favoriteModel", modelLabel(m))}
+                    title={star ? tr("unstar") : tr("star")}
+                    aria-checked={star}
+                    onClick={() => props.onStar(a, m.id)}
+                  >
+                    <I n={star ? "starf" : "star"} s={16} />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        )}
         {shown.length < matching.length && (
           <button className="mpm" onClick={() => setUnfolded((u) => ({ ...u, [a.id]: true }))}>
             {matching.length - shown.length}{" "}
@@ -812,7 +825,7 @@ function AllModels(props: {
       </div>
     );
   });
-  const agentName = props.agent?.name ?? "Aucun";
+  const agentName = props.agent?.name ?? tr("none");
   return (
     <>
       <label className="mps">
@@ -820,8 +833,8 @@ function AllModels(props: {
         <input
           ref={search}
           type="search"
-          placeholder="Rechercher un modèle"
-          aria-label="Rechercher un modèle"
+          placeholder={tr("findModel")}
+          aria-label={tr("findModel")}
           autoComplete="off"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
@@ -841,8 +854,8 @@ function AllModels(props: {
       <div
         ref={list}
         className="mpl"
-        role="menu"
-        aria-label="Tous les modèles"
+        role="group"
+        aria-label={tr("allModels")}
         onKeyDown={(e) => {
           const all = rows();
           const at = all.indexOf(e.target as HTMLElement);
@@ -858,8 +871,9 @@ function AllModels(props: {
           }
         }}
       >
+        {!q && <CompareModels agents={props.agents} agent={props.agent} model={props.model} />}
         {groups}
-        {q && found === 0 && <p className="mpe">Aucun modèle</p>}
+        {q && found === 0 && <p className="mpe">{tr("noModel")}</p>}
       </div>
       <div className="mpf">
         <button
@@ -932,6 +946,36 @@ function AllModels(props: {
 }
 
 /** Every model of one agent, with its star; an agent not set up says what to do. */
+/** Two sibling controls per model. The list still handles up/down across agents. */
+function moveModelFocus(event: React.KeyboardEvent<HTMLDivElement>) {
+  const target = event.target;
+  if (!(target instanceof HTMLElement) || event.altKey || event.ctrlKey || event.metaKey) return;
+  const row = target.parentElement;
+  const peer =
+    event.key === "ArrowRight"
+      ? "[role=menuitemcheckbox]"
+      : event.key === "ArrowLeft"
+        ? "[role=menuitemradio]"
+        : null;
+  let next = peer ? row?.querySelector<HTMLElement>(peer) : null;
+  const star = target.getAttribute("role") === "menuitemcheckbox";
+  if (
+    (star || row?.classList.contains("mrow")) &&
+    (event.key === "ArrowDown" || event.key === "ArrowUp")
+  ) {
+    const matches = Array.from(
+      event.currentTarget.querySelectorAll<HTMLElement>(
+        star ? "[role=menuitemcheckbox]" : "[role=menuitemradio]",
+      ),
+    );
+    next = matches[matches.indexOf(target) + (event.key === "ArrowDown" ? 1 : -1)] ?? null;
+  }
+  if (!next || next === target) return;
+  event.preventDefault();
+  event.stopPropagation();
+  next.focus();
+}
+
 function AgentModels(props: {
   agent: AgentInfo;
   current: boolean;
@@ -965,8 +1009,10 @@ function AgentModels(props: {
         </button>
         <button
           className={`mstar${star ? " on" : ""}`}
-          aria-label={star ? "Retirer des favoris" : "Ajouter aux favoris"}
-          aria-pressed={star}
+          role="menuitemcheckbox"
+          aria-label={tr("favoriteModel", modelLabel(m))}
+          title={star ? tr("unstar") : tr("star")}
+          aria-checked={star}
           onClick={() => props.onStar(m.id)}
         >
           <I n="star" s={18} />
@@ -977,11 +1023,11 @@ function AgentModels(props: {
   const note = !agent.available
     ? agent.hint
     : !models && !props.canDiscover
-      ? "Crée d'abord un projet"
+      ? tr("createFirst")
       : !models && props.asking
-        ? "Lecture des modèles…"
+        ? tr("fetchingModels")
         : models?.length === 0
-          ? "Pas de choix de modèle"
+          ? tr("noModelChoice")
           : undefined;
   return (
     <>
@@ -990,14 +1036,14 @@ function AgentModels(props: {
         <span className="sp" />
         {props.refreshing ? (
           <span className="ppill" role="status">
-            {models ? "Actualisation…" : "Lecture des modèles…"}
+            {models ? tr("refreshing") : tr("fetchingModels")}
           </span>
         ) : (
           <>
             {note && <span className="ppill">{note}</span>}
             {agent.available && models && (
               <button className="lk" onClick={props.onDiscover}>
-                Actualiser
+                {tr("refresh")}
               </button>
             )}
           </>
@@ -1007,12 +1053,12 @@ function AgentModels(props: {
         <div className="ins">
           <div className="it ro">
             <span className="tx">
-              Modèles illisibles
+              {tr("badModels")}
               <small className="erx">{agent.modelsError}</small>
             </span>
             {(props.canDiscover || !!models) && (
               <button className="b2 soft press" onClick={props.onDiscover}>
-                Réessayer
+                {tr("retry")}
               </button>
             )}
           </div>
@@ -1021,11 +1067,15 @@ function AgentModels(props: {
       {agent.available && !models && !props.asking && !agent.modelsError && props.canDiscover && (
         <div className="ins">
           <button className="it acc" onClick={props.onDiscover}>
-            <span className="tx">Voir ses modèles</span>
+            <span className="tx">{tr("viewModels")}</span>
           </button>
         </div>
       )}
-      {agent.available && !!models?.length && <div className="ins">{models.map(row)}</div>}
+      {agent.available && !!models?.length && (
+        <div className="ins" role="menu" aria-label={agent.name} onKeyDown={moveModelFocus}>
+          {models.map(row)}
+        </div>
+      )}
     </>
   );
 }
@@ -1101,7 +1151,7 @@ function EffortSlide(props: {
       inert={!props.shown}
       onClick={(e) => e.target === e.currentTarget && props.onBack()}
     >
-      <small style={index === recommended ? undefined : { opacity: 0 }}>Par défaut</small>
+      <small style={index === recommended ? undefined : { opacity: 0 }}>{tr("byDefault")}</small>
       <b
         key={index}
         className={`ev in${top ? " gx" : ""}${top && intro ? " shine" : ""}`}
@@ -1114,7 +1164,7 @@ function EffortSlide(props: {
         className={`etrack${top ? " gx" : ""}${intro ? " gx-in" : ""}${drag !== null ? " drag" : ""}`}
         role="slider"
         tabIndex={props.shown ? 0 : -1}
-        aria-label={`Effort${props.model ? ` de ${props.model}` : ""}`}
+        aria-label={tr("effort", props.model ? tr("effortOf", props.model) : "")}
         aria-valuemin={0}
         aria-valuemax={n - 1}
         aria-valuenow={index}
@@ -1176,8 +1226,8 @@ function EffortSlide(props: {
         </span>
       </div>
       <div className="ends" aria-hidden="true">
-        <span>Plus rapide</span>
-        <span>Plus réfléchi</span>
+        <span>{tr("faster")}</span>
+        <span>{tr("deliberate")}</span>
       </div>
     </div>
   );
@@ -1190,6 +1240,7 @@ function EffortSlide(props: {
  * Drawn only while the menu shows it, and still when motion is reduced.
  */
 function Galaxy({ intro: wanted }: { intro: boolean }) {
+  const still = useReducedMotion();
   const canvas = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
     const c = canvas.current;
@@ -1211,7 +1262,6 @@ function Galaxy({ intro: wanted }: { intro: boolean }) {
     const colors = ["#3b4cff", "#6d5dfc", "#a855f7", "#e879f9", "#38bdf8", "#c7d2fe"];
     const ray = "#c9d2ff";
     const light = false;
-    const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
     const intro = wanted && !still;
     const born = performance.now();
     const SW = intro ? 720 : 520;
@@ -1363,13 +1413,17 @@ function Galaxy({ intro: wanted }: { intro: boolean }) {
       stop();
       offVisibility();
     };
-  }, []);
+  }, [still, wanted]);
   return <canvas ref={canvas} aria-hidden />;
 }
 
 const SETTING_LABELS: Record<AgentSetting["kind"], string> = {
-  mode: "Mode",
-  effort: "Raisonnement",
+  get mode() {
+    return tr("mode");
+  },
+  get effort() {
+    return tr("reasoning");
+  },
 };
 
 /** One of the agent's settings, as a row of choices; picking one keeps the sheet open. */
@@ -1389,7 +1443,6 @@ function SettingRow(props: {
             key={c.id}
             role="radio"
             aria-checked={c.id === props.value}
-            aria-pressed={c.id === props.value}
             title={c.description}
             onClick={() => props.onPick(c.id)}
           >
@@ -1409,7 +1462,7 @@ function AgentQuotaTag({ quota }: { quota: AgentQuota | undefined }) {
   return (
     <span
       className={`rt mq ${level}`}
-      title={`${worst.label} : ${formatPercent(worst.usedPercent)} utilisés`}
+      title={tr("used", worst.label, formatPercent(worst.usedPercent))}
     >
       {worst.short} {formatPercent(worst.usedPercent)}
     </span>

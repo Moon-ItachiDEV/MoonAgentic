@@ -23,3 +23,33 @@ export function onOpenComposerPicker(listener: (threadId: string) => void): () =
   pickerListeners.add(listener);
   return () => pickerListeners.delete(listener);
 }
+
+/** A deliberate move to a newly created composer. Never persisted, never
+ * sent to the agent. Expire if navigation is interrupted before it mounts. */
+let waiting: { id: string; files: File[] } | undefined;
+export function carryFiles(id: string, files: File[]) {
+  if (!files.length) return;
+  const handoff = { id, files };
+  waiting = handoff;
+  setTimeout(() => {
+    if (waiting === handoff) waiting = undefined;
+  }, 15000);
+}
+export function takeFiles(id: string) {
+  if (waiting?.id !== id) return [];
+  const { files } = waiting;
+  waiting = undefined;
+  return files;
+}
+
+type MissionListener = (threadId: string, text: string) => void;
+const missions = new Set<MissionListener>();
+export function openMission(threadId: string, text: string) {
+  for (const listener of missions) listener(threadId, text);
+}
+export function onOpenMission(listener: MissionListener) {
+  missions.add(listener);
+  return () => {
+    missions.delete(listener);
+  };
+}

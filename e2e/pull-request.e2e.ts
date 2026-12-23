@@ -138,6 +138,24 @@ describe("pull requests", () => {
       expect(await pill.locator("use").getAttribute("href")).toBe("#i-pr");
       expect(await pr.textContent()).not.toContain(HEAD);
       await poll(() => chip.getAttribute("data-state")).toBe("open");
+
+      // A repository can have no CI. Manual confirmation must not follow a new push.
+      github({ statusCheckRollup: [run("Docs", "COMPLETED", "SKIPPED")] });
+      await lookAgain(page);
+      await pr.getByText("Contrôles inconnus", { exact: true }).waitFor();
+      await byBtn(pr, "Fusionner", true).click();
+      const untested = byDlg(page, "Fusionner la PR #42");
+      await untested.getByText(/Aucun contrôle validé/).waitFor();
+      expect(await byBtn(untested, "Fusionner", true).isEnabled()).toBe(true);
+      github({
+        headRefOid: "c".repeat(40),
+        statusCheckRollup: [run("Tests", "COMPLETED", "SUCCESS")],
+      });
+      await lookAgain(page);
+      await untested.getByText(/La révision ou les contrôles ont changé/).waitFor();
+      expect(await byBtn(untested, "Fusionner", true).isEnabled()).toBe(false);
+      await byBtn(untested, "Fermer", true).click();
+
       github({
         mergeable: "CONFLICTING",
         statusCheckRollup: [
@@ -184,7 +202,8 @@ describe("pull requests", () => {
       await confirm.locator(".mgl-src", { hasText: BRANCH }).waitFor();
       await confirm.locator(".mgl-dst", { hasText: "main" }).waitFor();
       expect(await confirm.textContent()).not.toContain(HEAD);
-      await confirm.getByText("2 checks verts").waitFor();
+      await confirm.getByText("2 contrôles réussis").waitFor();
+      await confirm.getByText(HEAD.slice(0, 12), { exact: true }).waitFor();
       await confirm.getByText("Sans conflit").waitFor();
       await byBtn(confirm, "Fusionner").click();
       await pr.getByText("Fusionnée dans main", { exact: true }).waitFor();

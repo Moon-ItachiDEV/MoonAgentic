@@ -1,3 +1,6 @@
+import { tr } from "../i18n/text.ts";
+import { permissionText } from "../i18n/messages/permission.ts";
+import { stamp, useLocale } from "../i18n/locale.ts";
 import type { AgentInfo, QuestionAnswer, Thread } from "@moonagentic/protocol";
 import {
   type PointerEvent as ReactPointerEvent,
@@ -9,16 +12,22 @@ import {
   useSyncExternalStore,
 } from "react";
 import { connection, newId } from "../connection.ts";
+import { useTemporaryDrafts } from "../use-temporary-drafts.ts";
 import {
   answerText,
   cardKey,
   type Choice,
   permissionChoices,
+  permissionScope,
+  stillPending,
+  stillAsking,
+  questionRevision,
   questionChoices,
   refusal,
   type Wait,
 } from "../decision.ts";
 import { leave, placeBar, reshape } from "../decision-motion.ts";
+import { Sheet } from "../v2/Sheet.tsx";
 import { I } from "../v2/I.tsx";
 import { touchScreen } from "../touch.ts";
 
@@ -119,6 +128,12 @@ const answered = (waitId: string): boolean => {
   return false;
 };
 
+const requestKey = (w: Wait) => JSON.stringify([w.threadId, w.id, w.at, w.kind]);
+// A revised form is a new choice, even when the agent reuses an identifier.
+// Keep full question text only in the current card, never in the answer cache.
+const draftKey = (w: Wait) =>
+  w.kind === "question" ? requestKey(w) + w.via + questionRevision(w.questions) : requestKey(w);
+
 const fresh = (id: string): Progress => ({
   id,
   hi: 0,
@@ -146,14 +161,17 @@ export function DecisionCard(props: {
   // Answered here, a wait leaves at once, before the server says so: no second answer. Its
   // answer may die with the connection: once the server has it, or it went again, a request
   // still there comes back.
+  useLocale();
+  const pressed = useRef<HTMLButtonElement | null>(null);
   const [, tick] = useState(0);
-  const waits = props.waits.filter((w) => !answered(w.id));
+  const waits = props.waits.filter((w) => !answered(requestKey(w)));
   const settling = waits.length < props.waits.length;
   useEffect(() => {
     if (!settling) return;
     const timer = setInterval(() => tick((n) => n + 1), 1000);
     return () => clearInterval(timer);
   }, [settling]);
+  const [details, setDetails] = useState<string>();
   const [current, setCurrent] = useState<string>();
   // « Plus tard » folds the requests that wait now: one that comes after opens the card again.
   const [later, setLater] = useState<ReadonlySet<string>>(new Set());
@@ -164,17 +182,31 @@ export function DecisionCard(props: {
     if (!cramped) setRoomAnyway(false);
   }, [cramped]);
   const squeezed = cramped && !roomAnyway;
-  const folded = waits.length > 0 && (squeezed || waits.every((w) => later.has(w.id)));
+  const folded = waits.length > 0 && (squeezed || waits.every((w) => later.has(draftKey(w))));
   const setFolded = (on: boolean) => {
     // Put off or taken back by the user, the card shrinks to its line or grows from it; folded
     // because the keyboard came up, it folds at once.
     morphFrom.current = card.current?.offsetHeight ?? 0;
-    setLater(new Set(on ? waits.map((w) => w.id) : []));
+    setLater(new Set(on ? waits.map(draftKey) : []));
     // Put off again, it folds as the keyboard asks: a request that comes after stays folded.
     if (on) setRoomAnyway(false);
     else if (squeezed) setRoomAnyway(true);
   };
-  const [progress, setProgress] = useState<Progress>(fresh(""));
+  const [drafts, setDrafts] = useState(() => new Map<string, Progress>());
+  const [permission, setPermission] = useState<Progress>(fresh(""));
+  useTemporaryDrafts(
+    [...drafts.values(), permission].filter(
+      (p) => p.other.trim() || p.answers.length || p.picked.length,
+    ).length,
+  );
+  // A question answered or withdrawn elsewhere must not leave a draft behind.
+  useEffect(() => {
+    const pending = new Set(props.waits.filter((w) => w.kind === "question").map(draftKey));
+    setDrafts((all) => {
+      const kept = [...all].filter(([key]) => pending.has(key));
+      return kept.length === all.size ? all : new Map(kept);
+    });
+  }, [props.waits]);
   const narrow = useNarrow();
   const card = useRef<HTMLElement>(null);
   const rowList = useRef<HTMLDivElement>(null);
@@ -188,10 +220,31 @@ export function DecisionCard(props: {
 
   const page = Math.max(
     0,
-    waits.findIndex((w) => w.id === current),
+    waits.findIndex((w) => requestKey(w) === current),
   );
   const wait = waits[page];
-  const p = wait && progress.id === wait.id ? progress : fresh(wait?.id ?? "");
+  // Two agents can offer identically named choices with the same option id.
+  // Never reuse a focused field or a pressed button for a different request.
+  const key = wait?.kind === "question" ? draftKey(wait) : undefined;
+  const waitId =
+    wait?.kind === "permission"
+      ? JSON.stringify([
+          wait.threadId,
+          wait.id,
+          wait.at,
+          wait.title,
+          wait.options.map((o) => [o.optionId, o.kind, o.name, o.scope]),
+        ])
+      : (key ?? "");
+
+  // Only questions have drafts. Permissions keep their single, transient row selection.
+  const progress = key ? drafts.get(key) : permission;
+  const p = wait && progress?.id === waitId ? progress : fresh(waitId);
+  const setProgress = (next: Progress) => {
+    if (!key) return setPermission(next);
+    if (permission.id) setPermission(fresh(""));
+    setDrafts((all) => new Map(all).set(key, next));
+  };
   const set = (change: Partial<Progress>) => setProgress({ ...p, ...change });
 
   const question = wait?.kind === "question" ? wait.questions[p.step] : undefined;
@@ -209,15 +262,21 @@ export function DecisionCard(props: {
   const previews = choices.some((c) => c.preview);
   const layout = !previews ? "rows" : narrow || choices.length > 4 ? "detail" : "tiles";
 
-  const done = (id: string, sendId: string) => {
-    answeredWaits.set(id, sendId);
+  const done = (completed: Wait, sendId: string) => {
+    answeredWaits.set(requestKey(completed), sendId);
     while (answeredWaits.size > 200) {
       const oldest = answeredWaits.keys().next().value;
       if (oldest === undefined) break;
       answeredWaits.delete(oldest);
     }
     // If the server refuses the answer and the wait comes back after SETTLE_MS, start fresh.
-    setProgress(fresh(""));
+    if (key) {
+      setDrafts((all) => {
+        const next = new Map(all);
+        next.delete(key);
+        return next;
+      });
+    } else setPermission(fresh(""));
     tick((n) => n + 1);
   };
 
@@ -227,6 +286,8 @@ export function DecisionCard(props: {
     answers: QuestionAnswer[],
     index: number,
   ) => {
+    if (w.via === "form" && !stillAsking(connection.getState().questions, w))
+      return connection.notify(permissionText("changed"));
     const sendId = newId();
     const ok =
       w.via === "form"
@@ -245,7 +306,7 @@ export function DecisionCard(props: {
           });
     if (ok) {
       leave(card.current, index);
-      done(w.id, sendId);
+      done(w, sendId);
     }
   };
 
@@ -255,7 +316,7 @@ export function DecisionCard(props: {
     const answers = [...p.answers, given];
     if (p.step + 1 < wait.questions.length) {
       leave(card.current, index);
-      setProgress({ ...fresh(wait.id), step: p.step + 1, answers });
+      setProgress({ ...fresh(waitId), step: p.step + 1, answers });
     } else answer(wait, answers, index);
   };
 
@@ -267,6 +328,8 @@ export function DecisionCard(props: {
       return;
     }
     if (wait.kind === "permission") {
+      if (!stillPending(connection.getState().requests, wait, choice.value))
+        return connection.notify(permissionText("changed"));
       const sendId = newId();
       const ok = connection.send({
         type: "permission.respond",
@@ -277,7 +340,7 @@ export function DecisionCard(props: {
       });
       if (ok) {
         leave(card.current, index);
-        done(wait.id, sendId);
+        done(wait, sendId);
       }
     } else if (multi) {
       const on = p.picked.includes(choice.value);
@@ -300,6 +363,8 @@ export function DecisionCard(props: {
     if (!no) return;
     // The agent is still in its turn when it is refused: the server sends the words once
     // that turn is over.
+    if (!stillPending(connection.getState().requests, wait, no.optionId))
+      return connection.notify(permissionText("changed"));
     const sendId = newId();
     const ok = connection.send({
       type: "permission.respond",
@@ -311,7 +376,7 @@ export function DecisionCard(props: {
     });
     if (ok) {
       leave(card.current, choices.length);
-      done(wait.id, sendId);
+      done(wait, sendId);
     }
   };
 
@@ -323,17 +388,20 @@ export function DecisionCard(props: {
 
   const turn = (by: number) => {
     const next = waits[(page + by + waits.length) % waits.length];
-    if (!next || next.id === wait?.id) return;
+    if (!next || (wait && requestKey(next) === requestKey(wait))) return;
     slide.current = { from: card.current?.offsetHeight ?? 0, dir: by > 0 ? 1 : -1 };
-    setCurrent(next.id);
+    setCurrent(requestKey(next));
   };
 
   useEffect(() => {
     if (p.editing) own.current?.focus();
   }, [p.editing, p.id, p.step]);
-  const waitId = wait?.id ?? "";
   useEffect(() => {
     since.current = { id: waitId, at: Date.now() };
+    setDetails(undefined);
+    pressed.current = null;
+    const body = card.current?.querySelector<HTMLElement>(".dcb");
+    if (body) body.scrollTop = 0;
   }, [waitId]);
 
   // Keys act from the card, from the empty composer, or with nothing focused: never while
@@ -342,7 +410,14 @@ export function DecisionCard(props: {
   // composer, a request of another thread, or one that has only just come up.
   const keys = useRef<(event: KeyboardEvent) => void>(() => undefined);
   keys.current = (event) => {
-    if (!wait || folded || event.defaultPrevented || card.current?.style.display === "none") return;
+    if (
+      !wait ||
+      details === waitId ||
+      folded ||
+      event.defaultPrevented ||
+      card.current?.style.display === "none"
+    )
+      return;
     if (card.current?.closest("[inert]")) return;
     if (event.metaKey || event.ctrlKey || event.altKey || event.isComposing) return;
     const target = event.target as HTMLElement | null;
@@ -367,8 +442,8 @@ export function DecisionCard(props: {
       }
       if (wait.threadId !== props.threadId) return;
       if (ownComposer && wait.kind === "permission") return;
-      if (since.current.id !== wait.id || Date.now() - since.current.at < FRESH) return;
-    } else if (target === own.current) return;
+      if (since.current.id !== waitId || Date.now() - since.current.at < FRESH) return;
+    } else if (target === own.current || target?.closest(".scope-link")) return;
     const action = cardKey(event.key, Math.min(rows, 9), waits.length);
     if (!action) return;
     // Enter and the arrows on one of the card's own buttons do what that button does.
@@ -376,8 +451,13 @@ export function DecisionCard(props: {
     event.preventDefault();
     event.stopPropagation();
     if (action.do === "pick") pick(action.index);
-    else if (action.do === "move") set({ hi: (p.hi + action.by + rows) % rows, editing: false });
-    else if (action.do === "page") turn(action.by);
+    else if (action.do === "move") {
+      const hi = (p.hi + action.by + rows) % rows;
+      set({ hi, editing: false });
+      rowList.current
+        ?.querySelectorAll<HTMLElement>(".opt")
+        [hi]?.scrollIntoView({ block: "nearest" });
+    } else if (action.do === "page") turn(action.by);
     else if (action.do === "confirm") confirm();
     else setFolded(true);
   };
@@ -388,7 +468,7 @@ export function DecisionCard(props: {
   }, []);
 
   // The grey bar under the lit row: it glides when only the lit row changed, else jumps.
-  const shape = `${wait?.id}:${p.step}:${layout}:${folded}:${p.editing}:${rows}`;
+  const shape = `${waitId}:${p.step}:${layout}:${folded}:${p.editing}:${rows}`;
   const lastShape = useRef("");
   const hiNow = useRef(0);
   hiNow.current = p.hi;
@@ -417,23 +497,30 @@ export function DecisionCard(props: {
   if (!wait) return null;
 
   const thread = props.threads.find((t) => t.id === wait.threadId);
+  const project =
+    connection.getState().projects.find((p) => p.id === thread?.projectId)?.name ??
+    permissionText("projectMissing");
+  const agent =
+    props.agents.find((a) => a.id === thread?.agentId)?.name ??
+    thread?.agentId ??
+    permissionText("unknownAgent");
   const elsewhere = wait.threadId !== props.threadId;
   const title =
     wait.kind === "permission" ? wait.title : (question?.question ?? wait.questions[0]?.question);
-  const count = waits.length > 1 ? `${page + 1} sur ${waits.length}` : "";
+  const count = waits.length > 1 ? permissionText("of", page + 1, waits.length) : "";
 
   if (folded) {
     return (
       <button
         ref={card as RefObject<HTMLButtonElement | null>}
         className="dcf press"
-        aria-label={`Rouvrir la demande : ${title}`}
+        aria-label={permissionText("reopen", title)}
         // As on the open card: the focus stays in the composer, which would fold and move
         // this line from under the press.
         onMouseDown={(e) => e.preventDefault()}
         onClick={() => setFolded(false)}
       >
-        <span className="pill">À toi</span>
+        <span className="pill">{permissionText("overToYou")}</span>
         <span className="q">{title}</span>
         {count && <span className="n">{count}</span>}
         {OPEN}
@@ -444,8 +531,9 @@ export function DecisionCard(props: {
   const steps = wait.kind === "question" && wait.questions.length > 1;
   const source = (
     <span>
-      {elsewhere && (thread?.title ?? "Fil")}
-      {steps && `${elsewhere ? " · " : ""}question ${p.step + 1} sur ${wait.questions.length}`}
+      {elsewhere && (thread?.title ?? tr("termThread"))}
+      {steps &&
+        permissionText("progress", elsewhere ? " · " : "", p.step + 1, wait.questions.length)}
     </span>
   );
   const cap = (index: number, on: boolean) => (
@@ -454,7 +542,7 @@ export function DecisionCard(props: {
   const name = (choice: Choice) => (
     <span className="on">
       {choice.label}
-      {choice.recommended && <span className="rec">Recommandé</span>}
+      {choice.recommended && <span className="rec">{permissionText("recommended")}</span>}
     </span>
   );
   const shown = choices[Math.min(p.hi, choices.length - 1)];
@@ -462,8 +550,9 @@ export function DecisionCard(props: {
   return (
     <section
       className="dc"
+      data-cramped={cramped || undefined}
       ref={card}
-      aria-label={`Demande d'un agent : ${title}`}
+      aria-label={permissionText("request", title)}
       // A press on the card leaves the focus where it was: the composer folds when it loses
       // it, and the card would slide from under the finger before the press ends.
       onMouseDown={(e) => {
@@ -471,11 +560,11 @@ export function DecisionCard(props: {
       }}
     >
       <header className="hd">
-        <span className="pill">À toi</span>
+        <span className="pill">{permissionText("overToYou")}</span>
         {elsewhere ? (
           <button
             className="src"
-            title="Ouvrir ce fil"
+            title={permissionText("openThread")}
             onClick={() => props.onOpenThread(wait.threadId, wait.id)}
           >
             {source}
@@ -486,21 +575,90 @@ export function DecisionCard(props: {
         <span className="sp" />
         {count && (
           <span className="pg">
-            <button className="ib press" aria-label="Demande précédente" onClick={() => turn(-1)}>
+            <button
+              className="ib press"
+              aria-label={permissionText("previous")}
+              onClick={() => turn(-1)}
+            >
               {PREV}
             </button>
             <span aria-live="polite">{count}</span>
-            <button className="ib press" aria-label="Demande suivante" onClick={() => turn(1)}>
+            <button
+              className="ib press"
+              aria-label={permissionText("next")}
+              onClick={() => turn(1)}
+            >
               {NEXT}
             </button>
           </span>
         )}
         <button className="later press" onClick={() => setFolded(true)}>
-          Plus tard
+          {permissionText("later")}
         </button>
       </header>
-      <div className="dcb">
+      <div
+        className="dcb"
+        key={waitId}
+        onPointerDownCapture={(e) => {
+          pressed.current =
+            e.target instanceof Element && e.isPrimary ? e.target.closest("button") : null;
+        }}
+        onPointerCancelCapture={() => {
+          pressed.current = null;
+        }}
+        onClickCapture={(e) => {
+          const started = pressed.current;
+          pressed.current = null;
+          // Mobile browsers can retarget the synthetic click at touchend
+          // after the original button was removed. Keyboard and assistive
+          // activations have no pointer sequence and use detail zero.
+          if (
+            e.detail === 0 ||
+            !(e.target instanceof Element) ||
+            !e.currentTarget.contains(e.target)
+          )
+            return;
+          const target = e.target.closest("button");
+          if (target && target !== started) {
+            e.preventDefault();
+            e.stopPropagation();
+          }
+        }}
+      >
         <h3>{title}</h3>
+        {wait.kind === "permission" && (
+          <>
+            <button type="button" className="scope-link press" onClick={() => setDetails(waitId)}>
+              <span>
+                {project} · {agent}
+              </span>
+              <b>{permissionText("scope")}</b>
+            </button>
+            {details === waitId && (
+              <Sheet open title={permissionText("scope")} onClose={() => setDetails(undefined)}>
+                <div className="detail-page">
+                  <h3>
+                    {project} · {agent}
+                  </h3>
+                  <small>
+                    {thread?.title} · {stamp(wait.at)}
+                  </small>
+                  <p>{wait.title}</p>
+                  {choices.map((c) => (
+                    <div key={c.value} className="detail-card">
+                      <h4>{c.label}</h4>
+                      <p>{permissionScope(wait.options.find((o) => o.optionId === c.value)!)}</p>
+                    </div>
+                  ))}
+                  <small>{permissionText("receipt")}</small>
+                  <button className="b2 soft press" onClick={() => setDetails(undefined)}>
+                    {permissionText("back")}
+                  </button>
+                </div>
+              </Sheet>
+            )}
+          </>
+        )}
 
         {layout === "tiles" && (
           <div className="tiles" style={{ ["--n" as string]: choices.length }}>
@@ -515,7 +673,9 @@ export function DecisionCard(props: {
                 >
                   <span className="pv">
                     {choice.preview && <pre>{choice.preview}</pre>}
-                    {choice.recommended && <span className="rec">Recommandé</span>}
+                    {choice.recommended && (
+                      <span className="rec">{permissionText("recommended")}</span>
+                    )}
                   </span>
                   <span className="tn">
                     {cap(i, on)}
@@ -528,7 +688,7 @@ export function DecisionCard(props: {
         )}
         {layout === "detail" && (
           <div className="pane" aria-live="polite">
-            {shown?.preview ? <pre>{shown.preview}</pre> : <span>Pas d'aperçu</span>}
+            {shown?.preview ? <pre>{shown.preview}</pre> : <span>{permissionText("preview")}</span>}
           </div>
         )}
 
@@ -558,7 +718,9 @@ export function DecisionCard(props: {
                     {name(choice)}
                     {choice.description && <small>{choice.description}</small>}
                   </span>
-                  {layout === "detail" && lit && !multi && <span className="pick">Choisir</span>}
+                  {layout === "detail" && lit && !multi && (
+                    <span className="pick">{permissionText("select")}</span>
+                  )}
                 </button>
               );
             })}
@@ -575,11 +737,11 @@ export function DecisionCard(props: {
                 <input
                   ref={own}
                   value={p.other}
-                  aria-label="Ta réponse"
+                  aria-label={permissionText("yourAnswer")}
                   placeholder={
                     wait.kind === "permission"
-                      ? "Refuser, et dire quoi faire à la place…"
-                      : "Écris ta réponse…"
+                      ? permissionText("explain")
+                      : permissionText("typeAnswer")
                   }
                   onChange={(e) => set({ other: e.target.value })}
                   onKeyDown={(e) => {
@@ -588,7 +750,7 @@ export function DecisionCard(props: {
                     set({ editing: false, other: "" });
                   }}
                 />
-                <button className="snd press" aria-label="Envoyer" disabled={!p.other.trim()}>
+                <button className="snd press" aria-label={tr("send")} disabled={!p.other.trim()}>
                   {ENTER}
                 </button>
               </form>
@@ -602,19 +764,19 @@ export function DecisionCard(props: {
                 onClick={() => pick(choices.length)}
               >
                 <span className="k">{choices.length + 1}</span>
-                Autre chose…
+                {permissionText("other")}
               </button>
             ))}
         </div>
         {multi && (
           <div className="go">
-            <span>Plusieurs choix</span>
+            <span>{permissionText("multiple")}</span>
             <button
               className="b2 ink press"
               disabled={!p.picked.length}
               onClick={() => commit({ picks: p.picked }, -1)}
             >
-              Valider
+              {permissionText("confirm")}
             </button>
           </div>
         )}

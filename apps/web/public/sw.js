@@ -1,6 +1,20 @@
 // MoonAgentic's service worker shows notifications: phones only show one through it, and
 // Web Push brings them while the app is closed. A touch on one brings the app back on the
-// right thread. It caches nothing.
+// right thread. The optional offline reader uses a separate, static shell.
+const readerFiles = new Set(["/lecture.html", "/lecture.css", "/lecture.js"]);
+self.addEventListener("fetch", (event) => {
+  const req = event.request;
+  if (req.method !== "GET") return;
+  const url = new URL(req.url);
+  if (url.origin !== self.location.origin || url.search || !readerFiles.has(url.pathname)) return;
+  event.respondWith(
+    fetch(req).catch(async (err) => {
+      const copy = await (await caches.open("moonagentic-reader-v1")).match(url.pathname);
+      if (copy) return copy;
+      throw err;
+    }),
+  );
+});
 self.addEventListener("install", () => self.skipWaiting());
 self.addEventListener("activate", (event) => event.waitUntil(self.clients.claim()));
 self.addEventListener("notificationclick", (event) => {
@@ -12,7 +26,10 @@ self.addEventListener("notificationclick", (event) => {
     (async () => {
       const pages = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
       // A tab showing an artifact's PDF is not the app: it would not hear the message.
-      const page = pages.find((p) => !new URL(p.url).pathname.startsWith("/api/"));
+      const page = pages.find(
+        (p) =>
+          !new URL(p.url).pathname.startsWith("/api/") && !readerFiles.has(new URL(p.url).pathname),
+      );
       if (!page) return self.clients.openWindow(path);
       page.postMessage({ type: "moonagentic.open", threadId });
       return page.focus();
@@ -31,7 +48,10 @@ self.addEventListener("push", (event) => {
   event.waitUntil(
     (async () => {
       const pages = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
-      const inFront = pages.some((p) => p.visibilityState === "visible" && p.focused);
+      const inFront = pages.some(
+        (p) =>
+          p.visibilityState === "visible" && p.focused && !readerFiles.has(new URL(p.url).pathname),
+      );
       // Apple's WebKit stops the push of a site that receives one and shows nothing: there it
       // always shows. An app on an iPhone's home screen, the only place it has push, does not
       // say « Safari », and an iPad says it is a Mac.

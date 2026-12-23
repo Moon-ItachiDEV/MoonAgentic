@@ -1,7 +1,13 @@
-import { existsSync, mkdirSync, readdirSync, utimesSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { readFileSync, existsSync, mkdirSync, readdirSync, utimesSync } from "node:fs";
 import path from "node:path";
 import { PassThrough, Readable } from "node:stream";
-import { MAX_IMAGE_BYTES, MAX_IMAGES_PER_MESSAGE, MAX_VIDEO_FRAMES } from "@moonagentic/protocol";
+import {
+  UPLOAD_CHUNK,
+  MAX_IMAGE_BYTES,
+  MAX_IMAGES_PER_MESSAGE,
+  MAX_VIDEO_FRAMES,
+} from "@moonagentic/protocol";
 import { describe, expect, it } from "vitest";
 import {
   AttachmentRefused,
@@ -9,6 +15,7 @@ import {
   cleanName,
   MAX_INLINE_IMAGE_BYTES,
   MAX_PENDING,
+  MAX_RECEIPTS,
   PENDING_TTL_MS,
   PLAYBACK_TICKET_TTL_MS,
   sniffAttachment,
@@ -291,5 +298,213 @@ describe("images sent with a message", () => {
     images.forget("fil-vid");
     expect(images.resolveTicket(tFresh.ticket)).toBeUndefined();
     expect(images.findFrame("fil-vid", bound!.id, "poster")).toBeUndefined();
+  });
+});
+
+describe("interrupted transfers", () => {
+  it("resumes a file at the committed offset across restart, single receipt after a lost response", async () => {
+    const { dir, images } = setup();
+    const key = randomUUID();
+    const source = Buffer.concat([PNG, Buffer.alloc(UPLOAD_CHUNK + 48, 5)]);
+    const meta = {
+      name: "témoin.png",
+      offset: 0,
+      total: source.length,
+      digest: createHash("sha256").update(source).digest("hex"),
+    };
+    const part = source.subarray(0, UPLOAD_CHUNK),
+      end = source.subarray(UPLOAD_CHUNK);
+    await expect(images.receiveChunk("one", key, meta, part)).resolves.toMatchObject({
+      offset: UPLOAD_CHUNK,
+    });
+    const recovered = new Attachments(dir);
+    expect(recovered.transferStatus("two", key)).toEqual({ offset: 0 });
+    expect(recovered.transferStatus("one", key)).toEqual({
+      offset: UPLOAD_CHUNK,
+      digest: meta.digest,
+    });
+    await expect(recovered.receiveChunk("one", key, meta, part)).rejects.toMatchObject({
+      status: 409,
+    });
+    const last = { ...meta, offset: UPLOAD_CHUNK };
+    const progress = await recovered.receiveChunk("one", key, last, end);
+    expect(progress.image?.size).toBe(source.length);
+    expect(recovered.transferStatus("one", key)).toEqual(progress);
+    expect(await recovered.receiveChunk("one", key, last, end)).toEqual(progress);
+    const id = progress.image!.id;
+    const bound = recovered.bind("thread", [id]);
+    expect(bound[0]?.id).toBe(id);
+    expect(readFileSync(recovered.find("thread", id)!.file).equals(source)).toBe(true);
+    expect(() => recovered.transferStatus("one", key)).toThrow("déjà envoyée");
+    recovered.cancelTransfer("one", key);
+    expect(recovered.find("thread", id)?.image.id).toBe(id);
+  });
+  it("rejects incomplete or damaged fragments, expires unfinished files and never overwrites a different transfer", async () => {
+    let now = Date.now();
+    const { images } = setup(() => now);
+    const key = randomUUID();
+    const opts = { name: "demo", offset: 0, total: PNG.length, digest: "0".repeat(64) };
+    await expect(images.receiveChunk("a", key, opts, PNG.subarray(1))).rejects.toThrow("incomplet");
+    await expect(images.receiveChunk("a", key, opts, PNG)).rejects.toMatchObject({ status: 422 });
+    expect(() => images.transferStatus("a", key)).toThrow("expirée");
+    const waiting = randomUUID();
+    await images.receiveChunk(
+      "a",
+      waiting,
+      { ...opts, total: UPLOAD_CHUNK + 12 },
+      Buffer.concat([PNG, Buffer.alloc(UPLOAD_CHUNK - PNG.length)]),
+    );
+    await expect(
+      images.receiveChunk("a", waiting, { ...opts, digest: "a".repeat(64) }, PNG),
+    ).rejects.toMatchObject({ status: 409 });
+    now += PENDING_TTL_MS;
+    expect(() => images.transferStatus("a", waiting)).toThrow("expiré");
+    images.cancelTransfer("a", waiting);
+    expect(() => images.transferStatus("a", "not-a-transfer")).toThrow("invalide");
+  });
+});
+
+describe("drafts removed before the browser obtains the attachment id", () => {
+  it("takes back a completed upload by its own device key and never a bound message", async () => {
+    const { images, dir } = setup();
+    const key = randomUUID();
+    const a = await images.addDraftStream("device-a", key, Readable.from([PNG]));
+    const b = await images.addDraftStream("device-b", key, Readable.from([JPEG]));
+    expect(b.id).not.toBe(a.id);
+    images.cancelDraft("device-b", key);
+    images.cancelDraft("device-b", key);
+    expect(readdirSync(path.join(dir, "pending")).sort()).toEqual([a.id + ".json", a.id + ".png"]);
+    images.bind("fil", [a.id]);
+    images.cancelDraft("device-a", key);
+    expect(images.find("fil", a.id)?.image).toMatchObject({ id: a.id });
+  });
+  it("honours cancellation before, during and immediately after an upload", async () => {
+    const { images, dir } = setup();
+    const early = randomUUID();
+    images.cancelDraft("owner", early);
+    await expect(images.addDraftStream("owner", early, Readable.from([PNG]))).rejects.toMatchObject(
+      { status: 409 },
+    );
+    const inFlight = randomUUID();
+    const stream = new PassThrough();
+    const pending = images.addDraftStream("owner", inFlight, stream);
+    stream.write(MP4);
+    images.cancelDraft("owner", inFlight);
+    stream.end();
+    await expect(pending).rejects.toMatchObject({ status: 409 });
+    expect(readdirSync(path.join(dir, "pending"))).toEqual([]);
+    const late = randomUUID();
+    await images.addDraftStream("owner", late, Readable.from([PNG]));
+    images.cancelDraft("owner", late);
+    expect(readdirSync(path.join(dir, "pending"))).toEqual([]);
+  });
+  it("rejects collisions and clears temporary keys after the acknowledgement window", async () => {
+    let now = 1000;
+    const { images } = setup(() => now);
+    const key = randomUUID();
+    const upload = () => images.addDraftStream("owner", key, Readable.from([PNG]));
+    expect(() => images.cancelDraft("owner", "invalid")).toThrow(AttachmentRefused);
+    const first = await upload();
+    await expect(upload()).rejects.toMatchObject({ status: 409 });
+    now += 120001;
+    expect((await upload()).id).not.toBe(first.id);
+  });
+
+  it("never refuses a file for transfers already sent, cancelled or damaged", async () => {
+    const { dir, images } = setup();
+    const digest = createHash("sha256").update(PNG).digest("hex");
+    const send = (key: string, sum = digest) =>
+      images.receiveChunk("a", key, { name: "x", offset: 0, total: PNG.length, digest: sum }, PNG);
+    const sent = randomUUID();
+    for (let i = 0; i < MAX_PENDING; i++) {
+      const key = i === 0 ? sent : randomUUID();
+      if (i % 3 === 2) {
+        await expect(send(key, "0".repeat(64))).rejects.toMatchObject({ status: 422 });
+        continue;
+      }
+      const { image } = await send(key);
+      if (i % 3 === 1) images.cancelTransfer("a", key);
+      else images.bind("fil", [image!.id]);
+    }
+    // None of them waits here any more, whichever way the next file comes.
+    expect(images.add(PNG)).toMatchObject({ mime: "image/png" });
+    await expect(images.addStream(Readable.from([PNG]))).resolves.toMatchObject({
+      mime: "image/png",
+    });
+    await expect(send(randomUUID())).resolves.toMatchObject({ offset: PNG.length });
+    // Its receipt still keeps the first from being sent twice.
+    await expect(send(sent)).rejects.toMatchObject({ status: 410 });
+
+    // They do not pile up either: past the limit the oldest go, never one still waiting.
+    const pending = path.join(dir, "pending");
+    const { utimesSync, writeFileSync } = await import("node:fs");
+    const receipts = () => readdirSync(pending).filter((f) => f.endsWith(".receipt.json"));
+    const waiting = receipts().filter((f) =>
+      readdirSync(pending).includes(f.replace(".receipt.json", ".json")),
+    );
+    expect(waiting).toHaveLength(1);
+    for (const [i, file] of receipts().entries())
+      utimesSync(path.join(pending, file), Date.now() / 1000, Date.now() / 1000 - 600 + i);
+    const old = JSON.stringify({ expires: Date.now() + PENDING_TTL_MS });
+    while (receipts().length < MAX_RECEIPTS + 40)
+      writeFileSync(path.join(pending, `${randomUUID()}.receipt.json`), old);
+    await send(randomUUID());
+    expect(receipts().length).toBeLessThanOrEqual(MAX_RECEIPTS + 2);
+    expect(receipts()).toEqual(expect.arrayContaining(waiting));
+  });
+
+  it("counts abandoned transfers toward MAX_PENDING and sweeps paired .part cleanly", async () => {
+    let now = Date.now();
+    const { dir, images } = setup(() => now);
+    const pending = path.join(dir, "pending");
+    const key = randomUUID();
+    const data = Buffer.concat([PNG, Buffer.alloc(UPLOAD_CHUNK, 3)]);
+    const digest = createHash("sha256").update(data).digest("hex");
+    await images.receiveChunk(
+      "a",
+      key,
+      { name: "chunk.png", offset: 0, total: data.length, digest },
+      data.subarray(0, UPLOAD_CHUNK),
+    );
+    const receiptName = readdirSync(pending).find((f) => f.endsWith(".receipt.json"))!;
+    const partName = receiptName.replace(".receipt.json", ".part");
+    // Advance clock past receipt TTL and sweep: both receipt and .part must disappear.
+    now += PENDING_TTL_MS + 1;
+    images.sweep(now);
+    expect(readdirSync(pending)).toEqual([]);
+
+    // Recreate a stale orphan .part with no receipt and verify offset=0 succeeds (no EEXIST).
+    const { writeFileSync } = await import("node:fs");
+    const orphanFile = path.join(pending, partName);
+    writeFileSync(orphanFile, "stale");
+    await images.receiveChunk(
+      "a",
+      key,
+      { name: "fresh.png", offset: 0, total: data.length, digest },
+      data.subarray(0, UPLOAD_CHUNK),
+    );
+
+    // Fill MAX_PENDING with transfers left halfway and verify the next one is refused with 429.
+    for (let i = 0; i < MAX_PENDING; i++) {
+      writeFileSync(path.join(pending, `r-${i}.part`), "half");
+      writeFileSync(
+        path.join(pending, `r-${i}.receipt.json`),
+        JSON.stringify({
+          mime: "image/png",
+          digest,
+          total: 10,
+          name: "x.png",
+          expires: now + 9999,
+        }),
+      );
+    }
+    await expect(
+      images.receiveChunk(
+        "a",
+        randomUUID(),
+        { name: "over.png", offset: 0, total: data.length, digest },
+        data.subarray(0, UPLOAD_CHUNK),
+      ),
+    ).rejects.toMatchObject({ status: 429 });
   });
 });

@@ -1,4 +1,13 @@
-import type { AgentInfo, McpServerInfo, McpTool, Project } from "@moonagentic/protocol";
+import { stamp } from "../i18n/locale.ts";
+import { Matrix } from "../configuration/Matrix.tsx";
+import type { Catalog, LastProbe } from "../configuration/matrix.ts";
+import {
+  mcpPolicyKey,
+  type AgentInfo,
+  type McpServerInfo,
+  type McpTool,
+  type Project,
+} from "@moonagentic/protocol";
 import { useEffect, useRef, useState } from "react";
 import { connection, newId } from "../connection.ts";
 import { mcpServerInput } from "../mcp-input.ts";
@@ -139,8 +148,16 @@ function AgentRows({
   );
 }
 
-/** « Outils »: the server is started once to list them, on the first tap. */
-function ToolRows({ server }: { server: McpServerInfo }) {
+/** Expanding only reads the last result; an active check needs a separate gesture. */
+function ToolRows({
+  server,
+  seen,
+  remember,
+}: {
+  server: McpServerInfo;
+  seen?: LastProbe;
+  remember: (probe: LastProbe) => void;
+}) {
   const [open, setOpen] = useState(false);
   const [tools, setTools] = useState<McpTool[]>();
   const [error, setError] = useState<string>();
@@ -150,7 +167,7 @@ function ToolRows({ server }: { server: McpServerInfo }) {
   useEffect(() => {
     asked.current += 1;
     setOpen(false);
-    setTools(undefined);
+    setTools(seen?.at ? seen.tools : undefined);
     setError(undefined);
     setBusy(false);
   }, [server.id, server.target]);
@@ -161,8 +178,18 @@ function ToolRows({ server }: { server: McpServerInfo }) {
     setError(undefined);
     connection
       .ask({ type: "mcp.tools", requestId: newId(), id: server.id })
-      .then((reply) => still() && setTools(reply.tools))
-      .catch((e: unknown) => still() && setError(e instanceof Error ? e.message : String(e)))
+      .then((reply) => {
+        if (still()) {
+          setTools(reply.tools);
+          remember({ at: Date.now(), tools: reply.tools });
+        }
+      })
+      .catch(() => {
+        if (still()) {
+          setError("Connexion non confirmée.");
+          remember({ ...seen, at: seen?.at ?? 0, tools: seen?.tools ?? [], failedAt: Date.now() });
+        }
+      })
       .finally(() => still() && setBusy(false));
   };
   return (
@@ -173,7 +200,6 @@ function ToolRows({ server }: { server: McpServerInfo }) {
         aria-expanded={open}
         onClick={() => {
           setOpen(!open);
-          if (!open && !tools && !busy) load();
         }}
       >
         <span className="tx">Outils</span>
@@ -191,6 +217,19 @@ function ToolRows({ server }: { server: McpServerInfo }) {
           <I n={open ? "down" : "right"} s={15} />
         </span>
       </button>
+      {open && (
+        <div className="it ro">
+          <span className="tx">
+            <small>
+              {seen?.at ? "Dernier relevé le " + stamp(seen.at) + ". " : "Connexion inconnue. "}
+              Une vérification démarre la commande ou contacte le service.
+            </small>
+          </span>
+          <button type="button" className="b2 soft press" disabled={busy} onClick={load}>
+            Vérifier maintenant
+          </button>
+        </div>
+      )}
       {open && error && (
         <div className="it ro">
           <span className="tx">
@@ -221,19 +260,66 @@ function ToolRows({ server }: { server: McpServerInfo }) {
 /** One MCP server: on or off, what starts it, who gets it, and the way to remove it. */
 export function McpServerSheet(props: {
   server: McpServerInfo | undefined;
+  catalog: Catalog;
+  remember: (id: string, probe: LastProbe) => void;
   projects: Project[];
   agents: AgentInfo[];
   onClose: () => void;
 }) {
   const { server } = props;
   const [confirm, setConfirm] = useState<Confirmation | null>(null);
-  // What was just asked for shows at once, until the server says what it kept.
+  const [preview, setPreview] = useState(false),
+    [saving, setSaving] = useState(false);
+  const [undo, setUndo] = useState<{ before: McpServerInfo; expected: string }>();
+  const [problem, setProblem] = useState("");
+  // No scope update is sent while editing the two axes.
   const [asked, setAsked] = useState<McpScope>();
   const [askedAgents, setAskedAgents] = useState<string[] | null>();
+  const key = server ? mcpPolicyKey(server) : "";
   useEffect(() => {
     setAsked(undefined);
     setAskedAgents(undefined);
-  }, [server]);
+    setPreview(false);
+    setProblem("");
+  }, [key]);
+  useEffect(() => {
+    setUndo(undefined);
+  }, [server?.id]);
+  const draft: McpServerInfo | undefined = server && {
+    ...server,
+    ...(asked
+      ? {
+          projectIds: asked.projectIds ?? undefined,
+          exceptProjectIds: asked.exceptProjectIds,
+          allRoles: asked.allRoles,
+        }
+      : {}),
+    ...(askedAgents !== undefined ? { agentIds: askedAgents ?? undefined } : {}),
+  };
+  const changed = !!draft && key !== mcpPolicyKey(draft);
+  async function apply() {
+    if (!server || !draft || saving || !changed) return;
+    setSaving(true);
+    setProblem("");
+    try {
+      await connection.ask({
+        type: "mcp.applyScope",
+        requestId: newId(),
+        id: server.id,
+        expected: key,
+        ...scopeOf(draft),
+        agentIds: draft.agentIds ?? null,
+      });
+      setUndo({ before: server, expected: mcpPolicyKey(draft) });
+      setPreview(false);
+      setAsked(undefined);
+      setAskedAgents(undefined);
+    } catch (e) {
+      setProblem((e as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  }
   return (
     <>
       <Sheet open={!!server} onClose={props.onClose} title={server?.name ?? ""}>
@@ -259,8 +345,10 @@ export function McpServerSheet(props: {
               <div className="it ro">
                 <span className="tx">{server.transport === "http" ? "Adresse" : "Commande"}</span>
                 <span className="rt mcv">
-                  <span className="mono" title={server.target}>
-                    {server.target}
+                  <span className="mono">
+                    {server.transport === "http"
+                      ? "HTTP · adresse masquée"
+                      : "stdio · arguments masqués"}
                   </span>
                 </span>
               </div>
@@ -274,26 +362,70 @@ export function McpServerSheet(props: {
                   </span>
                 </div>
               )}
-              {server.enabled && <ToolRows server={server} />}
+              {server.enabled && (
+                <ToolRows
+                  server={server}
+                  seen={props.catalog[server.id]}
+                  remember={(row) => props.remember(server.id, row)}
+                />
+              )}
             </div>
             <ScopeRows
               scope={asked ?? scopeOf(server)}
               projects={props.projects}
-              onChange={(next) => {
-                if (connection.send({ type: "mcp.setScope", id: server.id, ...next })) {
-                  setAsked(next);
-                }
-              }}
+              onChange={setAsked}
             />
             <AgentRows
               agents={props.agents}
               agentIds={askedAgents !== undefined ? askedAgents : (server.agentIds ?? null)}
-              onChange={(agentIds) => {
-                if (connection.send({ type: "mcp.setAgents", id: server.id, agentIds })) {
-                  setAskedAgents(agentIds);
-                }
-              }}
+              onChange={setAskedAgents}
             />
+            <div className="ins">
+              <button type="button" className="it acc" onClick={() => setPreview(true)}>
+                <span className="tx">
+                  {changed ? "Prévisualiser la portée" : "Consulter la matrice"}
+                  {changed && <small>Modifications en attente</small>}
+                </span>
+              </button>
+              {changed && (
+                <button
+                  type="button"
+                  className="it"
+                  onClick={() => {
+                    setAsked(undefined);
+                    setAskedAgents(undefined);
+                  }}
+                >
+                  Annuler les modifications
+                </button>
+              )}
+              {!changed && undo?.expected === key && (
+                <button
+                  type="button"
+                  className="it"
+                  onClick={() => {
+                    setAsked(scopeOf(undo.before));
+                    setAskedAgents(undo.before.agentIds ?? null);
+                    setPreview(true);
+                  }}
+                >
+                  Préparer le retour
+                </button>
+              )}
+            </div>
+            {preview && (
+              <Matrix
+                servers={[server]}
+                projects={props.projects}
+                agents={props.agents}
+                draft={changed ? draft : undefined}
+                catalog={props.catalog}
+                onClose={() => setPreview(false)}
+                apply={changed ? apply : undefined}
+                busy={saving}
+                error={problem}
+              />
+            )}
             <div className="ins">
               <button
                 className="it dng"

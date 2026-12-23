@@ -1,3 +1,4 @@
+import { reducedMotion } from "../access/reading.ts";
 // The phone's keyboard, followed. Left alone, an iPhone pushes the whole page up when the
 // composer is touched: the top bar leaves the screen, the composer ends half way up and the
 // home page's tabs stay stuck above the keyboard. Here the page says where the keyboard is
@@ -115,8 +116,7 @@ let releasedAt = -Infinity;
 let leaving: HTMLTextAreaElement | null = null;
 const listeners = new Set<() => void>();
 
-const reduced = () =>
-  typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+const reduced = () => reducedMotion();
 
 /** The dock's composer text, or a bot's, when that is what an event is about. */
 const composerField = (target: EventTarget | null): HTMLTextAreaElement | null =>

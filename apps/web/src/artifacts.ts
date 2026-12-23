@@ -1,3 +1,4 @@
+import { tr } from "./i18n/text.ts";
 // « Artefacts »: how the list of pages, images and PDFs made by the agents is shown.
 import type { Artifact, ArtifactKind, Project, Thread } from "@moonagentic/protocol";
 import { fileSize } from "./file-tree.ts";
@@ -6,16 +7,42 @@ import { seenAgo } from "./remote.ts";
 export type ArtifactFilter = "all" | ArtifactKind;
 
 export const FILTERS: { id: ArtifactFilter; label: string }[] = [
-  { id: "all", label: "Tout" },
-  { id: "html", label: "Pages" },
-  { id: "image", label: "Images" },
-  { id: "pdf", label: "PDF" },
+  {
+    id: "all",
+    get label() {
+      return tr("everything");
+    },
+  },
+  {
+    id: "html",
+    get label() {
+      return tr("pages");
+    },
+  },
+  {
+    id: "image",
+    get label() {
+      return tr("images");
+    },
+  },
+  {
+    id: "pdf",
+    get label() {
+      return tr("pdf");
+    },
+  },
 ];
 
 export const KIND_LABEL: Record<ArtifactKind, string> = {
-  html: "Page HTML",
-  image: "Image",
-  pdf: "PDF",
+  get html() {
+    return tr("htmlPage");
+  },
+  get image() {
+    return tr("image");
+  },
+  get pdf() {
+    return tr("pdf");
+  },
 };
 
 /** The file's own name, without its folders. */
@@ -72,25 +99,19 @@ export function deleteQuestion(artifacts: Artifact[]): { title: string; text: st
   if (artifacts.length === 1) {
     const [one] = artifacts as [Artifact];
     return {
-      title: "Supprimer cet artefact ?",
-      text: kept
-        ? `« ${artifactName(one)} » quitte la liste. Le fichier reste dans la branche de son fil.`
-        : artifactName(one),
+      title: tr("deleteArtifact"),
+      text: kept ? tr("keepFile", artifactName(one)) : artifactName(one),
     };
   }
   return {
-    title: `Supprimer ${artifacts.length} artefacts ?`,
-    text: !kept
-      ? ""
-      : kept === 1
-        ? "Un fichier de branche quitte seulement la liste : il reste dans son fil."
-        : `${kept} fichiers de branche quittent seulement la liste : ils restent dans leur fil.`,
+    title: tr("deleteArtifacts", artifacts.length),
+    text: !kept ? "" : kept === 1 ? tr("keepOne") : tr("keepSeveral", kept),
   };
 }
 
 /** The selection's count, as the bar says it. */
 export const pickedLabel = (n: number) =>
-  n === 0 ? "Sélectionner" : n === 1 ? "1 sélectionné" : `${n} sélectionnés`;
+  n === 0 ? tr("select") : n === 1 ? tr("selectedOne") : tr("selectedCount", n);
 
 /** The artifacts of one project, for the general page's sections. */
 export interface ArtifactSection {
@@ -112,7 +133,7 @@ export function byProject(artifacts: Artifact[], projects: Project[]): ArtifactS
       const project = projects.find((p) => p.id === a.projectId);
       section = {
         projectId: a.projectId,
-        name: project?.name ?? "Projet retiré",
+        name: project?.name ?? tr("removedProject"),
         project,
         artifacts: [],
       };

@@ -1,9 +1,13 @@
 // Git review, branch shipping, pull-request polling/auto-fix, remarks, and GitHub issues for Hub.
+import { deliveryQueries, readDelivery } from "@moonagentic/protocol/delivery";
+import type { ClientMessage, DeliveryRecord } from "@moonagentic/protocol";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import {
   PR_WATCH_TRIES,
+  canConfirmMerge,
+  prReady,
   threadPullRequest,
   type Item,
   type Project,
@@ -274,10 +278,12 @@ export class HubPullRequests {
   }
 
   /** The thread's changes since its branch started, for review before shipping. */
-  async review(threadId: string): Promise<{ files: ReviewFile[]; omitted?: number }> {
+  async review(
+    threadId: string,
+  ): Promise<{ files: ReviewFile[]; omitted?: number; revision?: string }> {
     const workspace = this.host.requireLiveThread(threadId).workspace;
     if (!workspace?.base) return { files: [] };
-    return reviewChanges(workspace.path, workspace.base);
+    return reviewChanges(workspace.path, workspace.base, true);
   }
 
   /** Drops the changes to one file of the review, while the agent is not at work. */
@@ -403,6 +409,55 @@ export class HubPullRequests {
         `La PR #${number} est ${state === "merged" ? "fusionnée" : "fermée"} : rien n'est poussé. Pour continuer ce travail, ouvre un nouveau fil.`,
       );
     }
+  }
+
+  /** User-initiated evidence read. Resolve the project locally and repeat visibility
+   * checks after every network round trip. There is no client-supplied query or token. */
+  async delivery(
+    projectId: string,
+    input: Extract<ClientMessage, { type: "project.delivery" }>["query"],
+  ): Promise<DeliveryRecord> {
+    const project = this.host.store.getProject(projectId);
+    if (!project || this.host.locks.isLocked(projectId)) throw new Error("Projet inaccessible.");
+    const repo = await this.githubRemoteFor(projectId, project.path);
+    if (!repo) throw new Error("Ce projet n’est pas relié à GitHub.");
+    const github = await this.host.pullRequests();
+    if (!github?.readQuery) throw new Error("Connecte GitHub ou importe un relevé.");
+    const [owner, name] = repo.split("/");
+    const variables: Record<string, string | number> = { owner: owner!, name: name! };
+    if (input.view !== "map") variables.number = input.number;
+    if (input.view === "release") {
+      variables.tag = input.tag;
+      variables.ref = "refs/tags/" + input.tag;
+    }
+    const valid = () =>
+      !this.host.locks.isLocked(projectId) &&
+      this.host.store.getProject(projectId)?.path === project.path;
+    if (!valid()) throw new Error("Projet inaccessible.");
+    const body = await github.readQuery(deliveryQueries[input.view], variables);
+    if (!valid()) throw new Error("Projet inaccessible.");
+    let record: DeliveryRecord;
+    let checkContains: string | undefined;
+    try {
+      record = readDelivery(body, input.view, Date.now(), { repo, ...input });
+      if (
+        input.view === "release" &&
+        record.view === "release" &&
+        input.includes &&
+        record.commit
+      ) {
+        if (input.includes === record.commit) record.includes = input.includes;
+        else checkContains = record.commit;
+      }
+    } catch {
+      throw new Error("Réponse GitHub incomplète ou inconnue pour cette sélection.");
+    }
+    if (checkContains && input.view === "release" && record.view === "release" && input.includes) {
+      if (await github.containsCommit?.(repo, input.includes, checkContains).catch(() => false))
+        record.includes = input.includes;
+      if (!valid()) throw new Error("Projet inaccessible.");
+    }
+    return record;
   }
 
   /**
@@ -754,7 +809,7 @@ export class HubPullRequests {
     )
       return;
     const green = (p: Thread["pr"] | undefined): p is NonNullable<Thread["pr"]> =>
-      !!p && (p.state === "open" || p.state === "draft") && p.checks === "passed" && !p.conflicts;
+      !!p && prReady(p);
     if (!green(pr)) return;
     let told = this.greenTold.get(coordinatorId);
     if (!told) {
@@ -902,6 +957,7 @@ export class HubPullRequests {
     threadId: string,
     number: number,
     head: string,
+    allowUntested?: boolean,
   ): Promise<PullRequestInfo | undefined> {
     const on = await this.branchOnGithub(threadId);
     if (!on) throw new Error(NO_GITHUB("merger depuis MoonAgentic"));
@@ -918,6 +974,11 @@ export class HubPullRequests {
     if (pr.head !== head)
       throw new Error("La branche a reçu de nouveaux commits : relis l'état avant de merger.");
     if (pr.conflicts) throw new Error("Cette pull request a des conflits avec sa branche de base.");
+    if (!canConfirmMerge(pr, allowUntested)) {
+      throw new Error(
+        "Les contrôles ou les conditions de fusion ont changé. Vérifie à nouveau la PR.",
+      );
+    }
     this.host.activity().hint(threadId, "toi", "merge");
     try {
       await on.github.merge(on.repo, number, head);

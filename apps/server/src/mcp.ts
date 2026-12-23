@@ -1,6 +1,7 @@
 import type * as acp from "@agentclientprotocol/sdk";
 import {
   type McpServerInfo,
+  type McpTool,
   type McpServerInput,
   mcpReaches,
   type Thread,
@@ -17,9 +18,34 @@ export interface McpServerRecord extends McpServerInput {
   exceptProjectIds?: string[];
 }
 
-const quote = (arg: string) => (/[\s"']/.test(arg) ? JSON.stringify(arg) : arg);
+const SECRET_ENV = /(?:key|token|secret|pass|pwd|auth|cred|cookie|bearer|private|jwt|session)/i;
 
-/** What clients may see: everything but the secret values. */
+/** Handle a connector echoing a private value in its advertised metadata. */
+export function publicTools(server: McpServerRecord, tools: McpTool[]): McpTool[] {
+  const t = server.transport;
+  const secrets = new Set<string>();
+  for (const { name, value } of t.type === "stdio" ? t.env : t.headers) {
+    const text = value?.trim();
+    if (!text) continue;
+    // The advertised name can contain the header's value without its scheme.
+    const token = /^(?:Bearer|Basic|Token|ApiKey)\s+(\S+)$/i.exec(text)?.[1];
+    const secretName = t.type !== "stdio" || SECRET_ENV.test(name);
+    if ((secretName && text.length >= 4) || text.length >= 12) secrets.add(text);
+    if (token && token.length >= 4) secrets.add(token);
+  }
+  const sensitive = [...secrets];
+  const valid = (s: string) =>
+    /^[a-zA-Z0-9_][\w.:-]{0,127}$/.test(s) && !sensitive.some((x) => s.includes(x));
+  return tools
+    .filter((tool) => valid(tool.name))
+    .map((tool) => ({
+      name: tool.name,
+      ...(tool.inputs ? { inputs: tool.inputs.filter(valid) } : {}),
+    }));
+}
+
+/** Public metadata only. The transport URL, executable and arguments can
+ * contain private paths or parameters and are never needed by the matrix. */
 export function mcpInfo(server: McpServerRecord): McpServerInfo {
   const t = server.transport;
   return {
@@ -27,7 +53,7 @@ export function mcpInfo(server: McpServerRecord): McpServerInfo {
     name: server.name,
     enabled: server.enabled,
     transport: t.type,
-    target: t.type === "stdio" ? [t.command, ...t.args].map(quote).join(" ") : t.url,
+    target: "••••",
     secretNames: (t.type === "stdio" ? t.env : t.headers).map((s) => s.name),
     ...(server.projectIds ? { projectIds: server.projectIds } : {}),
     ...(server.exceptProjectIds ? { exceptProjectIds: server.exceptProjectIds } : {}),

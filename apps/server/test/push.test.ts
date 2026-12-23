@@ -6,6 +6,7 @@ import {
   type NotificationSettings,
   type Thread,
 } from "@moonagentic/protocol";
+import { ClientMessage } from "@moonagentic/protocol/schemas";
 import { Agents } from "../src/agents.ts";
 import { Hub } from "../src/hub.ts";
 import * as P from "../src/push.ts";
@@ -301,6 +302,9 @@ describe("web push crypto, endpoints, and subscriptions", () => {
     };
     await hub.handle(client, { type: "notifications.set", settings: chosen });
     eq(client.messages.at(-1), { type: "notifications", settings: chosen });
+    const changeId = "0123456789abcdef0123456789abcdef";
+    await hub.handle(client, { type: "notifications.set", settings: chosen, changeId });
+    eq(client.messages.at(-1), { type: "notifications", settings: chosen, changeId });
     eq(hub.snapshot().notifications, chosen);
     await hub.close();
     hs.updateThread(tid, { status: "running" });
@@ -348,6 +352,39 @@ describe("Réglages › Notifications", () => {
   const NIGHT = Date.UTC(2026, 11, 2, 22, 30);
   const MORNING = Date.UTC(2026, 11, 3, 7, 5);
 
+  it("never drops the tail of a mute list between the wire, storage and Web Push", async () => {
+    const { push, s, svc, phone } = setup(DAY);
+    const subscribe = (muted: string[]) => ({
+      type: "push.subscribe",
+      requestId: "req",
+      endpoint: ENDPOINT,
+      p256dh: phone.p256dh,
+      auth: phone.auth,
+      muted,
+    });
+    const ids = Array.from({ length: 4097 }, (_, i) => `p${i >= 501 ? i + 2 : i + 1}`);
+    for (const n of [499, 500, 501, 600, 4096]) {
+      const muted = ids.slice(0, n);
+      const sub = subscribe(muted);
+      expect(ClientMessage.safeParse(sub).success).toBe(true);
+      push.subscribe(sub, "telephone");
+      expect(s.listPushSubscriptions()[0]?.muted).toEqual(muted);
+    }
+    const before = s.listPushSubscriptions();
+    expect(ClientMessage.safeParse(subscribe(ids)).success).toBe(false);
+    expect(() => push.subscribe(subscribe(ids), "telephone")).toThrow();
+    expect(s.listPushSubscriptions()).toEqual(before);
+    const candidates = [1, 500, 501, 502, 600].map((i) =>
+      thread({ id: `t${i}`, projectId: `p${i}` }),
+    );
+    push.know(candidates);
+    for (const t of candidates) push.threadChanged({ ...t, status: "waiting" });
+    await settle();
+    expect(
+      svc.sent.map((m) => (JSON.parse(phone.decrypt(m.body)) as { threadId: string }).threadId),
+    ).toEqual(["t502"]);
+  });
+
   it("routes phone vs computer channels, shell relays, and suppresses cancelled turns", async () => {
     const shown: { tag: string; mutedAs: string }[] = [];
     const closed: string[] = [];
@@ -383,6 +420,58 @@ describe("Réglages › Notifications", () => {
     expect(closed).toContain("t1:waiting");
   });
 
+  it("hides private titles and errors in the native relay and encrypted payload, keeping a working target", async () => {
+    for (const byPin of [false, true]) {
+      const relayed: unknown[] = [];
+      const { push, svc, phone } = setup(DAY, {
+        hasPin: () => byPin,
+        onComputerNotice: (notice) => relayed.push(notice),
+      });
+      push.setSettings(cfg({ hideContent: !byPin }));
+      push.know([thread()]);
+      push.threadChanged(
+        thread({ status: "error", title: "Dossier privé", error: "Trace privée" }),
+      );
+      await settle();
+      expect(relayed).toHaveLength(1);
+      expect(svc.sent).toHaveLength(1);
+      for (const notice of [relayed[0], JSON.parse(phone.decrypt(svc.sent[0]!.body))]) {
+        expect(notice).toMatchObject({ title: "MoonAgentic", threadId: "t1", tag: "t1:failed" });
+        expect(JSON.stringify(notice)).not.toContain("privé");
+      }
+    }
+  });
+  it("honours a privacy change while an alert is waiting for the end of quiet hours", async () => {
+    const { push, at, phone, svc } = setup(NIGHT);
+    const quiet = { on: true, from: "22:00", to: "08:00" };
+    push.setSettings(cfg({ quiet }));
+    push.know([thread()]);
+    push.threadChanged(thread({ status: "waiting", title: "Dossier privé" }));
+    expect(push.heldNotices()).toHaveLength(1);
+    push.setSettings(cfg({ quiet, hideContent: true }));
+    at(MORNING);
+    push.tick();
+    await settle();
+    expect(svc.sent).toHaveLength(1);
+    const notice = JSON.parse(phone.decrypt(svc.sent[0]!.body));
+    expect(notice).toMatchObject({ title: "MoonAgentic", threadId: "t1", tag: "t1:waiting" });
+    expect(JSON.stringify(notice)).not.toContain("Dossier privé");
+  });
+  it("uses the current thread label at dawn instead of a superseded title", async () => {
+    const { push, svc, phone, at } = setup(NIGHT);
+    push.setSettings(cfg({ quiet: { on: true, from: "22:00", to: "08:00" } }));
+    push.know([thread()]);
+    push.threadChanged(thread({ status: "waiting", title: "Ancien libellé" }));
+    push.threadChanged(thread({ status: "waiting", title: "Nouveau libellé" }));
+    at(MORNING);
+    push.tick();
+    await settle();
+    expect(svc.sent).toHaveLength(1);
+    expect(JSON.parse(phone.decrypt(svc.sent[0]!.body))).toMatchObject({
+      body: "Nouveau libellé",
+      tag: "t1:waiting",
+    });
+  });
   it("holds quiet-hours notices, flushes on morning or disable, and drops locked/deleted threads", async () => {
     const { push, titles, at } = setup(NIGHT);
     push.setSettings(cfg({ quiet: { on: true, from: "22:00", to: "08:00" } }));

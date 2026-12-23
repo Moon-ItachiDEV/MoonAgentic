@@ -46,6 +46,78 @@ const note = (scope: Locator | import("playwright").Page) =>
   scope.getByLabel("Ce qu'il faut faire");
 
 describe("Planner", () => {
+  it.each([DESK, { viewport: { width: 320, height: 692 }, hasTouch: true, isMobile: true }])(
+    "selects one day by keyboard and keeps it visible at $viewport.width px",
+    (size) =>
+      ui.withPage(env, { ...size, path: "/planner/agenda" }, async (page, errors) => {
+        const week = page.getByRole("radiogroup", { name: "Jour" });
+        const days = week.getByRole("radio");
+        await poll(() => days.count()).toBe(7);
+        const selected = week.getByRole("radio", { checked: true });
+        await week.evaluate((group) => {
+          group.addEventListener("focusin", (event) => {
+            if ((event.target as Element).matches(':focus-visible:not([aria-checked="true"])'))
+              group.dataset.earlyFocus = "1";
+          });
+        });
+        await selected.focus();
+        for (const [key, index] of [
+          ["Home", 0],
+          ["ArrowLeft", 6],
+          ["ArrowRight", 0],
+          ["ArrowDown", 1],
+          ["ArrowUp", 0],
+          ["End", 6],
+        ] as const) {
+          await page.keyboard.press(key);
+          await poll(() =>
+            days.evaluateAll((elements, i) => {
+              const el = elements[i]!;
+              const { left, right } = el.getBoundingClientRect();
+              return (
+                el === document.activeElement &&
+                left >= 0 &&
+                right <= innerWidth &&
+                el.getAttribute("aria-checked") === "true" &&
+                el.tabIndex === 0 &&
+                elements.filter((x) => x.getAttribute("aria-checked") === "true").length === 1 &&
+                elements.filter((x) => x.tabIndex === 0).length === 1
+              );
+            }, index),
+          ).toBe(true);
+        }
+        // Pick a weekday other than today and keep it through a return to this week.
+        const index = (await days.nth(3).getAttribute("aria-current")) ? 4 : 3;
+        await days.nth(index).click();
+        await poll(() => days.nth(index).getAttribute("aria-checked")).toBe("true");
+        const original = await selected.getAttribute("aria-label");
+        const trigger = page.locator(".pnmb");
+        const focused = (target: Locator) =>
+          poll(() => target.evaluate((t) => t === document.activeElement)).toBe(true);
+        for (const dir of ["suivante", "précédente"] as const) {
+          await trigger.focus();
+          await page.keyboard.press("Enter");
+          await focused(byItem(page, "Semaine précédente"));
+          await page.keyboard.press(dir === "suivante" ? "End" : "Home");
+          await focused(byItem(page, `Semaine ${dir}`));
+          await page.keyboard.press("Enter");
+          await focused(days.nth(index));
+          expect(await days.nth(index).getAttribute("aria-checked")).toBe("true");
+          const day = await selected.getAttribute("aria-label");
+          expect(day).toMatch(/\d{4}/);
+          expect(day === original).toBe(dir === "précédente");
+        }
+        await trigger.focus();
+        await page.keyboard.press("Enter");
+        await page.keyboard.press("ArrowDown");
+        await focused(byItem(page, "Aujourd'hui"));
+        await page.keyboard.press("Escape");
+        await focused(trigger);
+        expect(await week.getAttribute("data-early-focus")).toBeNull();
+        expect(errors).toEqual([]);
+      }),
+  );
+
   it("keeps a task without a date, then sends it to the coordinator, which opens its thread", () =>
     ui.withPage(env, { ...DESK, path: "/planner" }, async (page, errors) => {
       // The menu names the page; the page itself never writes its own name.
@@ -73,6 +145,7 @@ describe("Planner", () => {
       await byBtn(todo, "Actions").click();
       const menu = page.getByRole("menu", { name: "/ouvre Ranger les branches" });
       expect(await menu.getByRole("menuitem").allInnerTexts()).toEqual([
+        "Horaires et dépendances",
         "Lancer maintenant",
         "Choisir une date",
         "Priorité haute",
@@ -98,6 +171,72 @@ describe("Planner", () => {
       await page.getByText("Planner · tâche planifiée").waitFor();
       await shot(page, "bureau-coordinateur", 300);
     }));
+
+  it(
+    "compares load without writing, rejecting a superseded move on the second screen",
+    () =>
+      ui.withPage(env, { ...DESK, path: "/planner" }, async (page) => {
+        const other = await page.context().newPage();
+        try {
+          await other.setViewportSize({ width: 320, height: 680 });
+          await other.goto(page.url());
+          const first = "Simulation de la charge";
+          const second = "Autre départ";
+          for (const [p, text] of [
+            [page, first],
+            [other, second],
+          ] as const) {
+            await byBtn(p, "Planifier une tâche").click();
+            const sheet = byDlg(p, "Nouvelle tâche", true);
+            await note(sheet).fill(text);
+            await byBtn(sheet, /^Jour/).click();
+            await byItem(p, "Demain").click();
+            await byBtn(sheet, "Planifier", true).click();
+            await gone(sheet);
+            await p.locator(".pnc", { hasText: text }).first().waitFor();
+          }
+          const inspect = async (p: typeof page) => {
+            await byBtn(p.locator(".pnc", { hasText: first }).first(), "Actions").click();
+            await byItem(p, "Horaires et dépendances").click();
+            const dlg = byDlg(p, "Horaires et dépendances", true);
+            await dlg.getByText("Comparer la charge", { exact: true }).waitFor();
+            const date = dlg.getByLabel("Autre horaire sur cet appareil");
+            const submit = byBtn(dlg, "Confirmer le déplacement");
+            return { dlg, date, submit };
+          };
+          const a = await inspect(page);
+          const b = await inspect(other);
+          const actual = await a.date.inputValue();
+          const day = actual.slice(0, 11);
+          await a.date.fill(day + "11:17");
+          await b.date.fill(day + "11:19");
+          for (const { dlg, submit } of [a, b]) {
+            await dlg.getByText(/Horaire proposé/).waitFor();
+            expect(await dlg.getByText(/Horaire actuel/).count()).toBe(1);
+            expect(await submit.isEnabled()).toBe(true);
+          }
+          expect(await other.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+          await a.submit.click();
+          await gone(a.dlg);
+          await b.dlg.getByText(/La tâche a changé sur un autre appareil/).waitFor();
+          expect(await b.submit.isDisabled()).toBe(true);
+          await byBtn(b.dlg, "Fermer", true).click();
+          await gone(b.dlg);
+          const reopened = await inspect(other);
+          expect(await reopened.date.inputValue()).toBe(day + "11:17");
+          await byBtn(reopened.dlg, "Fermer", true).click();
+          for (const title of [first, second]) {
+            const task = page.locator(".pnc", { hasText: title }).first();
+            await byBtn(task, "Actions").click();
+            await byItem(page, "Supprimer").click();
+            await gone(task);
+          }
+        } finally {
+          await other.close();
+        }
+      }),
+    60_000,
+  );
 
   it("plans a task at its hour, pauses it, takes it up again and deletes it", () =>
     ui.withPage(env, { ...IPAD, path: "/planner" }, async (page, errors) => {
@@ -132,10 +271,20 @@ describe("Planner", () => {
       await byBtn(card, "Actions").click();
       const menu = page.getByRole("menu", { name: "Lance les tests et corrige ce qui échoue" });
       expect(await menu.getByRole("menuitem").allInnerTexts()).toEqual([
+        "Horaires et dépendances",
         "Lancer maintenant",
         "Mettre en pause",
         "Supprimer la série",
       ]);
+      await byItem(menu, "Horaires et dépendances").click();
+      const plan = page.getByRole("dialog", { name: "Horaires et dépendances" });
+      await plan.getByText(/Calendrier de l’hôte/).waitFor();
+      expect(await plan.getByText(/ici.*sur l’hôte/).count()).toBe(5);
+      await byBtn(plan, "Liste", true).click();
+      await plan.getByText("Aucune tâche bloquante").waitFor();
+      await byBtn(plan, "Fermer", true).click();
+      await gone(plan);
+      await byBtn(card, "Actions").click();
       await byItem(menu, "Mettre en pause").click();
       await card.getByText("En pause").waitFor();
       await byBtn(card, "Reprendre", true).click();
@@ -189,6 +338,39 @@ describe("Planner", () => {
       await shot(page, "telephone-agenda", 700);
       await byBtn(page, "Retour").click();
       await page.waitForURL(/\/planner$/);
+      expect(errors.map(String)).toEqual([]);
+    }));
+
+  it("previews a seven-stage procedure before one confirmed request and never saves bindings", () =>
+    ui.withPage(env, { ...IPHONE, path: "/planner", raw: true }, async (page, errors) => {
+      const sent: string[] = [],
+        received: string[] = [];
+      page.on("websocket", (s) => {
+        s.on("framesent", (f) => sent.push(String(f.payload)));
+        s.on("framereceived", (f) => received.push(String(f.payload)));
+      });
+      const dest = new URL(env.url);
+      dest.pathname = "/planner";
+      await page.goto(dest.href);
+      await byBtn(page, "Procédures", true).click();
+      const form = byDlg(page, "Procédures", true);
+      await form.getByLabel("Projet destinataire").selectOption({ index: 1 });
+      await form.getByLabel("Objectif commun").fill("Livraison privée Z-987");
+      await byBtn(form, "Enregistrer le modèle 1", true).click();
+      await form.getByText("Modèle 1 enregistré sur cet appareil.").waitFor();
+      const local = await page.evaluate(() =>
+        localStorage.getItem("moonagentic.planner.procedures"),
+      );
+      expect(local).toBeTruthy();
+      expect(local).not.toContain("Z-987");
+      await byBtn(form, "Prévisualiser la procédure").click();
+      const preview = byDlg(page, "Aperçu de la procédure", true);
+      await poll(() => preview.getByText(/Pause manuelle/).count()).toBe(2);
+      expect(sent.some((x) => x.includes("planner.procedure"))).toBe(false);
+      await byBtn(preview, "Créer les 7 tâches").click();
+      await gone(preview);
+      await poll(() => received.some((x) => x.includes("Z-987"))).toBe(true);
+      expect(sent.filter((x) => x.includes("planner.procedure"))).toHaveLength(1);
       expect(errors.map(String)).toEqual([]);
     }));
 });

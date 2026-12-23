@@ -1,6 +1,6 @@
 // The bots' pages in the built app, on a computer and on a phone, with a stand-in for Hermes
 // Agent: its profiles are folders, its cron jobs a file, and its `acp` is the demo agent.
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { Locator, Page } from "playwright";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -45,7 +45,7 @@ else if (a === "cron" && b === "create") {
   const id = "job" + (jobs().length + 1), name = args[args.indexOf("--name") + 1];
   keep([...jobs(), { id, name, prompt: args[3], schedule: { kind: "cron", expr: c }, schedule_display: c, enabled: true }]);
   said("Created job: " + id + "\\n");
-} else if (a === "cron" && (b === "pause" || b === "resume")) { keep(jobs().map((j) => (j.id === c ? { ...j, enabled: b === "resume" } : j))); said(""); }
+} else if (a === "cron" && (b === "pause" || b === "resume")) { keep(jobs().map((j) => (j.id === args.at(-1) ? { ...j, enabled: b === "resume" } : j))); said(""); }
 else if (a === "cron" && b === "remove") { keep(jobs().filter((j) => j.id !== c)); said(""); }
 else if (a === "cron" && b === "run") said("");
 else { process.stderr.write("Commande inconnue de la doublure : " + args.join(" ") + "\\n"); process.exitCode = 1; }
@@ -70,7 +70,10 @@ beforeAll(async () => {
 afterAll(() => env?.stop());
 
 const shown = (page: Page) => page.locator(".bzpg:not(.gh):not(.under)");
-const withBotPage = (opts: typeof DESK | typeof IPHONE, fn: (page: Page) => Promise<void>) =>
+const withBotPage = (
+  opts: (typeof DESK | typeof IPHONE) & { timezoneId?: string },
+  fn: (page: Page) => Promise<void>,
+) =>
   ui.withPage(env, opts, async (page, errors) => {
     await page.locator("h1", { hasText: "Chargement…" }).waitFor({ state: "detached" });
     await fn(page);
@@ -92,8 +95,35 @@ const rightAction = async (target: Locator, page: Page, bot: string, item: strin
 };
 
 describe("Bots", () => {
-  it("makes a bot, talks with it, hides it, opens its pages and deletes it", () =>
+  it("preserves an unsent bot draft across settings and pauses the conversation", () =>
     withBotPage(DESK, async (page) => {
+      const events: string[] = [];
+      page.on("websocket", (socket) =>
+        socket.on("framesent", ({ payload }) => {
+          const { type } = JSON.parse(String(payload));
+          if (type === "thread.open" || type === "thread.leave") events.push(type);
+        }),
+      );
+      await page.goto(routeUrl("/bots"));
+      const view = shown(page);
+      await view.locator(".bzpin", { hasText: "Hermes" }).click();
+      const field = view.getByRole("textbox", { name: "Message" });
+      await field.fill("Une note avant de changer de langue");
+      await poll(() => events.at(-1)).toBe("thread.open");
+      const trigger = byBtn(page.getByRole("complementary", { name: "Menu" }), "Réglages", true);
+      await trigger.press("Enter");
+      const nav = byNav(page, "Réglages");
+      await nav.waitFor();
+      await poll(() => events.at(-1)).toBe("thread.leave");
+      await page.keyboard.press("Escape");
+      await gone(nav);
+      await poll(() => events.at(-1)).toBe("thread.open");
+      expect(await field.inputValue()).toBe("Une note avant de changer de langue");
+      await poll(() => trigger.evaluate((el) => document.activeElement === el)).toBe(true);
+    }));
+
+  it("makes a bot, talks with it, hides it, opens its pages and deletes it", () =>
+    withBotPage({ ...DESK, timezoneId: "Europe/Paris" }, async (page) => {
       const view = shown(page);
       const entry = page.locator(".drawer .ni", { hasText: "Bots" });
       await entry.click();
@@ -159,9 +189,9 @@ describe("Bots", () => {
         id: "job1",
         name: "Veille du matin",
         prompt: "Résume les nouvelles du jour.",
-        schedule: { kind: "cron", expr: "0 7 * * *" },
-        schedule_display: "0 7 * * *",
-        enabled: true,
+        schedule: { kind: "cron", expr: "30 2 * * *" },
+        schedule_display: "30 2 * * *",
+        enabled: false,
       };
       writeFileSync(path.join(cron, "jobs.json"), JSON.stringify({ jobs: [job] }));
       await row.click();
@@ -171,6 +201,48 @@ describe("Bots", () => {
       await page.waitForURL(/\/profil$/);
       await byBtn(view, /Routines/).click();
       await page.waitForURL(/\/routines$/);
+      const toggler = view.getByRole("switch", { name: "Veille du matin" });
+      const jobsFile = path.join(cron, "jobs.json");
+      const current = () => JSON.parse(readFileSync(jobsFile, "utf8")).jobs[0].enabled;
+      await toggler.click();
+      const lab = byDlg(page, "Simulation des routines");
+      const simulate = byBtn(lab, "Simuler sans envoi");
+      const activate = byBtn(lab, "Activer dans Hermes");
+      expect(await activate.count()).toBe(0);
+      const startDay = lab.getByLabel("Premier jour", { exact: true });
+      await startDay.fill("2026-03-29");
+      await simulate.click();
+      await lab.getByText("6 étapes fictives sur sept jours").waitFor();
+      const seed = lab.getByLabel("Événement fictif du premier jour");
+      await seed.selectOption({ index: 1 });
+      await lab.getByLabel("Heure de l’événement").fill("02:30");
+      await simulate.click();
+      expect(await lab.getByRole("alert").allTextContents()).toEqual([
+        expect.stringContaining("n’existe pas"),
+      ]);
+      expect(await activate.count()).toBe(0);
+      await seed.selectOption({ index: 0 });
+      await startDay.fill("2026-10-25");
+      await simulate.click();
+      await lab.getByText("8 étapes fictives sur sept jours").waitFor();
+      const times = await lab.locator("section small").allTextContents();
+      expect(times[0]).toContain("02:30");
+      expect(times[1]).toContain("02:30");
+      expect(times[0]).not.toBe(times[1]);
+      await startDay.fill("2026-12-01");
+      await simulate.click();
+      await lab.getByText("7 étapes fictives sur sept jours").waitFor();
+      expect(current()).toBe(false);
+      expect(await activate.isDisabled()).toBe(true);
+      await lab.getByLabel("Déclencher ensuite").selectOption({ index: 1 });
+      expect(await activate.count()).toBe(0);
+      await simulate.click();
+      await lab.getByText(/Boucle arrêtée/).waitFor();
+      await lab.getByLabel(/J’ai vérifié cet essai/).check();
+      expect(current()).toBe(false);
+      await activate.click();
+      await poll(current).toBe(true);
+      await gone(lab);
       await view.getByText("Veille du matin").click();
       await page.waitForURL(/\/routines\/job1$/);
       await view.getByText("Résume les nouvelles du jour.").waitFor();
@@ -217,6 +289,22 @@ describe("Bots", () => {
       await find.fill("vaut 42");
       const hits = view.locator(".bzhits");
       await byOpt(hits).first().waitFor();
+      // Enter while typing a new query must never select the previous answer.
+      await find.fill("Range mes notes");
+      await find.press("Enter");
+      expect(await view.locator(".bzm.hit", { hasText: "la réponse vaut 42" }).count()).toBe(0);
+      // The protocol counts code points, even when an emoji takes two UTF-16 units.
+      await find.fill(" " + "a".repeat(200) + " ");
+      await hits.getByText("Rien dans cette conversation.").waitFor();
+      await find.fill("🌙".repeat(101));
+      await hits.getByText("Rien dans cette conversation.").waitFor();
+      await find.fill("🌙".repeat(200) + "a");
+      await view
+        .getByRole("status")
+        .filter({ hasText: /200 caractères/ })
+        .waitFor();
+      expect(await view.getByRole("listbox").count()).toBe(0);
+      expect(await view.locator(".bzfind small").count()).toBe(0);
       await find.fill("42");
       await hits.waitFor({ state: "detached" });
       await find.fill("vaut 42");
@@ -230,6 +318,7 @@ describe("Bots", () => {
         "Prendre une photo",
         "Scanner",
         "Choisir un fichier",
+        "Lexique du bot",
       ]);
       await poll(
         async () => {
@@ -296,6 +385,128 @@ describe("Bots", () => {
       expect(seen.writing).toBeLessThan(110);
       expect(seen.table).toBeLessThan(60);
     }));
+
+  it("keeps all five add actions reachable when the keyboard reduces the available height", () =>
+    withBotPage(IPHONE, async (page) => {
+      const view = shown(page);
+      await page.goto(routeUrl("/bots"));
+      await createBot(page, "Lexique compact");
+      await view.locator(".bzsetup").waitFor({ state: "detached" });
+      await byBtn(view, "Ajouter", true).tap();
+      const menu = view.locator(".bzadd");
+      await menu.waitFor();
+      await page.setViewportSize({ width: 320, height: 225 });
+      await poll(
+        async () => {
+          const box = await menu.boundingBox();
+          return (
+            !!box &&
+            box.y >= 0 &&
+            box.x >= 0 &&
+            box.x + box.width <= 320 &&
+            box.y + box.height <= 225
+          );
+        },
+        { timeout: 3000 },
+      ).toBe(true);
+      for (const label of ["Photo ou vidéo", "Lexique du bot", "Photo ou vidéo"]) {
+        const choice = byBtn(menu, label, true);
+        await choice.scrollIntoViewIfNeeded();
+        await choice.tap({ trial: true, timeout: 3000 });
+      }
+      await byBtn(menu, "Lexique du bot").tap();
+      await page.setViewportSize({ width: 320, height: 640 });
+      await byDlg(page, "Lexique du bot").waitFor();
+    }));
+
+  for (const leave of [false, true])
+    it(
+      leave
+        ? "cancels the bot microphone before navigating to the profile"
+        : "never submits a dictated bot command before the editable review",
+      () =>
+        withBotPage(IPHONE, async (page) => {
+          const sent: string[] = [];
+          page.on("websocket", (socket) =>
+            socket.on("framesent", ({ payload }) => {
+              const type = (JSON.parse(String(payload)) as { type: string }).type;
+              if (type === "thread.send" || type === "thread.queue") sent.push(type);
+            }),
+          );
+          await page.addInitScript(() => {
+            const w = window as unknown as {
+              SpeechRecognition: unknown;
+              ended: () => void;
+              cancelled: boolean;
+            };
+            w.cancelled = false;
+            w.SpeechRecognition = class {
+              onresult?: (event: unknown) => void;
+              onend?: () => void;
+              start() {
+                w.ended = () => this.onend?.();
+                queueMicrotask(() =>
+                  this.onresult?.({
+                    resultIndex: 0,
+                    results: [{ isFinal: true, 0: { transcript: "/lock dictée" } }],
+                  }),
+                );
+              }
+              stop() {
+                this.onend?.();
+              }
+              abort() {
+                w.cancelled = true;
+                this.onend?.();
+              }
+            };
+          });
+          const view = shown(page);
+          await page.goto(routeUrl("/bots"));
+          await createBot(page, leave ? "Micro mobile" : "Micro relecture");
+          await view.locator(".bzsetup").waitFor({ state: "detached" });
+          await byBtn(view, /^Parler/).click();
+          const guide = byDlg(page, "Avant de dicter");
+          await guide.getByText(/ne conserve aucun enregistrement/).waitFor();
+          expect(await page.evaluate(() => "ended" in window)).toBe(false);
+          await byBtn(guide, "Démarrer la reconnaissance").click();
+          await view.locator(".bzrec", { hasText: "/lock dictée" }).waitFor();
+          if (leave) {
+            await view.locator(".bzwho").click();
+            await page.waitForURL(/\/profil$/);
+          }
+          const cancelled = await page.evaluate(() => {
+            const w = window as unknown as { ended: () => void; cancelled: boolean };
+            w.ended();
+            return w.cancelled;
+          });
+          if (leave) expect(cancelled).toBe(true);
+          else {
+            const review = byDlg(page, "Relire la dictée");
+            await poll(async () => sent.length > 0 || (await review.isVisible())).toBe(true);
+            expect(sent).toEqual([]);
+            await review.getByRole("textbox").fill("/lock relire");
+            await byBtn(review, "Insérer la dictée").click();
+            expect(await view.getByRole("textbox", { name: "Message" }).inputValue()).toBe(
+              "Dictée — /lock relire",
+            );
+            await byBtn(view, "Ajouter", true).click();
+            await byBtn(view, "Lexique du bot").click();
+            const dict = byDlg(page, "Lexique du bot");
+            await dict.getByRole("textbox").fill("dictée = src/app.ts");
+            await byBtn(dict, "Enregistrer le lexique").click();
+            await byBtn(view, "Dicter", true).click();
+            await byBtn(view, "Arrêter la dictée").click();
+            await byBtn(review, "Remplacer", true).click();
+            expect(await review.getByRole("textbox").inputValue()).toBe("/lock src/app.ts");
+            await byBtn(review, "Annuler").click();
+            expect(await view.getByRole("textbox", { name: "Message" }).inputValue()).toBe(
+              "Dictée — /lock relire",
+            );
+          }
+          expect(sent).toEqual([]);
+        }),
+    );
 
   it("on a phone, goes back by a swipe from the edge, and opens a bot's menu by a long press", () =>
     withBotPage(IPHONE, async (page) => {

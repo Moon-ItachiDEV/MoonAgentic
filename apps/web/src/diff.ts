@@ -10,7 +10,9 @@ export function parsePatch(patch: string): DiffLine[] {
   let oldNo = 0;
   let newNo = 0;
   for (const raw of patch.split("\n")) {
-    const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*)$/.exec(raw);
+    // Only the prefix carries line numbers. Context can end in CR on a
+    // CRLF diff. Keep the line's bytes intact when quoting source below.
+    const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(raw);
     if (hunk) {
       oldNo = Number(hunk[1]);
       newNo = Number(hunk[2]);
@@ -58,6 +60,7 @@ export function rowPlace(line: DiffLine): { removed: boolean; line: number } | u
 export function findRow(
   lines: DiffLine[],
   anchor: Pick<LineComment, "line" | "removed" | "code">,
+  truncated = false,
 ): number {
   let moved = -1;
   let matches = 0;
@@ -68,7 +71,8 @@ export function findRow(
     moved = i;
     matches += 1;
   }
-  return matches === 1 ? moved : -1;
+  // The omitted tail may contain the same code. Never infer uniqueness from an excerpt.
+  return matches === 1 && !truncated ? moved : -1;
 }
 
 /** Where each remark sits in the review as it is now. */
@@ -85,32 +89,57 @@ export interface PlacedComments {
  * Without files yet (the review is loading), every remark stays as it was.
  */
 export function placeComments(
-  files: { path: string; patch: string }[] | undefined,
+  files: { path: string; patch: string; truncated?: boolean }[] | undefined,
   comments: LineComment[],
 ): PlacedComments {
   const rows = new Map<string, Map<number, LineComment>>();
   if (!files) return { rows, all: comments };
   const byPath = new Map(files.map((f) => [f.path, f]));
-  const parsed = new Map<string, DiffLine[]>();
-  const all = comments.map((comment): LineComment => {
-    const file = byPath.get(comment.path);
-    if (!file) return { ...comment, lost: true };
-    let lines = parsed.get(file.path);
-    if (!lines) {
-      lines = parsePatch(file.patch);
-      parsed.set(file.path, lines);
-    }
-    const row = findRow(lines, comment);
-    const fileRows = rows.get(file.path) ?? new Map<number, LineComment>();
-    const line = row >= 0 ? rowPlace(lines[row]!)?.line : undefined;
-    // Two remarks can land on one row once lines move: the first keeps it.
-    if (line === undefined || fileRows.has(row)) return { ...comment, lost: true };
-    const placed = { ...comment, line, lost: false };
-    fileRows.set(row, placed);
-    rows.set(file.path, fileRows);
-    return placed;
+  const all = comments.map((comment) => ({ ...comment, lost: true }));
+  const byCommentPath = new Map<string, number[]>();
+  comments.forEach((c, i) => {
+    const indices = byCommentPath.get(c.path) ?? [];
+    indices.push(i);
+    byCommentPath.set(c.path, indices);
   });
+
+  for (const [path, indices] of byCommentPath) {
+    const file = byPath.get(path);
+    if (!file) continue;
+    const lines = parsePatch(file.patch);
+    // A vanished duplicate can look like a moved line. Resolve all claims before placing any.
+    const claims = new Map<number, number[]>();
+    for (const index of indices) {
+      const row = findRow(lines, comments[index]!, file.truncated);
+      if (row < 0) continue;
+      const list = claims.get(row) ?? [];
+      list.push(index);
+      claims.set(row, list);
+    }
+    const fileRows = new Map<number, LineComment>();
+    for (const [row, candidates] of claims) {
+      const line = rowPlace(lines[row]!)!.line;
+      const exact = candidates.filter((i) => comments[i]!.line === line);
+      const best = exact.length ? exact : candidates;
+      if (best.length !== 1) continue;
+      const i = best[0]!;
+      const placed = { ...comments[i]!, line, lost: false };
+      all[i] = placed;
+      fileRows.set(row, placed);
+    }
+    if (fileRows.size) rows.set(path, fileRows);
+  }
   return { rows, all };
+}
+
+/** Keep literal backticks in templates, SQL identifiers and Markdown examples. */
+function quotedCode(source: string): string {
+  if (!source) return "";
+  if (!/[`\r\n]/.test(source) && source.trim() === source) return `\n  \`${source}\``;
+  let length = 3;
+  for (const match of source.matchAll(/`+/g)) length = Math.max(length, match[0].length + 1);
+  const fence = "`".repeat(length);
+  return `\n  ${fence}\n  ${source}\n  ${fence}`;
 }
 
 /** The message that sends every remark of a review to the agent, in one turn. */
@@ -119,7 +148,7 @@ export function reviewMessage(comments: LineComment[]): string {
     const where = `${c.path}, ligne ${c.line}${c.removed ? " (supprimée)" : ""}${
       c.lost ? ", qui a changé depuis" : ""
     }`;
-    const code = c.code.trim() ? `\n  \`${c.code.trim().replaceAll("`", "'")}\`` : "";
+    const code = quotedCode(c.code);
     return `- ${where} :${code}\n  ${c.text.trim().replaceAll("\n", "\n  ")}`;
   });
   return `Relecture de tes modifications. Corrige ces points :\n\n${parts.join("\n")}`;

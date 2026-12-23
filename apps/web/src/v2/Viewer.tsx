@@ -1,3 +1,4 @@
+import { useFocusScope } from "../access/focus.ts";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { I } from "./I.tsx";
@@ -14,6 +15,8 @@ export function Viewer(props: {
   actions?: ReactNode;
   children: ReactNode;
 }) {
+  const root = useRef<HTMLDivElement>(null);
+  useFocusScope(root, true);
   const close = useRef<HTMLButtonElement>(null);
   const onClose = useRef(props.onClose);
   onClose.current = props.onClose;
@@ -21,7 +24,6 @@ export function Viewer(props: {
   const [on, setOn] = useState(false);
   useEffect(() => {
     const frame = requestAnimationFrame(() => setOn(true));
-    const before = document.activeElement;
     close.current?.focus();
     const escape = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
@@ -33,12 +35,18 @@ export function Viewer(props: {
     return () => {
       cancelAnimationFrame(frame);
       document.removeEventListener("keydown", escape, true);
-      if (before instanceof HTMLElement) before.focus();
     };
   }, []);
   // On the app itself, so no message's own layout clips it.
   return createPortal(
-    <div className={`imgv${on ? " on" : ""}`} role="dialog" aria-modal aria-label={props.label}>
+    <div
+      ref={root}
+      tabIndex={-1}
+      className={`imgv${on ? " on" : ""}`}
+      role="dialog"
+      aria-modal
+      aria-label={props.label}
+    >
       <div className="ivt">
         <button ref={close} className="ivb press" aria-label="Fermer" onClick={props.onClose}>
           <I n="x" s={20} />

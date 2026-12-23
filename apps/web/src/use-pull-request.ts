@@ -16,6 +16,7 @@ export function usePullRequest(thread: Thread, stamp: unknown) {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const asking = useRef(false);
+  const generation = useRef(0);
   const branch = thread.workspace?.base ? thread.workspace.branch : undefined;
 
   const take = useCallback((reply: { pr?: PullRequestInfo; error?: string }) => {
@@ -28,6 +29,7 @@ export function usePullRequest(thread: Thread, stamp: unknown) {
   const again = useRef(false);
   const refresh = useCallback(async () => {
     if (!branch) return;
+    const request = generation.current;
     if (asking.current) {
       again.current = true;
       return;
@@ -42,23 +44,33 @@ export function usePullRequest(thread: Thread, stamp: unknown) {
           requestId: newId(),
           threadId: thread.id,
         });
-        take(reply);
+        if (generation.current !== request) return;
+        if (!again.current) take(reply);
       } while (again.current);
     } catch {
       // no connection right now: what was last known stays, the next round asks again
     } finally {
-      asking.current = false;
-      setLoading(false);
+      if (generation.current === request) {
+        asking.current = false;
+        setLoading(false);
+      }
     }
   }, [branch, thread.id, take]);
 
   useEffect(() => {
     setPr(null);
     setError(null);
-  }, [thread.id]);
+    generation.current++;
+    asking.current = false;
+    again.current = false;
+    setLoading(false);
+    return () => {
+      generation.current++;
+    };
+  }, [thread.id, branch]);
   useEffect(() => {
     void refresh();
-  }, [refresh, stamp]);
+  }, [refresh, stamp, thread.pr?.checkedHead]);
 
   const live = pr?.state === "open" || pr?.state === "draft";
   useEffect(() => {
@@ -74,20 +86,29 @@ export function usePullRequest(thread: Thread, stamp: unknown) {
 
   const merge = useCallback(async () => {
     if (!pr) return;
+    const request = generation.current;
     const reply = await connection.ask({
       type: "workspace.mergePr",
       requestId: newId(),
       threadId: thread.id,
       number: pr.number,
       head: pr.head,
+      ...(!pr.checks.some((c) => c.state === "passed") ? { allowUntested: true as const } : {}),
     });
+    if (request !== generation.current) return;
     if (reply.error) {
       // What GitHub refused is shown in the box; the state behind it is read again.
       void refresh();
       throw new Error(reply.error);
     }
+    generation.current++;
+    asking.current = false;
+    setLoading(false);
     take(reply);
   }, [pr, thread.id, refresh, take]);
 
-  return { pr, error, loading, refresh, merge };
+  // The thread can learn of a new push from polling before a slow read finishes.
+  const behind =
+    thread.pr?.checkedHead && pr?.url === thread.pr.url && pr.head !== thread.pr.checkedHead;
+  return { pr: behind ? null : pr, error, loading, refresh, merge };
 }

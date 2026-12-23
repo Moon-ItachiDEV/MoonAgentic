@@ -39,14 +39,25 @@ export async function listTools(ask: Ask): Promise<McpTool[]> {
   let cursor: string | undefined;
   for (let page = 0; page < MAX_PAGES; page++) {
     const result = (await ask("tools/list", cursor ? { cursor } : {})) as {
-      tools?: { name?: unknown; description?: unknown }[];
+      tools?: { name?: unknown; description?: unknown; inputSchema?: { properties?: unknown } }[];
       nextCursor?: unknown;
     };
     for (const tool of result?.tools ?? []) {
       if (typeof tool.name !== "string" || !tool.name) continue;
       const line =
         typeof tool.description === "string" ? tool.description.trim().split("\n")[0]!.trim() : "";
-      tools.push({ name: tool.name, ...(line ? { description: cut(line) } : {}) });
+      const fields = tool.inputSchema?.properties;
+      const inputs =
+        fields && typeof fields === "object" && !Array.isArray(fields)
+          ? Object.keys(fields)
+              .filter((k) => /^[a-zA-Z_][\w.-]{0,62}$/.test(k))
+              .slice(0, 30)
+          : [];
+      tools.push({
+        name: tool.name,
+        ...(line ? { description: cut(line) } : {}),
+        ...(inputs.length ? { inputs } : {}),
+      });
       if (tools.length >= MAX_TOOLS) return tools;
     }
     if (typeof result?.nextCursor !== "string" || !result.nextCursor) break;

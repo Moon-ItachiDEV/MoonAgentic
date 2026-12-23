@@ -1,3 +1,6 @@
+import { clockLabel, date as calendarDate } from "../i18n/locale.ts";
+import { tr } from "../i18n/text.ts";
+import { reducedMotion } from "../access/reading.ts";
 // « Nouvelle tâche »: a note, a day, an hour wheel, a few plain rows. A page pushed from the
 // right on a phone, a small window on wider screens.
 import type { PlannerPriority, Project } from "@moonagentic/protocol";
@@ -12,14 +15,14 @@ import {
   type PnItem,
   PRIORITY_LABEL,
   repeatChoices,
-  WEEKDAY,
+  cap,
 } from "./model.ts";
 import { Mi, type PopSpec } from "./PnPop.tsx";
 
 /** The height of one notch of the wheel. */
 const NOTCH = 34;
 const two = (n: number): string => String(n).padStart(2, "0");
-const calm = (): boolean => matchMedia("(prefers-reduced-motion: reduce)").matches;
+const calm = (): boolean => reducedMotion();
 
 export interface ModelOption {
   agentId: string;
@@ -280,7 +283,11 @@ export function PlanForm(props: {
         return (
           <Mi
             key={o}
-            label={o > 1 ? `${WEEKDAY[d.getDay()]} ${d.getDate()}` : dayName(o, now)}
+            label={
+              o > 1
+                ? `${cap(calendarDate(d, { weekday: "long" }))} ${d.getDate()}`
+                : dayName(o, now)
+            }
             right={<Check on={!draft.undated && day === o} />}
             onClick={() => set({ undated: false, day: o })}
           />
@@ -288,7 +295,7 @@ export function PlanForm(props: {
       })}
       <div className="psep" />
       <Mi
-        label="Sans date"
+        label={tr("undated")}
         right={<Check on={draft.undated} />}
         onClick={() => set({ undated: true, after: undefined })}
       />
@@ -300,18 +307,18 @@ export function PlanForm(props: {
       aria-disabled={!ready || props.busy}
       onClick={submit}
     >
-      <span>{draft.undated ? "Ajouter" : "Planifier"}</span>
+      <span>{draft.undated ? tr("add") : tr("scheduleTask")}</span>
     </button>
   );
   return (
     <>
       <div className="pnph eg">
         <span>
-          <button className="gb glass press" aria-label="Retour" onClick={props.onClose}>
+          <button className="gb glass press" aria-label={tr("back")} onClick={props.onClose}>
             <Pi n="left" s={21} w={1.9} />
           </button>
         </span>
-        <b className="pntt">Nouvelle tâche</b>
+        <b className="pntt">{tr("newTaskTitle")}</b>
         <span>{roomy ? null : ok}</span>
       </div>
       <div className="sbody pnsb eg" ref={body}>
@@ -321,8 +328,8 @@ export function PlanForm(props: {
             className="sta"
             rows={2}
             maxLength={4000}
-            placeholder="Dis-moi quoi faire, avec tes mots"
-            aria-label="Ce qu'il faut faire"
+            placeholder={tr("askWork")}
+            aria-label={tr("taskDescription")}
             value={draft.text}
             onChange={(event) => setDraft((d) => ({ ...d, text: event.target.value }))}
             onKeyDown={(event) => {
@@ -333,9 +340,9 @@ export function PlanForm(props: {
         <div className="pnls">
           {draft.undated ? (
             <>
-              {row("Jour", "Sans date", pick(264, days))}
-              <div className="pnprw" role="radiogroup" aria-label="Priorité">
-                <span>Priorité</span>
+              {row(tr("day"), tr("undated"), pick(264, days))}
+              <div className="pnprw" role="radiogroup" aria-label={tr("priority")}>
+                <span>{tr("priority")}</span>
                 <div className="pnprs">
                   {(["low", "medium", "high"] as const).map((level) => (
                     <button
@@ -353,14 +360,14 @@ export function PlanForm(props: {
             </>
           ) : (
             <>
-              {row("Jour", dayName(day, now), pick(264, days), !!draft.after)}
+              {row(tr("day"), dayName(day, now), pick(264, days), !!draft.after)}
               <button
                 className={`pnlr pnhr press${draft.after ? " off" : ""}${wheel ? " open" : ""}`}
                 aria-expanded={wheel}
                 onClick={() => setWheel((w) => !w)}
               >
-                <span>Heure</span>
-                <b>{draft.hour}</b>
+                <span>{tr("hour")}</span>
+                <b>{clockLabel(draft.hour)}</b>
                 <Pi n="chev" s={16} w={2} />
               </button>
               <div className={`pnwl${draft.after ? " off" : ""}${wheel ? "" : " shut"}`}>
@@ -368,7 +375,7 @@ export function PlanForm(props: {
                   count={24}
                   unit="h"
                   value={hh}
-                  label="Heure"
+                  label={tr("hour")}
                   shown={wheel}
                   onChange={(h) => setDraft((d) => ({ ...d, hour: `${two(h)}${d.hour.slice(2)}` }))}
                 />
@@ -377,7 +384,7 @@ export function PlanForm(props: {
                   count={60}
                   unit="m"
                   value={mm}
-                  label="Minutes"
+                  label={tr("minutes")}
                   shown={wheel}
                   onChange={(m) =>
                     setDraft((d) => ({ ...d, hour: `${d.hour.slice(0, 3)}${two(m)}` }))
@@ -385,8 +392,8 @@ export function PlanForm(props: {
                 />
               </div>
               {row(
-                "Répéter",
-                repeats.find(([r]) => r === draft.repeat)?.[1] ?? "Jamais",
+                tr("repeat"),
+                repeats.find(([r]) => r === draft.repeat)?.[1] ?? tr("never"),
                 pick(264, () =>
                   repeats.map(([r, label]) => (
                     <Mi
@@ -401,12 +408,12 @@ export function PlanForm(props: {
               )}
               {props.running.length > 0 &&
                 row(
-                  "Lancer après",
-                  after ? after.title : roomy ? "Aucune" : "Aucune tâche",
+                  tr("afterTask"),
+                  after ? after.title : roomy ? tr("noneFeminine") : tr("noTask"),
                   pick(308, () => (
                     <>
                       <Mi
-                        label="Aucune tâche"
+                        label={tr("noTask")}
                         right={<Check on={!draft.after} />}
                         onClick={() => set({ after: undefined })}
                       />
@@ -432,14 +439,14 @@ export function PlanForm(props: {
         </div>
         <div className="pnls">
           {row(
-            "Projet",
+            tr("project"),
             project ? (
               <>
                 {props.projectDot(project)}
                 {project.name}
               </>
             ) : (
-              "Aucun"
+              tr("none")
             ),
             pick(264, () =>
               props.projects.map((p) => (
@@ -454,12 +461,12 @@ export function PlanForm(props: {
             ),
           )}
           {row(
-            "Modèle",
-            model?.label ?? "Automatique",
+            tr("model"),
+            model?.label ?? tr("automatic"),
             pick(280, () => (
               <>
                 <Mi
-                  label="Automatique"
+                  label={tr("automatic")}
                   right={<Check on={!model} />}
                   onClick={() => set({ agentId: undefined, model: undefined })}
                 />
@@ -475,19 +482,19 @@ export function PlanForm(props: {
             )),
           )}
           {row(
-            "Accès",
-            draft.access === "full" ? "Accès complet" : "Me demander d'abord",
+            tr("access"),
+            draft.access === "full" ? tr("fullAccess") : tr("askMe"),
             pick(280, () => (
               <>
                 <Mi
                   icon={<I n="bolt" s={20} />}
-                  label="Accès complet"
+                  label={tr("fullAccess")}
                   right={<Check on={draft.access === "full"} />}
                   onClick={() => set({ access: "full" })}
                 />
                 <Mi
                   icon={<I n="hand" s={20} />}
-                  label="Me demander d'abord"
+                  label={tr("askMe")}
                   right={<Check on={draft.access !== "full"} />}
                   onClick={() => set({ access: "ask" })}
                 />
@@ -499,7 +506,7 @@ export function PlanForm(props: {
       {roomy && (
         <div className="pnft eg">
           <button className="pnok no press" onClick={props.onClose}>
-            Annuler
+            {tr("cancel")}
           </button>
           {ok}
         </div>

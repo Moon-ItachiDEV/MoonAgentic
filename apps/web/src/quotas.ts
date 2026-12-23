@@ -1,3 +1,5 @@
+import { time, date, region } from "./i18n/locale.ts";
+import { tr } from "./i18n/text.ts";
 // Kept apart from the views, so it is easy to test.
 import type { AgentInfo, AgentQuota } from "@moonagentic/protocol";
 import { tightest } from "@moonagentic/protocol";
@@ -14,47 +16,36 @@ export function quotaLevel(usedPercent: number): QuotaLevel {
 export { tightest } from "@moonagentic/protocol";
 
 export function formatPercent(value: number): string {
-  return `${Math.min(999, Math.round(value))} %`;
+  return (Math.min(999, Math.round(value)) / 100).toLocaleString(region(), { style: "percent" });
 }
-
-const time = (date: Date) =>
-  `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
-
-const DAYS = ["dimanche", "lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi"];
-const MONTHS = [
-  "janv.",
-  "févr.",
-  "mars",
-  "avr.",
-  "mai",
-  "juin",
-  "juil.",
-  "août",
-  "sept.",
-  "oct.",
-  "nov.",
-  "déc.",
-];
 
 /** When a window frees up, in the user's own time: « à 14:20 », « lundi à 09:00 ». */
 export function formatReset(resetsAt: number, now = Date.now()): string {
-  if (resetsAt <= now) return "bientôt";
+  if (resetsAt <= now) return tr("soon");
   const at = new Date(resetsAt);
   const today = new Date(now);
   const dayStart = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
   const days = Math.round((dayStart(at) - dayStart(today)) / 86_400_000);
-  if (days <= 0) return `à ${time(at)}`;
-  if (days === 1) return `demain à ${time(at)}`;
-  if (days < 7) return `${DAYS[at.getDay()]} à ${time(at)}`;
-  return `le ${at.getDate()} ${MONTHS[at.getMonth()]} à ${time(at)}`;
+  if (days <= 0) return tr("at", time(at));
+  if (days === 1) return tr("tomorrowAt", time(at));
+  if (days < 7) return tr("when", date(at, { weekday: "long" }), time(at));
+  return tr(
+    "dateAt",
+    date(at, {
+      day: "numeric",
+      month: "short",
+      ...(at.getFullYear() !== today.getFullYear() ? { year: "numeric" } : {}),
+    }),
+    time(at),
+  );
 }
 
 /** How long ago the figures were read. */
 export function readAgo(readAt: number, now = Date.now()): string {
   const minutes = Math.floor((now - readAt) / 60_000);
-  if (minutes < 1) return "Lu à l'instant";
-  if (minutes < 60) return `Lu il y a ${minutes} min`;
-  return `Lu il y a ${Math.floor(minutes / 60)} h`;
+  if (minutes < 1) return tr("readNow");
+  if (minutes < 60) return tr("readMinutes", minutes);
+  return tr("readHours", Math.floor(minutes / 60));
 }
 
 /**
@@ -107,7 +98,7 @@ export function quotaWarning(
   if (!worst) return undefined;
   const level = quotaLevel(worst.usedPercent);
   if (level === "ok") return undefined;
-  const when = worst.resetsAt ? `Se libère ${formatReset(worst.resetsAt, now)}.` : undefined;
+  const when = worst.resetsAt ? tr("resets", formatReset(worst.resetsAt, now)) : undefined;
   const resetBucket =
     worst.resetsAt !== undefined ? Math.round(worst.resetsAt / RESET_KEY_BUCKET_MS) : "";
   return {
@@ -115,12 +106,12 @@ export function quotaWarning(
     level,
     text:
       level === "full"
-        ? `${agentName} a atteint sa limite (${worst.short}).`
-        : `${agentName} a utilisé ${formatPercent(worst.usedPercent)} (${worst.short}).`,
+        ? tr("limitReached", agentName, worst.short)
+        : tr("usedQuota", agentName, formatPercent(worst.usedPercent), worst.short),
     // On a phone the line holds no more than this (audit N29).
     brief:
       level === "full"
-        ? `Limite atteinte (${worst.short})`
+        ? tr("limitShort", worst.short)
         : `${formatPercent(worst.usedPercent)} (${worst.short})`,
     ...(when ? { when } : {}),
   };

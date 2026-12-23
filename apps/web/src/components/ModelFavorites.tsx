@@ -1,3 +1,4 @@
+import { tr } from "../i18n/text.ts";
 import {
   type AgentInfo,
   type FavoriteRef,
@@ -20,7 +21,7 @@ const keyOf = (r: FavoriteRef) => `${r.agentId}/${r.model}`;
 
 const star = (agentId: string, model: string, starred: boolean) => {
   if (!connection.send({ type: "favorites.toggle", agentId, model, starred }))
-    connection.notify("Pas de connexion au serveur MoonAgentic.");
+    connection.notify(tr("offlineServer"));
 };
 
 /** The name a favorite is shown by: its agent's name for it, or its id before the list is known. */
@@ -81,7 +82,7 @@ export function ModelFavorites(props: { agents: AgentInfo[]; favorites: Favorite
 
   const reorder = (next: FavoriteRef[]) => {
     if (!connection.send({ type: "favorites.reorder", order: next })) {
-      connection.notify("Pas de connexion au serveur MoonAgentic.");
+      connection.notify(tr("offlineServer"));
       return;
     }
     pending.current += 1;
@@ -141,7 +142,7 @@ export function ModelFavorites(props: { agents: AgentInfo[]; favorites: Favorite
 
   const discover = (agent: AgentInfo) => {
     if (!connection.send({ type: "agent.discover", agentId: agent.id })) {
-      connection.notify("Pas de connexion au serveur MoonAgentic.");
+      connection.notify(tr("offlineServer"));
       return;
     }
     setAsked((a) => ({ ...a, [agent.id]: agent.check?.at ?? null }));
@@ -160,11 +161,11 @@ export function ModelFavorites(props: { agents: AgentInfo[]; favorites: Favorite
   return (
     <>
       <div className="gl2">
-        Favoris
+        {tr("favorites")}
         <span className="sp" />
         {shown.length > 0 && (
           <button className="lk" aria-pressed={editing} onClick={() => setEditing((e) => !e)}>
-            {editing ? "OK" : "Modifier"}
+            {editing ? tr("ok") : tr("edit")}
           </button>
         )}
       </div>
@@ -177,7 +178,7 @@ export function ModelFavorites(props: { agents: AgentInfo[]; favorites: Favorite
             <div key={key} className={`it ro fv${moving?.key === key ? " drag" : ""}`}>
               <button
                 className="fvx press"
-                aria-label={`Retirer ${name} des favoris`}
+                aria-label={tr("removeFavorite", name)}
                 tabIndex={editing ? 0 : -1}
                 onClick={() => star(ref.agentId, ref.model, false)}
               >
@@ -194,7 +195,7 @@ export function ModelFavorites(props: { agents: AgentInfo[]; favorites: Favorite
                 <button
                   className="grip"
                   data-key={key}
-                  aria-label={`Déplacer ${name}, rang ${i + 1} sur ${shown.length}. Flèches haut et bas pour le déplacer.`}
+                  aria-label={tr("moveRank", name, i + 1, shown.length)}
                   onPointerDown={(e) => startDrag(e, ref)}
                   onKeyDown={(e) => nudge(e, ref)}
                 >
@@ -206,21 +207,21 @@ export function ModelFavorites(props: { agents: AgentInfo[]; favorites: Favorite
         })}
         <button className="it acc" onClick={() => setAdding(true)}>
           <I n="plus" s={18} />
-          <span className="tx">Ajouter un favori</span>
+          <span className="tx">{tr("addFavorite")}</span>
         </button>
       </div>
 
       {suggestions.length > 0 && (
         <>
           <div className="gl2">
-            Pour commencer
+            {tr("starter")}
             <span className="sp" />
             {suggestions.length > 1 && (
               <button
                 className="lk"
                 onClick={() => suggestions.forEach((s) => star(s.agentId, s.model, true))}
               >
-                Tout ajouter
+                {tr("addAll")}
               </button>
             )}
           </div>
@@ -233,7 +234,7 @@ export function ModelFavorites(props: { agents: AgentInfo[]; favorites: Favorite
                   key={`${s.agentId}/${s.model}`}
                   className="it fva"
                   aria-pressed={false}
-                  aria-label={`Ajouter ${name} aux favoris`}
+                  aria-label={tr("favoriteNamed", name)}
                   onClick={() => star(s.agentId, s.model, true)}
                 >
                   <span className="tx">
@@ -252,14 +253,14 @@ export function ModelFavorites(props: { agents: AgentInfo[]; favorites: Favorite
         </>
       )}
 
-      <Sheet open={adding} onClose={() => setAdding(false)} title="Ajouter un favori" tall>
+      <Sheet open={adding} onClose={() => setAdding(false)} title={tr("addFavorite")} tall>
         <div className="sbody">
           <label className="fvs">
             <I n="search" s={17} />
             <input
               type="search"
-              placeholder="Rechercher"
-              aria-label="Rechercher un modèle"
+              placeholder={tr("search")}
+              aria-label={tr("findModel")}
               autoComplete="off"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
@@ -271,7 +272,7 @@ export function ModelFavorites(props: { agents: AgentInfo[]; favorites: Favorite
             />
           </label>
           {listed.length === 0 && (
-            <div className="fvn">{ready.length ? "Aucun modèle" : "Aucun agent prêt"}</div>
+            <div className="fvn">{ready.length ? tr("noModel") : tr("noAgent")}</div>
           )}
           {listed.map((agent) => {
             const models = agent.models;
@@ -284,11 +285,11 @@ export function ModelFavorites(props: { agents: AgentInfo[]; favorites: Favorite
                   <span className="sp" />
                   {reading(agent) ? (
                     <span className="ppill" role="status">
-                      {models ? "Actualisation…" : "Lecture des modèles…"}
+                      {models ? tr("refreshing") : tr("fetchingModels")}
                     </span>
                   ) : (
                     <button className="lk" onClick={() => discover(agent)}>
-                      {models ? "Actualiser" : agent.modelsError ? "Réessayer" : "Lire ses modèles"}
+                      {models ? tr("refresh") : agent.modelsError ? tr("retry") : tr("fetchModels")}
                     </button>
                   )}
                 </div>
@@ -314,7 +315,7 @@ export function ModelFavorites(props: { agents: AgentInfo[]; favorites: Favorite
                           key={m.id}
                           className="it fva"
                           aria-pressed={on}
-                          aria-label={`${on ? "Retirer" : "Ajouter"} ${name} ${on ? "des" : "aux"} favoris`}
+                          aria-label={`${on ? tr("remove") : tr("add")} ${name} ${on ? "des" : "aux"} favoris`}
                           onClick={() => star(agent.id, m.id, !on)}
                         >
                           <span className="tx">{name}</span>
